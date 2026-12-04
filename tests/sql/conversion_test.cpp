@@ -866,6 +866,29 @@ int main() {
     polarDbPartitionAttach();
     postgresRoutineCompilationDirectives();
     mysqlDoEmission();
+    {
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string trigger =
+          "CREATE DEFINER = CURRENT_USER TRIGGER IF NOT EXISTS clamp "
+          "BEFORE UPDATE ON inventory FOR EACH ROW FOLLOWS validate_quantity "
+          "BEGIN DECLARE lower_bound INT DEFAULT 0; "
+          "IF NEW.quantity < lower_bound THEN SET NEW.quantity = OLD.quantity; END IF; END;";
+      const auto native = good(mysql, mysql, trigger);
+      auto parsed = compileRoutine(mysql, native.sql);
+      require(parsed.ok() && parsed.ast.mySqlTrigger && parsed.ast.mySqlTrigger->oldRow &&
+                  parsed.ast.mySqlTrigger->newRow &&
+                  parsed.ast.mySqlTrigger->header.target == std::vector<std::string>{"inventory"},
+              "MySQL compound trigger or row bindings were lost during replay");
+      require(native.sql.find("FOR EACH ROW FOLLOWS `validate_quantity`") != std::string::npos,
+              "MySQL trigger ordering was lost during replay");
+      bad(mysql, Dialect::PostgreSQL, trigger);
+      ConversionOptions legacy;
+      legacy.targetLanguage.emplace().mySqlVersion = MySqlVersion{8, 0, 28};
+      const auto unavailable = convertSql(mysql, mysql, trigger, legacy);
+      require(!unavailable.ok() && unavailable.sql.empty() && !unavailable.diagnostics.empty() &&
+                  unavailable.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "a target before MySQL 8.0.29 accepted trigger IF NOT EXISTS");
+    }
     sqlServerExecuteResultDefinitions();
     trinoScalarArrayUnnestConversion();
     db2MergeEmission();

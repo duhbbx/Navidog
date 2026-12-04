@@ -236,6 +236,13 @@ std::vector<std::string> qualified(const Compilation &c,
     result.push_back(identifier(c, p));
   return result;
 }
+std::optional<bool> mySqlTransitionRow(const NameResolutionContext &context, const ModelExpression &value) {
+  if (!context.mySqlTriggerRows || value.kind != ExprKind::Name || value.name.size() != 2) return {};
+  const auto qualifier = asciiUpper(value.name.front());
+  if (qualifier == "NEW") return true;
+  if (qualifier == "OLD") return false;
+  return {};
+}
 ValueType literalType(const ModelExpression &e) {
   switch (e.kind) {
   case ExprKind::Null:
@@ -1214,7 +1221,30 @@ public:
       }
       out.duckDbLambdaSymbol = e.duckDbLambdaSymbol;
       out.type = literalType(out);
-      if (!out.duckDbLambdaSymbol && (out.kind == ExprKind::Name || out.kind == ExprKind::Parameter ||
+      if (const auto newRow = mySqlTransitionRow(m.context, out)) {
+        const auto &rows = *m.context.mySqlTriggerRows;
+        out.localSymbol = *newRow ? rows.newSymbol : rows.oldSymbol;
+        out.localRecordMember = true;
+        out.localRecordMembers = 1;
+        out.localRecord = rows.definition;
+        if (!out.localSymbol) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.name.front().range,
+                   *newRow ? "this trigger event has no NEW row" : "this trigger event has no OLD row");
+        } else if (rows.definition) {
+          const auto field = asciiUpper(out.name.back());
+          const auto &columns = rows.definition->columns;
+          const auto found = std::find_if(columns.begin(), columns.end(), [&](const auto &column) {
+            return asciiUpper(column.name) == field;
+          });
+          if (found != columns.end()) {
+            out.name.back() = found->name;
+            out.type = found->type;
+          } else if (rows.definition->complete) {
+            c.report(DiagnosticCode::UnknownColumn, e.name.back().range,
+                     "column not found in MySQL trigger row: " + out.name.back());
+          }
+        }
+      } else if (!out.duckDbLambdaSymbol && (out.kind == ExprKind::Name || out.kind == ExprKind::Parameter ||
           (c.dialect == Dialect::PostgreSQL && out.kind == ExprKind::Star && !out.name.empty()))) {
         const bool firebirdPsql = c.dialect == Dialect::Firebird && c.names.firebirdPsql;
         const bool damengTriggerField = c.options.extension == SqlExtension::Dameng &&
@@ -7704,6 +7734,7 @@ private:
   }
   void bindName(ModelSelect &m, ModelExpression &e, const Visible &visible,
                 const Frames &outer, std::shared_ptr<const Shape> shape) {
+    if (mySqlTransitionRow(m.context, e)) return;
     if (e.value=="MYSQL_ROUTINE_INTEGER") {
       // stable_integer's ident denotes a stored-program local, even when a
       // query column has the same spelling. It is not a general column expr.

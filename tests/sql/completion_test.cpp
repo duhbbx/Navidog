@@ -117,6 +117,27 @@ int main() {
              "seed_value", CompletionKind::Variable);
     }
     {
+      constexpr auto mysql = Dialect::MySQL;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "app", "inventory",
+                                {{"quantity", ValueType::Integer}}, true, true});
+      const std::string subject = " UPDATE ON inventory FOR EACH ROW BEGIN ";
+      const auto inTrigger = [&](const char *timing, const char *body) {
+        return complete(mysql, "CREATE TRIGGER audit_qty " + std::string(timing) + subject + body,
+                        &catalog, "app");
+      };
+      expect(complete(mysql, "CREATE TRIGGER audit_qty BEF|"), "BEFORE", CompletionKind::Keyword);
+      expect(inTrigger("BEFORE", "SET NEW.qu| = OLD.quantity; END;"),
+             "quantity", CompletionKind::Column);
+      expect(inTrigger("BEFORE", "SET NEW.quantity = NEW.qu|"),
+             "quantity", CompletionKind::Column);
+      expect(inTrigger("AFTER", "DO OLD.qu|; END;"), "quantity", CompletionKind::Column);
+      check(!find(inTrigger("AFTER", "SET NEW.qu| = 1; END;"), "quantity", CompletionKind::Column),
+            "AFTER trigger suggested a write to its read-only NEW row");
+      check(!find(inTrigger("BEFORE", "SET OLD.qu| = 1; END;"), "quantity", CompletionKind::Column),
+            "trigger suggested a write to its read-only OLD row");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string header = "CREATE PROCEDURE audit_change() LANGUAGE plpgsql AS $$\n";
       expect(complete(pg, header + "#VAR|\nBEGIN NULL; END $$;"),

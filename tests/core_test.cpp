@@ -2856,6 +2856,27 @@ private slots:
         QCOMPARE(analysis.statements[1].kind, QString("DO"));
         QCOMPARE(analysis.statements[2].state, SqlAnalysisState::Parsed);
     }
+    void queryAnalysisRecognizesMySqlCompoundTrigger() {
+        using namespace navidog;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::MySQL;
+        const std::string source =
+            "DELIMITER $$\nCREATE TRIGGER audit_qty BEFORE UPDATE ON inventory FOR EACH ROW "
+            "BEGIN DECLARE minimum INT DEFAULT 0; "
+            "IF NEW.quantity < minimum THEN SET NEW.quantity = OLD.quantity; END IF; END$$\n"
+            "DELIMITER ;\nSELECT 1;";
+        const auto spans = sql::splitStatements(source, sql::Dialect::MySQL);
+        QCOMPARE(spans.size(), std::size_t(2));
+        QVERIFY(spans.front().compound);
+        const auto analysis = analyzeQueryScript(profile, {}, source, spans, cancellation());
+        QCOMPARE(analysis.statements.size(), 2);
+        const auto &trigger = analysis.statements.front();
+        QVERIFY2(trigger.state == SqlAnalysisState::Parsed, qPrintable(trigger.detail));
+        QCOMPARE(trigger.kind, QString("TRIGGER"));
+        QVERIFY(trigger.unifiedAst["symbols"].toArray().size() >= 3);
+        QVERIFY(trigger.generatedSql.contains("BEFORE UPDATE"));
+        QCOMPARE(analysis.statements[1].state, SqlAnalysisState::Parsed);
+    }
     void routineQueryAnalysisExposesScopesBindingsAndNestedSqlWithoutConnecting(){
         using namespace navidog;
         const QVector<QPair<DatabaseKind,QString>> cases={

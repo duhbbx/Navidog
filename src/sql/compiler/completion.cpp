@@ -8712,7 +8712,15 @@ class Completer {
           std::string("SELECT output · ") + valueTypeName(expr.type), CompletionKind::Column, 145);
     }
   }
+  std::optional<ProceduralSymbolId> mySqlTransitionQualifier() const {
+    if (!routine.ast.mySqlTrigger || qualifier.size() != 1) return {};
+    const auto row = fold(qualifier.front());
+    if (row == "NEW") return routine.ast.mySqlTrigger->newRow;
+    if (row == "OLD") return routine.ast.mySqlTrigger->oldRow;
+    return {};
+  }
   void columns() {
+    if (mySqlTransitionQualifier()) return;
     struct Column {
       std::string name, alias;
       ValueType type;
@@ -8950,6 +8958,22 @@ class Completer {
     }
   }
   void routineRecordFields(ProceduralScopeId scope) {
+    if (const auto row = mySqlTransitionQualifier()) {
+      if (!*row) return;
+      const auto &symbol = routine.ast.symbols.at(*row);
+      const bool write = routineSite.variableTarget || expect == Expect::VariableTarget || expect == Expect::Statement;
+      if (write && !routineSymbolWritable({dialect, options.language.extension}, symbol)) return;
+      if (const auto record = proceduralRecordType(routine, scope, *row)) {
+        result.truncated |= record->columns.size() > options.maxCatalogEntries;
+        for (std::size_t i = 0; i < std::min(record->columns.size(), options.maxCatalogEntries); ++i) {
+          stop();
+          const auto &field = record->columns[i];
+          add(field.name, spelling(field.name, quotedPrefix), "trigger row · " + fold(symbol.name),
+              CompletionKind::Column, 160);
+        }
+      }
+      return;
+    }
     const bool postgresTarget = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::PostgresUserTypes) &&
         (routineSite.variableTarget || expect == Expect::VariableTarget || expect == Expect::Statement);
     if ((routine.records.empty() && routine.queryLoopRecords.empty()) ||
@@ -9058,6 +9082,15 @@ class Completer {
       for (auto symbolId : s.symbols) {
         if ((inspected++ & 127u) == 0) stop();
         const auto &symbol = routine.ast.symbols[symbolId];
+        if (isMySqlTriggerRow(routine.ast, symbolId)) {
+          const bool write = routineSite.variableTarget || expect == Expect::VariableTarget || expect == Expect::Statement;
+          if (!cursorOnly && qualifier.empty() && !parameterPrefix && !quotedPrefix &&
+              (!write || routineSymbolWritable({dialect, options.language.extension}, symbol))) {
+            const auto row = fold(symbol.name);
+            add(row, row + ".", "trigger row", CompletionKind::Alias, 150);
+          }
+          continue;
+        }
         if (!qualifier.empty() && (qualifier.size() != 1 ||
             key(routineSymbolLabel(routine.ast, symbol)) != key(qualifier.back())))
           continue;

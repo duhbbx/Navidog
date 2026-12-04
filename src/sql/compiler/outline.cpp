@@ -591,7 +591,7 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
 bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
                 const std::string &normalized, const std::vector<Token> &tokens,
                 std::size_t tokenIndex) {
-  const bool trigger = ast.damengTrigger || (ast.firebirdModule && ast.firebirdModule->trigger);
+  const bool trigger = ast.mySqlTrigger || ast.damengTrigger || (ast.firebirdModule && ast.firebirdModule->trigger);
   if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent && !trigger) ||
       (!ast.anonymousBlock && ast.name.empty()) || !ast.origin.end)
     return false;
@@ -616,6 +616,9 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
       }
   }
   if (auto *header = out.add(root->children, "HEADER", {offset, headerEnd}, 1)) {
+    if (ast.mySqlTrigger)
+      out.add(header->children, withName("ON", joinedName(ast.mySqlTrigger->header.target)),
+              shifted(ast.mySqlTrigger->header.targetOrigin, offset), 2);
     if (ast.damengTrigger && ast.damengTrigger->condition)
       out.add(header->children, "WHEN",
               shifted(ast.nodes.at(ast.damengTrigger->condition).origin, offset), 2);

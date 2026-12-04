@@ -255,7 +255,7 @@ class RoutineParser {
     return keywords;
   }
   void statementEnd(bool scalar = false) {
-    if (completionRecovery && lexed.dialect == Dialect::Oracle && token().kind == TokenKind::End)
+    if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End)
       return;
     if (lexed.dialect == Dialect::SQLServer &&
         (is("END") || (scalar && !is(";") && !is("THROW") && sqlServerScalarStops().count(structuralSpelling(token())))))
@@ -416,10 +416,10 @@ class RoutineParser {
     }
     if (end == begin)
       fail("expected expression in routine");
-    if (completionSite && lexed.dialect == Dialect::Oracle && parens > 0 &&
+    if (completionSite && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && parens > 0 &&
         token().kind == TokenKind::End && begin <= completionSite->offset && completionSite->offset < end) {
-      completionSite->oracleOpenExpression = {begin, end};
-      completionSite->oracleMissingParentheses = static_cast<std::size_t>(parens);
+      completionSite->openExpression = {begin, end};
+      completionSite->missingParentheses = static_cast<std::size_t>(parens);
     }
     return {begin, end};
   }
@@ -2311,7 +2311,8 @@ class RoutineParser {
     endLoop(n, "LOOP");
     leave();
   }
-  ProceduralSymbolId scalarTarget(std::string_view action, ProceduralAstNode *assignment = nullptr) {
+  ProceduralSymbolId scalarTarget(std::string_view action, ProceduralAstNode *assignment = nullptr,
+                                  bool mySqlSet = false) {
     const auto start = token().range.begin;
     if (firebird()) eat(":");
     ProceduralSymbolId id = 0;
@@ -2320,7 +2321,27 @@ class RoutineParser {
     const bool triggerField = out.ast.damengTrigger && token().kind == TokenKind::Parameter &&
         !token().value.empty() && token().value.front() == ':';
     auto spelling = positionalParameter ? take().value : triggerField ? asciiUpper(take().value) : name();
+    const auto *mySqlTrigger = out.ast.mySqlTrigger ? &*out.ast.mySqlTrigger : nullptr;
+    if (mySqlTrigger && is(".") && (spelling == "old" || spelling == "new")) {
+      const auto receiver = SourceRange{start, tokens[at - 1].range.end};
+      const auto row = spelling == "old" ? mySqlTrigger->oldRow : mySqlTrigger->newRow;
+      if (completionSite && token(1).range.begin == completionSite->offset)
+        completionSite->variableTarget = true;
+      if (!row)
+        failAt(receiver, "this trigger event has no " + asciiUpper(spelling) + " row",
+               DiagnosticCode::InvalidQueryShape);
+      if (!mySqlSet || !assignment || !routineSymbolWritable(lexed.model.sourceProfile(), out.ast.symbols.at(row)))
+        failAt(receiver, "this trigger row is read-only in " + std::string(action),
+               DiagnosticCode::InvalidQueryShape);
+      need(".");
+      assignment->targetFieldOrigin = token().range;
+      assignment->targetField = name(false);
+      return row;
+    }
     const auto direct = positionalParameter ? 0 : find(spelling);
+    if (isMySqlTriggerRow(out.ast, direct))
+      failAt({start, tokens[at - 1].range.end}, "trigger rows require an explicit OLD or NEW column",
+             DiagnosticCode::InvalidQueryShape);
     const bool pg = lexed.dialect == Dialect::PostgreSQL;
     const bool postgresMember = assignment && pg && direct && is(".") &&
         !qualifiedLocal(spelling, canonicalIdentifier(lexed.dialect, token(1).value,
@@ -3242,7 +3263,7 @@ class RoutineParser {
         if (completionSite && token().range.begin == completionSite->offset)
           completionSite->variableTarget = true;
         item.kind = ProceduralKind::Assign;
-        item.target = scalarTarget("assignment", &item);
+        item.target = scalarTarget("assignment", &item, true);
       }
       if (!eat(":=") && !eat("=")) fail("expected assignment operator");
       const bool localDefault = lexed.dialect == Dialect::MariaDB && item.kind == ProceduralKind::Assign;
@@ -3407,6 +3428,7 @@ class RoutineParser {
       fail("LOCK TABLES and UNLOCK TABLES are unavailable in MySQL-family stored programs",
            DiagnosticCode::InvalidQueryShape);
     const bool nativeMySql = lexed.dialect == Dialect::MySQL || lexed.dialect == Dialect::MariaDB;
+    const bool restrictedMySql = nativeMySql && (out.ast.function || out.ast.mySqlTrigger);
     const bool mysqlStandaloneQuery = [&] {
       if (lexed.dialect != Dialect::MySQL || lexed.options.extension != SqlExtension::None) return false;
       std::size_t lead = 0;
@@ -3417,14 +3439,18 @@ class RoutineParser {
     if (nativeMySql && (is("USE") || (is("ALTER") && is("VIEW", 1)) ||
                         (is("LOAD") && (is("DATA", 1) || is("XML", 1)))))
       fail(token().value + " is unavailable in MySQL-family stored programs", DiagnosticCode::InvalidQueryShape);
-    if (nativeMySql && out.ast.function && (is("TRUNCATE") || is("FLUSH")))
-      fail(token().value + " is unavailable inside a MySQL-family stored function", DiagnosticCode::InvalidQueryShape);
+    const bool triggerDdl = out.ast.mySqlTrigger &&
+        (((is("CREATE") || (is("DROP") && !is("PREPARE", 1))) && !is("TEMPORARY", 1)) ||
+         is("ALTER") || is("RENAME"));
+    if (restrictedMySql && (is("TRUNCATE") || is("FLUSH") || triggerDdl))
+      fail("implicit commit is unavailable inside a MySQL-family stored function or trigger",
+           DiagnosticCode::InvalidQueryShape);
     const bool mysqlInspection = nativeMySql && (is("SHOW") || is("DESCRIBE") || is("DESC") || is("EXPLAIN"));
     const bool mysqlDo = is("DO") &&
         hasFeatureGrammar({lexed.dialect, lexed.options.extension}, SqlFeature::MySqlDo);
     const bool transaction=my && ((is("START") && is("TRANSACTION",1)) || is("COMMIT") || is("ROLLBACK"));
-    if (transaction && out.ast.function)
-      fail("transaction control is unavailable in stored functions",DiagnosticCode::InvalidQueryShape);
+    if (transaction && restrictedMySql)
+      fail("transaction control is unavailable in stored functions and triggers", DiagnosticCode::InvalidQueryShape);
     const bool tsqlExec = lexed.dialect == Dialect::SQLServer && (is("EXEC") || is("EXECUTE"));
     const bool tsqlXmlWrite = lexed.dialect == Dialect::SQLServer && is("SET") &&
                               token(1).kind == TokenKind::Parameter && is(".", 2);
@@ -3440,8 +3466,8 @@ class RoutineParser {
     const bool preparedDialect=lexed.dialect==Dialect::MySQL || lexed.dialect==Dialect::MariaDB;
     const bool prepared=preparedDialect && (is("PREPARE") || is("EXECUTE") || is("DEALLOCATE") ||
         (is("DROP") && (is("PREPARE",1) || (completionSite && token(1).range.begin==completionSite->offset))));
-    if (prepared && out.ast.function)
-      fail("dynamic prepared statements are unavailable in stored functions",DiagnosticCode::InvalidQueryShape);
+    if (prepared && restrictedMySql)
+      fail("dynamic prepared statements are unavailable in stored functions and triggers", DiagnosticCode::InvalidQueryShape);
     const bool pgExecute = lexed.dialect == Dialect::PostgreSQL && is("EXECUTE") &&
                            !is(":=", 1) && !is("=", 1) && !is(".", 1);
     const bool oracleExecute = lexed.dialect == Dialect::Oracle && is("EXECUTE") &&
@@ -3482,7 +3508,7 @@ class RoutineParser {
       n.kind = ProceduralKind::If;
       n.expression = expressionUntil(
           {lexed.dialect == Dialect::SQLServer ? "BEGIN" : "THEN"});
-      if (completionRecovery && lexed.dialect == Dialect::Oracle && token().kind == TokenKind::End) {
+      if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End) {
         n.origin.end = n.expression.end;
         return node(std::move(n));
       }
@@ -3596,6 +3622,9 @@ class RoutineParser {
       postgresDynamicCommand(n, true);
       need(";");
     } else if (eat("RETURN")) {
+      if (out.ast.mySqlTrigger)
+        failAt(tokens[at - 1].range, "RETURN is unavailable in MySQL triggers; use LEAVE for a labeled block",
+               DiagnosticCode::InvalidQueryShape);
       const bool pg = lexed.dialect == Dialect::PostgreSQL;
       n.kind = ProceduralKind::Return;
       if (pg && completionSite && completionSite->offset == token().range.begin && out.ast.postgresSetReturning)
@@ -4809,6 +4838,69 @@ class RoutineParser {
     need("ENCRYPTION");
     out.ast.damengEncryption = SourceRange{start, tokens[at - 1].range.end};
   }
+  void mySqlTriggerDefinition() {
+    if (out.ast.action != RoutineDefinitionAction::Create)
+      fail("MySQL trigger definitions require CREATE TRIGGER", DiagnosticCode::InvalidQueryShape);
+    if (!typeParser) typeParser = createParser(lexed);
+    NameCompletionProbe probe{completionSite ? completionSite->offset : std::string::npos};
+    if (completionSite) typeParser->setNameCompletionProbe(&probe);
+    const auto collectCompletion = [&] {
+      typeParser->setNameCompletionProbe(nullptr);
+      if (!completionSite) return;
+      completionSite->triggerRelation = probe.kind == NameCompletionKind::Table;
+      if (!probe.keywords.empty()) completionSite->keywords = std::move(probe.keywords);
+    };
+    TriggerSyntax syntax;
+    std::size_t bodyAt = 0;
+    const auto diagnosticStart = lexed.diagnostics.size();
+    try {
+      std::tie(syntax, bodyAt) = typeParser->parseMySqlTriggerHeaderAt(token().range.begin);
+    } catch (const ParseFailure &) {
+      collectCompletion();
+      for (auto i = diagnosticStart; i < lexed.diagnostics.size(); ++i)
+        recordDiagnostic(out, lexed.options.limits.diagnostics, lexed.diagnostics[i]);
+      throw Failure{};
+    }
+    collectCompletion();
+    while (token().range.begin < bodyAt) take();
+    const auto part = [&](const NamePart &name) {
+      return canonicalIdentifier(lexed.dialect, lexed.ast.identifier(name.identifier), name.quoted);
+    };
+    auto &trigger = out.ast.mySqlTrigger.emplace();
+    auto &header = trigger.header;
+    for (const auto &name : syntax.name) header.name.push_back(part(name));
+    for (const auto &name : syntax.target) header.target.push_back(part(name));
+    header.targetOrigin = syntax.targetOrigin;
+    header.event = syntax.event;
+    header.timing = syntax.timing;
+    header.explicitRow = syntax.explicitRow;
+    header.ifGuard = syntax.ifGuard;
+    header.order = syntax.order;
+    if (syntax.relativeTrigger) header.relativeTrigger = part(*syntax.relativeTrigger);
+    out.ast.name = header.name;
+    enter();
+    if (header.event != TriggerEvent::Insert)
+      trigger.oldRow = declareImplicit("old", "record", 0, true);
+    if (header.event != TriggerEvent::Delete)
+      trigger.newRow = declareImplicit("new", "record", 0, header.timing != TriggerTiming::Before);
+    header.compound = is("BEGIN") || mysqlBlockLabelAhead();
+    if (header.compound) {
+      out.ast.body = block();
+      eat(";");
+    } else {
+      ProceduralAstNode body;
+      body.kind = ProceduralKind::Block;
+      body.scope = scope;
+      body.origin.begin = token().range.begin;
+      if (atCompletionSite()) completionSite->statement = true;
+      body.children.push_back(statement(true));
+      body.origin.end = tokens[at - 1].range.end;
+      out.ast.body = node(std::move(body));
+    }
+    out.ast.origin = {tokens.front().range.begin, tokens[at - 1].range.end};
+    leave();
+    out.model.syntax = out.ast;
+  }
   void damengTriggerDefinition() {
     auto &trigger = out.ast.damengTrigger.emplace();
     const auto relationName = [&] {
@@ -5093,6 +5185,10 @@ public:
         mysqlEventDefinition(eventCurrentRole);
         return out;
       }
+      if (lexed.dialect == Dialect::MySQL && lexed.options.extension == SqlExtension::None && is("TRIGGER")) {
+        mySqlTriggerDefinition();
+        return out;
+      }
       if (mysqlEventDialect(lexed.dialect) && out.ast.action == RoutineDefinitionAction::Alter)
         fail("expected EVENT after ALTER");
       if (eat("FUNCTION"))
@@ -5245,11 +5341,31 @@ void lower(RoutineCompilation &out, const std::string &source,
   const auto *firebirdTrigger = out.ast.firebirdModule && out.ast.firebirdModule->trigger
       ? &*out.ast.firebirdModule->trigger : nullptr;
   const auto *damengTrigger = out.ast.damengTrigger ? &*out.ast.damengTrigger : nullptr;
+  const auto *mySqlTrigger = out.ast.mySqlTrigger ? &*out.ast.mySqlTrigger : nullptr;
   const auto damengRow = [&](ProceduralSymbolId symbol) {
     return damengTrigger && symbol && (symbol == damengTrigger->oldRow || symbol == damengTrigger->newRow);
   };
   std::shared_ptr<const TableDefinition> triggerRows;
-  if (catalog && out.ast.postgresTrigger) {
+  if (mySqlTrigger) {
+    const auto &header = mySqlTrigger->header;
+    if (!completionAt && header.name.size() == 2 && header.target.size() == 2 &&
+        !(catalog ? catalog->relationNameEquals(header.name.front(), header.target.front()) :
+                     header.name.front() == header.target.front()))
+      report({DiagnosticCode::InvalidQueryShape, header.targetOrigin,
+              "MySQL trigger and its subject table must belong to the same database"});
+    const auto database = header.target.size() == 2 ? header.target.front()
+        : header.name.size() == 2 ? header.name.front() : names.database;
+    if (!database.empty()) names.database = names.schema = database;
+    if (catalog) {
+      if (auto table = catalog->findTable(names, header.target)) {
+        if (!completionAt && (table->kind != ObjectKind::Table || table->sessionTemporary))
+          report({DiagnosticCode::InvalidQueryShape, header.targetOrigin, "MySQL triggers require a permanent base table"});
+        triggerRows = std::make_shared<const TableDefinition>(std::move(*table));
+      } else if (!completionAt && catalog->tableLookupComplete(names, header.target)) {
+        report({DiagnosticCode::UnknownTable, header.targetOrigin, "MySQL trigger target not found in the supplied catalog"});
+      }
+    }
+  } else if (catalog && out.ast.postgresTrigger) {
     auto destination = out.ast.name;
     if (destination.size() == 1 && !names.schema.empty())
       destination.insert(destination.begin(), names.schema);
@@ -5287,6 +5403,8 @@ void lower(RoutineCompilation &out, const std::string &source,
               "Dameng trigger relation not found: " + relation.back()});
     }
   }
+  const auto mySqlTriggerRows = mySqlTrigger ? std::make_shared<const MySqlTriggerRows>(
+      MySqlTriggerRows{mySqlTrigger->oldRow, mySqlTrigger->newRow, triggerRows}) : nullptr;
   std::vector<RoutineDefinition> recordSignatures(out.ast.oracleRecordTypes.size());
   for (OracleRecordTypeId id = 1; id < out.ast.oracleRecordTypes.size(); ++id) {
     if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
@@ -5365,7 +5483,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     names.database = out.ast.name.front();
     names.schema.clear();
   }
-  if (!out.ast.name.empty() && !out.ast.oraclePackageBody && !out.ast.mysqlEvent && !damengTrigger &&
+  if (!out.ast.name.empty() && !out.ast.oraclePackageBody && !out.ast.mysqlEvent && !damengTrigger && !mySqlTrigger &&
       !(out.ast.firebirdModule && out.ast.firebirdModule->trigger)) {
     auto declared = routineSignature(out.ast);
     declared.database = names.database;
@@ -5630,7 +5748,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         return;
       }
       type = resolved.type;
-      if (isPostgresTriggerRow(out.ast, symbol) || damengRow(symbol.id) ||
+      if (isPostgresTriggerRow(out.ast, symbol) || damengRow(symbol.id) || isMySqlTriggerRow(out.ast, symbol.id) ||
           (firebirdTrigger && (symbol.id == firebirdTrigger->oldRow || symbol.id == firebirdTrigger->newRow)))
         record = triggerRows;
     }
@@ -6145,10 +6263,11 @@ void lower(RoutineCompilation &out, const std::string &source,
         path.reserve(1 + tail.size());
         path.push_back(name);
         path.insert(path.end(), tail.begin(), tail.end());
-        if (findProceduralRecordField(record, path.begin(), path.end(), mariaDb).missing) {
+        if (findProceduralRecordField(record, path.begin(), path.end(), mariaDb || isMySqlTriggerRow(out.ast, id)).missing) {
           const auto &symbol = out.ast.symbols[id];
           report({DiagnosticCode::UnknownColumn, origin,
-                  std::string(isPostgresTriggerRow(out.ast, symbol) ? "field not found in trigger row: "
+                  std::string(isPostgresTriggerRow(out.ast, symbol) || isMySqlTriggerRow(out.ast, id) ?
+                                  "field not found in trigger row: "
                                                                   : "field not found in procedural record: ") + path.back()});
         }
       };
@@ -6293,6 +6412,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       context.dialect = out.ast.dialect;
       context.firebirdPsql = bool(out.ast.firebirdModule);
       context.firebirdDmlTrigger = firebirdTrigger && !firebirdTrigger->databaseEvent;
+      context.mySqlTriggerRows = mySqlTriggerRows;
       context.damengTrigger = damengTrigger ? triggerCondition ? DamengTriggerContext::Condition
                                                              : DamengTriggerContext::Body
                                            : DamengTriggerContext::None;
@@ -6352,7 +6472,7 @@ void lower(RoutineCompilation &out, const std::string &source,
               throw CompilationAborted{};
             const auto &symbol = out.ast.symbols[id];
             const auto &label = routineSymbolLabel(out.ast, symbol);
-            if (!sqlRoutineSymbolVisible(out.ast, symbol) ||
+            if (isMySqlTriggerRow(out.ast, id) || !sqlRoutineSymbolVisible(out.ast, symbol) ||
                 !routineSymbolVisible(symbol, node.expression.begin))
               continue;
             auto spelling = out.ast.dialect == Dialect::SQLServer
@@ -6419,10 +6539,10 @@ void lower(RoutineCompilation &out, const std::string &source,
                            (mariaDb && node.cursor && cursorRecords.count(node.cursor->cursor))));
       std::unique_ptr<Compilation> c;
       if (probe && node.expression.begin <= probe->offset && probe->offset < node.expression.end) {
-        if (completion && completion->oracleMissingParentheses &&
-            completion->oracleOpenExpression.begin == node.expression.begin &&
-            completion->oracleOpenExpression.end == node.expression.end)
-          text.append(completion->oracleMissingParentheses, ')');
+        if (completion && completion->missingParentheses &&
+            completion->openExpression.begin == node.expression.begin &&
+            completion->openExpression.end == node.expression.end)
+          text.append(completion->missingParentheses, ')');
         NameCompletionProbe expressionProbe{prefix.size() + probe->offset - node.expression.begin};
         c = compileWithNameCompletion(out.ast.dialect, prefix + text + suffix, queryOptions,
                                       queryCatalog, context, expressionProbe);
@@ -6808,7 +6928,7 @@ void lower(RoutineCompilation &out, const std::string &source,
               out.records[symbol] = c->queryOutput;
         }
       }
-      if (!completionAt && out.ast.function && node.kind == ProceduralKind::Sql &&
+      if (!completionAt && (out.ast.function || mySqlTrigger) && node.kind == ProceduralKind::Sql &&
           (out.ast.dialect == Dialect::MySQL || out.ast.dialect == Dialect::MariaDB)) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
         const bool redirectsRows = std::any_of(c->model.queries.begin(), c->model.queries.end(),
@@ -6818,7 +6938,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             root.kind == StatementKind::Explain || !root.returning.empty();
         if (producesRows)
           report({DiagnosticCode::InvalidQueryShape, node.expression,
-                  "a MySQL-family stored function cannot return a result set directly"});
+                  "a MySQL-family stored function or trigger cannot return a result set directly"});
       }
       if (!completionAt && node.firebirdDynamicSql && c->ok() && c->model.roots.size() == 1) {
         const auto &query = c->model.at(c->model.roots.front() - 1);
@@ -7516,6 +7636,7 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
   }
   if (mysqlEventDialect(dialect) && keyword(index, "EVENT")) return true;
   if (alteringEvent) return false;
+  if (dialect == Dialect::MySQL && profile.extension == SqlExtension::None && keyword(index, "TRIGGER")) return true;
   return keyword(index, "FUNCTION") || keyword(index, "PROCEDURE") ||
          ((firebird || profile.extension == SqlExtension::Dameng) && keyword(index, "TRIGGER")) ||
          (tsql && keyword(index, "PROC"));
@@ -7760,7 +7881,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
   if (c.ast.anonymousBlock) action = "EXECUTE";
   out << "{\"action\":\"" << action << "\",\"kind\":\""
       << (c.ast.oraclePackageBody ? "packageBody" : c.ast.anonymousBlock ? "anonymousBlock" :
-          c.ast.mysqlEvent ? "event" : c.ast.damengTrigger || (c.ast.firebirdModule && c.ast.firebirdModule->trigger) ? "trigger" :
+          c.ast.mysqlEvent ? "event" : c.ast.mySqlTrigger || c.ast.damengTrigger ||
+              (c.ast.firebirdModule && c.ast.firebirdModule->trigger) ? "trigger" :
           c.ast.function ? "function" : "procedure")
       << "\",\"sourceDialect\":";
   quoted(std::string(dialectName(c.ast.dialect)));
@@ -7893,6 +8015,27 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         quoted(event->renameTo[i]);
       }
       out << ']';
+    }
+    out << '}';
+  }
+  if (const auto &trigger = c.ast.mySqlTrigger) {
+    const auto &header = trigger->header;
+    out << ",\"mySqlTrigger\":{\"event\":";
+    quoted(triggerEventName(header.event));
+    out << ",\"timing\":";
+    quoted(triggerTimingName(header.timing));
+    out << ",\"oldRow\":" << trigger->oldRow << ",\"newRow\":" << trigger->newRow
+        << ",\"target\":[";
+    for (std::size_t i = 0; i < header.target.size(); ++i) {
+      if (i) out << ',';
+      quoted(header.target[i]);
+    }
+    out << ']';
+    if (header.ifGuard) out << ",\"ifNotExists\":true";
+    if (header.relativeTrigger) {
+      out << ",\"order\":\"" << (header.order == TriggerOrder::Follows ? "FOLLOWS" : "PRECEDES")
+          << "\",\"relativeTrigger\":";
+      quoted(*header.relativeTrigger);
     }
     out << '}';
   }

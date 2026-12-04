@@ -364,38 +364,70 @@ void MySQLParser::lockingRead(SelectStatement &s) {
     s.rowLocks.push_back(std::move(lock));
   } while (at("FOR") || at("LOCK"));
 }
+TriggerSyntax Parser::mySqlTriggerHeader(bool drop) {
+  TriggerSyntax trigger;
+  trigger.drop = drop;
+  expect("TRIGGER");
+  if (!drop && context_.dialect == Dialect::MySQL && context_.options.mySqlAtLeast(8, 0, 29) &&
+      completionNameAhead())
+    nameCompletionProbe_->keywords.emplace_back("IF NOT EXISTS");
+  if (eat("IF")) {
+    const auto guard = previous().range;
+    if (!drop) {
+      if (context_.dialect == Dialect::MySQL && !context_.options.mySqlAtLeast(8, 0, 29)) {
+        context_.report(DiagnosticCode::UnsupportedVersion, guard, "CREATE TRIGGER IF NOT EXISTS requires MySQL 8.0.29");
+        throw ParseFailure{};
+      }
+      expect("NOT");
+    }
+    expect("EXISTS");
+    trigger.ifGuard = true;
+  }
+  trigger.name = qualifiedName();
+  if (trigger.name.size() > 2) fail("MySQL trigger names allow only a database qualifier");
+  if (drop) return trigger;
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"BEFORE", "AFTER"};
+  if (eat("BEFORE")) {
+    trigger.timing = TriggerTiming::Before;
+  } else {
+    expect("AFTER");
+    trigger.timing = TriggerTiming::After;
+  }
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"INSERT", "UPDATE", "DELETE"};
+  if (eat("INSERT")) trigger.event = TriggerEvent::Insert;
+  else if (eat("UPDATE")) trigger.event = TriggerEvent::Update;
+  else {
+    expect("DELETE");
+    trigger.event = TriggerEvent::Delete;
+  }
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"ON"};
+  expect("ON");
+  trigger.target = referencedName(NameCompletionKind::Table);
+  if (trigger.target.size() > 2) fail("MySQL trigger targets allow only a database qualifier");
+  trigger.targetOrigin = {trigger.target.front().range.begin, trigger.target.back().range.end};
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"FOR EACH ROW"};
+  expect("FOR");
+  expect("EACH");
+  expect("ROW");
+  trigger.explicitRow = true;
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"FOLLOWS", "PRECEDES", "BEGIN"};
+  if (eat("FOLLOWS")) trigger.order = TriggerOrder::Follows;
+  else if (eat("PRECEDES")) trigger.order = TriggerOrder::Precedes;
+  if (trigger.order != TriggerOrder::None) trigger.relativeTrigger = namePart();
+  return trigger;
+}
 Statement MySQLParser::triggerStatement() {
   Statement result;
   result.kind=StatementKind::Trigger;
-  auto trigger=std::make_shared<TriggerSyntax>();
-  trigger->drop=eat("DROP");
-  if(!trigger->drop) {
+  const bool drop = eat("DROP");
+  std::optional<TriggerDefiner> definer;
+  if (!drop) {
     expect("CREATE");
-    if (eat("DEFINER")) trigger->definer = storedObjectDefiner();
+    if (eat("DEFINER")) definer = storedObjectDefiner();
   }
-  expect("TRIGGER");
-  if(eat("IF")) {
-    if(!trigger->drop)expect("NOT");
-    expect("EXISTS");
-    trigger->ifGuard=true;
-  }
-  trigger->name=qualifiedName();
-  if(trigger->name.size()>2)fail("MySQL trigger names allow only a database qualifier");
-  if(!trigger->drop) {
-    if(eat("BEFORE"))trigger->timing=TriggerTiming::Before;
-    else {expect("AFTER");trigger->timing=TriggerTiming::After;}
-    if(eat("INSERT"))trigger->event=TriggerEvent::Insert;
-    else if(eat("UPDATE"))trigger->event=TriggerEvent::Update;
-    else {expect("DELETE");trigger->event=TriggerEvent::Delete;}
-    expect("ON");
-    trigger->target=referencedName(NameCompletionKind::Table);
-    if(trigger->target.size()>2)fail("MySQL trigger targets allow only a database qualifier");
-    trigger->targetOrigin={trigger->target.front().range.begin,trigger->target.back().range.end};
-    expect("FOR");expect("EACH");expect("ROW");
-    trigger->explicitRow=true;
-    if(eat("FOLLOWS"))trigger->order=TriggerOrder::Follows;
-    else if(eat("PRECEDES"))trigger->order=TriggerOrder::Precedes;
-    if(trigger->order!=TriggerOrder::None)trigger->relativeTrigger=namePart();
+  auto trigger = std::make_shared<TriggerSyntax>(mySqlTriggerHeader(drop));
+  trigger->definer = std::move(definer);
+  if (!drop) {
     trigger->compound=eat("BEGIN");
     do {
       if(trigger->body.size()>=context_.options.limits.statements)

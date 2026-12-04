@@ -205,12 +205,20 @@ void Parser::setTypeTokenStream(const std::vector<Token> &tokens) {
   tokens_.clear();for(const auto &token:tokens)if(token.kind!=TokenKind::Comment)tokens_.push_back(token);
   cursor_=0;
 }
-BasicTypeSpec<QualifiedName> Parser::parseTypeAt(std::size_t byteOffset) {
+void Parser::seek(std::size_t byteOffset) {
   checkStop(context_);
   cursor_=std::size_t(std::lower_bound(tokens_.begin(),tokens_.end(),byteOffset,
     [](const Token &token,std::size_t offset){return token.range.begin<offset;})-tokens_.begin());
   if(cursor_>=tokens_.size())cursor_=tokens_.size()-1;
+}
+BasicTypeSpec<QualifiedName> Parser::parseTypeAt(std::size_t byteOffset) {
+  seek(byteOffset);
   return typeSpec();
+}
+std::pair<TriggerSyntax, std::size_t> Parser::parseMySqlTriggerHeaderAt(std::size_t byteOffset) {
+  seek(byteOffset);
+  auto trigger = mySqlTriggerHeader(false);
+  return {std::move(trigger), current().range.begin};
 }
 const Token &Parser::current() const { return tokens_.at(cursor_); }
 const Token &Parser::previous() const {

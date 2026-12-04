@@ -300,6 +300,13 @@ class RoutineEmitter {
     }
     if (ast().mysqlEvent && (target != ast().dialect || !options.qualifiers.empty()))
       fail(ast().origin, "scheduled events require an explicit target scheduling and schema policy");
+    if (const auto &trigger = ast().mySqlTrigger) {
+      if (target != Dialect::MySQL || targetProfile().extension != SqlExtension::None || !options.qualifiers.empty())
+        fail(trigger->header.targetOrigin, "MySQL triggers require the source row, ordering, and schema semantics");
+      if (trigger->header.ifGuard && !options.targetLanguage.value_or(options.language).mySqlAtLeast(8, 0, 29))
+        fail(ast().origin, "target CREATE TRIGGER IF NOT EXISTS requires MySQL 8.0.29",
+             DiagnosticCode::UnsupportedVersion);
+    }
     if (target == Dialect::TiDB)
       fail(ast().origin, "TiDB does not support stored procedures or stored functions");
     if (target == Dialect::SQLite)
@@ -2071,20 +2078,33 @@ class RoutineEmitter {
     line(tag + ";");
   }
 
+  std::string mySqlDefiner() const {
+    if (!ast().definer) return {};
+    const auto &owner = *ast().definer;
+    if (owner.currentUser) return "DEFINER = CURRENT_USER ";
+    auto clause = "DEFINER = " + quote(owner.user);
+    if (!owner.host.empty()) clause += "@" + quote(owner.host);
+    return clause + " ";
+  }
+  void mySqlTrigger() {
+    const auto &trigger = ast().mySqlTrigger->header;
+    auto header = "CREATE " + mySqlDefiner() + "TRIGGER ";
+    if (trigger.ifGuard) header += "IF NOT EXISTS ";
+    header += qualified(trigger.name) + " " + triggerTimingName(trigger.timing) + " " +
+        triggerEventName(trigger.event) + " ON " + qualified(trigger.target) + " FOR EACH ROW";
+    if (trigger.relativeTrigger)
+      header += (trigger.order == TriggerOrder::Follows ? " FOLLOWS " : " PRECEDES ") +
+          quote(*trigger.relativeTrigger);
+    line(header);
+    if (trigger.compound) block(ast().body, true);
+    else children(ast().nodes.at(ast().body).children);
+  }
   void mysqlEvent() {
     const auto &event = *ast().mysqlEvent;
     auto header = std::string(ast().action == RoutineDefinitionAction::Alter ? "ALTER "
         : ast().action == RoutineDefinitionAction::CreateOrReplace ? "CREATE OR REPLACE " : "CREATE ");
     if (event.currentRole) header += "DEFINER = CURRENT_ROLE ";
-    if (ast().definer) {
-      const auto &owner = *ast().definer;
-      if (owner.currentUser) header += "DEFINER = CURRENT_USER ";
-      else {
-        header += "DEFINER = " + quote(owner.user);
-        if (!owner.host.empty()) header += "@" + quote(owner.host);
-        header += ' ';
-      }
-    }
+    header += mySqlDefiner();
     header += "EVENT ";
     if (ast().ifNotExists) header += "IF NOT EXISTS ";
     header += qualified(ast().name);
@@ -2174,6 +2194,11 @@ public:
       }
       if (ast().mysqlEvent) {
         mysqlEvent();
+        result.sql = std::move(output);
+        return result;
+      }
+      if (ast().mySqlTrigger) {
+        mySqlTrigger();
         result.sql = std::move(output);
         return result;
       }

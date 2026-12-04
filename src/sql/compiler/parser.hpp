@@ -290,6 +290,7 @@ public:
   void setNameCompletionProbe(NameCompletionProbe *probe) { nameCompletionProbe_ = probe; }
   const std::vector<Diagnostic> &analysisDiagnostics() const { return analysisDiagnostics_; }
   BasicTypeSpec<QualifiedName> parseTypeAt(std::size_t byteOffset);
+  std::pair<TriggerSyntax, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset);
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameterDeclarations();
   // Procedural dollar-quoted bodies supply a separately lexed stream whose
   // ranges still refer to this compilation source. Only used for type parsing.
@@ -310,6 +311,8 @@ protected:
   std::size_t projectionExpressionDepth_ = 0;
   std::size_t postgresSubstringInputDepth_ = 0;
   const Token &current() const;
+  void seek(std::size_t byteOffset);
+  TriggerSyntax mySqlTriggerHeader(bool drop);
   const Token &previous() const;
   bool at(std::string_view spelling, std::size_t ahead = 0) const;
   std::size_t keywordPhraseLength(std::string_view words) const;

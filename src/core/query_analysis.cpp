@@ -113,11 +113,14 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
           scriptDialect(profile.driver));
       const bool mysqlTrigger=span.compound && isMySqlFamily(profile.driver) &&
           sql::isCreateTrigger(original,sql::Dialect::MySQL);
+      const bool nativeMySqlTrigger = mysqlTrigger && dialect == sql::compiler::Dialect::MySQL &&
+          options.extension == sql::compiler::SqlExtension::None;
       const bool postgresTrigger = span.compound && dialect == sql::compiler::Dialect::PostgreSQL &&
           sql::isCreateTrigger(original, sql::Dialect::PostgreSQL);
       const bool oraclePackage=span.compound && usesOracleSql(profile.driver) &&
           sql::isPackageSpecification(original,sql::Dialect::Oracle);
-      if (span.compound && profile.driver != DatabaseKind::SQLite && !mysqlTrigger && !postgresTrigger && !oraclePackage) {
+      if (span.compound && profile.driver != DatabaseKind::SQLite &&
+          (!mysqlTrigger || nativeMySqlTrigger) && !postgresTrigger && !oraclePackage) {
         auto routine = sql::compiler::compileRoutine(
             dialect, std::string(original), options,
             declarations.get(),
@@ -128,6 +131,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
         item.kind = routine.ast.oraclePackageBody ? "PACKAGE BODY"
                   : routine.ast.anonymousBlock ? (routine.ast.firebirdModule ? "EXECUTE BLOCK"
                       : routine.ast.dialect == sql::compiler::Dialect::PostgreSQL ? "DO" : "PL/SQL BLOCK")
+                  : routine.ast.mySqlTrigger ? "TRIGGER"
                   : routine.ast.function ? "FUNCTION" : "PROCEDURE";
         if (routine.ok()) {
           if (auto error = declarations->observe(routine))

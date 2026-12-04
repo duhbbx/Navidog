@@ -3568,6 +3568,10 @@ constexpr bool tiDbHistoricalRead(TiDbReadContext state) {
 }
 class LocalBindingScope;
 enum class DamengTriggerContext { None, Body, Condition };
+struct MySqlTriggerRows {
+  std::uint32_t oldSymbol = 0, newSymbol = 0;
+  std::shared_ptr<const TableDefinition> definition;
+};
 struct NameResolutionContext {
   struct LocalTable {
     std::shared_ptr<const TableDefinition> definition;
@@ -3611,6 +3615,7 @@ struct NameResolutionContext {
   bool firebirdPsql = false;
   bool firebirdDmlTrigger = false;
   DamengTriggerContext damengTrigger = DamengTriggerContext::None;
+  std::shared_ptr<const MySqlTriggerRows> mySqlTriggerRows;
   std::shared_ptr<const std::vector<std::vector<std::string>>> trinoRoutinePath = {};
   // A null pointer means the session setting is unknown.
   std::shared_ptr<const BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert = {};

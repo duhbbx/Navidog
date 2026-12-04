@@ -176,6 +176,9 @@ inline bool routineSymbolWritable(DialectProfile profile, const ProceduralSymbol
             (profile.extension != SqlExtension::Dameng && symbol.kind == SymbolKind::Parameter &&
              symbol.mode == ParameterMode::In)));
 }
+inline bool isMySqlTriggerRow(const RoutineAst &ast, ProceduralSymbolId id) {
+  return ast.mySqlTrigger && id && (id == ast.mySqlTrigger->oldRow || id == ast.mySqlTrigger->newRow);
+}
 inline bool routineSymbolVisible(const ProceduralSymbol &symbol, std::size_t position) {
   return symbol.kind != SymbolKind::Variable || symbol.origin.end <= position;
 }
@@ -231,8 +234,8 @@ struct RoutineCompletionSite {
   bool statement = false;
   bool oracleProcedureName = false;
   bool oracleScalarInitializer = false;
-  SourceRange oracleOpenExpression;
-  std::size_t oracleMissingParentheses = 0;
+  SourceRange openExpression;
+  std::size_t missingParentheses = 0;
   bool oraclePackageName = false;
   bool returnQueryStart = false;
   bool queryForStart = false;

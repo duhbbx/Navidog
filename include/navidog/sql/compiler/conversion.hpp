@@ -438,6 +438,10 @@ struct MySqlEvent {
   std::vector<std::string> renameTo;
   bool compoundBody = false, currentRole = false;
 };
+struct MySqlRoutineTrigger {
+  ModelTrigger header;
+  ProceduralSymbolId oldRow = 0, newRow = 0;
+};
 enum class FirebirdDatabaseEvent { Connect, Disconnect, TransactionStart, TransactionCommit, TransactionRollback };
 const char *firebirdDatabaseEventName(FirebirdDatabaseEvent);
 struct FirebirdTrigger {
@@ -508,6 +512,7 @@ struct RoutineAst {
   std::optional<OraclePackageBody> oraclePackageBody;
   std::optional<OracleSqlMacro> oracleSqlMacro;
   std::optional<MySqlEvent> mysqlEvent;
+  std::optional<MySqlRoutineTrigger> mySqlTrigger;
   std::optional<FirebirdPsqlModule> firebirdModule;
   std::optional<DamengTrigger> damengTrigger;
   std::vector<ProceduralScope> scopes; // ID 0 reserved.
