@@ -7126,6 +7126,44 @@ a
         toggle->click();
         QTRY_COMPARE(split->sizes().front(), 410);
 
+        auto* refresh = restored.findChild<QToolButton*>("refreshDatabaseSearchNamespaces");
+        auto* conditions = criteria->findChild<QFrame*>("connectionSection");
+        QVERIFY(refresh && conditions);
+        QTRY_VERIFY(refresh->isEnabled());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        const auto conditionsGeometry = conditions->geometry();
+        const auto viewportSize = criteria->viewport()->size();
+        QSignalSpy databaseReset(database->model(), &QAbstractItemModel::modelReset);
+        QSignalSpy schemaReset(schema->model(), &QAbstractItemModel::modelReset);
+        schema->lineEdit()->setSelection(1, 3);
+        refresh->click();
+        QVERIFY(!refresh->isEnabled());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QCOMPARE(conditions->geometry(), conditionsGeometry);
+        QCOMPARE(criteria->viewport()->size(), viewportSize);
+        QTRY_VERIFY(refresh->isEnabled());
+        QCOMPARE(databaseReset.count(), 0);
+        QCOMPARE(schemaReset.count(), 0);
+        QCOMPARE(schema->lineEdit()->selectedText(), QString("ubl"));
+
+        auto fixture = profile;
+        fixture.database = "navidog_search_restore";
+        const auto newSchema = QString("refresh_%1").arg(QUuid::createUuid().toString(QUuid::Id128));
+        auto db = navidog::connectDatabase(fixture);
+        const auto created = db->execute("CREATE SCHEMA " + newSchema, {}, navidog::cancellation());
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        refresh->click();
+        QTRY_VERIFY(refresh->isEnabled());
+        QVERIFY(schema->findText(newSchema) >= 0);
+        QCOMPARE(databaseReset.count(), 0);
+        QCOMPARE(schemaReset.count(), 1);
+        QCOMPARE(database->currentText(), QString("navidog_search_restore"));
+        QCOMPARE(schema->currentText(), QString("public"));
+        QCOMPARE(schema->lineEdit()->selectedText(), QString("ubl"));
+        QCOMPARE(conditions->geometry(), conditionsGeometry);
+        QCOMPARE(criteria->viewport()->size(), viewportSize);
+        QCOMPARE(split->sizes().front(), 410);
+
         database->setCurrentIndex(database->findText("postgres"));
         QVERIFY(QMetaObject::invokeMethod(database, "activated", Q_ARG(int, database->currentIndex())));
         QTRY_VERIFY_WITH_TIMEOUT(schema->findText("public") >= 0, 8000);
