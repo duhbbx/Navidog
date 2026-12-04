@@ -10,7 +10,7 @@ void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
     if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::PolarDbX)
         return sql::Dialect::MySQL;
-    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase)
+    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
         return sql::Dialect::PostgreSQL;
     if (kind == DatabaseKind::Firebird)
         return sql::Dialect::Firebird;
@@ -29,7 +29,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
 inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind) {
     if (kind == DatabaseKind::PolarDbX)
         return sql::compiler::parseDialectProfile("mysql");
-    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase)
+    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
         return sql::compiler::parseDialectProfile("postgresql");
     return sql::compiler::parseDialectProfile(databaseKindKey(kind).toStdString());
 }

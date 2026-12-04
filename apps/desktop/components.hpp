@@ -101,7 +101,7 @@ inline QIcon databaseIcon(navidog::DatabaseKind kind){
     switch (kind) {
     case K::CustomJdbc: artwork = "jdbcx"; break;
     case K::CustomMySql: artwork = "mysql"; break;
-    case K::CustomPostgres: artwork = "postgres"; break;
+    case K::IvorySql: case K::CustomPostgres: artwork = "postgres"; break;
     case K::Doltgres: artwork = "dolt"; break;
     case K::PolarDbX: artwork = "polardb"; break;
     case K::H2Legacy: artwork = "h2"; break;

@@ -14,6 +14,7 @@ const QVector<ManualJdbcProfile> presets{
     {K::CustomJdbc,"custom-jdbc","自定义 JDBC","","jdbc:<protocol>:<connection>",0},
     {K::JdbcX,"jdbcx","JDBCX","","jdbc:<protocol>:<connection>",0},
     {K::H2Legacy,"h2-legacy","H2 2.1 Legacy","org.h2.Driver","jdbc:h2:tcp://host:9092/database;IFEXISTS=TRUE",9092},
+    {K::MogDb,"mogdb","云和恩墨 MogDB","org.opengauss.Driver","jdbc:opengauss://host:5432/database",5432},
     {K::Informix,"informix","IBM Informix","com.informix.jdbc.IfxDriver",
      "jdbc:informix-sqli://host:9088/database:INFORMIXSERVER=instance",9088},
     {K::DatabricksSql,"databricks-sql","Databricks SQL","com.databricks.client.jdbc.Driver",

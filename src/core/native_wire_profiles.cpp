@@ -16,6 +16,7 @@ const QVector<NativeWireProfile> profiles{
     {K::CustomPostgres,K::PostgreSQL,"custom-postgres","自定义 PostgreSQL",5432,"postgres","postgres"},
     {K::Doltgres,K::PostgreSQL,"doltgres","DoltgreSQL",5432,"postgres","postgres"},
     {K::Cloudberry,K::PostgreSQL,"cloudberry","Apache Cloudberry",5432,"postgres","postgres"},
+    {K::IvorySql,K::PostgreSQL,"ivorysql","IvorySQL",1521,"ivorysql","ivorysql"},
     {K::OpenTenBase,K::PostgreSQL,"opentenbase","OpenTenBase",11000,"opentenbase","postgres"},
     {K::GBase8c,K::PostgreSQL,"gbase8c","南大通用 GBase 8c",5432,"gbase","postgres"},
     {K::KwDb,K::PostgreSQL,"kwdb","KWDB",26257,"root","defaultdb"},

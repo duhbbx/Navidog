@@ -18,8 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s", "uxdb", "yashandb", "xugudb", "oscar", "opentenbase", "db2"], default=["mariadb", "firebird", "opengauss", "oracle"])
+    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s", "uxdb", "yashandb", "xugudb", "oscar", "opentenbase", "db2", "ivorysql", "mogdb"], default=["mariadb", "firebird", "opengauss", "oracle"])
     parser.add_argument("--opentenbase-image", default="navidog-package-owned-opentenbase:source", help="Image built with scripts/fixtures/opentenbase-packages.Dockerfile")
+    parser.add_argument("--ivorysql-image", default="ivorysql/ivorysql:5.6-trixie")
+    parser.add_argument("--mogdb-jar", type=Path, help="MogDB or compatible openGauss JDBC driver")
     parser.add_argument("--dameng-jar", type=Path)
     parser.add_argument("--db2-jar", type=Path, help="Official Db2 JCC driver from the vendor distribution")
     parser.add_argument("--gbase8s-jar", type=Path)
@@ -62,6 +64,8 @@ def main():
             "oscar": ("shentongdata/shentongdb:7.0.8", 2003),
             "opentenbase": (args.opentenbase_image, 5432),
             "db2": ("icr.io/db2_community/db2:11.5.9.0", 50000),
+            "ivorysql": (args.ivorysql_image, 1521),
+            "mogdb": ("swr.cn-north-4.myhuaweicloud.com/mogdb/mogdb:5.0.0", 5432),
         }[engine]
         env = dict(os.environ, NAVIDOG_PACKAGE_TEST_OWNED="1", NAVIDOG_PACKAGE_TEST_KIND="firebird" if engine == "firebird3" else engine,
                    NAVIDOG_PACKAGE_TEST_PASSWORD=password)
@@ -71,6 +75,15 @@ def main():
             startup = 'IFS= read -r DB2INST1_PASSWORD; export DB2INST1_PASSWORD LICENSE=accept DB2_COMPATIBILITY_VECTOR=ORA DBNAME= ARCHIVE_LOGS=false AUTOCONFIG=false; exec /var/db2_setup/lib/setup_db2_instance.sh'
             env.update(NAVIDOG_PACKAGE_TEST_USER="db2inst1", NAVIDOG_PACKAGE_TEST_DATABASE="NDGORA",
                        NAVIDOG_PACKAGE_TEST_JAR=str(args.db2_jar.resolve()), NAVIDOG_PACKAGE_TEST_CLASS="com.ibm.db2.jcc.DB2Driver")
+        elif engine == "ivorysql":
+            startup = 'IFS= read -r IVORYSQL_PASSWORD; export IVORYSQL_PASSWORD POSTGRES_INITDB_ARGS="--encoding=UTF8 --locale=C.UTF-8"; exec docker-entrypoint.sh postgres'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="ivorysql", NAVIDOG_PACKAGE_TEST_DATABASE="ivorysql")
+        elif engine == "mogdb":
+            if not args.mogdb_jar or not args.mogdb_jar.is_file():
+                parser.error("Pass --mogdb-jar with a MogDB or compatible openGauss driver")
+            startup = 'IFS= read -r GS_PASSWORD; export GS_PASSWORD; exec /usr/local/bin/entrypoint.sh mogdb -c max_process_memory=2GB -c shared_buffers=32MB -c cstore_buffers=16MB -c max_connections=40'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="mogdb", NAVIDOG_PACKAGE_TEST_DATABASE="navidog_packages",
+                       NAVIDOG_PACKAGE_TEST_JAR=str(args.mogdb_jar.resolve()), NAVIDOG_PACKAGE_TEST_CLASS="org.opengauss.Driver")
         elif engine == "opentenbase":
             startup = '''IFS= read -r navidog_fixture_password
 printf '%s\\n' "$navidog_fixture_password" | initdb -D /home/ndg/data --nodename=owned_pkg --nodetype=datanode -U ndg --auth-local=trust --auth-host=md5 --pwfile=/dev/stdin -E UTF8 --locale=C >/tmp/ndg-init.log 2>&1 || exit 1
@@ -136,6 +149,10 @@ exec postgres --datanode -D /home/ndg/data'''
         def service_sql(statement="SELECT 1", database=None):
             if engine == "opentenbase":
                 command = 'exec psql -X -U ndg -d ' + shlex.quote(database or "postgres") + ' -v ON_ERROR_STOP=1 -c ' + shlex.quote(statement)
+            elif engine == "ivorysql":
+                command = 'exec psql -U ivorysql -d ivorysql -p 1521 -tA -v ON_ERROR_STOP=1 -c ' + shlex.quote(statement)
+            elif engine == "mogdb":
+                command = 'exec gsql -d postgres -tA -v ON_ERROR_STOP=1 -c ' + shlex.quote(statement)
             elif engine == "mariadb":
                 command = 'IFS= read -r MYSQL_PWD; export MYSQL_PWD; exec mariadb -uroot -h127.0.0.1 --batch -e ' + shlex.quote(statement)
             elif engine.startswith("firebird"):
@@ -158,14 +175,14 @@ exec postgres --datanode -D /home/ndg/data'''
                 statement = statement + ';\n'
             else:
                 command = 'IFS= read -r PGPASSWORD; export PGPASSWORD; exec gsql -h /tmp -X -v ON_ERROR_STOP=1 -d ' + shlex.quote(database or "postgres") + ' -c ' + shlex.quote(statement)
-            command_args = ["su", "-", "omm", "-c", command] if engine == "opengauss" else ["su", "-", "gbasedbt", "-c", command] if engine == "gbase8s" else ["/bin/bash", "-c", command]
+            command_args = ["su", "-", "omm", "-c", command] if engine in ("opengauss", "mogdb") else ["su", "-", "gbasedbt", "-c", command] if engine == "gbase8s" else ["/bin/bash", "-c", command]
             payload = statement if engine in ("oracle", "dameng", "gbase8s", "uxdb", "yashandb") else password + "\n" + (statement if engine.startswith("firebird") else "")
             return subprocess.run(["docker", "exec", "-i", name, *command_args], input=payload, text=True, capture_output=True, timeout=30)
 
         print(f"Provisioning disposable {engine} package fixture", flush=True)
         try:
             runtime_args = ["--user", "postgres", "--volume", str(args.uxdb_root.resolve()) + ":/opt/navidog-ux-runtime:ro"] if engine == "uxdb" else []
-            if engine in ("yashandb", "xugudb", "oscar", "db2"):
+            if engine in ("yashandb", "xugudb", "oscar", "db2", "ivorysql", "mogdb"):
                 runtime_args += ["--log-driver", "none"]
             if engine == "db2":
                 runtime_args += ["--platform=linux/amd64", "--cap-add=IPC_OWNER", "--cap-add=SYS_RESOURCE", "--shm-size=1g"]
@@ -181,6 +198,12 @@ exec postgres --datanode -D /home/ndg/data'''
             while time.monotonic() < deadline:
                 if server.poll() is not None:
                     raise RuntimeError("Owned fixture exited during startup")
+                if engine in ("ivorysql", "mogdb"):
+                    serverName = "postgres" if engine == "ivorysql" else "mogdb"
+                    running = docker("exec", name, "cat", "/proc/1/comm")
+                    if running.returncode or running.stdout.strip() != serverName:
+                        time.sleep(1)
+                        continue
                 if engine == "db2":
                     result=docker("exec", name, "test", "-f", "/database/config/.shared-data/setup_complete")
                     if result.returncode==0:
@@ -241,6 +264,11 @@ exec postgres --datanode -D /home/ndg/data'''
                 if created.returncode:
                     raise RuntimeError("Owned Db2 Oracle-compatible database setup failed: "+(created.stdout+created.stderr).replace(password,"[redacted]"))
                 env["NAVIDOG_PACKAGE_TEST_URL"]="jdbc:db2://127.0.0.1:"+env["NAVIDOG_PACKAGE_TEST_PORT"]+"/NDGORA"
+            if engine == "mogdb":
+                created = service_sql("CREATE DATABASE navidog_packages OWNER mogdb DBCOMPATIBILITY='A'")
+                if created.returncode:
+                    raise RuntimeError("Owned MogDB A-mode database setup failed: " + created.stderr)
+                env["NAVIDOG_PACKAGE_TEST_URL"] = "jdbc:opengauss://127.0.0.1:" + env["NAVIDOG_PACKAGE_TEST_PORT"] + "/navidog_packages?sslmode=disable"
             if engine == "opentenbase":
                 result=service_sql("CREATE DATABASE navidog_packages TEMPLATE template0_ora")
                 if result.returncode:

@@ -2380,7 +2380,8 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
     using navidog::DatabaseKind;
     const auto driver = profile.driver;
     const bool schemaAtRoot = navidog::usesSchemaAtConnection(driver) ||
-                              navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb;
+                              navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb ||
+                              driver == DatabaseKind::IvorySql;
     const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
     const bool hasSchema = schemaAtRoot || navidog::usesNativePostgres(driver) ||
                            navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer;
@@ -2464,7 +2465,8 @@ QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const navidog::Catalog
         if (node.kind == "database" || node.kind == "redisDatabase") {
             if (node.database == target.database)
                 return child;
-        } else if (target.expandable && target.kind != "tableGroup" && target.kind != "schema") {
+        } else if (target.expandable && target.kind != "tableGroup" &&
+                   target.kind != "schema" && target.kind != "package") {
             return child;
         } else if (node.name == target.name ||
                    (navidog::isRoutineObject(node.kind) && node.object == target.name)) {

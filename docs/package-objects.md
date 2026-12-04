@@ -33,6 +33,8 @@ Oracle 的现代 `WRAPPED` 定义可以完整读取、保存、编译和导出�
 | PolarDB for PostgreSQL Oracle 兼容模式 | `ALL_SOURCE` 按 `SCHEMA_NAME` 读取有序源码行；普通 PostgreSQL 模式隐藏包目录 | 保存定义时编译；单独删除包体需相应内核版本 |
 | GoldenDB Oracle 兼容租户 | `ALL_SOURCE` 按所选命名空间读取完整源码行；缺少兼容目录时隐藏入口 | 保存定义时编译 |
 | 星环 Inceptor / ArgoDB Oracle PL/SQL | `SYSTEM.PACKAGES_V` 的完整 `FULL_TEXT`、`PACKAGE_BODY`，按 `DATABASE_NAME` 定位 | 保存定义时编译；删除使用 `DROP PLSQL PACKAGE`，当前只提供整包删除 |
+| IvorySQL 5.6 Oracle 模式 | `PG_CATALOG.PG_PACKAGE`、`PG_PACKAGE_BODY`，保留包头属性和原始源码 | 保存时编译。支持单独删除包体 |
+| MogDB 5.0 A 兼容模式 | `PG_CATALOG.GS_PACKAGE`，保留权限模式并合并初始化源码 | 保存时编译。支持整包或单独包体删除 |
 | IBM Db2 LUW 11.5 Oracle 兼容模式 | `SYSIBMADM.ALL_SOURCE` 完整 CLOB；按 `SCHEMA` 定位并保留编译 Schema / PATH | 保存定义时编译；可单独删除包体 |
 | Firebird 3 / 5 | `RDB$PACKAGES`；保留支持版本中的 `SQL SECURITY` | 保存定义时编译 |
 | openGauss / GaussDB | `GS_PACKAGE`；合并声明与实例初始化块，并保留调用者权限 | 保存定义时编译 |
@@ -78,6 +80,10 @@ UXDB 使用兼容模式的包目录，并通过 JDBC 简单查询协议提交完
 
 Vastbase 的包头可能带有独立运行设置。优先读取完整原始语句以保留这些设置；完整语句不可读且目录记录了非空设置时，停止生成定义，避免在保存或导出时丢失设置。不会采用可能包含失败创建记录的 `DBE_PLDEVELOPER.gs_source` 代替当前有效对象。此次本地 Vastbase 镜像的试用许可已过期，未执行服务器生命周期验证，适配采用厂商目录、命令及源码格式回归测试。
 
+IvorySQL 使用 PostgreSQL 协议的 Oracle 模式端口，默认 `1521`。程序包编辑要求 UTF8 数据库和默认 `interchange` 标识符设置，连接验证时会检查会话模式及包目录。选择 PostgreSQL 模式端口时，连接树不显示包目录。包定义保留 `AUTHID`、Edition 属性、默认排序规则、`ACCESSIBLE BY` 和初始化源码。包体保存后，已经调用过旧实现的会话可能收到包状态失效提示，可在新会话中重新调用。参考 [IvorySQL 包语法](https://docs.ivorysql.org/en/ivorysql-doc/master/oracle_compatibility/package) 和 [双模式设计](https://docs.ivorysql.org/en/ivorysql-doc/v5.6/7.4)。
+
+MogDB 连接选择厂商 JDBC JAR 并填写 `jdbc:opengauss://host:5432/database`。程序包入口需要 `DBCOMPATIBILITY='A'`。包定义通过专用会话逐条提交，保存前核对实际数据库、源码和包目录属性。可删除整包，也可只删除包体并保留包头。参考 [MogDB 连接说明](https://docs.mogdb.io/en/mogdb/v5.0/5-connecting-to-a-database/)、[GS_PACKAGE](https://docs.mogdb.io/en/mogdb/v3.1/GS_PACKAGE/)、[删除包](https://docs.mogdb.io/en/mogdb/v5.0/DROP-PACKAGE/)及[事务说明](https://docs.mogdb.io/en/mogdb/v5.0/transaction-auto-commit/)。
+
 ## 删除、搜索和导出
 
 - 删除包头或包对象时，服务器同时删除包体及包内子程序。确认窗口会展示此影响及实际 SQL。
@@ -99,6 +105,8 @@ cmake --build build --target navidog-package-tests navidog-ui-tests
 ctest --test-dir build -R 'navidog-packages|navidog-ui' --output-on-failure
 python3 scripts/test-package-objects.py mariadb firebird firebird3 opengauss oracle \
   --opengauss-jar /path/to/official-opengauss-jdbc.jar
+python3 scripts/test-package-objects.py ivorysql
+python3 scripts/test-package-objects.py mogdb --mogdb-jar /path/to/mogdb-jdbc-og.jar
 python3 scripts/test-package-objects.py db2 --ui --db2-jar /path/to/db2jcc4.jar
 python3 scripts/test-package-objects.py dameng --dameng-jar /path/to/DmJdbcDriver18.jar
 python3 scripts/test-package-objects.py gbase8s --gbase8s-jar /path/to/gbasedbtjdbc.jar
@@ -126,7 +134,7 @@ UXDB 验证使用厂商公开的 2.1.2.5B ARM64 软件包，在临时容器中�
 
 神通验证使用 `shentongdata/shentongdb:7.0.8` ARM64 镜像及随附的 4.1.84 JDBC8 驱动，沿用镜像正常初始化的试用许可。脚本要求通过 `NAVIDOG_PACKAGE_OSCAR_BOOTSTRAP_PASSWORD` 环境变量提供厂商初始口令，仅对新建容器连接并立即轮换；不会读取既有数据库或连接配置。覆盖引用包名、中文长源码、权限模式切换、并发保护、编译错误修复、搜索与脚本回放。
 
-已在 12 类数据库的本地临时实例完成生命周期验证：Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 / 5、OpenTenBase 5.21、Db2 11.5.9、UXDB 2.1.2.5B、崖山 23.4.7.100、虚谷上述镜像、神通 7.0.8 和 GBase 8s V8.8 3.6.3_3x2_1 ARM64 / 3.6.3_3x4_2 x86_64，覆盖调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证中文文本与排序规则，GBase 8s 使用 3.6.2_2 JDBC 驱动验证源码跨片段的中文及空格，并覆盖包头替换后的包体恢复。OceanBase Oracle、GaussDB、KingbaseES、瀚高、Vastbase、GBase 8c、SUNDB、PolarDB Oracle 兼容版、GoldenDB Oracle 租户、Inceptor 和 ArgoDB 共 11 类适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。瀚高和 Vastbase 的搜索当前补充包目录，其余对象的完整元数据收集仍有提示。
+已在 14 类数据库的本地临时实例完成生命周期验证：IvorySQL 5.6、MogDB 5.0.0、Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 / 5、OpenTenBase 5.21、Db2 11.5.9、UXDB 2.1.2.5B、崖山 23.4.7.100、虚谷上述镜像、神通 7.0.8 和 GBase 8s V8.8 3.6.3_3x2_1 ARM64 / 3.6.3_3x4_2 x86_64，覆盖调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证中文文本与排序规则，GBase 8s 使用 3.6.2_2 JDBC 驱动验证源码跨片段的中文及空格，并覆盖包头替换后的包体恢复。OceanBase Oracle、GaussDB、KingbaseES、瀚高、Vastbase、GBase 8c、SUNDB、PolarDB Oracle 兼容版、GoldenDB Oracle 租户、Inceptor 和 ArgoDB 共 11 类适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。瀚高和 Vastbase 的搜索当前补充包目录，其余对象的完整元数据收集仍有提示。
 
 Vastbase 厂商参考：[包目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/464754e597774067a7e779ae6b451259)、[原始源码目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/db497a798a6f4773a8b4994460c438a3)、[创建包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/a56185989b9845f383b57f8525a31a6d)、[编译包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/7c7a47b2ab334d038f6e7ed6df26abc2)。
 

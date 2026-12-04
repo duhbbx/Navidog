@@ -427,6 +427,14 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             }
             if(d.creationContext.contains("packageSecurityDefiner"))add(props,"权限模式",d.creationContext["packageSecurityDefiner"].toBool()?"AUTHID DEFINER":"AUTHID CURRENT_USER");
             if(profile.driver==K::Db2){add(props,"编译 Schema",d.creationContext["db2Qualifier"].toString());add(props,"编译 PATH",d.creationContext["db2Path"].toString());if(d.creationContext["readOnlyDefinition"].toBool())details.warning=d.creationContext["readOnlyReason"].toString();}
+            if (profile.driver == K::IvorySql) {
+                const auto context = d.creationContext;
+                add(props, "Edition", d.sql.startsWith("CREATE OR REPLACE EDITIONABLE ") ? "EDITIONABLE" : "NONEDITIONABLE");
+                if (!context.value("accesssource").toString().isEmpty())
+                    add(props, "访问限制", "ACCESSIBLE BY");
+                if (context.value("readOnlyDefinition").toBool())
+                    details.warning = context.value("readOnlyReason").toString();
+            }
             add(props,"拥有者",d.creationContext["packageSourceOwner"].toString());
             if(profile.driver==K::Inceptor || profile.driver==K::ArgoDb){add(props,"拥有者",d.creationContext["transwarp_owner_name"].toString());add(props,"拥有者类型",d.creationContext["transwarp_owner_type"].toString());add(props,"创建时间",d.creationContext["transwarp_create_time"].toString());}
             add(props,"SQL 模式",d.sqlMode);
@@ -580,6 +588,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         const auto sql = catalogObjectChangeSql(profile, node, change, newName);
         if (cancel->load()) { result.cancelled = true; return result; }
         auto db = connectDatabase(profile);
+        if (isPackageObject(node.kind) && (profile.driver==K::IvorySql || profile.driver==K::MogDb))
+            verifyPackageWriteScope(*db,profile,node,cancel);
         if(isPackageObject(node.kind) && profile.driver==K::GBase8s){
             verifyPackageWriteScope(*db,profile,node,cancel);
             read(*db,"SET ENVIRONMENT SQLMODE 'ORACLE'",cancel);
@@ -683,7 +693,11 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
             transaction = true;
         }
         if (context.report) context.report({0,nodes.size(),TaskUnit::Items,"正在核对对象"});
-        for (const auto& node : nodes) verifyRoutineIdentity(*db, profile, node, context.cancel);
+        for (const auto& node : nodes) {
+            if (isPackageObject(node.kind) && (driver==K::IvorySql || driver==K::MogDb))
+                verifyPackageWriteScope(*db,profile,node,context.cancel);
+            verifyRoutineIdentity(*db,profile,node,context.cancel);
+        }
         if (usesNativePostgres(driver)) {
             read(*db, commands.front(), context.cancel);
             result.removed = nodes;

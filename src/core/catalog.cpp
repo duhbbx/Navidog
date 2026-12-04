@@ -1486,6 +1486,10 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if(packageFolder && p.driver==DatabaseKind::PolarDbPostgres) {
     const auto available=db.execute("SELECT CASE WHEN to_regclass('all_source') IS NOT NULL THEN 1 ELSE 0 END",{1,8192,1024},cancel);
     packageFolder=available.error.isEmpty() && !available.cancelled && available.rows.size()==1 && available.rows[0].value(0).toInt()==1;
+  } else if(packageFolder && p.driver==DatabaseKind::IvorySql) {
+    packageFolder=ivorySqlPackageMode(db,cancel);
+  } else if(packageFolder && p.driver==DatabaseKind::MogDb) {
+    packageFolder=mogDbPackageMode(db,cancel);
   } else if(packageFolder && p.driver==DatabaseKind::GoldenDb) {
     try {
       const auto available=db.execute("SELECT owner FROM all_source WHERE 1=0",{1,8192,1024},cancel);
@@ -1510,7 +1514,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   // Protocol presets formerly exposed only service information. Add namespaces
   // for sequence browsing without pretending every preset supports PG tables.
   if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && n.kind == "connection" &&
-      (supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure"))) {
+      (supportsPackages(p.driver) || supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure"))) {
     const auto protocol=nativeWireProfile(p.driver)->protocol;
     const bool mysql=protocol==DatabaseKind::MySQL;
     const auto rows=db.execute("SELECT schema_name FROM information_schema.schemata ORDER BY schema_name",{1000,1024*1024,8192},cancel);

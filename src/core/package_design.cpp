@@ -34,7 +34,7 @@ QString oracleScope(K k) {
 }
 bool gauss(K k) {
     return k == K::OpenGauss || k == K::GaussDb || k == K::Vastbase ||
-           k == K::GBase8c;
+           k == K::GBase8c || k == K::MogDb;
 }
 bool postgresPackages(K k) {
     return gauss(k) || k == K::Kingbase || k == K::UxDb || k == K::OpenTenBase;
@@ -50,7 +50,34 @@ QString postgresNamespaceTable(K k) {
            : k == K::UxDb   ? "ux_catalog.ux_namespace"
                             : "pg_catalog.pg_namespace";
 }
-bool postgres(K k) { return usesPostgresCompatibleSql(k) || gauss(k); }
+bool postgres(K k) {
+    return usesPostgresCompatibleSql(k) || gauss(k) || k == K::IvorySql;
+}
+QString ivoryIdentifierCase(QString name, bool quoted) {
+    bool upper = false, lower = false;
+    for (const auto c : name) {
+        upper |= c >= 'A' && c <= 'Z';
+        lower |= c >= 'a' && c <= 'z';
+    }
+    if (quoted && upper && lower)
+        return name;
+    const bool toUpper = quoted && !upper;
+    for (int i = 0; i < name.size(); ++i) {
+        const auto c = name.at(i).unicode();
+        if (toUpper && c >= 'a' && c <= 'z')
+            name[i] = QChar(ushort(c - ('a' - 'A')));
+        else if (!toUpper && c >= 'A' && c <= 'Z')
+            name[i] = QChar(ushort(c + ('a' - 'A')));
+    }
+    return name;
+}
+QString packageIdentifier(const QString &name, K kind) {
+    // IvorySQL's default Oracle parser swaps uniformly cased quoted names.
+    // The conversion is its own inverse, so encode stable catalog names here.
+    return quoteIdentifier(kind == K::IvorySql ? ivoryIdentifierCase(name, true)
+                                                 : name,
+                           transwarp(kind) ? K::MariaDB : kind);
+}
 QString lit(QString s, K k) {
     if (transwarp(k)) {
         s.replace("\\", "\\\\");
@@ -80,10 +107,9 @@ QString qualified(const ConnectionProfile &p, const CatalogNode &n) {
     if (p.driver == K::Firebird || p.driver == K::GBase8s)
         return quoteIdentifier(n.object, p.driver);
     const auto schema = scope(p, n);
-    const auto quoteKind = transwarp(p.driver) ? K::MariaDB : p.driver;
     return (schema.isEmpty() ? QString{}
-                             : quoteIdentifier(schema, quoteKind) + ".") +
-           quoteIdentifier(n.object, quoteKind);
+                             : packageIdentifier(schema, p.driver) + ".") +
+           packageIdentifier(n.object, p.driver);
 }
 void identity(const ConnectionProfile &p, const CatalogNode &n) {
     if (!supportsPackages(p.driver) || !isPackageObject(n.kind))
@@ -98,6 +124,9 @@ void identity(const ConnectionProfile &p, const CatalogNode &n) {
         scope(p, n).contains(QChar(0)) ||
         (p.driver != K::Firebird && scope(p, n).isEmpty()))
         fail("请重新选择带有数据库 / Schema 的程序包");
+    if (p.driver == K::IvorySql && (n.object.toUtf8().size() > 63 ||
+                                    n.schema.toUtf8().size() > 63))
+        fail("IvorySQL 包名与 Schema 不能超过 63 UTF8 字节");
 }
 QueryResult read(Database &db, const QString &sql, const Cancellation &cancel,
                  QueryLimits limits = {50000, 8 * 1024 * 1024, 1024 * 1024},
@@ -144,7 +173,8 @@ QString value(const QueryResult &r, const QVector<QVariant> &row,
 sql::Dialect dialect(K k) {
     return k == K::MariaDB || transwarp(k) ? sql::Dialect::MySQL
            : k == K::Firebird              ? sql::Dialect::Firebird
-           : k == K::OpenTenBase           ? sql::Dialect::PostgreSQL
+           : k == K::OpenTenBase || k == K::IvorySql
+                                           ? sql::Dialect::PostgreSQL
                                            : sql::Dialect::Oracle;
 }
 struct Header {
@@ -171,10 +201,12 @@ QString identifierAt(const Header &h, int i, K kind) {
         const auto q = s.left(1);
         s = s.mid(1, s.size() - 2);
         s.replace(q + q, q);
-        return s;
+        return kind == K::IvorySql ? ivoryIdentifierCase(s, true) : s;
     }
     if (t.kind != sql::TokenKind::Word)
         fail("包名无效");
+    if (kind == K::IvorySql)
+        return ivoryIdentifierCase(s, false);
     return kind == K::MariaDB ? s
            : postgres(kind) || kind == K::GBase8s || transwarp(kind)
                ? s.toLower()
@@ -369,7 +401,7 @@ QString normalized(const QString &source, const ConnectionProfile &p,
                    ? raw(i).toUpper()
                    : QString{};
     };
-    if (p.driver == K::OpenTenBase) {
+    if (p.driver == K::OpenTenBase || p.driver == K::IvorySql) {
         for (int i = h.afterName; i + 1 < h.tokens.size(); ++i) {
             if (word(i) != "AS" && word(i) != "IS")
                 continue;
@@ -698,6 +730,91 @@ void openTenBasePackageSource(const QueryResult &r, const ConnectionProfile &p,
         " AS " + delimiter + "\n" + QString::fromUtf8(payload) + "\n" +
         delimiter + ";";
 }
+// IvorySQL stores ACCESSIBLE BY as a list of serialized AccessorItem nodes.
+// Decode only the catalog shape defined by the supported server implementation.
+QString ivoryAccessClause(const QString &serialized) {
+    if (serialized.isEmpty())
+        return {};
+    static const QRegularExpression entry(QStringLiteral(
+        R"ivy(\G\{ACCESSORITEM :unitname \(((?:"(?:\\[\s\S]|[^\\ (){}\t\n])*" ?){1,2})\) :unitkind ([0-5])\})ivy"));
+    static const QRegularExpression identifier(QStringLiteral(
+        R"ivy("((?:\\[\s\S]|[^\\ (){}\t\n])*)")ivy"));
+    static const QRegularExpression escaped(QStringLiteral(R"ivy(\\([\s\S]))ivy"));
+    const QStringList kinds{"FUNCTION ", "PROCEDURE ", "PACKAGE ",
+                            "TRIGGER ", "TYPE ", ""};
+    QStringList accessors;
+    if (serialized.startsWith('(') && serialized.endsWith(')')) {
+        int offset = 1;
+        while (offset < serialized.size() - 1) {
+            const auto match = entry.match(serialized, offset);
+            if (!match.hasMatch())
+                break;
+            QStringList names;
+            auto matches = identifier.globalMatch(match.captured(1));
+            while (matches.hasNext()) {
+                auto name = matches.next().captured(1);
+                name.replace(escaped, QStringLiteral("\\1"));
+                if (name.isEmpty())
+                    fail("IvorySQL 包访问白名单包含无效名称");
+                names << packageIdentifier(name, K::IvorySql);
+            }
+            accessors << kinds[match.captured(2).toInt()] + names.join('.');
+            offset = match.capturedEnd();
+            if (offset < serialized.size() && serialized.at(offset) == ' ')
+                ++offset;
+        }
+        if (!accessors.isEmpty() && offset == serialized.size() - 1)
+            return " ACCESSIBLE BY (" + accessors.join(", ") + ")";
+    }
+    fail("无法完整还原 IvorySQL 包访问白名单，请使用原始 SQL 管理包头");
+}
+void ivoryPackageSource(const QueryResult &r, const ConnectionProfile &p,
+                        SourceDefinition &d) {
+    if (r.rows.size() != 1)
+        fail("未能唯一定位 IvorySQL 程序包");
+    const auto &row = r.rows[0];
+    const auto source = value(r, row, "package_source");
+    if (source.trimmed().isEmpty() || source.contains(QChar(0)))
+        fail("包头 / 包体不存在或完整源码不可见");
+    for (const auto *field : {"package_oid", "owner_oid", "define_invok", "editable",
+                             "use_collation", "package_owner"}) {
+        const auto metadata = value(r, row, field);
+        if (metadata.isEmpty())
+            fail("IvorySQL 包目录缺少完整创建属性");
+        d.creationContext[field] = metadata;
+    }
+    for (const auto *field : {"accesssource", "pkgacl"})
+        d.creationContext[field] = value(r, row, field);
+    const auto definer = truth(value(r, row, "define_invok"));
+    const auto editionable = truth(value(r, row, "editable"));
+    const bool body = d.node.kind == "packageBody";
+    if (body)
+        d.creationContext["body_oid"] = value(r, row, "body_oid");
+    d.creationContext["packageSecurityDefiner"] = definer;
+    d.creationContext["packageSourceOwner"] = value(r, row, "package_owner");
+    if (d.node.schema == "sys" || d.node.schema == "pg_catalog" ||
+        d.node.schema == "information_schema") {
+        d.creationContext["readOnlyDefinition"] = true;
+        d.creationContext["readOnlyReason"] = "IvorySQL 系统程序包仅支持查看定义";
+    }
+    QString delimiter;
+    for (const auto *candidate : {"$navidog$", "$ndg_package$", "$ndg_package_source$"}) {
+        if (source.contains(candidate))
+            continue;
+        delimiter = candidate;
+        break;
+    }
+    if (delimiter.isEmpty())
+        fail("无法为 IvorySQL 程序包选择源码引用符");
+    auto attributes = body ? QString{} : QString(definer ? " AUTHID DEFINER" : " AUTHID CURRENT_USER");
+    if (!body && truth(value(r, row, "use_collation")))
+        attributes += " DEFAULT COLLATION USING_NLS_COMP";
+    if (!body)
+        attributes += ivoryAccessClause(value(r, row, "accesssource"));
+    d.sql = "CREATE OR REPLACE " + QString(editionable ? "EDITIONABLE " : "NONEDITIONABLE ") +
+            packageKeyword(d.node.kind) + " " + qualified(p, d.node) + attributes +
+            " AS " + delimiter + source + delimiter + ";";
+}
 QString uxAccessor(Database &db, const ConnectionProfile &p,
                    const QString &entry, const Cancellation &cancel) {
     static const QHash<QChar, QString> types{{'f', "FUNCTION"},
@@ -947,7 +1064,8 @@ bool supportsPackageBodyDrop(K k) {
 bool supportsPackages(K k) {
     return oracle(k) || k == K::MariaDB || k == K::Firebird || gauss(k) ||
            k == K::Kingbase || k == K::XuguDb || k == K::GBase8s ||
-           k == K::UxDb || k == K::OpenTenBase || transwarp(k);
+           k == K::UxDb || k == K::OpenTenBase || k == K::IvorySql ||
+           transwarp(k);
 }
 bool packageFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
     if (transwarp(p.driver))
@@ -962,11 +1080,18 @@ void verifyPackageWriteScope(Database &db, const ConnectionProfile &p,
                              const CatalogNode &n, const Cancellation &cancel) {
     identity(p, n);
     verifyOpenTenBaseMode(db, p, cancel);
+    if (p.driver == K::IvorySql && !ivorySqlPackageMode(db, cancel))
+        fail("IvorySQL 包管理需要 UTF8、Oracle 模式和默认标识符大小写互换设置");
+    if (p.driver == K::MogDb && !mogDbPackageMode(db, cancel))
+        fail("MogDB 包管理需要 Oracle 兼容模式数据库");
     if (p.driver == K::PolarDbPostgres || p.driver == K::GoldenDb)
         read(db, "SELECT owner FROM all_source WHERE 1=0", cancel,
              {1, 8192, 2048});
-    if (p.driver == K::XuguDb || p.driver == K::GBase8s)
+    if (p.driver == K::XuguDb || p.driver == K::GBase8s || p.driver == K::MogDb)
         verifyPackageDatabase(db, p.driver, n, cancel);
+    if (p.driver == K::IvorySql && (n.schema == "sys" || n.schema == "pg_catalog" ||
+                                    n.schema == "information_schema"))
+        fail("IvorySQL 系统程序包仅支持查看定义");
     if (p.driver == K::GBase8s) {
         const auto current =
             read(db, "SELECT USER FROM systables WHERE tabid=1", cancel,
@@ -1005,6 +1130,28 @@ QString packageTemplate(const ConnectionProfile &p, const CatalogNode &n) {
                ") AS\n    BEGIN\n        NULL;\n    END run;\n" + finish;
     return "CREATE PACKAGE " + name + " AS\n    PROCEDURE run(p_value IN " +
            type + ");\n" + finish;
+}
+bool ivorySqlPackageMode(Database &db, const Cancellation &cancel) {
+    const auto mode = read(db,
+        "SELECT current_setting('ivorysql.compatible_mode', true), "
+        "current_setting('ivorysql.enable_case_switch', true), "
+        "current_setting('ivorysql.identifier_case_switch', true), "
+        "current_setting('server_encoding'), "
+        "to_regclass('pg_catalog.pg_package_body') IS NOT NULL",
+        cancel, {1, 8192, 512});
+    if (mode.rows.size() != 1)
+        return false;
+    const auto &row = mode.rows[0];
+    return row.value(0).toString() == "oracle" && row.value(1).toString() == "on" &&
+           row.value(2).toString() == "interchange" && row.value(3).toString() == "UTF8" &&
+           truth(row.value(4).toString());
+}
+bool mogDbPackageMode(Database &db, const Cancellation &cancel) {
+    const auto mode = read(db, "SELECT version(),current_setting('sql_compatibility')",
+                           cancel, {1, 8192, 2048});
+    return mode.rows.size() == 1 &&
+           mode.rows[0].value(0).toString().contains("MogDB", Qt::CaseInsensitive) &&
+           mode.rows[0].value(1).toString().compare("A", Qt::CaseInsensitive) == 0;
 }
 QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
@@ -1048,6 +1195,16 @@ QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
                " AND name=" + lit(n.object, p.driver) +
                " AND type=" + lit(body ? "PACKAGEBODY" : "PACKAGE", p.driver) +
                " ORDER BY line";
+    if (p.driver == K::IvorySql)
+        return "SELECT p.oid AS package_oid,p.pkgowner AS owner_oid,"
+               "pg_catalog.pg_get_userbyid(p.pkgowner) AS package_owner,"
+               "p.define_invok,p.editable,p.use_collation,p.accesssource::text,"
+               "p.pkgacl::text,b.oid AS body_oid," +
+               QString(body ? "b.bodysrc" : "p.pkgsrc") + " AS package_source " +
+               "FROM pg_catalog.pg_package p JOIN pg_catalog.pg_namespace n "
+               "ON n.oid=p.pkgnamespace LEFT JOIN pg_catalog.pg_package_body b "
+               "ON b.pkgoid=p.oid WHERE n.nspname=" + lit(n.schema, p.driver) +
+               " AND p.pkgname=" + lit(n.object, p.driver);
     if (p.driver == K::OpenTenBase)
         return "SELECT "
                "p.oid,p.pkgowner,p.pkgsecdef,p.pkgeditionable,p."
@@ -1139,7 +1296,7 @@ QString rewritePackageTarget(const QString &sql, const ConnectionProfile &p,
             h.bytes.replace(h.tokens[closeBegin].begin,
                             h.tokens[last].end - h.tokens[closeBegin].begin,
                             (closeBegin == last
-                                 ? quoteIdentifier(n.object, p.driver)
+                                 ? packageIdentifier(n.object, p.driver)
                                  : qualified(p, n))
                                 .toUtf8());
     }
@@ -1165,7 +1322,11 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                                  const Cancellation &cancel) {
     CatalogResult out;
     verifyOpenTenBaseMode(db, p, cancel);
-    if ((p.driver == K::XuguDb || p.driver == K::GBase8s) &&
+    if (p.driver == K::IvorySql && !ivorySqlPackageMode(db, cancel))
+        fail("IvorySQL 包管理需要 UTF8、Oracle 模式和默认标识符大小写互换设置");
+    if (p.driver == K::MogDb && !mogDbPackageMode(db, cancel))
+        fail("MogDB 包管理需要 Oracle 兼容模式数据库");
+    if ((p.driver == K::XuguDb || p.driver == K::GBase8s || p.driver == K::MogDb) &&
         (n.kind == "packages" || isPackageObject(n.kind)))
         verifyPackageDatabase(db, p.driver, n, cancel);
     if (n.kind == "package") {
@@ -1212,6 +1373,12 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                   lit(n.schema, p.driver) +
                   " AND procname=" + lit(n.object, p.driver) +
                   " AND isproc='p' AND type=2";
+        else if (p.driver == K::IvorySql)
+            sql = "SELECT b.oid FROM pg_catalog.pg_package_body b "
+                  "JOIN pg_catalog.pg_package p ON p.oid=b.pkgoid "
+                  "JOIN pg_catalog.pg_namespace n ON n.oid=p.pkgnamespace "
+                  "WHERE n.nspname=" + lit(n.schema, p.driver) +
+                  " AND p.pkgname=" + lit(n.object, p.driver);
         else if (p.driver == K::Firebird)
             sql = "SELECT RDB$VALID_BODY_FLAG FROM RDB$PACKAGES WHERE "
                   "RDB$PACKAGE_NAME=" +
@@ -1280,6 +1447,10 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
               " AND object_type='PACKAGE' ORDER BY object_name";
     else if (p.driver == K::MariaDB)
         sql = "SHOW PACKAGE STATUS WHERE Db=" + lit(scope(p, n), p.driver);
+    else if (p.driver == K::IvorySql)
+        sql = "SELECT p.pkgname FROM pg_catalog.pg_package p "
+              "JOIN pg_catalog.pg_namespace n ON n.oid=p.pkgnamespace "
+              "WHERE n.nspname=" + lit(n.schema, p.driver) + " ORDER BY p.pkgname";
     else if (p.driver == K::Firebird)
         sql = "SELECT TRIM(TRAILING FROM RDB$PACKAGE_NAME),RDB$VALID_BODY_FLAG FROM "
               "RDB$PACKAGES WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY "
@@ -1320,7 +1491,11 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
                                        const Cancellation &cancel) {
     identity(p, n);
     verifyOpenTenBaseMode(db, p, cancel);
-    if (p.driver == K::XuguDb || p.driver == K::GBase8s)
+    if (p.driver == K::IvorySql && !ivorySqlPackageMode(db, cancel))
+        fail("IvorySQL 包管理需要 UTF8、Oracle 模式和默认标识符大小写互换设置");
+    if (p.driver == K::MogDb && !mogDbPackageMode(db, cancel))
+        fail("MogDB 包管理需要 Oracle 兼容模式数据库");
+    if (p.driver == K::XuguDb || p.driver == K::GBase8s || p.driver == K::MogDb)
         verifyPackageDatabase(db, p.driver, n, cancel);
     SourceDefinition d;
     d.node = n;
@@ -1347,6 +1522,8 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
                 value(r, r.rows[0], key);
         if (d.creationContext["transwarp_owner_name"].toString().isEmpty())
             fail("包拥有者信息不可读，请重新读取");
+    } else if (p.driver == K::IvorySql) {
+        ivoryPackageSource(r, p, d);
     } else if (p.driver == K::OpenTenBase) {
         openTenBasePackageSource(r, p, d);
     } else if (p.driver == K::Oscar) {
@@ -1528,6 +1705,12 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
             }
         }
         d.sql = postgresPackageSource(source, p, n);
+        if (p.driver == K::MogDb) {
+            for (const auto *field : {"oid", "pkgowner", "pkgsecdef", "pkgacl"})
+                d.creationContext[field] = value(r, r.rows[0], field);
+            d.creationContext["packageSecurityDefiner"] =
+                truth(value(r, r.rows[0], "pkgsecdef"));
+        }
         if (p.driver == K::UxDb)
             uxPackageContext(db, r, p, d, cancel);
     }
@@ -1693,7 +1876,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
             remove ? packageDropSql(p, n)
                    : preparePackageSql(source, p, n, before.exists);
         if (p.driver == K::Firebird || p.driver == K::Db2 ||
-            p.driver == K::PolarDbPostgres || postgresPackages(p.driver)) {
+            p.driver == K::PolarDbPostgres || p.driver == K::IvorySql ||
+            (postgresPackages(p.driver) && p.driver != K::MogDb)) {
             transactionAction(db, TransactionAction::Begin, cancel);
             transaction = true;
         }
@@ -1704,7 +1888,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                 ((p.driver == K::MariaDB || p.driver == K::UxDb ||
                   p.driver == K::Oscar || p.driver == K::Db2 ||
                   p.driver == K::GoldenDb || p.driver == K::PolarDbPostgres ||
-                  transwarp(p.driver) || p.driver == K::OpenTenBase) &&
+                  transwarp(p.driver) || p.driver == K::OpenTenBase ||
+                  p.driver == K::IvorySql || p.driver == K::MogDb) &&
                  fresh.creationContext != before.creationContext))
                 fail("包已被其他会话修改，请重新读取后核对");
             if (fresh.creationContext["readOnlyDefinition"].toBool())

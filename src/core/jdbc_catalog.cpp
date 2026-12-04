@@ -127,6 +127,19 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         add("tables","表");
         add("views","视图");
     } else if (parent.kind == "connection") {
+        QString mogDatabase;
+        if (profile.driver == DatabaseKind::MogDb) {
+            const auto current = db.jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {},
+                                                 {1, 8192, 1024}, cancel);
+            if (!current.error.isEmpty() || current.cancelled || current.truncated ||
+                current.cellTruncated || current.rows.size() != 1 ||
+                current.rows.front().value(0).toString().isEmpty()) {
+                out.cancelled = current.cancelled || cancel->load();
+                if (!out.cancelled) out.error = "无法确认当前 MogDB 数据库";
+                return out;
+            }
+            mogDatabase = current.rows.front().value(0).toString();
+        }
         const auto rows = load(JdbcMetadata::Schemas);
         for (const auto& row : rows.result.rows) {
             const auto name = rows.get(row, "TABLE_SCHEM").toString();
@@ -136,6 +149,8 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             } else {
                 add("schema",name);
             }
+            if (!mogDatabase.isEmpty() && !name.isEmpty() && !out.nodes.isEmpty())
+                out.nodes.last().database = mogDatabase;
             if((profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::XuguDb || profile.driver==DatabaseKind::Inceptor || profile.driver==DatabaseKind::ArgoDb) && !out.nodes.isEmpty() && out.nodes.last().schema==name) {
                 const auto catalog=rows.get(row,"TABLE_CATALOG").toString();
                 if(!catalog.isEmpty())out.nodes.last().database=catalog;

@@ -36,7 +36,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             if (out.objects.size() > 20000) throw std::runtime_error("搜索对象超过 20000 个，请缩小 Schema 范围");
         }
         out.tablesComplete &= !schemas.truncated && !schemas.cellTruncated;
-    } else if(p.driver==K::HighGo || p.driver==K::Vastbase || p.driver==K::GBase8c || p.driver==K::OpenTenBase || p.driver==K::GoldenDb) {
+    } else if(p.driver==K::HighGo || p.driver==K::Vastbase || p.driver==K::GBase8c || p.driver==K::OpenTenBase || p.driver==K::GoldenDb || p.driver==K::IvorySql) {
         // These wire profiles do not yet provide general metadata collection.
         // Their package catalogs below are independent and remain searchable.
         out.objectWarning="此连接当前仅收集程序包搜索目录，其他对象目录尚不完整";
@@ -70,6 +70,14 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             object.key=object.kind+":"+object.schema+":"+row.value(4).toString();out.objects<<std::move(object);
         }
     }
+    QString packageDatabase = p.database;
+    if (p.driver == K::MogDb && packageDatabase.isEmpty() && !cancel->load()) {
+        const auto current = db.jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {},
+                                             {1, 8192, 1024}, cancel);
+        if (current.error.isEmpty() && !current.cancelled && !current.truncated &&
+            !current.cellTruncated && current.rows.size() == 1)
+            packageDatabase = current.rows.front().value(0).toString();
+    }
     const auto extraObjects = [&](const QString& sql) {
         if(cancel->load())return;
         try {
@@ -82,7 +90,10 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
                 if(out.objects.size()>=20000){out.objectWarning="对象数量达到读取上限";break;}
                 MetadataObject object;object.database=p.database;object.schema=row.value(0).toString();
                 object.name=row.value(1).toString();object.kind=row.value(2).toString();
-                if((p.driver==K::Inceptor || p.driver==K::ArgoDb) && object.kind=="package")object.database=object.schema;
+                if (object.kind == "package") {
+                    if (p.driver == K::Inceptor || p.driver == K::ArgoDb) object.database = object.schema;
+                    else if (p.driver == K::MogDb) object.database = packageDatabase;
+                }
                 object.definition=row.value(3).toString();object.comments=row.value(4).toString();object.type=row.value(5).toString();
                 object.key="search:"+object.kind+":"+object.schema+":"+object.type+":"+object.name;
                 if(object.name.isEmpty()||keys.contains(object.key))continue;
@@ -125,9 +136,16 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         extraObjects("SELECT h.routine_schema,h.routine_name,'package',CONCAT(COALESCE(h.routine_definition,''),CHAR(10),COALESCE(b.routine_definition,'')),h.routine_comment,'' FROM information_schema.routines h LEFT JOIN information_schema.routines b ON b.routine_schema=h.routine_schema AND b.routine_name=h.routine_name AND b.routine_type='PACKAGE BODY' WHERE h.routine_schema="+lit(p.database,p.driver)+" AND h.routine_type='PACKAGE'");
     } else if(p.driver==K::Firebird) {
         extraObjects("SELECT '',TRIM(TRAILING FROM RDB$PACKAGE_NAME),'package',COALESCE(RDB$PACKAGE_HEADER_SOURCE,'') || ASCII_CHAR(10) || COALESCE(RDB$PACKAGE_BODY_SOURCE,''),RDB$DESCRIPTION,'' FROM RDB$PACKAGES WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0");
+    } else if(p.driver==K::IvorySql && ivorySqlPackageMode(db,cancel)) {
+        extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgsrc,'') || chr(10) || "
+            "COALESCE(b.bodysrc,''),'','' FROM pg_catalog.pg_package p "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=p.pkgnamespace "
+            "LEFT JOIN pg_catalog.pg_package_body b ON b.pkgoid=p.oid WHERE "
+            "n.nspname NOT IN('pg_catalog','information_schema','sys')" +
+            (schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,K::PostgreSQL)));
     } else if(p.driver==K::OpenTenBase) {
         extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgheadersrc,'') || chr(10) || COALESCE(p.pkgbodysrc,''),'','' FROM pg_catalog.pg_package p JOIN pg_catalog.pg_namespace n ON n.oid=p.pkgnamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
-    } else if(p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase || p.driver==K::Vastbase || p.driver==K::GBase8c) {
+    } else if(p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase || p.driver==K::Vastbase || p.driver==K::GBase8c || (p.driver==K::MogDb && mogDbPackageMode(db,cancel))) {
         const bool kingbase=p.driver==K::Kingbase;
         extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgspecsrc,'') || chr(10) || COALESCE(p."+QString(kingbase?"pkgbodysrc":"pkgbodydeclsrc")+",'') || chr(10) || COALESCE(p."+QString(kingbase?"pkginitsrc":"pkgbodyinitsrc")+",''),'','' FROM "+QString(kingbase?"sys_catalog.sys_package":"pg_catalog.gs_package")+" p JOIN "+QString(kingbase?"sys_catalog.sys_namespace":"pg_catalog.pg_namespace")+" n ON n.oid=p.pkgnamespace WHERE n.nspname NOT IN('pg_catalog','information_schema','sys_catalog')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
     } else if(p.driver==K::SunDb) {

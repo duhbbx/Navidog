@@ -3607,7 +3607,7 @@ private slots:
     }
 
     void nativeDriverRegistry() {
-        auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),132); QVector<navidog::DatabaseKind> ids;
+        auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),134); QVector<navidog::DatabaseKind> ids;
         for(const auto& d:drivers) { QVERIFY(!d.provider.isEmpty()); QVERIFY(!d.status.isEmpty()); ids<<d.id; }
         QVERIFY(ids.contains(navidog::DatabaseKind::Oracle)); QVERIFY(ids.contains(navidog::DatabaseKind::SQLServer)); QVERIFY(ids.contains(navidog::DatabaseKind::OceanBase));
         const auto tidb = std::find_if(drivers.begin(), drivers.end(), [](const auto &driver) {
@@ -3620,6 +3620,14 @@ private slots:
         });
         QVERIFY(dameng != drivers.end());
         QCOMPARE(dameng->defaultPort, 5236);
+        for (const auto &[kind, port] : {std::pair{navidog::DatabaseKind::IvorySql, 1521},
+                                         std::pair{navidog::DatabaseKind::MogDb, 5432}}) {
+            const auto driver = std::find_if(drivers.cbegin(), drivers.cend(),
+                [kind](const auto &entry) { return entry.id == kind; });
+            QVERIFY(driver != drivers.cend());
+            QCOMPARE(driver->defaultPort, port);
+            QCOMPARE(navidog::databaseKindFromKey(navidog::databaseKindKey(kind)), kind);
+        }
     }
     void sqliteCatalogUsesRealMetadataAndQuotedNames() {
         auto db=navidog::connectDatabase(profile_); auto cancel=navidog::cancellation(); navidog::CatalogNode root;

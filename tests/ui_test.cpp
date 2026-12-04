@@ -247,7 +247,7 @@ private slots:
                          DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::GaussDb,
                          DatabaseKind::OpenGauss,DatabaseKind::Kingbase,DatabaseKind::HighGo,
                          DatabaseKind::Vastbase,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::Db2,DatabaseKind::PolarDbPostgres,DatabaseKind::GoldenDb,DatabaseKind::Inceptor,DatabaseKind::ArgoDb,DatabaseKind::YashanDb,DatabaseKind::SunDb,
-                         DatabaseKind::GBase8s,DatabaseKind::UxDb,DatabaseKind::XuguDb,DatabaseKind::Oscar}) {
+                         DatabaseKind::GBase8s,DatabaseKind::UxDb,DatabaseKind::XuguDb,DatabaseKind::Oscar,DatabaseKind::IvorySql,DatabaseKind::MogDb}) {
             ConnectionProfile p;p.driver=driver;p.database="app";
             CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.database="app";n.schema="APP";
             SourceDefinition d;d.node=n;d.exists=true;d.sql=sourceTemplate(p,n);
