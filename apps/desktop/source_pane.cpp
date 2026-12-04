@@ -77,7 +77,12 @@ bool SourcePane::sqlToolsAvailable()const{
     return !(navidog::isPackageObject(node.kind) && baseline.creationContext.value("wrapped").toBool()) &&
         !(profile.driver==navidog::DatabaseKind::Iris && baseline.creationContext.value("sourceFormat").toString()!="iris-query");
 }
-navidog::CatalogNode SourcePane::desiredNode()const{if(node.kind=="sequence" && baseline.exists)return baseline.node;auto n=node;n.object=n.name=name->text().trimmed();return n;}
+navidog::CatalogNode SourcePane::desiredNode()const{
+    if(baseline.exists && (node.kind=="sequence" || navidog::isPackageObject(node.kind)))return baseline.node;
+    // Body names are bound to their package, including spaces in quoted names.
+    if(node.kind=="packageBody")return node;
+    auto n=node;n.object=n.name=name->text().trimmed();return n;
+}
 void SourcePane::acceptDefinition(const navidog::SourceDefinition& d){baseline=d;node=d.node;parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || d.node.kind=="packageBody");}{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?navidog::sequenceEditSql(d):d.sql);}parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);setBusy(false);emit draftChanged();}
 void SourcePane::recoverPackageDraft(const navidog::SourceDefinition& d,bool keepEditor){
     const auto local=editor->toPlainText();

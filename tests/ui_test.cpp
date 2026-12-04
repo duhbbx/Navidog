@@ -164,6 +164,29 @@ private slots:
             p.readOnly=true;SourcePane readonly(p,n,true);readonly.acceptDefinition(d);readonly.editor->appendPlainText("-- local notes");QVERIFY(!readonly.save->isEnabled());
         }
     }
+    void quotedPackageNamesKeepBoundarySpacesAcrossDrafts() {
+        using namespace navidog;
+        ConnectionProfile p;p.id="owned-quoted-package-ui";p.driver=DatabaseKind::Oracle;p.database="app";
+        for(const auto& kind:{QString("packageSpec"),QString("packageBody")}) {
+            CatalogNode n;n.kind=kind;n.object=n.name=" 包名 ";n.schema="APP";n.database="app";
+            SourceDefinition d;d.node=n;d.exists=true;d.sql=packageTemplate(p,n);
+            SourcePane pane(p,n,true);pane.acceptDefinition(d);
+            QCOMPARE(pane.desiredNode().object,n.object);
+            pane.editor->appendPlainText("-- owned local change");
+            SourcePane restored(p,n,true);restored.restoreState(pane.sessionState());
+            QCOMPARE(restored.desiredNode().object,n.object);
+            QCOMPARE(restored.editor->toPlainText(),pane.editor->toPlainText());
+            QVERIFY(!preparePackageSql(restored.editor->toPlainText(),p,restored.desiredNode(),true).isEmpty());
+            if(kind=="packageBody") {
+                pane.recoverPackageDraft(d,true);
+                QCOMPARE(pane.desiredNode().object,n.object);
+                QVERIFY(!preparePackageSql(pane.editor->toPlainText(),p,pane.desiredNode(),false).isEmpty());
+                restored.restoreState(pane.sessionState());
+                QCOMPARE(restored.desiredNode().object,n.object);
+                QVERIFY(restored.name->isReadOnly());
+            }
+        }
+    }
     void packageObjectListsExposeCreationAndDefinitions() {
         using namespace navidog;
         for(auto kind:{DatabaseKind::Oracle,DatabaseKind::Dameng,DatabaseKind::Firebird,DatabaseKind::OpenGauss}) {
