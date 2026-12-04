@@ -2655,13 +2655,39 @@ class Printer {
     }
     if (t.trinoUnnest) {
       const auto &unnest = t.trinoUnnest->syntax;
-      if (!trino() || program.sourceDialect != Dialect::Trino)
+      const auto &elementTypes = t.trinoUnnest->postgresElementTypes;
+      const bool postgresZip = !elementTypes.empty() && pg() &&
+          program.sourceDialect == Dialect::PostgreSQL && targetExtension == SqlExtension::None;
+      const bool nativeUnnest = elementTypes.empty() && trino() && program.sourceDialect == Dialect::Trino;
+      if (!nativeUnnest && !postgresZip)
         fail("Trino UNNEST requires native row-source semantics");
       if (unnest.arguments.empty() || (t.alias.empty() && !t.columnAliases.empty()))
         fail("invalid Trino UNNEST row source", DiagnosticCode::InvalidQueryShape);
-      put("UNNEST(");
-      separated(unnest.arguments, [&](auto argument) { expr(q, argument, ExpressionRoot::Delimited); });
-      put(")");
+      if (postgresZip) {
+        if (elementTypes.size() != unnest.arguments.size() || t.alias.empty() ||
+            t.columnAliases.size() != unnest.arguments.size() + std::size_t(unnest.withOrdinality))
+          fail("the PostgreSQL UNNEST mapping requires explicit output names", DiagnosticCode::InvalidQueryShape);
+        const bool zip = unnest.arguments.size() > 1;
+        if (zip) put("ROWS FROM (");
+        for (std::size_t i = 0; i < unnest.arguments.size(); ++i) {
+          if (i) put(", ");
+          const auto argument = unnest.arguments[i];
+          const auto &element = elementTypes[i];
+          if (element != "BOOLEAN" && element != "SMALLINT" && element != "INTEGER" && element != "BIGINT")
+            fail("invalid PostgreSQL UNNEST array element type", DiagnosticCode::InvalidQueryShape);
+          put("pg_catalog.unnest(");
+          const bool cast = expression(q, argument).kind == ExprKind::ArrayConstructor;
+          if (cast) put("CAST(");
+          expr(q, argument, ExpressionRoot::Delimited);
+          if (cast) { put(" AS "); put(element); put("[])"); }
+          put(")");
+        }
+        if (zip) put(")");
+      } else {
+        put("UNNEST(");
+        separated(unnest.arguments, [&](auto argument) { expr(q, argument, ExpressionRoot::Delimited); });
+        put(")");
+      }
       if (unnest.withOrdinality) put(" WITH ORDINALITY");
       if (!t.alias.empty()) {
         put(" AS ");

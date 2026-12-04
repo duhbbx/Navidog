@@ -399,6 +399,56 @@ void convertCast(ModelProgram &program,ModelStatement &q,ModelExpression &e,Dial
   }
   e.name=syntax.name;e.nameQuoted=syntax.nameQuoted;e.castType=std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(syntax));
 }
+const char *postgresScalarArrayElement(const SqlType &type) {
+  if (type.arrayDimensions != 1 || type.structured || !type.opaqueName.empty() || type.sqliteAffinity)
+    return nullptr;
+  if (type.family == TypeFamily::Boolean) return "BOOLEAN";
+  if (type.family != TypeFamily::Integer || type.unsignedInteger != false) return nullptr;
+  if (type.bits == 16) return "SMALLINT";
+  if (type.bits == 32) return "INTEGER";
+  if (type.bits == 64) return "BIGINT";
+  return nullptr;
+}
+bool lowerTrinoUnnestToPostgres(const ModelProgram &program, const ModelStatement &query,
+                               ModelTable &table, std::set<ExprId> &arrayCasts,
+                               std::vector<Diagnostic> &errors) {
+  const auto &syntax = table.trinoUnnest->syntax;
+  const auto width = syntax.arguments.size() + std::size_t(syntax.withOrdinality);
+  if (table.alias.empty() || table.columnAliases.size() != width) {
+    issue(errors, syntax.origin, "UNNEST needs explicit names for every target column, including ordinality");
+    return false;
+  }
+  std::vector<std::string> elements;
+  elements.reserve(syntax.arguments.size());
+  for (const auto id : syntax.arguments) {
+    const auto &argument = query.expressions.at(id);
+    const auto &type = program.types.get(argument.sqlType);
+    const auto *element = postgresScalarArrayElement(type);
+    if (!element) {
+      issue(errors, argument.origin, "UNNEST conversion requires one-dimensional Boolean or signed 16/32/64-bit integer arrays");
+      return false;
+    }
+    elements.emplace_back(element);
+    if (argument.kind == ExprKind::ArrayConstructor && !argument.query) continue;
+    if (argument.kind == ExprKind::Cast && argument.value.empty() && argument.castType &&
+        argument.operands.size() == 1) {
+      const auto &operand = query.expressions.at(argument.operands.front());
+      if (operand.kind == ExprKind::Null ||
+          (operand.kind == ExprKind::ArrayConstructor && !operand.query && operand.operands.empty())) {
+        arrayCasts.insert(id);
+        continue;
+      }
+    }
+    // PostgreSQL array columns can store several dimensions even with a
+    // declaration of INTEGER[]. Require an expression that constructs a vector.
+    issue(errors, argument.origin, "UNNEST conversion needs a constructed array or typed NULL with proven dimensions");
+    return false;
+  }
+  auto lowered = std::make_shared<ModelTrinoUnnest>(*table.trinoUnnest);
+  lowered->postgresElementTypes = std::move(elements);
+  table.trinoUnnest = std::move(lowered);
+  return true;
+}
 bool statementSeparator(const Token &token) {
   return token.kind == TokenKind::Symbol && token.value == ";";
 }
@@ -2354,10 +2404,20 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (source != target && q.targetReference && !q.targetReference->sqlServerHints.empty())
       issue(errors, q.targetReference->sqlServerHints.front().origin,
             "SQL Server target hints require native locking and access-path semantics");
+    std::set<ExprId> portableUnnestCasts;
     for (auto &t : q.tables) {
-      if (t.trinoUnnest && target != Dialect::Trino)
-        issue(errors, t.trinoUnnest->syntax.origin,
-              "Trino UNNEST requires matching array, map, and ordinality semantics");
+      if (t.trinoUnnest && target != Dialect::Trino) {
+        const auto origin = t.trinoUnnest->syntax.origin;
+        if (target != Dialect::PostgreSQL || targetLanguage.extension != SqlExtension::None)
+          issue(errors, origin, "Trino UNNEST requires a target with verified array and ordinality semantics");
+        else if (!targetLanguage.postgresAtLeast(10))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, origin,
+                            "the array zip mapping requires a PostgreSQL 10 or later target profile"});
+        else if (lowerTrinoUnnestToPostgres(model, q, t, portableUnnestCasts, errors))
+          change(Change::ArrayUnnest, origin, "Trino UNNEST",
+                 t.trinoUnnest->syntax.arguments.size() == 1 ? "pg_catalog.unnest with exact element type" :
+                                                              "ROWS FROM with typed arrays and NULL padding");
+      }
       if (t.oracleRowSource && (source != target || model.sourceExtension != targetLanguage.extension ||
                                 !options.qualifiers.empty()))
         issue(errors, t.oracleRowSource->syntax.origin, "Oracle table functions and collections require native row-source semantics");
@@ -2718,7 +2778,17 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
       if(e.kind==ExprKind::Cast && source!=target) {
         const auto before=e.castType?typeSpelling(*e.castType):joinNames(e.name);
-        convertCast(model,q,e,source,target,errors);
+        const auto id = static_cast<ExprId>(&e - q.expressions.data());
+        if (portableUnnestCasts.count(id)) {
+          auto type = *e.castType;
+          type.name = {postgresScalarArrayElement(model.types.get(e.sqlType))};
+          type.nameQuoted = {false};
+          e.name = type.name;
+          e.nameQuoted = type.nameQuoted;
+          e.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+        } else {
+          convertCast(model,q,e,source,target,errors);
+        }
         change(Change::Type,e.origin,before,e.castType?typeSpelling(*e.castType):joinNames(e.name));
         continue;
       }

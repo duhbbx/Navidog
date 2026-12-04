@@ -538,7 +538,7 @@ enum class ConversionChangeKind {
   WindowNullTreatment, WindowValuePosition, WindowDeclaration, CopyOption,
   NullSafeComparison, GroupingAlias, GroupingPosition, GroupingAll, SequenceCache, DeleteTarget,
   InspectionSyntax, ReplicationTerminology, IntegerSeries, DistinctSelection, LegacyInsertDelayed, TriggerCallbackSyntax,
-  TrimSyntax
+  TrimSyntax, ArrayUnnest
 };
 struct ConversionChange {
   ConversionChangeKind kind;

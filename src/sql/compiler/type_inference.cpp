@@ -7,6 +7,7 @@
 #include "postgres_temporal_constraints.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sqlserver_type_methods.hpp"
+#include "trino_types.hpp"
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -562,7 +563,19 @@ class Inference {
     const auto first = std::find_if(types.begin(), types.end(), [](const auto &type) {
       return type.structured || type.arrayDimensions || type.family != TypeFamily::Null;
     });
-    if (first == types.end() || !first->structured) return common(types);
+    if (first == types.end() || !first->structured) {
+      if (first != types.end() && first->family == TypeFamily::Integer) {
+        auto widened = *first;
+        const auto fits = [&](const SqlType &next) {
+          return (next.family == TypeFamily::Null && !next.arrayDimensions) || trinoWidenIntegers(widened, next);
+        };
+        if (std::all_of(types.begin(), types.end(), fits)) {
+          widened.nullability = combined(types);
+          return widened;
+        }
+      }
+      return common(types);
+    }
     const auto &shape = *first->structured;
     auto names = shape.names;
     for (const auto &type : types) {
@@ -1822,6 +1835,9 @@ class Inference {
       } else if (c.dialect == Dialect::SQLServer) {
         type = sqlServerNumericLiteral(e.value);
         e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::Trino &&
+                 e.value.find_first_not_of("0123456789") == std::string::npos) {
+        type = trinoIntegerLiteralType(e.value);
       } else if (c.dialect == Dialect::MySQL) {
         type = mysqlNumericLiteral(e.value);
         e.type = valueCategory(type);
@@ -2018,6 +2034,11 @@ class Inference {
           type.bits = 16;
           type.unsignedInteger = false;
         }
+      }
+      if (c.dialect == Dialect::Trino && (e.value == "-" || e.value == "+") && e.operands.size() == 1) {
+        const auto &inner = q.expressions.at(e.operands.front());
+        if (inner.kind == ExprKind::Number && inner.value.find_first_not_of("0123456789") == std::string::npos)
+          type = trinoIntegerLiteralType(inner.value, e.value == "-");
       }
       break;
     case ExprKind::LikeEscape: {

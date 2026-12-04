@@ -635,12 +635,52 @@ void sqlServerExecuteResultDefinitions() {
           "SQL Server 2008 accepted the result-set contract");
 }
 
+void trinoScalarArrayUnnestConversion() {
+  constexpr auto trino = Dialect::Trino;
+  constexpr auto pg = Dialect::PostgreSQL;
+  const auto zipped = good(trino, pg,
+      "SELECT u.n, u.flag, u.pos FROM UNNEST(ARRAY[2,NULL,5], ARRAY[TRUE,FALSE,TRUE,FALSE]) "
+      "WITH ORDINALITY AS u(n,flag,pos) ORDER BY u.pos;");
+  require(zipped.sql.find("ROWS FROM (pg_catalog.unnest(CAST(ARRAY[") != std::string::npos &&
+          zipped.sql.find("INTEGER[]") != std::string::npos && zipped.sql.find("BOOLEAN[]") != std::string::npos &&
+          zipped.sql.find("WITH ORDINALITY") != std::string::npos,
+          "Trino array zip lost padding, native type or ordinality");
+  require(std::count_if(zipped.changes.begin(), zipped.changes.end(), [](const auto &change) {
+    return change.kind == ConversionChangeKind::ArrayUnnest;
+  }) == 1, "UNNEST conversion did not explain the row-source rewrite");
+  const auto empty = good(trino, pg,
+      "SELECT u.n, u.m FROM UNNEST(CAST(NULL AS ARRAY(SMALLINT)), CAST(ARRAY[] AS ARRAY(BIGINT))) AS u(n,m);");
+  require(empty.sql.find("SMALLINT[]") != std::string::npos && empty.sql.find("BIGINT[]") != std::string::npos,
+          "typed empty and null arrays lost their element types");
+  const auto correlated = good(trino, pg, "SELECT v.k, u.n, u.pos FROM (SELECT 1 AS k UNION ALL SELECT 2 AS k) AS v "
+      "LEFT JOIN UNNEST(ARRAY[v.k,NULL]) WITH ORDINALITY AS u(n,pos) ON TRUE ORDER BY v.k,u.pos;");
+  require(correlated.sql.find("LEFT JOIN LATERAL pg_catalog.unnest") != std::string::npos &&
+          correlated.sql.find(" ON TRUE") != std::string::npos, "array rewrite changed outer-join scope");
+  ConversionOptions presto;
+  presto.language.extension = SqlExtension::PrestoSql;
+  presto.language.nativeProductVersion = parseEngineVersion("350");
+  require(good(trino, pg, "SELECT u.n FROM UNNEST(ARRAY[17,21]) AS u(n);", presto).sql.find("pg_catalog.unnest") !=
+          std::string::npos, "PrestoSQL array semantics did not reuse the safe lowering");
+  bad(trino, pg, "SELECT * FROM UNNEST(ARRAY[ROW(1,2)]) AS u(a,b);");
+  bad(trino, pg, "SELECT * FROM UNNEST(ARRAY[ARRAY[1]]) AS u(a);");
+  bad(trino, pg, "SELECT * FROM UNNEST(MAP(ARRAY[1],ARRAY[2])) AS u(k,v);");
+  bad(trino, pg, "SELECT * FROM UNNEST(ARRAY['a','b']) AS u(label);");
+  bad(trino, pg, "SELECT * FROM UNNEST(ARRAY[1,2]);");
+  bad(trino, pg, "SELECT u.n FROM (VALUES ARRAY[1,2]) AS v(a) CROSS JOIN UNNEST(v.a) AS u(n);");
+  ConversionOptions legacy;
+  legacy.targetLanguage.emplace().postgresMajor = 9;
+  const auto rejected = convertSql(trino, pg, "SELECT u.n FROM UNNEST(ARRAY[1]) AS u(n);", legacy);
+  require(!rejected.ok() && rejected.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+          "UNNEST conversion ignored the target major version guard");
+}
+
 int main() {
   try {
     firebirdRoutineEmission();
     postgresRoutineCompilationDirectives();
     mysqlDoEmission();
     sqlServerExecuteResultDefinitions();
+    trinoScalarArrayUnnestConversion();
     {
       constexpr auto fb = Dialect::Firebird;
       constexpr auto pg = Dialect::PostgreSQL;

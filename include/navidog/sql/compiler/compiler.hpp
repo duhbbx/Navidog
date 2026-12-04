@@ -3780,6 +3780,7 @@ struct ModelOracleRowSource {
 struct ModelTrinoUnnest {
   TrinoUnnest syntax;
   std::vector<std::size_t> argumentTables;
+  std::vector<std::string> postgresElementTypes; // Present only on a verified lowering to PostgreSQL.
 };
 struct ModelTable {
   std::vector<std::string> name;

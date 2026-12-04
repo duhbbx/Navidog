@@ -5,6 +5,7 @@
 #include "index_hints.hpp"
 #include "local_scope.hpp"
 #include "trino_prepared.hpp"
+#include "trino_types.hpp"
 #include "mariadb_sequences.hpp"
 #include "parser.hpp"
 #include "mysql_online_ddl.hpp"
@@ -4815,6 +4816,7 @@ private:
         if (!type.structured && !type.arrayDimensions && type.family == TypeFamily::Unknown && type.opaqueName.empty())
           return {};
         if (!element) element = std::move(type);
+        else if (trinoWidenIntegers(*element, type)) continue;
         else if (element->arrayDimensions != type.arrayDimensions ||
                  bool(element->structured) != bool(type.structured) ||
                  (element->structured && (element->structured->kind != type.structured->kind ||
@@ -4826,7 +4828,17 @@ private:
       return array;
     }
     switch (value.kind) {
-    case ExprKind::Number: return categoryType(value.value.find_first_of(".eE") == std::string::npos ? ValueType::Integer : ValueType::Decimal);
+    case ExprKind::Number:
+      return value.value.find_first_not_of("0123456789") == std::string::npos
+          ? trinoIntegerLiteralType(value.value) : categoryType(ValueType::Decimal);
+    case ExprKind::Unary:
+      if ((value.value == "-" || value.value == "+") && value.operands.size() == 1) {
+        const auto &operand = query.expressions.at(value.operands.front());
+        if (operand.kind == ExprKind::Number &&
+            operand.value.find_first_not_of("0123456789") == std::string::npos)
+          return trinoIntegerLiteralType(operand.value, value.value == "-");
+      }
+      return categoryType(value.type);
     case ExprKind::String: return categoryType(ValueType::String);
     case ExprKind::Boolean: return categoryType(ValueType::Boolean);
     case ExprKind::BinaryLiteral: return categoryType(ValueType::Binary);
