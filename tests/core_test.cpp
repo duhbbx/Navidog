@@ -224,6 +224,20 @@ private slots:
         QCOMPARE(findings.front().operation, QString("DELETE"));
         QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
         QCOMPARE(findings.front().target, QString("t"));
+        findings = inspectQuerySafety(K::Trino,
+            "SELECT 1; EXECUTE /* note */ IMMEDIATE 'DELETE FROM live_table';", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().index, 1);
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("live_table"));
+        QCOMPARE(findings.front().impact.status, ImpactStatus::Unavailable);
+        QVERIFY(requiresQueryConfirmation(findings.front(), policy));
+        QVERIFY(inspectQuerySafety(K::Trino,
+            "EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'DROP TABLE live_table'", policy).isEmpty());
+        findings = inspectQuerySafety(K::Trino,
+            "EXPLAIN ANALYZE EXECUTE IMMEDIATE 'UPDATE live_table SET amount = 0 WHERE 1 = 1'", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().risk, QueryRisk::AlwaysTrue);
         QVERIFY(inspectQuerySafety(K::H2, "EXPLAIN PLAN FOR DELETE FROM t", policy).isEmpty());
         findings = inspectQuerySafety(K::H2, "EXPLAIN ANALYZE /* execute */ DELETE FROM t", policy);
         QCOMPARE(findings.size(), 1);
@@ -576,6 +590,13 @@ private slots:
         prepareMetadataTypeFacts(*snapshot);
         QVERIFY(compilerVersionsWithMetadata({}, h2, "app", snapshot).nativeProductVersion ==
                 sc::parseEngineVersion("2.3.232"));
+        constexpr auto trino = DatabaseKind::Trino;
+        snapshot->driver = trino;
+        snapshot->serverVersion = "417";
+        prepareMetadataTypeFacts(*snapshot);
+        QVERIFY(compilerVersionsWithMetadata({}, trino, "app", snapshot).nativeProductVersion ==
+                sc::parseEngineVersion("417"));
+
     }
 
     void cockroachNativePlanDoesNotExecuteSql() {

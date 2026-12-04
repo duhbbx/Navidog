@@ -1,4 +1,7 @@
 #include "frontends.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
+#include "../sql_literal.hpp"
+#include "../trino_prepared.hpp"
 #include <algorithm>
 
 namespace navidog::sql::compiler {
@@ -192,6 +195,52 @@ void PrestoSqlParser::validateDialectStatement(const Statement &s) {
   }
 }
 
+std::optional<TrinoImmediateAnalysis> analyzeTrinoImmediate(
+    Compilation &outer, const ModelExpression &literal) {
+  if (literal.kind != ExprKind::String) return {};
+  const auto map = SqlLiteralMap::create(outer.dialect, outer.options, outer.source.text(),
+      literal.origin, literal.value.size(), [&] { checkStop(outer); });
+  const auto report = [&](DiagnosticCode code, SourceRange decoded, std::string message) {
+    const auto source = map ? map->sourceRange(decoded) : std::nullopt;
+    outer.report(code, source.value_or(literal.origin), "EXECUTE IMMEDIATE SQL: " + message);
+  };
+  Compilation body(outer.dialect, literal.value, outer.options, "<trino dynamic SQL>");
+  lex(body);
+  if (body.diagnostics.empty()) createParser(body)->parse();
+  if (!body.diagnostics.empty()) {
+    for (const auto &diagnostic : body.diagnostics)
+      report(diagnostic.code, diagnostic.range, diagnostic.message);
+    return {};
+  }
+  if (body.statements.size() != 1) {
+    const auto origin = body.statements.size() > 1 ? body.statements[1].range : SourceRange{};
+    report(DiagnosticCode::InvalidQueryShape, origin, "exactly one statement is required");
+    return {};
+  }
+  TrinoImmediateAnalysis result;
+  const auto &root = body.statements.front();
+  const bool prepares = root.prepared && root.prepared->action == PreparedAction::Prepare;
+  for (const auto &token : body.tokens) {
+    checkStop(outer);
+    if (token.kind == TokenKind::Symbol && token.value == ";") {
+      report(DiagnosticCode::ExpectedToken, token.range, "remove the statement terminator inside the string");
+      return {};
+    }
+    if (!prepares && token.kind == TokenKind::Parameter && token.value == "?")
+      ++result.argumentCount;
+  }
+  if (root.prepared && (root.prepared->action == PreparedAction::Execute ||
+                        root.prepared->action == PreparedAction::ExecuteImmediate)) {
+    report(DiagnosticCode::InvalidQueryShape, root.range, "a nested EXECUTE cannot be invoked directly");
+    return {};
+  }
+  result.preservesScope = root.kind == StatementKind::Select || root.kind == StatementKind::Inspect ||
+      (root.trinoExplain && !root.trinoExplain->analyze) ||
+      (root.prepared && (root.prepared->action == PreparedAction::DescribeInput ||
+                         root.prepared->action == PreparedAction::DescribeOutput));
+  return result;
+}
+
 bool TrinoParser::dialectPreparedAhead() const {
   return at("PREPARE") || at("EXECUTE") || at("DEALLOCATE") ||
       (at("DESCRIBE") && (at("INPUT", 1) || at("OUTPUT", 1)) &&
@@ -238,9 +287,19 @@ Statement TrinoParser::dialectPrepared() {
     command.parameterCount = count;
     result.source = storeQuery(std::move(body));
   } else if (eat("EXECUTE")) {
-    if (preparing_) fail("Trino cannot prepare EXECUTE", DiagnosticCode::InvalidQueryShape);
-    command.action = PreparedAction::Execute;
-    command.name = handle();
+    const auto immediate = featureStatus(context_.dialect, context_.options, SqlFeature::TrinoExecuteImmediate);
+    if (immediate == FeatureStatus::Available) offer({"IMMEDIATE"});
+    if (at("IMMEDIATE") && tokens_.at(std::min(cursor_ + 1, tokens_.size() - 1)).kind == TokenKind::String) {
+      if (immediate != FeatureStatus::Available)
+        fail("EXECUTE IMMEDIATE requires Trino 418 or newer", DiagnosticCode::UnsupportedVersion);
+      take();
+      command.action = PreparedAction::ExecuteImmediate;
+      command.source = primary();
+    } else {
+      if (preparing_) fail("Trino cannot prepare EXECUTE", DiagnosticCode::InvalidQueryShape);
+      command.action = PreparedAction::Execute;
+      command.name = handle();
+    }
     offer({"USING"});
     if (eat("USING")) {
       do {

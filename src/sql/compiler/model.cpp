@@ -4,6 +4,7 @@
 #include "aggregate_functions.hpp"
 #include "index_hints.hpp"
 #include "local_scope.hpp"
+#include "trino_prepared.hpp"
 #include "mariadb_sequences.hpp"
 #include "parser.hpp"
 #include "mysql_online_ddl.hpp"
@@ -1525,14 +1526,25 @@ public:
       auto &prepared = m.prepared.emplace();
       prepared.action = s.prepared->action;
       prepared.all = s.prepared->all;
-      if (!prepared.all) prepared.name = identifier(c, s.prepared->name);
+      const bool immediate = prepared.action == PreparedAction::ExecuteImmediate;
+      if (!prepared.all && !immediate) prepared.name = identifier(c, s.prepared->name);
       prepared.parameterCount = s.prepared->parameterCount;
       for (const auto &type : s.prepared->parameterTypes)
         prepared.parameterTypes.push_back(lowerTypeSpec(c, type));
       prepared.source = ids.at(s.prepared->source);
       if (c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Trino) prepared.preservesHandles = true;
-      if (prepared.source)
+      if (immediate) {
+        const auto &payload = m.expressions.at(prepared.source);
+        if (const auto checked = analyzeTrinoImmediate(c, payload)) {
+          prepared.parameterCount = checked->argumentCount;
+          prepared.preservesHandles = checked->preservesScope;
+          if (*prepared.parameterCount != s.prepared->arguments.size())
+            c.report(DiagnosticCode::InvalidQueryShape, payload.origin,
+                     "EXECUTE IMMEDIATE USING argument count does not match the SQL literal");
+        }
+      } else if (prepared.source) {
         inspectPreparedSource(c, m.expressions.at(prepared.source), prepared);
+      }
       for (auto argument : s.prepared->arguments) {
         prepared.arguments.push_back(ids.at(argument));
         if (c.dialect != Dialect::Trino) continue;
@@ -1549,7 +1561,7 @@ public:
           pending.insert(pending.end(), node.operands.begin(), node.operands.end());
         }
       }
-      if (prepared.action == PreparedAction::Execute)
+      if (prepared.action == PreparedAction::Execute || immediate)
         m.transactionEffect = TransactionEffect::Dynamic;
     }
     if (s.target) {

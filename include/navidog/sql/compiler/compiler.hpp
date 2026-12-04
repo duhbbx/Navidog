@@ -1402,7 +1402,7 @@ template<class Name> struct BasicTransaction {
 };
 using TransactionSyntax = BasicTransaction<NamePart>;
 using ModelTransaction = BasicTransaction<std::string>;
-enum class PreparedAction { Prepare, Execute, Deallocate, DescribeInput, DescribeOutput };
+enum class PreparedAction { Prepare, Execute, Deallocate, DescribeInput, DescribeOutput, ExecuteImmediate };
 template<class Name> struct BasicPreparedStatement {
   PreparedAction action = PreparedAction::Prepare;
   Name name;

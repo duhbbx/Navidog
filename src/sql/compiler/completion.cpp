@@ -597,6 +597,15 @@ class Completer {
            wordAt(list, index - 4, "RECOMMEND") && wordAt(list, index - 3, "INDEX") &&
            wordAt(list, index - 2, "RUN") && wordAt(list, index - 1, "FOR");
   }
+  bool trinoImmediateSource(const std::vector<Token> &list, const Token &literal) const {
+    if (!allowEmbeddedSql || literal.kind != TokenKind::String || dialect != Dialect::Trino ||
+        featureStatus(dialect, options.language, SqlFeature::TrinoExecuteImmediate) != FeatureStatus::Available)
+      return false;
+    const auto position = std::lower_bound(list.begin(), list.end(), literal.range.begin,
+        [](const Token &token, std::size_t offset) { return token.range.begin < offset; });
+    const auto index = std::size_t(position - list.begin());
+    return index >= 2 && wordAt(list, index - 2, "EXECUTE") && wordAt(list, index - 1, "IMMEDIATE");
+  }
   bool preparedSource(const std::vector<Token> &list, const Token &literal) {
     if (!mysqlPreparedLiterals() || literal.kind != TokenKind::String)
       return false;
@@ -887,7 +896,7 @@ class Completer {
           duckDbColumnLiteral = t.range;
           break;
         }
-        if (preparedSource(significant, t) ||
+        if (preparedSource(significant, t) || trinoImmediateSource(significant, t) ||
             (t.kind == TokenKind::String && tiDbAdvisorSource(significant, t.range.begin))) {
           result.suppressed = true;
           completeSqlLiteral(t);
@@ -9722,6 +9731,8 @@ class Completer {
                  "ALTER TABLE", "DROP", "EXPLAIN", "SHOW", "DESCRIBE", "USE", "SET SESSION", "RESET SESSION",
                  "PREPARE", "EXECUTE", "DEALLOCATE PREPARE"};
         if (options.language.extension != SqlExtension::PrestoSql) words.insert(words.end(), {"UPDATE", "MERGE INTO"});
+        if (featureStatus(dialect, options.language, SqlFeature::TrinoExecuteImmediate) == FeatureStatus::Available)
+          words.push_back("EXECUTE IMMEDIATE");
       }
       if (dialect == Dialect::Firebird) {
         words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",

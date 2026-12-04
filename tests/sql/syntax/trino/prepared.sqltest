@@ -50,3 +50,35 @@ SQL
 case execute-using-subquery-rejected semantic-error InvalidQueryShape <<SQL
 EXECUTE RevenueReport USING (SELECT 1);
 SQL
+
+case immediate-typed-arguments valid version=418 <<SQL
+EXECUTE IMMEDIATE 'SELECT CAST(? AS BIGINT) + CAST(? AS BIGINT)' USING 40, abs(-2);
+SQL
+
+case immediate-quoted-question-mark-is-not-a-slot valid <<SQL
+EXECUTE IMMEDIATE 'SELECT CAST(? AS VARCHAR) || ''?''' USING 'Hi';
+SQL
+
+case immediate-cannot-use-a-terminator-in-a-literal semantic-error ExpectedToken <<SQL
+EXECUTE IMMEDIATE 'SELECT 1;';
+SQL
+
+case immediate-does-not-accept-another-execute-directly semantic-error InvalidQueryShape <<SQL
+EXECUTE IMMEDIATE 'EXECUTE IMMEDIATE ''SELECT 1''';
+SQL
+
+case immediate-needs-an-owning-using-expression semantic-error InvalidQueryShape <<SQL
+EXECUTE IMMEDIATE 'SELECT CAST(? AS BIGINT)';
+SQL
+
+case immediate-definition-owns-its-marker valid <<SQL
+EXECUTE IMMEDIATE 'PREPARE next_report FROM SELECT CAST(? AS BIGINT)';
+SQL
+
+case immediate-broken-sql-is-reported-in-the-literal semantic-error ExpectedToken <<SQL
+EXECUTE IMMEDIATE 'SELECT';
+SQL
+
+case immediate-rejected-by-older-trino syntax-error UnsupportedVersion version=417 <<SQL
+EXECUTE IMMEDIATE 'SELECT 1';
+SQL

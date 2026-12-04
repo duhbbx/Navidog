@@ -121,6 +121,9 @@ int main() {
              "report", CompletionKind::PreparedStatement);
       expect(complete(trino, "PREPARE report FROM SELECT ?; DEALLOCATE PREPARE rep|"),
              "report", CompletionKind::PreparedStatement);
+      expect(complete(trino, "EXECUTE IMM|"), "IMMEDIATE", CompletionKind::Keyword);
+      expect(complete(trino, "EXECUTE IMMEDIATE 'SEL|'"), "SELECT", CompletionKind::Keyword);
+
 
       expect(complete(trino, "EXPLAIN ANALYZE VER|"), "VERBOSE", CompletionKind::Keyword);
       expect(complete(trino, "EXPLAIN (TY|"), "TYPE", CompletionKind::Keyword);

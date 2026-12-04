@@ -1297,6 +1297,11 @@ private slots:
                 const auto executed = runCompiled("EXECUTE LiveReport USING abs(-41)");
                 QVERIFY2(executed.error.isEmpty(), qPrintable(executed.error));
                 QCOMPARE(executed.rows.value(0).value(0).toInt(), 42);
+                if (trino) {
+                    const auto immediate = runCompiled("EXECUTE IMMEDIATE 'SELECT CAST(? AS BIGINT) * 2' USING 21");
+                    QVERIFY2(immediate.error.isEmpty(), qPrintable(immediate.error));
+                    QCOMPARE(immediate.rows.value(0).value(0).toInt(), 42);
+                }
                 const auto deallocated = runCompiled("DEALLOCATE PREPARE LiveReport");
                 QVERIFY2(deallocated.error.isEmpty(), qPrintable(deallocated.error));
                 const auto missingHandle = db->execute("EXECUTE LiveReport USING 1", {}, token);

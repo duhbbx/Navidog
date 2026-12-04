@@ -237,6 +237,7 @@ constexpr auto featureTable = [] {
     {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>},
     {F::OpenGaussDuplicateKey}, {F::OpenGaussOnConflict, openGaussVersion<7>}
   });
+  registerFeatures({D::Trino, E::None}, {{F::TrinoExecuteImmediate, nativeProductVersion<418, 0>}});
   registerFeatures({D::H2, E::None}, {{F::AtTimeZone, nativeProductVersion<1, 4, 200>},
                                      {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {

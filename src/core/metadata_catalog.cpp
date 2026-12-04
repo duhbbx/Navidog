@@ -20,7 +20,8 @@ sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
       versions.db2Aggregates.largeAggregation = snapshot->db2Aggregates.largeAggregation;
     if (!versions.db2Aggregates.decimalMode)
       versions.db2Aggregates.decimalMode = snapshot->db2Aggregates.decimalMode;
-  } else if (kind == DatabaseKind::H2 || kind == DatabaseKind::OpenGauss || isDistributedPostgres(kind)) {
+  } else if (kind == DatabaseKind::H2 || kind == DatabaseKind::Trino || kind == DatabaseKind::OpenGauss ||
+             isDistributedPostgres(kind)) {
     if (kind == DatabaseKind::OpenGauss && !versions.openGaussMode)
       versions.openGaussMode = snapshot->openGaussMode;
     auto &selected = kind == DatabaseKind::OpenGauss ? versions.openGaussVersion : versions.nativeProductVersion;
@@ -79,7 +80,8 @@ void prepareMetadataTypeFacts(MetadataSnapshot &snapshot,const Cancellation &can
   snapshot.lookup.reset();
   snapshot.typeFacts.clear();
   snapshot.compilerVersion.reset();
-  if (snapshot.driver == DatabaseKind::H2 || snapshot.driver == DatabaseKind::OpenGauss || isDistributedPostgres(snapshot.driver))
+  if (snapshot.driver == DatabaseKind::H2 || snapshot.driver == DatabaseKind::Trino ||
+      snapshot.driver == DatabaseKind::OpenGauss || isDistributedPostgres(snapshot.driver))
     snapshot.compilerVersion = MetadataProductVersion{compilerProductVersion(snapshot.driver, snapshot.serverVersion)};
   const auto profile = compilerProfileFor(snapshot.driver);
   if (!profile) return;

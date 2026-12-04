@@ -384,10 +384,12 @@ int main(int argc, char **argv) {
     std::cerr << "Target version options require --convert with the matching dialect\n";
     return 2;
   }
-  if ((options.nativeProductVersion && extension == SqlExtension::None && *dialect != Dialect::H2) ||
-      (targetLanguage.nativeProductVersion && (!convertDialect ||
-          (convertDialect->extension == SqlExtension::None && convertDialect->dialect != Dialect::H2)))) {
-    std::cerr << "Product version options require H2 or a compatibility profile on the corresponding side of conversion\n";
+  const auto acceptsProductVersion = [](DialectProfile profile) {
+    return profile.extension != SqlExtension::None || profile.dialect == Dialect::H2 || profile.dialect == Dialect::Trino;
+  };
+  if ((options.nativeProductVersion && !acceptsProductVersion({*dialect, extension})) ||
+      (targetLanguage.nativeProductVersion && (!convertDialect || !acceptsProductVersion(*convertDialect)))) {
+    std::cerr << "Product version options require H2, Trino, or a compatibility profile on the corresponding side of conversion\n";
     return 2;
   }
   if ((options.duckDbIntegerDivision && extension != SqlExtension::DuckDb) ||

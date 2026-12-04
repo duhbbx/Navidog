@@ -90,6 +90,7 @@ enum class SqlFeature {
   AtTimeZone,
   AtLocalTimeZone,
   MySqlUtcCast,
+  TrinoExecuteImmediate,
   Count
 };
 

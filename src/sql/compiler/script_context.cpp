@@ -2263,8 +2263,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (q.trinoExplain) {
     if (q.source && q.source <= program.queries.size()) {
       const auto &inner = program.queries[q.source - 1];
+      if (inner.prepared && q.trinoExplain->analyze &&
+          (inner.prepared->action == PreparedAction::Execute || inner.prepared->action == PreparedAction::ExecuteImmediate))
+        return observe(program, q.source);
       if (inner.prepared && inner.prepared->action == PreparedAction::Execute) {
-        if (q.trinoExplain->analyze) return observe(program, q.source);
         const auto known = d->prepared.find(inner.prepared->name);
         return checkPreparedCall(inner, known != d->prepared.end() && known->second.allocated,
             known != d->prepared.end(), known != d->prepared.end() ? known->second.parameters : std::nullopt);
@@ -2422,6 +2424,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   if (q.prepared) {
     const auto &command = *q.prepared;
+    if (command.action == PreparedAction::ExecuteImmediate) {
+      if (!command.preservesHandles) invalidate();
+      return {};
+    }
     const bool postgres = d->dialect == Dialect::PostgreSQL;
     if (postgres && command.action == PreparedAction::Deallocate && command.all) {
       d->prepared.clear();

@@ -908,7 +908,7 @@ void preparedJson(std::ostream &out, const Compilation &c, const std::optional<S
     return;
   }
   out << "{\"action\":" << int(prepared->action) << ",\"name\":";
-  if (prepared->all) out << "null";
+  if (prepared->all || prepared->action == PreparedAction::ExecuteImmediate) out << "null";
   else writeName(prepared->name);
   out << ",\"source\":" << prepared->source << ",\"arguments\":";
   numbers(out, prepared->arguments);

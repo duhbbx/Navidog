@@ -197,6 +197,41 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
     return possible;
 }
 
+struct DynamicSafetyFinding {
+    sc::SourceRange source;
+    QuerySafetyFinding finding;
+};
+
+template <class Parse>
+std::optional<DynamicSafetyFinding> inspectTrinoImmediateWrite(
+        const sc::Compilation& owner, const sc::Statement& outer, sql::Dialect dialect, const Parse& parse) {
+    if (!outer.prepared || outer.prepared->action != sc::PreparedAction::ExecuteImmediate)
+        return {};
+    const auto& literal = owner.ast.expression(outer.prepared->source);
+    const auto head = mutationHead(literal.value, dialect);
+    if (head.operation.isEmpty()) return {};
+    DynamicSafetyFinding result;
+    result.source = literal.range;
+    auto& finding = result.finding;
+    finding.operation = head.operation;
+    finding.risk = head.operation == "DROP" || head.operation == "TRUNCATE"
+        ? QueryRisk::Destructive : QueryRisk::Unverified;
+    finding.impact = {ImpactStatus::Unavailable, 0, -1, false,
+        "EXECUTE IMMEDIATE 中的写入使用当前会话上下文，影响范围待确认"};
+    const auto body = parse(literal.value);
+    if (!body->syntaxValid || body->statements.size() != 1) return result;
+    const auto& write = body->statements.front();
+    if (write.kind == sc::StatementKind::Update || write.kind == sc::StatementKind::Delete)
+        finding.risk = !write.where ? QueryRisk::NoFilter :
+            constantTruth(body->ast, write.where, DatabaseKind::Trino) == true
+                ? QueryRisk::AlwaysTrue : QueryRisk::None;
+    const auto* names = write.target ? &write.target->name : write.ddl ? &write.ddl->name : nullptr;
+    if (names && !names->empty())
+        finding.target = fromSql(std::string_view(literal.value).substr(
+            names->front().range.begin, names->back().range.end - names->front().range.begin)).left(240);
+    return result;
+}
+
 void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
                          const sc::Compilation& parsed, const sc::Statement& stmt) {
     if (!stmt.target || stmt.target->name.empty() || stmt.target->query ||
@@ -478,6 +513,31 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                 }
             } catch (const std::exception&) {
                 // Retain the lexical finding if the wrapper could not be compiled.
+            }
+        }
+        if (head.operation.isEmpty() && kind == DatabaseKind::Trino &&
+            original.size() <= 1024 * 1024 && Clock::now() < deadline) {
+            static const QRegularExpression dynamicCommand(R"(\bEXECUTE\b)",
+                QRegularExpression::CaseInsensitiveOption);
+            if (dynamicCommand.match(fromSql(original)).hasMatch()) {
+                try {
+                    const auto syntax = parsedExplain ? nullptr : parse(original);
+                    const auto* owner = parsedExplain ? parsedExplain.get() : syntax.get();
+                    if (owner->syntaxValid && owner->statements.size() == 1) {
+                        const auto& outer = explainedWrite ? *explainedWrite : owner->statements.front();
+                        if (auto dynamic = inspectTrinoImmediateWrite(*owner, outer, dialect, parse)) {
+                            advance(span.begin + dynamic->source.begin);
+                            dynamic->finding.index = int(i);
+                            dynamic->finding.line = line;
+                            dynamic->finding.begin = position;
+                            advance(span.begin + dynamic->source.end);
+                            dynamic->finding.end = position;
+                            out << std::move(dynamic->finding);
+                        }
+                    }
+                } catch (const std::exception&) {
+                    // The compiler diagnostics still cover malformed literal SQL.
+                }
             }
         }
         if (head.operation.isEmpty()) continue;

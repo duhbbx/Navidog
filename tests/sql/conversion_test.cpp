@@ -85,6 +85,14 @@ void firebirdRoutineEmission() {
 }
 void trinoPreparedEmission() {
   constexpr auto trino = Dialect::Trino;
+  const auto immediate = good(trino, trino,
+      "EXECUTE IMMEDIATE 'SELECT CAST(? AS BIGINT), ''quoted''' USING 42;");
+  require(immediate.sql.find("EXECUTE IMMEDIATE '") == 0 &&
+          checkSqlScript(trino, immediate.sql).ok(), "Trino dynamic SQL literal must round trip");
+  const auto erroneous = checkSqlScript(trino, "EXECUTE IMMEDIATE 'SELECT 1;';");
+  require(!erroneous.ok() && !erroneous.diagnostics.empty() &&
+          erroneous.diagnostics.front().range.begin == 27,
+          "Trino dynamic syntax errors must point inside the literal");
   const std::string session = "PREPARE Report FROM SELECT CAST(? AS BIGINT) AS value; "
       "PREPARE report FROM SELECT 99; DESCRIBE INPUT Report; DESCRIBE OUTPUT Report; "
       "EXECUTE Report USING abs(-17); EXECUTE report; "

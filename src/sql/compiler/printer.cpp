@@ -2118,6 +2118,17 @@ class Printer {
         if (pg()) put(")");
       }
       break;
+    case PreparedAction::ExecuteImmediate:
+      if (!trino() || !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoExecuteImmediate) ||
+          !command.source || expression(q, command.source).kind != ExprKind::String)
+        fail("EXECUTE IMMEDIATE requires a Trino SQL string literal");
+      put("EXECUTE IMMEDIATE ");
+      expr(q, command.source);
+      if (!command.arguments.empty()) {
+        put(" USING ");
+        separated(command.arguments, [&](auto argument) { expr(q, argument); });
+      }
+      break;
     case PreparedAction::Deallocate:
       put("DEALLOCATE PREPARE ");
       if (pg() && command.all) put("ALL");

@@ -404,6 +404,7 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
     return withName(verb, parsed.ast.identifier(cursor.name.identifier));
   }
   if (stmt.prepared && !stmt.prepared->all) {
+    if (stmt.prepared->action == PreparedAction::ExecuteImmediate) return "EXECUTE IMMEDIATE";
     const auto label = stmt.prepared->action == PreparedAction::DescribeInput ? "DESCRIBE INPUT" :
         stmt.prepared->action == PreparedAction::DescribeOutput ? "DESCRIBE OUTPUT" : verb;
     return withName(label, parsed.ast.identifier(stmt.prepared->name.identifier));

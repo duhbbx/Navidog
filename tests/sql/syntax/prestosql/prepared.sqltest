@@ -20,3 +20,12 @@ SQL
 case prepare-still-rejects-new-trino-body syntax-error UnsupportedVersion <<SQL
 PREPARE modified FROM UPDATE warehouse.daily.timeline SET value = true;
 SQL
+
+case immediate-rejected-by-prestosql syntax-error UnsupportedVersion <<SQL
+EXECUTE IMMEDIATE 'SELECT 1';
+SQL
+
+case immediate-can-be-an-unquoted-handle valid <<SQL
+PREPARE immediate FROM SELECT 1;
+EXECUTE immediate;
+SQL
