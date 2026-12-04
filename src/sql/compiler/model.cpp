@@ -1132,6 +1132,7 @@ public:
       out.value = e.value;
       out.openGaussIncomingValue = e.openGaussIncomingValue;
       out.mySqlLiteralIntroducer = e.mySqlLiteralIntroducer;
+      out.firebirdLiteralCharset = e.firebirdLiteralCharset;
       if (e.oracleSequenceDatabaseLink)
         out.oracleSequenceDatabaseLink = std::make_shared<const std::vector<std::string>>(qualified(c, *e.oracleSequenceDatabaseLink));
       if (e.duckDbLambdaBodyName)

@@ -10027,6 +10027,9 @@ class Completer {
       if (dialect==Dialect::PostgreSQL) words.push_back("ILIKE");
     }
     if (expect == Expect::Expression && dialect == Dialect::Firebird && !quotedPrefix && qualifier.empty()) {
+      if (!prefix.empty() && prefix.front() == '_')
+        for (const auto *name : {"_ASCII", "_UTF8", "_ISO8859_1", "_UNICODE_FSS", "_OCTETS", "_NONE"})
+          add(name, std::string(name) + " ", "Firebird literal character set", CompletionKind::Keyword, 115);
       if (routine.ast.firebirdModule)
         add("RDB$ERROR", "RDB$ERROR()", "Firebird exception details", CompletionKind::Function, 135, 10);
       for (const auto &value : firebirdContextVariables)

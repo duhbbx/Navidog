@@ -2611,6 +2611,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "COLLATE requires equivalent target collation and coercion rules");
         continue;
       }
+      if (source != target && e.firebirdLiteralCharset) {
+        issue(errors, e.firebirdLiteralCharset->origin,
+              "Firebird character-set introducer requires a verified target encoding and string type");
+        continue;
+      }
       if (e.kind == ExprKind::AtTimeZone) {
         const bool local = e.value == "AT LOCAL";
         const auto feature = e.castType ? SqlFeature::MySqlUtcCast : local ? SqlFeature::AtLocalTimeZone : SqlFeature::AtTimeZone;

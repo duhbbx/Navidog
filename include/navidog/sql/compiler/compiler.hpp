@@ -395,6 +395,10 @@ struct JsonConstructorSpec {
   bool aggregate=false;
   std::shared_ptr<const std::vector<WindowOrdering>> ordering = {};
 };
+struct FirebirdLiteralCharset {
+  std::string name;
+  SourceRange origin;
+};
 enum class SqlServerFullTextTarget { Column, Columns, AllColumns, Property };
 struct SqlServerFullTextProperty {
   std::string name;
@@ -503,6 +507,7 @@ struct Expr {
   std::shared_ptr<const BasicPostgresJsonCall<NamePart>> postgresJson = {};
   std::optional<PostgresJsonPredicate> postgresJsonPredicate;
   std::string mySqlLiteralIntroducer = {};
+  std::shared_ptr<const FirebirdLiteralCharset> firebirdLiteralCharset = {};
   std::shared_ptr<const QualifiedName> oracleSequenceDatabaseLink = {};
   bool openGaussIncomingValue = false;
 };
@@ -839,6 +844,8 @@ struct FirebirdSessionReset {};
 struct FirebirdTimeZoneSetting {
   std::optional<std::string> zone; // LOCAL restores the attachment's original zone.
   SourceRange origin;
+  std::shared_ptr<const FirebirdLiteralCharset> charset;
+  bool binary = false;
 };
 struct FirebirdSessionSyntax {
   std::variant<FirebirdSessionReset, FirebirdDecFloatRounding, FirebirdDecFloatTraps, FirebirdTimeZoneSetting> action;
@@ -3792,6 +3799,7 @@ struct ModelExpression {
   std::shared_ptr<const BasicPostgresJsonCall<std::string>> postgresJson = {};
   std::optional<PostgresJsonPredicate> postgresJsonPredicate;
   std::string mySqlLiteralIntroducer = {};
+  std::shared_ptr<const FirebirdLiteralCharset> firebirdLiteralCharset = {};
   bool oracleVersionColumn = false;
   std::shared_ptr<const std::vector<std::string>> oracleSequenceDatabaseLink = {};
   bool openGaussIncomingValue = false;

@@ -969,6 +969,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         context.fail(e.origin, "named and output routine arguments must use the database optimizer");
       if (e.kind == compiler::ExprKind::BinaryLiteral)
         context.fail(e.origin, "binary literals require native type and encoding semantics");
+      if (e.firebirdLiteralCharset)
+        context.fail(e.firebirdLiteralCharset->origin, "Firebird character-set literals require native encoding semantics");
       std::size_t bytes =
           e.value.size() + e.routineSchema.size() + e.operands.size() * sizeof(compiler::ExprId);
       for (const auto &name : e.name)

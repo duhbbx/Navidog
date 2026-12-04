@@ -5317,6 +5317,7 @@ int main() {
     check(!find(completeSql(Dialect::H2, zonedH2, zonedH2.size(), nullptr, {}, legacyH2), "LOCAL", CompletionKind::Keyword),
           "legacy H2 completion offered unavailable AT LOCAL");
     const auto fb = Dialect::Firebird;
+    expect(complete(fb, "SELECT _UT|"), "_UTF8", CompletionKind::Keyword);
     expect(complete(fb, "SELECT CURRENT_TIMESTAMP AT T|"), "TIME ZONE", CompletionKind::Keyword);
     expect(complete(fb, "SELECT CURRENT_TIMESTAMP AT LO|"), "LOCAL", CompletionKind::Keyword);
     expect(complete(fb, "SET TIME Z|"), "ZONE", CompletionKind::Keyword);

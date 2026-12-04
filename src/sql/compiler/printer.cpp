@@ -14,6 +14,7 @@
 #include "firebird_numeric.hpp"
 #include "firebird_session.hpp"
 #include "firebird_temporal.hpp"
+#include "sql_literal.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_session.hpp"
@@ -308,6 +309,14 @@ class Printer {
       fail("character-set introducer requires its native MySQL dialect");
     put(std::string(spelling));
     if (binaryLiteral) put(" ");
+  }
+  void firebirdLiteralPrefix(const std::shared_ptr<const FirebirdLiteralCharset> &charset) {
+    if (!charset) return;
+    if (!firebird() || program.sourceDialect != dialect || !validFirebirdCharsetName(charset->name))
+      fail("Firebird character-set introducer requires its native dialect");
+    put("_");
+    put(charset->name);
+    put(" ");
   }
   template <class T, class Emit>
   void separated(const std::vector<T> &values, Emit emit) {
@@ -765,6 +774,7 @@ class Printer {
         }
         if ((sqlite() || trino() || firebird()) && program.sourceDialect == dialect && e.value.size() % 2 == 0 &&
             e.value.find_first_not_of("0123456789ABCDEFabcdef") == std::string::npos) {
+          firebirdLiteralPrefix(e.firebirdLiteralCharset);
           put("X'");
           put(e.value);
           put("'");
@@ -820,6 +830,7 @@ class Printer {
         break;
       case ExprKind::String:
         mySqlLiteralPrefix(e.mySqlLiteralIntroducer, false);
+        firebirdLiteralPrefix(e.firebirdLiteralCharset);
         literal(e.value, e.unicodeString);
         break;
       case ExprKind::Null:
@@ -5428,7 +5439,14 @@ public:
         if (zone->zone) {
           if (!firebirdTimeZoneError(*zone->zone).empty())
             fail("invalid Firebird session time zone", DiagnosticCode::InvalidQueryShape);
-          literal(*zone->zone);
+          firebirdLiteralPrefix(zone->charset);
+          if (zone->binary) {
+            put("X'");
+            put(encodeHexOctets(*zone->zone));
+            put("'");
+          } else {
+            literal(*zone->zone);
+          }
         } else {
           put("LOCAL");
         }

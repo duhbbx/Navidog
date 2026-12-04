@@ -1375,6 +1375,40 @@ class Inference {
     if (charset == "utf8mb3" && c.dialect == Dialect::TiDB) charset = "utf8";
     return charset;
   }
+  SqlType firebirdEncodedLiteral(const ModelExpression &literal) {
+    const auto &charset = literal.firebirdLiteralCharset->name;
+    const bool hex = literal.kind == ExprKind::BinaryLiteral;
+    const auto decoded = hex ? decodeHexOctets(literal.value) : std::optional<std::string>{};
+    const std::string_view bytes = decoded ? std::string_view(*decoded) : std::string_view(literal.value);
+    SqlType type;
+    type.family = charset == "OCTETS" ? TypeFamily::Binary : TypeFamily::Character;
+    type.nullability = Nullability::NotNull;
+    type.characterSet = {charset};
+    if (hex && !decoded) {
+      c.report(DiagnosticCode::InvalidQueryShape, literal.origin, "invalid Firebird hexadecimal literal");
+      return type;
+    }
+    if (charset == "OCTETS") {
+      type.length = bytes.size();
+      type.lengthUnit = LengthUnit::Bytes;
+    } else if (charset == "ASCII" || charset == "NONE" || charset == "ISO8859_1") {
+      if (charset == "ASCII" && std::any_of(bytes.begin(), bytes.end(),
+                                           [](unsigned char byte) { return byte > 0x7f; }))
+        c.report(DiagnosticCode::InvalidQueryShape, literal.origin, "Firebird ASCII literal contains non-ASCII bytes");
+      type.length = bytes.size();
+      type.lengthUnit = LengthUnit::Characters;
+    } else if (charset == "UTF8" || charset == "UNICODE_FSS") {
+      const auto length = utf8LiteralCharacters(bytes);
+      if (length) {
+        type.length = *length;
+        type.lengthUnit = LengthUnit::Characters;
+      } else if (charset == "UTF8") {
+        c.report(DiagnosticCode::InvalidQueryShape, literal.origin,
+                 "Firebird literal has malformed bytes for character set " + charset);
+      }
+    }
+    return type;
+  }
   SqlType postgresRandom(const ModelStatement &query, const ModelExpression &call,
                         std::string_view name, const std::vector<SqlType> &inputs) {
     const bool normal = name == "RANDOM_NORMAL";
@@ -1836,6 +1870,11 @@ class Inference {
       break;
     }
     case ExprKind::String:
+      if (e.firebirdLiteralCharset) {
+        type = firebirdEncodedLiteral(e);
+        e.type = valueCategory(type);
+        break;
+      }
       if (c.options.extension == SqlExtension::OpenGauss && e.value.empty() &&
           c.options.openGaussMode == OpenGaussMode::Oracle) {
         type = categoryType(ValueType::Null, Nullability::Nullable);
@@ -1949,25 +1988,27 @@ class Inference {
             (type.family == TypeFamily::Date || type.family == TypeFamily::Time || type.family == TypeFamily::Timestamp)) {
           const bool modern = featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available;
           const auto literal = inspectFirebirdTemporalLiteral(type.family, e.value, !modern);
-          const auto token = std::lower_bound(c.tokens.begin(), c.tokens.end(), e.origin.end,
-              [](const Token &entry, std::size_t end) { return entry.range.end < end; });
-          const bool hasValueToken =
-              token != c.tokens.end() && token->kind == TokenKind::String && token->range.end == e.origin.end;
-          auto valueOrigin = hasValueToken ? token->range : e.origin;
-          if (!literal.error.empty() && !literal.zone.empty() && hasValueToken) {
-            if (const auto map = SqlLiteralMap::create(c.dialect, c.options, c.source.text(), token->range,
-                                                      e.value.size(), [&] { checkStop(c); })) {
-              const auto begin = static_cast<std::size_t>(literal.zone.data() - e.value.data());
-              valueOrigin = map->sourceRange({begin, begin + literal.zone.size()}).value_or(valueOrigin);
+          const auto valueOrigin = [&] {
+            const auto token = std::lower_bound(c.tokens.begin(), c.tokens.end(), e.origin.end,
+                [](const Token &entry, std::size_t end) { return entry.range.end < end; });
+            if (token == c.tokens.end() || token->kind != TokenKind::String || token->range.end != e.origin.end)
+              return e.origin;
+            if (!literal.zone.empty()) {
+              if (const auto map = SqlLiteralMap::create(c.dialect, c.options, c.source.text(), token->range,
+                                                        e.value.size(), [&] { checkStop(c); })) {
+                const auto begin = static_cast<std::size_t>(literal.zone.data() - e.value.data());
+                return map->sourceRange({begin, begin + literal.zone.size()}).value_or(token->range);
+              }
             }
-          }
+            return token->range;
+          };
           if (!literal.error.empty() && !modern &&
               !inspectFirebirdTemporalLiteral(type.family, e.value, false).zone.empty()) {
-            c.report(DiagnosticCode::UnsupportedVersion, valueOrigin, "zoned temporal literals require Firebird 4 or later");
+            c.report(DiagnosticCode::UnsupportedVersion, valueOrigin(), "zoned temporal literals require Firebird 4 or later");
           } else if (!literal.error.empty()) {
-            c.report(DiagnosticCode::InvalidQueryShape, valueOrigin, std::string(literal.error));
+            c.report(DiagnosticCode::InvalidQueryShape, valueOrigin(), std::string(literal.error));
           } else if (literal.relative && modern) {
-            c.report(DiagnosticCode::UnsupportedVersion, valueOrigin,
+            c.report(DiagnosticCode::UnsupportedVersion, valueOrigin(),
                      "relative typed datetime literals require Firebird 3 or earlier. Use a CAST or current datetime expression");
           } else if (type.family != TypeFamily::Date) {
             type.timeZone = literal.zone.empty() ? TimeZoneKind::Without : TimeZoneKind::With;
@@ -2511,6 +2552,11 @@ class Inference {
       type=commonResult(branches, e.origin);break;
     }
     case ExprKind::BinaryLiteral:
+      if (e.firebirdLiteralCharset) {
+        type = firebirdEncodedLiteral(e);
+        e.type = valueCategory(type);
+        break;
+      }
       type.family = TypeFamily::VarBinary;
       if (isMySqlDialect(c.dialect) && mySqlBinaryLiteral(e.value)) {
         const auto prefix = asciiUpper(std::string_view(e.value).substr(0, 2));

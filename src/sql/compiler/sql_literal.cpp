@@ -42,6 +42,35 @@ PostgresStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
 }
 } // namespace
 
+bool validFirebirdCharsetName(std::string_view name) {
+  return !name.empty() &&
+      name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$") == name.npos;
+}
+
+std::optional<std::string> decodeHexOctets(std::string_view digits) {
+  if (digits.size() % 2) return {};
+  std::string bytes;
+  bytes.reserve(digits.size() / 2);
+  for (std::size_t i = 0; i < digits.size(); i += 2) {
+    const int high = hexDigit(digits[i]), low = hexDigit(digits[i + 1]);
+    if (high < 0 || low < 0) return {};
+    bytes += static_cast<char>((high << 4) | low);
+  }
+  return bytes;
+}
+
+std::string encodeHexOctets(std::string_view bytes) {
+  constexpr std::string_view hex = "0123456789ABCDEF";
+  std::string digits;
+  digits.reserve(bytes.size() * 2);
+  for (const auto ch : bytes) {
+    const auto byte = static_cast<unsigned char>(ch);
+    digits += hex[byte >> 4];
+    digits += hex[byte & 15];
+  }
+  return digits;
+}
+
 std::optional<std::size_t> postgresStringContinuation(std::string_view text, std::size_t at) {
   bool sawNewline = false;
   while (at < text.size()) {

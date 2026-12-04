@@ -625,6 +625,12 @@ void firebirdTrapsJson(std::ostream &out, FirebirdDecFloatTraps traps) {
   }
   out << ']';
 }
+void firebirdLiteralCharsetJson(std::ostream &out, const std::shared_ptr<const FirebirdLiteralCharset> &charset) {
+  if (!charset) return;
+  out << ",\"firebirdLiteralCharset\":{\"name\":" << json(charset->name) << ",\"range\":";
+  range(out, charset->origin);
+  out << '}';
+}
 void firebirdSessionJson(std::ostream &out, const std::optional<FirebirdSessionSyntax> &setting) {
   if (!setting) return;
   out << ",\"firebirdSession\":{";
@@ -635,6 +641,8 @@ void firebirdSessionJson(std::ostream &out, const std::optional<FirebirdSessionS
     firebirdTrapsJson(out, *traps);
   } else if (const auto *zone = std::get_if<FirebirdTimeZoneSetting>(&setting->action)) {
     out << "\"timeZone\":" << (zone->zone ? json(*zone->zone) : "null");
+    if (zone->binary) out << ",\"binaryLiteral\":true";
+    firebirdLiteralCharsetJson(out, zone->charset);
     out << ",\"zoneRange\":";
     range(out, zone->origin);
   } else out << "\"reset\":true";
@@ -3702,6 +3710,7 @@ std::string dumpAST(const Compilation &c) {
       names(out, c, *e.oracleSequenceDatabaseLink);
     }
     if (!e.mySqlLiteralIntroducer.empty()) out << ",\"mySqlLiteralIntroducer\":" << json(e.mySqlLiteralIntroducer);
+    firebirdLiteralCharsetJson(out, e.firebirdLiteralCharset);
     if (e.openGaussIncomingValue) out << ",\"openGaussIncomingValue\":true";
     out << ",\"operands\":";
     numbers(out, e.operands);
@@ -3897,6 +3906,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         strings(out, *e.oracleSequenceDatabaseLink);
       }
       if (!e.mySqlLiteralIntroducer.empty()) out << ",\"mySqlLiteralIntroducer\":" << json(e.mySqlLiteralIntroducer);
+      firebirdLiteralCharsetJson(out, e.firebirdLiteralCharset);
       if (e.openGaussIncomingValue) out << ",\"openGaussIncomingValue\":true";
       if (e.unresolvedBooleanName) out << ",\"unresolvedBooleanName\":true";
       out << ",\"localSymbol\":" << e.localSymbol;

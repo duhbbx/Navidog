@@ -2,11 +2,23 @@
 #include "../firebird_context.hpp"
 #include "../firebird_session.hpp"
 #include "../firebird_temporal.hpp"
+#include "../sql_literal.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <charconv>
 
 namespace navidog::sql::compiler {
+
+std::shared_ptr<const FirebirdLiteralCharset> FirebirdParser::literalCharset() {
+  if (current().kind != TokenKind::Word || current().value.empty() || current().value.front() != '_' ||
+      !validFirebirdCharsetName(std::string_view(current().value).substr(1)) || cursor_ + 1 >= tokens_.size())
+    return {};
+  const auto next = tokens_[cursor_ + 1].kind;
+  if (next != TokenKind::String && next != TokenKind::BinaryLiteral) return {};
+  auto token = take();
+  return std::make_shared<const FirebirdLiteralCharset>(
+      FirebirdLiteralCharset{asciiUpper(std::string_view(token.value).substr(1)), token.range});
+}
 
 bool FirebirdParser::sessionStatementAhead() const {
   return (at("SET") && (at("DECFLOAT", 1) || at("TIME", 1))) ||
@@ -33,9 +45,14 @@ Statement FirebirdParser::sessionStatement() {
     auto &zone = setting.action.emplace<FirebirdTimeZoneSetting>();
     zone.origin = current().range;
     if (!eat("LOCAL")) {
-      if (current().kind != TokenKind::String)
+      zone.charset = literalCharset();
+      if (current().kind != TokenKind::String && current().kind != TokenKind::BinaryLiteral)
         fail("Firebird SET TIME ZONE expects LOCAL or a zone string");
-      zone.zone = take().value;
+      auto literal = take();
+      zone.origin.end = literal.range.end;
+      zone.binary = literal.kind == TokenKind::BinaryLiteral;
+      zone.zone = zone.binary ? decodeHexOctets(literal.value) : std::optional{std::move(literal.value)};
+      if (!zone.zone) fail("invalid hexadecimal Firebird time zone");
       if (const auto error = firebirdTimeZoneError(*zone.zone); !error.empty()) {
         context_.report(DiagnosticCode::InvalidQueryShape, zone.origin, std::string(error));
         throw ParseFailure{};
@@ -149,6 +166,13 @@ TableSource FirebirdParser::dialectRowSource() {
 }
 
 ExprId FirebirdParser::specializedValue() {
+  if (auto charset = literalCharset()) {
+    auto token = take();
+    const auto kind = token.kind == TokenKind::BinaryLiteral ? ExprKind::BinaryLiteral : ExprKind::String;
+    Expr literal{kind, {charset->origin.begin, token.range.end}, std::move(token.value), {}, {}};
+    literal.firebirdLiteralCharset = std::move(charset);
+    return node(std::move(literal));
+  }
   if (current().kind != TokenKind::Word || at(".", 1)) return 0;
   const auto spelling = asciiUpper(current().value);
   if (spelling == "RDB$ERROR" && at("(", 1)) {

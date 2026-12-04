@@ -784,6 +784,17 @@ private:
   }
 };
 } // namespace
+std::optional<std::size_t> utf8LiteralCharacters(std::string_view bytes) {
+  std::size_t characters = 0;
+  while (!bytes.empty()) {
+    const auto count = utf8CharacterBytes(bytes, true);
+    if (!count) return {};
+    bytes.remove_prefix(count);
+    ++characters;
+  }
+  return characters;
+}
+
 void lex(Compilation &c, bool opaqueComments, bool recoverSymbols) {
   if (validUTF8(c))
     Lexer(c, opaqueComments, recoverSymbols).run();

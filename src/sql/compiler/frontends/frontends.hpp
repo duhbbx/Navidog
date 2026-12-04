@@ -172,6 +172,7 @@ private:
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
+  std::shared_ptr<const FirebirdLiteralCharset> literalCharset();
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
   bool callAhead() const override { return at("CALL") || (at("EXECUTE") && at("PROCEDURE", 1)); }

@@ -229,6 +229,34 @@ void firebirdStringLiterals() {
         broken->source.slice(broken->diagnostics.front().range) == "+14:01",
         "Firebird diagnostic did not map a logical zone back across literal segments");
 }
+void firebirdLiteralCharsets() {
+  constexpr auto fb = Dialect::Firebird;
+  const std::string sql = "SELECT _UTF8 X'53C3A46765', _OCTETS 'ab', _ASCII X'00', _UTF8 'é' FROM RDB$DATABASE;";
+  const auto source = parse(fb, sql);
+  check(projected(*source, 0).family == TypeFamily::Character && projected(*source, 0).length == 4 &&
+        projected(*source, 0).characterSet == std::vector<std::string>{"UTF8"} &&
+        projected(*source, 1).family == TypeFamily::Binary && projected(*source, 1).length == 2 &&
+        projected(*source, 2).length == 1 && projected(*source, 3).length == 1,
+        "Firebird introduced literals lost their declared encoding or character width");
+  const auto emitted = convertSql(fb, fb, sql);
+  check(emitted.ok() && emitted.sql.find("_UTF8 X'53C3A46765'") != std::string::npos &&
+        emitted.sql.find("_OCTETS 'ab'") != std::string::npos &&
+        projected(*parse(fb, emitted.sql)) == projected(*source),
+        "Firebird introduced literals changed encoding after regeneration");
+  check(dumpAST(*source).find("\"firebirdLiteralCharset\":{\"name\":\"UTF8\"") != std::string::npos &&
+        dumpModel(*source).find("\"firebirdLiteralCharset\":{\"name\":\"OCTETS\"") != std::string::npos &&
+        !convertSql(fb, Dialect::PostgreSQL, "SELECT _OCTETS 'ab' FROM RDB$DATABASE").ok(),
+        "Firebird character set was not retained in the compiler outputs or conversion guard");
+  const auto zone = parse(fb, "SET TIME ZONE _ASCII X'2B30313A3032'; SELECT 1 FROM RDB$DATABASE");
+  const auto setting = std::get_if<FirebirdTimeZoneSetting>(&zone->model.front().firebirdSession->action);
+  const auto &effectiveZone = zone->model.queries.back().context.firebirdTimeZone;
+  check(setting && setting->binary && setting->zone == "+01:02" && setting->charset && setting->charset->name == "ASCII" &&
+        effectiveZone && *effectiveZone == "+01:02",
+        "Firebird encoded time zone literal did not establish the effective zone");
+  const auto settingSql = generateSql(zone->model, fb);
+  check(settingSql.ok() && settingSql.sql.find("SET TIME ZONE _ASCII X'2B30313A3032'") != std::string::npos,
+        "Firebird SET TIME ZONE lost the binary spelling or character set");
+}
 void duckDbNumericDomains() {
   constexpr auto pg = Dialect::PostgreSQL;
   const DialectProfile duck{pg, SqlExtension::DuckDb};
@@ -1021,6 +1049,7 @@ int main(){try{
   firebirdTimeZoneExpressions();
   firebirdTemporalLiterals();
   firebirdStringLiterals();
+  firebirdLiteralCharsets();
   duckDbNumericDomains();
   damengNumericDomains();
   trinoStructuredTypes();
