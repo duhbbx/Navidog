@@ -3877,6 +3877,72 @@ a
         mode=1;tree->setCurrentItem(root);window.findChild<QAction*>("menuEditConnection")->trigger();QCOMPARE(tabs->count(),3);QVERIFY(target);QVERIFY(draft);QVERIFY(target->dirty());QVERIFY(!edited);
         mode=2;tree->setCurrentItem(root);window.findChild<QAction*>("menuEditConnection")->trigger();QTRY_VERIFY_WITH_TIMEOUT(edited,3000);QTRY_COMPARE(tabs->count(),1);QCOMPARE(tabs->widget(0),unrelated.data());QTRY_VERIFY(target.isNull());QTRY_VERIFY(draft.isNull());QCOMPARE(store.load().size(),2);
     }
+    void ordinarySelectHighlightsHoverWithoutChangingSelection() {
+        QWidget host;
+        navidog::ui::applyTheme(&host);
+        navidog::ui::Select select(&host);
+        select.setGeometry(20, 20, 150, 28);
+        select.addItem("全部状态", 0);
+        select.addItem("可用", 1);
+        select.addItem("待配置", 2);
+        select.addItem("当前构建不可用", 3);
+        auto *model = qobject_cast<QStandardItemModel *>(select.model());
+        QVERIFY(model);
+        model->item(1)->setEnabled(false);
+        host.resize(300, 240);
+        host.show();
+        host.activateWindow();
+        select.setFocus();
+
+        QSignalSpy chosen(&select, QOverload<int>::of(&QComboBox::activated));
+        select.showPopup();
+        auto *choices = select.view();
+        auto *popup = choices->window();
+        QTRY_VERIFY(popup->isVisible());
+        QCOMPARE(popup->objectName(), QString("selectPopup"));
+        QVERIFY(popup->width() >= select.width());
+        QVERIFY(popup->y() > select.mapToGlobal(QPoint(0, select.height())).y());
+
+        const auto hover = model->index(2, 0);
+        QTest::mouseMove(choices->viewport(), choices->visualRect(hover).center());
+        QTRY_COMPARE(choices->currentIndex(), hover);
+        QCOMPARE(select.currentData().toInt(), 0);
+        QCOMPARE(chosen.count(), 0);
+        const auto paint = popup->grab();
+        const auto image = paint.toImage();
+        const auto scale = paint.devicePixelRatio();
+        const auto rowBackground = [&](int row) {
+            const auto rect = choices->visualRect(model->index(row, 0));
+            const auto point = choices->viewport()->mapTo(popup, QPoint(rect.x() + 8, rect.center().y()));
+            return image.pixelColor(qRound(point.x() * scale), qRound(point.y() * scale));
+        };
+        QCOMPARE(rowBackground(0), QColor("#deedfc"));
+        QCOMPARE(rowBackground(2), QColor("#edf3f8"));
+        QCOMPARE(rowBackground(3), QColor(Qt::white));
+        if (const auto path = qEnvironmentVariable("NAVIDOG_SELECT_SCREENSHOT"); !path.isEmpty())
+            QVERIFY(popup->grab().save(path));
+        QTest::keyClick(choices, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->isVisible());
+        QCOMPARE(select.currentData().toInt(), 0);
+
+        QTest::mouseMove(&host, QPoint(230, 10));
+        select.showPopup();
+        choices->setCurrentIndex(model->index(0, 0));
+        QTest::keyClick(choices, Qt::Key_Down);
+        QCOMPARE(choices->currentIndex(), hover);
+        QTest::keyClick(choices, Qt::Key_Return);
+        QTRY_VERIFY(!popup->isVisible());
+        QCOMPARE(select.currentData().toInt(), 2);
+        QCOMPARE(chosen.count(), 1);
+
+        select.setEditable(true);
+        select.setEditText("自定义状态");
+        select.showPopup();
+        QTest::keyClick(choices, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->isVisible());
+        QCOMPARE(select.currentText(), QString("自定义状态"));
+    }
+
     void queryContextSelectFitsNamesAndResizesAnOpenList() {
         QWidget window;
         auto *layout = new QHBoxLayout(&window);

@@ -434,8 +434,10 @@ public:
 };
 class Select : public QComboBox {
 public:
-    using QComboBox::QComboBox;
+    explicit Select(QWidget* parent = nullptr);
+    void showPopup() override;
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void paintEvent(QPaintEvent* event)override{
         QComboBox::paintEvent(event);QStyleOptionComboBox option;initStyleOption(&option);
         const auto rect=style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,this);
