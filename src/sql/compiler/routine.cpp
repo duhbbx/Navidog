@@ -251,20 +251,21 @@ class RoutineParser {
     static const std::set<std::string> keywords = {
         ";", "DECLARE", "SET", "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "RETURN", "IF",
         "WHILE", "BEGIN", "END", "ELSE", "EXEC", "EXECUTE", "THROW", "BREAK", "CONTINUE", "OPEN",
-        "FETCH", "CLOSE", "DEALLOCATE", "COMMIT", "ROLLBACK"};
+        "FETCH", "CLOSE", "DEALLOCATE", "COMMIT", "ROLLBACK", "WITH"};
     return keywords;
   }
   void statementEnd(bool scalar = false) {
     if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End)
       return;
     if (lexed.dialect == Dialect::SQLServer &&
-        (is("END") || (scalar && !is(";") && !is("THROW") && sqlServerScalarStops().count(structuralSpelling(token())))))
+        (is("END") || is("ELSE") || (out.ast.anonymousBlock && token().kind == TokenKind::End) ||
+         (scalar && !is(";") && !is("THROW") && sqlServerScalarStops().count(structuralSpelling(token())))))
       return;
     need(";");
   }
   SourceRange statementExpression(bool scalar = false) {
     if (lexed.dialect == Dialect::SQLServer)
-      return scalar ? expressionUntil(sqlServerScalarStops()) : expressionUntil({";", "END"});
+      return scalar ? expressionUntil(sqlServerScalarStops()) : expressionUntil({";", "END", "ELSE"});
     return expressionUntil({";"});
   }
   std::string name(bool variable = true) {
@@ -3733,16 +3734,16 @@ class RoutineParser {
       eat(";");
     } else if (eat("IF")) {
       n.kind = ProceduralKind::If;
-      n.expression = expressionUntil(
-          {lexed.dialect == Dialect::SQLServer ? "BEGIN" : "THEN"});
+      const bool tsql = lexed.dialect == Dialect::SQLServer;
+      n.expression = tsql ? expressionUntil(sqlServerScalarStops()) : expressionUntil({"THEN"});
       if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End) {
         n.origin.end = n.expression.end;
         return node(std::move(n));
       }
-      if (lexed.dialect == Dialect::SQLServer) {
-        n.children.push_back(block());
+      if (tsql) {
+        n.children.push_back(statement());
         if (eat("ELSE"))
-          n.otherwise.push_back(block());
+          n.otherwise.push_back(statement());
         eat(";");
       } else {
         need("THEN");
@@ -3822,12 +3823,11 @@ class RoutineParser {
     } else if (eat("WHILE")) {
       n.kind = ProceduralKind::While;
       beginLoop(n);
-      n.expression =
-          expressionUntil({lexed.dialect == Dialect::SQLServer ? "BEGIN"
-                           : mysql(lexed.dialect)              ? "DO"
-                                                               : "LOOP"});
-      if (lexed.dialect == Dialect::SQLServer) {
-        n.children.push_back(block());
+      const bool tsql = lexed.dialect == Dialect::SQLServer;
+      n.expression = tsql ? expressionUntil(sqlServerScalarStops()) :
+          expressionUntil({mysql(lexed.dialect) ? "DO" : "LOOP"});
+      if (tsql) {
+        n.children.push_back(statement());
         eat(";");
         jumpTargets.pop_back();
       } else {
@@ -6963,10 +6963,13 @@ void lower(RoutineCompilation &out, const std::string &source,
                           !cursorQuery && !cursorOpenQuery && !returnQuery &&
                           (!queryLoopSource || dynamicLoop);
       const bool postgresScalar = scalar && !postgresSql && out.ast.dialect == Dialect::PostgreSQL;
-      const std::string prefix = node.oracleProcedureInvocation ? "CALL "
+      const bool sqlServerPredicate = out.ast.dialect == Dialect::SQLServer &&
+          (node.kind == ProceduralKind::If || node.kind == ProceduralKind::While);
+      // SELECT @x = ... is an assignment in T-SQL. The wrapper must bind a predicate.
+      const std::string prefix = node.oracleProcedureInvocation ? "CALL " : sqlServerPredicate ? "SELECT ("
                                  : scalar || node.discardRows ? "SELECT " : "";
-      const std::string suffix = node.oracleProcedureInvocation == OracleProcedureInvocation::Bare
-                                      ? "()"
+      const std::string suffix = sqlServerPredicate ? ")" :
+                                    node.oracleProcedureInvocation == OracleProcedureInvocation::Bare ? "()"
                                   : scalar && out.ast.dialect == Dialect::Oracle && !dameng ? " FROM SYS.DUAL"
                                   : scalar && out.ast.firebirdModule ? " FROM RDB$DATABASE" : "";
       auto text = source.substr(node.expression.begin,
