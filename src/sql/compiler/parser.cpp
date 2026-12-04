@@ -997,7 +997,8 @@ ExprId Parser::callArgument(const QualifiedName &routine, std::size_t index,
   const bool oracle = context_.dialect == Dialect::Oracle;
   const bool association = (postgres || oracle) && nameToken() &&
       (at("=>", 1) || (postgres && at(":=", 1)));
-  if ((postgres || oracle) && completionNameAhead()) {
+  const bool sqlServerFunction = context_.dialect == Dialect::SQLServer && !procedure && routine.size() >= 2;
+  if ((postgres || oracle || sqlServerFunction) && completionNameAhead()) {
     CallArgumentSite site{{}, index, usedNames, procedure, association};
     for (const auto &part : routine)
       site.routine.push_back(canonicalIdentifier(context_.dialect,
@@ -1024,6 +1025,8 @@ ExprId Parser::callArgument(const QualifiedName &routine, std::size_t index,
 }
 
 ExprId Parser::functionArgument(const QualifiedName &name,std::size_t index) {
+  if (context_.dialect == Dialect::SQLServer && name.size() >= 2 && eat("DEFAULT"))
+    return node({ExprKind::Default, previous().range, {}, {}, {}});
   if (!dmlGrammar().mysql || name.size()!=1 || name.front().quoted) return expression();
   const auto function=asciiUpper(context_.ast.identifier(name.front().identifier));
   const bool offset=(function=="NTILE" && index==0) ||

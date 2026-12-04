@@ -18,6 +18,13 @@ std::optional<CatalogObjectDefinition> CatalogSnapshot::findSqlServerType(
   if (!match && name.size() == 1 && !context.schema.empty()) match = find("dbo");
   return match ? std::optional{*match} : std::nullopt;
 }
+bool sqlServerSameTableType(const CatalogSnapshot *catalog, const TableDefinition &left,
+                            const TableDefinition &right) {
+  const auto same = [&](std::string_view a, std::string_view b) {
+    return catalog ? catalog->relationNameEquals(a, b) : a == b;
+  };
+  return same(left.database, right.database) && same(left.schema, right.schema) && same(left.name, right.name);
+}
 const NameResolutionContext::LocalTable *sqlServerLocalTableBinding(
     const NameResolutionContext &context, std::string_view name) {
   if (!context.sqlServerTables) return nullptr;

@@ -164,12 +164,8 @@ void bindSqlServerDynamicParameters(Compilation &compiled, ModelStatement &call,
       if (actualTable && catalog) {
         const auto &formalTable = tableTypes[parameter];
         const auto &actualType = actualTable->declaredType;
-        const auto same = [&](std::string_view left, std::string_view right) {
-          return catalog->relationNameEquals(left, right);
-        };
-        if (formalTable && (!actualType ||
-            !same(formalTable->database, actualType->database) || !same(formalTable->schema, actualType->schema) ||
-            !same(formalTable->name, actualType->name))) {
+        if ((!actualType && !actualTable->readOnly) ||
+            (actualType && formalTable && !sqlServerSameTableType(catalog, *formalTable, *actualType))) {
           compiled.report(DiagnosticCode::InvalidQueryShape, value.origin,
                           "sp_executesql requires table type " + formal.typeName + " for " + formal.name);
           return;

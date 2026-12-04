@@ -6043,11 +6043,36 @@ int main() {
              "N'@lines dbo.LineList READONLY';"), "@lines", CompletionKind::Table);
       expect(complete(ms, tableType + "EXEC (N'SELECT 1') WITH RESULT SETS (AS TYPE dbo.LineL|"),
              "LineList", CompletionKind::Type);
+      const std::string localTables = tableType +
+          "CREATE TYPE dbo.Unrelated AS TABLE (line_id int); "
+          "DECLARE @correct dbo.LineList; DECLARE @incorrect dbo.Unrelated; DECLARE @scalar int; ";
+      const auto call = complete(ms, localTables + "EXEC sys.sp_executesql N'SELECT * FROM @lines', "
+          "N'@lines dbo.LineList READONLY', @lines = @|;");
+      expect(call, "@correct", CompletionKind::Variable);
+      check(!find(call, "@incorrect", CompletionKind::Variable) && !find(call, "@scalar", CompletionKind::Variable),
+            "EXECUTE value completion included variables of the wrong type");
       auto type = std::make_shared<const TableDefinition>(TableDefinition{"app", "dbo", "LineList",
           {{"line_id", ValueType::Integer}, {"quantity", ValueType::Decimal}}});
       CatalogObjectDefinition entry{CatalogObjectKind::Type, "app", "dbo", "LineList"};
-      entry.sqlServerTableType = std::move(type);
+      entry.sqlServerTableType = type;
       catalog.objects.push_back(std::move(entry));
+      auto formal = RoutineFormalParameter{"lines", true, false, true, "dbo.LineList"};
+      formal.sqlServerReadOnly = true;
+      formal.sqlServerTableType = std::move(type);
+      RoutineDefinition procedure{"app", "dbo", "consume_lines", 0, 1, true, false};
+      procedure.parameters = std::make_shared<const std::vector<RoutineFormalParameter>>(1, std::move(formal));
+      RoutineDefinition function{"app", "dbo", "count_lines", 1, 1, false, false};
+      function.parameters = procedure.parameters;
+      catalog.routines.push_back(std::move(procedure));
+      catalog.routines.push_back(std::move(function));
+      const auto slot = complete(ms, "EXEC dbo.consume_lines @li|", &catalog);
+      const auto *parameter = find(slot, "@lines", CompletionKind::RoutineParameter);
+      check(parameter && parameter->detail.find("dbo.LineList READONLY") != std::string::npos,
+            "ordinary procedure parameter completion lost its READONLY table type");
+      expect(complete(ms, "DECLARE @correct dbo.LineList; EXEC dbo.consume_lines @lines=@co|;", &catalog),
+             "@correct", CompletionKind::Variable);
+      expect(complete(ms, "DECLARE @correct dbo.LineList; SELECT dbo.count_lines(@co|);", &catalog),
+             "@correct", CompletionKind::Variable);
       expect(complete(ms, "CREATE PROCEDURE dbo.inspect @lines dbo.LineList READ| AS "
                           "BEGIN SELECT 1; END;", &catalog),
              "READONLY", CompletionKind::Keyword);

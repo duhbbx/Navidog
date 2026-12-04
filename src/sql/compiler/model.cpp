@@ -1115,16 +1115,26 @@ public:
     ordered = std::move(topological);
     PendingExpressions pendingQueries;
     std::map<std::vector<std::string>, std::optional<bool>> mariaDbSequenceTypes;
-    std::unordered_set<ExprId> executeTableArguments;
-    if (s.sqlServerExecute) {
-      const auto first = s.sqlServerExecute->spExecuteSql ? std::min<std::size_t>(2, s.arguments.size()) : 0;
-      for (std::size_t index = first; index < s.arguments.size(); ++index) {
-        auto id = s.arguments[index];
-        const auto &argument = c.ast.expression(id);
-        if (argument.kind == ExprKind::NamedArgument) id = argument.operands.front();
+    std::unordered_set<ExprId> tableArguments;
+    if (names.sqlServerTables) {
+      const auto allowTableArgument = [&](ExprId id) {
+        if (!id) return;
+        if (c.ast.expression(id).kind == ExprKind::NamedArgument) id = c.ast.expression(id).operands.front();
+        if (c.ast.expression(id).kind == ExprKind::OutputArgument) id = c.ast.expression(id).operands.front();
         const auto &value = c.ast.expression(id);
         if (value.kind == ExprKind::Parameter && sqlServerLocalTable(names, value.value))
-          executeTableArguments.insert(id);
+          tableArguments.insert(id);
+      };
+      if (s.sqlServerExecute) {
+        const auto first = s.sqlServerExecute->spExecuteSql ? std::min<std::size_t>(2, s.arguments.size()) : 0;
+        for (std::size_t index = first; index < s.arguments.size(); ++index)
+          allowTableArgument(s.arguments[index]);
+      }
+      for (const auto id : ordered) {
+        const auto &expression = c.ast.expression(id);
+        // A native SQL Server user-defined function is schema-qualified.
+        if (expression.kind == ExprKind::Call && expression.name.size() > 1)
+          for (const auto operand : expression.operands) allowTableArgument(operand);
       }
     }
     m.expressions.emplace_back();
@@ -1351,8 +1361,13 @@ public:
         }
       }
       if (c.dialect == Dialect::SQLServer && out.kind == ExprKind::Parameter && !out.localSymbol &&
-          !out.value.empty() && out.value.front() == '@' && !executeTableArguments.count(id))
-        out.sqlServerScalar = resolveSqlServerScalar(out.value, out.origin);
+          !out.value.empty() && out.value.front() == '@' && !tableArguments.count(id)) {
+        if (sqlServerLocalTable(names, out.value))
+          c.report(DiagnosticCode::InvalidQueryShape, out.origin,
+                   "table variable cannot be used as a scalar expression: " + out.value);
+        else
+          out.sqlServerScalar = resolveSqlServerScalar(out.value, out.origin);
+      }
       if (c.dialect == Dialect::Oracle && out.kind == ExprKind::Name && !out.localSymbol &&
           c.names.environment != SemanticEnvironment::Sql &&
           std::any_of(c.names.routines.begin(), c.names.routines.end(), [&](const auto &candidate) {
@@ -3871,7 +3886,7 @@ public:
         }
         if (!duplicate && !m.routine.empty() && m.routine.size() <= 3 &&
             std::none_of(m.routine.begin(), m.routine.end(), [](const auto &part) { return part.empty(); }))
-          validateRoutine(m.routine, m.arguments.size(), true, s.range, nullptr, names, true);
+          validateRoutine(m.routine, m.arguments.size(), true, s.range, nullptr, names, true, &m);
       }
     } else if (!m.routine.empty() && !bindOracleCollectionProcedure(m)) {
       validateRoutine(m.routine, m.arguments.size(), true, s.range, nullptr, namedActuals(m, m.arguments));
@@ -8206,6 +8221,46 @@ private:
       }
     }
   }
+  void validateSqlServerTableArguments(const ModelStatement &query, const std::vector<ExprId> &arguments,
+                                       std::size_t count, const RoutineDefinition &routine) {
+    if (!routine.parameters) return;
+    const auto &formals = *routine.parameters;
+    for (std::size_t index = 0; index < count; ++index) {
+      checkStop(c);
+      const auto *value = &query.expressions.at(arguments.at(index));
+      std::size_t position = index;
+      if (value->kind == ExprKind::NamedArgument) {
+        const auto formal = std::find_if(formals.begin(), formals.end(), [&](const auto &parameter) {
+          return columnEquals(parameter.name, value->name.front());
+        });
+        if (formal == formals.end()) continue;
+        position = std::size_t(formal - formals.begin());
+        value = &query.expressions.at(value->operands.front());
+      }
+      if (position >= formals.size()) continue;
+      const auto &formal = formals[position];
+      const bool output = value->kind == ExprKind::OutputArgument;
+      if (output) value = &query.expressions.at(value->operands.front());
+      const auto *table = value->kind == ExprKind::Parameter
+          ? sqlServerLocalTableBinding(query.context, value->value) : nullptr;
+      if (!formal.sqlServerReadOnly) {
+        if (table)
+          c.report(DiagnosticCode::InvalidQueryShape, value->origin,
+                   "a scalar parameter cannot receive a table variable: @" + formal.name);
+        continue;
+      }
+      if (value->kind == ExprKind::Default) continue;
+      if (output || value->kind != ExprKind::Parameter || value->sqlServerScalar || value->localSymbol) {
+        c.report(DiagnosticCode::InvalidQueryShape, value->origin,
+                 "parameter @" + formal.name + " requires a read-only table input");
+      } else if (table && ((!table->declaredType && !table->readOnly) ||
+                 (table->declaredType && formal.sqlServerTableType &&
+                  !sqlServerSameTableType(catalog, *table->declaredType, *formal.sqlServerTableType)))) {
+        c.report(DiagnosticCode::InvalidQueryShape, value->origin,
+                 "parameter @" + formal.name + " requires table type " + formal.typeName);
+      }
+    }
+  }
   ValueType validateRoutine(const std::vector<std::string> &name,
                             std::size_t arguments, bool procedure,
                             SourceRange origin, ModelExpression *call = nullptr,
@@ -8225,7 +8280,18 @@ private:
       return namedActualsMatch(routine, named);
     };
     ValueType result = ValueType::Unknown;
+    const RoutineDefinition *sqlServerSignature = nullptr;
+    bool matchedMultiple = false;
+    const auto validateTableArguments = [&] {
+      if (sqlServerSignature && !matchedMultiple)
+        validateSqlServerTableArguments(*owner, call ? call->operands : owner->arguments, arguments,
+                                        *sqlServerSignature);
+    };
     auto merge = [&](const RoutineDefinition &routine) {
+      if (c.dialect == Dialect::SQLServer && owner) {
+        matchedMultiple |= bool(sqlServerSignature);
+        sqlServerSignature = &routine;
+      }
       const auto macro = names.environment == SemanticEnvironment::Sql ? routine.oracleSqlMacro : std::nullopt;
       const auto type = macro ? ValueType::Unknown : routine.resultType;
       const auto sqlType = macro ? nullptr : routine.sqlType;
@@ -8319,8 +8385,10 @@ private:
       localName = true;
       if (accepts(routine)) merge(routine);
     }
-    if (matched)
+    if (matched) {
+      validateTableArguments();
       return result;
+    }
     if (localName) {
       c.report(matchingArity ? DiagnosticCode::RoutineArgumentName : DiagnosticCode::RoutineArgumentCount, origin,
                matchingArity ? "named arguments do not match the declared routine signature"
@@ -8389,8 +8457,10 @@ private:
       if ((!fixedSqlite || !candidate.variadic) &&
           !(pgFixedWindow && candidate.schema=="pg_catalog" && candidate.variadic) && accepts(candidate))
         merge(candidate);
-    if (matched)
+    if (matched) {
+      validateTableArguments();
       return result;
+    }
     c.report(matchingArity ? DiagnosticCode::RoutineArgumentName : DiagnosticCode::RoutineArgumentCount, origin,
              matchingArity ? "named arguments do not match a visible routine signature"
                            : "no cached routine overload accepts this argument count");

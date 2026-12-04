@@ -256,3 +256,96 @@ BEGIN
   SELECT r.line_id FROM @input r;
 END;
 SQL
+
+case reject-table-variable-in-scalar-projection semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+DECLARE @lines dbo.Lines;
+SELECT @lines;
+SQL
+
+case reject-table-variable-in-unqualified-aggregate semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+DECLARE @lines dbo.Lines;
+SELECT SUM(@lines);
+SQL
+
+case named-procedure-table-parameter script-valid <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+GO
+CREATE PROCEDURE dbo.read_lines @lines dbo.Lines READONLY AS BEGIN SELECT id FROM @lines; END;
+GO
+DECLARE @rows dbo.Lines;
+EXEC dbo.read_lines @lines=@rows;
+EXEC dbo.read_lines;
+EXEC dbo.read_lines @lines=DEFAULT;
+SQL
+
+case mismatched-nominal-procedure-table-argument script-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+CREATE TYPE dbo.WrongLines AS TABLE (id int);
+GO
+CREATE PROCEDURE dbo.read_lines @lines dbo.Lines READONLY AS BEGIN SELECT id FROM @lines; END;
+GO
+DECLARE @rows dbo.WrongLines;
+EXEC dbo.read_lines @lines=@rows;
+SQL
+
+case anonymous-procedure-table-argument script-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+GO
+CREATE PROCEDURE dbo.read_lines @lines dbo.Lines READONLY AS BEGIN SELECT id FROM @lines; END;
+GO
+DECLARE @rows TABLE (id int);
+EXEC dbo.read_lines @rows;
+SQL
+
+case scalar-procedure-table-argument script-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+GO
+CREATE PROCEDURE dbo.read_lines @lines dbo.Lines READONLY AS BEGIN SELECT id FROM @lines; END;
+GO
+DECLARE @rows int=1;
+EXEC dbo.read_lines @rows;
+SQL
+
+case correct-function-table-parameter script-valid <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+GO
+CREATE FUNCTION dbo.count_lines(@lines dbo.Lines READONLY) RETURNS int AS
+BEGIN
+  DECLARE @count int;
+  SELECT @count=COUNT(*) FROM @lines;
+  RETURN @count;
+END;
+GO
+DECLARE @rows dbo.Lines;
+SELECT dbo.count_lines(@rows), dbo.count_lines(DEFAULT);
+SQL
+
+case mismatched-function-table-parameter script-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+CREATE TYPE dbo.WrongLines AS TABLE (id int);
+GO
+CREATE FUNCTION dbo.count_lines(@lines dbo.Lines READONLY) RETURNS int AS
+BEGIN
+  DECLARE @count int;
+  SELECT @count=COUNT(*) FROM @lines;
+  RETURN @count;
+END;
+GO
+DECLARE @rows dbo.WrongLines;
+SELECT dbo.count_lines(@rows);
+SQL
+
+case missing-function-table-parameter script-error RoutineArgumentCount <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+GO
+CREATE FUNCTION dbo.count_lines(@lines dbo.Lines READONLY) RETURNS int AS
+BEGIN
+  DECLARE @count int;
+  SELECT @count=COUNT(*) FROM @lines;
+  RETURN @count;
+END;
+GO
+SELECT dbo.count_lines();
+SQL

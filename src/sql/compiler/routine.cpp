@@ -6621,7 +6621,10 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (!parameter && !completionAt && symbol.initializer.end > symbol.initializer.begin)
         report({DiagnosticCode::InvalidQueryShape, symbol.initializer, "a table variable cannot have a scalar initializer"});
       symbol.sqlServerTableVariable = true;
-      out.model.syntax.symbols[symbol.id].sqlServerTableVariable = true;
+      symbol.sqlServerDeclaredTableType = declaredType;
+      auto &modelSymbol = out.model.syntax.symbols[symbol.id];
+      modelSymbol.sqlServerTableVariable = true;
+      modelSymbol.sqlServerDeclaredTableType = declaredType;
       std::shared_ptr<const TableDefinition> definition = declaredType;
       if (!definition) {
         auto unknown = std::make_shared<TableDefinition>();
@@ -8456,6 +8459,14 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
     if (!hasDefault) ++result.minArguments;
     ++result.maxArguments;
     auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, hasDefault, false});
+    if (parameter.sqlServerReadOnly) {
+      formal.sqlServerReadOnly = true;
+      formal.sqlServerTableType = parameter.sqlServerDeclaredTableType;
+      for (const auto &part : parameter.type.name) {
+        if (!formal.typeName.empty()) formal.typeName += '.';
+        formal.typeName += part;
+      }
+    }
     if (ast.oracleSqlMacro && parameter.type.anchor == TypeAnchor::None)
       formal.oracleMacroOperand = oracleMacroOperandKind(parameter.type.name);
   }

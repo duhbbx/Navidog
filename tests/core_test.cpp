@@ -3824,6 +3824,11 @@ private slots:
                 QueryResult result;
                 if (sql.startsWith("SELECT SCHEMA_NAME(),"))
                     result.rows = {{"dbo", false}};
+                else if (sql.contains("p.is_readonly"))
+                    result.rows = {{"dbo", "consume_items", "procedure", "701", 1, "@items",
+                                    "[dbo].[ItemList]", "READONLY", true, false, false}};
+                else if (sql.startsWith("SELECT s.name,o.name,CASE WHEN o.type IN('P','PC') THEN 'procedure'"))
+                    result.rows = {{"dbo", "consume_items", "procedure", "", "701", 0, 1, false, "P"}};
                 else if (sql.contains("sys.table_types tt")) {
                     result.rows = {{"dbo", "311", 1, "ItemId", "bigint", false},
                                    {"dbo", "311", 2, "Quantity", "decimal(12,3)", true},
@@ -3860,6 +3865,16 @@ private slots:
         QCOMPARE(type->columns[2].sqlType->length, std::optional<int>{20});
         const auto aliasType = catalog.findSqlServerType(scope, {"ItemId"});
         QVERIFY(aliasType && !aliasType->sqlServerTableType);
+        const auto routines = catalog.findRoutines(scope, {"dbo", "consume_items"}, true);
+        QVERIFY(routines.size() == 1 && routines[0].parameters && routines[0].parameters->size() == 1);
+        const auto &formal = routines[0].parameters->front();
+        QVERIFY(formal.sqlServerReadOnly && formal.hasDefault && formal.sqlServerTableType == type);
+        const auto call = compile(Dialect::SQLServer,
+            "DECLARE @rows dbo.ItemList; EXEC dbo.consume_items @items=@rows;", {}, &catalog, scope);
+        QVERIFY(call->ok());
+        const auto scalar = compile(Dialect::SQLServer,
+            "DECLARE @rows int; EXEC dbo.consume_items @items=@rows;", {}, &catalog, scope);
+        QVERIFY(!scalar->ok() && scalar->diagnostics.front().code == DiagnosticCode::InvalidQueryShape);
         const auto query = compile(Dialect::SQLServer,
             "DECLARE @r dbo.ItemList; SELECT r.Quantity FROM @r AS r;", {}, &catalog, scope);
         QVERIFY(query->ok());

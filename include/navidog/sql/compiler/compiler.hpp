@@ -3591,6 +3591,8 @@ struct RoutineFormalParameter {
   bool outputOnly = false;
   bool notNull = false;
   OracleMacroOperandKind oracleMacroOperand = OracleMacroOperandKind::Scalar;
+  bool sqlServerReadOnly = false;
+  std::shared_ptr<const TableDefinition> sqlServerTableType = {};
 };
 struct RoutineDefinition {
   std::string database, schema, name;

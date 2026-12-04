@@ -142,6 +142,7 @@ struct CallArgumentSite {
   std::unordered_set<std::string> precedingNames;
   bool procedure, associationPresent;
   std::optional<std::vector<SqlServerDynamicParameter>> sqlServerDynamicFormals = {};
+  std::optional<std::string> sqlServerValueParameter = {};
 };
 struct PostgresTriggerWhenSite {
   std::vector<std::string> table;
@@ -285,6 +286,7 @@ NameCompletionKind ddlNameCompletionKind(ObjectKind);
 bool sqlServerImplicitStatementStart(const Token &);
 std::shared_ptr<const TableDefinition> sqlServerLocalTable(const NameResolutionContext &, std::string_view);
 const NameResolutionContext::LocalTable *sqlServerLocalTableBinding(const NameResolutionContext &, std::string_view);
+bool sqlServerSameTableType(const CatalogSnapshot *, const TableDefinition &, const TableDefinition &);
 TableDefinition sqlServerTableShape(const ModelStatement &);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, NameResolutionContext::LocalTable);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, const ModelStatement &);

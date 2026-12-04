@@ -661,7 +661,8 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
         int defaults = std::max(0, o.maxArgs - o.minArgs - int(o.variadic));
         for (auto column = o.columns.crbegin(); column != o.columns.crend(); ++column) {
           if (!procedure && usesNativePostgres(driver) && !column->input) continue;
-          bool hasDefault = column->hasDefault;
+          const bool readOnly = driver == DatabaseKind::SQLServer && column->mode == "READONLY";
+          bool hasDefault = column->hasDefault || (procedure && readOnly);
           if (usesNativePostgres(driver) && column->input && !column->variadic && defaults) {
             hasDefault = true;
             --defaults;
@@ -672,6 +673,13 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
           auto &formal = formals->emplace_back(RoutineFormalParameter{std::move(name), hasDefault, column->variadic,
                               driver != DatabaseKind::SQLServer || hasDefault,
                               column->type.toStdString(), !column->input});
+          if (readOnly) {
+            formal.sqlServerReadOnly = true;
+            const auto native = lookup_->types.find(formal.typeName);
+            if (native != lookup_->types.end())
+              if (const auto type = findSqlServerType(ctx, native->second->opaqueName))
+                formal.sqlServerTableType = type->sqlServerTableType;
+          }
           if (routine.oracleSqlMacro) {
             if (formal.typeName == "DBMS_TF.TABLE_T") formal.oracleMacroOperand = OracleMacroOperandKind::Relation;
             if (formal.typeName == "DBMS_TF.COLUMNS_T") formal.oracleMacroOperand = OracleMacroOperandKind::ColumnNames;

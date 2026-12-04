@@ -218,6 +218,7 @@ struct ProceduralSymbol {
   std::optional<bool> oracleIterandMutable;
   bool oracleCursorIterand = false;
   bool sqlServerReadOnly = false, sqlServerTableVariable = false;
+  std::shared_ptr<const TableDefinition> sqlServerDeclaredTableType = {};
 };
 enum class ExceptionConditionKind {
   Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException,

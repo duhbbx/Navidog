@@ -437,11 +437,14 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     parameters =
         "SELECT s.name,o.name,CASE WHEN o.type IN('P','PC') THEN 'procedure' "
         "ELSE 'function' "
-        "END,CONVERT(varchar(20),o.object_id),p.parameter_id,p.name,TYPE_NAME("
-        "p.user_type_id),CASE WHEN p.is_output=1 THEN 'INOUT' ELSE 'IN' "
-        "END,1,p.has_default_value,0 FROM sys.objects o JOIN sys.schemas s ON "
-        "s.schema_id=o.schema_id JOIN sys.parameters p ON "
-        "p.object_id=o.object_id WHERE o.type "
+        "END,CONVERT(varchar(20),o.object_id),p.parameter_id,p.name,"
+        "CASE WHEN p.is_readonly=1 AND ts.name IS NOT NULL THEN QUOTENAME(ts.name)+N'.'+QUOTENAME(t.name) "
+        "ELSE TYPE_NAME(p.user_type_id) END,"
+        "CASE WHEN p.is_readonly=1 THEN 'READONLY' WHEN p.is_output=1 THEN 'INOUT' ELSE 'IN' END,"
+        "1,p.has_default_value,0 FROM sys.objects o JOIN sys.schemas s ON "
+        "s.schema_id=o.schema_id JOIN sys.parameters p ON p.object_id=o.object_id "
+        "LEFT JOIN sys.types t ON t.user_type_id=p.user_type_id "
+        "LEFT JOIN sys.schemas ts ON ts.schema_id=t.schema_id WHERE o.type "
         "IN('P','PC','FN','IF','TF','FS','FT') AND o.is_ms_shipped=0 AND "
         "p.parameter_id>0 ORDER BY o.object_id,p.parameter_id";
   } else

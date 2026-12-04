@@ -357,8 +357,10 @@ Statement Parser::sqlServerExecuteStatement() {
       const auto argBegin = current().range.begin;
       std::optional<NamePart> parameter;
       const bool association = local(current()) && at("=", 1);
-      if (completionNameAhead() && !statement.routine.empty()) {
+      const auto noteArgument = [&](std::optional<std::string> valueParameter = {}) {
+        if (!completionNameAhead() || statement.routine.empty()) return;
         CallArgumentSite site{{}, statement.arguments.size(), named, true, association};
+        site.sqlServerValueParameter = std::move(valueParameter);
         for (const auto &part : statement.routine)
           site.routine.push_back(context_.ast.identifier(part.identifier));
         if (execute.spExecuteSql && execute.spExecuteSql->parametersKnown && site.index >= 2) {
@@ -371,13 +373,15 @@ Statement Parser::sqlServerExecuteStatement() {
           }
         }
         nameCompletionProbe_->callArgument = std::move(site);
-      }
+      };
+      noteArgument();
       if (association) {
         const auto token = take();
         const auto name = token.value.substr(1);
         parameter = NamePart{context_.ast.intern(name), false, token.range};
-        named.insert(name);
         expect("=");
+        noteArgument(name);
+        named.insert(name);
       } else if (!named.empty()) {
         fail("a positional argument cannot follow a named argument");
       }

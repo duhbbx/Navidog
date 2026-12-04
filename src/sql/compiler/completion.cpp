@@ -6387,11 +6387,26 @@ class Completer {
   }
   bool namedCallArgumentGrammar() {
     const bool tsql = dialect == Dialect::SQLServer;
+    const auto &context = routineQueryContext ? *routineQueryContext : names;
+    bool tableInput = false;
+    const auto tableValues = [&](const std::shared_ptr<const TableDefinition> &type) {
+      tableInput = true;
+      const auto &tables = context.sqlServerTables ? context.sqlServerTables : routine.sqlServerLocalTables;
+      if (!tables) return;
+      for (const auto &entry : *tables) {
+        stop();
+        if (!entry.declaredType && !entry.readOnly) continue;
+        if (type && entry.declaredType && !sqlServerSameTableType(catalog, *type, *entry.declaredType)) continue;
+        const auto &name = entry.name();
+        add(name, name, "table-valued argument", CompletionKind::Variable, 154,
+            std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, std::string_view(name).substr(1));
+      }
+    };
     const auto execValue = [&] {
-      expect = Expect::ScalarVariable;
+      expect = tableInput ? Expect::FixedKeywords : Expect::ScalarVariable;
       punctuationCompletion = true;
       if (!parameterPrefix && !quotedPrefix) {
-        add("NULL", "NULL", "null argument", CompletionKind::Keyword, 130);
+        if (!tableInput) add("NULL", "NULL", "null argument", CompletionKind::Keyword, 130);
         add("DEFAULT", "DEFAULT", "use the routine's default argument", CompletionKind::Keyword, 130);
       }
     };
@@ -6402,12 +6417,37 @@ class Completer {
     }
     const auto &site = *nameSite.callArgument;
     if (site.routine.empty()) return false;
-    const auto &context = routineQueryContext ? *routineQueryContext : names;
     const auto positional = site.index - site.precedingNames.size();
+    const bool valueSlot = site.sqlServerValueParameter.has_value() || (!site.associationPresent && site.precedingNames.empty());
+    const auto compareParameter = [&](std::string_view left, std::string_view right) {
+      return context.sqlServerScalarCaseSensitive == true ? left == right : asciiUpper(left) == asciiUpper(right);
+    };
     if (const auto &formals = site.sqlServerDynamicFormals) {
       const auto key = [&](std::string_view name) {
         return context.sqlServerScalarCaseSensitive == true ? std::string(name) : asciiUpper(name);
       };
+      if (valueSlot) {
+        for (std::size_t i = 0; i < formals->size(); ++i) {
+          const auto &formal = (*formals)[i];
+          const auto spelling = std::string_view(formal.name).substr(1);
+          if (!(site.sqlServerValueParameter ? compareParameter(spelling, *site.sqlServerValueParameter)
+                                           : i + 2 == site.index)) continue;
+          if (formal.readOnly) {
+            auto scope = context;
+            if (site.routine.size() == 3 && scope.database != site.routine.front()) {
+              scope.database = site.routine.front();
+              scope.schema.clear();
+            }
+            const auto type = catalog ? catalog->findSqlServerType(scope, formal.typeParts) : std::nullopt;
+            tableValues(type ? type->sqlServerTableType : nullptr);
+          }
+          break;
+        }
+        if (site.sqlServerValueParameter) {
+          execValue();
+          return true;
+        }
+      }
       std::unordered_set<std::string> supplied;
       for (const auto &name : site.precedingNames) supplied.insert(key(name));
       for (std::size_t i = positional - 2; i < formals->size(); ++i) {
@@ -6444,6 +6484,16 @@ class Completer {
             "initialize remaining record fields", CompletionKind::Keyword, 140);
         offered = true;
       }
+      if (tsql && valueSlot) {
+        for (std::size_t i = 0; i < parameters.size(); ++i) {
+          const auto &parameter = parameters[i];
+          if (!(site.sqlServerValueParameter ? compareParameter(parameter.name, *site.sqlServerValueParameter)
+                                            : i == site.index)) continue;
+          if (parameter.sqlServerReadOnly) tableValues(parameter.sqlServerTableType);
+          break;
+        }
+        if (site.sqlServerValueParameter || !site.procedure) return;
+      }
       for (std::size_t i = positional; i < parameters.size(); ++i) {
         const auto &parameter = parameters[i];
         if (parameter.name.empty() || site.precedingNames.count(parameter.name) ||
@@ -6452,6 +6502,7 @@ class Completer {
         const auto association = site.associationPresent ? "" : tsql ? " = " : " => ";
         add(tsql ? insert : parameter.name, insert + association,
             routine.oracleRecordType ? "record initializer field" :
+                parameter.sqlServerReadOnly ? parameter.typeName + " READONLY" :
                 parameter.hasDefault ? "optional routine parameter" : "routine parameter",
             routine.oracleRecordType ? CompletionKind::Column : CompletionKind::RoutineParameter, 145, std::string::npos, 0, result.replacement, parameter.name);
         offered = true;
@@ -6511,11 +6562,15 @@ class Completer {
       }
     }
     punctuationCompletion |= offered;
+    if (tsql && site.sqlServerValueParameter) {
+      execValue();
+      return true;
+    }
     if (site.associationPresent || !site.precedingNames.empty()) {
       expect = Expect::FixedKeywords;
       return true;
     }
-    if (tsql) {
+    if (tsql && (site.procedure || tableInput)) {
       execValue();
       return true;
     }
