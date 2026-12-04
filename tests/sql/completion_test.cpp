@@ -4690,6 +4690,11 @@ int main() {
                              "SELECT user_id AS wrong_name FROM orders ORDER BY |;", &catalog);
       check(set.items.size() == 1, "compound ORDER BY suggested non-output names");
       expect(set, "person_id", CompletionKind::Column);
+      const auto grouped = complete(Dialect::MySQL,
+          "(SELECT id AS person_id FROM users ORDER BY name LIMIT 3) ORDER BY | LIMIT 1;", &catalog);
+      expect(grouped, "person_id", CompletionKind::Column);
+      check(!find(grouped, "name", CompletionKind::Column),
+            "inner source column leaked into the parenthesized query's outer order");
       expect(complete(Dialect::SQLServer, "SELECT id AS person_id FROM users ORDER BY per|;", &catalog),
              "person_id", CompletionKind::Column);
       check(!find(complete(Dialect::SQLServer, "SELECT id AS person_id FROM users GROUP BY per|;", &catalog),

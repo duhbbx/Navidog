@@ -314,6 +314,13 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     }
   }
   for (const auto &table : sql.tables) {
+    if (sql.mySqlQueryGroup) {
+      if (auto *entry = child("Parenthesized query", table.range)) {
+        included.insert(table.query);
+        query(*entry, table.query);
+      }
+      continue;
+    }
     auto label = table.join == JoinKind::First ? "FROM" : "JOIN";
     if (table.sqlServerFunction && table.lateralLeft)
       label = table.join == JoinKind::Left ? "OUTER APPLY" : "CROSS APPLY";

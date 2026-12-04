@@ -8346,7 +8346,7 @@ class Completer {
         wordAt(before, before.size() - 1, "DISTINCT") &&
         wordAt(before, before.size() - 2, "SELECT"))
       add("ON", "ON ()", "select one row per key", CompletionKind::Keyword, 170, 4);
-    if (aliasClause == AliasClause::OrderBy && cursorQuery->setOperation) {
+    if (aliasClause == AliasClause::OrderBy && (cursorQuery->setOperation || cursorQuery->mySqlQueryGroup)) {
       expect = Expect::OutputColumn;
       return;
     }
@@ -8735,6 +8735,25 @@ class Completer {
   }
   void outputAliases() {
     if (aliasClause == AliasClause::None) return;
+    if (cursorQuery->mySqlQueryGroup) {
+      const auto &output = cursorQuery->tables.front().definition;
+      if (!output) return;
+      if (output->columns.size() > options.maxCatalogEntries) {
+        result.truncated = true;
+        return;
+      }
+      std::map<std::string, std::size_t> counts;
+      for (const auto &column : output->columns) {
+        stop();
+        ++counts[fold(column.name)];
+      }
+      for (const auto &column : output->columns) {
+        stop();
+        if (!column.name.empty() && counts.at(fold(column.name)) == 1)
+          add(column.name, spelling(column.name, quotedPrefix), "parenthesized query output", CompletionKind::Column, 145);
+      }
+      return;
+    }
     const bool grouping = aliasClause == AliasClause::GroupBy;
     const bool having = aliasClause == AliasClause::Having;
     const bool oracleGrouping = dialect == Dialect::Oracle && (grouping || having);

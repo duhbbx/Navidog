@@ -15,6 +15,7 @@ enum class SqlFeature {
   MySqlExpressionIndex,
   MySqlIndexVisibility,
   MySqlIntersectExcept,
+  MySqlLayeredQueryTail,
   TiDbPartialIndex,
   TiDbTtl,
   TiDbTtlJobInterval,

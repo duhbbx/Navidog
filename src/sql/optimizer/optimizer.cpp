@@ -738,6 +738,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     if (q.mysqlExpressionWrites && !q.mysqlExpressionWrites->empty())
       context.fail(q.mysqlExpressionWrites->front().origin,
                    "MySQL user variable assignments require the native server's evaluation order");
+    if (q.mySqlQueryGroup)
+      context.fail(*q.mySqlQueryGroup, "layered MySQL query tails require native ordering guarantees");
     if (q.rowNumberRange)
       context.fail(q.rowNumberRange->origin, "inclusive ROWS TO bounds require the database optimizer");
     if (q.limitUnit == compiler::RowLimitUnit::Percent)

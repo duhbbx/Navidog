@@ -203,6 +203,7 @@ void Parser::setTypeTokenStream(const std::vector<Token> &tokens) {
   if(tokens.empty() || tokens.back().kind!=TokenKind::End || tokens.size()-1>context_.options.limits.tokens)
     throw std::invalid_argument("invalid type token stream");
   tokens_.clear();for(const auto &token:tokens)if(token.kind!=TokenKind::Comment)tokens_.push_back(token);
+  mysqlClosingParens_.clear();
   cursor_=0;
 }
 void Parser::seek(std::size_t byteOffset) {
@@ -1389,7 +1390,7 @@ ExprId Parser::primary() {
     return node(std::move(e));
   }
   if (eat("(")) {
-    if (at("SELECT") || at("WITH")) {
+    if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead()) {
       const auto query = nestedQuery();
       expect(")");
       Expr e{ExprKind::Subquery,
@@ -2311,6 +2312,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     ~LeaveScope() { scopes.pop_back(); }
   } leave{windowScopes_};
   const auto begin = current().range.begin;
+  const bool nativeMysql = context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None;
   const bool mysqlOuterResult = (!nested && !embedded) || mysqlParenthesizedResult;
   SelectStatement s;
   bool recursive = false;
@@ -2318,8 +2320,43 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   auto outerCtes = withClause(recursive);
   const bool parenthesized = eat("(");
   if (parenthesized) {
+    const auto open = previous().range.begin;
     s = select(true, false, false, mysqlOuterResult);
     expect(")");
+    const bool layeredTail = (at("ORDER") && (!s.orderBy.empty() || s.limit.count || s.limit.offset || s.mySqlQueryGroup)) ||
+        (at("LIMIT") && (s.limit.count || s.limit.offset || !s.rowLocks.empty() || s.mySqlQueryGroup));
+    if (nativeMysql && layeredTail) {
+      if (!outerCtes.empty() && !s.ctes.empty())
+        fail("nested WITH clauses on one MySQL query expression require a verified scope mapping",
+             DiagnosticCode::UnsupportedSyntax);
+      if (featureStatus(context_.dialect, context_.options, SqlFeature::MySqlLayeredQueryTail) != FeatureStatus::Available)
+        fail("defined semantics for layered query tails require MySQL 8.0.31", DiagnosticCode::UnsupportedVersion);
+      const auto into = s.mysqlSelectInto;
+      const auto file = s.mysqlFileOutput;
+      if ((into && into->placement != MySqlIntoPlacement::Projection) ||
+          (file && file->placement != MySqlFileOutputPlacement::Projection))
+        fail("a trailing INTO must follow the outermost query tail");
+      s.mysqlFileOutput.reset();
+      s.mysqlSelectInto.reset();
+      auto queryCtes = std::move(s.ctes);
+      const bool queryRecursive = std::exchange(s.recursiveWith, false);
+      const SourceRange group{open, previous().range.end};
+      TableSource input;
+      input.query = storeQuery(std::move(s));
+      input.range = group;
+      input.alias = NamePart{context_.ast.intern("__navidog_query_result"), false, {}};
+      s = {};
+      s.mySqlQueryGroup = group;
+      s.mysqlSelectInto = into;
+      s.mysqlFileOutput = file;
+      s.ctes = std::move(queryCtes);
+      s.recursiveWith = queryRecursive;
+      s.tables.push_back(std::move(input));
+      Relation leaf;
+      leaf.range = group;
+      s.from = relation(s, std::move(leaf));
+      s.projections.push_back({node({ExprKind::Star, group, {}, {}, {}}), {}});
+    }
     auto *scope = windowScopes_.back().get();
     for (const auto &w : s.namedWindows) {
       PendingWindow value;
@@ -2454,7 +2491,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     resolveWindows(s);
     return s;
   }
-  if (parenthesized && !compound &&
+  if (!nativeMysql && parenthesized && !compound &&
       (!s.orderBy.empty() || s.limit.count || s.limit.offset || s.limit.rowNumberRange ||
        (context_.dialect == Dialect::MySQL && !s.rowLocks.empty())) &&
       (at("ORDER") || at("LIMIT") || at("OFFSET") || at("FETCH") ||
@@ -2476,8 +2513,10 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   if (context_.dialect == Dialect::MySQL && parenthesized && !s.rowLocks.empty() &&
       (at("FOR") || at("LOCK")))
     fail("outer locking on an already locked query requires a separate query block");
-  if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None) {
+  if (nativeMysql) {
     pagination(s);
+    if (s.mySqlQueryGroup && (at("FOR") || at("LOCK")))
+      fail("a row lock after layered query clauses requires native lock placement", DiagnosticCode::UnsupportedSyntax);
     // MySQL binds a compound query's trailing lock to its last SELECT,
     // including when the final operand was parenthesized.
     auto *last = &s;

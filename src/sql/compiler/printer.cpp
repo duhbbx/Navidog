@@ -3900,7 +3900,7 @@ class Printer {
   void mySqlFileOutput(const ModelStatement &q, MySqlFileOutputPlacement placement) {
     if (!q.mysqlFileOutput) return;
     const auto &output = *q.mysqlFileOutput;
-    const auto destination = q.setOperation && output.placement == MySqlFileOutputPlacement::Projection
+    const auto destination = (q.setOperation || q.mySqlQueryGroup) && output.placement == MySqlFileOutputPlacement::Projection
         ? MySqlFileOutputPlacement::Trailing : output.placement;
     if (destination != placement) return;
     put(output.dumpFile ? " INTO DUMPFILE " : " INTO OUTFILE ");
@@ -3910,7 +3910,7 @@ class Printer {
   void mySqlVariableDestination(const ModelStatement &q, MySqlIntoPlacement placement) {
     if (!q.mysqlSelectInto) return;
     const auto &into = *q.mysqlSelectInto;
-    const auto destination = q.setOperation && into.placement == MySqlIntoPlacement::Projection
+    const auto destination = (q.setOperation || q.mySqlQueryGroup) && into.placement == MySqlIntoPlacement::Projection
         ? MySqlIntoPlacement::Trailing : into.placement;
     if (destination != placement) return;
     put(" INTO ");
@@ -4173,6 +4173,20 @@ class Printer {
     }
     if (q.setOperation) {
       setQuery(q, outerLocks);
+      return;
+    }
+    if (q.mySqlQueryGroup) {
+      if (dialect != Dialect::MySQL || program.sourceDialect != dialect || targetExtension != SqlExtension::None)
+        fail("layered query tails require native MySQL output semantics");
+      if (q.tables.size() != 1 || !q.tables.front().query || outerLocks)
+        fail("invalid parenthesized query input or locking placement", DiagnosticCode::InvalidQueryShape);
+      put("(");
+      statement(q.tables.front().query);
+      put(")");
+      order(q);
+      pagination(q);
+      mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
+      mySqlVariableDestination(q, MySqlIntoPlacement::Trailing);
       return;
     }
     if (q.valuesQuery) {

@@ -1185,7 +1185,7 @@ Statement Parser::insert(InsertVerb verb) {
     assignments(s.assignments, false);
   } else if (queryAhead()) {
     s.insertSource = InsertSource::Query;
-    const bool parens = eat("(");
+    const bool parens = context_.dialect != Dialect::MySQL && eat("(");
     s.source = storeQuery(select(parens, true));
     if (parens)
       expect(")");

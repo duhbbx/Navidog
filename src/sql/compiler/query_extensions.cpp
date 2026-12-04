@@ -919,6 +919,35 @@ bool Parser::queryAhead(std::size_t ahead) const {
          (context_.options.extension == SqlExtension::DuckDb && at("FROM", ahead)) || tableQueryAhead(ahead) ||
          valuesQueryAhead(ahead);
 }
+bool Parser::mysqlParenthesizedScalarQueryAhead() {
+  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None ||
+      !at("(") || !queryAhead(1))
+    return false;
+  if (mysqlClosingParens_.empty()) mysqlClosingParens_.resize(tokens_.size());
+  if (!mysqlClosingParens_[cursor_]) {
+    std::vector<std::size_t> openings;
+    for (auto index = cursor_; index < tokens_.size(); ++index) {
+      if ((index & 255u) == 0) checkStop(context_);
+      const auto ahead = index - cursor_;
+      if (tokens_[index].kind == TokenKind::End || at(";", ahead)) break;
+      if (at("(", ahead)) {
+        if (const auto end = mysqlClosingParens_[index]; end && end < tokens_.size()) index = end;
+        else openings.push_back(index);
+      } else if (at(")", ahead)) {
+        mysqlClosingParens_[openings.back()] = index;
+        openings.pop_back();
+        if (openings.empty()) break;
+      }
+    }
+    for (const auto open : openings) mysqlClosingParens_[open] = tokens_.size();
+  }
+  const auto end = mysqlClosingParens_[cursor_];
+  if (end >= tokens_.size()) return false;
+  const auto next = end + 1 - cursor_;
+  // An arithmetic or row expression can also begin with a nested SELECT.
+  return at("ORDER", next) || at("LIMIT", next) || at("UNION", next) || at("INTERSECT", next) ||
+      at("EXCEPT", next) || at("FOR", next) || at("LOCK", next);
+}
 bool Parser::tableQueryAhead(std::size_t ahead) const {
   return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::MySQL ||
           context_.dialect == Dialect::H2 || context_.dialect == Dialect::Trino) && at("TABLE", ahead);

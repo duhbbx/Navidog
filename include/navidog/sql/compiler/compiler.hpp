@@ -3431,6 +3431,8 @@ struct Statement {
   bool sqlServerValueConstructor = false;
   std::vector<NamedWindowDefinition> namedWindows;
   std::optional<SetOperation> setOperation;
+  // A separate query tail over the first (derived) table's output.
+  std::optional<SourceRange> mySqlQueryGroup = {};
 };
 
 using SelectStatement =
@@ -4163,6 +4165,7 @@ struct ModelStatement {
   struct NamedWindow { std::string name; WindowSpec specification; std::vector<ExprId> keys; SourceRange origin; std::optional<WindowSource> source = {}; };
   std::vector<NamedWindow> namedWindows;
   std::optional<SetOperation> setOperation;
+  std::optional<SourceRange> mySqlQueryGroup = {};
   bool sqlServerAssignsFromSelect() const {
     // The parser requires every item in this SELECT list to be an assignment.
     return kind == StatementKind::Select && !projections.empty() && projections.front().sqlServerAssignment;

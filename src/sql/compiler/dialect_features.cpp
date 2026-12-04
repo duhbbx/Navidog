@@ -114,6 +114,7 @@ constexpr auto featureTable = [] {
     {F::MySqlExpressionIndex, mysqlVersion<8, 0, 13>},
     {F::MySqlIndexVisibility, mysqlVersion<8, 0>},
     {F::MySqlIntersectExcept, mysqlVersion<8, 0, 31>},
+    {F::MySqlLayeredQueryTail, mysqlVersion<8, 0, 31>},
     {F::MySqlEnhancedRowLocks, mysqlVersion<8, 0, 1>},
     {F::BoundedRecursiveUnion, mysqlVersion<8, 0, 19>},
     {F::WindowNullTreatment, mysqlVersion<8, 0>},

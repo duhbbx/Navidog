@@ -896,6 +896,26 @@ int main() {
     }
     {
       constexpr auto mysql = Dialect::MySQL;
+      const std::string sql = "(SELECT id AS item_id FROM inventory ORDER BY id LIMIT 5 OFFSET 1) "
+          "ORDER BY item_id DESC LIMIT 2 OFFSET 1;";
+      const auto replay = good(mysql, mysql, sql);
+      const auto reparsed = compile(mysql, replay.sql);
+      require(reparsed->ok() && reparsed->model.front().mySqlQueryGroup &&
+                  reparsed->model.front().tables.size() == 1 && reparsed->model.front().offset,
+              "MySQL layered query generation dropped the independent outer tail");
+      const auto &input = reparsed->model.at(reparsed->model.front().tables.front().query - 1);
+      require(input.orderBy.size() == 1 && input.limit && input.offset,
+              "MySQL layered query generation dropped the independent inner tail");
+      ConversionOptions older;
+      older.targetLanguage.emplace().mySqlVersion = MySqlVersion{8, 0, 30};
+      const auto rejected = convertSql(mysql, mysql, sql, older);
+      require(!rejected.ok() && !rejected.diagnostics.empty() &&
+                  rejected.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "conversion emitted nested offset semantics for an older MySQL target");
+      bad(mysql, Dialect::PostgreSQL, sql);
+    }
+    {
+      constexpr auto mysql = Dialect::MySQL;
       const std::string trigger =
           "CREATE DEFINER = CURRENT_USER TRIGGER IF NOT EXISTS clamp "
           "BEFORE UPDATE ON inventory FOR EACH ROW FOLLOWS validate_quantity "

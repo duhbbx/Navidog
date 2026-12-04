@@ -394,6 +394,7 @@ public:
     c.model.queries.emplace_back(); // Reserve ID before descending; never
                                     // retain arena references.
     m.kind = s.kind;
+    m.mySqlQueryGroup = s.mySqlQueryGroup;
     m.h2Explain = s.h2Explain;
     m.db2Explain = s.db2Explain;
     m.mysqlExplain = s.mysqlExplain;
@@ -1223,6 +1224,9 @@ public:
       }
       out.duckDbLambdaSymbol = e.duckDbLambdaSymbol;
       out.type = literalType(out);
+      if (s.mySqlQueryGroup && out.kind == ExprKind::Name && out.name.size() > 1)
+        c.report(DiagnosticCode::InvalidQueryShape, out.origin,
+                 "outer ORDER BY cannot use a table qualifier from the parenthesized query");
       if (const auto newRow = mySqlTransitionRow(m.context, out)) {
         const auto &rows = *m.context.mySqlTriggerRows;
         out.localSymbol = *newRow ? rows.newSymbol : rows.oldSymbol;
@@ -3418,6 +3422,8 @@ public:
         *outputWidth += p.compositeFields ? p.compositeFields->columns.size() : 1;
       }
     }
+    if (m.mySqlQueryGroup && m.tables.front().definition && m.tables.front().definition->arityKnown)
+      outputWidth = m.tables.front().definition->columns.size();
     auto ordinal = [&](ExprId id, bool positions, const char *clause) {
       auto &e = m.expressions[id];
       const bool integer =

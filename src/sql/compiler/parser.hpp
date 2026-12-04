@@ -304,6 +304,7 @@ protected:
   Compilation &context_;
   std::vector<Token> tokens_;
   std::size_t cursor_ = 0, depth_ = 0, syntaxNodes_ = 0;
+  std::vector<std::size_t> mysqlClosingParens_;
   bool mergeOutput_ = false;
   bool postgresReturning_ = false;
   bool oracleReturning_ = false;
@@ -583,6 +584,7 @@ protected:
                    bool setOperand = false, bool mysqlParenthesizedResult = false);
   QueryId storeQuery(Statement);
   bool queryAhead(std::size_t ahead = 0) const;
+  bool mysqlParenthesizedScalarQueryAhead();
   std::optional<NamePart> alias(bool table);
   virtual bool fullJoin() const { return true; }
   virtual bool nullOrdering() const { return false; }
