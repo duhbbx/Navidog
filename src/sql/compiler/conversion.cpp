@@ -2387,6 +2387,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
          (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
     for (auto &e : q.expressions) {
+      if (e.kind == ExprKind::Subscript && source != target &&
+          (source == Dialect::Firebird || target == Dialect::Firebird))
+        issue(errors, e.origin, "Firebird subscripting requires the source array bounds and dimensionality");
       if (e.oracleMacroExpansion && (source != target || model.sourceExtension != targetLanguage.extension ||
                                      !options.qualifiers.empty()))
         issue(errors, e.origin, "Oracle SQL macro expansion requires the original dialect and schema resolution");

@@ -118,6 +118,7 @@ void firebirdRoutineEmission() {
           "Firebird multidimensional subscripts must share one bracket pair");
   bad(firebird, Dialect::PostgreSQL, arrayDefinition);
   bad(firebird, Dialect::PostgreSQL, arrayElement);
+  bad(Dialect::PostgreSQL, firebird, "SELECT bins[2][3] FROM shipment;");
 }
 void trinoPreparedEmission() {
   constexpr auto trino = Dialect::Trino;
