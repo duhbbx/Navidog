@@ -2026,15 +2026,6 @@ void MainWindow::setupMenus() {
     auto *help = menuBar()->addMenu("帮助");
     applicationHelp_ =
         new ApplicationHelp(help, this, dataDirectory_, startupTiming_);
-    help->addSeparator();
-    addIconAction(*help, Icon::Help, "关于 Navidog", this, [this] {
-        QMessageBox::about(
-            this, "Navidog",
-            QString(
-                "Navidog %1\nC++20 · Qt 原生桌面数据库工作台\n原生连接 · SSL · "
-                "SSH · HTTP · 表设计")
-                .arg(QCoreApplication::applicationVersion()));
-    });
 }
 void MainWindow::scheduleUpdateCheck() {
     if (!preferences_.automaticUpdateCheck)

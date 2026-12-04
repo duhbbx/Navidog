@@ -6567,6 +6567,51 @@ a
         QCOMPARE(requests, 2);
     }
 
+    void aboutDialogAndHelpMenuCopyTheSameSystemInfo() {
+        QTemporaryDir directory;
+        MainWindow window(directory.path());
+        window.show();
+        auto *about = window.findChild<QAction *>("menuAboutNavidog");
+        auto *copy = window.findChild<QAction *>("menuCopySystemInfo");
+        QVERIFY(about && copy);
+        auto *help = qobject_cast<QMenu *>(about->parent());
+        QVERIFY(help);
+        const auto actions = help->actions();
+        QCOMPARE(actions.indexOf(copy), actions.indexOf(about) + 1);
+        copy->trigger();
+        const auto copied = QApplication::clipboard()->text();
+        QVERIFY(copied.startsWith("Navidog Version: v"));
+        QVERIFY(copied.contains("\nRuntime: Desktop\nOperating System: "));
+        QVERIFY(copied.contains("\nArchitecture: "));
+
+        QStringList visible;
+        QString copiedFromDialog, feedback;
+        bool savedScreenshot = true;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            if (dialog->objectName() == "aboutNavidogDialog") {
+                for (const auto *name : {"aboutVersion", "aboutRuntime", "aboutOperatingSystem", "aboutArchitecture"})
+                    if (auto *label = dialog->findChild<QLabel *>(name))
+                        visible << label->text();
+                if (const auto path = qEnvironmentVariable("NAVIDOG_ABOUT_SCREENSHOT"); !path.isEmpty())
+                    savedScreenshot = dialog->grab().save(path);
+                if (auto *button = dialog->findChild<QToolButton *>("copyAboutSystemInfo")) button->click();
+                copiedFromDialog = QApplication::clipboard()->text();
+                if (auto *status = dialog->findChild<QLabel *>("aboutCopyStatus")) feedback = status->text();
+            }
+            dialog->accept();
+        });
+        about->trigger();
+        QCOMPARE(visible.size(), 4);
+        for (const auto &value : visible) QVERIFY(!value.isEmpty());
+        QCOMPARE(copied, QString("Navidog Version: %1\nRuntime: %2\nOperating System: %3\nArchitecture: %4")
+            .arg(visible[0], visible[1], visible[2], visible[3]));
+        QCOMPARE(copiedFromDialog, copied);
+        QCOMPARE(feedback, QString("已复制"));
+        QVERIFY(savedScreenshot);
+    }
+
     void startupLogOpensWithCurrentLaunchTimings() {
         QTemporaryDir directory;
         StartupTiming startup;
