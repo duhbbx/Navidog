@@ -361,12 +361,18 @@ public:
     QSize minimumSizeHint()const override{return {100,QWidget::minimumSizeHint().height()};}
 };
 class WorkspaceTabStyle final : public QProxyStyle {
+    static constexpr int closeTrailingPadding = 6;
     static QStyle* freshBase() {
         auto* base=QStyleFactory::create(QApplication::style()->objectName());
         return base?base:QStyleFactory::create("Fusion");
     }
 public:
     WorkspaceTabStyle():QProxyStyle(freshBase()){}
+    int pixelMetric(PixelMetric metric, const QStyleOption* option = nullptr,
+                    const QWidget* widget = nullptr) const override {
+        const int size = QProxyStyle::pixelMetric(metric, option, widget);
+        return metric == PM_TabCloseIndicatorWidth ? size + closeTrailingPadding : size;
+    }
     int styleHint(StyleHint hint,const QStyleOption* option=nullptr,const QWidget* widget=nullptr,QStyleHintReturn* result=nullptr) const override {
         if(hint==QStyle::SH_TabBar_CloseButtonPosition)return QTabBar::RightSide;
         return QProxyStyle::styleHint(hint,option,widget,result);
@@ -378,7 +384,13 @@ public:
         // The macOS style hides the selected-tab glyph against our light theme.
         // Keep Qt's native button and hit testing, with a visible themed glyph.
         painter->save();painter->setRenderHint(QPainter::Antialiasing);
-        const auto center=QRectF(option->rect).center();
+        // Reserve room after the glyph and hover background inside Qt's close button.
+        auto iconArea = QRectF(option->rect);
+        if (option->direction == Qt::RightToLeft)
+            iconArea.adjust(closeTrailingPadding, 0, 0, 0);
+        else
+            iconArea.adjust(0, 0, -closeTrailingPadding, 0);
+        const auto center = iconArea.center();
         if(option->state & QStyle::State_MouseOver) {
             painter->setPen(Qt::NoPen);painter->setBrush(QColor("#dce6ef"));
             painter->drawRoundedRect(QRectF(center.x()-8,center.y()-8,16,16),3,3);
