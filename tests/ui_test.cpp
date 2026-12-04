@@ -223,7 +223,7 @@ private slots:
         for(auto driver:{DatabaseKind::Oracle,DatabaseKind::OceanBaseOracle,DatabaseKind::Dameng,
                          DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::GaussDb,
                          DatabaseKind::OpenGauss,DatabaseKind::Kingbase,DatabaseKind::HighGo,
-                         DatabaseKind::Vastbase,DatabaseKind::YashanDb,DatabaseKind::SunDb,
+                         DatabaseKind::Vastbase,DatabaseKind::GBase8c,DatabaseKind::YashanDb,DatabaseKind::SunDb,
                          DatabaseKind::GBase8s,DatabaseKind::UxDb,DatabaseKind::XuguDb,DatabaseKind::Oscar}) {
             ConnectionProfile p;p.driver=driver;p.database="app";
             CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.database="app";n.schema="APP";

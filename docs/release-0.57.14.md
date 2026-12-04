@@ -3,7 +3,7 @@
 ## 程序包、包头与包体
 
 - 为支持程序包的数据库补齐目录、包头与包体节点、新建、源码编辑、保存、编译、属性、删除、搜索和 DDL 导出。包头与包体各自使用独立标签、服务器定义和可恢复草稿。
-- 按 16 种数据库类型适配：Oracle、OceanBase Oracle、达梦、MariaDB、Firebird、GaussDB、openGauss、KingbaseES、瀚高、崖山、虚谷、Vastbase、SUNDB、GBase 8s、UXDB 和神通。数据库版本、兼容模式、驱动和权限决定可用操作，完整差异见[程序包功能说明](package-objects.md)。
+- 按 17 种数据库类型适配：Oracle、OceanBase Oracle、达梦、MariaDB、Firebird、GaussDB、openGauss、KingbaseES、瀚高、崖山、虚谷、Vastbase、SUNDB、GBase 8s、GBase 8c、UXDB 和神通。数据库版本、兼容模式、驱动和权限决定可用操作，完整差异见[程序包功能说明](package-objects.md)。
 - 保留现有表设计和例程管理能力，源码编辑器中的编译、属性按钮遵循包的能力及本地草稿状态。包编辑器提供成员结构导航。
 
 ## 保存与恢复保护
@@ -25,4 +25,4 @@
 - 整合现有 0.57.13 功能后，25 项 CTest 回归全部通过，包含包、例程、界面和原有数据库功能。
 - 使用新建临时实例完成 Oracle、MariaDB 10.6 / 11.4 / 13.0、Firebird 3 / 5、达梦、openGauss、GBase 8s、UXDB、崖山、虚谷和神通的包生命周期验证，包括调用、并发保护、源码搜索、导出与回放。
 - MariaDB、openGauss 另验证包体恢复界面；Oracle 验证 WRAPPED 回放，MariaDB 验证授权和排序规则，UXDB 验证访问白名单，神通验证权限模式切换及编译失败修复。
-- OceanBase Oracle、GaussDB、KingbaseES、瀚高、Vastbase 和 SUNDB 本次有目录及命令回归，尚未运行对应服务器生命周期；各版本要求及保守处理边界见功能说明。
+- OceanBase Oracle、GaussDB、KingbaseES、瀚高、Vastbase、GBase 8c 和 SUNDB 本次有目录及命令回归，尚未运行对应服务器生命周期；各版本要求及保守处理边界见功能说明。

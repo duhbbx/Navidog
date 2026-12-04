@@ -740,35 +740,44 @@ class PackageTest : public QObject {
         }
     }
     void gaussCatalogWrappersPreserveInitializationAndRights() {
-        Fixture db;
-        db.reader = [](const QString &) {
-            return rows(
-                {"pkgspecsrc", "pkgbodydeclsrc", "pkgbodyinitsrc", "pkgsecdef"},
-                {{" PACKAGE DECLARE PROCEDURE run(p IN INTEGER); END",
-                  " PACKAGE DECLARE state INTEGER := 7; PROCEDURE run(p IN "
-                  "INTEGER) AS BEGIN NULL; END; END",
-                  " INSTANTIATION BEGIN state := 11; END", false}});
-        };
-        auto p = profile(DatabaseKind::OpenGauss);
-        auto n = node("packageSpec");
-        const auto spec = readPackageDefinition(db, p, n, cancellation());
-        QVERIFY(spec.sql.contains("AUTHID CURRENT_USER AS"));
-        QVERIFY(!spec.sql.contains("PACKAGE DECLARE"));
-        QVERIFY(spec.sql.endsWith("END \"API\";"));
-        QVERIFY(!preparePackageSql(spec.sql, p, n, true).isEmpty());
-        auto b = n;
-        b.kind = "packageBody";
-        const auto body = readPackageDefinition(db, p, b, cancellation());
-        QVERIFY(body.sql.contains("state := 11;"));
-        QVERIFY(!body.sql.contains("INSTANTIATION"));
-        QVERIFY(!body.sql.contains("AUTHID"));
-        QVERIFY(body.sql.endsWith("END \"API\";"));
-        QVERIFY(!preparePackageSql(body.sql, p, b, true).isEmpty());
-        auto renamed = b;
-        renamed.object = "renamed.api";
-        const auto draft = rewriteSourceTarget(body.sql, p, renamed);
-        QVERIFY(draft.endsWith("END \"renamed.api\";"));
-        QVERIFY(!preparePackageSql(draft, p, renamed, false).isEmpty());
+        for (const auto kind :
+             {DatabaseKind::OpenGauss, DatabaseKind::GBase8c}) {
+            Fixture db;
+            db.reader = [](const QString &) {
+                return rows(
+                    {"pkgspecsrc", "pkgbodydeclsrc", "pkgbodyinitsrc",
+                     "pkgsecdef"},
+                    {{" PACKAGE DECLARE PROCEDURE run(p IN INTEGER); END",
+                      " PACKAGE DECLARE state INTEGER := 7; PROCEDURE run(p IN "
+                      "INTEGER) AS BEGIN NULL; END; END",
+                      " INSTANTIATION BEGIN state := 11; END", false}});
+            };
+            auto p = profile(kind);
+            auto n = node("packageSpec");
+            const auto spec = readPackageDefinition(db, p, n, cancellation());
+            QVERIFY(spec.sql.contains(kind == DatabaseKind::GBase8c
+                                          ? "AUTHID INVOKER AS"
+                                          : "AUTHID CURRENT_USER AS"));
+            QVERIFY(!spec.sql.contains("PACKAGE DECLARE"));
+            QVERIFY(spec.sql.endsWith("END \"API\";"));
+            QVERIFY(!preparePackageSql(spec.sql, p, n, true).isEmpty());
+            auto b = n;
+            b.kind = "packageBody";
+            const auto body = readPackageDefinition(db, p, b, cancellation());
+            QVERIFY(body.sql.contains("state := 11;"));
+            QVERIFY(!body.sql.contains("INSTANTIATION"));
+            QVERIFY(!body.sql.contains("AUTHID"));
+            QVERIFY(body.sql.endsWith("END \"API\";"));
+            QVERIFY(!preparePackageSql(body.sql, p, b, true).isEmpty());
+            auto renamed = b;
+            renamed.object = "renamed.api";
+            const auto draft = rewriteSourceTarget(body.sql, p, renamed);
+            QVERIFY(draft.endsWith("END \"renamed.api\";"));
+            QVERIFY(!preparePackageSql(draft, p, renamed, false).isEmpty());
+            QCOMPARE(supportsPackageBodyDrop(kind),
+                     kind != DatabaseKind::GBase8c);
+            QVERIFY(!supportsPackageCompile(kind));
+        }
     }
     void firebirdHeaderSecuritySurvivesReconstruction() {
         Fixture db;
@@ -819,8 +828,9 @@ class PackageTest : public QObject {
               DatabaseKind::MariaDB, DatabaseKind::Firebird,
               DatabaseKind::Kingbase, DatabaseKind::GaussDb,
               DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-              DatabaseKind::XuguDb, DatabaseKind::Vastbase, DatabaseKind::SunDb,
-              DatabaseKind::GBase8s, DatabaseKind::UxDb, DatabaseKind::Oscar}) {
+              DatabaseKind::XuguDb, DatabaseKind::Vastbase,
+              DatabaseKind::GBase8c, DatabaseKind::SunDb, DatabaseKind::GBase8s,
+              DatabaseKind::UxDb, DatabaseKind::Oscar}) {
             QVERIFY(supportsPackages(k));
             const auto definition =
                 packageTemplate(profile(k), node("packageBody"));
@@ -863,8 +873,9 @@ class PackageTest : public QObject {
               DatabaseKind::MariaDB, DatabaseKind::Firebird,
               DatabaseKind::Kingbase, DatabaseKind::GaussDb,
               DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-              DatabaseKind::XuguDb, DatabaseKind::Vastbase, DatabaseKind::SunDb,
-              DatabaseKind::GBase8s, DatabaseKind::UxDb, DatabaseKind::Oscar}) {
+              DatabaseKind::XuguDb, DatabaseKind::Vastbase,
+              DatabaseKind::GBase8c, DatabaseKind::SunDb, DatabaseKind::GBase8s,
+              DatabaseKind::UxDb, DatabaseKind::Oscar}) {
             auto p = profile(k);
             auto parent = node();
             parent.kind =
@@ -1271,7 +1282,8 @@ class PackageTest : public QObject {
     void packageExpansionReadsBodyPresenceWithoutCopyingSource() {
         for (const auto kind : {DatabaseKind::OpenGauss, DatabaseKind::GaussDb,
                                 DatabaseKind::Kingbase, DatabaseKind::UxDb,
-                                DatabaseKind::Vastbase, DatabaseKind::XuguDb}) {
+                                DatabaseKind::Vastbase, DatabaseKind::GBase8c,
+                                DatabaseKind::XuguDb}) {
             Fixture db;
             auto root = node();
             root.detail = "head status";
@@ -1430,8 +1442,9 @@ class PackageTest : public QObject {
         QCOMPARE(restored->objects.size(), 2);
     }
     void packageSearchWorksWithManualAndExtendedWireProfiles() {
-        for (const auto kind : {DatabaseKind::GBase8s, DatabaseKind::HighGo,
-                                DatabaseKind::Vastbase}) {
+        for (const auto kind :
+             {DatabaseKind::GBase8s, DatabaseKind::HighGo,
+              DatabaseKind::Vastbase, DatabaseKind::GBase8c}) {
             Fixture db;
             const auto source =
                 QString("CREATE PACKAGE API AS -- 跨片段中文\nEND;");
@@ -1448,7 +1461,10 @@ class PackageTest : public QObject {
                     return rows(
                         {"schema", "name", "kind", "text", "comment", "parent"},
                         {{"app", "API", "package",
-                          kind == DatabaseKind::Vastbase ? source : QString{},
+                          kind == DatabaseKind::Vastbase ||
+                                  kind == DatabaseKind::GBase8c
+                              ? source
+                              : QString{},
                           "", ""}});
                 if (query.contains("FROM all_source"))
                     return rows({"schema", "name", "kind", "text"},

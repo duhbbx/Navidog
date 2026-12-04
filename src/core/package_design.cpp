@@ -23,7 +23,8 @@ QString oracleSources(K k) {
 }
 QString oracleScope(K k) { return k == K::SunDb ? "schema_name" : "owner"; }
 bool gauss(K k) {
-    return k == K::OpenGauss || k == K::GaussDb || k == K::Vastbase;
+    return k == K::OpenGauss || k == K::GaussDb || k == K::Vastbase ||
+           k == K::GBase8c;
 }
 bool postgresPackages(K k) {
     return gauss(k) || k == K::Kingbase || k == K::UxDb;
@@ -522,6 +523,8 @@ QString postgresPackageSource(const QueryResult &r, const ConnectionProfile &p,
             if (!hasAuthid) {
                 h.bytes.insert(h.nameEnd, truth(value(r, row, "pkgsecdef"))
                                               ? " AUTHID DEFINER"
+                                          : p.driver == K::GBase8c
+                                              ? " AUTHID INVOKER"
                                               : " AUTHID CURRENT_USER");
                 source = QString::fromUtf8(h.bytes);
             }
@@ -543,7 +546,8 @@ QString postgresPackageSource(const QueryResult &r, const ConnectionProfile &p,
         const auto flag = value(r, row, "pkgsecdef").toLower();
         security = (flag == "t" || flag == "true" || flag == "1")
                        ? " AUTHID DEFINER"
-                       : " AUTHID CURRENT_USER";
+                   : p.driver == K::GBase8c ? " AUTHID INVOKER"
+                                            : " AUTHID CURRENT_USER";
     }
     return "CREATE OR REPLACE " + packageKeyword(n.kind) + " " +
            qualified(p, n) + security + " AS\n" + text + "\nEND " +
@@ -740,7 +744,7 @@ bool supportsPackageCompile(K k) {
     return oracle(k) || k == K::XuguDb || k == K::Vastbase;
 }
 bool supportsPackageBodyDrop(K k) {
-    return supportsPackages(k) && k != K::XuguDb;
+    return supportsPackages(k) && k != K::XuguDb && k != K::GBase8c;
 }
 bool supportsPackages(K k) {
     return oracle(k) || k == K::MariaDB || k == K::Firebird || gauss(k) ||
