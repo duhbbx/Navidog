@@ -29,6 +29,8 @@ class Fixture final : public Database {
     QVector<TransactionAction> actions;
     std::function<QueryResult(const QString &)> reader;
     std::function<QueryResult(const QString &)> writer;
+    std::function<QueryResult(TransactionAction, const Cancellation &)>
+        transactor;
     QString currentCatalog = "app";
     QueryResult execute(const QString &s, QueryLimits,
                         const Cancellation &) override {
@@ -40,9 +42,9 @@ class Fixture final : public Database {
         return reader ? reader(s) : QueryResult{};
     }
     QueryResult transaction(TransactionAction a,
-                            const Cancellation &) override {
+                            const Cancellation &cancel) override {
         actions << a;
-        return {};
+        return transactor ? transactor(a, cancel) : QueryResult{};
     }
     QueryResult jdbcMetadata(JdbcMetadata kind, const QString &,
                              const QString &, QueryLimits,
@@ -1081,6 +1083,72 @@ class PackageTest : public QObject {
         };
         QVERIFY(readPackageDefinition(db, p, n, cancellation())
                     .sql.startsWith("CREATE PACKAGE BODY \"API\"\nAS BEGIN"));
+    }
+    void cancellationAndUncertainCommitDoNotClaimSuccess() {
+        const auto p = profile(DatabaseKind::Firebird);
+        auto n = node("packageBody");
+        n.schema.clear();
+        SourceDefinition before;
+        before.node = n;
+        const auto source = sourceTemplate(p, n);
+        Fixture db;
+        auto cancel = cancellation();
+        db.writer = [&](const QString &) {
+            cancel->store(true);
+            return QueryResult{};
+        };
+        bool rollbackWasCancelable = true;
+        db.transactor = [&](TransactionAction action,
+                            const Cancellation &token) {
+            if (action == TransactionAction::Rollback)
+                rollbackWasCancelable = token->load();
+            return QueryResult{};
+        };
+        auto result =
+            applyPackageChanges(db, p, before, n, source, false, cancel);
+        QVERIFY(result.cancelled);
+        QVERIFY(result.rolledBack);
+        QVERIFY(!result.partial);
+        QVERIFY(!result.applied);
+        QVERIFY(!rollbackWasCancelable);
+        QCOMPARE(db.actions,
+                 QVector<TransactionAction>(
+                     {TransactionAction::Begin, TransactionAction::Rollback}));
+
+        // A lost commit acknowledgement cannot be disproved by a later
+        // rollback.
+        cancel = cancellation();
+        db.writer = {};
+        db.actions.clear();
+        db.transactor = [](TransactionAction action, const Cancellation &) {
+            QueryResult r;
+            if (action == TransactionAction::Commit)
+                r.error = "connection lost while acknowledging commit";
+            return r;
+        };
+        result = applyPackageChanges(db, p, before, n, source, false, cancel);
+        QVERIFY(result.partial);
+        QVERIFY(!result.rolledBack);
+        QVERIFY(!result.applied);
+        QVERIFY(result.error.contains("acknowledging commit"));
+        QCOMPARE(db.actions,
+                 QVector<TransactionAction>({TransactionAction::Begin,
+                                             TransactionAction::Commit,
+                                             TransactionAction::Rollback}));
+
+        // Oracle DDL may have committed before cancellation reaches the client.
+        Fixture oracleDb;
+        oracleDb.writer = [&](const QString &) {
+            cancel->store(true);
+            return QueryResult{};
+        };
+        before.node = node("packageBody");
+        result = applyPackageChanges(oracleDb, profile(), before, before.node,
+                                     body(), false, cancel);
+        QVERIFY(result.cancelled);
+        QVERIFY(result.partial);
+        QVERIFY(!result.applied);
+        QVERIFY(!result.rolledBack);
     }
     void mariaUsesRecordedModeAndFullShowCreate() {
         auto p = profile(DatabaseKind::MariaDB);
