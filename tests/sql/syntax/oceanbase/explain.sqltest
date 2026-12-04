@@ -14,6 +14,18 @@ case native-outline valid catalog=warehouse <<SQL
 EXPLAIN OUTLINE SELECT id FROM product_ledger;
 SQL
 
+case native-desc-query-plan valid catalog=warehouse <<SQL
+DESC FORMAT=TRADITIONAL SELECT id FROM product_ledger;
+SQL
+
+case describe-a-table-with-explain valid catalog=warehouse <<SQL
+EXPLAIN product_ledger amount;
+SQL
+
+case describe-a-table-with-desc valid catalog=warehouse <<SQL
+DESC product_ledger;
+SQL
+
 case reject-oracle-merge syntax-error catalog=warehouse <<SQL
 EXPLAIN MERGE INTO product_ledger a USING product_ledger b ON a.id=b.id
 WHEN MATCHED THEN UPDATE SET a.amount=b.amount;

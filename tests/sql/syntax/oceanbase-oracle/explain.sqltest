@@ -6,6 +6,10 @@ case explain-with-ctes valid catalog=warehouse <<SQL
 EXPLAIN FORMAT = JSON WITH recent AS (SELECT id FROM product_ledger WHERE amount > 10) SELECT * FROM recent;
 SQL
 
+case desc-uses-native-plan-parser valid catalog=warehouse <<SQL
+DESC BASIC SELECT id FROM product_ledger;
+SQL
+
 case named-plan-table valid catalog=warehouse <<SQL
 EXPLAIN INTO plan_table SET STATEMENT_ID = 'product_ledger_daily' EXTENDED_NOADDR PRETTY
 SELECT id FROM product_ledger;

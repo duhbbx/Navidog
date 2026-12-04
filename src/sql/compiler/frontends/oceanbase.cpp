@@ -59,8 +59,18 @@ std::string_view oceanBaseExplainPrettyName(OceanBaseExplainPretty pretty) {
   return {};
 }
 
-bool OceanBaseParser::dialectExplainAhead() const { return at("EXPLAIN"); }
-bool OceanBaseOracleParser::dialectExplainAhead() const { return at("EXPLAIN"); }
+bool OceanBaseParser::dialectExplainAhead() const { return oceanBaseExplainAhead(); }
+bool OceanBaseOracleParser::dialectExplainAhead() const { return oceanBaseExplainAhead(); }
+
+bool Parser::oceanBaseExplainAhead() const {
+  if (!at("EXPLAIN") && !at("DESCRIBE") && !at("DESC")) return false;
+  if (context_.options.extension == SqlExtension::OceanBaseOracle && at("EXPLAIN")) return true;
+  for (const auto *word : {"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "(",
+                           "INTO", "SET", "BASIC", "EXTENDED", "EXTENDED_NOADDR", "OUTLINE",
+                           "PARTITIONS", "FORMAT", "PRETTY", "PRETTY_COLOR"})
+    if (at(word, 1)) return true;
+  return cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::End;
+}
 
 Parser::DmlGrammar OceanBaseOracleParser::dmlGrammar() const {
   auto grammar = OracleParser::dmlGrammar();
@@ -69,7 +79,8 @@ Parser::DmlGrammar OceanBaseOracleParser::dmlGrammar() const {
 }
 
 Statement Parser::oceanBaseExplain() {
-  expect("EXPLAIN");
+  const bool explainKeyword = eat("EXPLAIN");
+  if (!explainKeyword && !eat("DESC")) expect("DESCRIBE");
   Statement result;
   result.kind = StatementKind::Explain;
   auto &command = result.oceanBaseExplain.emplace();
@@ -79,14 +90,17 @@ Statement Parser::oceanBaseExplain() {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
 
-  offer({"INTO", "SET STATEMENT_ID", "BASIC", "EXTENDED", "EXTENDED_NOADDR", "OUTLINE",
-         "PARTITIONS", "FORMAT", "PRETTY", "PRETTY_COLOR", "SELECT", "WITH", "INSERT INTO",
-         "UPDATE", "DELETE FROM"});
-  if (eat("INTO")) {
+  offer({"BASIC", "EXTENDED", "EXTENDED_NOADDR", "OUTLINE", "PARTITIONS", "FORMAT", "PRETTY",
+         "PRETTY_COLOR", "SELECT", "WITH", "INSERT INTO", "UPDATE", "DELETE FROM"});
+  if (explainKeyword && completionNameAhead()) {
+    auto &words = nameCompletionProbe_->keywords;
+    words.insert(words.begin(), {"INTO", "SET STATEMENT_ID"});
+  }
+  if (explainKeyword && eat("INTO")) {
     command.into = referencedName(NameCompletionKind::Relation);
     if (command.into.size() > 2) fail("OceanBase EXPLAIN INTO expects a table in the session database");
   }
-  if (eat("SET")) {
+  if (explainKeyword && eat("SET")) {
     offer({"STATEMENT_ID"});
     expect("STATEMENT_ID");
     expect("=");

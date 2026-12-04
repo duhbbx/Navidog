@@ -446,6 +446,7 @@ protected:
   void mysqlSelectFileOutput(SelectStatement &, MySqlFileOutputPlacement);
   Statement mysqlSignalStatement();
   Statement mysqlExplain();
+  bool oceanBaseExplainAhead() const;
   Statement oceanBaseExplain();
   Statement tiDbExplain();
   bool tiDbExplainAhead() const;
