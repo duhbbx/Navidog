@@ -10,6 +10,7 @@
 #include "navidog/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <charconv>
+#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
@@ -48,6 +49,51 @@ void recordDiagnostic(RoutineCompilation &out, std::size_t limit, Diagnostic dia
       [](const auto &a, const auto &b) { return a.range.begin < b.range.begin; });
   if (diagnostic.range.begin < last->range.begin)
     *last = std::move(diagnostic);
+}
+std::optional<std::string> firebirdLiteralBindingError(
+    const ModelExpression &expression, const FirebirdDynamicSql &command,
+    const LanguageOptions &options) {
+  if (expression.kind != ExprKind::String || expression.value.empty()) return {};
+  Compilation payload(Dialect::Firebird, expression.value, options, "<dynamic SQL>");
+  lex(payload);
+  if (!payload.diagnostics.empty()) return {};
+  const auto start = std::find_if(payload.tokens.begin(), payload.tokens.end(), [](const auto &token) {
+    return token.kind != TokenKind::Comment;
+  });
+  if (start == payload.tokens.end() || start->kind != TokenKind::Word) return {};
+  const auto operation = asciiUpper(start->value);
+  if (operation != "SELECT" && operation != "WITH" && operation != "INSERT" &&
+      operation != "UPDATE" && operation != "DELETE" && operation != "MERGE") return {};
+  std::size_t positional = 0;
+  std::set<std::string> named;
+  for (auto token = start; token != payload.tokens.end(); ++token) {
+    if (token->kind == TokenKind::Parameter && token->value == "?") ++positional;
+    if (token->kind != TokenKind::Symbol || token->value != ":") continue;
+    const auto next = std::next(token);
+    if (next == payload.tokens.end() || next->range.begin != token->range.end) continue;
+    if (next->kind == TokenKind::Identifier)
+      return "Firebird dynamic SQL placeholder names must be unquoted identifiers";
+    if (next->kind == TokenKind::Word) named.insert(asciiUpper(next->value));
+  }
+  const bool namedBindings = !command.bindings.empty() && command.bindings.front().name.has_value();
+  if (positional && !named.empty())
+    return "Firebird dynamic SQL cannot mix named and positional placeholders";
+  if (positional && namedBindings)
+    return "Firebird dynamic SQL uses positional placeholders but received named arguments";
+  if (!named.empty() && (!namedBindings && !command.bindings.empty()))
+    return "Firebird dynamic SQL uses named placeholders but received positional arguments";
+  if (!namedBindings) {
+    if (!named.empty()) return "Firebird dynamic SQL is missing a binding for :" + *named.begin();
+    if (positional != command.bindings.size())
+      return "Firebird dynamic SQL positional argument count does not match the command text";
+    return {};
+  }
+  for (const auto &binding : command.bindings) {
+    if (!named.erase(*binding.name) && !binding.excess)
+      return "Firebird dynamic SQL has no placeholder for " + *binding.name;
+  }
+  if (!named.empty()) return "Firebird dynamic SQL is missing a binding for :" + *named.begin();
+  return {};
 }
 bool mysql(Dialect d) {
   return isMySqlDialect(d);
@@ -1645,30 +1691,35 @@ class RoutineParser {
   void firebirdQueryFor(ProceduralAstNode &n) {
     n.kind = ProceduralKind::QueryFor;
     auto &loop = n.queryFor.emplace();
-    completionKeywords({"SELECT", "WITH"});
-    if (!is("SELECT") && !is("WITH")) fail("Firebird FOR requires SELECT or WITH");
+    completionKeywords({"SELECT", "WITH", "EXECUTE STATEMENT"});
     ProceduralAstNode query;
     query.kind = ProceduralKind::QueryForSource;
     query.scope = scope;
-    query.origin = query.expression = expressionUntil({"INTO", "DO", ";"}, true);
-    auto &selection = query.firebirdForSelect.emplace();
-    if (eat("INTO")) dynamicDestinationList(selection.targets, "FOR SELECT INTO");
     std::optional<ProceduralCursor> cursor;
-    if (eat("AS")) {
-      need("CURSOR");
-      cursor.emplace();
-      cursor->origin = token().range;
-      cursor->name = name();
-      cursor->firebirdImplicit = true;
+    if (eat("EXECUTE")) {
+      query.origin.begin = tokens[at - 1].range.begin;
+      firebirdDynamicCommand(query, true);
+    } else {
+      if (!is("SELECT") && !is("WITH")) fail("Firebird FOR requires SELECT, WITH or EXECUTE STATEMENT");
+      query.origin = query.expression = expressionUntil({"INTO", "DO", ";"}, true);
+      auto &selection = query.firebirdForSelect.emplace();
+      if (eat("INTO")) dynamicDestinationList(selection.targets, "FOR SELECT INTO");
+      if (eat("AS")) {
+        need("CURSOR");
+        cursor.emplace();
+        cursor->origin = token().range;
+        cursor->name = name();
+        cursor->firebirdImplicit = true;
+      }
+      if (selection.targets.empty() && !cursor) fail("FOR SELECT requires INTO or AS CURSOR");
     }
     completionKeywords({"DO"});
-    if (selection.targets.empty() && !cursor) fail("FOR SELECT requires INTO or AS CURSOR");
     need("DO");
     query.origin.end = tokens[at - 1].range.end;
     n.scope = enter();
     query.loopBodyScope = scope;
     if (cursor) {
-      selection.cursor = declareCursor(*cursor);
+      const auto cursorId = query.firebirdForSelect->cursor = declareCursor(*cursor);
       ProceduralSymbol record;
       record.kind = SymbolKind::LoopRecord;
       record.name = cursor->name;
@@ -1677,7 +1728,7 @@ class RoutineParser {
       record.type.origin = cursor->origin;
       record.constant = record.record = true;
       query.target = declare(std::move(record));
-      out.ast.cursors[selection.cursor].firebirdRecord = query.target;
+      out.ast.cursors[cursorId].firebirdRecord = query.target;
     }
     loop.source = node(std::move(query));
     beginLoop(n);
@@ -2847,6 +2898,15 @@ class RoutineParser {
         n.origin.end = tokens[at - 1].range.end;
         return node(std::move(n));
       }
+      if (is("EXECUTE") && (is("STATEMENT", 1) ||
+          (completionSite && token(1).range.begin == completionSite->offset && !is("PROCEDURE", 1)))) {
+        take();
+        n.kind = ProceduralKind::ExecuteDynamic;
+        firebirdDynamicCommand(n, false);
+        need(";");
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
       if (is("OPEN") || is("FETCH") || is("CLOSE")) {
         firebirdCursorStatement(n);
         n.origin.end = tokens[at - 1].range.end;
@@ -3358,6 +3418,103 @@ class RoutineParser {
         completionSite->offset == tokens[first].range.begin)
       completionSite->dynamicSqlLiteral = true;
     return expression;
+  }
+  void firebirdDynamicCommand(ProceduralAstNode &n, bool loop) {
+    completionKeywords({"STATEMENT"});
+    need("STATEMENT");
+    auto &command = n.firebirdDynamicSql.emplace();
+    static const std::set<std::string> clauses{"WITH", "AS", "PASSWORD", "ROLE", "ON", "INTO", "DO", ";"};
+    bool parameterized = false;
+    if (is("(")) {
+      if (completionSite && token(1).range.begin == completionSite->offset &&
+          token(1).kind == TokenKind::String && (is(")", 2) || token(2).kind == TokenKind::End))
+        completionSite->dynamicSqlLiteral = true;
+      std::size_t parens = 1;
+      for (std::size_t ahead = 1; token(ahead).kind != TokenKind::End && !is(";", ahead); ++ahead) {
+        if ((ahead & 255u) == 0) checkStop(lexed);
+        if (is("(", ahead)) ++parens;
+        else if (is(")", ahead) && --parens == 0) {
+          parameterized = is("(", ahead + 1);
+          break;
+        }
+      }
+    }
+    const auto argument = [&](const std::set<std::string> &stops) {
+      ProceduralAstNode value;
+      value.kind = ProceduralKind::DynamicSqlArgument;
+      value.scope = scope;
+      value.origin = value.expression = expressionUntil(stops);
+      return node(std::move(value));
+    };
+    if (parameterized) {
+      need("(");
+      n.expression = dynamicCommandExpression({")"});
+      need(")");
+      need("(");
+      std::set<std::string> names;
+      do {
+        if (command.bindings.size() >= lexed.options.limits.columnsPerQuery)
+          fail("Firebird EXECUTE STATEMENT argument count exceeds the limit", DiagnosticCode::ResourceLimit);
+        FirebirdDynamicBinding binding;
+        binding.excess = is("EXCESS") && !is(":=", 1) && eat("EXCESS");
+        const bool named = binding.excess || is(":=", 1);
+        if (!command.bindings.empty() && named != command.bindings.front().name.has_value())
+          fail("Firebird EXECUTE STATEMENT cannot mix positional and named arguments", DiagnosticCode::InvalidQueryShape);
+        if (named) {
+          const auto origin = token().range;
+          if (token().kind != TokenKind::Word)
+            fail("Firebird dynamic parameter names must be unquoted identifiers");
+          binding.name = name(false);
+          if (!names.insert(*binding.name).second)
+            failAt(origin, "Firebird dynamic parameter is assigned more than once", DiagnosticCode::InvalidQueryShape);
+          need(":=");
+        }
+        binding.value = argument({",", ")"});
+        command.bindings.push_back(std::move(binding));
+      } while (eat(","));
+      need(")");
+    } else {
+      n.expression = dynamicCommandExpression(clauses);
+    }
+    for (;;) {
+      if (atCompletionSite()) {
+        completionSite->keywords = {"WITH COMMON TRANSACTION", "WITH AUTONOMOUS TRANSACTION",
+            "WITH CALLER PRIVILEGES", "AS USER", "PASSWORD", "ROLE", "ON EXTERNAL", "INTO"};
+      }
+      if (eat("WITH")) {
+        if (eat("CALLER")) {
+          need("PRIVILEGES");
+          if (command.callerPrivileges) fail("duplicate WITH CALLER PRIVILEGES");
+          command.callerPrivileges = true;
+        } else {
+          if (command.transaction != FirebirdDynamicTransaction::Default)
+            fail("duplicate Firebird EXECUTE STATEMENT transaction option");
+          command.transaction = eat("AUTONOMOUS") ? FirebirdDynamicTransaction::Autonomous
+                                                  : FirebirdDynamicTransaction::Common;
+          if (command.transaction == FirebirdDynamicTransaction::Common) need("COMMON");
+          need("TRANSACTION");
+        }
+      } else if (eat("ON")) {
+        need("EXTERNAL");
+        if (eat("DATA")) need("SOURCE");
+        if (command.dataSource) fail("duplicate ON EXTERNAL DATA SOURCE");
+        command.dataSource = argument(clauses);
+      } else if (eat("AS")) {
+        need("USER");
+        if (command.user) fail("duplicate AS USER");
+        command.user = argument(clauses);
+      } else if (eat("PASSWORD")) {
+        if (command.password) fail("duplicate PASSWORD");
+        command.password = argument(clauses);
+      } else if (eat("ROLE")) {
+        if (command.role) fail("duplicate ROLE");
+        command.role = argument(clauses);
+      } else {
+        break;
+      }
+    }
+    if (eat("INTO")) dynamicDestinationList(command.targets, "EXECUTE STATEMENT INTO");
+    if (loop && command.targets.empty()) fail("FOR EXECUTE STATEMENT requires INTO targets");
   }
   void oracleDynamicCommand(ProceduralAstNode &n, bool openCursor = false) {
     using Destination = OracleDynamicDestination;
@@ -5017,6 +5174,8 @@ void lower(RoutineCompilation &out, const std::string &source,
         for (const auto &target : node.firebirdForSelect->targets) checkTarget(target);
       if (node.firebirdReturningInto)
         for (const auto &target : node.firebirdReturningInto->targets) checkTarget(target);
+      if (node.firebirdDynamicSql)
+        for (const auto &target : node.firebirdDynamicSql->targets) checkTarget(target);
       if (node.oracleDynamicSql) {
         for (const auto &target : node.oracleDynamicSql->targets) checkTarget(target);
         for (const auto &binding : node.oracleDynamicSql->binds)
@@ -5036,7 +5195,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     }
     if (node.expression.end > node.expression.begin) {
       const bool returnQuery = node.kind == ProceduralKind::ReturnQuery && !node.dynamicSqlArguments;
-      const bool dynamicLoop = queryLoopSource && node.dynamicSqlArguments;
+      const bool dynamicLoop = queryLoopSource && (node.dynamicSqlArguments || node.firebirdDynamicSql);
       const bool scalar = node.kind != ProceduralKind::Sql && node.kind != ProceduralKind::SqlServerTableDeclaration &&
                           !cursorQuery && !cursorOpenQuery && !returnQuery &&
                           (!queryLoopSource || dynamicLoop);
@@ -5455,10 +5614,18 @@ void lower(RoutineCompilation &out, const std::string &source,
               out.records[symbol] = c->queryOutput;
         }
       }
+      if (!completionAt && node.firebirdDynamicSql && c->ok() && c->model.roots.size() == 1) {
+        const auto &query = c->model.at(c->model.roots.front() - 1);
+        if (query.projections.size() == 1)
+          if (auto error = firebirdLiteralBindingError(
+              query.expressions.at(query.projections.front().expression), *node.firebirdDynamicSql, opts))
+            report({DiagnosticCode::InvalidQueryShape, node.expression, std::move(*error)});
+      }
       if (!completionAt && opts.checkEmbeddedSql && c->ok()) {
         std::vector<Diagnostic> warnings;
         checkStatementSqlLiterals(*c, warnings);
-        if ((node.dynamicSqlArguments || node.oracleDynamicSql) && c->model.roots.size() == 1) {
+        if ((node.dynamicSqlArguments || node.oracleDynamicSql || node.firebirdDynamicSql) &&
+            c->model.roots.size() == 1) {
           const auto &query = c->model.at(c->model.roots.front() - 1);
           if (query.projections.size() == 1)
             checkSqlLiteral(out.ast.dialect, opts, c->source.text(),
@@ -6935,6 +7102,36 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       for (std::size_t j = 0; j < into.targets.size(); ++j) {
         if (j) out << ',';
         out << into.targets[j].symbol;
+      }
+      out << "]}";
+    }
+    if (n.syntax.firebirdDynamicSql) {
+      const auto &command = *n.syntax.firebirdDynamicSql;
+      out << ",\"firebirdDynamicSql\":{\"transaction\":" << int(command.transaction)
+          << ",\"callerPrivileges\":" << (command.callerPrivileges ? "true" : "false")
+          << ",\"dataSource\":" << command.dataSource << ",\"user\":" << command.user
+          << ",\"password\":" << command.password << ",\"role\":" << command.role
+          << ",\"bindings\":[";
+      for (std::size_t index = 0; index < command.bindings.size(); ++index) {
+        if (index) out << ',';
+        const auto &binding = command.bindings[index];
+        out << "{\"value\":" << binding.value << ",\"excess\":" << (binding.excess ? "true" : "false");
+        if (binding.name) {
+          out << ",\"name\":";
+          quoted(*binding.name);
+        }
+        out << '}';
+      }
+      out << "],\"targets\":[";
+      for (std::size_t index = 0; index < command.targets.size(); ++index) {
+        if (index) out << ',';
+        const auto &target = command.targets[index];
+        out << "{\"symbol\":" << target.symbol << ",\"origin\":[" << target.origin.begin << ',' << target.origin.end << ']';
+        if (target.field) {
+          out << ",\"field\":";
+          quoted(*target.field);
+        }
+        out << '}';
       }
       out << "]}";
     }

@@ -87,7 +87,23 @@ void firebirdRoutineEmission() {
   require(autonomous.sql.find("IN AUTONOMOUS TRANSACTION DO") != std::string::npos &&
           autonomous.sql.find("LEAVE \"PASS_BY\"") != std::string::npos &&
           checkSqlScript(firebird, autonomous.sql).ok(), "Firebird loop label or autonomous transaction changed");
+  const std::string dynamic =
+      "EXECUTE BLOCK RETURNS (result_id INTEGER) AS DECLARE input_id INT = 5; BEGIN "
+      "FOR EXECUTE STATEMENT ('SELECT CAST(:item_id AS INTEGER) FROM RDB$DATABASE') "
+      "(item_id := :input_id, EXCESS optional_id := 9) WITH COMMON TRANSACTION INTO :result_id "
+      "DO SUSPEND; END";
+  const auto dynamicNative = good(firebird, firebird, dynamic);
+  require(dynamicNative.sql.find("FOR EXECUTE STATEMENT (") != std::string::npos &&
+          dynamicNative.sql.find("EXCESS OPTIONAL_ID := 9") != std::string::npos &&
+          dynamicNative.sql.find("WITH COMMON TRANSACTION") != std::string::npos &&
+          compileRoutine(firebird, dynamicNative.sql).ok(), "Firebird dynamic loop must round trip");
+  const auto dynamicFormat = formatSql(firebird, dynamic);
+  require(dynamicFormat.ok() && dynamicFormat.syntaxSupported &&
+          checkSqlScript(firebird, dynamicFormat.sql).ok() &&
+          formatSql(firebird, dynamicFormat.sql).sql == dynamicFormat.sql,
+          "Firebird dynamic SQL formatting is invalid or unstable");
   bad(firebird, Dialect::PostgreSQL, input);
+  bad(firebird, Dialect::PostgreSQL, dynamic);
 }
 void trinoPreparedEmission() {
   constexpr auto trino = Dialect::Trino;

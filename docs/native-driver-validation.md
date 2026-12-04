@@ -18,7 +18,7 @@
 | InterSystems IRIS 2026.3.0.212 Community | 官方 JDBC 3.11.0 和 Java 25 | 自建实例验证 Namespace、Schema、表、字段与主键、限定名称预览、19 位有效数字、二进制、Unicode、绑定、回滚和只读账号。最小权限账号可读取获授权对象，删除被服务器拒绝。直连 TLS 待验收。 [InterSystems JDBC](https://docs.intersystems.com/components/csp/docbook/DocBook.UI.Page.cls?KEY=GDRIVE_iris) |
 | InterSystems Caché | 独立连接配置，匹配服务器的 `cachejdbc.jar` 与可选 Java 17 | 已验证 IRIS JAR 不可用于该配置。真实 Caché 的旧驱动、协议、Namespace 与编码仍需对应服务器验证。 [Caché JDBC](https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=BGJD_connecting) |
 | Neo4j 5.26.34 Community | Neo4j 官方 JDBC Full Bundle 6.9.1，经 Bolt | 自建实例验证认证、Cypher、数据库、节点标签、关系类型、路径、精确整数、有界结果和只读路由拒绝写入。表格保留原始图结构，图页显示节点和关系。TLS 与企业集群路由待验收。 [Neo4j JDBC](https://neo4j.com/docs/jdbc-manual/current/) |
-| OceanBase CE 4.3.5.5 MySQL 模式 | libmysqlclient；官方 Connector/C 单独验证租户识别 | 自建实例用 `root@test` 通过查询、表与列目录、表组和本地索引验证，Oracle 模式识别后明确拒绝 MySQL 租户。Oracle 模式实际租户认证、目录和长字段仍需要企业实例。 |
+| OceanBase CE 4.3.5.5 MySQL 模式 | libmysqlclient；官方 Connector/C 单独验证租户识别 | 自建实例用 `root@test` 通过查询、表与列目录、表组和本地索引验证。多行 JSON 执行计划可显示多节点计划树，REPLACE 估算不写入数据。Oracle 模式识别后明确拒绝 MySQL 租户。Oracle 模式实际租户认证、目录和长字段仍需要企业实例。 |
 | Apache IoTDB 2.0.11 | 官方 C++ Session SDK 2.0.11 | 自建 IoTDB 独立会话验证树模型数据库、设备、带空格的路径、测点，以及表模型初始数据库、字段类别、DDL 和 BLOB。两种模型验证时间窗、精确 INT64 和行上限。时间戳保留服务端整数刻度。RPC 仍在等待时的主动取消与直连 TLS 待验收。 [IoTDB C++ Session](https://iotdb.apache.org/UserGuide/latest-Table/API/Programming-Cpp-Native-API_apache.html) |
 | Apache Cassandra 4.1.9 | Apache Cassandra C/C++ 2.17.1 | 自建实例验证 CQL、Keyspace、表、分区键/聚簇键、绑定、DECIMAL、VARINT、BLOB、一致性级别和两页结果。独立 TLS 实例验证 CA、IP 身份、账号鉴权以及错误 CA 和密码拒绝。客户端停止等待可以取消，服务端已接收的 CQL 仍可能执行。 [Apache Cassandra C/C++](https://github.com/apache/cassandra-cpp-driver) |
 | Apache Hive 4.0.1 | 官方 HiveServer2 JDBC standalone 4.0.1 | 自建 binary 和 HTTP 服务分别验证独立会话、Schema、表、视图、字段、真实分区、参数、精确 DECIMAL、二进制及单元格上限。独立 KDC 验证 Java 17 客户端票据、服务主体、真实登录用户名和错主体拒绝。Java 25 继续用于非 Kerberos 连接。 [HiveServer2 JDBC](https://hive.apache.org/docs/latest/user/hiveserver2-clients/) |
@@ -37,12 +37,12 @@
 | etcd 2.3.8 | C++ HTTP v2 API | 使用旧版独立实例验证层级键、键值读取和 watch 取消。 [etcd v2 API](https://etcd.io/docs/v2.3/api/) |
 | Apache Kafka 4.1.1 | librdkafka 2.12.1 | 验证 TCP 下的 Broker、Topic、Partition、消费组、积压、有界预览，预览前后现有消费组位点一致。TLS 和 SASL 组合待另行验收。 [librdkafka](https://github.com/confluentinc/librdkafka) |
 | Apache ZooKeeper 3.9.4 | 官方 C 客户端 3.9.4 | 验证 TCP 节点树、Digest ACL、权限拒绝、二进制值、有界读取、watch 事件和取消后重读。首批支持普通 TCP 和复用 SSH 隧道。 [ZooKeeper C API](https://zookeeper.apache.org/doc/r3.9.4/zookeeperProgrammers.html) |
-| Firebird 5 | 官方 fbclient，TCP + WireCrypt | Linux 端服务与 macOS arm64 客户端。使用服务端数据库别名或路径，支持 UTF-8、精确数值、BLOB、事务和对象目录。Firebird 5.0.4 环回实例覆盖 PSQL、滚动游标、匿名块、触发器、可查询存储过程、单行返回的 EXECUTE PROCEDURE，以及原生估算计划。 |
+| Firebird 5 | 官方 fbclient，TCP + WireCrypt | Linux 端服务与 macOS arm64 客户端。使用服务端数据库别名或路径，支持 UTF-8、精确数值、BLOB、事务和对象目录。Firebird 5.0.4 环回实例覆盖 PSQL、滚动游标、匿名块、触发器、可查询存储过程、单行返回的 EXECUTE PROCEDURE、动态 SQL 的位置和命名绑定，以及原生估算计划。 |
 | DuckDB 1.5.4 | 官方 C API | 本地只读文件、运行时库版本、结果上限、单值上限、取消和取消后复用。扩展的自动安装与加载关闭，显式安装和加载仍可用。 |
 | H2 | 官方 JDBC | 2.3.232 本地 MVStore、TCP 模式、目录和参数。1.4.200 的自建测试库通过 SQL 导出和导入迁移到 2.3.232 的新文件。 |
 | RabbitMQ 4.2.9 | C++ Management HTTP API | macOS arm64 客户端连接独立实例。验证 HTTP、HTTPS 自定义 CA、主机名和凭据错误、虚拟主机、队列、交换机、绑定、就绪消息数量、分页和取消。 [RabbitMQ HTTP API](https://www.rabbitmq.com/docs/http-api-reference) |
 | Oracle 23.26.3 | ODPI-C 与 Oracle Instant Client Basic Light 23.26.3 arm64 | 验证服务名、SID、TNS 别名、参数、事务、类型元数据和 OCI 取消。 [Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client/macos-arm64-downloads.html) |
-| 达梦 DM8 8.1.3.162 | 官方 JDBC 8.1.3.140 与 Java 25 | 验证 Schema、注释、序列、BLOB、事务、取消、IDENTITY 和 AUTO_INCREMENT，以及 MERGE 的服务端估算计划。双向 TLS 的测试组合在 JDBC 8.1.3.140 和 8.1.5.45 上均返回握手错误 20002，待后续验收。 [达梦 JDBC](https://eco.dameng.com/document/dm/zh-cn/pm/jdbc-rogramming-guide.html) |
+| 达梦 DM8 8.1.3.162 | 官方 JDBC 8.1.3.140 与 Java 25 | 验证 Schema、注释、序列、BLOB、事务、取消、IDENTITY 和 AUTO_INCREMENT，以及 MERGE 的服务端估算计划。普通账号通过权限过滤的目录区分普通表和分区表的自增类型。双向 TLS 的测试组合在 JDBC 8.1.3.140 和 8.1.5.45 上均返回握手错误 20002，待后续验收。 [达梦 JDBC](https://eco.dameng.com/document/dm/zh-cn/pm/jdbc-rogramming-guide.html) |
 | Vastbase 2.2.15 | 候选 pgwire | 测试镜像中的许可已过期，服务未能启动。服务兼容性待验收。 |
 | MongoDB Legacy | 现有 libmongoc 2.2.3 | 厂商矩阵覆盖 MongoDB 4.2 至 8.0。4.2.25 在本机自建实例中验证了线协议 8、SCRAM-SHA-1、SCRAM-SHA-256 和基本读写。重新用强制认证的独立 4.2.25 实例验证正常凭据、同进程错误密码拒绝及读写。4.2.25 可沿用当前 MongoDB 入口，低于 4.2 的版本仍待验收。 [MongoDB C 驱动兼容矩阵](https://www.mongodb.com/docs/drivers/compatibility/?driver-language=c) |
 

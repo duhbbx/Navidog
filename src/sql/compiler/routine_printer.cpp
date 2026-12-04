@@ -913,6 +913,52 @@ class RoutineEmitter {
     if (returning) into();
     return sql;
   }
+  std::string firebirdDynamicCommand(const ProceduralModelNode &node) {
+    const auto &command = *node.syntax.firebirdDynamicSql;
+    auto sql = std::string("EXECUTE STATEMENT ");
+    auto expression = scalar(node);
+    if (command.bindings.empty()) {
+      sql += expression;
+    } else {
+      sql += "(" + expression + ") (";
+      const char *separator = "";
+      for (const auto &binding : command.bindings) {
+        sql += separator;
+        if (binding.excess) sql += "EXCESS ";
+        if (binding.name) sql += *binding.name + " := ";
+        sql += scalar(model.nodes.at(binding.value));
+        separator = ", ";
+      }
+      sql += ')';
+    }
+    if (command.dataSource) sql += " ON EXTERNAL DATA SOURCE " + scalar(model.nodes.at(command.dataSource));
+    if (command.transaction == FirebirdDynamicTransaction::Common) sql += " WITH COMMON TRANSACTION";
+    if (command.transaction == FirebirdDynamicTransaction::Autonomous) sql += " WITH AUTONOMOUS TRANSACTION";
+    if (command.callerPrivileges) sql += " WITH CALLER PRIVILEGES";
+    if (command.user) sql += " AS USER " + scalar(model.nodes.at(command.user));
+    if (command.password) sql += " PASSWORD " + scalar(model.nodes.at(command.password));
+    if (command.role) sql += " ROLE " + scalar(model.nodes.at(command.role));
+    const char *separator = " INTO ";
+    for (const auto &target : command.targets) {
+      sql += separator + dynamicTarget(target);
+      separator = ", ";
+    }
+    return sql;
+  }
+  std::string firebirdForSource(const ProceduralModelNode &source) {
+    if (source.syntax.firebirdDynamicSql) return firebirdDynamicCommand(source);
+    const auto &loop = *source.syntax.firebirdForSelect;
+    auto query = generateSql(source.code, targetProfile(), names);
+    if (!query.ok()) throw EmitFailure{query.diagnostics.front()};
+    if (!query.sql.empty() && query.sql.back() == ';') query.sql.pop_back();
+    const char *separator = " INTO ";
+    for (const auto &destination : loop.targets) {
+      query.sql += separator + dynamicTarget(destination);
+      separator = ", ";
+    }
+    if (loop.cursor) query.sql += " AS CURSOR " + quote(ast().cursors.at(loop.cursor).name);
+    return query.sql;
+  }
   std::string firebirdSymbol(const ProceduralSymbol &symbol) {
     auto rendered = variable(symbol.id, false) + " " + declarationType(symbol);
     if (symbol.firebirdNotNull) rendered += " NOT NULL";
@@ -970,22 +1016,15 @@ class RoutineEmitter {
       break;
     case ProceduralKind::QueryFor: {
       const auto &source = model.nodes.at(statement.queryFor->source);
-      const auto &loop = *source.syntax.firebirdForSelect;
-      auto query = generateSql(source.code, targetProfile(), names);
-      if (!query.ok()) throw EmitFailure{query.diagnostics.front()};
-      if (!query.sql.empty() && query.sql.back() == ';') query.sql.pop_back();
-      std::string separator = " INTO ";
-      for (const auto &destination : loop.targets) {
-        query.sql += separator + dynamicTarget(destination);
-        separator = ", ";
-      }
-      if (loop.cursor) query.sql += " AS CURSOR " + quote(ast().cursors.at(loop.cursor).name);
-      line(label("", ": ") + "FOR " + query.sql + " DO");
+      line(label("", ": ") + "FOR " + firebirdForSource(source) + " DO");
       ++indent;
       children(statement.children);
       --indent;
       break;
     }
+    case ProceduralKind::ExecuteDynamic:
+      line(firebirdDynamicCommand(node) + ";");
+      break;
     case ProceduralKind::FirebirdAutonomousTransaction:
       line("IN AUTONOMOUS TRANSACTION DO");
       ++indent;

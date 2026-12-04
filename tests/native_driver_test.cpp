@@ -2277,6 +2277,20 @@ private slots:
         QCOMPARE(logRows.rows.size(), 1);
         QCOMPARE(logRows.rows[0][0].toInt(), 11);
 
+        const auto dynamicRows = executeRoutine(
+            "EXECUTE BLOCK RETURNS (result_id INTEGER) AS DECLARE input_id INTEGER = 9; BEGIN "
+            "EXECUTE STATEMENT ('SELECT CAST(? AS INTEGER) FROM RDB$DATABASE') (:input_id) "
+            "WITH COMMON TRANSACTION INTO :result_id; SUSPEND; "
+            "item_rows: FOR EXECUTE STATEMENT "
+            "('SELECT CAST(:min_id AS INTEGER) FROM RDB$DATABASE UNION ALL SELECT 19 FROM RDB$DATABASE') "
+            "(min_id := :input_id, EXCESS optional_id := :input_id + 1) INTO :result_id DO "
+            "BEGIN SUSPEND; IF (result_id = 19) THEN LEAVE item_rows; END END");
+        QVERIFY2(dynamicRows.error.isEmpty(), qPrintable(dynamicRows.error));
+        QCOMPARE(dynamicRows.rows.size(), 3);
+        QCOMPARE(dynamicRows.rows[0][0].toInt(), 9);
+        QCOMPARE(dynamicRows.rows[1][0].toInt(), 9);
+        QCOMPARE(dynamicRows.rows[2][0].toInt(), 19);
+
         const auto procedureName = name + "_ANSWER";
         const auto procedure = executeRoutine(QStringLiteral(
             "CREATE OR ALTER PROCEDURE %1 (seed_no INTEGER DEFAULT 41) "

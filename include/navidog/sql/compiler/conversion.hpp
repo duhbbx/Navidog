@@ -267,6 +267,19 @@ struct FirebirdForSelect {
   std::vector<ProceduralWriteTarget> targets;
   ProceduralCursorId cursor = 0;
 };
+enum class FirebirdDynamicTransaction { Default, Common, Autonomous };
+struct FirebirdDynamicBinding {
+  std::optional<std::string> name;
+  std::uint32_t value = 0;
+  bool excess = false;
+};
+struct FirebirdDynamicSql {
+  std::vector<FirebirdDynamicBinding> bindings;
+  std::vector<ProceduralWriteTarget> targets;
+  FirebirdDynamicTransaction transaction = FirebirdDynamicTransaction::Default;
+  bool callerPrivileges = false;
+  std::uint32_t dataSource = 0, user = 0, password = 0, role = 0;
+};
 
 // Syntax nodes retain source spans; lowering creates owning expression/query
 // IR.
@@ -313,6 +326,7 @@ struct ProceduralAstNode {
   std::optional<FirebirdReturningInto> firebirdReturningInto;
   bool firebirdProcedureCall = false;
   std::optional<FirebirdForSelect> firebirdForSelect;
+  std::optional<FirebirdDynamicSql> firebirdDynamicSql;
   std::optional<ProceduralQueryFor> queryFor;
   std::uint32_t arrayForSource = 0;
   std::optional<PostgresArrayFor> arrayFor;

@@ -2098,7 +2098,7 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
   }
   // An anonymous block executes now. A routine definition only declares a name.
   for (const auto &node : routine.model.nodes) {
-    if (node.syntax.dynamicSqlArguments || node.syntax.oracleDynamicSql ||
+    if (node.syntax.dynamicSqlArguments || node.syntax.oracleDynamicSql || node.syntax.firebirdDynamicSql ||
         std::any_of(node.code.queries.begin(), node.code.queries.end(),
                     [](const auto &query) { return query.kind == StatementKind::Call; })) {
       invalidate();

@@ -97,6 +97,20 @@ int main() {
       MemoryCatalog triggers;
       triggers.tables.push_back({"app", "public", "EVENTS", {{"AMOUNT", ValueType::Decimal}}, true, true});
       expect(complete(firebird, "SELECT AM| FROM EVENTS", &triggers), "AMOUNT", CompletionKind::Column);
+      expect(complete(firebird, "EXECUTE BLOCK AS BEGIN EXECUTE STA| END"),
+             "STATEMENT", CompletionKind::Keyword);
+      expect(complete(firebird, "EXECUTE BLOCK AS BEGIN FOR EXE| END"),
+             "EXECUTE STATEMENT", CompletionKind::Keyword);
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (result_val INT) AS DECLARE input_val INT = 1; "
+             "BEGIN EXECUTE STATEMENT ('SELECT CAST(? AS INTEGER) FROM RDB$DATABASE') "
+             "(:input_v|) INTO :result_val; SUSPEND; END"),
+             "INPUT_VAL", CompletionKind::Variable);
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (result_val INT) AS BEGIN "
+             "EXECUTE STATEMENT 'SELECT AM| FROM EVENTS' INTO :result_val; SUSPEND; END", &triggers),
+             "AMOUNT", CompletionKind::Column);
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (result_val INT) AS BEGIN "
+             "EXECUTE STATEMENT q'{SELECT AM| FROM EVENTS}' INTO :result_val; SUSPEND; END", &triggers),
+             "AMOUNT", CompletionKind::Column);
       expect(complete(firebird, "SELECT FIR| FROM EVENTS", &triggers), "FIRST", CompletionKind::Keyword);
       expect(complete(firebird, "CREATE TRIGGER ev BEFORE INSERT ON ev| AS BEGIN END", &triggers),
              "EVENTS", CompletionKind::Table);

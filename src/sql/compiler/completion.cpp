@@ -623,7 +623,8 @@ class Completer {
   }
   bool routineDynamicPrefix(const std::vector<Token> &list, std::size_t at) const {
     if (!allowEmbeddedSql || !routineHeader ||
-        !(dialect == Dialect::Oracle || (dialect == Dialect::PostgreSQL && base)))
+        !(dialect == Dialect::Oracle || dialect == Dialect::Firebird ||
+          (dialect == Dialect::PostgreSQL && base)))
       return false;
     auto preceding = std::lower_bound(list.begin(), list.end(), at,
         [](const Token &token, std::size_t offset) { return token.range.begin < offset; });
@@ -635,6 +636,10 @@ class Completer {
       }
       return false;
     };
+    if (dialect == Dialect::Firebird) {
+      if (preceding != list.begin() && isSymbol(*(preceding - 1), "(")) --preceding;
+      return previousWord("STATEMENT") && previousWord("EXECUTE");
+    }
     if (dialect == Dialect::Oracle) {
       const auto saved = preceding;
       if (previousWord("FOR")) return true;
@@ -827,7 +832,7 @@ class Completer {
         return false;
       }
     }
-    if (dialect == Dialect::Oracle && recoverLiteral) {
+    if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) && recoverLiteral) {
       for (const auto &d : outer.diagnostics) {
         const auto at = d.range.begin;
         if (at >= cursor || d.range.end != source.size() || !routineDynamicPrefix(significant, at))
@@ -918,7 +923,8 @@ class Completer {
           break;
         }
         result.suppressed = true;
-        if (dialect == Dialect::Oracle) completeRoutineDynamicSource(significant, t);
+        if (dialect == Dialect::Oracle || dialect == Dialect::Firebird)
+          completeRoutineDynamicSource(significant, t);
         else if (dialect == Dialect::SQLServer) completeSqlServerDynamicSource(significant, t);
         return false;
       }
@@ -9773,7 +9779,8 @@ class Completer {
         if (routineHeader) {
           words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",
                    "MERGE INTO", "BEGIN", "EXIT", "FOR SELECT", "FOR WITH", "WHILE", "IF", "OPEN", "FETCH", "CLOSE",
-                   "EXCEPTION", "WHEN", "IN AUTONOMOUS TRANSACTION DO", "EXECUTE PROCEDURE"};
+                   "EXCEPTION", "WHEN", "IN AUTONOMOUS TRANSACTION DO", "EXECUTE PROCEDURE",
+                   "EXECUTE STATEMENT", "FOR EXECUTE STATEMENT"};
           if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
         }
       }

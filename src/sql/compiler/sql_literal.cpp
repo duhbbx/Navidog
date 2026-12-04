@@ -122,7 +122,8 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
     map.delimiter = text.substr(0, opening);
     if (text.size() < opening + closing || text.substr(text.size() - closing) != map.delimiter)
       return {};
-  } else if (dialect == Dialect::Oracle && (initial == 'q' || initial == 'Q')) {
+  } else if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) &&
+             (initial == 'q' || initial == 'Q')) {
     opening = 3;
     closing = 2;
     if (text.size() < opening + closing || text[1] != '\'' || text.back() != '\'' ||
