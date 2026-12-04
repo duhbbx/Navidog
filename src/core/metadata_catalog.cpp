@@ -485,6 +485,8 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
                  : object.kind == "materializedView"
                      ? sql::compiler::ObjectKind::MaterializedView
                      : sql::compiler::ObjectKind::Table;
+    table.kindKnown = !isTrinoFamily(snapshot_->driver) || table.kind != sql::compiler::ObjectKind::Table ||
+                      !object.type.isEmpty();
     table.complete = snapshot_->columnsComplete;
     table.arityKnown = snapshot_->columnsComplete;
     if (usesNativePostgres(snapshot_->driver) && object.kind == "table" && object.type == "foreign table")

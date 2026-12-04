@@ -33,7 +33,8 @@ std::vector<BasicTrinoProperty<NamePart>> TrinoParser::trinoProperties(bool pare
 
 bool TrinoParser::createDialectDdl(Statement &s, DdlSyntax &ddl) {
   using Object = ObjectKind;
-  if (ddl.object != Object::Table && ddl.object != Object::Schema && ddl.object != Object::View)
+  if (ddl.object != Object::Table && ddl.object != Object::Schema && ddl.object != Object::View &&
+      ddl.object != Object::MaterializedView)
     return false;
   if (ddl.name.size() > (ddl.object == Object::Schema ? 2 : 3))
     fail("too many qualifiers in the Trino object name", DiagnosticCode::InvalidQueryShape);
@@ -66,6 +67,44 @@ bool TrinoParser::createDialectDdl(Statement &s, DdlSyntax &ddl) {
     }
     offer({"WITH ("});
     if (eat("WITH")) native->properties = trinoProperties(true);
+  } else if (ddl.object == Object::MaterializedView) {
+    const bool gracePeriod = feature(SqlFeature::TrinoMaterializedViewGracePeriod);
+    const bool whenStale = feature(SqlFeature::TrinoMaterializedViewStaleness);
+    offer({"COMMENT", "WITH (", "AS"});
+    if (completionNameAhead()) {
+      if (gracePeriod) nameCompletionProbe_->keywords.emplace_back("GRACE PERIOD");
+      if (whenStale) nameCompletionProbe_->keywords.emplace_back("WHEN STALE");
+    }
+    if (eat("GRACE")) {
+      if (!gracePeriod)
+        fail("materialized view GRACE PERIOD requires Trino 411 or newer", DiagnosticCode::UnsupportedVersion);
+      expect("PERIOD");
+      offer({"INTERVAL"});
+      if (!at("INTERVAL")) fail("GRACE PERIOD requires an INTERVAL literal");
+      native->gracePeriod = intervalExpression();
+      const auto &period = context_.ast.expression(native->gracePeriod);
+      if (period.interval->leading < IntervalField::Day || (!period.value.empty() && period.value.front() == '-'))
+        fail("GRACE PERIOD requires a non-negative day-time interval", DiagnosticCode::InvalidQueryShape);
+      offer({"WHEN STALE", "COMMENT", "WITH (", "AS"});
+    }
+    if (eat("WHEN")) {
+      if (!whenStale)
+        fail("materialized view WHEN STALE requires Trino 479 or newer", DiagnosticCode::UnsupportedVersion);
+      expect("STALE");
+      offer({"INLINE", "FAIL"});
+      if (eat("INLINE")) native->whenStale = TrinoStaleViewAction::Inline;
+      else {
+        expect("FAIL");
+        native->whenStale = TrinoStaleViewAction::Fail;
+      }
+      offer({"COMMENT", "WITH (", "AS"});
+    }
+    ddl.tableComment = comment();
+    if (ddl.tableComment) offer({"WITH (", "AS"});
+    if (eat("WITH")) native->properties = trinoProperties(true);
+    expect("AS");
+    offer({"SELECT", "WITH", "TABLE", "VALUES"});
+    s.source = storeQuery(select(false, true));
   } else if (ddl.object == Object::View) {
     if (ddl.ifNotExists && !feature(SqlFeature::TrinoViewExistenceGuard))
       fail("CREATE VIEW IF NOT EXISTS requires Trino 484 or newer", DiagnosticCode::UnsupportedVersion);
@@ -164,12 +203,40 @@ bool TrinoParser::createDialectDdl(Statement &s, DdlSyntax &ddl) {
   const bool nativeOptions = ddl.tableComment || inlineColumns || !ddl.columns.empty() ||
       !native->properties.empty() || !native->likes.empty() ||
       !native->columnProperties.empty() || native->viewSecurity || native->authorization || native->withData ||
-      (ddl.object == Object::Table && ddl.orReplace);
+      (ddl.object == Object::Table && ddl.orReplace) || ddl.object == Object::MaterializedView;
   if (nativeOptions) ddl.trino = std::move(native);
   return true;
 }
 
 bool TrinoParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (ddl.object == ObjectKind::MaterializedView) {
+    if (ddl.name.size() > 3) fail("too many qualifiers in the Trino materialized view name");
+    if (completionNameAhead()) {
+      if (featureStatus(context_.dialect, context_.options, SqlFeature::TrinoRenameMaterializedView) == FeatureStatus::Available)
+        nameCompletionProbe_->keywords.emplace_back("RENAME TO");
+      if (!ddl.ifExists && featureStatus(context_.dialect, context_.options,
+                                        SqlFeature::TrinoMaterializedViewProperties) == FeatureStatus::Available)
+        nameCompletionProbe_->keywords.emplace_back("SET PROPERTIES");
+    }
+    if (eat("RENAME")) {
+      if (featureStatus(context_.dialect, context_.options, SqlFeature::TrinoRenameMaterializedView) != FeatureStatus::Available)
+        fail("materialized view RENAME requires Trino 364 or newer", DiagnosticCode::UnsupportedVersion);
+      expect("TO");
+      auto target = qualifiedName();
+      if (target.size() > 3) fail("too many qualifiers in the Trino materialized view name");
+      ddl.renames.emplace_back(ddl.name, std::move(target));
+    } else {
+      expect("SET");
+      expect("PROPERTIES");
+      if (ddl.ifExists) fail("Trino uses IF EXISTS only with materialized view RENAME");
+      if (featureStatus(context_.dialect, context_.options, SqlFeature::TrinoMaterializedViewProperties) != FeatureStatus::Available)
+        fail("materialized view SET PROPERTIES requires Trino 369 or newer", DiagnosticCode::UnsupportedVersion);
+      auto native = std::make_shared<BasicTrinoDdl<NamePart, QualifiedName>>();
+      native->properties = trinoProperties(false);
+      ddl.trino = std::move(native);
+    }
+    return true;
+  }
   if (ddl.object != ObjectKind::Table || !at("SET") || !at("PROPERTIES", 1))
     return false;
   if (featureStatus(context_.dialect, context_.options, SqlFeature::TrinoSetTableProperties) != FeatureStatus::Available)
@@ -182,6 +249,22 @@ bool TrinoParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   native->properties = trinoProperties(false);
   ddl.trino = std::move(native);
   return true;
+}
+
+Statement TrinoParser::refreshMaterializedView() {
+  Statement statement;
+  statement.kind = StatementKind::RefreshMaterializedView;
+  auto &ddl = statement.ddl.emplace();
+  ddl.object = ObjectKind::MaterializedView;
+  expect("REFRESH");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"MATERIALIZED VIEW"};
+  expect("MATERIALIZED");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"VIEW"};
+  expect("VIEW");
+  ddl.name = referencedName(NameCompletionKind::MaterializedView);
+  if (ddl.name.size() > 3) fail("too many qualifiers in the Trino materialized view name");
+  if (at("WITH")) fail("Trino REFRESH MATERIALIZED VIEW does not take a data clause");
+  return statement;
 }
 
 } // namespace navidog::sql::compiler

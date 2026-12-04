@@ -206,6 +206,22 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
     return out;
 }
 
+QueryResult readTrinoMaterializedViews(Database& db, const QString& catalog, const QString& schema,
+                                       QueryLimits limits, const Cancellation& cancel) {
+    const auto literal = [](QString value) { return "'" + value.replace('\'', "''") + "'"; };
+    try {
+        return db.execute("SELECT schema_name, name, comment FROM system.metadata.materialized_views "
+                          "WHERE catalog_name = " + literal(catalog) +
+                          (schema.isEmpty() ? QString{} : " AND schema_name = " + literal(schema)) +
+                          " ORDER BY schema_name, name", limits, cancel);
+    } catch (const std::exception& error) {
+        QueryResult result;
+        result.cancelled = cancel->load();
+        if (!result.cancelled) result.error = QString::fromUtf8(error.what());
+        return result;
+    }
+}
+
 MetadataSnapshot collectTrinoMetadata(Database& db, const ConnectionProfile& profile, const QString& schema,
                                      const Cancellation& cancel, bool allSchemas) {
     MetadataSnapshot out;
@@ -265,6 +281,18 @@ MetadataSnapshot collectTrinoMetadata(Database& db, const ConnectionProfile& pro
                                  scopeFilter + " ORDER BY table_schema, table_name", 20000);
     const auto columns = execute("SELECT table_schema, table_name, column_name, data_type, ordinal_position FROM " +
                                  prefix + "columns" + scopeFilter + " ORDER BY table_schema, table_name, ordinal_position", 50000);
+    QHash<QPair<QString,QString>, QString> viewComments;
+    bool materializationsComplete = false;
+    if (profile.driver == DatabaseKind::Trino) {
+        const auto views = readTrinoMaterializedViews(db, actualCatalog, allSchemas ? QString{} : active,
+                                                     {20000, 8 * 1024 * 1024, 8192}, cancel);
+        if (views.cancelled || cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+        if (views.error.isEmpty()) {
+            materializationsComplete = !views.truncated && !views.cellTruncated;
+            for (const auto &row : views.rows)
+                viewComments.insert({row.value(0).toString(), row.value(1).toString()}, row.value(2).toString());
+        }
+    }
     QHash<QPair<QString,QString>, int> relations;
     for (const auto &row : tables.rows) {
         if (cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
@@ -274,6 +302,14 @@ MetadataSnapshot collectTrinoMetadata(Database& db, const ConnectionProfile& pro
         schemaNames.insert(object.schema);
         object.name = row.value(1).toString();
         object.kind = tableType(row.value(2).toString());
+        const auto materialized = viewComments.constFind({object.schema, object.name});
+        if (materialized != viewComments.cend()) {
+            object.kind = "materializedView";
+            object.type = "MATERIALIZED VIEW";
+            object.comments = materialized.value();
+        } else if (object.kind == "view" || materializationsComplete) {
+            object.type = row.value(2).toString();
+        }
         object.key = object.kind + ':' + object.schema + ':' + object.name;
         relations.insert({object.schema, object.name}, out.objects.size());
         out.objects << std::move(object);

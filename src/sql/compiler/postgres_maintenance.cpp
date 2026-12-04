@@ -126,7 +126,7 @@ std::string_view pgReindexTargetName(PgReindexTarget target) {
   return {};
 }
 
-Statement Parser::postgresRefreshMaterializedView() {
+Statement Parser::refreshMaterializedView() {
   Statement statement;
   statement.kind = StatementKind::RefreshMaterializedView;
   auto &ddl = statement.ddl.emplace();

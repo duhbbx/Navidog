@@ -2958,6 +2958,7 @@ using BasicPgTypeAlter = std::variant<PgTypeRename<Name>, PgTypeSetSchema<Name>,
     BasicPgRoleReference<Name>, std::vector<BasicPgTypeAttributeAlter<Name, Qualified>>, PgEnumAlter>;
 enum class TrinoPrincipalKind { Unspecified, User, Role };
 enum class TrinoViewSecurity { Definer, Invoker };
+enum class TrinoStaleViewAction { Inline, Fail };
 template<class Name> struct BasicTrinoProperty {
   Name name;
   ExprId value = 0; // DEFAULT when no expression is written.
@@ -2976,6 +2977,8 @@ template<class Name, class Qualified> struct BasicTrinoDdl {
   };
   std::optional<Principal> authorization;
   std::optional<TrinoViewSecurity> viewSecurity;
+  ExprId gracePeriod = 0;
+  std::optional<TrinoStaleViewAction> whenStale;
   std::optional<bool> withData;
   std::vector<BasicTrinoProperty<Name>> properties;
   std::vector<std::pair<std::size_t, std::vector<BasicTrinoProperty<Name>>>> columnProperties;
@@ -3345,6 +3348,8 @@ struct TableDefinition {
   std::optional<bool> postgresUnlogged, postgresPartitionChild;
   // An empty value identifies a foreign table whose server name is unknown.
   std::optional<std::string> postgresForeignServer;
+  // Some servers report materialized views as base tables in the generic catalog.
+  bool kindKnown = true;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;

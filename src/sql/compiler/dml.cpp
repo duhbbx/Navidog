@@ -180,9 +180,11 @@ Statement Parser::statement(bool nested) {
     } else if (context_.dialect == Dialect::SQLite && (at("VACUUM") || at("ANALYZE") || at("REINDEX"))) {
       if (!ctes.empty()) fail("WITH cannot precede a SQLite maintenance statement");
       s = sqliteMaintenanceStatement();
-    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None && at("REFRESH")) {
+    } else if (at("REFRESH") &&
+               ((context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None) ||
+                hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews))) {
       if (!ctes.empty() || nested) fail("REFRESH MATERIALIZED VIEW requires a standalone statement");
-      s = postgresRefreshMaterializedView();
+      s = refreshMaterializedView();
     } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
                (at("REPACK") || at("REINDEX") || at("WAIT"))) {
       if (!ctes.empty() || nested) fail("PostgreSQL maintenance commands require a standalone statement");

@@ -241,7 +241,14 @@ constexpr auto featureTable = [] {
                                        {F::TrinoColumnDefault, nativeProductVersion<477, 0>},
                                        {F::TrinoSetTableProperties, nativeProductVersion<364, 0>},
                                        {F::TrinoReplaceTable, nativeProductVersion<431, 0>},
-                                       {F::TrinoViewExistenceGuard, nativeProductVersion<484, 0>}});
+                                       {F::TrinoViewExistenceGuard, nativeProductVersion<484, 0>},
+                                       {F::TrinoMaterializedViews},
+                                       {F::TrinoRenameMaterializedView, nativeProductVersion<364, 0>},
+                                       {F::TrinoMaterializedViewProperties, nativeProductVersion<369, 0>},
+                                       {F::TrinoMaterializedViewGracePeriod, nativeProductVersion<411, 0>},
+                                       {F::TrinoMaterializedViewStaleness, nativeProductVersion<479, 0>},
+                                       {F::TrinoCurrentNamespace, nativeProductVersion<357, 0>}});
+  registerFeatures({D::Trino, E::PrestoSql}, {{F::TrinoMaterializedViews}});
   registerFeatures({D::H2, E::None}, {{F::AtTimeZone, nativeProductVersion<1, 4, 200>},
                                      {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {

@@ -20,8 +20,8 @@ const char *intervalFieldName(IntervalField f) {const auto i=static_cast<std::si
 const char *intervalUnitName(IntervalUnit u) {const auto i=static_cast<std::size_t>(u);return i<units.size()?units[i]:"";}
 std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   const bool my=isMySqlDialect(d);
-  const bool pg=d==Dialect::PostgreSQL,ora=d==Dialect::Oracle,h2=d==Dialect::H2;
-  if(!my && !pg && !ora && !h2)return "interval syntax is unavailable in target dialect";
+  const bool pg=d==Dialect::PostgreSQL,ora=d==Dialect::Oracle,h2=d==Dialect::H2,trino=d==Dialect::Trino;
+  if(!my && !pg && !ora && !h2 && !trino)return "interval syntax is unavailable in target dialect";
   if(static_cast<unsigned>(s.leading)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.trailing)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.mysqlUnit)>static_cast<unsigned>(IntervalUnit::SecondMicrosecond))return "invalid interval unit";
@@ -35,6 +35,8 @@ std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   if(s.prefixPrecision && (!pg || !s.fractionalPrecision))return "invalid interval prefix precision";
   if(ora && s.leading==IntervalField::None)return "Oracle interval requires a leading field";
   if(h2 && s.leading==IntervalField::None)return "H2 interval requires a leading field";
+  if (trino && (s.leading == IntervalField::None || s.fractionalPrecision))
+    return "Trino interval requires a leading field and has no precision clause";
   if(s.trailing!=IntervalField::None &&
      (s.leading==IntervalField::None || s.trailing<=s.leading || (s.leading<=IntervalField::Month && s.trailing>IntervalField::Month)))return "invalid interval field range";
   const auto end=s.trailing==IntervalField::None?s.leading:s.trailing;
@@ -83,8 +85,9 @@ ExprId Parser::intervalExpression() {
     spec.mysqlUnit=mySqlIntervalUnit();
   } else {
     const bool h2 = context_.dialect == Dialect::H2;
+    const bool trino = context_.dialect == Dialect::Trino;
     const bool standardPrecision = ddlGrammar().oracle || h2;
-    if(!ddlGrammar().postgres && !standardPrecision)
+    if(!ddlGrammar().postgres && !standardPrecision && !trino)
       fail("INTERVAL literals are unavailable in this dialect",DiagnosticCode::ExpectedToken);
     auto precision=[&](int maximum) {
       if(current().kind!=TokenKind::Number || current().value.empty() || current().value.size()>2 ||
@@ -95,8 +98,8 @@ ExprId Parser::intervalExpression() {
     if(ddlGrammar().postgres && eat("(")) {
       spec.prefixPrecision=true;spec.fractionalPrecision=precision(6);expect(")");
     }
-    const bool negative = h2 && eat("-");
-    if (h2 && !negative) eat("+");
+    const bool negative = (h2 || trino) && eat("-");
+    if ((h2 || trino) && !negative) eat("+");
     if(current().kind!=TokenKind::String)fail("INTERVAL literal requires a string value");
     result.value=take().value;
     if (negative) {
@@ -104,7 +107,7 @@ ExprId Parser::intervalExpression() {
       else if (!result.value.empty() && result.value.front() == '+') result.value.front() = '-';
       else result.value.insert(result.value.begin(), '-');
     }
-    spec.leading=field(current().value);
+    spec.leading=current().kind == TokenKind::Word ? field(current().value) : IntervalField::None;
     if(spec.leading!=IntervalField::None) {
       take();
       if(standardPrecision && eat("(")) {
@@ -116,7 +119,7 @@ ExprId Parser::intervalExpression() {
         expect(")");
       }
       if(eat("TO")) {
-        spec.trailing=field(current().value);
+        spec.trailing=current().kind == TokenKind::Word ? field(current().value) : IntervalField::None;
         if(spec.trailing==IntervalField::None)fail("expected a trailing interval field");
         take();
         const auto a=static_cast<int>(spec.leading),b=static_cast<int>(spec.trailing);

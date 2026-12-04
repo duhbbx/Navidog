@@ -95,6 +95,12 @@ enum class SqlFeature {
   TrinoSetTableProperties,
   TrinoReplaceTable,
   TrinoViewExistenceGuard,
+  TrinoMaterializedViews,
+  TrinoRenameMaterializedView,
+  TrinoMaterializedViewProperties,
+  TrinoMaterializedViewGracePeriod,
+  TrinoMaterializedViewStaleness,
+  TrinoCurrentNamespace,
   Count
 };
 

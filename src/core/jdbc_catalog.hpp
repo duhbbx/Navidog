@@ -8,5 +8,7 @@ namespace navidog {
 CatalogResult loadJdbcCatalog(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 MetadataSnapshot collectJdbcMetadata(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool);
 MetadataSnapshot collectTrinoMetadata(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool);
+QueryResult readTrinoMaterializedViews(Database&, const QString& catalog, const QString& schema,
+                                       QueryLimits, const Cancellation&);
 TableDefinition readJdbcTable(Database&, const CatalogNode&, const Cancellation&);
 }

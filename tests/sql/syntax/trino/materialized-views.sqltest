@@ -1,0 +1,61 @@
+case native-create-and-refresh valid version=480 <<SQL
+CREATE MATERIALIZED VIEW IF NOT EXISTS iceberg.sales.daily_totals
+GRACE PERIOD INTERVAL '1 02:00' DAY TO MINUTE WHEN STALE INLINE
+COMMENT 'Daily sales' WITH (partitioning = ARRAY['day_no'])
+AS SELECT 1 AS day_no;
+REFRESH MATERIALIZED VIEW iceberg.sales.daily_totals;
+SQL
+
+case replace-with-explicit-fail valid version=479 <<SQL
+CREATE OR REPLACE MATERIALIZED VIEW daily_totals
+GRACE PERIOD INTERVAL '0' SECOND WHEN STALE FAIL AS SELECT 1 AS day_no;
+SQL
+
+case grace-period-release-boundary syntax-error UnsupportedVersion version=410 <<SQL
+CREATE MATERIALIZED VIEW daily_totals GRACE PERIOD INTERVAL '1' DAY AS SELECT 1 AS day_no;
+SQL
+
+case staleness-release-boundary syntax-error UnsupportedVersion version=478 <<SQL
+CREATE MATERIALIZED VIEW daily_totals WHEN STALE INLINE AS SELECT 1 AS day_no;
+SQL
+
+case year-month-grace-period-rejected syntax-error InvalidQueryShape <<SQL
+CREATE MATERIALIZED VIEW daily_totals GRACE PERIOD INTERVAL '1' MONTH AS SELECT 1 AS day_no;
+SQL
+
+case negative-grace-period-rejected syntax-error InvalidQueryShape <<SQL
+CREATE MATERIALIZED VIEW daily_totals GRACE PERIOD INTERVAL -'1' DAY AS SELECT 1 AS day_no;
+SQL
+
+case trino-refresh-has-no-postgres-tail syntax-error ExpectedToken <<SQL
+REFRESH MATERIALIZED VIEW daily_totals WITH NO DATA;
+SQL
+
+case trino-drop-has-no-cascade-tail syntax-error ExpectedToken <<SQL
+DROP MATERIALIZED VIEW IF EXISTS iceberg.sales.daily_totals CASCADE;
+SQL
+
+case rename-keeps-derived-fields valid version=480 <<SQL
+CREATE MATERIALIZED VIEW daily_totals AS SELECT 1 AS day_no;
+ALTER MATERIALIZED VIEW IF EXISTS daily_totals RENAME TO refreshed_totals;
+REFRESH MATERIALIZED VIEW refreshed_totals;
+SELECT day_no FROM refreshed_totals;
+DROP MATERIALIZED VIEW IF EXISTS refreshed_totals;
+SQL
+
+case refresh-rejects-a-regular-view semantic-error InvalidQueryShape <<SQL
+CREATE VIEW daily_totals AS SELECT 1 AS n;
+REFRESH MATERIALIZED VIEW daily_totals;
+SQL
+
+case reset-native-property valid version=369 <<SQL
+ALTER MATERIALIZED VIEW iceberg.sales.daily_totals SET PROPERTIES format = DEFAULT;
+SQL
+
+case current-namespace-and-interval valid version=357 <<SQL
+SELECT CURRENT_SCHEMA, CURRENT_CATALOG, CURRENT_PATH, CURRENT_DATE - INTERVAL '2' DAY;
+SQL
+
+case old-trino-can-use-namespace-spelling-as-column valid version=356 <<SQL
+SELECT current_catalog, current_schema, CURRENT_PATH FROM (VALUES (1, 2)) AS labels(current_catalog, current_schema);
+SQL

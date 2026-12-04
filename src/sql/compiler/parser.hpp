@@ -657,7 +657,7 @@ private:
   virtual bool alterDialectDdl(Statement &, DdlSyntax &) { return false; }
   void alterDdl(Statement &, DdlSyntax &);
   void postgresPartitionSpec(DdlSyntax &);
-  Statement postgresRefreshMaterializedView();
+  virtual Statement refreshMaterializedView();
   Statement postgresExtensionStatement();
   void postgresPartitionLink(DdlSyntax &, bool creating);
   PgPartitionBounds postgresPartitionBounds();

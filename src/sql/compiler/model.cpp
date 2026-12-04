@@ -2212,6 +2212,16 @@ public:
       if (s.ddl->postgresNamespace && !s.ddl->postgresNamespace->elements.empty())
         lowerPostgresSchemaElements(*s.ddl->postgresNamespace, *m.ddl);
       const auto &ddl = *m.ddl;
+      if (c.dialect == Dialect::Trino && ddl.object == ObjectKind::MaterializedView &&
+          s.kind != StatementKind::Create && catalog && catalog->current()) {
+        const auto &parts = s.ddl->name;
+        const SourceRange range{parts.front().range.begin, parts.back().range.end};
+        const auto target = catalog->findTable(names, ddl.name);
+        if (target && target->kindKnown && target->kind != ObjectKind::MaterializedView)
+          c.report(DiagnosticCode::InvalidQueryShape, range, "Trino materialized view command targets a different relation type");
+        else if (!target && !ddl.ifExists && catalog->tableLookupComplete(names, ddl.name))
+          c.report(DiagnosticCode::UnknownTable, range, "Trino materialized view does not exist");
+      }
       if (ddl.object == ObjectKind::Type) {
         std::set<std::string> names;
         for (const auto &attribute : ddl.definitions) {

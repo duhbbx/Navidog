@@ -135,6 +135,8 @@ public:
 private:
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  Statement refreshMaterializedView() override;
+  ExprId specializedValue() override;
   std::vector<BasicTrinoProperty<NamePart>> trinoProperties(bool parenthesized);
   Statement inspectionStatement() override;
   bool dialectPreparedAhead() const override;

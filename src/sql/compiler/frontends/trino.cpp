@@ -332,6 +332,16 @@ bool TrinoParser::sessionStatementAhead() const {
   return at("USE") || ((at("SET") || at("RESET")) && at("SESSION", 1));
 }
 
+ExprId TrinoParser::specializedValue() {
+  if (!at("CURRENT_PATH") && !at("CURRENT_CATALOG") && !at("CURRENT_SCHEMA")) return 0;
+  if (!at("CURRENT_PATH") &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::TrinoCurrentNamespace) != FeatureStatus::Available)
+    return 0; // Older releases treat these spellings as identifiers.
+  const auto keyword = take();
+  return node({ExprKind::Call, keyword.range, "KEYWORD",
+               {{context_.ast.intern(asciiUpper(keyword.value)), false, keyword.range}}, {}});
+}
+
 Statement TrinoParser::sessionStatement() {
   Statement s;
   s.kind = StatementKind::TrinoSession;

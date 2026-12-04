@@ -1278,6 +1278,17 @@ private slots:
                 QCOMPARE(currentSchema.rows.value(0).value(0).toString(), QStringLiteral("sf1"));
                 const auto restored = runCompiled("USE tiny");
                 QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+                const auto namespaceValues = runCompiled(trino
+                    ? "SELECT CURRENT_PATH, CURRENT_CATALOG, CURRENT_SCHEMA, DATE '2026-01-02' - INTERVAL '1' DAY"
+                    : "SELECT CURRENT_PATH, DATE '2026-01-02' - INTERVAL '1' DAY");
+                QVERIFY2(namespaceValues.error.isEmpty(), qPrintable(namespaceValues.error));
+                QCOMPARE(namespaceValues.rows.size(), 1);
+                QVERIFY(!namespaceValues.rows[0][0].isNull());
+                if (trino) {
+                    QCOMPARE(namespaceValues.rows[0][1].toString(), QStringLiteral("tpch"));
+                    QCOMPARE(namespaceValues.rows[0][2].toString(), QStringLiteral("tiny"));
+                }
+                QCOMPARE(namespaceValues.rows[0].back().toString(), QStringLiteral("2026-01-01"));
                 const auto parameterized = QStringLiteral("SELECT orderkey + CAST(? AS BIGINT) FROM orders WHERE orderkey = 1");
                 const auto inspected = inspectQueryParameters(profile.driver, parameterized, profile.database, "tiny", snapshot);
                 const auto bound = bindQueryParameters(inspected, {41});
@@ -1343,6 +1354,64 @@ private slots:
                     .rows.value(0).value(0).toInt(), 0);
                 QCOMPARE(db->execute("SELECT amount FROM " + fixture + ".summary", {}, token)
                     .rows.value(0).value(0).toInt(), 42);
+
+                const auto iceberg = qEnvironmentVariable("NAVIDOG_TEST_TRINO_ICEBERG_CATALOG");
+                auto warehouse = qEnvironmentVariable("NAVIDOG_TEST_TRINO_ICEBERG_WAREHOUSE");
+                if (trino && !iceberg.isEmpty() && !warehouse.isEmpty()) {
+                    const auto owner = QStringLiteral("ndg_mv_") + QUuid::createUuid().toString(QUuid::Id128).left(12);
+                    const auto schema = quoteIdentifier(iceberg, profile.driver) + '.' + owner;
+                    const auto cleanup = qScopeGuard([&] {
+                        for (const auto &statement : {QStringLiteral("DROP MATERIALIZED VIEW IF EXISTS %1.renamed"),
+                            QStringLiteral("DROP MATERIALIZED VIEW IF EXISTS %1.totals"),
+                            QStringLiteral("DROP TABLE IF EXISTS %1.base_rows"),
+                            QStringLiteral("DROP SCHEMA IF EXISTS %1")}) {
+                            try { db->execute(statement.arg(schema), {}, token); } catch (...) {}
+                        }
+                    });
+                    warehouse.replace('\'', "''");
+                    QVERIFY(runCompiled(QStringLiteral("CREATE SCHEMA %1 WITH (location = '%2/%3')")
+                                        .arg(schema, warehouse, owner)).error.isEmpty());
+                    QVERIFY(runCompiled("CREATE TABLE " + schema + ".base_rows (amount BIGINT)").error.isEmpty());
+                    QVERIFY(runCompiled("INSERT INTO " + schema + ".base_rows VALUES (17), (25)").error.isEmpty());
+                    const auto created = runCompiled(QStringLiteral("CREATE MATERIALIZED VIEW %1.totals "
+                        "GRACE PERIOD INTERVAL '1' DAY WHEN STALE INLINE COMMENT 'fixture totals' "
+                        "AS SELECT SUM(amount) AS total FROM %1.base_rows").arg(schema));
+                    QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+                    QVERIFY(runCompiled("REFRESH MATERIALIZED VIEW " + schema + ".totals").error.isEmpty());
+                    QCOMPARE(runCompiled("SELECT total FROM " + schema + ".totals").rows.value(0).value(0).toInt(), 42);
+                    const auto renamed = runCompiled(QStringLiteral("ALTER MATERIALIZED VIEW IF EXISTS %1.totals "
+                        "RENAME TO %1.renamed").arg(schema));
+                    QVERIFY2(renamed.error.isEmpty(), qPrintable(renamed.error));
+
+                    auto fixtureProfile = profile;
+                    fixtureProfile.database = iceberg;
+                    CatalogNode folder;
+                    folder.kind = "materializedViews";
+                    folder.database = iceberg;
+                    folder.schema = owner;
+                    const auto views = loadCatalog(*db, fixtureProfile, folder, token);
+                    QVERIFY2(views.error.isEmpty(), qPrintable(views.error));
+                    QCOMPARE(views.nodes.size(), 1);
+                    QCOMPARE(views.nodes.front().object, QStringLiteral("renamed"));
+                    const auto definition = db->execute(definitionSql(fixtureProfile, views.nodes.front()), {}, token);
+                    QVERIFY2(definition.error.isEmpty(), qPrintable(definition.error));
+                    QVERIFY(definition.rows.value(0).value(0).toString().contains("GRACE PERIOD"));
+                    folder.kind = "tables";
+                    const auto tables = loadCatalog(*db, fixtureProfile, folder, token);
+                    QVERIFY2(tables.error.isEmpty(), qPrintable(tables.error));
+                    QCOMPARE(tables.nodes.size(), 1);
+                    QCOMPARE(tables.nodes.front().object, QStringLiteral("base_rows"));
+                    const auto typed = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, fixtureProfile, owner, token));
+                    const MetadataCatalog materializations(typed);
+                    const sql::compiler::NameResolutionContext fixtureNames{
+                        iceberg.toStdString(), owner.toStdString(), frontend->dialect};
+                    const auto view = materializations.findTable(fixtureNames, {"renamed"});
+                    QVERIFY(view && view->kindKnown && view->kind == sql::compiler::ObjectKind::MaterializedView);
+                    QVERIFY(sql::compiler::compile(frontend->dialect, "REFRESH MATERIALIZED VIEW renamed",
+                                                    language, &materializations, fixtureNames)->ok());
+                    QVERIFY(!sql::compiler::compile(frontend->dialect, "REFRESH MATERIALIZED VIEW base_rows",
+                                                     language, &materializations, fixtureNames)->ok());
+                }
 
                 const auto missing = sql::compiler::compile(frontend->dialect,
                     "SELECT nonexisting_field FROM tpch.tiny.orders", language, &sqlCatalog, names);

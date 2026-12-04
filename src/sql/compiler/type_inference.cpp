@@ -2396,6 +2396,12 @@ class Inference {
       break;
     case ExprKind::Call: {
       if (e.oracleMacroOperand) break;
+      if (c.dialect == Dialect::Trino && e.value == "KEYWORD" && e.name.size() == 1 &&
+          (e.name.front() == "CURRENT_PATH" || e.name.front() == "CURRENT_SCHEMA" || e.name.front() == "CURRENT_CATALOG")) {
+        type.family = TypeFamily::VarCharacter;
+        type.nullability = e.name.front() == "CURRENT_PATH" ? Nullability::NotNull : Nullability::Nullable;
+        break;
+      }
       if (c.dialect == Dialect::Firebird && e.value == "KEYWORD" && e.name.size() == 2 &&
           e.name.front() == "RDB$ERROR")
         if (const auto *field = firebirdErrorField(e.name.back())) {

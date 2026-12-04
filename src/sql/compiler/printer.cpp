@@ -758,7 +758,8 @@ class Printer {
         put(e.value);
         break;
       case ExprKind::Interval: {
-        if(!e.interval || (!mysql() && !oracle() && !h2() && dialect!=Dialect::PostgreSQL))
+        if (!e.interval || ((program.sourceDialect == Dialect::Trino || trino()) && program.sourceDialect != dialect) ||
+            (!mysql() && !oracle() && !h2() && !trino() && dialect != Dialect::PostgreSQL))
           fail("invalid interval expression",DiagnosticCode::InvalidQueryShape);
         const auto &s=*e.interval;
         if(const auto error=validateIntervalSpec(s,dialect);!error.empty())fail(error,DiagnosticCode::InvalidQueryShape);
@@ -1397,7 +1398,7 @@ class Printer {
               "CURRENT_USER",      "SESSION_USER",   "SYSTEM_USER",
               "LOCALTIME",         "LOCALTIMESTAMP", "SYSDATE",
               "SYSTIMESTAMP",      "CURRENT_CATALOG", "CURRENT_ROLE",
-              "CURRENT_SCHEMA",    "USER",           "SESSIONTIMEZONE", "DBTIMEZONE"};
+              "CURRENT_SCHEMA",    "USER",           "SESSIONTIMEZONE", "DBTIMEZONE", "CURRENT_PATH"};
           auto keyword = e.name[0];
           for (auto &ch : keyword)
             if (ch >= 'a' && ch <= 'z')
@@ -1424,8 +1425,14 @@ class Printer {
               !keywords.count(keyword))
             fail("invalid SQL value keyword",
                  DiagnosticCode::InvalidQueryShape);
-          if (!pg() && (keyword=="CURRENT_CATALOG" || keyword=="CURRENT_ROLE" ||
-                        keyword=="CURRENT_SCHEMA" || (keyword=="USER" && !mssql())))
+          const bool namespaceKeyword = keyword == "CURRENT_CATALOG" || keyword == "CURRENT_SCHEMA";
+          if ((program.sourceDialect == Dialect::Trino && (namespaceKeyword || keyword == "CURRENT_PATH")) ||
+              (trino() && namespaceKeyword)) {
+            if (!trino() || program.sourceDialect != Dialect::Trino)
+              fail("Trino session namespace values require their native SQL representation");
+            if (namespaceKeyword && !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoCurrentNamespace))
+              fail("current catalog and schema values require Trino 357 or newer", DiagnosticCode::UnsupportedVersion);
+          } else if (!pg() && (namespaceKeyword || keyword == "CURRENT_ROLE" || (keyword == "USER" && !mssql())))
             fail("PostgreSQL session value keyword requires an explicit target mapping");
           if ((keyword == "SESSIONTIMEZONE" || keyword == "DBTIMEZONE") && !oracle())
             fail("Oracle time-zone value keyword requires an explicit target mapping");
@@ -4751,7 +4758,7 @@ public:
            q.kind == StatementKind::Call || q.kind == StatementKind::Transaction || q.trinoSession ||
            q.inspection || q.trinoExplain || q.prepared || (q.ddl &&
                (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
-                q.ddl->object == ObjectKind::Schema)));
+                q.ddl->object == ObjectKind::Schema || q.ddl->object == ObjectKind::MaterializedView)));
       if (!prestoStatement && (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
           (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
            !cockroachStatement && !yugabyteStatement)))
@@ -6413,6 +6420,12 @@ public:
       writeIsolation(q);
       break;
     case StatementKind::RefreshMaterializedView: {
+      if (trino() && program.sourceDialect == Dialect::Trino && q.ddl && !q.ddl->postgresRefresh &&
+          q.ddl->object == ObjectKind::MaterializedView) {
+        put("REFRESH MATERIALIZED VIEW ");
+        name(q.ddl->name);
+        break;
+      }
       if (!pg() || program.sourceDialect != Dialect::PostgreSQL || program.sourceExtension != SqlExtension::None ||
           !q.ddl || !q.ddl->postgresRefresh || q.ddl->object != ObjectKind::MaterializedView)
         fail("REFRESH MATERIALIZED VIEW requires native PostgreSQL materialization semantics");
@@ -8532,6 +8545,22 @@ void Printer::duckDbMacro(const ModelStatement &q, const ModelDdl &d) {
 void Printer::trinoDdl(const ModelStatement &q, const ModelDdl &ddl) {
   if (!trino() || program.sourceDialect != Dialect::Trino)
     fail("connector properties and Trino object options require their native SQL representation");
+  const bool materialized = ddl.object == ObjectKind::MaterializedView;
+  if (materialized && q.kind == StatementKind::Drop) {
+    put(ddl.ifExists ? "DROP MATERIALIZED VIEW IF EXISTS " : "DROP MATERIALIZED VIEW ");
+    name(ddl.name);
+    return;
+  }
+  if (materialized && q.kind == StatementKind::Alter && ddl.renames.size() == 1) {
+    if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoRenameMaterializedView))
+      fail("materialized view RENAME requires Trino 364 or newer", DiagnosticCode::UnsupportedVersion);
+    put(ddl.ifExists ? "ALTER MATERIALIZED VIEW IF EXISTS " : "ALTER MATERIALIZED VIEW ");
+    name(ddl.name);
+    put(" RENAME TO ");
+    name(ddl.renames.front().second);
+    return;
+  }
+  if (!ddl.trino) fail("Trino object options are missing", DiagnosticCode::InvalidQueryShape);
   const auto &native = *ddl.trino;
   const auto properties = [&](const auto &values) {
     separated(values, [&](const auto &property) {
@@ -8542,16 +8571,18 @@ void Printer::trinoDdl(const ModelStatement &q, const ModelDdl &ddl) {
     });
   };
   if (q.kind == StatementKind::Alter) {
-    if (targetExtension == SqlExtension::PrestoSql)
-      fail("ALTER TABLE SET PROPERTIES is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
-    put("ALTER TABLE ");
+    const auto feature = materialized ? SqlFeature::TrinoMaterializedViewProperties : SqlFeature::TrinoSetTableProperties;
+    if (!hasFeatureGrammar({dialect, targetExtension}, feature))
+      fail("ALTER SET PROPERTIES is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
+    put(materialized ? "ALTER MATERIALIZED VIEW " : "ALTER TABLE ");
     name(ddl.name);
     put(" SET PROPERTIES ");
     properties(native.properties);
     return;
   }
   if (q.kind != StatementKind::Create ||
-      (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::View && ddl.object != ObjectKind::Schema))
+      (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::View && ddl.object != ObjectKind::Schema &&
+       !materialized))
     fail("invalid native Trino object definition", DiagnosticCode::InvalidQueryShape);
   if (targetExtension == SqlExtension::PrestoSql && ddl.object == ObjectKind::Table && ddl.orReplace)
     fail("CREATE OR REPLACE TABLE is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
@@ -8608,6 +8639,17 @@ void Printer::trinoDdl(const ModelStatement &q, const ModelDdl &ddl) {
     separated(ddl.columns, [&](const auto &column) { identifier(column); });
     put(")");
   }
+  if (native.gracePeriod) {
+    if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoMaterializedViewGracePeriod))
+      fail("GRACE PERIOD requires Trino 411 or newer", DiagnosticCode::UnsupportedVersion);
+    put(" GRACE PERIOD ");
+    expr(q, native.gracePeriod);
+  }
+  if (native.whenStale) {
+    if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoMaterializedViewStaleness))
+      fail("WHEN STALE requires Trino 479 or newer", DiagnosticCode::UnsupportedVersion);
+    put(*native.whenStale == TrinoStaleViewAction::Inline ? " WHEN STALE INLINE" : " WHEN STALE FAIL");
+  }
   if (ddl.tableComment) {
     put(" COMMENT ");
     literal(*ddl.tableComment);
@@ -8633,7 +8675,8 @@ void Printer::trinoDdl(const ModelStatement &q, const ModelDdl &ddl) {
 }
 
 void Printer::ddl(const ModelStatement &q) {
-  if (q.ddl && q.ddl->trino) {
+  if (q.ddl && (q.ddl->trino ||
+      (program.sourceDialect == Dialect::Trino && q.ddl->object == ObjectKind::MaterializedView))) {
     trinoDdl(q, *q.ddl);
     return;
   }

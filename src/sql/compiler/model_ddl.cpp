@@ -70,6 +70,7 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   for (const auto &col : d.definitions)
     column(col);
   if (d.trino) {
+    work.push_back(d.trino->gracePeriod);
     for (const auto &property : d.trino->properties) work.push_back(property.value);
     for (const auto &column : d.trino->columnProperties)
       for (const auto &property : column.second) work.push_back(property.value);
@@ -607,6 +608,8 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     using TrinoDdl = BasicTrinoDdl<std::string, std::vector<std::string>>;
     auto native = std::make_shared<TrinoDdl>();
     native->viewSecurity = in.trino->viewSecurity;
+    native->gracePeriod = id(in.trino->gracePeriod);
+    native->whenStale = in.trino->whenStale;
     native->withData = in.trino->withData;
     if (in.trino->authorization) {
       const auto &authorization = *in.trino->authorization;

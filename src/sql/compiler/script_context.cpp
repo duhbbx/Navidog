@@ -3450,6 +3450,22 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
+    if (d->dialect == Dialect::Trino && ddl.object == ObjectKind::MaterializedView) {
+      if (ddl.renames.empty()) return {};
+      const auto &target = ddl.renames.front().second;
+      auto newKey = d->key(q.context, target);
+      if (newKey.database != key.database)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "Trino cannot rename a materialized view across catalogs"};
+      if (!(key < newKey) && !(newKey < key)) return {};
+      if (findTable(q.context, target))
+        return Diagnostic{DiagnosticCode::DuplicateAlias, q.origin, "materialized view rename target already exists"};
+      table.database = newKey.database;
+      table.schema = newKey.schema;
+      table.name = target.back();
+      return putTable(std::move(newKey), std::move(table), false,
+                      Impl::RelationChange{std::move(key), {State::Absent, {}}});
+    }
     if (ddl.postgresForeignTable && !table.postgresForeignServer)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "ALTER FOREIGN TABLE targets a local relation"};
     if (const auto &partition = ddl.oraclePartitionOperation; partition && !partition->subpartition) {

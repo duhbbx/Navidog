@@ -41,7 +41,8 @@ ObjectKind Parser::objectKind() {
     return ObjectKind::View;
   if (eat("MATERIALIZED")) {
     expect("VIEW");
-    if(!ddlGrammar().postgres && !ddlGrammar().oracle)
+    if (!ddlGrammar().postgres && !ddlGrammar().oracle &&
+        !hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews))
       fail("materialized views are unavailable in this dialect",DiagnosticCode::UnsupportedSyntax);
     return ObjectKind::MaterializedView;
   }
@@ -1877,6 +1878,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
        context_.dialect != Dialect::MariaDB))
     fail("object kind is unavailable for DROP in this dialect");
   if (d.ifExists && !g.postgres && !g.oracle &&
+      !(context_.dialect == Dialect::Trino && d.object == ObjectKind::MaterializedView) &&
       !(maria && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)))
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
   if (context_.dialect == Dialect::PostgreSQL &&
@@ -2362,6 +2364,14 @@ void Parser::dropDdl(DdlSyntax &d) {
   }
   d.object = objectKind();
   ifExists(d);
+  if (context_.dialect == Dialect::Trino && d.object == ObjectKind::MaterializedView) {
+    d.name = referencedName(NameCompletionKind::MaterializedView);
+    if (d.temporary || d.name.size() > 3)
+      fail("Trino DROP MATERIALIZED VIEW requires a single catalog.schema.view name");
+    if (at("CASCADE") || at("RESTRICT")) fail("Trino DROP MATERIALIZED VIEW has no drop behavior clause");
+    d.names = {d.name};
+    return;
+  }
   if (context_.dialect == Dialect::PostgreSQL && d.object == ObjectKind::Database &&
       (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::OpenGauss)) {
     postgresDropDatabase(d);

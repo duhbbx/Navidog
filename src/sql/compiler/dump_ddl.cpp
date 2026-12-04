@@ -1386,6 +1386,14 @@ public:
         key("viewSecurity");
         value(std::string(*native.viewSecurity == TrinoViewSecurity::Invoker ? "INVOKER" : "DEFINER"));
       }
+      if (native.gracePeriod) {
+        key("gracePeriod");
+        out << native.gracePeriod;
+      }
+      if (native.whenStale) {
+        key("whenStale");
+        value(std::string(*native.whenStale == TrinoStaleViewAction::Inline ? "INLINE" : "FAIL"));
+      }
       out << '}';
     }
     if (d.tabletCount) {

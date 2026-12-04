@@ -9284,6 +9284,13 @@ class Completer {
     const bool trigger = site == Invocation::TriggerFunction;
     const bool eventTrigger = site == Invocation::EventTriggerFunction;
     const bool bareCall = (procedure && dialect == Dialect::SQLServer) || site == Invocation::ExecuteScalar;
+    if (dialect == Dialect::Trino && site == Invocation::Expression && qualifier.empty() && !quotedPrefix) {
+      add("CURRENT_PATH", "CURRENT_PATH", "current SQL path", CompletionKind::Function, 90);
+      if (featureStatus(dialect, options.language, SqlFeature::TrinoCurrentNamespace) == FeatureStatus::Available) {
+        add("CURRENT_CATALOG", "CURRENT_CATALOG", "current catalog", CompletionKind::Function, 90);
+        add("CURRENT_SCHEMA", "CURRENT_SCHEMA", "current schema", CompletionKind::Function, 90);
+      }
+    }
     if (postgresMergeReturning && !procedure && !tableValued && qualifier.empty() && !quotedPrefix) {
       const auto end = skipHorizontal(result.replacement.end);
       add("MERGE_ACTION", end < source.size() && source[end] == '(' ? "MERGE_ACTION" : "MERGE_ACTION()",
@@ -9729,8 +9736,11 @@ class Completer {
       if (dialect == Dialect::Trino) {
         words = {"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "DELETE FROM", "CREATE TABLE", "CREATE VIEW",
                  "ALTER TABLE", "DROP", "EXPLAIN", "SHOW", "DESCRIBE", "USE", "SET SESSION", "RESET SESSION",
-                 "PREPARE", "EXECUTE", "DEALLOCATE PREPARE"};
+                 "PREPARE", "EXECUTE", "DEALLOCATE PREPARE", "CREATE MATERIALIZED VIEW",
+                 "REFRESH MATERIALIZED VIEW", "DROP MATERIALIZED VIEW"};
         if (options.language.extension != SqlExtension::PrestoSql) words.insert(words.end(), {"UPDATE", "MERGE INTO"});
+        if (featureStatus(dialect, options.language, SqlFeature::TrinoRenameMaterializedView) == FeatureStatus::Available)
+          words.push_back("ALTER MATERIALIZED VIEW");
         if (featureStatus(dialect, options.language, SqlFeature::TrinoExecuteImmediate) == FeatureStatus::Available)
           words.push_back("EXECUTE IMMEDIATE");
       }
