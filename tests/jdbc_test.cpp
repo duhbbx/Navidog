@@ -1184,10 +1184,14 @@ private slots:
                 const auto generated = sql::compiler::generateSql(compiled->model, *frontend);
                 QVERIFY(generated.ok());
                 const auto result = db->execute(query, {}, token);
-                const auto replay = db->execute(QString::fromStdString(generated.sql), {}, token);
                 QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
-                QVERIFY2(replay.error.isEmpty(), qPrintable(replay.error));
-                QCOMPARE(replay.rows, result.rows);
+                QueryService replay;
+                QSignalSpy completed(&replay, &QueryService::completed);
+                QVERIFY(replay.run(profile, QString::fromStdString(generated.sql)));
+                QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 10000);
+                const auto outcome = qvariant_cast<QueryOutcome>(completed.first().first());
+                QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+                QCOMPARE(outcome.result.rows, result.rows);
                 const auto missing = sql::compiler::compile(frontend->dialect,
                     "SELECT nonexisting_field FROM tpch.tiny.orders", {}, &sqlCatalog, names);
                 QVERIFY(missing->syntaxValid);
