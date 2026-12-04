@@ -106,7 +106,8 @@ private slots:
         const auto token=cancellation();auto db=connectDatabase(p_);
         for(const auto& sql:QStringList{"CREATE DATABASE owned_search_second", "CREATE TABLE owned_search_second.items(id INT, value TEXT COMMENT 'column_comment_marker') COMMENT='table_comment_marker'",
             "INSERT INTO owned_search_second.items VALUES(1,'literal%_search_marker')",
-            "CREATE VIEW owned_search_second.item_view AS SELECT 'definition_search_marker' AS value"})
+            "CREATE VIEW owned_search_second.item_view AS SELECT 'definition_search_marker' AS value",
+            "CREATE PROCEDURE owned_search_second.item_script() SELECT 'definition_search_marker'"})
             QVERIFY2(db->execute(sql,{},token).error.isEmpty(),qPrintable(sql));
         QTemporaryDir temp;const auto cache=temp.filePath("cache.sqlite");
         DatabaseSearchRequest request{{},"column_comment_marker",DatabaseSearchScope::Comments};
@@ -121,7 +122,8 @@ private slots:
         QVERIFY2(rows.error.isEmpty(),qPrintable(rows.error));QCOMPARE(rows.rows.size(),1);
         request.scope=DatabaseSearchScope::ObjectDefinitions;request.text="definition_search_marker";
         result=searchDatabaseObjects(p_,"owned_search_second",request,cache,false,token);
-        QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().node.kind,QString("view"));
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(result.hits.front().node.kind, QString("procedure"));
     }
     void consoleTracksDatabaseOnItsOwnSession() {
         using namespace navidog;
@@ -829,6 +831,8 @@ private slots:
         execute("CREATE VIEW owned_definition_search.fixture_view AS SELECT '" + marker + "' AS label");
         execute("CREATE FUNCTION owned_definition_search.fixture_function() RETURNS VARCHAR(60) DETERMINISTIC RETURN '" + marker + "'");
         execute("CREATE PROCEDURE owned_definition_search.fixture_proc() SELECT '" + marker + "'");
+        execute("CREATE EVENT owned_definition_search.fixture_event ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 DAY "
+                "DISABLE DO SELECT '" + marker + "'");
         QTemporaryDir cache;
         QVERIFY(cache.isValid());
         const auto path = cache.filePath("search.sqlite");
@@ -842,7 +846,7 @@ private slots:
             QVERIFY(hit.definition.contains(marker));
             kinds.insert(hit.node.kind);
         }
-        QCOMPARE(kinds, (QSet<QString>{"view", "function", "procedure"}));
+        QCOMPARE(kinds, (QSet<QString>{"function", "procedure", "event"}));
         const auto outside = searchDatabaseObjects(profile, profile.database, request, path, false, token);
         QVERIFY(outside.hits.isEmpty());
         const auto cached = searchDatabaseObjects(profile, "owned_definition_search", request, path, false, token);

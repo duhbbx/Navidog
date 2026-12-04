@@ -7675,7 +7675,7 @@ a
         demo.driver = navidog::DatabaseKind::SQLite;
         QVector<navidog::ConnectionProfile> profiles{demo};
         for (auto kind : {navidog::DatabaseKind::MySQL, navidog::DatabaseKind::PostgreSQL,
-                          navidog::DatabaseKind::Oracle, navidog::DatabaseKind::Redis}) {
+                          navidog::DatabaseKind::Oracle, navidog::DatabaseKind::Redis, navidog::DatabaseKind::MongoDb}) {
             navidog::ConnectionProfile fixture;
             fixture.id = fixture.name = navidog::databaseKindKey(kind);
             fixture.driver = kind;
@@ -7710,10 +7710,12 @@ a
         };
         selectConnection(navidog::databaseKindKey(navidog::DatabaseKind::MySQL));
         QVERIFY(databaseControl->isVisible() && schemaControl->isHidden());
+        QVERIFY(kindChooser->findChild<QCheckBox*>("databaseSearchKinds_event"));
         selectConnection(navidog::databaseKindKey(navidog::DatabaseKind::PostgreSQL));
         QVERIFY(databaseControl->isVisible() && schemaControl->isVisible());
         selectConnection(navidog::databaseKindKey(navidog::DatabaseKind::Oracle));
         QVERIFY(databaseControl->isHidden() && schemaControl->isVisible());
+        QVERIFY(kindChooser->findChild<QCheckBox*>("databaseSearchKinds_package"));
         selectConnection(navidog::databaseKindKey(navidog::DatabaseKind::Redis));
         QVERIFY(databaseControl->isVisible() && schemaControl->isHidden());
         QVERIFY(!scope->findChild<QCheckBox*>("databaseSearchScope_definitions"));
@@ -7727,6 +7729,8 @@ a
         QVERIFY(namespaceHint->text().isEmpty());
         QCOMPARE(namespaceHint->height(), hintHeight);
         QVERIFY(kindChooser->findChild<QCheckBox*>("databaseSearchKinds_redisKey"));
+        selectConnection(navidog::databaseKindKey(navidog::DatabaseKind::MongoDb));
+        QVERIFY(!scope->findChild<QCheckBox*>("databaseSearchScope_definitions"));
         selectConnection(demo.id);
         QVERIFY(databaseControl->isHidden() && schemaControl->isHidden());
         auto* allKinds = kindChooser->findChild<QCheckBox*>("databaseSearchKinds_all");
@@ -7740,6 +7744,7 @@ a
         allKinds->click();
         QVERIFY(field->isChecked());
         QVERIFY(fieldWarning->isVisible() && fieldWarning->toolTip().contains("可能较慢"));
+        QVERIFY(fieldWarning->x() - field->geometry().right() >= 12);
         allKinds->click();
         QVERIFY(!table->isChecked() && !trigger->isChecked() && !field->isChecked());
         QVERIFY(fieldWarning->isHidden());
@@ -8103,6 +8108,13 @@ a
 
     void databaseMenuRunsSearchAndDictionary() {
         QTemporaryDir directory;
+        navidog::ConnectionProfile demo;
+        demo.driver = navidog::DatabaseKind::SQLite;
+        demo.database = navidog::ensureDemoDatabase(directory.path());
+        const auto seeded = navidog::connectDatabase(demo)->executeDefinition(
+            "CREATE TRIGGER fixture_script AFTER INSERT ON orders BEGIN SELECT NEW.customer_id; END",
+            {}, navidog::cancellation());
+        QVERIFY2(seeded.error.isEmpty(), qPrintable(seeded.error));
         MainWindow window(directory.path());
         window.show();
         auto *navigation = window.findChild<NavigationPane *>("navigationPane");
@@ -8199,6 +8211,7 @@ a
         const auto hintGeometry = criteriaHint->geometry();
         data->setChecked(true);
         QVERIFY(dataWarning->isVisible() && dataWarning->toolTip().contains("可能较慢"));
+        QVERIFY(dataWarning->x() - data->geometry().right() >= 12);
         QVERIFY(criteriaHint->text().contains("可能较慢"));
         QCOMPARE(criteriaHint->geometry(), hintGeometry);
         regex->click();
@@ -8223,10 +8236,9 @@ a
         wholeWord->click();
         runSearch->click();
         QTRY_VERIFY(runSearch->isEnabled());
-        const auto ordersDefinition = grid->model()->match(grid->model()->index(0, 0),
-            Qt::DisplayRole, QString("orders"), 1, Qt::MatchExactly);
-        QCOMPARE(ordersDefinition.size(), 1);
-        QCOMPARE(ordersDefinition.front().siblingAtColumn(5).data().toString(), QString("定义"));
+        QCOMPARE(grid->model()->rowCount(), 1);
+        QCOMPARE(grid->model()->index(0, 0).data().toString(), QString("fixture_script"));
+        QCOMPARE(grid->model()->index(0, 5).data().toString(), QString("定义"));
         definitions->setChecked(false);
         names->setChecked(true);
         comments->setChecked(true);

@@ -114,7 +114,9 @@ private slots:
                 "CREATE TABLE owned_search_scope.items(id INT, value TEXT)",
                 "INSERT INTO owned_search_scope.items VALUES(1,'cross_db_marker')",
                 "COMMENT ON COLUMN owned_search_scope.items.value IS 'column_comment_marker'",
-                "CREATE VIEW owned_search_scope.summary AS SELECT 'definition_marker'::text AS value"})
+                "CREATE VIEW owned_search_scope.summary AS SELECT 'definition_marker'::text AS value",
+                "CREATE FUNCTION owned_search_scope.item_script() RETURNS text "
+                "LANGUAGE SQL AS $$ SELECT 'definition_marker'::text $$"})
                 QVERIFY2(fixture->execute(sql,{},token).error.isEmpty(),qPrintable(sql));
         }
         QTemporaryDir temp;
@@ -130,6 +132,7 @@ private slots:
         request.scope=DatabaseSearchScope::ObjectDefinitions;request.text="definition_marker";
         result=searchDatabaseObjects(profile_,{},request,temp.filePath("cache.sqlite"),false,token);
         QCOMPARE(result.hits.size(),2);
+        for (const auto& hit : result.hits) QCOMPARE(hit.node.kind, QString("function"));
     }
     void querySafetyRebindsPostgresParametersInsideSelectedSchema() {
         using namespace navidog;
@@ -435,7 +438,7 @@ private slots:
         const auto cache = dir_.filePath("dictionary-search.sqlite");
         DatabaseSearchRequest request{{}, marker, DatabaseSearchScope::ObjectDefinitions, DatabaseSearchMode::Contains};
         const auto all = searchDatabaseObjects(profile_, profile_.database, request, cache, true, token);
-        QVERIFY2(all.hits.size() == 4, qPrintable(all.warnings.join('\n')));
+        QVERIFY2(all.hits.size() == 3, qPrintable(all.warnings.join('\n')));
         for (const auto& result : all.hits) QCOMPARE(result.node.schema, QString("owned_discovery_schema"));
         CatalogNode folder;
         folder.kind = "functions";

@@ -14,6 +14,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/local_store.hpp"
+#include "navidog/mysql_event_design.hpp"
 #include "navidog/secret_store.hpp"
 
 #include <QButtonGroup>
@@ -590,7 +591,8 @@ public:
                 choice = new QWidget(this);
                 auto* line = new QHBoxLayout(choice);
                 line->setContentsMargins(0, 0, 0, 0);
-                line->setSpacing(5);
+                line->setSpacing(12);
+                box->setSizePolicy(QSizePolicy::Fixed, box->sizePolicy().verticalPolicy());
                 auto* icon = new QLabel(choice);
                 icon->setObjectName(box->objectName() + "_warning");
                 icon->setPixmap(ui::quickActionIcon(ui::QuickActionIcon::Help, false, QColor("#9b6800"))
@@ -603,8 +605,8 @@ public:
                 icon->setVisible(box->isChecked());
                 connect(box, &QCheckBox::toggled, icon, &QLabel::setVisible);
                 if (all_) connect(all_, &QCheckBox::toggled, icon, &QLabel::setVisible);
-                line->addWidget(box);
-                line->addWidget(icon);
+                line->addWidget(box, 0, Qt::AlignVCenter);
+                line->addWidget(icon, 0, Qt::AlignVCenter);
                 line->addStretch();
             }
             const int position = int(checks_.size());
@@ -764,8 +766,9 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
         kinds << "sequence" << "type";
     if (driver == K::MariaDB) kinds << "sequence";
     if (driver == K::DuckDb || driver == K::Firebird || driver == K::SQLServer) kinds << "constraint";
-    if (usesOracleSql(driver)) kinds << "synonym" << "package";
-    if (supportsSourceDesign(driver, "event")) kinds << "event";
+    if (usesOracleSql(driver)) kinds << "synonym";
+    if (usesOracleSql(driver) || driver == K::Dameng) kinds << "package";
+    if (isMySqlFamily(driver) && supportsMysqlEvents(driver)) kinds << "event";
     return kinds;
 }
 
@@ -1258,8 +1261,11 @@ private:
         if (isRedisFamily(driver)) {
             scope_->setChoices({{"names", "名称"}, {"data", "数据"}}, {"names"});
         } else {
-            scope_->setChoices({{"names", "名称"}, {"comments", "注释"}, {"definitions", "代码"}, {"data", "数据"}},
-                               {"names", "comments"});
+            QList<QPair<QString, QString>> scopes{{"names", "名称"}, {"comments", "注释"}};
+            if (std::any_of(supported.cbegin(), supported.cend(), databaseSearchKindHasCode))
+                scopes << QPair<QString, QString>{"definitions", "代码"};
+            scopes << QPair<QString, QString>{"data", "数据"};
+            scope_->setChoices(scopes, {"names", "comments"});
         }
     }
 

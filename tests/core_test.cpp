@@ -1121,7 +1121,7 @@ private slots:
         QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().node.database,QString("owned_search_second"));
     }
 
-    void databaseSearchDefaultsToAllAndFindsTableDefinitionsAndTriggers() {
+    void databaseSearchFindsStoredCodeAndIgnoresRelationDefinitions() {
         using namespace navidog;
         QTemporaryDir temp;
         ConnectionProfile profile; profile.id="owned-all-search"; profile.name="Owned";
@@ -1131,7 +1131,7 @@ private slots:
         for (const auto& sql : QStringList{
             "CREATE TABLE items(id INTEGER, special_field TEXT, other TEXT)",
             "INSERT INTO items VALUES(1,'100%_needle','100%_needle'),(2,'100AAneedle',NULL)",
-            "CREATE VIEW item_view AS SELECT 'view_marker' AS marker",
+            "CREATE VIEW item_view AS SELECT 'trigger_marker' AS marker",
             "CREATE TRIGGER item_trigger AFTER INSERT ON items BEGIN SELECT 'trigger_marker'; END"})
             QVERIFY2(db->executeDefinition(sql,{},token).error.isEmpty(),qPrintable(sql));
         DatabaseSearchRequest request; QCOMPARE(request.scope,DatabaseSearchScopes(DatabaseSearchScope::All));
@@ -1143,12 +1143,17 @@ private slots:
         request.text="special_field";
         result=searchDatabase(profile,request,token);
         item=std::find_if(result.hits.cbegin(),result.hits.cend(),[](const auto& hit){return hit.node.object=="items";});
-        QVERIFY(item!=result.hits.cend()); QVERIFY(item->matchedIn.contains("名称")); QVERIFY(item->matchedIn.contains("定义"));
+        QVERIFY(item != result.hits.cend());
+        QCOMPARE(item->matchedIn, QString("名称 / 字段"));
+        QCOMPARE(item->matches, 1);
         request.scope=DatabaseSearchScope::ObjectDefinitions; request.text="trigger_marker";
         result=searchDatabaseObjects(profile,{},request,temp.filePath("cache.sqlite"),false,token);
         QCOMPARE(result.hits.size(),1); QCOMPARE(result.hits.front().node.kind,QString("trigger"));
         request.scope=DatabaseSearchScope::Data;
-        result=searchDatabase(profile,request,token); QVERIFY(result.hits.isEmpty());
+        result = searchDatabase(profile, request, token);
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(result.hits.front().node.kind, QString("view"));
+        QCOMPARE(result.hits.front().matchedIn, QString("数据"));
         request.scope=DatabaseSearchScope::ObjectNames;
         request.mode=DatabaseSearchMode::Regex;
         request.text="^item_(view|trigger)$";
@@ -1165,6 +1170,52 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(searchDatabase(profile,request,token), std::exception);
         token->store(true);
         QVERIFY(searchDatabaseObjects(profile,{},request,{},true,token).hits.isEmpty());
+    }
+
+    void databaseSearchFindsCachedOraclePackageHeaderAndBody() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.id = "owned-package-search";
+        profile.driver = DatabaseKind::Oracle;
+        profile.user = "FIXTURE";
+        profile.database = "fixture";
+        MetadataSnapshot snapshot;
+        snapshot.driver = profile.driver;
+        snapshot.profileId = profile.id;
+        snapshot.identity = metadataIdentity(profile);
+        snapshot.database = profile.database;
+        snapshot.schema = profile.user;
+        snapshot.key = metadataKey(profile, profile.database, profile.user) + "-search";
+        snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        snapshot.tablesComplete = snapshot.routinesComplete = snapshot.columnsComplete = true;
+        snapshot.definitionsRead = snapshot.definitionsComplete = true;
+        MetadataObject package;
+        package.key = "fixture_package";
+        package.kind = "package";
+        package.name = "fixture_package";
+        package.database = profile.database;
+        package.schema = profile.user;
+        package.definition = "PACKAGE fixture_package AS PROCEDURE header_marker; END;\n"
+                             "PACKAGE BODY fixture_package AS PROCEDURE body_marker AS BEGIN NULL; END; END;";
+        snapshot.objects.append(package);
+        auto index = package;
+        index.key = index.name = "fixture_index";
+        index.kind = "index";
+        index.definition = "CREATE INDEX fixture_index ON fixture_table(body_marker)";
+        snapshot.objects.append(index);
+        const auto path = directory.filePath("metadata.sqlite");
+        MetadataStore(path).replace(snapshot);
+
+        for (const auto& marker : {QString("header_marker"), QString("body_marker")}) {
+            const DatabaseSearchRequest request{profile.user, marker, DatabaseSearchScope::ObjectDefinitions};
+            const auto result = searchDatabaseObjects(profile, {}, request, path, false, cancellation());
+            QCOMPARE(result.cachedScopes, 1);
+            QCOMPARE(result.hits.size(), 1);
+            QCOMPARE(result.hits.front().node.kind, QString("package"));
+            QVERIFY(result.hits.front().matchPreview.text.contains(marker));
+        }
     }
 
     void databaseSearchStreamsWholeWordMatchesForSelectedObjects() {
@@ -1203,9 +1254,12 @@ private slots:
         request.objectKinds = {"view"};
         request.scope = DatabaseSearchScope::ObjectDefinitions | DatabaseSearchScope::ObjectNames;
         result = searchDatabaseObjects(profile, {}, request, {}, true, token);
+        QVERIFY(result.hits.isEmpty());
+        request.text = "item_view";
+        result = searchDatabaseObjects(profile, {}, request, {}, true, token);
         QCOMPARE(result.hits.size(), 1);
         QCOMPARE(result.hits.front().node.kind, QString("view"));
-        QVERIFY(result.hits.front().matchedIn.contains("定义"));
+        QCOMPARE(result.hits.front().matchedIn, QString("名称 / 字段"));
 
         request.objectKinds.clear();
         request.text = "value";
@@ -1300,19 +1354,21 @@ private slots:
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         ConnectionProfile profile;
-        profile.id = "owned-view-search";
+        profile.id = "owned-trigger-search";
         profile.database = temp.filePath("fixture.sqlite");
         { QFile file(profile.database); QVERIFY(file.open(QIODevice::WriteOnly)); }
         const auto token = cancellation();
         auto db = connectDatabase(profile);
-        QVERIFY(db->execute("CREATE VIEW fixture_view AS SELECT '核心业务标记' AS marker", {}, token).error.isEmpty());
+        QVERIFY(db->execute("CREATE TABLE fixture_table(id INTEGER)", {}, token).error.isEmpty());
+        QVERIFY(db->executeDefinition("CREATE TRIGGER fixture_trigger AFTER INSERT ON fixture_table "
+                                      "BEGIN SELECT '核心业务标记'; END", {}, token).error.isEmpty());
         const auto path = temp.filePath("metadata.sqlite");
         DatabaseSearchRequest request{{}, "核心业务标记", DatabaseSearchScope::ObjectDefinitions,
                                       DatabaseSearchMode::Contains};
         auto live = searchDatabaseObjects(profile, {}, request, path, true, token);
         QCOMPARE(live.refreshedScopes, 1);
         QCOMPARE(live.hits.size(), 1);
-        QCOMPARE(live.hits.front().node.object, QString("fixture_view"));
+        QCOMPARE(live.hits.front().node.object, QString("fixture_trigger"));
         QVERIFY(live.hits.front().definition.contains("核心业务标记"));
 
         auto offline = searchDatabaseObjects(profile, {}, request, path, false, token);
@@ -1322,7 +1378,7 @@ private slots:
         const auto generation = cache.generation(profile.id);
         auto previous = cache.load(metadataKey(profile, profile.database, {}) + "-search");
         QVERIFY(previous);
-        QVERIFY(db->execute("DROP VIEW fixture_view", {}, token).error.isEmpty());
+        QVERIFY(db->execute("DROP TRIGGER fixture_trigger", {}, token).error.isEmpty());
         cache.invalidate(profile.id, profile.database);
         QVERIFY(cache.generation(profile.id) > generation);
         try {

@@ -39,13 +39,16 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
     DatabaseSearchResult out;
     const bool names = request.scope.testFlag(DatabaseSearchScope::ObjectNames);
     const bool data = request.scope.testFlag(DatabaseSearchScope::Data);
-    const bool definitions = request.scope.testFlag(DatabaseSearchScope::ObjectDefinitions);
     const bool comments = request.scope.testFlag(DatabaseSearchScope::Comments);
     const bool inferFields = names && request.inferDocumentFields;
     const bool redis = isRedisFamily(profile.driver);
     if (!request.objectKinds.isEmpty() &&
         !request.objectKinds.contains(redis ? "redisKey" : "mongoCollection"))
         return out;
+    if (!names && !data && (redis || !comments)) {
+        if (redis) out.warnings << "Redis 没有 SQL 对象定义或注释，可搜索键名称和数据";
+        return out;
+    }
     const TextMatcher matcher(request);
     auto target=profile; target.advanced.initialSql.clear();
     const auto warn=[&](const QString& text) { ++out.skipped; if(out.warnings.size()<10)out.warnings<<text.left(500); };
@@ -87,7 +90,6 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
             auto db=connectDatabase(target);
             ++out.refreshedScopes;
             if (redis) {
-                if (!names && !data) continue;
                 const auto keys=db->redisKeys({20000,8*1024*1024,4096},cancel);
                 if(!keys.error.isEmpty())throw std::runtime_error(keys.error.toStdString());
                 if(keys.truncated||keys.cellTruncated)warn("Redis 键扫描达到上限，结果可能不完整");
@@ -144,14 +146,7 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                     const auto nameHighlights = names ? matcher.ranges(name) : SearchHighlightRanges{};
                     DatabaseSearchSnippet matchPreview;
                     if (!nameHighlights.isEmpty()) { ++count; matched << "集合名称"; }
-                    QString source=json(info);
-                    if(definitions) {
-                        try { for(const auto& index:query(*db,mongoCatalogCommand("listIndexes",name)).rows)
-                            source+='\n'+index.value(0).toString(); }
-                        catch(const std::exception& e){warn(database+" / "+name+" · "+QString::fromUtf8(e.what()));}
-                        matchPreview = matcher.snippet(source, "定义");
-                        if (!matchPreview.text.isEmpty()) { ++count; matched << "定义"; }
-                    }
+                    const auto source = json(info);
                     if (comments) {
                         auto options = matcher.snippet(json(info["options"].toObject()), "集合选项");
                         if (!options.text.isEmpty()) {
@@ -199,8 +194,6 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
         } catch(const std::exception& e){if(!cancel->load())warn(database+" · "+QString::fromUtf8(e.what()));}
     }
     if (redis && data) warn("Redis 值搜索每个键最多读取 100 项、每项 64 KiB；超出部分请使用命令查询");
-    if (redis && (definitions || comments) && !names && !data)
-        warn("Redis 没有 SQL 对象定义或注释，可搜索键名称和数据");
     return out;
 }
 }

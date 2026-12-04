@@ -340,6 +340,11 @@ QString databaseSearchRegexError(const QString& pattern) {
     return expression.isValid() ? QString{} : expression.errorString();
 }
 
+bool databaseSearchKindHasCode(const QString& kind) {
+    return kind == "function" || kind == "procedure" || kind == "trigger" ||
+           kind == "package" || kind == "event";
+}
+
 DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, const QString& database,
                                            const DatabaseSearchRequest& request, const QString& cachePath,
                                            bool canRefresh, const Cancellation& cancel,
@@ -365,8 +370,12 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     }
     const bool dataSearch = request.scope.testFlag(DatabaseSearchScope::Data);
     const bool namesSearch = request.scope.testFlag(DatabaseSearchScope::ObjectNames);
-    const bool definitionsSearch = request.scope.testFlag(DatabaseSearchScope::ObjectDefinitions);
+    const bool codeSearch = request.scope.testFlag(DatabaseSearchScope::ObjectDefinitions);
     const bool commentsSearch = request.scope.testFlag(DatabaseSearchScope::Comments);
+    const bool codeOnly = codeSearch && !namesSearch && !commentsSearch && !dataSearch;
+    if (codeOnly && !request.objectKinds.isEmpty() &&
+        std::none_of(request.objectKinds.cbegin(), request.objectKinds.cend(), databaseSearchKindHasCode))
+        return {};
     const bool fieldsSearch = request.separateFields && request.objectKinds.contains("column") &&
         (namesSearch || commentsSearch);
     const bool needsSeparateComments = request.separateFields && commentsSearch;
@@ -527,13 +536,15 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         }
         if (!snapshot) continue;
         if (!snapshot->tablesComplete || !snapshot->routinesComplete || !snapshot->columnsComplete ||
-            (definitionsSearch && !snapshot->definitionsComplete) || (commentsSearch && !snapshot->commentsComplete) ||
+            (codeSearch && !snapshot->definitionsComplete) || (commentsSearch && !snapshot->commentsComplete) ||
             (namesSearch && !snapshot->objectWarning.isEmpty()))
             warn(name + " · 部分元数据超过读取限制或服务器未返回定义");
         std::unique_ptr<Database> dataDb;
         bool dataUnavailable = !canRefresh;
         for (const auto& object : snapshot->objects) {
             if (cancel->load()) break;
+            const bool hasCode = codeSearch && databaseSearchKindHasCode(object.kind);
+            if (codeOnly && !hasCode) continue;
             const bool relation = object.kind == "table" || object.kind == "view" || object.kind == "materializedView";
             const bool routine = object.kind == "function" || object.kind == "procedure";
             if (request.scope == DatabaseSearchScopes{DatabaseSearchScope::Data} && !relation) continue;
@@ -593,7 +604,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 }
                 if (names) { matches += names; matched << (request.separateFields ? "名称" : "名称 / 字段"); }
             }
-            if (definitionsSearch && !object.definition.isEmpty() && matcher.matches(object.definition)) {
+            if (hasCode && !object.definition.isEmpty() && matcher.matches(object.definition)) {
                 ++matches; matched << "定义";
                 if (matchPreview.text.isEmpty()) matchPreview = matcher.snippet(object.definition, "定义");
             }

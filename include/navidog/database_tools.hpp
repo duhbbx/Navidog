@@ -69,6 +69,7 @@ DatabaseProperties loadDatabaseProperties(const ConnectionProfile&, const Catalo
 QString alterDatabaseSql(const ConnectionProfile&, const CatalogNode&, const DatabaseProperties&);
 void applyDatabaseProperties(const ConnectionProfile&, const CatalogNode&, const DatabaseProperties&, const Cancellation&);
 QString databaseSearchRegexError(const QString& pattern);
+bool databaseSearchKindHasCode(const QString& kind);
 DatabaseSearchResult searchDatabase(const ConnectionProfile&, const DatabaseSearchRequest&,
                                     const Cancellation&, const DatabaseProgress& = {});
 DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile&, const QString& database,
