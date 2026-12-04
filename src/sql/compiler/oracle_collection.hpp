@@ -47,7 +47,7 @@ inline bool oracleSystemVarray(const std::vector<std::string> &name) {
          type == "ODCIRAWLIST" || type == "ODCIVARCHAR2LIST";
 }
 inline bool incompatibleOracleCollectionKey(const SqlType &key, const SqlType &value) {
-  if (value.arrayDimensions) return true;
+  if (value.arrayDimensions || value.family == TypeFamily::Boolean) return true;
   if (key.family != TypeFamily::Integer) return false;
   return value.family == TypeFamily::Date || value.family == TypeFamily::Time ||
       value.family == TypeFamily::Timestamp || value.family == TypeFamily::Interval;

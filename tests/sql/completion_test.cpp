@@ -156,6 +156,25 @@ int main() {
             "Oracle RETURNING BULK COLLECT suggested a scalar record field");
     }
     {
+      constexpr auto oracle = Dialect::Oracle;
+      const std::string heading = "DECLARE TYPE stock_t IS RECORD (label VARCHAR2(30), quantity NUMBER); "
+          "TYPE stocks_t IS TABLE OF stock_t INDEX BY PLS_INTEGER; "
+          "stock stocks_t; selected_index PLS_INTEGER; BEGIN ";
+      expect(complete(oracle, heading + "DBMS_OUTPUT.PUT_LINE(stock(1).la|); END;"),
+             "LABEL", CompletionKind::Column);
+      expect(complete(oracle, heading + "stock(1).qu| := 3; END;"),
+             "QUANTITY", CompletionKind::Column);
+      expect(complete(oracle, heading + "UPDATE inventory SET qty=stock(selected_i|).quantity; END;"),
+             "SELECTED_INDEX", CompletionKind::Variable);
+      const auto bulkField = complete(oracle, "DECLARE TYPE vals_t IS TABLE OF NUMBER; "
+          "TYPE stock_t IS RECORD (label VARCHAR2(30), quantities vals_t); "
+          "TYPE stocks_t IS TABLE OF stock_t INDEX BY PLS_INTEGER; inv stocks_t; "
+          "BEGIN DELETE FROM inventory RETURNING qty BULK COLLECT INTO inv(1).|; END;");
+      expect(bulkField, "QUANTITIES", CompletionKind::Column);
+      check(!find(bulkField, "LABEL", CompletionKind::Column),
+            "Oracle bulk output suggested a scalar field of a collection element");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string header = "CREATE PROCEDURE audit_change() LANGUAGE plpgsql AS $$\n";
       expect(complete(pg, header + "#VAR|\nBEGIN NULL; END $$;"),

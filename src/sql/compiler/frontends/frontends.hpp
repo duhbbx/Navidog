@@ -222,6 +222,7 @@ public:
   using Parser::Parser;
 
 private:
+  ExprId postfix(ExprId base) override;
   bool privilegeStatementAhead() const override;
   Statement privilegeStatement() override;
   bool nameToken() const override;

@@ -177,6 +177,12 @@ class RoutineEmitter {
     return expression.sql;
   }
   std::string assignmentDestination(const ProceduralAstNode &node) {
+    if (node.oracleAssignmentTarget) {
+      const auto &destination = model.nodes.at(node.oracleAssignmentTarget);
+      if (!oracle() || targetProfile().extension != SqlExtension::None)
+        fail(destination.syntax.origin, "collection assignment requires native Oracle PL/SQL");
+      return scalar(destination);
+    }
     if (node.kind == ProceduralKind::MySqlSessionAssignment) {
       if (!mysql() || !isCanonicalMySqlUserVariable(node.sessionVariable))
         fail(node.origin, "unsupported MySQL session variable spelling");
@@ -547,7 +553,8 @@ class RoutineEmitter {
           }
           for (std::size_t i = 1; i < q.expressions.size(); ++i) {
             const auto &e = q.expressions[i];
-            if (e.localSymbol && !e.oracleCollectionSubscript && !e.oracleProceduralIndex && e.name.size() == 1 &&
+            if (e.localSymbol && !e.oracleCollectionSubscript && e.kind != ExprKind::OracleRecordField &&
+                !e.oracleProceduralIndex && e.name.size() == 1 &&
                 (proceduralScope.empty() || !proceduralScope[i]))
               fail(e.origin, "column/variable ambiguity needs catalog-backed procedural "
                              "resolution; qualify variables with a block/routine label");
@@ -1816,6 +1823,7 @@ class RoutineEmitter {
     case ProceduralKind::CursorExpression:
       fail(n.origin, "cursor argument is emitted by the enclosing cursor operation");
     case ProceduralKind::OracleCollectionIndex:
+    case ProceduralKind::OracleAssignmentTarget:
       fail(n.origin, "collection index is emitted by the enclosing assignment");
     case ProceduralKind::RangeBound:
     case ProceduralKind::RangeStep:

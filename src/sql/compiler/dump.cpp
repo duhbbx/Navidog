@@ -330,6 +330,10 @@ const char *kind(ExprKind k) {
     return "oracleCursorAttribute";
   case ExprKind::OracleExceptionStatus:
     return "oracleExceptionStatus";
+  case ExprKind::OracleRecordField:
+    return "oracleRecordField";
+  case ExprKind::OracleNestedCollectionElement:
+    return "oracleNestedCollectionElement";
   case ExprKind::OracleSequenceValue:
     return "oracleSequenceValue";
   case ExprKind::SequenceValue:

@@ -2,6 +2,28 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 namespace navidog::sql::compiler {
+ExprId OracleParser::postfix(ExprId base) {
+  if (context_.options.extension != SqlExtension::None || !context_.names.oraclePlSql)
+    return base;
+  const auto kind = context_.ast.expression(base).kind;
+  if (kind != ExprKind::Call) return base;
+  const auto begin = context_.ast.expression(base).range.begin;
+  for (std::size_t depth = 0; at(".") || at("("); ++depth) {
+    if (depth >= context_.options.limits.nesting)
+      fail("PL/SQL collection access exceeds the expression depth limit", DiagnosticCode::ResourceLimit);
+    if (eat(".")) {
+      auto field = namePart(true);
+      base = node({ExprKind::OracleRecordField, {begin, field.range.end}, {}, {field}, {base}});
+    } else {
+      expect("(");
+      const auto index = expression();
+      requireScalar(index);
+      expect(")");
+      base = node({ExprKind::OracleNestedCollectionElement, {begin, previous().range.end}, {}, {}, {base, index}});
+    }
+  }
+  return base;
+}
 ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
   auto syntax = std::make_shared<OracleListAgg>();
   const bool distinct = eat("DISTINCT");

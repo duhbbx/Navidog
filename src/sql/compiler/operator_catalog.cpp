@@ -689,13 +689,14 @@ bool builtinAcceptsDistinctAll(Dialect dialect,std::string_view spelling) {
 }
 RoutineKind callKind(const ModelExpression& e,Dialect dialect) {
   if(e.kind==ExprKind::AggregateFilter)return RoutineKind::Aggregate;
-  if(e.kind!=ExprKind::Call)return RoutineKind::Unknown;
+  if(e.kind!=ExprKind::Call || e.oracleCollectionSubscript)return RoutineKind::Unknown;
   if(e.postgresJson)return RoutineKind::Scalar;
   if(e.routineResolved)return e.routineKind;
   auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
   return op ? op->kind : e.aggregateInputOrder ? RoutineKind::Aggregate : RoutineKind::Unknown;
 }
 FunctionVolatility callVolatility(const ModelExpression& e,Dialect dialect) {
+  if(e.oracleCollectionSubscript)return FunctionVolatility::Unknown;
   if(e.routineResolved)return e.routineVolatility;
   auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
   return op?op->volatility:FunctionVolatility::Unknown;

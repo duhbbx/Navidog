@@ -296,7 +296,9 @@ enum class ExprKind {
   AtTimeZone, // Value and written zone, or just value for AT LOCAL.
   MySqlUserVariableAssignment, // Canonical @variable in value and one scalar right-hand operand.
   OracleAssociativeChoice, // Key and value operands in a PL/SQL qualified expression.
-  OracleExceptionStatus // SQLCODE or SQLERRM bound to the implicit STANDARD package.
+  OracleExceptionStatus, // SQLCODE or SQLERRM bound to the implicit STANDARD package.
+  OracleRecordField, // One record operand and the selected member name.
+  OracleNestedCollectionElement // A collection-valued expression and one parenthesized index.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -3456,6 +3458,7 @@ enum class PostgresGeneratedStorage { Unknown, Stored, Virtual, Ordinary };
 constexpr bool postgresGeneratedColumn(PostgresGeneratedStorage storage) {
   return storage == PostgresGeneratedStorage::Stored || storage == PostgresGeneratedStorage::Virtual;
 }
+struct OracleCollectionBinding;
 struct ColumnDefinition {
   std::string name;
   ValueType type = ValueType::Unknown;
@@ -3464,6 +3467,7 @@ struct ColumnDefinition {
   bool nonNullKnown=false;
   bool hidden=false; // Explicitly addressable but absent from wildcard expansion.
   PostgresGeneratedStorage postgresGenerated = PostgresGeneratedStorage::Unknown;
+  std::shared_ptr<const OracleCollectionBinding> oracleCollection = {};
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 struct PostgresTemporalKeyDefinition {
@@ -3531,6 +3535,7 @@ struct OracleCollectionBinding {
   SqlType index, element;
   std::shared_ptr<const TableDefinition> elementRecord;
   OracleCollectionKind kind = OracleCollectionKind::NestedTable;
+  std::shared_ptr<const OracleCollectionBinding> elementCollection = {};
 };
 struct ExternalSymbol {
   std::vector<std::string> name;
@@ -3800,6 +3805,7 @@ struct ModelExpression {
   std::uint32_t oracleAssociativeConstructor = 0;
   std::shared_ptr<const SqlType> oracleAssociativeIndex = {};
   bool oracleCollectionSubscript = false;
+  std::shared_ptr<const OracleCollectionBinding> oracleSubscriptReceiver = {};
   bool oracleProceduralIndex = false; // A name resolved inside a PL/SQL collection subscript.
   std::optional<OracleCollectionMethod> oracleCollectionMethod;
   bool oracleRecordOthers = false;

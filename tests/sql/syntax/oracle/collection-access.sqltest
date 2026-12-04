@@ -1,0 +1,293 @@
+catalog stock <<DDL
+CREATE TABLE inventory (id NUMBER PRIMARY KEY, qty NUMBER, caption VARCHAR2(30));
+DDL
+
+case oracle-collection-member-read-write routine-valid version=19 <<SQL
+DECLARE
+  TYPE prices_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE order_t IS RECORD (prices prices_t);
+  purchase order_t;
+BEGIN
+  purchase.prices(1) := 20;
+  purchase.prices(2) := purchase.prices(1) * 2;
+END;
+/
+SQL
+
+case oracle-collection-label-and-nested-record-path routine-valid version=19 <<SQL
+<<stockroom>>
+DECLARE
+  TYPE prices_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE order_t IS RECORD (prices prices_t);
+  TYPE shipment_t IS RECORD (purchase order_t);
+  parcel shipment_t;
+BEGIN
+  stockroom.parcel.purchase.prices(1) := 20;
+  stockroom.parcel.purchase.prices(2) := stockroom.parcel.purchase.prices(1) * 2;
+END;
+/
+SQL
+
+case oracle-collection-record-element-fields routine-valid version=19 <<SQL
+DECLARE
+  TYPE part_t IS RECORD (quantity NUMBER, description VARCHAR2(30));
+  TYPE parts_t IS TABLE OF part_t INDEX BY PLS_INTEGER;
+  parts parts_t;
+BEGIN
+  parts(1).quantity := 11;
+  parts(1).description := 'one';
+  DBMS_OUTPUT.PUT_LINE(parts(1).quantity || ':' || parts(1).description);
+END;
+/
+SQL
+
+case oracle-collection-record-element-nested-member routine-valid version=19 <<SQL
+DECLARE
+  TYPE totals_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE part_t IS RECORD (totals totals_t);
+  TYPE item_t IS RECORD ("part" part_t);
+  TYPE items_t IS TABLE OF item_t INDEX BY PLS_INTEGER;
+  items items_t;
+BEGIN
+  items(1)."part".totals(2) := 14;
+  DBMS_OUTPUT.PUT_LINE(items(1)."part".totals(2));
+END;
+/
+SQL
+
+case oracle-collection-element-collection-two-indices routine-valid version=19 <<SQL
+DECLARE
+  TYPE row_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE grid_t IS TABLE OF row_t INDEX BY PLS_INTEGER;
+  grid grid_t;
+BEGIN
+  grid(1)(2) := 100;
+  DBMS_OUTPUT.PUT_LINE(grid(1)(2));
+END;
+/
+SQL
+
+case oracle-collection-sql-binds-record-field routine-valid version=19 catalog=stock <<SQL
+DECLARE
+  TYPE part_t IS RECORD (id NUMBER, qty NUMBER);
+  TYPE parts_t IS TABLE OF part_t INDEX BY PLS_INTEGER;
+  parts parts_t;
+  chosen NUMBER;
+BEGIN
+  SELECT qty INTO chosen FROM inventory WHERE id=parts(1).id;
+  UPDATE inventory SET qty=qty+chosen WHERE id=1 RETURNING qty INTO parts(1).qty;
+END;
+/
+SQL
+
+case oracle-collection-anchored-rowtype-member routine-valid version=19 catalog=stock <<SQL
+DECLARE
+  TYPE parts_t IS TABLE OF inventory%ROWTYPE INDEX BY PLS_INTEGER;
+  parts parts_t;
+BEGIN
+  UPDATE inventory SET qty=qty+1 WHERE id=1 RETURNING qty INTO parts(1).qty;
+  DBMS_OUTPUT.PUT_LINE(parts(1).qty);
+END;
+/
+SQL
+
+case oracle-collection-return-into-indexed-member routine-valid version=19 catalog=stock <<SQL
+DECLARE
+  TYPE totals_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE part_t IS RECORD (totals totals_t);
+  TYPE parts_t IS TABLE OF part_t INDEX BY PLS_INTEGER;
+  parts parts_t;
+BEGIN
+  DELETE FROM inventory RETURNING id BULK COLLECT INTO parts(1).totals;
+END;
+/
+SQL
+
+case oracle-forall-static-record-field-bind routine-valid version=19 catalog=stock <<SQL
+DECLARE
+  TYPE part_t IS RECORD (id NUMBER);
+  TYPE parts_t IS TABLE OF part_t INDEX BY PLS_INTEGER;
+  parts parts_t;
+BEGIN
+  FORALL i IN 1..2
+    DELETE FROM inventory WHERE id = parts(i).id;
+END;
+/
+SQL
+
+case oracle-forall-dynamic-record-field-bind routine-valid version=19 <<SQL
+DECLARE
+  TYPE part_t IS RECORD (id NUMBER);
+  TYPE parts_t IS TABLE OF part_t INDEX BY PLS_INTEGER;
+  parts parts_t;
+BEGIN
+  FORALL i IN 1..2 EXECUTE IMMEDIATE 'DELETE FROM inventory WHERE id = :1' USING parts(i).id;
+END;
+/
+SQL
+
+case oracle-forall-dynamic-record-collection-bind routine-valid version=19 <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE key_t IS RECORD (ids ids_t);
+  selected key_t;
+BEGIN
+  FORALL i IN 1..2 EXECUTE IMMEDIATE 'DELETE FROM inventory WHERE id = :1' USING selected.ids(i);
+END;
+/
+SQL
+
+case oracle-forall-dynamic-nested-collection-bind routine-valid version=19 <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE grid_t IS TABLE OF ids_t INDEX BY PLS_INTEGER;
+  keys_by_row grid_t;
+BEGIN
+  FORALL i IN 1..2 EXECUTE IMMEDIATE 'DELETE FROM inventory WHERE id = :1' USING keys_by_row(0+1)(i);
+END;
+/
+SQL
+
+case oracle-forall-dynamic-index-only-on-outer-collection routine-error InvalidQueryShape version=19 <<SQL
+DECLARE
+  TYPE row_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE grid_t IS TABLE OF row_t INDEX BY PLS_INTEGER;
+  grid grid_t;
+BEGIN
+  FORALL i IN 1..2 EXECUTE IMMEDIATE 'DELETE FROM inventory WHERE id = :1' USING grid(i)(1);
+END;
+/
+SQL
+
+case oracle-forall-dynamic-parenthesized-inner-index routine-error InvalidQueryShape version=19 <<SQL
+DECLARE
+  TYPE row_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE grid_t IS TABLE OF row_t INDEX BY PLS_INTEGER;
+  grid grid_t;
+BEGIN
+  FORALL i IN 1..2 EXECUTE IMMEDIATE 'DELETE FROM inventory WHERE id = :1' USING grid(1)((i));
+END;
+/
+SQL
+
+case oracle-forall-static-index-only-on-outer-collection routine-error InvalidQueryShape version=19 catalog=stock <<SQL
+DECLARE
+  TYPE row_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE grid_t IS TABLE OF row_t INDEX BY PLS_INTEGER;
+  grid grid_t;
+BEGIN
+  FORALL i IN 1..2 UPDATE inventory SET qty=qty+1 WHERE id=grid(i)(1);
+END;
+/
+SQL
+
+case oracle-forall-static-nested-collection-bind routine-valid version=19 catalog=stock <<SQL
+DECLARE
+  TYPE row_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE grid_t IS TABLE OF row_t INDEX BY PLS_INTEGER;
+  grid grid_t;
+BEGIN
+  FORALL i IN 1..2 UPDATE inventory SET qty=qty+1 WHERE id=grid(1)(i);
+END;
+/
+SQL
+
+case oracle-record-collection-no-such-field routine-error UnknownColumn version=19 <<SQL
+DECLARE
+  TYPE part_t IS RECORD (id NUMBER);
+  TYPE parts_t IS TABLE OF part_t INDEX BY PLS_INTEGER;
+  parts parts_t;
+BEGIN
+  DBMS_OUTPUT.PUT_LINE(parts(1).missing);
+END;
+/
+SQL
+
+case oracle-record-member-collection-index-type routine-error InvalidQueryShape version=19 <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE warehouse_t IS RECORD (ids ids_t);
+  warehouse warehouse_t;
+  invalid_index BOOLEAN := TRUE;
+BEGIN
+  warehouse.ids(invalid_index) := 1;
+END;
+/
+SQL
+
+case oracle-collection-identifier-shadows-aggregate-name-in-plsql routine-valid version=19 <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  count ids_t;
+BEGIN
+  count(1) := 2;
+  DBMS_OUTPUT.PUT_LINE(count(1));
+END;
+/
+SQL
+
+case oracle-builtin-aggregate-precedes-plsql-name-in-native-sql routine-error InvalidQueryShape version=19 catalog=stock <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  count ids_t;
+BEGIN
+  DELETE FROM inventory WHERE id=count(1);
+END;
+/
+SQL
+
+case oracle-returning-into-collection-with-builtin-name routine-valid version=19 catalog=stock <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  count ids_t;
+BEGIN
+  DELETE FROM inventory WHERE id=1 RETURNING id INTO count(1);
+END;
+/
+SQL
+
+case oracle-nested-subscript-on-a-number routine-error InvalidQueryShape version=19 <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  ids ids_t;
+BEGIN
+  DBMS_OUTPUT.PUT_LINE(ids(1)(2));
+END;
+/
+SQL
+
+case oracle-record-field-on-a-number routine-error InvalidQueryShape version=19 <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  ids ids_t;
+BEGIN
+  DBMS_OUTPUT.PUT_LINE(ids(1).invalid_field);
+END;
+/
+SQL
+
+case oracle-record-element-readonly-write routine-error InvalidQueryShape version=19 <<SQL
+DECLARE
+  TYPE part_t IS RECORD (id NUMBER);
+  TYPE parts_t IS TABLE OF part_t INDEX BY PLS_INTEGER;
+  PROCEDURE mutate(items IN parts_t) IS
+  BEGIN
+    items(1).id := 7;
+  END;
+BEGIN
+  NULL;
+END;
+/
+SQL
+
+case oracle-collection-record-cannot-read-forall-index-in-output routine-error InvalidQueryShape version=19 catalog=stock <<SQL
+DECLARE
+  TYPE part_t IS RECORD (id NUMBER, qty NUMBER);
+  TYPE parts_t IS TABLE OF part_t INDEX BY PLS_INTEGER;
+  items parts_t;
+BEGIN
+  FORALL i IN 1..2
+    UPDATE inventory SET qty=qty+1 WHERE id=items(i).id RETURNING qty INTO items(i).qty;
+END;
+/
+SQL

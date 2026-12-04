@@ -1024,6 +1024,31 @@ int main() {
               "Oracle formatting removed or moved the bulk destination");
       bad(oracle, Dialect::PostgreSQL, sql);
     }
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      const std::string sql =
+          "DECLARE TYPE values_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; "
+          "TYPE item_t IS RECORD (id NUMBER, label VARCHAR2(30), counts values_t); "
+          "TYPE items_t IS TABLE OF item_t INDEX BY PLS_INTEGER; "
+          "stock items_t; BEGIN stock(1).id := 7; "
+          "stock(1).counts(2) := stock(1).id; "
+          "DBMS_OUTPUT.PUT_LINE(stock(1).label || stock(1).counts(2)); "
+          "FORALL i IN 1..1 EXECUTE IMMEDIATE 'DELETE FROM orders WHERE id = :1' USING stock(i).id; END;\n/";
+      const auto compiled = compileRoutine(oracle, sql);
+      require(compiled.ok(), "Oracle nested collection assignment did not compile");
+      const auto model = dumpRoutineModel(compiled);
+      require(model.find("oracleAssignmentTarget") != std::string::npos &&
+                  model.find("oracleRecordField") != std::string::npos &&
+                  model.find("oracleNestedCollectionElement") != std::string::npos &&
+                  model.find("\"bulkIndex\":") != std::string::npos,
+              "Oracle collection paths lost typed access or dynamic input binding in IR");
+      const auto roundTrip = good(oracle, oracle, sql);
+      require(compileRoutine(oracle, roundTrip.sql).ok(), "Oracle collection path generation did not rebind");
+      const auto formatted = formatSql(oracle, sql);
+      require(formatted.ok() && compileRoutine(oracle, formatted.sql).ok(),
+              "formatting invalidated Oracle collection paths");
+      bad(oracle, Dialect::PostgreSQL, sql);
+    }
     oraclePostgresWindowTransfers();
     oracleReverseWindowPosition();
     {

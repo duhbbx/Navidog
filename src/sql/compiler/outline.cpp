@@ -534,6 +534,8 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
     routineNodes(out, node->children, ast, entry.arrayForSource, offset, depth + 1);
   if (entry.oracleCollectionIndex)
     out.add(node->children, "INDEX", shifted(ast.nodes.at(entry.oracleCollectionIndex).origin, offset), depth + 1);
+  if (entry.oracleAssignmentTarget)
+    out.add(node->children, "TARGET", shifted(ast.nodes.at(entry.oracleAssignmentTarget).origin, offset), depth + 1);
   if (const auto &bulk = entry.oracleForall) {
     if (bulk->collection)
       out.add(node->children, bulk->kind == OracleForallKind::Indices ? "INDICES OF" : "VALUES OF",

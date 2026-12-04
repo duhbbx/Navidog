@@ -170,7 +170,7 @@ class Completer {
   std::vector<const TableDefinition *> oracleMacroInputTables;
   bool postgresMergeReturning = false, privilegeRelation = false;
   bool expressionSlot = false;
-  bool postgresCompositeFieldSite = false;
+  bool compositeFieldSite = false;
   std::optional<SqlServerMethodOwner> sqlServerInstanceMethod;
   std::size_t unpivotInputClosings = 0;
   enum class PivotSite { None, Aggregate, Argument, For, Axis, In };
@@ -1622,6 +1622,7 @@ class Completer {
     const ModelProgram *program = nullptr;
     const ModelStatement *chosen = nullptr;
     const ModelExpression *compositeInput = nullptr;
+    bool oracleRecordMember = false;
     const auto identifierMarker = canonicalIdentifier(dialect, marker, false);
     if (usingSlot) {
       std::size_t matches = 0;
@@ -1649,13 +1650,15 @@ class Completer {
     for (const auto *p : programs)
       for (const auto &q : p->queries)
         for (const auto &e : q.expressions)
-          if (((e.kind == ExprKind::Name || e.kind == ExprKind::PostgresCompositeField) &&
+          if (((e.kind == ExprKind::Name || e.kind == ExprKind::PostgresCompositeField ||
+                e.kind == ExprKind::OracleRecordField) &&
                std::find(e.name.begin(), e.name.end(), identifierMarker) !=
                    e.name.end()) ||
               (e.kind == ExprKind::Parameter && e.value == replacementMarker)) {
             program = p;
             chosen = &q;
-            compositeInput = e.kind == ExprKind::PostgresCompositeField
+            oracleRecordMember = e.kind == ExprKind::OracleRecordField;
+            compositeInput = (oracleRecordMember || e.kind == ExprKind::PostgresCompositeField)
                 ? &q.expressions.at(e.operands.front()) : nullptr;
             expressionSlot = true;
             break;
@@ -1700,12 +1703,47 @@ class Completer {
       if (type) sqlServerInstanceMethod = sqlServerMethodOwner(type->opaqueName);
     }
     if (compositeInput) {
-      postgresCompositeFieldSite = punctuationCompletion = true;
+      compositeFieldSite = punctuationCompletion = true;
       const auto field = [&](const std::string &name) {
         stop();
-        add(name, spelling(name, quotedPrefix), "composite field", CompletionKind::Column, 152);
+        add(name, spelling(name, quotedPrefix), oracleRecordMember ? "PL/SQL record field" : "composite field",
+            CompletionKind::Column, 152);
       };
-      if (compositeInput->kind == ExprKind::Row) {
+      if (oracleRecordMember) {
+        const auto &input = *compositeInput;
+        auto shape = input.oracleSubscriptReceiver ? input.oracleSubscriptReceiver->elementRecord
+            : findProceduralRecordField(input.localRecord, input.name.begin(), input.name.end()).nested;
+        const auto at = program == ordinary ? localBegin : result.replacement.begin;
+        const bool returningDestination = std::any_of(chosen->returningInto.begin(), chosen->returningInto.end(),
+            [&](ExprId id) {
+              const auto span = chosen->expressions.at(id).origin;
+              return span.begin <= at && at < span.end;
+            });
+        const bool writable = !returningDestination || !input.localSymbol ||
+            (input.localSymbol < routine.ast.symbols.size() &&
+             routineSymbolWritable({dialect, options.language.extension}, routine.ast.symbols[input.localSymbol]));
+        const auto bulkCollection = [](const auto &collection) {
+          return collection && (collection->index.family == TypeFamily::Unknown ||
+                                collection->index.family == TypeFamily::Integer);
+        };
+        if (shape) {
+          result.truncated |= shape->columns.size() > options.maxCatalogEntries;
+          for (std::size_t i = 0; writable && i < std::min(shape->columns.size(), options.maxCatalogEntries); ++i) {
+            const auto &column = shape->columns[i];
+            if (column.hidden) continue;
+            if (returningDestination && chosen->oracleBulkReturning && !bulkCollection(column.oracleCollection)) {
+              if (!shape->nestedRecords) continue;
+              const auto record = shape->nestedRecords->find(column.name);
+              if (record == shape->nestedRecords->end() || !record->second ||
+                  !std::all_of(record->second->columns.begin(), record->second->columns.end(), [&](const auto &member) {
+                    return bulkCollection(member.oracleCollection);
+                  }))
+                continue;
+            }
+            field(column.name);
+          }
+        }
+      } else if (compositeInput->kind == ExprKind::Row) {
         const auto count = compositeInput->operands.size();
         result.truncated |= count > options.maxCatalogEntries;
         for (std::size_t i = 0; i < std::min(count, options.maxCatalogEntries); ++i)
@@ -1734,7 +1772,7 @@ class Completer {
     if (dialect == Dialect::Oracle && routineQueryContext)
       oracleCollectionIndexSite = std::any_of(chosen->expressions.begin(), chosen->expressions.end(), [&](const auto &e) {
         if (!e.oracleCollectionSubscript) return false;
-        const auto span = chosen->expressions.at(e.operands.front()).origin;
+        const auto span = chosen->expressions.at(e.operands.back()).origin;
         return span.begin <= at && at < span.end;
       });
     if (dialect==Dialect::Oracle && chosen) findOracleMacroOperand(*chosen, at);
@@ -7134,7 +7172,7 @@ class Completer {
     return true;
   }
   void grammar() {
-    if (postgresCompositeFieldSite) {
+    if (compositeFieldSite) {
       expect = Expect::FixedKeywords;
       return;
     }

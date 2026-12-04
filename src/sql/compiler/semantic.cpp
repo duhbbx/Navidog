@@ -136,7 +136,7 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
       e.type = type;
       continue;
     }
-    if (e.kind != ExprKind::Call || e.name.empty())
+    if (e.kind != ExprKind::Call || e.name.empty() || e.oracleCollectionSubscript)
       continue;
     if(e.routineResolved) continue;
     auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
@@ -152,7 +152,7 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
 }
 namespace {
 bool builtinCandidate(const ModelExpression &e,Dialect dialect) {
-  return !e.routineResolved && e.kind==ExprKind::Call &&
+  return !e.routineResolved && e.kind==ExprKind::Call && !e.oracleCollectionSubscript &&
          bool(builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount()));
 }
 bool aggregate(const ModelExpression &e,Dialect dialect) {

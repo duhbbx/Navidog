@@ -595,7 +595,8 @@ class Printer {
         name(*resolved);
         continue;
       }
-      if (e.localSymbol && e.kind != ExprKind::OracleCursorAttribute) {
+      if (e.localSymbol && e.kind != ExprKind::OracleCursorAttribute &&
+          e.kind != ExprKind::OracleRecordField && e.kind != ExprKind::OracleNestedCollectionElement) {
         if (duckDbMacroParameterCount && e.kind == ExprKind::Name &&
             e.localSymbol <= duckDbMacroParameterCount && e.name.size() == 1) {
           identifier(e.name.front());
@@ -911,6 +912,22 @@ class Printer {
         }
         break;
       }
+      case ExprKind::OracleRecordField:
+      case ExprKind::OracleNestedCollectionElement:
+        if (!oracle() || program.sourceDialect != dialect || targetExtension != SqlExtension::None ||
+            !e.localSymbol)
+          fail("collection and record access requires native Oracle PL/SQL");
+        if (e.kind == ExprKind::OracleRecordField) {
+          if (e.name.size() != 1 || e.operands.size() != 1) fail("invalid PL/SQL record field");
+          text("." + quotedIdentifier(e.name.front()));
+        } else {
+          if (!e.oracleCollectionSubscript || e.operands.size() != 2) fail("invalid PL/SQL collection index");
+          text(")");
+          child(e.operands.back());
+          text("(");
+        }
+        child(e.operands.front());
+        break;
       case ExprKind::OracleExceptionStatus:
         if (!oracle() || program.sourceDialect != dialect || targetExtension != SqlExtension::None ||
             q.context.environment == SemanticEnvironment::Sql ||

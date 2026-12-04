@@ -82,7 +82,8 @@ enum class ProceduralKind {
   OracleCollectionDeclaration,
   OracleCollectionIndex,
   OracleForall,
-  OracleForallSource
+  OracleForallSource,
+  OracleAssignmentTarget
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -373,6 +374,7 @@ struct ProceduralAstNode {
   OracleRecordTypeId oracleRecord = 0;
   OracleCollectionTypeId oracleCollection = 0;
   std::uint32_t oracleCollectionIndex = 0;
+  std::uint32_t oracleAssignmentTarget = 0;
   std::uint32_t oracleSubprogram = 0;
   std::optional<OracleProcedureInvocation> oracleProcedureInvocation;
   bool discardRows = false; // PL/pgSQL PERFORM executes a query without returning its rows.

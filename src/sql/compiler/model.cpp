@@ -3755,7 +3755,7 @@ public:
       for (const auto &p:m.outputInto->projections) bindOutput(p);
     for (auto e : m.returningInto)
       bind(m, e, {}, false, ctes, outer, pendingQueries,
-           std::make_shared<const Shape>());
+           std::make_shared<const Shape>(), 1, false, false, false, false, false, m.context.oraclePlSql);
     const Frames noPaginationOuter;
     const auto &paginationOuter = c.dialect == Dialect::SQLite || c.dialect == Dialect::Oracle
         ? noPaginationOuter : outer;
@@ -5984,20 +5984,78 @@ private:
     }
     return localBindings->find(names.locals, name, record);
   }
-  bool bindOracleCollectionSubscript(const ModelSelect &query, ModelExpression &call) {
+  bool bindOracleCollectionSubscript(const ModelSelect &query, ModelExpression &call, bool procedural) {
     if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None)
       return false;
+    if (!procedural && names.environment == SemanticEnvironment::Sql &&
+        builtinOperator(c.dialect, call.name, call.nameQuoted, call.argumentCount()))
+      return false;
     const auto *source = localBinding(call.name);
-    if (!source || !source->symbol || !source->oracleCollection) return false;
+    auto collection = source ? source->oracleCollection : nullptr;
+    if (!collection && !source && call.name.size() > 1) {
+      for (auto size = std::min<std::size_t>(2, call.name.size() - 1); size > 0; --size) {
+        const auto first = call.name.begin() + size;
+        source = localBinding(std::vector<std::string>(call.name.begin(), first), true);
+        if (!source) continue;
+        const auto field = findProceduralRecordField(source->recordDefinition, first, call.name.end());
+        if (field.column && field.column->oracleCollection) {
+          collection = field.column->oracleCollection;
+          call.localRecordMember = true;
+          call.localRecordMembers = static_cast<std::uint8_t>(call.name.size() - size);
+        }
+        break;
+      }
+    }
+    if (!source || !source->symbol || !collection) return false;
     if (call.operands.size() != 1 || query.expressions.at(call.operands.front()).kind == ExprKind::NamedArgument) {
       c.report(DiagnosticCode::InvalidQueryShape, call.origin, "a collection subscript requires one positional index");
       return true;
     }
     call.localSymbol = source->symbol;
     call.oracleCollectionSubscript = true;
-    call.routineType = std::shared_ptr<const SqlType>(source->oracleCollection, &source->oracleCollection->element);
+    call.routineType = std::shared_ptr<const SqlType>(collection, &collection->element);
+    call.oracleSubscriptReceiver = std::move(collection);
     call.type = valueCategory(*call.routineType);
     return true;
+  }
+  void bindOracleCollectionAccess(ModelSelect &query, ModelExpression &value) {
+    const auto &receiver = query.expressions.at(value.operands.front());
+    if (!receiver.localSymbol) {
+      c.report(DiagnosticCode::UnsupportedSyntax, value.origin,
+               "PL/SQL collection access requires a bound local collection");
+      return;
+    }
+    value.localSymbol = receiver.localSymbol;
+    ProceduralRecordField receiverField;
+    if (receiver.kind == ExprKind::OracleRecordField)
+      receiverField = findProceduralRecordField(receiver.localRecord, receiver.name.begin(), receiver.name.end());
+    if (value.kind == ExprKind::OracleNestedCollectionElement) {
+      auto collection = receiver.oracleSubscriptReceiver ? receiver.oracleSubscriptReceiver->elementCollection
+          : receiverField.column ? receiverField.column->oracleCollection : nullptr;
+      if (!collection) {
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin, "the indexed PL/SQL value is not a collection");
+        return;
+      }
+      value.oracleCollectionSubscript = true;
+      value.routineType = std::shared_ptr<const SqlType>(collection, &collection->element);
+      value.oracleSubscriptReceiver = std::move(collection);
+    } else {
+      value.localRecord = receiver.oracleSubscriptReceiver ? receiver.oracleSubscriptReceiver->elementRecord
+                                                            : receiverField.nested;
+      if (!value.localRecord && receiver.routineType &&
+          (receiver.routineType->family != TypeFamily::Unknown ||
+           (receiver.oracleSubscriptReceiver && receiver.oracleSubscriptReceiver->elementCollection))) {
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin, "the PL/SQL value is not a record");
+        return;
+      }
+      const auto field = findProceduralRecordField(value.localRecord, value.name.begin(), value.name.end());
+      if (field.missing) {
+        c.report(DiagnosticCode::UnknownColumn, value.origin, "field not found in PL/SQL record: " + value.name.front());
+        return;
+      }
+      if (field.column) value.routineType = field.column->sqlType;
+    }
+    if (value.routineType) value.type = valueCategory(*value.routineType);
   }
   void bindOracleExceptionStatus(const ModelSelect &query, ModelExpression &expression) {
     if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None ||
@@ -8610,7 +8668,7 @@ private:
             std::shared_ptr<const Shape> shape, std::size_t expectedColumns = 1,
             bool inputFirst = false, bool nestedAliases = false,
             bool groupInputOnly = false, bool postgresGeneration = false,
-            bool rowSourceCall = false) {
+            bool rowSourceCall = false, bool oracleReturningDestination = false) {
     if (!root)
       return;
     checkStop(c);
@@ -8623,6 +8681,7 @@ private:
     };
     std::vector<BindingWork> work{{root}};
     std::vector<ExprId> compositeWork;
+    std::vector<ExprId> oracleAccess;
     const bool postgresTypes = catalog && hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresUserTypes);
     std::size_t visits = 0;
     while (!work.empty()) {
@@ -8639,11 +8698,13 @@ private:
           (!rowSourceCall || id != root) && bindSqlServerColumnMethod(m, id, receiver->second, visible, outer, shape);
       auto &e = m.expressions[id];
       const bool collectionSubscript = e.kind == ExprKind::Call && !e.oracleListAgg &&
-          bindOracleCollectionSubscript(m, e);
+          bindOracleCollectionSubscript(m, e, proceduralIndex || oracleReturningDestination);
       if (!collectionSubscript) bindOracleExceptionStatus(m, e);
       const auto boundReceiver = e.kind == ExprKind::SqlServerTypeMethod && e.value == "column" ? 1 : 0;
-      for (auto it = e.operands.begin() + boundReceiver; it != e.operands.end(); ++it)
-        work.push_back({*it, proceduralIndex || collectionSubscript});
+      const bool nestedIndex = e.kind == ExprKind::OracleNestedCollectionElement;
+      for (std::size_t i = boundReceiver; i < e.operands.size(); ++i)
+        work.push_back({e.operands[i], proceduralIndex || collectionSubscript || (nestedIndex && i == 1)});
+      if (nestedIndex || e.kind == ExprKind::OracleRecordField) oracleAccess.push_back(id);
       if (postgresTypes && (e.kind == ExprKind::PostgresCompositeField || e.kind == ExprKind::Subscript ||
                             e.kind == ExprKind::ArrayConstructor))
         compositeWork.push_back(id);
@@ -8758,6 +8819,10 @@ private:
       if ((visits++ & 255u) == 0) checkStop(c);
       bindPostgresCompositeExpression(m, m.expressions.at(*it));
     }
+    for (auto it = oracleAccess.rbegin(); it != oracleAccess.rend(); ++it) {
+      if ((visits++ & 255u) == 0) checkStop(c);
+      bindOracleCollectionAccess(m, m.expressions.at(*it));
+    }
   }
 };
 } // namespace
@@ -8824,7 +8889,9 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       };
       for (const auto &value : query.expressions) {
         if ((++visited & 255u) == 0) checkStop(c);
-        if (value.oracleCollectionSubscript || (value.oracleCollectionMethod && !value.operands.empty()))
+        if (value.oracleSubscriptReceiver)
+          checkIndexType(value.oracleSubscriptReceiver->index, value.operands.back());
+        else if (value.oracleCollectionMethod && !value.operands.empty())
           checkIndex(value.localSymbol, value.operands.front());
         if (value.oracleAssociativeIndex)
           for (const auto choice : value.operands) {

@@ -1695,6 +1695,9 @@ class Inference {
       type = e.expandedOutputField ? projectedComposite(q, projection, e.expandedOutputField - 1, depth)
                                    : expression(query, projection.expression, depth + 1);
     }
+    else if (e.oracleSubscriptReceiver || e.kind == ExprKind::OracleRecordField) {
+      if (e.routineType) type = *e.routineType;
+    }
     else if (e.localRecordMember) {
       if (e.kind != ExprKind::Star && e.localRecord)
         for (const auto &column : e.localRecord->columns)
@@ -1751,6 +1754,9 @@ class Inference {
       type=common(columns);type.nullability=Nullability::Unknown;
     } else switch(e.kind) {
     case ExprKind::Null:type=categoryType(ValueType::Null);break;
+    case ExprKind::OracleRecordField:
+    case ExprKind::OracleNestedCollectionElement:
+      break;
     case ExprKind::OracleCursorAttribute:
     case ExprKind::OracleExceptionStatus: {
       type = categoryType(e.type);
