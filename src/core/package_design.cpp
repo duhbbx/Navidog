@@ -1281,7 +1281,7 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
     else if (p.driver == K::MariaDB)
         sql = "SHOW PACKAGE STATUS WHERE Db=" + lit(scope(p, n), p.driver);
     else if (p.driver == K::Firebird)
-        sql = "SELECT TRIM(RDB$PACKAGE_NAME),RDB$VALID_BODY_FLAG FROM "
+        sql = "SELECT TRIM(TRAILING FROM RDB$PACKAGE_NAME),RDB$VALID_BODY_FLAG FROM "
               "RDB$PACKAGES WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY "
               "RDB$PACKAGE_NAME";
     else if (p.driver == K::XuguDb)

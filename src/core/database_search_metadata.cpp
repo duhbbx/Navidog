@@ -124,7 +124,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     if(p.driver==K::MariaDB) {
         extraObjects("SELECT h.routine_schema,h.routine_name,'package',CONCAT(COALESCE(h.routine_definition,''),CHAR(10),COALESCE(b.routine_definition,'')),h.routine_comment,'' FROM information_schema.routines h LEFT JOIN information_schema.routines b ON b.routine_schema=h.routine_schema AND b.routine_name=h.routine_name AND b.routine_type='PACKAGE BODY' WHERE h.routine_schema="+lit(p.database,p.driver)+" AND h.routine_type='PACKAGE'");
     } else if(p.driver==K::Firebird) {
-        extraObjects("SELECT '',TRIM(RDB$PACKAGE_NAME),'package',COALESCE(RDB$PACKAGE_HEADER_SOURCE,'') || ASCII_CHAR(10) || COALESCE(RDB$PACKAGE_BODY_SOURCE,''),RDB$DESCRIPTION,'' FROM RDB$PACKAGES WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0");
+        extraObjects("SELECT '',TRIM(TRAILING FROM RDB$PACKAGE_NAME),'package',COALESCE(RDB$PACKAGE_HEADER_SOURCE,'') || ASCII_CHAR(10) || COALESCE(RDB$PACKAGE_BODY_SOURCE,''),RDB$DESCRIPTION,'' FROM RDB$PACKAGES WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0");
     } else if(p.driver==K::OpenTenBase) {
         extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgheadersrc,'') || chr(10) || COALESCE(p.pkgbodysrc,''),'','' FROM pg_catalog.pg_package p JOIN pg_catalog.pg_namespace n ON n.oid=p.pkgnamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
     } else if(p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase || p.driver==K::Vastbase || p.driver==K::GBase8c) {

@@ -184,6 +184,8 @@ class PackageTest : public QObject {
         if (xugu || oscar || tenbase || db2 ||
             p.driver == DatabaseKind::YashanDb)
             n.object = n.name = n.object + "_中文 包";
+        if (fb)
+            n.object = n.name = " " + n.object;
         n.database = p.database;
         n.schema = fb                             ? QString{}
                    : maria                        ? p.database
@@ -264,6 +266,13 @@ class PackageTest : public QObject {
         QVERIFY2(result.refreshError.isEmpty(),
                  qPrintable(result.refreshError));
         const auto saved = result.definition;
+        auto populatedFolder = n;
+        populatedFolder.kind = "packages";
+        populatedFolder.object.clear();
+        const auto listed = loadCatalog(*db, p, populatedFolder, cancellation());
+        QVERIFY2(listed.error.isEmpty(), qPrintable(listed.error));
+        QVERIFY(std::any_of(listed.nodes.cbegin(), listed.nodes.cend(),
+                            [&](const auto &entry) { return entry.object == n.object; }));
         if (db2) {
             QCOMPARE(saved.creationContext["db2Qualifier"].toString(),
                      db2CompileSchema);

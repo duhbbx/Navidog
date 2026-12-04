@@ -56,7 +56,7 @@ MariaDB 的 `CREATE OR REPLACE PACKAGE` 会删除已有包体。Navidog 在替�
 
 MariaDB 10.6 / 11.4 / 13.0 另验证包和包体的 `EXECUTE`、`ALTER ROUTINE` 及转授权权限：保存包体、替换包头并恢复包体后，已有授权保持不变。
 
-Firebird 修改包头使用 `ALTER PACKAGE`，修改包体使用事务中的 `RECREATE PACKAGE BODY`。如果其他连接仍使用包中函数或过程，服务器可能拒绝修改元数据。此时操作会回滚；结束相关调用并断开持有该包的连接后可以重试。
+Firebird 包目录和搜索仅去除固定宽度字段末尾的填充，保留引用名称开头的空格。Firebird 修改包头使用 `ALTER PACKAGE`，修改包体使用事务中的 `RECREATE PACKAGE BODY`。如果其他连接仍使用包中函数或过程，服务器可能拒绝修改元数据。此时操作会回滚；结束相关调用并断开持有该包的连接后可以重试。
 
 openGauss / GaussDB 的 `PACKAGE DECLARE` 和 `INSTANTIATION` 是系统目录内部格式。编辑器将其还原为可执行的包定义，不将内部标记直接提交给服务器。
 

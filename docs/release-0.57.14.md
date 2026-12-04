@@ -5,7 +5,7 @@
 - 为支持程序包的数据库补齐目录、包头与包体节点、新建、源码编辑、保存、编译、属性、删除、搜索和 DDL 导出。包头与包体各自使用独立标签、服务器定义和可恢复草稿。
 - 按 23 种数据库类型适配：Oracle、OceanBase Oracle、达梦、MariaDB、Firebird、GaussDB、openGauss、KingbaseES、瀚高、崖山、虚谷、Vastbase、SUNDB、GBase 8s、GBase 8c、OpenTenBase、UXDB、Db2、PolarDB PostgreSQL Oracle 兼容版、GoldenDB Oracle 租户、Inceptor、ArgoDB 和神通。数据库版本、兼容模式、驱动和权限决定可用操作，完整差异见[程序包功能说明](package-objects.md)。
 - 保留现有表设计和例程管理能力，源码编辑器中的编译、属性按钮遵循包的能力及本地草稿状态。包编辑器提供成员结构导航。
-- 引用包名首尾的空格在保存、包体恢复及工作区草稿中保持完整。
+- 引用包名首尾的空格在保存、包体恢复及工作区草稿中保持完整；Firebird 目录和搜索保留名称开头的空格。
 
 ## 保存与恢复保护
 
