@@ -534,8 +534,8 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
 bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
                 const std::string &normalized, const std::vector<Token> &tokens,
                 std::size_t tokenIndex) {
-  const bool firebirdTrigger = ast.firebirdModule && ast.firebirdModule->trigger;
-  if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent && !firebirdTrigger) ||
+  const bool trigger = ast.damengTrigger || (ast.firebirdModule && ast.firebirdModule->trigger);
+  if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent && !trigger) ||
       (!ast.anonymousBlock && ast.name.empty()) || !ast.origin.end)
     return false;
   const auto verb = ast.action == RoutineDefinitionAction::Alter ? "ALTER" :
@@ -547,7 +547,7 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
   const auto anonymous = ast.firebirdModule ? "EXECUTE BLOCK" :
       ast.dialect == Dialect::PostgreSQL ? "DO" : "PL/SQL block";
   auto *root = out.add(out.result.roots, ast.anonymousBlock ? anonymous : withName(std::string(verb) +
-      (ast.mysqlEvent ? " EVENT" : firebirdTrigger ? " TRIGGER" : ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
+      (ast.mysqlEvent ? " EVENT" : trigger ? " TRIGGER" : ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
   if (!root || !ast.body) return true;
   const auto &body = ast.nodes.at(ast.body);
   auto headerEnd = offset + body.origin.begin;
@@ -559,6 +559,9 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
       }
   }
   if (auto *header = out.add(root->children, "HEADER", {offset, headerEnd}, 1)) {
+    if (ast.damengTrigger && ast.damengTrigger->condition)
+      out.add(header->children, "WHEN",
+              shifted(ast.nodes.at(ast.damengTrigger->condition).origin, offset), 2);
     for (auto id : ast.parameters) {
       const auto &param = ast.symbols.at(id);
       out.add(header->children, withName("PARAM", param.name), shifted(param.origin, offset), 2);

@@ -802,6 +802,9 @@ class Completer {
         significant.push_back(t);
     const bool routineBodies = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::RoutineSqlBody);
     routineHeader = routineBodies && isRoutineStart({dialect, options.language.extension}, significant);
+    const bool damengTrigger = routineHeader && options.language.extension == SqlExtension::Dameng &&
+        (wordAt(significant, 1, "TRIGGER") || (wordAt(significant, 1, "OR") &&
+         wordAt(significant, 2, "REPLACE") && wordAt(significant, 3, "TRIGGER")));
     if (mysqlPreparedLiterals() && recoverLiteral &&
         preparedSourcePrefix(significant, significant.size())) {
       for (const auto &d : outer.diagnostics) {
@@ -952,6 +955,11 @@ class Completer {
         if (base) completeRoutineDynamicSource(tokens, t);
         return false;
       }
+      if (damengTrigger && isSymbol(t, ":") && t.range.end == cursor) {
+        result.replacement = t.range;
+        parameterPrefix = true;
+        break;
+      }
       if (ident(t) || t.kind == TokenKind::Parameter ||
           t.kind == TokenKind::Variable || (mysql(dialect) && isSymbol(t, "@"))) {
         result.replacement = t.range;
@@ -1050,7 +1058,10 @@ class Completer {
         before.push_back(t);
     if (!before.empty() && before.back().value == ".") {
       auto i = before.size() - 1;
-      while (i > 0 && ident(before[i - 1])) {
+      while (i > 0 && (ident(before[i - 1]) ||
+          (options.language.extension == SqlExtension::Dameng &&
+           before[i - 1].kind == TokenKind::Parameter && !before[i - 1].value.empty() &&
+           before[i - 1].value.front() == ':'))) {
         qualifier.insert(qualifier.begin(), canonical(before[i - 1]));
         if (i < 2 || before[i - 2].value != ".")
           break;
@@ -8061,9 +8072,19 @@ class Completer {
       expect=Expect::ScalarVariable;
       return;
     }
-    if (routineSite.firebirdTriggerRelation) {
+    if (routineSite.triggerRelation) {
       expect = Expect::Relation;
       nameSite.kind = NameCompletionKind::Relation;
+      return;
+    }
+    if (routine.ast.damengTrigger && (parameterPrefix ||
+        (!qualifier.empty() && !qualifier.front().empty() && qualifier.front().front() == ':'))) {
+      expect = parameterPrefix && routineSite.statement && !routineSite.damengTriggerCondition
+          ? Expect::VariableTarget : Expect::ScalarVariable;
+      return;
+    }
+    if (routine.ast.damengTrigger && routineSite.damengTriggerCondition) {
+      expect = Expect::Expression;
       return;
     }
     if (routineSite.cursorName) {
@@ -8845,8 +8866,12 @@ class Completer {
         if (!routineSymbolVisible(symbol, cursor)) continue;
         const bool labeled = qualifier.size() >= 2 && symbol.name == qualifier[1] &&
             routineSymbolLabel(routine.ast, symbol) == qualifier.front();
+        const bool damengRow = routine.ast.damengTrigger && symbol.kind == SymbolKind::Implicit &&
+            !symbol.name.empty() && symbol.name.front() == ':';
         const bool sameName = dialect == Dialect::MariaDB ? fold(symbol.name) == fold(qualifier.front()) :
-                                                          symbol.name == qualifier.front();
+            symbol.name == qualifier.front() || (damengRow && routineSite.damengTriggerCondition &&
+                (symbol.name == ":OLD" || symbol.name == ":NEW") &&
+                std::string_view(symbol.name).substr(1) == qualifier.front());
         const std::size_t base = labeled ? 2 : sameName ? 1 : 0;
         if (!base || (base < qualifier.size() && dialect != Dialect::Oracle && !postgresTarget)) continue;
         if ((expect == Expect::VariableTarget || expect == Expect::Statement) &&
@@ -8855,7 +8880,8 @@ class Completer {
         if (record && base < qualifier.size())
           record = findProceduralRecordField(std::move(record), qualifier.begin() + base, qualifier.end()).nested;
         if (!record) return;
-        const auto detail = (isPostgresTriggerRow(routine.ast, symbol) ? "trigger row · " : "record · ") + symbol.name;
+        const auto detail = (damengRow || isPostgresTriggerRow(routine.ast, symbol) ? "trigger row · " : "record · ") +
+            symbol.name;
         std::size_t count = 0;
         for (const auto &field : record->columns) {
           stop();
@@ -8935,6 +8961,11 @@ class Completer {
           continue;
         auto label = symbol.name;
         if (label.empty() && !positional) continue;
+        const bool damengRow = routine.ast.damengTrigger && symbol.kind == SymbolKind::Implicit &&
+            !label.empty() && label.front() == ':';
+        if (damengRow && !qualifier.empty()) continue;
+        if (damengRow && routineSite.damengTriggerCondition && !parameterPrefix) label.erase(0, 1);
+        if (routine.ast.damengTrigger && parameterPrefix && !damengRow) continue;
         if (positional) {
           const auto ordinal = ordinals[symbolId];
           if (!ordinal || !qualifier.empty()) continue;
@@ -8950,7 +8981,9 @@ class Completer {
         if ((expect == Expect::VariableTarget || expect == Expect::Statement) &&
             !routineSymbolWritable({dialect, options.language.extension}, symbol))
           continue;
-        auto text = dialect == Dialect::SQLServer
+        const bool bareRow = damengRow && routineSite.damengTriggerCondition && !parameterPrefix &&
+            (symbol.name == ":OLD" || symbol.name == ":NEW");
+        auto text = damengRow ? (bareRow ? label : symbol.name) + "." : dialect == Dialect::SQLServer
                               ? "@" + label
                               : positional ? label : spelling(label, quotedPrefix);
         if (routine.ast.firebirdModule && routineQueryContext && expect == Expect::Expression &&
@@ -8965,7 +8998,7 @@ class Completer {
                 ? positional && !symbol.name.empty() ? "routine parameter · " + symbol.name : "routine parameter"
                 : symbol.kind == SymbolKind::OutputParameter ? "result column variable"
                 : dialect == Dialect::Firebird && symbol.typeCursor ? "Firebird cursor row"
-                : isPostgresTriggerRow(routine.ast, symbol) ? "trigger row"
+                : damengRow || isPostgresTriggerRow(routine.ast, symbol) ? "trigger row"
                 : symbol.kind == SymbolKind::Implicit ? "PL/pgSQL implicit variable"
                 : symbol.kind == SymbolKind::LoopRecord ? "cursor loop record"
                 : symbol.kind == SymbolKind::LoopIndex ? "numeric FOR index"

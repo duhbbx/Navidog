@@ -611,11 +611,19 @@ class Printer {
           put(local.name);
         } else {
           if (firebird() && q.context.firebirdPsql && e.kind == ExprKind::Parameter) put(":");
-          if (!local.scope.empty()) {
-            identifier(local.scope);
-            put(".");
+          const bool damengRow = targetExtension == SqlExtension::Dameng &&
+              q.context.damengTrigger != DamengTriggerContext::None && local.name.front() == ':';
+          if (damengRow) {
+            if (!e.localRecordMember || !damengTriggerAliasToken(std::string_view(local.name).substr(1)))
+              fail("invalid Dameng trigger row field", DiagnosticCode::InvalidQueryShape);
+            put(local.name);
+          } else {
+            if (!local.scope.empty()) {
+              identifier(local.scope);
+              put(".");
+            }
+            identifier(local.name);
           }
-          identifier(local.name);
           if (e.localRecordMember) {
             const auto count = std::max<std::size_t>(1, e.localRecordMembers);
             if (count > e.name.size()) fail("invalid procedural record path", DiagnosticCode::InvalidQueryShape);

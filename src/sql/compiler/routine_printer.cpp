@@ -111,6 +111,8 @@ class RoutineEmitter {
     if (v.positional) return "$" + std::to_string(v.positional);
     if (mssql())
       return "@" + v.name;
+    if (ast().damengTrigger && !v.name.empty() && v.name.front() == ':')
+      return v.name;
     return qualifiedName && !v.scope.empty()
                ? quote(v.scope) + "." + quote(v.name)
                : quote(v.name);
@@ -286,6 +288,9 @@ class RoutineEmitter {
       fail(ast().origin, "an anonymous block requires the source dialect's procedural semantics");
     if (ast().oraclePackageBody && (!oracle() || !options.qualifiers.empty()))
       fail(ast().origin, "Oracle package bodies require the original package and schema scope");
+    if (ast().damengTrigger && (!oracle() || targetProfile().extension != SqlExtension::Dameng ||
+                               !options.qualifiers.empty()))
+      fail(ast().damengTrigger->relationOrigin, "Dameng triggers require the source row and schema semantics");
     if (const auto &macro = ast().oracleSqlMacro) {
       const auto language = options.targetLanguage.value_or(options.language);
       if (!oracle() || target != ast().dialect || !options.qualifiers.empty() ||
@@ -579,6 +584,7 @@ class RoutineEmitter {
           for (const auto &part : e.name)
             used.insert(part);
     names = options.generation;
+    if (ast().damengTrigger) names.compactExpressions = true;
     names.localNames.resize(ast().symbols.size());
     if (ast().dialect == Dialect::PostgreSQL)
       forEachPostgresParameter(ast(), [&](std::size_t ordinal, ProceduralSymbolId id) {
@@ -623,7 +629,8 @@ class RoutineEmitter {
           else if (oracle() && symbol.kind == SymbolKind::Parameter &&
                    !ast().scopes.at(symbol.scope).label.empty())
             n.scope = ast().scopes.at(symbol.scope).label;
-          else if (symbol.kind != SymbolKind::CursorParameter && !ast().anonymousBlock)
+          else if (symbol.kind != SymbolKind::CursorParameter && !ast().anonymousBlock &&
+                   !(ast().damengTrigger && !symbol.name.empty() && symbol.name.front() == ':'))
             n.scope = ast().oraclePackageBody ? ast().scopes.at(symbol.scope).label : ast().name.back();
         }
         else if (symbol.kind == SymbolKind::LoopIndex || symbol.kind == SymbolKind::LoopRecord)
@@ -1348,6 +1355,8 @@ class RoutineEmitter {
       break;
     case ProceduralKind::DynamicSqlArgument:
       fail(n.origin, "dynamic SQL argument must be emitted by its enclosing statement");
+    case ProceduralKind::DamengTriggerCondition:
+      fail(n.origin, "WHEN belongs to a Dameng trigger header");
     case ProceduralKind::ExecuteDynamic:
     case ProceduralKind::ReturnQuery:
     case ProceduralKind::SqlServerTableDeclaration:
@@ -1978,6 +1987,47 @@ class RoutineEmitter {
       line(header + ";");
     }
   }
+  void damengTrigger() {
+    const auto &trigger = *ast().damengTrigger;
+    std::string header = ast().action == RoutineDefinitionAction::CreateOrReplace
+        ? "CREATE OR REPLACE TRIGGER " : "CREATE TRIGGER ";
+    header += qualified(ast().name);
+    if (ast().damengEncryption) header += " WITH ENCRYPTION";
+    line(header);
+    header = triggerTimingName(trigger.timing);
+    for (std::size_t i = 0; i < trigger.events.size(); ++i) {
+      const auto event = trigger.events[i];
+      header += i ? " OR " : " ";
+      header += triggerEventName(event);
+      if (event == TriggerEvent::Update && !trigger.updateColumns.empty()) {
+        header += " OF ";
+        for (std::size_t field = 0; field < trigger.updateColumns.size(); ++field) {
+          if (field) header += ", ";
+          header += quote(trigger.updateColumns[field].name);
+        }
+      }
+    }
+    line(header + " ON " + qualified(trigger.relation));
+    if (trigger.oldAlias || trigger.newAlias) {
+      header = "REFERENCING";
+      const auto alias = [&](std::string_view kind, const std::optional<std::string> &name) {
+        if (!name) return;
+        if (!damengTriggerAliasToken(*name))
+          fail(trigger.relationOrigin, "invalid Dameng trigger row alias", DiagnosticCode::InvalidQueryShape);
+        header += " " + std::string(kind) + " AS " + *name;
+      };
+      alias("OLD", trigger.oldAlias);
+      alias("NEW", trigger.newAlias);
+      line(header);
+    }
+    if (trigger.eachRow) line(*trigger.eachRow ? "FOR EACH ROW" : "FOR EACH STATEMENT");
+    if (trigger.condition) line("WHEN (" + scalar(model.nodes.at(trigger.condition)) + ")");
+    line("BEGIN");
+    ++indent;
+    block(ast().body, true);
+    --indent;
+    line("END;");
+  }
 
 public:
   RoutineEmitter(const RoutineModel &m, Dialect d, ConversionOptions o)
@@ -1993,6 +2043,11 @@ public:
       }
       if (ast().mysqlEvent) {
         mysqlEvent();
+        result.sql = std::move(output);
+        return result;
+      }
+      if (ast().damengTrigger) {
+        damengTrigger();
         result.sql = std::move(output);
         return result;
       }

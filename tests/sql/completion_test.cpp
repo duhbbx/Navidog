@@ -4532,6 +4532,23 @@ int main() {
       expect(completeDm("CREATE FUNCTION stock_total WITH ENCRYPTION FOR CA"), "CALCULATE", CompletionKind::Keyword);
       expect(completeDm("CREATE PROCEDURE stock_total(p_amount IN INT) AS BEGIN p_am"),
              "P_AMOUNT", CompletionKind::Variable);
+      const std::string table = "CREATE TABLE stock (id INT, amount INT); ";
+      const std::string trigger = table + "CREATE TRIGGER stock_guard BEFORE UPDATE ON stock FOR EACH ROW ";
+      expect(completeDm(table + "CREATE TRIGGER stock_guard BEFORE UPDATE ON stoc"),
+             "STOCK", CompletionKind::Table);
+      expect(completeDm(trigger + "BEGIN :NEW.am"), "AMOUNT", CompletionKind::Column);
+      expect(completeDm(trigger + "BEGIN :NEW.amount := :OLD.am"), "AMOUNT", CompletionKind::Column);
+      expect(completeDm(trigger + "WHEN (NEW.am"), "AMOUNT", CompletionKind::Column);
+      const auto newRow = completeDm(trigger + "BEGIN :ne");
+      const auto *alias = find(newRow, ":NEW", CompletionKind::Variable);
+      check(alias && alias->insertText == ":NEW.", "Dameng trigger alias was missing or inserted as a quoted name");
+      const auto colon = completeDm(trigger + "BEGIN :");
+      expect(colon, ":NEW", CompletionKind::Variable);
+      check(colon.replacement.begin == trigger.size() + std::string_view("BEGIN ").size() &&
+                !find(colon, ":OLD", CompletionKind::Variable),
+            "Dameng trigger alias completion did not replace the colon or exclude read-only rows");
+      check(!find(completeDm(trigger + "BEGIN :OLD.am"), "AMOUNT", CompletionKind::Column),
+            "Dameng completion offered a read-only trigger write target");
     }
     for(auto dialect:{Dialect::PostgreSQL,Dialect::SQLite}) {
       auto r=complete(dialect,"SELECT COUNT(*) OVER(ROWS UNBOUNDED PRECEDING EXCLUDE |)");

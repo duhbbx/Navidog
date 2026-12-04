@@ -1178,9 +1178,12 @@ public:
       if (!out.duckDbLambdaSymbol && (out.kind == ExprKind::Name || out.kind == ExprKind::Parameter ||
           (c.dialect == Dialect::PostgreSQL && out.kind == ExprKind::Star && !out.name.empty()))) {
         const bool firebirdPsql = c.dialect == Dialect::Firebird && c.names.firebirdPsql;
+        const bool damengTriggerField = c.options.extension == SqlExtension::Dameng &&
+            m.context.damengTrigger != DamengTriggerContext::None &&
+            out.kind == ExprKind::Parameter && out.name.size() == 2;
         const bool firebirdSqlColumn = firebirdPsql && out.kind == ExprKind::Name &&
             m.context.environment == SemanticEnvironment::Sql;
-        auto spelling = out.kind == ExprKind::Parameter && !firebirdPsql
+        auto spelling = out.kind == ExprKind::Parameter && !firebirdPsql && !damengTriggerField
                             ? std::vector<std::string>{out.value}
                             : out.name;
         spelling = canonicalLocalName(std::move(spelling), c.model.sourceProfile());
@@ -1229,6 +1232,10 @@ public:
             }
           }
         }
+        if (damengTriggerField && !out.localSymbol)
+          c.report(DiagnosticCode::UnknownColumn, out.localRecord ? e.name.back().range : e.name.front().range,
+                   out.localRecord ? "field not found in trigger row: " + out.name.back()
+                                   : "unavailable trigger row: " + out.name.front());
       }
       if (c.dialect == Dialect::SQLServer && out.kind == ExprKind::Parameter && !out.localSymbol &&
           !out.value.empty() && out.value.front() == '@')

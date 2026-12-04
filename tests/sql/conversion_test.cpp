@@ -3471,9 +3471,31 @@ END;
           "CREATE PROCEDURE stock_list(p INT) AS BEGIN SELECT p FROM DUAL; END;", dm);
       require(outputRows.ok() && outputRows.targetValidated && outputRows.sql.find("SELECT") != std::string::npos,
               "Dameng procedure lost its result-producing SELECT");
+      const std::string trigger = "CREATE OR REPLACE TRIGGER stock_guard WITH ENCRYPTION "
+          "BEFORE UPDATE OF amount ON stock "
+          "REFERENCING OLD AS previous_row NEW AS proposed FOR EACH ROW WHEN (:proposed.amount < 0) "
+          "DECLARE delta INT := 1; BEGIN :proposed.amount := :previous_row.amount + delta; END;";
+      const auto compiledTrigger = compileRoutine(Dialect::Oracle, trigger, dm.language);
+      require(compiledTrigger.ok() && compiledTrigger.ast.damengTrigger &&
+                  compiledTrigger.model.syntax.damengTrigger->condition &&
+                  compiledTrigger.ast.symbols.at(compiledTrigger.ast.damengTrigger->oldRow).constant &&
+                  !compiledTrigger.ast.symbols.at(compiledTrigger.ast.damengTrigger->newRow).constant,
+              "Dameng trigger did not lower its WHEN or row bindings");
+      const auto emittedTrigger = convertSql(Dialect::Oracle, Dialect::Oracle, trigger, dm);
+      require(emittedTrigger.ok() && emittedTrigger.targetValidated &&
+                  emittedTrigger.sql.find(":PROPOSED.\"AMOUNT\"") != std::string::npos &&
+                  emittedTrigger.sql.find(":PREVIOUS_ROW.\"AMOUNT\"") != std::string::npos &&
+                  emittedTrigger.modelJson.find("\"kind\":\"trigger\"") != std::string::npos,
+              "Dameng trigger lost its row references during native SQL emission");
+      const auto formattedTrigger = formatSql(Dialect::Oracle, trigger, {}, {dm.language});
+      require(formattedTrigger.ok() && formattedTrigger.syntaxSupported &&
+                  compileRoutine(Dialect::Oracle, formattedTrigger.sql, dm.language).ok(),
+              "Dameng trigger formatting changed its syntax");
       dm.targetLanguage = LanguageOptions{};
       require(!convertSql(Dialect::Oracle, Dialect::Oracle, ddl, dm).ok(),
               "Dameng routine encryption escaped to a target without the feature");
+      require(!convertSql(Dialect::Oracle, Dialect::Oracle, trigger, dm).ok(),
+              "Dameng trigger escaped to a target with different row semantics");
     }
     {
       const auto tidb = Dialect::TiDB, ob = Dialect::OceanBase;

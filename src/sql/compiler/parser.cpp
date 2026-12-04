@@ -1306,6 +1306,15 @@ ExprId Parser::primary() {
   if (context_.dialect == Dialect::Firebird && context_.names.firebirdPsql &&
       token.kind == TokenKind::Parameter)
     fail("use a named PSQL variable in the Firebird module body");
+  if (context_.options.extension == SqlExtension::Dameng &&
+      context_.names.damengTrigger != DamengTriggerContext::None &&
+      token.kind == TokenKind::Parameter && !token.value.empty() && token.value.front() == ':') {
+    take();
+    expect(".");
+    QualifiedName rowField{{context_.ast.intern(token.value), false, token.range}, namePart(true)};
+    const auto end = rowField.back().range.end;
+    return node({ExprKind::Parameter, {token.range.begin, end}, token.value, std::move(rowField), {}});
+  }
   if (token.kind == TokenKind::Number || token.kind == TokenKind::String ||
       token.kind == TokenKind::Parameter || token.kind == TokenKind::Variable) {
     take();

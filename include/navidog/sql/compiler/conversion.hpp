@@ -72,7 +72,8 @@ enum class ProceduralKind {
   FirebirdExit,
   FirebirdParameterDefault,
   FirebirdRaise,
-  FirebirdAutonomousTransaction
+  FirebirdAutonomousTransaction,
+  DamengTriggerCondition
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -398,6 +399,22 @@ struct FirebirdPsqlModule {
   std::vector<std::uint32_t> inputDefaults;
   std::optional<FirebirdTrigger> trigger;
 };
+struct DamengTrigger {
+  struct UpdateColumn {
+    std::string name;
+    SourceRange origin;
+  };
+  std::vector<std::string> relation;
+  SourceRange relationOrigin;
+  TriggerTiming timing = TriggerTiming::Default;
+  std::vector<TriggerEvent> events;
+  std::vector<UpdateColumn> updateColumns;
+  std::optional<bool> eachRow;
+  std::optional<std::string> oldAlias, newAlias;
+  ProceduralSymbolId oldRow = 0, newRow = 0;
+  std::uint32_t condition = 0; // Procedural expression node in the header.
+  bool rowLevel() const { return eachRow.value_or(timing == TriggerTiming::InsteadOf); }
+};
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
   SqlExtension extension = SqlExtension::None;
@@ -425,6 +442,7 @@ struct RoutineAst {
   std::optional<OracleSqlMacro> oracleSqlMacro;
   std::optional<MySqlEvent> mysqlEvent;
   std::optional<FirebirdPsqlModule> firebirdModule;
+  std::optional<DamengTrigger> damengTrigger;
   std::vector<ProceduralScope> scopes; // ID 0 reserved.
   std::vector<ProceduralSymbol> symbols;
   std::vector<ProceduralCursor> cursors; // ID 0 reserved, separate from scalar names.

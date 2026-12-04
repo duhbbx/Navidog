@@ -1363,6 +1363,7 @@ public:
       }
       if (routine && (t.is("AS") || t.is("IS")) &&
           (dialect == Dialect::Oracle || dialect == Dialect::SQLServer) &&
+          !(options.language.extension == SqlExtension::Dameng && state.ddl == "TRIGGER" && blocks.empty()) &&
           top()) {
         newLine(routineBase);
         emit(i);
@@ -1529,9 +1530,10 @@ FormatResult runFormat(Dialect dialect, std::string source,
         for (const auto &member : package->declarations)
           if (member.oracleSqlMacro) markMacro(member.oracleSqlMacro->origin);
     const bool routineHeader = !depth && !result.syntaxSupported &&
-        std::any_of(tokens.begin(), tokens.end(), [dialect](const auto &token) {
+        std::any_of(tokens.begin(), tokens.end(), [dialect, &language](const auto &token) {
           return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
-                 token.is("PACKAGE") || token.is("EVENT") || (dialect == Dialect::Firebird && token.is("BLOCK"));
+                 token.is("PACKAGE") || token.is("EVENT") || (dialect == Dialect::Firebird && token.is("BLOCK")) ||
+                 (language.extension == SqlExtension::Dameng && token.is("TRIGGER"));
         });
     if (routineHeader) {
       const auto script = checkSqlScript(dialect, source, language);

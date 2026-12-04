@@ -160,6 +160,15 @@ inline bool routineSymbolWritable(DialectProfile profile, const ProceduralSymbol
 inline bool routineSymbolVisible(const ProceduralSymbol &symbol, std::size_t position) {
   return symbol.kind != SymbolKind::Variable || symbol.origin.end <= position;
 }
+inline bool damengTriggerAliasToken(std::string_view name) {
+  const auto start = [](unsigned char ch) {
+    return ch >= 128 || ch == '_' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+  };
+  if (name.empty() || !start(name.front())) return false;
+  for (const unsigned char ch : name)
+    if (!start(ch) && ch != '$' && ch != '#' && !(ch >= '0' && ch <= '9')) return false;
+  return true;
+}
 std::size_t statementEndIndex(Dialect, const std::vector<Token> &, std::size_t);
 struct FirebirdClientToken {
   SourceRange range;
@@ -221,7 +230,8 @@ struct RoutineCompletionSite {
   bool preparedSqlLiteral = false;
   bool dynamicSqlLiteral = false;
   bool declarationType = false;
-  bool firebirdTriggerRelation = false;
+  bool triggerRelation = false;
+  bool damengTriggerCondition = false;
   bool oracleRefCursorReturn = false;
   bool anchorCanBeColumn = true;
   bool anchorSuffix = false;
