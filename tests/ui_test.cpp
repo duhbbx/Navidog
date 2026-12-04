@@ -3377,7 +3377,7 @@ private slots:
         snapshot.key = metadataKey(offline, snapshot.database, snapshot.schema);
         snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch() - 2 * MetadataSnapshot::ttlMs;
         MetadataObject table;
-        table.key = table.name = "offline_marker";
+        table.key = table.name = "offline_marker_offline_marker";
         table.kind = "table";
         table.database = snapshot.database;
         table.schema = snapshot.schema;
@@ -3396,12 +3396,39 @@ private slots:
         search->setText("OFFLINE_MARKER");
         QTRY_COMPARE(results->topLevelItemCount(), 1);
         auto *item = results->topLevelItem(0);
-        for (const auto &name : QStringList{offline.name, "owned", "public", "表", "offline_marker", "字段"}) {
+        QTreeWidgetItem *matchedTable = nullptr;
+        const auto highlights = [](const QTreeWidgetItem *row) {
+            return row->data(0, Qt::UserRole + 1).toList();
+        };
+        for (const auto &name : QStringList{offline.name, "owned", "public", "表", table.name, "字段"}) {
             QCOMPARE(item->text(0), name);
+            if (name == table.name)
+                matchedTable = item;
+            else
+                QVERIFY(highlights(item).isEmpty());
             QCOMPARE(item->childCount(), 1);
             item = item->child(0);
         }
         QCOMPARE(item->text(0), QString("offline_marker_id"));
+        QVERIFY(matchedTable);
+        QCOMPARE(highlights(matchedTable), QVariantList({QPoint(0, 14), QPoint(15, 14)}));
+        QCOMPARE(highlights(item), QVariantList({QPoint(0, 14)}));
+
+        const auto hasHighlightBackground = [&](QTreeWidgetItem *row) {
+            results->scrollToItem(row);
+            const auto rect = results->visualItemRect(row);
+            if (rect.isEmpty())
+                return false;
+            const auto pixels = results->viewport()->grab(rect).toImage();
+            for (int y = 0; y < pixels.height(); ++y)
+                for (int x = 0; x < pixels.width(); ++x)
+                    if (pixels.pixelColor(x, y) == QColor("#ffe2a7"))
+                        return true;
+            return false;
+        };
+        QTRY_VERIFY(hasHighlightBackground(matchedTable));
+        QTRY_VERIFY(hasHighlightBackground(item));
+        QVERIFY(!hasHighlightBackground(item->parent()));
         QVERIFY(!service->isConnected(offline.id));
         QCOMPARE(catalog.count(), 0);
         { MetadataStore cache(path); cache.invalidate(offline.id); }
@@ -5256,6 +5283,10 @@ private slots:
         QCOMPARE(suffix(root->parent()), QString("1"));
         QVERIFY(loadApplicationSettings(storePath).objectNavigation.showCounts);
         QVERIFY(!loadApplicationSettings(storePath).objectNavigation.showComments);
+        QVERIFY(loadApplicationSettings(storePath).objectNavigation.prefetchCounts);
+        ObjectNavigationSettings manualCounts;
+        manualCounts.prefetchCounts = false;
+        navigation->setObjectNavigationSettings(manualCounts);
 
         root->parent()->setExpanded(true);
         root->setExpanded(true);
@@ -5302,9 +5333,10 @@ private slots:
             auto *system = dialog->findChild<QAbstractButton *>("settingsNavigationShowSystemObjects");
             auto *fields = dialog->findChild<QAbstractButton *>("settingsNavigationShowColumns");
             auto *counts = dialog->findChild<QAbstractButton *>("settingsNavigationShowCounts");
+            auto *prefetch = dialog->findChild<QAbstractButton *>("settingsNavigationPrefetchCounts");
             auto *comments = dialog->findChild<QAbstractButton *>("settingsNavigationShowComments");
             auto *buttons = dialog->findChild<QDialogButtonBox *>();
-            if (!categories || !system || !fields || !counts || !comments || !buttons) {
+            if (!categories || !system || !fields || !counts || !prefetch || !comments || !buttons) {
                 dialog->reject();
                 return;
             }
@@ -5315,7 +5347,8 @@ private slots:
             }
             categories->setCurrentItem(items.first());
             categoryVisible = system->isVisible() && fields->isVisible() &&
-                              counts->isVisible() && comments->isVisible();
+                              counts->isVisible() && prefetch->isVisible() && comments->isVisible();
+            prefetch->setChecked(false);
             system->setChecked(false);
             fields->setChecked(false);
             counts->setChecked(false);
@@ -5330,6 +5363,7 @@ private slots:
         QVERIFY(builtin->isHidden());
         const auto saved = loadApplicationSettings(storePath).objectNavigation;
         QVERIFY(!saved.showCounts && !saved.showColumns && !saved.showSystemObjects && saved.showComments);
+        QVERIFY(!saved.prefetchCounts);
 
         navigation->setObjectNavigationSettings({});
         QVERIFY(!columns->isHidden() && !builtin->isHidden());
@@ -5381,6 +5415,74 @@ private slots:
             QVERIFY(containsColor(QColor("#296b98")));
             QVERIFY(containsColor(QColor("#65717e")));
         }
+    }
+
+    void navigationPrefetchesCountsWhileChildFoldersRemainCollapsed() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        MainWindow window(directory.path());
+        window.show();
+        auto *navigation = window.findChild<NavigationPane *>();
+        auto *service = window.findChild<QueryService *>();
+        QVERIFY(navigation && service);
+        auto *connection = navigation->connectionItem("harbor-demo");
+        QVERIFY(connection);
+        const auto countText = [](const QTreeWidgetItem *item) {
+            return item->data(0, Qt::AccessibleDescriptionRole).toString();
+        };
+        const auto childByKind = [](QTreeWidgetItem *parent, const QString &kind) -> QTreeWidgetItem * {
+            for (int i = 0; i < parent->childCount(); ++i) {
+                auto *child = parent->child(i);
+                if (child->data(0, Qt::UserRole + 2).value<CatalogNode>().kind == kind)
+                    return child;
+            }
+            return nullptr;
+        };
+
+        connection->setExpanded(true);
+        QTRY_COMPARE(connection->childCount(), 1);
+        auto *database = connection->child(0);
+        database->setExpanded(true);
+        QTRY_VERIFY(childByKind(database, "tables"));
+        auto *tables = childByKind(database, "tables");
+        QTRY_COMPARE(countText(tables), QString("2"));
+        QVERIFY(!tables->isExpanded());
+        QCOMPARE(tables->childCount(), 0);
+        const auto sessionCount = service->sessionCount();
+
+        tables->setExpanded(true);
+        QTRY_COMPARE(tables->childCount(), 2);
+        auto *customers = navigation->findCatalogItem("harbor-demo", [](const auto &node) {
+            return node.kind == "table" && node.name == "customers";
+        });
+        QVERIFY(customers);
+        customers->setExpanded(true);
+        QTRY_VERIFY(childByKind(customers, "columns"));
+        auto *columns = childByKind(customers, "columns");
+        auto *foreignKeys = childByKind(customers, "foreignKeys");
+        QVERIFY(foreignKeys);
+        QTRY_COMPARE(countText(columns), QString("4"));
+        QTRY_COMPARE(countText(foreignKeys), QString("0"));
+        QVERIFY(!columns->isExpanded());
+        QCOMPARE(columns->childCount(), 0);
+        QCOMPARE(service->sessionCount(), sessionCount);
+
+        ObjectNavigationSettings settings;
+        settings.prefetchCounts = false;
+        navigation->setObjectNavigationSettings(settings);
+        QVERIFY(countText(columns).isEmpty());
+        QVERIFY(countText(foreignKeys).isEmpty());
+        QCOMPARE(countText(tables), QString("2"));
+        customers->setExpanded(false);
+        customers->setExpanded(true);
+        QVERIFY(countText(columns).isEmpty());
+
+        navigation->setObjectNavigationSettings({});
+        QTRY_COMPARE(countText(columns), QString("4"));
+        columns->setExpanded(true);
+        QTRY_COMPARE(columns->childCount(), 4);
+        QCOMPARE(countText(columns), QString("4"));
     }
 
     void exportPreferencesApplyToOpenQueryAndFileFormat() {

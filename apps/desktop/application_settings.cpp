@@ -84,6 +84,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     navigation.showColumns = flag("navigationShowColumns", navigation.showColumns);
     navigation.showCounts = flag("navigationShowCounts", navigation.showCounts);
     navigation.showComments = flag("navigationShowComments", navigation.showComments);
+    navigation.prefetchCounts = flag("navigationPrefetchCounts", navigation.prefetchCounts);
     s.restoreWorkspace = flag("restoreWorkspace", true);
     s.automaticUpdateCheck = flag("automaticUpdateCheck", true);
     s.editorWordWrap = flag("editorWordWrap", false);
@@ -214,6 +215,7 @@ void saveApplicationSettings(const QString &path,
                      {"navigationShowColumns", s.objectNavigation.showColumns},
                      {"navigationShowCounts", s.objectNavigation.showCounts},
                      {"navigationShowComments", s.objectNavigation.showComments},
+                     {"navigationPrefetchCounts", s.objectNavigation.prefetchCounts},
                      {"sshDefaults", navidog::sshSessionOptionsJson(s.sshDefaults)},
                      {"sshCursorStyle", int(s.sshCursorStyle)},
                      {"sshCursorBlink", s.sshCursorBlink},

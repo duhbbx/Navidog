@@ -142,7 +142,14 @@ class NavigationPane final : public QWidget {
     SaveTableSettings saveTableSettings_;
     QSet<QString> openedDatabases_, openedSsh_;
     QString catalogRequest_, refreshRequest_;
-    QList<QPersistentModelIndex> pendingLoads_, refreshItems_;
+    QList<QPersistentModelIndex> pendingLoads_, refreshItems_, countParents_;
+    struct CountPrefetch {
+        QPersistentModelIndex parent;
+        QVector<QPersistentModelIndex> folders;
+        QString request;
+        navidog::Cancellation stop;
+    };
+    std::optional<CountPrefetch> countPrefetch_;
     struct FolderNavigation {
         QPersistentModelIndex parent;
         QString kind;
@@ -190,6 +197,11 @@ class NavigationPane final : public QWidget {
     void scheduleCachedSearch();
     void searchCachedObjects();
     void refreshNextItem();
+    bool prefetchCountsEnabled() const;
+    void queueCountPrefetch(QTreeWidgetItem *);
+    void prefetchNextCounts();
+    void applyPrefetchedCounts(const QString &, const QVector<navidog::CatalogChildCount> &);
+    void invalidatePrefetchedCounts(const QString &profileId = {});
     void applyCatalogResult(const QString &request, const navidog::CatalogResult &);
     bool openNavigationFolder(QTreeWidgetItem *parent, const QString &kind);
     QTreeWidgetItem *addCatalogItem(QTreeWidgetItem *, const QString &,

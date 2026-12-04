@@ -18,6 +18,7 @@ struct ObjectNavigationSettings {
   bool showColumns = true;
   bool showCounts = true;
   bool showComments = false;
+  bool prefetchCounts = true;
 };
 
 struct ApplicationSettings {

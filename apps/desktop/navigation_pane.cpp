@@ -2,6 +2,7 @@
 #include "components.hpp"
 #include "hover_details.hpp"
 #include "database_job.hpp"
+#include "search_highlights.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/operation_timing.hpp"
@@ -45,8 +46,36 @@ enum ItemRole {
     DatabaseArtworkRole,
     CatalogTruncatedRole,
     NavigationCountRole,
-    NavigationCommentRole
+    NavigationCommentRole,
+    PrefetchedCountRole
 };
+
+bool expandedCatalogPath(const QTreeWidgetItem *item) {
+    for (auto *parent = item; parent; parent = parent->parent())
+        if (!parent->isExpanded() || parent->isHidden())
+            return false;
+    return item != nullptr;
+}
+
+bool isCountableCatalogFolder(const QString &kind) {
+    static const QSet<QString> folders{
+        "tables", "views", "materializedViews", "functions", "procedures", "columns",
+        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "sequences",
+        "tdStables", "tdChildren", "iotdbDevices", "iotdbMeasurements", "hivePartitions",
+        "timescaleHypertables", "timescaleAggregates", "streamTables", "streamViews",
+        "streamSources", "streamSinks", "neoLabels", "neoTypes", "nebulaTags", "nebulaEdges",
+        "rabbitVhosts", "rabbitQueues", "rabbitExchanges", "kafkaTopics", "kafkaGroups",
+        "rocketTopics", "rocketGroups"
+    };
+    return folders.contains(kind);
+}
+
+QString catalogCountText(int count, bool truncated) {
+    auto text = QString::number(count);
+    if (truncated)
+        text += '+';
+    return text;
+}
 
 void setNavigationAnnotations(QTreeWidgetItem *item, const QString &count, const QString &comment) {
     if (item->data(0, NavigationCountRole).toString() != count)
@@ -398,6 +427,9 @@ class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegat
 
     void paintItemContents(QPainter *painter, const QStyle &style,
                            const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        if (navidog::ui::paintSearchHighlights(painter, style, option,
+                index.data(navidog::ui::searchHighlightRole).toList()))
+            return;
         const auto count = index.data(NavigationCountRole).toString();
         const auto comment = index.data(NavigationCommentRole).toString();
         if (count.isEmpty() && comment.isEmpty()) {
@@ -646,6 +678,10 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
                     !result.fromDisk && !result.superseded)
                     scheduleCachedSearch();
             });
+    connect(&service_, &navidog::QueryService::catalogCountsCompleted, this,
+            &NavigationPane::applyPrefetchedCounts);
+    connect(&service_, &navidog::QueryService::metadataInvalidated, this,
+            [this](const QString &profile, const QString &) { invalidatePrefetchedCounts(profile); });
     connect(&service_, &navidog::QueryService::catalogCompleted, this,
             [this](const QString &request, const navidog::CatalogResult &result) {
                 if (request == catalogRequest_ && !catalogRequest_.isEmpty())
@@ -706,6 +742,8 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
                 const auto index = tree_->indexFromItem(item);
                 if (pendingFolder_ && pendingFolder_->parent == index)
                     cancelFolderNavigation();
+                if (countPrefetch_ && !expandedCatalogPath(itemFor(countPrefetch_->parent)))
+                    countPrefetch_->stop->store(true);
                 if (cachedLocation_) {
                     for (auto *waiting = itemFor(cachedLocation_->waiting); waiting; waiting = waiting->parent())
                         if (waiting == item) {
@@ -1322,6 +1360,9 @@ void NavigationPane::refreshFolder(const QString &id,
 
 void NavigationPane::rebuild() {
     cachedLocation_.reset();
+    countParents_.clear();
+    if (countPrefetch_)
+        countPrefetch_->stop->store(true);
     const QSignalBlocker blocker(tree_);
     auto *selected = tree_->currentItem();
     const auto selectedId =
@@ -1390,6 +1431,8 @@ void NavigationPane::clearConnectionCatalog(QTreeWidgetItem *item) {
     const auto id = item->data(0, ProfileRole).toString();
     if (cachedLocation_ && cachedLocation_->profileId == id)
         cachedLocation_.reset();
+    if (countPrefetch_ && countPrefetch_->parent.data(ProfileRole).toString() == id)
+        countPrefetch_->stop->store(true);
     const QSignalBlocker blocker(tree_);
     item->setExpanded(false);
     qDeleteAll(item->takeChildren());
@@ -1710,9 +1753,12 @@ void NavigationPane::queueRefresh(const QString &profileId) {
 
 void NavigationPane::requestLoad(QTreeWidgetItem *item) {
     if (!item || !item->data(0, CatalogRole).isValid() ||
-        !item->data(0, CatalogRole).value<navidog::CatalogNode>().expandable ||
-        item->data(0, LoadedRole).toBool())
+        !item->data(0, CatalogRole).value<navidog::CatalogNode>().expandable)
         return;
+    if (item->data(0, LoadedRole).toBool()) {
+        queueCountPrefetch(item);
+        return;
+    }
     const QPersistentModelIndex index(tree_->indexFromItem(item));
     if (!pendingLoads_.contains(index))
         pendingLoads_ << index;
@@ -1723,7 +1769,8 @@ void NavigationPane::scheduleRefresh() {
     if (refreshScheduled_ || menuOpen_ || dialogOpen_ ||
         service_.operationBusy() || service_.catalogBusy() ||
         !refreshRequest_.isEmpty() ||
-        (pendingLoads_.isEmpty() && refreshItems_.isEmpty()))
+        (pendingLoads_.isEmpty() && refreshItems_.isEmpty() &&
+         (countPrefetch_ || countParents_.isEmpty())))
         return;
     refreshScheduled_ = true;
     QTimer::singleShot(pendingLoads_.isEmpty() ? 50 : 0, this, [this] {
@@ -1782,6 +1829,113 @@ void NavigationPane::refreshNextItem() {
         refreshItems_.prepend(index);
         return;
     }
+    prefetchNextCounts();
+}
+
+bool NavigationPane::prefetchCountsEnabled() const {
+    return objectNavigation_.showCounts && objectNavigation_.prefetchCounts;
+}
+
+void NavigationPane::queueCountPrefetch(QTreeWidgetItem *parent) {
+    if (!prefetchCountsEnabled() || !expandedCatalogPath(parent) ||
+        !parent->data(0, LoadedRole).toBool())
+        return;
+    const auto index = indexFor(parent);
+    if (countParents_.contains(index) ||
+        (countPrefetch_ && countPrefetch_->parent == index && !countPrefetch_->stop->load()))
+        return;
+    for (int i = 0; i < parent->childCount(); ++i) {
+        const auto *child = parent->child(i);
+        if (!child->isHidden() && !child->isExpanded() && !child->data(0, LoadedRole).toBool() &&
+            isCountableCatalogFolder(child->data(0, CatalogRole).value<navidog::CatalogNode>().kind)) {
+            countParents_ << index;
+            scheduleRefresh();
+            return;
+        }
+    }
+}
+
+void NavigationPane::prefetchNextCounts() {
+    if (!prefetchCountsEnabled() || countPrefetch_)
+        return;
+    while (!countParents_.isEmpty()) {
+        const auto parentIndex = countParents_.takeFirst();
+        auto *parent = itemFor(parentIndex);
+        if (!expandedCatalogPath(parent) || !parent->data(0, LoadedRole).toBool())
+            continue;
+        const auto id = parentIndex.data(ProfileRole).toString();
+        const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+            [&](const auto &value) { return value.id == id; });
+        if (profile == profiles_.cend())
+            continue;
+
+        QVector<QPersistentModelIndex> targets;
+        QVector<navidog::CatalogNode> folders;
+        for (int i = 0; i < parent->childCount(); ++i) {
+            auto *child = parent->child(i);
+            const auto node = child->data(0, CatalogRole).value<navidog::CatalogNode>();
+            if (child->isHidden() || child->isExpanded() || child->data(0, LoadedRole).toBool() ||
+                !isCountableCatalogFolder(node.kind))
+                continue;
+            folders << node;
+            targets << indexFor(child);
+        }
+        if (targets.isEmpty())
+            continue;
+        auto request = QUuid::createUuid().toString();
+        auto stop = navidog::cancellation();
+        if (service_.catalogCounts(*profile, folders, objectNavigation_.showSystemObjects, request, stop)) {
+            countPrefetch_ = CountPrefetch{parentIndex, std::move(targets), std::move(request), std::move(stop)};
+            return;
+        }
+    }
+}
+
+void NavigationPane::applyPrefetchedCounts(const QString &request,
+                                           const QVector<navidog::CatalogChildCount> &counts) {
+    if (!countPrefetch_ || countPrefetch_->request != request)
+        return;
+    const auto completed = std::move(*countPrefetch_);
+    countPrefetch_.reset();
+    const auto next = qScopeGuard([this] { scheduleRefresh(); });
+    auto *parent = itemFor(completed.parent);
+    if (!prefetchCountsEnabled() || !expandedCatalogPath(parent))
+        return;
+    if (completed.stop->load()) {
+        queueCountPrefetch(parent);
+        return;
+    }
+
+    bool changed = false;
+    for (int i = 0; i < counts.size() && i < completed.folders.size(); ++i) {
+        auto *folder = itemFor(completed.folders.at(i));
+        const auto &count = counts.at(i);
+        if (count.count < 0 || !folder || folder->parent() != parent ||
+            folder->data(0, LoadedRole).toBool())
+            continue;
+        folder->setData(0, PrefetchedCountRole, catalogCountText(count.count, count.truncated));
+        changed = true;
+    }
+    if (changed)
+        updateTreePresentation();
+}
+
+void NavigationPane::invalidatePrefetchedCounts(const QString &profileId) {
+    if (countPrefetch_ && (profileId.isEmpty() ||
+        countPrefetch_->parent.data(ProfileRole).toString() == profileId))
+        countPrefetch_->stop->store(true);
+    bool changed = false;
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
+        auto *item = *it;
+        if ((!profileId.isEmpty() && item->data(0, ProfileRole).toString() != profileId) ||
+            !item->data(0, PrefetchedCountRole).isValid())
+            continue;
+        item->setData(0, PrefetchedCountRole, QVariant{});
+        queueCountPrefetch(item->parent());
+        changed = true;
+    }
+    if (changed)
+        updateTreePresentation();
 }
 QTreeWidgetItem *
 NavigationPane::catalogItem(const QString &id,
@@ -1987,6 +2141,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
         if (item->data(0, RequestRole).toString() != request)
             continue;
         const bool locating = cachedLocation_ && cachedLocation_->waiting == tree_->indexFromItem(item);
+        item->setData(0, PrefetchedCountRole, QVariant{});
         QString requestedFolder;
         if (pendingFolder_ &&
             pendingFolder_->parent == tree_->indexFromItem(item)) {
@@ -2048,6 +2203,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
             emit statusChanged(
                 QString("已加载 %1 个对象").arg(result.nodes.size()));
         updateTreePresentation();
+        queueCountPrefetch(item);
         emit catalogLoaded(profileId, loadedNode, result);
         if (locating && cachedLocation_)
             advanceCachedLocation();
@@ -2110,8 +2266,17 @@ bool NavigationPane::openNavigationFolder(QTreeWidgetItem *parent,
 void NavigationPane::setObjectNavigationSettings(const ObjectNavigationSettings &settings) {
     const auto visibilityChanged = settings.showSystemObjects != objectNavigation_.showSystemObjects ||
                                    settings.showColumns != objectNavigation_.showColumns;
+    const bool recount = visibilityChanged || settings.showCounts != objectNavigation_.showCounts ||
+                         settings.prefetchCounts != objectNavigation_.prefetchCounts;
     objectNavigation_ = settings;
+    if (recount) {
+        countParents_.clear();
+        invalidatePrefetchedCounts();
+    }
     updateTreePresentation();
+    if (recount && prefetchCountsEnabled())
+        for (QTreeWidgetItemIterator it(tree_); *it; ++it)
+            queueCountPrefetch(*it);
     if (!visibilityChanged)
         return;
     auto *current = tree_->currentItem();
@@ -2179,11 +2344,10 @@ void NavigationPane::updateTreePresentation() {
                 if (keys > 0)
                     countText = QString::number(keys);
             }
-            if (countChildren) {
-                countText = QString::number(count);
-                if (item->data(0, CatalogTruncatedRole).toBool())
-                    countText += '+';
-            }
+            if (countChildren)
+                countText = catalogCountText(count, item->data(0, CatalogTruncatedRole).toBool());
+            else if (prefetchCountsEnabled() && !item->data(0, LoadedRole).toBool())
+                countText = item->data(0, PrefetchedCountRole).toString();
             QString comment;
             if (objectNavigation_.showComments && data.isValid()) {
                 comment = node.comment.simplified();
@@ -2441,7 +2605,7 @@ void NavigationPane::searchCachedObjects() {
                 break;
         }
         return result;
-    }, [this, revision](std::optional<Matches> result, const QString &) {
+    }, [this, revision, term](std::optional<Matches> result, const QString &) {
         cachedSearchRunning_ = false;
         if (revision != cachedSearchRevision_) {
             if (!cachedSearchDelay_.isActive())
@@ -2512,6 +2676,15 @@ void NavigationPane::searchCachedObjects() {
                     cursor->setExpanded(true);
                     cursor = child;
                 }
+                const auto name = cursor->text(0);
+                QVariantList highlights;
+                auto offset = name.indexOf(term, 0, Qt::CaseInsensitive);
+                while (offset >= 0) {
+                    highlights << QPoint(int(offset), int(term.size()));
+                    offset = name.indexOf(term, offset + term.size(), Qt::CaseInsensitive);
+                }
+                if (!highlights.isEmpty())
+                    cursor->setData(0, navidog::ui::searchHighlightRole, highlights);
                 auto font = cursor->font(0);
                 font.setBold(true);
                 cursor->setFont(0, font);

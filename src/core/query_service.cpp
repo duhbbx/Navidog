@@ -456,6 +456,7 @@ void QueryService::publishSessions(){
 }
 QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new QueryWorker), metadataWorker_(new QObject), metadataDiskWorker_(new QObject) {
     qRegisterMetaType<MetadataResult>();qRegisterMetaType<MetadataSnapshotPtr>();
+    qRegisterMetaType<QVector<CatalogChildCount>>();
     qRegisterMetaType<MysqlEventResult>();
     qRegisterMetaType<ScheduledJobResult>();
     qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();
@@ -575,17 +576,26 @@ void QueryService::removeMetadata(const QString& id) {
     invalidateMetadata(id);if(metadataPath_.isEmpty())return;const auto path=metadataPath_;
     QMetaObject::invokeMethod(metadataWorker_,[path,id]{try{MetadataStore(path).removeProfile(id);}catch(...){}},Qt::QueuedConnection);
 }
+namespace {
+ConnectionProfile catalogProfile(ConnectionProfile profile, const CatalogNode &node) {
+    if (!node.database.isEmpty() && !isFileDatabase(profile.driver) && !usesSchemaAtConnection(profile.driver))
+        profile.database = node.database;
+    if (isRedisFamily(profile.driver)) {
+        profile.advanced.initialSql.clear();
+        if (node.kind == "connection") profile.database = "0";
+    }
+    return profile;
+}
+}
 bool QueryService::catalog(const ConnectionProfile& original, const CatalogNode& node, QString requestId,bool isolated) {
     if(busy_)return false;
+    if (catalogCountCancellation_)
+        catalogCountCancellation_->store(true);
     busy_ = true;catalogBusy_=true; cancellation_ = cancellation(); auto token = cancellation_;
     QMetaObject::invokeMethod(worker_, [this, original, node, requestId, token,isolated] {
         const OperationTimer timing(node.kind == "connection" ? TimedOperation::OpenConnection : TimedOperation::LoadCatalog);
-        CatalogResult result; auto profile = original;
-        if (!node.database.isEmpty() && !isFileDatabase(profile.driver) && !usesSchemaAtConnection(profile.driver)) profile.database = node.database;
-        if (isRedisFamily(profile.driver)) {
-            profile.advanced.initialSql.clear();
-            if (node.kind == "connection") profile.database = "0";
-        }
+        CatalogResult result;
+        const auto profile = catalogProfile(original, node);
         try {
             if (token->load()) result.cancelled = true;
             else {
@@ -603,6 +613,28 @@ bool QueryService::catalog(const ConnectionProfile& original, const CatalogNode&
     }, Qt::QueuedConnection);
     return true;
 }
+bool QueryService::catalogCounts(const ConnectionProfile &original, const QVector<CatalogNode> &folders,
+                                 bool showSystemObjects, QString requestId, const Cancellation &token) {
+    if (busy_ || catalogCountCancellation_ || folders.isEmpty() || !isConnected(original.id))
+        return false;
+    catalogCountCancellation_ = token;
+    auto profile = catalogProfile(original, folders.first());
+    QMetaObject::invokeMethod(worker_, [this, profile = std::move(profile), folders,
+                                     showSystemObjects, requestId = std::move(requestId), token] {
+        QVector<CatalogChildCount> counts;
+        const auto key = profile.id + QChar(0x1f) + profile.database;
+        const auto session = worker_->sessions.find(key);
+        // Prefetch uses the catalog session that already opened the parent.
+        if (!token->load() && session != worker_->sessions.end() && session->second.db)
+            counts = countCatalogChildren(*session->second.db, profile, folders, showSystemObjects, token);
+        QMetaObject::invokeMethod(this, [this, requestId, counts = std::move(counts)] {
+            catalogCountCancellation_.reset();
+            emit catalogCountsCompleted(requestId, counts);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
 void QueryService::disconnectProfile(const QString& id) {
     invalidateDataReaders(id, {}, true);
     if(metadataRefreshing_ && metadataProfileId_==id && metadataCancellation_)metadataCancellation_->store(true);
@@ -936,7 +968,10 @@ bool QueryService::dropNamespace(const ConnectionProfile& p,NamespaceKind kind,c
     },Qt::QueuedConnection);
     return true;
 }
-void QueryService::cancel() {for (const auto &read : std::as_const(dataReads_)) read.token->store(true);if(cancellation_)cancellation_->store(true);for(auto& entry:queryLanes_)if(entry.second->token)entry.second->token->store(true);}
+void QueryService::cancel() {
+    if (catalogCountCancellation_)
+        catalogCountCancellation_->store(true);
+    for (const auto &read : std::as_const(dataReads_)) read.token->store(true);if(cancellation_)cancellation_->store(true);for(auto& entry:queryLanes_)if(entry.second->token)entry.second->token->store(true);}
 }
 
 void navidog::QueryService::cancelCatalog(){if(catalogBusy_ && cancellation_)cancellation_->store(true);}
