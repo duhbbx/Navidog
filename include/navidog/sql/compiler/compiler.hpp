@@ -3503,9 +3503,16 @@ ProceduralRecordField findProceduralRecordField(std::shared_ptr<const TableDefin
     std::vector<std::string>::const_iterator, std::vector<std::string>::const_iterator,
     bool caseInsensitive = false);
 ValueType typeCategory(const std::vector<std::string> &,Dialect);
+enum class OracleCollectionKind : std::uint8_t { NestedTable, AssociativeArray, Varray };
+enum class OracleCollectionMethod : std::uint8_t { Count, Delete, Exists, Extend, First, Last, Limit, Next, Prior, Trim };
+struct OracleCollectionProcedure {
+  OracleCollectionMethod method;
+  std::uint32_t receiver;
+};
 struct OracleCollectionBinding {
   SqlType index, element;
   std::shared_ptr<const TableDefinition> elementRecord;
+  OracleCollectionKind kind = OracleCollectionKind::NestedTable;
 };
 struct ExternalSymbol {
   std::vector<std::string> name;
@@ -3765,6 +3772,7 @@ struct ModelExpression {
   bool localRecordMember = false;
   std::uint32_t oracleRecordConstructor = 0;
   bool oracleCollectionSubscript = false;
+  std::optional<OracleCollectionMethod> oracleCollectionMethod;
   bool oracleRecordOthers = false;
   std::uint8_t localRecordMembers = 0; // Trailing name components owned by the record, excluding its qualifier.
   std::shared_ptr<const TableDefinition> localRecord = {}; // Bound record shape for a field or .* expression.
@@ -4017,6 +4025,7 @@ struct ModelStatement {
   std::optional<ModelPrepared> prepared;
   std::optional<RoleControl> role;
   std::vector<std::string> routine;
+  std::optional<OracleCollectionProcedure> oracleCollectionProcedure;
   std::optional<SqlServerExecute> sqlServerExecute;
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;

@@ -8,6 +8,7 @@
 #include "mysql_variables.hpp"
 #include "db2_registers.hpp"
 #include "db2_merge.hpp"
+#include "oracle_collection.hpp"
 #include "firebird_context.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -650,7 +651,16 @@ class Printer {
             }
           }
         }
-        if (e.oracleCollectionSubscript) {
+        if (e.oracleCollectionMethod) {
+          const auto &method = nativeOracleCollectionMethod(*e.oracleCollectionMethod, false);
+          put(".");
+          put(method.name);
+          if (e.kind == ExprKind::Call) {
+            put("(");
+            text(")");
+            operands(e);
+          }
+        } else if (e.oracleCollectionSubscript) {
           put("(");
           text(")");
           child(e.operands.front());
@@ -4699,6 +4709,13 @@ class Printer {
       }
     });
   }
+  const OracleCollectionMethodSpec &nativeOracleCollectionMethod(OracleCollectionMethod method, bool procedure) {
+    const auto *spec = oracleCollectionMethodSpec(method);
+    if (!oracle() || program.sourceDialect != Dialect::Oracle || targetExtension != SqlExtension::None ||
+        program.sourceExtension != SqlExtension::None || !spec || spec->procedure() != procedure)
+      fail("collection methods require native Oracle PL/SQL");
+    return *spec;
+  }
   void merge(const ModelStatement &q) {
     if ((db2() || program.sourceDialect == Dialect::Db2) && dialect != program.sourceDialect)
       fail("Db2 MERGE requires native row matching and update semantics");
@@ -6639,6 +6656,25 @@ public:
       merge(q);
       break;
     case StatementKind::Call:
+      if (const auto &call = q.oracleCollectionProcedure) {
+        const auto &method = nativeOracleCollectionMethod(call->method, true);
+        if (!call->receiver || call->receiver >= options.localNames.size() ||
+            options.localNames[call->receiver].name.empty())
+          fail("unbound collection receiver in target backend", DiagnosticCode::InvalidQueryShape);
+        const auto &receiver = options.localNames[call->receiver];
+        put("CALL ");
+        if (!receiver.scope.empty()) {
+          identifier(receiver.scope);
+          put(".");
+        }
+        identifier(receiver.name);
+        put(".");
+        put(method.name);
+        put("(");
+        separated(q.arguments, [&](auto argument) { expr(q, argument); });
+        put(")");
+        break;
+      }
       if (program.sourceDialect == Dialect::Firebird || firebird()) {
         if (!firebird() || program.sourceDialect != Dialect::Firebird)
           fail("Firebird EXECUTE PROCEDURE requires a matching output parameter policy");

@@ -3760,7 +3760,7 @@ public:
       if (!duplicate && !execute.spExecuteSql && !m.routine.empty() && m.routine.size() <= 3 &&
           std::none_of(m.routine.begin(), m.routine.end(), [](const auto &part) { return part.empty(); }))
         validateRoutine(m.routine, m.arguments.size(), true, s.range, nullptr, names, true);
-    } else if (!m.routine.empty()) {
+    } else if (!m.routine.empty() && !bindOracleCollectionProcedure(m)) {
       validateRoutine(m.routine, m.arguments.size(), true, s.range, nullptr, namedActuals(m, m.arguments));
     }
     if (m.ddl) {
@@ -5932,6 +5932,93 @@ private:
     call.oracleCollectionSubscript = true;
     call.routineType = std::shared_ptr<const SqlType>(source->oracleCollection, &source->oracleCollection->element);
     call.type = valueCategory(*call.routineType);
+    return true;
+  }
+  const ExternalSymbol *oracleCollectionReceiver(const std::vector<std::string> &name,
+                                                  std::vector<std::string> &receiver) {
+    if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None ||
+        name.size() < 2 || name.size() > 3 ||
+        (!names.localScope && names.locals.empty())) return nullptr;
+    receiver.assign(name.begin(), std::prev(name.end()));
+    const auto *local = localBinding(receiver);
+    return local && local->symbol && local->oracleCollection ? local : nullptr;
+  }
+  bool validOracleCollectionMethod(const ModelSelect &query, const ExternalSymbol &receiver,
+                                   const OracleCollectionMethodSpec &method, const std::vector<ExprId> &arguments,
+                                   bool procedure, SourceRange origin) {
+    const auto report = [&](DiagnosticCode code, std::string message) {
+      c.report(code, origin, std::move(message));
+      return false;
+    };
+    if (query.context.environment == SemanticEnvironment::Sql)
+      return report(DiagnosticCode::InvalidQueryShape, "Oracle collection methods can only be used in PL/SQL");
+    if (method.procedure() != procedure)
+      return report(DiagnosticCode::InvalidQueryShape, std::string(method.name) +
+          (procedure ? " returns a value and cannot be invoked as a procedure" : " must be invoked as a procedure"));
+    if (procedure && !receiver.writable)
+      return report(DiagnosticCode::InvalidQueryShape, "a collection procedure cannot modify a read-only receiver");
+    const auto maximum = method.maxArguments(receiver.oracleCollection->kind);
+    if (!maximum)
+      return report(DiagnosticCode::InvalidQueryShape, std::string(method.name) + " is unavailable for this collection type");
+    if (arguments.size() < method.minimum || arguments.size() > *maximum)
+      return report(DiagnosticCode::RoutineArgumentCount, "wrong number of arguments for " + std::string(method.name));
+    for (const auto argument : arguments)
+      if (query.expressions.at(argument).kind == ExprKind::NamedArgument)
+        return report(DiagnosticCode::RoutineArgumentName, "Oracle collection methods require positional arguments");
+    return true;
+  }
+  bool bindOracleCollectionProcedure(ModelStatement &query) {
+    std::vector<std::string> receiver;
+    const auto *local = oracleCollectionReceiver(query.routine, receiver);
+    if (!local) return false;
+    const auto *method = oracleCollectionMethodSpec(query.routine.back());
+    if (!method)
+      c.report(DiagnosticCode::UnknownRoutine, query.origin, "unknown Oracle collection method: " + query.routine.back());
+    else if (validOracleCollectionMethod(query, *local, *method, query.arguments, true, query.origin))
+      query.oracleCollectionProcedure = OracleCollectionProcedure{method->method, local->symbol};
+    return true;
+  }
+  bool bindOracleCollectionMethod(const ModelSelect &query, ModelExpression &access,
+                                  const Visible &visible, const Frames &outer) {
+    if (access.localSymbol) return false;
+    std::vector<std::string> receiver;
+    const auto *local = oracleCollectionReceiver(access.name, receiver);
+    if (!local) return false;
+    if (query.context.environment == SemanticEnvironment::Sql) {
+      const auto aliasVisible = [&](const ModelSelect &owner, const Visible &tables) {
+        return std::any_of(tables.begin(), tables.end(), [&](auto table) { return matchesTable(owner, table, receiver); });
+      };
+      if (aliasVisible(query, visible) || std::any_of(outer.begin(), outer.end(), [&](const auto &scope) {
+            return aliasVisible(*scope.query, scope.visible);
+          })) return false;
+    }
+    const auto *method = oracleCollectionMethodSpec(access.name.back());
+    if (!method) {
+      if (query.context.environment == SemanticEnvironment::Sql) return false;
+      c.report(DiagnosticCode::UnknownRoutine, access.origin, "unknown Oracle collection method: " + access.name.back());
+      return true;
+    }
+    if (!validOracleCollectionMethod(query, *local, *method, access.operands, false, access.origin)) return true;
+    SqlType result;
+    using Result = OracleCollectionMethodSpec::Result;
+    if (method->result == Result::Index) {
+      result = local->oracleCollection->index;
+      result.nullability = Nullability::Nullable;
+    } else if (method->result == Result::Boolean) {
+      result = categoryType(ValueType::Boolean, Nullability::NotNull);
+    } else {
+      result.family = TypeFamily::Integer;
+      result.bits = 32;
+      result.nullability = method->method == OracleCollectionMethod::Count ||
+              local->oracleCollection->kind == OracleCollectionKind::Varray
+          ? Nullability::NotNull : Nullability::Nullable;
+    }
+    access.localSymbol = local->symbol;
+    access.oracleCollectionMethod = method->method;
+    access.routineResolved = true;
+    access.routineKind = RoutineKind::Scalar;
+    access.type = valueCategory(result);
+    access.routineType = std::make_shared<const SqlType>(std::move(result));
     return true;
   }
   QueryId lowerDuckDbMacroBody(const BasicDuckDbMacro<std::string, std::vector<std::string>> &macro,
@@ -8485,6 +8572,9 @@ private:
             bindPostgresCompositeType(e, result.columns[0].sqlType.get(), e.kind == ExprKind::ArrayConstructor);
         }
       }
+      const bool collectionMember =
+          (e.kind == ExprKind::Call && !e.oracleListAgg && bindOracleCollectionSubscript(m, e)) ||
+          ((e.kind == ExprKind::Name || e.kind == ExprKind::Call) && bindOracleCollectionMethod(m, e, visible, outer));
       if (e.postgresJson) {
         if (e.castType) e.type = typeCategory(e.castType->name, c.dialect);
         else if (e.postgresJson->function == PostgresJsonFunction::Exists) e.type = ValueType::Boolean;
@@ -8501,7 +8591,7 @@ private:
         e.routineResolved = true;
       } else if (e.kind == ExprKind::Call && !columnMethod && e.value != "KEYWORD" && !e.openGaussIncomingValue &&
                  !e.oracleListAgg && !e.mysqlGroupConcat && !e.duckDbColumns &&
-                 !bindOracleCollectionSubscript(m, e)) {
+                 !collectionMember) {
         std::shared_ptr<const std::vector<RoutineFormalParameter>> macroFormals;
         e.type = validateRoutine(e.name, e.argumentCount(), false, e.origin, &e, namedActuals(m, e.operands),
                                  false, &m, rowSourceCall && id == root,
@@ -8512,7 +8602,7 @@ private:
       // optional double-quoted string fallback without changing its spelling.
       const bool quotedFilename = m.sqliteMaintenance && e.kind == ExprKind::Name && e.name.size() == 1 &&
           c.source.slice(e.origin).substr(0, 1) == "\"";
-      if (!quotedFilename && !bindSqliteBooleanName(m, e, visible, outer, shape) &&
+      if (!quotedFilename && !collectionMember && !bindSqliteBooleanName(m, e, visible, outer, shape) &&
           !(postgresGeneration && m.ddl && !postgresGenerationSystemColumn(*m.ddl, e).empty()) &&
           (e.kind == ExprKind::Name || e.kind == ExprKind::Star))
         bindName(m, e, visible, outer, shape);
@@ -8589,9 +8679,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
     for (const auto &query : c.model.queries) {
       if (query.context.localSymbols().empty()) continue;
       std::optional<std::unordered_map<std::uint32_t, const SqlType *>> collectionKeys;
-      for (const auto &value : query.expressions) {
-        if ((++visited & 255u) == 0) checkStop(c);
-        if (!value.oracleCollectionSubscript) continue;
+      const auto checkIndex = [&](std::uint32_t receiver, ExprId argument) {
         if (!collectionKeys) {
           auto &keys = collectionKeys.emplace();
           for (const auto &symbol : query.context.localSymbols()) {
@@ -8600,13 +8688,20 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
               keys.try_emplace(symbol.symbol, &symbol.oracleCollection->index);
           }
         }
-        const auto key = collectionKeys->find(value.localSymbol);
-        const auto &index = query.expressions.at(value.operands.front());
+        const auto key = collectionKeys->find(receiver);
+        const auto &index = query.expressions.at(argument);
         if (key != collectionKeys->end() &&
             incompatibleOracleCollectionKey(*key->second, c.model.types.get(index.sqlType)))
           c.report(DiagnosticCode::InvalidQueryShape, index.origin,
                    "index expression is incompatible with the Oracle collection index type");
+      };
+      for (const auto &value : query.expressions) {
+        if ((++visited & 255u) == 0) checkStop(c);
+        if (value.oracleCollectionSubscript || (value.oracleCollectionMethod && !value.operands.empty()))
+          checkIndex(value.localSymbol, value.operands.front());
       }
+      if (query.oracleCollectionProcedure)
+        for (auto argument : query.arguments) checkIndex(query.oracleCollectionProcedure->receiver, argument);
     }
   }
   if (c.options.describeQueryOutput && c.model.roots.size() == 1 && c.diagnostics.empty())

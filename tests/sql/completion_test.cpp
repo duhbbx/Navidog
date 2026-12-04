@@ -4712,6 +4712,20 @@ int main() {
              "AMOUNTS_TYPE", CompletionKind::Type);
       expect(completeOracle("DECLARE TYPE amounts_type IS TABLE OF NUMBER; amounts amounts_type := amounts_ty", 23),
              "AMOUNTS_TYPE", CompletionKind::Function);
+      const std::string arrays = "DECLARE TYPE amounts_type IS TABLE OF NUMBER INDEX BY VARCHAR2(10); "
+          "amounts amounts_type; n NUMBER; BEGIN ";
+      expect(completeOracle(arrays + "n := amounts.CO", 23), "COUNT", CompletionKind::Function);
+      const auto exists = completeOracle(arrays + "IF amounts.EX", 23);
+      expect(exists, "EXISTS", CompletionKind::Function);
+      const auto *existsItem = find(exists, "EXISTS", CompletionKind::Function);
+      check(existsItem && existsItem->insertText == "EXISTS()", "collection index completion omitted its argument slot");
+      expect(completeOracle(arrays + "amounts.DEL", 23), "DELETE", CompletionKind::Procedure);
+      check(!find(completeOracle(arrays + "amounts.TR", 23), "TRIM", CompletionKind::Procedure),
+            "associative array offered TRIM");
+      const std::string constant = "DECLARE nums CONSTANT SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(1); n NUMBER; BEGIN ";
+      expect(completeOracle(constant + "n := nums.LIM", 23), "LIMIT", CompletionKind::Function);
+      check(!find(completeOracle(constant + "nums.EX", 23), "EXTEND", CompletionKind::Procedure),
+            "read-only collection offered a mutating method");
       check(!find(completeOracle("BEGIN FOR counter IN 1..9 B", 19), "BY", CompletionKind::Keyword),
             "Oracle 19c offered the 21c range clause");
       check(!find(completeOracle("DECLARE counter INT := 3; BEGIN FOR counter IN 1..cou", 19),

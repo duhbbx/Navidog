@@ -1735,6 +1735,7 @@ class Inference {
       const auto &local = q.context.localSymbols()[e.localSymbol - 1];
       if (local.symbol == e.localSymbol && local.sqlType) type = *local.sqlType;
     }
+    else if (e.oracleCollectionMethod && e.routineType) type = *e.routineType;
     else if (const auto *local = localType(e.localSymbol)) type = *local;
     else if(e.binding)type=binding(*e.binding,depth+1);
     else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});

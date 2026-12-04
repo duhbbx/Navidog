@@ -693,6 +693,7 @@ class Layout {
     if (b.wildcardModifier || a.clickHouseInterpolation) return true;
     if (b.symbol("(")) {
       if (b.inlineTypeModifier) return false;
+      if (dialect == Dialect::Oracle && a.is("EXISTS") && i > 1 && tokens[i - 2].symbol(".")) return false;
       if (state.kind == Kind::Merge &&
           (a.is("USING") || a.is("ON") || a.is("INSERT") || a.is("SET"))) return true;
       if (a.wildcardModifier || a.is("EXPLAIN")) return true;
@@ -1583,6 +1584,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
           return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
                  token.is("PACKAGE") || token.is("EVENT") || (dialect == Dialect::Firebird && token.is("BLOCK")) ||
                  (dialect == Dialect::PostgreSQL && token.is("DO")) ||
+                 (dialect == Dialect::Oracle && (token.is("DECLARE") || token.is("BEGIN"))) ||
                  (language.extension == SqlExtension::Dameng && token.is("TRIGGER"));
         });
     if (routineHeader) {

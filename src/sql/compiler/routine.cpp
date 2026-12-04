@@ -39,10 +39,11 @@ const SqlType &oracleCollectionIntegerIndex() {
   return index;
 }
 std::shared_ptr<const OracleCollectionBinding> oracleSystemCollection(const std::vector<std::string> &name) {
-  if (name.empty() || name.size() > 2 || (name.size() == 2 && name.front() != "SYS")) return {};
+  if (!oracleSystemVarray(name)) return {};
   const auto shape = [](std::string_view element) {
     return std::make_shared<const OracleCollectionBinding>(OracleCollectionBinding{
-        oracleCollectionIntegerIndex(), catalogTypeFromText(Dialect::Oracle, std::string(element)).value_or(SqlType{}), {}});
+        oracleCollectionIntegerIndex(), catalogTypeFromText(Dialect::Oracle, std::string(element)).value_or(SqlType{}), {},
+        OracleCollectionKind::Varray});
   };
   static const std::map<std::string, std::shared_ptr<const OracleCollectionBinding>> collections = {
     {"ODCIDATELIST", shape("DATE")},
@@ -5532,6 +5533,8 @@ void lower(RoutineCompilation &out, const std::string &source,
     const auto &syntax = out.ast.oracleCollectionTypes.at(id);
     auto owner = std::make_shared<OracleCollectionBinding>();
     auto &bound = *owner;
+    bound.kind = syntax.index ? OracleCollectionKind::AssociativeArray :
+        syntax.varrayLimit ? OracleCollectionKind::Varray : OracleCollectionKind::NestedTable;
     const auto binding = [&](const auto &type, auto source, const auto &fields) {
       return type.anchor == TypeAnchor::None ? resolveDeclaredType(type, Dialect::Oracle).type :
                                               anchoredType(type, source, fields).first;
@@ -5564,7 +5567,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   const auto collectionTypeOf = [&](const ModelExpression &value, ProceduralScopeId scope,
                                     std::size_t offset) -> OracleCollectionTypeId {
-    if (value.localSymbol && !value.localRecordMember && !value.oracleCollectionSubscript)
+    if (value.localSymbol && !value.localRecordMember && !value.oracleCollectionSubscript && !value.oracleCollectionMethod)
       return out.ast.symbols.at(value.localSymbol).oracleCollectionType;
     if (value.kind != ExprKind::Call || value.name.empty() || value.name.size() > 2) return 0;
     for (; scope; scope = out.ast.scopes.at(scope).parent) {
@@ -6189,7 +6192,8 @@ void lower(RoutineCompilation &out, const std::string &source,
             auto shape = local ? collectionTypes.at(local) : oracleSystemCollection(valueType.opaqueName);
             if (!shape && value.kind == ExprKind::Call)
               shape = oracleSystemCollection(value.name);
-            if (!shape && value.localSymbol && !value.localRecordMember && !value.oracleCollectionSubscript)
+            if (!shape && value.localSymbol && !value.localRecordMember &&
+                !value.oracleCollectionSubscript && !value.oracleCollectionMethod)
               shape = collectionBinding(out.ast.symbols.at(value.localSymbol));
             if (selfSource || (!shape && (valueType.family != TypeFamily::Unknown || value.localRecord))) {
               if (!completionAt)

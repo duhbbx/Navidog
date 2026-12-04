@@ -1,5 +1,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "mysql_variables.hpp"
+#include "local_scope.hpp"
+#include "oracle_collection.hpp"
 #include "parser.hpp"
 #include "postgresql_keywords.hpp"
 #include "sqlserver_session.hpp"
@@ -308,6 +310,31 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind) {
     if (allowStar && eat("*")) {
       name.push_back({context_.ast.intern("*"), false, previous().range});
       break;
+    }
+    if (context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None &&
+        name.size() <= 2 && current().kind == TokenKind::Word && !nameToken() &&
+        oracleCollectionMethodSpec(asciiUpper(current().value))) {
+      std::vector<std::string> receiver;
+      for (const auto &part : name)
+        receiver.push_back(canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+      const auto &names = context_.names;
+      const ExternalSymbol *local = nullptr;
+      if (names.localScope) {
+        local = names.localScope->find(receiver, false);
+      } else {
+        for (std::size_t i = 0; i < names.locals.size(); ++i) {
+          if ((i & 255u) == 0) checkStop(context_);
+          if (names.locals[i].name != receiver) continue;
+          local = &names.locals[i];
+          break;
+        }
+      }
+      if (local && local->oracleCollection) {
+        const auto method = take();
+        context_.identifierRanges.push_back(method.range);
+        name.push_back({context_.ast.intern(method.value), false, method.range});
+        break;
+      }
     }
     name.push_back(namePart(true));
   }

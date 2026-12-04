@@ -4494,6 +4494,44 @@ END;
                   indexedNative.sql.find("('dog') := 5") != std::string::npos &&
                   indexedNative.sql.find("('dog') + 4") != std::string::npos,
               "Oracle native lowering lost a collection index or its assignment order");
+
+      const std::string methods = "CREATE FUNCTION methods_owned RETURN VARCHAR2 AS "
+          "TYPE counts_type IS TABLE OF NUMBER INDEX BY VARCHAR2(15); counts counts_type; first_key VARCHAR2(15); "
+          "BEGIN counts('dog') := 5; counts('fox') := 6; counts.DELETE('dog'); "
+          "IF counts.EXISTS('fox') THEN first_key := counts.FIRST; END IF; "
+          "RETURN first_key || ':' || counts.COUNT(); END;";
+      const auto collectionMethods = compileRoutine(ora, methods, modern.language);
+      require(collectionMethods.ok() &&
+              dumpRoutineModel(collectionMethods).find(R"("oracleCollectionProcedure":{"method":"DELETE")") != std::string::npos &&
+              dumpRoutineModel(collectionMethods).find(R"("oracleCollectionMethod":"FIRST")") != std::string::npos,
+              "Oracle collection scalar and mutating methods were lost in the IR");
+      bool textIndex = false, integerCount = false;
+      for (const auto &node : collectionMethods.model.nodes)
+        for (const auto &query : node.code.queries)
+          for (const auto &expression : query.expressions) {
+            if (expression.oracleCollectionMethod == OracleCollectionMethod::First)
+              textIndex = node.code.types.get(expression.sqlType).family == TypeFamily::VarCharacter;
+            if (expression.oracleCollectionMethod == OracleCollectionMethod::Count) {
+              const auto &type = node.code.types.get(expression.sqlType);
+              integerCount = type.family == TypeFamily::Integer && type.bits == 32;
+            }
+          }
+      require(textIndex && integerCount, "Oracle collection method result has the wrong native type");
+      const auto methodReplay = convertSql(ora, ora, methods, modern);
+      require(methodReplay.ok() && methodReplay.targetValidated &&
+              methodReplay.sql.find(".DELETE('dog')") != std::string::npos &&
+              methodReplay.sql.find(".FIRST") != std::string::npos &&
+              methodReplay.sql.find(".COUNT()") != std::string::npos,
+              "Oracle collection method SQL did not round-trip");
+      const std::string anonymousMethods = "<<test_block>> DECLARE nums SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(1); "
+          "BEGIN IF nums.EXISTS (1) THEN nums.DELETE; END IF; END test_block;";
+      FormatOptions collectionFormat;
+      collectionFormat.language = modern.language;
+      const auto formattedMethods = formatSql(ora, anonymousMethods, {}, collectionFormat);
+      require(formattedMethods.ok() && formattedMethods.syntaxSupported &&
+              formattedMethods.sql.find(".EXISTS(") != std::string::npos &&
+              checkSqlScript(ora, formattedMethods.sql, modern.language).ok(),
+              "Oracle anonymous collection block formatting lost slice recognition or method syntax");
     }
     require(!compileRoutine(pg,"CREATE FUNCTION f() RETURNS INTEGER LANGUAGE plpgsql AS $$ "
                                "BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; RETURN i; END; $$;").ok(),

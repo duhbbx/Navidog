@@ -13,6 +13,7 @@
 #include "mysql_file_transfer.hpp"
 #include "mysql_replication.hpp"
 #include "parser.hpp"
+#include "oracle_collection.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <array>
@@ -3041,6 +3042,11 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
 
   out << ",\"routine\":";
   strings(out, m.routine);
+  if (const auto &invocation = m.oracleCollectionProcedure) {
+    if (const auto *method = oracleCollectionMethodSpec(invocation->method))
+      out << ",\"oracleCollectionProcedure\":{\"method\":" << json(method->name)
+          << ",\"receiver\":" << invocation->receiver << '}';
+  }
   out << ",\"arguments\":";
   numbers(out, m.arguments);
   sqlServerExecuteJson(out, c, m.sqlServerExecute);
@@ -3938,6 +3944,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       if (e.sqlServerScalar) out << ",\"sqlServerScalar\":" << *e.sqlServerScalar;
       if (e.oracleRecordConstructor) out << ",\"oracleRecordConstructor\":" << e.oracleRecordConstructor;
       if (e.oracleCollectionSubscript) out << ",\"oracleCollectionSubscript\":true";
+      if (e.oracleCollectionMethod)
+        if (const auto *method = oracleCollectionMethodSpec(*e.oracleCollectionMethod))
+          out << ",\"oracleCollectionMethod\":" << json(method->name);
       if (e.oracleRecordOthers) out << ",\"oracleRecordOthers\":true";
       if (e.localRecordMember)
         out << ",\"localRecordField\":" << json(e.name.back());

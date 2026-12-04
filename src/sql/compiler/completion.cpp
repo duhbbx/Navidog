@@ -11,6 +11,7 @@
 #include "navidog/sql/compiler/script_context.hpp"
 #include "parser.hpp"
 #include "polardb_postgres.hpp"
+#include "oracle_collection.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_keywords.hpp"
 #include "sqlserver_session.hpp"
@@ -9406,7 +9407,50 @@ class Completer {
     }
   }
   enum class Invocation { Expression, Procedure, RowSource, ExecuteScalar, TriggerFunction, EventTriggerFunction };
+  bool oracleCollectionMembers(Invocation site) {
+    if (dialect != Dialect::Oracle || options.language.extension != SqlExtension::None ||
+        !routineHeader || parameterPrefix || qualifier.empty() || qualifier.size() > 2 ||
+        (site != Invocation::Expression && site != Invocation::Procedure) ||
+        (routineQueryContext && routineQueryContext->environment == SemanticEnvironment::Sql)) return false;
+    const bool procedure = site == Invocation::Procedure;
+    for (auto scope = visibleRoutineScope(); scope; scope = routine.ast.scopes[scope].parent) {
+      for (const auto id : routine.ast.scopes[scope].symbols) {
+        stop();
+        const auto &symbol = routine.ast.symbols[id];
+        if (key(symbol.name) != key(qualifier.back()) || !routineSymbolVisible(symbol, cursor) ||
+            !sqlRoutineSymbolVisible(routine.ast, symbol) ||
+            (qualifier.size() == 2 && key(routineSymbolLabel(routine.ast, symbol)) != key(qualifier.front())))
+          continue;
+        const auto *base = &symbol;
+        while (!base->oracleCollectionType && base->typeSource && base->typeSourceFields.empty())
+          base = &routine.ast.symbols.at(base->typeSource);
+        auto kind = OracleCollectionKind::Varray;
+        if (base->oracleCollectionType) {
+          const auto &type = routine.ast.oracleCollectionTypes.at(base->oracleCollectionType);
+          kind = type.index ? OracleCollectionKind::AssociativeArray :
+                  type.varrayLimit ? OracleCollectionKind::Varray : OracleCollectionKind::NestedTable;
+        } else if (!oracleSystemVarray(base->type.name)) {
+          return false;
+        }
+        if (procedure && !routineSymbolWritable({dialect, options.language.extension}, symbol)) return true;
+        const auto end = skipHorizontal(result.replacement.end);
+        const bool opened = end < source.size() && source[end] == '(';
+        for (const auto &method : oracleCollectionMethods) {
+          if (method.procedure() != procedure || !method.maxArguments(kind)) continue;
+          const std::string name(method.name);
+          const auto insert = spelling(name, quotedPrefix);
+          const bool arguments = method.minimum && !opened;
+          add(name, arguments ? insert + "()" : insert, "PL/SQL collection method",
+              procedure ? CompletionKind::Procedure : CompletionKind::Function, 154,
+              arguments ? insert.size() + 1 : insert.size());
+        }
+        return true;
+      }
+    }
+    return false;
+  }
   void functions(Invocation site = Invocation::Expression) {
+    if (oracleCollectionMembers(site)) return;
     const bool tableValued = site == Invocation::RowSource;
     const bool procedure = site == Invocation::Procedure || (tableValued && dialect == Dialect::Firebird);
     const bool trigger = site == Invocation::TriggerFunction;
