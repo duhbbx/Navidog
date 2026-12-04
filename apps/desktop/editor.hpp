@@ -2,6 +2,7 @@
 #include "sql_text_view.hpp"
 #include <QHash>
 #include <QMap>
+#include <QPointer>
 #include <QTextBlock>
 #include "navidog/sql/compiler/formatter.hpp"
 #include "editor_diagnostics.hpp"
@@ -12,10 +13,15 @@ QFont sqlTextFont(const QString &family = {}, int size = 12);
 void setSqlTextAppearance(QWidget &, const QString &family, int size, int indent);
 void installSqlTextAppearance(QWidget &);
 void refreshSqlTextAppearances(QWidget &);
-void installSqlHighlighting(QPlainTextEdit &, navidog::DatabaseKind);
 void appendSqlToLog(QPlainTextEdit &, const QString &, navidog::DatabaseKind, const QString &prefix = {},
                     const std::shared_ptr<const QString> &copyText = {});
 void appendColoredLogText(QPlainTextEdit &, const QString &, const QColor &,
+                          const std::shared_ptr<const QString> &copyText = {});
+class QTextEdit;
+void appendPlainLogText(QTextEdit &, const QString &);
+void appendSqlToLog(QTextEdit &, const QString &, navidog::DatabaseKind,
+                    const std::shared_ptr<const QString> &copyText = {});
+void appendColoredLogText(QTextEdit &, const QString &, const QColor &,
                           const std::shared_ptr<const QString> &copyText = {});
 QString logCopyTextAt(const QTextBlock &);
 
@@ -57,13 +63,14 @@ private:
     bool formattingEnabled_ = true, formatting_ = false;
 };
 
-class SqlEditor final : public SqlTextView {
+class SqlEditor : public SqlTextView {
     mutable QString snapshotText_;
     mutable int snapshotRevision_ = -1;
     mutable const QTextDocument *snapshotDocument_ = nullptr;
     Q_OBJECT
 public:
-    explicit SqlEditor(QWidget* parent = nullptr);
+    explicit SqlEditor(QWidget* parent = nullptr, QWidget* completionHost = nullptr);
+    ~SqlEditor() override;
     QString selectedSqlOrAll() const;
     static constexpr int largeTextThreshold = 1024 * 1024;
     static constexpr int largeLineCount = 50000;
@@ -131,6 +138,7 @@ protected:
     void hideEvent(QHideEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
     void inputMethodEvent(QInputMethodEvent*) override;
+    bool handleCompletionKey(QKeyEvent*);
     int markerWidth() const override { return debugGutter_ ? 20 : 4; }
     QColor paintLineMarker(QPainter &, const QTextBlock &, int) override;
     void markerClicked(const QTextBlock &, Qt::KeyboardModifiers) override;
@@ -173,7 +181,7 @@ private:
     void requestCompletionForText(const QString&);
     bool selectionUpdatePending_=false;
     navidog::ui::DiagnosticCard* diagnosticCard_;
-    QTreeView* completionList_;
+    QPointer<QTreeView> completionList_;
     SqlCompletionController* completionController_;
     int completionRevision_=0;
     void acceptCompletion(const QModelIndex&);

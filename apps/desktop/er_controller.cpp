@@ -184,13 +184,17 @@ void MainWindow::openErProject() {
 }
 
 void MainWindow::importErProject(QTreeWidgetItem* context) {
+    const auto selectedId = context ? context->data(0,Qt::UserRole).toString() : QString{};
+    const auto node = context ? context->data(0,Qt::UserRole+2).value<navidog::CatalogNode>() : navidog::CatalogNode{};
+    importErProject(selectedId, node);
+}
+
+void MainWindow::importErProject(const QString& selectedId, const navidog::CatalogNode& node) {
     if (auto* existing = findChild<QDialog*>("erImportDialog")) {
         existing->raise();
         existing->activateWindow();
         return;
     }
-    const auto selectedId = context ? context->data(0,Qt::UserRole).toString() : QString{};
-    const auto node = context ? context->data(0,Qt::UserRole+2).value<navidog::CatalogNode>() : navidog::CatalogNode{};
     auto* dialog = new ui::Dialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle("从数据库逆向导入 ER 模型");

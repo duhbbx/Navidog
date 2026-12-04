@@ -1091,7 +1091,7 @@ private slots:
             "CREATE VIEW item_view AS SELECT 'view_marker' AS marker",
             "CREATE TRIGGER item_trigger AFTER INSERT ON items BEGIN SELECT 'trigger_marker'; END"})
             QVERIFY2(db->executeDefinition(sql,{},token).error.isEmpty(),qPrintable(sql));
-        DatabaseSearchRequest request; QCOMPARE(request.scope,DatabaseSearchScope::All);
+        DatabaseSearchRequest request; QCOMPARE(request.scope,DatabaseSearchScopes(DatabaseSearchScope::All));
         request.text="%_needle";
         auto result=searchDatabaseObjects(profile,{},request,temp.filePath("cache.sqlite"),true,token);
         auto item=std::find_if(result.hits.cbegin(),result.hits.cend(),[](const auto& hit){return hit.node.object=="items";});
@@ -1108,6 +1108,55 @@ private slots:
         result=searchDatabase(profile,request,token); QVERIFY(result.hits.isEmpty());
         token->store(true);
         QVERIFY(searchDatabaseObjects(profile,{},request,{},true,token).hits.isEmpty());
+    }
+
+    void databaseSearchStreamsWholeWordMatchesForSelectedObjects() {
+        using namespace navidog;
+        QTemporaryDir temporary;
+        ConnectionProfile profile;
+        profile.database = temporary.filePath("word-search.sqlite");
+        QFile file(profile.database);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        const auto token = cancellation();
+        auto database = connectDatabase(profile);
+        for (const auto& sql : QStringList{
+                "CREATE TABLE items(value TEXT)",
+                "INSERT INTO items VALUES('maxGroups.'), ('my_maxGroups'), ('maxGroups2'), ('前maxGroups'), ('(MAXGROUPS)')",
+                "CREATE VIEW item_view AS SELECT 'maxGroups' AS value"}) {
+            const auto result = database->execute(sql, {}, token);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+        DatabaseSearchRequest request{{}, "maxGroups",
+            DatabaseSearchScope::ObjectDefinitions | DatabaseSearchScope::Data, DatabaseSearchMode::WholeWord,
+            {"table"}};
+        QVector<DatabaseSearchHit> streamed;
+        auto result = searchDatabaseObjects(profile, {}, request, {}, true, token,
+            [&](const DatabaseSearchHit& hit) { streamed << hit; });
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(streamed.size(), 1);
+        QCOMPARE(streamed.front().node.object, QString("items"));
+        QCOMPARE(streamed.front().matches, 2);
+        const auto& excerpt = streamed.front().matchPreview;
+        QCOMPARE(excerpt.text, QString("数据 · maxGroups."));
+        QCOMPARE(excerpt.highlights.size(), 1);
+        const auto [start, length] = excerpt.highlights.front();
+        QCOMPARE(excerpt.text.mid(start, length), QString("maxGroups"));
+
+        request.objectKinds = {"view"};
+        request.scope = DatabaseSearchScope::ObjectDefinitions | DatabaseSearchScope::ObjectNames;
+        result = searchDatabaseObjects(profile, {}, request, {}, true, token);
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(result.hits.front().node.kind, QString("view"));
+        QVERIFY(result.hits.front().matchedIn.contains("定义"));
+
+        request.objectKinds.clear();
+        request.text = "value";
+        streamed.clear();
+        result = searchDatabaseObjects(profile, {}, request, {}, true, token,
+            [&](const DatabaseSearchHit& hit) { streamed << hit; token->store(true); });
+        QCOMPARE(streamed.size(), 1);
+        QCOMPARE(result.hits.size(), 1);
     }
 
     void duckDbSearchCoversSchemasCommentsDefinitionsAndMacros() {

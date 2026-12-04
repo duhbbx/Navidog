@@ -217,6 +217,12 @@ public:
             }
             else {
                 qint64 remaining=limits.maxBytes;
+                QString databaseLookup;
+                if (options.trackSessionDatabase) {
+                    if (isMySqlFamily(profile.driver)) databaseLookup = "SELECT DATABASE()";
+                    else if (profile.driver == DatabaseKind::SQLServer) databaseLookup = "SELECT DB_NAME()";
+                }
+                bool usedDatabase = false;
                 std::size_t previousByte = 0;
                 int previousPosition = 0;
                 for(std::size_t i=0;i<statements.size();++i){outcome.failedStatement=int(i);auto span=statements[i];auto original=sql::statementSource(std::string_view(bytes.constData(),bytes.size()),span,dialect);auto text=QString::fromUtf8(original.data(),int(original.size()));outcome.statements<<text.left(4096);
@@ -236,9 +242,12 @@ public:
                         QStringList{"CREATE","ALTER","DROP","RENAME","COMMENT"}.contains(first);
                     if (explainedDdl && analysis->explainCreatesTemporaryObject)
                         outcome.sessionContextChanged = true;
-                    const bool structure=catalogShape || QStringList{"TRUNCATE","GRANT","REVOKE","SET","USE","DO","CALL","EXEC","EXECUTE","DECLARE","DISCARD"}.contains(first);
+                    const bool trackedUse = !databaseLookup.isEmpty() && first == "USE" && !span.compound;
+                    const bool structure = catalogShape || (!trackedUse &&
+                        QStringList{"TRUNCATE","GRANT","REVOKE","SET","USE","DO","CALL","EXEC","EXECUTE","DECLARE","DISCARD"}.contains(first));
                     if(structure && !outcome.metadataChanged){outcome.metadataChanged=true;if(structureChanged)structureChanged();}
-                    if(first=="SET" || first=="USE" || first=="DECLARE" || first=="DISCARD" || first=="CALL" || first=="EXEC" || first=="EXECUTE" || first=="DO")outcome.sessionContextChanged=true;
+                    if (!trackedUse && QStringList{"SET","USE","DECLARE","DISCARD","CALL","EXEC","EXECUTE","DO"}.contains(first))
+                        outcome.sessionContextChanged = true;
                     if(first=="SELECT")for(auto token:words)if(token.kind==sql::TokenKind::Word && text.toUtf8().mid(token.begin,token.end-token.begin).toUpper()=="SET_CONFIG")outcome.sessionContextChanged=true;
                     if(first=="CREATE")for(auto token:words)if(token.kind==sql::TokenKind::Word){auto raw=text.toUtf8().mid(token.begin,token.end-token.begin).toUpper();if(raw=="TEMP" || raw=="TEMPORARY")outcome.sessionContextChanged=true;}
                     QueryLimits current=limits;current.maxBytes=remaining;QElapsedTimer statementTimer;statementTimer.start();++outcome.attemptedStatements;
@@ -264,11 +273,26 @@ public:
                                                   : active.db->execute(text, current, cancel);
                     result.elapsedMs=statementTimer.elapsed();auto more=std::move(result.moreResults);result.moreResults.clear();outcome.results<<result;outcome.result=result;remaining-=result.cachedBytes;
                     if(result.error.isEmpty() && !result.cancelled) {
+                        usedDatabase |= trackedUse;
                         active.catalogChangesPending|=catalogShape;
                         publishCatalogChange(first=="ROLLBACK");
                     }
                     for(auto extra:more){if(outcome.results.size()>=256 || extra.cachedBytes>remaining){outcome.result.truncated=true;break;}remaining-=extra.cachedBytes;outcome.results<<std::move(extra);}
                     ++outcome.executedStatements;if(!result.error.isEmpty() || result.cancelled)break;outcome.failedStatement=-1;
+                }
+                if (usedDatabase) {
+                    const bool readDatabase = !outcome.sessionContextChanged && !cancel->load();
+                    outcome.sessionContextChanged = true;
+                    if (readDatabase) {
+                        try {
+                            const auto context = active.db->execute(databaseLookup, QueryLimits{1, 4096, 1024}, cancel);
+                            if (context.error.isEmpty() && !context.cancelled && !context.rows.isEmpty() &&
+                                !context.rows.first().isEmpty())
+                                outcome.sessionDatabase = context.rows.first().first().toString();
+                        } catch (const std::exception&) {
+                            // Keep the user's result if the separate lookup fails.
+                        }
+                    }
                 }
             }
             outcome.transactionState=active.db->transactionState();

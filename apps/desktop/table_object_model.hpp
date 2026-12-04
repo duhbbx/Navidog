@@ -1,6 +1,9 @@
 #pragma once
 #include "navidog/table_design.hpp"
 #include <QAbstractTableModel>
+
+QString tableFieldListText(const QStringList& fields, navidog::DatabaseKind driver);
+
 class TableObjectModel final:public QAbstractTableModel {
 public:
     navidog::TableObjectKind kind;

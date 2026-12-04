@@ -38,6 +38,7 @@ struct MetadataObject {
   std::optional<MetadataOracleSynonym> oracleSynonym;
   std::optional<sql::compiler::OracleSqlMacroKind> oracleSqlMacro;
 };
+QString metadataObjectFingerprint(const QString &kind, const QString &schema, const QString &identity);
 struct MetadataLookupIndex;
 class MetadataLookupSlot {
   friend class MetadataCatalog;

@@ -1,4 +1,5 @@
 #include "components.hpp"
+#include <QCompleter>
 
 namespace navidog::ui {
 namespace {
@@ -8,7 +9,7 @@ constexpr int popupGap = 4;
 
 class SelectRowDelegate final : public QStyledItemDelegate {
 public:
-    explicit SelectRowDelegate(Select* combo) : QStyledItemDelegate(combo->view()), combo_(combo) {}
+    SelectRowDelegate(Select* combo, QAbstractItemView* view) : QStyledItemDelegate(view), combo_(combo) {}
 
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
         if (isSeparator(index)) return {0, 7};
@@ -35,7 +36,9 @@ public:
 
         const auto selected = combo_->model()->index(combo_->currentIndex(), combo_->modelColumn(),
                                                       combo_->rootModelIndex());
-        const bool current = index == selected && (!combo_->isEditable() || combo_->currentText() == item.text);
+        const bool sameItem = index == selected ||
+            (index.model() != selected.model() && selected.isValid() && selected.data().toString() == item.text);
+        const bool current = sameItem && (!combo_->isEditable() || combo_->currentText() == item.text);
         const bool enabled = item.state.testFlag(QStyle::State_Enabled);
         const bool highlighted = enabled && (item.state & (QStyle::State_MouseOver | QStyle::State_Selected));
         if (current || highlighted) {
@@ -77,6 +80,12 @@ private:
 
     Select* combo_;
 };
+
+void styleSelectRows(Select* combo, QAbstractItemView* view) {
+    view->setMouseTracking(true);
+    view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    view->setItemDelegate(new SelectRowDelegate(combo, view));
+}
 }
 
 Select::Select(QWidget* parent) : QComboBox(parent) {
@@ -85,15 +94,29 @@ Select::Select(QWidget* parent) : QComboBox(parent) {
                   "QComboBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }");
 }
 
+void Select::enableTextFilter() {
+    auto* suggestions = completer();
+    if (!suggestions) return;
+    suggestions->setCompletionMode(QCompleter::PopupCompletion);
+    suggestions->setFilterMode(Qt::MatchContains);
+    suggestions->setCaseSensitivity(Qt::CaseInsensitive);
+    suggestions->setMaxVisibleItems(maxVisibleItems());
+    auto* choices = suggestions->popup();
+    choices->setObjectName("selectFilterPopup");
+    styleSelectRows(this, choices);
+    choices->setStyleSheet(
+        "QAbstractItemView#selectFilterPopup { background:#ffffff; border:1px solid #d1dce7; "
+        "border-radius:8px; padding:3px; outline:0; }");
+    choices->installEventFilter(this);
+}
+
 void Select::showPopup() {
     if (!count()) return;
     auto* choices = view();
     auto* popup = choices->window();
     if (popup != window() && choices->objectName() != "selectPopupList") {
         choices->setObjectName("selectPopupList");
-        choices->setMouseTracking(true);
-        choices->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        choices->setItemDelegate(new SelectRowDelegate(this));
+        styleSelectRows(this, choices);
         popup->setObjectName("selectPopup");
         popup->setAttribute(Qt::WA_TranslucentBackground);
         popup->installEventFilter(this);
@@ -125,6 +148,8 @@ void Select::showPopup() {
 }
 
 bool Select::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::Show && watched->objectName() == "selectFilterPopup")
+        static_cast<QWidget*>(watched)->setFont(font());
     if (event->type() == QEvent::Paint && watched->objectName() == "selectPopup") {
         // Qt's native popup paints its own frame differently on macOS and Windows.
         auto* popup = static_cast<QWidget*>(watched);

@@ -97,6 +97,13 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
         throw std::runtime_error("SQL 字体设置无效");
     s.editorFontFamily = fontFamily.toString().trimmed();
     s.editorFontSize = number("editorFontSize", 12, 8, 24);
+    auto &console = s.databaseConsole;
+    using Console = DatabaseConsoleSettings;
+    console.inputFontSize = number("consoleInputFontSize", s.editorFontSize, Console::minFontSize, Console::maxFontSize);
+    console.outputFontSize = number("consoleOutputFontSize", s.editorFontSize, Console::minFontSize, Console::maxFontSize);
+    console.inputLines = number("consoleInputLines", console.inputLines, 1, Console::maxInputLines);
+    console.resultRows = number("consoleResultRows", console.resultRows, 1, Console::maxResultRows);
+    console.retainedLines = number("consoleRetainedLines", console.retainedLines, 1, Console::maxRetainedLines);
     s.editorIndentWidth = number("editorIndentWidth", 4, 1, 8);
     s.queryRowLimit = number("queryRowLimit", 1000, 1000, 10000);
     auto &safety = s.querySafety;
@@ -158,6 +165,14 @@ void saveApplicationSettings(const QString &path,
         (s.queryRowLimit != 1000 && s.queryRowLimit != 5000 &&
          s.queryRowLimit != 10000))
         throw std::runtime_error("设置项数值超出范围");
+    const auto &console = s.databaseConsole;
+    using Console = DatabaseConsoleSettings;
+    if (console.inputFontSize < Console::minFontSize || console.inputFontSize > Console::maxFontSize ||
+        console.outputFontSize < Console::minFontSize || console.outputFontSize > Console::maxFontSize ||
+        console.inputLines < 1 || console.inputLines > Console::maxInputLines ||
+        console.resultRows < 1 || console.resultRows > Console::maxResultRows ||
+        console.retainedLines < 1 || console.retainedLines > Console::maxRetainedLines)
+        throw std::runtime_error("数据库命令行设置超出范围");
     if (s.optimizerAssumedRows < 0 || s.optimizerAssumedRows > 1000000000 ||
         s.optimizerMemoryMiB < 1 || s.optimizerMemoryMiB > 4096 ||
         s.optimizerTimeMs < 50 || s.optimizerTimeMs > 10000 ||
@@ -204,6 +219,11 @@ void saveApplicationSettings(const QString &path,
                      {"editorFontFamily", s.editorFontFamily.trimmed()},
                      {"editorFontSize", s.editorFontSize},
                      {"editorIndentWidth", s.editorIndentWidth},
+                     {"consoleInputFontSize", console.inputFontSize},
+                     {"consoleOutputFontSize", console.outputFontSize},
+                     {"consoleInputLines", console.inputLines},
+                     {"consoleResultRows", console.resultRows},
+                     {"consoleRetainedLines", console.retainedLines},
                      {"queryRowLimit", s.queryRowLimit},
                      {"sqlSafetyEnabled", safety.enabled},
                      {"sqlSafetyConfirm", safety.confirm},

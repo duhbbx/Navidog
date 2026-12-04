@@ -17,6 +17,7 @@
 #include <QSpinBox>
 #include <QDoubleSpinBox>
 #include <QCheckBox>
+#include <QRadioButton>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QPlainTextEdit>
@@ -440,6 +441,7 @@ public:
 class Select : public QComboBox {
 public:
     explicit Select(QWidget* parent = nullptr);
+    void enableTextFilter();
     void showPopup() override;
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -485,6 +487,7 @@ private:
 class DecimalInput : public QDoubleSpinBox { public: using QDoubleSpinBox::QDoubleSpinBox; };
 class NumberInput : public QSpinBox { public: using QSpinBox::QSpinBox; };
 class CheckBox : public QCheckBox { public: using QCheckBox::QCheckBox; };
+class RadioButton : public QRadioButton { public: using QRadioButton::QRadioButton; };
 class PushButton : public QPushButton { public: using QPushButton::QPushButton; };
 class Dialog : public QDialog {
 public: explicit Dialog(QWidget* parent=nullptr) : QDialog(parent) { setMinimumWidth(490); }

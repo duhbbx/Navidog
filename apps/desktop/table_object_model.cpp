@@ -1,5 +1,16 @@
 #include "table_object_model.hpp"
 #include <QColor>
+#include <QRegularExpression>
+
+QString tableFieldListText(const QStringList& fields, navidog::DatabaseKind driver) {
+    static const QRegularExpression plainName(QStringLiteral(R"(\A[\p{L}_][\p{L}\p{N}_]*\z)"));
+    QStringList displayed;
+    displayed.reserve(fields.size());
+    for (const auto& field : fields)
+        displayed << (plainName.match(field).hasMatch() ? field : navidog::quoteIdentifier(field, driver));
+    return displayed.join(", ");
+}
+
 using O=navidog::TableObjectKind;using K=navidog::DatabaseKind;
 int TableObjectModel::columnCount(const QModelIndex& p)const {if(p.isValid())return 0;return kind==O::Index?(driver==K::TiDB?8:7):kind==O::ForeignKey?10:3;}
 QVariant TableObjectModel::headerData(int n,Qt::Orientation orientation,int role)const{if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return n+1;
@@ -13,7 +24,7 @@ QVariant TableObjectModel::data(const QModelIndex& i,int role)const{if(!i.isVali
     if(role==Qt::CheckStateRole){if(kind==O::Index && c==2)return o.unique?Qt::Checked:Qt::Unchecked;if(kind==O::Index && c==7)return o.enabled?Qt::Checked:Qt::Unchecked;if(kind==O::ForeignKey && c>=7)return (c==7?o.deferrable:c==8?o.initiallyDeferred:o.enabled)?Qt::Checked:Qt::Unchecked;if((kind==O::Check || kind==O::Trigger) && c==2)return o.enabled?Qt::Checked:Qt::Unchecked;}
     if(role!=Qt::DisplayRole && role!=Qt::EditRole)return {};if(c==0)return o.name;
     if(kind==O::Index){if(c==1)return o.expression;if(c==3)return o.method;if(c==4)return o.predicate;if(c==5)return o.comment;if(c==6)return o.sql;}
-    if(kind==O::ForeignKey){if(c==1)return navidog::formatIdentifierList(o.columns,driver);if(c==2)return o.referenceSchema;if(c==3)return o.referenceTable;if(c==4)return navidog::formatIdentifierList(o.referenceColumns,driver);if(c==5)return o.onDelete;if(c==6)return o.onUpdate;}
+    if(kind==O::ForeignKey){if(c==1)return tableFieldListText(o.columns, driver);if(c==2)return o.referenceSchema;if(c==3)return o.referenceTable;if(c==4)return tableFieldListText(o.referenceColumns, driver);if(c==5)return o.onDelete;if(c==6)return o.onUpdate;}
     if(kind==O::Check && c==1)return o.expression;if(kind==O::Trigger && c==1)return o.sql.simplified();return {};
 }
 Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid() || i.row()>=objects.size())return f;auto& o=objects[i.row()];int c=i.column();if(!o.protectedReason.isEmpty())return f;
@@ -26,7 +37,15 @@ Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstra
 }
 bool TableObjectModel::setData(const QModelIndex& i,const QVariant& v,int role){if(!i.isValid() || i.row()>=objects.size())return false;auto f=flags(i);int c=i.column();auto& o=objects[i.row()];if(role==Qt::CheckStateRole){if(!(f&Qt::ItemIsUserCheckable))return false;bool checked=v.toInt()==Qt::Checked;if(kind==O::Index && c==2)o.unique=checked;else if(kind==O::ForeignKey && c==7)o.deferrable=checked;else if(kind==O::ForeignKey && c==8){o.initiallyDeferred=checked;if(checked)o.deferrable=true;}else o.enabled=checked;
     }else if(role==Qt::EditRole){if(!(f&Qt::ItemIsEditable))return false;auto text=v.toString();try{if(c==0)o.name=text.trimmed();else if(kind==O::Index){if(c==1)o.expression=text.trimmed();if(c==3)o.method=text.trimmed();if(c==4)o.predicate=text.trimmed();if(c==5)o.comment=text;if(c==6)o.sql=text.trimmed();}
-        else if(kind==O::ForeignKey){if(c==1)o.columns=navidog::parseIdentifierList(text);if(c==2)o.referenceSchema=text.trimmed();if(c==3)o.referenceTable=text.trimmed();if(c==4)o.referenceColumns=navidog::parseIdentifierList(text);if(c==5)o.onDelete=text.trimmed();if(c==6)o.onUpdate=text.trimmed();o.sql.clear();}
+        else if(kind==O::ForeignKey){if(c==1)o.columns=navidog::parseIdentifierList(text);if (c == 2 && o.referenceSchema != text.trimmed()) {
+            o.referenceSchema = text.trimmed();
+            o.referenceTable.clear();
+            o.referenceColumns.clear();
+        }
+        if (c == 3 && o.referenceTable != text.trimmed()) {
+            o.referenceTable = text.trimmed();
+            o.referenceColumns.clear();
+        }if(c==4)o.referenceColumns=navidog::parseIdentifierList(text);if(c==5)o.onDelete=text.trimmed();if(c==6)o.onUpdate=text.trimmed();o.sql.clear();}
         else if(kind==O::Check){if(c==1)o.expression=text.trimmed();o.sql.clear();}
     }catch(const std::exception&){return false;}}else return false;
     if(kind==O::Check || kind==O::ForeignKey || (o.constraint && c!=6))o.sql.clear();emit dataChanged(index(i.row(),0),index(i.row(),columnCount()-1));return true;

@@ -44,11 +44,12 @@ inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& 
         }
         QDialog[databaseAction="true"] QPushButton:hover { background: #e6f0f8; }
         QDialog[databaseAction="true"] QPushButton:focus { border-color: #2277ad; }
-        QPushButton#databasePropertiesSave, QPushButton#executeNamespaceCreate, QPushButton#executeSqlFiles {
+        QPushButton#databasePropertiesSave { background: #f5faff; border-color: #a1bfd6; color: #204f75; }
+        QPushButton#databasePropertiesSave:hover { background: #e6f1fa; }
+        QPushButton#executeNamespaceCreate, QPushButton#executeSqlFiles {
             background: #146397; border-color: #146397; color: white;
         }
-        QPushButton#databasePropertiesSave:hover, QPushButton#executeNamespaceCreate:hover,
-        QPushButton#executeSqlFiles:hover { background: #104f7a; }
+        QPushButton#executeNamespaceCreate:hover, QPushButton#executeSqlFiles:hover { background: #104f7a; }
         QPushButton#executeNamespaceDrop { background: #aa3834; border-color: #aa3834; color: white; }
         QPushButton#executeNamespaceDrop:hover { background: #912c29; }
         QDialog[databaseAction="true"] QPushButton:disabled, QPushButton#executeNamespaceDrop:disabled,

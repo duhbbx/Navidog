@@ -1,8 +1,11 @@
 #include "table_design_controller.hpp"
 #include "table_pane.hpp"
 #include "navidog/query_service.hpp"
+#include "navidog/database_tools.hpp"
+#include "database_job.hpp"
 
 #include "message_dialog.hpp"
+#include <QPointer>
 #include <QUuid>
 #include <utility>
 
@@ -11,6 +14,35 @@ TableDesignController::TableDesignController(TablePane &pane, navidog::QueryServ
                                              HasDataDraft hasDataDraft)
     : QObject(&pane), pane_(pane), service_(service),
       resolveProfile_(std::move(resolveProfile)), hasDataDraft_(std::move(hasDataDraft)) {
+    pane_.setReferenceLoader([this](QObject* owner, const navidog::CatalogNode& request,
+                                   TablePane::ReferenceChoices finish) {
+        const QPointer<QObject> editor(owner);
+        const auto profile = resolveProfile_();
+        if (!editor) return;
+        if (!profile) {
+            finish({}, "连接不可用");
+            return;
+        }
+        auto target = navidog::scopeDatabase(*profile, request);
+        target.advanced.initialSql.clear();
+        target.readOnly = target.readOnly || navidog::isFileDatabase(target.driver) ||
+            navidog::isMySqlFamily(target.driver) || navidog::usesNativePostgres(target.driver);
+        const auto token = navidog::cancellation();
+        connect(owner, &QObject::destroyed, this, [token] { token->store(true); });
+        runDatabaseJob(owner, [target, request, token] {
+            const auto database = navidog::connectDatabase(target);
+            const auto result = navidog::loadCatalog(*database, target, request, token);
+            QStringList choices;
+            for (const auto& node : result.nodes) {
+                if (node.kind == "database" || node.kind == "schema" || node.kind == "table" || node.kind == "column")
+                    choices << node.name;
+            }
+            return qMakePair(choices, result.error);
+        }, [finish = std::move(finish)](std::optional<QPair<QStringList, QString>> result, const QString& error) {
+            if (result) finish(result->first, result->second);
+            else finish({}, error);
+        });
+    });
     connect(&pane_, &TablePane::reloadRequested, this, &TableDesignController::reload);
     connect(&pane_, &TablePane::saveRequested, this, &TableDesignController::save);
     connect(&pane_, &TablePane::stopRequested, this, [this] {

@@ -4,6 +4,7 @@
 #include <QMap>
 #include <QTabWidget>
 #include <QAbstractTableModel>
+#include <functional>
 class QTableView;
 class QLineEdit;
 class QPlainTextEdit;
@@ -48,6 +49,9 @@ public:
     QCheckBox *withoutRowid,*strict;
     QToolButton *insert,*up,*down;
     void focusObject(const QString& kind,const QString& name={},int operation=0);
+    using ReferenceChoices = std::function<void(const QStringList&, const QString&)>;
+    using ReferenceLoader = std::function<void(QObject*, const navidog::CatalogNode&, ReferenceChoices)>;
+    void setReferenceLoader(ReferenceLoader loader) { referenceLoader_ = std::move(loader); }
     void focusName();
     void commitEditor();
     explicit TablePane(const navidog::ConnectionProfile&,const navidog::CatalogNode&,bool existing,QWidget* parent=nullptr);
@@ -79,6 +83,7 @@ private:
     void setFeedback(const QString&, Feedback = Feedback::Info);
     navidog::ConnectionProfile profile;
     navidog::TableDefinition baseline;
+    ReferenceLoader referenceLoader_;
     bool designInProgress_ = false, workspaceBusy_ = false, exclusiveOperation_ = false;
     bool loaded = false, needsReload = false;
     QString pendingKind, pendingName;

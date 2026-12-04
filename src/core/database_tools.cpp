@@ -106,14 +106,6 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
     return predicate;
 }
 
-bool nameMatches(const QString& text, const DatabaseSearchRequest& request) {
-    if (request.mode == DatabaseSearchMode::Exact)
-        return text.compare(request.text, Qt::CaseInsensitive) == 0;
-    if (request.mode == DatabaseSearchMode::StartsWith)
-        return text.startsWith(request.text, Qt::CaseInsensitive);
-    return text.contains(request.text, Qt::CaseInsensitive);
-}
-
 QString optionName(const QString& value) {
     static const QRegularExpression valid(QStringLiteral("\\A[A-Za-z0-9_]+\\z"));
     require(valid.match(value).hasMatch(), "字符集或排序规则名称无效");
@@ -122,6 +114,67 @@ QString optionName(const QString& value) {
 }
 
 namespace search_detail {
+TextMatcher::TextMatcher(const DatabaseSearchRequest& request) : request_(request) {
+    if (request_.mode == DatabaseSearchMode::WholeWord) {
+        const auto word = QStringLiteral(R"([\p{L}\p{M}\p{N}_])");
+        words_.setPattern("(?<!" + word + ")" + QRegularExpression::escape(request_.text) + "(?!" + word + ")");
+        words_.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
+    }
+}
+
+QPair<int, int> TextMatcher::next(const QString& value, int from) const {
+    if (request_.text.isEmpty()) return {-1, 0};
+    const auto length = int(request_.text.size());
+    switch (request_.mode) {
+    case DatabaseSearchMode::Exact:
+        return {from == 0 && value.compare(request_.text, Qt::CaseInsensitive) == 0 ? 0 : -1, length};
+    case DatabaseSearchMode::StartsWith:
+        return {from == 0 && value.startsWith(request_.text, Qt::CaseInsensitive) ? 0 : -1, length};
+    case DatabaseSearchMode::Contains:
+        return {int(value.indexOf(request_.text, from, Qt::CaseInsensitive)), length};
+    case DatabaseSearchMode::WholeWord: {
+        const auto match = words_.match(value, from);
+        return {int(match.capturedStart()), int(match.capturedLength())};
+    }
+    }
+    return {-1, 0};
+}
+
+bool TextMatcher::matches(const QString& value) const { return next(value, 0).first >= 0; }
+
+SearchHighlightRanges TextMatcher::ranges(const QString& value) const {
+    SearchHighlightRanges hits;
+    for (int from = 0; from < value.size() && hits.size() < 32;) {
+        const auto hit = next(value, from);
+        if (hit.first < 0) break;
+        hits.append(hit);
+        from = hit.first + hit.second;
+    }
+    return hits;
+}
+
+DatabaseSearchSnippet TextMatcher::snippet(const QString& value, const QString& title) const {
+    const auto [position, length] = next(value, 0);
+    if (position < 0) return {};
+    int begin = qMax(0, position - 24);
+    int end = qMin(int(value.size()), qMax(begin + 160, position + length + 32));
+    if (begin > 0 && value.at(begin).isLowSurrogate()) --begin;
+    if (end < value.size() && value.at(end).isLowSurrogate()) ++end;
+    auto prefix = title + " · ";
+    if (begin > 0) prefix += "…";
+    auto text = value.mid(begin, end - begin);
+    text.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ');
+    DatabaseSearchSnippet snippet{prefix + text, {}};
+    if (end < value.size()) snippet.text += "…";
+    for (int from = position; from < end && snippet.highlights.size() < 32;) {
+        const auto [start, size] = next(value, from);
+        if (start < 0 || start >= end) break;
+        snippet.highlights.append({int(prefix.size()) + start - begin, qMin(size, end - start)});
+        from = start + size;
+    }
+    return snippet;
+}
+
 QString literal(QString text, DatabaseKind kind) {
     if (isAnalyticalMySql(kind) || kind == K::ClickHouse)
         return "unhex('"+QString::fromLatin1(text.toUtf8().toHex())+"')";
@@ -217,21 +270,28 @@ DatabaseSearchResult searchDatabase(const ConnectionProfile& profile, const Data
 
 DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, const QString& database,
                                            const DatabaseSearchRequest& request, const QString& cachePath,
-                                           bool canRefresh, const Cancellation& cancel) {
+                                           bool canRefresh, const Cancellation& cancel,
+                                           const DatabaseSearchHitSink& onHit) {
     const OperationTimer timing(TimedOperation::LoadCatalog);
     require(!request.text.isEmpty() && request.text.size() <= 512 &&
             !request.text.contains(QChar::Null), "请输入长度不超过 512 的对象查找内容");
-    if (cancel->load()) return {};
+    if (cancel->load() || !request.scope) return {};
     if (isCommandDatabase(profile.driver)) {
-        if (canRefresh) return search_detail::commands(profile, database, request, cancel);
+        if (!isRedisFamily(profile.driver) && !isMongoFamily(profile.driver)) {
+            DatabaseSearchResult unavailable;
+            unavailable.warnings << "此连接类型暂不支持对象搜索";
+            return unavailable;
+        }
+        if (canRefresh) return search_detail::commands(profile, database, request, cancel, onHit);
         DatabaseSearchResult unavailable; unavailable.skipped=1;
         unavailable.warnings << "此数据库的搜索需要先打开连接";
         return unavailable;
     }
-    const bool dataSearch = request.scope == DatabaseSearchScope::Data || request.scope == DatabaseSearchScope::All;
-    const bool namesSearch = request.scope == DatabaseSearchScope::ObjectNames || request.scope == DatabaseSearchScope::All;
-    const bool definitionsSearch = request.scope == DatabaseSearchScope::ObjectDefinitions || request.scope == DatabaseSearchScope::All;
-    const bool commentsSearch = request.scope == DatabaseSearchScope::Comments || request.scope == DatabaseSearchScope::All;
+    const bool dataSearch = request.scope.testFlag(DatabaseSearchScope::Data);
+    const bool namesSearch = request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool definitionsSearch = request.scope.testFlag(DatabaseSearchScope::ObjectDefinitions);
+    const bool commentsSearch = request.scope.testFlag(DatabaseSearchScope::Comments);
+    const search_detail::TextMatcher matcher(request);
     DatabaseSearchResult out;
     const auto warn = [&](const QString& message) {
         ++out.skipped;
@@ -347,6 +407,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             const bool relation = object.kind == "table" || object.kind == "view" || object.kind == "materializedView";
             const bool routine = object.kind == "function" || object.kind == "procedure";
             if (request.scope == DatabaseSearchScope::Data && !relation) continue;
+            if (!request.objectKinds.isEmpty() && !request.objectKinds.contains(object.kind)) continue;
             if (object.kind == "database" && object.name != scope.first) continue;
             const auto owner = object.kind == "schema" ? object.name : object.schema;
             if (!schemaFilter.isEmpty() && owner != schemaFilter) continue;
@@ -363,32 +424,77 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (!relation && !routine) node.detail = object.type;
             QStringList matched;
             qint64 matches = 0;
+            SearchHighlightRanges nameHighlights;
+            DatabaseSearchSnippet matchPreview;
             if (namesSearch) {
-                qint64 names = nameMatches(object.name, request) ? 1 : 0;
-                if (relation) for (const auto& column : object.columns)
-                    names += nameMatches(column.name, request) ? 1 : 0;
+                nameHighlights = matcher.ranges(object.name);
+                qint64 names = nameHighlights.isEmpty() ? 0 : 1;
+                if (relation) {
+                    for (const auto& column : object.columns) {
+                        if (!matcher.matches(column.name)) continue;
+                        ++names;
+                        if (matchPreview.text.isEmpty()) matchPreview = matcher.snippet(column.name, "字段");
+                    }
+                }
                 if (names) { matches += names; matched << "名称 / 字段"; }
             }
-            if (definitionsSearch && !object.definition.isEmpty() && nameMatches(object.definition, request)) {
+            if (definitionsSearch && matcher.matches(object.definition)) {
                 ++matches; matched << "定义";
+                if (matchPreview.text.isEmpty()) matchPreview = matcher.snippet(object.definition, "定义");
             }
-            const auto commentLines = object.comments.split('\n');
-            if (commentsSearch && !object.comments.isEmpty() && (nameMatches(object.comments, request) ||
-                std::any_of(commentLines.cbegin(), commentLines.cend(),
-                    [&](const auto& text) { return nameMatches(text,request); }))) {
-                ++matches; matched << "注释";
+            if (commentsSearch && !object.comments.isEmpty()) {
+                auto comment = matcher.snippet(object.comments, "注释");
+                if (comment.text.isEmpty()) {
+                    for (const auto& line : object.comments.split('\n')) {
+                        comment = matcher.snippet(line, "注释");
+                        if (!comment.text.isEmpty()) break;
+                    }
+                }
+                if (!comment.text.isEmpty()) {
+                    ++matches; matched << "注释";
+                    if (matchPreview.text.isEmpty()) matchPreview = std::move(comment);
+                }
             }
             QString preview;
             if (dataSearch && relation && !dataUnavailable && !cancel->load()) {
                 try {
                     if (!dataDb) dataDb = connectDatabase(target);
-                    QStringList predicates;
-                    for (const auto& column : object.columns)
-                        if (searchable(column.type, target.driver)) {
-                            TableColumn field; field.name = column.name; field.type = column.type;
+                    QStringList predicates, fields;
+                    const bool wholeWords = request.mode == DatabaseSearchMode::WholeWord;
+                    for (const auto& column : object.columns) {
+                        if (!searchable(column.type, target.driver)) continue;
+                        if (wholeWords) {
+                            fields << quoteIdentifier(column.name, target.driver);
+                        } else {
+                            TableColumn field;
+                            field.name = column.name;
+                            field.type = column.type;
                             predicates << dataPredicate(field, target.driver, request);
                         }
-                    if (!predicates.isEmpty()) {
+                    }
+                    if (!fields.isEmpty()) {
+                        const auto rows = dataDb->execute("SELECT " + fields.join(", ") + " FROM " +
+                            qualified(node, target.driver), {10000, 8 * 1024 * 1024, 65536}, cancel);
+                        if (!rows.error.isEmpty()) warn(name + " / " + object.name + " · " + rows.error);
+                        if (rows.truncated || rows.cellTruncated)
+                            warn(name + " / " + object.name + " · 全词数据搜索达到读取上限，请缩小范围");
+                        qint64 records = 0;
+                        for (const auto& row : rows.rows) {
+                            if (cancel->load()) break;
+                            const auto match = std::find_if(row.cbegin(), row.cend(), [&](const QVariant& value) {
+                                return !value.isNull() && value.userType() != QMetaType::QByteArray &&
+                                       matcher.matches(value.toString());
+                            });
+                            if (match != row.cend()) {
+                                ++records;
+                                if (matchPreview.text.isEmpty()) matchPreview = matcher.snippet(match->toString(), "数据");
+                            }
+                        }
+                        if (records) {
+                            matches += records;
+                            matched << "数据";
+                        }
+                    } else if (!predicates.isEmpty()) {
                         const auto from = " FROM " + qualified(node,target.driver) + " WHERE " + predicates.join(" OR ");
                         const auto count = dataDb->execute((target.driver == K::SQLServer ? "SELECT COUNT_BIG(*)" : "SELECT COUNT(*)")+from,
                             {1,4096,1024},cancel);
@@ -403,6 +509,17 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                                 else if (target.driver == K::Db2) preview += " FETCH FIRST 100 ROWS ONLY";
                                 else if (target.driver != K::SQLServer) preview += " LIMIT 100";
                                 preview += ";";
+                                if (matchPreview.text.isEmpty()) {
+                                    const auto example = dataDb->execute(preview, {4, 256 * 1024, 4096}, cancel);
+                                    for (const auto& row : example.rows) {
+                                        for (const auto& value : row) {
+                                            if (value.isNull() || value.userType() == QMetaType::QByteArray) continue;
+                                            matchPreview = matcher.snippet(value.toString(), "数据");
+                                            if (!matchPreview.text.isEmpty()) break;
+                                        }
+                                        if (!matchPreview.text.isEmpty()) break;
+                                    }
+                                }
                             }
                         }
                     }
@@ -414,11 +531,15 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (!matches || cancel->load()) continue;
             const auto excerpt = matched.contains("注释") ? object.comments.left(4096) : QString{};
             const auto definition = preview.isEmpty() ? object.definition : QString{};
-            resultBytes += 2LL * (definition.size()+preview.size()+excerpt.size()+object.name.size()+object.schema.size()+object.database.size());
+            resultBytes += 2LL * (definition.size()+preview.size()+excerpt.size()+object.name.size()+
+                object.schema.size()+object.database.size()+matchPreview.text.size()) +
+                qsizetype(sizeof(QPair<int, int>)) * (nameHighlights.size()+matchPreview.highlights.size());
             if (out.hits.size() >= hitLimit || resultBytes > 8*1024*1024) {
                 warn("结果达到显示上限，请缩小搜索范围"); return out;
             }
-            out.hits.push_back({node,matches,preview,definition,matched.join("、"),excerpt});
+            out.hits.push_back({node,matches,preview,definition,matched.join("、"),excerpt,object.key,
+                                std::move(nameHighlights),std::move(matchPreview)});
+            if (onHit) onHit(out.hits.back());
         }
     }
     if (!out.cachedScopes && !out.refreshedScopes && !cancel->load() && !canRefresh)

@@ -1,15 +1,25 @@
 #pragma once
 #include "namespace_design.hpp"
 #include "table_design.hpp"
+#include <QFlags>
 #include <functional>
 
 namespace navidog {
-enum class DatabaseSearchScope { Data, ObjectNames, ObjectDefinitions, All, Comments };
-enum class DatabaseSearchMode { Contains, StartsWith, Exact };
+enum class DatabaseSearchScope { Data = 1, ObjectNames = 2, ObjectDefinitions = 4, Comments = 8, All = 15 };
+Q_DECLARE_FLAGS(DatabaseSearchScopes, DatabaseSearchScope)
+Q_DECLARE_OPERATORS_FOR_FLAGS(DatabaseSearchScopes)
+enum class DatabaseSearchMode { Contains, StartsWith, Exact, WholeWord };
 struct DatabaseSearchRequest {
     QString schema, text;
-    DatabaseSearchScope scope = DatabaseSearchScope::All;
+    DatabaseSearchScopes scope = DatabaseSearchScope::All;
     DatabaseSearchMode mode = DatabaseSearchMode::Contains;
+    QStringList objectKinds;
+    bool inferDocumentFields = true;
+};
+using SearchHighlightRanges = QVector<QPair<int, int>>;
+struct DatabaseSearchSnippet {
+    QString text;
+    SearchHighlightRanges highlights;
 };
 struct DatabaseSearchHit {
     CatalogNode node;
@@ -17,7 +27,11 @@ struct DatabaseSearchHit {
     QString previewSql;
     QString definition;
     QString matchedIn, excerpt;
+    QString objectFingerprint{};
+    SearchHighlightRanges nameHighlights{};
+    DatabaseSearchSnippet matchPreview{};
 };
+using DatabaseSearchHitSink = std::function<void(const DatabaseSearchHit&)>;
 struct DatabaseSearchResult {
     QVector<DatabaseSearchHit> hits;
     QStringList warnings;
@@ -56,7 +70,7 @@ DatabaseSearchResult searchDatabase(const ConnectionProfile&, const DatabaseSear
                                     const Cancellation&, const DatabaseProgress& = {});
 DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile&, const QString& database,
                                            const DatabaseSearchRequest&, const QString& cachePath,
-                                           bool canRefresh, const Cancellation&);
+                                           bool canRefresh, const Cancellation&, const DatabaseSearchHitSink& = {});
 DatabaseDictionary loadDatabaseDictionary(const ConnectionProfile&, const QString& schema, const Cancellation&);
 QString databaseDictionaryHtml(const DatabaseDictionary&, const Cancellation&);
 }

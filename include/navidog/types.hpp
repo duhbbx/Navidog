@@ -66,6 +66,7 @@ struct QueryExecutionOptions {
     std::optional<QByteArray> redisKey;
     QVector<BoundQueryStatement> bindings;
     bool traceStatements = false;
+    bool trackSessionDatabase = false;
 };
 struct QueryLimits {
     int maxRows = 1000;
@@ -87,6 +88,7 @@ struct QueryOutcome {
     QString profileId,database,sessionId;
     bool explained=false,analyzedOnly=false,metadataChanged=false,sessionContextChanged=false;
     bool catalogChanged=false; // Successful DDL visible to a separate session.
+    QString sessionDatabase; // Actual database after a tracked USE on the query session.
     TransactionAction transactionAction=TransactionAction::None;
     QVector<QueryResult> results;
     QStringList statements;

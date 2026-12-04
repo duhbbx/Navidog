@@ -430,12 +430,29 @@ private slots:
         const QString marker = "owned_postgres_source_discovery";
         run("CREATE MATERIALIZED VIEW owned_discovery_schema.fixture AS SELECT '" + marker + "' AS typed");
         run("CREATE FUNCTION owned_discovery_schema.fixture_routine() RETURNS TEXT LANGUAGE SQL AS $$ SELECT '" + marker + "' $$");
+        run("CREATE FUNCTION owned_discovery_schema.fixture_routine(value integer) RETURNS TEXT LANGUAGE SQL AS $$ SELECT '" + marker + "' $$");
         run("CREATE PROCEDURE owned_discovery_schema.fixture_proc() LANGUAGE plpgsql AS $$ BEGIN RAISE NOTICE '" + marker + "'; END; $$");
         const auto cache = dir_.filePath("dictionary-search.sqlite");
         DatabaseSearchRequest request{{}, marker, DatabaseSearchScope::ObjectDefinitions, DatabaseSearchMode::Contains};
         const auto all = searchDatabaseObjects(profile_, profile_.database, request, cache, true, token);
-        QVERIFY2(all.hits.size() == 3, qPrintable(all.warnings.join('\n')));
+        QVERIFY2(all.hits.size() == 4, qPrintable(all.warnings.join('\n')));
         for (const auto& result : all.hits) QCOMPARE(result.node.schema, QString("owned_discovery_schema"));
+        CatalogNode folder;
+        folder.kind = "functions";
+        folder.database = profile_.database;
+        folder.schema = "owned_discovery_schema";
+        const auto routines = loadCatalog(*db, profile_, folder, token);
+        QSet<QString> matched;
+        for (const auto& hit : all.hits) {
+            if (hit.node.kind != "function") continue;
+            const auto entry = std::find_if(routines.nodes.cbegin(), routines.nodes.cend(), [&](const auto& routine) {
+                return routine.object == hit.node.object &&
+                    metadataObjectFingerprint(routine.kind, routine.schema, routine.key) == hit.objectFingerprint;
+            });
+            QVERIFY(entry != routines.nodes.cend());
+            matched.insert(entry->key);
+        }
+        QCOMPARE(matched.size(), 2);
         request.schema = "public";
         const auto filtered = searchDatabaseObjects(profile_, {}, request, cache, false, token);
         QCOMPARE(filtered.cachedScopes, 1);
