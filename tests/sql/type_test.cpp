@@ -142,7 +142,7 @@ void firebirdTimeZoneExpressions() {
     const auto &q = root(5);
     return session->model.types.get(q.expressions.at(q.projections.at(index).expression).sqlType);
   };
-  check(projection(0).family == TypeFamily::Time && projection(0).timeZone == TimeZoneKind::With &&
+  check(projection(0).family == TypeFamily::Time && projection(0).timeZone == TimeZoneKind::With && projection(0).precision == 4 &&
         projection(1).family == TypeFamily::Timestamp && projection(1).timeZone == TimeZoneKind::With &&
         projection(1).nullability == Nullability::Nullable,
         "Firebird AT lost the native result zone, family or NULL propagation");
@@ -164,6 +164,39 @@ void firebirdTimeZoneExpressions() {
   check(!convertSql(fb, fb, sql, legacy).ok() &&
         !convertSql(fb, fb, "SELECT EXTRACT(TIMEZONE_HOUR FROM CURRENT_TIME) FROM RDB$DATABASE;", legacy).ok(),
         "Firebird zone expressions bypassed the target version boundary");
+}
+void firebirdTemporalLiterals() {
+  constexpr auto fb = Dialect::Firebird;
+  const std::string sql =
+      "SELECT TIME '12:00:00 America/New_York', TIMESTAMP '2026-07-10 12:00:00-04:00', "
+      "TIME '02:15.1234', TIMESTAMP '2026-07-10' FROM RDB$DATABASE";
+  const auto typed = parse(fb, sql);
+  check(projected(*typed, 0).family == TypeFamily::Time && projected(*typed, 0).timeZone == TimeZoneKind::With &&
+        projected(*typed, 1).family == TypeFamily::Timestamp && projected(*typed, 1).timeZone == TimeZoneKind::With &&
+        projected(*typed, 2).timeZone == TimeZoneKind::Without && projected(*typed, 3).timeZone == TimeZoneKind::Without,
+        "Firebird typed literals lost the zone selected by the value");
+  const auto emitted = convertSql(fb, fb, sql);
+  check(emitted.ok() && emitted.sql.find("TIMESTAMP '2026-07-10 12:00:00-04:00'") != std::string::npos &&
+        projected(*parse(fb, emitted.sql), 1) == projected(*typed, 1),
+        "Firebird zoned literal spelling or type changed after regeneration");
+  const auto diagnostic = compile(fb, "SELECT TIME /* zone */ '12:00:00+14:01' FROM RDB$DATABASE");
+  check(!diagnostic->ok() && diagnostic->syntaxValid &&
+        diagnostic->source.slice(diagnostic->diagnostics.front().range) == "+14:01",
+        "Firebird offset diagnostic did not highlight the written zone");
+
+  ConversionOptions legacyTarget;
+  legacyTarget.targetLanguage.emplace().nativeProductVersion = parseEngineVersion("3.0.13");
+  check(!convertSql(fb, fb, sql, legacyTarget).ok() &&
+        !convertSql(fb, fb, "SELECT TIME '12:34.01' FROM RDB$DATABASE", legacyTarget).ok() &&
+        convertSql(fb, fb, "SELECT TIME '12:34:56.1234', DATE '4 DEC 2026' FROM RDB$DATABASE", legacyTarget).ok(),
+        "Firebird downgrade emitted a zoned literal or changed the parsed clock value");
+  ConversionOptions legacySource;
+  legacySource.language.nativeProductVersion = parseEngineVersion("3.0.13");
+  legacySource.targetLanguage.emplace().nativeProductVersion = parseEngineVersion("5.0.4");
+  check(!convertSql(fb, fb, "SELECT TIME '12:34-14:00' FROM RDB$DATABASE", legacySource).ok() &&
+        !convertSql(fb, fb, "SELECT DATE 'TODAY' FROM RDB$DATABASE", legacySource).ok() &&
+        convertSql(fb, fb, "SELECT DATE '2026-12-04' FROM RDB$DATABASE", legacySource).ok(),
+        "Firebird upgrade changed a legacy date or clock literal");
 }
 void duckDbNumericDomains() {
   constexpr auto pg = Dialect::PostgreSQL;
@@ -955,6 +988,7 @@ int main(){try{
   firebirdExtendedTypes();
   firebirdDecimalSessionContext();
   firebirdTimeZoneExpressions();
+  firebirdTemporalLiterals();
   duckDbNumericDomains();
   damengNumericDomains();
   trinoStructuredTypes();

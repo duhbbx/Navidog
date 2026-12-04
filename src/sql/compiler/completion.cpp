@@ -1,7 +1,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "db2_registers.hpp"
 #include "firebird_context.hpp"
-#include "firebird_session.hpp"
+#include "firebird_temporal.hpp"
 #include "navidog/sql/compiler/completion.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "sqlserver_local_scalar.hpp"

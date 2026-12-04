@@ -1,7 +1,7 @@
 #include "parser.hpp"
 #include "db2_registers.hpp"
 #include "firebird_context.hpp"
-#include "firebird_session.hpp"
+#include "firebird_temporal.hpp"
 #include "firebird_numeric.hpp"
 #include "local_scope.hpp"
 #include "mariadb_sequences.hpp"
@@ -1286,6 +1286,7 @@ class Inference {
       if (input.family != TypeFamily::Time && input.family != TypeFamily::Timestamp) return {};
       auto result = input;
       result.timeZone = TimeZoneKind::With;
+      if (firebird) result.precision = 4;
       result.nullability = combined(operands);
       return result;
     }
@@ -1943,6 +1944,32 @@ class Inference {
         validate(*e.castType,TypeUse::Literal);
         const auto resolved=resolveDeclaredType(*e.castType,c.dialect,TypeUse::Literal);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        if (c.dialect == Dialect::Firebird &&
+            (type.family == TypeFamily::Date || type.family == TypeFamily::Time || type.family == TypeFamily::Timestamp)) {
+          const bool modern = featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available;
+          const auto literal = inspectFirebirdTemporalLiteral(type.family, e.value, !modern);
+          const auto token = std::lower_bound(c.tokens.begin(), c.tokens.end(), e.origin.end,
+              [](const Token &entry, std::size_t end) { return entry.range.end < end; });
+          const bool hasValueToken =
+              token != c.tokens.end() && token->kind == TokenKind::String && token->range.end == e.origin.end;
+          auto valueOrigin = hasValueToken ? token->range : e.origin;
+          if (!literal.zone.empty() && hasValueToken) {
+            // The temporal prefix is ASCII and contains no escaped quotes.
+            valueOrigin.begin += 1 + static_cast<std::size_t>(literal.zone.data() - e.value.data());
+            --valueOrigin.end;
+          }
+          if (!literal.error.empty() && !modern &&
+              !inspectFirebirdTemporalLiteral(type.family, e.value, false).zone.empty()) {
+            c.report(DiagnosticCode::UnsupportedVersion, valueOrigin, "zoned temporal literals require Firebird 4 or later");
+          } else if (!literal.error.empty()) {
+            c.report(DiagnosticCode::InvalidQueryShape, valueOrigin, std::string(literal.error));
+          } else if (literal.relative && modern) {
+            c.report(DiagnosticCode::UnsupportedVersion, valueOrigin,
+                     "relative typed datetime literals require Firebird 3 or earlier. Use a CAST or current datetime expression");
+          } else if (type.family != TypeFamily::Date) {
+            type.timeZone = literal.zone.empty() ? TimeZoneKind::Without : TimeZoneKind::With;
+          }
+        }
         // Custom input functions and SQL modes may reject or alter a value.
         // Parsing syntax alone is not proof of a non-null successful value.
         type.nullability=Nullability::Unknown;

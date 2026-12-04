@@ -1,6 +1,7 @@
 #include "frontends.hpp"
 #include "../firebird_context.hpp"
 #include "../firebird_session.hpp"
+#include "../firebird_temporal.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <charconv>

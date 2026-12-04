@@ -998,7 +998,7 @@ bool Parser::typedLiteralAhead() const {
   if (!ddlGrammar().postgres) {
     if (base != "DATE" && base != "TIME" && base != "TIMESTAMP") return false;
     auto next = cursor_ + 1;
-    if (ddlGrammar().h2 && base != "DATE" &&
+    if ((ddlGrammar().h2 || context_.dialect == Dialect::Firebird) && base != "DATE" &&
         (word(next) == "WITH" || word(next) == "WITHOUT") &&
         word(next + 1) == "TIME" && word(next + 2) == "ZONE")
       next += 3;
@@ -1035,6 +1035,10 @@ ExprId Parser::typedLiteral() {
   const auto base=asciiUpper(current().value);
   if(ddlGrammar().sqlserver || ddlGrammar().sqlite || (ddlGrammar().oracle && base=="TIME"))
     fail("typed temporal literal is unavailable in this dialect",DiagnosticCode::ExpectedToken);
+  if (context_.dialect == Dialect::Firebird && (at("WITH", 1) || at("WITHOUT", 1))) {
+    take();
+    fail("Firebird temporal literals specify the zone inside the string. Use CAST for a type modifier");
+  }
   auto type=typeSpec(true);
   if(current().kind!=TokenKind::String)fail("typed literal requires a string value");
   if(type.arrayDimensions)fail("array typed literals require CAST or :: syntax",DiagnosticCode::ExpectedToken);

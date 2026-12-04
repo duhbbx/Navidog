@@ -13,6 +13,7 @@
 #include "parser.hpp"
 #include "firebird_numeric.hpp"
 #include "firebird_session.hpp"
+#include "firebird_temporal.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_session.hpp"

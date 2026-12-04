@@ -1,5 +1,6 @@
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
+#include "firebird_temporal.hpp"
 #include "firebird_numeric.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/firebird_terminator.hpp"
@@ -2707,6 +2708,27 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           featureStatus(target, targetLanguage, SqlFeature::AtTimeZone) != FeatureStatus::Available) {
         errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
                           "Firebird EXTRACT of a time zone field requires Firebird 4 or later"});
+        continue;
+      }
+      if (source == Dialect::Firebird && target == source && e.kind == ExprKind::TypedLiteral) {
+        const auto &type = model.types.get(e.sqlType);
+        const bool sourceLegacy =
+            featureStatus(source, options.language, SqlFeature::FirebirdExtendedTypes) != FeatureStatus::Available;
+        const bool targetLegacy =
+            featureStatus(target, targetLanguage, SqlFeature::FirebirdExtendedTypes) != FeatureStatus::Available;
+        if (sourceLegacy != targetLegacy &&
+            (type.family == TypeFamily::Date || type.family == TypeFamily::Time || type.family == TypeFamily::Timestamp)) {
+          const auto original = inspectFirebirdTemporalLiteral(type.family, e.value, sourceLegacy);
+          const auto emitted = inspectFirebirdTemporalLiteral(type.family, e.value, targetLegacy);
+          if (original.relative || (!original.zone.empty() && targetLegacy)) {
+            errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin, original.relative
+                ? "relative typed datetime literals require Firebird 3 or earlier"
+                : "zoned temporal literals require Firebird 4 or later"});
+          } else if (!emitted.error.empty() || original.zone != emitted.zone ||
+                     !(original.components == emitted.components)) {
+            issue(errors, e.origin, "Firebird temporal literal spelling changes meaning across Firebird 4");
+          }
+        }
         continue;
       }
       if(e.kind==ExprKind::TypedLiteral && source!=target) {
