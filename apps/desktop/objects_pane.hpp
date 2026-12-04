@@ -18,7 +18,7 @@ class ObjectsPane final : public WorkspacePane {
   QStandardItemModel *model_;
   QSortFilterProxyModel *proxy_;
   navidog::ui::ObjectGrid *list_;
-  QLabel *context_, *count_, *inspectorIcon_, *inspectorName_, *inspectorScope_, *definitionStatus_;
+  QLabel *count_, *inspectorIcon_, *inspectorName_, *inspectorScope_, *definitionStatus_;
   QFormLayout *properties_;
   QTabWidget *inspector_;
   SqlReadOnlyView *definition_;

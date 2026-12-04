@@ -12,3 +12,9 @@
 - PolarDB-X 按序列类型生成定义和修改草稿；TIME 序列只读，修改既有序列不默认重置起点或切换类型。
 
 See [sequence objects](sequence-objects.md) for prerequisites, product boundaries and validation evidence.
+
+---
+
+# Navidog 0.57.7 · 对象列表布局
+
+- 移除对象页工具栏下方的连接与数据库路径栏，让列表表头紧接工具栏。

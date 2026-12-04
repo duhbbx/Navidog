@@ -97,11 +97,6 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   filter->setMaximumWidth(240);
   tools->addWidget(filter);
   layout->addWidget(toolbar);
-  context_ = new QLabel;
-  context_->setTextFormat(Qt::PlainText);
-  context_->setObjectName("objectBrowserContext");
-  context_->setContentsMargins(12, 7, 12, 7);
-  layout->addWidget(context_);
   auto *split = new QSplitter;
   split->setObjectName("objectBrowserSplit");
   split->setChildrenCollapsible(false);
@@ -284,12 +279,6 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
   writable_ = !p.readOnly && !p.http.enabled && !definitionOnly_ && !navidog::usesExtendedCatalog(p.driver) && !navidog::isCommandDatabase(p.driver);
   if(node.kind=="sequences"){definitionOnly_=!navidog::supportsSequenceAlter(p.driver);writable_=!p.readOnly && !p.http.enabled;}
   design_->setText(definitionOnly_ ? "定义" : "设计");
-  context_->setText(
-      p.name + (!node.database.isEmpty() ? " / " + node.database : QString{}) +
-      (!node.schema.isEmpty() && node.schema != node.database
-           ? " / " + node.schema
-           : QString{}) +
-      " / " + (node.name.isEmpty() ? node.kind : node.name));
   create_->setText(node.kind == "tables" || node.kind == "tableGroup" ? "新建表"
                    : node.kind == "views"     ? "新建视图"
                    : node.kind == "materializedViews" ? "新建物化视图"
