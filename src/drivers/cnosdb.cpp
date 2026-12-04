@@ -35,8 +35,8 @@ class CsvResult {
         qint64 rowBytes = 64;
         for (qsizetype i = 0; i <= raw_.size(); ++i) {
             const bool end = i == raw_.size();
-            const char c = end ? ',' : raw_[i];
-            if (inQuotes && c=='"' && !end && i+1<raw_.size() && raw_[i+1]=='"') {
+            const char c = end ? ',' : raw_.at(i);
+            if (inQuotes && c=='"' && !end && i+1<raw_.size() && raw_.at(i+1)=='"') {
                 ++i;
             } else if (!end && c=='"' && inQuotes) {
                 inQuotes = false;

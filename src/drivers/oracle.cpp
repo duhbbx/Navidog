@@ -128,7 +128,7 @@ public:
         auto bytes=sql.toUtf8();
         const auto tokens=sql::lex(bytes.toStdString(),sql::Dialect::Oracle).tokens;
         // OCI excludes the SQL terminator, even when followed by trailing comments.
-        if(!definitionMode_) for (auto it=tokens.rbegin();it!=tokens.rend();++it) if (it->kind==sql::TokenKind::Symbol && bytes[it->begin]==';') { bytes.remove(it->begin,it->end-it->begin); break; }
+        if(!definitionMode_) for (auto it=tokens.rbegin();it!=tokens.rend();++it) if (it->kind==sql::TokenKind::Symbol && bytes.at(it->begin)==';') { bytes.remove(it->begin,it->end-it->begin); break; }
         dpiStmt* stmt=nullptr;
         check(dpiConn_prepareStmt(conn_,0,bytes.constData(),bytes.size(),nullptr,0,&stmt));
         struct Release { dpiStmt* stmt; ~Release(){dpiStmt_release(stmt);} } release{stmt};

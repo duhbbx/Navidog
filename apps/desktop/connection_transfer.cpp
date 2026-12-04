@@ -269,7 +269,8 @@ WorkspaceProfiles readOpenSshProfiles(const QByteArray &data, QStringList &issue
         profile.name = alias;
         profile.id = QUuid::createUuid().toString(QUuid::Id128);
         profile.ssh.enabled = true;
-        profile.host = profile.ssh.host = values.value("hostname", alias).replace("%h", alias);
+        auto host = values.value("hostname", alias);
+        profile.host = profile.ssh.host = host.replace("%h", alias);
         if (profile.host.startsWith('[') && profile.host.endsWith(']'))
             profile.host = profile.ssh.host = profile.host.mid(1, profile.host.size() - 2);
         profile.user = profile.ssh.user = values.value("user", qEnvironmentVariable("USER", qEnvironmentVariable("USERNAME")));

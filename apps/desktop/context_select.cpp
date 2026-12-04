@@ -42,10 +42,12 @@ protected:
             ? rect.left() + indentation() / 2 : rect.right() - indentation() / 2;
         const int y = rect.center().y();
         const int direction = layoutDirection() == Qt::RightToLeft ? -1 : 1;
-        const QPolygonF chevron = isExpanded(index)
-            ? QPolygonF{QPointF(x - 3, y - 1), QPointF(x, y + 2), QPointF(x + 3, y - 1)}
-            : QPolygonF{QPointF(x - direction, y - 3), QPointF(x + 2 * direction, y),
-                        QPointF(x - direction, y + 3)};
+        QPolygonF chevron;
+        if (isExpanded(index))
+            chevron << QPointF(x - 3, y - 1) << QPointF(x, y + 2) << QPointF(x + 3, y - 1);
+        else
+            chevron << QPointF(x - direction, y - 3) << QPointF(x + 2 * direction, y)
+                    << QPointF(x - direction, y + 3);
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
         painter->setPen(QPen(QColor("#60788e"), 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));

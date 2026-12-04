@@ -63,8 +63,9 @@ public:
             const auto position = QStyle::visualRect(item.direction, row, mark).center();
             painter->setPen(QPen(QColor(enabled ? "#245f96" : "#8796a7"), 1.6, Qt::SolidLine,
                                  Qt::RoundCap, Qt::RoundJoin));
-            painter->drawPolyline(QPolygonF{position + QPoint(-4, 0), position + QPoint(-1, 3),
-                                            position + QPoint(5, -3)});
+            const QPointF checkmark[] = {position + QPoint(-4, 0), position + QPoint(-1, 3),
+                                         position + QPoint(5, -3)};
+            painter->drawPolyline(checkmark, 3);
         }
         painter->restore();
     }
