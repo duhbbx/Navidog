@@ -3438,6 +3438,28 @@ END;
       bad(my,my,"CREATE PROCEDURE p() LANGUAGE C SELECT 1;");
     }
     {
+      ConversionOptions dm;
+      dm.language.extension = SqlExtension::Dameng;
+      dm.language.nativeProductVersion = parseEngineVersion("8.1.3.162");
+      dm.targetLanguage = dm.language;
+      const std::string ddl = "CREATE OR REPLACE FUNCTION IF NOT EXISTS stock_balance WITH ENCRYPTION "
+          "(p IN INT) RETURN INT AS DECLARE delta INT := 3; "
+          "BEGIN p := p + delta; RETURN p; END;";
+      const auto local = compileRoutine(Dialect::Oracle, ddl, dm.language);
+      require(local.ok() && local.ast.damengEncryption && local.model.syntax.damengEncryption &&
+                  local.ast.ifNotExists, "Dameng declaration attributes did not survive lowering");
+      const auto converted = convertSql(Dialect::Oracle, Dialect::Oracle, ddl, dm);
+      require(converted.ok() && converted.targetValidated && converted.sql.find(" WITH ENCRYPTION ") != std::string::npos,
+              "Dameng native routine emission lost WITH ENCRYPTION");
+      const auto formatted = formatSql(Dialect::Oracle, ddl, {}, {dm.language});
+      require(formatted.ok() && formatted.syntaxSupported &&
+                  compileRoutine(Dialect::Oracle, formatted.sql, dm.language).ok(),
+              "Dameng routine formatting changed the declaration");
+      dm.targetLanguage = LanguageOptions{};
+      require(!convertSql(Dialect::Oracle, Dialect::Oracle, ddl, dm).ok(),
+              "Dameng routine encryption escaped to a target without the feature");
+    }
+    {
       const auto tidb = Dialect::TiDB, ob = Dialect::OceanBase;
       LanguageOptions oracleMode;
       oracleMode.extension = SqlExtension::OceanBaseOracle;

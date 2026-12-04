@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-04 已验证 `tests/sql/syntax` 下的 **5,326 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-04 已验证 `tests/sql/syntax` 下的 **5,335 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -9,7 +9,7 @@
 | 顺序 | 待做项 | 本轮结束时的进度 | 下一步与验收条件 |
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
-| 2 | 达梦 DM8 与 Db2 LUW | 达梦已有自增、分页和计划用例。Db2 已有独立前端及 C++ 的分页、隔离级别和会话路径测试 | 当前从达梦函数、过程及触发器开始，覆盖参数、局部变量、嵌套作用域和光标补全。然后为 Db2 建立独立 `.sqltest` 目录，从已有 C++ 用例中的分页、隔离级别和版本相关边界开始。 |
+| 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN` 参数、函数与过程创建选项。Db2 已有独立前端及 C++ 的分页、隔离级别和会话路径测试 | 继续达梦特有的过程结果集、计算函数与行级触发器上下文。然后为 Db2 建立独立 `.sqltest` 目录，从分页、隔离级别和显式表锁开始。 |
 | 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | 已有过程、触发器、游标或异常方面的覆盖，各方言用例分布见下表 | 按方言各补一组嵌套作用域、游标或动态 SQL 的完整链路。用同一输入验证解析、名称绑定、补全、格式化后再解析，以及统一 IR 或可定位的转换诊断。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL，以及这些方言的若干同方言 SQL 生成与服务端计划 | 从可执行对照的查询结构逐项扩展。先补类型、分页和空值顺序的版本边界，再补 Trino 与 PrestoSQL 的目录限定名和 `UNNEST` 差异；目标库缺少等价结构时报告原语句位置。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | 目前可与已有兼容前端共享基础语法 | 每次固定一个产品、模式及版本。先编写能区分兼容基线与厂商扩展的用例，再决定是否新增独立 profile 或专属生产式。 |
@@ -30,7 +30,7 @@
 | OceanBase MySQL | 279 | MySQL 兼容查询、索引提示、锁定读、分布式语法及 `EXPLAIN` |
 | OceanBase Oracle | 59 | `EXPLAIN`、表组成员、多列 DDL、序列排序与重启、参数及局部变量、游标与动态 SQL |
 | Firebird | 144 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组 |
-| 达梦 DM8 | 75 | `IDENTITY`、`AUTO_INCREMENT`、分页与 `EXPLAIN` |
+| 达梦 DM8 | 84 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 参数写入与函数和过程声明 |
 | Trino | 138 | Catalog/Schema、`UNNEST`、类型、DDL、物化视图、预编译与会话语句 |
 | PrestoSQL | 29 | 旧版查询、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
@@ -59,6 +59,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 ## 最近完成
 
+- 2026-12-04 · 达梦 DMSQL 为 `IN` 参数提供写入检查和补全，支持 `OUT IN`、`IF NOT EXISTS` 和 `WITH ENCRYPTION`。独立 DM8 8.1.3.162 成功执行了 Navidog 生成的加密函数，并返回预期结果。 [达梦 DMSQL 程序定义手册](https://eco.dameng.com/document/dm/zh-cn/pm/dm8_sql-definition-deletion.html)
 - 2026-12-04 · OceanBase Oracle 增加表组添加与移除成员、成组删除列、序列 `ORDER` / `NOORDER` 与 `RESTART`。增加 43 条版本化语法或语义用例，以及编辑器候选、IR 生成和重新解析回归。企业租户仍待实测。 [OceanBase ALTER TABLEGROUP](https://en.oceanbase.com/docs/common-oceanbase-database-10000000001975107) · [OceanBase ALTER SEQUENCE](https://www.oceanbase.com/docs/common-oceanbase-database-cn-1000000002017445)
 - 2026-12-04 · MySQL `ALTER TABLE … CHANGE/MODIFY COLUMN` 的长度和精度参数保持同行。回归覆盖已拆行的 `varchar(256)`、窄列宽下的 `decimal(18, 4)`、三个格式预设，以及 PostgreSQL、Oracle、SQL Server 的类型写法。
 - 2026-12-04 · Firebird 5 增加过程作用域、动态 SQL、数组及分页转换。达梦区分两类自增列。Trino、PrestoSQL 和 OceanBase MySQL 模式通过本轮服务端计划验收。详见 [0.56.92 数据库预览版更新说明](release-0.56.92-database-preview.md)。

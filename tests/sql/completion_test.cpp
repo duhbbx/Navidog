@@ -4520,6 +4520,17 @@ int main() {
       check(!find(complete(Dialect::MySQL, "CREATE TABLE t(id INT) TAB|"),
                   "TABLEGROUP", CompletionKind::Keyword), "OceanBase tablegroup leaked to MySQL");
     }
+    {
+      CompletionOptions dameng;
+      dameng.language.extension = SqlExtension::Dameng;
+      const auto completeDm = [&](const std::string &sql) {
+        return completeSql(Dialect::Oracle, sql, sql.size(), nullptr, {}, dameng);
+      };
+      expect(completeDm("CREATE PROCEDURE stock_total WITH ENC"), "ENCRYPTION", CompletionKind::Keyword);
+      expect(completeDm("CREATE PROCEDURE stock_total WI"), "WITH ENCRYPTION", CompletionKind::Keyword);
+      expect(completeDm("CREATE PROCEDURE stock_total(p_amount IN INT) AS BEGIN p_am"),
+             "P_AMOUNT", CompletionKind::Variable);
+    }
     for(auto dialect:{Dialect::PostgreSQL,Dialect::SQLite}) {
       auto r=complete(dialect,"SELECT COUNT(*) OVER(ROWS UNBOUNDED PRECEDING EXCLUDE |)");
       expect(r,"CURRENT ROW",CompletionKind::Keyword);expect(r,"GROUP",CompletionKind::Keyword);expect(r,"TIES",CompletionKind::Keyword);expect(r,"NO OTHERS",CompletionKind::Keyword);

@@ -298,8 +298,11 @@ class RoutineEmitter {
     }
     if (ast().name.empty() && !ast().anonymousBlock)
       fail(ast().origin, "routine name is missing");
+    if (ast().damengEncryption && targetProfile().extension != SqlExtension::Dameng)
+      fail(*ast().damengEncryption, "WITH ENCRYPTION requires a Dameng routine target");
     const auto guardOrigin = ast().ifNotExistsOrigin.value_or(ast().origin);
-    if (ast().ifNotExists && oracle() && ast().dialect == target) {
+    if (ast().ifNotExists && oracle() && ast().dialect == target &&
+        targetProfile().extension != SqlExtension::Dameng) {
       const auto language = options.targetLanguage.value_or(options.language);
       const auto status = featureStatus(target, language, SqlFeature::OracleExistenceGuard);
       if (status != FeatureStatus::Available)
@@ -2036,6 +2039,7 @@ public:
         }
       header += qualified(routineName);
       const bool parameterList = oracle() ? !ast().parameters.empty() : !mssql() || ast().function;
+      if (ast().damengEncryption) header += parameterList ? " WITH ENCRYPTION " : " WITH ENCRYPTION";
       if (parameterList)
         header += '(';
       else if (mssql())

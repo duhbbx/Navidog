@@ -150,11 +150,12 @@ inline bool postgresFunctionAllowsBareReturn(const RoutineAst &ast) {
           ast.result.name.back() == "void" &&
           (ast.result.name.size() == 1 || (ast.result.name.size() == 2 && ast.result.name.front() == "pg_catalog")));
 }
-inline bool routineSymbolWritable(Dialect dialect, const ProceduralSymbol &symbol) {
+inline bool routineSymbolWritable(DialectProfile profile, const ProceduralSymbol &symbol) {
   return !symbol.constant && symbol.kind != SymbolKind::ExceptionStatus &&
-         !(dialect == Dialect::Oracle &&
+         !(profile.dialect == Dialect::Oracle &&
            (symbol.kind == SymbolKind::LoopIndex ||
-            (symbol.kind == SymbolKind::Parameter && symbol.mode == ParameterMode::In)));
+            (profile.extension != SqlExtension::Dameng && symbol.kind == SymbolKind::Parameter &&
+             symbol.mode == ParameterMode::In)));
 }
 inline bool routineSymbolVisible(const ProceduralSymbol &symbol, std::size_t position) {
   return symbol.kind != SymbolKind::Variable || symbol.origin.end <= position;

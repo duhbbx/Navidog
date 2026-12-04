@@ -1,0 +1,70 @@
+case writable-in-parameter routine-valid version=8.1.3.162 <<SQL
+CREATE OR REPLACE FUNCTION stock_adjust(p_amount IN INT) RETURN INT AS
+DECLARE
+  adjustment INT := 3;
+BEGIN
+  p_amount := p_amount + adjustment;
+  RETURN p_amount;
+END stock_adjust;
+/
+SQL
+
+case out-in-parameter routine-valid version=8.1.3.162 <<SQL
+CREATE PROCEDURE stock_add(p_amount OUT IN INT) AS
+BEGIN
+  p_amount := p_amount + 11;
+END stock_add;
+/
+SQL
+
+case encrypted-procedure routine-valid version=8.1.3.162 <<SQL
+CREATE OR REPLACE PROCEDURE stock_balance WITH ENCRYPTION (p_id IN INT, total OUT INT) AS
+BEGIN
+  p_id := p_id + 1;
+  total := p_id;
+END stock_balance;
+/
+SQL
+
+case encrypted-function routine-valid version=8.1.3.162 <<SQL
+CREATE FUNCTION stock_amount WITH ENCRYPTION RETURN INT AS
+BEGIN
+  RETURN 10;
+END stock_amount;
+/
+SQL
+
+case guarded-procedure routine-valid version=8.1.3.162 <<SQL
+CREATE PROCEDURE IF NOT EXISTS stock_guard AS BEGIN NULL; END;
+/
+SQL
+
+case replacement-and-guard routine-valid version=8.1.3.162 <<SQL
+CREATE OR REPLACE PROCEDURE IF NOT EXISTS stock_guard AS BEGIN NULL; END;
+/
+SQL
+
+case encryption-must-precede-parameters routine-error ExpectedToken version=8.1.3.162 <<SQL
+CREATE PROCEDURE stock_bad(p_id IN INT) WITH ENCRYPTION AS BEGIN NULL; END;
+/
+SQL
+
+case constant-stays-read-only routine-error InvalidQueryShape version=8.1.3.162 <<SQL
+CREATE FUNCTION stock_bad RETURN INT AS
+  constant_amount CONSTANT INT := 8;
+BEGIN
+  constant_amount := 10;
+  RETURN constant_amount;
+END;
+/
+SQL
+
+case loop-index-stays-read-only routine-error InvalidQueryShape version=8.1.3.162 <<SQL
+CREATE PROCEDURE stock_bad AS
+BEGIN
+  FOR i IN 1..3 LOOP
+    i := i + 1;
+  END LOOP;
+END;
+/
+SQL

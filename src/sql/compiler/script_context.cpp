@@ -2091,7 +2091,8 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
     return {};
   }
   if (!ast.anonymousBlock) {
-    auto result = declareRoutine(ast.name, routineSignature(ast), ast.origin, ast.ifNotExists);
+    auto result = declareRoutine(ast.name, routineSignature(ast), ast.origin,
+                                 ast.ifNotExists && ast.action != RoutineDefinitionAction::CreateOrReplace);
     if (!result && d->dialect == Dialect::Oracle)
       d->oracleTransaction = Impl::OracleTransaction::Current;
     return result;

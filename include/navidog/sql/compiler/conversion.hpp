@@ -409,6 +409,7 @@ struct RoutineAst {
   bool securityDefiner = false, deterministic = false, explicitLanguageSql = false;
   bool ifNotExists = false;
   std::optional<SourceRange> ifNotExistsOrigin;
+  std::optional<SourceRange> damengEncryption;
   std::optional<std::string> comment;
   std::optional<TriggerDefiner> definer;
   std::string volatility = "VOLATILE";

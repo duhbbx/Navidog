@@ -8850,7 +8850,7 @@ class Completer {
         const std::size_t base = labeled ? 2 : sameName ? 1 : 0;
         if (!base || (base < qualifier.size() && dialect != Dialect::Oracle && !postgresTarget)) continue;
         if ((expect == Expect::VariableTarget || expect == Expect::Statement) &&
-            !routineSymbolWritable(dialect, symbol)) return;
+            !routineSymbolWritable({dialect, options.language.extension}, symbol)) return;
         auto record = proceduralRecordType(routine, scope, symbolId);
         if (record && base < qualifier.size())
           record = findProceduralRecordField(std::move(record), qualifier.begin() + base, qualifier.end()).nested;
@@ -8948,7 +8948,7 @@ class Completer {
             : symbol.type.name.size() != 1 || fold(symbol.type.name.front()) != "CURSOR"))
           continue;
         if ((expect == Expect::VariableTarget || expect == Expect::Statement) &&
-            !routineSymbolWritable(dialect, symbol))
+            !routineSymbolWritable({dialect, options.language.extension}, symbol))
           continue;
         auto text = dialect == Dialect::SQLServer
                               ? "@" + label

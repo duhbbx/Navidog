@@ -143,6 +143,7 @@ class RoutineParser {
   std::optional<bool> oracleMemberFunction;
   bool functionContext() const { return oracleMemberFunction.value_or(out.ast.function); }
   bool firebird() const { return lexed.dialect == Dialect::Firebird; }
+  bool dameng() const { return lexed.options.extension == SqlExtension::Dameng; }
   const Token &token(std::size_t n = 0) const {
     return tokens.at(std::min(at + n, tokens.size() - 1));
   }
@@ -1971,7 +1972,7 @@ class RoutineParser {
       return 0;
     }
     const auto &symbol = out.ast.symbols[id];
-    if (!routineSymbolWritable(lexed.dialect, symbol)) {
+    if (!routineSymbolWritable({lexed.dialect, lexed.options.extension}, symbol)) {
       recordDiagnostic(out, lexed.options.limits.diagnostics,
           {DiagnosticCode::InvalidQueryShape, position,
            std::string(action) + " cannot write to read-only variable: " + spelling});
@@ -2315,7 +2316,7 @@ class RoutineParser {
     oracleCursorCall(n, n.kind == ProceduralKind::CursorOpen);
     if (n.kind == ProceduralKind::CursorOpen && n.cursor->variable) {
       const auto &symbol = out.ast.symbols.at(n.cursor->variable);
-      if (!routineSymbolWritable(Dialect::Oracle, symbol))
+      if (!routineSymbolWritable({lexed.dialect, lexed.options.extension}, symbol))
         failAt(n.cursor->origin, "OPEN FOR needs a writable cursor variable",
                DiagnosticCode::InvalidQueryShape);
       need("FOR");
@@ -3351,7 +3352,7 @@ class RoutineParser {
           if (eat("IN")) {
             if (eat("OUT")) p.mode = ParameterMode::InOut;
           } else if (eat("OUT"))
-            p.mode = ParameterMode::Out;
+            p.mode = dameng() && eat("IN") ? ParameterMode::InOut : ParameterMode::Out;
         }
         if ((out.ast.oraclePackageBody || oracleLocal) && p.mode != ParameterMode::In) p.nocopy = eat("NOCOPY");
         p.type = type(p.typeSource, TypeUse::Signature, nullptr, &p.typeSourceFields, false, &p.mariaDbRowType);
@@ -3800,7 +3801,7 @@ class RoutineParser {
     return macro;
   }
 
-  void attributes() {
+  void attributes(bool offerDamengEncryption = false) {
     std::optional<SourceRange> incompatibleOracleAttribute;
     while (token().kind != TokenKind::End) {
       if (lexed.dialect == Dialect::Oracle && atCompletionSite()) {
@@ -3808,6 +3809,7 @@ class RoutineParser {
           completionKeywords({"AS", "IS"});
         else {
           completionKeywords({"AS", "IS", "AUTHID"});
+          if (offerDamengEncryption) completionSite->keywords.emplace_back("WITH ENCRYPTION");
           if (out.ast.function && !incompatibleOracleAttribute &&
               featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleTableMacro) == FeatureStatus::Available)
             completionSite->keywords.emplace_back("SQL_MACRO");
@@ -4429,21 +4431,30 @@ public:
         need("PROCEDURE");
       if (lexed.dialect == Dialect::MySQL || lexed.dialect == Dialect::MariaDB ||
           lexed.dialect == Dialect::Oracle) {
-        const auto status = lexed.dialect == Dialect::Oracle ?
+        const auto status = lexed.dialect == Dialect::Oracle && !dameng() ?
             featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleExistenceGuard) : FeatureStatus::Available;
-        if (out.ast.action == RoutineDefinitionAction::Create && status == FeatureStatus::Available)
+        const bool plainOrDamengCreate = out.ast.action == RoutineDefinitionAction::Create || dameng();
+        if (plainOrDamengCreate && status == FeatureStatus::Available)
           completionKeywords({"IF NOT EXISTS"});
         if (is("IF")) {
           if (status == FeatureStatus::RequiresNewerVersion)
             fail("routine IF NOT EXISTS requires Oracle 19.28 or 23 and later", DiagnosticCode::UnsupportedVersion);
           if (status == FeatureStatus::Unavailable)
             fail("routine IF NOT EXISTS is unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
-          if (out.ast.action != RoutineDefinitionAction::Create)
+          if (!plainOrDamengCreate)
             fail("routine IF NOT EXISTS requires plain CREATE", DiagnosticCode::InvalidQueryShape);
           routineIfNotExists();
         }
       }
       out.ast.name = qualified();
+      const bool offerEncryption = dameng() && atCompletionSite();
+      if (offerEncryption) completionKeywords({"WITH ENCRYPTION"});
+      if (dameng() && is("WITH")) {
+        const auto start = take().range.begin;
+        completionKeywords({"ENCRYPTION"});
+        need("ENCRYPTION");
+        out.ast.damengEncryption = SourceRange{start, tokens[at - 1].range.end};
+      }
       enter();
       out.ast.scopes[scope].label = out.ast.name.back();
       parameters(out.ast.parameters);
@@ -4467,7 +4478,7 @@ public:
                  "a PostgreSQL trigger function takes no formal arguments; use TG_ARGV"});
         }
       }
-      attributes();
+      attributes(offerEncryption);
       if (lexed.dialect == Dialect::PostgreSQL) {
         postgresRoutine();
       } else {
@@ -6636,6 +6647,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
   if (c.ast.ifNotExists) out << ",\"ifNotExists\":true";
   if (c.ast.ifNotExistsOrigin)
     out << ",\"ifNotExistsRange\":[" << c.ast.ifNotExistsOrigin->begin << ',' << c.ast.ifNotExistsOrigin->end << ']';
+  if (c.ast.damengEncryption)
+    out << ",\"damengEncryption\":[" << c.ast.damengEncryption->begin << ',' << c.ast.damengEncryption->end << ']';
   if (c.ast.comment) {
     out << ",\"comment\":";
     quoted(*c.ast.comment);
