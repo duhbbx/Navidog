@@ -242,6 +242,31 @@ class PackageTest : public QObject {
         if (xugu || p.driver == DatabaseKind::YashanDb)
             QVERIFY(saved.sql.contains(longUnicode));
         QVERIFY(saved.sql.contains("p+1") || saved.sql.contains("p + 1"));
+        QString grantsQuery, readerRole;
+        QVector<QVector<QVariant>> originalGrants;
+        if (maria) {
+            const auto mode = db->execute("SET SESSION sql_mode='ORACLE'", {},
+                                           cancellation());
+            QVERIFY2(mode.error.isEmpty(), qPrintable(mode.error));
+            readerRole = n.object + "_reader";
+            const auto role = quoteIdentifier(readerRole, p.driver);
+            for (const auto &statement :
+                 {"CREATE ROLE " + role,
+                  "GRANT EXECUTE, ALTER ROUTINE ON PACKAGE " + name + " TO " +
+                      role + " WITH GRANT OPTION",
+                  "GRANT EXECUTE ON PACKAGE BODY " + name + " TO " + role}) {
+                const auto grant = db->execute(statement, {}, cancellation());
+                QVERIFY2(grant.error.isEmpty(), qPrintable(grant.error));
+            }
+            grantsQuery = "SELECT Routine_type,Proc_priv FROM mysql.procs_priv "
+                          "WHERE Db='" + p.database + "' AND User='" + readerRole +
+                          "' AND Routine_name='" + n.object +
+                          "' ORDER BY Routine_type";
+            const auto privileges = db->execute(grantsQuery, {}, cancellation());
+            QVERIFY2(privileges.error.isEmpty(), qPrintable(privileges.error));
+            originalGrants = privileges.rows;
+            QCOMPARE(originalGrants.size(), 2);
+        }
         const auto parts = loadCatalog(*db, p, root, cancellation());
         QVERIFY(
             std::any_of(parts.nodes.cbegin(), parts.nodes.cend(),
@@ -316,6 +341,8 @@ class PackageTest : public QObject {
         QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
         QCOMPARE(value.rows.value(0).value(0).toInt(), 9);
         if (maria) {
+            QCOMPARE(db->execute(grantsQuery, {}, cancellation()).rows,
+                     originalGrants);
             const auto headerBefore =
                 readSourceDefinition(*db, p, n, cancellation());
             const auto replacement = applySourceChanges(
@@ -333,6 +360,8 @@ class PackageTest : public QObject {
             value = db->execute(call, {}, cancellation());
             QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
             QCOMPARE(value.rows.value(0).value(0).toInt(), 9);
+            QCOMPARE(db->execute(grantsQuery, {}, cancellation()).rows,
+                     originalGrants);
             const auto duplicate = applySourceChanges(
                 p, recovery, b, recovery.sql, false, cancellation());
             QVERIFY(!duplicate.applied);
@@ -644,6 +673,12 @@ class PackageTest : public QObject {
         const auto replayHeader =
             applySourceChanges(p, replayBaseline, n, {}, true, cancellation());
         QVERIFY2(replayHeader.applied, qPrintable(replayHeader.error));
+        if (maria) {
+            const auto removed = db->execute(
+                "DROP ROLE " + quoteIdentifier(readerRole, p.driver), {},
+                cancellation());
+            QVERIFY2(removed.error.isEmpty(), qPrintable(removed.error));
+        }
     }
     void gaussCatalogWrappersPreserveInitializationAndRights() {
         Fixture db;
