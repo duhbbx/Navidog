@@ -156,7 +156,7 @@ constexpr auto featureTable = [] {
     {F::MySqlAlterIndex},
     {F::MySqlExpressionIndex},
     {F::MySqlIndexVisibility},
-    {F::OceanBaseShowTableGroups},
+    {F::OceanBaseShowTableGroups}, {F::OceanBaseExplainNative},
   });
   registerFeatures({D::PostgreSQL, E::None}, {
     {F::AtTimeZone}, {F::AtLocalTimeZone, postgresVersion<17>},
@@ -217,7 +217,7 @@ constexpr auto featureTable = [] {
     {F::SqlServerJsonAggregate, sqlServerVersion<17>},
     {F::SqlServerJsonReturning, sqlServerVersion<17>},
   });
-  registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}});
+  registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}, {F::OceanBaseExplainNative}});
   registerFeatures({D::Oracle, E::Dameng}, {{F::RoutineSqlBody}, {F::StandardTrim}});
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {
     {F::AtTimeZone},

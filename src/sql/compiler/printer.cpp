@@ -4654,7 +4654,7 @@ public:
            (q.ddl && (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
                       q.ddl->object == ObjectKind::Index || q.ddl->object == ObjectKind::Sequence)));
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!damengStatement && !tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
+          (!q.oceanBaseExplain && !damengStatement && !tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
            !cockroachStatement && !yugabyteStatement))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
@@ -4838,6 +4838,30 @@ public:
       break;
     }
     case StatementKind::Explain: {
+      if (q.oceanBaseExplain) {
+        if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
+            !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OceanBaseExplainNative) || !q.source)
+          fail("OceanBase EXPLAIN requires the source tenant mode");
+        const auto &command = *q.oceanBaseExplain;
+        put("EXPLAIN ");
+        if (!command.into.empty()) {
+          if (command.into.size() > 2) fail("invalid OceanBase EXPLAIN destination");
+          put("INTO ");
+          name(command.into);
+          put(" ");
+        }
+        if (command.statementId) {
+          put("SET STATEMENT_ID = ");
+          literal(*command.statementId);
+          put(" ");
+        }
+        const auto mode = oceanBaseExplainModeName(command.mode);
+        if (!mode.empty()) { put(mode); put(" "); }
+        const auto pretty = oceanBaseExplainPrettyName(command.pretty);
+        if (!pretty.empty()) { put(pretty); put(" "); }
+        statement(q.source);
+        break;
+      }
       if (q.cockroachExplain) {
         if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachExplain) ||
             program.sourceExtension != targetExtension || !q.source)

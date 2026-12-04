@@ -3018,6 +3018,20 @@ void postgresCursorJson(std::ostream &out, const std::shared_ptr<const BasicPgCu
       << ",\"binary\":" << (cursor->binary ? "true" : "false")
       << ",\"all\":" << (cursor->all ? "true" : "false") << '}';
 }
+template <class Name, class Destination>
+void oceanBaseExplainJson(std::ostream &out, const std::optional<BasicOceanBaseExplain<Name>> &explain,
+                          QueryId query, Destination destination) {
+  if (!explain) return;
+  out << ",\"oceanBaseExplain\":{\"mode\":" << json(oceanBaseExplainModeName(explain->mode))
+      << ",\"pretty\":" << json(oceanBaseExplainPrettyName(explain->pretty)) << ",\"query\":" << query;
+  if (!explain->into.empty()) {
+    out << ",\"into\":";
+    destination(explain->into);
+  }
+  if (explain->statementId) out << ",\"statementId\":" << json(*explain->statementId);
+  out << '}';
+}
+
 void cockroachExplainJson(std::ostream &out, const std::optional<CockroachExplain> &explain, QueryId query) {
   if (!explain) return;
   const auto mode = cockroachExplainModeName(explain->mode);
@@ -3179,6 +3193,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   h2ExplainJson(out, s.h2Explain, s.source);
   mySqlExplainJson(out, s.mysqlExplain, s.source);
   tiDbExplainJson(out, s.tiDbExplain, s.source);
+  oceanBaseExplainJson(out, s.oceanBaseExplain, s.source, [&](const auto &name) { names(out, c, name); });
   cockroachExplainJson(out, s.cockroachExplain, s.source);
   tiDbAdvisorJson(out, s.tiDbIndexAdvisor);
   if (s.h2TableCall) out << ",\"h2TableCall\":true";
@@ -3512,6 +3527,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     h2ExplainJson(out, m.h2Explain, m.source);
     mySqlExplainJson(out, m.mysqlExplain, m.source);
     tiDbExplainJson(out, m.tiDbExplain, m.source);
+    oceanBaseExplainJson(out, m.oceanBaseExplain, m.source, [&](const auto &name) { strings(out, name); });
     cockroachExplainJson(out, m.cockroachExplain, m.source);
     tiDbAdvisorJson(out, m.tiDbIndexAdvisor);
     if (m.h2TableCall) out << ",\"h2TableCall\":true";

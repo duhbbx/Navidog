@@ -1315,6 +1315,17 @@ struct TiDbIndexAdvisor {
   ExprId queryText = 0;
   std::vector<TiDbAdvisorOption> options;
 };
+enum class OceanBaseExplainMode { Default, Basic, Extended, ExtendedNoAddress, Outline, Partitions, Traditional, Json };
+enum class OceanBaseExplainPretty { Default, Pretty, Color };
+std::string_view oceanBaseExplainModeName(OceanBaseExplainMode);
+std::string_view oceanBaseExplainPrettyName(OceanBaseExplainPretty);
+template <class Name> struct BasicOceanBaseExplain {
+  OceanBaseExplainMode mode = OceanBaseExplainMode::Default;
+  OceanBaseExplainPretty pretty = OceanBaseExplainPretty::Default;
+  Name into;
+  std::optional<std::string> statementId;
+  SourceRange origin;
+};
 enum class CockroachExplainMode { Default, Plan, DistSql, Optimizer, Vectorized, Debug, Ddl, Gist, Fingerprint };
 enum class CockroachExplainFlag : std::uint16_t {
   Verbose = 1, Types = 2, Environment = 4, Catalog = 8, Json = 16,
@@ -3065,6 +3076,7 @@ struct Statement {
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
+  std::optional<BasicOceanBaseExplain<QualifiedName>> oceanBaseExplain;
   std::optional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;
@@ -3695,6 +3707,7 @@ struct ModelStatement {
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
+  std::optional<BasicOceanBaseExplain<std::vector<std::string>>> oceanBaseExplain;
   std::optional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;

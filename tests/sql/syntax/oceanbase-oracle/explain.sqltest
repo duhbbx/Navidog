@@ -1,0 +1,35 @@
+catalog warehouse <<SQL
+CREATE TABLE product_ledger (id NUMBER(12) PRIMARY KEY, amount NUMBER(18,2));
+SQL
+
+case explain-with-ctes valid catalog=warehouse <<SQL
+EXPLAIN FORMAT = JSON WITH recent AS (SELECT id FROM product_ledger WHERE amount > 10) SELECT * FROM recent;
+SQL
+
+case named-plan-table valid catalog=warehouse <<SQL
+EXPLAIN INTO plan_table SET STATEMENT_ID = 'product_ledger_daily' EXTENDED_NOADDR PRETTY
+SELECT id FROM product_ledger;
+SQL
+
+case explain-merge valid catalog=warehouse <<SQL
+EXPLAIN BASIC MERGE INTO product_ledger a
+USING (SELECT 1 AS id, 2 AS amount FROM SYS.DUAL) b
+ON (a.id = b.id)
+WHEN MATCHED THEN UPDATE SET a.amount = b.amount;
+SQL
+
+case explain-target-column semantic-error catalog=warehouse <<SQL
+EXPLAIN SELECT missing_amount FROM product_ledger;
+SQL
+
+case reject-mysql-replace syntax-error catalog=warehouse <<SQL
+EXPLAIN REPLACE INTO product_ledger(id, amount) VALUES (1, 9);
+SQL
+
+case no-oracle-plan-for syntax-error catalog=warehouse <<SQL
+EXPLAIN PLAN FOR SELECT id FROM product_ledger;
+SQL
+
+case unknown-format syntax-error catalog=warehouse <<SQL
+EXPLAIN FORMAT = XML SELECT id FROM product_ledger;
+SQL

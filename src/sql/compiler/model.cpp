@@ -372,6 +372,11 @@ public:
     m.h2Explain = s.h2Explain;
     m.mysqlExplain = s.mysqlExplain;
     m.tiDbExplain = s.tiDbExplain;
+    if (s.oceanBaseExplain) {
+      const auto &command = *s.oceanBaseExplain;
+      m.oceanBaseExplain = BasicOceanBaseExplain<std::vector<std::string>>{
+          command.mode, command.pretty, qualified(c, command.into), command.statementId, command.origin};
+    }
     m.cockroachExplain = s.cockroachExplain;
     m.h2TableCall = s.h2TableCall;
     m.postgresExplain = s.postgresExplain;
@@ -2883,7 +2888,7 @@ public:
           catalog = nullptr;
         m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
                        s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain ||
-                           s.cockroachExplain || createAs || prepared, oracleSequenceSource);
+                           s.cockroachExplain || s.oceanBaseExplain || createAs || prepared, oracleSequenceSource);
       }
       if (oracleViewSource) {
         names.schema = originalSchema;

@@ -206,6 +206,15 @@ protected:
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
 };
+class OceanBaseOracleParser final : public OracleParser {
+public:
+  using OracleParser::OracleParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  bool dialectExplainAhead() const override;
+  Statement dialectExplain() override { return oceanBaseExplain(); }
+};
 class DamengParser final : public OracleParser {
 public:
   using OracleParser::OracleParser;
@@ -277,6 +286,8 @@ public:
 private:
   DdlGrammar ddlGrammar() const override;
   Statement inspectionStatement() override;
+  bool dialectExplainAhead() const override;
+  Statement dialectExplain() override { return oceanBaseExplain(); }
 };
 class TiDBParser final : public MySQLParser {
 public:

@@ -2059,6 +2059,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (q.postgresExplain->sourceForIdentifiers && !options.qualifiers.empty())
         issue(errors, q.origin, "changing qualifiers would change the query and plan identifiers");
     }
+    if (q.oceanBaseExplain && (source != target || model.sourceExtension != targetLanguage.extension))
+      issue(errors, q.oceanBaseExplain->origin, "OceanBase EXPLAIN requires matching tenant mode and plan output");
     if (q.cockroachExplain) {
       if (!hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachExplain))
         issue(errors, q.origin, "CockroachDB EXPLAIN requires a target with equivalent plan semantics");

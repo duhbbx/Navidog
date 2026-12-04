@@ -58,6 +58,7 @@ enum class SqlFeature {
   PostgresTemporalConstraints,
   MySqlEnhancedRowLocks,
   OceanBaseTableGroupCatalog,
+  OceanBaseExplainNative,
   RoutineSqlBody,
   DuckDbMacros,
   StandardTrim,

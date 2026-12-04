@@ -443,6 +443,7 @@ protected:
   void mysqlSelectFileOutput(SelectStatement &, MySqlFileOutputPlacement);
   Statement mysqlSignalStatement();
   Statement mysqlExplain();
+  Statement oceanBaseExplain();
   Statement tiDbExplain();
   bool tiDbExplainAhead() const;
   Statement tiDbIndexAdvisor();

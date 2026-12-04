@@ -1,0 +1,20 @@
+catalog warehouse <<SQL
+CREATE TABLE product_ledger (id BIGINT PRIMARY KEY, amount DECIMAL(18,2));
+SQL
+
+case native-json valid catalog=warehouse <<SQL
+EXPLAIN FORMAT = JSON SELECT id FROM product_ledger WHERE amount > 1;
+SQL
+
+case native-replace valid catalog=warehouse <<SQL
+EXPLAIN BASIC REPLACE INTO product_ledger VALUES (1, 2);
+SQL
+
+case native-outline valid catalog=warehouse <<SQL
+EXPLAIN OUTLINE SELECT id FROM product_ledger;
+SQL
+
+case reject-oracle-merge syntax-error catalog=warehouse <<SQL
+EXPLAIN MERGE INTO product_ledger a USING product_ledger b ON a.id=b.id
+WHEN MATCHED THEN UPDATE SET a.amount=b.amount;
+SQL
