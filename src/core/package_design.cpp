@@ -92,8 +92,8 @@ void identity(const ConnectionProfile &p, const CatalogNode &n) {
     // ambiguous backslashes until the corresponding mode can be verified.
     if ((p.driver == K::GoldenDb || transwarp(p.driver)) &&
         (n.object.contains('\\') || scope(p, n).contains('\\')))
-        fail(
-            "GoldenDB 包名和 Schema 暂不接受反斜杠，请使用原始 SQL 管理此名称");
+        fail("此数据库的包名和命名空间暂不接受反斜杠，请使用原始 SQL "
+             "管理此名称");
     if (n.object.trimmed().isEmpty() || n.object.contains(QChar(0)) ||
         scope(p, n).contains(QChar(0)) ||
         (p.driver != K::Firebird && scope(p, n).isEmpty()))

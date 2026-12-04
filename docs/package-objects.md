@@ -99,7 +99,7 @@ cmake --build build --target navidog-package-tests navidog-ui-tests
 ctest --test-dir build -R 'navidog-packages|navidog-ui' --output-on-failure
 python3 scripts/test-package-objects.py mariadb firebird firebird3 opengauss oracle \
   --opengauss-jar /path/to/official-opengauss-jdbc.jar
-python3 scripts/test-package-objects.py db2 --db2-jar /path/to/db2jcc4.jar
+python3 scripts/test-package-objects.py db2 --ui --db2-jar /path/to/db2jcc4.jar
 python3 scripts/test-package-objects.py dameng --dameng-jar /path/to/DmJdbcDriver18.jar
 python3 scripts/test-package-objects.py gbase8s --gbase8s-jar /path/to/gbasedbtjdbc.jar
 python3 scripts/test-package-objects.py uxdb --uxdb-jar /path/to/uxdbjdbc.jar \
@@ -126,7 +126,7 @@ UXDB 验证使用厂商公开的 2.1.2.5B ARM64 软件包，在临时容器中�
 
 神通验证使用 `shentongdata/shentongdb:7.0.8` ARM64 镜像及随附的 4.1.84 JDBC8 驱动，沿用镜像正常初始化的试用许可。脚本要求通过 `NAVIDOG_PACKAGE_OSCAR_BOOTSTRAP_PASSWORD` 环境变量提供厂商初始口令，仅对新建容器连接并立即轮换；不会读取既有数据库或连接配置。覆盖引用包名、中文长源码、权限模式切换、并发保护、编译错误修复、搜索与脚本回放。
 
-已在本地临时实例完成 Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 / 5、UXDB 2.1.2.5B、崖山 23.4.7.100、虚谷上述镜像、神通 7.0.8 和 GBase 8s V8.8 3.6.3_3x2_1 ARM64 / 3.6.3_3x4_2 x86_64 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证中文文本与排序规则，GBase 8s 使用 3.6.2_2 JDBC 驱动验证源码跨片段的中文及空格，并覆盖包头替换后的包体恢复。OceanBase Oracle、GaussDB、KingbaseES、瀚高、Vastbase 和 SUNDB 的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。瀚高和 Vastbase 的搜索当前补充包目录，其余对象的完整元数据收集仍有提示。
+已在 12 类数据库的本地临时实例完成生命周期验证：Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 / 5、OpenTenBase 5.21、Db2 11.5.9、UXDB 2.1.2.5B、崖山 23.4.7.100、虚谷上述镜像、神通 7.0.8 和 GBase 8s V8.8 3.6.3_3x2_1 ARM64 / 3.6.3_3x4_2 x86_64，覆盖调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证中文文本与排序规则，GBase 8s 使用 3.6.2_2 JDBC 驱动验证源码跨片段的中文及空格，并覆盖包头替换后的包体恢复。OceanBase Oracle、GaussDB、KingbaseES、瀚高、Vastbase、GBase 8c、SUNDB、PolarDB Oracle 兼容版、GoldenDB Oracle 租户、Inceptor 和 ArgoDB 共 11 类适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。瀚高和 Vastbase 的搜索当前补充包目录，其余对象的完整元数据收集仍有提示。
 
 Vastbase 厂商参考：[包目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/464754e597774067a7e779ae6b451259)、[原始源码目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/db497a798a6f4773a8b4994460c438a3)、[创建包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/a56185989b9845f383b57f8525a31a6d)、[编译包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/7c7a47b2ab334d038f6e7ed6df26abc2)。
 

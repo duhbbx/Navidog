@@ -104,7 +104,7 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     const bool debugSupported=navidog::isRoutineObject(node.kind) && (navidog::debugCapabilities(profile.driver,profile.serverVersion).backend!=navidog::DebugBackend::None ||
         (profile.driver==navidog::DatabaseKind::MySQL && node.kind=="procedure"));
     debug->setVisible(debugSupported);debug->setEnabled(debugSupported && ready && parameterMetadataLoaded_ && baseline.exists && !dirty());
-    save->setEnabled(writable && ready && dirty());reload->setEnabled(!activeDebug && !busy && (baseline.exists || baseline.creationContext["packageRecovery"].toBool() || baseline.creationContext["packageCreateOutcomeUncertain"].toBool()));
+    save->setEnabled(writable && ready && dirty());reload->setEnabled(!activeDebug && !busy && (baseline.exists || baseline.creationContext.value("packageRecovery").toBool() || baseline.creationContext.value("packageCreateOutcomeUncertain").toBool()));
     stop->setEnabled(busy && (loading || saving));
     const bool overloadChoice=(profile.driver==navidog::DatabaseKind::H2 || profile.driver==navidog::DatabaseKind::H2Legacy || profile.driver==navidog::DatabaseKind::DuckDb) && baseline.creationContext.value("overloads").toInt()>1;
     run->setEnabled(!overloadChoice && ready && (!navidog::isRoutineObject(node.kind) || parameterMetadataLoaded_) && baseline.exists && !dirty());
