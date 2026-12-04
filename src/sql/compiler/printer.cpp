@@ -4711,9 +4711,13 @@ public:
            q.kind == StatementKind::Transaction || q.kind == StatementKind::Call ||
            (q.ddl && (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
                       q.ddl->object == ObjectKind::Index || q.ddl->object == ObjectKind::Sequence)));
-      if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
+      const bool prestoStatement = targetExtension == SqlExtension::PrestoSql && program.sourceDialect == Dialect::Trino &&
+          (q.kind == StatementKind::Select || q.kind == StatementKind::Insert || q.kind == StatementKind::Delete ||
+           q.kind == StatementKind::Call || q.kind == StatementKind::Transaction || q.trinoSession ||
+           q.inspection || q.trinoExplain);
+      if (!prestoStatement && (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
           (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
-           !cockroachStatement && !yugabyteStatement))
+           !cockroachStatement && !yugabyteStatement)))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
@@ -4901,7 +4905,7 @@ public:
         if (!trino() || program.sourceDialect != Dialect::Trino || !q.source)
           fail("Trino EXPLAIN requires the native planner and a source statement");
         const auto &explain = *q.trinoExplain;
-        if (const auto error = trinoExplainError(explain); !error.empty())
+        if (const auto error = trinoExplainError(explain, targetExtension); !error.empty())
           fail(std::string(error), DiagnosticCode::InvalidQueryShape);
         put(explain.analyze ? "EXPLAIN ANALYZE " : "EXPLAIN ");
         if (explain.verbose) put("VERBOSE ");
@@ -6195,6 +6199,11 @@ public:
         fail("inspection statements require the source database's metadata semantics");
       const auto &inspection = *q.inspection;
       if (trino()) {
+        if (targetExtension == SqlExtension::PrestoSql &&
+            ((inspection.kind == InspectionKind::Functions && !inspection.target.empty()) ||
+             (inspection.kind == InspectionKind::CreateDefinition && inspection.object == InspectionObject::Function) ||
+             (inspection.kind == InspectionKind::Grants && inspection.object == InspectionObject::Schema)))
+          fail("PrestoSQL 350 lacks this form of metadata inspection", DiagnosticCode::UnsupportedVersion);
         if (inspection.kind == InspectionKind::Describe) {
           put("DESCRIBE "); name(inspection.target);
           break;

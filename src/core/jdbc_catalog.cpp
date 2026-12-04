@@ -2,6 +2,7 @@
 #include "jdbc_catalog.hpp"
 #include <QHash>
 #include <QSet>
+#include <algorithm>
 
 namespace navidog {
 namespace {
@@ -233,6 +234,27 @@ MetadataSnapshot collectTrinoMetadata(Database& db, const ConnectionProfile& pro
     schemaLiteral.replace('\'', "''");
     const auto scopeFilter = allSchemas ? QString{} : " WHERE table_schema = '" + schemaLiteral + "'";
     const auto prefix = quoteIdentifier(actualCatalog, profile.driver) + ".information_schema.";
+    const auto addNamespace = [&](const QString &kind, const QString &catalog, const QString &owner, const QString &name) {
+        if (name.isEmpty()) return;
+        MetadataObject entry;
+        entry.kind = kind;
+        entry.database = catalog;
+        entry.schema = owner;
+        entry.name = name;
+        entry.key = kind + ':' + name;
+        out.objects.push_back(std::move(entry));
+    };
+    const auto catalogs = db.execute("SHOW CATALOGS", {2000, 256 * 1024, 8192}, cancel);
+    const auto schemas = db.execute("SELECT schema_name FROM " + prefix + "schemata ORDER BY schema_name",
+                                    {2000, 256 * 1024, 8192}, cancel);
+    if (cancel->load() || catalogs.cancelled || schemas.cancelled)
+        throw std::runtime_error("Trino metadata refresh cancelled");
+    QSet<QString> catalogNames{actualCatalog}, schemaNames;
+    if (!active.isEmpty()) schemaNames.insert(active);
+    if (catalogs.error.isEmpty())
+        for (const auto &row : catalogs.rows) catalogNames.insert(row.value(0).toString());
+    if (schemas.error.isEmpty())
+        for (const auto &row : schemas.rows) schemaNames.insert(row.value(0).toString());
     const auto tables = execute("SELECT table_schema, table_name, table_type FROM " + prefix + "tables" +
                                  scopeFilter + " ORDER BY table_schema, table_name", 20000);
     const auto columns = execute("SELECT table_schema, table_name, column_name, data_type, ordinal_position FROM " +
@@ -243,6 +265,7 @@ MetadataSnapshot collectTrinoMetadata(Database& db, const ConnectionProfile& pro
         MetadataObject object;
         object.database = actualCatalog;
         object.schema = row.value(0).toString();
+        schemaNames.insert(object.schema);
         object.name = row.value(1).toString();
         object.kind = tableType(row.value(2).toString());
         object.key = object.kind + ':' + object.schema + ':' + object.name;
@@ -256,6 +279,11 @@ MetadataSnapshot collectTrinoMetadata(Database& db, const ConnectionProfile& pro
             out.objects[*found].columns << MetadataColumn{row.value(2).toString(), row.value(3).toString(),
                                                           {}, row.value(4).toInt()};
     }
+    auto sortedCatalogs = catalogNames.values(), sortedSchemas = schemaNames.values();
+    std::sort(sortedCatalogs.begin(), sortedCatalogs.end());
+    std::sort(sortedSchemas.begin(), sortedSchemas.end());
+    for (const auto &name : sortedCatalogs) addNamespace("database", name, {}, name);
+    for (const auto &name : sortedSchemas) addNamespace("schema", actualCatalog, name, name);
     const bool customSession = profile.http.enabled || !profile.advanced.initialSql.trimmed().isEmpty();
     out.tablesComplete = !customSession && !tables.truncated && !tables.cellTruncated;
     out.columnsComplete = !customSession && !columns.truncated && !columns.cellTruncated;

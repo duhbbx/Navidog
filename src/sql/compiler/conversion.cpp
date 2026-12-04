@@ -3412,6 +3412,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   }
   if (targetProfile.extension != SqlExtension::None &&
       !openGaussTarget && !damengTarget &&
+      !(targetProfile.extension == SqlExtension::PrestoSql && source == Dialect::Trino) &&
       !(targetProfile.extension == SqlExtension::CockroachDb && options.language.extension == targetProfile.extension) &&
       !(hasFeatureGrammar(targetProfile, SqlFeature::YugabyteExplain) &&
         options.language.extension == targetProfile.extension) &&

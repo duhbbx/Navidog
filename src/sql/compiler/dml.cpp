@@ -317,6 +317,7 @@ Statement Parser::statement(bool nested) {
     s.recursiveWith = recursive;
   }
   s.range = {begin, previous().range.end};
+  validateDialectStatement(s);
   endStatement(nested);
   return s;
 }

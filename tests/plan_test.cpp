@@ -15,6 +15,7 @@ private slots:
   void mysqlNestedLoopAndCostStrings();
   void tidbTabularPlanPreservesHierarchy();
   void trinoPlanPreservesFragmentsAndVectorCosts();
+  void prestoSqlTextPreservesFragmentsAndFinalEstimate();
   void firebirdDetailedPlanKeepsAccessType();
   void damengMergeTextPreservesTreeAndCosts();
   void vendorJsonVariantsAndOceanBaseUnits();
@@ -104,6 +105,33 @@ void PlanTest::trinoPlanPreservesFragmentsAndVectorCosts() {
   QVERIFY(!decodeEstimatedPlan(DatabaseKind::Trino, result, {4096, 2, 2}).complete);
   QVERIFY(!decodeEstimatedPlan(DatabaseKind::Trino,
       document(QStringLiteral(R"({"0":{"name":"Output","children":[9]}})"))).complete);
+}
+
+void PlanTest::prestoSqlTextPreservesFragmentsAndFinalEstimate() {
+  const auto result = document(QStringLiteral(R"PLAN(Fragment 0 [SINGLE]
+    Output layout: [n]
+    Output partitioning: SINGLE []
+    Stage Execution Strategy: UNGROUPED_EXECUTION
+    Output[n]
+    └─ Join[INNER]
+       ├─ RemoteSource[1]
+       └─ Values
+
+Fragment 1 [tpch:orders:15000]
+    Output layout: [n]
+    Aggregate(PARTIAL)
+    └─ ScanFilter[table = tpch:orders:sf0.01, grouped = false]
+           Estimates: {rows: 15000 (1MB)}/{rows: 50 (448B)}
+)PLAN"));
+  const auto plan = decodeEstimatedPlan(DatabaseKind::PrestoSql, result);
+  QVERIFY2(plan.complete, qPrintable(plan.warning));
+  QCOMPARE(plan.format, QStringLiteral("prestosql-distributed-text"));
+  QCOMPARE(plan.roots, (QVector<int>{0, 4}));
+  QCOMPARE(plan.nodes[0].children, (QVector<int>{1}));
+  QCOMPARE(plan.nodes[1].children, (QVector<int>{2, 3}));
+  QCOMPARE(plan.nodes[5].object, QStringLiteral("tpch:orders:sf0.01"));
+  QCOMPARE(*plan.nodes[5].rows, 50.);
+  QVERIFY(!decodeEstimatedPlan(DatabaseKind::PrestoSql, result, {4096, 32, 1}).complete);
 }
 
 void PlanTest::tidbTabularPlanPreservesHierarchy() {

@@ -1170,6 +1170,7 @@ class Completer {
   }
   bool namedWindowCompletion() const {
     return dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite || dialect == Dialect::H2 ||
+           dialect == Dialect::Firebird || (dialect == Dialect::Trino && options.language.extension != SqlExtension::PrestoSql) ||
            mysql(dialect) || sqlServerNamedWindowCompletion();
   }
   bool namedWindowDefinition(std::size_t opening) {
@@ -9711,10 +9712,11 @@ class Completer {
       if (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
           dialect == Dialect::MySQL || dialect == Dialect::MariaDB)
         words.insert(words.end(), {"GRANT", "REVOKE"});
-      if (dialect == Dialect::Trino)
-        words = {"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO",
-                 "CREATE TABLE", "CREATE VIEW", "ALTER TABLE", "DROP", "EXPLAIN", "SHOW", "DESCRIBE", "USE",
-                 "SET SESSION", "RESET SESSION"};
+      if (dialect == Dialect::Trino) {
+        words = {"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "DELETE FROM", "CREATE TABLE", "CREATE VIEW",
+                 "ALTER TABLE", "DROP", "EXPLAIN", "SHOW", "DESCRIBE", "USE", "SET SESSION", "RESET SESSION"};
+        if (options.language.extension != SqlExtension::PrestoSql) words.insert(words.end(), {"UPDATE", "MERGE INTO"});
+      }
       if (dialect == Dialect::Firebird) {
         words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",
                  "CREATE TABLE", "CREATE VIEW", "CREATE INDEX", "CREATE SEQUENCE", "ALTER TABLE",

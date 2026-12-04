@@ -48,6 +48,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"oceanbase-mysql", {Dialect::OceanBase, SqlExtension::None}, nullptr},
     {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}, makeParser<OceanBaseOracleParser>},
     {"dameng", {Dialect::Oracle, SqlExtension::Dameng}, makeParser<DamengParser>},
+    {"prestosql", {Dialect::Trino, SqlExtension::PrestoSql}, makeParser<PrestoSqlParser>},
     {"opengauss", {Dialect::PostgreSQL, SqlExtension::OpenGauss}, makeParser<OpenGaussParser>},
     {"gaussdb", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
     {"kingbase", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},

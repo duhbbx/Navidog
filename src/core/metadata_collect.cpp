@@ -118,7 +118,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const Cancellation &cancel, bool searchOnly) {
   if (usesExtendedCatalog(p.driver))
     return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
-  if (p.driver == DatabaseKind::Trino)
+  if (isTrinoFamily(p.driver))
     return collectTrinoMetadata(db, p, schema, cancel, searchOnly);
   if (usesJdbcCatalog(p.driver))
     return collectJdbcMetadata(db, p, schema, cancel, searchOnly);

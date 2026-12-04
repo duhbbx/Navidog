@@ -208,6 +208,58 @@ struct Decoder {
       trino(element.toObject(), id, depth + 1, fragment);
     }
   }
+  void presto(const QString &text) {
+    static const QRegularExpression header(QStringLiteral(R"(^Fragment ([0-9]+) \[(.*)\]$)"));
+    static const QRegularExpression child(QStringLiteral(R"(^ {4}((?:[│ ] {2})*)[├└]─ (\S.*)$)"));
+    static const QRegularExpression relation(QStringLiteral(R"(\btable\s*=\s*([^,\]]+))"));
+    static const QRegularExpression estimates(QStringLiteral(R"(\brows:\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|\?)\s*\()"));
+    QVector<int> ancestors;
+    QString fragment, partition;
+    for (const auto &line : text.split(u'\n')) {
+      if (const auto section = header.match(line.trimmed()); section.hasMatch()) {
+        if (!fragment.isEmpty() && ancestors.isEmpty()) throw std::runtime_error("PrestoSQL 计划分片缺少根算子");
+        fragment = section.captured(1);
+        partition = section.captured(2);
+        ancestors.clear();
+        continue;
+      }
+      if (fragment.isEmpty() || !line.startsWith(QLatin1StringView("    "))) continue;
+      const auto branch = child.match(line);
+      const auto content = line.mid(4);
+      QString description;
+      int depth = 0;
+      if (branch.hasMatch()) {
+        depth = 1 + int(branch.capturedLength(1) / 3);
+        description = branch.captured(2);
+      } else if (ancestors.isEmpty() && !content.isEmpty() && content[0].isUpper() &&
+                 !content.startsWith("Output layout:") && !content.startsWith("Output partitioning:") &&
+                 !content.startsWith("Stage Execution Strategy:")) {
+        description = content;
+      } else if (!ancestors.isEmpty()) {
+        auto details = content.trimmed();
+        if (details.startsWith(u'│')) details = details.mid(1).trimmed();
+        if (!details.startsWith("Estimates:")) continue;
+        auto &node = plan.nodes[ancestors.back()];
+        node.properties.insert("estimates", details.left(2048));
+        for (auto matches = estimates.globalMatch(details); matches.hasNext();)
+          node.rows = number(matches.next().captured(1));
+        continue;
+      }
+      if (description.isEmpty()) continue;
+      if (depth > ancestors.size()) throw std::runtime_error("PrestoSQL 计划缺少父算子");
+      ancestors.resize(depth);
+      EstimatedPlanNode node;
+      const auto attributes = description.indexOf(u'[');
+      node.operation = description.left(attributes < 0 ? description.size() : attributes).trimmed().left(256);
+      if (node.operation.isEmpty()) throw std::runtime_error("PrestoSQL 计划缺少算子名称");
+      node.properties.insert("fragment", fragment.left(64));
+      node.properties.insert("partitioning", partition.left(256));
+      if (attributes >= 0) node.properties.insert("attributes", description.mid(attributes).left(2048));
+      if (const auto table = relation.match(description); table.hasMatch()) node.object = table.captured(1).trimmed().left(2048);
+      ancestors << add(std::move(node), ancestors.isEmpty() ? -1 : ancestors.back(), depth);
+    }
+    if (!fragment.isEmpty() && ancestors.isEmpty()) throw std::runtime_error("PrestoSQL 计划分片缺少根算子");
+  }
   void duck(const QJsonObject &object, int parent, int depth) {
     EstimatedPlanNode node;
     node.operation = object.value("name").toString().trimmed();
@@ -678,6 +730,7 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
   if (kind == DatabaseKind::H2) plan.format = "h2-text";
   if (kind == DatabaseKind::DuckDb) plan.format = "duckdb-json";
   if (kind == DatabaseKind::Trino) plan.format = "trino-distributed-json";
+  if (kind == DatabaseKind::PrestoSql) plan.format = "prestosql-distributed-text";
   if (kind == DatabaseKind::Firebird) plan.format = "firebird-native-tree";
   if (kind == DatabaseKind::ClickHouse) plan.format = "clickhouse-json";
   if (kind == DatabaseKind::OpenGauss) plan.format = "opengauss-json";
@@ -750,6 +803,9 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
     } else if (kind == DatabaseKind::Firebird) {
       if (result.rows.size() != 1 || plan.raw.isEmpty()) throw std::runtime_error("Firebird 执行计划内容无效");
       decoder.firebird(QString::fromUtf8(plan.raw));
+    } else if (kind == DatabaseKind::PrestoSql) {
+      if (result.rows.size() != 1 || plan.raw.isEmpty()) throw std::runtime_error("PrestoSQL 执行计划内容无效");
+      decoder.presto(QString::fromUtf8(plan.raw));
     } else if (kind == DatabaseKind::Trino) {
       QJsonParseError error;
       const auto json = QJsonDocument::fromJson(plan.raw, &error);

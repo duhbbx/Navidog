@@ -431,6 +431,7 @@ protected:
          sqlite = false, tidb = false, oceanbase = false, h2 = false;
   };
   virtual DdlGrammar ddlGrammar() const = 0;
+  virtual void validateDialectStatement(const Statement &) {}
   virtual Statement inspectionStatement();
   Statement tableLockStatement();
   Statement mysqlSessionLocks();

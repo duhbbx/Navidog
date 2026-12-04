@@ -374,7 +374,7 @@ public:
     m.tiDbExplain = s.tiDbExplain;
     m.trinoExplain = s.trinoExplain;
     if (m.trinoExplain) {
-      if (const auto error = trinoExplainError(*m.trinoExplain); !error.empty())
+      if (const auto error = trinoExplainError(*m.trinoExplain, c.options.extension); !error.empty())
         c.report(DiagnosticCode::InvalidQueryShape, m.trinoExplain->origin, std::string(error));
     }
     m.damengReadOnly = s.damengReadOnly;

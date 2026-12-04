@@ -25,7 +25,7 @@ std::string_view trinoExplainOptionName(TrinoExplainOptionValue value) {
   return explainOptionName(std::get<TrinoExplainFormat>(value), explainFormats);
 }
 
-std::string_view trinoExplainError(const TrinoExplain &explain) {
+std::string_view trinoExplainError(const TrinoExplain &explain, SqlExtension profile) {
   if ((explain.analyze && !explain.options.empty()) || (!explain.analyze && explain.verbose))
     return "Trino VERBOSE requires EXPLAIN ANALYZE, which does not accept TYPE or FORMAT";
   // The server uses the first option of each kind. Preserve duplicates in the AST and IR.
@@ -40,6 +40,10 @@ std::string_view trinoExplainError(const TrinoExplain &explain) {
   }
   if (type == TrinoExplainType::Io && format == TrinoExplainFormat::Graphviz)
     return "Trino TYPE IO does not support FORMAT GRAPHVIZ";
+  if (profile == SqlExtension::PrestoSql && format == TrinoExplainFormat::Json &&
+      (type.value_or(TrinoExplainType::Distributed) == TrinoExplainType::Distributed ||
+       type == TrinoExplainType::Logical))
+    return "PrestoSQL 350 uses TEXT or GRAPHVIZ for logical and distributed plans";
   return {};
 }
 
@@ -50,6 +54,7 @@ Statement TrinoParser::inspectionStatement() {
   Statement s;
   s.kind = StatementKind::Inspect;
   auto &command = s.inspection.emplace();
+  const bool legacy = context_.options.extension == SqlExtension::PrestoSql;
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
@@ -89,7 +94,9 @@ Statement TrinoParser::inspectionStatement() {
     nameScope(Completion::Database, 1);
   } else if (eat("TABLES") || eat("FUNCTIONS")) {
     command.kind = asciiUpper(previous().value) == "TABLES" ? Kind::Tables : Kind::Functions;
-    nameScope(Completion::Schema, 2);
+    if (!legacy || command.kind == Kind::Tables) nameScope(Completion::Schema, 2);
+    else if (at("FROM") || at("IN"))
+      fail("PrestoSQL 350 lists functions without a schema qualifier", DiagnosticCode::UnsupportedVersion);
   } else if (eat("COLUMNS")) {
     command.kind = Kind::Columns;
     offer({"FROM", "IN"});
@@ -104,13 +111,18 @@ Statement TrinoParser::inspectionStatement() {
     if (eat("(")) {
       auto query = statement(true);
       if (query.kind != StatementKind::Select) fail("SHOW STATS FOR requires a query");
+      if (legacy && (!query.ctes.empty() || query.setOperation || query.valuesQuery ||
+                     query.tableQuery != TableQuerySyntax::None || !query.orderBy.empty() ||
+                     query.limit.syntax != LimitSyntax::None || query.limit.offset))
+        fail("PrestoSQL 350 SHOW STATS FOR requires a single SELECT specification", DiagnosticCode::UnsupportedVersion);
       s.source = storeQuery(std::move(query));
       expect(")");
     } else readTarget(Completion::Relation, 3);
     return s;
   } else if (eat("CREATE")) {
     command.kind = Kind::CreateDefinition;
-    offer({"TABLE", "SCHEMA", "VIEW", "MATERIALIZED VIEW", "FUNCTION"});
+    if (legacy) offer({"TABLE", "SCHEMA", "VIEW", "MATERIALIZED VIEW"});
+    else offer({"TABLE", "SCHEMA", "VIEW", "MATERIALIZED VIEW", "FUNCTION"});
     if (eat("TABLE")) readTarget(Completion::Table, 3);
     else if (eat("SCHEMA")) {
       command.object = Object::Schema;
@@ -124,6 +136,8 @@ Statement TrinoParser::inspectionStatement() {
       command.object = Object::MaterializedView;
       readTarget(Completion::MaterializedView, 3);
     } else {
+      if (legacy && at("FUNCTION"))
+        fail("PrestoSQL 350 does not support SHOW CREATE FUNCTION", DiagnosticCode::UnsupportedVersion);
       expect("FUNCTION");
       command.object = Object::Function;
       readTarget(Completion::FunctionObject, 3);
@@ -133,8 +147,10 @@ Statement TrinoParser::inspectionStatement() {
     command.kind = Kind::Grants;
     offer({"ON"});
     if (eat("ON")) {
-      offer({"TABLE", "SCHEMA"});
+      if (legacy) offer({"TABLE"});
+      else offer({"TABLE", "SCHEMA"});
       if (eat("SCHEMA")) {
+        if (legacy) fail("PrestoSQL 350 SHOW GRANTS only accepts a table", DiagnosticCode::UnsupportedVersion);
         command.object = Object::Schema;
         readTarget(Completion::Schema, 2);
       } else {
@@ -162,6 +178,17 @@ Statement TrinoParser::inspectionStatement() {
   }
   likeFilter();
   return s;
+}
+
+void PrestoSqlParser::validateDialectStatement(const Statement &s) {
+  switch (s.kind) {
+  case StatementKind::Update: case StatementKind::Merge: case StatementKind::Truncate:
+    context_.report(DiagnosticCode::UnsupportedVersion, s.range,
+                    std::string(statementKindName(s.kind)) + " is unavailable in PrestoSQL 350");
+    throw ParseFailure{};
+  default:
+    break;
+  }
 }
 
 bool TrinoParser::sessionStatementAhead() const {
@@ -210,6 +237,12 @@ Statement TrinoParser::dialectExplain() {
     if (!completionNameAhead()) return;
     nameCompletionProbe_->keywordPunctuation = true;
     nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
+    if (context_.options.extension == SqlExtension::PrestoSql) {
+      auto &words = nameCompletionProbe_->keywords;
+      words.erase(std::remove_if(words.begin(), words.end(), [](std::string_view word) {
+        return word == "UPDATE" || word == "MERGE INTO";
+      }), words.end());
+    }
   };
   offer({"ANALYZE", "SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"});
   explain.analyze = eat("ANALYZE");

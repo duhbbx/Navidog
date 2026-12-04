@@ -284,7 +284,9 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
     {K::ForeignDataWrapper,"foreignDataWrapper"},{K::ForeignServer,"foreignServer"},{K::EventTrigger,"eventTrigger"},
     {K::TableGroup,"tableGroup"}};
   std::vector<sql::compiler::CatalogObjectDefinition> out;
-  if(!snapshot_ || snapshot_->invalidated || ctx.database!=snapshot_->database.toStdString())return out;
+  if (!snapshot_ || snapshot_->invalidated) return out;
+  const bool trinoCatalogs = isTrinoFamily(snapshot_->driver) && kind == K::Database;
+  if (!trinoCatalogs && ctx.database != snapshot_->database.toStdString()) return out;
   auto found=kinds.find(kind);if(found==kinds.end())return out;
   for(const auto &o:snapshot_->objects) {
     if(out.size()>=limit)break;

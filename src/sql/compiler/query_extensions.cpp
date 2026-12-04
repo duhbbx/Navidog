@@ -304,7 +304,8 @@ QueryId Parser::nestedQuery() {
 bool Parser::namedWindowsAllowed() const {
   return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
          context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Firebird ||
-         context_.dialect == Dialect::Trino || dmlGrammar().mysql ||
+         (context_.dialect == Dialect::Trino && context_.options.extension != SqlExtension::PrestoSql) ||
+         dmlGrammar().mysql ||
          featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
 }
 void Parser::requireNamedWindows() const {
@@ -312,6 +313,8 @@ void Parser::requireNamedWindows() const {
   if (context_.dialect == Dialect::SQLServer)
     fail("named windows require SQL Server 2022 or later and database compatibility level 160 or higher",
          DiagnosticCode::UnsupportedVersion);
+  if (context_.options.extension == SqlExtension::PrestoSql)
+    fail("PrestoSQL 350 requires an inline OVER specification", DiagnosticCode::UnsupportedVersion);
   fail("named windows are unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
 }
 std::string Parser::windowName(const NamePart &part) const {

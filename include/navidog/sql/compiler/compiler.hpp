@@ -91,7 +91,7 @@ struct Limits {
 };
 enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
-  OpenGauss, Dameng, Count
+  OpenGauss, Dameng, PrestoSql, Count
 };
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -1351,7 +1351,7 @@ struct TrinoExplain {
   SourceRange origin;
 };
 std::string_view trinoExplainOptionName(TrinoExplainOptionValue);
-std::string_view trinoExplainError(const TrinoExplain &);
+std::string_view trinoExplainError(const TrinoExplain &, SqlExtension = SqlExtension::None);
 enum class CockroachExplainMode { Default, Plan, DistSql, Optimizer, Vectorized, Debug, Ddl, Gist, Fingerprint };
 enum class CockroachExplainFlag : std::uint16_t {
   Verbose = 1, Types = 2, Environment = 4, Catalog = 8, Json = 16,

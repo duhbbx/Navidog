@@ -128,7 +128,7 @@ private:
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
 };
-class TrinoParser final : public Parser {
+class TrinoParser : public Parser {
 public:
   using Parser::Parser;
 
@@ -148,6 +148,13 @@ private:
   TableSource dialectRowSource() override;
   bool dialectExplainAhead() const override { return at("EXPLAIN"); }
   Statement dialectExplain() override;
+};
+class PrestoSqlParser final : public TrinoParser {
+public:
+  using TrinoParser::TrinoParser;
+
+private:
+  void validateDialectStatement(const Statement &) override;
 };
 class FirebirdParser final : public Parser {
 public:

@@ -116,7 +116,7 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
     }
   }
   const bool valuesOrTable = first == "TABLE" || first == "VALUES";
-  const bool extendedStatement = ((k == DatabaseKind::H2 || k == DatabaseKind::Trino) && valuesOrTable) ||
+  const bool extendedStatement = ((k == DatabaseKind::H2 || isTrinoFamily(k)) && valuesOrTable) ||
       (k == DatabaseKind::CockroachDb && (valuesOrTable || first == "UPSERT"));
   if (!extendedStatement && !QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"}.contains(first))
     fail("执行计划仅支持 SELECT / WITH / INSERT / UPDATE / DELETE / MERGE "
@@ -141,6 +141,9 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
     return document(checked(*db, "EXPLAIN (PLAN, VERBOSE) " + statement, limits, cancel, trace, binding));
   if (k == DatabaseKind::Trino)
     return document(checked(*db, "EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON) " + statement,
+                            limits, cancel, trace, binding));
+  if (k == DatabaseKind::PrestoSql)
+    return document(checked(*db, "EXPLAIN (TYPE DISTRIBUTED, FORMAT TEXT) " + statement,
                             limits, cancel, trace, binding));
   if (k == DatabaseKind::Firebird) {
     if (trace) {

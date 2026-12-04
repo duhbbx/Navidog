@@ -1199,15 +1199,24 @@ private slots:
             QVERIFY(preview.truncated);
             QCOMPARE(preview.rows.size(),2);
             applyQuerySchema(*db,profile,"tiny",token);
-            if (trino) {
+            {
                 const auto snapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile, "tiny", token));
                 QVERIFY(snapshot->usable());
                 const auto frontend = compilerProfileFor(profile.driver);
                 QVERIFY(frontend);
+                using sql::compiler::SqlExtension;
+                QCOMPARE(frontend->extension, trino ? SqlExtension::None : SqlExtension::PrestoSql);
+                sql::compiler::LanguageOptions language;
+                language.extension = frontend->extension;
                 const MetadataCatalog sqlCatalog(snapshot);
                 const sql::compiler::NameResolutionContext names{"tpch", "tiny", frontend->dialect};
+                using CatalogObjectKind = sql::compiler::CatalogObjectKind;
+                const auto schemas = sqlCatalog.listObjects(names, CatalogObjectKind::Schema, 200);
+                QVERIFY(std::any_of(schemas.begin(), schemas.end(), [](const auto &entry) { return entry.name == "tiny"; }));
+                const auto catalogs = sqlCatalog.listObjects({"", "", frontend->dialect}, CatalogObjectKind::Database, 200);
+                QVERIFY(std::any_of(catalogs.begin(), catalogs.end(), [](const auto &entry) { return entry.name == "tpch"; }));
                 const auto query = QStringLiteral("SELECT ORDERKEY FROM tpch.tiny.orders ORDER BY orderkey OFFSET 1 LIMIT 2");
-                const auto compiled = sql::compiler::compile(frontend->dialect, query.toStdString(), {}, &sqlCatalog, names);
+                const auto compiled = sql::compiler::compile(frontend->dialect, query.toStdString(), language, &sqlCatalog, names);
                 QVERIFY(compiled->ok());
                 const auto generated = sql::compiler::generateSql(compiled->model, *frontend);
                 QVERIFY(generated.ok());
@@ -1222,7 +1231,7 @@ private slots:
                 QCOMPARE(outcome.result.rows, result.rows);
                 const auto validation = sql::compiler::compile(frontend->dialect,
                     "EXPLAIN (FORMAT JSON, TYPE VALIDATE) SELECT orderkey FROM tpch.tiny.orders",
-                    {}, &sqlCatalog, names);
+                    language, &sqlCatalog, names);
                 QVERIFY(validation->ok());
                 const auto validationSql = sql::compiler::generateSql(validation->model, *frontend);
                 QVERIFY(validationSql.ok());
@@ -1234,11 +1243,15 @@ private slots:
                 QCOMPARE(validationResult.result.rows.size(), 1);
                 QVERIFY(validationResult.result.rows.front().front().toBool());
                 const auto runCompiled = [&](const QString &text) {
-                    const auto compiled = sql::compiler::compile(frontend->dialect, text.toStdString(), {}, &sqlCatalog, names);
+                    const auto compiled = sql::compiler::compile(frontend->dialect, text.toStdString(), language, &sqlCatalog, names);
                     if (!compiled->ok()) throw std::runtime_error(compiled->diagnostics.front().message);
                     const auto native = sql::compiler::generateSql(compiled->model, *frontend);
                     if (!native.ok()) throw std::runtime_error(native.diagnostics.front().message);
-                    return db->execute(QString::fromStdString(native.sql), {}, token);
+                    const auto dialect = scriptDialect(profile.driver);
+                    const auto spans = sql::splitStatements(native.sql, dialect);
+                    if (spans.size() != 1) throw std::runtime_error("expected one Trino family statement");
+                    const auto command = sql::statementSource(native.sql, spans.front(), dialect);
+                    return db->execute(QString::fromUtf8(command.data(), qsizetype(command.size())), {}, token);
                 };
                 const auto catalogResult = runCompiled("SHOW CATALOGS LIKE 'tp%' ESCAPE '!'");
                 QVERIFY2(catalogResult.error.isEmpty(), qPrintable(catalogResult.error));
@@ -1258,8 +1271,15 @@ private slots:
                 QCOMPARE(session.rows.value(0).value(1).toString(), QStringLiteral("sf1"));
                 const auto restored = runCompiled("USE tiny");
                 QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+                const auto parameterized = QStringLiteral("SELECT orderkey + CAST(? AS BIGINT) FROM orders WHERE orderkey = 1");
+                const auto inspected = inspectQueryParameters(profile.driver, parameterized, profile.database, "tiny", snapshot);
+                const auto bound = bindQueryParameters(inspected, {41});
+                QCOMPARE(bound.size(), 1);
+                const auto value = db->executeBound(bound.front().sql, bound.front().values, {}, token);
+                QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
+                QCOMPARE(value.rows.value(0).value(0).toInt(), 42);
                 const auto missing = sql::compiler::compile(frontend->dialect,
-                    "SELECT nonexisting_field FROM tpch.tiny.orders", {}, &sqlCatalog, names);
+                    "SELECT nonexisting_field FROM tpch.tiny.orders", language, &sqlCatalog, names);
                 QVERIFY(missing->syntaxValid);
                 QVERIFY(!missing->ok());
                 PlanRequestTrace trace;
@@ -1267,7 +1287,9 @@ private slots:
                     "SELECT sum(orderkey) FROM orders WHERE orderkey < 200", {}, token, {}, "tiny", &trace));
                 QVERIFY2(plan.complete, qPrintable(plan.warning));
                 QVERIFY(trace.issued);
-                QVERIFY(trace.commands.join(' ').contains("EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON)"));
+                QCOMPARE(plan.format, QString(trino ? "trino-distributed-json" : "prestosql-distributed-text"));
+                QVERIFY(trace.commands.join(' ').contains(trino ? "EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON)" :
+                                                                  "EXPLAIN (TYPE DISTRIBUTED, FORMAT TEXT)"));
                 QVERIFY(plan.roots.size() >= 2);
             }
             const auto data = db->execute("SELECT CAST(12345678901234567890.12 AS DECIMAL(22,2)), ARRAY[1,2], MAP(ARRAY['n'],ARRAY[7]), X'00FF', CAST(NULL AS VARCHAR)",{},token);

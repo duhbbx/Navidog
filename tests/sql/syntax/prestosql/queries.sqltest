@@ -1,0 +1,45 @@
+catalog shop <<SQL
+CREATE TABLE warehouse.tiny.orders (orderkey BIGINT, price DECIMAL(18,2));
+SQL
+
+case pagination-and-inline-window valid catalog=shop version=350 <<SQL
+SELECT orderkey, ROW_NUMBER() OVER (ORDER BY orderkey) AS rn
+FROM warehouse.tiny.orders ORDER BY orderkey OFFSET 1 FETCH NEXT 2 ROWS ONLY;
+SQL
+
+case structured-unnest valid version=350 <<SQL
+SELECT n, ord FROM UNNEST(ARRAY[7, 8]) WITH ORDINALITY AS t(n, ord) ORDER BY ord;
+SQL
+
+case session-and-catalog-binding valid catalog=shop version=350 <<SQL
+USE warehouse.tiny;
+SELECT orderkey FROM orders;
+SHOW TABLES IN warehouse.tiny;
+SHOW FUNCTIONS LIKE 'rank';
+SQL
+
+case estimate-and-validation valid catalog=shop version=350 <<SQL
+EXPLAIN (TYPE DISTRIBUTED, FORMAT TEXT) SELECT * FROM warehouse.tiny.orders;
+EXPLAIN (TYPE VALIDATE, FORMAT JSON) SELECT * FROM warehouse.tiny.orders;
+EXPLAIN (TYPE IO, FORMAT JSON) SELECT * FROM warehouse.tiny.orders;
+SQL
+
+case distributed-plan-uses-text semantic-error InvalidQueryShape version=350 <<SQL
+EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON) SELECT 1;
+SQL
+
+case named-window-needs-newer-trino syntax-error UnsupportedVersion version=350 <<SQL
+SELECT ROW_NUMBER() OVER w FROM orders WINDOW w AS (ORDER BY orderkey);
+SQL
+
+case update-needs-newer-trino syntax-error UnsupportedVersion version=350 <<SQL
+EXPLAIN (TYPE VALIDATE) UPDATE orders SET price = 0;
+SQL
+
+case functions-cannot-be-qualified syntax-error UnsupportedVersion version=350 <<SQL
+SHOW FUNCTIONS FROM warehouse.tiny;
+SQL
+
+case stats-uses-a-select-specification syntax-error UnsupportedVersion version=350 <<SQL
+SHOW STATS FOR (SELECT orderkey FROM orders UNION SELECT 1);
+SQL
