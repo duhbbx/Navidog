@@ -35,7 +35,7 @@ const QVector<ManualJdbcProfile> presets{
      "jdbc:phoenix:thin:url=https://host:8765;serialization=PROTOBUF",8765},
     {K::GBase8a,"gbase8a","南大通用 GBase 8a","","jdbc:gbase://host:5258/database",5258},
     {K::GBase8s,"gbase8s","南大通用 GBase 8s","","",0},
-    {K::YashanDb,"yashandb","崖山 YashanDB","","jdbc:yasdb://host:1688",1688},
+    {K::YashanDb,"yashandb","崖山 YashanDB","","jdbc:yasdb://host:1688/",1688},
     {K::SunDb,"sundb","科蓝 SUNDB","","",0},
     {K::Oscar,"oscar","神通 OSCAR","","",0},
     {K::XuguDb,"xugudb","虚谷 XuguDB","","",0},

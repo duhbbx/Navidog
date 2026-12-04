@@ -18,10 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s", "uxdb"], default=["mariadb", "firebird", "opengauss", "oracle"])
+    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s", "uxdb", "yashandb", "xugudb"], default=["mariadb", "firebird", "opengauss", "oracle"])
     parser.add_argument("--dameng-jar", type=Path)
     parser.add_argument("--gbase8s-jar", type=Path)
     parser.add_argument("--uxdb-jar", type=Path)
+    parser.add_argument("--yashandb-jar", type=Path)
+    parser.add_argument("--xugudb-jar", type=Path)
+    parser.add_argument("--xugudb-image", default="pandama0314/xugu-database:12.10.13-20260521-"+("aarch64" if platform.machine().lower() in ("arm64","aarch64") else "x86_64"))
     parser.add_argument("--uxdb-root", type=Path, help="Vendor Linux runtime directory containing bin, lib and share")
     parser.add_argument("--gbase8s-image", default="liaosnet/gbase8s:"+("v8.8_3633x21_csdk_arm64" if platform.machine().lower() in ("arm64","aarch64") else "v8.8_3633x42_csdk_x64"))
     parser.add_argument("--mariadb-image", default="mariadb:11.4",
@@ -51,6 +54,8 @@ def main():
             "dameng": ("dm8_single:dm8_20240715_rev232765_x86_rh6_64", 5236),
             "gbase8s": (args.gbase8s_image, 9088),
             "uxdb": ("postgres:18", 52025),
+            "yashandb": ("yasdb/yashandb:23.4.7.100", 1688),
+            "xugudb": (args.xugudb_image, 5138),
         }[engine]
         env = dict(os.environ, NAVIDOG_PACKAGE_TEST_OWNED="1", NAVIDOG_PACKAGE_TEST_KIND="firebird" if engine == "firebird3" else engine,
                    NAVIDOG_PACKAGE_TEST_PASSWORD=password)
@@ -75,6 +80,18 @@ def main():
             startup = "IFS= read -r USERPASS; export USERPASS MEMS=1024 CPUS=1; /usr/local/bin/docker_entrypoint.sh 2>&1 | sed -u '/Use password : /d'"
             env.update(NAVIDOG_PACKAGE_TEST_USER="gbasedbt", NAVIDOG_PACKAGE_TEST_DATABASE="navidog_packages",
                        NAVIDOG_PACKAGE_TEST_JAR=str(args.gbase8s_jar.resolve()), NAVIDOG_PACKAGE_TEST_CLASS="com.gbasedbt.jdbc.Driver")
+        elif engine == "xugudb":
+            if not args.xugudb_jar or not args.xugudb_jar.is_file():
+                parser.error("Pass --xugudb-jar with the vendor JDBC driver")
+            startup = 'IFS= read -r navidog_fixture_discard; for navidog_server in /opt/database/Server/BIN/xugu*_linux_*; do exec "$navidog_server" --child; done; exit 1'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="SYSDBA", NAVIDOG_PACKAGE_TEST_DATABASE="SYSTEM",
+                       NAVIDOG_PACKAGE_TEST_JAR=str(args.xugudb_jar.resolve()), NAVIDOG_PACKAGE_TEST_CLASS="com.xugu.cloudjdbc.Driver")
+        elif engine == "yashandb":
+            if not args.yashandb_jar or not args.yashandb_jar.is_file():
+                parser.error("Pass --yashandb-jar with the vendor JDBC driver")
+            startup = 'IFS= read -r SYS_PASSWD; export SYS_PASSWD; exec /usr/local/bin/entrypoint.sh'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="NAVIDOG_PACKAGE_OWNER", NAVIDOG_PACKAGE_TEST_DATABASE="",
+                       NAVIDOG_PACKAGE_TEST_JAR=str(args.yashandb_jar.resolve()), NAVIDOG_PACKAGE_TEST_CLASS="com.yashandb.jdbc.Driver")
         elif engine == "uxdb":
             if not args.uxdb_jar or not args.uxdb_jar.is_file() or not args.uxdb_root or not (args.uxdb_root / "bin/uxdb").is_file():
                 parser.error("Pass --uxdb-jar and --uxdb-root with the vendor Linux runtime and its dependencies")
@@ -105,18 +122,23 @@ def main():
             elif engine == "gbase8s":
                 command = 'exec dbaccess - -'
                 statement = "DATABASE navidog_packages; SELECT 1 FROM systables WHERE tabid=1;\n" if statement == "SELECT 1" else statement
+            elif engine == "yashandb":
+                command = 'source /home/yashan/.yasboot/yashandb_yasdb_home/conf/yashandb.bashrc; exec yasql -S / as sysdba'
+                statement = "WHENEVER SQLERROR EXIT FAILURE\n" + ("SELECT COUNT(*) FROM user_objects" if statement == "SELECT 1" else statement) + ";\nEXIT;\n"
             elif engine == "uxdb":
                 command = 'export LD_LIBRARY_PATH=/opt/navidog-ux-runtime/lib; exec /opt/navidog-ux-runtime/bin/uxsql -h /tmp -p 52025 -U NAVIDOG_PACKAGE_OWNER -d UXDB -X -v ON_ERROR_STOP=1'
                 statement = statement + ';\n'
             else:
                 command = 'IFS= read -r PGPASSWORD; export PGPASSWORD; exec gsql -h /tmp -X -v ON_ERROR_STOP=1 -d ' + shlex.quote(database or "postgres") + ' -c ' + shlex.quote(statement)
             command_args = ["su", "-", "omm", "-c", command] if engine == "opengauss" else ["su", "-", "gbasedbt", "-c", command] if engine == "gbase8s" else ["/bin/bash", "-c", command]
-            payload = statement if engine in ("oracle", "dameng", "gbase8s", "uxdb") else password + "\n" + (statement if engine.startswith("firebird") else "")
+            payload = statement if engine in ("oracle", "dameng", "gbase8s", "uxdb", "yashandb") else password + "\n" + (statement if engine.startswith("firebird") else "")
             return subprocess.run(["docker", "exec", "-i", name, *command_args], input=payload, text=True, capture_output=True, timeout=30)
 
         print(f"Provisioning disposable {engine} package fixture", flush=True)
         try:
             runtime_args = ["--user", "postgres", "--volume", str(args.uxdb_root.resolve()) + ":/opt/navidog-ux-runtime:ro"] if engine == "uxdb" else []
+            if engine in ("yashandb", "xugudb"):
+                runtime_args += ["--log-driver", "none"]
             server = subprocess.Popen(["docker", "run", "--rm", "-i", "--name", name, "--label", "app.navidog.test=package-objects",
                                        "--memory=4g", "--cpus=2", "--shm-size=512m", "--publish", f"127.0.0.1::{private_port}",
                                        *runtime_args,
@@ -125,9 +147,24 @@ def main():
             server.stdin.write((password + "\n").encode())
             server.stdin.close()
             deadline = time.monotonic() + 300
+            bootstrap_error = ""
             while time.monotonic() < deadline:
                 if server.poll() is not None:
                     raise RuntimeError("Owned fixture exited during startup")
+                if engine == "xugudb":
+                    mapping = docker("port", name, "5138/tcp")
+                    if mapping.returncode == 0 and ':' in mapping.stdout:
+                        env["NAVIDOG_PACKAGE_TEST_PORT"] = mapping.stdout.strip().rsplit(':',1)[1]
+                        env["NAVIDOG_PACKAGE_TEST_URL"] = "jdbc:xugu://127.0.0.1:" + env["NAVIDOG_PACKAGE_TEST_PORT"] + "/SYSTEM"
+                        # The factory credential is used only in RAM on this
+                        # new cluster and immediately rotated to a random one.
+                        bootstrap = dict(env, NAVIDOG_PACKAGE_TEST_BOOTSTRAP_PASSWORD=os.environ.get("NAVIDOG_PACKAGE_XUGU_BOOTSTRAP_PASSWORD", env["NAVIDOG_PACKAGE_TEST_USER"]))
+                        result = subprocess.run([str(binary), "ownedXuguBootstrap"], env=bootstrap, capture_output=True, text=True, timeout=20)
+                        if result.returncode == 0:
+                            break
+                        bootstrap_error = (result.stdout+result.stderr).replace(password,"[redacted]").replace(bootstrap["NAVIDOG_PACKAGE_TEST_BOOTSTRAP_PASSWORD"],"[redacted]")[-3000:]
+                    time.sleep(1)
+                    continue
                 boot = docker("logs", name)
                 ready_marker = "DATABASE IS READY TO USE!" if engine == "oracle" else "init process complete" if engine == "opengauss" else None
                 if ready_marker and ready_marker not in boot.stdout + boot.stderr:
@@ -141,16 +178,23 @@ def main():
                     continue
                 try:
                     result=service_sql()
-                    if result.returncode == 0 and (engine!="dameng" or ("1" in result.stdout and not any(marker in result.stdout for marker in ("错误", "失败", "[-")))):
+                    if (result.returncode == 0 and
+                        (engine!="dameng" or ("1" in result.stdout and not any(marker in result.stdout for marker in ("错误", "失败", "[-")))) and
+                        (engine!="yashandb" or ("COUNT(*)" in result.stdout and not any(marker in result.stdout+result.stderr for marker in ("YAS-", "YASQL-"))))):
                         break
                 except subprocess.TimeoutExpired:
                     pass
                 time.sleep(1)
             else:
-                raise RuntimeError("Owned fixture startup timed out")
+                raise RuntimeError("Owned fixture startup timed out" + (": " + bootstrap_error if bootstrap_error else ""))
             port_result = docker("port", name, f"{private_port}/tcp")
             port_result.check_returncode()
             env["NAVIDOG_PACKAGE_TEST_PORT"] = port_result.stdout.strip().rsplit(":", 1)[1]
+            if engine == "yashandb":
+                result = service_sql('CREATE USER NAVIDOG_PACKAGE_OWNER IDENTIFIED BY "'+password+'";\nGRANT DBA TO NAVIDOG_PACKAGE_OWNER')
+                if result.returncode or any(marker in result.stdout+result.stderr for marker in ("YAS-", "YASQL-")):
+                    raise RuntimeError("Owned Yashan user setup failed: "+(result.stdout+result.stderr).replace(password,"[redacted]"))
+                env["NAVIDOG_PACKAGE_TEST_URL"] = "jdbc:yasdb://127.0.0.1:" + env["NAVIDOG_PACKAGE_TEST_PORT"] + "/"
             if engine == "gbase8s":
                 result=service_sql("CREATE DATABASE navidog_packages WITH LOG;\n")
                 if "数据库已建立" not in result.stdout+result.stderr and "Database created" not in result.stdout+result.stderr:

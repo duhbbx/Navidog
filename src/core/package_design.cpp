@@ -788,7 +788,7 @@ QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
            oracleScope(p.driver) + "=" + lit(n.schema, p.driver) +
            " AND name=" + lit(n.object, p.driver) +
            " AND type=" + lit(body ? "PACKAGE BODY" : "PACKAGE", p.driver) +
-           " ORDER BY line";
+           (p.driver == K::YashanDb ? QString{} : QString(" ORDER BY line"));
 }
 QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
@@ -898,6 +898,11 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                   "RDB$PACKAGE_NAME=" +
                   lit(n.object, p.driver) +
                   " AND RDB$PACKAGE_BODY_SOURCE IS NOT NULL";
+        else if (p.driver == K::XuguDb)
+            sql = "SELECT CASE WHEN LENGTH(p.BODY)>0 THEN 1 ELSE 0 END AS "
+                  "navidog_body_exists" +
+                  xuguCatalog(n) +
+                  " AND p.PACK_NAME=" + lit(n.object, p.driver);
         else if (postgresPackages(p.driver)) {
             const auto bodyColumn =
                 p.driver == K::Kingbase || p.driver == K::UxDb
@@ -927,9 +932,7 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         if (exists && p.driver == K::Firebird && !r.rows[0].value(0).isNull())
             b.detail =
                 truth(r.rows[0].value(0).toString()) ? "VALID" : "INVALID";
-        if (exists && p.driver == K::XuguDb)
-            exists = !value(r, r.rows[0], "BODY").trimmed().isEmpty();
-        if (exists && postgresPackages(p.driver))
+        if (exists && (postgresPackages(p.driver) || p.driver == K::XuguDb))
             exists = truth(value(r, r.rows[0], "navidog_body_exists"));
         if (exists)
             out.nodes << b;
@@ -992,6 +995,8 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
         fail("包头 / 包体不存在，或当前账号无权读取完整定义");
     const bool body = n.kind == "packageBody";
     if (oracle(p.driver)) {
+        if (p.driver == K::YashanDb && r.rows.size() != 1)
+            fail("崖山包源码目录不唯一，请刷新后重试");
         for (const auto &row : r.rows)
             d.sql += row.value(0).toString();
         d.sql = sourceText(d.sql, p, n);
@@ -1340,7 +1345,7 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
             }
             if (out.refreshError.isEmpty() && oracle(p.driver) &&
                 p.driver != K::Dameng && p.driver != K::HighGo &&
-                p.driver != K::SunDb) {
+                p.driver != K::SunDb && p.driver != K::YashanDb) {
                 try {
                     const auto errors =
                         read(db,

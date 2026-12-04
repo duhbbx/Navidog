@@ -81,6 +81,45 @@ QString body() {
 class PackageTest : public QObject {
     Q_OBJECT
   private slots:
+    void ownedXuguBootstrap() {
+        if (qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_OWNED") != "1" ||
+            qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND") != "xugudb" ||
+            qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_BOOTSTRAP_PASSWORD")
+                .isEmpty())
+            QSKIP("Only used to rotate the factory account in a newly owned "
+                  "Xugu fixture");
+        auto p = profile(DatabaseKind::XuguDb);
+        p.host = "127.0.0.1";
+        p.tls = false;
+        p.port = qEnvironmentVariableIntValue("NAVIDOG_PACKAGE_TEST_PORT");
+        p.user = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_USER");
+        p.password =
+            qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_BOOTSTRAP_PASSWORD");
+        p.database = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_DATABASE");
+        p.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_JAR");
+        p.jdbcDriverClass = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_CLASS");
+        p.jdbcConnectionUrl = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_URL");
+        p.advanced.connectTimeout = 2;
+        p.advanced.readTimeout = 5;
+        const auto next = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_PASSWORD");
+        QVERIFY(!next.isEmpty());
+        const auto safe = [&](QString message) {
+            message.replace(p.password, "[redacted]");
+            message.replace(next, "[redacted]");
+            return message;
+        };
+        try {
+            auto db = connectDatabase(p);
+            const auto changed = db->executeDefinition(
+                "ALTER USER " + quoteIdentifier(p.user, p.driver) +
+                    " IDENTIFIED BY " + quoteIdentifier(next, p.driver),
+                {}, cancellation());
+            QVERIFY2(changed.error.isEmpty(), qPrintable(safe(changed.error)));
+            QVERIFY(!changed.cancelled);
+        } catch (const std::exception &e) {
+            QFAIL(qPrintable(safe(QString::fromUtf8(e.what()))));
+        }
+    }
     void ownedNetworkLifecycle() {
         const auto port =
             qEnvironmentVariableIntValue("NAVIDOG_PACKAGE_TEST_PORT");
@@ -108,6 +147,7 @@ class PackageTest : public QObject {
         const bool fb = p.driver == DatabaseKind::Firebird,
                    maria = p.driver == DatabaseKind::MariaDB,
                    gbase = p.driver == DatabaseKind::GBase8s,
+                   xugu = p.driver == DatabaseKind::XuguDb,
                    ux = p.driver == DatabaseKind::UxDb;
         const auto longUnicode =
             QString("程序包跨片段中文 空格保留 ").repeated(30);
@@ -132,11 +172,13 @@ class PackageTest : public QObject {
         n.object = n.name =
             "NDG_PACKAGE_" +
             QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+        if (xugu || p.driver == DatabaseKind::YashanDb)
+            n.object = n.name = n.object + "_中文 包";
         n.database = p.database;
         n.schema = fb                             ? QString{}
                    : maria                        ? p.database
                    : ux                           ? QString("PUBLIC")
-                   : gbase                        ? p.user
+                   : gbase || xugu                ? p.user
                    : usesOraclePackages(p.driver) ? p.user.toUpper()
                                                   : QString("public");
         const auto name = (n.schema.isEmpty() || gbase
@@ -176,6 +218,9 @@ class PackageTest : public QObject {
                                     "VARCHAR(4000) AS BEGIN RETURN '") +
                                 longUnicode + "'; END; "
                           : QString{}) +
+                     ((xugu || p.driver == DatabaseKind::YashanDb)
+                          ? "/* " + longUnicode + " */ "
+                          : QString{}) +
                      "END;";
         auto result =
             applySourceChanges(p, {}, n, specSql, false, cancellation());
@@ -194,6 +239,8 @@ class PackageTest : public QObject {
         QVERIFY2(result.refreshError.isEmpty(),
                  qPrintable(result.refreshError));
         const auto saved = result.definition;
+        if (xugu || p.driver == DatabaseKind::YashanDb)
+            QVERIFY(saved.sql.contains(longUnicode));
         QVERIFY(saved.sql.contains("p+1") || saved.sql.contains("p + 1"));
         const auto parts = loadCatalog(*db, p, root, cancellation());
         QVERIFY(
@@ -211,7 +258,7 @@ class PackageTest : public QObject {
         search.text = n.object;
         search.scope = DatabaseSearchScope::ObjectNames;
         search.objectKinds = {"package"};
-        if (p.driver == DatabaseKind::Dameng && p.user == "SYSDBA")
+        if ((p.driver == DatabaseKind::Dameng || xugu) && p.user == "SYSDBA")
             search.excludeSystemObjects = false;
         QTemporaryDir cache;
         QVERIFY(cache.isValid());
@@ -237,17 +284,18 @@ class PackageTest : public QObject {
                                  }),
                      qPrintable(code.warnings.join('\n')));
         }
-        auto call =
-            "SELECT " + name + "." +
-            quoteIdentifier(fb                                   ? "SCORE"
-                            : maria                              ? "score"
-                            : ux || usesOraclePackages(p.driver) ? "SCORE"
-                                                                 : "score",
-                            p.driver) +
-            "(7)" +
-            (fb ? " FROM RDB$DATABASE"
-             : gbase || ux || usesOraclePackages(p.driver) ? " FROM dual"
-                                                           : "");
+        auto call = "SELECT " + name + "." +
+                    quoteIdentifier(fb      ? "SCORE"
+                                    : maria ? "score"
+                                    : ux || xugu || usesOraclePackages(p.driver)
+                                        ? "SCORE"
+                                        : "score",
+                                    p.driver) +
+                    "(7)" +
+                    (fb ? " FROM RDB$DATABASE"
+                     : gbase || ux || xugu || usesOraclePackages(p.driver)
+                         ? " FROM dual"
+                         : "");
         auto value = db->execute(call, {}, cancellation());
         QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
         QCOMPARE(value.rows.value(0).value(0).toInt(), 8);
@@ -331,7 +379,7 @@ class PackageTest : public QObject {
                 db = connectDatabase(p);
             }
         }
-        if (usesOraclePackages(p.driver)) {
+        if (supportsPackageCompile(p.driver)) {
             const auto compiled = changeCatalogObject(
                 p, b, CatalogObjectChange::Compile, cancellation());
             QVERIFY2(compiled.applied && compiled.error.isEmpty(),
@@ -350,8 +398,18 @@ class PackageTest : public QObject {
         const auto current = readSourceDefinition(*db, p, b, cancellation());
         if (fb)
             db.reset();
-        const auto dropped =
+        auto dropped =
             applySourceChanges(p, current, b, {}, true, cancellation());
+        if (!supportsPackageBodyDrop(p.driver)) {
+            QVERIFY(!dropped.applied);
+            QVERIFY(dropped.error.contains("不能单独删除包体"));
+            const auto head = readSourceDefinition(*db, p, n, cancellation());
+            dropped = applySourceChanges(p, head, n, {}, true, cancellation());
+            QVERIFY2(dropped.applied, qPrintable(dropped.error));
+            const auto recreated =
+                applySourceChanges(p, {}, n, specSql, false, cancellation());
+            QVERIFY2(recreated.applied, qPrintable(recreated.error));
+        }
         QVERIFY2(dropped.applied, qPrintable(dropped.error));
         if (!db)
             db = connectDatabase(p);
@@ -400,6 +458,8 @@ class PackageTest : public QObject {
         }
         const auto replayed = readSourceDefinition(*db, p, b, cancellation());
         QVERIFY(replayed.exists);
+        if (xugu || p.driver == DatabaseKind::YashanDb)
+            QVERIFY(replayed.sql.contains(longUnicode));
         if (maria) {
             const auto match = db->execute(
                 "SELECT " + name + ".`literal_match`()", {}, cancellation());
@@ -780,6 +840,8 @@ class PackageTest : public QObject {
         db.reader = [head, implementation](const QString &s) {
             if (s.startsWith("SELECT p.PACK_NAME"))
                 return rows({"PACK_NAME", "STATUS"}, {{"API", "VALID"}});
+            if (s.contains("AS navidog_body_exists"))
+                return rows({"navidog_body_exists"}, {{1}});
             return rows(
                 {"SPEC", "BODY", "VALID", "ALL_OK", "CREATE_TIME", "COMMENTS"},
                 {{head, implementation, true, true, "2026-12-05",
@@ -1016,10 +1078,40 @@ class PackageTest : public QObject {
         QCOMPARE(spans.size(), size_t(2));
         QVERIFY(spans[0].compound && spans[1].compound);
     }
+    void yashanReadsWholeClobWithoutOracleLineOrErrorsViews() {
+        const auto p = profile(DatabaseKind::YashanDb);
+        Fixture db;
+        db.reader = [](const QString &query) {
+            if (query.contains("all_errors") || query.contains("ORDER BY line"))
+                throw std::runtime_error(
+                    "Yashan does not expose Oracle line/error catalogs");
+            if (query.contains("all_source"))
+                return rows({"TEXT"}, {{body().mid(7)}});
+            return rows({"OBJECT_NAME", "STATUS"}, {{"API", "VALID"}});
+        };
+        const auto n = node("packageBody");
+        const auto definition = readPackageDefinition(db, p, n, cancellation());
+        QVERIFY(definition.sql.startsWith("CREATE OR REPLACE PACKAGE BODY"));
+        const auto saved = applyPackageChanges(
+            db, p, definition, n, definition.sql, false, cancellation());
+        QVERIFY2(saved.applied, qPrintable(saved.error));
+        QVERIFY(saved.refreshError.isEmpty());
+        QVERIFY(saved.warning.isEmpty());
+        const auto details = readCatalogObjectDetails(db, p, n, cancellation());
+        QVERIFY(details.error.isEmpty());
+        QVERIFY(details.warning.isEmpty());
+        QVERIFY(details.sql.contains("PACKAGE BODY"));
+        db.reader = [](const QString &) {
+            return rows({"TEXT"}, {{body().mid(7)}, {body().mid(7)}});
+        };
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, p, n, cancellation()),
+            std::runtime_error);
+    }
     void packageExpansionReadsBodyPresenceWithoutCopyingSource() {
         for (const auto kind : {DatabaseKind::OpenGauss, DatabaseKind::GaussDb,
                                 DatabaseKind::Kingbase, DatabaseKind::UxDb,
-                                DatabaseKind::Vastbase}) {
+                                DatabaseKind::Vastbase, DatabaseKind::XuguDb}) {
             Fixture db;
             auto root = node();
             root.detail = "head status";

@@ -242,7 +242,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         relationComments("SELECT owner,table_name,column_name,comments FROM all_col_comments"+filter);
         enrich("SELECT owner,name,CASE WHEN type LIKE 'PACKAGE%' THEN 'package' WHEN type LIKE 'TYPE%' THEN 'type' "
             "ELSE LOWER(type) END,text FROM all_source WHERE type IN('TRIGGER','PACKAGE','PACKAGE BODY','TYPE','TYPE BODY')"+
-            (owner.isEmpty()?QString{}:" AND owner="+lit(owner,p.driver))+" ORDER BY owner,name,type,line",true,true);
+            (owner.isEmpty()?QString{}:" AND owner="+lit(owner,p.driver))+" ORDER BY owner,name,type"+(p.driver==K::YashanDb?QString{}:",line"),true,true);
     } else if (p.driver == K::SQLServer) {
         enrich("SELECT s.name,o.name,COALESCE(c.name,''),CONVERT(nvarchar(max),ep.value) "
             "FROM sys.extended_properties ep JOIN sys.objects o ON o.object_id=ep.major_id "
