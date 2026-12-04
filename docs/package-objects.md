@@ -30,6 +30,9 @@ Oracle 的现代 `WRAPPED` 定义可以完整读取、保存、编译和导出�
 | OceanBase Oracle 租户 | Oracle 兼容目录；需要可用的 Oracle 租户驱动 | 按 Oracle 兼容命令编译 |
 | 达梦 DM8 | `ALL_OBJECTS`、`ALL_SOURCE`；编译错误由驱动返回 | 编译整个包；不查询默认安装中不存在的 `ALL_ERRORS` |
 | MariaDB | `SHOW PACKAGE STATUS`、`SHOW PACKAGE BODY STATUS`、`SHOW CREATE` | 保存定义时编译 |
+| PolarDB for PostgreSQL Oracle 兼容模式 | `ALL_SOURCE` 按 `SCHEMA_NAME` 读取有序源码行；普通 PostgreSQL 模式隐藏包目录 | 保存定义时编译；单独删除包体需相应内核版本 |
+| GoldenDB Oracle 兼容租户 | `ALL_SOURCE` 按所选命名空间读取完整源码行；缺少兼容目录时隐藏入口 | 保存定义时编译 |
+| 星环 Inceptor / ArgoDB Oracle PL/SQL | `SYSTEM.PACKAGES_V` 的完整 `FULL_TEXT`、`PACKAGE_BODY`，按 `DATABASE_NAME` 定位 | 保存定义时编译；删除使用 `DROP PLSQL PACKAGE`，当前只提供整包删除 |
 | IBM Db2 LUW 11.5 Oracle 兼容模式 | `SYSIBMADM.ALL_SOURCE` 完整 CLOB；按 `SCHEMA` 定位并保留编译 Schema / PATH | 保存定义时编译；可单独删除包体 |
 | Firebird 3 / 5 | `RDB$PACKAGES`；保留支持版本中的 `SQL SECURITY` | 保存定义时编译 |
 | openGauss / GaussDB | `GS_PACKAGE`；合并声明与实例初始化块，并保留调用者权限 | 保存定义时编译 |
@@ -78,7 +81,7 @@ Vastbase 的包头可能带有独立运行设置。优先读取完整原始语�
 ## 删除、搜索和导出
 
 - 删除包头或包对象时，服务器同时删除包体及包内子程序。确认窗口会展示此影响及实际 SQL。
-- 支持单独删除包体的数据库中，删除包体只删除实现，保留包头。虚谷、GBase 8c 和当前 OpenTenBase 适配仅提供整包删除，包体菜单不显示单独删除。存在相关未保存草稿时，删除会被拦截；批量删除也遵循此规则。
+- 支持单独删除包体的数据库中，删除包体只删除实现，保留包头。虚谷、GBase 8c、Inceptor、ArgoDB 和当前 OpenTenBase 适配仅提供整包删除，包体菜单不显示单独删除。存在相关未保存草稿时，删除会被拦截；批量删除也遵循此规则。
 - 数据库搜索可以查找包名及包头、包体内的代码。搜索结果可定位到包目录。
 - 包的属性窗口提供完整 SQL。包对象的 SQL 包含包头和已有包体；包头或包体节点的 SQL 只包含所选部分。
 - 同一目录多选包后，可以批量生成或导出对象定义。脚本使用各数据库所需的结束符，兼容源码末尾的行注释；MariaDB 脚本保留定义的连接排序规则，并在执行后恢复原来的会话 SQL 模式和排序规则。
@@ -144,3 +147,13 @@ UXDB 软件与驱动来源：[厂商下载中心](https://www.uxdb.net.cn/downlo
 神通机制参考：[厂商包机制专利](https://patents.google.com/patent/CN102054050A/zh)、[发行镜像](https://hub.docker.com/r/shentongdata/shentongdb)。目录字段、源码行格式和编译行为另由上述全新实例核实。
 
 Db2 使用官方 11.5.9.0 临时实例和 JCC 4.33.31 验证，覆盖中文及空格包名、源码搜索、事务失败回滚、包头替换与包体恢复、非默认编译 Schema / PATH、导出回放及恢复界面的保存失败重试。JCC 对以换行开头的包体语句会返回 SQL0198N，提交完整定义时去除首尾空白以确保导出脚本可回放。夹具等待厂商实例初始化完成后再创建 Oracle 兼容数据库，使用独立 IPC 及内存配置，不需要特权容器或宿主机参数修改。
+
+PolarDB 的包适配针对 Oracle 兼容版，不将社区 PostgreSQL 版视作有包能力。通过兼容源码视图区分 Schema 与拥有者，保留源码中的权限声明、初始化代码及成员扩展选项；源码行不连续或拥有者不一致时停止还原。独立删除包体需要厂商支持的版本，例如 Oracle 兼容 2.0 的 `2.0.14.17.34.0` 及以上；旧版本可使用整包删除。参考厂商 [ALL_SOURCE](https://help.aliyun.com/en/polardb/polardb-for-oracle/all-source)、[CREATE PACKAGE BODY](https://help.aliyun.com/en/polardb/polardb-for-oracle/create-package-body) 与 [DROP PACKAGE BODY](https://help.aliyun.com/en/polardb/polardb-for-oracle/drop-package-body)。当前有目录、保存恢复、脚本及界面回归，尚未连接商业 Oracle 兼容服务器。
+
+GoldenDB 需要可通过当前连接协议访问并提供 `ALL_SOURCE` 的 Oracle 兼容租户。包目录位于对应命名空间下，完整源码保持 Oracle 语法，导出使用 MySQL 客户端的 `DELIMITER`，不会切换租户模式。保存前核对源码与拥有者；包名或命名空间含反斜杠时保守停止自动操作，避免未经验证的协议转义差异。厂商 [V6 技术白皮书](https://www.zte.com.cn/content/dam/zte-site/res-www-zte-com-cn/goldendb/260211%E5%86%85%E5%AE%B9%E6%9B%B4%E6%96%B0%E7%B4%A0%E6%9D%90/%E4%B8%AD%E5%85%B4%E9%80%9A%E8%AE%AFGoldenDB%E6%95%B0%E6%8D%AE%E5%BA%93V6%E6%8A%80%E6%9C%AF%E7%99%BD%E7%9A%AE%E4%B9%A6.pdf)说明包、包体与 Oracle 系统视图兼容能力；本次有适配和边界回归，尚未运行对应服务器生命周期。
+
+GreatSQL 社区版 `8.4.4-5` 临时实例中，Oracle SQL 模式仍拒绝 `CREATE PACKAGE`，因此此版本不显示包功能。万里 GreatDB 商业产品的包能力不能直接当作 GreatSQL 社区版能力。
+
+Inceptor / ArgoDB 需要已配置可用的厂商 JDBC 驱动及 Oracle PL/SQL 方言。命名空间从 `SYSTEM.DATABASES_V` 读取，包头与包体从 `SYSTEM.PACKAGES_V` 分别完整读取，保存前核对源码、拥有者、拥有者类型与创建时间。写入使用专用会话的 `USE` 及 `plsql.use.slash` 设置，完整提交一个包定义；不向服务器发送 Beeline 的客户端命令。导出脚本包含 `!set plsqlUseSlash true / false` 和独立的斜杠结束行，Navidog 的脚本拆分也识别这些指令，保留包内分号、除法及字符串中的指令文本。命名空间或包名含反斜杠时停止自动操作。包与成员的具体语言限制由厂商 PL/SQL 引擎执行。
+
+参考厂商[包语法](https://www.transwarp.cn/doc/argodb/6.0/developer-guide--sql-reference--oracle-plsql--plsql-packages)、[PL/SQL 命令及注意事项](https://www.transwarp.cn/doc/argodb/6.0/developer-guide--sql-reference--oracle-plsql--plsql-announcements)、[系统表](https://community.transwarp.cn/article/301)及[完整 JDBC 提交与脚本拆分](https://kbwp.transwarp.cn/?p=11514)。这两类本次有目录、源码、保存恢复、并发保护、属性、删除命令、脚本和界面回归，尚未运行对应服务器生命周期；仅提供已明确适配的整包删除，不显示未确认的独立编译或单独删除包体操作。

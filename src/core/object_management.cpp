@@ -416,7 +416,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 add(props,"注释",d.creationContext["comments"].toString());
                 details.warning="独立编译作用于整个包；此数据库仅支持整包删除。";
             }
-            if(usesOraclePackages(profile.driver) && profile.driver!=K::Oscar){
+            if(usesOraclePackages(profile.driver) && profile.driver!=K::Oscar && profile.driver!=K::PolarDbPostgres && profile.driver!=K::GoldenDb){
                 try {
                     auto statusNode=node;
                     if(profile.driver==K::Db2)statusNode.kind="package";
@@ -427,6 +427,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             }
             if(d.creationContext.contains("packageSecurityDefiner"))add(props,"权限模式",d.creationContext["packageSecurityDefiner"].toBool()?"AUTHID DEFINER":"AUTHID CURRENT_USER");
             if(profile.driver==K::Db2){add(props,"编译 Schema",d.creationContext["db2Qualifier"].toString());add(props,"编译 PATH",d.creationContext["db2Path"].toString());if(d.creationContext["readOnlyDefinition"].toBool())details.warning=d.creationContext["readOnlyReason"].toString();}
+            add(props,"拥有者",d.creationContext["packageSourceOwner"].toString());
+            if(profile.driver==K::Inceptor || profile.driver==K::ArgoDb){add(props,"拥有者",d.creationContext["transwarp_owner_name"].toString());add(props,"拥有者类型",d.creationContext["transwarp_owner_type"].toString());add(props,"创建时间",d.creationContext["transwarp_create_time"].toString());}
             add(props,"SQL 模式",d.sqlMode);
             return details;
         }

@@ -8,12 +8,14 @@
 namespace navidog {
 namespace {
 using K = DatabaseKind;
+bool transwarp(K k) { return k == K::Inceptor || k == K::ArgoDb; }
 [[noreturn]] void fail(const QString &s) {
     throw std::runtime_error(s.toStdString());
 }
 bool oracle(K k) {
     return usesOracleSql(k) || k == K::Dameng || k == K::YashanDb ||
-           k == K::HighGo || k == K::SunDb || k == K::Oscar || k == K::Db2;
+           k == K::HighGo || k == K::SunDb || k == K::Oscar || k == K::Db2 ||
+           k == K::PolarDbPostgres || k == K::GoldenDb;
 }
 QString oracleObjects(K k) {
     return k == K::Db2     ? "SYSIBMADM.ALL_OBJECTS"
@@ -50,6 +52,11 @@ QString postgresNamespaceTable(K k) {
 }
 bool postgres(K k) { return usesPostgresCompatibleSql(k) || gauss(k); }
 QString lit(QString s, K k) {
+    if (transwarp(k)) {
+        s.replace("\\", "\\\\");
+        s.replace("'", "\\'");
+        return "'" + s + "'";
+    }
     if (k == K::MariaDB)
         return s.isEmpty()
                    ? QString("''")
@@ -61,6 +68,10 @@ QString lit(QString s, K k) {
     return (postgres(k) ? "E'" : "'") + s + "'";
 }
 QString scope(const ConnectionProfile &p, const CatalogNode &n) {
+    if (p.driver == K::GoldenDb || transwarp(p.driver))
+        return n.schema.isEmpty()
+                   ? (n.database.isEmpty() ? p.database : n.database)
+                   : n.schema;
     return p.driver == K::MariaDB
                ? (n.database.isEmpty() ? p.database : n.database)
                : n.schema;
@@ -69,13 +80,20 @@ QString qualified(const ConnectionProfile &p, const CatalogNode &n) {
     if (p.driver == K::Firebird || p.driver == K::GBase8s)
         return quoteIdentifier(n.object, p.driver);
     const auto schema = scope(p, n);
+    const auto quoteKind = transwarp(p.driver) ? K::MariaDB : p.driver;
     return (schema.isEmpty() ? QString{}
-                             : quoteIdentifier(schema, p.driver) + ".") +
-           quoteIdentifier(n.object, p.driver);
+                             : quoteIdentifier(schema, quoteKind) + ".") +
+           quoteIdentifier(n.object, quoteKind);
 }
 void identity(const ConnectionProfile &p, const CatalogNode &n) {
     if (!supportsPackages(p.driver) || !isPackageObject(n.kind))
         fail("此数据库不支持程序包");
+    // Wire sessions can use different identifier escaping modes. Reject
+    // ambiguous backslashes until the corresponding mode can be verified.
+    if ((p.driver == K::GoldenDb || transwarp(p.driver)) &&
+        (n.object.contains('\\') || scope(p, n).contains('\\')))
+        fail(
+            "GoldenDB 包名和 Schema 暂不接受反斜杠，请使用原始 SQL 管理此名称");
     if (n.object.trimmed().isEmpty() || n.object.contains(QChar(0)) ||
         scope(p, n).contains(QChar(0)) ||
         (p.driver != K::Firebird && scope(p, n).isEmpty()))
@@ -124,10 +142,10 @@ QString value(const QueryResult &r, const QVector<QVariant> &row,
     return row.value(column(r, key)).toString();
 }
 sql::Dialect dialect(K k) {
-    return k == K::MariaDB       ? sql::Dialect::MySQL
-           : k == K::Firebird    ? sql::Dialect::Firebird
-           : k == K::OpenTenBase ? sql::Dialect::PostgreSQL
-                                 : sql::Dialect::Oracle;
+    return k == K::MariaDB || transwarp(k) ? sql::Dialect::MySQL
+           : k == K::Firebird              ? sql::Dialect::Firebird
+           : k == K::OpenTenBase           ? sql::Dialect::PostgreSQL
+                                           : sql::Dialect::Oracle;
 }
 struct Header {
     QByteArray bytes;
@@ -148,8 +166,8 @@ QString identifierAt(const Header &h, int i, K kind) {
     auto s = tokenText(h, i);
     const auto t = h.tokens[i];
     if (t.kind == sql::TokenKind::Identifier ||
-        (kind == K::MariaDB && t.kind == sql::TokenKind::String &&
-         s.startsWith('"'))) {
+        ((kind == K::MariaDB || transwarp(kind)) &&
+         t.kind == sql::TokenKind::String && s.startsWith('"'))) {
         const auto q = s.left(1);
         s = s.mid(1, s.size() - 2);
         s.replace(q + q, q);
@@ -157,9 +175,10 @@ QString identifierAt(const Header &h, int i, K kind) {
     }
     if (t.kind != sql::TokenKind::Word)
         fail("包名无效");
-    return kind == K::MariaDB                     ? s
-           : postgres(kind) || kind == K::GBase8s ? s.toLower()
-                                                  : s.toUpper();
+    return kind == K::MariaDB ? s
+           : postgres(kind) || kind == K::GBase8s || transwarp(kind)
+               ? s.toLower()
+               : s.toUpper();
 }
 QString xuguCatalog(const CatalogNode &n) {
     return " FROM ALL_PACKAGES p JOIN ALL_SCHEMAS s ON s.DB_ID=p.DB_ID AND "
@@ -332,8 +351,12 @@ QString wrappedSource(Header h, const ConnectionProfile &p,
 QString normalized(const QString &source, const ConnectionProfile &p,
                    const CatalogNode &n) {
     auto h = header(source, p.driver);
-    if (h.body != (n.kind == "packageBody") || h.name != n.object ||
-        (!h.schema.isEmpty() && h.schema != scope(p, n)))
+    const auto equal = [&](const QString &a, const QString &b) {
+        return transwarp(p.driver) ? a.compare(b, Qt::CaseInsensitive) == 0
+                                   : a == b;
+    };
+    if (h.body != (n.kind == "packageBody") || !equal(h.name, n.object) ||
+        (!h.schema.isEmpty() && !equal(h.schema, scope(p, n))))
         fail("定义中的包名、Schema 或包头 / 包体类型与当前对象不一致");
     if (h.wrapped)
         return wrappedSource(h, p, n);
@@ -439,7 +462,7 @@ QString normalized(const QString &source, const ConnectionProfile &p,
             tail += 2;
             endName = identifierAt(h, tail, p.driver);
         }
-        if (endName != n.object)
+        if (!equal(endName, n.object))
             fail("END 后的包名不一致");
         closingName = true;
         ++tail;
@@ -911,23 +934,27 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
-    return (oracle(k) && k != K::Db2) || k == K::XuguDb || k == K::Vastbase ||
-           k == K::OpenTenBase;
+    return (oracle(k) && k != K::Db2 && k != K::PolarDbPostgres &&
+            k != K::GoldenDb) ||
+           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase;
 }
 bool supportsPackageBodyDrop(K k) {
     // OpenTenBase 5.21's DROP PACKAGE BODY corrupts package collation metadata.
     // Retain safe whole-package deletion until that server behavior is fixed.
     return supportsPackages(k) && k != K::XuguDb && k != K::GBase8c &&
-           k != K::OpenTenBase;
+           k != K::OpenTenBase && !transwarp(k);
 }
 bool supportsPackages(K k) {
     return oracle(k) || k == K::MariaDB || k == K::Firebird || gauss(k) ||
            k == K::Kingbase || k == K::XuguDb || k == K::GBase8s ||
-           k == K::UxDb || k == K::OpenTenBase;
+           k == K::UxDb || k == K::OpenTenBase || transwarp(k);
 }
 bool packageFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
+    if (transwarp(p.driver))
+        return n.kind == "schema" || n.kind == "database";
     return supportsPackages(p.driver) &&
-           (p.driver == K::MariaDB || p.driver == K::Firebird
+           (p.driver == K::MariaDB || p.driver == K::Firebird ||
+                    p.driver == K::GoldenDb
                 ? n.kind == "database"
                 : n.kind == "schema");
 }
@@ -935,6 +962,9 @@ void verifyPackageWriteScope(Database &db, const ConnectionProfile &p,
                              const CatalogNode &n, const Cancellation &cancel) {
     identity(p, n);
     verifyOpenTenBaseMode(db, p, cancel);
+    if (p.driver == K::PolarDbPostgres || p.driver == K::GoldenDb)
+        read(db, "SELECT owner FROM all_source WHERE 1=0", cancel,
+             {1, 8192, 2048});
     if (p.driver == K::XuguDb || p.driver == K::GBase8s)
         verifyPackageDatabase(db, p.driver, n, cancel);
     if (p.driver == K::GBase8s) {
@@ -960,10 +990,10 @@ QString packageTemplate(const ConnectionProfile &p, const CatalogNode &n) {
                     ? QString("PROCEDURE run AS\n    BEGIN\n    END")
                     : QString("PROCEDURE run;")) +
                "\nEND";
-    const auto type =
-        p.driver == K::MariaDB || p.driver == K::GBase8s || p.driver == K::UxDb
-            ? QString("INT")
-            : QString("NUMBER");
+    const auto type = p.driver == K::MariaDB || p.driver == K::GBase8s ||
+                              p.driver == K::UxDb || transwarp(p.driver)
+                          ? QString("INT")
+                          : QString("NUMBER");
     const auto finish = "END" +
                         ((gauss(p.driver) || p.driver == K::Kingbase)
                              ? " " + quoteIdentifier(n.object, p.driver)
@@ -979,6 +1009,21 @@ QString packageTemplate(const ConnectionProfile &p, const CatalogNode &n) {
 QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
     const auto body = n.kind == "packageBody";
+    if (transwarp(p.driver))
+        return "SELECT "
+               "package_name,database_name,full_text,package_body,owner_name,"
+               "owner_type,create_time FROM "
+               "system.packages_v WHERE LOWER(database_name)=LOWER(" +
+               lit(scope(p, n), p.driver) + ") AND LOWER(package_name)=LOWER(" +
+               lit(n.object, p.driver) + ")";
+    if (p.driver == K::PolarDbPostgres || p.driver == K::GoldenDb)
+        return "SELECT line,text,owner FROM all_source WHERE " +
+               QString(p.driver == K::PolarDbPostgres ? "schema_name"
+                                                      : "owner") +
+               "=" + lit(scope(p, n), p.driver) +
+               " AND name=" + lit(n.object, p.driver) +
+               " AND type=" + lit(body ? "PACKAGE BODY" : "PACKAGE", p.driver) +
+               " ORDER BY line";
     if (p.driver == K::MariaDB)
         return "SHOW CREATE " + packageKeyword(n.kind) + " " + qualified(p, n);
     if (p.driver == K::Firebird)
@@ -1041,7 +1086,8 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
     if (n.kind == "packageBody" && !supportsPackageBodyDrop(p.driver))
         fail("此数据库仅支持删除整个包，不能单独删除包体");
-    return "DROP " + packageKeyword(n.kind) + " " + qualified(p, n);
+    return (transwarp(p.driver) ? QString("DROP PLSQL ") : QString("DROP ")) +
+           packageKeyword(n.kind) + " " + qualified(p, n);
 }
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
@@ -1128,8 +1174,24 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         auto b = part(n, true);
         b.detail.clear();
         QString sql;
-        if (p.driver == K::Db2)
-            sql = packageDefinitionSql(p, b);
+        if (transwarp(p.driver))
+            sql = "SELECT package_name FROM system.packages_v WHERE "
+                  "LOWER(database_name)=LOWER(" +
+                  lit(scope(p, n), p.driver) +
+                  ") AND LOWER(package_name)=LOWER(" + lit(n.object, p.driver) +
+                  ")" +
+                  " AND package_body IS NOT NULL AND "
+                  "LENGTH(TRIM(package_body))>0";
+        else if (p.driver == K::Db2 || p.driver == K::PolarDbPostgres ||
+                 p.driver == K::GoldenDb)
+            sql = "SELECT DISTINCT name FROM " + oracleSources(p.driver) +
+                  " WHERE " +
+                  QString(p.driver == K::Db2               ? "\"SCHEMA\""
+                          : p.driver == K::PolarDbPostgres ? "schema_name"
+                                                           : "owner") +
+                  "=" + lit(scope(p, n), p.driver) +
+                  " AND name=" + lit(n.object, p.driver) +
+                  " AND type='PACKAGE BODY'";
         else if (p.driver == K::Oscar)
             sql = "SELECT DISTINCT name FROM all_source WHERE owner=" +
                   lit(n.schema, p.driver) +
@@ -1201,7 +1263,17 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
     if (n.kind != "packages" || !supportsPackages(p.driver))
         return out;
     QString sql;
-    if (oracle(p.driver))
+    if (transwarp(p.driver))
+        sql = "SELECT package_name FROM system.packages_v WHERE "
+              "LOWER(database_name)=LOWER(" +
+              lit(scope(p, n), p.driver) + ") ORDER BY package_name";
+    else if (p.driver == K::PolarDbPostgres || p.driver == K::GoldenDb)
+        sql =
+            "SELECT DISTINCT name FROM all_source WHERE " +
+            QString(p.driver == K::PolarDbPostgres ? "schema_name" : "owner") +
+            "=" + lit(scope(p, n), p.driver) +
+            " AND type='PACKAGE' ORDER BY name";
+    else if (oracle(p.driver))
         sql = "SELECT object_name,status FROM " + oracleObjects(p.driver) +
               " WHERE " + oracleScope(p.driver) + "=" +
               lit(n.schema, p.driver) +
@@ -1256,7 +1328,26 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
     if (r.rows.isEmpty())
         fail("包头 / 包体不存在，或当前账号无权读取完整定义");
     const bool body = n.kind == "packageBody";
-    if (p.driver == K::OpenTenBase) {
+    if (transwarp(p.driver)) {
+        if (r.rows.size() != 1)
+            fail("包目录不唯一，请重新读取");
+        const auto text =
+            value(r, r.rows[0], body ? "package_body" : "full_text");
+        if (text.trimmed().isEmpty())
+            fail("包头 / 包体不存在或完整源码不可见");
+        const auto canonicalName = value(r, r.rows[0], "package_name"),
+                   canonicalScope = value(r, r.rows[0], "database_name");
+        if (!canonicalName.isEmpty())
+            d.node.object = canonicalName;
+        if (!canonicalScope.isEmpty())
+            d.node.schema = d.node.database = canonicalScope;
+        d.sql = normalized(text, p, d.node);
+        for (const auto &key : {"owner_name", "owner_type", "create_time"})
+            d.creationContext[QString("transwarp_") + key] =
+                value(r, r.rows[0], key);
+        if (d.creationContext["transwarp_owner_name"].toString().isEmpty())
+            fail("包拥有者信息不可读，请重新读取");
+    } else if (p.driver == K::OpenTenBase) {
         openTenBasePackageSource(r, p, d);
     } else if (p.driver == K::Oscar) {
         int line = 1;
@@ -1270,6 +1361,23 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
         }
         d.sql = sourceText(source, p, n);
         oscarPackageContext(db, p, d, cancel);
+    } else if (p.driver == K::PolarDbPostgres || p.driver == K::GoldenDb) {
+        int line = 1;
+        QString owner;
+        for (const auto &row : r.rows) {
+            const auto sourceOwner = row.value(2).toString();
+            if (row.value(0).toInt() != line++ || row.value(1).isNull() ||
+                sourceOwner.isEmpty() ||
+                (!owner.isEmpty() && owner != sourceOwner))
+                fail("包源码行或拥有者信息不完整，请重新读取");
+            owner = sourceOwner;
+            auto text = row.value(1).toString();
+            d.sql += text;
+            if (line <= r.rows.size() && !text.endsWith('\n'))
+                d.sql += '\n';
+        }
+        d.creationContext["packageSourceOwner"] = owner;
+        d.sql = sourceText(d.sql, p, n);
     } else if (oracle(p.driver)) {
         if ((p.driver == K::YashanDb || p.driver == K::Db2) &&
             r.rows.size() != 1)
@@ -1495,6 +1603,28 @@ QString packageScript(Database &db, const ConnectionProfile &p,
                    delimiter;
         sql << "SET SESSION sql_mode=@navidog_package_sql_mode" + delimiter
             << "DELIMITER ;";
+    } else if (transwarp(p.driver)) {
+        sql << "!set plsqlUseSlash true" << "SET plsql.use.slash=true;"
+            << "USE " + quoteIdentifier(scope(p, n), K::MariaDB) + ";";
+        for (const auto &d : definitions)
+            sql << d.sql << "/";
+        sql << "SET plsql.use.slash=false;" << "!set plsqlUseSlash false";
+    } else if (p.driver == K::GoldenDb) {
+        QString delimiter;
+        for (const auto *candidate : {"$$", "//", "%%", "//NAVIDOG//"})
+            if (std::none_of(
+                    definitions.cbegin(), definitions.cend(),
+                    [&](const auto &d) { return d.sql.contains(candidate); })) {
+                delimiter = candidate;
+                break;
+            }
+        if (delimiter.isEmpty())
+            fail("无法为包定义选择脚本结束符");
+        sql << "-- 请在提供 ALL_SOURCE 的 GoldenDB Oracle 兼容租户中执行。"
+            << "DELIMITER " + delimiter;
+        for (const auto &d : definitions)
+            sql << d.sql + '\n' + delimiter;
+        sql << "DELIMITER ;";
     } else if (p.driver == K::Firebird) {
         QString delimiter;
         for (const auto *candidate : {"^", "!!", "~NDG~"})
@@ -1547,6 +1677,11 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
         if (p.readOnly || p.http.enabled)
             fail("保存程序包需要可写的直连或 SSH 连接");
         verifyPackageWriteScope(db, p, n, cancel);
+        if (transwarp(p.driver)) {
+            execute(db, "USE " + quoteIdentifier(scope(p, n), K::MariaDB),
+                    cancel);
+            execute(db, "SET plsql.use.slash=true", cancel);
+        }
         if (remove && !before.exists)
             fail("包尚未创建");
         if (before.exists &&
@@ -1558,7 +1693,7 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
             remove ? packageDropSql(p, n)
                    : preparePackageSql(source, p, n, before.exists);
         if (p.driver == K::Firebird || p.driver == K::Db2 ||
-            postgresPackages(p.driver)) {
+            p.driver == K::PolarDbPostgres || postgresPackages(p.driver)) {
             transactionAction(db, TransactionAction::Begin, cancel);
             transaction = true;
         }
@@ -1568,7 +1703,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
             if (fresh.sql != before.sql || fresh.sqlMode != before.sqlMode ||
                 ((p.driver == K::MariaDB || p.driver == K::UxDb ||
                   p.driver == K::Oscar || p.driver == K::Db2 ||
-                  p.driver == K::OpenTenBase) &&
+                  p.driver == K::GoldenDb || p.driver == K::PolarDbPostgres ||
+                  transwarp(p.driver) || p.driver == K::OpenTenBase) &&
                  fresh.creationContext != before.creationContext))
                 fail("包已被其他会话修改，请重新读取后核对");
             if (fresh.creationContext["readOnlyDefinition"].toBool())
@@ -1660,7 +1796,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
             if (out.refreshError.isEmpty() && oracle(p.driver) &&
                 p.driver != K::Dameng && p.driver != K::HighGo &&
                 p.driver != K::SunDb && p.driver != K::YashanDb &&
-                p.driver != K::Oscar && p.driver != K::Db2) {
+                p.driver != K::Oscar && p.driver != K::Db2 &&
+                p.driver != K::PolarDbPostgres && p.driver != K::GoldenDb) {
                 try {
                     const auto errors =
                         read(db,
@@ -1738,6 +1875,8 @@ SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
         if (!remove)
             preparePackageSql(sql, p, n, before.exists);
         auto connection = p;
+        if (p.driver == K::GoldenDb && !n.database.isEmpty())
+            connection.database = n.database;
         if (p.driver == K::MariaDB &&
             (before.exists ||
              before.creationContext["packageRecovery"].toBool()) &&

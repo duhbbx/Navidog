@@ -1001,16 +1001,18 @@ class PackageTest : public QObject {
             std::runtime_error);
     }
     void capabilityAndMenus() {
-        for (auto k :
-             {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle,
-              DatabaseKind::Dameng, DatabaseKind::YashanDb,
-              DatabaseKind::MariaDB, DatabaseKind::Firebird,
-              DatabaseKind::Kingbase, DatabaseKind::GaussDb,
-              DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-              DatabaseKind::XuguDb, DatabaseKind::Vastbase,
-              DatabaseKind::GBase8c, DatabaseKind::OpenTenBase,
-              DatabaseKind::SunDb, DatabaseKind::GBase8s, DatabaseKind::UxDb,
-              DatabaseKind::Oscar, DatabaseKind::Db2}) {
+        for (auto k : {DatabaseKind::Oracle,    DatabaseKind::OceanBaseOracle,
+                       DatabaseKind::Dameng,    DatabaseKind::YashanDb,
+                       DatabaseKind::MariaDB,   DatabaseKind::Firebird,
+                       DatabaseKind::Kingbase,  DatabaseKind::GaussDb,
+                       DatabaseKind::OpenGauss, DatabaseKind::HighGo,
+                       DatabaseKind::XuguDb,    DatabaseKind::Vastbase,
+                       DatabaseKind::GBase8c,   DatabaseKind::OpenTenBase,
+                       DatabaseKind::SunDb,     DatabaseKind::GBase8s,
+                       DatabaseKind::UxDb,      DatabaseKind::Oscar,
+                       DatabaseKind::Db2,       DatabaseKind::PolarDbPostgres,
+                       DatabaseKind::GoldenDb,  DatabaseKind::Inceptor,
+                       DatabaseKind::ArgoDb}) {
             QVERIFY(supportsPackages(k));
             const auto definition =
                 packageTemplate(profile(k), node("packageBody"));
@@ -1036,7 +1038,8 @@ class PackageTest : public QObject {
                         .contains(NodeAction::NewPackageBody));
         }
         for (auto k : {DatabaseKind::MySQL, DatabaseKind::PostgreSQL,
-                       DatabaseKind::SQLServer, DatabaseKind::SQLite}) {
+                       DatabaseKind::SQLServer, DatabaseKind::SQLite,
+                       DatabaseKind::GreatSql}) {
             QVERIFY(!supportsPackages(k));
             QVERIFY(!supportsSourceDesign(k, "package"));
             QVERIFY(!nodeActions("packages", false, k)
@@ -1045,23 +1048,29 @@ class PackageTest : public QObject {
     }
     void folderPlacement() {
         Fixture db;
-        db.reader = [](const QString &) { return QueryResult{}; };
-        for (auto k :
-             {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle,
-              DatabaseKind::Dameng, DatabaseKind::YashanDb,
-              DatabaseKind::MariaDB, DatabaseKind::Firebird,
-              DatabaseKind::Kingbase, DatabaseKind::GaussDb,
-              DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-              DatabaseKind::XuguDb, DatabaseKind::Vastbase,
-              DatabaseKind::GBase8c, DatabaseKind::OpenTenBase,
-              DatabaseKind::SunDb, DatabaseKind::GBase8s, DatabaseKind::UxDb,
-              DatabaseKind::Oscar, DatabaseKind::Db2}) {
+        db.reader = [](const QString &query) {
+            return query.contains("to_regclass") ? rows({"available"}, {{1}})
+                                                 : QueryResult{};
+        };
+        for (auto k : {DatabaseKind::Oracle,    DatabaseKind::OceanBaseOracle,
+                       DatabaseKind::Dameng,    DatabaseKind::YashanDb,
+                       DatabaseKind::MariaDB,   DatabaseKind::Firebird,
+                       DatabaseKind::Kingbase,  DatabaseKind::GaussDb,
+                       DatabaseKind::OpenGauss, DatabaseKind::HighGo,
+                       DatabaseKind::XuguDb,    DatabaseKind::Vastbase,
+                       DatabaseKind::GBase8c,   DatabaseKind::OpenTenBase,
+                       DatabaseKind::SunDb,     DatabaseKind::GBase8s,
+                       DatabaseKind::UxDb,      DatabaseKind::Oscar,
+                       DatabaseKind::Db2,       DatabaseKind::PolarDbPostgres,
+                       DatabaseKind::GoldenDb,  DatabaseKind::Inceptor,
+                       DatabaseKind::ArgoDb}) {
             auto p = profile(k);
             auto parent = node();
-            parent.kind =
-                k == DatabaseKind::MariaDB || k == DatabaseKind::Firebird
-                    ? "database"
-                    : "schema";
+            parent.kind = k == DatabaseKind::MariaDB ||
+                                  k == DatabaseKind::Firebird ||
+                                  k == DatabaseKind::GoldenDb
+                              ? "database"
+                              : "schema";
             const auto r = loadCatalog(db, p, parent, cancellation());
             QCOMPARE(std::count_if(
                          r.nodes.cbegin(), r.nodes.cend(),
@@ -1393,6 +1402,259 @@ class PackageTest : public QObject {
             readPackageDefinition(db, p, n, cancellation()),
             std::runtime_error);
     }
+    void transwarpCatalogKeepsCompleteSourcesAndNativeDropSyntax() {
+        for (const auto kind : {DatabaseKind::Inceptor, DatabaseKind::ArgoDb}) {
+            const auto p = profile(kind);
+            auto n = node("packageSpec");
+            n.schema = "app";
+            n.object = n.name = "api";
+            Fixture db;
+            QString owner = "owned_authorization",
+                    head =
+                        "CREATE PACKAGE api AS PROCEDURE run(p IN INT); END;";
+            const QString implementation =
+                "CREATE PACKAGE BODY api AS PROCEDURE run(p IN INT) AS BEGIN "
+                "NULL; END; END;";
+            bool present = true;
+            db.reader = [&](const QString &query) {
+                if (query.contains("FROM system.databases_v"))
+                    return rows({"database_name"}, {{"app"}, {"another"}});
+                if (query.startsWith("SELECT package_name FROM"))
+                    return query.contains("package_body IS NOT NULL") &&
+                                   !present
+                               ? QueryResult{}
+                               : rows({"package_name"}, {{"api"}});
+                if (!query.contains("system.packages_v") ||
+                    !query.contains("LOWER(database_name)=LOWER('app')"))
+                    throw std::runtime_error(
+                        "Wrong Transwarp package namespace");
+                return rows(
+                    {"full_text", "package_body", "owner_name", "owner_type",
+                     "create_time"},
+                    {{head, present ? QVariant(implementation) : QVariant{},
+                      owner, "user", "2026-12-04"}});
+            };
+            db.writer = [&](const QString &query) {
+                if (query.startsWith("CREATE") &&
+                    !query.contains("PACKAGE BODY")) {
+                    head = query;
+                    present = false;
+                }
+                return QueryResult{};
+            };
+            auto connection = n;
+            connection.kind = "connection";
+            const auto databases =
+                loadCatalog(db, p, connection, cancellation());
+            QCOMPARE(databases.nodes.size(), 2);
+            QCOMPARE(databases.nodes[0].schema, QString("app"));
+            auto root = n;
+            root.kind = "package";
+            QCOMPARE(
+                loadPackageCatalog(db, p, root, cancellation()).nodes.size(),
+                2);
+            const auto original =
+                readPackageDefinition(db, p, n, cancellation());
+            const auto script = packageScript(db, p, root, cancellation());
+            QVERIFY(script.contains("!set plsqlUseSlash true"));
+            QVERIFY(script.contains("USE `app`;"));
+            const auto spans =
+                sql::splitStatements(script.toStdString(), scriptDialect(kind));
+            QCOMPARE(spans.size(), size_t(5));
+            QCOMPARE(std::count_if(spans.cbegin(), spans.cend(),
+                                   [](const auto &s) { return s.compound; }),
+                     2);
+            for (const auto &span : spans)
+                QVERIFY(
+                    !QString::fromStdString(
+                         std::string(sql::statementSource(
+                             script.toStdString(), span, scriptDialect(kind))))
+                         .contains("!set"));
+            QCOMPARE(packageDropSql(p, n),
+                     QString("DROP PLSQL PACKAGE `app`.`api`"));
+            QVERIFY(!supportsPackageCompile(kind));
+            QVERIFY(!supportsPackageBodyDrop(kind));
+            auto bodyNode = n;
+            bodyNode.kind = "packageBody";
+            QVERIFY_EXCEPTION_THROWN(packageDropSql(p, bodyNode),
+                                     std::runtime_error);
+            const auto saved = applyPackageChanges(
+                db, p, original, n, original.sql, false, cancellation());
+            QVERIFY2(saved.applied, qPrintable(saved.error));
+            QCOMPARE(saved.dependentDrafts.size(), 1);
+            QVERIFY(db.definitions.contains("USE `app`"));
+            QVERIFY(db.definitions.contains("SET plsql.use.slash=true"));
+            QVERIFY(db.actions.isEmpty());
+            const auto current = saved.definition;
+            owner = "changed_owner";
+            const auto count = db.definitions.size();
+            const auto stale = applyPackageChanges(
+                db, p, current, n, current.sql, false, cancellation());
+            QVERIFY(!stale.applied && stale.error.contains("其他会话"));
+            QCOMPARE(db.definitions.size(),
+                     count + 2); // Private session setup is allowed before the
+                                 // fresh baseline check.
+            const auto details =
+                readCatalogObjectDetails(db, p, n, cancellation());
+            QVERIFY2(details.error.isEmpty(), qPrintable(details.error));
+            head = "N/A";
+            QVERIFY_EXCEPTION_THROWN(
+                readPackageDefinition(db, p, n, cancellation()),
+                std::runtime_error);
+        }
+        const std::string script =
+            "!SET plsqlUseSlash true\nBEGIN\n SELECT 12 / 3;\n SELECT '!set "
+            "plsqlUseSlash false';\nEND;\n/\n!set plsqlUseSlash false\nSELECT "
+            "4;";
+        const auto blocks = sql::splitStatements(script, sql::Dialect::MySQL);
+        QCOMPARE(blocks.size(), size_t(2));
+        QVERIFY(blocks[0].compound);
+        QVERIFY(!blocks[1].compound);
+        QVERIFY_EXCEPTION_THROWN(
+            sql::splitStatements("SELECT 1\n!set plsqlUseSlash true\n",
+                                 sql::Dialect::MySQL),
+            std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(
+            sql::splitStatements("!set plsqlUseSlash true\nBEGIN NULL; "
+                                 "END;\n/\n!set plsqlUseSlash false\nCREATE "
+                                 "PROCEDURE ordinary() BEGIN SELECT 1; END;",
+                                 sql::Dialect::MySQL),
+            std::runtime_error);
+    }
+    void oracleCompatibleCloudPackagesPreserveLinesAndOwnerScope() {
+        for (const auto k :
+             {DatabaseKind::PolarDbPostgres, DatabaseKind::GoldenDb}) {
+            const auto p = profile(k);
+            auto n = node("packageBody");
+            Fixture db;
+            bool implementation = true, gap = false;
+            QString owner = "DIFFERENT_AUTHORIZATION_OWNER";
+            QString head = spec();
+            const auto implementationSql =
+                QString("CREATE PACKAGE BODY \"APP\".\"API\" AS\nFUNCTION "
+                        "text_value RETURN VARCHAR(40) AS BEGIN RETURN "
+                        "'跨行\n中文'; END;\nBEGIN NULL; END;");
+            db.reader = [&](const QString &query) {
+                if (query.contains("all_objects") ||
+                    query.contains("all_errors"))
+                    throw std::runtime_error(
+                        "Use only documented source view columns");
+                if (query.contains("WHERE 1=0"))
+                    return QueryResult{};
+                if (query.startsWith("SELECT DISTINCT name"))
+                    return query.contains("PACKAGE BODY") && !implementation
+                               ? QueryResult{}
+                               : rows({"NAME"}, {{"API"}});
+                const auto predicate = k == DatabaseKind::PolarDbPostgres
+                                           ? QString("schema_name=E'APP'")
+                                           : QString("owner='APP'");
+                if (!query.contains(predicate))
+                    throw std::runtime_error("Wrong namespace predicate");
+                const bool body = query.contains("PACKAGE BODY");
+                if (body && !implementation)
+                    return QueryResult{};
+                const auto lines =
+                    (body ? implementationSql : head).split('\n');
+                QueryResult out;
+                out.columns = {"LINE", "TEXT", "OWNER"};
+                for (int i = 0; i < lines.size(); ++i)
+                    out.rows << QVector<QVariant>{i + 1 + (gap ? 1 : 0),
+                                                  lines[i], owner};
+                return out;
+            };
+            db.writer = [&](const QString &query) {
+                if (!query.contains("PACKAGE BODY")) {
+                    head = query;
+                    implementation = false;
+                }
+                return QueryResult{};
+            };
+            const auto baseline =
+                readPackageDefinition(db, p, n, cancellation());
+            QVERIFY(baseline.sql.contains("'跨行\n中文'"));
+            QVERIFY(baseline.sql.contains("BEGIN NULL; END;"));
+            QCOMPARE(baseline.creationContext["packageSourceOwner"].toString(),
+                     owner);
+            auto root = n;
+            root.kind = "package";
+            QCOMPARE(
+                loadPackageCatalog(db, p, root, cancellation()).nodes.size(),
+                2);
+            auto folder = root;
+            folder.kind = "packages";
+            QCOMPARE(
+                loadPackageCatalog(db, p, folder, cancellation()).nodes.size(),
+                1);
+            const auto script = packageScript(db, p, root, cancellation());
+            const auto spans =
+                sql::splitStatements(script.toStdString(), scriptDialect(k));
+            QCOMPARE(spans.size(), size_t(2));
+            QVERIFY(spans[0].compound && spans[1].compound);
+            if (k == DatabaseKind::GoldenDb)
+                QVERIFY(script.contains("DELIMITER"));
+            QVERIFY(script.contains("跨行\n中文"));
+            const auto details =
+                readCatalogObjectDetails(db, p, n, cancellation());
+            QVERIFY2(details.error.isEmpty(), qPrintable(details.error));
+            QVERIFY(details.warning.isEmpty());
+            owner = "REPLACED_AUTHORIZATION_OWNER";
+            const auto stale = applyPackageChanges(
+                db, p, baseline, n, baseline.sql, false, cancellation());
+            QVERIFY(!stale.applied && stale.error.contains("其他会话"));
+            QVERIFY(db.definitions.isEmpty());
+            owner = "DIFFERENT_AUTHORIZATION_OWNER";
+            auto headerNode = n;
+            headerNode.kind = "packageSpec";
+            const auto originalHead =
+                readPackageDefinition(db, p, headerNode, cancellation());
+            const auto saved =
+                applyPackageChanges(db, p, originalHead, headerNode,
+                                    originalHead.sql, false, cancellation());
+            QVERIFY2(saved.applied, qPrintable(saved.error));
+            QCOMPARE(saved.dependentDrafts.size(), 1);
+            QVERIFY(saved.dependentDrafts[0].sql.contains("跨行\n中文"));
+            QVERIFY(!saved.dependentDrafts[0].exists);
+            if (k == DatabaseKind::PolarDbPostgres)
+                QVERIFY(db.actions.contains(TransactionAction::Commit));
+            gap = true;
+            implementation = true;
+            QVERIFY_EXCEPTION_THROWN(
+                readPackageDefinition(db, p, n, cancellation()),
+                std::runtime_error);
+            QVERIFY(!supportsPackageCompile(k));
+        }
+        Fixture plainPostgres;
+        plainPostgres.reader = [](const QString &query) {
+            return query.contains("to_regclass") ? rows({"available"}, {{0}})
+                                                 : QueryResult{};
+        };
+        auto schema = node("schema");
+        const auto plain =
+            loadCatalog(plainPostgres, profile(DatabaseKind::PolarDbPostgres),
+                        schema, cancellation());
+        QVERIFY(
+            std::none_of(plain.nodes.cbegin(), plain.nodes.cend(),
+                         [](const auto &n) { return n.kind == "packages"; }));
+        auto p = profile(DatabaseKind::GoldenDb);
+        auto namespaceNode = node("packageSpec");
+        namespaceNode.schema.clear();
+        namespaceNode.database = "TENANT_SCHEMA";
+        QVERIFY(packageDefinitionSql(p, namespaceNode)
+                    .contains("owner='TENANT_SCHEMA'"));
+        QVERIFY(packageTemplate(p, namespaceNode)
+                    .contains("\"TENANT_SCHEMA\".\"API\""));
+        Fixture unavailable;
+        unavailable.reader = [](const QString &) {
+            QueryResult r;
+            r.error = "Oracle compatibility source view unavailable";
+            return r;
+        };
+        const auto denied = applyPackageChanges(
+            unavailable, p, {}, namespaceNode,
+            packageTemplate(p, namespaceNode), false, cancellation());
+        QVERIFY(!denied.applied && !denied.partial);
+        QVERIFY(unavailable.definitions.isEmpty());
+    }
     void db2UsesCompleteClobAndRecordedCompilationContext() {
         const auto p = profile(DatabaseKind::Db2);
         const auto n = node("packageBody");
@@ -1565,6 +1827,28 @@ class PackageTest : public QObject {
                          .nodes.size(),
                      1);
         }
+        for (const auto kind :
+             {DatabaseKind::Db2, DatabaseKind::PolarDbPostgres,
+              DatabaseKind::GoldenDb}) {
+            Fixture sourceCatalog;
+            bool exists = true;
+            sourceCatalog.reader = [&](const QString &query) {
+                if (!query.startsWith("SELECT DISTINCT name") ||
+                    query.contains("text", Qt::CaseInsensitive))
+                    throw std::runtime_error("Presence lookup must never copy "
+                                             "multi-line/CLOB package sources");
+                return exists ? rows({"NAME"}, {{"API"}}) : QueryResult{};
+            };
+            QCOMPARE(loadPackageCatalog(sourceCatalog, profile(kind), node(),
+                                        cancellation())
+                         .nodes.size(),
+                     2);
+            exists = false;
+            QCOMPARE(loadPackageCatalog(sourceCatalog, profile(kind), node(),
+                                        cancellation())
+                         .nodes.size(),
+                     1);
+        }
         Fixture db;
         db.reader = [](const QString &query) {
             if (!query.contains("RDB$PACKAGE_BODY_SOURCE IS NOT NULL"))
@@ -1701,9 +1985,12 @@ class PackageTest : public QObject {
         QCOMPARE(restored->objects.size(), 2);
     }
     void packageSearchWorksWithManualAndExtendedWireProfiles() {
-        for (const auto kind : {DatabaseKind::GBase8s, DatabaseKind::HighGo,
-                                DatabaseKind::Vastbase, DatabaseKind::GBase8c,
-                                DatabaseKind::OpenTenBase}) {
+        for (const auto kind :
+             {DatabaseKind::GBase8s, DatabaseKind::HighGo,
+              DatabaseKind::Vastbase, DatabaseKind::GBase8c,
+              DatabaseKind::OpenTenBase, DatabaseKind::GoldenDb,
+              DatabaseKind::Inceptor, DatabaseKind::ArgoDb,
+              DatabaseKind::PolarDbPostgres}) {
             Fixture db;
             const auto source =
                 QString("CREATE PACKAGE API AS -- 跨片段中文\nEND;");
@@ -1716,13 +2003,18 @@ class PackageTest : public QObject {
                                   source.mid(28) + QString(3, QChar(0))}});
                 if (query.startsWith("SELECT TRIM(owner)") ||
                     query.startsWith("SELECT owner,object_name") ||
+                    query.startsWith("SELECT DISTINCT owner,name") ||
+                    query.startsWith("SELECT DISTINCT schema_name,name") ||
+                    query.startsWith("SELECT database_name,package_name") ||
                     query.startsWith("SELECT n.nspname,p.pkgname,'package'"))
                     return rows(
                         {"schema", "name", "kind", "text", "comment", "parent"},
                         {{"app", "API", "package",
                           kind == DatabaseKind::Vastbase ||
                                   kind == DatabaseKind::GBase8c ||
-                                  kind == DatabaseKind::OpenTenBase
+                                  kind == DatabaseKind::OpenTenBase ||
+                                  kind == DatabaseKind::Inceptor ||
+                                  kind == DatabaseKind::ArgoDb
                               ? source
                               : QString{},
                           "", ""}});
@@ -1741,7 +2033,10 @@ class PackageTest : public QObject {
             QVERIFY(found != snapshot.objects.cend());
             QCOMPARE(found->definition, source);
             QCOMPARE(snapshot.driver, kind);
-            if (kind != DatabaseKind::GBase8s)
+            if (kind != DatabaseKind::GBase8s &&
+                kind != DatabaseKind::Inceptor &&
+                kind != DatabaseKind::ArgoDb &&
+                kind != DatabaseKind::PolarDbPostgres)
                 QVERIFY(!snapshot.tablesComplete);
         }
     }

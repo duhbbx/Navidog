@@ -1475,9 +1475,25 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if (n.kind == "packages" || isPackageObject(n.kind)) return loadPackageCatalog(db,p,n,cancel);
   if (n.kind == "sequences") return loadSequenceCatalog(db,p,n,cancel);
   if (n.kind == "sequence") return {};
-  auto result = loadBaseCatalog(db,p,n,cancel,definition);
+  CatalogResult result;
+  if((p.driver==DatabaseKind::Inceptor || p.driver==DatabaseKind::ArgoDb) && n.kind=="connection") {
+    const auto databases=db.execute("SELECT database_name FROM system.databases_v ORDER BY database_name",{1000,1024*1024,8192},cancel);
+    result.error=databases.error;result.cancelled=databases.cancelled;result.truncated=databases.truncated||databases.cellTruncated;
+    for(const auto &row:databases.rows){auto namespaceNode=child(n,"schema",row.value(0).toString());namespaceNode.schema=namespaceNode.database=namespaceNode.name;result.nodes<<namespaceNode;}
+  } else result=loadBaseCatalog(db,p,n,cancel,definition);
   if (cancel->load() || result.cancelled || !result.error.isEmpty()) return result;
-  if(packageFolderParent(p,n)){auto folder=child(n,"packages","包");folder.object.clear();folder.key.clear();result.nodes<<folder;}
+  bool packageFolder=packageFolderParent(p,n);
+  if(packageFolder && p.driver==DatabaseKind::PolarDbPostgres) {
+    const auto available=db.execute("SELECT CASE WHEN to_regclass('all_source') IS NOT NULL THEN 1 ELSE 0 END",{1,8192,1024},cancel);
+    packageFolder=available.error.isEmpty() && !available.cancelled && available.rows.size()==1 && available.rows[0].value(0).toInt()==1;
+  } else if(packageFolder && p.driver==DatabaseKind::GoldenDb) {
+    try {
+      const auto available=db.execute("SELECT owner FROM all_source WHERE 1=0",{1,8192,1024},cancel);
+      packageFolder=available.error.isEmpty() && !available.cancelled;
+    }catch(const std::exception&){packageFolder=false;}
+  }
+  if(cancel->load()){result.cancelled=true;return result;}
+  if(packageFolder){auto folder=child(n,"packages","包");folder.object.clear();folder.key.clear();result.nodes<<folder;}
   const auto appendFolder = [&](const QString& kind,const QString& title) {
     if(std::none_of(result.nodes.cbegin(),result.nodes.cend(),[&](const auto& item){return item.kind==kind;}))
       result.nodes<<child(n,kind,title);

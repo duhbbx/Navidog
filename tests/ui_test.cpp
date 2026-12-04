@@ -223,7 +223,7 @@ private slots:
         for(auto driver:{DatabaseKind::Oracle,DatabaseKind::OceanBaseOracle,DatabaseKind::Dameng,
                          DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::GaussDb,
                          DatabaseKind::OpenGauss,DatabaseKind::Kingbase,DatabaseKind::HighGo,
-                         DatabaseKind::Vastbase,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::Db2,DatabaseKind::YashanDb,DatabaseKind::SunDb,
+                         DatabaseKind::Vastbase,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::Db2,DatabaseKind::PolarDbPostgres,DatabaseKind::GoldenDb,DatabaseKind::Inceptor,DatabaseKind::ArgoDb,DatabaseKind::YashanDb,DatabaseKind::SunDb,
                          DatabaseKind::GBase8s,DatabaseKind::UxDb,DatabaseKind::XuguDb,DatabaseKind::Oscar}) {
             ConnectionProfile p;p.driver=driver;p.database="app";
             CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.database="app";n.schema="APP";
@@ -313,7 +313,7 @@ private slots:
     }
     void packageEditorOutlineNavigatesCatalogDefinitions() {
         using namespace navidog;
-        for(const auto kind:{DatabaseKind::Oracle,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::YashanDb,DatabaseKind::XuguDb,DatabaseKind::GBase8s,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::Db2,DatabaseKind::UxDb,DatabaseKind::Oscar}){
+        for(const auto kind:{DatabaseKind::Oracle,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::YashanDb,DatabaseKind::XuguDb,DatabaseKind::GBase8s,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::Db2,DatabaseKind::PolarDbPostgres,DatabaseKind::GoldenDb,DatabaseKind::Inceptor,DatabaseKind::ArgoDb,DatabaseKind::UxDb,DatabaseKind::Oscar}){
             ConnectionProfile p;p.driver=kind;p.database="app";
             CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.database="app";n.schema="APP";
             SourcePane pane(p,n,true);pane.resize(1100,700);pane.show();
