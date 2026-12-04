@@ -32,6 +32,7 @@ public:
     bool dirty()const;
     navidog::CatalogNode desiredNode()const;
     void acceptDefinition(const navidog::SourceDefinition&);
+    void recoverPackageDraft(const navidog::SourceDefinition&,bool keepEditor);
     void setBusy(bool) override;
     void setSqlTools(const EditorSqlTools &tools) { sqlTools_ = &tools; }
     void openSqlTool(EditorSqlTool) override;

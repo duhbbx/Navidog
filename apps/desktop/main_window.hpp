@@ -215,6 +215,7 @@ class MainWindow final : public QMainWindow {
     void openSource(QTreeWidgetItem *, bool existing);
     void openSource(const QString &profileId, navidog::CatalogNode, bool existing);
     void openPackageBody(const QString&, const navidog::CatalogNode&);
+    void recoverPackageBodyDrafts(SourcePane*,const QVector<navidog::SourceDefinition>&);
     void loadSource(SourcePane *);
     void saveSource(SourcePane *);
     void populateBatchObjectMenu(QMenu *, const QString &, const QVector<navidog::CatalogNode> &);

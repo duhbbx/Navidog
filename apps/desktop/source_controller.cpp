@@ -335,3 +335,18 @@ void MainWindow::openPackageBody(const QString& id,const navidog::CatalogNode& b
     if(!service_.catalog(*target,parent,request))disconnect(*connection);
     refreshWorkspaceActivity();
 }
+
+void MainWindow::recoverPackageBodyDrafts(SourcePane* origin,const QVector<navidog::SourceDefinition>& drafts){
+    const QPointer<QWidget> current=tabs_->currentWidget();
+    for(const auto& d:drafts){
+        SourcePane* target=nullptr;
+        for(int i=0;i<tabs_->count();++i){
+            auto* candidate=qobject_cast<SourcePane*>(tabs_->widget(i));
+            if(candidate && candidate->profileId==origin->profileId && candidate->node.kind==d.node.kind && candidate->node.object==d.node.object && candidate->node.schema==d.node.schema && candidate->node.database==d.node.database){target=candidate;break;}
+        }
+        const bool keepEditor=target && target->loaded;
+        if(!target)target=createSourcePane(origin->profile,d.node,false);
+        target->recoverPackageDraft(d,keepEditor);
+    }
+    if(current)tabs_->setCurrentWidget(current);
+}

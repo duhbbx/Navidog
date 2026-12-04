@@ -19,6 +19,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng"], default=["mariadb", "firebird", "opengauss", "oracle"])
     parser.add_argument("--dameng-jar", type=Path)
+    parser.add_argument("--mariadb-image", default="mariadb:11.4",
+                        help="MariaDB image to provision for version-specific package checks")
     parser.add_argument("--build", type=Path, default=ROOT / "build")
     parser.add_argument("--opengauss-jar", type=Path, default=Path("/tmp/navidog-opengauss-jdbc.jar"))
     args = parser.parse_args()
@@ -31,7 +33,7 @@ def main():
         password = "Nd9@" + secrets.token_hex(12)
         server = None
         image, private_port = {
-            "mariadb": ("mariadb:11.4", 3306),
+            "mariadb": (args.mariadb_image, 3306),
             "firebird": ("firebirdsql/firebird:5.0.4", 3050),
             "firebird3": ("firebirdsql/firebird:3.0.13", 3050),
             "oracle": ("gvenzl/oracle-free:slim-faststart", 1521),

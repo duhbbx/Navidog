@@ -844,10 +844,26 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                  fresh.creationContext != before.creationContext))
                 fail("包已被其他会话修改，请重新读取后核对");
         }
+        if (p.driver == K::MariaDB && before.exists && !remove &&
+            n.kind != "packageBody") {
+            auto root = n;
+            root.kind = "package";
+            const auto children = loadPackageCatalog(db, p, root, cancel);
+            const auto body = std::find_if(
+                children.nodes.cbegin(), children.nodes.cend(),
+                [](const auto &part) { return part.kind == "packageBody"; });
+            if (body != children.nodes.cend()) {
+                auto snapshot = readPackageDefinition(db, p, *body, cancel);
+                snapshot.exists = false;
+                snapshot.creationContext["packageRecovery"] = true;
+                out.dependentDrafts << snapshot;
+            }
+        }
         if (p.driver == K::MariaDB) {
             // Use a private session, preserving the mode recorded with this
             // object.
-            if (before.exists) {
+            if (before.exists ||
+                before.creationContext["packageRecovery"].toBool()) {
                 execute(db,
                         "SET SESSION sql_mode=" + lit(before.sqlMode, p.driver),
                         cancel);
@@ -912,6 +928,10 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                     (out.warning.isEmpty() ? QString{} : QString("\n")) +
                     "包头已保存；若包体依赖的声明发生变化，请检查并保存 / "
                     "编译包体。";
+            if (!out.dependentDrafts.isEmpty())
+                out.warning += "\nMariaDB "
+                               "替换包头时已删除原包体。完整源码已保留为包体草"
+                               "稿，请核对声明后重新保存包体。";
             if (p.driver == K::XuguDb && out.refreshError.isEmpty() &&
                 (!out.definition.creationContext["valid"].toBool() ||
                  !out.definition.creationContext["allOk"].toBool()))
@@ -951,7 +971,9 @@ SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
         if (!remove)
             preparePackageSql(sql, p, n, before.exists);
         auto connection = p;
-        if (p.driver == K::MariaDB && before.exists &&
+        if (p.driver == K::MariaDB &&
+            (before.exists ||
+             before.creationContext["packageRecovery"].toBool()) &&
             !before.creationContext["charset"].toString().isEmpty())
             connection.advanced.charset =
                 before.creationContext["charset"].toString();

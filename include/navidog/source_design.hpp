@@ -11,6 +11,9 @@ struct SourceDefinition {
 };
 struct SourceDesignResult {
     SourceDefinition definition;
+    // Definitions removed by an engine's successful replacement of another
+    // part. Keep these as reviewable drafts instead of losing their source.
+    QVector<SourceDefinition> dependentDrafts;
     QString error,refreshError,warning;
     bool applied=false,deleted=false,rolledBack=false,restored=false,partial=false,cancelled=false;
 };

@@ -31,6 +31,8 @@ Navidog 在支持程序包的连接下提供“包”目录。包头与包体使
 
 MariaDB 新建包使用专用会话的 Oracle 模式；修改已有包时恢复该对象记录的 SQL 模式、字符集和连接排序规则。不会更改查询标签的会话设置。
 
+MariaDB 的 `CREATE OR REPLACE PACKAGE` 会删除已有包体。Navidog 在替换包头前完整读取原包体；源码不可读时停止保存。保存包头后自动打开包体恢复草稿，保留已打开包体编辑器中的本地修改。核对新声明后保存包体草稿即可重新创建。恢复草稿保留原 SQL 模式、字符集和排序规则，且使用 `CREATE`，不会覆盖其他会话已经创建的包体。
+
 Firebird 修改包头使用 `ALTER PACKAGE`，修改包体使用事务中的 `RECREATE PACKAGE BODY`。如果其他连接仍使用包中函数或过程，服务器可能拒绝修改元数据。此时操作会回滚；结束相关调用并断开持有该包的连接后可以重试。
 
 openGauss / GaussDB 的 `PACKAGE DECLARE` 和 `INSTANTIATION` 是系统目录内部格式。编辑器将其还原为可执行的包定义，不将内部标记直接提交给服务器。
@@ -55,6 +57,8 @@ ctest --test-dir build -R 'navidog-packages|navidog-ui' --output-on-failure
 python3 scripts/test-package-objects.py mariadb firebird firebird3 opengauss oracle \
   --opengauss-jar /path/to/official-opengauss-jdbc.jar
 python3 scripts/test-package-objects.py dameng --dameng-jar /path/to/DmJdbcDriver18.jar
+python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:10.6
+python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:13.0
 ```
 
 集成脚本仅新建带测试标签的临时容器。凭据在内存中生成，不读取现有连接配置或现有数据库，结束时删除自己的容器。

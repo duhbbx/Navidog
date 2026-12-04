@@ -176,6 +176,21 @@ private slots:
             QVERIFY(!pane.definitionOnly());p.readOnly=true;pane.setContext(p,f);QVERIFY(!create->isEnabled());QVERIFY(!remove->isEnabled());
         }
     }
+    void packageBodyRecoveryRetainsLocalEditsAndCreationContext() {
+        using namespace navidog;
+        ConnectionProfile p;p.id="owned-package-recovery";p.driver=DatabaseKind::MariaDB;p.database="app";
+        CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.schema="app";n.database="app";
+        SourceDefinition d;d.node=n;d.exists=true;d.sql="CREATE PACKAGE BODY `app`.`API` AS PROCEDURE run AS BEGIN NULL; END; END";d.sqlMode="ORACLE";
+        d.creationContext={{"charset","utf8mb4"},{"collation","utf8mb4_bin"}};
+        SourcePane pane(p,n,true);pane.acceptDefinition(d);pane.editor->appendPlainText("-- retained local change");
+        const auto local=pane.editor->toPlainText();
+        pane.recoverPackageDraft(d,true);
+        QCOMPARE(pane.editor->toPlainText(),local);QVERIFY(!pane.baseline.exists);QVERIFY(pane.dirty());QVERIFY(pane.save->isEnabled());QVERIFY(pane.name->isReadOnly());
+        QVERIFY(pane.baseline.creationContext["packageRecovery"].toBool());QCOMPARE(pane.baseline.sqlMode,QString("ORACLE"));
+        SourcePane restored(p,n,false);restored.restoreState(pane.sessionState());
+        QCOMPARE(restored.editor->toPlainText(),local);QVERIFY(restored.baseline.creationContext["packageRecovery"].toBool());QVERIFY(!restored.baseline.exists);
+        SourcePane newlyOpened(p,n,false);newlyOpened.recoverPackageDraft(d,false);QCOMPARE(newlyOpened.editor->toPlainText(),d.sql);QVERIFY(newlyOpened.save->isEnabled());
+    }
     void sequenceEditorPreservesAlterDraftAndCreateDefinition() {
         using namespace navidog;
         ConnectionProfile profile;profile.driver=DatabaseKind::PostgreSQL;profile.id="owned-sequence-ui";

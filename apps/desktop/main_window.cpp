@@ -646,7 +646,10 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             sourcePane_.clear();
             refreshWorkspaceActivity();
             if (!result.error.isEmpty() || result.cancelled) {
-                pane->needsReload |= result.partial;
+                // New packages are submitted as CREATE. Retrying cannot replace
+                // an object even when the first outcome was uncertain.
+                pane->needsReload |= result.partial &&
+                    (pane->baseline.exists || !navidog::isPackageObject(pane->node.kind));
                 auto message =
                     result.cancelled ? QString("定义操作已停止") : result.error;
                 if (result.rolledBack)
@@ -681,9 +684,14 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                         ? "定义已保存，服务器编译信息：\n" + result.warning
                     : saved ? "对象定义已保存"
                             : "完整定义已读取");
+                if(!saved && pane->profile.driver==navidog::DatabaseKind::MariaDB &&
+                   navidog::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
+                    pane->message->setText(pane->message->text()+"\nMariaDB 替换包头会删除包体。保存前会完整读取并保留包体草稿，保存包头后需要重新保存包体。");
                 pane->setBusy(false);
                 status_->setText(saved ? "对象已保存" : "定义已读取");
             }
+            if(saved && (result.applied || result.partial) && !result.dependentDrafts.isEmpty())
+                recoverPackageBodyDrafts(pane,result.dependentDrafts);
             if (saved && result.applied) {
                 auto profileId = pane->profileId;
                 auto node = result.definition.node;

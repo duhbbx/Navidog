@@ -116,13 +116,13 @@ class PackageTest : public QObject {
             fb ? "CREATE PACKAGE " + name +
                      " AS BEGIN FUNCTION score(p INTEGER) RETURNS INTEGER; END"
                : "CREATE PACKAGE " + name +
-                     " AS FUNCTION score(p IN INT) RETURN INT; END;";
+                     " AS FUNCTION score(p INT) RETURN INT; END;";
         const auto bodySql =
             fb ? "CREATE PACKAGE BODY " + name +
                      " AS BEGIN FUNCTION score(p INTEGER) RETURNS INTEGER AS "
                      "BEGIN RETURN p+1; END END"
                : "CREATE PACKAGE BODY " + name +
-                     " AS FUNCTION score(p IN INT) RETURN INT AS BEGIN RETURN "
+                     " AS FUNCTION score(p INT) RETURN INT AS BEGIN RETURN "
                      "p+1; END; END;";
         auto result =
             applySourceChanges(p, {}, n, specSql, false, cancellation());
@@ -200,6 +200,28 @@ class PackageTest : public QObject {
         value = db->execute(call, {}, cancellation());
         QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
         QCOMPARE(value.rows.value(0).value(0).toInt(), 9);
+        if (maria) {
+            const auto headerBefore =
+                readSourceDefinition(*db, p, n, cancellation());
+            const auto replacement = applySourceChanges(
+                p, headerBefore, n,
+                headerBefore.sql + "\n-- revised interface documentation",
+                false, cancellation());
+            QVERIFY2(replacement.applied, qPrintable(replacement.error));
+            QCOMPARE(replacement.dependentDrafts.size(), 1);
+            QCOMPARE(loadCatalog(*db, p, root, cancellation()).nodes.size(), 1);
+            const auto recovery = replacement.dependentDrafts[0];
+            QVERIFY(!recovery.exists);
+            const auto restored = applySourceChanges(
+                p, recovery, b, recovery.sql, false, cancellation());
+            QVERIFY2(restored.applied, qPrintable(restored.error));
+            value = db->execute(call, {}, cancellation());
+            QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
+            QCOMPARE(value.rows.value(0).value(0).toInt(), 9);
+            const auto duplicate = applySourceChanges(
+                p, recovery, b, recovery.sql, false, cancellation());
+            QVERIFY(!duplicate.applied);
+        }
         if (usesOraclePackages(p.driver)) {
             const auto compiled = changeCatalogObject(
                 p, b, CatalogObjectChange::Compile, cancellation());
@@ -778,7 +800,9 @@ class PackageTest : public QObject {
         const auto sql = "CREATE DEFINER=`fixture`@`localhost` PACKAGE "
                          "`app`.`api` AS PROCEDURE run(p IN INT); END";
         Fixture db;
-        db.reader = [sql](const QString &) {
+        db.reader = [sql](const QString &s) {
+            if (s.startsWith("SHOW PACKAGE BODY STATUS"))
+                return QueryResult{};
             return rows({"Package", "sql_mode", "Create Package"},
                         {{"api", "ORACLE,ANSI_QUOTES", sql}});
         };
@@ -805,6 +829,67 @@ class PackageTest : public QObject {
                      }(),
                      true)
                      .isEmpty());
+    }
+    void mariaHeaderReplacementReturnsBodyRecoveryDraft() {
+        auto p = profile(DatabaseKind::MariaDB);
+        auto n = node("packageSpec");
+        const auto head =
+            QString("CREATE PACKAGE `app`.`API` AS PROCEDURE run(p INT); END");
+        const auto implementation =
+            QString("CREATE PACKAGE BODY `app`.`API` AS PROCEDURE run(p INT) "
+                    "AS BEGIN SELECT p; END; END");
+        Fixture db;
+        db.reader = [head, implementation](const QString &s) {
+            if (s.startsWith("SHOW PACKAGE BODY STATUS"))
+                return rows({"Name"}, {{"API"}});
+            return rows(
+                {"Create Package", "Create Package Body", "sql_mode",
+                 "character_set_client", "collation_connection"},
+                {{head, implementation, "ORACLE", "utf8mb4", "utf8mb4_bin"}});
+        };
+        const auto before = readPackageDefinition(db, p, n, cancellation());
+        const auto result =
+            applyPackageChanges(db, p, before, n, head, false, cancellation());
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QCOMPARE(result.dependentDrafts.size(), 1);
+        const auto recovery = result.dependentDrafts[0];
+        QCOMPARE(recovery.sql, implementation);
+        QCOMPARE(recovery.node.kind, QString("packageBody"));
+        QVERIFY(!recovery.exists);
+        QCOMPARE(recovery.sqlMode, QString("ORACLE"));
+        QVERIFY(recovery.creationContext["packageRecovery"].toBool());
+        QVERIFY(result.warning.contains("已删除原包体"));
+        db.definitions.clear();
+        const auto recreated =
+            applyPackageChanges(db, p, recovery, recovery.node, recovery.sql,
+                                false, cancellation());
+        QVERIFY2(recreated.applied, qPrintable(recreated.error));
+        QCOMPARE(db.definitions.size(), 3);
+        QVERIFY(db.definitions[0].startsWith("SET SESSION sql_mode="));
+        QVERIFY(
+            db.definitions[1].startsWith("SET SESSION collation_connection="));
+        QVERIFY(db.definitions[2].startsWith("CREATE PACKAGE BODY"));
+        QVERIFY(!db.definitions[2].contains("OR REPLACE"));
+        db.reader = [](const QString &s) {
+            if (s.startsWith("SHOW PACKAGE BODY STATUS"))
+                return rows({"Name"}, {{"API"}});
+            if (s.startsWith("SHOW CREATE PACKAGE BODY")) {
+                QueryResult r;
+                r.error = "body source denied";
+                return r;
+            }
+            return rows(
+                {"Create Package", "sql_mode"},
+                {{"CREATE PACKAGE `app`.`API` AS PROCEDURE run(p INT); END",
+                  "ORACLE"}});
+        };
+        db.definitions.clear();
+        const auto denied = applyPackageChanges(
+            db, p, readPackageDefinition(db, p, n, cancellation()), n, head,
+            false, cancellation());
+        QVERIFY(!denied.applied);
+        QVERIFY(denied.error.contains("body source denied"));
+        QVERIFY(db.definitions.isEmpty());
     }
 };
 QTEST_GUILESS_MAIN(PackageTest)
