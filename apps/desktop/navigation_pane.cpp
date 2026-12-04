@@ -1,5 +1,6 @@
 #include "navigation_pane.hpp"
 #include "components.hpp"
+#include "hover_details.hpp"
 #include "database_job.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/node_actions.hpp"
@@ -15,11 +16,12 @@
 #include <QMouseEvent>
 #include <QJsonArray>
 #include <QLabel>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QMimeData>
 #include <QResizeEvent>
 #include <QScopeGuard>
 #include <QScopedValueRollback>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
 #include <QTimer>
@@ -494,14 +496,8 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     setObjectName("navigationPane");
     setMinimumWidth(210);
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(6, 6, 5, 5);
+    layout->setContentsMargins(6, 0, 5, 5);
     layout->setSpacing(4);
-    auto *header = new QHBoxLayout;
-    // auto *title = new QLabel("我的连接");
-    // title->setObjectName("sectionTitle");
-    // header->addWidget(title);
-    header->addStretch();
-    layout->addLayout(header);
 
     tree_->setObjectName("connectionTree");
     tree_->setHeaderHidden(true);
@@ -513,6 +509,56 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     tree_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     layout->addWidget(tree_, 1);
+    using HoverDetails = navidog::ui::HoverDetails;
+    auto* navigationDetails = new HoverDetails(*tree_->viewport(), HoverDetails::Placement::FollowCursor,
+        [this](const QPoint& point) -> HoverDetails::Content {
+            auto* item = tree_->itemAt(point);
+            if (!item) return {};
+            const auto node = item->data(0, CatalogRole).value<navidog::CatalogNode>();
+            const bool connection = node.kind == "connection";
+            const bool schema = node.kind == "schema";
+            if (!connection && !schema && node.kind != "database") return {};
+            const auto id = item->data(0, ProfileRole).toString();
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [&id](const auto& entry) { return entry.id == id; });
+            if (profile == profiles_.cend()) return {};
+
+            auto anchor = tree_->visualItemRect(item);
+            anchor.setLeft(0);
+            anchor.setRight(tree_->viewport()->width() - 1);
+            if (!connection) {
+                const QString status = namespaceOpen(item) ? "已打开" : "已关闭";
+                HoverDetails::Content content{anchor, item->icon(0), item->text(0),
+                    {{"类型", schema ? "Schema" : "数据库"}, {"连接", profile->name}, {"状态", status}}};
+                if (schema && !node.database.isEmpty())
+                    content.rows.insert(2, {"数据库", node.database});
+                const auto detail = item->toolTip(0);
+                if (!detail.isEmpty() && detail != status)
+                    content.rows.push_back({"详情", detail});
+                return content;
+            }
+            HoverDetails::Content content{anchor, navidog::ui::databaseIcon(profile->driver),
+                                          profile->name, {}};
+            auto& rows = content.rows;
+            rows.push_back({"类型", navidog::databaseKindName(profile->driver)});
+            rows.push_back({"状态", service_.isConnected(id) ? "已打开" : "已关闭"});
+            const bool file = navidog::isFileDatabase(profile->driver) || profile->h2File;
+            if (!file && !profile->host.isEmpty()) {
+                rows.push_back({"主机", profile->host});
+                if (profile->port > 0) rows.push_back({"端口", QString::number(profile->port)});
+            }
+            if (!profile->database.isEmpty())
+                rows.push_back({file ? "文件" : "数据库", profile->database});
+            if (!profile->user.isEmpty()) rows.push_back({"用户名", profile->user});
+            if (!profile->serverVersion.isEmpty()) rows.push_back({"服务端版本", profile->serverVersion});
+            return content;
+        });
+    for (auto* bar : {tree_->verticalScrollBar(), tree_->horizontalScrollBar()})
+        connect(bar, &QScrollBar::valueChanged, navigationDetails, &QWidget::hide);
+    connect(tree_->model(), &QAbstractItemModel::rowsRemoved, navigationDetails, &QWidget::hide);
+    connect(tree_->model(), &QAbstractItemModel::modelReset, navigationDetails, &QWidget::hide);
+    connect(tree_, &QTreeWidget::itemCollapsed, navigationDetails, &QWidget::hide);
+
 
     auto *cachedLayout = new QVBoxLayout(cachedResults_);
     cachedLayout->setContentsMargins(0, 0, 0, 0);
@@ -836,7 +882,7 @@ bool NavigationPane::persistConnectionLayout(
     try {
         profileStore_.saveWorkspace(workspace);
     } catch (const std::exception &e) {
-        QMessageBox::warning(this, "无法保存", QString::fromUtf8(e.what()));
+        navidog::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
         return false;
     }
     profiles_ = std::move(workspace.connections);
@@ -1005,7 +1051,7 @@ void NavigationPane::renameConnection(const QString &id) {
     if (std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
             return p.id != id && p.name.compare(name, Qt::CaseInsensitive) == 0;
         })) {
-        QMessageBox::information(this, "连接名称重复",
+        navidog::ui::MessageDialog::information(this, "连接名称重复",
                                  "已有同名连接，请使用其他名称。");
         return;
     }
@@ -1660,7 +1706,7 @@ void NavigationPane::manageTableGroup(const QString &id,
         if (name.isEmpty())
             return;
         if (name.size() > 64) {
-            QMessageBox::information(this, "名称过长", "组名最多 64 个字符。");
+            navidog::ui::MessageDialog::information(this, "名称过长", "组名最多 64 个字符。");
             return;
         }
     }
@@ -1670,7 +1716,7 @@ void NavigationPane::manageTableGroup(const QString &id,
     auto names = settings["groups"].toArray();
     auto members = settings["members"].toObject();
     if (naming && names.contains(name) && !(renaming && name == node.name)) {
-        QMessageBox::information(this, "名称重复", "该表组已存在。");
+        navidog::ui::MessageDialog::information(this, "名称重复", "该表组已存在。");
         return;
     }
 

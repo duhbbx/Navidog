@@ -8,7 +8,7 @@
 #include <QDir>
 #include <QIcon>
 #include <QLockFile>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QTranslator>
 #include <QLibraryInfo>
 
@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
     QLockFile workspaceLock(QDir(data).filePath("harbor.lock"));
     workspaceLock.setStaleLockTime(0);
     if (!workspaceLock.tryLock()) {
-        QMessageBox::information(nullptr,"Navidog","此工作区已在运行，请切换到现有窗口。");
+        navidog::ui::MessageDialog::information(nullptr,"Navidog","此工作区已在运行，请切换到现有窗口。");
         return 1;
     }
     startup.mark("workspace_path_and_lock");

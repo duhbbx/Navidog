@@ -13,7 +13,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QJsonDocument>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
@@ -358,7 +358,7 @@ void MainWindow::showQuickBackup() {
                 "数据库备份", pg ? "PostgreSQL 归档 (*.dump)" : "SQL 文件 (*.sql)",
                 nullptr, QFileDialog::DontConfirmOverwrite);
         if (file.isEmpty()) return;
-        if (restoring && QMessageBox::question(this, "恢复 PostgreSQL 数据库",
+        if (restoring && navidog::ui::MessageDialog::question(this, "恢复 PostgreSQL 数据库",
                 QString("将恢复到 %1 / %2。目标库须为空，且请确认归档来自可信来源。").arg(profile.name, profile.database),
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         if (!promptPassword(*selected)) return;
@@ -549,7 +549,7 @@ void MainWindow::showQuickAutomation() {
     const auto save = [&](bool now) {
         const auto output = QFileInfo(folder->text()).canonicalFilePath();
         if (connection->currentIndex() < 0 || output.isEmpty() || !QFileInfo(output).isDir()) {
-            QMessageBox::warning(&dialog, "备份配置未保存", "请选择 SQLite 连接和现有的备份目录。"); return;
+            navidog::ui::MessageDialog::warning(&dialog, "备份配置未保存", "请选择 SQLite 连接和现有的备份目录。"); return;
         }
         auto state = quickBackupSchedule_;
         state["connection"] = connection->currentData().toString();

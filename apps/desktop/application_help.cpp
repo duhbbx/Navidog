@@ -13,7 +13,7 @@
 #include <QGridLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -435,37 +435,41 @@ void ApplicationHelp::showUpdateResult(const ReleaseCheckResult &result) {
       (result.releasePage.isEmpty() || result.releasePage == lastOfferedRelease_))
     return;
 
-  auto *dialog = new QMessageBox(owner_);
+  const auto current = QCoreApplication::applicationVersion();
+  QString title = "检查更新";
+  QString message;
+  if (!result.error.isEmpty()) {
+    title = "暂时无法检查更新";
+    message = result.error;
+  } else if (result.releasePage.isEmpty()) {
+    title = result.latestVersion == current ? "已是最新版本" : "检查更新";
+    message = result.latestVersion == current
+        ? QString("当前版本 %1。").arg(current)
+        : QString("当前版本 %1。GitHub 最新正式版本为 %2。")
+              .arg(current, result.latestVersion);
+  } else {
+    lastOfferedRelease_ = result.releasePage;
+    title = "发现新版本";
+    message = QString("Navidog %1 已发布。当前版本 %2。")
+                  .arg(result.latestVersion, current);
+  }
+
+  auto *dialog = new navidog::ui::MessageDialog(
+      result.error.isEmpty() ? QMessageBox::Information : QMessageBox::Warning,
+      title, message, QMessageBox::Close, owner_);
   updateDialog_ = dialog;
   dialog->setObjectName("updateCheckResult");
   dialog->setAttribute(Qt::WA_DeleteOnClose);
   dialog->setAttribute(Qt::WA_ShowWithoutActivating, !manual);
-  dialog->setWindowTitle("检查更新");
-  dialog->setWindowModality(Qt::NonModal);
-  dialog->setTextFormat(Qt::PlainText);
-  dialog->setIcon(result.error.isEmpty() ? QMessageBox::Information
-                                        : QMessageBox::Warning);
-  const auto current = QCoreApplication::applicationVersion();
-  if (!result.error.isEmpty()) {
-    dialog->setText(result.error);
-  } else if (result.releasePage.isEmpty()) {
-    dialog->setText(result.latestVersion == current
-        ? QString("当前版本 %1 已是最新版本。").arg(current)
-        : QString("当前版本 %1。GitHub 最新正式版本为 %2。")
-              .arg(current, result.latestVersion));
-  } else {
-    lastOfferedRelease_ = result.releasePage;
-    dialog->setText(QString("Navidog %1 已发布。当前版本 %2。")
-                        .arg(result.latestVersion, current));
-  }
+  dialog->setDefaultButton(QMessageBox::Close);
   if (!result.error.isEmpty() || !result.releasePage.isEmpty()) {
     const auto page = result.releasePage.isEmpty() ? QUrl(releasesPage) : result.releasePage;
     auto *release = dialog->addButton("查看 GitHub 发布", QMessageBox::ActionRole);
-    connect(release, &QPushButton::clicked, dialog, [page] {
+    release->setIcon(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Link, false));
+    connect(release, &QPushButton::clicked, owner_, [page] {
       QDesktopServices::openUrl(page);
     });
   }
-  dialog->addButton("关闭", QMessageBox::RejectRole);
   dialog->show();
 }
 

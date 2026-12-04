@@ -3,7 +3,7 @@
 
 #include <QFormLayout>
 #include <QHeaderView>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QStandardItemModel>
 #include <QUuid>
 #include <exception>
@@ -175,7 +175,7 @@ void ScheduledJobsPane::requestControl(Action action) {
     if (job.key.isEmpty() || busy_ || profile_.readOnly)
         return;
     const QString label = action == Action::Remove ? "删除" : action == Action::Enable ? "启用" : "停用";
-    if (QMessageBox::question(this, label + "任务", QString("确定%1任务「%2」？").arg(label, displayName(job)),
+    if (navidog::ui::MessageDialog::question(this, label + "任务", QString("确定%1任务「%2」？").arg(label, displayName(job)),
         QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) {
         submit({action, job, {}});
     }

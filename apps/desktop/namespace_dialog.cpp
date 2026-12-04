@@ -4,7 +4,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QPlainTextEdit>
 #include <QSignalBlocker>
 #include <QTabWidget>
@@ -249,7 +249,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
                 : result.error;
         message_->setText(error);
         updatePreview();
-        QMessageBox::warning(this, "创建失败", error);
+        navidog::ui::MessageDialog::warning(this, "创建失败", error);
       });
   updatePreview();
   name_->setFocus();

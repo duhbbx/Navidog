@@ -16,7 +16,7 @@
 #include <QLabel>
 #include <QSignalBlocker>
 #include <QSaveFile>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include "navidog/http_tunnel.hpp"
 namespace {
 using K=navidog::DatabaseKind;
@@ -218,7 +218,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
             if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
                 throw std::runtime_error("无法保存隧道脚本");
         } catch (const std::exception& error) {
-            QMessageBox::warning(parent, "导出失败", QString::fromUtf8(error.what()));
+            navidog::ui::MessageDialog::warning(parent, "导出失败", QString::fromUtf8(error.what()));
         }
     });
     check(proxy, "useProxy", "使用 HTTP 代理");

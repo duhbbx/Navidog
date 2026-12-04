@@ -12,7 +12,7 @@
 #include <QFont>
 #include <QStyledItemDelegate>
 #include <QMenu>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QPlainTextEdit>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -355,7 +355,7 @@ void DataPane::exportData() {
     }
 }
 
-bool DataPane::confirmDiscard(){if(!dirty())return true;if(QMessageBox::question(this,"未提交修改","丢弃当前页尚未提交的数据修改？",QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Discard)return false;model->discard();return true;}
+bool DataPane::confirmDiscard(){if(!dirty())return true;if(navidog::ui::MessageDialog::question(this,"未提交修改","丢弃当前页尚未提交的数据修改？",QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Discard)return false;model->discard();return true;}
 navidog::DataPageRequest DataPane::controlsRequest()const{auto request=page.request;request.node=node;request.pageSize=pageSize->currentData().toInt();request.offset=0;request.afterKey.clear();request.filterColumn=filterColumn->currentData().toInt();request.filter=navidog::DataFilter(filterOp->currentData().toInt());request.filterValue=filterValue->text();request.sortColumn=sortColumn->currentData().toInt();request.descending=direction->currentIndex()==1;return request;}
 void DataPane::queue(const navidog::DataPageRequest &request,
                      QVector<navidog::DataPageRequest> history) {

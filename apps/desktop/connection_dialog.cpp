@@ -7,15 +7,17 @@
 #include <QFileInfo>
 #include <QFontInfo>
 #include <QGridLayout>
+#include <QMouseEvent>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QResizeEvent>
 #include <QTextDocument>
 #include <QTextLayout>
 #include <QUuid>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include "navidog/secret_store.hpp"
 #include <QVBoxLayout>
+#include <functional>
 #include <utility>
 
 class ConnectionStatusLabel final : public QLabel {
@@ -115,8 +117,9 @@ ConnectionCategory connectionCategory(K kind) {
 
 class ConnectionTypeCard final : public navidog::ui::Button {
 public:
-    explicit ConnectionTypeCard(K kind)
-        : Button(navidog::databaseKindName(kind), "choose_" + navidog::databaseKindKey(kind)) {
+    ConnectionTypeCard(K kind, std::function<void()> advance)
+        : Button(navidog::databaseKindName(kind), "choose_" + navidog::databaseKindKey(kind)),
+          advance_(std::move(advance)) {
         setProperty("connectionCard",true);
         setIcon(navidog::ui::databaseIcon(kind));
         setIconSize(QSize(48,48));
@@ -130,6 +133,16 @@ public:
     QSize sizeHint() const override { return minimumSize(); }
 
 protected:
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton || !hitButton(event->pos())) {
+            Button::mouseDoubleClickEvent(event);
+            return;
+        }
+        event->accept();
+        setChecked(true);
+        advance_();
+    }
+
     void paintEvent(QPaintEvent*) override {
         QStyleOptionToolButton option;
         initStyleOption(&option);
@@ -170,6 +183,9 @@ protected:
         caption.draw(&painter, QPointF(captionRect.left(),
                                        captionRect.top() + (captionRect.height() - captionHeight) / 2));
     }
+
+private:
+    std::function<void()> advance_;
 };
 
 class ConnectionDiagram final : public QWidget {
@@ -442,7 +458,7 @@ void ConnectionDialog::buildPicker() {
     QVector<ConnectionTypeCard*> cards;
     for (int i = 0; i < kinds.size(); ++i) {
         const auto kind = kinds[i];
-        auto* card = new ConnectionTypeCard(kind);
+        auto* card = new ConnectionTypeCard(kind, [this] { showSettings(); });
         grid->addWidget(card, i / columns, i % columns);
         cards << card;
         connect(card, &QToolButton::toggled, this, [this, card, kind, selectionIcon, selection](bool checked) {
@@ -496,7 +512,12 @@ void ConnectionDialog::buildPicker() {
                                ? totalLabel
                                : QString("显示 %1 / %2 个连接类型").arg(count).arg(cards.size()));
     };
-    connect(search, &QLineEdit::textChanged, this, filter);
+    connect(search, &QLineEdit::textChanged, this, [categories, filter](const QString& text) {
+        if (!text.trimmed().isEmpty() && categories->currentRow() != 0)
+            categories->setCurrentRow(0); // Category change refreshes the results.
+        else
+            filter();
+    });
     connect(categories, &QListWidget::currentItemChanged, this, filter);
 }
 
@@ -653,7 +674,8 @@ void ConnectionDialog::buildSettings() {
     advanced->addRow("认证数据库", mongoAuthDatabase_);
     driverNote_=new QLabel;driverNote_->setObjectName("driverStatus");driverNote_->setWordWrap(true);driverNote_->setTextFormat(Qt::PlainText);advanced->addRow("官方驱动",driverNote_);
     QVBoxLayout* databaseColumn;
-    databasePage_ = page(databaseColumn, settings_);
+    databasePage_ = page(databaseColumn, tabs_);
+    databasePage_->hide();
     auto* databaseForm = section(databaseColumn, "默认数据库", "database");
     initialDatabase_ = new TextInput;
     initialDatabase_->setObjectName("initialDatabase");
@@ -742,7 +764,7 @@ void ConnectionDialog::buildSettings() {
                 .arg(tested->ssh.host).arg(tested->ssh.port).arg(outcome.sshFingerprint,
                      outcome.sshHostKeyMismatch ? "已保存的密钥发生变化。是否替换并重新测试？"
                                                 : "是否信任此密钥并重新测试？");
-            if (QMessageBox::warning(this, "核对 SSH 主机密钥", warning,
+            if (navidog::ui::MessageDialog::warning(this, "核对 SSH 主机密钥", warning,
                                      QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) {
                 extra_->hostKey = outcome.sshHostKey;
                 test_->click();

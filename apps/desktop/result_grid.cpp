@@ -8,7 +8,7 @@
 #include <QItemSelectionModel>
 #include <QJsonDocument>
 #include <QLabel>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QPlainTextEdit>
 #include <QSet>
 #include <QShortcut>
@@ -29,7 +29,7 @@ QString tsvField(QString value){
 }
 void copySelection(QTableView* grid,bool headers){
     try{auto text=resultSelectionText(grid,headers);if(!text.isNull())QApplication::clipboard()->setText(text);}
-    catch(const std::exception& e){QMessageBox::information(grid,"选择范围过大",QString::fromUtf8(e.what()));}
+    catch(const std::exception& e){navidog::ui::MessageDialog::information(grid,"选择范围过大",QString::fromUtf8(e.what()));}
 }
 void inspectCell(QTableView* grid,const QModelIndex& index){
     if(!index.isValid())return;

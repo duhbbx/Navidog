@@ -19,7 +19,7 @@
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSignalBlocker>
@@ -53,7 +53,7 @@ QString askQueryName(QWidget* parent, const QString& initial = {}) {
     if (!accepted || name.trimmed().isEmpty()) return {};
     const auto file = queryFileName(name);
     if (file.isEmpty())
-        QMessageBox::warning(parent, "查询名称无效", "请输入不包含路径或保留字符的名称。");
+        navidog::ui::MessageDialog::warning(parent, "查询名称无效", "请输入不包含路径或保留字符的名称。");
     return file;
 }
 
@@ -371,7 +371,7 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
         const auto name = editableSelection();
         if (name.isEmpty()) return;
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
-        if (QMessageBox::question(this, "移除查询", QString("将 %1 移到废纸篓？").arg(name),
+        if (navidog::ui::MessageDialog::question(this, "移除查询", QString("将 %1 移到废纸篓？").arg(name),
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         QFile file(pane->folder.filePath(name));
         if (!file.moveToTrash()) showError("移除失败", file.errorString());
@@ -715,7 +715,7 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
                     const auto name = qualifiedEvent();
                     if (name.isEmpty()) return;
                     const auto note = operation.command == "ENABLE" ? "。启用后将按已有计划运行。" : "？";
-                    if (QMessageBox::question(this, operation.title + "事件",
+                    if (navidog::ui::MessageDialog::question(this, operation.title + "事件",
                             operation.title + "事件 " + name + note,
                             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
                     runChange(operation.command == "DROP" ? "DROP EVENT " + name :

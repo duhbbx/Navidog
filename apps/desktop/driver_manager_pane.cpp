@@ -11,7 +11,6 @@
 #include <QDirIterator>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
 #include <QHeaderView>
 #include <QLocale>
 #include <QNetworkAccessManager>
@@ -364,7 +363,7 @@ class DriverManagerPane final : public WorkspacePane {
     PushButton* returnToConnection_ = nullptr;
     QLabel* status_ = nullptr;
     QProgressBar* progress_ = nullptr;
-    std::array<QLabel*, 4> usage_{};
+    std::array<QLabel*, 5> usage_{};
     QThreadPool storageScan_;
     std::atomic_bool closing_{false};
     bool scanning_ = false;
@@ -644,7 +643,7 @@ class DriverManagerPane final : public WorkspacePane {
         refresh_->setEnabled(false);
         for (auto* value : usage_) value->setText("计算中…");
         storageScan_.start(QRunnable::create([this, root] {
-            std::array<qint64, 4> sizes{};
+            std::array<qint64, 5> sizes{};
             const QDir base(root);
             QDirIterator files(root, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
             while (!closing_ && files.hasNext()) {
@@ -655,6 +654,7 @@ class DriverManagerPane final : public WorkspacePane {
                 if (kind == "java") sizes[1] += bytes;
                 else if (kind == "redis") sizes[2] += bytes;
                 else if (path.endsWith(".jar", Qt::CaseInsensitive)) sizes[3] += bytes;
+                else sizes[4] += bytes;
             }
             if (closing_) return;
             QMetaObject::invokeMethod(this, [this, sizes] {
@@ -877,18 +877,57 @@ class DriverManagerPane final : public WorkspacePane {
         layout->setSpacing(12);
         auto* summary = new QFrame(storage_);
         summary->setObjectName("driverPanel");
-        auto* form = new QFormLayout(summary);
-        form->setVerticalSpacing(12);
-        const std::array<QString, 4> names{"托管文件总计", "托管 Java", "原生组件", "JDBC 驱动 JAR"};
-        for (size_t i = 0; i < names.size(); ++i) {
-            usage_[i] = label(summary, "—", "driverSection");
-            form->addRow(names[i], usage_[i]);
+        auto* overview = new QVBoxLayout(summary);
+        overview->setContentsMargins(14, 12, 14, 14);
+        overview->setSpacing(10);
+
+        auto* header = new QHBoxLayout;
+        header->addWidget(label(summary, "托管组件", "driverSection"));
+        header->addStretch();
+        auto* totalLabel = label(summary, "总占用", "driverMuted");
+        header->addWidget(totalLabel);
+        usage_[0] = label(summary, "—", "driverStorageTotal");
+        usage_[0]->setAccessibleName(totalLabel->text());
+        header->addWidget(usage_[0]);
+        overview->addLayout(header);
+
+        struct Metric { const char* name; QuickActionIcon icon; };
+        constexpr std::array metrics{
+            Metric{"托管 Java", QuickActionIcon::Terminal},
+            Metric{"原生组件", QuickActionIcon::Plug},
+            Metric{"JDBC 驱动 JAR", QuickActionIcon::Document},
+            Metric{"其他文件", QuickActionIcon::Folder},
+        };
+        auto* cards = new QHBoxLayout;
+        cards->setSpacing(8);
+        for (size_t i = 0; i < metrics.size(); ++i) {
+            const auto& metric = metrics[i];
+            auto* card = new QFrame(summary);
+            card->setObjectName("driverStorageMetric");
+            auto* content = new QVBoxLayout(card);
+            content->setContentsMargins(10, 9, 10, 9);
+            content->setSpacing(5);
+            auto* caption = new QHBoxLayout;
+            caption->setSpacing(5);
+            auto* glyph = label(card);
+            glyph->setPixmap(quickActionIcon(metric.icon, false).pixmap(14, 14));
+            caption->addWidget(glyph);
+            caption->addWidget(label(card, QString::fromUtf8(metric.name), "driverMuted"), 1);
+            content->addLayout(caption);
+            auto* value = label(card, "—", "driverStorageValue");
+            value->setAccessibleName(QString::fromUtf8(metric.name));
+            content->addWidget(value);
+            usage_[i + 1] = value;
+            cards->addWidget(card, 1);
         }
+        overview->addLayout(cards);
         layout->addWidget(summary);
 
         auto* location = new QFrame(storage_);
         location->setObjectName("driverPanel");
         auto* directory = new QVBoxLayout(location);
+        directory->setContentsMargins(14, 12, 14, 12);
+        directory->setSpacing(8);
         directory->addWidget(label(location, "Navidog 组件目录", "driverSection"));
         const auto root = navidog::driverPackagesDirectory();
         auto* path = new TextInput(QDir::toNativeSeparators(root), location);
@@ -899,6 +938,8 @@ class DriverManagerPane final : public WorkspacePane {
         row->addWidget(path, 1);
         auto* open = new PushButton("打开目录", location);
         open->setAutoDefault(false);
+        open->setObjectName("openDriverStoragePath");
+        open->setIcon(quickActionIcon(QuickActionIcon::Open, false));
         open->setEnabled(!root.isEmpty());
         row->addWidget(open);
         directory->addLayout(row);
@@ -976,6 +1017,13 @@ public:
             QLabel#driverSection { font-size:13px; font-weight:600; }
             QLabel#driverMuted { color:#52677d; }
             QFrame#driverPanel { background:#f1f5f9; border:1px solid #d5dfe9; border-radius:6px; }
+            QFrame#driverStorageMetric { background:#ffffff; border:1px solid #d5e0eb; border-radius:6px; }
+            QLabel#driverStorageTotal { color:#215584; font-size:20px; font-weight:600; }
+            QLabel#driverStorageValue { color:#253f56; font-size:16px; font-weight:600; }
+            QPushButton#openDriverStoragePath {
+                background:#ffffff; border:1px solid #cbd9e7; border-radius:5px;
+            }
+            QPushButton#openDriverStoragePath:hover { background:#e4eff9; border-color:#a9c6e0; }
             QTableView#driverTable { border:1px solid #d5dfe9; }
             QPushButton#returnToDriverConnection {
                 padding:4px 12px; border:1px solid #bdd2e4; border-radius:6px;

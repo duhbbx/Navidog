@@ -4,6 +4,7 @@
 #include "mysql_accounts_pane.hpp"
 #include "server_accounts_pane.hpp"
 #include "export_paths.hpp"
+#include "hover_details.hpp"
 #include "application_help.hpp"
 #include "components.hpp"
 #include "connection_controller.hpp"
@@ -51,7 +52,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenuBar>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QMimeData>
 #include <QScopeGuard>
 #include <QShortcut>
@@ -163,6 +164,29 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         service_, *tabs_, profiles_, navidog::localStorePath(dataDirectory_),
         preferences_.autoMetadata);
     work->addWidget(tabs_);
+    using HoverDetails = navidog::ui::HoverDetails;
+    auto* tabBar = tabs_->tabBar();
+    auto* tabDetails = new HoverDetails(*tabBar, HoverDetails::Placement::Below,
+        [this, tabBar](const QPoint& point) -> HoverDetails::Content {
+            const int index = tabBar->tabAt(point);
+            const auto* pane = dynamic_cast<WorkspacePane*>(tabs_->widget(index));
+            if (!pane) return {};
+
+            HoverDetails::Content content{tabBar->tabRect(index), tabBar->tabIcon(index),
+                                          tabBar->tabText(index), {}};
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [pane](const auto& entry) { return entry.id == pane->profileId; });
+            auto& rows = content.rows;
+            if (profile != profiles_.cend()) rows.push_back({"连接", profile->name});
+            if (!pane->database.isEmpty()) rows.push_back({"数据库", pane->database});
+            if (const auto* query = dynamic_cast<const QueryPane*>(pane)) {
+                if (!query->schema.isEmpty()) rows.push_back({"Schema", query->schema});
+                if (!query->script.path.isEmpty()) rows.push_back({"文件", query->script.path});
+            }
+            return content;
+        });
+    connect(tabs_, &QTabWidget::currentChanged, tabDetails, &QWidget::hide);
+    connect(tabBar, &QTabBar::tabMoved, tabDetails, &QWidget::hide);
 
     // 添加到工作区域
     split->addWidget(workspace);
@@ -783,7 +807,7 @@ void MainWindow::closeConnection(QTreeWidgetItem *item) {
     const auto dialogClosed =
         qScopeGuard([this] { navigation_->setDialogOpen(false); });
     if (service_.isConnected(id) &&
-        QMessageBox::question(this, "关闭连接",
+        navidog::ui::MessageDialog::question(this, "关闭连接",
                               "关闭此连接的所有会话？未提交的 SQL "
                               "事务会回滚，查询文本和本地编辑草稿会保留。",
                               QMessageBox::Yes | QMessageBox::Cancel,
@@ -1214,14 +1238,14 @@ void MainWindow::startPendingNamespaceDrop() {
 }
 bool MainWindow::saveTableSettings(const QJsonObject &settings) {
     if (!tableSettingsWritable_) {
-        QMessageBox::warning(
+        navidog::ui::MessageDialog::warning(
             this, "设置未保存",
             "原表视图设置文件无法读取；请先修复该文件，程序未覆盖它。");
         return false;
     }
     auto bytes = QJsonDocument(settings).toJson();
     if (bytes.size() > 4 * 1024 * 1024) {
-        QMessageBox::warning(this, "设置未保存", "表视图设置超过上限");
+        navidog::ui::MessageDialog::warning(this, "设置未保存", "表视图设置超过上限");
         return false;
     }
     try {
@@ -1229,7 +1253,7 @@ bool MainWindow::saveTableSettings(const QJsonObject &settings) {
         db.putDocument("table-views", bytes);
         return true;
     } catch (const std::exception &e) {
-        QMessageBox::warning(this, "设置未保存", QString::fromUtf8(e.what()));
+        navidog::ui::MessageDialog::warning(this, "设置未保存", QString::fromUtf8(e.what()));
         return false;
     }
 }
@@ -1241,7 +1265,7 @@ void MainWindow::saveTableView(QTreeWidgetItem *item) {
         item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
     auto *pane = dynamic_cast<DataPane *>(tabs_->currentWidget());
     if (!pane || !pane->isLoaded() || !pane->matchesTable(id, node)) {
-        QMessageBox::information(this, "保存配置",
+        navidog::ui::MessageDialog::information(this, "保存配置",
                                  "请先打开该表的数据页并应用筛选 / 排序。");
         return;
     }
@@ -1258,7 +1282,7 @@ void MainWindow::saveTableView(QTreeWidgetItem *item) {
     auto views = all[node.object].toArray();
     for (auto view : views)
         if (view.toObject()["name"].toString() == name) {
-            QMessageBox::information(this, "名称重复", "请使用新的配置名称。");
+            navidog::ui::MessageDialog::information(this, "名称重复", "请使用新的配置名称。");
             return;
         }
     auto view = pane->viewSettings();
@@ -1299,14 +1323,14 @@ void MainWindow::tableTaskDialog(QTreeWidgetItem *item,
             if (auto *pane = dynamic_cast<DataPane *>(tabs_->widget(i));
                 pane && pane->matchesTable(id, node, node.object.isEmpty()) &&
                 pane->dirty()) {
-                QMessageBox::information(this, "未提交编辑",
+                navidog::ui::MessageDialog::information(this, "未提交编辑",
                                          "请先处理该表的数据草稿。");
                 return;
             }
             if (auto *pane = dynamic_cast<TablePane *>(tabs_->widget(i));
                 pane && pane->matchesTable(id, node, node.object.isEmpty()) &&
                 pane->dirty()) {
-                QMessageBox::information(this, "未保存结构",
+                navidog::ui::MessageDialog::information(this, "未保存结构",
                                          "请先处理该表的结构草稿。");
                 return;
             }
@@ -1425,7 +1449,7 @@ void MainWindow::removeConnection() {
         return;
     }
     if (hasConnectionDrafts(id)) {
-        QMessageBox::information(this, "删除连接",
+        navidog::ui::MessageDialog::information(this, "删除连接",
                                  "请先处理此连接下的未提交事务和编辑草稿。");
         return;
     }
@@ -1434,7 +1458,7 @@ void MainWindow::removeConnection() {
         if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->widget(i));
             pane && pane->profileId == id)
             ++tabCount;
-    if (QMessageBox::question(
+    if (navidog::ui::MessageDialog::question(
             this, "删除连接",
             QString(
                 "删除连接“%"
@@ -1452,7 +1476,7 @@ void MainWindow::removeConnection() {
     try {
         store_.save(updated);
     } catch (const std::exception &e) {
-        QMessageBox::warning(this, "无法保存", QString::fromUtf8(e.what()));
+        navidog::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
         return;
     }
     metadata_->removeProfile(id);
@@ -1593,7 +1617,7 @@ bool MainWindow::saveWorkspace() {
         store_.saveWorkspace({profiles_, navigation_->connectionGroups()});
         return true;
     } catch (const std::exception &e) {
-        QMessageBox::warning(this, "无法保存", QString::fromUtf8(e.what()));
+        navidog::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
         return false;
     }
 }
@@ -1609,7 +1633,7 @@ void MainWindow::closeDatabase(QTreeWidgetItem *item) {
         if (profile.id == id && profile.driver == navidog::DatabaseKind::SQLite)
             actualDatabase = profile.database;
     if (n.kind == "database" && querySessions_->hasActiveTransaction(id, &actualDatabase) &&
-        QMessageBox::question(
+        navidog::ui::MessageDialog::question(
             this, "关闭数据库",
             "该数据库的查询标签仍有未提交事务，关闭后将回滚。继续？",
             QMessageBox::Yes | QMessageBox::Cancel,
@@ -2085,7 +2109,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     for (int i = 0; i < tabs_->count(); ++i)
         activeTransaction |= databaseConsoleHasTransaction(tabs_->widget(i));
     if (activeTransaction &&
-        QMessageBox::question(
+        navidog::ui::MessageDialog::question(
             this, "未提交事务",
             "退出会关闭查询会话，未提交事务将回滚。仍要退出？",
             QMessageBox::Yes | QMessageBox::Cancel,
@@ -2099,7 +2123,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
             pane && pane->dirty())
             dirty = true;
     if (dirty &&
-        QMessageBox::question(this, "未提交数据",
+        navidog::ui::MessageDialog::question(this, "未提交数据",
                               "数据页仍有未提交修改。丢弃这些修改并退出？",
                               QMessageBox::Discard | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Discard) {

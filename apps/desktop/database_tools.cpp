@@ -16,7 +16,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QStandardItemModel>
 #include <QUuid>
 #include <algorithm>
@@ -542,7 +542,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
         if (document.text.trimmed().isEmpty()) { status_->setText("SQL 文件没有内容"); return; }
         newQuery(document.text, id, node.database, navidog::WorkspaceTabKind::Query, node.schema);
         currentPane()->setScriptDocument(document);
-        if (QMessageBox::question(this, "运行 SQL 文件",
+        if (navidog::ui::MessageDialog::question(this, "运行 SQL 文件",
                 QString("将在 %1 执行 %2。继续执行？").arg(node.name, QFileInfo(path).fileName()),
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
             runCurrent();

@@ -1,5 +1,5 @@
 #include "query_safety_controller.hpp"
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRunnable>
@@ -128,12 +128,11 @@ bool QuerySafetyController::confirm(QWidget* anchor, const ConnectionProfile& ta
     }
     if (risks.isEmpty()) return true;
     details << risks << unmeasured;
-    QMessageBox dialog(QMessageBox::Warning, "确认执行危险语句",
+    navidog::ui::MessageDialog dialog(QMessageBox::Warning, "确认执行危险语句",
         QString("将对 %1 执行可能大范围修改数据的语句。").arg(
             QStringList{target.name, target.database, schema}.filter(QRegularExpression(".+")).join(" / ")),
         QMessageBox::NoButton, anchor);
     dialog.setObjectName("confirmQuerySafety");
-    dialog.setTextFormat(Qt::PlainText);
     const auto display = risks.mid(0, 10);
     auto summary = display.join('\n');
     if (display.size() < risks.size()) summary += "\n其余说明见详情。";
@@ -144,7 +143,6 @@ bool QuerySafetyController::confirm(QWidget* anchor, const ConnectionProfile& ta
     proceed->setObjectName("executeRiskySql");
     auto* cancel = dialog.addButton(QMessageBox::Cancel);
     dialog.setDefaultButton(cancel);
-    dialog.setEscapeButton(cancel);
     dialog.exec();
     return dialog.clickedButton() == proceed;
 }

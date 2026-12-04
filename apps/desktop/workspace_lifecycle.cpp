@@ -11,7 +11,7 @@
 #include "event_workspace.hpp"
 #include <QAbstractButton>
 #include <QApplication>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QTabWidget>
@@ -19,8 +19,8 @@
 
 namespace {
 bool discardChanges(QWidget* parent,const QString& title,const QString& text) {
-    QMessageBox box(QMessageBox::Question,title,text,QMessageBox::Discard|QMessageBox::Cancel,parent);
-    box.setObjectName("workspaceDiscardChanges");box.setTextFormat(Qt::PlainText);
+    navidog::ui::MessageDialog box(QMessageBox::Question,title,text,QMessageBox::Discard|QMessageBox::Cancel,parent);
+    box.setObjectName("workspaceDiscardChanges");
     box.button(QMessageBox::Discard)->setText("放弃修改并关闭");
     box.button(QMessageBox::Cancel)->setText("返回自行处理");
     box.setDefaultButton(QMessageBox::Cancel);
@@ -47,14 +47,14 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
     }
     if (!transactionConfirmed && databaseConsoleHasTransaction(pane)) {
         tabs_->setCurrentWidget(pane);
-        return QMessageBox::question(this, "未提交事务", "关闭命令列会回滚未提交事务。继续关闭？",
+        return navidog::ui::MessageDialog::question(this, "未提交事务", "关闭命令列会回滚未提交事务。继续关闭？",
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes;
     }
     if(auto* query=dynamic_cast<QueryPane*>(pane)) {
         if(query->kind==navidog::WorkspaceTabKind::Query && query->dirty()) {
             tabs_->setCurrentWidget(pane);
-            QMessageBox box(QMessageBox::Question,"保存 SQL 草稿",QString("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？").arg(title),QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
-            box.setObjectName("workspaceSaveSql");box.setTextFormat(Qt::PlainText);
+            navidog::ui::MessageDialog box(QMessageBox::Question,"保存 SQL 草稿",QString("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？").arg(title),QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
+            box.setObjectName("workspaceSaveSql");
             box.button(QMessageBox::Discard)->setText("不保存并关闭");box.setDefaultButton(QMessageBox::Cancel);
             const auto choice=box.exec();
             if(choice!=QMessageBox::Save && choice!=QMessageBox::Discard)return false;
@@ -62,8 +62,8 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
         }
         if(!transactionConfirmed && transactionOpen(query)) {
             tabs_->setCurrentWidget(pane);
-            QMessageBox box(QMessageBox::Warning,"未提交事务",QString("关闭“%1”将关闭查询会话并回滚未提交事务。继续关闭？").arg(title),QMessageBox::Yes|QMessageBox::Cancel,this);
-            box.setObjectName("workspaceCloseTransaction");box.setTextFormat(Qt::PlainText);
+            navidog::ui::MessageDialog box(QMessageBox::Warning,"未提交事务",QString("关闭“%1”将关闭查询会话并回滚未提交事务。继续关闭？").arg(title),QMessageBox::Yes|QMessageBox::Cancel,this);
+            box.setObjectName("workspaceCloseTransaction");
             box.button(QMessageBox::Yes)->setText("回滚并关闭");box.setDefaultButton(QMessageBox::Cancel);
             if(box.exec()!=QMessageBox::Yes)return false;
         }
@@ -87,7 +87,7 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
         return diagram->prepareClose();
     } else if(auto* source=dynamic_cast<SourcePane*>(pane);source && source->debugging()) {
         tabs_->setCurrentWidget(pane);source->debugger->stop();
-        QMessageBox::information(this,"正在停止调试","正在终止调试并释放目标会话。待调试状态显示已停止后可关闭标签；普通查询结果会保留。");return false;
+        navidog::ui::MessageDialog::information(this,"正在停止调试","正在终止调试并释放目标会话。待调试状态显示已停止后可关闭标签；普通查询结果会保留。");return false;
     } else if(auto* source=dynamic_cast<SourcePane*>(pane);source && source->dirty()) {
         tabs_->setCurrentWidget(pane);
         if(!discardChanges(this,"关闭定义编辑",QString("放弃“%1”尚未保存的对象定义并关闭？").arg(title)))return false;
@@ -131,10 +131,10 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
         const bool sourceWrite=sourcePane_==ptr && source && source->saving;
         if(service_.busy() && (tableOperation || dataWrite || sourceWrite)) {
             tabs_->setCurrentWidget(ptr);
-            QMessageBox::information(this,"标签正在处理数据","此标签正在读取或保存数据库对象。请等待操作完成，或先使用该页的停止按钮，再关闭标签。");return;
+            navidog::ui::MessageDialog::information(this,"标签正在处理数据","此标签正在读取或保存数据库对象。请等待操作完成，或先使用该页的停止按钮，再关闭标签。");return;
         }
         if(auto* query=dynamic_cast<QueryPane*>(ptr.data());query && query->executing && !transactionConfirmed) {
-            QMessageBox box(QMessageBox::Warning,"停止查询并关闭","此查询仍在执行。停止并关闭会话可能回滚未提交事务，已经提交的修改不会撤销。是否停止并关闭？",QMessageBox::Yes|QMessageBox::Cancel,this);
+            navidog::ui::MessageDialog box(QMessageBox::Warning,"停止查询并关闭","此查询仍在执行。停止并关闭会话可能回滚未提交事务，已经提交的修改不会撤销。是否停止并关闭？",QMessageBox::Yes|QMessageBox::Cancel,this);
             box.setObjectName("workspaceStopAndClose");box.button(QMessageBox::Yes)->setText("停止并关闭");box.setDefaultButton(QMessageBox::Cancel);
             if(box.exec()!=QMessageBox::Yes)return;
             transactionConfirmed=true;
@@ -184,8 +184,8 @@ bool MainWindow::confirmConnectionTabClosure(const QString& id) {
         if(auto* query=dynamic_cast<QueryPane*>(pane);query && query->executing)running=true;
     }
     if(targets.isEmpty())return true;
-    QMessageBox box(QMessageBox::Question,"编辑连接前关闭标签",QString("此连接还有 %1 个打开的标签。\n可以关闭这些标签后继续编辑，或返回自行处理。\n\n关闭时会确认未保存修改；未提交的查询事务将回滚。%2").arg(targets.size()).arg(running?"正在运行的查询会先停止，已提交的修改不会撤销。":""),QMessageBox::NoButton,this);
-    box.setObjectName("connectionCloseTabsPrompt");box.setTextFormat(Qt::PlainText);box.setDetailedText(titles.join('\n'));
+    navidog::ui::MessageDialog box(QMessageBox::Question,"编辑连接前关闭标签",QString("此连接还有 %1 个打开的标签。\n可以关闭这些标签后继续编辑，或返回自行处理。\n\n关闭时会确认未保存修改；未提交的查询事务将回滚。%2").arg(targets.size()).arg(running?"正在运行的查询会先停止，已提交的修改不会撤销。":""),QMessageBox::NoButton,this);
+    box.setObjectName("connectionCloseTabsPrompt");box.setDetailedText(titles.join('\n'));
     auto* close=box.addButton("关闭相关标签并编辑",QMessageBox::AcceptRole);close->setObjectName("closeConnectionTabsAndEdit");
     auto* manual=box.addButton("返回自行处理",QMessageBox::RejectRole);manual->setObjectName("handleConnectionTabsManually");box.setDefaultButton(manual);
     box.addButton(QMessageBox::Cancel);

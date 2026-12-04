@@ -5,7 +5,7 @@
 #include "navidog/operation_timing.hpp"
 #include "navidog/query_service.hpp"
 
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QRunnable>
 #include <QScopeGuard>
 #include <QTabWidget>
@@ -454,7 +454,7 @@ void QuerySessionController::cancel(QueryPane &pane) {
 bool QuerySessionController::release(QueryPane &pane, bool confirm) {
     if (confirm && (pane.hasActiveTransaction() ||
                     pane.transactionState == navidog::TransactionState::Unknown) &&
-        QMessageBox::question(owner_, "关闭查询会话",
+        navidog::ui::MessageDialog::question(owner_, "关闭查询会话",
                               "此标签的未提交事务将回滚。继续关闭会话？",
                               QMessageBox::Yes | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Yes)

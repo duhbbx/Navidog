@@ -9,7 +9,7 @@
 #include <QFormLayout>
 #include <QInputDialog>
 #include <QLabel>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QPointer>
 #include <QTabWidget>
 #include <QTimer>
@@ -258,7 +258,7 @@ void MainWindow::importErProject(QTreeWidgetItem* context) {
             request.exactNames = navidog::parseIdentifierList(names->text());
             request.includeViews = view->isChecked();
         } catch (const std::exception& e) {
-            QMessageBox::warning(dialog,"对象名称无效",QString::fromUtf8(e.what()));
+            navidog::ui::MessageDialog::warning(dialog,"对象名称无效",QString::fromUtf8(e.what()));
             return;
         }
         import->setEnabled(false);

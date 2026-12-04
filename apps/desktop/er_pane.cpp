@@ -20,7 +20,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QListView>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QPointer>
 #include <QSaveFile>
 #include <QSignalBlocker>
@@ -550,7 +550,7 @@ bool ErPane::editTable(int index,bool view) {
             project_.entities[index].group = custom->text().trimmed();
             dialog.accept();
         } catch (const std::exception& e) {
-            QMessageBox::warning(&dialog,"不能保存模型对象",QString::fromUtf8(e.what()));
+            navidog::ui::MessageDialog::warning(&dialog,"不能保存模型对象",QString::fromUtf8(e.what()));
         }
     });
     if (dialog.exec() != QDialog::Accepted) return false;
@@ -704,7 +704,7 @@ void ErPane::addRelation() {
             m::replaceEntity(project_,source,std::move(copy));
             dialog.accept();
         } catch (const std::exception& e) {
-            QMessageBox::warning(&dialog,"不能建立关系",QString::fromUtf8(e.what()));
+            navidog::ui::MessageDialog::warning(&dialog,"不能建立关系",QString::fromUtf8(e.what()));
         }
     });
     if (dialog.exec() == QDialog::Accepted) { changed(); rebuild(); select(source,true,true); }
@@ -734,7 +734,7 @@ void ErPane::removeSelected() {
             return;
         }
     }
-    if (QMessageBox::question(this,"从模型移除",QString("移除 %1？导入对象会在差异 SQL 中生成 DROP。").arg(table.node.object),
+    if (navidog::ui::MessageDialog::question(this,"从模型移除",QString("移除 %1？导入对象会在差异 SQL 中生成 DROP。").arg(table.node.object),
                                QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     project_.entities[index].removed = true;
@@ -813,7 +813,7 @@ void ErPane::showDDL() {
         QSaveFile file(path);
         const auto bytes = outputSql().toUtf8();
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-            QMessageBox::warning(&dialog,"SQL 保存失败",file.errorString());
+            navidog::ui::MessageDialog::warning(&dialog,"SQL 保存失败",file.errorString());
     });
     connect(open,&QToolButton::clicked,&dialog,[&] {
         if (openSqlRequested && openSqlRequested(outputSql())) dialog.accept();
@@ -994,7 +994,7 @@ bool ErPane::prepareClose() {
         return false;
     }
     if (dirty_) {
-        const auto choice = QMessageBox::question(this,"保存 ER 模型","关闭前是否保存模型修改？",
+        const auto choice = navidog::ui::MessageDialog::question(this,"保存 ER 模型","关闭前是否保存模型修改？",
                     QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);
         if (choice == QMessageBox::Cancel || (choice == QMessageBox::Save && !saveFile())) return false;
     }

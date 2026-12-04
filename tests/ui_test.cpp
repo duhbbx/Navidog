@@ -40,7 +40,7 @@
 #include <QComboBox>
 #include <QInputDialog>
 #include <QInputMethodEvent>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QLabel>
 #include <QPainter>
 #include <QStyleOptionViewItem>
@@ -250,6 +250,15 @@ private slots:
         QCOMPARE(root.data().toString(), QString("业务分析"));
         QCOMPARE(child.data().toString(), QString("用户"));
         QCOMPARE(leaf.data().toString(), QString("活跃用户"));
+        groupTree->setCurrentIndex(leaf);
+        groupTree->scrollTo(leaf, QAbstractItemView::EnsureVisible);
+        const auto picker = groupTree->viewport()->grab();
+        const auto indentPoint = QPoint(3, groupTree->visualRect(leaf).center().y());
+        const auto pixel = indentPoint * picker.devicePixelRatio();
+        QCOMPARE(picker.toImage().pixelColor(pixel), QColor(Qt::white));
+        const auto pickerPreview = qEnvironmentVariable("NAVIDOG_DIALOG_PREVIEW_DIR");
+        if (!pickerPreview.isEmpty())
+            QVERIFY(groupTree->window()->grab().save(QDir(pickerPreview).filePath("group-picker.png")));
         groupTree->collapse(root);
         QVERIFY(!groupTree->isExpanded(root));
         groupSearch->setText("活跃");
@@ -535,6 +544,14 @@ private slots:
         MainWindow window(directory.path());
         window.show();
         auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* tree = window.findChild<QTreeWidget*>("connectionTree");
+        QVERIFY(tree && tabs);
+        QCOMPARE(tree->mapToGlobal(QPoint{}).y(), tabs->tabBar()->mapToGlobal(QPoint{}).y());
+        const auto preview = qEnvironmentVariable("NAVIDOG_WORKSPACE_POLISH_PREVIEW_DIR");
+        if (!preview.isEmpty()) {
+            QCoreApplication::processEvents();
+            QVERIFY(window.grab().save(QDir(preview).filePath("workspace-toolbar.png")));
+        }
         auto* openDrivers = window.findChild<QAction*>("menuDriverStatus");
         auto* newConnection = window.findChild<QAction*>("menuNewConnection");
         QVERIFY(tabs && openDrivers && newConnection);
@@ -655,6 +672,14 @@ private slots:
         navigation->setCurrentRow(2);
         QVERIFY(path->isVisible());
         QCOMPARE(QDir::fromNativeSeparators(path->text()), driverPackagesDirectory());
+        auto* total = pane->findChild<QLabel*>("driverStorageTotal");
+        const auto values = pane->findChildren<QLabel*>("driverStorageValue");
+        QVERIFY(total && total->isVisible());
+        QCOMPARE(values.size(), 4);
+        QTRY_VERIFY(total->text() != QString("计算中…"));
+        for (auto* value : values) QVERIFY(!value->text().isEmpty() && value->isVisible());
+        if (!preview.isEmpty())
+            QVERIFY(window.grab().save(QDir(preview).filePath("driver-storage.png")));
         QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
         QVERIFY(window.close());
 
@@ -2122,7 +2147,7 @@ private slots:
         bool confirmed = false;
         QTimer menuDriver;
         connect(&menuDriver,&QTimer::timeout,&window,[&] {
-            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            if (auto* box = qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget())) {
                 confirmed = true;
                 box->button(QMessageBox::Yes)->click();
             } else if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()); menu && !menuSelected) {
@@ -2179,7 +2204,7 @@ private slots:
         QSignalSpy executed(window.findChild<navidog::QueryService*>(),&navidog::QueryService::completed);
         QTimer confirmDdl;
         connect(&confirmDdl, &QTimer::timeout, &window, [&] {
-            if (auto* dialog = window.findChild<QMessageBox*>("confirmQuerySafety"); dialog && dialog->isVisible())
+            if (auto* dialog = window.findChild<navidog::ui::MessageDialog*>("confirmQuerySafety"); dialog && dialog->isVisible())
                 dialog->findChild<QPushButton*>("executeRiskySql")->click();
         });
         confirmDdl.start(10);
@@ -2264,7 +2289,7 @@ private slots:
         bool accept = false;
         QTimer responder;
         connect(&responder, &QTimer::timeout, &window, [&] {
-            if (auto* dialog = window.findChild<QMessageBox*>("confirmQuerySafety"); dialog && dialog->isVisible()) {
+            if (auto* dialog = window.findChild<navidog::ui::MessageDialog*>("confirmQuerySafety"); dialog && dialog->isVisible()) {
                 review = dialog->detailedText();
                 auto* button = accept ? dialog->findChild<QPushButton*>("executeRiskySql") :
                                         dialog->button(QMessageBox::Cancel);
@@ -2415,6 +2440,175 @@ private slots:
         QCOMPARE(tabs.currentWidget(), alternate);
         QVERIFY(!popup->isVisible());
     }
+    void connectionAndWorkspaceHoverCardsShowContextWithoutSelecting() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        navidog::ConnectionProfile profile;
+        profile.id = "hover-fixture";
+        profile.name = "Local <dev>";
+        profile.driver = navidog::DatabaseKind::MySQL;
+        profile.host = "127.0.0.1";
+        profile.port = 3306;
+        profile.database = "sandbox";
+        profile.user = "reader";
+        profile.serverVersion = "8.4.9";
+        navidog::ProfileStore(directory.filePath("navidog.sqlite")).save({profile});
+
+        MainWindow window(directory.path());
+        window.show();
+        QCoreApplication::processEvents();
+        auto* navigation = window.findChild<NavigationPane*>("navigationPane");
+        auto* tree = window.findChild<QTreeWidget*>("connectionTree");
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        QVERIFY(navigation && tree && tabs);
+        auto* connection = navigation->connectionItem(profile.id);
+        QVERIFY(connection);
+        const auto originalSelection = tree->currentItem();
+        const auto preview = qEnvironmentVariable("NAVIDOG_HOVER_PREVIEW_DIR");
+
+        const auto showDetails = [](QWidget* anchor, const QPoint& position) {
+            QHelpEvent event(QEvent::ToolTip, position, anchor->mapToGlobal(position));
+            QApplication::sendEvent(anchor, &event);
+        };
+        const auto hasText = [](const QWidget* card, const QString& text) {
+            for (auto* label : card->findChildren<QLabel*>())
+                if (label->text() == text && label->textFormat() == Qt::PlainText) return true;
+            return false;
+        };
+
+        const auto connectionPoint = tree->visualItemRect(connection).center();
+        showDetails(tree->viewport(), connectionPoint);
+        auto* connectionCard = tree->findChild<QFrame*>("hoverDetailsCard");
+        QVERIFY(connectionCard && connectionCard->isVisible());
+        QVERIFY(connectionCard->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus));
+        QVERIFY(hasText(connectionCard, profile.name));
+        QVERIFY(hasText(connectionCard, profile.host));
+        QVERIFY(hasText(connectionCard, profile.user));
+        QVERIFY(hasText(connectionCard, profile.serverVersion));
+        QCOMPARE(tree->currentItem(), originalSelection);
+        const auto beforeMove = connectionCard->pos();
+        auto* viewport = tree->viewport();
+        const auto movedPoint = connectionPoint + QPoint(10, 0);
+        QMouseEvent movement(QEvent::MouseMove, movedPoint, viewport->mapToGlobal(movedPoint),
+                             Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &movement);
+        QVERIFY(connectionCard->isVisible());
+        QCOMPARE(connectionCard->pos(), beforeMove + QPoint(10, 0));
+        const auto previewImage = connectionCard->grab().toImage();
+        QCOMPARE(previewImage.pixelColor(previewImage.width() / 2, previewImage.height() - 5), QColor(Qt::white));
+        if (!preview.isEmpty())
+            QVERIFY(previewImage.save(QDir(preview).filePath("connection-hover.png")));
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(tree->viewport(), &leave);
+        QVERIFY(!connectionCard->isVisible());
+
+        auto* service = window.findChild<navidog::QueryService*>();
+        QVERIFY(service);
+        connection->setData(0, Qt::UserRole + 3, true);
+        auto addChild = [&](QTreeWidgetItem* parent, const QString& kind, const QString& name) {
+            auto* item = new QTreeWidgetItem(parent, {name});
+            navidog::CatalogNode node;
+            node.kind = kind;
+            node.name = name;
+            node.database = profile.database;
+            if (kind == "schema") node.schema = name;
+            item->setData(0, Qt::UserRole, profile.id);
+            item->setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
+            item->setData(0, Qt::UserRole + 3, true);
+            item->setToolTip(0, "已关闭");
+            item->setIcon(0, navidog::ui::objectIcon(kind, true));
+            return item;
+        };
+        auto* database = addChild(connection, "database", profile.database);
+        auto* schema = addChild(database, "schema", "reporting");
+        connection->setExpanded(true);
+        database->setExpanded(true);
+        QCoreApplication::processEvents();
+        showDetails(viewport, tree->visualItemRect(database).center());
+        QVERIFY(connectionCard->isVisible());
+        QVERIFY(hasText(connectionCard, profile.database));
+        QVERIFY(hasText(connectionCard, profile.name));
+        QVERIFY(hasText(connectionCard, "已关闭"));
+        if (!preview.isEmpty())
+            QVERIFY(connectionCard->grab().save(QDir(preview).filePath("database-hover.png")));
+        showDetails(viewport, tree->visualItemRect(schema).center());
+        QVERIFY(connectionCard->isVisible());
+        QVERIFY(hasText(connectionCard, "reporting"));
+        QVERIFY(hasText(connectionCard, profile.database));
+        QCOMPARE(tree->currentItem(), originalSelection);
+        QApplication::sendEvent(viewport, &leave);
+        QVERIFY(!connectionCard->isVisible());
+
+        auto* pane = dynamic_cast<QueryPane*>(tabs->currentWidget());
+        QVERIFY(pane);
+        pane->profileId = profile.id;
+        pane->database = profile.database;
+        pane->schema = "reporting";
+        pane->script.path = directory.filePath("analytical-query.sql");
+        int index = tabs->currentIndex();
+        tabs->setTabText(index, "Reporting query");
+        QCoreApplication::processEvents();
+        auto* tabBar = tabs->tabBar();
+        showDetails(tabBar, tabBar->tabRect(index).center());
+        auto* tabCard = tabBar->findChild<QFrame*>("hoverDetailsCard");
+        QVERIFY(tabCard && tabCard->isVisible());
+        QVERIFY(hasText(tabCard, "Reporting query"));
+        QVERIFY(hasText(tabCard, profile.name));
+        QVERIFY(hasText(tabCard, profile.database));
+        QVERIFY(hasText(tabCard, "reporting"));
+        QVERIFY(hasText(tabCard, "文件"));
+        QCOMPARE(tabs->currentIndex(), index);
+        if (!preview.isEmpty())
+            QVERIFY(tabCard->grab().save(QDir(preview).filePath("workspace-tab-hover.png")));
+        QApplication::sendEvent(tabBar, &leave);
+        QVERIFY(!tabCard->isVisible());
+        QCOMPARE(service->sessionCount(), 0);
+    }
+
+    void sharedMessageDialogKeepsSafeKeyboardDefaultsAndReadableDetails() {
+        using navidog::ui::MessageDialog;
+        MessageDialog prompt(QMessageBox::Question, "未保存的更改",
+            "“订单查询”还有未保存修改。关闭前是否保存到文件？",
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+        prompt.show();
+        QCoreApplication::processEvents();
+        auto* cancel = prompt.button(QMessageBox::Cancel);
+        QVERIFY(cancel->isDefault());
+        QVERIFY(prompt.button(QMessageBox::Save)->property("messagePrimary").toBool());
+        const auto preview = qEnvironmentVariable("NAVIDOG_DIALOG_PREVIEW_DIR");
+        if (!preview.isEmpty())
+            QVERIFY(prompt.grab().save(QDir(preview).filePath("unsaved-dialog.png")));
+        QTest::keyClick(&prompt, Qt::Key_Return);
+        QCOMPARE(prompt.result(), int(QMessageBox::Cancel));
+
+        MessageDialog update(QMessageBox::Warning, "暂时无法检查更新",
+            "GitHub API 请求已达上限。可在 12:14:04 后重新检查，或直接打开发布页。",
+            QMessageBox::Close);
+        update.setDefaultButton(QMessageBox::Close);
+        auto* release = update.addButton("查看 GitHub 发布", QMessageBox::ActionRole);
+        release->setIcon(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Link, false));
+        update.show();
+        QCoreApplication::processEvents();
+        if (!preview.isEmpty())
+            QVERIFY(update.grab().save(QDir(preview).filePath("update-dialog.png")));
+        QTest::mouseClick(release, Qt::LeftButton);
+        QCOMPARE(update.clickedButton(), release);
+        QVERIFY(!update.isVisible());
+
+        MessageDialog details(QMessageBox::Information, "操作详情", "查看本次操作的详细信息。",
+                              QMessageBox::Ok);
+        details.setDetailedText("第一项\n第二项");
+        details.show();
+        auto* reveal = details.findChild<QPushButton*>("showMessageDetails");
+        auto* text = details.findChild<QPlainTextEdit*>();
+        QVERIFY(reveal && text && !text->isVisible());
+        QTest::mouseClick(reveal, Qt::LeftButton);
+        QVERIFY(text->isVisible());
+        QCOMPARE(text->toPlainText(), details.detailedText());
+        QTest::mouseClick(reveal, Qt::LeftButton);
+        QVERIFY(!text->isVisible());
+    }
+
     void diagnosticHoverCardIsBoundedEscapedAndNonActivating() {
       SqlEditor editor;editor.applyPreferences(14,2,false,false);editor.setDiagnosticContext(navidog::DatabaseKind::PostgreSQL);
       editor.setPlainText("SELECT FROM");editor.resize(780,460);editor.show();editor.activateWindow();editor.setFocus();
@@ -2910,11 +3104,24 @@ private slots:
         }
     }
     void sourceDesignerOffersLocalFormatting() {
-        navidog::ConnectionProfile profile;profile.driver=navidog::DatabaseKind::PostgreSQL;profile.id="format-test";
-        navidog::CatalogNode node;node.kind="function";node.object="f";
-        SourcePane pane(profile,node,false);QSignalSpy format(&pane,&SourcePane::formatRequested);
-        auto* button=pane.findChild<QToolButton*>("formatSource");QVERIFY(button);button->click();QCOMPARE(format.count(),1);
-        QVERIFY(!pane.findChild<QToolButton*>("formatSourceSettings"));
+        navidog::ConnectionProfile profile;
+        profile.driver = navidog::DatabaseKind::PostgreSQL;
+        profile.id = "format-test";
+        for (const auto* kind : {"function", "procedure", "trigger", "view"}) {
+            navidog::CatalogNode node;
+            node.kind = kind;
+            node.object = "example";
+            SourcePane pane(profile, node, false);
+            QSignalSpy format(&pane, &SourcePane::formatRequested);
+            auto* button = pane.findChild<QToolButton*>("formatSource");
+            QVERIFY(button);
+            button->click();
+            QCOMPARE(format.count(), 1);
+            QVERIFY(!pane.findChild<QToolButton*>("formatSourceSettings"));
+            QVERIFY(!pane.save->icon().isNull());
+            auto* outline = pane.findChild<QToolButton*>("toggleSqlOutline");
+            QVERIFY(outline && !outline->icon().isNull());
+        }
     }
     void restoredDefinitionKeepsTextClearOfLineNumbers() {
         using namespace navidog;
@@ -4030,10 +4237,10 @@ a
         using namespace navidog;QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         auto* service=window.findChild<QueryService*>();auto profile=ProfileStore(dir.filePath("navidog.sqlite")).load().front();auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE close_tx_owned(n INTEGER)",{},token);
         pane->editor->setPlainText("INSERT INTO close_tx_owned VALUES(19)");pane->editor->document()->setModified(true);
-        QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<QMessageBox*>("workspaceSaveSql");box && box->isVisible())box->button(QMessageBox::Cancel)->click();});prompts.start();
+        QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<navidog::ui::MessageDialog*>("workspaceSaveSql");box && box->isVisible())box->button(QMessageBox::Cancel)->click();});prompts.start();
         window.findChild<QAction*>("menuCloseTab")->trigger();QTRY_VERIFY(window.findChild<QLabel*>("queryTransactionStatus"));QTest::qWait(30);QCOMPARE(tabs->count(),1);QVERIFY(pane->dirty());prompts.stop();
         pane->editor->document()->setModified(false);pane->autoCommit->setChecked(false);QSignalSpy done(&window,&MainWindow::queryFinished);pane->run->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QCOMPARE(pane->transactionState,TransactionState::Active);
-        bool accept=false;QTimer transaction;transaction.setInterval(5);connect(&transaction,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<QMessageBox*>("workspaceCloseTransaction");box && box->isVisible())box->button(accept?QMessageBox::Yes:QMessageBox::Cancel)->click();});transaction.start();
+        bool accept=false;QTimer transaction;transaction.setInterval(5);connect(&transaction,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<navidog::ui::MessageDialog*>("workspaceCloseTransaction");box && box->isVisible())box->button(accept?QMessageBox::Yes:QMessageBox::Cancel)->click();});transaction.start();
         window.findChild<QAction*>("menuCloseTab")->trigger();QTest::qWait(30);QCOMPARE(tabs->count(),1);QCOMPARE(pane->transactionState,TransactionState::Active);
         accept=true;window.findChild<QAction*>("menuCloseTab")->trigger();QTRY_COMPARE(tabs->count(),0);QTRY_COMPARE(service->sessionCount(),0);
         QCOMPARE(db->execute("SELECT count(*) FROM close_tx_owned",{},token).rows[0][0].toInt(),0);
@@ -4042,7 +4249,7 @@ a
         QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* first=dynamic_cast<QueryPane*>(tabs->currentWidget());QPointer<QueryPane> pending=first;
         first->editor->setPlainText("WITH RECURSIVE n(x) AS(SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n");first->editor->document()->setModified(false);
         first->run->click();QVERIFY(first->executing);window.findChild<QToolButton*>("newQuery")->click();auto* other=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(other!=first);
-        QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<QMessageBox*>("workspaceStopAndClose");box && box->isVisible())box->button(QMessageBox::Yes)->click();});prompts.start();
+        QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<navidog::ui::MessageDialog*>("workspaceStopAndClose");box && box->isVisible())box->button(QMessageBox::Yes)->click();});prompts.start();
         auto* close=qobject_cast<QAbstractButton*>(tabs->tabBar()->tabButton(tabs->indexOf(first),QTabBar::RightSide));QVERIFY(close);close->click();QTRY_VERIFY_WITH_TIMEOUT(pending.isNull(),3000);QCOMPARE(tabs->count(),1);QCOMPARE(tabs->currentWidget(),other);QVERIFY(other->run->isEnabled());
         other->editor->setPlainText("SELECT 31");QSignalSpy done(&window,&MainWindow::queryFinished);other->run->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QCOMPARE(other->model->index(0,0).data().toInt(),31);
     }
@@ -4052,7 +4259,7 @@ a
         query->editor->setPlainText("SELECT 'draft retained'");query->editor->document()->setModified(true);
         root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),4,3000);tree->setCurrentItem(database);QVERIFY(window.findChild<QAction*>("menuNewTable")->isEnabled());window.findChild<QAction*>("menuNewTable")->trigger();auto* table=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(table);QPointer<TablePane> draft=table;QVERIFY(table->dirty());tree->setCurrentItem(root);
         int mode=0;bool sawPrompt=false,edited=false;QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{
-            if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget())) {
                 if(box->objectName()=="connectionCloseTabsPrompt"){sawPrompt=true;QCOMPARE(tabs->count(),3);box->findChild<QPushButton*>(mode==0?"handleConnectionTabsManually":"closeConnectionTabsAndEdit")->click();}
                 else if(box->objectName()=="workspaceSaveSql")box->button(QMessageBox::Discard)->click();
                 else if(box->objectName()=="workspaceDiscardChanges")box->button(mode==1?QMessageBox::Cancel:QMessageBox::Discard)->click();
@@ -4264,7 +4471,7 @@ a
         QCOMPARE(library->objectName(),QString("queryLibrary"));QCOMPARE(library->profileId,pg.id);
         QCOMPARE(library->database,QString("owned_db"));QCOMPARE(library->sessionState()["schema"].toString(),QString("Odd Schema"));
         auto count=tabs->count();window.findChild<QAction*>("menuNewQuery")->trigger();QCOMPARE(tabs->count(),count+1);auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());pane->editor->setPlainText("SELECT owned_draft");pane->databaseContext->setEditText("other_db");QMetaObject::invokeMethod(pane->databaseContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(pane->database,QString("other_db"));QVERIFY(pane->schema.isEmpty());pane->schemaContext->setEditText("other_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(pane->schema,QString("other_schema"));
-        const auto session=pane->sessionId;pane->transactionState=TransactionState::Active;QTimer cancelPrompt;cancelPrompt.setInterval(10);connect(&cancelPrompt,&QTimer::timeout,&window,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* message=qobject_cast<QMessageBox*>(widget);message && message->isVisible()){message->reject();}});cancelPrompt.start();pane->schemaContext->setEditText("cancelled_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(pane->schema,QString("other_schema"));QCOMPARE(pane->schemaContext->currentText(),QString("other_schema"));QCOMPARE(pane->sessionId,session);pane->transactionState=TransactionState::Idle;cancelPrompt.stop();
+        const auto session=pane->sessionId;pane->transactionState=TransactionState::Active;QTimer cancelPrompt;cancelPrompt.setInterval(10);connect(&cancelPrompt,&QTimer::timeout,&window,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* message=qobject_cast<navidog::ui::MessageDialog*>(widget);message && message->isVisible()){message->reject();}});cancelPrompt.start();pane->schemaContext->setEditText("cancelled_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(pane->schema,QString("other_schema"));QCOMPARE(pane->schemaContext->currentText(),QString("other_schema"));QCOMPARE(pane->sessionId,session);pane->transactionState=TransactionState::Idle;cancelPrompt.stop();
         pane->connection->setCurrentIndex(pane->connection->findData("harbor-demo"));QVERIFY(!pane->databaseContext->isEnabled());QVERIFY(!pane->schemaContext->isEnabled());QCOMPARE(pane->editor->toPlainText(),QString("SELECT owned_draft"));pane->connection->setCurrentIndex(pane->connection->findData(pg.id));QCOMPARE(pane->database,QString("initial_db"));QVERIFY(pane->schema.isEmpty());pane->schemaContext->setEditText("persisted_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(window.findChild<QueryService*>()->sessionCount(),0);window.close();}
         MainWindow restored(dir.path());auto* pane=dynamic_cast<QueryPane*>(restored.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QCOMPARE(pane->schema,QString("persisted_schema"));QCOMPARE(pane->editor->toPlainText(),QString("SELECT owned_draft"));QCOMPARE(restored.findChild<QueryService*>()->sessionCount(),0);
     }
@@ -4613,7 +4820,7 @@ a
         QTemporaryDir directory;const auto path=directory.filePath("owned.sql");navidog::ScriptDocument empty;auto script=navidog::writeScriptDocument(empty,path,"SELECT 71;\n");
         {
             MainWindow window(directory.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);pane->setScriptDocument(script);QVERIFY(!pane->dirty());pane->editor->setPlainText("SELECT 73;\n");QVERIFY(pane->dirty());QVERIFY(pane->saveSqlFile());QCOMPARE(navidog::readScriptDocument(path).text,QString("SELECT 73;\n"));
-            pane->editor->setPlainText("SELECT 79;\n");QFile external(path);QVERIFY(external.open(QIODevice::WriteOnly|QIODevice::Truncate));external.write("SELECT 83;\n");external.close();QTimer::singleShot(20,&window,[]{auto* dialog=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());if(dialog)dialog->button(QMessageBox::Cancel)->click();});QVERIFY(!pane->saveSqlFile());QCOMPARE(navidog::readScriptDocument(path).text,QString("SELECT 83;\n"));QVERIFY(pane->dirty());window.close();
+            pane->editor->setPlainText("SELECT 79;\n");QFile external(path);QVERIFY(external.open(QIODevice::WriteOnly|QIODevice::Truncate));external.write("SELECT 83;\n");external.close();QTimer::singleShot(20,&window,[]{auto* dialog=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget());if(dialog)dialog->button(QMessageBox::Cancel)->click();});QVERIFY(!pane->saveSqlFile());QCOMPARE(navidog::readScriptDocument(path).text,QString("SELECT 83;\n"));QVERIFY(pane->dirty());window.close();
         }
         MainWindow restored(directory.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->script.path,QFileInfo(path).canonicalFilePath());QCOMPARE(pane->editor->toPlainText(),QString("SELECT 79;\n"));QVERIFY(pane->dirty());QCOMPARE(navidog::readScriptDocument(path).text,QString("SELECT 83;\n"));QCOMPARE(restored.findChild<QTreeWidget*>("connectionTree")->topLevelItem(0)->childCount(),0);
     }
@@ -5822,7 +6029,7 @@ a
         QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(root).center());QTRY_VERIFY(requested);QTRY_VERIFY(created);
         navidog::ProfileStore store(directory.filePath("navidog.sqlite"));auto profiles=store.load();auto found=std::find_if(profiles.begin(),profiles.end(),[](const auto& p){return p.name=="Owned database";});QVERIFY(found!=profiles.end());QCOMPARE(found->database,directory.filePath("created.db"));auto db=navidog::connectDatabase(*found);QVERIFY(db->tables().isEmpty());QCOMPARE(tree->topLevelItemCount(),2);
         navidog::QueryService service;navidog::ConnectionProfile p;NamespaceDialog failure(p,navidog::NamespaceKind::Database,service,&window);failure.findChild<QLineEdit*>("namespaceName")->setText("Existing");failure.findChild<QLineEdit*>("namespaceFile")->setText(found->database);failure.show();
-        QTimer dismiss;connect(&dismiss,&QTimer::timeout,&failure,[]{if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))box->accept();});dismiss.start(20);
+        QTimer dismiss;connect(&dismiss,&QTimer::timeout,&failure,[]{if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget()))box->accept();});dismiss.start(20);
         failure.accept();QTRY_VERIFY_WITH_TIMEOUT(!service.busy(),3000);QVERIFY(failure.isVisible());QCOMPARE(failure.findChild<QLineEdit*>("namespaceName")->text(),QString("Existing"));QVERIFY(failure.findChild<QLabel*>("namespaceMessage")->text().contains("已存在"));
     }
     void namespaceMenusFollowDriverAndSeparateGroups() {
@@ -6094,7 +6301,7 @@ a
                     name->setText(selectedPath);
                     QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
                 }
-            } else if (auto *question = qobject_cast<QMessageBox *>(modal)) {
+            } else if (auto *question = qobject_cast<navidog::ui::MessageDialog *>(modal)) {
                 if (confirmScript && question->button(QMessageBox::Yes)) {
                     confirmScript = false;
                     question->button(QMessageBox::Yes)->click();
@@ -6312,7 +6519,7 @@ a
         QTimer closePrompt;
         closePrompt.setInterval(10);
         connect(&closePrompt, &QTimer::timeout, &window, [&] {
-            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            if (auto *box = qobject_cast<navidog::ui::MessageDialog *>(QApplication::activeModalWidget())) {
                 prompt = box->text();
                 box->accept();
             }
@@ -6683,10 +6890,9 @@ a
         QVERIFY(next->isEnabled());
         QVERIFY(selectionIcon->isVisible());
         search->setText("Snowflake");
-        QCOMPARE(typeCount->text(), QString("显示 0 / %1 个连接类型").arg(cards.size()));
+        QCOMPARE(categories->currentRow(), 0);
         QVERIFY(!next->isEnabled());
         QVERIFY(!selectionIcon->isVisible());
-        categories->setCurrentRow(0);
         QVERIFY(dialog.findChild<QToolButton *>("choose_snowflake")->isVisible());
         QCOMPARE(typeCount->text(), QString("显示 1 / %1 个连接类型").arg(cards.size()));
         const auto longName = navidog::databaseKindName(navidog::DatabaseKind::SpannerPostgres);
@@ -6735,6 +6941,35 @@ a
         dialog.findChild<QPushButton*>("connectionBack")->click();pg->click();next->click();QCOMPARE(host->text(),QString("draft-host"));QCOMPARE(dialog.profile().password,QString("draft-only"));
         QCOMPARE(service.sessionCount(),0);dialog.reject();QVERIFY(!QFileInfo::exists(dir.filePath("navidog.sqlite")));
     }
+    void connectionPickerDoubleClickKeepsUnsupportedDatabasePageHidden() {
+        using namespace navidog;
+        QueryService service;
+        ConnectionDialog dialog(ConnectionProfile{}, false, {}, service, nullptr, true);
+        dialog.show();
+        auto* search = dialog.findChild<QLineEdit*>("connectionTypeSearch");
+        QVERIFY(search);
+        search->setText("Neo4j");
+        auto* neo4j = dialog.findChild<QToolButton*>("choose_neo4j");
+        QVERIFY(neo4j && neo4j->isVisible());
+        QTest::mouseDClick(neo4j, Qt::LeftButton, Qt::NoModifier, neo4j->rect().center());
+
+        auto* tabs = dialog.findChild<QTabWidget*>("connectionSettingsTabs");
+        auto* initialDatabase = dialog.findChild<QLineEdit*>("initialDatabase");
+        QVERIFY(tabs && tabs->isVisible() && initialDatabase);
+        QCOMPARE(dialog.profile().driver, DatabaseKind::Neo4j);
+        for (int index = 0; index < tabs->count(); ++index) {
+            QVERIFY(tabs->tabText(index) != QString("数据库"));
+            tabs->setCurrentIndex(index);
+            QVERIFY(!initialDatabase->isVisible());
+        }
+        QCOMPARE(service.sessionCount(), 0);
+        const auto preview = qEnvironmentVariable("NAVIDOG_WORKSPACE_POLISH_PREVIEW_DIR");
+        if (!preview.isEmpty()) {
+            tabs->setCurrentIndex(1);
+            QCoreApplication::processEvents();
+            QVERIFY(dialog.grab().save(QDir(preview).filePath("neo4j-advanced.png")));
+        }
+    }
     void selectedConnectionLifecyclePreservesOtherConnectionsAndTabs() {
         QTemporaryDir dir;auto path=navidog::ensureDemoDatabase(dir.path());navidog::ConnectionProfile a,b;a.id="owned-a";a.name="Owned A";a.database=path;b=a;b.id="owned-b";b.name="Owned B";
         navidog::ProfileStore store(dir.filePath("navidog.sqlite"));store.save({a,b});MainWindow window(dir.path());window.show();
@@ -6743,14 +6978,14 @@ a
         tree->setCurrentItem(itemA);QVERIFY(open->isEnabled());QVERIFY(!close->isEnabled());open->trigger();QTRY_VERIFY_WITH_TIMEOUT(itemA->data(0,Qt::UserRole+6).toBool(),3000);QTRY_COMPARE_WITH_TIMEOUT(itemA->childCount(),1,3000);
         tree->setCurrentItem(itemB);open->trigger();QTRY_VERIFY_WITH_TIMEOUT(itemB->data(0,Qt::UserRole+6).toBool(),3000);QTRY_COMPARE_WITH_TIMEOUT(itemB->childCount(),1,3000);auto* cachedB=itemB->child(0);
         tree->setCurrentItem(itemA);QVERIFY(!open->isEnabled());QVERIFY(close->isEnabled());
-        QTimer::singleShot(30,&window,[]{if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});close->trigger();
+        QTimer::singleShot(30,&window,[]{if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});close->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(!itemA->data(0,Qt::UserRole+6).toBool(),3000);QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);QCOMPARE(itemA->childCount(),0);
         QTimer::singleShot(30,&window,[]{if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){input->setTextValue("Owned A renamed");input->accept();}});
         window.findChild<QAction*>("menuRenameConnection")->trigger();QCOMPARE(itemA->text(0),QString("Owned A renamed"));QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);
         tree->setCurrentItem(itemB);QTimer::singleShot(30,&window,[]{if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){dialog->findChild<QLineEdit*>("connectionName")->setText("Owned B edited");dialog->findChild<QPushButton*>("saveConnection")->click();}});
         window.findChild<QAction*>("menuEditConnection")->trigger();QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);QCOMPARE(itemB->text(0),QString("Owned B edited"));
         tree->setCurrentItem(itemA);QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);auto* tabs=window.findChild<QTabWidget*>("queryTabs");QCOMPARE(tabs->count(),2);
-        QTimer::singleShot(30,&window,[]{if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});window.findChild<QAction*>("menuDeleteConnection")->trigger();
+        QTimer::singleShot(30,&window,[]{if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});window.findChild<QAction*>("menuDeleteConnection")->trigger();
         QCOMPARE(tabs->count(),1);QCOMPARE(store.load().size(),2);QVERIFY(QFileInfo::exists(path));QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);
         tree->setCurrentItem(cachedB);QVERIFY(!open->isEnabled());QVERIFY(!close->isEnabled());QVERIFY(!window.findChild<QAction*>("menuEditConnection")->isEnabled());
         if(!qEnvironmentVariableIsEmpty("NAVIDOG_CONNECTION_SCREENSHOT")){ConnectionDialog preview(b,true,{},*window.findChild<navidog::QueryService*>(),&window);preview.show();QApplication::processEvents();QVERIFY(preview.grab().save(qEnvironmentVariable("NAVIDOG_CONNECTION_SCREENSHOT")));}
@@ -7135,7 +7370,7 @@ a
                 } else if (auto* input = qobject_cast<QInputDialog*>(dialog)) {
                     input->setTextValue(passphrase);
                     input->accept();
-                } else if (auto* error = qobject_cast<QMessageBox*>(dialog)) {
+                } else if (auto* error = qobject_cast<navidog::ui::MessageDialog*>(dialog)) {
                     error->reject();
                 }
             });

@@ -7,7 +7,7 @@
 #include "navidog/operation_timing.hpp"
 #include <algorithm>
 #include <QDateTime>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QFileInfo>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
@@ -215,7 +215,7 @@ void QueryPane::toggleAutoCommit(bool enabled) {
     const auto active = transactionState == navidog::TransactionState::Active ||
                         transactionState == navidog::TransactionState::Failed;
     if (enabled && active) {
-        const auto answer = QMessageBox::question(
+        const auto answer = navidog::ui::MessageDialog::question(
             window(), "切换自动提交",
             "启用自动提交前是否提交当前事务？选择“否”将回滚。",
             QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel,
@@ -829,7 +829,7 @@ bool QueryPane::saveSqlFile(bool saveAs) {
         try {
             script = save(chosen);
         } catch (const navidog::ScriptConflict &) {
-            if (QMessageBox::question(this, "SQL 文件已改变",
+            if (navidog::ui::MessageDialog::question(this, "SQL 文件已改变",
                     "磁盘上的文件已被其他程序修改或删除。是否用当前编辑内容覆盖？",
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
                 return false;
@@ -840,7 +840,7 @@ bool QueryPane::saveSqlFile(bool saveAs) {
         emit documentChanged();
         return true;
     } catch (const std::exception &error) {
-        QMessageBox::warning(this, "保存 SQL 失败", QString::fromUtf8(error.what()));
+        navidog::ui::MessageDialog::warning(this, "保存 SQL 失败", QString::fromUtf8(error.what()));
         return false;
     }
 }
