@@ -1304,8 +1304,7 @@ private slots:
                 }
                 const auto deallocated = runCompiled("DEALLOCATE PREPARE LiveReport");
                 QVERIFY2(deallocated.error.isEmpty(), qPrintable(deallocated.error));
-                const auto missingHandle = db->execute("EXECUTE LiveReport USING 1", {}, token);
-                QVERIFY(!missingHandle.error.isEmpty());
+                QVERIFY_EXCEPTION_THROWN(db->execute("EXECUTE LiveReport USING 1", {}, token), std::runtime_error);
                 const auto missing = sql::compiler::compile(frontend->dialect,
                     "SELECT nonexisting_field FROM tpch.tiny.orders", language, &sqlCatalog, names);
                 QVERIFY(missing->syntaxValid);
