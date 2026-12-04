@@ -72,6 +72,7 @@ struct FToken {
   bool adjacentStringIntroducer = false;
   bool inlineTypeModifier = false;
   bool wrappedStatementStart = false;
+  std::optional<std::size_t> pgDirectiveEnd;
   bool is(std::string_view value) const {
     return opaque == 0 && !identifier && kind == TokenKind::Word && up == value;
   }
@@ -425,7 +426,7 @@ struct Declaration {
   bool package = false;
 };
 FormatResult runFormat(Dialect, std::string, const FormatStyle &, FormatOptions,
-                       unsigned);
+                       unsigned, bool postgresProceduralBody = false);
 class Layout {
   Dialect dialect;
   const std::string &source;
@@ -869,7 +870,9 @@ class Layout {
       if (tokens[j].is("LANGUAGE") && j + 1 < tokens.size())
         language = upper(tokens[j + 1].raw);
     }
-    if (language != "SQL" && language != "PLPGSQL")
+    if (language.empty() && is(previousCodeToken(i), "DO")) language = "PLPGSQL";
+    const bool plpgsql = language == "PLPGSQL" || language == "'PLPGSQL'" || language == "\"PLPGSQL\"";
+    if (!plpgsql && language != "SQL" && language != "'SQL'" && language != "\"SQL\"")
       return {};
     const auto end = token.raw.find('$', 1);
     if (end == std::string::npos)
@@ -879,7 +882,7 @@ class Layout {
         token.raw.substr(token.raw.size() - tag.size()) != tag)
       return {};
     auto body = token.raw.substr(tag.size(), token.raw.size() - 2 * tag.size());
-    auto formatted = runFormat(dialect, body, style, options, nesting + 1);
+    auto formatted = runFormat(dialect, body, style, options, nesting + 1, plpgsql);
     if (!formatted.ok())
       return {};
     auto text = tag + out.eol + formatted.sql;
@@ -963,6 +966,13 @@ public:
         newLine(state.base);
         state = {};
         statementStart = true;
+      }
+      if (t.pgDirectiveEnd) {
+        newLine(0);
+        i = *t.pgDirectiveEnd;
+        out.raw(std::string_view(source).substr(t.range.begin, tokens[i].range.end - t.range.begin));
+        newLine(0);
+        continue;
       }
       if (t.opaque == 1) {
         newLine(0);
@@ -1343,6 +1353,7 @@ public:
           routine = routineHeader = true;
           routineBase = indent;
         }
+        if (dialect == Dialect::PostgreSQL && t.is("DO")) routine = true;
         statementStart = false;
       }
       if (dialect == Dialect::Firebird && routineHeader && t.is("DECLARE") && blocks.empty() && top())
@@ -1506,7 +1517,7 @@ public:
 };
 FormatResult runFormat(Dialect dialect, std::string source,
                        const FormatStyle &style, FormatOptions options,
-                       unsigned depth) {
+                       unsigned depth, bool postgresProceduralBody) {
   FormatResult result;
   try {
     // Programmatic callers receive the same option bounds as file users.
@@ -1518,6 +1529,23 @@ FormatResult runFormat(Dialect dialect, std::string source,
       return (originalStop && originalStop()) || (formatStop && formatStop());
     };
     auto tokens = tokenize(dialect, source, options);
+    if (postgresProceduralBody) {
+      // PL/pgSQL directives are a prefix, separate from the SQL token stream
+      // that starts at the declaration or block. Preserve their comments.
+      const auto codeToken = [&](std::size_t i) {
+        while (i < tokens.size() && tokens[i].kind == TokenKind::Comment) ++i;
+        return i;
+      };
+      for (auto i = codeToken(0); i < tokens.size() && tokens[i].symbol("#");) {
+        const auto name = codeToken(i + 1);
+        const auto value = name < tokens.size() ? codeToken(name + 1) : tokens.size();
+        if (value == tokens.size() || tokens[value].kind != TokenKind::Word ||
+            !(tokens[name].is("VARIABLE_CONFLICT") || tokens[name].is("PRINT_STRICT_PARAMS") ||
+              tokens[name].is("OPTION"))) break;
+        tokens[i].pgDirectiveEnd = value;
+        i = codeToken(value + 1);
+      }
+    }
     auto language = options.language;
     language.shouldStop = [options] {
       return (options.shouldStop && options.shouldStop()) ||
@@ -1539,6 +1567,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
         std::any_of(tokens.begin(), tokens.end(), [dialect, &language](const auto &token) {
           return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
                  token.is("PACKAGE") || token.is("EVENT") || (dialect == Dialect::Firebird && token.is("BLOCK")) ||
+                 (dialect == Dialect::PostgreSQL && token.is("DO")) ||
                  (language.extension == SqlExtension::Dameng && token.is("TRIGGER"));
         });
     if (routineHeader) {

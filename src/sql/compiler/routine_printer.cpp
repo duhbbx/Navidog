@@ -319,6 +319,9 @@ class RoutineEmitter {
     }
     const bool postgresSql = ast().postgresBody != PostgresRoutineBody::PlPgSql;
     if (target != ast().dialect) {
+      if (!ast().postgresDirectives.empty())
+        fail(ast().postgresDirectives.front().origin,
+             "PL/pgSQL compilation directives require PostgreSQL binding and diagnostic semantics");
       if (postgresSql || ast().postgresSetReturning)
         fail(ast().origin, "PostgreSQL routine result sets require an explicit target mapping");
       if (ast().postgresTrigger)
@@ -1953,7 +1956,13 @@ class RoutineEmitter {
   void postgresQuotedBody(std::string_view introducer, bool sql) {
     auto previous = std::exchange(output, {});
     if (sql) children(ast().nodes.at(ast().body).children);
-    else block(ast().body, true);
+    else {
+      for (const auto &directive : ast().postgresDirectives) {
+        const auto [key, value] = pgDirectiveSpelling(directive);
+        line("#" + std::string(key) + " " + std::string(value));
+      }
+      block(ast().body, true);
+    }
     auto body = std::exchange(output, std::move(previous));
     std::string tag = "$navidog$";
     for (std::size_t suffix = 1; body.find(tag) != std::string::npos; ++suffix) {

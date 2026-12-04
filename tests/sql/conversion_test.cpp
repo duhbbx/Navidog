@@ -518,9 +518,58 @@ void portableSequences() {
           formatted.sql.find("NOCACHE") != std::string::npos, "Oracle sequence formatting lost contextual keywords");
 }
 
+void postgresRoutineCompilationDirectives() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"audit", "public", "stock", {{"amount", ValueType::Integer}}, true, true});
+  ConversionOptions options;
+  options.catalog = &catalog;
+  options.names = {"audit", "public", pg};
+  const std::string prefix = "CREATE FUNCTION pick_amount(amount integer) RETURNS integer LANGUAGE plpgsql "
+      "AS $body$\n#variable_conflict error #print_strict_params off ";
+  const auto compileAndGetBinding = [&](const std::string &sql) {
+    const auto routine = compileRoutine(pg, sql, {}, &catalog, options.names);
+    require(routine.ok(), "PL/pgSQL compilation directives failed to compile");
+    for (const auto &node : routine.model.nodes)
+      for (const auto &query : node.code.queries)
+        if (!query.tables.empty() && !query.projections.empty())
+          return query.expressions.at(query.projections.front().expression).localSymbol != 0;
+    throw std::runtime_error("PL/pgSQL SELECT INTO lost its bound projection");
+  };
+  for (const auto preferLocals : {true, false}) {
+    const auto policy = preferLocals ? "use_variable" : "use_column";
+    const auto directive = std::string("#variable_conflict ") + policy;
+    const auto sql = prefix + directive + " DECLARE picked integer; BEGIN "
+        "SELECT amount INTO picked FROM stock; RETURN picked; END; $body$;";
+    require(compileAndGetBinding(sql) == preferLocals, "the final PL/pgSQL name policy was ignored");
+    const auto conversion = good(pg, pg, sql, options);
+    require(conversion.sql.find(directive) != std::string::npos &&
+            conversion.sql.find("#print_strict_params off") != std::string::npos &&
+            conversion.modelJson.find("\"postgresDirectives\"") != std::string::npos,
+            "PL/pgSQL compilation options were dropped from the model or emitted SQL");
+    require(compileAndGetBinding(conversion.sql) == preferLocals, "the emitted SQL changed name resolution");
+    const auto formatted = formatSql(pg, sql);
+    require(formatted.ok() && formatted.syntaxSupported &&
+            formatted.sql.find("\n" + directive + "\n") != std::string::npos &&
+            compileAndGetBinding(formatted.sql) == preferLocals, "formatting changed PL/pgSQL scope");
+    const auto second = formatSql(pg, formatted.sql);
+    require(second.ok() && second.sql == formatted.sql, "formatting a directive prefix was not stable");
+    const auto outline = outlineSql(pg, sql);
+    require(!outline.roots.empty() && std::any_of(outline.roots.front().children.begin(),
+        outline.roots.front().children.end(), [&](const auto &node) {
+          return node.label == directive && sql.substr(node.range.begin, node.range.end - node.range.begin) == directive;
+        }), "PL/pgSQL outline has no directive source range");
+    bad(pg, Dialect::MySQL, sql, options);
+  }
+  const auto anonymousBlock = formatSql(pg, "DO $$ #variable_conflict use_column begin null; end $$;");
+  require(anonymousBlock.ok() && anonymousBlock.sql.find("\n#variable_conflict use_column\nBEGIN") != std::string::npos &&
+          compileRoutine(pg, anonymousBlock.sql).ok(), "anonymous PL/pgSQL block directive did not format");
+}
+
 int main() {
   try {
     firebirdRoutineEmission();
+    postgresRoutineCompilationDirectives();
     {
       constexpr auto fb = Dialect::Firebird;
       constexpr auto pg = Dialect::PostgreSQL;

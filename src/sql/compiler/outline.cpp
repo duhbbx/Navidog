@@ -582,6 +582,11 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
         out.add(header->children, withName("OUTPUT", param.name), shifted(param.origin, offset), 2);
       }
   }
+  for (const auto &directive : ast.postgresDirectives) {
+    const auto [key, value] = pgDirectiveSpelling(directive);
+    out.add(root->children, "#" + std::string(key) + " " + std::string(value),
+            shifted(directive.origin, offset), 1);
+  }
   routineNodes(out, root->children, ast, ast.body, offset, 1, true);
   return true;
 }

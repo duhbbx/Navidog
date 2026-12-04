@@ -3847,6 +3847,36 @@ class RoutineParser {
     }
     postgresQuotedBody(body);
   }
+  void postgresDirectives() {
+    while (is("#")) {
+      if (out.ast.postgresDirectives.size() >= lexed.options.limits.statements)
+        fail("PL/pgSQL compilation directive limit exceeded", DiagnosticCode::ResourceLimit);
+      const auto start = take().range.begin;
+      PgRoutineDirective directive;
+      completionKeywords({"VARIABLE_CONFLICT", "PRINT_STRICT_PARAMS", "OPTION"});
+      if (eat("VARIABLE_CONFLICT")) {
+        completionKeywords({"ERROR", "USE_VARIABLE", "USE_COLUMN"});
+        if (eat("ERROR")) directive.option = LocalNamePolicy::ErrorOnConflict;
+        else if (eat("USE_VARIABLE")) directive.option = LocalNamePolicy::PreferLocals;
+        else if (eat("USE_COLUMN")) directive.option = LocalNamePolicy::PreferColumns;
+        else fail("expected ERROR, USE_VARIABLE or USE_COLUMN after #variable_conflict");
+      } else if (eat("PRINT_STRICT_PARAMS")) {
+        completionKeywords({"ON", "OFF"});
+        if (eat("ON")) directive.option = PgPrintStrictParams{true};
+        else if (eat("OFF")) directive.option = PgPrintStrictParams{false};
+        else fail("expected ON or OFF after #print_strict_params");
+      } else if (eat("OPTION")) {
+        completionKeywords({"DUMP"});
+        need("DUMP");
+        directive.option = PgRoutineDebugDump{};
+      } else {
+        fail("expected a PL/pgSQL compilation directive after '#'");
+      }
+      directive.origin = {start, tokens[at - 1].range.end};
+      out.ast.postgresDirectives.push_back(std::move(directive));
+    }
+    completionKeywords({"#VARIABLE_CONFLICT", "#PRINT_STRICT_PARAMS", "#OPTION", "DECLARE", "BEGIN"});
+  }
   void postgresQuotedBody(const Token &body) {
     const auto bodyBegin = lexed.source.text().find('$', body.range.begin + 1) + 1;
     Compilation inner(lexed.dialect, body.value, lexed.options, "<routine body>");
@@ -3873,6 +3903,7 @@ class RoutineParser {
     if (out.ast.postgresBody == PostgresRoutineBody::SqlString) {
       out.ast.body = sqlRoutineBlock(false);
     } else {
+      postgresDirectives();
       out.ast.body = block();
       eat(";");
       if (token().kind != TokenKind::End) fail("trailing tokens in routine body");
@@ -4804,6 +4835,10 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   const bool postgresSql = out.ast.dialect == Dialect::PostgreSQL &&
                            out.ast.postgresBody != PostgresRoutineBody::PlPgSql;
+  auto postgresLocalPolicy = LocalNamePolicy::ErrorOnConflict;
+  for (const auto &directive : out.ast.postgresDirectives)
+    if (const auto *policy = std::get_if<LocalNamePolicy>(&directive.option))
+      postgresLocalPolicy = *policy;
   const bool dameng = opts.extension == SqlExtension::Dameng;
   std::vector<std::optional<bool>> damengResultSetScopes;
   if (dameng && !completionAt) {
@@ -5619,7 +5654,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         context.localPolicy = (out.ast.dialect == Dialect::Oracle || out.ast.firebirdModule)
                                   ? LocalNamePolicy::PreferColumns
                               : out.ast.dialect == Dialect::PostgreSQL
-                                  ? LocalNamePolicy::ErrorOnConflict
+                                  ? postgresLocalPolicy
                                   : LocalNamePolicy::PreferLocals;
       // Initializers use declaration-time visibility. Cursor declarations
       // also keep their own spelling policy.
@@ -6979,6 +7014,17 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << ",\"postgresBody\":";
     quoted(c.ast.postgresBody == PostgresRoutineBody::SqlAtomic ? "sqlAtomic"
         : c.ast.postgresBody == PostgresRoutineBody::SqlReturn ? "sqlReturn" : "sqlString");
+  }
+  if (!c.ast.postgresDirectives.empty()) {
+    out << ",\"postgresDirectives\":[";
+    for (std::size_t i = 0; i < c.ast.postgresDirectives.size(); ++i) {
+      if (i) out << ',';
+      const auto &directive = c.ast.postgresDirectives[i];
+      const auto [key, value] = pgDirectiveSpelling(directive);
+      out << "{\"name\":\"" << key << "\",\"value\":\"" << value
+          << "\",\"range\":[" << directive.origin.begin << ',' << directive.origin.end << "]}";
+    }
+    out << ']';
   }
   if (c.ast.postgresSetReturning) out << ",\"setReturning\":true";
   if (c.ast.postgresEventTrigger) out << ",\"eventTriggerFunction\":true";

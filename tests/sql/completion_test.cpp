@@ -62,6 +62,22 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string header = "CREATE PROCEDURE audit_change() LANGUAGE plpgsql AS $$\n";
+      expect(complete(pg, header + "#VAR|\nBEGIN NULL; END $$;"),
+             "VARIABLE_CONFLICT", CompletionKind::Keyword);
+      expect(complete(pg, header + "#variable_conflict use_c|\nBEGIN NULL; END $$;"),
+             "USE_COLUMN", CompletionKind::Keyword);
+      expect(complete(pg, "DO $$\n#print_strict_params o|\nBEGIN NULL; END $$;"),
+             "OFF", CompletionKind::Keyword);
+      expect(complete(pg, "DO $$\n#option d|\nBEGIN NULL; END $$;"),
+             "DUMP", CompletionKind::Keyword);
+      auto catalog = fixture();
+      expect(complete(pg, "DO $$\n#variable_conflict use_column\nDECLARE total_amount int; "
+                          "BEGIN SELECT amount INTO total_a| FROM orders; END $$;", &catalog),
+             "total_amount", CompletionKind::Variable);
+    }
+    {
       constexpr auto firebird = Dialect::Firebird;
       const std::string function = "CREATE FUNCTION f(customer_id INTEGER) RETURNS INTEGER AS "
           "DECLARE VARIABLE total_value INTEGER DEFAULT 0; BEGIN RETURN total_v|; END";

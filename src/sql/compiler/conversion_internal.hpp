@@ -10,6 +10,18 @@ inline constexpr std::string_view postgresRaiseLevels[]{
     "DEBUG", "LOG", "INFO", "NOTICE", "WARNING", "EXCEPTION"};
 inline constexpr std::string_view postgresRaiseOptions[]{
     "MESSAGE", "DETAIL", "HINT", "ERRCODE", "COLUMN", "CONSTRAINT", "DATATYPE", "TABLE", "SCHEMA"};
+inline std::pair<std::string_view, std::string_view> pgDirectiveSpelling(const PgRoutineDirective &directive) {
+  if (const auto *policy = std::get_if<LocalNamePolicy>(&directive.option)) {
+    switch (*policy) {
+    case LocalNamePolicy::ErrorOnConflict: return {"variable_conflict", "error"};
+    case LocalNamePolicy::PreferLocals: return {"variable_conflict", "use_variable"};
+    case LocalNamePolicy::PreferColumns: return {"variable_conflict", "use_column"};
+    }
+  }
+  if (const auto *strict = std::get_if<PgPrintStrictParams>(&directive.option))
+    return {"print_strict_params", strict->enabled ? "on" : "off"};
+  return {"option", "dump"};
+}
 struct PgDiagnosticFieldInfo {
   PgDiagnosticField id;
   const char *spelling;

@@ -425,6 +425,12 @@ struct DamengTrigger {
   std::uint32_t condition = 0; // Procedural expression node in the header.
   bool rowLevel() const { return eachRow.value_or(timing == TriggerTiming::InsteadOf); }
 };
+struct PgPrintStrictParams { bool enabled = false; };
+struct PgRoutineDebugDump {};
+struct PgRoutineDirective {
+  std::variant<LocalNamePolicy, PgPrintStrictParams, PgRoutineDebugDump> option;
+  SourceRange origin;
+};
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
   SqlExtension extension = SqlExtension::None;
@@ -432,6 +438,7 @@ struct RoutineAst {
   bool anonymousBlock = false;
   bool postgresTrigger = false, postgresEventTrigger = false;
   PostgresRoutineBody postgresBody = PostgresRoutineBody::PlPgSql;
+  std::vector<PgRoutineDirective> postgresDirectives;
   RoutineDefinitionAction action = RoutineDefinitionAction::Create;
   RoutineDataAccess dataAccess = RoutineDataAccess::Unspecified;
   bool securityDefiner = false, deterministic = false, explicitLanguageSql = false;
