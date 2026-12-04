@@ -1172,6 +1172,23 @@ int main() {
     oracleReverseWindowPosition();
     {
       constexpr auto oracle = Dialect::Oracle;
+      const auto mismatch = compileRoutine(oracle, "BEGIN FOR n NUMBER IN "
+          "(EXECUTE IMMEDIATE 'SELECT :x, :x FROM DUAL' USING 1) LOOP NULL; END LOOP; END;");
+      require(mismatch.ok() && mismatch.runtimeDiagnostics.size() == 2 &&
+                  mismatch.runtimeDiagnostics[0].code == DiagnosticCode::RoutineArgumentCount &&
+                  mismatch.runtimeDiagnostics[1].code == DiagnosticCode::InvalidQueryShape,
+              "Oracle dynamic iterator did not distinguish positional bind and output width risks from compile errors");
+      const std::string sql = "DECLARE opened SYS_REFCURSOR; BEGIN "
+          "OPEN opened FOR SELECT 3 FROM DUAL; FOR n NUMBER IN VALUES OF (opened), "
+          "(EXECUTE IMMEDIATE 'SELECT :x FROM DUAL' USING 8) WHEN n>1 LOOP NULL; END LOOP; CLOSE opened; END;";
+      const auto result = good(oracle, oracle, sql);
+      require(result.sql.find("VALUES OF (") != std::string::npos &&
+                  result.sql.find("EXECUTE IMMEDIATE 'SELECT :x FROM DUAL' USING 8") != std::string::npos,
+              "Oracle runtime cursor iteration did not preserve its source and input bind");
+      require(compileRoutine(oracle, result.sql).ok(), "emitted Oracle cursor controls did not round-trip");
+    }
+    {
+      constexpr auto oracle = Dialect::Oracle;
       const std::string sql = "<<named_block>> DECLARE CURSOR choose_id(value NUMBER) IS SELECT value AS id FROM DUAL; "
           "BEGIN FOR item IN named_block.choose_id(3) WHEN item.id > 1, "
           "(SELECT item.id + 1 AS id FROM DUAL) WHILE item.id < 5 LOOP "

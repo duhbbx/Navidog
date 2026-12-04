@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 已验证 `tests/sql/syntax` 下的 **6,314 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 已验证 `tests/sql/syntax` 下的 **6,339 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时、`EXPLAIN` 以及带条件和 `SIGNAL` 的 `MERGE`。 | 待 Db2 LUW 实库验证。后续补时态表的 `MERGE`、可更新游标、SQL PL 和原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
-| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，MariaDB 复合触发器、多事件触发和更新列过滤，SQL Server `EXEC … WITH RESULT SETS` 、`sp_executesql` 参数绑定和静态批次结果列已接入。 | 后续补 MySQL 同一查询表达式内的嵌套 WITH 和优化回放，Oracle REF CURSOR 和动态迭代源，以及 T-SQL 动态控制流结果合并和表值参数目录。 |
+| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，MariaDB 复合触发器、多事件触发和更新列过滤，SQL Server `EXEC … WITH RESULT SETS` 、`sp_executesql` 参数绑定和静态批次结果列已接入。 | 后续补 MySQL 同一查询表达式内的嵌套 WITH 和优化回放，Oracle 集合构造中的迭代源，以及 T-SQL 动态控制流结果合并和表值参数目录。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 
@@ -23,7 +23,7 @@
 | MySQL | 946 | DML、窗口函数、复合查询锁定读、双层排序与分页、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
 | PostgreSQL | 1,136 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM` |
 | PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
-| Oracle | 846 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、记录、游标、局部集合类型、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 数值范围、单表达式、集合与静态查询迭代 |
+| Oracle | 871 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、记录、游标、局部集合类型、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 数值范围、单表达式、集合、静态查询、REF CURSOR 与动态查询迭代 |
 | SQL Server | 760 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、`EXEC … WITH RESULT SETS` 、动态参数绑定与静态结果列 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | MariaDB | 457 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、复合触发器、多事件触发及更新列过滤、`DO` 与函数结果集约束 |
@@ -61,6 +61,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · Oracle 21c 扩展迭代器支持强弱 `REF CURSOR`、`(EXECUTE IMMEDIATE … USING …)` 和查询驱动的值与键值迭代。推导强游标记录，检查弱游标和动态首源的类型声明、入绑定模式和标量或记录的可写性。固定动态 SQL 字面量在本地提示占位符数量和已知输出宽度问题。新增 25 条用例。Oracle Free 23.26.1 的原文、格式化和 IR 回写匹配 7 笔输出，验证重复绑定、运行时类型转换以及游标循环结束后仍保持打开。 [Oracle 21c 迭代控制](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/plsql-control-statements.html)
 
 - 2026-12-05 · Oracle 21c 扩展迭代器支持静态 SELECT、显式带参游标、多个游标源，以及查询驱动的 `VALUES OF`、`INDICES OF`、`PAIRS OF`。绑定推导记录、显式记录及游标 `%ROWTYPE`，检查字段名、类型、宽度和可写性，补全 `WHILE`、`WHEN` 及循环体中的字段。新增 28 条用例。Oracle Free 23.26.1 的原文、格式化和 IR 回写匹配 8 笔输出，包括限定游标名、使用上一轮记录的后续查询和具有独立记录类型的迭代器。 [Oracle 21c PL/SQL 控制语句](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/plsql-control-statements.html)
 

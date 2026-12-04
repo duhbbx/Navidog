@@ -216,6 +216,7 @@ struct ProceduralSymbol {
   bool firebirdNotNull = false;
   std::optional<std::string> firebirdCollation;
   std::optional<bool> oracleIterandMutable;
+  bool oracleCursorIterand = false;
 };
 enum class ExceptionConditionKind {
   Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException,
@@ -333,9 +334,12 @@ struct ForIterationControl {
   std::uint32_t stoppingPredicate = 0, skippingPredicate = 0;
   bool reverse = false;
 };
+enum class OracleCursorIterationKind { Query, ExplicitCursor, RefCursor, DynamicQuery };
 struct OracleCursorIterationSource {
   bool firstControl = false;
-  bool explicitRecordType = false;
+  bool explicitIterandType = false;
+  OracleCursorIterationKind kind = OracleCursorIterationKind::Query;
+  bool parenthesized = false;
 };
 struct SecondaryIterand {
   ProceduralSymbolId symbol = 0;

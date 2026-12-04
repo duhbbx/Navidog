@@ -172,7 +172,7 @@ inline bool postgresFunctionAllowsBareReturn(const RoutineAst &ast) {
 inline bool routineSymbolWritable(DialectProfile profile, const ProceduralSymbol &symbol) {
   return !symbol.constant && symbol.kind != SymbolKind::ExceptionStatus &&
          !(profile.dialect == Dialect::Oracle &&
-           ((symbol.kind == SymbolKind::LoopIndex && !symbol.oracleIterandMutable.value_or(false)) ||
+           ((symbol.kind == SymbolKind::LoopIndex && !symbol.oracleCursorIterand && !symbol.oracleIterandMutable.value_or(false)) ||
             (profile.extension != SqlExtension::Dameng && symbol.kind == SymbolKind::Parameter &&
              symbol.mode == ParameterMode::In)));
 }
@@ -241,6 +241,9 @@ struct RoutineCompletionSite {
   bool queryForStart = false;
   bool oracleCursorForStart = false;
   std::optional<bool> oracleIterationControlStart; // True when an index/value pair is declared.
+  std::optional<bool> oracleIterationRefCursor; // At a cursor source, true when weak cursors are also valid.
+  bool oracleCollectionIterationCursor = false;
+  bool oracleDynamicIteratorStart = false;
   bool oracleForallBoundStart = false;
   bool oracleForallCollection = false;
   bool oracleBulkDestination = false;

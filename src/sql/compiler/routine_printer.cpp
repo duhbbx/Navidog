@@ -899,7 +899,13 @@ class RoutineEmitter {
   }
   std::string queryForSource(const ProceduralModelNode &source) {
     if (source.syntax.dynamicSqlArguments) return postgresDynamicCommand(source);
-    if (source.syntax.cursor) return cursorCall(*source.syntax.cursor);
+    if (source.syntax.oracleCursorIteration && source.syntax.oracleDynamicSql)
+      return "(" + oracleDynamicCommand(source) + ")";
+    if (source.syntax.cursor) {
+      auto call = cursorCall(*source.syntax.cursor);
+      return source.syntax.oracleCursorIteration && source.syntax.oracleCursorIteration->parenthesized
+          ? "(" + call + ")" : call;
+    }
     auto generated = generateSql(source.code, targetProfile(), names);
     if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
     const auto end = generated.sql.find_last_not_of(" \t\r\n");

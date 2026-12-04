@@ -1,0 +1,217 @@
+case oracle-strong-ref-cursor-infers-iterand-record routine-valid version=21 <<SQL
+DECLARE
+  TYPE item_t IS RECORD (id NUMBER, name_value VARCHAR2(20));
+  TYPE stream_t IS REF CURSOR RETURN item_t;
+  stream stream_t;
+BEGIN
+  OPEN stream FOR SELECT 1 AS id, 'a' AS name_value FROM DUAL;
+  FOR item IN stream WHEN item.id = 1 LOOP item.id := item.id + 2; END LOOP;
+  CLOSE stream;
+END;
+SQL
+
+case oracle-strong-ref-cursor-explicit-record-must-use-same-type routine-error InvalidQueryShape version=21 <<SQL
+DECLARE
+  TYPE item_t IS RECORD (id NUMBER);
+  TYPE other_t IS RECORD (id NUMBER);
+  TYPE stream_t IS REF CURSOR RETURN item_t;
+  stream stream_t;
+BEGIN
+  OPEN stream FOR SELECT 1 AS id FROM DUAL;
+  FOR item other_t IN stream LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-strong-ref-cursor-can-drive-indices routine-valid version=21 <<SQL
+DECLARE
+  TYPE item_t IS RECORD (id NUMBER);
+  TYPE stream_t IS REF CURSOR RETURN item_t;
+  stream stream_t;
+BEGIN
+  OPEN stream FOR SELECT 1 AS id FROM DUAL;
+  FOR ordinal IN INDICES OF stream LOOP DBMS_OUTPUT.PUT_LINE(ordinal); END LOOP;
+  CLOSE stream;
+END;
+SQL
+
+case oracle-strong-ref-cursor-pairs-infer-row-fields routine-valid version=21 <<SQL
+DECLARE
+  TYPE item_t IS RECORD (id NUMBER);
+  TYPE stream_t IS REF CURSOR RETURN item_t;
+  stream stream_t;
+BEGIN
+  OPEN stream FOR SELECT 1 AS id FROM DUAL;
+  FOR ordinal,item IN PAIRS OF stream LOOP DBMS_OUTPUT.PUT_LINE(ordinal + item.id); END LOOP;
+  CLOSE stream;
+END;
+SQL
+
+case oracle-strong-ref-cursor-iterand-field-check routine-error UnknownColumn version=21 <<SQL
+DECLARE
+  TYPE item_t IS RECORD (id NUMBER);
+  TYPE stream_t IS REF CURSOR RETURN item_t;
+  stream stream_t;
+BEGIN
+  OPEN stream FOR SELECT 1 AS id FROM DUAL;
+  FOR item IN stream LOOP DBMS_OUTPUT.PUT_LINE(item.nonexistent); END LOOP;
+END;
+SQL
+
+case oracle-strong-ref-cursor-requires-21c routine-error UnsupportedVersion version=19 <<SQL
+DECLARE
+  TYPE item_t IS RECORD (id NUMBER);
+  TYPE stream_t IS REF CURSOR RETURN item_t;
+  stream stream_t;
+BEGIN FOR item IN stream LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-weak-ref-cursor-requires-explicit-first-type routine-error InvalidQueryShape version=21 <<SQL
+DECLARE stream SYS_REFCURSOR;
+BEGIN FOR item IN stream LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-weak-ref-cursor-with-explicit-record routine-valid version=21 <<SQL
+DECLARE
+  TYPE item_t IS RECORD (id NUMBER);
+  stream SYS_REFCURSOR;
+BEGIN
+  OPEN stream FOR SELECT 7 AS id FROM DUAL;
+  FOR item item_t IN VALUES OF (stream) WHEN item.id > 1 LOOP DBMS_OUTPUT.PUT_LINE(item.id); END LOOP;
+  CLOSE stream;
+END;
+SQL
+
+case oracle-weak-ref-cursor-with-explicit-scalar routine-valid version=21 <<SQL
+DECLARE stream SYS_REFCURSOR;
+BEGIN
+  OPEN stream FOR SELECT 7 AS id FROM DUAL;
+  FOR item PLS_INTEGER IN stream LOOP
+    item := item + 2;
+    DBMS_OUTPUT.PUT_LINE(item);
+  END LOOP;
+  CLOSE stream;
+END;
+SQL
+
+case oracle-weak-ref-cursor-inherits-second-control-scalar routine-valid version=21 <<SQL
+DECLARE stream SYS_REFCURSOR;
+BEGIN
+  OPEN stream FOR SELECT 7 AS id FROM DUAL;
+  FOR item IN 1, stream LOOP DBMS_OUTPUT.PUT_LINE(item); END LOOP;
+  CLOSE stream;
+END;
+SQL
+
+case oracle-weak-ref-cursor-inherits-second-control-record routine-valid version=21 <<SQL
+DECLARE stream SYS_REFCURSOR;
+BEGIN
+  OPEN stream FOR SELECT 7 AS other_id FROM DUAL;
+  FOR item IN (SELECT 1 AS id FROM DUAL), stream
+    LOOP DBMS_OUTPUT.PUT_LINE(item.id); END LOOP;
+  CLOSE stream;
+END;
+SQL
+
+case oracle-weak-ref-cursor-qualifier routine-valid version=21 <<SQL
+<<outer_block>>
+DECLARE stream SYS_REFCURSOR;
+BEGIN
+  OPEN stream FOR SELECT 7 AS id FROM DUAL;
+  FOR item PLS_INTEGER IN outer_block.stream LOOP DBMS_OUTPUT.PUT_LINE(item); END LOOP;
+  CLOSE stream;
+END;
+SQL
+
+case oracle-weak-ref-cursor-indices-needs-known-shape routine-error UnsupportedSyntax version=21 <<SQL
+DECLARE stream SYS_REFCURSOR;
+BEGIN FOR n IN INDICES OF stream LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-dynamic-query-cursor-literal-positional-using routine-valid version=21 <<SQL
+DECLARE TYPE item_t IS RECORD (id NUMBER);
+BEGIN
+  FOR item item_t IN (EXECUTE IMMEDIATE 'SELECT :chosen AS id FROM DUAL' USING IN 8)
+     WHEN item.id > 0 LOOP DBMS_OUTPUT.PUT_LINE(item.id); END LOOP;
+END;
+SQL
+
+case oracle-dynamic-query-iterand-scalar-mutable routine-valid version=21 <<SQL
+BEGIN
+  FOR item PLS_INTEGER IN (EXECUTE IMMEDIATE 'SELECT 7 AS id FROM DUAL') LOOP
+    item := item + 1;
+    DBMS_OUTPUT.PUT_LINE(item);
+  END LOOP;
+END;
+SQL
+
+case oracle-dynamic-query-iterand-immutable-scalar routine-error InvalidQueryShape version=21 <<SQL
+BEGIN
+  FOR item IMMUTABLE PLS_INTEGER IN (EXECUTE IMMEDIATE 'SELECT 7 AS id FROM DUAL') LOOP
+    item := 8;
+  END LOOP;
+END;
+SQL
+
+case oracle-dynamic-query-first-control-requires-explicit-type routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR item IN (EXECUTE IMMEDIATE 'SELECT 7 AS id FROM DUAL') LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-dynamic-query-pairs-with-input-variable routine-valid version=21 <<SQL
+DECLARE
+  TYPE item_t IS RECORD (id NUMBER);
+  sql_text VARCHAR2(100) := 'SELECT :chosen AS id FROM DUAL';
+  wanted NUMBER := 8;
+BEGIN
+  FOR ordinal, item item_t IN PAIRS OF (EXECUTE IMMEDIATE sql_text USING wanted)
+     WHEN ordinal = 1 LOOP DBMS_OUTPUT.PUT_LINE(item.id); END LOOP;
+END;
+SQL
+
+case oracle-dynamic-query-cannot-use-out routine-error InvalidQueryShape version=21 <<SQL
+DECLARE wanted NUMBER := 8;
+BEGIN
+  FOR item NUMBER IN (EXECUTE IMMEDIATE 'SELECT :chosen AS id FROM DUAL' USING OUT wanted)
+     LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-dynamic-query-cannot-use-into routine-error ExpectedToken version=21 <<SQL
+DECLARE wanted NUMBER;
+BEGIN
+  FOR item NUMBER IN (EXECUTE IMMEDIATE 'SELECT 1 AS id FROM DUAL' INTO wanted)
+     LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-dynamic-query-cannot-use-returning routine-error ExpectedToken version=21 <<SQL
+DECLARE wanted NUMBER;
+BEGIN
+  FOR item NUMBER IN (EXECUTE IMMEDIATE 'SELECT 1 AS id FROM DUAL' RETURNING INTO wanted)
+     LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-dynamic-query-command-needs-character-expr routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR item NUMBER IN (EXECUTE IMMEDIATE 31) LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-dynamic-query-repeated-placeholder-requires-two-binds routine-valid version=21 <<SQL
+BEGIN
+  FOR item NUMBER IN (EXECUTE IMMEDIATE 'SELECT :key FROM DUAL WHERE :key = 8' USING 8)
+     LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-dynamic-scalar-iterator-multiple-columns-risk routine-valid version=21 <<SQL
+BEGIN
+  FOR item NUMBER IN (EXECUTE IMMEDIATE 'SELECT 1 AS id, 2 AS extra FROM DUAL')
+     LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-dynamic-query-nonquery-literal-risk routine-valid version=21 <<SQL
+BEGIN
+  FOR item NUMBER IN (EXECUTE IMMEDIATE 'UPDATE items SET column_a = 1')
+     LOOP NULL; END LOOP;
+END;
+SQL

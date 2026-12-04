@@ -7819,7 +7819,9 @@ class Completer {
       }
       return;
     }
-    if (routineSite.oracleCursorForStart || routineSite.postgresCursorForStart)
+    if (routineSite.oracleIterationRefCursor)
+      cursorNames(true, false, !*routineSite.oracleIterationRefCursor, !routineSite.oracleCollectionIterationCursor);
+    else if (routineSite.oracleCursorForStart || routineSite.postgresCursorForStart)
       cursorNames();
     if (routineSite.oracleIterationControlStart && !quotedPrefix && !parameterPrefix && qualifier.empty()) {
       const bool reversed = !before.empty() && wordAt(before, before.size() - 1, "REVERSE");
@@ -7831,7 +7833,7 @@ class Completer {
       }
       expect = Expect::Expression;
       if (!reversed) {
-        if (!routineSite.oracleCursorForStart) cursorNames(false);
+        if (!routineSite.oracleCursorForStart && !routineSite.oracleIterationRefCursor) cursorNames(false);
         add("REPEAT", "REPEAT", "re-evaluate an iteration expression", CompletionKind::Keyword, 150);
         add("REVERSE", "REVERSE", "reverse an iteration range or collection", CompletionKind::Keyword, 150);
       }
@@ -7857,6 +7859,8 @@ class Completer {
       expect = Expect::Expression;
       for (auto word : {"SELECT", "WITH"})
         add(word, word, "query loop source", CompletionKind::Keyword, 150);
+      if (routineSite.oracleDynamicIteratorStart)
+        add("EXECUTE IMMEDIATE", "EXECUTE IMMEDIATE ", "dynamic query loop source", CompletionKind::Keyword, 150);
       if (dialect == Dialect::PostgreSQL)
         for (auto word : {"TABLE", "VALUES", "EXECUTE"})
           add(word, word, "query loop source", CompletionKind::Keyword, 150);
@@ -9035,7 +9039,8 @@ class Completer {
       if (!qualifier.empty()) break;
     }
   }
-  void cursorNames(bool includeOracleVariables = false, bool includeImplicitFirebird = false) {
+  void cursorNames(bool includeOracleVariables = false, bool includeImplicitFirebird = false,
+                   bool requireStrongOracle = false, bool includeNamed = true) {
     const bool qualified = dialect == Dialect::Oracle && !qualifier.empty();
     std::set<std::string> shadowed;
     for (auto scope = visibleRoutineScope(); scope; scope = routine.ast.scopes[scope].parent) {
@@ -9045,10 +9050,11 @@ class Completer {
       for (auto id : routine.ast.scopes[scope].cursors) {
         stop();
         const auto &cursor = routine.ast.cursors[id];
-        if (qualified || (cursor.firebirdImplicit && !includeImplicitFirebird) ||
+        if ((cursor.firebirdImplicit && !includeImplicitFirebird) ||
             cursor.origin.end > result.replacement.begin ||
             !shadowed.insert(key(cursor.name)).second)
           continue;
+        if (!includeNamed) continue;
         const auto reserved = [&](const std::string &name) {
           static const std::set<std::string> directions = {"NEXT", "PRIOR", "FIRST", "LAST",
               "ABSOLUTE", "RELATIVE", "FORWARD", "BACKWARD", "ALL", "FROM", "IN"};
@@ -9063,7 +9069,7 @@ class Completer {
           const auto &symbol = routine.ast.symbols[id];
           if (!routineSymbolVisible(symbol, cursor) || !shadowed.insert(key(symbol.name)).second) continue;
           if (includeOracleVariables && dialect == Dialect::Oracle && oracleRefcursor(symbol) &&
-              (!routineSite.oracleRefCursorReturn || (symbol.oracleRefCursorType &&
+              ((!routineSite.oracleRefCursorReturn && !requireStrongOracle) || (symbol.oracleRefCursorType &&
                   routine.ast.oracleRefCursorTypes[symbol.oracleRefCursorType].result)))
             add(symbol.name, spelling(symbol.name, quotedPrefix), "Oracle cursor variable",
                 CompletionKind::Cursor, 144);

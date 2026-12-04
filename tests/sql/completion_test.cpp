@@ -189,6 +189,18 @@ int main() {
       expect(complete(oracle, "DECLARE CURSOR current_items IS SELECT 1 AS id FROM DUAL; "
                               "BEGIN FOR item IN (SELECT 2 AS id FROM DUAL), current_i| LOOP NULL; END LOOP; END;"),
              "CURRENT_ITEMS", CompletionKind::Cursor);
+      const std::string streams = "DECLARE TYPE item_t IS RECORD (order_id NUMBER); "
+          "TYPE stream_t IS REF CURSOR RETURN item_t; strong_stream stream_t; weak_stream SYS_REFCURSOR; BEGIN ";
+      expect(complete(oracle, streams + "FOR item IN strong_s| LOOP NULL; END LOOP; END;"),
+             "STRONG_STREAM", CompletionKind::Cursor);
+      check(!find(complete(oracle, streams + "FOR item IN weak_s| LOOP NULL; END LOOP; END;"),
+                  "WEAK_STREAM", CompletionKind::Cursor), "a first implicit Oracle iterand offered a weak cursor");
+      expect(complete(oracle, streams + "FOR item item_t IN VALUES OF weak_s| LOOP NULL; END LOOP; END;"),
+             "WEAK_STREAM", CompletionKind::Cursor);
+      expect(complete(oracle, streams + "FOR item IN strong_stream WHEN item.order_| = 1 LOOP NULL; END LOOP; END;"),
+             "ORDER_ID", CompletionKind::Column);
+      expect(complete(oracle, "BEGIN FOR item NUMBER IN (EXE|) LOOP NULL; END LOOP; END;"),
+             "EXECUTE IMMEDIATE", CompletionKind::Keyword);
     }
     {
       constexpr auto oracle = Dialect::Oracle;

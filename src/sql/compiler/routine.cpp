@@ -1749,7 +1749,7 @@ class RoutineParser {
     }
     return 0;
   }
-  ProceduralCursorId oracleNamedCursorAhead(std::size_t index) const {
+  std::vector<std::string> oracleCursorNameAt(std::size_t index) const {
     const auto identifierAt = [&](std::size_t offset) -> std::string {
       if (offset >= tokens.size()) return {};
       const auto &part = tokens[offset];
@@ -1757,12 +1757,33 @@ class RoutineParser {
       return canonicalIdentifier(lexed.dialect, part.value, part.kind == TokenKind::Identifier);
     };
     const auto first = identifierAt(index);
-    if (first.empty()) return 0;
+    if (first.empty()) return {};
     if (index + 1 < tokens.size() && structuralSpelling(tokens[index + 1]) == ".") {
       const auto second = identifierAt(index + 2);
-      return second.empty() ? 0 : oracleVisibleCursor(second, first);
+      return second.empty() ? std::vector<std::string>{} : std::vector<std::string>{first, second};
     }
-    return oracleVisibleCursor(first);
+    return {first};
+  }
+  ProceduralCursorId oracleNamedCursorAhead(std::size_t index) const {
+    const auto name = oracleCursorNameAt(index);
+    if (name.empty()) return 0;
+    return name.size() == 1 ? oracleVisibleCursor(name.front()) : oracleVisibleCursor(name.back(), name.front());
+  }
+  ProceduralSymbolId oracleIterationRefCursorAhead(std::size_t index) const {
+    const auto word = [&](std::size_t pos) { return pos < tokens.size() ? structuralSpelling(tokens[pos]) : std::string{}; };
+    const bool parens = word(index) == "(";
+    if (parens) ++index;
+    const auto name = oracleCursorNameAt(index);
+    if (name.empty()) return 0;
+    const auto symbol = name.size() == 1 ? find(name.front()) : qualifiedLocal(name.front(), name.back());
+    if (!symbol || !oracleRefcursor(out.ast.symbols.at(symbol))) return 0;
+    auto end = index + name.size() * 2 - 1;
+    if (parens && word(end++) != ")") return 0;
+    const auto tail = word(end);
+    return tail == "WHILE" || tail == "WHEN" || tail == "LOOP" || tail == "," || tail.empty() ? symbol : 0;
+  }
+  bool oracleDynamicIterationAhead() const {
+    return is("(") && is("EXECUTE", 1) && is("IMMEDIATE", 2);
   }
   bool oracleLegacyForTail(std::size_t start) {
     std::size_t parens = 0;
@@ -1807,14 +1828,17 @@ class RoutineParser {
           completionSite && completionSite->offset == tokens[look].range.begin)
         completionSite->postgresCursorForStart = true;
       if (oracle && look < tokens.size() && structuralSpelling(tokens[look]) != "(") {
-        if (completionSite && completionSite->offset == tokens[look].range.begin)
-          completionSite->oracleCursorForStart = true;
         const auto &head = tokens[look];
         if (head.kind != TokenKind::Word && head.kind != TokenKind::Identifier) return false;
         // A declared cursor wins over an ordinary expression. Preserve the
         // legacy missing-cursor diagnostic only when scalar controls are unavailable.
         const bool modern = featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleExtendedIterators)
                             == FeatureStatus::Available;
+        if (completionSite && completionSite->offset == tokens[look].range.begin) {
+          completionSite->oracleCursorForStart = true;
+          if (modern) completionSite->oracleIterationRefCursor = false;
+        }
+        if (oracleIterationRefCursorAhead(look)) return false;
         const bool declaredCursor = oracleNamedCursorAhead(look) != 0;
         const auto word = structuralSpelling(head);
         const bool extendedControl = word == "REPEAT" ||
@@ -2264,6 +2288,18 @@ class RoutineParser {
     const std::set<std::string> lowerEnd{"..", "BY", "WHILE", "WHEN", ",", "LOOP", ";"};
     const std::set<std::string> upperEnd{"BY", "WHILE", "WHEN", ",", "LOOP", ";"};
     const std::set<std::string> stepEnd{"WHILE", "WHEN", ",", "LOOP", ";"};
+    const auto cursorCompletion = [&](bool collection, bool indices) {
+      if (!completionSite || extended != FeatureStatus::Available) return;
+      const bool knownType = n.explicitIterandType || (n.secondaryIterand && n.secondaryIterand->explicitType) ||
+          !n.iterationControls.empty();
+      if (atCompletionSite() || (is("(") && token(1).range.begin == completionSite->offset) ||
+          (is(".", 1) && token(2).range.begin == completionSite->offset)) {
+        completionSite->oracleIterationRefCursor = knownType && !indices;
+        completionSite->oracleCollectionIterationCursor = collection;
+      }
+      if (knownType && !indices && is("(") && token(1).range.begin == completionSite->offset)
+        completionSite->oracleDynamicIteratorStart = true;
+    };
     const auto cursorSource = [&](ForIterationControl &control, SourceRange reverse) {
       requireExtended(token().range);
       if (control.reverse)
@@ -2272,6 +2308,16 @@ class RoutineParser {
       ProceduralAstNode query;
       query.kind = ProceduralKind::QueryForSource;
       query.scope = query.loopBodyScope = scope;
+      using Source = OracleCursorIterationKind;
+      const auto ref = oracleIterationRefCursorAhead(at);
+      const bool dynamic = oracleDynamicIterationAhead();
+      const bool parens = is("(");
+      const auto kind = dynamic ? Source::DynamicQuery : ref ? Source::RefCursor :
+          parens ? Source::Query : Source::ExplicitCursor;
+      const auto cursorType = ref ? out.ast.symbols.at(ref).oracleRefCursorType : 0;
+      const auto *cursor = cursorType ? &out.ast.oracleRefCursorTypes.at(out.ast.oracleRefCursorTypes.at(cursorType).shape) : nullptr;
+      const bool strongRef = cursor && cursor->result;
+      const bool runtimeRow = dynamic || (ref && !strongRef);
       const bool pair = control.kind == ForIterationKind::Pairs;
       const bool indices = control.kind == ForIterationKind::Indices;
       if (pair || indices) {
@@ -2280,24 +2326,48 @@ class RoutineParser {
       }
       const bool explicitType = pair ? n.secondaryIterand->explicitType : n.explicitIterandType;
       const bool first = n.iterationControls.empty();
+      if (indices && runtimeRow)
+        fail("INDICES OF requires a static row shape for this Oracle cursor source", DiagnosticCode::UnsupportedSyntax);
+      if (first && runtimeRow && !explicitType)
+        fail("the first dynamic or weak REF CURSOR control requires an explicit iterand type",
+             DiagnosticCode::InvalidQueryShape);
       if (!indices) {
         query.target = pair ? n.secondaryIterand->symbol : n.target;
         auto &record = out.ast.symbols.at(query.target);
-        if ((explicitType && !record.record) || (!first && n.iterationControls.front().kind == ForIterationKind::Range))
+        if (!runtimeRow && ((explicitType && !record.record) ||
+                            (!first && n.iterationControls.front().kind == ForIterationKind::Range)))
           failAt(record.origin, "an Oracle cursor iteration control requires a record iterand",
                  DiagnosticCode::InvalidQueryShape);
-        record.kind = SymbolKind::LoopRecord;
-        record.record = true;
-        if (!explicitType) record.type.name = {"RECORD"};
+        if (strongRef && explicitType && cursor->resultRecord && record.oracleRecordType &&
+            cursor->resultRecord != record.oracleRecordType)
+          failAt(record.origin, "a strong REF CURSOR iterand must use the cursor's declared record type",
+                 DiagnosticCode::InvalidQueryShape);
+        record.oracleCursorIterand = true;
+        if (!runtimeRow || record.record) {
+          record.kind = SymbolKind::LoopRecord;
+          record.record = true;
+          if (!explicitType) record.type.name = {"RECORD"};
+        }
       }
-      query.oracleCursorIteration = OracleCursorIterationSource{first, explicitType};
-      if (eat("(")) {
+      query.oracleCursorIteration = OracleCursorIterationSource{first, explicitType, kind, parens};
+      if (dynamic) {
+        need("(");
+        query.origin.begin = token().range.begin;
+        need("EXECUTE");
+        need("IMMEDIATE");
+        oracleDynamicCommand(query, true);
+        query.origin.end = tokens[at - 1].range.end;
+        need(")");
+      } else if (kind == Source::Query) {
+        need("(");
         query.origin = query.expression = expressionUntil({")"});
         need(")");
       } else {
+        if (parens) need("(");
         query.origin.begin = token().range.begin;
         oracleCursorCall(query);
         query.origin.end = tokens[at - 1].range.end;
+        if (parens) need(")");
       }
       control.first = node(std::move(query));
       completionKeywords({"WHILE", "WHEN", "LOOP"});
@@ -2319,14 +2389,19 @@ class RoutineParser {
           failAt(out.ast.symbols.at(n.target).origin, "a collection index iterand cannot be MUTABLE",
                  DiagnosticCode::InvalidQueryShape);
         control.kind = *collection;
-        if (oracleStaticIterationQueryAhead()) cursorSource(control, reverse);
+        if (!control.reverse) cursorCompletion(true, control.kind == ForIterationKind::Indices);
+        if (oracleStaticIterationQueryAhead() || oracleDynamicIterationAhead() || oracleIterationRefCursorAhead(at))
+          cursorSource(control, reverse);
         else control.first = expressionNode(ProceduralKind::IterationCollection, stepEnd, {"WHILE", "WHEN", "LOOP"});
-      } else if (oracle && (oracleStaticIterationQueryAhead() || oracleNamedCursorAhead(at))) {
+      } else if (oracle && (oracleStaticIterationQueryAhead() || oracleDynamicIterationAhead() ||
+                            oracleIterationRefCursorAhead(at) || oracleNamedCursorAhead(at))) {
+        if (!control.reverse) cursorCompletion(false, false);
         if (n.secondaryIterand)
           fail("two iterands require PAIRS OF for every iteration control", DiagnosticCode::InvalidQueryShape);
         control.kind = ForIterationKind::Cursor;
         cursorSource(control, reverse);
       } else {
+        if (oracle && !control.reverse) cursorCompletion(false, false);
         if (n.secondaryIterand)
           fail("two iterands require PAIRS OF for every iteration control", DiagnosticCode::InvalidQueryShape);
         const auto repeated = token().range;
@@ -2380,7 +2455,7 @@ class RoutineParser {
       });
       const auto setRecordMutability = [&](ProceduralSymbolId id) {
         auto &symbol = out.ast.symbols.at(id);
-        if (symbol.kind == SymbolKind::LoopRecord)
+        if (symbol.oracleCursorIterand)
           symbol.constant = !symbol.oracleIterandMutable.value_or(allCursor);
       };
       setRecordMutability(n.target);
@@ -2749,8 +2824,9 @@ class RoutineParser {
     }
     if (use.variable) {
       const auto &symbol = out.ast.symbols.at(use.variable);
-      if (!oracleRefcursor(symbol) || n.kind == ProceduralKind::QueryForSource)
-        failAt(use.origin, n.kind == ProceduralKind::QueryForSource
+      const bool legacyFor = n.kind == ProceduralKind::QueryForSource && !n.oracleCursorIteration;
+      if (!oracleRefcursor(symbol) || legacyFor)
+        failAt(use.origin, legacyFor
             ? "cursor FOR requires an explicit Oracle cursor"
             : "expected an Oracle REF CURSOR variable", DiagnosticCode::InvalidQueryShape);
       return;
@@ -4286,7 +4362,9 @@ class RoutineParser {
         }
         if (openCursor && bind.mode != ParameterMode::In)
           failAt({bind.origin.begin, tokens[at - 1].range.end},
-                 "OPEN FOR SELECT requires input-only bind variables", DiagnosticCode::InvalidQueryShape);
+                 n.oracleCursorIteration ? "a dynamic Oracle iterator requires input-only bind variables" :
+                                           "OPEN FOR SELECT requires input-only bind variables",
+                 DiagnosticCode::InvalidQueryShape);
         if (bind.mode == ParameterMode::In) {
           const auto argument = at;
           ProceduralAstNode value;
@@ -6543,7 +6621,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   const auto bindOracleCursorIterand = [&](const ProceduralAstNode &node,
                                             const std::shared_ptr<const TableDefinition> &output) {
     if (!output || !node.target) return true;
-    const bool explicitType = node.oracleCursorIteration->explicitRecordType;
+    const bool explicitType = node.oracleCursorIteration->explicitIterandType;
     const auto target = proceduralRecordType(out, node.loopBodyScope, node.target);
     if (target && !completionAt) {
       if (target->arityKnown && output->arityKnown && target->columns.size() != output->columns.size())
@@ -6574,6 +6652,10 @@ void lower(RoutineCompilation &out, const std::string &source,
       out.queryLoopRecords.emplace(node.loopBodyScope, std::make_pair(node.target, output));
     }
     return true;
+  };
+  const auto dynamicIteratorDiagnostic = [&](DiagnosticCode code, SourceRange span, std::string message) {
+    if (!completionAt && out.runtimeDiagnostics.size() < opts.limits.diagnostics)
+      out.runtimeDiagnostics.push_back({code, span, std::move(message)});
   };
   struct StableScope {
     std::size_t declarationsEnd = 0;
@@ -6781,7 +6863,17 @@ void lower(RoutineCompilation &out, const std::string &source,
             checkTarget(*destination);
       }
     }
-    if (queryLoopSource && node.cursor && node.target) {
+    if (queryLoopSource && node.cursor && node.oracleCursorIteration && node.cursor->variable) {
+      const auto type = out.ast.symbols.at(node.cursor->variable).oracleRefCursorType;
+      if (type) {
+        auto output = initialRefShape(type);
+        if (const auto cursor = oracleRefShape(type).resultCursor) {
+          const auto found = cursorOutputs.find(cursor);
+          if (found != cursorOutputs.end()) output = found->second;
+        }
+        if (!bindOracleCursorIterand(node, output)) return;
+      }
+    } else if (queryLoopSource && node.cursor && node.target) {
       const auto found = cursorOutputs.find(node.cursor->cursor);
       const auto &body = out.ast.scopes.at(node.loopBodyScope).origin;
       const auto &writes = recordWrites.at(node.target);
@@ -6795,7 +6887,8 @@ void lower(RoutineCompilation &out, const std::string &source,
     }
     if (node.expression.end > node.expression.begin) {
       const bool returnQuery = node.kind == ProceduralKind::ReturnQuery && !node.dynamicSqlArguments;
-      const bool dynamicLoop = queryLoopSource && (node.dynamicSqlArguments || node.firebirdDynamicSql);
+      const bool oracleDynamicLoop = queryLoopSource && node.oracleCursorIteration && node.oracleDynamicSql;
+      const bool dynamicLoop = queryLoopSource && (node.dynamicSqlArguments || node.firebirdDynamicSql || oracleDynamicLoop);
       const bool scalar = node.kind != ProceduralKind::Sql && node.kind != ProceduralKind::SqlServerTableDeclaration &&
                           !cursorQuery && !cursorOpenQuery && !returnQuery &&
                           (!queryLoopSource || dynamicLoop);
@@ -7423,7 +7516,42 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       if (queryLoopSource) {
         auto output = c->queryOutput;
-        if (dynamicLoop && node.target && c->model.roots.size() == 1) {
+        if (oracleDynamicLoop && c->model.roots.size() == 1) {
+          const auto &command = c->model.front();
+          if (command.projections.size() == 1) {
+            const auto &value = command.expressions.at(command.projections.front().expression);
+            if (value.type != ValueType::String && value.type != ValueType::Unknown && value.type != ValueType::Null)
+              report({DiagnosticCode::InvalidQueryShape, node.expression, "dynamic Oracle iterator requires a character SQL value"});
+            if (value.kind == ExprKind::String && !completionAt) {
+              auto payload = names;
+              payload.environment = SemanticEnvironment::Sql;
+              payload.clearLocalSymbols();
+              auto payloadOptions = opts;
+              payloadOptions.describeQueryOutput = true;
+              const auto analysis = compile(Dialect::Oracle, value.value, payloadOptions, catalog, std::move(payload));
+              if (analysis->ok() && analysis->model.roots.size() == 1 &&
+                  analysis->model.front().kind == StatementKind::Select && analysis->queryOutput) {
+                const auto placeholders = static_cast<std::size_t>(std::count_if(analysis->tokens.begin(), analysis->tokens.end(),
+                    [](const auto &token) { return token.kind == TokenKind::Parameter; }));
+                if (placeholders != node.oracleDynamicSql->binds.size())
+                  dynamicIteratorDiagnostic(DiagnosticCode::RoutineArgumentCount, node.expression,
+                      "dynamic iterator USING count differs from positional SQL placeholders");
+                const auto &iterand = out.ast.symbols.at(node.target);
+                const auto shape = iterand.record ? proceduralRecordType(out, node.scope, node.target) : nullptr;
+                if (analysis->queryOutput->arityKnown &&
+                    ((!iterand.record && analysis->queryOutput->columns.size() != 1) ||
+                     (shape && shape->arityKnown && analysis->queryOutput->columns.size() != shape->columns.size())))
+                  dynamicIteratorDiagnostic(DiagnosticCode::InvalidQueryShape, node.expression,
+                      "dynamic query output width differs from the iterator target width");
+              } else if (analysis->syntaxValid && analysis->model.roots.size() == 1 &&
+                         analysis->model.front().kind != StatementKind::Select) {
+                dynamicIteratorDiagnostic(DiagnosticCode::InvalidQueryShape, node.expression,
+                    "dynamic iterator SQL must return a row set");
+              }
+            }
+          }
+          output.reset();
+        } else if (dynamicLoop && node.target && c->model.roots.size() == 1) {
           const auto &command = c->model.at(c->model.roots.front() - 1);
           if (command.projections.size() == 1) {
             const auto &value = command.expressions.at(command.projections.front().expression);
@@ -9044,7 +9172,14 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
           if (control.step) out << ",\"step\":" << control.step;
         } else {
           out << "{\"value\":" << control.first;
-          if (c.ast.nodes.at(control.first).oracleCursorIteration) out << ",\"cursorSource\":true";
+          if (const auto &source = c.ast.nodes.at(control.first).oracleCursorIteration) {
+            using Kind = OracleCursorIterationKind;
+            const char *name = source->kind == Kind::Query ? "query" :
+                source->kind == Kind::ExplicitCursor ? "cursor" :
+                source->kind == Kind::RefCursor ? "refCursor" : "dynamicQuery";
+            out << ",\"cursorSource\":";
+            quoted(name);
+          }
           if (control.kind == ForIterationKind::RepeatExpression) out << ",\"repeat\":true";
           if (const auto clause = forCollectionClause(control.kind); !clause.empty()) {
             out << ",\"collection\":";
