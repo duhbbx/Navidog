@@ -7770,6 +7770,18 @@ class Completer {
       const std::string parameters = reduce ? "lambda acc, x: " : "lambda x: ";
       add("LAMBDA", parameters, "DuckDB list callback", CompletionKind::Snippet, 180, 7, reduce ? 3 : 1);
     }
+    if (nameSite.oracleIteratorRecord && !qualifier.empty() && !parameterPrefix) {
+      expect = Expect::FixedKeywords;
+      const auto &columns = nameSite.oracleIteratorRecord->columns;
+      const auto count = std::min(columns.size(), options.maxCatalogEntries);
+      result.truncated |= count < columns.size();
+      for (std::size_t i = 0; i < count; ++i) {
+        stop();
+        const auto &column = columns[i];
+        add(column.name, spelling(column.name, quotedPrefix), "PL/SQL iterator record field", CompletionKind::Column, 185);
+      }
+      return;
+    }
     if (!nameSite.oracleIteratorLocals.empty() && qualifier.empty() && !parameterPrefix) {
       punctuationCompletion = true;
       for (const auto &name : nameSite.oracleIteratorLocals)

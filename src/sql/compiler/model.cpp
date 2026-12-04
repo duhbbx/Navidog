@@ -1302,6 +1302,7 @@ public:
           if (const auto *local = localBinding(spelling)) {
             out.localSymbol = local->symbol;
             out.type = local->type;
+            out.oracleCollectionValue = local->oracleCollection;
           }
         if (!out.localSymbol && spelling.size() > 1 && c.dialect == Dialect::Oracle) {
           for (std::size_t base = std::min<std::size_t>(2, spelling.size() - 1); base > 0; --base) {
@@ -1316,6 +1317,7 @@ public:
               out.localRecordMember = true;
               out.localRecordMembers = static_cast<std::uint8_t>(spelling.size() - base);
               out.type = field.column ? field.column->type : ValueType::Unknown;
+              if (field.column) out.oracleCollectionValue = field.column->oracleCollection;
             }
             break;
           }
@@ -1372,7 +1374,7 @@ public:
         else
           out.sqlServerScalar = resolveSqlServerScalar(out.value, out.origin);
       }
-      if (c.dialect == Dialect::Oracle && out.kind == ExprKind::Name && !out.localSymbol &&
+      if (c.dialect == Dialect::Oracle && out.kind == ExprKind::Name && !out.localSymbol && !out.oracleIteratorSymbol &&
           c.names.environment != SemanticEnvironment::Sql &&
           std::any_of(c.names.routines.begin(), c.names.routines.end(), [&](const auto &candidate) {
             return !candidate.procedure && !candidate.oracleRecordType &&
@@ -6129,12 +6131,13 @@ private:
     call.oracleCollectionSubscript = true;
     call.routineType = std::shared_ptr<const SqlType>(collection, &collection->element);
     call.oracleSubscriptReceiver = std::move(collection);
+    call.oracleCollectionValue = call.oracleSubscriptReceiver->elementCollection;
     call.type = valueCategory(*call.routineType);
     return true;
   }
   void bindOracleCollectionAccess(ModelSelect &query, ModelExpression &value) {
     const auto &receiver = query.expressions.at(value.operands.front());
-    if (!receiver.localSymbol) {
+    if (!receiver.localSymbol && !receiver.oracleCollectionValue && !receiver.oracleSubscriptReceiver) {
       c.report(DiagnosticCode::UnsupportedSyntax, value.origin,
                "PL/SQL collection access requires a bound local collection");
       return;
@@ -6144,8 +6147,7 @@ private:
     if (receiver.kind == ExprKind::OracleRecordField)
       receiverField = findProceduralRecordField(receiver.localRecord, receiver.name.begin(), receiver.name.end());
     if (value.kind == ExprKind::OracleNestedCollectionElement) {
-      auto collection = receiver.oracleSubscriptReceiver ? receiver.oracleSubscriptReceiver->elementCollection
-          : receiverField.column ? receiverField.column->oracleCollection : nullptr;
+      auto collection = receiver.oracleCollectionValue;
       if (!collection) {
         c.report(DiagnosticCode::InvalidQueryShape, value.origin, "the indexed PL/SQL value is not a collection");
         return;
@@ -6153,6 +6155,7 @@ private:
       value.oracleCollectionSubscript = true;
       value.routineType = std::shared_ptr<const SqlType>(collection, &collection->element);
       value.oracleSubscriptReceiver = std::move(collection);
+      value.oracleCollectionValue = value.oracleSubscriptReceiver->elementCollection;
     } else {
       value.localRecord = receiver.oracleSubscriptReceiver ? receiver.oracleSubscriptReceiver->elementRecord
                                                             : receiverField.nested;
@@ -6167,7 +6170,10 @@ private:
         c.report(DiagnosticCode::UnknownColumn, value.origin, "field not found in PL/SQL record: " + value.name.front());
         return;
       }
-      if (field.column) value.routineType = field.column->sqlType;
+      if (field.column) {
+        value.routineType = field.column->sqlType;
+        value.oracleCollectionValue = field.column->oracleCollection;
+      }
     }
     if (value.routineType) value.type = valueCategory(*value.routineType);
   }
@@ -7962,13 +7968,16 @@ private:
     // qualifier can instead refer to a SQL table or RETURNING row version.
     const bool firebirdImplicitRecord = m.context.firebirdPsql && e.localRecordMember &&
         m.context.environment == SemanticEnvironment::Sql && e.kind == ExprKind::Name;
-    if (e.duckDbLambdaSymbol || e.oracleIteratorSymbol || e.name.empty() || (e.localSymbol && !firebirdImplicitRecord &&
+    const auto iterand = e.oracleIteratorSymbol;
+    if (e.duckDbLambdaSymbol || e.name.empty() ||
+        (iterand && outer.empty() && m.context.localPolicy == LocalNamePolicy::PreferLocals) ||
+        (e.localSymbol && !firebirdImplicitRecord &&
         m.context.localPolicy == LocalNamePolicy::PreferLocals))
       return;
     auto local = e.localSymbol;
     const auto bindSequence = [&] {
       if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None ||
-          e.kind != ExprKind::Name || local || e.localRecord || e.name.size() < 2 || e.name.size() > 3 ||
+          e.kind != ExprKind::Name || local || iterand || e.localRecord || e.name.size() < 2 || e.name.size() > 3 ||
           !isOracleSequenceMember(e.name.back())) return false;
       if (returningColumn) {
         c.report(DiagnosticCode::InvalidQueryShape, e.origin, "Oracle RETURNING row versions cannot qualify a sequence");
@@ -8087,6 +8096,8 @@ private:
         return;
       }
       if (found.bindings.size() == 1) {
+        e.oracleIteratorSymbol = 0;
+        e.oracleCollectionValue.reset();
         if (!qualified && it->shape)
           for (const auto &col : it->shape->columns)
             if (columnEquals(col.name, e.name.back()) &&
@@ -8102,7 +8113,7 @@ private:
         return;
       }
       if (qualified) {
-        if (local)
+        if (local || iterand)
           return;
         if (bindSequence()) return;
         c.report(DiagnosticCode::UnknownColumn, e.origin,
@@ -8111,7 +8122,7 @@ private:
       }
       if (e.name.size() == 1 && bindRow()) return;
     }
-    if (local)
+    if (local || iterand)
       return;
     if (bindSequence()) return;
     if (e.localRecord && e.localRecord->complete) {
@@ -8321,6 +8332,7 @@ private:
         if(!matched) {
           call->routineKind=kind;call->routineVolatility=routine.volatility;
           call->routineSchema=routine.schema;call->routineType=sqlType;
+          call->oracleCollectionValue=routine.oracleResultCollection;
         } else {
           if(!call->routineType || !sqlType || *call->routineType!=*sqlType)call->routineType.reset();
           if(call->routineKind!=kind)call->routineKind=RoutineKind::Unknown;
@@ -8328,6 +8340,7 @@ private:
             call->routineVolatility=FunctionVolatility::Unknown;
           else if(static_cast<int>(routine.volatility)>static_cast<int>(call->routineVolatility))call->routineVolatility=routine.volatility;
           if(call->routineSchema!=routine.schema)call->routineSchema.clear();
+          if(call->oracleCollectionValue!=routine.oracleResultCollection)call->oracleCollectionValue.reset();
         }
         call->routineResolved=true;
       }
@@ -8374,6 +8387,16 @@ private:
                                   : "no local subprogram overload accepts this invocation");
         return ValueType::Unknown;
       }
+      if (call && !procedure && names.environment != SemanticEnvironment::Sql && c.options.extension == SqlExtension::None)
+        if (auto systemCollection = oracleSystemCollection(name)) {
+          call->oracleCollectionValue = std::move(systemCollection);
+          call->routineKind = RoutineKind::Scalar;
+          call->routineResolved = true;
+          SqlType type;
+          type.opaqueName = name;
+          call->routineType = std::make_shared<const SqlType>(std::move(type));
+          return ValueType::Unknown;
+        }
     }
     for (const auto &routine : names.routines) {
       if (routine.proceduralScope || name.empty() || name.size() > 3 ||
@@ -8979,7 +9002,7 @@ private:
         // The SQL compiler delegates the subscript expression to PL/SQL.
         // Even an identically named SQL column cannot stand in for a local.
         e.oracleProceduralIndex = true;
-        if (!e.localSymbol && (e.name.size() == 1 || (e.localRecord && e.localRecord->complete)))
+        if (!e.localSymbol && !e.oracleIteratorSymbol && (e.name.size() == 1 || (e.localRecord && e.localRecord->complete)))
           c.report(DiagnosticCode::UnknownColumn, e.origin,
                    "undeclared PL/SQL subscript identifier: " + e.name.back());
       } else if (!quotedFilename && !collectionMember && !bindSqliteBooleanName(m, e, visible, outer, shape) &&

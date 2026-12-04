@@ -4950,6 +4950,18 @@ int main() {
             "Oracle associative iterand leaked into its sibling choice");
       check(!find(completeOracle(iterator + "=> id", 19), "IDX", CompletionKind::Variable),
             "Oracle 19c exposed a 21c associative iterand");
+      const std::string iteratedRecords = "DECLARE TYPE rec_t IS RECORD (code NUMBER, title VARCHAR2(20)); "
+          "TYPE recs_t IS TABLE OF rec_t INDEX BY PLS_INTEGER; recs recs_t; "
+          "TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; ids ids_t; BEGIN ids := ids_t(";
+      expect(completeOracle(iteratedRecords + "FOR rowdata IN VAL", 21), "VALUES OF", CompletionKind::Keyword);
+      expect(completeOracle(iteratedRecords + "FOR rowdata IN REP", 21), "REPEAT", CompletionKind::Keyword);
+      expect(completeOracle(iteratedRecords + "FOR idx, rowdata IN PAI", 21), "PAIRS OF", CompletionKind::Keyword);
+      expect(completeOracle(iteratedRecords + "FOR idx, rowdata IN PAIRS OF recs WHEN id", 21),
+             "IDX", CompletionKind::Variable);
+      expect(completeOracle(iteratedRecords + "FOR idx, rowdata IN PAIRS OF recs INDEX idx => rowdata.co", 21),
+             "CODE", CompletionKind::Column);
+      expect(completeOracle(iteratedRecords + "FOR rowdata IN VALUES OF recs WHEN rowdata.ti", 21),
+             "TITLE", CompletionKind::Column);
       const std::string bulk = "DECLARE TYPE keys_type IS TABLE OF PLS_INTEGER; selected_keys keys_type; "
                                "row_ids SYS.ODCINUMBERLIST; selected_count NUMBER; BEGIN ";
       expect(completeOracle(bulk + "FORA", 19), "FORALL", CompletionKind::Keyword);

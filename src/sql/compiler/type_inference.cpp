@@ -5,6 +5,7 @@
 #include "firebird_numeric.hpp"
 #include "local_scope.hpp"
 #include "mariadb_sequences.hpp"
+#include "oracle_collection.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "sql_literal.hpp"
@@ -551,7 +552,8 @@ class Inference {
   struct OracleIteratorTypeSource {
     QueryId query = 0;
     ExprId expression = 0;
-    SqlType fixed;
+    bool index = false;
+    std::optional<SqlType> declared;
   };
   std::unordered_map<std::uint32_t, OracleIteratorTypeSource> oracleIteratorTypes;
   std::map<std::pair<QueryId, std::size_t>, SqlType> valuesTypes;
@@ -1722,7 +1724,31 @@ class Inference {
     else if (e.oracleIteratorSymbol) {
       if (const auto entry = oracleIteratorTypes.find(e.oracleIteratorSymbol); entry != oracleIteratorTypes.end()) {
         const auto &source = entry->second;
-        type = source.expression ? expression(source.query, source.expression, depth + 1) : source.fixed;
+        std::shared_ptr<const TableDefinition> record;
+        if (source.expression) {
+          expression(source.query, source.expression, depth + 1);
+          const auto &iterationSource = c.model.queries.at(source.query - 1).expressions.at(source.expression);
+          if (const auto &collection = iterationSource.oracleCollectionValue) {
+            type = source.index ? collection->index : collection->element;
+            if (!source.index) {
+              record = collection->elementRecord;
+              e.oracleCollectionValue = collection->elementCollection;
+            }
+          }
+        } else {
+          type = oracleCollectionIntegerIndex();
+        }
+        if (source.declared) type = *source.declared;
+        if (e.name.size() > 1) {
+          const auto field = findProceduralRecordField(record, std::next(e.name.begin()), e.name.end());
+          e.oracleCollectionValue = field.column ? field.column->oracleCollection : nullptr;
+          if (field.missing)
+            c.report(DiagnosticCode::UnknownColumn, e.origin,
+                     "field not found in Oracle iterator record: " + e.name.back());
+          else if (!record && type.family != TypeFamily::Unknown)
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin, "the Oracle iterand does not have record fields");
+          type = field.column && field.column->sqlType ? *field.column->sqlType : SqlType{};
+        }
       }
     }
     else if (e.duckDbLambdaSymbol) {
@@ -3709,18 +3735,18 @@ public:
           if (!choice.oracleAssociativeIteration) continue;
           const auto &iteration = *choice.oracleAssociativeIteration;
           const auto &first = iteration.controls.front();
-          OracleIteratorTypeSource source;
-          source.query = q.id;
-          if (iteration.declaredType) {
-            source.fixed = resolveDeclaredType(*iteration.declaredType, Dialect::Oracle).type;
-          } else if (first.upper) {
-            source.fixed.family = TypeFamily::Integer;
-            source.fixed.bits = 32;
-            source.fixed.nullability = Nullability::NotNull;
-          } else {
-            source.expression = choice.operands.at(first.first);
-          }
-          oracleIteratorTypes.emplace(iteration.symbol, std::move(source));
+          const auto add = [&](const auto &binding, bool index) {
+            OracleIteratorTypeSource source;
+            source.query = q.id;
+            source.index = index;
+            if (first.source != OracleIteratorSource::Scalar)
+              source.expression = choice.operands.at(first.first);
+            if (binding.declaredType)
+              source.declared = resolveDeclaredType(*binding.declaredType, Dialect::Oracle).type;
+            oracleIteratorTypes.emplace(binding.symbol, std::move(source));
+          };
+          add(iteration.iterand, first.source == OracleIteratorSource::Indices || first.source == OracleIteratorSource::Pairs);
+          if (iteration.valueIterand) add(*iteration.valueIterand, false);
         }
       if (c.options.extension == SqlExtension::DuckDb)
         for (const auto &call : q.expressions) {

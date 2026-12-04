@@ -925,8 +925,8 @@ class Printer {
         break;
       case ExprKind::OracleRecordField:
       case ExprKind::OracleNestedCollectionElement:
-        if (!oracle() || program.sourceDialect != dialect || targetExtension != SqlExtension::None ||
-            !e.localSymbol)
+        if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+            targetExtension != SqlExtension::None || (!e.localSymbol && !e.oracleSubscriptReceiver && !e.localRecord))
           fail("collection and record access requires native Oracle PL/SQL");
         if (e.kind == ExprKind::OracleRecordField) {
           if (e.name.size() != 1 || e.operands.size() != 1) fail("invalid PL/SQL record field");
@@ -1221,12 +1221,19 @@ class Printer {
         if (!e.oracleAssociativeIteration || e.operands.empty() || e.oracleAssociativeIteration->controls.empty())
           fail("invalid Oracle associative-array iterator", DiagnosticCode::InvalidQueryShape);
         const auto &iteration = *e.oracleAssociativeIteration;
+        const auto iterand = [&](const auto &binding) {
+          identifier(binding.name);
+          if (binding.writable) put(*binding.writable ? " MUTABLE" : " IMMUTABLE");
+          if (binding.declaredType) {
+            put(" ");
+            type(*binding.declaredType);
+          }
+        };
         put("FOR ");
-        identifier(iteration.name);
-        if (iteration.mutableIterand) put(*iteration.mutableIterand ? " MUTABLE" : " IMMUTABLE");
-        if (iteration.declaredType) {
-          put(" ");
-          type(*iteration.declaredType);
+        iterand(iteration.iterand);
+        if (iteration.valueIterand) {
+          put(", ");
+          iterand(*iteration.valueIterand);
         }
         put(" IN ");
         child(e.operands.back());
@@ -1256,6 +1263,12 @@ class Printer {
             text(" .. ");
           }
           child(e.operands.at(control.first));
+          switch (control.source) {
+          case OracleIteratorSource::Scalar: break;
+          case OracleIteratorSource::Values: text("VALUES OF "); break;
+          case OracleIteratorSource::Indices: text("INDICES OF "); break;
+          case OracleIteratorSource::Pairs: text("PAIRS OF "); break;
+          }
           if (control.repeat) text("REPEAT ");
           if (control.reverse) text("REVERSE ");
           if (i > 1) text(", ");

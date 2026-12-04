@@ -1,0 +1,121 @@
+case associative-values-use-element-type routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ a scores_t := scores_t(2=>7, 8=>2, 10=>5); n scores_t;
+BEGIN n := scores_t(FOR v IN VALUES OF a => v*2); END;
+SQL
+
+case associative-reverse-indices-bind-subscript routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ a scores_t := scores_t(2=>7, 8=>2, 10=>5); n scores_t;
+BEGIN n := scores_t(FOR k IN REVERSE INDICES OF a SEQUENCE => a(k)); END;
+SQL
+
+case associative-pairs-bind-both-iterands routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ a scores_t := scores_t(2=>7, 8=>2, 10=>5); n scores_t;
+BEGIN n := scores_t(FOR k, v IN REVERSE PAIRS OF a WHEN k > 2 INDEX k+1 => v*10); END;
+SQL
+
+case associative-pairs-allow-explicit-types-and-mutable-values routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY VARCHAR2(20);
+ a scores_t := scores_t('b'=>13, 'd'=>21); n scores_t;
+BEGIN n := scores_t(FOR k VARCHAR2(20), v MUTABLE NUMBER IN PAIRS OF a INDEX k||'x' => v+1); END;
+SQL
+
+case associative-pair-controls-can-chain routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ a scores_t := scores_t(1=>3); b scores_t := scores_t(2=>7); n scores_t;
+BEGIN n := scores_t(FOR k, v IN PAIRS OF a, REVERSE PAIRS OF b SEQUENCE => v+k); END;
+SQL
+
+case associative-selects-from-local-collection-constructor routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR v IN VALUES OF scores_t(6=>3, 9=>4) SEQUENCE => v); END;
+SQL
+
+case associative-nested-table-and-varray-sources routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ TYPE source_t IS TABLE OF NUMBER; initial source_t := source_t(2,3,4); n scores_t;
+BEGIN n := scores_t(FOR v IN REVERSE VALUES OF initial, VALUES OF SYS.ODCINUMBERLIST(8) SEQUENCE => v); END;
+SQL
+
+case associative-pairs-with-record-elements routine-valid version=21 <<SQL
+DECLARE
+  TYPE row_t IS RECORD(id NUMBER, label VARCHAR2(20));
+  TYPE rows_t IS TABLE OF row_t INDEX BY PLS_INTEGER;
+  TYPE scores_t IS TABLE OF NUMBER INDEX BY VARCHAR2(20);
+  source_rows rows_t := rows_t(6 => row_t(6, 'six'));
+  n scores_t;
+BEGIN
+  n := scores_t(FOR k, r IN PAIRS OF source_rows WHEN r.id > 0 INDEX r.label||k => r.id);
+END;
+SQL
+
+case associative-record-field-can-source-a-collection routine-valid version=21 <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE wrapper_t IS RECORD(entries ids_t);
+  holder wrapper_t;
+  result_values ids_t;
+BEGIN
+  holder.entries(2) := 7;
+  result_values := ids_t(FOR v IN VALUES OF holder.entries SEQUENCE => v);
+END;
+SQL
+
+case associative-nested-constructor-immediate-subscript routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR i IN 1..3 => scores_t(FOR j IN 1..i => i+j)(1)); END;
+SQL
+
+case associative-pair-basic-index-rejected routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; a scores_t; n scores_t;
+BEGIN n := scores_t(FOR k, v IN PAIRS OF a => v); END;
+SQL
+
+case associative-pair-with-single-iterand-rejected routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; a scores_t; n scores_t;
+BEGIN n := scores_t(FOR k IN PAIRS OF a INDEX k => 1); END;
+SQL
+
+case associative-pair-with-duplicate-iterands-rejected routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; a scores_t; n scores_t;
+BEGIN n := scores_t(FOR k, k IN PAIRS OF a INDEX k => 1); END;
+SQL
+
+case associative-pair-cannot-chain-with-scalar routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; a scores_t; n scores_t;
+BEGIN n := scores_t(FOR k, v IN PAIRS OF a, 1..2 INDEX k => v); END;
+SQL
+
+case associative-pairs-indices-are-read-only routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; a scores_t; n scores_t;
+BEGIN n := scores_t(FOR k MUTABLE, v IN PAIRS OF a INDEX k => v); END;
+SQL
+
+case associative-indices-are-read-only routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; a scores_t; n scores_t;
+BEGIN n := scores_t(FOR k MUTABLE IN INDICES OF a => k); END;
+SQL
+
+case associative-values-reject-scalar-source routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n scores_t;
+BEGIN n := scores_t(FOR v IN VALUES OF 1 => v); END;
+SQL
+
+case associative-values-reject-incompatible-explicit-type routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; a scores_t; n scores_t;
+BEGIN n := scores_t(FOR v DATE IN VALUES OF a INDEX 1 => 1); END;
+SQL
+
+case associative-values-diagnose-unknown-record-field routine-error UnknownColumn version=21 <<SQL
+DECLARE
+  TYPE row_t IS RECORD(id NUMBER, label VARCHAR2(20));
+  TYPE rows_t IS TABLE OF row_t INDEX BY PLS_INTEGER;
+  TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  a rows_t;
+  n scores_t;
+BEGIN
+  n := scores_t(FOR r IN VALUES OF a INDEX r.missing => r.id);
+END;
+SQL

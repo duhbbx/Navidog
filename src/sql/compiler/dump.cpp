@@ -183,15 +183,23 @@ void oracleIteratorJson(std::ostream &out, const Compilation &c, const Expressio
   if (!iterator) return;
   const auto association = iterator->association == OracleIteratorAssociation::ExplicitIndex ? "index" :
       iterator->association == OracleIteratorAssociation::Sequence ? "sequence" : "iterand";
-  out << ",\"oracleIterator\":{\"name\":" << json(iterator->name) << ",\"symbol\":" << iterator->symbol
-      << ",\"association\":" << json(association) << ",\"origin\":";
-  out << '[' << iterator->nameOrigin.begin << ',' << iterator->nameOrigin.end << ']';
-  if (iterator->declaredType) {
-    out << ",\"iterandType\":";
-    dumpTypeSpec(out, c, *iterator->declaredType);
+  const auto iterand = [&](const auto &binding) {
+    out << "\"name\":" << json(binding.name) << ",\"symbol\":" << binding.symbol
+        << ",\"origin\":[" << binding.origin.begin << ',' << binding.origin.end << ']';
+    if (binding.declaredType) {
+      out << ",\"iterandType\":";
+      dumpTypeSpec(out, c, *binding.declaredType);
+    }
+    if (binding.writable) out << ",\"mutable\":" << (*binding.writable ? "true" : "false");
+  };
+  out << ",\"oracleIterator\":{";
+  iterand(iterator->iterand);
+  if (iterator->valueIterand) {
+    out << ",\"valueIterand\":{";
+    iterand(*iterator->valueIterand);
+    out << '}';
   }
-  if (iterator->mutableIterand)
-    out << ",\"mutable\":" << (*iterator->mutableIterand ? "true" : "false");
+  out << ",\"association\":" << json(association);
   const auto operand = [&](const char *label, std::optional<std::size_t> position) {
     if (position) out << ',' << json(label) << ':' << expression.operands.at(*position);
   };
@@ -201,6 +209,12 @@ void oracleIteratorJson(std::ostream &out, const Compilation &c, const Expressio
     if (i) out << ',';
     const auto &control = iterator->controls[i];
     out << "{\"first\":" << expression.operands.at(control.first);
+    switch (control.source) {
+    case OracleIteratorSource::Scalar: break;
+    case OracleIteratorSource::Values: out << ",\"source\":\"values\""; break;
+    case OracleIteratorSource::Indices: out << ",\"source\":\"indices\""; break;
+    case OracleIteratorSource::Pairs: out << ",\"source\":\"pairs\""; break;
+    }
     if (control.reverse) out << ",\"reverse\":true";
     if (control.repeat) out << ",\"repeat\":true";
     operand("upper", control.upper);

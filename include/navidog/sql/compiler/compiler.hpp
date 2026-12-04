@@ -2168,17 +2168,23 @@ template <class Qualified> struct BasicTypeSpec {
   bool firebirdLegacyFloatPrecision = false;
 };
 enum class OracleIteratorAssociation { IterandIndex, ExplicitIndex, Sequence };
+enum class OracleIteratorSource { Scalar, Values, Indices, Pairs };
 struct OracleAssociativeIteration {
+  struct Iterand {
+    std::uint32_t symbol = 0;
+    std::string name;
+    SourceRange origin;
+    std::optional<bool> writable;
+    std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> declaredType = {};
+  };
   struct Control {
+    OracleIteratorSource source = OracleIteratorSource::Scalar;
     std::size_t first = 0; // Positions in the choice's operand vector.
     std::optional<std::size_t> upper, step, stoppingPredicate, filter;
     bool reverse = false, repeat = false;
   };
-  std::uint32_t symbol = 0;
-  std::string name;
-  SourceRange nameOrigin;
-  std::optional<bool> mutableIterand;
-  std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> declaredType = {};
+  Iterand iterand;
+  std::optional<Iterand> valueIterand;
   OracleIteratorAssociation association = OracleIteratorAssociation::IterandIndex;
   std::vector<Control> controls;
   std::optional<std::size_t> index;
@@ -3629,6 +3635,7 @@ struct RoutineDefinition {
   std::uint32_t oracleRecordType = 0;
   std::uint32_t oracleAssociativeType = 0;
   std::shared_ptr<const SqlType> oracleAssociativeIndex = {};
+  std::shared_ptr<const OracleCollectionBinding> oracleResultCollection = {};
   std::string proceduralLabel = {};
   bool proceduralUnqualified = true;
   std::optional<OracleSqlMacroKind> oracleSqlMacro;
@@ -3868,6 +3875,7 @@ struct ModelExpression {
   std::shared_ptr<const SqlType> oracleAssociativeIndex = {};
   bool oracleCollectionSubscript = false;
   std::shared_ptr<const OracleCollectionBinding> oracleSubscriptReceiver = {};
+  std::shared_ptr<const OracleCollectionBinding> oracleCollectionValue = {};
   bool oracleProceduralIndex = false; // A name resolved inside a PL/SQL collection subscript.
   std::optional<OracleCollectionMethod> oracleCollectionMethod;
   bool oracleRecordOthers = false;

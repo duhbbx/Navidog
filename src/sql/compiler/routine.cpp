@@ -37,26 +37,6 @@ const char *firebirdDatabaseEventName(FirebirdDatabaseEvent event) {
 }
 namespace {
 struct Failure {};
-const SqlType &oracleCollectionIntegerIndex() {
-  static const auto index = catalogTypeFromText(Dialect::Oracle, "PLS_INTEGER").value_or(SqlType{});
-  return index;
-}
-std::shared_ptr<const OracleCollectionBinding> oracleSystemCollection(const std::vector<std::string> &name) {
-  if (!oracleSystemVarray(name)) return {};
-  const auto shape = [](std::string_view element) {
-    return std::make_shared<const OracleCollectionBinding>(OracleCollectionBinding{
-        oracleCollectionIntegerIndex(), catalogTypeFromText(Dialect::Oracle, std::string(element)).value_or(SqlType{}), {},
-        OracleCollectionKind::Varray});
-  };
-  static const std::map<std::string, std::shared_ptr<const OracleCollectionBinding>> collections = {
-    {"ODCIDATELIST", shape("DATE")},
-    {"ODCINUMBERLIST", shape("NUMBER")},
-    {"ODCIRAWLIST", shape("RAW(2000)")},
-    {"ODCIVARCHAR2LIST", shape("VARCHAR2(4000)")}
-  };
-  const auto item = collections.find(name.back());
-  return item == collections.end() ? nullptr : item->second;
-}
 bool oracleIterationNumeric(ValueType type) {
   return type == ValueType::Integer || type == ValueType::Decimal;
 }
@@ -6129,6 +6109,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     }
     if (syntax.index)
       collectionSignatures.at(id).oracleAssociativeIndex = std::shared_ptr<const SqlType>(owner, &bound.index);
+    collectionSignatures.at(id).oracleResultCollection = owner;
   }
   const auto collectionBinding = [&](const ProceduralSymbol &symbol) -> std::shared_ptr<const OracleCollectionBinding> {
     if (symbol.oracleCollectionType) return collectionTypes.at(symbol.oracleCollectionType);
@@ -7132,7 +7113,8 @@ void lower(RoutineCompilation &out, const std::string &source,
             expressionProbe.sqlServerStaticMethod || expressionProbe.sqlServerMethodReceiver ||
             expressionProbe.sqlServerXmlWriteMethod ||
             !expressionProbe.keywords.empty() || !expressionProbe.expressionKeywords.empty() ||
-            !expressionProbe.sqlServerExecKeywords.empty() || !expressionProbe.oracleIteratorLocals.empty()) {
+            !expressionProbe.sqlServerExecKeywords.empty() || !expressionProbe.oracleIteratorLocals.empty() ||
+            expressionProbe.oracleIteratorRecord) {
           if (auto &receiver = expressionProbe.sqlServerMethodReceiver) {
             receiver->begin = node.expression.begin + (receiver->begin - prefix.size());
             receiver->end = node.expression.begin + (receiver->end - prefix.size());

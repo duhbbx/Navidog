@@ -46,6 +46,27 @@ inline bool oracleSystemVarray(const std::vector<std::string> &name) {
   return type == "ODCIDATELIST" || type == "ODCINUMBERLIST" ||
          type == "ODCIRAWLIST" || type == "ODCIVARCHAR2LIST";
 }
+inline const SqlType &oracleCollectionIntegerIndex() {
+  static const auto type = catalogTypeFromText(Dialect::Oracle, "PLS_INTEGER").value_or(SqlType{});
+  return type;
+}
+inline std::shared_ptr<const OracleCollectionBinding> oracleSystemCollection(const std::vector<std::string> &name) {
+  if (!oracleSystemVarray(name)) return {};
+  const auto shape = [](std::string_view element) {
+    return std::make_shared<const OracleCollectionBinding>(OracleCollectionBinding{
+        oracleCollectionIntegerIndex(), catalogTypeFromText(Dialect::Oracle, std::string(element)).value_or(SqlType{}), {},
+        OracleCollectionKind::Varray});
+  };
+  static const std::array collections = {
+      std::pair{"ODCIDATELIST", shape("DATE")},
+      std::pair{"ODCINUMBERLIST", shape("NUMBER")},
+      std::pair{"ODCIRAWLIST", shape("RAW(2000)")},
+      std::pair{"ODCIVARCHAR2LIST", shape("VARCHAR2(4000)")}
+  };
+  for (const auto &[type, binding] : collections)
+    if (name.back() == type) return binding;
+  return {};
+}
 inline bool incompatibleOracleCollectionKey(const SqlType &key, const SqlType &value) {
   if (value.arrayDimensions || value.family == TypeFamily::Boolean) return true;
   if (key.family != TypeFamily::Integer) return false;
