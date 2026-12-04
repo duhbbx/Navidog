@@ -112,6 +112,7 @@ enum class SqlFeature {
   FirebirdSessionManagement,
   PolarDbSkipPartitionConstraintValidation,
   FirebirdSegmentedStrings,
+  TrinoUnicodeBinaryWhitespace,
   Count
 };
 

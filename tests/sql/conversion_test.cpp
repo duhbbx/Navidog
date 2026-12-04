@@ -743,10 +743,30 @@ void trinoScalarArrayUnnestConversion() {
   presto.language.nativeProductVersion = parseEngineVersion("350");
   require(good(trino, pg, "SELECT u.n FROM UNNEST(ARRAY[17,21]) AS u(n);", presto).sql.find("pg_catalog.unnest") !=
           std::string::npos, "PrestoSQL array semantics did not reuse the safe lowering");
+  const auto binary = good(trino, pg,
+      "SELECT u.a, u.b, u.pos FROM UNNEST(ARRAY[X'00 FF',NULL,X''], "
+      "CAST(ARRAY[X'AABB',X'80',X'12',X'34'] AS ARRAY(VARBINARY))) "
+      "WITH ORDINALITY AS u(a,b,pos) ORDER BY u.pos;");
+  require(binary.sql.find("decode") != std::string::npos && binary.sql.find("'00FF'") != std::string::npos &&
+          binary.sql.find("bytea") != std::string::npos && binary.sql.find("WITH ORDINALITY") != std::string::npos &&
+          std::any_of(binary.changes.begin(), binary.changes.end(), [](const auto &change) {
+            return change.kind == ConversionChangeKind::Type && change.before == "Trino VARBINARY literal";
+          }), "Trino binary array conversion changed byte values, row positions or its explanation");
+  require(good(trino, pg, "SELECT u.b, u.n FROM UNNEST(CAST(NULL AS ARRAY(VARBINARY)), "
+                          "CAST(ARRAY[] AS ARRAY(VARBINARY))) AS u(b,n);", presto).sql.find("bytea") != std::string::npos,
+          "PrestoSQL empty and NULL VARBINARY arrays lost their element type");
+  require(good(trino, pg,
+      "SELECT u.b FROM (SELECT 1 AS k UNION ALL SELECT 2 AS k) AS v "
+      "LEFT JOIN UNNEST(ARRAY[X'80',NULL]) AS u(b) ON TRUE ORDER BY v.k;").sql.find("LEFT JOIN LATERAL") !=
+          std::string::npos, "Trino VARBINARY array conversion lost the outer join");
+  require(good(trino, pg, "SELECT u.flag FROM UNNEST(ARRAY[TRUE,NULL]) AS u(flag);").sql.find("BOOLEAN[]") !=
+          std::string::npos, "Trino single Boolean array could not use the native PostgreSQL row function");
   bad(trino, pg, "SELECT * FROM UNNEST(ARRAY[ROW(1,2)]) AS u(a,b);");
   bad(trino, pg, "SELECT * FROM UNNEST(ARRAY[ARRAY[1]]) AS u(a);");
   bad(trino, pg, "SELECT * FROM UNNEST(MAP(ARRAY[1],ARRAY[2])) AS u(k,v);");
   bad(trino, pg, "SELECT * FROM UNNEST(ARRAY['a','b']) AS u(label);");
+  bad(trino, pg, "SELECT X'00';");
+  bad(trino, pg, "SELECT u.b FROM (VALUES X'00') AS v(b) CROSS JOIN UNNEST(ARRAY[v.b]) AS u(b);");
   bad(trino, pg, "SELECT * FROM UNNEST(ARRAY[1,2]);");
   bad(trino, pg, "SELECT u.n FROM (VALUES ARRAY[1,2]) AS v(a) CROSS JOIN UNNEST(v.a) AS u(n);");
   ConversionOptions legacy;

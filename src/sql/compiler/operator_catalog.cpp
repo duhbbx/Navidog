@@ -192,6 +192,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("CHAR_LENGTH",scalar,PG|MY|FB,1,1,ValueType::Integer);
     add("CHARACTER_LENGTH",scalar,FB,1,1,ValueType::Integer);
     add("BIT_LENGTH",scalar,FB,1,1,ValueType::Integer);
+    add("DECODE",scalar,PG,2,2,ValueType::Binary);
     add("OCTET_LENGTH",scalar,PG|MY|SQ|FB,1,1,ValueType::Integer);
     add("LEN",scalar,SS,1,1,ValueType::Integer);
     add("INSTR",scalar,ORA|MY|SQ,2,4,ValueType::Integer);

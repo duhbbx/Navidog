@@ -4,6 +4,7 @@
 #include "postgresql_keywords.hpp"
 #include "sqlserver_session.hpp"
 #include "sqlserver_syntax.hpp"
+#include "trino_binary.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -1159,13 +1160,22 @@ ExprId Parser::primary() {
   if (context_.dialect == Dialect::SQLServer && at("(", 1) &&
       (at("CONTAINSTABLE") || at("FREETEXTTABLE")))
     fail("SQL Server ranked full-text functions require a FROM source");
-  if ((context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Trino) &&
-      token.kind == TokenKind::BinaryLiteral) {
-    auto bytes = token.value.substr(2, token.value.size() - 3);
-    if (context_.dialect == Dialect::Trino)
-      bytes.erase(std::remove_if(bytes.begin(), bytes.end(), [](char ch) {
-        return ch == ' ' || ch == '\r' || ch == '\n' || ch == '\t';
-      }), bytes.end());
+  if (context_.dialect == Dialect::Trino && token.kind == TokenKind::BinaryLiteral) {
+    const auto payload = std::string_view(token.value).substr(2, token.value.size() - 3);
+    const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::TrinoUnicodeBinaryWhitespace);
+    const bool unicodeWhitespace = status == FeatureStatus::Available;
+    auto bytes = trinoBinaryLiteralDigits(payload, unicodeWhitespace);
+    if (!bytes) {
+      if (!unicodeWhitespace && trinoBinaryLiteralDigits(payload, true))
+        fail("this binary literal whitespace requires Trino 377 or later",
+             status == FeatureStatus::Unavailable ? DiagnosticCode::UnsupportedSyntax : DiagnosticCode::UnsupportedVersion);
+      fail("binary literals require pairs of hexadecimal digits");
+    }
+    take();
+    return node({ExprKind::BinaryLiteral, token.range, std::move(*bytes), {}, {}});
+  }
+  if (context_.dialect == Dialect::SQLite && token.kind == TokenKind::BinaryLiteral) {
+    const auto bytes = token.value.substr(2, token.value.size() - 3);
     if (bytes.size() % 2 || bytes.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
       fail("binary literals require pairs of hexadecimal digits");
     take();

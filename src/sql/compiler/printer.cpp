@@ -2707,13 +2707,14 @@ class Printer {
           if (i) put(", ");
           const auto argument = unnest.arguments[i];
           const auto &element = elementTypes[i];
-          if (element != "BOOLEAN" && element != "SMALLINT" && element != "INTEGER" && element != "BIGINT")
+          if (element != "BOOLEAN" && element != "SMALLINT" && element != "INTEGER" && element != "BIGINT" &&
+              element != "BYTEA")
             fail("invalid PostgreSQL UNNEST array element type", DiagnosticCode::InvalidQueryShape);
           put("pg_catalog.unnest(");
           const bool cast = expression(q, argument).kind == ExprKind::ArrayConstructor;
           if (cast) put("CAST(");
           expr(q, argument, ExpressionRoot::Delimited);
-          if (cast) { put(" AS "); put(element); put("[])"); }
+          if (cast) { put(" AS "); put(element == "BYTEA" ? "pg_catalog.bytea" : element); put("[])"); }
           put(")");
         }
         if (zip) put(")");

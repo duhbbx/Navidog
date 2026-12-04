@@ -503,6 +503,8 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     if(!binary)type.nationalCharacter=name=="NCHAR" || name=="NVARCHAR" || name=="NVARCHAR2" || name=="NTEXT" || name=="NCLOB";
     if(name=="TEXT" || name=="NTEXT" || name=="CLOB" || name=="NCLOB" || name=="BLOB" || name=="BYTEA")type.flavor=name;
     count(1);
+    if (dialect == Dialect::Trino && name == "VARBINARY" && !syntax.arguments.empty())
+      error("Trino VARBINARY does not accept a length");
     if((name=="TEXT" || name=="NTEXT" || name=="CLOB" || name=="NCLOB" || name=="BYTEA" || name=="BLOB") && !syntax.arguments.empty()) {
       if(!mysql(dialect))error("this large-object type does not accept a length");
       else {opaque();return result;}

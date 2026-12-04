@@ -251,7 +251,11 @@ class Builder {
     const bool series=value.name.back()=="generate_series";
     const bool qualified=value.name.size()==2 && value.name.front()=="pg_catalog";
     if (!qualified && !(series && value.name.size()==1 && value.routineResolved)) return {};
-    const auto bits=signedIntegerBits(plan.program.types.get(value.sqlType));
+    const auto &resultType = plan.program.types.get(value.sqlType);
+    const auto bits=signedIntegerBits(resultType);
+    if (!bits && value.name.back() == "unnest" &&
+        (resultType.family == TypeFamily::Boolean || resultType.family == TypeFamily::VarBinary))
+      context.fail(value.origin, "local UNNEST currently executes signed integer arrays");
     if (!bits) return {};
     if (series) {
       if (*bits<32 || value.operands.size()<2 || value.operands.size()>3) return {};

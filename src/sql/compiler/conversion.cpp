@@ -409,14 +409,19 @@ const char *postgresScalarArrayElement(const SqlType &type) {
   if (type.arrayDimensions != 1 || type.structured || !type.opaqueName.empty() || type.sqliteAffinity)
     return nullptr;
   if (type.family == TypeFamily::Boolean) return "BOOLEAN";
+  if (type.family == TypeFamily::VarBinary && type.flavor.empty()) return "BYTEA";
   if (type.family != TypeFamily::Integer || type.unsignedInteger != false) return nullptr;
   if (type.bits == 16) return "SMALLINT";
   if (type.bits == 32) return "INTEGER";
   if (type.bits == 64) return "BIGINT";
   return nullptr;
 }
+struct TrinoUnnestExpressions {
+  std::set<ExprId> arrayCasts;
+  std::set<ExprId> binaryLiterals;
+};
 bool lowerTrinoUnnestToPostgres(const ModelProgram &program, const ModelStatement &query,
-                               ModelTable &table, std::set<ExprId> &arrayCasts,
+                               ModelTable &table, TrinoUnnestExpressions &expressions,
                                std::vector<Diagnostic> &errors) {
   const auto &syntax = table.trinoUnnest->syntax;
   const auto width = syntax.arguments.size() + std::size_t(syntax.withOrdinality);
@@ -431,23 +436,42 @@ bool lowerTrinoUnnestToPostgres(const ModelProgram &program, const ModelStatemen
     const auto &type = program.types.get(argument.sqlType);
     const auto *element = postgresScalarArrayElement(type);
     if (!element) {
-      issue(errors, argument.origin, "UNNEST conversion requires one-dimensional Boolean or signed 16/32/64-bit integer arrays");
+      issue(errors, argument.origin,
+            "UNNEST conversion requires one-dimensional Boolean, signed 16/32/64-bit integer or VARBINARY arrays");
       return false;
     }
+    const bool binary = std::string_view(element) == "BYTEA";
+    const auto arrayConstructor = [&](const ModelExpression &array) {
+      if (array.kind != ExprKind::ArrayConstructor || array.query) return false;
+      if (!binary) return true;
+      if (!std::all_of(array.operands.begin(), array.operands.end(), [&](auto child) {
+            const auto kind = query.expressions.at(child).kind;
+            return kind == ExprKind::BinaryLiteral || kind == ExprKind::Null;
+          }))
+        return false;
+      for (const auto child : array.operands)
+        if (query.expressions.at(child).kind == ExprKind::BinaryLiteral)
+          expressions.binaryLiterals.insert(child);
+      return true;
+    };
     elements.emplace_back(element);
-    if (argument.kind == ExprKind::ArrayConstructor && !argument.query) continue;
+    if (arrayConstructor(argument)) continue;
     if (argument.kind == ExprKind::Cast && argument.value.empty() && argument.castType &&
+        (!binary || (argument.castType->name.size() == 1 && asciiUpper(argument.castType->name.front()) == "VARBINARY" &&
+                     (argument.castType->nameQuoted.empty() || !argument.castType->nameQuoted.front()))) &&
         argument.operands.size() == 1) {
       const auto &operand = query.expressions.at(argument.operands.front());
       if (operand.kind == ExprKind::Null ||
-          (operand.kind == ExprKind::ArrayConstructor && !operand.query && operand.operands.empty())) {
-        arrayCasts.insert(id);
+          ((binary || operand.operands.empty()) && arrayConstructor(operand))) {
+        expressions.arrayCasts.insert(id);
         continue;
       }
     }
     // PostgreSQL array columns can store several dimensions even with a
     // declaration of INTEGER[]. Require an expression that constructs a vector.
-    issue(errors, argument.origin, "UNNEST conversion needs a constructed array or typed NULL with proven dimensions");
+    issue(errors, argument.origin, binary ?
+        "VARBINARY UNNEST conversion needs byte literals, NULL elements or a typed empty/NULL array" :
+        "UNNEST conversion needs a constructed array or typed NULL with proven dimensions");
     return false;
   }
   auto lowered = std::make_shared<ModelTrinoUnnest>(*table.trinoUnnest);
@@ -2434,7 +2458,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (source != target && q.targetReference && !q.targetReference->sqlServerHints.empty())
       issue(errors, q.targetReference->sqlServerHints.front().origin,
             "SQL Server target hints require native locking and access-path semantics");
-    std::set<ExprId> portableUnnestCasts;
+    TrinoUnnestExpressions portableUnnest;
     for (auto &t : q.tables) {
       if (t.trinoUnnest && target != Dialect::Trino) {
         const auto origin = t.trinoUnnest->syntax.origin;
@@ -2443,7 +2467,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         else if (!targetLanguage.postgresAtLeast(10))
           errors.push_back({DiagnosticCode::UnsupportedVersion, origin,
                             "the array zip mapping requires a PostgreSQL 10 or later target profile"});
-        else if (lowerTrinoUnnestToPostgres(model, q, t, portableUnnestCasts, errors))
+        else if (lowerTrinoUnnestToPostgres(model, q, t, portableUnnest, errors))
           change(Change::ArrayUnnest, origin, "Trino UNNEST",
                  t.trinoUnnest->syntax.arguments.size() == 1 ? "pg_catalog.unnest with exact element type" :
                                                               "ROWS FROM with typed arrays and NULL padding");
@@ -2808,7 +2832,28 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       }
       if (source != target && e.kind == ExprKind::BinaryLiteral) {
-        issue(errors, e.origin, "binary literal requires a verified target type and encoding");
+        const auto id = static_cast<ExprId>(&e - q.expressions.data());
+        const auto next = q.expressions.size() + appended.size();
+        if (!portableUnnest.binaryLiterals.count(id)) {
+          issue(errors, e.origin, "binary literal requires a verified target type and encoding");
+        } else if (next + 2 > std::min(options.language.limits.nodes, targetLanguage.limits.nodes)) {
+          errors.push_back({DiagnosticCode::ResourceLimit, e.origin, "target expression node limit exceeded"});
+        } else {
+          ModelExpression digits, encoding;
+          digits.kind = encoding.kind = ExprKind::String;
+          digits.type = encoding.type = ValueType::String;
+          digits.origin = encoding.origin = e.origin;
+          digits.value = std::move(e.value);
+          encoding.value = "hex";
+          appended.push_back(std::move(digits));
+          appended.push_back(std::move(encoding));
+          e.kind = ExprKind::Call;
+          e.value.clear();
+          e.name = {"pg_catalog", "decode"};
+          e.nameQuoted = {false, false};
+          e.operands = {static_cast<ExprId>(next), static_cast<ExprId>(next + 1)};
+          change(Change::Type, e.origin, "Trino VARBINARY literal", "pg_catalog.decode with hex encoding");
+        }
         continue;
       }
       if ((e.kind == ExprKind::PostgresCompositeField || e.kind == ExprKind::PostgresCompositeWildcard) &&
@@ -2858,10 +2903,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if(e.kind==ExprKind::Cast && source!=target) {
         const auto before=e.castType?typeSpelling(*e.castType):joinNames(e.name);
         const auto id = static_cast<ExprId>(&e - q.expressions.data());
-        if (portableUnnestCasts.count(id)) {
+        if (portableUnnest.arrayCasts.count(id)) {
           auto type = *e.castType;
-          type.name = {postgresScalarArrayElement(model.types.get(e.sqlType))};
-          type.nameQuoted = {false};
+          const auto *element = postgresScalarArrayElement(model.types.get(e.sqlType));
+          if (std::string_view(element) == "BYTEA") type.name = {"pg_catalog", "bytea"};
+          else type.name = {element};
+          type.nameQuoted.assign(type.name.size(), false);
           e.name = type.name;
           e.nameQuoted = type.nameQuoted;
           e.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
