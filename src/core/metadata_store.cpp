@@ -514,20 +514,22 @@ QVector<CachedObjectName> MetadataStore::searchObjectNames(
   // Older snapshots can still be displayed as navigation hints until invalidated.
   Stmt matches(d->db, R"sql(
     WITH objects_in_profile AS (
-      SELECT o.scope, o.object_key, o.database_name, o.schema_name, o.kind, o.name
+      SELECT o.scope, o.object_key, o.database_name, o.schema_name, o.kind, o.name, o.type
       FROM scopes s JOIN objects o ON o.scope=s.cache_key
       WHERE s.profile_id=?1 AND s.identity=?2 AND s.invalidated=0
     )
     SELECT CASE kind WHEN 'database' THEN name ELSE database_name END AS database_name,
            CASE kind WHEN 'schema' THEN name ELSE schema_name END AS schema_name,
-           kind, name, '' AS parent
+           kind, name, CASE WHEN kind IN ('index','trigger') THEN type ELSE '' END AS parent,
+           '' AS parent_kind,
+           CASE WHEN kind IN ('function','procedure') THEN object_key ELSE '' END AS fingerprint
     FROM objects_in_profile
     WHERE instr(lower(name),lower(?3))>0
     UNION
-    SELECT o.database_name, o.schema_name, 'column', m.name, o.name
+    SELECT o.database_name, o.schema_name, 'column', m.name, o.name, o.kind, ''
     FROM objects_in_profile o JOIN members m ON m.scope=o.scope AND m.object_key=o.object_key
     WHERE o.kind IN ('table','view','materializedView') AND instr(lower(m.name),lower(?3))>0
-    ORDER BY name, database_name, schema_name, kind, parent
+    ORDER BY name, database_name, schema_name, kind, parent, parent_kind, fingerprint
     LIMIT ?4
   )sql");
   matches.bind(1, profileId);
@@ -537,7 +539,7 @@ QVector<CachedObjectName> MetadataStore::searchObjectNames(
   QVector<CachedObjectName> result;
   while (matches.row())
     result.push_back({matches.text(0), matches.text(1), matches.text(2),
-                      matches.text(3), matches.text(4)});
+                      matches.text(3), matches.text(4), matches.text(5), matches.text(6)});
   return result;
 }
 qint64 MetadataStore::generation(const QString& profileId) {

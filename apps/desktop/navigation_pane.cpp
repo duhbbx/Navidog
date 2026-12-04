@@ -40,12 +40,24 @@ enum ItemRole {
     RequestRole,
     GroupRole,
     ConnectedRole,
-    PreFilterExpansionRole,
     MutedIconRole,
     NavigationOrderRole,
     DatabaseArtworkRole,
-    CatalogTruncatedRole
+    CatalogTruncatedRole,
+    NavigationCountRole,
+    NavigationCommentRole
 };
+
+void setNavigationAnnotations(QTreeWidgetItem *item, const QString &count, const QString &comment) {
+    if (item->data(0, NavigationCountRole).toString() != count)
+        item->setData(0, NavigationCountRole, count);
+    if (item->data(0, NavigationCommentRole).toString() != comment)
+        item->setData(0, NavigationCommentRole, comment);
+    const auto description = count.isEmpty() || comment.isEmpty()
+        ? count + comment : count + "  " + comment;
+    if (item->data(0, Qt::AccessibleDescriptionRole).toString() != description)
+        item->setData(0, Qt::AccessibleDescriptionRole, description);
+}
 
 QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
     static const auto icons = [] {
@@ -384,6 +396,49 @@ class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegat
   protected:
     QRect artworkRect(const QRect& decoration) const override { return decoration; }
 
+    void paintItemContents(QPainter *painter, const QStyle &style,
+                           const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        const auto count = index.data(NavigationCountRole).toString();
+        const auto comment = index.data(NavigationCommentRole).toString();
+        if (count.isEmpty() && comment.isEmpty()) {
+            EnlargedItemIconDelegate::paintItemContents(painter, style, option, index);
+            return;
+        }
+
+        auto name = option;
+        name.text = displayText(index.data(Qt::DisplayRole), option.locale);
+        EnlargedItemIconDelegate::paintItemContents(painter, style, name, index);
+
+        const auto margin = style.pixelMetric(QStyle::PM_FocusFrameHMargin, &option, option.widget) + 1;
+        const auto textRect = style.subElementRect(QStyle::SE_ItemViewItemText, &option, option.widget)
+                                  .adjusted(margin, 0, -margin, 0);
+        if (textRect.isEmpty())
+            return;
+
+        const bool rtl = option.direction == Qt::RightToLeft;
+        const int direction = rtl ? -1 : 1;
+        const auto &metrics = option.fontMetrics;
+        const int gap = metrics.horizontalAdvance(QStringLiteral("  "));
+        int cursor = (rtl ? textRect.right() + 1 : textRect.left()) +
+                     direction * metrics.horizontalAdvance(name.text);
+        const int baseline = textRect.top() + (textRect.height() - metrics.height()) / 2 + metrics.ascent();
+        painter->save();
+        painter->setClipRect(textRect, Qt::IntersectClip);
+        painter->setFont(option.font);
+        const auto drawAnnotation = [&](const QString &text, const QColor &color) {
+            if (text.isEmpty())
+                return;
+            cursor += direction * gap;
+            const int width = metrics.horizontalAdvance(text);
+            painter->setPen(color);
+            painter->drawText(QPoint(rtl ? cursor - width : cursor, baseline), text);
+            cursor += direction * width;
+        };
+        drawAnnotation(count, QColor("#296b98"));
+        drawAnnotation(comment, QColor("#65717e"));
+        painter->restore();
+    }
+
     QIcon artworkForPainting(const QStyleOptionViewItem &option,
                              const QModelIndex &index) const override {
         if (!index.data(DatabaseArtworkRole).toBool())
@@ -415,7 +470,9 @@ class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegat
     void initStyleOption(QStyleOptionViewItem *option,
                          const QModelIndex &index) const override {
         QStyledItemDelegate::initStyleOption(option, index);
-        option->text += index.data(Qt::AccessibleDescriptionRole).toString();
+        const auto annotations = index.data(Qt::AccessibleDescriptionRole).toString();
+        if (!annotations.isEmpty())
+            option->text += "  " + annotations;
         if (!index.data(MutedIconRole).toBool() || option->icon.isNull())
             return;
 
@@ -493,7 +550,7 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
       search_(new navidog::ui::TextInput(this)),
       locate_(new navidog::ui::Button("在完整导航树中定位", "locateNavigationItem", this)),
       metadataPath_(std::move(metadataPath)), cachedResults_(new QWidget(this)),
-      cachedResultsTitle_(new QLabel("未打开连接的缓存对象", cachedResults_)),
+      cachedResultsTitle_(new QLabel("正在搜索元数据缓存…", cachedResults_)),
       cachedTree_(new navidog::ui::ObjectTree(cachedResults_)),
       tableSettings_(tableSettings),
       saveTableSettings_(std::move(saveTableSettings)) {
@@ -567,6 +624,7 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     auto *cachedLayout = new QVBoxLayout(cachedResults_);
     cachedLayout->setContentsMargins(0, 0, 0, 0);
     cachedLayout->setSpacing(4);
+    cachedResultsTitle_->setObjectName("cachedNavigationResultsTitle");
     cachedLayout->addWidget(cachedResultsTitle_);
     cachedTree_->setObjectName("cachedNavigationResults");
     cachedTree_->setHeaderHidden(true);
@@ -582,8 +640,12 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     cachedSearchDelay_.setInterval(150);
     connect(&cachedSearchDelay_, &QTimer::timeout, this,
             &NavigationPane::searchCachedObjects);
-    connect(&service_, &navidog::QueryService::connectionStatesChanged, this,
-            &NavigationPane::scheduleCachedSearch);
+    connect(&service_, &navidog::QueryService::metadataCompleted, this,
+            [this](const QString &, const navidog::MetadataResult &result) {
+                if (!search_->text().trimmed().isEmpty() && result.snapshot &&
+                    !result.fromDisk && !result.superseded)
+                    scheduleCachedSearch();
+            });
     connect(&service_, &navidog::QueryService::catalogCompleted, this,
             [this](const QString &request, const navidog::CatalogResult &result) {
                 if (request == catalogRequest_ && !catalogRequest_.isEmpty())
@@ -591,26 +653,18 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
                 else
                     scheduleRefresh();
             });
+    connect(cachedTree_, &QTreeWidget::itemSelectionChanged, this,
+            &NavigationPane::updateLocateAvailability);
     connect(cachedTree_, &QTreeWidget::itemDoubleClicked, this,
             [this](QTreeWidgetItem *item) {
                 cachedTree_->afterDoubleClick(item, [this](QTreeWidgetItem *hit) {
-                    if (!hit->parent()) return;
-                    auto *connection = connectionItem(hit->data(0, ProfileRole).toString());
-                    if (!connection) return;
-                    search_->clear();
-                    {
-                        const QSignalBlocker block(tree_);
-                        for (auto *parent = connection->parent(); parent; parent = parent->parent())
-                            parent->setExpanded(true);
-                    }
-                    selectItem(connection, true);
-                    focusTree();
+                    locateCachedItem(hit);
                 });
             });
 
     search_->setObjectName("connectionSearch");
-    search_->setPlaceholderText("搜索连接或对象…");
-    search_->setToolTip("搜索导航树和未打开连接的本地元数据缓存");
+    search_->setPlaceholderText("搜索缓存对象…");
+    search_->setToolTip("搜索所有连接的本地元数据缓存");
     search_->setClearButtonEnabled(true);
     search_->addAction(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Search, false),
                        QLineEdit::LeadingPosition);
@@ -619,7 +673,7 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     searchRow->addWidget(search_, 1);
     locate_->setIcon(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Locate, false));
     locate_->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    locate_->setToolTip("清除筛选并在完整导航树中定位所选节点");
+    locate_->setToolTip("在导航树中打开路径并定位所选对象");
     locate_->setEnabled(false);
     searchRow->addWidget(locate_);
     auto *collapse = new navidog::ui::Button("收起", "collapseNavigation", navidog::ui::QuickActionIcon::Fold);
@@ -627,28 +681,38 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     searchRow->addWidget(collapse);
     layout->addLayout(searchRow);
 
-    connect(collapse, &QToolButton::clicked, tree_, &QTreeWidget::collapseAll);
-    connect(locate_, &QToolButton::clicked, this, &NavigationPane::locateFilteredItem);
-    connect(search_, &QLineEdit::textChanged, this,
-            [this](const QString &text) {
-                applyFilter(text);
-                scheduleCachedSearch();
-            });
+    connect(collapse, &QToolButton::clicked, this, [this] {
+        if (cachedResults_->isVisible())
+            cachedTree_->collapseAll();
+        else
+            tree_->collapseAll();
+    });
+    connect(locate_, &QToolButton::clicked, this, [this] {
+        locateCachedItem(cachedTree_->currentItem());
+    });
+    connect(search_, &QLineEdit::textChanged, this, [this] {
+        cachedLocation_.reset();
+        scheduleCachedSearch();
+    });
     connect(tree_, &QTreeWidget::itemSelectionChanged, this,
             &NavigationPane::selectionChanged);
-    connect(tree_, &QTreeWidget::itemSelectionChanged, this,
-            &NavigationPane::updateLocateAvailability);
     connect(tree_, &QTreeWidget::currentItemChanged, this,
             &NavigationPane::cancelFolderNavigation);
-    connect(tree_, &QTreeWidget::currentItemChanged, this,
-            &NavigationPane::updateLocateAvailability);
+    connect(tree_, &QTreeWidget::itemClicked, this, [this] { cachedLocation_.reset(); });
     connect(tree_, &QTreeWidget::itemExpanded, this,
             &NavigationPane::requestLoad);
     connect(tree_, &QTreeWidget::itemCollapsed, this,
             [this](QTreeWidgetItem *item) {
-                if (pendingFolder_ &&
-                    pendingFolder_->parent == tree_->indexFromItem(item))
+                const auto index = tree_->indexFromItem(item);
+                if (pendingFolder_ && pendingFolder_->parent == index)
                     cancelFolderNavigation();
+                if (cachedLocation_) {
+                    for (auto *waiting = itemFor(cachedLocation_->waiting); waiting; waiting = waiting->parent())
+                        if (waiting == item) {
+                            cachedLocation_.reset();
+                            break;
+                        }
+                }
             });
     connect(tree_, &QTreeWidget::itemDoubleClicked, this,
             [this](QTreeWidgetItem *item) {
@@ -973,7 +1037,7 @@ void NavigationPane::reorderNavigation(QTreeWidgetItem *source,
     }
     parent->sortChildren(0, Qt::AscendingOrder);
     if (moved) {
-        applyFilter(search_->text(), false);
+        updateTreePresentation();
         if (!source->isHidden()) {
             tree_->setCurrentItem(source);
             tree_->scrollToItem(source);
@@ -1255,6 +1319,7 @@ void NavigationPane::refreshFolder(const QString &id,
 }
 
 void NavigationPane::rebuild() {
+    cachedLocation_.reset();
     const QSignalBlocker blocker(tree_);
     auto *selected = tree_->currentItem();
     const auto selectedId =
@@ -1315,17 +1380,19 @@ void NavigationPane::rebuild() {
     else if (!selectedGroupId.isEmpty())
         tree_->setCurrentItem(groupItems.value(selectedGroupId));
     cancelFolderNavigation();
-    applyFilter(search_->text());
+    updateTreePresentation();
     scheduleCachedSearch();
     emit treeRebuilt();
 }
 void NavigationPane::clearConnectionCatalog(QTreeWidgetItem *item) {
     const auto id = item->data(0, ProfileRole).toString();
+    if (cachedLocation_ && cachedLocation_->profileId == id)
+        cachedLocation_.reset();
     const QSignalBlocker blocker(tree_);
     item->setExpanded(false);
     qDeleteAll(item->takeChildren());
     item->setData(0, LoadedRole, false);
-    item->setData(0, Qt::AccessibleDescriptionRole, QVariant{});
+    setNavigationAnnotations(item, {}, {});
     item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
     const QPersistentModelIndex index(tree_->indexFromItem(item));
     pendingLoads_.removeAll(index);
@@ -1465,6 +1532,10 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
     if (!prompt_(*it) || !index.isValid()) {
         if (pendingFolder_ && pendingFolder_->parent == index)
             pendingFolder_.reset();
+        if (cachedLocation_ && cachedLocation_->waiting == index) {
+            cachedLocation_.reset();
+            emit statusChanged("对象定位已取消");
+        }
         return;
     }
     if (service_.catalog(*it, node, item->data(0, RequestRole).toString(),
@@ -1472,8 +1543,12 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
         catalogRequest_ = item->data(0, RequestRole).toString();
         emit catalogActivityChanged();
         emit statusChanged("正在读取数据库对象…");
-    } else if (!refresh && item->isExpanded())
+    } else if (cachedLocation_ && cachedLocation_->waiting == index) {
+        if (!pendingLoads_.contains(index))
+            pendingLoads_ << index;
+    } else if (!refresh && item->isExpanded()) {
         requestLoad(item);
+    }
 }
 QString NavigationPane::tableSettingsKey(const QString &id,
                                          const navidog::CatalogNode &n) {
@@ -1513,7 +1588,7 @@ void NavigationPane::clearNamespace(QTreeWidgetItem *item) {
     font.setBold(false);
     item->setFont(0, font);
     item->setToolTip(0, "已关闭");
-    applyFilter(search_->text(), false);
+    updateTreePresentation();
 }
 
 namespace {
@@ -1667,7 +1742,9 @@ void NavigationPane::refreshNextItem() {
         auto *item = tree_->itemFromIndex(index);
         if (!item->isExpanded())
             continue;
-        expandCatalog(item);
+        const bool refreshForLocation = cachedLocation_ && cachedLocation_->waiting == index &&
+                                        item->data(0, LoadedRole).toBool();
+        expandCatalog(item, refreshForLocation);
         if (service_.operationBusy() || service_.catalogBusy())
             return;
     }
@@ -1883,7 +1960,7 @@ void NavigationPane::regroupTables(const QString &id,
         collect(folder);
         qDeleteAll(folder->takeChildren());
         renderTableFolder(folder, nodes, folder->data(0, CatalogTruncatedRole).toBool());
-        applyFilter(search_->text(), false);
+        updateTreePresentation();
         tree_->setCurrentItem(folder);
         return;
     }
@@ -1907,6 +1984,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
         auto *item = *it;
         if (item->data(0, RequestRole).toString() != request)
             continue;
+        const bool locating = cachedLocation_ && cachedLocation_->waiting == tree_->indexFromItem(item);
         QString requestedFolder;
         if (pendingFolder_ &&
             pendingFolder_->parent == tree_->indexFromItem(item)) {
@@ -1928,9 +2006,11 @@ void NavigationPane::applyCatalogResult(const QString &request,
                 {result.cancelled ? "已停止，右键刷新重试" : "加载失败，右键刷新重试"});
             item->insertChild(catalogInsertionRow(item), note);
             note->setToolTip(0, result.error);
+            if (locating)
+                cachedLocation_.reset();
             emit statusChanged(result.cancelled ? "对象加载已停止"
                                                 : "对象加载失败");
-            applyFilter(search_->text(), false);
+            updateTreePresentation();
             if (!result.cancelled)
                 emit errorOccurred("对象加载失败", result.error);
             return;
@@ -1965,8 +2045,10 @@ void NavigationPane::applyCatalogResult(const QString &request,
         if (!background)
             emit statusChanged(
                 QString("已加载 %1 个对象").arg(result.nodes.size()));
-        applyFilter(search_->text(), false);
+        updateTreePresentation();
         emit catalogLoaded(profileId, loadedNode, result);
+        if (locating && cachedLocation_)
+            advanceCachedLocation();
         if (!requestedFolder.isEmpty() && item->isExpanded() &&
             !item->isHidden() && !openNavigationFolder(item, requestedFolder))
             emit statusChanged(
@@ -1975,6 +2057,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
     }
 }
 void NavigationPane::navigateFolder(const QString &kind) {
+    cachedLocation_.reset();
     pendingFolder_.reset();
     auto *item = tree_->currentItem();
     while (item) {
@@ -2026,7 +2109,7 @@ void NavigationPane::setObjectNavigationSettings(const ObjectNavigationSettings 
     const auto visibilityChanged = settings.showSystemObjects != objectNavigation_.showSystemObjects ||
                                    settings.showColumns != objectNavigation_.showColumns;
     objectNavigation_ = settings;
-    applyFilter(search_->text(), false);
+    updateTreePresentation();
     if (!visibilityChanged)
         return;
     auto *current = tree_->currentItem();
@@ -2039,8 +2122,7 @@ void NavigationPane::setObjectNavigationSettings(const ObjectNavigationSettings 
     scheduleCachedSearch();
 }
 
-void NavigationPane::applyFilter(const QString &text, bool revealMatches) {
-    // Expanding search matches must never open a new database connection.
+void NavigationPane::updateTreePresentation() {
     const QSignalBlocker block(tree_);
     QHash<QString, navidog::DatabaseKind> drivers;
     if (!objectNavigation_.showSystemObjects)
@@ -2054,28 +2136,21 @@ void NavigationPane::applyFilter(const QString &text, bool revealMatches) {
         return driver == drivers.cend() || node.kind == "connection" ||
                !navidog::isSystemCatalogNode(driver.value(), node);
     };
-    std::function<bool(QTreeWidgetItem *, bool)> filter =
-        [&](QTreeWidgetItem *item, bool ancestorMatch) {
+    std::function<void(QTreeWidgetItem *)> update =
+        [&](QTreeWidgetItem *item) {
             const auto data = item->data(0, CatalogRole);
             const auto node = data.value<navidog::CatalogNode>();
-            if (data.isValid() && !allowed(item, node)) {
-                item->setHidden(true);
-                return false;
-            }
-            if (!text.isEmpty() &&
-                !item->data(0, PreFilterExpansionRole).isValid())
-                item->setData(0, PreFilterExpansionRole, item->isExpanded());
-            const bool match =
-                text.isEmpty() || ancestorMatch ||
-                item->text(0).contains(text, Qt::CaseInsensitive);
-            bool visible = match, childVisible = false;
+            const bool visible = !data.isValid() || allowed(item, node);
+            item->setHidden(!visible);
+            if (!visible)
+                return;
             const bool connectionGroup = item->data(0, GroupRole).isValid();
             const bool countChildren = objectNavigation_.showCounts && node.kind != "redisDatabase" &&
                 (connectionGroup || item->data(0, LoadedRole).toBool());
             int count = 0;
             for (int i = 0; i < item->childCount(); ++i) {
                 auto *child = item->child(i);
-                childVisible = filter(child, match) || childVisible;
+                update(child);
                 if (!countChildren)
                     continue;
                 const auto childData = child->data(0, CatalogRole);
@@ -2096,106 +2171,275 @@ void NavigationPane::applyFilter(const QString &text, bool revealMatches) {
                     ++count;
                 }
             }
-            QString suffix;
+            QString countText;
             if (objectNavigation_.showCounts && node.kind == "redisDatabase") {
                 const auto keys = node.tableProperties.value("REDIS_KEY_COUNT").toLongLong();
-                if (keys > 0) suffix = QString(" (%1)").arg(keys);
+                if (keys > 0)
+                    countText = QString::number(keys);
             }
-            if (countChildren)
-                suffix = QString("  (%1%2)").arg(count).arg(
-                    item->data(0, CatalogTruncatedRole).toBool() ? "+" : "");
+            if (countChildren) {
+                countText = QString::number(count);
+                if (item->data(0, CatalogTruncatedRole).toBool())
+                    countText += '+';
+            }
+            QString comment;
             if (objectNavigation_.showComments && data.isValid()) {
-                auto comment = node.comment.simplified();
+                comment = node.comment.simplified();
                 if (comment.isEmpty())
                     comment = node.tableProperties.value("TABLE_COMMENT").toString().simplified();
-                if (!comment.isEmpty())
-                    suffix += "  ·  " + (comment.size() <= 240 ? comment : comment.left(240) + "…");
+                if (comment.size() > 240)
+                    comment = comment.left(240) + "…";
             }
-            if (item->data(0, Qt::AccessibleDescriptionRole).toString() != suffix)
-                item->setData(0, Qt::AccessibleDescriptionRole, suffix);
-            visible |= childVisible;
-            item->setHidden(!visible);
-            if (text.isEmpty()) {
-                if (item->data(0, PreFilterExpansionRole).isValid()) {
-                    item->setExpanded(
-                        item->data(0, PreFilterExpansionRole).toBool());
-                    item->setData(0, PreFilterExpansionRole, QVariant{});
-                }
-            } else if (childVisible && revealMatches)
-                item->setExpanded(true);
-            return visible;
+            setNavigationAnnotations(item, countText, comment);
         };
-    for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
-        filter(tree_->topLevelItem(i), false);
+    for (int i = 0; i < tree_->topLevelItemCount(); ++i)
+        update(tree_->topLevelItem(i));
+}
+
+namespace {
+QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile &profile,
+                                             const navidog::CachedObjectName &match,
+                                             const QJsonObject &tableSettings) {
+    using navidog::DatabaseKind;
+    const auto driver = profile.driver;
+    const bool schemaAtRoot = navidog::usesSchemaAtConnection(driver) ||
+                              navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb;
+    const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
+    const bool hasSchema = schemaAtRoot || navidog::usesNativePostgres(driver) ||
+                           navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer;
+    navidog::CatalogNode scope;
+    if (driver == DatabaseKind::SQLite) {
+        scope.database = scope.schema = "main";
+    } else if (driver == DatabaseKind::DuckDb) {
+        scope.database = profile.database;
+    } else if (hasDatabase) {
+        scope.database = match.kind == "database" ? match.name : match.database;
+        if (scope.database.isEmpty())
+            scope.database = profile.database;
     }
-    updateLocateAvailability();
+    if (hasSchema)
+        scope.schema = match.kind == "schema" ? match.name : match.schema;
+    QVector<navidog::CatalogNode> path;
+    auto add = [&](const QString &kind, const QString &name, bool folder) {
+        auto node = scope;
+        node.kind = kind;
+        node.name = name;
+        node.expandable = folder;
+        path.push_back(std::move(node));
+    };
+    if (hasDatabase && !scope.database.isEmpty())
+        add(navidog::isRedisFamily(driver) ? "redisDatabase" : "database", scope.database, true);
+    if (match.kind == "database")
+        return path;
+    if (hasSchema && (!scope.schema.isEmpty() || navidog::isSpanner(driver)))
+        add("schema", scope.schema.isEmpty() ? QString("默认 Schema") : scope.schema, true);
+    if (match.kind == "schema")
+        return path;
+
+    static const QHash<QString, QPair<QString, QString>> folders {
+        {"table", {"tables", "表"}}, {"view", {"views", "视图"}},
+        {"materializedView", {"materializedViews", "物化视图"}},
+        {"function", {"functions", "函数"}}, {"procedure", {"procedures", "存储过程"}},
+        {"index", {"indexes", "索引"}}, {"trigger", {"triggers", "触发器"}},
+        {"sequence", {"sequences", "序列"}}, {"column", {"columns", "字段"}},
+        {"event", {"events", "事件"}}, {"type", {"types", "类型"}},
+        {"synonym", {"synonyms", "同义词"}}, {"statistic", {"statistics", "统计信息"}}
+    };
+    auto addFolder = [&](const QString &kind) {
+        const auto folder = folders.constFind(kind);
+        if (folder != folders.cend())
+            add(folder->first, folder->second, true);
+    };
+    auto addTableGroup = [&](const QString &kind, const QString &name) {
+        if (kind != "table")
+            return;
+        const auto settings = tableSettings.value(NavigationPane::tableSettingsKey(profile.id, scope)).toObject();
+        const auto group = settings["members"].toObject().value(name).toString();
+        if (!group.isEmpty() && settings["groups"].toArray().contains(group))
+            add("tableGroup", group, true);
+    };
+    if (!match.parent.isEmpty()) {
+        const auto parentKind = match.parentKind.isEmpty() ? QString("table") : match.parentKind;
+        addFolder(parentKind);
+        addTableGroup(parentKind, match.parent);
+        add(parentKind, match.parent, false);
+    }
+    addFolder(match.kind);
+    addTableGroup(match.kind, match.name);
+    add(driver == DatabaseKind::SQLite && match.kind == "function" ? QString("builtin") : match.kind,
+        match.name, false);
+    path.last().key = match.fingerprint;
+    return path;
+}
+
+QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const navidog::CatalogNode &target) {
+    QTreeWidgetItem *candidate = nullptr;
+    bool ambiguous = false;
+    for (int i = 0; i < parent->childCount(); ++i) {
+        auto *child = parent->child(i);
+        const auto data = child->data(0, CatalogRole);
+        if (!data.isValid() || child->isHidden())
+            continue;
+        const auto node = data.value<navidog::CatalogNode>();
+        if (node.kind != target.kind)
+            continue;
+        if (node.kind == "database" || node.kind == "redisDatabase") {
+            if (node.database == target.database)
+                return child;
+        } else if (target.expandable && target.kind != "tableGroup" && target.kind != "schema") {
+            return child;
+        } else if (node.name == target.name ||
+                   (navidog::isRoutineObject(node.kind) && node.object == target.name)) {
+            if (target.key.isEmpty())
+                return child;
+            auto identity = node.key;
+            auto kind = node.kind;
+            if (kind == "builtin") {
+                kind = "function";
+                identity = node.name + ':' + node.detail.mid(QString("args=").size());
+            }
+            if (!identity.isEmpty() &&
+                navidog::metadataObjectFingerprint(kind, node.schema, identity) == target.key)
+                return child;
+            ambiguous |= candidate != nullptr;
+            candidate = child;
+        }
+    }
+    return ambiguous ? nullptr : candidate;
+}
 }
 
 void NavigationPane::updateLocateAvailability() {
-    const auto *item = tree_->currentItem();
-    locate_->setEnabled(!search_->text().isEmpty() && item &&
-                        tree_->selectionModel()->isSelected(tree_->indexFromItem(item)) && !item->isHidden());
+    const auto *item = cachedTree_->currentItem();
+    locate_->setEnabled(cachedResults_->isVisible() && item && item->isSelected() &&
+                        item->data(0, ProfileRole).isValid());
 }
 
-void NavigationPane::locateFilteredItem() {
-    auto *item = tree_->currentItem();
-    if (!locate_->isEnabled() || !item)
+void NavigationPane::locateCachedItem(QTreeWidgetItem *item) {
+    if (!item)
         return;
-    search_->clear();
-    {
-        // These nodes are already loaded. Only restore their visible path.
-        const QSignalBlocker block(tree_);
-        for (auto *parent = item->parent(); parent; parent = parent->parent())
-            parent->setExpanded(true);
+    const auto id = item->data(0, ProfileRole).toString();
+    if (id.isEmpty() || !connectionItem(id))
+        return;
+    QVector<navidog::CatalogNode> path;
+    for (auto *part = item; part && part->data(0, ProfileRole).toString() == id; part = part->parent()) {
+        const auto node = part->data(0, CatalogRole).value<navidog::CatalogNode>();
+        if (node.kind != "connection")
+            path.prepend(node);
     }
-    tree_->setCurrentItem(item);
-    tree_->scrollToItem(item, QAbstractItemView::PositionAtCenter);
+    search_->clear();
+    cancelFolderNavigation();
+    cachedLocation_ = CachedLocation{id, std::move(path), {}, {}};
+    advanceCachedLocation();
     focusTree();
+}
+
+void NavigationPane::advanceCachedLocation() {
+    if (!cachedLocation_)
+        return;
+    auto *item = connectionItem(cachedLocation_->profileId);
+    if (!item) {
+        cachedLocation_.reset();
+        emit statusChanged("找不到缓存对象所属的连接");
+        return;
+    }
+    for (auto *parent = item->parent(); parent; parent = parent->parent())
+        parent->setExpanded(true);
+
+    for (const auto &step : cachedLocation_->path) {
+        const auto loaded = item->data(0, LoadedRole).toBool();
+        auto *child = loaded ? cachedPathChild(item, step) : nullptr;
+        const auto index = indexFor(item);
+        if (!child && item->data(0, CatalogRole).value<navidog::CatalogNode>().expandable &&
+            !cachedLocation_->checked.contains(index) &&
+            (!loaded || !item->data(0, CatalogTruncatedRole).toBool())) {
+            cachedLocation_->waiting = index;
+            cachedLocation_->checked.insert(index);
+            item->setExpanded(true);
+            if (!pendingLoads_.contains(index))
+                pendingLoads_ << index;
+            scheduleRefresh();
+            emit statusChanged("正在打开对象所在的目录…");
+            return;
+        }
+        if (!child) {
+            const auto message = item->data(0, CatalogTruncatedRole).toBool()
+                ? QString("目录达到读取上限，未找到 %1").arg(step.name)
+                : QString("当前目录中找不到缓存节点 %1").arg(step.name);
+            cachedLocation_.reset();
+            selectItem(item, true);
+            emit statusChanged(message);
+            return;
+        }
+        item->setExpanded(true);
+        item = child;
+    }
+    const auto name = item->text(0);
+    cachedLocation_.reset();
+    selectItem(item);
+    tree_->scrollToItem(item, QAbstractItemView::PositionAtCenter);
+    emit statusChanged(QString("已定位到 %1").arg(name));
 }
 
 void NavigationPane::scheduleCachedSearch() {
     ++cachedSearchRevision_;
-    cachedResults_->hide();
     cachedTree_->clear();
-    tree_->show();
     const auto term = search_->text().trimmed();
-    if (term.isEmpty() || term.size() > 512)
-        cachedSearchDelay_.stop();
-    else
-        cachedSearchDelay_.start();
+    tree_->setVisible(term.isEmpty());
+    cachedResults_->setVisible(!term.isEmpty());
+    updateLocateAvailability();
+    cachedSearchDelay_.stop();
+    if (term.isEmpty())
+        return;
+    if (term.size() > 512) {
+        cachedResultsTitle_->setText("搜索关键词最多 512 个字符");
+        return;
+    }
+    cachedResultsTitle_->setText("正在搜索元数据缓存…");
+    cachedSearchDelay_.start();
 }
 
 void NavigationPane::searchCachedObjects() {
     const auto term = search_->text().trimmed();
     if (cachedSearchRunning_ || term.isEmpty() || term.size() > 512)
         return;
-    QVector<QPair<QString, QString>> connections;
+    struct Connection {
+        QString id, identity;
+        navidog::DatabaseKind driver;
+    };
+    QVector<Connection> connections;
     for (const auto &profile : profiles_)
-        if (!service_.isConnected(profile.id))
-            connections.push_back({profile.id, navidog::metadataIdentity(profile)});
-    if (connections.isEmpty())
-        return;
+        connections.push_back({profile.id, navidog::metadataIdentity(profile), profile.driver});
 
     constexpr int displayLimit = 200;
     using Matches = QVector<QPair<QString, QVector<navidog::CachedObjectName>>>;
     cachedSearchRunning_ = true;
     const auto revision = cachedSearchRevision_;
-    runDatabaseJob(this, [path = metadataPath_, term,
+    runDatabaseJob(this, [path = metadataPath_, term, settings = objectNavigation_,
                           connections = std::move(connections)] {
         navidog::MetadataStore store(path);
         Matches result;
         int remaining = displayLimit + 1;
         for (const auto &connection : connections) {
-            auto names = store.searchObjectNames(connection.first, connection.second,
-                                                 term, remaining);
-            remaining -= int(names.size());
-            if (!names.isEmpty())
-                result.push_back({connection.first, std::move(names)});
+            QVector<navidog::CachedObjectName> visible;
+            for (auto &match : store.searchObjectNames(connection.id, connection.identity, term, displayLimit + 1)) {
+                if (!settings.showColumns && match.kind == "column")
+                    continue;
+                if (!settings.showSystemObjects &&
+                    navidog::isSystemCatalogNode(connection.driver, {match.kind, match.name,
+                        match.database, match.schema, match.parent.isEmpty() ? match.name : match.parent}))
+                    continue;
+                visible.push_back(std::move(match));
+                if (--remaining == 0)
+                    break;
+            }
+            if (!visible.isEmpty())
+                result.push_back({connection.id, std::move(visible)});
             if (remaining == 0)
                 break;
         }
         return result;
-    }, [this, revision](std::optional<Matches> result, const QString &error) {
+    }, [this, revision](std::optional<Matches> result, const QString &) {
         cachedSearchRunning_ = false;
         if (revision != cachedSearchRevision_) {
             if (!cachedSearchDelay_.isActive())
@@ -2203,70 +2447,82 @@ void NavigationPane::searchCachedObjects() {
             return;
         }
         if (!result) {
-            if (!error.isEmpty())
-                emit statusChanged("无法读取本地元数据缓存");
+            cachedResultsTitle_->setText("无法读取本地元数据缓存");
             return;
         }
 
+        const auto root = cachedTree_->invisibleRootItem();
         int count = 0;
+        bool more = false;
         for (const auto &entry : *result) {
+            if (count == displayLimit) {
+                more = true;
+                break;
+            }
             auto *connection = connectionItem(entry.first);
-            if (!connection)
-                continue;
-            const auto node = connection->data(0, CatalogRole).value<navidog::CatalogNode>();
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                 [&](const auto &p) { return p.id == entry.first; });
-            if (profile == profiles_.cend())
+            if (!connection || profile == profiles_.cend())
                 continue;
-            auto *group = new QTreeWidgetItem(cachedTree_, {connection->text(0)});
-            group->setIcon(0, connection->icon(0));
-            group->setData(0, DatabaseArtworkRole, true);
+            auto *parent = root;
+            if (auto *group = connection->parent()) {
+                const auto id = group->data(0, GroupRole);
+                for (int i = 0; i < root->childCount(); ++i)
+                    if (root->child(i)->data(0, GroupRole) == id) {
+                        parent = root->child(i);
+                        break;
+                    }
+                if (parent == root) {
+                    parent = new QTreeWidgetItem(root, {group->text(0)});
+                    parent->setData(0, GroupRole, id);
+                    parent->setIcon(0, group->icon(0));
+                }
+                parent->setExpanded(true);
+            }
+            auto *branch = new QTreeWidgetItem(parent, {connection->text(0)});
+            branch->setIcon(0, connection->icon(0));
+            branch->setData(0, DatabaseArtworkRole, true);
+            branch->setData(0, ProfileRole, entry.first);
+            branch->setData(0, CatalogRole, connection->data(0, CatalogRole));
             for (const auto &match : entry.second) {
-                if (count == displayLimit)
+                if (count == displayLimit) {
+                    more = true;
                     break;
-                if (!objectNavigation_.showColumns && match.kind == "column")
-                    continue;
-                if (!objectNavigation_.showSystemObjects &&
-                    navidog::isSystemCatalogNode(profile->driver, {match.kind, match.name,
-                        match.database, match.schema, match.parent.isEmpty() ? match.name : match.parent}))
-                    continue;
-                QStringList context;
-                if (!match.database.isEmpty() && match.database != node.database &&
-                    match.kind != "database")
-                    context << match.database;
-                if (!match.schema.isEmpty() && match.schema != match.database &&
-                    match.kind != "schema")
-                    context << match.schema;
-                if (!match.parent.isEmpty())
-                    context << match.parent;
-                auto *item = new QTreeWidgetItem(group, {context.isEmpty() ? match.name :
-                    match.name + "  ·  " + context.join('.')});
-                if (match.kind == "database")
-                    item->setIcon(0, navigationObjectIcon("inactiveDatabase"));
-                else if (match.kind != "column")
-                    item->setIcon(0, navigationObjectIcon(match.kind));
-                item->setData(0, ProfileRole, entry.first);
-                item->setToolTip(0, (context << match.name).join('.') +
-                                    "\n来自本地缓存，双击定位到所属连接");
+                }
+                auto *cursor = branch;
+                for (const auto &step : cachedObjectPath(*profile, match, tableSettings_)) {
+                    QTreeWidgetItem *child = nullptr;
+                    for (int i = 0; i < cursor->childCount(); ++i) {
+                        auto *existing = cursor->child(i);
+                        const auto node = existing->data(0, CatalogRole).value<navidog::CatalogNode>();
+                        if (node.kind == step.kind && node.name == step.name && node.key == step.key) {
+                            child = existing;
+                            break;
+                        }
+                    }
+                    if (!child) {
+                        child = new QTreeWidgetItem(cursor, {step.name});
+                        child->setData(0, CatalogRole, QVariant::fromValue(step));
+                        child->setData(0, ProfileRole, entry.first);
+                        if (step.kind != "column")
+                            child->setIcon(0, navigationObjectIcon(step.kind, step.expandable));
+                    }
+                    cursor->setExpanded(true);
+                    cursor = child;
+                }
+                auto font = cursor->font(0);
+                font.setBold(true);
+                cursor->setFont(0, font);
+                cursor->setToolTip(0, "来自本地元数据缓存，双击定位到导航树");
                 ++count;
             }
-            if (group->childCount() == 0)
-                delete group;
-            else
-                group->setExpanded(true);
+            if (more)
+                break;
         }
-        if (!count)
-            return;
-        cachedResultsTitle_->setText(count == displayLimit ?
-            "未打开连接的缓存对象 · 最多 200 项" : "未打开连接的缓存对象");
-        cachedResults_->show();
-        bool visible = false;
-        for (int i = 0; i < tree_->topLevelItemCount(); ++i)
-            visible |= !tree_->topLevelItem(i)->isHidden();
-        tree_->setVisible(visible);
+        cachedResultsTitle_->setText(!count ? QString("缓存中没有匹配的对象")
+            : QString("元数据缓存 · %1%2 项").arg(count).arg(more ? "+" : ""));
     });
 }
-
 
 void NavigationPane::setSnippetLibrary(navidog::QuerySnippetLibrary library) {
     snippets_ = std::move(library);
@@ -2320,5 +2576,5 @@ void NavigationPane::refreshSnippetNodes() {
         if (node.kind == "snippetGroup" && expanded.contains(node.key)) (*it)->setExpanded(true);
         if (!selected.isEmpty() && node.key == selected) tree_->setCurrentItem(*it);
     }
-    applyFilter(search_->text(),false);
+    updateTreePresentation();
 }

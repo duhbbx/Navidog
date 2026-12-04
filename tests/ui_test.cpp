@@ -182,7 +182,7 @@ private slots:
         QCOMPARE(root->child(2)->text(0), QString("db2"));
         QCOMPARE(root->child(10)->text(0), QString("db10"));
         QCOMPARE(root->child(19)->text(0), QString("db19"));
-        QCOMPARE(root->child(0)->data(0, Qt::AccessibleDescriptionRole).toString().trimmed(), QString("(1)"));
+        QCOMPARE(root->child(0)->data(0, Qt::AccessibleDescriptionRole).toString(), QString("1"));
         QVERIFY(root->child(1)->data(0, Qt::AccessibleDescriptionRole).toString().isEmpty());
 
         auto *zero = root->child(0);
@@ -3049,75 +3049,143 @@ private slots:
         QCOMPARE(pane.findChild<QLabel *>("objectInspectorName")->text(), large.name);
     }
 
-    void navigationSearchRevealsLoadedObjectsAndRestoresExpansion() {
+    void navigationSearchUsesCacheForOpenAndClosedConnectionsAndLocatesColumns() {
+        using namespace navidog;
         QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = localStorePath(directory.path());
+        ConnectionProfile opened, closed;
+        opened.id = "owned-open";
+        opened.name = "Open fixture";
+        opened.database = ensureDemoDatabase(directory.path());
+        opened.groupId = "navigation-group";
+        closed = opened;
+        closed.id = "owned-closed";
+        closed.name = "Closed fixture";
+        ProfileStore(path).saveWorkspace({{opened, closed}, {{opened.groupId, "Fixtures"}}});
+        {
+            MetadataStore cache(path);
+            for (const auto &profile : {opened, closed}) {
+                MetadataSnapshot snapshot;
+                snapshot.profileId = profile.id;
+                snapshot.identity = metadataIdentity(profile);
+                snapshot.key = metadataKey(profile, profile.database, "main");
+                snapshot.database = profile.database;
+                snapshot.schema = "main";
+                snapshot.driver = profile.driver;
+                snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+                MetadataObject orders;
+                orders.key = orders.name = "orders";
+                orders.database = profile.database;
+                orders.schema = "main";
+                orders.kind = "table";
+                orders.columns = {{"order_no", "TEXT"}};
+                snapshot.objects = {orders};
+                cache.replace(snapshot);
+            }
+            CatalogNode scope;
+            scope.database = scope.schema = "main";
+            const QJsonObject settings{{NavigationPane::tableSettingsKey(closed.id, scope),
+                QJsonObject{{"groups", QJsonArray{"Sales"}}, {"members", QJsonObject{{"orders", "Sales"}}}}}};
+            LocalStore(path).putDocument("table-views", QJsonDocument(settings).toJson());
+        }
+
         MainWindow window(directory.path());
         window.show();
-        auto *navigation = window.findChild<NavigationPane *>("navigationPane");
-        QVERIFY(navigation);
-        auto *tree = navigation->findChild<QTreeWidget *>("connectionTree");
-        auto *search = navigation->findChild<QLineEdit *>("connectionSearch");
-        auto *collapse = navigation->findChild<QToolButton *>("collapseNavigation");
-        auto *locate = navigation->findChild<QToolButton *>("locateNavigationItem");
-        QVERIFY(tree && search && collapse && locate);
-
-        auto *connection = navigation->connectionItem("harbor-demo");
-        QVERIFY(connection);
-        connection->setExpanded(true);
-        QTRY_VERIFY(connection->childCount() > 0);
-        auto *database = connection->child(0);
+        auto *navigation = window.findChild<NavigationPane *>();
+        auto *service = window.findChild<QueryService *>();
+        auto *tree = window.findChild<QTreeWidget *>("connectionTree");
+        auto *results = window.findChild<QTreeWidget *>("cachedNavigationResults");
+        auto *search = window.findChild<QLineEdit *>("connectionSearch");
+        auto *locate = window.findChild<QToolButton *>("locateNavigationItem");
+        auto *title = window.findChild<QLabel *>("cachedNavigationResultsTitle");
+        QVERIFY(navigation && service && tree && results && search && locate && title);
+        auto *openRoot = navigation->connectionItem(opened.id);
+        auto *closedRoot = navigation->connectionItem(closed.id);
+        QVERIFY(openRoot && closedRoot);
+        openRoot->parent()->setExpanded(true);
+        openRoot->setExpanded(true);
+        QTRY_COMPARE(openRoot->childCount(), 1);
+        QVERIFY(service->isConnected(opened.id));
+        auto *database = openRoot->child(0);
         database->setExpanded(true);
         QTRY_VERIFY(database->childCount() > 0);
-        auto *folder = navigation->findCatalogItem("harbor-demo", [](const auto &node) {
-            return node.kind == "tables";
-        });
+        auto *folder = navigation->findCatalogItem(opened.id, [](const auto &n) { return n.kind == "tables"; });
         QVERIFY(folder);
         folder->setExpanded(true);
         QTRY_VERIFY(folder->childCount() > 0);
-        QTest::mouseClick(collapse, Qt::LeftButton);
-        QVERIFY(!connection->isExpanded());
-        QVERIFY(!database->isExpanded());
-        QVERIFY(!folder->isExpanded());
-
-        auto *service = window.findChild<navidog::QueryService *>();
-        QSignalSpy completed(service, &navidog::QueryService::catalogCompleted);
-        search->setText("orders");
-        QVERIFY(connection->isExpanded());
-        QVERIFY(database->isExpanded());
-        QVERIFY(folder->isExpanded());
-        QVERIFY(!folder->isHidden());
-        search->clear();
-        QVERIFY(!connection->isExpanded());
-        QVERIFY(!database->isExpanded());
-        QVERIFY(!folder->isExpanded());
-        QVERIFY(!locate->isEnabled());
-
-        auto *orders = navigation->findCatalogItem("harbor-demo", [](const auto &node) {
-            return node.kind == "table" && node.object == "orders";
+        auto *orders = navigation->findCatalogItem(opened.id, [](const auto &n) {
+            return n.kind == "table" && n.name == "orders";
         });
-        auto *customers = navigation->findCatalogItem("harbor-demo", [](const auto &node) {
-            return node.kind == "table" && node.object == "customers";
-        });
-        QVERIFY(orders && customers);
-        search->setText("orders");
-        QVERIFY(customers->isHidden());
-        tree->setCurrentItem(orders);
+        QVERIFY(orders);
+        tree->collapseAll();
+
+        const auto childNamed = [](QTreeWidgetItem *parent, const QString &name) -> QTreeWidgetItem * {
+            if (!parent)
+                return nullptr;
+            for (int i = 0; i < parent->childCount(); ++i)
+                if (parent->child(i)->text(0) == name)
+                    return parent->child(i);
+            return nullptr;
+        };
+        QSignalSpy catalog(service, &QueryService::catalogCompleted);
+        search->setText("customers");
+        QTRY_COMPARE(title->text(), QString("缓存中没有匹配的对象"));
+        QCOMPARE(results->topLevelItemCount(), 0);
+        QCOMPARE(catalog.count(), 0);
+        search->setText("order");
+        QTRY_COMPARE(results->topLevelItemCount(), 1);
+        auto *group = results->topLevelItem(0);
+        QCOMPARE(group->text(0), QString("Fixtures"));
+        QCOMPARE(group->childCount(), 2);
+        auto *openBranch = childNamed(group, opened.name);
+        auto *closedBranch = childNamed(group, closed.name);
+        auto *openOrders = childNamed(childNamed(childNamed(openBranch, "main"), "表"), "orders");
+        auto *closedGroup = childNamed(childNamed(childNamed(closedBranch, "main"), "表"), "Sales");
+        auto *closedOrders = childNamed(closedGroup, "orders");
+        QVERIFY(openOrders && closedOrders);
+        QVERIFY(childNamed(childNamed(openOrders, "字段"), "order_no"));
+        QVERIFY(childNamed(childNamed(closedOrders, "字段"), "order_no"));
+        QVERIFY(!tree->isVisible());
+        QVERIFY(!service->isConnected(closed.id));
+        QVERIFY(!openRoot->isExpanded());
+        QCOMPARE(catalog.count(), 0);
+
+        results->setCurrentItem(openOrders);
         QVERIFY(locate->isEnabled());
-        QTest::mouseClick(locate, Qt::LeftButton);
-        QVERIFY(search->text().isEmpty());
+        locate->click();
         QCOMPARE(tree->currentItem(), orders);
-        QVERIFY(!customers->isHidden());
-        QVERIFY(connection->isExpanded());
-        QVERIFY(database->isExpanded());
-        QVERIFY(folder->isExpanded());
-        QVERIFY(tree->viewport()->rect().intersects(tree->visualItemRect(orders)));
-        QVERIFY(!locate->isEnabled());
-        QCoreApplication::processEvents();
-        QVERIFY(!service->catalogBusy());
-        QCOMPARE(completed.count(), 0);
+        QVERIFY(openRoot->isExpanded() && database->isExpanded() && folder->isExpanded());
+        QCOMPARE(catalog.count(), 0);
+
+        search->setText("order_no");
+        QTRY_COMPARE(results->topLevelItemCount(), 1);
+        closedBranch = childNamed(results->topLevelItem(0), closed.name);
+        closedGroup = childNamed(childNamed(childNamed(closedBranch, "main"), "表"), "Sales");
+        auto *field = childNamed(childNamed(childNamed(closedGroup, "orders"), "字段"), "order_no");
+        QVERIFY(field);
+        results->scrollToItem(field);
+        const auto point = results->visualItemRect(field).center();
+        QTest::mouseClick(results->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        QTest::mouseDClick(results->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        QTest::mouseRelease(results->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        const auto targetSelected = [&] {
+            auto *item = tree->currentItem();
+            if (!item || item->data(0, Qt::UserRole).toString() != closed.id)
+                return false;
+            const auto node = item->data(0, Qt::UserRole+2).value<CatalogNode>();
+            return node.kind == "column" && node.name == "order_no";
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(targetSelected(), 5000);
+        QVERIFY(service->isConnected(closed.id));
+        QVERIFY(search->text().isEmpty());
+        QVERIFY(tree->isVisible());
+        for (auto *parent = tree->currentItem()->parent(); parent; parent = parent->parent())
+            QVERIFY(parent->isExpanded());
+        QVERIFY(catalog.count() >= 5);
     }
 
-    void navigationFiltersCachedNamesWithoutConnecting() {
+    void navigationSearchRebuildsCachedDatabaseAndSchemaPathWithoutConnecting() {
         using namespace navidog;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -3151,33 +3219,24 @@ private slots:
         auto *service = window.findChild<QueryService *>();
         auto *search = window.findChild<QLineEdit *>("connectionSearch");
         auto *results = window.findChild<QTreeWidget *>("cachedNavigationResults");
-        QVERIFY(search && service && results);
+        auto *resultsTitle = window.findChild<QLabel *>("cachedNavigationResultsTitle");
+        QVERIFY(search && service && results && resultsTitle);
         QSignalSpy catalog(service, &QueryService::catalogCompleted);
         search->setText("OFFLINE_MARKER");
-        QTRY_VERIFY(results->isVisible());
-        QCOMPARE(results->topLevelItemCount(), 1);
-        auto *connection = results->topLevelItem(0);
-        QCOMPARE(connection->text(0), offline.name);
-        QCOMPARE(connection->childCount(), 2);
-        QVERIFY(connection->child(0)->text(0).startsWith("offline_marker  ·"));
-        QVERIFY(connection->child(1)->text(0).startsWith("offline_marker_id  ·"));
-        QVERIFY(connection->child(1)->icon(0).isNull());
+        QTRY_COMPARE(results->topLevelItemCount(), 1);
+        auto *item = results->topLevelItem(0);
+        for (const auto &name : QStringList{offline.name, "owned", "public", "表", "offline_marker", "字段"}) {
+            QCOMPARE(item->text(0), name);
+            QCOMPARE(item->childCount(), 1);
+            item = item->child(0);
+        }
+        QCOMPARE(item->text(0), QString("offline_marker_id"));
         QVERIFY(!service->isConnected(offline.id));
         QCOMPARE(catalog.count(), 0);
-
-        const auto point = results->visualItemRect(connection->child(0)).center();
-        QTest::mouseClick(results->viewport(), Qt::LeftButton, Qt::NoModifier, point);
-        QTest::mouseDClick(results->viewport(), Qt::LeftButton, Qt::NoModifier, point);
-        QTest::mouseRelease(results->viewport(), Qt::LeftButton, Qt::NoModifier, point);
-        QTRY_VERIFY(search->text().isEmpty());
-        QVERIFY(!results->isVisible());
-        auto *tree = window.findChild<QTreeWidget *>("connectionTree");
-        QVERIFY(tree && tree->currentItem());
-        QCOMPARE(tree->currentItem()->text(0), offline.name);
         { MetadataStore cache(path); cache.invalidate(offline.id); }
         search->setText("offline_marker");
-        QTest::qWait(350);
-        QVERIFY(!results->isVisible());
+        QTRY_COMPARE(resultsTitle->text(), QString("缓存中没有匹配的对象"));
+        QCOMPARE(results->topLevelItemCount(), 0);
         QCOMPARE(catalog.count(), 0);
     }
 
@@ -5023,7 +5082,7 @@ private slots:
         const auto suffix = [](QTreeWidgetItem *item) {
             return item->data(0, Qt::AccessibleDescriptionRole).toString().trimmed();
         };
-        QCOMPARE(suffix(root->parent()), QString("(1)"));
+        QCOMPARE(suffix(root->parent()), QString("1"));
         QVERIFY(loadApplicationSettings(storePath).objectNavigation.showCounts);
         QVERIFY(!loadApplicationSettings(storePath).objectNavigation.showComments);
 
@@ -5040,14 +5099,14 @@ private slots:
         QVERIFY(tables);
         QVERIFY(suffix(tables).isEmpty());
         tables->setExpanded(true);
-        QTRY_COMPARE(suffix(tables), QString("(2)"));
+        QTRY_COMPARE(suffix(tables), QString("2"));
         {
             auto db = connectDatabase(profile);
             const auto result = db->execute("CREATE TABLE owned_navigation_count(id INTEGER)", {}, cancellation());
             QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
         }
         navigation->expandCatalog(tables, true);
-        QTRY_COMPARE(suffix(tables), QString("(3)"));
+        QTRY_COMPARE(suffix(tables), QString("3"));
         auto *table = find("table");
         QVERIFY(table);
         table->setExpanded(true);
@@ -5103,7 +5162,54 @@ private slots:
 
         navigation->setObjectNavigationSettings({});
         QVERIFY(!columns->isHidden() && !builtin->isHidden());
-        QCOMPARE(suffix(tables), QString("(3)"));
+        QCOMPARE(suffix(tables), QString("3"));
+
+        auto *tree = navigation->findChild<QTreeWidget *>("connectionTree");
+        QVERIFY(tree);
+        const auto tableName = table->text(0);
+        const auto catalogCount = suffix(table);
+        QVERIFY(!catalogCount.isEmpty());
+        auto node = table->data(0, Qt::UserRole + 2).value<CatalogNode>();
+        node.comment = "Catalog annotation";
+        table->setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
+        ObjectNavigationSettings display;
+        display.showComments = true;
+        navigation->setObjectNavigationSettings(display);
+        QCOMPARE(table->text(0), tableName);
+        QCOMPARE(suffix(table), catalogCount + "  Catalog annotation");
+
+        auto font = table->font(0);
+        font.setPixelSize(16);
+        font.setBold(true);
+        table->setFont(0, font);
+        QStyleOptionViewItem option;
+        option.initFrom(tree);
+        option.widget = tree;
+        option.rect = QRect(0, 0, 450, 28);
+        option.decorationSize = QSize(16, 16);
+        QImage row(option.rect.size(), QImage::Format_RGB32);
+        const auto containsColor = [&](const QColor &color) {
+            for (int y = 0; y < row.height(); ++y)
+                for (int x = 0; x < row.width(); ++x) {
+                    const auto pixel = row.pixelColor(x, y);
+                    if (qAbs(pixel.red() - color.red()) <= 4 &&
+                        qAbs(pixel.green() - color.green()) <= 4 &&
+                        qAbs(pixel.blue() - color.blue()) <= 4)
+                        return true;
+                }
+            return false;
+        };
+        for (const bool selected : {false, true}) {
+            option.state = QStyle::State_Enabled;
+            option.state.setFlag(QStyle::State_Selected, selected);
+            row.fill(Qt::white);
+            {
+                QPainter painter(&row);
+                tree->itemDelegate()->paint(&painter, option, navigation->indexFor(table));
+            }
+            QVERIFY(containsColor(QColor("#296b98")));
+            QVERIFY(containsColor(QColor("#65717e")));
+        }
     }
 
     void exportPreferencesApplyToOpenQueryAndFileFormat() {
@@ -6963,8 +7069,8 @@ a
         QTemporaryDir directory;MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(folder->childCount(),2,3000);auto* customers=folder->child(0);tree->scrollToItem(customers);
         QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="管理组"){QTimer::singleShot(20,&window,[]{if(auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){dialog->setTextValue("Owned group");dialog->accept();}});a->menu()->actions()[0]->trigger();break;}menu->close();});
         QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(customers).center());QTRY_COMPARE(folder->child(0)->text(0),QString("Owned group"));auto* group=folder->child(0);QCOMPARE(group->childCount(),1);
-        QCOMPARE(group->data(0, Qt::AccessibleDescriptionRole).toString().trimmed(), QString("(1)"));
-        QCOMPARE(folder->data(0, Qt::AccessibleDescriptionRole).toString().trimmed(), QString("(2)"));
+        QCOMPARE(group->data(0, Qt::AccessibleDescriptionRole).toString(), QString("1"));
+        QCOMPARE(folder->data(0, Qt::AccessibleDescriptionRole).toString(), QString("2"));
         customers=group->child(0);QCOMPARE(customers->text(0),QString("customers"));group->setExpanded(true);tree->scrollToItem(customers);
         tree->itemDoubleClicked(customers,0);auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* data=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(data);QTRY_VERIFY_WITH_TIMEOUT(data->isLoaded(),3000);
         auto *column = data->findChild<QComboBox *>("dataFilterColumn");auto *operation = data->findChild<QComboBox *>("dataFilterOperator");column->setCurrentIndex(column->findData(0));operation->setCurrentIndex(operation->findData(int(navidog::DataFilter::Equal)));data->findChild<QLineEdit *>("dataFilterValue")->setText("1");QTest::mouseClick(data->findChild<QToolButton *>("applyDataFilter"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(data->cachedRows().rows.size(),1,3000);

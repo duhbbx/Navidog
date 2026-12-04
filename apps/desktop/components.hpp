@@ -161,7 +161,7 @@ public:
         const auto* style = item.widget ? item.widget->style() : QApplication::style();
         const auto decoration = style->subElementRect(QStyle::SE_ItemViewItemDecoration, &item, item.widget);
         if (item.icon.isNull() || decoration.isEmpty()) {
-            style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
+            paintItemContents(painter, *style, item, index);
             return;
         }
         const auto text = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
@@ -172,7 +172,7 @@ public:
             return QIcon(pixmap);
         }();
         item.icon = emptyIcon;
-        style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
+        paintItemContents(painter, *style, item, index);
 
         auto clip = item.rect;
         if (!item.text.isEmpty() && !text.isEmpty()) {
@@ -191,6 +191,11 @@ public:
     }
 
 protected:
+    virtual void paintItemContents(QPainter* painter, const QStyle& style,
+                                   const QStyleOptionViewItem& option, const QModelIndex&) const {
+        style.drawControl(QStyle::CE_ItemViewItem, &option, painter, option.widget);
+    }
+
     virtual QRect artworkRect(const QRect& decoration) const {
         return decoration.adjusted(-2, -2, 2, 2);
     }

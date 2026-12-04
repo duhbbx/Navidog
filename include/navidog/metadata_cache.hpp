@@ -102,7 +102,7 @@ struct MetadataResult {
   bool superseded = false;
 };
 struct CachedObjectName {
-  QString database, schema, kind, name, parent;
+  QString database, schema, kind, name, parent, parentKind, fingerprint;
 };
 QString metadataIdentity(const ConnectionProfile &);
 QString metadataDatabase(const ConnectionProfile &, const QString &selected);

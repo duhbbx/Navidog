@@ -148,6 +148,13 @@ class NavigationPane final : public QWidget {
         QString kind;
     };
     std::optional<FolderNavigation> pendingFolder_;
+    struct CachedLocation {
+        QString profileId;
+        QVector<navidog::CatalogNode> path;
+        QPersistentModelIndex waiting;
+        QSet<QPersistentModelIndex> checked;
+    };
+    std::optional<CachedLocation> cachedLocation_;
     bool refreshScheduled_ = false;
     bool menuOpen_ = false;
     bool dialogOpen_ = false;
@@ -176,9 +183,10 @@ class NavigationPane final : public QWidget {
                           TableGroupAction, QString name = {});
     void regroupTables(const QString &id, const navidog::CatalogNode &);
     void activate(QTreeWidgetItem *);
-    void applyFilter(const QString &text, bool revealMatches = true);
+    void updateTreePresentation();
     void updateLocateAvailability();
-    void locateFilteredItem();
+    void locateCachedItem(QTreeWidgetItem *);
+    void advanceCachedLocation();
     void scheduleCachedSearch();
     void searchCachedObjects();
     void refreshNextItem();
