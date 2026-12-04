@@ -683,6 +683,8 @@ void Parser::returning(Statement &s) {
     projections(s.returning);
     if (mariaDb && at("INTO")) fail("MariaDB RETURNING does not accept INTO");
     if (s.postgresReturning) s.postgresReturning->origin.end = previous().range.end;
+    if (context_.dialect == Dialect::Firebird && (s.kind == StatementKind::Update || s.firebirdUpsert))
+      s.firebirdReturning = SourceRange{start, previous().range.end};
     if (g.output && eat("INTO")) {
       auto &sink=s.outputInto.emplace();
       sink.origin.begin=start;
@@ -982,9 +984,10 @@ RowLockStrength Parser::postgresRowLockStrength() {
   return RowLockStrength::Update;
 }
 IdentityOverride Parser::identityOverrideClause() {
-  if (context_.dialect != Dialect::PostgreSQL || context_.options.extension != SqlExtension::None || !at("OVERRIDING"))
+  if (!at("OVERRIDING") || context_.options.extension != SqlExtension::None ||
+      (context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::Firebird))
     return IdentityOverride::None;
-  if (!context_.options.postgresAtLeast(10))
+  if (context_.dialect == Dialect::PostgreSQL && !context_.options.postgresAtLeast(10))
     fail("OVERRIDING requires PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);
   take();
   const bool system = eat("SYSTEM");

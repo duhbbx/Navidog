@@ -660,6 +660,10 @@ public:
     m.origin = s.range;
     m.insertSource = s.insertSource;
     m.identityOverride = s.identityOverride;
+    if (s.firebirdUpsert)
+      m.firebirdUpsert = BasicFirebirdUpsert<std::string>{
+          qualified(c, s.firebirdUpsert->matching), s.firebirdUpsert->origin, s.firebirdUpsert->matchingOrigin};
+    m.firebirdReturning = s.firebirdReturning;
     m.modifiers = s.modifiers;
     for (const auto &col : s.columns)
       m.columns.push_back(identifier(c, col));
@@ -3031,8 +3035,10 @@ public:
     }
     if (m.kind == StatementKind::Insert || m.h2MergeKeys) {
       const auto *definition = m.target ? m.target->definition.get() : nullptr;
-      const auto label = m.h2MergeKeys ? "MERGE" : "INSERT";
+      const auto label = m.h2MergeKeys ? "MERGE" : m.firebirdUpsert ? "UPDATE OR INSERT" : "INSERT";
       validateTargetColumns(m.columns, s.columns, definition, label);
+      if (m.firebirdUpsert)
+        validateFirebirdUpsert(m, s, definition);
       if (m.h2MergeKeys) {
         validateTargetColumns(*m.h2MergeKeys, *s.h2MergeKeys, definition, "MERGE KEY");
         if (m.h2MergeKeys->empty() && definition && definition->primaryKeyKnown &&
@@ -3462,6 +3468,18 @@ public:
     Visible returnVisible = visible;
     auto returnShape = visibleShape;
     if (s.postgresReturning && m.target) bindPostgresReturning(*s.postgresReturning, m, returnVisible);
+    if (s.firebirdReturning && m.target) {
+      for (const auto version : {DmlRowVersion::Old, DmlRowVersion::New}) {
+        auto row = *m.target;
+        row.alias = version == DmlRowVersion::Old ? "OLD" : "NEW";
+        row.name = {row.alias};
+        row.pseudo = true;
+        row.rowVersion = version;
+        returnVisible.push_back(m.tables.size());
+        m.scope.tables.push_back({row.alias, m.tables.size()});
+        m.tables.push_back(std::move(row));
+      }
+    }
     const bool sqlServerOutput = c.dialect == Dialect::SQLServer && (!m.returning.empty() || m.outputInto);
     if (sqlServerOutput && m.target && m.targetTable) {
       // T-SQL OUTPUT reads the target through inserted/deleted. Other
@@ -5970,6 +5988,27 @@ private:
   bool mysqlColumnNames() const {
     return isMySqlDialect(c.dialect);
   }
+  void validateFirebirdUpsert(const ModelStatement &model, const Statement &statement,
+                             const TableDefinition *definition) {
+    const auto &keys = model.firebirdUpsert->matching;
+    validateTargetColumns(keys, statement.firebirdUpsert->matching, definition, "MATCHING");
+    const auto *matching = keys.empty()
+        ? (definition && definition->primaryKeyKnown ? &definition->primaryKey : nullptr) : &keys;
+    if (!matching) return;
+    if (matching->empty()) {
+      c.report(DiagnosticCode::InvalidQueryShape, statement.target->range,
+               "Firebird UPDATE OR INSERT requires MATCHING when the target has no primary key");
+      return;
+    }
+    if (model.columns.empty()) return;
+    for (std::size_t i = 0; i < matching->size(); ++i)
+      if (std::none_of(model.columns.begin(), model.columns.end(),
+                       [&](const auto &column) { return columnEquals(column, (*matching)[i]); })) {
+        const auto origin = keys.empty() ? statement.target->range : statement.firebirdUpsert->matching[i].range;
+        c.report(DiagnosticCode::InvalidQueryShape, origin,
+                 "Firebird matching column requires a supplied value: " + (*matching)[i]);
+      }
+  }
   bool columnEquals(std::string_view a, std::string_view b) const {
     return a == b || (catalog && catalog->columnNameEquals(a, b)) ||
            ((mysqlColumnNames() || c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino ||
@@ -7032,8 +7071,9 @@ private:
           for (std::size_t i = 0; i < m.tables.size(); ++i) {
             if (!matchesTable(m, i, prefix))
               continue;
-            foundTable = true;
             const auto &t = m.tables[i];
+            if (prefix.empty() && m.firebirdReturning && t.rowVersion) continue;
+            foundTable = true;
             if (!t.definition) {
               result.complete = false;
               result.arityKnown = false;
@@ -7041,7 +7081,7 @@ private:
               continue;
             }
             chargeColumns(t.definition->columns.size());
-            const bool absent = t.rowVersion && postgresRowVersionMayBeMissing(m, *t.rowVersion);
+            const bool absent = t.rowVersion && dmlRowVersionMayBeMissing(m, *t.rowVersion);
             for (std::size_t col = 0; col < t.definition->columns.size(); ++col) {
               if (t.definition->columns[col].hidden || omittedSlot(i, col)) continue;
               result.columns.push_back(t.definition->columns[col]);
@@ -7222,7 +7262,7 @@ private:
         const bool triggerRow = it->query->trigger && it->query->trigger->postgres;
         const bool wholeRow = !star && !qualified &&
             hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresCompositeFields);
-        if (!it->query->postgresReturning && !triggerRow && !wholeRow) return false;
+        if (!it->query->postgresReturning && !it->query->firebirdReturning && !triggerRow && !wholeRow) return false;
         for (const auto index : it->visible) {
           const auto &table = it->query->tables.at(index);
           const auto alias = table.alias.empty() && !table.name.empty() ? table.name.back() : table.alias;

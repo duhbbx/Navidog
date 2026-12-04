@@ -83,6 +83,44 @@ void FirebirdParser::beforeWriteReturning(Statement &statement) {
   rowsClause(statement);
 }
 
+Statement FirebirdParser::update() {
+  if (!at("OR", 1)) return Parser::update();
+  Statement statement;
+  statement.kind = StatementKind::Insert;
+  auto &upsert = statement.firebirdUpsert.emplace();
+  upsert.origin.begin = current().range.begin;
+  expect("UPDATE");
+  expect("OR");
+  expect("INSERT");
+  expect("INTO");
+  auto &target = statement.target.emplace();
+  target.range.begin = current().range.begin;
+  target.name = referencedName(NameCompletionKind::Relation);
+  if (target.name.size() != 1) fail("Firebird UPDATE OR INSERT expects a local table or view");
+  target.range.end = previous().range.end;
+  if (at("(")) columnList(statement.columns);
+  statement.identityOverride = identityOverrideClause();
+  expect("VALUES");
+  writeValues(statement, false, false);
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"MATCHING", "ORDER BY", "ROWS", "RETURNING"};
+  if (eat("MATCHING")) {
+    upsert.matchingOrigin.begin = previous().range.begin;
+    expect("(");
+    do {
+      if (upsert.matching.size() >= context_.options.limits.columnsPerQuery)
+        fail("Firebird MATCHING column limit exceeded", DiagnosticCode::ResourceLimit);
+      noteTableColumn(target.name);
+      upsert.matching.push_back(namePart());
+    } while (eat(","));
+    expect(")");
+    upsert.matchingOrigin.end = previous().range.end;
+  }
+  beforeWriteReturning(statement);
+  returning(statement);
+  upsert.origin.end = previous().range.end;
+  return statement;
+}
+
 std::pair<std::string, int> FirebirdParser::binaryOperator() const {
   if (at("||")) return {"CONCAT", 100};
   return Parser::binaryOperator();

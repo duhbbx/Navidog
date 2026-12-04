@@ -1651,6 +1651,8 @@ private slots:
                  execute("SELECT ID FROM " + name + " ORDER BY ID ROWS 1 TO 2").rows);
         const auto type = catalog.findTable(names, {name.toStdString()});
         QVERIFY(type && type->columns.size() == 3);
+        QVERIFY(type->primaryKeyKnown);
+        QVERIFY(type->primaryKey == std::vector<std::string>{"ID"});
         QVERIFY(type->columns[1].sqlType && type->columns[1].sqlType->precision == 18 &&
                 type->columns[1].sqlType->scale == 2);
         PlanRequestTrace trace;
@@ -1661,6 +1663,24 @@ private slots:
         QVERIFY(trace.issued && trace.received);
         QVERIFY(std::any_of(plan.nodes.cbegin(), plan.nodes.cend(), [&](const auto &node) { return node.object == name; }));
         QCOMPARE(execute("SELECT PAYLOAD FROM " + name).rows.value(0).value(0).toString(), QStringLiteral("abcde"));
+        {
+            QVERIFY(db->transaction(TransactionAction::Begin, token).error.isEmpty());
+            const auto rollback = qScopeGuard([&] { db->transaction(TransactionAction::Rollback, token); });
+            execute("INSERT INTO " + name + " VALUES (2, NULL, 'left')");
+            execute("INSERT INTO " + name + " VALUES (3, NULL, 'right')");
+            const auto upsert = compile("UPDATE OR INSERT INTO " + name +
+                " (AMOUNT, PAYLOAD) VALUES (NULL, 'matched') MATCHING (AMOUNT) ORDER BY ID "
+                "RETURNING OLD.ID, OLD.PAYLOAD, NEW.PAYLOAD");
+            QVERIFY(upsert->ok());
+            const auto generated = sql::compiler::generateSql(upsert->model, frontend->dialect);
+            QVERIFY(generated.ok());
+            const auto changed = execute(QString::fromStdString(generated.sql));
+            QCOMPARE(changed.rows.size(), 2);
+            QCOMPARE(changed.rows[0][0].toInt(), 2);
+            QCOMPARE(changed.rows[1][0].toInt(), 3);
+            QCOMPARE(changed.rows[0][1].toString(), QString("left"));
+            QCOMPARE(changed.rows[1][2].toString(), QString("matched"));
+        }
         const auto stop = cancellation();
         auto interrupt = std::async(std::launch::async, [stop] {
             std::this_thread::sleep_for(std::chrono::milliseconds(90));

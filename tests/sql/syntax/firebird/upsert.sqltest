@@ -1,0 +1,68 @@
+catalog warehouse <<SQL
+CREATE TABLE payments (id INTEGER PRIMARY KEY, billing_tag VARCHAR(40), amount INTEGER DEFAULT 10);
+CREATE TABLE log_items (id INTEGER, label VARCHAR(40));
+SQL
+
+case matches-primary-key-without-clause valid catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments (id, billing_tag, amount) VALUES (1, 'invoice', 25);
+SQL
+
+case matches-nonunique-nullable-columns valid catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments (billing_tag, amount) VALUES (NULL, DEFAULT)
+MATCHING (billing_tag) RETURNING OLD.amount, NEW.amount;
+SQL
+
+case returns-both-versions valid catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments (id, amount) VALUES (3, 20)
+RETURNING OLD.*, NEW.*;
+SQL
+
+case orders-matching-rows valid catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments (billing_tag, amount) VALUES ('same', 40)
+MATCHING (billing_tag) ORDER BY id DESC ROWS 1 TO 2 RETURNING NEW.id;
+SQL
+
+case identity-override valid catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments (id, amount) OVERRIDING SYSTEM VALUE
+VALUES (5, 30) RETURNING id;
+SQL
+
+case update-returns-old-and-new valid catalog=warehouse <<SQL
+UPDATE payments SET amount=amount+1 WHERE id=2 RETURNING OLD.amount, NEW.amount;
+SQL
+
+case unknown-matching-column semantic-error UnknownColumn catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments(id, amount) VALUES (5,30) MATCHING (wrong);
+SQL
+
+case duplicate-matching-column semantic-error catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments(id, amount) VALUES (5,30) MATCHING (id, id);
+SQL
+
+case missing-explicit-matching-value semantic-error catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments(id, amount) VALUES (5,30) MATCHING (billing_tag);
+SQL
+
+case implicit-match-requires-primary-key-value semantic-error catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments (billing_tag, amount) VALUES ('label',20);
+SQL
+
+case requires-primary-key-or-explicit-matching semantic-error catalog=warehouse <<SQL
+UPDATE OR INSERT INTO log_items (id,label) VALUES (8,'event');
+SQL
+
+case unknown-old-column semantic-error UnknownColumn catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments(id, amount) VALUES (5,30) RETURNING OLD.nonexistent;
+SQL
+
+case old-version-hidden-outside-returning semantic-error catalog=warehouse <<SQL
+UPDATE payments SET amount=OLD.amount+1 WHERE id=2;
+SQL
+
+case native-upsert-requires-values syntax-error catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments (id,amount) SELECT id,amount FROM payments;
+SQL
+
+case native-upsert-rejects-multiple-values-rows syntax-error catalog=warehouse <<SQL
+UPDATE OR INSERT INTO payments (id,amount) VALUES (1,2),(3,4);
+SQL

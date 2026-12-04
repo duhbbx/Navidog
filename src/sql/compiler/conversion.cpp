@@ -2061,6 +2061,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.oceanBaseExplain && (source != target || model.sourceExtension != targetLanguage.extension))
       issue(errors, q.oceanBaseExplain->origin, "OceanBase EXPLAIN requires matching tenant mode and plan output");
+    if (q.firebirdUpsert && target != Dialect::Firebird)
+      issue(errors, q.firebirdUpsert->origin, "Firebird UPDATE OR INSERT can update multiple NULL-matching rows");
+    if (q.firebirdReturning && target != Dialect::Firebird)
+      issue(errors, *q.firebirdReturning, "Firebird RETURNING requires native row versions and affected-row output");
     if (q.cockroachExplain) {
       if (!hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachExplain))
         issue(errors, q.origin, "CockroachDB EXPLAIN requires a target with equivalent plan semantics");

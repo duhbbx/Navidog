@@ -1678,6 +1678,10 @@ struct Assignment {
 enum class MergeMatch { Matched, NotMatchedTarget, NotMatchedSource };
 enum class MergeAction { Update, Delete, Insert, Nothing };
 enum class IdentityOverride { None, System, User };
+template <class Name> struct BasicFirebirdUpsert {
+  std::vector<Name> matching;
+  SourceRange origin, matchingOrigin;
+};
 template<class Name>struct BasicMergeClause {
   MergeMatch match=MergeMatch::Matched;
   MergeAction action=MergeAction::Nothing;
@@ -3147,6 +3151,7 @@ struct Statement {
   InsertSource insertSource = InsertSource::None;
   IdentityOverride identityOverride = IdentityOverride::None;
   bool replaceExisting = false; // MySQL REPLACE applies delete/insert semantics.
+  std::optional<BasicFirebirdUpsert<NamePart>> firebirdUpsert = {};
   std::optional<SourceRange> mySqlDelayed = {};
   std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
   std::vector<std::vector<ExprId>> rows;
@@ -3155,6 +3160,7 @@ struct Statement {
   std::vector<Projection> returning;
   std::vector<ExprId> returningInto;
   std::optional<PostgresReturning<NamePart>> postgresReturning;
+  std::optional<SourceRange> firebirdReturning;
   std::optional<BasicOutputInto<QualifiedName,NamePart,Projection>> outputInto;
   std::vector<QualifiedName> deleteTargets;
   std::vector<std::string> modifiers;
@@ -3786,6 +3792,7 @@ struct ModelStatement {
   InsertSource insertSource = InsertSource::None;
   IdentityOverride identityOverride = IdentityOverride::None;
   bool replaceExisting = false;
+  std::optional<BasicFirebirdUpsert<std::string>> firebirdUpsert = {};
   std::optional<SourceRange> mySqlDelayed = {};
   std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
   std::vector<std::vector<ExprId>> rows;
@@ -3794,6 +3801,7 @@ struct ModelStatement {
   std::vector<ModelProjection> returning;
   std::vector<ExprId> returningInto;
   std::optional<PostgresReturning<std::string>> postgresReturning;
+  std::optional<SourceRange> firebirdReturning;
   std::optional<BasicOutputInto<std::vector<std::string>,std::string,ModelProjection>> outputInto;
   std::vector<std::vector<std::string>> deleteTargets;
   std::vector<ModelConflict> conflicts;

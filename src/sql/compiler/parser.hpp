@@ -107,7 +107,7 @@ SqlType inferDuckDbDivision(const ModelStatement &, const ModelExpression &, Sql
 void validateYugabyteTableLayout(Compilation &, const ModelStatement &);
 SqlType postgresCycleMarkType(Compilation &, const ModelExpression &, const ModelExpression &);
 SqlType sqlServerSerializedType(const SqlServerOutput &);
-bool postgresRowVersionMayBeMissing(const ModelStatement &, DmlRowVersion);
+bool dmlRowVersionMayBeMissing(const ModelStatement &, DmlRowVersion);
 TableDefinition inspectionOutput(const ModelInspection &, const NameResolutionContext &, const LanguageOptions &);
 struct ParseFailure {};
 struct CompilationAborted {};
@@ -538,6 +538,11 @@ protected:
   virtual bool tableAliasWithAS() const { return true; }
   virtual bool dialectRowSourceAhead() const { return false; }
   virtual TableSource dialectRowSource();
+  virtual Statement update();
+  void columnList(std::vector<NamePart> &);
+  void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
+  void returning(Statement &);
+  IdentityOverride identityOverrideClause();
   bool queryAhead(std::size_t ahead = 0) const;
   std::optional<NamePart> alias(bool table);
   virtual bool fullJoin() const { return true; }
@@ -619,7 +624,6 @@ private:
   constraintSpec(std::optional<NamePart> column = {});
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
   bool constraintStart() const;
-  void columnList(std::vector<NamePart> &);
   void postgresKeyColumns(std::vector<NamePart> &, std::optional<SourceRange> &temporal, bool foreign);
   void oracleDomainIndex(DdlSyntax &);
   void oracleIndexDdl(DdlSyntax &, OracleIndexOperation);
@@ -696,15 +700,12 @@ private:
   bool h2MergeUsingAhead() const;
   Statement h2MergeInto();
   bool mysqlInsertRowQueryAhead() const;
-  void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
   enum class InsertVerb { Insert, Replace, CockroachUpsert };
   Statement insert(InsertVerb verb = InsertVerb::Insert);
-  Statement update();
   Statement deleteStatement();
   void assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target = nullptr,
                    bool allowSqlServerCapture = false);
   ExprId assignmentValue();
-  void returning(Statement &);
   void conflict(Statement &);
   struct OpenGaussConflictScope {
     const TableSource &target;
@@ -712,7 +713,6 @@ private:
   };
   OpenGaussConflictScope *openGaussConflict_ = nullptr;
   void conflictArm(ConflictClause &);
-  IdentityOverride identityOverrideClause();
   void dmlTop(Statement &);
   void dmlTail(Statement &, bool allowLimit);
   OrderItem orderItem();

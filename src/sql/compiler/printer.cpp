@@ -989,7 +989,6 @@ class Printer {
             return portable >= 4 ? portable + 1 : portable;
           }
           if (firebird() && value == "CONCAT") return 6;
-          if (firebird() && value == "CONCAT") return 6;
           if (mysqlListBound && (value == "DIV" || value == "MOD"))
             return portableBinaryPriority("*");
           return portableBinaryPriority(value);
@@ -3600,6 +3599,8 @@ class Printer {
       fail("MariaDB RETURNING requires the original write and result-set semantics");
     if (q.postgresReturning && (!pg() || dialect != program.sourceDialect))
       fail("PostgreSQL RETURNING requires the source row-version output semantics");
+    if (q.firebirdReturning && (!firebird() || program.sourceDialect != dialect))
+      fail("Firebird RETURNING requires native row-version output semantics");
     put(mssql() ? " OUTPUT " : " RETURNING ");
     if (q.postgresReturning && !q.postgresReturning->aliases.empty()) {
       const auto &aliases = q.postgresReturning->aliases;
@@ -4201,13 +4202,18 @@ class Printer {
     }
   }
   void insert(const ModelStatement &q) {
+    if (q.firebirdUpsert && (!firebird() || program.sourceDialect != dialect ||
+        q.insertSource != InsertSource::Values || q.rows.size() != 1 || !q.conflicts.empty() ||
+        q.replaceExisting || q.cockroachUpsert))
+      fail("UPDATE OR INSERT requires Firebird matching and write semantics");
     if (q.replaceExisting && (!mysql() || !q.conflicts.empty()))
       fail("REPLACE requires native delete/insert and unique-key semantics");
     if (q.cockroachUpsert && (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachUpsert) ||
         program.sourceExtension != targetExtension || q.replaceExisting || !q.conflicts.empty() ||
         q.identityOverride != IdentityOverride::None))
       fail("UPSERT requires native CockroachDB primary-key conflict semantics");
-    put(q.cockroachUpsert ? "UPSERT " : q.replaceExisting ? "REPLACE " : "INSERT ");
+    put(q.firebirdUpsert ? "UPDATE OR INSERT " :
+        q.cockroachUpsert ? "UPSERT " : q.replaceExisting ? "REPLACE " : "INSERT ");
     if (q.mySqlDelayed) {
       if (dialect != Dialect::MySQL || program.sourceDialect != dialect)
         fail("DELAYED requires its original MySQL insert semantics");
@@ -4250,6 +4256,15 @@ class Printer {
       break;
     default:
       fail("INSERT source missing", DiagnosticCode::InvalidQueryShape);
+    }
+    if (q.firebirdUpsert) {
+      if (!q.firebirdUpsert->matching.empty()) {
+        put(" MATCHING (");
+        separated(q.firebirdUpsert->matching, [&](const auto &column) { identifier(column); });
+        put(")");
+      }
+      order(q);
+      pagination(q);
     }
     if ((!sqlite() && q.conflicts.size() > 1) || (sqlite() && !q.conflicts.empty() &&
         (program.sourceDialect != Dialect::SQLite || q.insertSource == InsertSource::DefaultValues)))
@@ -4352,8 +4367,8 @@ class Printer {
   }
   void identityOverride(IdentityOverride mode, bool defaults) {
     if (mode == IdentityOverride::None) return;
-    if (!pg() || program.sourceDialect != dialect || defaults)
-      fail("OVERRIDING requires native PostgreSQL VALUES or a source query");
+    if ((!pg() && !firebird()) || program.sourceDialect != dialect || defaults)
+      fail("OVERRIDING requires native PostgreSQL or Firebird VALUES or a source query");
     if (mode == IdentityOverride::System) put(" OVERRIDING SYSTEM VALUE");
     else if (mode == IdentityOverride::User) put(" OVERRIDING USER VALUE");
     else fail("unknown identity override mode", DiagnosticCode::InvalidQueryShape);

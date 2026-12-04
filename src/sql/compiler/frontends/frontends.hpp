@@ -156,6 +156,7 @@ private:
   void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
   void beforeWriteReturning(Statement &) override;
+  Statement update() override;
   void rowsClause(Statement &);
   bool firstSkipBoundAhead() const;
   ExprId firstSkipValue();

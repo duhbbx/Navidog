@@ -332,6 +332,23 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
     }
     out.tablesComplete = !tables.truncated && !tables.cellTruncated && !tables.cancelled;
     out.columnsComplete = !columns.truncated && !columns.cellTruncated && !columns.cancelled;
+    if (firebird && !searchOnly && out.columnsComplete && !cancel->load() && elapsed.elapsed() < 12000) {
+        try {
+            const auto keys = checked(db,
+                "SELECT TRIM(c.RDB$RELATION_NAME), TRIM(s.RDB$FIELD_NAME) "
+                "FROM RDB$RELATION_CONSTRAINTS c JOIN RDB$INDEX_SEGMENTS s "
+                "ON s.RDB$INDEX_NAME=c.RDB$INDEX_NAME WHERE c.RDB$CONSTRAINT_TYPE='PRIMARY KEY' "
+                "ORDER BY c.RDB$RELATION_NAME, s.RDB$FIELD_POSITION", 50000, cancel);
+            if (!keys.truncated && !keys.cellTruncated && !keys.cancelled)
+                for (const auto &row : keys.rows) {
+                    const auto index = indexes.constFind(row.value(0).toString());
+                    if (index != indexes.cend()) out.objects[*index].primaryKey << row.value(1).toString();
+                }
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            out.objectWarning = "主键目录未完成";
+        }
+    }
     if (kind == DatabaseKind::YugabyteDb && !searchOnly && !cancel->load()) {
         if (elapsed.elapsed() < 12000) {
             try {

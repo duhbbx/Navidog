@@ -2717,6 +2717,17 @@ void sqlServerExecuteJson(std::ostream &out, const std::optional<SqlServerExecut
   out << '}';
 }
 void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
+  if (s.firebirdUpsert) {
+    out << ",\"firebirdUpsert\":{\"matching\":";
+    names(out, c, s.firebirdUpsert->matching);
+    out << ",\"range\":";
+    range(out, s.firebirdUpsert->origin);
+    out << '}';
+  }
+  if (s.firebirdReturning) {
+    out << ",\"firebirdReturning\":";
+    range(out, *s.firebirdReturning);
+  }
   if (s.h2MergeKeys) {
     out << ",\"h2MergeKeys\":";
     names(out, c, *s.h2MergeKeys);
@@ -2833,6 +2844,17 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   out << ']';
 }
 void modelDml(std::ostream &out, const ModelStatement &m) {
+  if (m.firebirdUpsert) {
+    out << ",\"firebirdUpsert\":{\"matching\":";
+    strings(out, m.firebirdUpsert->matching);
+    out << ",\"range\":";
+    range(out, m.firebirdUpsert->origin);
+    out << '}';
+  }
+  if (m.firebirdReturning) {
+    out << ",\"firebirdReturning\":";
+    range(out, *m.firebirdReturning);
+  }
   if (m.h2MergeKeys) {
     out << ",\"h2MergeKeys\":";
     strings(out, *m.h2MergeKeys);

@@ -709,7 +709,7 @@ class Inference {
           });
       for (std::size_t i = 0; i < q.tables.size(); ++i) {
         const auto &table = q.tables[i];
-        if (table.rowVersion) nullable[i] = postgresRowVersionMayBeMissing(q, *table.rowVersion);
+        if (table.rowVersion) nullable[i] = dmlRowVersionMayBeMissing(q, *table.rowVersion);
         else if (losesSource && !table.pseudo && q.targetTable != i) nullable[i] = true;
       }
     }
