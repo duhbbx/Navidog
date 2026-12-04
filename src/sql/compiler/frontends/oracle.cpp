@@ -210,6 +210,8 @@ Parser::DmlGrammar OracleParser::dmlGrammar() const {
   return g;
 }
 bool OracleParser::nameToken() const {
+  if (context_.names.oraclePlSql && context_.options.extension == SqlExtension::None &&
+      (at("STORED") || at("ROWS"))) return true;
   return at("VALUE") || at("KEY") || (!at("LEVEL") && !at("PRIOR") && Parser::nameToken());
 }
 bool OracleParser::dialectRowSourceAhead() const {

@@ -2734,6 +2734,56 @@ class RoutineParser {
             {DiagnosticCode::InvalidQueryShape, use.origin,
              "missing cursor parameter: " + out.ast.symbols[formal.symbol].name});
   }
+  void oracleBulkFetchTargets(OracleBulkFetch &fetch) {
+    fetch.origin.begin = tokens[at - 1].range.begin;
+    completionKeywords({"COLLECT INTO"});
+    need("COLLECT");
+    completionKeywords({"INTO"});
+    need("INTO");
+    const auto namePart = [&] {
+      if (atCompletionSite()) {
+        completionSite->variableTarget = true;
+        completionSite->oracleBulkDestination = true;
+      }
+      name(false);
+    };
+    do {
+      if (fetch.targets.size() >= lexed.options.limits.columnsPerQuery)
+        fail("FETCH target count exceeds the column limit", DiagnosticCode::ResourceLimit);
+      ProceduralAstNode target;
+      target.kind = ProceduralKind::CursorExpression;
+      target.scope = scope;
+      target.expression.begin = token().range.begin;
+      if (token().kind == TokenKind::Parameter && !token().value.empty() && token().value.front() == ':') {
+        take();
+      } else {
+        namePart();
+        for (std::size_t depth = 0; is(".") || is("("); ++depth) {
+          if (depth >= lexed.options.limits.nesting)
+            fail("FETCH target exceeds the collection access depth limit", DiagnosticCode::ResourceLimit);
+          if (eat(".")) {
+            namePart();
+          } else {
+            need("(");
+            expressionUntil({",", ")", ";"});
+            need(")");
+          }
+        }
+      }
+      target.expression.end = tokens[at - 1].range.end;
+      target.origin = target.expression;
+      fetch.targets.push_back(node(std::move(target)));
+    } while (eat(","));
+    completionKeywords({"LIMIT"});
+    if (eat("LIMIT")) {
+      ProceduralAstNode limit;
+      limit.kind = ProceduralKind::CursorExpression;
+      limit.scope = scope;
+      limit.origin = limit.expression = expressionUntil({";"});
+      fetch.limit = node(std::move(limit));
+    }
+    fetch.origin.end = tokens[at - 1].range.end;
+  }
   void oracleCursorStatement(ProceduralAstNode &n) {
     const auto operation = structuralSpelling(take());
     n.kind = operation == "OPEN" ? ProceduralKind::CursorOpen
@@ -2768,10 +2818,16 @@ class RoutineParser {
       }
     }
     if (n.kind == ProceduralKind::CursorFetch) {
-      if (is("BULK"))
-        fail("FETCH BULK COLLECT requires a collection model", DiagnosticCode::UnsupportedSyntax);
-      need("INTO");
-      dynamicDestinationList(n.cursor->destinations, "FETCH INTO");
+      if (lexed.options.extension == SqlExtension::None)
+        completionKeywords({"INTO", "BULK COLLECT INTO"});
+      if (eat("BULK")) {
+        if (lexed.options.extension != SqlExtension::None)
+          fail("FETCH BULK COLLECT requires native Oracle PL/SQL", DiagnosticCode::UnsupportedSyntax);
+        oracleBulkFetchTargets(n.cursor->oracleBulkFetch.emplace());
+      } else {
+        need("INTO");
+        dynamicDestinationList(n.cursor->destinations, "FETCH INTO");
+      }
     }
     statementEnd();
   }
@@ -5991,20 +6047,25 @@ void lower(RoutineCompilation &out, const std::string &source,
       check(std::move(collection), type);
     }
   };
-  const auto checkOracleOutput = [&](const ModelProgram &program, const ModelStatement &query,
-                                     const ProceduralAstNode &node, std::optional<std::size_t> selectWidth,
-                                     const auto &shift) {
-    const bool bulkSelect = !query.oracleBulkSelectInto.empty();
-    const auto &destinations = bulkSelect ? query.oracleBulkSelectInto : query.returningInto;
-    const bool bulk = bulkSelect || query.oracleBulkReturning;
-    const std::string clause = bulkSelect ? "SELECT BULK COLLECT INTO" : "RETURNING INTO";
-    std::optional<std::size_t> width = destinations.size();
-    for (const auto id : destinations) {
+  struct OracleOutputBinding {
+    const ModelExpression *value = nullptr;
+    const SqlType *type = nullptr;
+    SourceRange origin;
+  };
+  const auto checkOracleOutput = [&](ProceduralScopeId scope, const std::string &clause, bool bulk,
+                                     std::size_t count, std::optional<std::size_t> expected,
+                                     const auto &destination) {
+    std::optional<std::size_t> width = count;
+    SourceRange firstOrigin;
+    for (std::size_t i = 0; i < count; ++i) {
       if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
-      const auto &value = query.expressions.at(id);
+      const auto bound = destination(i);
+      if (!bound.value) return; // The destination already has a parse or binding diagnostic.
+      const auto &value = *bound.value;
+      const auto origin = bound.origin;
+      if (!i) firstOrigin = origin;
       if (value.kind == ExprKind::Parameter && !value.localSymbol && !value.value.empty() && value.value.front() == ':')
         continue;
-      const auto origin = shift(value.origin);
       if (!value.localSymbol || (value.kind != ExprKind::Name && value.kind != ExprKind::OracleRecordField &&
                                  !value.oracleCollectionSubscript)) {
         report({DiagnosticCode::InvalidQueryShape, origin, clause + " requires a writable PL/SQL destination"});
@@ -6018,14 +6079,14 @@ void lower(RoutineCompilation &out, const std::string &source,
 
       ProceduralWriteTarget target{symbol.id, {}, origin, origin};
       auto collection = collectionBinding(symbol);
-      auto record = symbol.record ? proceduralRecordType(out, node.scope, symbol.id) : nullptr;
+      auto record = symbol.record ? proceduralRecordType(out, scope, symbol.id) : nullptr;
       if (value.localRecordMember) {
         const auto first = value.name.end() - value.localRecordMembers;
         target.field = *first;
         target.fieldPath.assign(std::next(first), value.name.end());
         const auto *declared = oracleRecordField(symbol.oracleRecordType, first, value.name.end());
         collection = declared && declared->collectionType ? collectionTypes.at(declared->collectionType)
-            : oracleSystemCollection(program.types.get(value.sqlType).opaqueName);
+            : bound.type ? oracleSystemCollection(bound.type->opaqueName) : nullptr;
         record = record ? findProceduralRecordField(record, first, value.name.end()).nested : nullptr;
       }
       const bool postfixField = value.kind == ExprKind::OracleRecordField;
@@ -6042,7 +6103,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           report({DiagnosticCode::InvalidQueryShape, origin, "BULK COLLECT INTO requires a collection destination"});
           return;
         }
-        if (!postfixField && !value.oracleCollectionSubscript) checkBulkTarget(node.scope, target);
+        if (!postfixField && !value.oracleCollectionSubscript) checkBulkTarget(scope, target);
         else {
           const auto check = [&](const std::shared_ptr<const OracleCollectionBinding> &field) {
             if (!field)
@@ -6057,17 +6118,15 @@ void lower(RoutineCompilation &out, const std::string &source,
         if (collection) record = collection->elementRecord;
       }
       if (record) {
-        if (destinations.size() != 1) {
+        if (count != 1) {
           report({DiagnosticCode::InvalidQueryShape, origin, "a record must be the sole " + clause + " destination"});
           return;
         }
         width = record->complete ? std::optional<std::size_t>{record->columns.size()} : std::nullopt;
       }
     }
-    const auto expected = bulkSelect ? selectWidth : std::optional<std::size_t>{query.returning.size()};
     if (width && expected && *width != *expected)
-      report({DiagnosticCode::InvalidQueryShape, shift(query.expressions.at(destinations.front()).origin),
-              clause + " output count does not match the destination"});
+      report({DiagnosticCode::InvalidQueryShape, firstOrigin, clause + " output count does not match the destination"});
   };
   const auto checkBulkInputCollection = [&](const ModelExpression &value) {
     const auto &receiver = value.oracleSubscriptReceiver;
@@ -6509,14 +6568,45 @@ void lower(RoutineCompilation &out, const std::string &source,
       const auto checkTarget = [&](const ProceduralWriteTarget &target) {
         if (target.field) checkField(target.symbol, *target.field, target.fieldPath, target.fieldOrigin);
       };
-      if (node.kind == ProceduralKind::CursorFetch && node.cursor &&
-          !node.cursor->destinations.empty()) {
-        const auto &destinations = node.cursor->destinations;
-        for (const auto &target : destinations) checkTarget(target);
+      if (node.kind == ProceduralKind::CursorFetch && node.cursor) {
         const auto count = cursorWidths.find(node.cursor->cursor);
         const auto expected = count != cursorWidths.end() ? std::optional<std::size_t>{count->second}
                                                           : oracleRefWidth(node.cursor->variable);
-        if (expected) {
+        if (const auto &fetch = node.cursor->oracleBulkFetch) {
+          checkOracleOutput(node.scope, "FETCH BULK COLLECT INTO", true, fetch->targets.size(), expected,
+              [&](std::size_t position) -> OracleOutputBinding {
+                const auto &destination = out.model.nodes.at(fetch->targets[position]);
+                if (destination.code.roots.empty() || destination.code.front().projections.size() != 1) return {};
+                const auto &query = destination.code.front();
+                const auto &value = query.expressions.at(query.projections.front().expression);
+                return {&value, &destination.code.types.get(value.sqlType), value.origin};
+              });
+          if (fetch->limit) {
+            const auto &limit = out.model.nodes.at(fetch->limit);
+            if (!limit.code.roots.empty()) {
+              const auto &query = limit.code.front();
+              bool numeric = limit.code.roots.size() == 1 && limit.code.queries.size() == 1 &&
+                  query.projections.size() == 1 &&
+                  (query.projections.front().alias.empty() || query.projections.front().implicitAlias);
+              if (numeric) {
+                const auto &value = query.expressions.at(query.projections.front().expression);
+                const auto &type = limit.code.types.get(value.sqlType);
+                numeric = !type.arrayDimensions && (type.family == TypeFamily::Unknown ||
+                    type.family == TypeFamily::Integer || type.family == TypeFamily::Numeric || type.family == TypeFamily::Decimal ||
+                    type.family == TypeFamily::Floating);
+                if (value.localSymbol && !value.localRecordMember && !value.oracleCollectionSubscript &&
+                    value.kind != ExprKind::OracleRecordField) {
+                  const auto &symbol = out.ast.symbols.at(value.localSymbol);
+                  if (symbol.record || collectionBinding(symbol)) numeric = false;
+                }
+              }
+              if (!numeric)
+                report({DiagnosticCode::InvalidQueryShape, limit.syntax.origin, "FETCH LIMIT requires a numeric expression"});
+            }
+          }
+        } else if (!node.cursor->destinations.empty()) {
+          const auto &destinations = node.cursor->destinations;
+          for (const auto &target : destinations) checkTarget(target);
           std::optional<std::size_t> width = destinations.size();
           const auto &destination = destinations.front();
           if (destinations.size() == 1 && destination.symbol && !destination.field &&
@@ -6525,7 +6615,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             width = record && record->complete ? std::optional<std::size_t>{record->columns.size()}
                                                : std::nullopt;
           }
-          if (width && *width != *expected)
+          if (width && expected && *width != *expected)
             report({DiagnosticCode::InvalidQueryShape, node.origin,
                     "FETCH INTO target count does not match the cursor SELECT"});
         }
@@ -7348,8 +7438,16 @@ void lower(RoutineCompilation &out, const std::string &source,
           };
           return SourceRange{absolute(range.begin), absolute(range.end)};
         };
-        if (!completionAt && q.context.oraclePlSql && (!q.returningInto.empty() || !q.oracleBulkSelectInto.empty()))
-          checkOracleOutput(lowered.code, q, node, c->selectArity, shiftRange);
+        if (!completionAt && q.context.oraclePlSql && (!q.returningInto.empty() || !q.oracleBulkSelectInto.empty())) {
+          const bool bulkSelect = !q.oracleBulkSelectInto.empty();
+          const auto &destinations = bulkSelect ? q.oracleBulkSelectInto : q.returningInto;
+          const auto expected = bulkSelect ? c->selectArity : std::optional<std::size_t>{q.returning.size()};
+          checkOracleOutput(node.scope, bulkSelect ? "SELECT BULK COLLECT INTO" : "RETURNING INTO",
+              bulkSelect || q.oracleBulkReturning, destinations.size(), expected, [&](std::size_t position) {
+                const auto &value = q.expressions.at(destinations[position]);
+                return OracleOutputBinding{&value, &lowered.code.types.get(value.sqlType), shiftRange(value.origin)};
+              });
+        }
         if (q.sqlServerScalarAssignment && !q.sqlServerScalarAssignment->localSymbol && !completionAt) {
           const auto &target = q.sqlServerScalarAssignment->variable;
           report({DiagnosticCode::UnknownColumn, shiftRange(target.origin),
@@ -8887,6 +8985,14 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       if (use.movement)
         out << ",\"movement\":{\"direction\":\"" << pgCursorDirectionName(use.movement->direction)
             << "\",\"count\":" << use.movement->count << ",\"all\":" << (use.movement->all ? "true" : "false") << '}';
+      if (const auto &bulk = use.oracleBulkFetch) {
+        out << ",\"bulkCollect\":{\"targets\":[";
+        for (std::size_t i = 0; i < bulk->targets.size(); ++i) {
+          if (i) out << ',';
+          out << bulk->targets[i];
+        }
+        out << "],\"limit\":" << bulk->limit << ",\"origin\":[" << bulk->origin.begin << ',' << bulk->origin.end << "]}";
+      }
       out << ",\"targets\":[";
       for (std::size_t j = 0; j < use.targets.size(); ++j) {
         if (j) out << ',';

@@ -536,6 +536,15 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
     out.add(node->children, "INDEX", shifted(ast.nodes.at(entry.oracleCollectionIndex).origin, offset), depth + 1);
   if (entry.oracleAssignmentTarget)
     out.add(node->children, "TARGET", shifted(ast.nodes.at(entry.oracleAssignmentTarget).origin, offset), depth + 1);
+  if (entry.cursor && entry.cursor->oracleBulkFetch) {
+    const auto &bulk = *entry.cursor->oracleBulkFetch;
+    if (auto *outputs = out.add(node->children, "BULK COLLECT INTO", shifted(bulk.origin, offset), depth + 1)) {
+      for (const auto target : bulk.targets)
+        out.add(outputs->children, "TARGET", shifted(ast.nodes.at(target).origin, offset), depth + 2);
+      if (bulk.limit)
+        out.add(outputs->children, "LIMIT", shifted(ast.nodes.at(bulk.limit).origin, offset), depth + 2);
+    }
+  }
   if (const auto &bulk = entry.oracleForall) {
     if (bulk->collection)
       out.add(node->children, bulk->kind == OracleForallKind::Indices ? "INDICES OF" : "VALUES OF",

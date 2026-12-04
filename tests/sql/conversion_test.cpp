@@ -1049,6 +1049,26 @@ int main() {
               "formatting invalidated Oracle collection paths");
       bad(oracle, Dialect::PostgreSQL, sql);
     }
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      const std::string sql =
+          "DECLARE TYPE ids_t IS TABLE OF NUMBER; TYPE batch_t IS RECORD (ids ids_t); "
+          "TYPE batches_t IS TABLE OF batch_t INDEX BY PLS_INTEGER; "
+          "batches batches_t; CURSOR items IS SELECT id FROM inventory; "
+          "BEGIN OPEN items; FETCH items bulk collect into batches(1).ids LIMIT 1.6; CLOSE items; END;\n/";
+      const auto compiled = compileRoutine(oracle, sql);
+      require(compiled.ok() && dumpRoutineModel(compiled).find("bulkCollect") != std::string::npos,
+              "Oracle FETCH lost the structured bulk targets and limit");
+      const auto rendered = good(oracle, oracle, sql);
+      require(rendered.sql.find("BULK COLLECT INTO") != std::string::npos &&
+                  rendered.sql.find("LIMIT 1.6") != std::string::npos &&
+                  compileRoutine(oracle, rendered.sql).ok(),
+              "Oracle routine generation did not preserve FETCH BULK COLLECT");
+      const auto formatted = formatSql(oracle, sql);
+      require(formatted.ok() && formatted.sql.find("BULK COLLECT INTO") != std::string::npos,
+              "Oracle routine formatting lost contextual bulk FETCH keywords");
+      bad(oracle, Dialect::PostgreSQL, sql);
+    }
     oraclePostgresWindowTransfers();
     {
       constexpr auto oracle = Dialect::Oracle;

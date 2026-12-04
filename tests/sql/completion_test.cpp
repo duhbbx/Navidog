@@ -190,6 +190,28 @@ int main() {
     }
     {
       constexpr auto oracle = Dialect::Oracle;
+      const std::string declaration =
+          "DECLARE TYPE ids_t IS TABLE OF NUMBER; TYPE result_t IS RECORD (values_out ids_t, scalar_out NUMBER); "
+          "TYPE results_t IS TABLE OF result_t INDEX BY PLS_INTEGER; "
+          "picked_ids ids_t; picked_id NUMBER; picked_rows results_t; batch_size NUMBER; "
+          "CURSOR items IS SELECT id FROM inventory; BEGIN OPEN items; ";
+      const auto fetch = declaration + "FETCH items ";
+      expect(complete(oracle, fetch + "BU|; END;"), "BULK COLLECT INTO", CompletionKind::Keyword);
+      expect(complete(oracle, fetch + "BULK CO|; END;"), "COLLECT INTO", CompletionKind::Keyword);
+      const auto targets = complete(oracle, fetch + "BULK COLLECT INTO picked_| LIMIT 2; END;");
+      expect(targets, "PICKED_IDS", CompletionKind::Variable);
+      check(!find(targets, "PICKED_ID", CompletionKind::Variable),
+            "Oracle FETCH BULK COLLECT suggested a scalar destination");
+      const auto field = complete(oracle, fetch + "BULK COLLECT INTO picked_rows(1).| LIMIT 2; END;");
+      expect(field, "VALUES_OUT", CompletionKind::Column);
+      check(!find(field, "SCALAR_OUT", CompletionKind::Column),
+            "Oracle FETCH BULK COLLECT suggested a scalar field");
+      expect(complete(oracle, fetch + "BULK COLLECT INTO picked_ids LI|; END;"), "LIMIT", CompletionKind::Keyword);
+      expect(complete(oracle, fetch + "BULK COLLECT INTO picked_ids LIMIT batch_|; END;"),
+             "BATCH_SIZE", CompletionKind::Variable);
+    }
+    {
+      constexpr auto oracle = Dialect::Oracle;
       MemoryCatalog catalog;
       catalog.tables.push_back({"app", "PUBLIC", "ITEMS", {{"ID", ValueType::Integer}, {"QTY", ValueType::Integer}}});
       catalog.tables.push_back({"app", "PUBLIC", "SHIPPING",

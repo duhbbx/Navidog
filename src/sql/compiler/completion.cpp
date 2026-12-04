@@ -1717,7 +1717,8 @@ class Completer {
         const auto at = program == ordinary ? localBegin : result.replacement.begin;
         const bool bulkSelect = !chosen->oracleBulkSelectInto.empty();
         const auto &targets = bulkSelect ? chosen->oracleBulkSelectInto : chosen->returningInto;
-        const bool returningDestination = std::any_of(targets.begin(), targets.end(),
+        const bool bulkRoutineDestination = routineSite.variableTarget && routineSite.oracleBulkDestination;
+        const bool returningDestination = bulkRoutineDestination || std::any_of(targets.begin(), targets.end(),
             [&](ExprId id) {
               const auto span = chosen->expressions.at(id).origin;
               return span.begin <= at && at < span.end;
@@ -1734,7 +1735,7 @@ class Completer {
           for (std::size_t i = 0; writable && i < std::min(shape->columns.size(), options.maxCatalogEntries); ++i) {
             const auto &column = shape->columns[i];
             if (column.hidden) continue;
-            if (returningDestination && (bulkSelect || chosen->oracleBulkReturning) &&
+            if (returningDestination && (bulkRoutineDestination || bulkSelect || chosen->oracleBulkReturning) &&
                 !bulkCollection(column.oracleCollection)) {
               if (!shape->nestedRecords) continue;
               const auto record = shape->nestedRecords->find(column.name);

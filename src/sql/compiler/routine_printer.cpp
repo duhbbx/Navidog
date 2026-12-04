@@ -882,6 +882,35 @@ class RoutineEmitter {
     if (!site.arguments.empty()) query += ")";
     return query;
   }
+  void oracleFetch(const ProceduralAstNode &node, const std::string &cursor) {
+    const auto &use = *node.cursor;
+    std::string sql = "FETCH " + cursor;
+    const auto append = [&](std::string_view prefix, const std::string &value) {
+      if (sql.size() + prefix.size() + value.size() > options.generation.maxBytes)
+        fail(node.origin, "FETCH exceeds the SQL byte limit", DiagnosticCode::ResourceLimit);
+      sql += prefix;
+      sql += value;
+    };
+    if (const auto &bulk = use.oracleBulkFetch) {
+      if (ast().dialect != Dialect::Oracle || ast().extension != SqlExtension::None ||
+          targetProfile().extension != SqlExtension::None || bulk->targets.empty())
+        fail(node.origin, "FETCH BULK COLLECT requires native Oracle PL/SQL");
+      std::string_view separator = " BULK COLLECT INTO ";
+      for (const auto id : bulk->targets) {
+        append(separator, scalar(model.nodes.at(id)));
+        separator = ", ";
+      }
+      if (bulk->limit) append(" LIMIT ", scalar(model.nodes.at(bulk->limit)));
+    } else {
+      if (use.destinations.empty()) fail(node.origin, "FETCH requires an INTO destination");
+      std::string_view separator = " INTO ";
+      for (const auto &destination : use.destinations) {
+        append(separator, dynamicTarget(destination));
+        separator = ", ";
+      }
+    }
+    line(sql + ";");
+  }
   std::string postgresScroll(PgCursorScroll scroll) const {
     return scroll == PgCursorScroll::Yes ? " SCROLL" :
            scroll == PgCursorScroll::No ? " NO SCROLL" : "";
@@ -1584,13 +1613,7 @@ class RoutineEmitter {
             line("OPEN " + cursor + " FOR " + sql.sql);
           }
         } else if (n.kind == ProceduralKind::CursorFetch) {
-          auto command = "FETCH " + cursor;
-          std::string separator = " INTO ";
-          for (const auto &destination : n.cursor->destinations) {
-            command += separator + dynamicTarget(destination);
-            separator = ", ";
-          }
-          line(command + ";");
+          oracleFetch(n, cursor);
         } else if (n.kind == ProceduralKind::CursorClose) {
           line("CLOSE " + cursor + ";");
         } else {
@@ -1623,14 +1646,7 @@ class RoutineEmitter {
           line(heading + " IS " + query.sql);
         }
       } else if (n.kind == ProceduralKind::CursorFetch && oracle()) {
-        if (n.cursor->destinations.empty()) fail(n.origin, "FETCH requires an INTO destination");
-        std::string text = "FETCH " + cursor + " INTO ";
-        std::string separator;
-        for (const auto &destination : n.cursor->destinations) {
-          text += separator + dynamicTarget(destination);
-          separator = ", ";
-        }
-        line(text + ";");
+        oracleFetch(n, cursor);
       } else if (n.kind == ProceduralKind::CursorFetch) {
         if (n.cursor->targets.empty()) fail(n.origin, "FETCH requires target variables");
         std::string text = "FETCH " + cursor + " INTO ";

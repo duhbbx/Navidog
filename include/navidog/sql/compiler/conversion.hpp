@@ -167,6 +167,11 @@ struct ProceduralCursorMovement {
   std::uint32_t count = 0;
   bool all = false;
 };
+struct OracleBulkFetch {
+  std::vector<std::uint32_t> targets; // Expression node IDs in destination order.
+  std::uint32_t limit = 0;
+  SourceRange origin;
+};
 struct CursorUse {
   ProceduralCursorId cursor = 0;
   SourceRange origin;
@@ -176,6 +181,7 @@ struct CursorUse {
   ProceduralSymbolId variable = 0;
   PgCursorScroll openScroll = PgCursorScroll::Default;
   std::optional<ProceduralCursorMovement> movement = {};
+  std::optional<OracleBulkFetch> oracleBulkFetch = {};
 };
 struct MariaDbRowField {
   std::string name;
