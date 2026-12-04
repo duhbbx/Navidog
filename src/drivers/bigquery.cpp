@@ -260,12 +260,14 @@ public:
 
     CatalogResult nativeCatalog(const CatalogNode &parent, const Cancellation &cancel) override {
         CatalogResult out;
-        const auto add = [&](const QString &kind,const QString &name,const QString &detail={},bool expandable=true) {
+        const auto add = [&](const QString &kind, const QString &name, const QString &detail = {},
+                             bool expandable = true, const QString &comment = {}) {
             if (name.isEmpty()) return;
             auto node = parent;
             node.kind = kind;
             node.name = name;
             node.detail = detail;
+            node.comment = comment;
             node.expandable = expandable;
             if (kind == "schema") node.schema = name;
             if (kind == "table" || kind == "view") node.object = name;
@@ -276,7 +278,7 @@ public:
             if (parent.kind == "connection") {
                 directory(datasets+"?maxResults=200","datasets",out,cancel,[&](const QJsonObject &item) {
                     add("schema",item.value("datasetReference").toObject().value("datasetId").toString(),
-                        item.value("location").toString());
+                        item.value("location").toString(), true, item.value("description").toString());
                 });
             } else if (parent.kind == "schema") {
                 add("tables","表");
@@ -287,7 +289,8 @@ public:
                     const auto type = item.value("type").toString();
                     const bool view = type == "VIEW" || type == "MATERIALIZED_VIEW";
                     if (view == (parent.kind == "views")) {
-                        add(view ? "view" : "table",item.value("tableReference").toObject().value("tableId").toString(),type);
+                        add(view ? "view" : "table", item.value("tableReference").toObject().value("tableId").toString(),
+                            type, true, item.value("description").toString());
                     }
                 });
             } else if (parent.kind == "table" || parent.kind == "view") {
@@ -303,7 +306,7 @@ public:
                     const auto field = entry.toObject();
                     auto type = field.value("type").toString();
                     if (field.value("mode").toString() == "REPEATED") type = "ARRAY<"+type+">";
-                    add("column",field.value("name").toString(),type,false);
+                    add("column", field.value("name").toString(), type, false, field.value("description").toString());
                 }
             }
         } catch (const Cancelled &) {

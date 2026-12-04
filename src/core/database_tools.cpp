@@ -136,6 +136,21 @@ bool isSystemSchema(K driver, const QString& schema) {
 }
 }
 
+bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
+    if (search_detail::isSystemDatabase(driver, node.database) || isSystemSchema(driver, node.schema))
+        return true;
+    if (driver == K::SQLite) {
+        return node.object.startsWith("sqlite_", Qt::CaseInsensitive) ||
+            (node.kind == "index" && node.name.startsWith("sqlite_", Qt::CaseInsensitive)) ||
+            (node.kind == "builtin" && node.key == "1");
+    }
+    if (isMongoFamily(driver))
+        return node.kind == "mongoCollection" && node.name.startsWith("system.");
+    if (isCqlFamily(driver))
+        return node.schema == "system" || node.schema.startsWith("system_");
+    return false;
+}
+
 namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = database.toCaseFolded();

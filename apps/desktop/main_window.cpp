@@ -146,6 +146,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             return promptPassword(profile);
         },
         split);
+    navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
     split->addWidget(navigation_);
     removeConnectionButton_ = button("删除", "removeConnection");
     removeConnectionButton_->setParent(navigation_);
@@ -1842,6 +1843,7 @@ void MainWindow::showSettings(int category) {
                                 dialect, sample, category)) {
         preferences_ =
             loadApplicationSettings(navidog::localStorePath(dataDirectory_));
+        navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
         connectionController_->setSshDefaults(preferences_.sshDefaults);
         for (auto *ssh : sshPanes()) ssh->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
         navidog::ui::setExportDirectory(*this, preferences_.exportDirectory);

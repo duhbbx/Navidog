@@ -82,6 +82,7 @@ CatalogNode child(const CatalogNode &parent, QString kind, QString name,
   node.expandable = expandable;
   node.detail = detail;
   node.tableProperties.clear();
+  node.comment.clear();
   if (kind == "database") {
     node.database = name;
     node.schema.clear();
@@ -262,7 +263,7 @@ CatalogResult loadCassandraCatalog(Database &db,const CatalogNode &parent,const 
     query = "SELECT keyspace_name FROM system_schema.keyspaces";
     kind = "schema";
   } else if (parent.kind == "tables") {
-    query = "SELECT table_name FROM system_schema.tables WHERE keyspace_name=?";
+    query = "SELECT table_name,comment FROM system_schema.tables WHERE keyspace_name=?";
     params = {parent.schema};
     kind = "table";
   } else if (parent.kind == "views") {
@@ -290,7 +291,11 @@ CatalogResult loadCassandraCatalog(Database &db,const CatalogNode &parent,const 
       detail += QString(" · 分区键 %1").arg(position);
     if (kind == "column" && role == "clustering")
       detail += QString(" · 聚簇键 %1 %2").arg(position).arg(row.value(4).toString().toUpper());
-    out.nodes << child(parent,kind,row.value(0).toString(),kind != "column",detail);
+    auto node = child(parent, kind, row.value(0).toString(), kind != "column",
+                      kind == "table" ? QString{} : detail);
+    if (kind == "table")
+      node.comment = detail;
+    out.nodes << std::move(node);
   }
   std::sort(out.nodes.begin(),out.nodes.end(),[](const auto &a,const auto &b) { return a.name < b.name; });
   return out;
@@ -331,6 +336,7 @@ CatalogResult loadHiveCatalog(Database &db,const ConnectionProfile &p,const Cata
     const auto schema = rows.columns.indexOf("TABLE_SCHEM");
     const auto table = rows.columns.indexOf("TABLE_NAME");
     const auto type = rows.columns.indexOf("TABLE_TYPE");
+    const auto remarks = rows.columns.indexOf("REMARKS");
     if (schema < 0 || table < 0 || type < 0) {
       out.error = "Thrift Server 返回的表目录缺少字段";
       return out;
@@ -340,8 +346,12 @@ CatalogResult loadHiveCatalog(Database &db,const ConnectionProfile &p,const Cata
       if (row.value(schema).toString() != parent.schema) continue;
       const auto nativeType = row.value(type).toString();
       const auto view = nativeType.contains("VIEW",Qt::CaseInsensitive);
-      if (view == (parent.kind == "views"))
-        out.nodes << child(parent,view ? "view" : "table",row.value(table).toString(),true,nativeType);
+      if (view == (parent.kind == "views")) {
+        auto node = child(parent, view ? "view" : "table", row.value(table).toString(), true, nativeType);
+        if (remarks >= 0)
+          node.comment = row.value(remarks).toString();
+        out.nodes << std::move(node);
+      }
     }
     return out;
   }
@@ -358,7 +368,9 @@ CatalogResult loadHiveCatalog(Database &db,const ConnectionProfile &p,const Cata
     if (value.isEmpty()) continue;
     if (parent.kind == "columns") {
       if (value.startsWith('#')) break;
-      out.nodes << child(parent,"column",value,false,row.value(1).toString());
+      auto node = child(parent, "column", value, false, row.value(1).toString());
+      node.comment = row.value(2).toString();
+      out.nodes << std::move(node);
     } else if (parent.kind == "connection") {
       out.nodes << child(parent,"schema",value);
     } else {
@@ -1011,11 +1023,17 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
     out.cancelled |= r.cancelled;
     if (!r.error.isEmpty())
       throw std::runtime_error(r.error.toStdString());
+    const auto commentColumn = std::find_if(r.columns.cbegin(), r.columns.cend(), [](const auto &column) {
+      return column.compare("navidog_comment", Qt::CaseInsensitive) == 0;
+    });
+    const auto commentIndex = int(commentColumn - r.columns.cbegin());
     for (const auto &row : r.rows) {
       auto node = child(n, kind, row[0].toString(), expandable,
                         row.size() > 1 ? row[1].toString() : QString{});
       if (row.size() > 2)
         node.key = row[2].toString();
+      if (commentColumn != r.columns.cend())
+        node.comment = row.value(commentIndex).toString();
       out.nodes.push_back(node);
     }
   };
@@ -1150,7 +1168,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
                 obj + ")",
             "index", false);
     else if (n.kind == "functions")
-      query("SELECT name, 'args=' || narg FROM pragma_function_list ORDER BY "
+      query("SELECT name, 'args=' || narg, builtin FROM pragma_function_list ORDER BY "
             "name, narg",
             "builtin", false);
   } else if (mysql(p)) {
@@ -1184,17 +1202,17 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
                 filter + " AND table_type = 'VIEW' ORDER BY table_name", "view");
     else if (n.kind == "columns")
       query("SELECT column_name, CONCAT(column_type, ' ', is_nullable, ' ', "
-            "column_key) FROM information_schema.columns" +
+            "column_key), NULL, column_comment AS navidog_comment FROM information_schema.columns" +
                 filter + " AND table_name = " + obj +
                 " ORDER BY ordinal_position",
             "column", false);
     else if (n.kind == "indexes")
       query("SELECT DISTINCT index_name, CASE WHEN non_unique=0 THEN 'UNIQUE' "
-            "ELSE '' END FROM information_schema.statistics" +
+            "ELSE '' END, NULL, index_comment AS navidog_comment FROM information_schema.statistics" +
                 filter + " AND table_name = " + obj + " ORDER BY index_name",
             "index", false);
     else if (n.kind == "functions" || n.kind == "procedures")
-      query("SELECT routine_name, data_type FROM information_schema.routines "
+      query("SELECT routine_name, data_type, NULL, routine_comment AS navidog_comment FROM information_schema.routines "
             "WHERE routine_schema = " +
                 database + " AND routine_type = " +
                 literal(n.kind == "functions" ? "FUNCTION" : "PROCEDURE") +
@@ -1209,19 +1227,25 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
             "parameter", false);
   } else if (usesNativePostgres(p.driver)) {
     if (n.kind == "materializedViews")
-      query("SELECT matviewname, CASE WHEN ispopulated THEN '已填充' ELSE '未填充' END FROM pg_matviews "
-            "WHERE schemaname=" + sch + " ORDER BY matviewname", "materializedView");
+      query("SELECT matviewname, CASE WHEN ispopulated THEN '已填充' ELSE '未填充' END, NULL, "
+            "obj_description(c.oid, 'pg_class') AS navidog_comment FROM pg_matviews v "
+            "JOIN pg_namespace s ON s.nspname=v.schemaname "
+            "JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=v.matviewname "
+            "WHERE v.schemaname=" + sch + " ORDER BY matviewname", "materializedView");
     else if (n.kind == "tables" || n.kind == "views")
-      query("SELECT table_name, table_type FROM information_schema.tables "
-            "WHERE table_schema = " +
+      query("SELECT t.table_name, t.table_type, NULL, obj_description(c.oid, 'pg_class') AS navidog_comment "
+            "FROM information_schema.tables t "
+            "JOIN pg_namespace s ON s.nspname=t.table_schema "
+            "JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name "
+            "WHERE t.table_schema = " +
                 sch + " AND table_type = " +
                 literal(n.kind == "tables" ? "BASE TABLE" : "VIEW") +
                 " ORDER BY table_name",
             n.kind == "tables" ? "table" : "view");
     else if (n.kind == "columns")
       query("SELECT a.attname, format_type(a.atttypid,a.atttypmod) || "
-            "CASE WHEN a.attnotnull THEN ' · NOT NULL' ELSE '' END "
-            "FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
+            "CASE WHEN a.attnotnull THEN ' · NOT NULL' ELSE '' END, NULL, "
+            "col_description(c.oid,a.attnum) AS navidog_comment FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
             "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=" +
                 sch + " AND c.relname=" + obj +
                 " AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum", "column", false);
@@ -1231,7 +1255,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
             "index", false);
     else if (n.kind == "functions" || n.kind == "procedures")
       query("SELECT p.proname, pg_get_function_identity_arguments(p.oid), "
-            "p.oid::text FROM pg_proc p JOIN pg_namespace s ON "
+            "p.oid::text, obj_description(p.oid, 'pg_proc') AS navidog_comment FROM pg_proc p JOIN pg_namespace s ON "
             "s.oid=p.pronamespace WHERE s.nspname=" +
                 sch + QString(n.kind == "functions" ? " AND p.prokind IN ('f','w')" : " AND p.prokind='p'") +
                 " ORDER BY p.proname,p.oid",
@@ -1251,15 +1275,22 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
           "parameter", false);
     }
   } else if (p.driver == navidog::DatabaseKind::SQLServer) {
+    const QString objectComment =
+        "SELECT o.name, o.type_desc, NULL, CONVERT(nvarchar(4000), ep.value) AS navidog_comment "
+        "FROM sys.objects o LEFT JOIN sys.extended_properties ep ON "
+        "ep.class=1 AND ep.major_id=o.object_id AND ep.minor_id=0 AND ep.name=N'MS_Description' "
+        "WHERE o.schema_id=SCHEMA_ID(";
     if (n.kind == "tables" || n.kind == "views")
       query(
-          "SELECT name, type_desc FROM sys.objects WHERE schema_id=SCHEMA_ID(" +
-              sch + ") AND type=" + literal(n.kind == "tables" ? "U" : "V") +
-              " ORDER BY name",
+          objectComment +
+              sch + ") AND o.type=" + literal(n.kind == "tables" ? "U" : "V") +
+              " ORDER BY o.name",
           n.kind == "tables" ? "table" : "view");
     else if (n.kind == "columns")
-      query("SELECT c.name, TYPE_NAME(c.user_type_id) FROM sys.columns c WHERE "
-            "c.object_id=OBJECT_ID(" +
+      query("SELECT c.name, TYPE_NAME(c.user_type_id), NULL, CONVERT(nvarchar(4000), ep.value) AS navidog_comment "
+            "FROM sys.columns c LEFT JOIN sys.extended_properties ep ON "
+            "ep.class=1 AND ep.major_id=c.object_id AND ep.minor_id=c.column_id AND ep.name=N'MS_Description' "
+            "WHERE c.object_id=OBJECT_ID(" +
                 literal(qualified(p, n)) + ") ORDER BY c.column_id",
             "column", false);
     else if (n.kind == "indexes")
@@ -1269,11 +1300,11 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
             "index", false);
     else if (n.kind == "functions" || n.kind == "procedures")
       query(
-          "SELECT name, type_desc FROM sys.objects WHERE schema_id=SCHEMA_ID(" +
-              sch + ") AND type IN " +
+          objectComment +
+              sch + ") AND o.type IN " +
               QString(n.kind == "functions" ? "('FN','IF','TF','FS','FT')"
                                             : "('P','PC')") +
-              " ORDER BY name",
+              " ORDER BY o.name",
           n.kind == "functions" ? "function" : "procedure");
     else if (n.kind == "parameters")
       query("SELECT name, TYPE_NAME(user_type_id) FROM sys.parameters WHERE "
@@ -1286,19 +1317,23 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT sequence_name FROM all_sequences WHERE sequence_owner=" + sch + " ORDER BY sequence_name",
             "sequence", false);
     else if (n.kind == "materializedViews")
-      query("SELECT mview_name, staleness FROM all_mviews WHERE owner=" + sch +
-            " ORDER BY mview_name", "materializedView");
+      query("SELECT m.mview_name, m.staleness, NULL, cm.comments AS navidog_comment FROM all_mviews m "
+            "LEFT JOIN all_mview_comments cm ON cm.owner=m.owner AND cm.mview_name=m.mview_name "
+            "WHERE m.owner=" + sch + " ORDER BY m.mview_name", "materializedView");
     else if (n.kind == "tables" || n.kind == "views")
-      query("SELECT object_name, object_type FROM all_objects WHERE owner=" +
-                sch + " AND object_type=" +
+      query("SELECT o.object_name, o.object_type, NULL, cm.comments AS navidog_comment FROM all_objects o "
+            "LEFT JOIN all_tab_comments cm ON cm.owner=o.owner AND cm.table_name=o.object_name "
+            "WHERE o.owner=" + sch + " AND o.object_type=" +
                 literal(n.kind == "tables" ? "TABLE" : "VIEW") +
                 (n.kind == "tables" && supportsSourceDesign(p.driver,"materializedView") ?
-                    " AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner=all_objects.owner AND m.mview_name=all_objects.object_name)" : "") +
+                    " AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner=o.owner AND m.mview_name=o.object_name)" : "") +
                 " ORDER BY object_name",
             n.kind == "tables" ? "table" : "view");
     else if (n.kind == "columns")
-      query("SELECT column_name, data_type FROM all_tab_columns WHERE owner=" +
-                sch + " AND table_name=" + obj + " ORDER BY column_id",
+      query("SELECT c.column_name, c.data_type, NULL, cm.comments AS navidog_comment FROM all_tab_columns c "
+            "LEFT JOIN all_col_comments cm ON cm.owner=c.owner AND cm.table_name=c.table_name "
+            "AND cm.column_name=c.column_name WHERE c.owner=" +
+                sch + " AND c.table_name=" + obj + " ORDER BY c.column_id",
             "column", false);
     else if (n.kind == "indexes")
       query(

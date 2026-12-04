@@ -2019,6 +2019,55 @@ private slots:
         QVERIFY2(again.error.isEmpty(), qPrintable(again.error));
     }
 
+    void duckDbCatalogReturnsCommentsOnTheirOwnObjects() {
+#ifndef NAVIDOG_TEST_HAS_DUCKDB
+        QSKIP("需要 DuckDB SDK");
+#else
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::DuckDb;
+        profile.database = directory.filePath("navigation.duckdb");
+        profile.tls = false;
+        duckdb_database fixture = nullptr;
+        QCOMPARE(duckdb_open(profile.database.toUtf8().constData(), &fixture), DuckDBSuccess);
+        duckdb_close(&fixture);
+
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        for (const auto &sql : QStringList{"CREATE TABLE items(id INT)",
+                 "COMMENT ON TABLE items IS 'Item records'",
+                 "COMMENT ON COLUMN items.id IS 'Item identifier'",
+                 "CREATE VIEW item_view AS SELECT id FROM items",
+                 "COMMENT ON VIEW item_view IS 'Item projection'"}) {
+            const auto result = db->execute(sql, {}, token);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+
+        CatalogNode folder;
+        folder.kind = "tables";
+        folder.schema = "main";
+        const auto tables = loadCatalog(*db, profile, folder, token);
+        QCOMPARE(tables.nodes.size(), 1);
+        QCOMPARE(tables.nodes.first().name, QString("items"));
+        QCOMPARE(tables.nodes.first().comment, QString("Item records"));
+        const auto children = loadCatalog(*db, profile, tables.nodes.first(), token);
+        const auto columns = std::find_if(children.nodes.cbegin(), children.nodes.cend(),
+            [](const CatalogNode &node) { return node.kind == "columns"; });
+        QVERIFY(columns != children.nodes.cend());
+        QVERIFY(columns->comment.isEmpty());
+        const auto fields = loadCatalog(*db, profile, *columns, token);
+        QCOMPARE(fields.nodes.size(), 1);
+        QCOMPARE(fields.nodes.first().name, QString("id"));
+        QCOMPARE(fields.nodes.first().comment, QString("Item identifier"));
+
+        folder.kind = "views";
+        const auto views = loadCatalog(*db, profile, folder, token);
+        QCOMPARE(views.nodes.size(), 1);
+        QCOMPARE(views.nodes.first().comment, QString("Item projection"));
+#endif
+    }
+
     void duckDbFileLimitsAndCancellation() {
 #ifndef NAVIDOG_TEST_HAS_DUCKDB
         QSKIP("需要 DuckDB SDK");

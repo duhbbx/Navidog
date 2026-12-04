@@ -1,5 +1,6 @@
 #pragma once
 
+#include "application_settings.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/query_snippets.hpp"
 #include <QJsonObject>
@@ -44,6 +45,7 @@ class NavigationPane final : public QWidget {
                    SaveTableSettings saveTableSettings, CredentialPrompt prompt,
                    QWidget *parent = nullptr);
 
+    void setObjectNavigationSettings(const ObjectNavigationSettings &);
     QTreeWidgetItem *currentItem() const;
     QTreeWidgetItem *connectionItem(const QString &id) const;
     QTreeWidgetItem *catalogItem(const QString &id,
@@ -135,6 +137,7 @@ class NavigationPane final : public QWidget {
     QTimer cachedSearchDelay_;
     quint64 cachedSearchRevision_ = 0;
     bool cachedSearchRunning_ = false;
+    ObjectNavigationSettings objectNavigation_;
     QJsonObject &tableSettings_;
     SaveTableSettings saveTableSettings_;
     QSet<QString> openedDatabases_, openedSsh_;

@@ -2393,6 +2393,9 @@ private slots:
         MainWindow window(directory.path());
         window.show();
         auto *navigation = window.findChild<NavigationPane *>("navigationPane");
+        auto settings = ObjectNavigationSettings{};
+        settings.showCounts = false;
+        navigation->setObjectNavigationSettings(settings);
         auto *tree = navigation->findChild<QTreeWidget *>("connectionTree");
         auto *service = window.findChild<navidog::QueryService *>();
         auto *connection = navigation->connectionItem("harbor-demo");
@@ -4106,7 +4109,8 @@ private slots:
                     if (!passed) qWarning("Settings check failed: %s", detail);
                     saw &= passed;
                 };
-                check(dialog->windowTitle() == "设置" && categories->count() == 9 && pages->count() == 9 &&
+                check(dialog->windowTitle() == "设置" && categories->count() == 10 && pages->count() == 10 &&
+                      categories->item(9)->text() == "对象导航" &&
                       tabs->count() == 4 && categories->currentRow() == 3 &&
                       !categories->item(3)->icon().pixmap(16, 16).isNull(), "initial format page and category icons");
                 dialog->resize(1120, 700);
@@ -4543,6 +4547,110 @@ private slots:
         QVERIFY(menuAction("展开全部代码块"));
         QVERIFY(commentBody.isVisible());
         QVERIFY(preview.document()->findBlockByNumber(4).isVisible());
+    }
+
+    void objectNavigationPreferencesUpdateLoadedTree() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto storePath = localStorePath(directory.path());
+        ConnectionProfile profile;
+        profile.id = "navigation-fixture";
+        profile.name = "Fixture";
+        profile.groupId = "navigation-group";
+        profile.database = ensureDemoDatabase(directory.path());
+        ProfileStore(storePath).saveWorkspace({{profile}, {{profile.groupId, "Owned connections"}}});
+
+        MainWindow window(directory.path());
+        window.show();
+        auto *navigation = window.findChild<NavigationPane *>();
+        QVERIFY(navigation);
+        auto *root = navigation->connectionItem(profile.id);
+        QVERIFY(root && root->parent());
+        const auto suffix = [](QTreeWidgetItem *item) {
+            return item->data(0, Qt::AccessibleDescriptionRole).toString().trimmed();
+        };
+        QCOMPARE(suffix(root->parent()), QString("(1)"));
+        QVERIFY(loadApplicationSettings(storePath).objectNavigation.showCounts);
+        QVERIFY(!loadApplicationSettings(storePath).objectNavigation.showComments);
+
+        root->parent()->setExpanded(true);
+        root->setExpanded(true);
+        QTRY_COMPARE(root->childCount(), 1);
+        auto *database = root->child(0);
+        database->setExpanded(true);
+        QTRY_VERIFY(database->childCount() > 0);
+        const auto find = [&](const QString &kind) {
+            return navigation->findCatalogItem(profile.id, [&](const CatalogNode &n) { return n.kind == kind; });
+        };
+        auto *tables = find("tables");
+        QVERIFY(tables);
+        QVERIFY(suffix(tables).isEmpty());
+        tables->setExpanded(true);
+        QTRY_COMPARE(suffix(tables), QString("(2)"));
+        {
+            auto db = connectDatabase(profile);
+            const auto result = db->execute("CREATE TABLE owned_navigation_count(id INTEGER)", {}, cancellation());
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+        navigation->expandCatalog(tables, true);
+        QTRY_COMPARE(suffix(tables), QString("(3)"));
+        auto *table = find("table");
+        QVERIFY(table);
+        table->setExpanded(true);
+        QTRY_VERIFY(find("columns"));
+        auto *columns = find("columns");
+        auto *functions = find("functions");
+        QVERIFY(columns && functions && !columns->isHidden());
+        functions->setExpanded(true);
+        QTRY_VERIFY(functions->childCount() > 0);
+        auto *builtin = navigation->findCatalogItem(profile.id, [](const CatalogNode &n) {
+            return n.kind == "builtin" && n.key == "1";
+        });
+        QVERIFY(builtin && !builtin->isHidden());
+
+        auto *preferences = window.findChild<QAction *>("applicationSettingsAction");
+        QVERIFY(preferences);
+        bool categoryVisible = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("applicationSettings");
+            if (!dialog) return;
+            auto *categories = dialog->findChild<QListWidget *>("settingsCategories");
+            auto *system = dialog->findChild<QAbstractButton *>("settingsNavigationShowSystemObjects");
+            auto *fields = dialog->findChild<QAbstractButton *>("settingsNavigationShowColumns");
+            auto *counts = dialog->findChild<QAbstractButton *>("settingsNavigationShowCounts");
+            auto *comments = dialog->findChild<QAbstractButton *>("settingsNavigationShowComments");
+            auto *buttons = dialog->findChild<QDialogButtonBox *>();
+            if (!categories || !system || !fields || !counts || !comments || !buttons) {
+                dialog->reject();
+                return;
+            }
+            const auto items = categories->findItems("对象导航", Qt::MatchExactly);
+            if (items.isEmpty()) {
+                dialog->reject();
+                return;
+            }
+            categories->setCurrentItem(items.first());
+            categoryVisible = system->isVisible() && fields->isVisible() &&
+                              counts->isVisible() && comments->isVisible();
+            system->setChecked(false);
+            fields->setChecked(false);
+            counts->setChecked(false);
+            comments->setChecked(true);
+            buttons->button(QDialogButtonBox::Save)->click();
+        });
+        preferences->trigger();
+        QVERIFY(categoryVisible);
+        QVERIFY(suffix(root->parent()).isEmpty());
+        QVERIFY(suffix(tables).isEmpty());
+        QVERIFY(columns->isHidden());
+        QVERIFY(builtin->isHidden());
+        const auto saved = loadApplicationSettings(storePath).objectNavigation;
+        QVERIFY(!saved.showCounts && !saved.showColumns && !saved.showSystemObjects && saved.showComments);
+
+        navigation->setObjectNavigationSettings({});
+        QVERIFY(!columns->isHidden() && !builtin->isHidden());
+        QCOMPARE(suffix(tables), QString("(3)"));
     }
 
     void exportPreferencesApplyToOpenQueryAndFileFormat() {
@@ -6395,7 +6503,10 @@ a
     void tableGroupingAndFilteredViewConfigurationsPersistLocally() {
         QTemporaryDir directory;MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(folder->childCount(),2,3000);auto* customers=folder->child(0);tree->scrollToItem(customers);
         QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="管理组"){QTimer::singleShot(20,&window,[]{if(auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){dialog->setTextValue("Owned group");dialog->accept();}});a->menu()->actions()[0]->trigger();break;}menu->close();});
-        QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(customers).center());QTRY_COMPARE(folder->child(0)->text(0),QString("Owned group"));auto* group=folder->child(0);QCOMPARE(group->childCount(),1);customers=group->child(0);QCOMPARE(customers->text(0),QString("customers"));group->setExpanded(true);tree->scrollToItem(customers);
+        QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(customers).center());QTRY_COMPARE(folder->child(0)->text(0),QString("Owned group"));auto* group=folder->child(0);QCOMPARE(group->childCount(),1);
+        QCOMPARE(group->data(0, Qt::AccessibleDescriptionRole).toString().trimmed(), QString("(1)"));
+        QCOMPARE(folder->data(0, Qt::AccessibleDescriptionRole).toString().trimmed(), QString("(2)"));
+        customers=group->child(0);QCOMPARE(customers->text(0),QString("customers"));group->setExpanded(true);tree->scrollToItem(customers);
         tree->itemDoubleClicked(customers,0);auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* data=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(data);QTRY_VERIFY_WITH_TIMEOUT(data->isLoaded(),3000);
         auto *column = data->findChild<QComboBox *>("dataFilterColumn");auto *operation = data->findChild<QComboBox *>("dataFilterOperator");column->setCurrentIndex(column->findData(0));operation->setCurrentIndex(operation->findData(int(navidog::DataFilter::Equal)));data->findChild<QLineEdit *>("dataFilterValue")->setText("1");QTest::mouseClick(data->findChild<QToolButton *>("applyDataFilter"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(data->cachedRows().rows.size(),1,3000);
         bool saved=false;QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="通过配置文件打开表"){for(auto* child:a->menu()->actions())if(child->text()=="保存当前筛选为配置…"){QTimer::singleShot(20,&window,[]{if(auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){dialog->setTextValue("Only customer 1");dialog->accept();}});child->trigger();saved=true;break;}break;}menu->close();});QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(customers).center());QTRY_VERIFY(saved);

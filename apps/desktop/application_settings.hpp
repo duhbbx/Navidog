@@ -13,6 +13,13 @@ struct DatabaseConsoleSettings {
   int inputLines = 1000, resultRows = 100, retainedLines = 500;
 };
 
+struct ObjectNavigationSettings {
+  bool showSystemObjects = true;
+  bool showColumns = true;
+  bool showCounts = true;
+  bool showComments = false;
+};
+
 struct ApplicationSettings {
   QString editorFontFamily; // Empty uses the default SQL font.
   QString exportDirectory; // Empty follows the operating system download directory.
@@ -24,6 +31,7 @@ struct ApplicationSettings {
   int editorFontSize = 12, editorIndentWidth = 4, queryRowLimit = 1000;
   navidog::QuerySafetyPolicy querySafety;
   DatabaseConsoleSettings databaseConsole;
+  ObjectNavigationSettings objectNavigation;
   navidog::SshSessionOptions sshDefaults;
   SshCursorStyle sshCursorStyle = SshCursorStyle::Remote;
   bool sshCursorBlink = true;
