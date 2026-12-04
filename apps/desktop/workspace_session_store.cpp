@@ -58,7 +58,7 @@ void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &ta
     int active = 0;
     for (int i = 0; i < tabs.count(); ++i) {
         const auto *pane = dynamic_cast<const WorkspacePane *>(tabs.widget(i));
-        if (!pane)
+        if (!pane || pane->kind == navidog::WorkspaceTabKind::Ssh)
             continue;
         auto state = pane->sessionState();
         const auto savedDraft = state["draft"].toString();

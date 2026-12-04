@@ -2,7 +2,7 @@
 #include "navidog/operation_timing.hpp"
 #include "navidog/query_service.hpp"
 #include "navidog/database.hpp"
-#include "navidog/ssh_tunnel.hpp"
+#include "navidog/ssh_session.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/query_plan.hpp"
 #include "navidog/query_context.hpp"
@@ -796,7 +796,10 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
         QueryOutcome outcome;QElapsedTimer timer;timer.start();
         try {
             if(token->load())outcome.result.cancelled=true;
-            else {
+            else if (profile.driver == DatabaseKind::Ssh) {
+                const auto session = openSshSession(profile);
+                outcome.serverVersion = session->serverBanner();
+            } else {
                 auto db=connectDatabase(profile);
                 outcome.serverVersion=db->serverVersion();outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);
                 QueryLimits limits;limits.maxRows=1;limits.maxBytes=1024;

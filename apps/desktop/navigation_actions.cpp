@@ -146,7 +146,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
                                             !profile->http.enabled);
   const bool opened =
       kind == "connection"
-          ? service_.isConnected(id)
+          ? navigation_->connectionOpen(id)
           : navigation_->namespaceOpen(item);
   using A = navidog::NodeAction;
   auto decoratedCount = menu.actions().size();

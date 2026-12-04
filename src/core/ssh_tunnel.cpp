@@ -1,4 +1,4 @@
-#include "navidog/ssh_tunnel.hpp"
+#include "navidog/ssh_session.hpp"
 #include "../drivers/sqlite_ssh_protocol.hpp"
 #include <QDeadlineTimer>
 #include <utility>
@@ -7,9 +7,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <cstring>
+#include <limits>
 #include <QHostInfo>
 #include <QNetworkInterface>
 #include <QElapsedTimer>
+#include <QSaveFile>
+#include <QUuid>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -28,6 +31,7 @@
 #include <cerrno>
 #endif
 #include <libssh2.h>
+#include <libssh2_sftp.h>
 #endif
 namespace navidog {
 SshHostKeyError::SshHostKeyError(QString key,QString hash,bool changed):std::runtime_error(changed?"SSH 主机密钥与已保存的密钥不一致，请核实服务器身份":"SSH 主机密钥尚未信任，请核对指纹"),publicKey(std::move(key)),fingerprint(std::move(hash)),mismatch(changed){}
@@ -157,6 +161,266 @@ void startSsh(const ConnectionProfile &p,Socket &socket,LIBSSH2_SESSION *&sessio
     authenticate(session,p);
 }
 
+class Session final : public SshSession {
+    OwnedSocket socket_;
+    LIBSSH2_SESSION *session_ = nullptr;
+    LIBSSH2_CHANNEL *shell_ = nullptr;
+    LIBSSH2_SFTP *sftp_ = nullptr;
+    QByteArray queuedInput_, currentWrite_;
+    int writeOffset_ = 0;
+    int columns_ = 0, rows_ = 0;
+    bool shellFinished_ = false;
+    const int operationTimeout_;
+
+    static QByteArray pathBytes(const QString &path) {
+        if (path.isEmpty() || path.contains(QChar(0))) fail("请输入有效的远程路径");
+        return path.toUtf8();
+    }
+
+    void release() {
+        shutdownSocket(socket_.value);
+        if (!session_) return;
+        libssh2_session_set_blocking(session_, 1);
+        if (shell_) libssh2_channel_free(shell_);
+        if (sftp_) libssh2_sftp_shutdown(sftp_);
+        libssh2_session_free(std::exchange(session_, nullptr));
+    }
+
+    void checked(int result, const QString &operation) {
+        if (result < 0) fail(operation + "：" + lastError(session_));
+    }
+
+    void prepareSftp() {
+        if (sftp_) return;
+        sftp_ = libssh2_sftp_init(session_);
+        if (!sftp_) fail("无法打开 SFTP：" + lastError(session_));
+    }
+
+    using File = std::unique_ptr<LIBSSH2_SFTP_HANDLE, decltype(&libssh2_sftp_close_handle)>;
+    File openFile(const QByteArray &path, unsigned long flags, int type = LIBSSH2_SFTP_OPENFILE) {
+        prepareSftp();
+        auto *file = libssh2_sftp_open_ex(sftp_, path.constData(), path.size(), flags, 0600, type);
+        if (!file) fail("无法打开远程路径：" + lastError(session_));
+        return File(file, &libssh2_sftp_close_handle);
+    }
+
+    static void checkCancelled(const Cancellation &cancel) {
+        if (cancel && cancel->load()) fail("传输已取消");
+    }
+
+    void unlink(const QByteArray &path) {
+        checked(libssh2_sftp_unlink_ex(sftp_, path.constData(), path.size()), "无法删除远程文件");
+    }
+
+public:
+    explicit Session(const ConnectionProfile &profile)
+        : operationTimeout_(qBound(1, profile.advanced.readTimeout > 0 ? profile.advanced.readTimeout : 30, 300) * 1000) {
+        try {
+            startSsh(profile, socket_.value, session_);
+            libssh2_session_set_timeout(session_, operationTimeout_);
+            libssh2_keepalive_config(session_, 1, profile.advanced.keepAlive ?
+                qBound(1, profile.advanced.keepAliveSeconds, 3600) : 30);
+        } catch (...) {
+            release();
+            throw;
+        }
+    }
+
+    ~Session() override { release(); }
+
+    QString serverBanner() const override {
+        const auto *banner = libssh2_session_banner_get(session_);
+        return banner ? QString::fromLatin1(banner).trimmed() : QString{};
+    }
+
+    void openShell(int columns, int rows) override {
+        if (shell_) fail("SSH 终端已打开");
+        shell_ = libssh2_channel_open_session(session_);
+        if (!shell_) fail("无法打开 SSH 终端：" + lastError(session_));
+        checked(libssh2_channel_handle_extended_data2(shell_, LIBSSH2_CHANNEL_EXTENDED_DATA_MERGE),
+                "无法合并终端输出");
+        checked(libssh2_channel_request_pty_ex(shell_, "dumb", 4, nullptr, 0,
+                qMax(1, columns), qMax(1, rows), 0, 0), "服务器未分配 SSH 伪终端");
+        checked(libssh2_channel_shell(shell_), "无法启动远程 Shell");
+        libssh2_session_set_blocking(session_, 0);
+    }
+
+    void resizeShell(int columns, int rows) override {
+        columns_ = qMax(1, columns);
+        rows_ = qMax(1, rows);
+    }
+
+    void sendShell(QByteArray bytes) override {
+        if (shellFinished_) return;
+        constexpr int maxPending = 1024 * 1024;
+        if (bytes.size() > maxPending - queuedInput_.size() - currentWrite_.size())
+            fail("终端发送缓冲区已满");
+        queuedInput_.append(bytes);
+    }
+
+    SshShellOutput pollShell() override {
+        SshShellOutput output;
+        if (!shell_ || shellFinished_) {
+            output.finished = true;
+            return output;
+        }
+        int nextKeepAlive = 0;
+        const auto keepalive = libssh2_keepalive_send(session_, &nextKeepAlive);
+        if (keepalive != LIBSSH2_ERROR_EAGAIN) checked(keepalive, "SSH 会话已断开");
+        if (columns_ > 0) {
+            const auto result = libssh2_channel_request_pty_size(shell_, columns_, rows_);
+            if (result != LIBSSH2_ERROR_EAGAIN) columns_ = 0;
+        }
+        if (currentWrite_.isEmpty() && !queuedInput_.isEmpty()) {
+            currentWrite_ = queuedInput_.left(32768);
+            queuedInput_.remove(0, currentWrite_.size());
+            writeOffset_ = 0;
+        }
+        if (!currentWrite_.isEmpty() && !libssh2_channel_eof(shell_)) {
+            const auto count = libssh2_channel_write(shell_, currentWrite_.constData() + writeOffset_,
+                                                     currentWrite_.size() - writeOffset_);
+            if (count > 0) {
+                writeOffset_ += static_cast<int>(count);
+                if (writeOffset_ == currentWrite_.size()) currentWrite_.clear();
+            } else if (count != LIBSSH2_ERROR_EAGAIN) {
+                checked(static_cast<int>(count), "无法发送终端输入");
+            }
+        }
+        char buffer[16384];
+        for (int i = 0; i < 4; ++i) {
+            const auto count = libssh2_channel_read(shell_, buffer, sizeof(buffer));
+            if (count > 0) {
+                output.bytes.append(buffer, static_cast<int>(count));
+                continue;
+            }
+            if (count != LIBSSH2_ERROR_EAGAIN) checked(static_cast<int>(count), "无法读取终端输出");
+            if (!libssh2_channel_eof(shell_)) break;
+            const auto status = libssh2_channel_wait_closed(shell_);
+            if (status == LIBSSH2_ERROR_EAGAIN) break;
+            output.exitStatus = libssh2_channel_get_exit_status(shell_);
+            output.finished = shellFinished_ = true;
+            break;
+        }
+        return output;
+    }
+
+    SftpDirectory list(const QString &path) override {
+        prepareSftp();
+        const auto source = pathBytes(path);
+        QByteArray resolved(32768, Qt::Uninitialized);
+        const auto size = libssh2_sftp_symlink_ex(sftp_, source.constData(), source.size(),
+            resolved.data(), resolved.size(), LIBSSH2_SFTP_REALPATH);
+        checked(size, "无法解析远程目录");
+        resolved.resize(size);
+        auto file = openFile(resolved, 0, LIBSSH2_SFTP_OPENDIR);
+        SftpDirectory result;
+        result.path = QString::fromUtf8(resolved);
+        char name[4096];
+        for (int i = 0; i <= 10000; ++i) {
+            LIBSSH2_SFTP_ATTRIBUTES attributes{};
+            const auto count = libssh2_sftp_readdir_ex(file.get(), name, sizeof(name), nullptr, 0, &attributes);
+            checked(count, "无法列出远程目录");
+            if (count == 0) break;
+            const QByteArray raw(name, count);
+            const auto label = QString::fromUtf8(raw);
+            if (label == "." || label == ".." || label.contains('/') || label.contains(QChar(0)) ||
+                label.toUtf8() != raw) continue;
+            if (i == 10000) { result.truncated = true; break; }
+            SftpEntry entry;
+            entry.name = label;
+            if (attributes.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) {
+                entry.directory = LIBSSH2_SFTP_S_ISDIR(attributes.permissions);
+                entry.symlink = LIBSSH2_SFTP_S_ISLNK(attributes.permissions);
+            }
+            if ((attributes.flags & LIBSSH2_SFTP_ATTR_SIZE) && attributes.filesize <= std::numeric_limits<qint64>::max())
+                entry.size = static_cast<qint64>(attributes.filesize);
+            if (attributes.flags & LIBSSH2_SFTP_ATTR_ACMODTIME)
+                entry.modified = QDateTime::fromSecsSinceEpoch(attributes.mtime);
+            result.entries << entry;
+        }
+        return result;
+    }
+
+    void mkdir(const QString &path) override {
+        prepareSftp();
+        const auto remote = pathBytes(path);
+        checked(libssh2_sftp_mkdir_ex(sftp_, remote.constData(), remote.size(), 0755), "无法创建远程目录");
+    }
+    void rename(const QString &path, const QString &destination) override {
+        prepareSftp();
+        const auto source = pathBytes(path), target = pathBytes(destination);
+        checked(libssh2_sftp_rename_ex(sftp_, source.constData(), source.size(), target.constData(),
+                                      target.size(), 0), "无法重命名远程项目");
+    }
+    void remove(const QString &path, bool directory) override {
+        prepareSftp();
+        const auto remote = pathBytes(path);
+        if (directory)
+            checked(libssh2_sftp_rmdir_ex(sftp_, remote.constData(), remote.size()), "无法删除远程目录");
+        else
+            unlink(remote);
+    }
+    void download(const QString &remote, const QString &local, const Cancellation &cancel,
+                  const SftpProgress &progress) override {
+        auto source = openFile(pathBytes(remote), LIBSSH2_FXF_READ);
+        LIBSSH2_SFTP_ATTRIBUTES attrs{};
+        checked(libssh2_sftp_fstat(source.get(), &attrs), "无法读取远程文件属性");
+        if ((attrs.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) && !LIBSSH2_SFTP_S_ISREG(attrs.permissions))
+            fail("请选择常规文件下载");
+        QSaveFile target(local);
+        if (!target.open(QIODevice::WriteOnly)) fail(target.errorString());
+        char buffer[65536];
+        qint64 bytes = 0;
+        for (;;) {
+            checkCancelled(cancel);
+            const auto count = libssh2_sftp_read(source.get(), buffer, sizeof(buffer));
+            checked(static_cast<int>(count), "下载失败");
+            if (!count) break;
+            if (target.write(buffer, count) != count) fail(target.errorString());
+            bytes += count;
+            if (progress) progress(bytes);
+        }
+        checkCancelled(cancel);
+        if (!target.commit()) fail(target.errorString());
+    }
+    void upload(const QString &local, const QString &remote, const Cancellation &cancel,
+                const SftpProgress &progress) override {
+        QFile source(local);
+        if (!QFileInfo(source).isFile()) fail("请选择要上传的本地文件");
+        if (!source.open(QIODevice::ReadOnly)) fail(source.errorString());
+        const auto temporary = remote.left(remote.lastIndexOf('/') + 1) +
+            ".navidog-upload-" + QUuid::createUuid().toString(QUuid::Id128);
+        const auto temporaryBytes = pathBytes(temporary);
+        checkCancelled(cancel);
+        auto target = openFile(temporaryBytes, LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_EXCL);
+        try {
+            char buffer[65536];
+            qint64 bytes = 0;
+            for (;;) {
+                checkCancelled(cancel);
+                const auto read = source.read(buffer, sizeof(buffer));
+                if (read < 0) fail(source.errorString());
+                if (!read) break;
+                for (qint64 offset = 0; offset < read;) {
+                    checkCancelled(cancel);
+                    const auto written = libssh2_sftp_write(target.get(), buffer + offset, read - offset);
+                    if (written <= 0) fail("上传失败：" + lastError(session_));
+                    offset += written;
+                    bytes += written;
+                }
+                if (progress) progress(bytes);
+            }
+            checkCancelled(cancel);
+            checked(libssh2_sftp_close_handle(target.release()), "无法完成上传");
+            rename(temporary, remote);
+        } catch (...) {
+            target.reset();
+            libssh2_sftp_unlink_ex(sftp_, temporaryBytes.constData(), temporaryBytes.size());
+            throw;
+        }
+    }
+};
+
 class WorkerChannel final : public SshWorkerChannel {
     OwnedSocket socket_;
     LIBSSH2_SESSION *session_ = nullptr;
@@ -247,7 +511,7 @@ public:
 };
 
 class Tunnel final:public SshTunnel {
-    Socket socket_=invalid,listener_=invalid;LIBSSH2_SESSION* session_=nullptr;std::thread io_;std::atomic_bool stop_{false};int port_=0;QByteArray remote_;int remotePort_;
+    Socket socket_=invalid,listener_=invalid;LIBSSH2_SESSION* session_=nullptr;std::thread io_;std::atomic_bool stop_{false}, active_{false};int port_=0;QByteArray remote_;int remotePort_;
     struct Stream {Socket socket=invalid;LIBSSH2_CHANNEL* channel=nullptr;QByteArray incoming,outgoing,writing;int written=0;bool clientEOF=false,remoteEOF=false,eofSent=false;};
     void loop(){std::vector<Stream> streams;std::vector<LIBSSH2_CHANNEL*> closing;QElapsedTimer keepTimer;keepTimer.start();QByteArray scratch(64*1024,Qt::Uninitialized);
         while(!stop_){if(keepTimer.elapsed()>1000){int next=0;libssh2_keepalive_send(session_,&next);keepTimer.restart();}for(auto it=closing.begin();it!=closing.end();){if(libssh2_channel_free(*it)!=LIBSSH2_ERROR_EAGAIN)it=closing.erase(it);else ++it;}fd_set readable,writable;FD_ZERO(&readable);FD_ZERO(&writable);FD_SET(listener_,&readable);FD_SET(socket_,&readable);int maxfd=int(qMax(listener_,socket_));bool pending=false;
@@ -272,22 +536,23 @@ class Tunnel final:public SshTunnel {
         for(auto& s:streams){if(s.channel)libssh2_channel_free(s.channel);shutdownSocket(s.socket);closeSocket(s.socket);}
     }
 public:
-    explicit Tunnel(const ConnectionProfile& p):remote_(p.host.toUtf8()),remotePort_(p.port) {
+    explicit Tunnel(const ConnectionProfile& p, int localPort):remote_(p.host.toUtf8()),remotePort_(p.port) {
         try {
             startSsh(p,socket_,session_);
             libssh2_keepalive_config(session_,1,p.advanced.keepAlive?p.advanced.keepAliveSeconds:30);
             libssh2_session_set_blocking(session_,0);
-            listener_=::socket(AF_INET,SOCK_STREAM,0);if(!selectable(listener_))fail("无法创建本地隧道监听");sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=0;if(::bind(listener_,reinterpret_cast<sockaddr*>(&address),sizeof(address)) || ::listen(listener_,4))fail("无法打开本地隧道端口");
+            listener_=::socket(AF_INET,SOCK_STREAM,0);if(!selectable(listener_))fail("无法创建本地隧道监听");sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=htons(localPort);if(::bind(listener_,reinterpret_cast<sockaddr*>(&address),sizeof(address)) || ::listen(listener_,4))fail("无法打开本地隧道端口");
 #ifdef Q_OS_WIN
             int length=sizeof(address);
 #else
             socklen_t length=sizeof(address);
 #endif
-            if(getsockname(listener_,reinterpret_cast<sockaddr*>(&address),&length))fail("无法获取本地隧道端口");port_=ntohs(address.sin_port);nonblocking(listener_);io_=std::thread([this]{try{loop();}catch(...){shutdownSocket(socket_);}});
+            if(getsockname(listener_,reinterpret_cast<sockaddr*>(&address),&length))fail("无法获取本地隧道端口");port_=ntohs(address.sin_port);nonblocking(listener_);active_=true;io_=std::thread([this]{try{loop();}catch(...){shutdownSocket(socket_);}active_=false;});
         }catch(...){if(session_)libssh2_session_free(session_);closeSocket(listener_);closeSocket(socket_);throw;}
     }
     ~Tunnel()override{stop_=true;shutdownSocket(socket_);if(io_.joinable())io_.join();if(session_)libssh2_session_free(session_);closeSocket(listener_);closeSocket(socket_);}
     int port()const override{return port_;}
+    bool active() const override { return active_; }
 };
 #endif
 }
@@ -298,11 +563,22 @@ bool sshAvailable(){
     return false;
 #endif
 }
-std::unique_ptr<SshTunnel> openSshTunnel(const ConnectionProfile& p){
+std::unique_ptr<SshTunnel> openSshTunnel(const ConnectionProfile& p, int localPort){
 #ifdef NAVIDOG_HAS_SSH
-    return std::make_unique<Tunnel>(p);
+    if (localPort < 0 || localPort > 65535 || p.host.isEmpty() || p.host.contains(QChar(0)) ||
+        p.port < 1 || p.port > 65535) fail("端口转发地址无效");
+    return std::make_unique<Tunnel>(p, localPort);
 #else
-    Q_UNUSED(p);fail("此构建未包含 libssh2 隧道支持");
+    Q_UNUSED(p);Q_UNUSED(localPort);fail("此构建未包含 libssh2 隧道支持");
+#endif
+}
+std::unique_ptr<SshSession> openSshSession(const ConnectionProfile &profile) {
+#ifdef NAVIDOG_HAS_SSH
+    validateConnectionOptions(profile);
+    return std::make_unique<Session>(profile);
+#else
+    Q_UNUSED(profile);
+    fail("此构建未包含 SSH 支持");
 #endif
 }
 std::unique_ptr<SshWorkerChannel> openSshSqliteWorker(const ConnectionProfile &p) {

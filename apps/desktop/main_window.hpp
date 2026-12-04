@@ -222,6 +222,7 @@ class MainWindow final : public QMainWindow {
     bool promptPassword(navidog::ConnectionProfile &);
     void syncConnections();
     void closeConnection(QTreeWidgetItem *);
+    void openSshWorkspace(const QString &id);
     void refreshConnectionStates();
     bool hasConnectionDrafts(const QString &) const;
     void addConnection();

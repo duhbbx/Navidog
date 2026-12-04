@@ -95,6 +95,7 @@ public:
 };
 inline QIcon databaseIcon(navidog::DatabaseKind kind){
     using K=navidog::DatabaseKind;
+    if (kind == K::Ssh) return quickActionIcon(QuickActionIcon::Terminal);
     auto artwork = navidog::databaseKindKey(kind);
     switch (kind) {
     case K::CustomJdbc: artwork = "jdbcx"; break;

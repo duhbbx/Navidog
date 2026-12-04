@@ -28,7 +28,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Db2: return E::Db2;
     case K::MongoDb: return E::Mongo;
     case K::Redis: case K::Valkey: return E::Redis;
-    case K::Nats: case K::ScyllaDb: case K::DocumentDb: return E::None;
+    case K::Nats: case K::ScyllaDb: case K::DocumentDb: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
     default: return E::None;
     }

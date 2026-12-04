@@ -24,6 +24,8 @@
 #include "quick_entry_bar.hpp"
 #include "result_model.hpp"
 #include "source_pane.hpp"
+#include "ssh_pane.hpp"
+#include "navidog/ssh_tunnel.hpp"
 #include "debug_pane.hpp"
 #include "sql_formatting.hpp"
 #include "startup_timing.hpp"
@@ -206,7 +208,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 const QSignalBlocker blocker(connection_);
                 connection_->clear();
                 for (const auto& profile : std::as_const(profiles_))
-                    connection_->addItem(profile.name, profile.id);
+                    if (profile.driver != navidog::DatabaseKind::Ssh)
+                        connection_->addItem(profile.name, profile.id);
                 connection_->setCurrentIndex(connection_->findData(current));
                 syncConnections();
                 navigation_->rebuild();
@@ -333,10 +336,12 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     }
     mark("table_view_settings");
     for (const auto &p : profiles_)
-        connection_->addItem(p.name, p.id);
+        if (p.driver != navidog::DatabaseKind::Ssh)
+            connection_->addItem(p.name, p.id);
     connection_->setCurrentIndex(connection_->findData("harbor-demo"));
     connect(navigation_, &NavigationPane::selectionChanged, this,
             &MainWindow::updateNodeActions);
+    connect(navigation_, &NavigationPane::sshRequested, this, &MainWindow::openSshWorkspace);
     connect(navigation_, &NavigationPane::treeRebuilt, this,
             &MainWindow::refreshConnectionStates);
     connect(navigation_, &NavigationPane::connectionRenamed, this,
@@ -484,7 +489,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     startupConnections->setInterval(350);
     QStringList startupIds;
     for (const auto &p : profiles_)
-        if (p.advanced.autoConnect)
+        if (p.advanced.autoConnect && p.driver != navidog::DatabaseKind::Ssh)
             startupIds << p.id;
     connect(startupConnections, &QTimer::timeout, this,
             [this, startupConnections, ids = startupIds]() mutable {
@@ -646,6 +651,7 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
         case Kind::AlterTable: return Icon::EditTable;
         case Kind::ErModel: return Icon::Model;
         case Kind::DriverManager: return Icon::Plug;
+        case Kind::Ssh: return Icon::Terminal;
         case Kind::Query: return Icon::Query;
         }
         return Icon::Document;
@@ -685,6 +691,13 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
             database = pane->database;
             schema = pane->schema;
         }
+    }
+    if (std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
+        return p.id == id && p.driver == navidog::DatabaseKind::Ssh;
+    })) {
+        id = connection_->currentData().toString();
+        database.clear();
+        schema.clear();
     }
     auto *pane = new QueryPane(profiles_, kind);
     pane->setSqlTools(*editorSqlTools_);
@@ -773,11 +786,18 @@ void MainWindow::refreshConnectionStates() {
 }
 
 void MainWindow::closeConnection(QTreeWidgetItem *item) {
-    if (!item || service_.busy() || navigation_->dialogOpen() ||
+    if (!item || navigation_->dialogOpen() ||
         item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>().kind !=
             "connection")
         return;
     const auto id = item->data(0, Qt::UserRole).toString();
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto* pane = dynamic_cast<SshPane*>(tabs_->widget(i)); pane && pane->profileId == id) {
+            pane->disconnectHost();
+            return;
+        }
+    }
+    if (service_.busy()) return;
     const QPersistentModelIndex index(navigation_->indexFor(item));
     navigation_->setDialogOpen(true);
     const auto dialogClosed =
@@ -883,8 +903,9 @@ void MainWindow::syncConnections() {
             QSignalBlocker blocker(pane->connection);
             pane->connection->clear();
             for (const auto &profile : profiles_)
-                pane->connection->addItem(navidog::ui::connectionListIcon(profile.driver),
-                                          profile.name, profile.id);
+                if (profile.driver != navidog::DatabaseKind::Ssh)
+                    pane->connection->addItem(navidog::ui::connectionListIcon(profile.driver),
+                                              profile.name, profile.id);
             pane->connection->setCurrentIndex(
                 pane->connection->findData(pane->profileId));
         }
@@ -1000,6 +1021,42 @@ void MainWindow::addConnection() {
             return;
     connectionController_->create(navigation_->selectedConnectionGroup());
 }
+void MainWindow::openSshWorkspace(const QString &id) {
+    const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                    [&](const auto &p) { return p.id == id; });
+    if (entry == profiles_.cend() || entry->driver != navidog::DatabaseKind::Ssh) return;
+    if (!navidog::sshAvailable()) {
+        showError("无法打开 SSH 连接", "此构建未包含 SSH 支持。");
+        return;
+    }
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto* pane = dynamic_cast<SshPane*>(tabs_->widget(i)); pane && pane->profileId == id) {
+            tabs_->setCurrentWidget(pane);
+            if (!pane->active()) {
+                const auto profile = connectionController_->authenticatedProfile(id);
+                if (profile) pane->connectHost(*profile);
+            }
+            return;
+        }
+    }
+    const auto profile = connectionController_->authenticatedProfile(id);
+    if (!profile) return;
+    auto* pane = new SshPane(*profile, [this, id](const QString &key) {
+        auto found = std::find_if(profiles_.begin(), profiles_.end(), [&](const auto &p) { return p.id == id; });
+        if (found == profiles_.end()) return false;
+        const auto previous = found->ssh.hostKey;
+        found->ssh.hostKey = key;
+        if (saveWorkspace()) return true;
+        found->ssh.hostKey = previous;
+        return false;
+    }, [this, id](bool connected) {
+        navigation_->setSshConnected(id, connected);
+        refreshConnectionStates();
+    });
+    const int index = addWorkspaceTab(pane, profile->name);
+    tabs_->setCurrentIndex(index);
+}
+
 void MainWindow::editConnection() {
     auto *item = navigation_->currentItem();
     if (!item ||
@@ -1034,6 +1091,21 @@ void MainWindow::handleConnectionSaved(const QString &id, bool edited, bool endp
     if (profile == profiles_.cend())
         return;
     const auto name = profile->name;
+    if (profile->driver == navidog::DatabaseKind::Ssh) {
+        for (int i = tabs_->count() - 1; i >= 0; --i) {
+            if (auto* pane = dynamic_cast<SshPane*>(tabs_->widget(i)); pane && pane->profileId == id) {
+                if (endpointChanged) {
+                    pane->disconnectHost();
+                    disposeWorkspacePane(pane);
+                } else {
+                    tabs_->setTabText(i, name);
+                }
+            }
+        }
+        navigation_->rebuild();
+        navigation_->selectItem(navigation_->connectionItem(id), true);
+        return;
+    }
     if (endpointChanged) {
         metadata_->removeProfile(id);
         querySessions_->disconnectProfile(id);
@@ -1455,6 +1527,7 @@ void MainWindow::removeConnection() {
         QMessageBox::warning(this, "无法保存", QString::fromUtf8(e.what()));
         return;
     }
+    navigation_->setSshConnected(id, false);
     metadata_->removeProfile(id);
     querySessions_->disconnectProfile(id);
     navigation_->clearConnectionCatalog(item);
@@ -1633,7 +1706,7 @@ void MainWindow::updateNodeActions() {
     const bool idle = !service_.busy();
     const bool connected =
         connection &&
-        service_.isConnected(item->data(0, Qt::UserRole).toString());
+        navigation_->connectionOpen(item->data(0, Qt::UserRole).toString());
     quickEntries_->setNewConnectionEnabled(idle);
     removeConnectionButton_->setEnabled(
         idle && connection &&

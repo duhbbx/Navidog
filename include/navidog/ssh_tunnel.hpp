@@ -12,6 +12,7 @@ class SshTunnel {
 public:
     virtual ~SshTunnel()=default;
     virtual int port()const=0;
+    virtual bool active() const = 0;
 };
 class SshWorkerChannel {
 public:
@@ -21,5 +22,6 @@ public:
 };
 bool sshAvailable();
 std::unique_ptr<SshWorkerChannel> openSshSqliteWorker(const ConnectionProfile &);
-std::unique_ptr<SshTunnel> openSshTunnel(const ConnectionProfile&);
+// A zero local port lets the OS pick a free loopback port.
+std::unique_ptr<SshTunnel> openSshTunnel(const ConnectionProfile&, int localPort = 0);
 }

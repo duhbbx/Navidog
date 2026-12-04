@@ -2,7 +2,7 @@
 #include "catalog.hpp"
 #include <QJsonObject>
 namespace navidog {
-enum class WorkspaceTabKind { Query, Preview, Definition, CreateTable, AlterTable, TableData, ErModel, DriverManager };
+enum class WorkspaceTabKind { Query, Preview, Definition, CreateTable, AlterTable, TableData, ErModel, DriverManager, Ssh };
 struct TableColumn {
     QString originalName, name, type, defaultExpression, attributes, protectedReason;
     QString comment, generatedExpression, generation, collation, defaultConstraint;

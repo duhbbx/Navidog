@@ -205,6 +205,14 @@ bool ConnectionController::promptPassword(navidog::ConnectionProfile &p) {
             return false;
         p.ssh.password = password;
     }
+    if (p.driver == navidog::DatabaseKind::Ssh && p.ssh.passphrase.isEmpty() &&
+        (p.ssh.authentication == navidog::SshAuthentication::PublicKey ||
+         p.ssh.authentication == navidog::SshAuthentication::PasswordAndKey)) {
+        bool ok = false;
+        p.ssh.passphrase = QInputDialog::getText(owner_, "SSH 私钥密码",
+            "请输入私钥密码。私钥未加密时可留空。", QLineEdit::Password, {}, &ok);
+        if (!ok) return false;
+    }
     if (p.http.enabled && p.http.authentication && p.http.password.isEmpty()) {
         bool ok = false;
         auto password = QInputDialog::getText(owner_, "HTTP 验证", p.http.user,
@@ -221,7 +229,7 @@ bool ConnectionController::promptPassword(navidog::ConnectionProfile &p) {
             return false;
         p.ssl.damengKeystorePassword = password.isEmpty() ? QStringLiteral("changeit") : password;
     }
-    if (p.driver == navidog::DatabaseKind::SQLite ||
+    if (p.driver == navidog::DatabaseKind::Ssh || p.driver == navidog::DatabaseKind::SQLite ||
         p.credentialSource == navidog::CredentialSource::Passwordless ||
         (p.driver == navidog::DatabaseKind::Oracle &&
          p.oracle.externalAuthentication) ||

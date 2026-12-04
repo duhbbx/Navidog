@@ -168,7 +168,8 @@ public:
         connection->setMinimumWidth(180);
         connection->setMaximumWidth(330);
         for (const auto &profile : profiles)
-            connection->addItem(navidog::ui::connectionListIcon(profile.driver), profile.name, profile.id);
+            if (profile.driver != navidog::DatabaseKind::Ssh)
+                connection->addItem(navidog::ui::connectionListIcon(profile.driver), profile.name, profile.id);
         tools->addWidget(connection);
         databaseContext=new navidog::ui::ContextSelect;databaseContext->setObjectName("queryDatabase");databaseContext->setSearchPlaceholder("搜索数据库…");databaseContext->setNamesCopyable(true);databaseContext->setAccessibleName("数据库");databaseContext->setEditable(true);databaseContext->setMinimumWidth(130);databaseContext->setMaximumWidth(300);tools->addWidget(databaseContext);
         schemaContext=new navidog::ui::ContextSelect;schemaContext->setObjectName("querySchema");schemaContext->setSearchPlaceholder("搜索 Schema…");schemaContext->setNamesCopyable(true);schemaContext->setAccessibleName("Schema");schemaContext->setEditable(true);schemaContext->setMinimumWidth(120);schemaContext->setMaximumWidth(260);tools->addWidget(schemaContext);
