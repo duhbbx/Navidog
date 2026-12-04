@@ -103,6 +103,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         extraObjects("SELECT INDSCHEMA,INDNAME,'index',COLNAMES,REMARKS,TABNAME FROM SYSCAT.INDEXES");
         extraObjects("SELECT SEQSCHEMA,SEQNAME,'sequence','',REMARKS,'' FROM SYSCAT.SEQUENCES");
         extraObjects("SELECT TRIGSCHEMA,TRIGNAME,'trigger',TEXT,REMARKS,TABNAME FROM SYSCAT.TRIGGERS");
+        extraObjects("SELECT MODULESCHEMA,MODULENAME,'package','','','' FROM SYSCAT.MODULES WHERE MODULETYPE='P'"+(schema.isEmpty()?QString{}:" AND MODULESCHEMA="+lit(schema,p.driver)));
     } else if(p.driver==K::Dameng) {
         extraObjects("SELECT owner,object_name,LOWER(object_type),'','','' FROM all_objects WHERE object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE')");
     }
@@ -238,7 +239,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         }
     } else if (p.driver==K::SunDb) {
         enrich("SELECT schema_name,name,'package',text FROM DICTIONARY_SCHEMA.ALL_SOURCE WHERE type IN('PACKAGE','PACKAGE BODY')"+(schema.isEmpty()?QString{}:" AND schema_name="+lit(schema,p.driver))+" ORDER BY schema_name,name,type,line",true,true);
-    } else if (usesOraclePackages(p.driver)) {
+    } else if (usesOraclePackages(p.driver) && p.driver!=K::Db2) {
         const auto filter = owner.isEmpty() ? QString{} : " WHERE owner="+lit(owner,p.driver);
         relationComments("SELECT owner,table_name,'',comments FROM all_tab_comments"+filter);
         relationComments("SELECT owner,table_name,column_name,comments FROM all_col_comments"+filter);
@@ -293,6 +294,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         relationComments("SELECT TABSCHEMA,TABNAME,COLNAME,REMARKS FROM SYSCAT.COLUMNS");
         routineComments("SELECT ROUTINESCHEMA,ROUTINENAME,'',REMARKS FROM SYSCAT.ROUTINES");
         enrich("SELECT VIEWSCHEMA,VIEWNAME,'view',TEXT FROM SYSCAT.VIEWS", true);
+        enrich("SELECT \"SCHEMA\",NAME,'package',TEXT FROM SYSIBMADM.ALL_SOURCE WHERE TYPE IN('PACKAGE','PACKAGE BODY')"+(schema.isEmpty()?QString{}:" AND \"SCHEMA\"="+lit(schema,p.driver))+" ORDER BY \"SCHEMA\",NAME,TYPE",true,true);
         enrich("SELECT ROUTINESCHEMA,ROUTINENAME,'',TEXT FROM SYSCAT.ROUTINES", true, false, {"function","procedure"});
     }
     if (p.driver==K::DuckDb || p.driver==K::ClickHouse) {

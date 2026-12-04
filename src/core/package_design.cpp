@@ -13,15 +13,23 @@ using K = DatabaseKind;
 }
 bool oracle(K k) {
     return usesOracleSql(k) || k == K::Dameng || k == K::YashanDb ||
-           k == K::HighGo || k == K::SunDb || k == K::Oscar;
+           k == K::HighGo || k == K::SunDb || k == K::Oscar || k == K::Db2;
 }
 QString oracleObjects(K k) {
-    return k == K::SunDb ? "DICTIONARY_SCHEMA.ALL_OBJECTS" : "all_objects";
+    return k == K::Db2     ? "SYSIBMADM.ALL_OBJECTS"
+           : k == K::SunDb ? "DICTIONARY_SCHEMA.ALL_OBJECTS"
+                           : "all_objects";
 }
 QString oracleSources(K k) {
-    return k == K::SunDb ? "DICTIONARY_SCHEMA.ALL_SOURCE" : "all_source";
+    return k == K::Db2     ? "SYSIBMADM.ALL_SOURCE"
+           : k == K::SunDb ? "DICTIONARY_SCHEMA.ALL_SOURCE"
+                           : "all_source";
 }
-QString oracleScope(K k) { return k == K::SunDb ? "schema_name" : "owner"; }
+QString oracleScope(K k) {
+    return k == K::Db2     ? "object_schema"
+           : k == K::SunDb ? "schema_name"
+                           : "owner";
+}
 bool gauss(K k) {
     return k == K::OpenGauss || k == K::GaussDb || k == K::Vastbase ||
            k == K::GBase8c;
@@ -851,11 +859,59 @@ void oscarPackageContext(Database &db, const ConnectionProfile &p,
     }
 }
 
+// Db2's compatibility source view stores complete CREATE statements, while
+// routine compilation resolves unqualified names with recorded Schema/PATH.
+void db2PackageContext(Database &db, const ConnectionProfile &p,
+                       SourceDefinition &d, const Cancellation &cancel) {
+    const auto modules =
+        read(db,
+             "SELECT MODULEID,OWNER,OWNERTYPE,CREATE_TIME,MODULETYPE FROM "
+             "SYSCAT.MODULES WHERE MODULESCHEMA=" +
+                 lit(d.node.schema, p.driver) +
+                 " AND MODULENAME=" + lit(d.node.object, p.driver),
+             cancel, {2, 8192, 2048});
+    if (modules.rows.size() != 1 ||
+        value(modules, modules.rows[0], "MODULETYPE") != "P")
+        fail("Db2 PL/SQL 包目录已变化，请刷新后重试");
+    for (const auto &key : {"MODULEID", "OWNER", "OWNERTYPE", "CREATE_TIME"})
+        d.creationContext[QString("db2") + key] =
+            value(modules, modules.rows[0], key);
+    const auto contexts =
+        read(db,
+             "SELECT QUALIFIER,FUNC_PATH,DIALECT,MODULEROUTINEIMPLEMENTED "
+             "FROM SYSCAT.ROUTINES WHERE ROUTINEMODULEID=" +
+                 value(modules, modules.rows[0], "MODULEID"),
+             cancel, {1000, 1024 * 1024, 65536});
+    QString qualifier, path;
+    bool unsupported = false;
+    const QRegularExpression pathList(
+        QStringLiteral(R"(^\s*"(?:[^"]|"")*"(?:\s*,\s*"(?:[^"]|"")*")*\s*$)"));
+    for (const auto &row : contexts.rows) {
+        const auto q = value(contexts, row, "QUALIFIER"),
+                   f = value(contexts, row, "FUNC_PATH");
+        if ((value(contexts, row, "DIALECT") != "PL/SQL" &&
+             !(value(contexts, row, "DIALECT") == "DB2 SQL PL" &&
+               value(contexts, row, "MODULEROUTINEIMPLEMENTED") == "N")) ||
+            q.isEmpty() || !pathList.match(f).hasMatch() ||
+            (!qualifier.isEmpty() && (q != qualifier || f != path)))
+            unsupported = true;
+        qualifier = q;
+        path = f;
+    }
+    d.creationContext["db2Qualifier"] = qualifier;
+    d.creationContext["db2Path"] = path;
+    if (unsupported) {
+        d.creationContext["readOnlyDefinition"] = true;
+        d.creationContext["readOnlyReason"] =
+            "包内成员的编译设置无法统一还原，仅支持查看源码";
+    }
+}
+
 } // namespace
 
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
-    return oracle(k) || k == K::XuguDb || k == K::Vastbase ||
+    return (oracle(k) && k != K::Db2) || k == K::XuguDb || k == K::Vastbase ||
            k == K::OpenTenBase;
 }
 bool supportsPackageBodyDrop(K k) {
@@ -972,10 +1028,14 @@ QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
                lit(n.schema, p.driver) +
                " AND p.pkgname=" + lit(n.object, p.driver);
     return "SELECT text FROM " + oracleSources(p.driver) + " WHERE " +
-           oracleScope(p.driver) + "=" + lit(n.schema, p.driver) +
+           (p.driver == K::Db2 ? QString("\"SCHEMA\"")
+                               : oracleScope(p.driver)) +
+           "=" + lit(n.schema, p.driver) +
            " AND name=" + lit(n.object, p.driver) +
            " AND type=" + lit(body ? "PACKAGE BODY" : "PACKAGE", p.driver) +
-           (p.driver == K::YashanDb ? QString{} : QString(" ORDER BY line"));
+           (p.driver == K::YashanDb || p.driver == K::Db2
+                ? QString{}
+                : QString(" ORDER BY line"));
 }
 QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
@@ -993,7 +1053,7 @@ QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
                 : n.kind == "packageSpec" ? "SPECIFICATION"
                                           : "PACKAGE") +
                (p.driver == K::OpenTenBase ? " REUSE SETTINGS" : "");
-    if (!oracle(p.driver))
+    if (!supportsPackageCompile(p.driver))
         fail("此数据库通过保存定义编译包，不提供独立编译命令");
     return "ALTER PACKAGE " + qualified(p, n) + " COMPILE" +
            (p.driver == K::Dameng     ? QString{}
@@ -1068,7 +1128,9 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         auto b = part(n, true);
         b.detail.clear();
         QString sql;
-        if (p.driver == K::Oscar)
+        if (p.driver == K::Db2)
+            sql = packageDefinitionSql(p, b);
+        else if (p.driver == K::Oscar)
             sql = "SELECT DISTINCT name FROM all_source WHERE owner=" +
                   lit(n.schema, p.driver) +
                   " AND name=" + lit(n.object, p.driver) +
@@ -1209,11 +1271,14 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
         d.sql = sourceText(source, p, n);
         oscarPackageContext(db, p, d, cancel);
     } else if (oracle(p.driver)) {
-        if (p.driver == K::YashanDb && r.rows.size() != 1)
-            fail("崖山包源码目录不唯一，请刷新后重试");
+        if ((p.driver == K::YashanDb || p.driver == K::Db2) &&
+            r.rows.size() != 1)
+            fail("包源码目录不唯一，请刷新后重试");
         for (const auto &row : r.rows)
             d.sql += row.value(0).toString();
         d.sql = sourceText(d.sql, p, n);
+        if (p.driver == K::Db2)
+            db2PackageContext(db, p, d, cancel);
     } else if (p.driver == K::GBase8s) {
         int sequence = 1;
         QString procid;
@@ -1447,7 +1512,22 @@ QString packageScript(Database &db, const ConnectionProfile &p,
         }
         sql << "SET TERM ; " + delimiter;
     } else {
+        if (p.driver == K::Db2)
+            sql << "-- 以下 SET 语句恢复包的编译 Schema / "
+                   "PATH，并保留在执行会话中。";
         for (const auto &d : definitions) {
+            if (p.driver == K::Db2) {
+                if (d.creationContext["readOnlyDefinition"].toBool())
+                    fail(d.creationContext["readOnlyReason"].toString());
+                const auto schema =
+                    d.creationContext["db2Qualifier"].toString();
+                const auto path = d.creationContext["db2Path"].toString();
+                if (!schema.isEmpty())
+                    sql << "SET CURRENT SCHEMA = " + lit(schema, p.driver) +
+                               ";";
+                if (!path.isEmpty())
+                    sql << "SET CURRENT PATH = " + path + ";";
+            }
             sql << d.sql << "/";
         }
     }
@@ -1477,7 +1557,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
         const auto statement =
             remove ? packageDropSql(p, n)
                    : preparePackageSql(source, p, n, before.exists);
-        if (p.driver == K::Firebird || postgresPackages(p.driver)) {
+        if (p.driver == K::Firebird || p.driver == K::Db2 ||
+            postgresPackages(p.driver)) {
             transactionAction(db, TransactionAction::Begin, cancel);
             transaction = true;
         }
@@ -1486,11 +1567,15 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                 readPackageDefinition(db, p, before.node, cancel);
             if (fresh.sql != before.sql || fresh.sqlMode != before.sqlMode ||
                 ((p.driver == K::MariaDB || p.driver == K::UxDb ||
-                  p.driver == K::Oscar || p.driver == K::OpenTenBase) &&
+                  p.driver == K::Oscar || p.driver == K::Db2 ||
+                  p.driver == K::OpenTenBase) &&
                  fresh.creationContext != before.creationContext))
                 fail("包已被其他会话修改，请重新读取后核对");
             if (fresh.creationContext["readOnlyDefinition"].toBool())
-                fail("系统程序包仅支持查看定义");
+                fail(
+                    fresh.creationContext["readOnlyReason"].toString().isEmpty()
+                        ? QString("系统程序包仅支持查看定义")
+                        : fresh.creationContext["readOnlyReason"].toString());
         }
         if (before.exists && !remove && n.kind != "packageBody") {
             auto root = n;
@@ -1530,6 +1615,18 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                 execute(db, "SET SESSION sql_mode=" + lit(m, p.driver), cancel);
             }
         }
+        if (p.driver == K::Db2 &&
+            (before.exists ||
+             before.creationContext["packageRecovery"].toBool())) {
+            const auto schema =
+                before.creationContext["db2Qualifier"].toString();
+            const auto path = before.creationContext["db2Path"].toString();
+            if (!schema.isEmpty())
+                execute(db, "SET CURRENT SCHEMA = " + lit(schema, p.driver),
+                        cancel);
+            if (!path.isEmpty())
+                execute(db, "SET CURRENT PATH = " + path, cancel);
+        }
         if (p.driver == K::GBase8s)
             execute(db, "SET ENVIRONMENT SQLMODE 'ORACLE'", cancel);
         attempted = true;
@@ -1563,7 +1660,7 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
             if (out.refreshError.isEmpty() && oracle(p.driver) &&
                 p.driver != K::Dameng && p.driver != K::HighGo &&
                 p.driver != K::SunDb && p.driver != K::YashanDb &&
-                p.driver != K::Oscar) {
+                p.driver != K::Oscar && p.driver != K::Db2) {
                 try {
                     const auto errors =
                         read(db,

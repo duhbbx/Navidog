@@ -301,7 +301,8 @@ public:
           accessReadOnly_(spec.verification==JdbcTransportVerification::AccessReadOnly),
           supportsTransactions_(spec.supportsTransactions && !accessReadOnly_),
           cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"),
-          dameng_(spec.driverClass=="dm.jdbc.driver.DmDriver"), cancelGraceMs_(spec.cancelGraceMs) {
+          dameng_(spec.driverClass=="dm.jdbc.driver.DmDriver"),
+          db2_(spec.driverClass=="com.ibm.db2.jcc.DB2Driver"), cancelGraceMs_(spec.cancelGraceMs) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -418,7 +419,9 @@ private:
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
-        out << query << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, 48 * 1024 * 1024))
+        // Db2/JCC 4.33 can treat a leading newline in a PL/SQL body as an
+        // empty statement (SQL0198N). Preserve all content inside the definition.
+        out << (db2_ && definitionMode_ ? query.trimmed() : query) << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, 48 * 1024 * 1024))
             << qint32(limits.maxCellBytes) << qint32(readTimeout_) << quint32(parameters.size());
         for (const auto& param : parameters) {
             if (!param.isValid() || param.isNull()) {
@@ -592,7 +595,7 @@ private:
     int readTimeout_;
     qint32 session_ = 0;
     QString version_;
-    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_;
+    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_, db2_;
     const int cancelGraceMs_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };

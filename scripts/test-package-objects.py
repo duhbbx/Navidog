@@ -18,9 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s", "uxdb", "yashandb", "xugudb", "oscar", "opentenbase"], default=["mariadb", "firebird", "opengauss", "oracle"])
+    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s", "uxdb", "yashandb", "xugudb", "oscar", "opentenbase", "db2"], default=["mariadb", "firebird", "opengauss", "oracle"])
     parser.add_argument("--opentenbase-image", default="navidog-package-owned-opentenbase:source", help="Image built with scripts/fixtures/opentenbase-packages.Dockerfile")
     parser.add_argument("--dameng-jar", type=Path)
+    parser.add_argument("--db2-jar", type=Path, help="Official Db2 JCC driver from the vendor distribution")
     parser.add_argument("--gbase8s-jar", type=Path)
     parser.add_argument("--uxdb-jar", type=Path)
     parser.add_argument("--yashandb-jar", type=Path)
@@ -32,7 +33,7 @@ def main():
     parser.add_argument("--mariadb-image", default="mariadb:11.4",
                         help="MariaDB image to provision for version-specific package checks")
     parser.add_argument("--ui", action="store_true",
-                        help="Also exercise package recovery UI on owned MariaDB and openGauss fixtures")
+                        help="Also exercise package recovery UI on owned MariaDB, openGauss and Db2 fixtures")
     parser.add_argument("--build", type=Path, default=ROOT / "build")
     parser.add_argument("--opengauss-jar", type=Path, default=Path("/tmp/navidog-opengauss-jdbc.jar"))
     args = parser.parse_args()
@@ -60,10 +61,17 @@ def main():
             "xugudb": (args.xugudb_image, 5138),
             "oscar": ("shentongdata/shentongdb:7.0.8", 2003),
             "opentenbase": (args.opentenbase_image, 5432),
+            "db2": ("icr.io/db2_community/db2:11.5.9.0", 50000),
         }[engine]
         env = dict(os.environ, NAVIDOG_PACKAGE_TEST_OWNED="1", NAVIDOG_PACKAGE_TEST_KIND="firebird" if engine == "firebird3" else engine,
                    NAVIDOG_PACKAGE_TEST_PASSWORD=password)
-        if engine == "opentenbase":
+        if engine == "db2":
+            if not args.db2_jar or not args.db2_jar.is_file():
+                parser.error("Pass --db2-jar with an official JCC driver")
+            startup = 'IFS= read -r DB2INST1_PASSWORD; export DB2INST1_PASSWORD LICENSE=accept DB2_COMPATIBILITY_VECTOR=ORA DBNAME= ARCHIVE_LOGS=false AUTOCONFIG=false; exec /var/db2_setup/lib/setup_db2_instance.sh'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="db2inst1", NAVIDOG_PACKAGE_TEST_DATABASE="NDGORA",
+                       NAVIDOG_PACKAGE_TEST_JAR=str(args.db2_jar.resolve()), NAVIDOG_PACKAGE_TEST_CLASS="com.ibm.db2.jcc.DB2Driver")
+        elif engine == "opentenbase":
             startup = '''IFS= read -r navidog_fixture_password
 printf '%s\\n' "$navidog_fixture_password" | initdb -D /home/ndg/data --nodename=owned_pkg --nodetype=datanode -U ndg --auth-local=trust --auth-host=md5 --pwfile=/dev/stdin -E UTF8 --locale=C >/tmp/ndg-init.log 2>&1 || exit 1
 printf '%s\\n' "listen_addresses='*'" "is_centralized_mode=on" "allow_dml_on_datanode=on" >> /home/ndg/data/postgresql.conf
@@ -157,8 +165,10 @@ exec postgres --datanode -D /home/ndg/data'''
         print(f"Provisioning disposable {engine} package fixture", flush=True)
         try:
             runtime_args = ["--user", "postgres", "--volume", str(args.uxdb_root.resolve()) + ":/opt/navidog-ux-runtime:ro"] if engine == "uxdb" else []
-            if engine in ("yashandb", "xugudb", "oscar"):
+            if engine in ("yashandb", "xugudb", "oscar", "db2"):
                 runtime_args += ["--log-driver", "none"]
+            if engine == "db2":
+                runtime_args += ["--platform=linux/amd64", "--cap-add=IPC_OWNER", "--cap-add=SYS_RESOURCE", "--shm-size=1g"]
             server = subprocess.Popen(["docker", "run", "--rm", "-i", "--name", name, "--label", "app.navidog.test=package-objects",
                                        "--memory=4g", "--cpus=2", "--shm-size=512m", "--publish", f"127.0.0.1::{private_port}",
                                        *runtime_args,
@@ -166,11 +176,17 @@ exec postgres --datanode -D /home/ndg/data'''
                                       stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             server.stdin.write((password + "\n").encode())
             server.stdin.close()
-            deadline = time.monotonic() + 300
+            deadline = time.monotonic() + (600 if engine == "db2" else 300)
             bootstrap_error = ""
             while time.monotonic() < deadline:
                 if server.poll() is not None:
                     raise RuntimeError("Owned fixture exited during startup")
+                if engine == "db2":
+                    result=docker("exec", name, "test", "-f", "/database/config/.shared-data/setup_complete")
+                    if result.returncode==0:
+                        break
+                    time.sleep(2)
+                    continue
                 if engine in ("xugudb", "oscar"):
                     mapping = docker("port", name, f"{private_port}/tcp")
                     if mapping.returncode == 0 and ':' in mapping.stdout:
@@ -211,6 +227,20 @@ exec postgres --datanode -D /home/ndg/data'''
             port_result = docker("port", name, f"{private_port}/tcp")
             port_result.check_returncode()
             env["NAVIDOG_PACKAGE_TEST_PORT"] = port_result.stdout.strip().rsplit(":", 1)[1]
+            if engine == "db2":
+                # Refresh the instance IPC token on the new container filesystem.
+                # Memory and compatibility settings apply only to this owned fixture.
+                setup=subprocess.run(["docker","exec","--user","db2inst1",name,"bash","-c",
+                    "cd /database/config/db2inst1; source sqllib/db2profile; db2stop force >/dev/null 2>&1; db2ftok; db2set DB2_COMPATIBILITY_VECTOR=ORA; db2 update dbm cfg using INSTANCE_MEMORY 262144; db2start"],
+                    capture_output=True,text=True,timeout=120)
+                if setup.returncode:
+                    raise RuntimeError("Owned Db2 instance setup failed: "+(setup.stdout+setup.stderr).replace(password,"[redacted]"))
+                created=subprocess.run(["docker","exec","--user","db2inst1",name,"bash","-c",
+                    "source /database/config/db2inst1/sqllib/db2profile; db2 CREATE DATABASE NDGORA USING CODESET UTF-8 TERRITORY US"],
+                    capture_output=True,text=True,timeout=300)
+                if created.returncode:
+                    raise RuntimeError("Owned Db2 Oracle-compatible database setup failed: "+(created.stdout+created.stderr).replace(password,"[redacted]"))
+                env["NAVIDOG_PACKAGE_TEST_URL"]="jdbc:db2://127.0.0.1:"+env["NAVIDOG_PACKAGE_TEST_PORT"]+"/NDGORA"
             if engine == "opentenbase":
                 result=service_sql("CREATE DATABASE navidog_packages TEMPLATE template0_ora")
                 if result.returncode:
@@ -236,11 +266,11 @@ exec postgres --datanode -D /home/ndg/data'''
                     result = service_sql(statement)
                     if result.returncode:
                         raise RuntimeError("Owned openGauss setup failed: " + (result.stdout + result.stderr).replace(password, "[redacted]"))
-            result = subprocess.run([str(binary), "ownedNetworkLifecycle"], env=env, capture_output=True, text=True, timeout=180)
+            result = subprocess.run([str(binary), "ownedNetworkLifecycle"], env=env, capture_output=True, text=True, timeout=300 if engine=="db2" else 180)
             print((result.stdout + result.stderr).replace(password, "[redacted]"), flush=True)
             if result.returncode:
                 failures.append(engine)
-            elif args.ui and engine in ("mariadb", "opengauss"):
+            elif args.ui and engine in ("mariadb", "opengauss", "db2"):
                 ui_env = dict(env, QT_QPA_PLATFORM="offscreen")
                 result = subprocess.run([str(ui_binary), "ownedPackageRecoveryUi"],
                                         env=ui_env, capture_output=True, text=True, timeout=180)

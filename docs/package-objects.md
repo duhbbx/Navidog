@@ -30,6 +30,7 @@ Oracle 的现代 `WRAPPED` 定义可以完整读取、保存、编译和导出�
 | OceanBase Oracle 租户 | Oracle 兼容目录；需要可用的 Oracle 租户驱动 | 按 Oracle 兼容命令编译 |
 | 达梦 DM8 | `ALL_OBJECTS`、`ALL_SOURCE`；编译错误由驱动返回 | 编译整个包；不查询默认安装中不存在的 `ALL_ERRORS` |
 | MariaDB | `SHOW PACKAGE STATUS`、`SHOW PACKAGE BODY STATUS`、`SHOW CREATE` | 保存定义时编译 |
+| IBM Db2 LUW 11.5 Oracle 兼容模式 | `SYSIBMADM.ALL_SOURCE` 完整 CLOB；按 `SCHEMA` 定位并保留编译 Schema / PATH | 保存定义时编译；可单独删除包体 |
 | Firebird 3 / 5 | `RDB$PACKAGES`；保留支持版本中的 `SQL SECURITY` | 保存定义时编译 |
 | openGauss / GaussDB | `GS_PACKAGE`；合并声明与实例初始化块，并保留调用者权限 | 保存定义时编译 |
 | GBase 8c | `GS_PACKAGE`；保留包头、包体、初始化块及 `AUTHID DEFINER / INVOKER` | 保存定义时编译；按厂商当前文档仅提供整包删除 |
@@ -43,6 +44,8 @@ Oracle 的现代 `WRAPPED` 定义可以完整读取、保存、编译和导出�
 | 南大通用 GBase 8s V8.8 | `SYSPROCEDURES` 的包类型与 `SYSPROCBODY` 的有序源码片段 | 保存定义时编译 |
 | 优炫 UXDB 2.1 兼容模式 | `UX_CATALOG.UX_PKG` 的包头、包体；保留权限模式和 `UX_ACCESSIBLE` 访问白名单 | 保存定义时编译 |
 | 神通 OSCAR 7.0.8 | `ALL_OBJECTS`、`ALL_SOURCE`；包体类型为 `PACKAGEBODY`，从公开子程序目录还原权限模式 | 可编译整个包、包头或包体；不使用 `REUSE SETTINGS` |
+
+Db2 需要已启用 PL/SQL 的 Oracle 兼容数据库，本功能不会更改服务器兼容参数。包源码兼容视图每个部分保存一整份 `CREATE` CLOB，没有 `LINE`；包体存在性单独读取源码视图，避免将静态 SQL 绑定包当作程序包。保存前核对模块 ID、拥有者、创建时间及成员编译上下文，并在事务内恢复原编译 Schema 与 SQL PATH。不能统一还原的成员编译设置只允许查看源码。导出脚本包含相应 `SET CURRENT SCHEMA / PATH`，执行后这些设置保留在执行会话中。参考 IBM [PL/SQL 包](https://www.ibm.com/docs/en/db2/11.5.x?topic=support-packages-plsql)与[包头替换规则](https://www.ibm.com/docs/en/db2-warehouse?topic=plsql-creating-package-specifications)。
 
 MariaDB 新建包使用专用会话的 Oracle 模式；修改已有包时恢复该对象记录的 SQL 模式、字符集和连接排序规则。不会更改查询标签的会话设置。
 
@@ -93,6 +96,7 @@ cmake --build build --target navidog-package-tests navidog-ui-tests
 ctest --test-dir build -R 'navidog-packages|navidog-ui' --output-on-failure
 python3 scripts/test-package-objects.py mariadb firebird firebird3 opengauss oracle \
   --opengauss-jar /path/to/official-opengauss-jdbc.jar
+python3 scripts/test-package-objects.py db2 --db2-jar /path/to/db2jcc4.jar
 python3 scripts/test-package-objects.py dameng --dameng-jar /path/to/DmJdbcDriver18.jar
 python3 scripts/test-package-objects.py gbase8s --gbase8s-jar /path/to/gbasedbtjdbc.jar
 python3 scripts/test-package-objects.py uxdb --uxdb-jar /path/to/uxdbjdbc.jar \
@@ -138,3 +142,5 @@ UXDB 软件与驱动来源：[厂商下载中心](https://www.uxdb.net.cn/downlo
 相关厂商参考：[Oracle 编译设置](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/COMPILE-clause.html)、[达梦包语法](https://eco.dameng.com/document/dm/zh-cn/pm/package.html)、[MariaDB 程序包](https://mariadb.com/docs/server/reference/sql-statements/data-definition/create/create-package)、[Firebird 包目录](https://www.firebirdsql.org/file/documentation/chunk/en/refdocs/fblangref50/fblangref-appx04-packages.html)、[openGauss 包目录](https://docs.opengauss.org/en/docs/latest/database_reference/gs_package.html)、[KingbaseES 包目录](https://docs.kingbase.com.cn/cn/KES-V9R4C16/reference/database/系统视图/kes_views/metadata_views/sys_package/)、[YashanDB 编译](https://doc.yashandb.com/yashandb/23.5/zh/All-Manuals/Development-Guide/SQL-Reference-Manual/SQL-Statements/ALTER-PACKAGE.html)。
 
 神通机制参考：[厂商包机制专利](https://patents.google.com/patent/CN102054050A/zh)、[发行镜像](https://hub.docker.com/r/shentongdata/shentongdb)。目录字段、源码行格式和编译行为另由上述全新实例核实。
+
+Db2 使用官方 11.5.9.0 临时实例和 JCC 4.33.31 验证，覆盖中文及空格包名、源码搜索、事务失败回滚、包头替换与包体恢复、非默认编译 Schema / PATH、导出回放及恢复界面的保存失败重试。JCC 对以换行开头的包体语句会返回 SQL0198N，提交完整定义时去除首尾空白以确保导出脚本可回放。夹具等待厂商实例初始化完成后再创建 Oracle 兼容数据库，使用独立 IPC 及内存配置，不需要特权容器或宿主机参数修改。

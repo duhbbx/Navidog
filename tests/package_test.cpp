@@ -156,6 +156,7 @@ class PackageTest : public QObject {
                    xugu = p.driver == DatabaseKind::XuguDb,
                    oscar = p.driver == DatabaseKind::Oscar,
                    tenbase = p.driver == DatabaseKind::OpenTenBase,
+                   db2 = p.driver == DatabaseKind::Db2,
                    ux = p.driver == DatabaseKind::UxDb;
         const auto longUnicode =
             QString("程序包跨片段中文 空格保留 ").repeated(30);
@@ -180,7 +181,8 @@ class PackageTest : public QObject {
         n.object = n.name =
             "NDG_PACKAGE_" +
             QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
-        if (xugu || oscar || tenbase || p.driver == DatabaseKind::YashanDb)
+        if (xugu || oscar || tenbase || db2 ||
+            p.driver == DatabaseKind::YashanDb)
             n.object = n.name = n.object + "_中文 包";
         n.database = p.database;
         n.schema = fb                             ? QString{}
@@ -193,6 +195,20 @@ class PackageTest : public QObject {
                                ? QString{}
                                : quoteIdentifier(n.schema, p.driver) + ".") +
                           quoteIdentifier(n.object, p.driver);
+        const auto db2CompileSchema =
+            "NDG_CONTEXT_" +
+            QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+        if (db2) {
+            auto setup = connectDatabase(p);
+            const auto created = setup->executeDefinition(
+                "CREATE SCHEMA " + quoteIdentifier(db2CompileSchema, p.driver),
+                {}, cancellation());
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+            p.advanced.initialSql =
+                "SET CURRENT SCHEMA = '" + db2CompileSchema +
+                "'; SET CURRENT PATH = \"SYSIBM\",\"SYSFUN\",\"DB2INST1\"," +
+                quoteIdentifier(db2CompileSchema, p.driver) + ";";
+        }
         const auto specSql =
             fb ? "CREATE PACKAGE " + name +
                      " AS BEGIN FUNCTION score(p INTEGER) RETURNS INTEGER; END"
@@ -226,7 +242,7 @@ class PackageTest : public QObject {
                                     "VARCHAR(4000) AS BEGIN RETURN '") +
                                 longUnicode + "'; END; "
                           : QString{}) +
-                     ((xugu || oscar || tenbase ||
+                     ((xugu || oscar || tenbase || db2 ||
                        p.driver == DatabaseKind::YashanDb)
                           ? "/* " + longUnicode + " */ "
                           : QString{}) +
@@ -248,9 +264,15 @@ class PackageTest : public QObject {
         QVERIFY2(result.refreshError.isEmpty(),
                  qPrintable(result.refreshError));
         const auto saved = result.definition;
+        if (db2) {
+            QCOMPARE(saved.creationContext["db2Qualifier"].toString(),
+                     db2CompileSchema);
+            p.advanced.initialSql.clear();
+        }
         qInfo("Owned package fixture: source created; checking catalogs and "
               "export");
-        if (xugu || oscar || tenbase || p.driver == DatabaseKind::YashanDb)
+        if (xugu || oscar || tenbase || db2 ||
+            p.driver == DatabaseKind::YashanDb)
             QVERIFY(saved.sql.contains(longUnicode));
         QVERIFY(saved.sql.contains("p+1") || saved.sql.contains("p + 1"));
         QString grantsQuery, readerRole;
@@ -310,7 +332,7 @@ class PackageTest : public QObject {
                                         hit.node.object == n.object;
                              }),
                  qPrintable(found.warnings.join("\n")));
-        if (gbase || ux || xugu || oscar || tenbase ||
+        if (gbase || ux || xugu || oscar || tenbase || db2 ||
             p.driver == DatabaseKind::YashanDb) {
             search.scope = DatabaseSearchScope::ObjectDefinitions;
             search.text = "程序包跨片段中文 空格保留 程序包跨片段中文";
@@ -450,6 +472,20 @@ class PackageTest : public QObject {
         qInfo("Owned package fixture: stale baseline rejected; reading current "
               "body");
         const auto current = readSourceDefinition(*db, p, b, cancellation());
+        if (db2) {
+            QCOMPARE(current.creationContext["db2Qualifier"].toString(),
+                     db2CompileSchema);
+            auto invalidSql = current.sql;
+            invalidSql.replace("p+2", "ndg_missing_owned_symbol")
+                .replace("p + 2", "ndg_missing_owned_symbol");
+            QVERIFY(invalidSql != current.sql);
+            const auto invalid = applySourceChanges(p, current, b, invalidSql,
+                                                    false, cancellation());
+            QVERIFY(!invalid.applied && invalid.rolledBack && !invalid.partial);
+            const auto intact = db->execute(call, {}, cancellation());
+            QVERIFY2(intact.error.isEmpty(), qPrintable(intact.error));
+            QCOMPARE(intact.rows.value(0).value(0).toInt(), 9);
+        }
         if (fb)
             db.reset();
         auto dropped =
@@ -475,6 +511,14 @@ class PackageTest : public QObject {
         const auto recreate =
             applySourceChanges(p, {}, b, bodySql, false, cancellation());
         QVERIFY2(recreate.applied, qPrintable(recreate.error));
+        if (db2) {
+            // Recreating a body in a different session legitimately changes
+            // the recorded compilation context; the old editor must reload.
+            const auto staleHead =
+                applySourceChanges(p, header, n, {}, true, cancellation());
+            QVERIFY(!staleHead.applied && staleHead.error.contains("其他会话"));
+            header = readSourceDefinition(*db, p, n, cancellation());
+        }
         const auto drop =
             applySourceChanges(p, header, n, {}, true, cancellation());
         QVERIFY2(drop.applied, qPrintable(drop.error));
@@ -517,7 +561,17 @@ class PackageTest : public QObject {
         }
         const auto replayed = readSourceDefinition(*db, p, b, cancellation());
         QVERIFY(replayed.exists);
-        if (xugu || oscar || tenbase || p.driver == DatabaseKind::YashanDb)
+        if (db2) {
+            QCOMPARE(replayed.creationContext["db2Qualifier"].toString(),
+                     db2CompileSchema);
+            QCOMPARE(replayed.creationContext["db2Path"],
+                     saved.creationContext["db2Path"]);
+            const auto value = db->execute(call, {}, cancellation());
+            QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
+            QCOMPARE(value.rows.value(0).value(0).toInt(), 8);
+        }
+        if (xugu || oscar || tenbase || db2 ||
+            p.driver == DatabaseKind::YashanDb)
             QVERIFY(replayed.sql.contains(longUnicode));
         if (tenbase) {
             QVERIFY(replayed.sql.contains("BEGIN NULL;"));
@@ -947,15 +1001,16 @@ class PackageTest : public QObject {
             std::runtime_error);
     }
     void capabilityAndMenus() {
-        for (auto k : {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle,
-                       DatabaseKind::Dameng, DatabaseKind::YashanDb,
-                       DatabaseKind::MariaDB, DatabaseKind::Firebird,
-                       DatabaseKind::Kingbase, DatabaseKind::GaussDb,
-                       DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-                       DatabaseKind::XuguDb, DatabaseKind::Vastbase,
-                       DatabaseKind::GBase8c, DatabaseKind::OpenTenBase,
-                       DatabaseKind::SunDb, DatabaseKind::GBase8s,
-                       DatabaseKind::UxDb, DatabaseKind::Oscar}) {
+        for (auto k :
+             {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle,
+              DatabaseKind::Dameng, DatabaseKind::YashanDb,
+              DatabaseKind::MariaDB, DatabaseKind::Firebird,
+              DatabaseKind::Kingbase, DatabaseKind::GaussDb,
+              DatabaseKind::OpenGauss, DatabaseKind::HighGo,
+              DatabaseKind::XuguDb, DatabaseKind::Vastbase,
+              DatabaseKind::GBase8c, DatabaseKind::OpenTenBase,
+              DatabaseKind::SunDb, DatabaseKind::GBase8s, DatabaseKind::UxDb,
+              DatabaseKind::Oscar, DatabaseKind::Db2}) {
             QVERIFY(supportsPackages(k));
             const auto definition =
                 packageTemplate(profile(k), node("packageBody"));
@@ -981,8 +1036,7 @@ class PackageTest : public QObject {
                         .contains(NodeAction::NewPackageBody));
         }
         for (auto k : {DatabaseKind::MySQL, DatabaseKind::PostgreSQL,
-                       DatabaseKind::SQLServer, DatabaseKind::SQLite,
-                       DatabaseKind::Db2}) {
+                       DatabaseKind::SQLServer, DatabaseKind::SQLite}) {
             QVERIFY(!supportsPackages(k));
             QVERIFY(!supportsSourceDesign(k, "package"));
             QVERIFY(!nodeActions("packages", false, k)
@@ -992,15 +1046,16 @@ class PackageTest : public QObject {
     void folderPlacement() {
         Fixture db;
         db.reader = [](const QString &) { return QueryResult{}; };
-        for (auto k : {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle,
-                       DatabaseKind::Dameng, DatabaseKind::YashanDb,
-                       DatabaseKind::MariaDB, DatabaseKind::Firebird,
-                       DatabaseKind::Kingbase, DatabaseKind::GaussDb,
-                       DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-                       DatabaseKind::XuguDb, DatabaseKind::Vastbase,
-                       DatabaseKind::GBase8c, DatabaseKind::OpenTenBase,
-                       DatabaseKind::SunDb, DatabaseKind::GBase8s,
-                       DatabaseKind::UxDb, DatabaseKind::Oscar}) {
+        for (auto k :
+             {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle,
+              DatabaseKind::Dameng, DatabaseKind::YashanDb,
+              DatabaseKind::MariaDB, DatabaseKind::Firebird,
+              DatabaseKind::Kingbase, DatabaseKind::GaussDb,
+              DatabaseKind::OpenGauss, DatabaseKind::HighGo,
+              DatabaseKind::XuguDb, DatabaseKind::Vastbase,
+              DatabaseKind::GBase8c, DatabaseKind::OpenTenBase,
+              DatabaseKind::SunDb, DatabaseKind::GBase8s, DatabaseKind::UxDb,
+              DatabaseKind::Oscar, DatabaseKind::Db2}) {
             auto p = profile(k);
             auto parent = node();
             parent.kind =
@@ -1337,6 +1392,85 @@ class PackageTest : public QObject {
         QVERIFY_EXCEPTION_THROWN(
             readPackageDefinition(db, p, n, cancellation()),
             std::runtime_error);
+    }
+    void db2UsesCompleteClobAndRecordedCompilationContext() {
+        const auto p = profile(DatabaseKind::Db2);
+        const auto n = node("packageBody");
+        Fixture db;
+        int moduleId = 17;
+        bool mixed = false, duplicate = false;
+        db.reader = [&](const QString &query) {
+            if (query.contains("all_errors", Qt::CaseInsensitive) ||
+                query.contains("ORDER BY line") ||
+                query.contains("subobject_name"))
+                throw std::runtime_error("Db2 compatibility catalogs have no "
+                                         "Oracle lines/subobjects/errors");
+            if (query.contains("SYSIBMADM.ALL_SOURCE")) {
+                if (!query.contains("\"SCHEMA\"='APP'"))
+                    throw std::runtime_error(
+                        "Use Schema instead of authorization owner");
+                auto result = rows({"TEXT"}, {{body()}});
+                if (duplicate)
+                    result.rows << result.rows[0];
+                return result;
+            }
+            if (query.contains("SYSCAT.MODULES"))
+                return rows({"MODULEID", "OWNER", "OWNERTYPE", "CREATE_TIME",
+                             "MODULETYPE"},
+                            {{moduleId, "DBOWNER", "U", "2026-12-04", "P"}});
+            if (query.contains("SYSCAT.ROUTINES")) {
+                auto result =
+                    rows({"QUALIFIER", "FUNC_PATH", "DIALECT"},
+                         {{"COMPILE_SCHEMA", "\"SYSIBM\",\"COMPILE_SCHEMA\"",
+                           "PL/SQL"}});
+                if (mixed)
+                    result.rows << QVector<QVariant>{
+                        "OTHER", "\"SYSIBM\",\"OTHER\"", "PL/SQL"};
+                return result;
+            }
+            return rows({"OBJECT_NAME", "STATUS"}, {{"API", "VALID"}});
+        };
+        const auto original = readPackageDefinition(db, p, n, cancellation());
+        QVERIFY(original.sql.contains("PACKAGE BODY"));
+        QCOMPARE(original.creationContext["db2Qualifier"].toString(),
+                 QString("COMPILE_SCHEMA"));
+        const auto saved = applyPackageChanges(db, p, original, n, original.sql,
+                                               false, cancellation());
+        QVERIFY2(saved.applied, qPrintable(saved.error));
+        QVERIFY(saved.refreshError.isEmpty());
+        QCOMPARE(db.actions,
+                 QVector<TransactionAction>(
+                     {TransactionAction::Begin, TransactionAction::Commit}));
+        QVERIFY(
+            db.definitions.contains("SET CURRENT SCHEMA = 'COMPILE_SCHEMA'"));
+        QVERIFY(db.definitions.contains(
+            "SET CURRENT PATH = \"SYSIBM\",\"COMPILE_SCHEMA\""));
+        const auto details = readCatalogObjectDetails(db, p, n, cancellation());
+        QVERIFY2(details.warning.isEmpty(), qPrintable(details.warning));
+        QVERIFY(details.error.isEmpty());
+        const auto script = packageScript(db, p, n, cancellation());
+        QVERIFY(script.contains("SET CURRENT SCHEMA = 'COMPILE_SCHEMA';"));
+        QVERIFY(script.contains(
+            "SET CURRENT PATH = \"SYSIBM\",\"COMPILE_SCHEMA\";"));
+        ++moduleId;
+        db.definitions.clear();
+        const auto stale = applyPackageChanges(db, p, original, n, original.sql,
+                                               false, cancellation());
+        QVERIFY(!stale.applied && stale.rolledBack);
+        QVERIFY(stale.error.contains("其他会话"));
+        QVERIFY(db.definitions.isEmpty());
+        mixed = true;
+        const auto readOnly = readPackageDefinition(db, p, n, cancellation());
+        QVERIFY(readOnly.creationContext["readOnlyDefinition"].toBool());
+        const auto refused = applyPackageChanges(
+            db, p, readOnly, n, readOnly.sql, false, cancellation());
+        QVERIFY(!refused.applied);
+        duplicate = true;
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, p, n, cancellation()),
+            std::runtime_error);
+        QVERIFY(!supportsPackageCompile(p.driver));
+        QVERIFY_EXCEPTION_THROWN(packageCompileSql(p, n), std::runtime_error);
     }
     void oscarCatalogPreservesLineBreaksAndPublicRoutineSecurity() {
         const auto p = profile(DatabaseKind::Oscar);

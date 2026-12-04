@@ -223,7 +223,7 @@ private slots:
         for(auto driver:{DatabaseKind::Oracle,DatabaseKind::OceanBaseOracle,DatabaseKind::Dameng,
                          DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::GaussDb,
                          DatabaseKind::OpenGauss,DatabaseKind::Kingbase,DatabaseKind::HighGo,
-                         DatabaseKind::Vastbase,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::YashanDb,DatabaseKind::SunDb,
+                         DatabaseKind::Vastbase,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::Db2,DatabaseKind::YashanDb,DatabaseKind::SunDb,
                          DatabaseKind::GBase8s,DatabaseKind::UxDb,DatabaseKind::XuguDb,DatabaseKind::Oscar}) {
             ConnectionProfile p;p.driver=driver;p.database="app";
             CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.database="app";n.schema="APP";
@@ -246,14 +246,15 @@ private slots:
         const auto port=qEnvironmentVariableIntValue("NAVIDOG_PACKAGE_TEST_PORT");
         const auto driver=databaseKindFromKey(qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND"));
         if(port<=0 || port>65535 || qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_OWNED")!="1" ||
-           (driver!=DatabaseKind::MariaDB && driver!=DatabaseKind::OpenGauss))
-            QSKIP("Use scripts/test-package-objects.py mariadb opengauss --ui for owned fixtures");
+           (driver!=DatabaseKind::MariaDB && driver!=DatabaseKind::OpenGauss && driver!=DatabaseKind::Db2))
+            QSKIP("Use scripts/test-package-objects.py mariadb opengauss db2 --ui for owned fixtures");
         ConnectionProfile p;p.id="owned-package-ui";p.name="Owned package UI";p.driver=driver;
         p.host="127.0.0.1";p.port=port;p.user=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_USER");
         p.password=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_PASSWORD");p.database=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_DATABASE");
         p.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_JAR");
+        p.jdbcDriverClass=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_CLASS");p.jdbcConnectionUrl=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_URL");
         p.tls=false;p.advanced.connectTimeout=3;p.advanced.readTimeout=10;
-        CatalogNode n;n.kind="packageSpec";n.object=n.name="NDG_UI_"+QUuid::createUuid().toString(QUuid::Id128).left(10);n.database=p.database;n.schema=driver==DatabaseKind::MariaDB?p.database:QString("public");
+        CatalogNode n;n.kind="packageSpec";n.object=n.name="NDG_UI_"+QUuid::createUuid().toString(QUuid::Id128).left(10);n.database=p.database;n.schema=driver==DatabaseKind::MariaDB?p.database:driver==DatabaseKind::Db2?p.user.toUpper():QString("public");
         const auto name=quoteIdentifier(n.schema,p.driver)+"."+quoteIdentifier(n.object,p.driver);
         const auto head="CREATE PACKAGE "+name+" AS FUNCTION score(p INT) RETURN INT; END;";
         const auto body="CREATE PACKAGE BODY "+name+" AS FUNCTION score(p INT) RETURN INT AS BEGIN RETURN p+1; END; END;";
@@ -295,12 +296,12 @@ private slots:
             bodyPane->editor->setPlainText(invalid);bodyPane->save->click();
             QTRY_VERIFY_WITH_TIMEOUT(!bodyPane->saving && !service->busy(),15000);
             auto* failure=window.findChild<QDialog*>("databaseErrorDialog");QVERIFY(failure);QTRY_VERIFY(failure->isVisible());
-            QVERIFY(bodyPane->message->text().contains("syntax",Qt::CaseInsensitive));failure->close();
+            QVERIFY(bodyPane->message->text().contains(driver==DatabaseKind::Db2?"SQL":"syntax",Qt::CaseInsensitive));failure->close();
             QVERIFY(!bodyPane->needsReload);QVERIFY(!bodyPane->baseline.exists);
             bodyPane->editor->setPlainText(local);QVERIFY(bodyPane->save->isEnabled());bodyPane->save->click();
             QTRY_VERIFY_WITH_TIMEOUT(!bodyPane->saving && bodyPane->baseline.exists && !service->busy(),15000);
             QCOMPARE(errors,0);
-            auto db=connectDatabase(p);const auto called=db->execute("SELECT "+name+"."+quoteIdentifier("score",driver)+"(7)",{},cancellation());
+            auto db=connectDatabase(p);const auto called=db->execute("SELECT "+name+"."+quoteIdentifier(driver==DatabaseKind::Db2?"SCORE":"score",driver)+"(7)"+(driver==DatabaseKind::Db2?" FROM dual":""),{},cancellation());
             QVERIFY2(called.error.isEmpty(),qPrintable(called.error));QCOMPARE(called.rows.value(0).value(0).toInt(),8);
             window.close();QVERIFY(!window.isVisible());
         }
@@ -312,7 +313,7 @@ private slots:
     }
     void packageEditorOutlineNavigatesCatalogDefinitions() {
         using namespace navidog;
-        for(const auto kind:{DatabaseKind::Oracle,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::YashanDb,DatabaseKind::XuguDb,DatabaseKind::GBase8s,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::UxDb,DatabaseKind::Oscar}){
+        for(const auto kind:{DatabaseKind::Oracle,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::YashanDb,DatabaseKind::XuguDb,DatabaseKind::GBase8s,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::Db2,DatabaseKind::UxDb,DatabaseKind::Oscar}){
             ConnectionProfile p;p.driver=kind;p.database="app";
             CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.database="app";n.schema="APP";
             SourcePane pane(p,n,true);pane.resize(1100,700);pane.show();
