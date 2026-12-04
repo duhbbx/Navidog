@@ -72,6 +72,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::RemoveSnippetGroup: return Icon::Remove;
   case A::MoveConnection:
   case A::ManageTableGroup: return Icon::Folder;
+  case A::BrowseRedisKeys: return Icon::Search;
   case A::OpenDatabase:
   case A::OpenSnippet: return Icon::Open;
   case A::ServerAccounts: return Icon::Users;
@@ -238,6 +239,9 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       break;
     case A::DeleteConnection:
       menu.addAction(removeAction_);
+      break;
+    case A::BrowseRedisKeys:
+      added = menu.addAction("浏览 Redis 键…", this, [this, id, node] { openRedisBrowser(id, node.database); });
       break;
     case A::OpenDatabase:
       added = menu.addAction(kind == "schema" ? "打开 Schema" : "打开数据库",

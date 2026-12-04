@@ -118,8 +118,10 @@ public:
                 if(connected)connected();
                 outcome.serverVersion=active.db->serverVersion();
                 outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);
-                if(options.redisKey) {
-                    outcome.result=active.db->redisPreview(*options.redisKey,limits,cancel);
+                if (options.redisScan) {
+                    outcome.result = active.db->redisScan(*options.redisScan, limits, cancel);
+                } else if(options.redisKey) {
+                    outcome.result=active.db->redisPreview(*options.redisKey,limits,cancel,options.redisValuePage);
                     outcome.results << outcome.result;
                 } else {
                     int sourceEnd = 0;

@@ -282,8 +282,9 @@ void validateConnectionOptions(const ConnectionProfile& p){
         const auto name = databaseKindName(p.driver);
         if(p.host.isEmpty() || p.port<1 || p.port>65535)fail(name + " 主机或端口无效");
         if(!p.database.isEmpty() && (!numeric || index<0))fail(name + " 数据库编号须为非负整数");
-        if(p.tls)fail(name + " 当前支持直连 TCP 或 SSH 隧道");
-        if(p.readOnly)fail("请使用 " + name + " ACL 授予只读权限");
+        if(p.tls && (!p.ssl.keyFile.isEmpty() || !p.ssl.certificateFile.isEmpty() ||
+                      !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
+            fail(name + " TLS 使用系统或指定 CA 和服务器身份校验");
         if(!p.advanced.socketFile.isEmpty())fail(name + " 使用 TCP 主机与端口");
     }
     if (nativeWireProfile(p.driver)) {

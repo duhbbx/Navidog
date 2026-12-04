@@ -25,6 +25,135 @@ using namespace navidog;
 class NativeDriverTest final : public QObject {
     Q_OBJECT
 private slots:
+    void redisP0OwnedBrowserAndTls() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis P0 测试实例");
+        ConnectionProfile profile;
+        profile.id = "redis-p0-owned";
+        profile.driver = DatabaseKind::Redis;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "2";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        auto database = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto write = [&](const QString &command) {
+            const auto result = database->execute(command, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+        };
+        for (int index = 0; index < 140; ++index) {
+            write(QString("SET p0:match:%1 v").arg(index));
+            write(QString("SET p0:ignore:%1 v").arg(index));
+        }
+        write("SET p0:string value");
+        write("PEXPIRE p0:string 60000");
+        write("HSET p0:hash f v");
+        write("RPUSH p0:list first second");
+        write("SADD p0:set one two");
+        write("ZADD p0:zset 2 second 1 first");
+        write("DEL p0:stream");
+        write("XADD p0:stream * message hello");
+        write("XGROUP CREATE p0:stream workers 0");
+        const QList<QPair<QByteArray, QStringList>> expected{
+            {"string", {"值"}}, {"hash", {"字段", "值"}}, {"list", {"索引", "值"}},
+            {"set", {"成员"}}, {"zset", {"成员", "Score"}}, {"stream", {"消息 ID", "字段与值"}}
+        };
+        for (const auto &item : expected) {
+            const auto result = database->redisPreview("p0:" + item.first, {}, token);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            QCOMPARE(result.redisType, QString::fromLatin1(item.first));
+            QCOMPARE(result.columns, item.second);
+            QVERIFY(!result.rows.isEmpty());
+            if (item.first == "string") {
+                QVERIFY(result.redisTtlMs && *result.redisTtlMs > 0);
+                QCOMPARE(result.rows.first().first().toString(), QString("value"));
+            }
+        }
+
+        QueryLimits tiny;
+        tiny.maxRows = 1;
+        auto first = database->redisPreview("p0:list", tiny, token);
+        QCOMPARE(first.rows.first().last().toString(), QString("first"));
+        RedisValuePage valuePage;
+        valuePage.cursor = first.redisNextCursor;
+        QCOMPARE(database->redisPreview("p0:list", tiny, token, valuePage).rows.first().last().toString(), QString("second"));
+        valuePage = {};
+        valuePage.minimumScore = "1.5";
+        QCOMPARE(database->redisPreview("p0:zset", {}, token, valuePage).rows.first().first().toString(), QString("second"));
+        valuePage = {};
+        valuePage.streamGroups = true;
+        QCOMPARE(database->redisPreview("p0:stream", {}, token, valuePage).rows.first().first().toString(), QString("workers"));
+        tiny.maxCellBytes = 2;
+        first = database->redisPreview("p0:string", tiny, token);
+        QCOMPARE(first.rows.first().first().toString(), QString("va"));
+        valuePage = {};
+        valuePage.cursor = first.redisNextCursor;
+        QCOMPARE(database->redisPreview("p0:string", tiny, token, valuePage).rows.first().first().toString(), QString("lu"));
+
+        RedisScanRequest request{"0", "p0:match:*"};
+        QSet<QByteArray> seen;
+        int pages = 0;
+        do {
+            const auto result = database->redisScan(request, {}, token);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            QVERIFY(!result.redisNextCursor.isEmpty());
+            for (const auto &row : result.rows) {
+                const auto key = row.first().toByteArray();
+                QVERIFY(key.startsWith("p0:match:"));
+                seen.insert(key);
+            }
+            request.cursor = result.redisNextCursor;
+            ++pages;
+        } while (request.cursor != "0" && pages < 100);
+        QCOMPARE(request.cursor, QByteArray("0"));
+        QVERIFY(pages > 1);
+        QCOMPARE(seen.size(), 140);
+        auto stopped = cancellation();
+        stopped->store(true);
+        QVERIFY(database->redisScan(request, {}, stopped).cancelled);
+        QVERIFY(!database->execute("KEYS p0:*", {}, token).error.isEmpty());
+        QVERIFY(!database->execute("FLUSHDB", {}, token).error.isEmpty());
+
+        profile.readOnly = true;
+        auto readOnly = connectDatabase(profile);
+        QVERIFY(readOnly->execute("GET p0:string", {}, token).error.isEmpty());
+        QVERIFY(!readOnly->execute("DEL p0:string", {}, token).error.isEmpty());
+        QVERIFY(!readOnly->execute("XREADGROUP GROUP group consumer STREAMS p0:stream >", {}, token).error.isEmpty());
+        QVERIFY(!readOnly->execute("CLIENT KILL TYPE normal", {}, token).error.isEmpty());
+        QVERIFY(!readOnly->execute("CONFIG SET timeout 0", {}, token).error.isEmpty());
+        QCOMPARE(readOnly->execute("GET p0:string", {}, token).rows.first().last().toString(), QString("value"));
+
+        const auto user = "p0-fixture-" + QUuid::createUuid().toString(QUuid::Id128);
+        const auto password = QUuid::createUuid().toString(QUuid::Id128);
+        write("ACL SETUSER " + user + " on >" + password + " ~p0:* +get +select +info");
+        const auto cleanup = qScopeGuard([&] {
+            try { write("ACL DELUSER " + user); } catch (const std::exception &) {}
+        });
+        auto acl = profile;
+        acl.user = user;
+        acl.password = password;
+        acl.credentialSource = CredentialSource::Prompt;
+        auto authenticated = connectDatabase(acl);
+        QCOMPARE(authenticated->execute("GET p0:string", {}, token).rows.first().last().toString(), QString("value"));
+        acl.password += "-incorrect";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(acl));
+
+        const auto tlsPort = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_TLS_PORT");
+        if (!tlsPort) return;
+        profile.port = tlsPort;
+        profile.tls = true;
+        profile.ssl.caFile = qEnvironmentVariable("NAVIDOG_TEST_REDIS_P0_CA");
+        profile.ssl.serverName = "localhost";
+        auto secure = connectDatabase(profile);
+        QCOMPARE(secure->execute("PING", {}, token).rows.first().last().toString(), QString("PONG"));
+        profile.ssl.serverName = "wrong-name.test";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(profile));
+        profile.ssl.serverName = "localhost";
+        profile.ssl.caFile.clear();
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(profile));
+    }
+
     void valkeyOwnedAcl() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_VALKEY_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Valkey)) QSKIP("需要自建 Valkey ACL 测试实例");

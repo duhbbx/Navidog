@@ -58,12 +58,24 @@ struct BoundQueryStatement {
     QVector<QVariant> values;
     QVector<BoundQueryMarker> markers;
 };
+struct RedisScanRequest {
+    QByteArray cursor = "0";
+    QByteArray pattern;
+};
+struct RedisValuePage {
+    QByteArray cursor;
+    QByteArray minimumScore, maximumScore;
+    bool descending = false;
+    bool streamGroups = false;
+};
 struct QueryExecutionOptions {
     QString sessionId;
     bool autoCommit=true,explain=false,analyzeOnly=false;
     TransactionAction transaction=TransactionAction::None;
     QString schema;
     std::optional<QByteArray> redisKey;
+    RedisValuePage redisValuePage;
+    std::optional<RedisScanRequest> redisScan;
     QVector<BoundQueryStatement> bindings;
     bool traceStatements = false;
 };
@@ -80,6 +92,9 @@ struct QueryResult {
     QStringList columnTypes;
     QVector<QVector<QVariant>> rows;
     QString error;
+    QByteArray redisNextCursor;
+    QString redisType;
+    std::optional<qint64> redisTtlMs;
     qint64 affectedRows = 0, elapsedMs = 0, cachedBytes = 0;
     bool truncated = false, cancelled = false, cellTruncated = false;
 };

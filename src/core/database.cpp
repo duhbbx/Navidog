@@ -827,8 +827,12 @@ public:
     QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{
         return database_->redisKeys(limits,cancel);
     }
-    QueryResult redisPreview(const QByteArray& key,QueryLimits limits,const Cancellation& cancel)override{
-        return database_->redisPreview(key,limits,cancel);
+    QueryResult redisScan(const RedisScanRequest& request,QueryLimits limits,const Cancellation& cancel)override{
+        return database_->redisScan(request,limits,cancel);
+    }
+    QueryResult redisPreview(const QByteArray& key,QueryLimits limits,const Cancellation& cancel,
+                             const RedisValuePage& page)override{
+        return database_->redisPreview(key,limits,cancel,page);
     }
     QStringList tables()override{return database_->tables();}
     QString serverVersion()override{return database_->serverVersion();}
@@ -867,8 +871,12 @@ public:
     QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{
         return database_->redisKeys(limits,cancel);
     }
-    QueryResult redisPreview(const QByteArray& key,QueryLimits limits,const Cancellation& cancel)override{
-        return database_->redisPreview(key,limits,cancel);
+    QueryResult redisScan(const RedisScanRequest& request,QueryLimits limits,const Cancellation& cancel)override{
+        return database_->redisScan(request,limits,cancel);
+    }
+    QueryResult redisPreview(const QByteArray& key,QueryLimits limits,const Cancellation& cancel,
+                             const RedisValuePage& page)override{
+        return database_->redisPreview(key,limits,cancel,page);
     }
     QStringList tables()override{return database_->tables();}
     QString serverVersion()override{return database_->serverVersion();}

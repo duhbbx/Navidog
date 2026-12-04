@@ -207,8 +207,14 @@ std::optional<navidog::ConnectionProfile> ConnectionController::authenticatedPro
     const auto profile = std::find_if(profiles_.begin(), profiles_.end(),
         [&](const auto &entry) { return entry.id == id; });
     if (profile == profiles_.end()) return {};
-    if (profile->driver != navidog::DatabaseKind::Ssh)
-        return promptPassword(*profile) ? std::optional<navidog::ConnectionProfile>(*profile) : std::nullopt;
+    if (profile->driver != navidog::DatabaseKind::Ssh) {
+        if (!promptPassword(*profile)) return {};
+        auto authenticated = *profile;
+        if (navidog::isRedisFamily(authenticated.driver) &&
+            sshEnvironment(authenticated) == navidog::SshEnvironment::Production)
+            authenticated.readOnly = true;
+        return authenticated;
+    }
     auto ssh = *profile;
     if (!resolveSshRoute(ssh, true) || !promptPassword(ssh)) return {};
     ssh.ssh.environment = sshEnvironment(ssh);

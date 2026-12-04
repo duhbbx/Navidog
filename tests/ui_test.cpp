@@ -1,6 +1,8 @@
 #include "task_center.hpp"
 #include "ssh_terminal.hpp"
 #include "ssh_pane.hpp"
+#include "redis_browser_pane.hpp"
+#include "navidog/database.hpp"
 #include "workspace_session_store.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include <QInputDialog>
@@ -132,6 +134,52 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void redisP0BrowserScansAndPreviewsOwnedKeys() {
+        using namespace navidog;
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis P0 测试实例");
+        ConnectionProfile profile;
+        profile.id = "redis-p0-ui";
+        profile.name = "Redis 测试连接";
+        profile.driver = DatabaseKind::Redis;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "5";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        auto database = connectDatabase(profile);
+        const auto seed = database->execute("SET view:p0:json '{\"ready\":true}'", {}, cancellation());
+        QVERIFY2(seed.error.isEmpty(), qPrintable(seed.error));
+        QueryService service;
+        RedisBrowserPane pane(profile, service, [profile] { return std::optional{profile}; }, [] {}, nullptr);
+        pane.resize(1050, 620);
+        pane.show();
+
+        auto *pattern = pane.findChild<QLineEdit *>("redisKeyPattern");
+        auto *tree = pane.findChild<QTreeWidget *>("redisKeyResults");
+        auto *results = pane.findChild<QTableView *>("redisKeyDetails");
+        auto *json = pane.findChild<QToolButton *>("redisFormatJson");
+        auto *toggle = pane.findChild<QCheckBox *>("redisPrefixTree");
+        QVERIFY(pattern && tree && results && json && toggle);
+
+        pattern->setText("view:p0:*");
+        pane.startScan();
+        QTRY_COMPARE_WITH_TIMEOUT(tree->topLevelItemCount(), 1, 6000);
+        auto *item = tree->topLevelItem(0);
+        QCOMPARE(item->text(0), QString("view:p0:json"));
+        tree->setCurrentItem(item);
+        QTRY_COMPARE_WITH_TIMEOUT(results->model()->rowCount(), 1, 6000);
+        QCOMPARE(results->model()->index(0, 0).data().toString(), QString("{\"ready\":true}"));
+        QVERIFY(json->isVisible());
+        toggle->setChecked(true);
+        QCOMPARE(tree->topLevelItem(0)->text(0), QString("view:"));
+        QCOMPARE(tree->topLevelItem(0)->child(0)->text(0), QString("p0:"));
+        QCOMPARE(pane.sessionState()["pattern"].toString(), QString("view:p0:*"));
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_REDIS_P0_SCREENSHOT"))
+            QVERIFY(pane.grab().save(qEnvironmentVariable("NAVIDOG_REDIS_P0_SCREENSHOT")));
+        pane.disconnect();
+    }
+
     void sshConnectionUsesDedicatedSettings() {
         using namespace navidog;
         QueryService service;
