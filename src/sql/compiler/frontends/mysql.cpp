@@ -329,8 +329,6 @@ void MySQLParser::lockingRead(SelectStatement &s) {
   do {
     if (nativeMySql && s.setOperation)
       fail("MySQL requires parentheses around a SELECT with row locks in a set operation");
-    if (nativeMySql && s.valuesQuery)
-      fail("MySQL row locking requires SELECT");
     if (oldMySql && at("FOR") && at("SHARE", 1)) requireEnhancedLock();
     if (oldMySql && at("FOR") && at("UPDATE", 1) && at("OF", 2)) requireEnhancedLock();
     auto lock = rowLockPrefix(grammar.share != Wait::Unavailable,

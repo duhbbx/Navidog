@@ -553,6 +553,10 @@ struct SetOperation {
   bool all = false;
   SourceRange origin;
   bool recursive = false; // Bound seed/step union; syntax records WITH RECURSIVE separately.
+  // These clauses occur after the compound query's order, limit and optional
+  // INTO, but bind against the final operand's relations. Count the suffix of
+  // that operand's rowLocks owned by this set expression.
+  std::size_t mySqlTrailingRowLocks = 0;
 };
 enum class TableInheritance { Default, Only, IncludeDescendants };
 template<class Name, class Qualified> struct BasicJsonTable;

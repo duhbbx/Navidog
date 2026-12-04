@@ -1005,6 +1005,13 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult) {
              "direct parentheses",
              DiagnosticCode::UnsupportedSyntax);
       right = select(true, false, false, mysqlOuterResult);
+      if ((right.mysqlSelectInto && right.mysqlSelectInto->placement != MySqlIntoPlacement::Projection) ||
+          (right.mysqlFileOutput && right.mysqlFileOutput->placement != MySqlIntoPlacement::Projection)) {
+        const auto origin = right.mysqlSelectInto ? right.mysqlSelectInto->origin : right.mysqlFileOutput->origin;
+        context_.report(DiagnosticCode::InvalidQueryShape, origin,
+                        "a trailing INTO belongs outside the parenthesized set operand");
+        throw ParseFailure{};
+      }
       expect(")");
     } else {
       if (!at("SELECT") && !tableQueryAhead() && !valuesQueryAhead())
@@ -1019,6 +1026,7 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult) {
     parent.kind = StatementKind::Select;
     parent.range = {left.range.begin, right.range.end};
     parent.mysqlSelectInto = std::move(right.mysqlSelectInto);
+    parent.mysqlFileOutput = std::move(right.mysqlFileOutput);
     SetOperation set;
     set.kind = kind;
     set.all = all;

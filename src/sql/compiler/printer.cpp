@@ -3857,8 +3857,11 @@ class Printer {
     }
   }
   void mySqlFileOutput(const ModelStatement &q, MySqlFileOutputPlacement placement) {
-    if (!q.mysqlFileOutput || q.mysqlFileOutput->placement != placement) return;
+    if (!q.mysqlFileOutput) return;
     const auto &output = *q.mysqlFileOutput;
+    const auto destination = q.setOperation && output.placement == MySqlFileOutputPlacement::Projection
+        ? MySqlFileOutputPlacement::Trailing : output.placement;
+    if (destination != placement) return;
     put(output.dumpFile ? " INTO DUMPFILE " : " INTO OUTFILE ");
     literal(output.filePath);
     if (!output.dumpFile) mySqlFileFormat(output.format);
@@ -3866,7 +3869,8 @@ class Printer {
   void mySqlVariableDestination(const ModelStatement &q, MySqlIntoPlacement placement) {
     if (!q.mysqlSelectInto) return;
     const auto &into = *q.mysqlSelectInto;
-    const auto destination = q.setOperation ? MySqlIntoPlacement::Trailing : into.placement;
+    const auto destination = q.setOperation && into.placement == MySqlIntoPlacement::Projection
+        ? MySqlIntoPlacement::Trailing : into.placement;
     if (destination != placement) return;
     put(" INTO ");
     separated(into.targets, [&](const auto &target) {
@@ -3935,8 +3939,23 @@ class Printer {
   int setPriority(SetKind kind) const {
     return kind == SetKind::Intersect && intersectBindsTighter(dialect) ? 20 : 10;
   }
-  void setQuery(const ModelStatement &q) {
+  void setQuery(const ModelStatement &q, std::size_t outerLocks) {
     const auto &set = *q.setOperation;
+    const auto tailLocks = set.mySqlTrailingRowLocks;
+    const std::vector<ModelRowLock> *suffix = nullptr;
+    if (tailLocks) {
+      if (dialect != Dialect::MySQL || program.sourceDialect != dialect || targetExtension != SqlExtension::None)
+        fail("compound locking reads require their native MySQL query semantics");
+      const auto *leaf = &query(set.right);
+      for (std::size_t depth = 1; leaf->setOperation; ++depth) {
+        tick();
+        if (depth >= options.maxNesting) fail("excessive set-query nesting", DiagnosticCode::ResourceLimit);
+        leaf = &query(leaf->setOperation->right);
+      }
+      if (outerLocks > leaf->rowLocks.size() || tailLocks > leaf->rowLocks.size() - outerLocks)
+        fail("invalid MySQL set locking suffix", DiagnosticCode::InvalidQueryShape);
+      suffix = &leaf->rowLocks;
+    }
     if (set.recursive && (q.limit || q.offset) && dialect != program.sourceDialect &&
         hasFeatureGrammar(program.sourceProfile(), SqlFeature::BoundedRecursiveUnion))
       fail("recursive CTE LIMIT needs the source engine's bounded recursion semantics");
@@ -3945,11 +3964,13 @@ class Printer {
       fail("target does not support ALL for this set operator");
     auto operand = [&](QueryId id, bool right) {
       const auto &child = query(id);
+      const auto skippedLocks = right ? outerLocks + tailLocks : 0;
       const bool prefixLimit = firebird() && child.limitSyntax == LimitSyntax::FirebirdFirstSkip;
       bool grouped = !child.ctes.empty() || !child.orderBy.empty() ||
                      child.rowNumberRange || (!prefixLimit && (child.offset || (child.limit && !mssql()))) ||
-                     !child.rowLocks.empty() || child.damengReadOnly || child.sqlServerOutput.has_value();
+                     child.rowLocks.size() > skippedLocks || child.damengReadOnly || child.sqlServerOutput.has_value();
       if (child.setOperation) {
+        grouped |= child.setOperation->mySqlTrailingRowLocks != 0;
         const auto priority = setPriority(child.setOperation->kind),
                    parent = setPriority(set.kind);
         grouped |= right ? priority <= parent : priority < parent;
@@ -3959,7 +3980,7 @@ class Printer {
              "wrapper");
       if (grouped)
         put("(");
-      statement(id);
+      statement(id, skippedLocks);
       if (grouped)
         put(")");
     };
@@ -3976,7 +3997,13 @@ class Printer {
       fail("SQL Server set LIMIT/TOP requires an explicit derived-query "
            "wrapper");
     pagination(q);
+    mySqlFileOutput(q, MySqlFileOutputPlacement::BeforeLock);
+    mySqlVariableDestination(q, MySqlIntoPlacement::BeforeLock);
     lockingRead(q);
+    if (suffix) {
+      const auto end = suffix->size() - outerLocks;
+      emitRowLocks(*suffix, end - tailLocks, end);
+    }
     mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
     mySqlVariableDestination(q, MySqlIntoPlacement::Trailing);
     sqlServerOutput(q);
@@ -4082,7 +4109,7 @@ class Printer {
     if (field != assignment.fields.end())
       fail("invalid SELECT INTO field target position", DiagnosticCode::InvalidQueryShape);
   }
-  void select(const ModelStatement &q) {
+  void select(const ModelStatement &q, std::size_t outerLocks) {
     if (q.distinctSelection) {
       rankedDistinctSelection(q);
       return;
@@ -4096,7 +4123,7 @@ class Printer {
       return;
     }
     if (q.setOperation) {
-      setQuery(q);
+      setQuery(q, outerLocks);
       return;
     }
     if (q.valuesQuery) {
@@ -4112,6 +4139,9 @@ class Printer {
       });
       order(q);
       pagination(q);
+      mySqlFileOutput(q, MySqlFileOutputPlacement::BeforeLock);
+      mySqlVariableDestination(q, MySqlIntoPlacement::BeforeLock);
+      lockingRead(q, outerLocks);
       mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
       mySqlVariableDestination(q, MySqlIntoPlacement::Trailing);
       db2ReadOptions(q);
@@ -4129,7 +4159,7 @@ class Printer {
       pagination(q);
       mySqlFileOutput(q, MySqlFileOutputPlacement::BeforeLock);
       mySqlVariableDestination(q, MySqlIntoPlacement::BeforeLock);
-      lockingRead(q);
+      lockingRead(q, outerLocks);
       mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
       mySqlVariableDestination(q, MySqlIntoPlacement::Trailing);
       return;
@@ -4220,7 +4250,7 @@ class Printer {
     pagination(q);
     mySqlFileOutput(q, MySqlFileOutputPlacement::BeforeLock);
     mySqlVariableDestination(q, MySqlIntoPlacement::BeforeLock);
-    lockingRead(q);
+    lockingRead(q, outerLocks);
     mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
     mySqlVariableDestination(q, MySqlIntoPlacement::Trailing);
     sqlServerOutput(q);
@@ -4289,14 +4319,20 @@ class Printer {
       else if (output.elements == XmlElementPolicy::XsiNil) put(" XSINIL");
     }
   }
-  void lockingRead(const ModelStatement &q) {
+  void lockingRead(const ModelStatement &q, std::size_t outerLocks = 0) {
     if (q.damengReadOnly) {
       if (targetExtension != SqlExtension::Dameng || program.sourceExtension != targetExtension ||
           q.kind != StatementKind::Select || !q.rowLocks.empty())
         fail("FOR READ ONLY requires Dameng cursor semantics");
       put(" FOR READ ONLY");
     }
-    for (const auto &lock : q.rowLocks) {
+    if (outerLocks > q.rowLocks.size())
+      fail("invalid MySQL locking suffix", DiagnosticCode::InvalidQueryShape);
+    emitRowLocks(q.rowLocks, 0, q.rowLocks.size() - outerLocks);
+  }
+  void emitRowLocks(const std::vector<ModelRowLock> &locks, std::size_t begin, std::size_t end) {
+    for (auto i = begin; i < end; ++i) {
+      const auto &lock = locks[i];
       tick();
       const bool extended = lock.wait == RowLockWait::Forever || lock.explicitWait;
       if (extended && (!oracle() ||
@@ -4909,7 +4945,7 @@ public:
           ExpressionColumnResolver resolver = {}, ExpressionQueryResolver queries = {})
       : program(p), dialect(target.dialect), targetExtension(target.extension),
         options(std::move(opts)), columns(std::move(resolver)), subqueries(std::move(queries)) {}
-  void statement(QueryId id) {
+  void statement(QueryId id, std::size_t outerLocks = 0) {
     tick();
     if (active.size() >= options.maxNesting ||
         std::find(active.begin(), active.end(), id) != active.end())
@@ -4988,8 +5024,9 @@ public:
     if (!q.rowLocks.empty() &&
         (dialect != program.sourceDialect || program.sourceExtension != targetExtension ||
          (!mysql() && !pg() && !oracle() && !h2()) || (q.setOperation && !h2() && (!mysql() || dialect == Dialect::MySQL)) ||
-         q.valuesQuery || q.kind != StatementKind::Select))
+         (q.valuesQuery && dialect != Dialect::MySQL) || q.kind != StatementKind::Select))
       fail("cannot generate row locking for the target dialect or statement");
+    const auto emittedLocks = q.setOperation ? q.setOperation->mySqlTrailingRowLocks : q.rowLocks.size();
     if (!q.distinctOn.empty() && (!q.distinct || q.kind != StatementKind::Select ||
                                  q.setOperation || q.valuesQuery))
       fail("invalid DISTINCT ON query shape", DiagnosticCode::InvalidQueryShape);
@@ -5000,9 +5037,9 @@ public:
       if (dialect != Dialect::MySQL || program.sourceDialect != dialect)
         fail("SELECT INTO file output requires native MySQL file semantics");
       if (q.kind != StatementKind::Select || q.selectInto ||
-          (output.placement == MySqlFileOutputPlacement::Projection &&
-           (q.setOperation || q.valuesQuery || q.tableQuery != TableQuerySyntax::None)) ||
-          (output.placement == MySqlFileOutputPlacement::BeforeLock && q.rowLocks.empty()) ||
+          (!q.setOperation && output.placement == MySqlFileOutputPlacement::Projection &&
+           (q.valuesQuery || q.tableQuery != TableQuerySyntax::None)) ||
+          (output.placement == MySqlFileOutputPlacement::BeforeLock && !emittedLocks) ||
           (output.dumpFile && (!output.format.delimiters.empty() || output.format.characterSet)))
         fail("invalid MySQL file output shape", DiagnosticCode::InvalidQueryShape);
     }
@@ -5013,7 +5050,7 @@ public:
       if (q.kind != StatementKind::Select || q.selectInto || q.mysqlFileOutput || into.targets.empty() ||
           (!q.setOperation && into.placement == MySqlIntoPlacement::Projection &&
            (q.valuesQuery || q.tableQuery != TableQuerySyntax::None)) ||
-          (into.placement == MySqlIntoPlacement::BeforeLock && (q.setOperation || q.rowLocks.empty())))
+          (into.placement == MySqlIntoPlacement::BeforeLock && !emittedLocks))
         fail("invalid MySQL SELECT INTO variable destination", DiagnosticCode::InvalidQueryShape);
     }
     if (q.hierarchy && (!oracle() || program.sourceDialect != dialect || !q.hierarchy->connectBy ||
@@ -6815,7 +6852,7 @@ public:
       }
       break;
     case StatementKind::Select:
-      select(q);
+      select(q, outerLocks);
       break;
     case StatementKind::Insert:
       insert(q);

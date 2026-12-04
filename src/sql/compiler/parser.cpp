@@ -2438,29 +2438,20 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     // including when the final operand was parenthesized.
     auto *last = &s;
     while (last->setOperation) last = &context_.ast.queries_.at(last->setOperation->right - 1);
-    if (mySqlSelectIntoAhead()) {
-      if (mySqlSelectDestination(s, MySqlIntoPlacement::Trailing) == MySqlIntoPlacement::BeforeLock &&
-          s.setOperation)
-        fail("INTO before a compound query's lock requires preserving the outer limit and lock order",
-             DiagnosticCode::UnsupportedSyntax);
-    }
+    if (mySqlSelectIntoAhead()) mySqlSelectDestination(s, MySqlIntoPlacement::Trailing);
+    const auto previousLocks = last->rowLocks.size();
     lockingRead(*last);
+    if (s.setOperation) s.setOperation->mySqlTrailingRowLocks += last->rowLocks.size() - previousLocks;
     if (mySqlSelectIntoAhead()) {
-      if (!last->rowLocks.empty() && !context_.options.mySqlAtLeast(8, 0, 20))
+      const auto trailingLocks = s.setOperation ? s.setOperation->mySqlTrailingRowLocks : s.rowLocks.size();
+      if (trailingLocks && !context_.options.mySqlAtLeast(8, 0, 20))
         fail("INTO after a row lock requires MySQL 8.0.20 or later", DiagnosticCode::UnsupportedVersion);
       mySqlSelectDestination(s, MySqlIntoPlacement::Trailing);
     }
-    if (last != &s && (s.mysqlFileOutput || s.mysqlSelectInto) && last->mysqlFileOutput)
-      fail("a compound SELECT accepts only one INTO destination", DiagnosticCode::InvalidQueryShape);
-    const auto &output = s.mysqlFileOutput ? s.mysqlFileOutput : last->mysqlFileOutput;
-    if (output && (nested || embedded)) {
-      context_.report(DiagnosticCode::InvalidQueryShape, output->origin,
-                      "file output belongs to the outer SELECT result");
-      throw ParseFailure{};
-    }
-    if (s.mysqlSelectInto && !mysqlOuterResult) {
-      context_.report(DiagnosticCode::InvalidQueryShape, s.mysqlSelectInto->origin,
-                      "variable assignment belongs to the outer SELECT result");
+    if ((s.mysqlFileOutput || s.mysqlSelectInto) && !mysqlOuterResult) {
+      const auto range = s.mysqlFileOutput ? s.mysqlFileOutput->origin : s.mysqlSelectInto->origin;
+      context_.report(DiagnosticCode::InvalidQueryShape, range,
+                      "INTO belongs to the outer SELECT result");
       throw ParseFailure{};
     }
   } else if (context_.dialect == Dialect::Db2 && embedded) {

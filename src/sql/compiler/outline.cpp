@@ -100,7 +100,7 @@ public:
   }
 
   void syntax(Node &, const Compilation &, const Statement &, std::size_t offset,
-              std::size_t depth);
+              std::size_t depth, std::size_t outerLocks = 0);
 };
 
 const char *constraintLabel(ConstraintKind kind) {
@@ -114,14 +114,14 @@ const char *constraintLabel(ConstraintKind kind) {
 }
 
 void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Statement &sql,
-                            std::size_t shift, std::size_t depth) {
+                            std::size_t shift, std::size_t depth, std::size_t outerLocks) {
   if (!room(depth)) return;
   const auto &ast = parsed.ast;
   auto child = [&](std::string label, SourceRange range) {
     return add(root.children, std::move(label), shifted(range, shift), depth);
   };
-  auto query = [&](Node &parent, QueryId id) {
-    if (id && id <= ast.queryCount()) syntax(parent, parsed, ast.query(id), shift, depth + 1);
+  auto query = [&](Node &parent, QueryId id, std::size_t skippedLocks = 0) {
+    if (id && id <= ast.queryCount()) syntax(parent, parsed, ast.query(id), shift, depth + 1, skippedLocks);
   };
   if (sql.ddl) {
     const auto &ddl = *sql.ddl;
@@ -237,9 +237,23 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
         add(entry->children, "CYCLE", shifted(cte.cycle->origin, shift), depth + 1);
     }
   }
-  for (const auto &lock : sql.rowLocks)
+  const auto addLock = [&](const RowLockSyntax &lock) {
     child(lock.legacyShare ? "LOCK IN SHARE MODE" : "FOR " + std::string(rowLockStrengthName(lock.strength)),
           lock.origin);
+  };
+  const auto tailLocks = sql.setOperation ? sql.setOperation->mySqlTrailingRowLocks : 0;
+  if (tailLocks) {
+    const auto *last = &ast.query(sql.setOperation->right);
+    while (last->setOperation) last = &ast.query(last->setOperation->right);
+    const auto end = last->rowLocks.size() - outerLocks;
+    for (auto i = end - tailLocks; i < end; ++i) addLock(last->rowLocks[i]);
+  } else if (!sql.setOperation) {
+    for (std::size_t i = 0; i + outerLocks < sql.rowLocks.size(); ++i)
+      addLock(sql.rowLocks[i]);
+  }
+  if (sql.mysqlSelectInto) child("INTO", sql.mysqlSelectInto->origin);
+  if (sql.mysqlFileOutput)
+    child(sql.mysqlFileOutput->dumpFile ? "INTO DUMPFILE" : "INTO OUTFILE", sql.mysqlFileOutput->origin);
   if (!sql.distinctOn.empty())
     child("DISTINCT ON", {ast.expression(sql.distinctOn.front()).range.begin,
                          ast.expression(sql.distinctOn.back()).range.end});
@@ -314,10 +328,10 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
       query(*entry, table.query);
     }
   }
-  auto addQuery = [&](QueryId id, std::string label) {
+  auto addQuery = [&](QueryId id, std::string label, std::size_t skippedLocks = 0) {
     if (!id || !included.insert(id).second) return;
     const auto &sub = ast.query(id);
-    if (auto *entry = child(std::move(label), sub.range)) query(*entry, id);
+    if (auto *entry = child(std::move(label), sub.range)) query(*entry, id, skippedLocks);
   };
   if (sql.oracleSession)
     for (const auto &setting : *sql.oracleSession)
@@ -370,7 +384,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   }
   if (sql.setOperation) {
     addQuery(sql.setOperation->left, "SELECT");
-    addQuery(sql.setOperation->right, "SELECT");
+    addQuery(sql.setOperation->right, "SELECT", outerLocks + tailLocks);
   }
 
   // Follow expression references without publishing a node for every literal.

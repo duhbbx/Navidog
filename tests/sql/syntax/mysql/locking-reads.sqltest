@@ -67,3 +67,105 @@ SQL
 case mysql80-nowait valid version=8.0.1 <<SQL
 SELECT id FROM queue FOR UPDATE NOWAIT;
 SQL
+
+case select-into-before-compound-lock valid version=8.4 <<SQL
+SELECT id FROM jobs UNION ALL SELECT id FROM claims ORDER BY id DESC LIMIT 1 INTO @chosen FOR UPDATE OF claims;
+SQL
+
+case select-into-before-compound-lock-legacy-valid valid version=8.0.19 <<SQL
+SELECT id FROM jobs UNION ALL SELECT id FROM claims LIMIT 1 INTO @chosen FOR UPDATE;
+SQL
+
+case select-into-after-compound-lock-version syntax-error UnsupportedVersion version=8.0.19 <<SQL
+SELECT id FROM jobs UNION ALL SELECT id FROM claims LIMIT 1 FOR UPDATE INTO @chosen;
+SQL
+
+case select-into-after-compound-lock valid version=8.0.20 <<SQL
+SELECT id FROM jobs UNION ALL SELECT id FROM claims LIMIT 1 FOR UPDATE INTO @chosen;
+SQL
+
+case select-into-after-operand-lock valid version=8.0.19 <<SQL
+SELECT id FROM jobs UNION ALL (SELECT id FROM claims FOR UPDATE) LIMIT 1 INTO @chosen;
+SQL
+
+case select-into-before-compound-lock-must-bind-final-alias semantic-error InvalidQueryShape <<SQL
+SELECT id FROM jobs AS j UNION ALL (SELECT id FROM claims AS c) LIMIT 1 INTO @chosen FOR SHARE OF j;
+SQL
+
+case select-into-nested-right-lock valid <<SQL
+SELECT id FROM jobs
+UNION ALL (SELECT id FROM claims UNION ALL SELECT id FROM audit AS a)
+ORDER BY id LIMIT 1 INTO @chosen FOR UPDATE OF a NOWAIT;
+SQL
+
+case select-into-operand-and-outer-locks valid <<SQL
+SELECT id FROM jobs
+UNION ALL (SELECT c.id FROM claims AS c JOIN audit AS a ON c.id = a.id FOR UPDATE OF c)
+ORDER BY id LIMIT 1 INTO @chosen FOR SHARE OF a;
+SQL
+
+case select-into-lock-repeated-between-operand-and-outer semantic-error InvalidQueryShape <<SQL
+SELECT id FROM jobs UNION ALL (SELECT id FROM claims AS c FOR UPDATE OF c)
+LIMIT 1 INTO @chosen FOR SHARE OF c;
+SQL
+
+case select-into-after-position-semantics valid <<SQL
+SELECT id FROM jobs UNION ALL (SELECT id INTO @chosen FROM claims FOR UPDATE) LIMIT 1;
+SQL
+
+case select-trailing-into-inside-parenthesized-operand syntax-error InvalidQueryShape <<SQL
+SELECT id FROM jobs UNION ALL (SELECT id FROM claims INTO @chosen FOR UPDATE) LIMIT 1;
+SQL
+
+case select-trailing-into-inside-parenthesized-root valid <<SQL
+(SELECT id FROM jobs UNION ALL SELECT id FROM claims LIMIT 1 INTO @chosen FOR UPDATE);
+SQL
+
+case select-into-before-intersect-lock valid version=8.0.31 <<SQL
+SELECT id FROM jobs INTERSECT SELECT id FROM claims LIMIT 1 INTO @chosen FOR UPDATE OF claims;
+SQL
+
+case select-into-before-except-lock valid version=8.4 <<SQL
+SELECT id FROM jobs EXCEPT SELECT id FROM claims LIMIT 1 INTO @chosen LOCK IN SHARE MODE;
+SQL
+
+case select-output-before-compound-lock valid <<SQL
+SELECT id FROM jobs UNION ALL SELECT id FROM claims LIMIT 1
+INTO OUTFILE '/var/lib/mysql-files/claims.tsv' FIELDS TERMINATED BY '\t' FOR SHARE OF claims;
+SQL
+
+case select-dumpfile-before-compound-lock valid <<SQL
+SELECT id FROM jobs UNION ALL SELECT id FROM claims LIMIT 1 INTO DUMPFILE '/var/lib/mysql-files/claims.txt' FOR UPDATE;
+SQL
+
+case select-trailing-file-output-inside-parenthesized-operand syntax-error InvalidQueryShape <<SQL
+SELECT id FROM jobs UNION ALL (SELECT id FROM claims INTO OUTFILE 'claims.txt' FOR UPDATE) LIMIT 1;
+SQL
+
+case select-into-before-compound-table-lock valid version=8.4 <<SQL
+SELECT id FROM jobs UNION ALL TABLE claims LIMIT 1 INTO @chosen FOR UPDATE OF claims;
+SQL
+
+case values-query-lock valid version=8.4 <<SQL
+VALUES ROW(3) INTO @chosen FOR UPDATE;
+SQL
+
+case values-final-operand-lock valid version=8.4 <<SQL
+SELECT id FROM jobs UNION ALL VALUES ROW(3) LIMIT 1 INTO @chosen FOR UPDATE;
+SQL
+
+case values-final-operand-lock-out-of-scope semantic-error InvalidQueryShape version=8.4 <<SQL
+SELECT id FROM jobs UNION ALL VALUES ROW(3) LIMIT 1 INTO @chosen FOR UPDATE OF jobs;
+SQL
+
+case select-projection-file-output-in-parenthesized-final-operand valid <<SQL
+SELECT id FROM jobs UNION ALL (SELECT id INTO DUMPFILE 'claims.txt' FROM claims FOR UPDATE OF claims) LIMIT 1;
+SQL
+
+case select-projection-file-output-in-parenthesized-top-level-query valid <<SQL
+(SELECT id INTO DUMPFILE 'claims.txt' FROM claims LIMIT 1 FOR UPDATE OF claims);
+SQL
+
+case select-compound-file-destination-is-unique syntax-error InvalidQueryShape <<SQL
+SELECT id FROM jobs UNION ALL (SELECT id INTO DUMPFILE 'claims.txt' FROM claims FOR UPDATE OF claims) LIMIT 1 INTO @chosen;
+SQL

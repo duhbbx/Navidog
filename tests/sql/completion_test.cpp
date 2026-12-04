@@ -3628,6 +3628,10 @@ int main() {
           "(SELECT id FROM claims c) FOR UPDATE OF |");
       expect(lock, "c", CompletionKind::Alias);
       check(!find(lock, "j", CompletionKind::Alias), "trailing union lock offered a left-operand alias");
+      const auto afterInto = complete(mysql, "SELECT id FROM jobs j UNION ALL "
+          "(SELECT id FROM claims c) LIMIT 1 INTO @chosen FOR SHARE OF |");
+      expect(afterInto, "c", CompletionKind::Alias);
+      check(!find(afterInto, "j", CompletionKind::Alias), "an INTO destination changed the lock scope");
       expect(complete(mysql, "INSERT INTO sales VALUES R|"), "ROW", CompletionKind::Keyword);
       expect(complete(mysql, "INSERT INTO sales VALUES ROW(1), R|"), "ROW", CompletionKind::Keyword);
       check(!find(complete(mysql, "INSERT INTO sales VALUE R|"), "ROW", CompletionKind::Keyword),

@@ -868,6 +868,34 @@ int main() {
     mysqlDoEmission();
     {
       constexpr auto mysql = Dialect::MySQL;
+      const std::string sql = "SELECT id FROM jobs UNION ALL "
+          "(SELECT c.id FROM claims AS c JOIN audit AS a ON c.id = a.id FOR UPDATE OF c) "
+          "ORDER BY id DESC LIMIT 1 INTO @chosen FOR SHARE OF a NOWAIT;";
+      const auto replay = good(mysql, mysql, sql);
+      require(replay.sql.find("FOR UPDATE OF `c`) ORDER BY") != std::string::npos &&
+                  replay.sql.find("LIMIT 1 INTO @chosen FOR SHARE OF `a` NOWAIT") != std::string::npos,
+              "MySQL compound generation moved a lock across an order, limit or destination");
+      const auto parsed = compile(mysql, replay.sql);
+      require(parsed->ok() && parsed->model.front().setOperation &&
+                  parsed->model.front().setOperation->mySqlTrailingRowLocks == 1,
+              "compound lock attachment did not survive generation");
+      const auto &right = parsed->model.at(parsed->model.front().setOperation->right - 1);
+      require(right.rowLocks.size() == 2 && right.rowLocks[0].targets.front().front() == "c" &&
+                  right.rowLocks[1].targets.front().front() == "a",
+              "both locks must bind to the final operand in source order");
+      bad(mysql, Dialect::PostgreSQL, sql);
+      const auto afterValues = good(mysql, mysql,
+          "SELECT id FROM jobs UNION ALL VALUES ROW(3) LIMIT 1 INTO @chosen LOCK IN SHARE MODE;");
+      require(afterValues.sql.find("VALUES ROW(3) LIMIT 1 INTO @chosen LOCK IN SHARE MODE") != std::string::npos,
+              "compound locking with a VALUES operand lost the limit or target");
+      const auto file = good(mysql, mysql,
+          "SELECT id FROM jobs UNION ALL SELECT id FROM claims LIMIT 1 "
+          "INTO DUMPFILE '/var/lib/mysql-files/claims.txt' FOR SHARE OF claims;");
+      require(file.sql.find("LIMIT 1 INTO DUMPFILE '/var/lib/mysql-files/claims.txt' FOR SHARE") != std::string::npos,
+              "compound file destination moved after the lock");
+    }
+    {
+      constexpr auto mysql = Dialect::MySQL;
       const std::string trigger =
           "CREATE DEFINER = CURRENT_USER TRIGGER IF NOT EXISTS clamp "
           "BEFORE UPDATE ON inventory FOR EACH ROW FOLLOWS validate_quantity "

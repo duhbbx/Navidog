@@ -725,7 +725,8 @@ public:
       m.rowLocks.push_back(std::move(out));
     }
     if (!m.rowLocks.empty() &&
-        (s.valuesQuery || (s.setOperation && !isMySqlDialect(c.dialect) && c.dialect != Dialect::H2)))
+        ((s.valuesQuery && c.dialect != Dialect::MySQL) ||
+         (s.setOperation && !isMySqlDialect(c.dialect) && c.dialect != Dialect::H2)))
       c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
                "row locking cannot be applied to a set operation or VALUES");
     if (!m.rowLocks.empty() && c.dialect == Dialect::Oracle &&
@@ -6836,6 +6837,7 @@ private:
         std::optional<std::size_t> match;
         for (std::size_t i = 0; i < m.tables.size(); ++i) {
           const auto &table = m.tables[i];
+          if (table.pseudo) continue;
           const bool qualifiedBase = !postgres && name.size() == 2 && table.alias.empty() &&
               table.name.size() == 1 && relationEquals(name.back(), table.name.back()) &&
               (m.context.database.empty() || relationEquals(name.front(), m.context.database));
