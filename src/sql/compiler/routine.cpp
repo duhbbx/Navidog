@@ -3328,10 +3328,15 @@ class RoutineParser {
         item.target = scalarTarget("assignment", &item, true);
       }
       if (!eat(":=") && !eat("=")) fail("expected assignment operator");
-      const bool localDefault = lexed.dialect == Dialect::MariaDB && item.kind == ProceduralKind::Assign;
-      if (atCompletionSite()) completionSite->mysqlAssignmentDefault = localDefault;
+      const bool supportsDefault = lexed.dialect == Dialect::MariaDB && item.kind == ProceduralKind::Assign;
+      if (atCompletionSite()) {
+        using Default = RoutineCompletionSite::AssignmentDefault;
+        if (!supportsDefault) completionSite->mysqlAssignmentDefault = Default::Unavailable;
+        else completionSite->mysqlAssignmentDefault = isMySqlTriggerRow(out.ast, item.target)
+            ? Default::MariaDbTriggerField : Default::MariaDbLocal;
+      }
       if (is("DEFAULT") && (is(",", 1) || is(";", 1) || token(1).kind == TokenKind::End)) {
-        if (!localDefault)
+        if (!supportsDefault)
           fail("DEFAULT is unavailable for this MySQL-family variable assignment");
         item.mariaDbAssignmentDefault = take().range;
       } else {

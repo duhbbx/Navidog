@@ -149,6 +149,10 @@ int main() {
       expect(inTrigger("AFTER", "DO OLD.qu|; END;"), "quantity", CompletionKind::Column);
       check(!find(inTrigger("AFTER", "SET NEW.qu| = 3; END;"), "quantity", CompletionKind::Column),
             "MariaDB AFTER trigger offered a writable NEW field");
+      const auto fieldDefaults = inTrigger("BEFORE", "SET NEW.quantity = DEF|; END;");
+      const auto *fieldDefault = find(fieldDefaults, "DEFAULT", CompletionKind::Keyword);
+      check(fieldDefault && fieldDefault->detail.find("trigger field") != std::string::npos,
+            "MariaDB trigger DEFAULT was confused with a declared variable default");
 
       CompletionOptions options;
       const auto at = [&](std::string sql, int major = 12, int minor = 0) {
