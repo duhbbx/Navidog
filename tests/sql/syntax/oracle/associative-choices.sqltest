@@ -97,7 +97,7 @@ DECLARE TYPE scores_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
 BEGIN NULL; END;
 SQL
 
-case iterator-choices-need-their-own-scope routine-error UnsupportedSyntax version=23 <<SQL
+case iterator-choices-bind-their-own-value routine-valid version=21 <<SQL
 DECLARE TYPE scores_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
  scores scores_type := scores_type(FOR i IN 1..5 => i*2);
 BEGIN NULL; END;

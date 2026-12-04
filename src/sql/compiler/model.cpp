@@ -13,6 +13,7 @@
 #include "mysql_privileges.hpp"
 #include "oracle_grouping.hpp"
 #include "oracle_collection.hpp"
+#include "oracle_qualified_iterator.hpp"
 #include "oracle_index.hpp"
 #include "oracle_partition.hpp"
 #include "oracle_privileges.hpp"
@@ -1255,6 +1256,8 @@ public:
         out.duckDbLambda = std::make_shared<const decltype(parameters)>(std::move(parameters));
       }
       out.duckDbLambdaSymbol = e.duckDbLambdaSymbol;
+      out.oracleAssociativeIteration = e.oracleAssociativeIteration;
+      out.oracleIteratorSymbol = e.oracleIteratorSymbol;
       out.type = literalType(out);
       if (s.mySqlQueryGroup && out.kind == ExprKind::Name && out.name.size() > 1)
         c.report(DiagnosticCode::InvalidQueryShape, out.origin,
@@ -1282,7 +1285,8 @@ public:
                      "column not found in MySQL trigger row: " + out.name.back());
           }
         }
-      } else if (!out.duckDbLambdaSymbol && (out.kind == ExprKind::Name || out.kind == ExprKind::Parameter ||
+      } else if (!out.duckDbLambdaSymbol && !out.oracleIteratorSymbol &&
+                 (out.kind == ExprKind::Name || out.kind == ExprKind::Parameter ||
           (c.dialect == Dialect::PostgreSQL && out.kind == ExprKind::Star && !out.name.empty()))) {
         const bool firebirdPsql = c.dialect == Dialect::Firebird && c.names.firebirdPsql;
         const bool damengTriggerField = c.options.extension == SqlExtension::Dameng &&
@@ -7958,7 +7962,7 @@ private:
     // qualifier can instead refer to a SQL table or RETURNING row version.
     const bool firebirdImplicitRecord = m.context.firebirdPsql && e.localRecordMember &&
         m.context.environment == SemanticEnvironment::Sql && e.kind == ExprKind::Name;
-    if (e.duckDbLambdaSymbol || e.name.empty() || (e.localSymbol && !firebirdImplicitRecord &&
+    if (e.duckDbLambdaSymbol || e.oracleIteratorSymbol || e.name.empty() || (e.localSymbol && !firebirdImplicitRecord &&
         m.context.localPolicy == LocalNamePolicy::PreferLocals))
       return;
     auto local = e.localSymbol;
@@ -9096,6 +9100,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
             const auto &element = query.expressions.at(choice);
             if (element.kind == ExprKind::OracleAssociativeChoice)
               checkIndexType(*value.oracleAssociativeIndex, element.operands.front());
+            else if (element.oracleAssociativeIteration)
+              validateOracleAssociativeIteration(c, query, element, value.oracleAssociativeIndex.get());
           }
       }
       if (query.oracleCollectionProcedure)

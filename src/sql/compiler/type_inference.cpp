@@ -548,6 +548,12 @@ class Inference {
     bool columnName = false;
   };
   std::unordered_map<std::uint32_t, LambdaTypeSource> lambdaTypes;
+  struct OracleIteratorTypeSource {
+    QueryId query = 0;
+    ExprId expression = 0;
+    SqlType fixed;
+  };
+  std::unordered_map<std::uint32_t, OracleIteratorTypeSource> oracleIteratorTypes;
   std::map<std::pair<QueryId, std::size_t>, SqlType> valuesTypes;
   std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> trinoUnnestTypes;
   std::map<std::tuple<QueryId,std::size_t,std::size_t>,SqlType> unpivotTypes;
@@ -1713,6 +1719,12 @@ class Inference {
           type.nullability = Nullability::Nullable;
       }
     }
+    else if (e.oracleIteratorSymbol) {
+      if (const auto entry = oracleIteratorTypes.find(e.oracleIteratorSymbol); entry != oracleIteratorTypes.end()) {
+        const auto &source = entry->second;
+        type = source.expression ? expression(source.query, source.expression, depth + 1) : source.fixed;
+      }
+    }
     else if (e.duckDbLambdaSymbol) {
       const auto binding = lambdaTypes.find(e.duckDbLambdaSymbol);
       if (binding != lambdaTypes.end()) {
@@ -2645,6 +2657,7 @@ class Inference {
     case ExprKind::OutputArgument:
     case ExprKind::NamedArgument: type = child(0); break;
     case ExprKind::OracleAssociativeChoice: type = child(1); break;
+    case ExprKind::OracleAssociativeIterator: type = operands.back(); break;
     case ExprKind::DuckDbLambda:
       type = child(0);
       break;
@@ -3690,6 +3703,25 @@ public:
     for(std::size_t i=0;i<c.model.queries.size();++i) {
       auto &q=c.model.queries[i];states[i].resize(q.expressions.size());
       declarations(q);outerNullable(i);
+      if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
+        for (const auto &choice : q.expressions) {
+          tick(0);
+          if (!choice.oracleAssociativeIteration) continue;
+          const auto &iteration = *choice.oracleAssociativeIteration;
+          const auto &first = iteration.controls.front();
+          OracleIteratorTypeSource source;
+          source.query = q.id;
+          if (iteration.declaredType) {
+            source.fixed = resolveDeclaredType(*iteration.declaredType, Dialect::Oracle).type;
+          } else if (first.upper) {
+            source.fixed.family = TypeFamily::Integer;
+            source.fixed.bits = 32;
+            source.fixed.nullability = Nullability::NotNull;
+          } else {
+            source.expression = choice.operands.at(first.first);
+          }
+          oracleIteratorTypes.emplace(iteration.symbol, std::move(source));
+        }
       if (c.options.extension == SqlExtension::DuckDb)
         for (const auto &call : q.expressions) {
           tick(0);

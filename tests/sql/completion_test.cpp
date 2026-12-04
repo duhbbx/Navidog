@@ -4940,6 +4940,16 @@ int main() {
       expect(completeOracle(indexedType + "first_ke", 23), "FIRST_KEY", CompletionKind::Variable);
       expect(completeOracle(indexedType + "first_key ", 23), "=>", CompletionKind::Keyword);
       expect(completeOracle(indexedType + "first_key => sco", 23), "SCORE", CompletionKind::Variable);
+      const std::string iterator = "DECLARE TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; "
+          "ids ids_t; BEGIN ids := ids_t(FOR idx IN 1..5 ";
+      expect(completeOracle(iterator + "B", 21), "BY", CompletionKind::Keyword);
+      expect(completeOracle(iterator + "WHEN id", 21), "IDX", CompletionKind::Variable);
+      expect(completeOracle(iterator + "INDEX -id", 21), "IDX", CompletionKind::Variable);
+      expect(completeOracle(iterator + "SEQUENCE => id", 21), "IDX", CompletionKind::Variable);
+      check(!find(completeOracle(iterator + "=> idx, 8 => id", 21), "IDX", CompletionKind::Variable),
+            "Oracle associative iterand leaked into its sibling choice");
+      check(!find(completeOracle(iterator + "=> id", 19), "IDX", CompletionKind::Variable),
+            "Oracle 19c exposed a 21c associative iterand");
       const std::string bulk = "DECLARE TYPE keys_type IS TABLE OF PLS_INTEGER; selected_keys keys_type; "
                                "row_ids SYS.ODCINUMBERLIST; selected_count NUMBER; BEGIN ";
       expect(completeOracle(bulk + "FORA", 19), "FORALL", CompletionKind::Keyword);

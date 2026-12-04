@@ -3,6 +3,7 @@
 #include "firebird_context.hpp"
 #include "local_scope.hpp"
 #include "oracle_collection.hpp"
+#include "oracle_qualified_iterator.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
@@ -131,53 +132,6 @@ bool mysqlEventDialect(Dialect dialect) {
 bool supportedEventUnit(IntervalUnit unit) {
   return unit != IntervalUnit::None && unit != IntervalUnit::Microsecond &&
          unit <= IntervalUnit::MinuteSecond;
-}
-bool oracleStepIsNonPositive(const ModelStatement &query, ExprId id, const SqlType *type) {
-  bool negative = false;
-  while (id) {
-    const auto &expression = query.expressions.at(id);
-    if (expression.kind != ExprKind::Unary || expression.operands.size() != 1 ||
-        (expression.value != "+" && expression.value != "-"))
-      break;
-    negative ^= expression.value == "-";
-    id = expression.operands.front();
-  }
-  const auto &literal = query.expressions.at(id);
-  if (literal.kind == ExprKind::Null) return true;
-  if (literal.kind != ExprKind::Number) return false;
-  std::string_view spelling = literal.value;
-  const auto exponentAt = spelling.find_first_of("eE");
-  const auto mantissa = spelling.substr(0, exponentAt);
-  const auto decimalAt = mantissa.find('.');
-  const auto digitsBefore = decimalAt == std::string_view::npos ? mantissa.size() : decimalAt;
-  std::size_t leadingZeros = 0;
-  char firstDigit = 0;
-  for (const char ch : mantissa) {
-    if (ch == '.') continue;
-    if (ch < '0' || ch > '9') return false;
-    if (ch != '0') {
-      firstDigit = ch;
-      break;
-    }
-    ++leadingZeros;
-  }
-  if (negative || !firstDigit) return true;
-  if (!type) return false;
-  int scale;
-  if (type->family == TypeFamily::Integer) scale = 0;
-  else if (type->family == TypeFamily::Decimal && type->precision && type->scale) scale = *type->scale;
-  else return false;
-  int exponent = 0;
-  if (exponentAt != std::string_view::npos) {
-    spelling.remove_prefix(exponentAt + 1);
-    if (!spelling.empty() && spelling.front() == '+') spelling.remove_prefix(1);
-    const auto last = spelling.data() + spelling.size();
-    const auto parsed = std::from_chars(spelling.data(), last, exponent);
-    if (parsed.ec != std::errc{} || parsed.ptr != last) return false;
-  }
-  const auto firstPower = static_cast<std::int64_t>(digitsBefore) - static_cast<std::int64_t>(leadingZeros) - 1 + exponent;
-  const auto halfUnitPower = -static_cast<std::int64_t>(scale) - 1;
-  return firstPower < halfUnitPower || (firstPower == halfUnitPower && firstDigit < '5');
 }
 std::string structuralSpelling(const Token &token) {
   if (token.kind == TokenKind::Word)
@@ -7178,7 +7132,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             expressionProbe.sqlServerStaticMethod || expressionProbe.sqlServerMethodReceiver ||
             expressionProbe.sqlServerXmlWriteMethod ||
             !expressionProbe.keywords.empty() || !expressionProbe.expressionKeywords.empty() ||
-            !expressionProbe.sqlServerExecKeywords.empty()) {
+            !expressionProbe.sqlServerExecKeywords.empty() || !expressionProbe.oracleIteratorLocals.empty()) {
           if (auto &receiver = expressionProbe.sqlServerMethodReceiver) {
             receiver->begin = node.expression.begin + (receiver->begin - prefix.size());
             receiver->end = node.expression.begin + (receiver->end - prefix.size());
@@ -7355,7 +7309,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           report({DiagnosticCode::InvalidQueryShape, node.expression, "expected one Oracle iteration expression"});
         } else {
           const auto value = query.projections.front().expression;
-          if (node.kind == ProceduralKind::RangeStep && oracleStepIsNonPositive(query, value, symbolTypes.at(node.target).get()))
+          if (node.kind == ProceduralKind::RangeStep && oracleIterationStepIsNonPositive(query, value, symbolTypes.at(node.target).get()))
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "Oracle FOR step must be positive after conversion to the iterand type"});
           if (node.kind == ProceduralKind::RangePredicate) {
@@ -8000,7 +7954,8 @@ void lower(RoutineCompilation &out, const std::string &source,
               (!tsqlLocal || e.sqlServerScalar || sqlServerLocalTable(q.context, e.value) ||
                (out.ast.anonymousBlock && !q.context.sqlServerScalarsComplete)))
             continue;
-          if (e.binding || e.rowBinding || e.localSymbol || e.outputColumn || !e.coalescedBindings.empty())
+          if (e.binding || e.rowBinding || e.localSymbol || e.oracleIteratorSymbol ||
+              e.outputColumn || !e.coalescedBindings.empty())
             continue;
           // The SQL binder handles columns in its relation scopes. Missing
           // catalog metadata can leave those names unresolved by design.

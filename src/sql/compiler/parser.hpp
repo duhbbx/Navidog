@@ -268,6 +268,7 @@ struct NameCompletionProbe {
   DuckDbColumnCompletion duckDbColumns = DuckDbColumnCompletion::None;
   std::vector<std::string> duckDbSelectedColumns = {};
   std::vector<std::string> duckDbLambdaLocals = {};
+  std::vector<std::string> oracleIteratorLocals;
   bool duckDbColumnLambdaBody = false;
   std::optional<DuckDbLambdaFunction> duckDbLambdaArgument;
   std::optional<TiDbRecoveryAction> tiDbHistoricalName = {};
@@ -402,6 +403,11 @@ protected:
                       std::unordered_set<std::string> &named, bool procedure);
   const RoutineDefinition *oracleAssociativeType(const QualifiedName &) const;
   ExprId oracleAssociativeExpression(QualifiedName, std::size_t, const RoutineDefinition &);
+  ExprId oracleAssociativeIterator(const RoutineDefinition &, bool indexedChoices);
+  void noteOracleIteratorLocals();
+  std::uint32_t oracleIteratorReference(const QualifiedName &) const;
+  std::vector<std::pair<std::string, std::uint32_t>> oracleIteratorScopes_;
+  std::uint32_t nextOracleIteratorSymbol_ = 0;
   bool typedLiteralAhead() const;
   ExprId typedLiteral();
   bool intervalAhead() const;

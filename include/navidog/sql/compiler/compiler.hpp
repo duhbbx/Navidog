@@ -300,7 +300,8 @@ enum class ExprKind {
   OracleRecordField, // One record operand and the selected member name.
   OracleNestedCollectionElement, // A collection-valued expression and one parenthesized index.
   OracleReturningColumn, // One SQL column with an explicit OLD or NEW row version.
-  MariaDbTriggerPredicate // Native INSERTING, UPDATING or DELETING in a trigger body.
+  MariaDbTriggerPredicate, // Native INSERTING, UPDATING or DELETING in a trigger body.
+  OracleAssociativeIterator
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -422,6 +423,7 @@ bool validExtractField(std::string_view,Dialect);
 const char *intervalFieldName(IntervalField);
 const char *intervalUnitName(IntervalUnit);
 template<class Qualified> struct BasicTypeSpec;
+struct OracleAssociativeIteration;
 struct Projection;
 struct ModelProjection;
 enum class DuckDbColumnSelectionKind { Star, Names, Regex, Computed, Lambda };
@@ -518,6 +520,8 @@ struct Expr {
   std::shared_ptr<const FirebirdLiteralCharset> firebirdLiteralCharset = {};
   std::shared_ptr<const QualifiedName> oracleSequenceDatabaseLink = {};
   bool openGaussIncomingValue = false;
+  std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
+  std::uint32_t oracleIteratorSymbol = 0;
 };
 template<class Name> struct WildcardReplacement {
   ExprId expression = 0;
@@ -2162,6 +2166,22 @@ template <class Qualified> struct BasicTypeSpec {
   std::shared_ptr<const Structured> structured = {};
   // Firebird 3 measures FLOAT(p) in decimal digits, Firebird 4 in binary digits.
   bool firebirdLegacyFloatPrecision = false;
+};
+enum class OracleIteratorAssociation { IterandIndex, ExplicitIndex, Sequence };
+struct OracleAssociativeIteration {
+  struct Control {
+    std::size_t first = 0; // Positions in the choice's operand vector.
+    std::optional<std::size_t> upper, step, stoppingPredicate, filter;
+    bool reverse = false, repeat = false;
+  };
+  std::uint32_t symbol = 0;
+  std::string name;
+  SourceRange nameOrigin;
+  std::optional<bool> mutableIterand;
+  std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> declaredType = {};
+  OracleIteratorAssociation association = OracleIteratorAssociation::IterandIndex;
+  std::vector<Control> controls;
+  std::optional<std::size_t> index;
 };
 struct SqlServerLocalScalar {
   SqlServerScalarName variable;
@@ -3900,6 +3920,8 @@ struct ModelExpression {
   bool oracleVersionColumn = false;
   std::shared_ptr<const std::vector<std::string>> oracleSequenceDatabaseLink = {};
   bool openGaussIncomingValue = false;
+  std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
+  std::uint32_t oracleIteratorSymbol = 0;
   std::size_t argumentCount() const {
     if (mySqlJsonValue || postgresJson) return 2;
     if (jsonConstructor && jsonConstructor->ordering)

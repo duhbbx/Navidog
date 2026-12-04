@@ -962,8 +962,12 @@ ExprId Parser::oracleAssociativeExpression(QualifiedName type, std::size_t begin
   if (!at(")")) do {
     if (choices.size() >= context_.options.limits.columnsPerQuery)
       fail("associative array choice limit exceeded", DiagnosticCode::ResourceLimit);
-    if (at("FOR"))
-      fail("iterator choices require an Oracle qualified-expression iterator", DiagnosticCode::UnsupportedSyntax);
+    if (at("FOR")) {
+      const auto choice = oracleAssociativeIterator(definition, indexed);
+      indexed |= context_.ast.expression(choice).oracleAssociativeIteration->association != OracleIteratorAssociation::Sequence;
+      choices.push_back(choice);
+      continue;
+    }
     const auto first = current().range.begin;
     auto choice = expression();
     requireScalar(choice);
@@ -1180,6 +1184,7 @@ ExprId Parser::mySqlLiteral(std::string introducer) {
   return node(std::move(value));
 }
 ExprId Parser::primary() {
+  if (!oracleIteratorScopes_.empty()) noteOracleIteratorLocals();
   if (postgresPublicationFilterTable_ && completionNameAhead()) {
     noteTableColumn(*postgresPublicationFilterTable_);
     nameCompletionProbe_->postgresPublicationFilter = true;
@@ -1898,6 +1903,8 @@ ExprId Parser::primary() {
     Expr reference{kind, {token.range.begin, previous().range.end}, "", std::move(name), {}};
     reference.duckDbLambdaSymbol = symbol;
     reference.duckDbLambdaBodyName = !duckDbLambdaScopes_.empty();
+    if (kind == ExprKind::Name && !oracleIteratorScopes_.empty())
+      reference.oracleIteratorSymbol = oracleIteratorReference(reference.name);
     return node(std::move(reference));
   }
   if (context_.dialect == Dialect::PostgreSQL && at("`") && at("`", 2) &&

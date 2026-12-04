@@ -176,6 +176,41 @@ void aggregateInputOrderJson(std::ostream &out,
   }
   out << "]}";
 }
+template<class Expression>
+void oracleIteratorJson(std::ostream &out, const Compilation &c, const Expression &expression) {
+  if (expression.oracleIteratorSymbol) out << ",\"oracleIteratorSymbol\":" << expression.oracleIteratorSymbol;
+  const auto &iterator = expression.oracleAssociativeIteration;
+  if (!iterator) return;
+  const auto association = iterator->association == OracleIteratorAssociation::ExplicitIndex ? "index" :
+      iterator->association == OracleIteratorAssociation::Sequence ? "sequence" : "iterand";
+  out << ",\"oracleIterator\":{\"name\":" << json(iterator->name) << ",\"symbol\":" << iterator->symbol
+      << ",\"association\":" << json(association) << ",\"origin\":";
+  out << '[' << iterator->nameOrigin.begin << ',' << iterator->nameOrigin.end << ']';
+  if (iterator->declaredType) {
+    out << ",\"iterandType\":";
+    dumpTypeSpec(out, c, *iterator->declaredType);
+  }
+  if (iterator->mutableIterand)
+    out << ",\"mutable\":" << (*iterator->mutableIterand ? "true" : "false");
+  const auto operand = [&](const char *label, std::optional<std::size_t> position) {
+    if (position) out << ',' << json(label) << ':' << expression.operands.at(*position);
+  };
+  operand("index", iterator->index);
+  out << ",\"value\":" << expression.operands.back() << ",\"controls\":[";
+  for (std::size_t i = 0; i < iterator->controls.size(); ++i) {
+    if (i) out << ',';
+    const auto &control = iterator->controls[i];
+    out << "{\"first\":" << expression.operands.at(control.first);
+    if (control.reverse) out << ",\"reverse\":true";
+    if (control.repeat) out << ",\"repeat\":true";
+    operand("upper", control.upper);
+    operand("step", control.step);
+    operand("while", control.stoppingPredicate);
+    operand("when", control.filter);
+    out << '}';
+  }
+  out << "]}";
+}
 void oracleListAggJson(std::ostream &out, const std::shared_ptr<const OracleListAgg> &list) {
   if (!list) return;
   static constexpr const char *overflow[] = {"default", "error", "truncate"};
@@ -358,6 +393,8 @@ const char *kind(ExprKind k) {
     return "namedArgument";
   case ExprKind::OracleAssociativeChoice:
     return "oracleAssociativeChoice";
+  case ExprKind::OracleAssociativeIterator:
+    return "oracleAssociativeIterator";
   case ExprKind::OutputArgument:
     return "outputArgument";
   case ExprKind::BinaryLiteral:
@@ -3817,6 +3854,7 @@ std::string dumpAST(const Compilation &c) {
     numbers(out, e.operands);
     if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
     windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
+    oracleIteratorJson(out, c, e);
     oracleListAggJson(out, e.oracleListAgg);
     groupConcatJson(out, e.mysqlGroupConcat);
     aggregateInputOrderJson(out, e.aggregateInputOrder);
@@ -4037,7 +4075,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       numbers(out, e.operands);
       if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
       windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
-      oracleListAggJson(out, e.oracleListAgg);
+      oracleIteratorJson(out, c, e);
+    oracleListAggJson(out, e.oracleListAgg);
       groupConcatJson(out, e.mysqlGroupConcat);
       aggregateInputOrderJson(out, e.aggregateInputOrder);
       sqlServerFullTextJson(out, e.sqlServerFullText.get());

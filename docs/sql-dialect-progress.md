@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 已验证 `tests/sql/syntax` 下的 **6,395 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 已验证 `tests/sql/syntax` 下的 **6,415 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -23,7 +23,7 @@
 | MySQL | 946 | DML、窗口函数、复合查询锁定读、双层排序与分页、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
 | PostgreSQL | 1,136 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM` |
 | PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
-| Oracle | 871 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、记录、游标、局部集合类型、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 数值范围、单表达式、集合、静态查询、REF CURSOR 与动态查询迭代 |
+| Oracle | 891 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、记录、游标、局部集合类型、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 数值范围、单表达式、集合、静态查询、REF CURSOR 与动态查询迭代、关联数组的数值和单表达式迭代构造 |
 | SQL Server | 816 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、`EXEC … WITH RESULT SETS` 、动态参数绑定、动态分支结果列、表类型目录与表值参数调用校验 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | MariaDB | 457 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、复合触发器、多事件触发及更新列过滤、`DO` 与函数结果集约束 |
@@ -110,7 +110,9 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-05 · Oracle PL/SQL 静态 `FORALL` 支持数值范围、`INDICES OF … BETWEEN`、`VALUES OF` 和 `SAVE EXCEPTIONS`。隐式索引仅在对应语句内有效，可用于直接集合下标。集合下标里的 PL/SQL 局部名称与普通 SQL 列分开绑定，支持带限定名的外层边界、记录字段集合、`SIMPLE_INTEGER` 和 `%TYPE`。编辑器按位置补全，格式化按 AST 缩进 DML，IR 保留边界和异常模式。Oracle Free 23.26.1 对照执行了原文、格式化和回写，覆盖稀疏键、重复指针、数值舍入、`MERGE` 和批量异常后的行结果。动态批量绑定、`RETURNING BULK COLLECT` 和批量状态读取待补。 [Oracle FORALL](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/FORALL-statement.html)
 
-- 2026-12-05 · Oracle 18c 起的关联数组限定表达式支持 `key => value`、整数下标数组的前置位置项和带限定名的局部类型。键和值均在声明作用域中绑定，编辑器在键后补全 `=>`。Oracle Free 23.26.1 对照验证原文、格式化和 IR 回写，保留求值顺序及重复键覆盖，空键错误可由原生异常处理器捕获。集合构造中的迭代项待补。 [Oracle 19c 表达式](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/expression.html) · [Oracle 21c 限定表达式](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/qualified-expression.html)
+- 2026-12-05 · Oracle 18c 起的关联数组限定表达式支持 `key => value`、整数下标数组的前置位置项和带限定名的局部类型。键和值均在声明作用域中绑定，编辑器在键后补全 `=>`。Oracle Free 23.26.1 对照验证原文、格式化和 IR 回写，保留求值顺序及重复键覆盖，空键错误可由原生异常处理器捕获。 [Oracle 19c 表达式](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/expression.html)
+
+- 2026-12-05 · Oracle 21c 起的关联数组限定表达式支持范围、单次表达式、`REPEAT` 和连续迭代控制，可按迭代值、显式 `INDEX` 或 `SEQUENCE` 写入。迭代变量独立绑定，筛选、停止条件、索引和元素按所在位置补全。语义检查覆盖布尔谓词、数值范围、步长与键值类型。Oracle Free 23.26.1 对照执行了 14 个原文、格式化和 IR 回写用例。集合和游标作为构造来源待补。 [Oracle 21c 限定表达式](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/qualified-expression.html)
 
 - 2026-12-05 · Oracle PL/SQL 支持十种集合方法。语义分析区分读取结果和修改集合，保留字符索引与整数计数类型，检查索引、参数数量、只读变量和 SQL 内调用，支持跨块限定和 `%TYPE`。补全按集合类别和调用位置列出可用方法。Oracle Free 23.26.1 的原文、格式化及 IR 回写结果一致，覆盖稀疏键、范围删除、数组扩容、裁剪以及外层集合绑定。 [Oracle 集合方法](https://docs.oracle.com/en/database/oracle/oracle-database/26/lnpls/collection-methods.html)
 

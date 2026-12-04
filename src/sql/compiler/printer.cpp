@@ -670,7 +670,8 @@ class Printer {
       }
       if (e.oracleMacroExpansion && (!oracle() || program.sourceExtension != targetExtension))
         fail("Oracle SQL macro expansion requires its native dialect");
-      if ((e.oracleAssociativeConstructor || e.kind == ExprKind::OracleAssociativeChoice) &&
+      if ((e.oracleAssociativeConstructor || e.kind == ExprKind::OracleAssociativeChoice ||
+           e.oracleAssociativeIteration || e.oracleIteratorSymbol) &&
           (!oracle() || program.sourceDialect != Dialect::Oracle ||
            program.sourceExtension != SqlExtension::None || targetExtension != SqlExtension::None))
         fail("associative-array qualified expressions require native Oracle PL/SQL");
@@ -1216,6 +1217,51 @@ class Printer {
         put(" ");
         child(e.operands.front());
         break;
+      case ExprKind::OracleAssociativeIterator: {
+        if (!e.oracleAssociativeIteration || e.operands.empty() || e.oracleAssociativeIteration->controls.empty())
+          fail("invalid Oracle associative-array iterator", DiagnosticCode::InvalidQueryShape);
+        const auto &iteration = *e.oracleAssociativeIteration;
+        put("FOR ");
+        identifier(iteration.name);
+        if (iteration.mutableIterand) put(*iteration.mutableIterand ? " MUTABLE" : " IMMUTABLE");
+        if (iteration.declaredType) {
+          put(" ");
+          type(*iteration.declaredType);
+        }
+        put(" IN ");
+        child(e.operands.back());
+        text(" => ");
+        if (iteration.index) {
+          child(e.operands.at(*iteration.index));
+          text(" INDEX ");
+        } else if (iteration.association == OracleIteratorAssociation::Sequence) {
+          text(" SEQUENCE");
+        }
+        for (std::size_t i = iteration.controls.size(); i > 0; --i) {
+          const auto &control = iteration.controls[i - 1];
+          if (control.filter) {
+            child(e.operands.at(*control.filter));
+            text(" WHEN ");
+          }
+          if (control.stoppingPredicate) {
+            child(e.operands.at(*control.stoppingPredicate));
+            text(" WHILE ");
+          }
+          if (control.step) {
+            child(e.operands.at(*control.step));
+            text(" BY ");
+          }
+          if (control.upper) {
+            child(e.operands.at(*control.upper));
+            text(" .. ");
+          }
+          child(e.operands.at(control.first));
+          if (control.repeat) text("REPEAT ");
+          if (control.reverse) text("REVERSE ");
+          if (i > 1) text(", ");
+        }
+        break;
+      }
       case ExprKind::OracleAssociativeChoice:
         if (e.operands.size() != 2)
           fail("invalid Oracle associative array choice", DiagnosticCode::InvalidQueryShape);
