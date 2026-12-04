@@ -62,6 +62,424 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto tsql = Dialect::SQLServer;
+      auto root = complete(tsql, "SELECT sys.hierarchyid::Ge|");
+      expect(root, "GetRoot", CompletionKind::Function);
+      check(find(root, "GetRoot", CompletionKind::Function)->insertText == "GetRoot()",
+            "hierarchyid methods preserve CLR method case");
+      auto instance = complete(tsql, "DECLARE @p hierarchyid; SELECT @p.Ge|;");
+      expect(instance, "GetAncestor", CompletionKind::Function);
+      expect(instance, "GetLevel", CompletionKind::Function);
+      check(!find(instance, "GetRoot", CompletionKind::Function),
+            "static methods are excluded from instance completion");
+      expect(complete(tsql, "SELECT hierarchyid::Parse('/7/').To|"),
+             "ToString", CompletionKind::Function);
+      auto call = complete(tsql, "SELECT hierarchyid::Ge|();");
+      expect(call, "GetRoot", CompletionKind::Function);
+      check(find(call, "GetRoot", CompletionKind::Function)->insertText == "GetRoot",
+            "hierarchyid completion duplicated existing parentheses");
+      check(!find(complete(tsql, "DECLARE @p int; SELECT @p.Ge|;"),
+                  "GetLevel", CompletionKind::Function),
+            "hierarchyid methods suggested for an integer");
+      const std::string paths = "CREATE TABLE #paths (path hierarchyid); ";
+      expect(complete(tsql, paths + "SELECT path.Ge| FROM #paths;"), "GetLevel", CompletionKind::Function);
+      expect(complete(tsql, paths + "SELECT p.path.Ge| FROM #paths AS p;"),
+             "GetLevel", CompletionKind::Function);
+      expect(complete(tsql, "WITH h AS (SELECT hierarchyid::GetRoot() AS path) SELECT h.path.To| FROM h;"),
+             "ToString", CompletionKind::Function);
+      const auto quoted = complete(tsql, "SELECT hierarchyid::[Ge|]();");
+      expect(quoted, "GetRoot", CompletionKind::Function);
+      check(find(quoted, "GetRoot", CompletionKind::Function)->insertText == "[GetRoot]",
+            "hierarchyid completion lost method identifier quoting");
+    }
+    {
+      constexpr auto tsql = Dialect::SQLServer;
+      const auto document = complete(tsql, "DECLARE @doc xml; SELECT @doc.|;");
+      expect(document, "exist", CompletionKind::Function);
+      expect(document, "query", CompletionKind::Function);
+      expect(document, "value", CompletionKind::Function);
+      check(!find(document, "GetLevel", CompletionKind::Function),
+            "hierarchyid methods suggested for XML");
+      expect(complete(tsql, "DECLARE @doc xml; SELECT @doc.query('/r').va|;"),
+             "value", CompletionKind::Function);
+      expect(complete(tsql, "CREATE TABLE #docs (body xml); SELECT d.body.qu| FROM #docs d;"),
+             "query", CompletionKind::Function);
+      expect(complete(tsql, "SELECT CAST('<r/>' AS xml).ex|;"),
+             "exist", CompletionKind::Function);
+      expect(complete(tsql, "DECLARE @doc xml(DOCUMENT dbo.order_schema); SELECT @doc.ex|;"),
+             "exist", CompletionKind::Function);
+      expect(complete(tsql, "DECLARE @doc xml(DOC|);"), "DOCUMENT", CompletionKind::Keyword);
+      expect(complete(tsql, "DECLARE @doc xml; SELECT n.item.va| FROM @doc.nodes('/r') AS n(item);"),
+             "value", CompletionKind::Function);
+      expect(complete(tsql, "DECLARE @doc xml; SELECT 1 FROM @doc.no|;"),
+             "nodes", CompletionKind::Function);
+      expect(complete(tsql, "CREATE TABLE #docs (body xml); SELECT 1 FROM #docs d CROSS APPLY d.body.no|;"),
+             "nodes", CompletionKind::Function);
+      check(!find(document, "modify", CompletionKind::Function), "XML mutator leaked into the SELECT list");
+      const auto written = complete(tsql, "DECLARE @doc xml; SET @doc.mo|;");
+      expect(written, "modify", CompletionKind::Function);
+      check(find(written, "modify", CompletionKind::Function)->insertText == "modify('')",
+            "XML mutator did not place an editable string argument");
+      check(!find(complete(tsql, "DECLARE @doc int; SET @doc.mo|;"), "modify", CompletionKind::Function),
+            "XML mutator suggested for an integer variable");
+      const auto quotedWrite = complete(tsql, "DECLARE @doc xml; SET @doc.[mo|]();");
+      expect(quotedWrite, "modify", CompletionKind::Function);
+      check(find(quotedWrite, "modify", CompletionKind::Function)->insertText == "[modify]",
+            "XML mutator did not reuse its quoted name and existing parentheses");
+      expect(complete(tsql, "CREATE TABLE #docs (body xml); UPDATE #docs SET body.mo|;"),
+             "modify", CompletionKind::Function);
+      check(!find(complete(tsql, "CREATE TABLE #docs (body int); UPDATE #docs SET body.mo|;"),
+                  "modify", CompletionKind::Function), "XML mutator suggested for an integer column");
+      expect(complete(tsql, "CREATE PROCEDURE dbo.edit_doc @doc xml AS BEGIN SET @doc.mo|; END;"),
+             "modify", CompletionKind::Function);
+    }
+    {
+      constexpr auto maria = Dialect::MariaDB;
+      MemoryCatalog catalog;
+      catalog.objects.push_back({CatalogObjectKind::Sequence, "app", "", "invoice_seq"});
+      catalog.tables.push_back({"app", "", "anchor_items",
+        {{"amount", ValueType::Decimal}, {"title", ValueType::String}}, true, true});
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r ROW TY|; END;"),
+             "TYPE OF", CompletionKind::Keyword);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r RO|; END;"),
+             "ROW TYPE OF", CompletionKind::Keyword);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r RO|; END;"),
+             "ROW", CompletionKind::Snippet);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r ROW (Price DECIMAL(9,3), Caption VARCHAR(20)); SELECT r.ca|; END;"),
+             "Caption", CompletionKind::Column);
+      expect(complete(maria, "CREATE PROCEDURE p(p ROW (Price DECIMAL(9,3))) BEGIN SELECT p.pr|; END;"),
+             "Price", CompletionKind::Column);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE r ROW TYPE OF anc|; END;", &catalog, ""),
+             "anchor_items", CompletionKind::Table);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE v TYPE OF anchor_items.am|; END;", &catalog, ""),
+             "amount", CompletionKind::Column);
+      expect(complete(maria, "CREATE PROCEDURE p(seed INT) BEGIN DECLARE v TYPE OF se|; END;"),
+             "seed", CompletionKind::Variable);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE rec ROW TYPE OF anchor_items; SELECT REC.ti|; END;", &catalog, ""),
+             "title", CompletionKind::Column);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE rec ROW TYPE OF anchor_items; SET rec.am| = 1; END;", &catalog, ""),
+             "amount", CompletionKind::Column);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE cur CURSOR FOR SELECT 7 AS label; BEGIN DECLARE r ROW TYPE OF cu|; END; END;"),
+             "cur", CompletionKind::Cursor);
+      expect(complete(maria, "CREATE PROCEDURE p() BEGIN DECLARE cur CURSOR FOR SELECT 7 AS label; BEGIN DECLARE r ROW TYPE OF cur; SELECT r.la|; END; END;"),
+             "label", CompletionKind::Column);
+      expect(complete(maria, "SELECT PREV|", &catalog), "PREVIOUS VALUE FOR", CompletionKind::Keyword);
+      expect(complete(maria, "SELECT NEXT VA|", &catalog), "VALUE FOR", CompletionKind::Keyword);
+      expect(complete(maria, "SELECT NEXT VALUE F|", &catalog), "FOR", CompletionKind::Keyword);
+      expect(complete(maria, "SELECT NEXT VALUE FOR inv|;", &catalog, ""), "invoice_seq", CompletionKind::Sequence);
+      expect(complete(maria, "SELECT LASTVAL(inv|);", &catalog, ""), "invoice_seq", CompletionKind::Sequence);
+      expect(complete(maria, "SELECT SETVAL(inv|, 12);", &catalog, ""), "invoice_seq", CompletionKind::Sequence);
+      expect(complete(maria, "SHOW CREATE SEQUENCE inv|;", &catalog, ""), "invoice_seq", CompletionKind::Sequence);
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string declared = "CREATE TYPE public.address AS (code integer, \"Zip Code\" integer); ";
+      expect(complete(pg, "ALTER TY|"), "TYPE", CompletionKind::Keyword);
+      expect(complete(pg, declared + "ALTER TYPE addr|"), "address", CompletionKind::Type);
+      expect(complete(pg, declared + "ALTER TYPE address REN|"), "RENAME ATTRIBUTE", CompletionKind::Keyword);
+      expect(complete(pg, declared + "ALTER TYPE address DROP ATTRIBUTE co|"), "code", CompletionKind::Column);
+      auto quoted = complete(pg, declared + "ALTER TYPE address RENAME ATTRIBUTE \"Zi|\"");
+      expect(quoted, "Zip Code", CompletionKind::Column);
+      const auto changed = complete(pg, declared + "ALTER TYPE address DROP ATTRIBUTE code; "
+                                                   "SELECT (ROW(9)::address).|");
+      expect(changed, "Zip Code", CompletionKind::Column);
+      check(!find(changed, "code", CompletionKind::Column), "deleted composite field remains suggested");
+      const auto nested = declared + "CREATE TYPE public.parcel AS (destination address, previous address[]); ";
+      expect(complete(pg, nested + "SELECT (NULL::parcel).destination.\"Zi|\""),
+             "Zip Code", CompletionKind::Column);
+      expect(complete(pg, nested + "SELECT (NULL::parcel).previous[1].|"),
+             "Zip Code", CompletionKind::Column);
+      expect(complete(pg, declared + "SELECT (ARRAY[ROW(8,9)::address])[1].|"),
+             "Zip Code", CompletionKind::Column);
+      check(!find(complete(pg, declared + "SELECT (ARRAY[ROW(8,9)::address])[1:1].|"),
+                  "Zip Code", CompletionKind::Column), "composite field suggested for an array slice");
+      const auto function = nested + "CREATE FUNCTION deliver(p parcel) RETURNS bigint LANGUAGE plpgsql AS $$ "
+                                     "DECLARE loc parcel := p; BEGIN ";
+      expect(complete(pg, function + "RETURN p.des|; END $$"), "destination", CompletionKind::Column);
+      expect(complete(pg, function + "RETURN (p.destination).|; END $$"), "Zip Code", CompletionKind::Column);
+      expect(complete(pg, function + "loc.destination.\"Zi|\" := 7; RETURN 7; END $$"),
+             "Zip Code", CompletionKind::Column);
+      expect(complete(pg, function + "RETURN p.previous[1].|; END $$"), "Zip Code", CompletionKind::Column);
+    }
+    {
+      CompletionOptions options;
+      options.language.extension = SqlExtension::CockroachDb;
+      constexpr auto pg = Dialect::PostgreSQL;
+      const auto catalog = fixture();
+      const auto complete = [&](std::string sql) {
+        lastCompletionInput = sql;
+        auto at = sql.find('|');
+        check(at != std::string::npos, "missing CockroachDB completion cursor");
+        sql.erase(at, 1);
+        return completeSql(pg, sql, at, &catalog, {"app", "public", pg}, options);
+      };
+      expect(complete("ups|"), "UPSERT INTO", CompletionKind::Keyword);
+      expect(complete("UPSERT |"), "INTO", CompletionKind::Keyword);
+      expect(complete("UPSERT INTO ord|"), "orders", CompletionKind::Table);
+      expect(complete("UPSERT INTO orders(id,am|) VALUES(1,2)"), "amount", CompletionKind::Column);
+      expect(complete("UPSERT INTO orders(id,amount) VALUES(1,2) RETURNING NO|"), "NOTHING", CompletionKind::Keyword);
+      expect(complete("UPSERT INTO orders(id,amount) VALUES(1,2) RETURNING am|"), "amount", CompletionKind::Column);
+      expect(complete("SELECT * FROM orders AS OF SYSTEM TIME fol|"), "follower_read_timestamp", CompletionKind::Function);
+      expect(complete("BEGIN AS|"), "AS OF SYSTEM TIME", CompletionKind::Keyword);
+      expect(complete("SET TRANSACTION AS OF SYS|"), "SYSTEM TIME", CompletionKind::Keyword);
+      expect(complete("BEGIN PRIORITY H|"), "HIGH", CompletionKind::Keyword);
+      expect(complete("SELECT unique_|"), "UNIQUE_ROWID", CompletionKind::Function);
+      expect(complete("SELECT pg_catalog.cluster_logical_|"), "CLUSTER_LOGICAL_TIMESTAMP", CompletionKind::Function);
+      expect(complete("SELECT hlc_to_|"), "HLC_TO_TIMESTAMP", CompletionKind::Function);
+      expect(complete("EXPLAIN (OP|"), "OPT", CompletionKind::Keyword);
+      options.language.nativeProductVersion = parseEngineVersion("25.2.3");
+      check(!find(complete("EXPLAIN (FIN|"), "FINGERPRINT", CompletionKind::Keyword),
+            "EXPLAIN FINGERPRINT suggested before its product release");
+      options.language.nativeProductVersion = parseEngineVersion("26.1.0");
+      expect(complete("EXPLAIN (FIN|"), "FINGERPRINT", CompletionKind::Keyword);
+      expect(complete("EXPLAIN (OPT, EN|"), "ENV", CompletionKind::Keyword);
+      check(!find(complete("EXPLAIN ANALYZE (OP|"), "OPT", CompletionKind::Keyword),
+            "optimizer EXPLAIN mode suggested with ANALYZE");
+      expect(complete("SELECT id FROM orders FOR KEY SHARE SK|"), "SKIP LOCKED", CompletionKind::Keyword);
+      expect(complete("SELECT o.id FROM orders o FOR UPDATE OF o|"), "o", CompletionKind::Alias);
+      expect(complete("BEGIN AS OF SYSTEM TIME fol|"), "follower_read_timestamp", CompletionKind::Function);
+      const auto exactTime = complete("BEGIN AS OF SYSTEM TIME with_|");
+      check(!find(exactTime, "with_min_timestamp", CompletionKind::Function) &&
+            !find(exactTime, "WITH_MIN_TIMESTAMP", CompletionKind::Function),
+            "bounded timestamp suggested inside a CockroachDB transaction");
+      check(!find(complete("BEGIN AS OF SYSTEM TIME 100; SELECT am| FROM orders"), "amount", CompletionKind::Column),
+            "historical transaction used today's physical column metadata");
+      expect(complete("BEGIN AS OF SYSTEM TIME 100; COMMIT; SELECT am| FROM orders"), "amount", CompletionKind::Column);
+      check(!find(complete("SELECT am| FROM orders AS OF SYSTEM TIME '2026-04-15'"),
+                  "amount", CompletionKind::Column), "historical read used today's physical column metadata");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      CompletionOptions options;
+      options.language.extension = SqlExtension::YugabyteDb;
+      const auto explain = [&](std::string sql) {
+        lastCompletionInput = sql;
+        const auto at = sql.find('|');
+        sql.erase(at, 1);
+        return completeSql(pg, sql, at, nullptr, {}, options);
+      };
+      expect(explain("EXPLAIN (ANALYZE, DI|) SELECT 1"), "DIST", CompletionKind::Keyword);
+      expect(explain("EXPLAIN (ANALYZE, DIST, DE|) SELECT 1"), "DEBUG", CompletionKind::Keyword);
+      check(!find(explain("EXPLAIN (ME|) SELECT 1"), "MEMORY", CompletionKind::Keyword),
+            "PostgreSQL-only EXPLAIN option suggested for YugabyteDB");
+      options.language.nativeProductVersion = parseEngineVersion("2025.2.2.0");
+      check(!find(explain("EXPLAIN (PLAN|) SELECT 1"), "PLANID", CompletionKind::Keyword),
+            "YugabyteDB PLANID suggested before its product release");
+      options.language.nativeProductVersion = parseEngineVersion("2025.2.3.0");
+      expect(explain("EXPLAIN (PLAN|) SELECT 1"), "PLANID", CompletionKind::Keyword);
+      expect(explain("SELECT id FROM items FOR KEY SHARE SK|"), "SKIP LOCKED", CompletionKind::Keyword);
+      expect(explain("SELECT i.id FROM items AS i FOR UPDATE OF i|"), "i", CompletionKind::Alias);
+      check(!find(explain("SELECT id FROM items FOR UPDATE W|"), "WAIT", CompletionKind::Keyword),
+            "YugabyteDB inherited an unsupported numeric row-lock wait");
+      expect(explain("SELECT * FROM yb_serv|"), "YB_SERVERS", CompletionKind::Function);
+      expect(explain("SELECT * FROM pg_catalog.yb_table_p|"), "YB_TABLE_PROPERTIES", CompletionKind::Function);
+      expect(explain("SELECT s.po| FROM yb_servers() AS s"), "port", CompletionKind::Column);
+      expect(explain("SELECT s.uni| FROM yb_servers() AS s"), "universe_uuid", CompletionKind::Column);
+      expect(explain("SELECT * FROM yb_table_properties(table_o|)"), "table_oid", CompletionKind::RoutineParameter);
+      expect(explain("SELECT yb_is_database_colocated(check_l|)"), "check_legacy", CompletionKind::RoutineParameter);
+      expect(explain("SELECT (yb_table_properties('items'::regclass)).num_t|"), "num_tablets", CompletionKind::Column);
+      expect(explain("SELECT (ROW(42, 'name')).f|"), "f2", CompletionKind::Column);
+      expect(explain("SELECT (t).x| FROM (SELECT 5 AS x) AS t"), "x", CompletionKind::Column);
+      expect(explain("SELECT (yb_table_properties('items'::regclass)).* ORDER BY num_t|"),
+             "num_tablets", CompletionKind::Alias);
+      expect(explain("CREATE TY|"), "TYPE", CompletionKind::Keyword);
+      expect(explain("CREATE TYPE account_status AS EN|"), "ENUM", CompletionKind::Keyword);
+      expect(explain("CREATE TYPE account_address AS (city text); DROP TYPE account_a|"),
+             "account_address", CompletionKind::Type);
+      expect(explain("CREATE TYPE account_address AS (city text); "
+                     "SELECT (ROW('Shanghai')::account_address).ci|"), "city", CompletionKind::Column);
+      options.language.nativeProductVersion = parseEngineVersion("2.20.0.0");
+      check(!find(explain("SELECT s.uni| FROM yb_servers() AS s"), "universe_uuid", CompletionKind::Column),
+            "YugabyteDB system-function completion used the wrong native release");
+    }
+    {
+      CompletionOptions options;
+      options.language.extension = SqlExtension::OpenGauss;
+      const std::string query = "CREATE DATABASE workspace dbco";
+      const auto completion = completeSql(Dialect::PostgreSQL, query, query.size(), nullptr, {}, options);
+      check(find(completion, "DBCOMPATIBILITY", CompletionKind::Keyword), "openGauss database mode keyword missing");
+      const std::string prefix = "CREATE DATABASE workspace DBCOMPATIBILITY = ";
+      const auto modes = completeSql(Dialect::PostgreSQL, prefix, prefix.size(), nullptr, {}, options);
+      check(find(modes, "'PG'", CompletionKind::Keyword) && find(modes, "'B'", CompletionKind::Keyword),
+            "openGauss compatibility mode values missing");
+      const auto postgres = completeSql(Dialect::PostgreSQL, query, query.size());
+      check(!find(postgres, "DBCOMPATIBILITY", CompletionKind::Keyword), "PostgreSQL inherited an openGauss database option");
+      constexpr auto pg = Dialect::PostgreSQL;
+      const auto catalog = fixture();
+      options.language.openGaussVersion = parseEngineVersion("5.0.3");
+      options.language.openGaussMode = OpenGaussMode::PostgreSql;
+      const std::string insert = "INSERT INTO orders VALUES(1, 2, 3) ON ";
+      const auto complete = [&](const std::string &suffix) {
+        lastCompletionInput = insert + suffix;
+        auto source = lastCompletionInput;
+        auto end = source.find('|');
+        if (end == std::string::npos) end = source.size();
+        else source.erase(end, 1);
+        return completeSql(pg, source, end, &catalog, {"app", "public", pg}, options);
+      };
+      expect(complete("DUPLICATE K"), "KEY UPDATE", CompletionKind::Keyword);
+      expect(complete("DUPLICATE KEY UPDATE "), "NOTHING", CompletionKind::Keyword);
+      expect(complete("DUPLICATE KEY UPDATE am"), "amount", CompletionKind::Column);
+      expect(complete("DUPLICATE KEY UPDATE amount = excluded.am"), "amount", CompletionKind::Column);
+      expect(complete("DUPLICATE KEY UPDATE amount = VAL"), "VALUES", CompletionKind::Snippet);
+      expect(complete("DUPLICATE KEY UPDATE amount = VALUES(am|)"), "amount", CompletionKind::Column);
+      check(!find(complete("CONFLICT (id) DO "), "NOTHING", CompletionKind::Keyword),
+            "openGauss 5 suggested ON CONFLICT DO NOTHING");
+      options.language.openGaussVersion = parseEngineVersion("7.0");
+      expect(complete("CONFLICT (id) DO "), "UPDATE SET", CompletionKind::Keyword);
+      const auto json = [&](const std::string &sql) {
+        return completeSql(pg, sql, sql.size(), nullptr, {}, options);
+      };
+      expect(json("SELECT CURRENT_TIMESTAMP AT T"), "TIME ZONE", CompletionKind::Keyword);
+      check(!find(json("SELECT CURRENT_TIMESTAMP AT LO"), "LOCAL", CompletionKind::Keyword),
+            "openGauss completion offered unavailable AT LOCAL");
+      check(find(json("SELECT '{}'::jsonb #> "), "ARRAY of keys", CompletionKind::Snippet),
+            "openGauss JSON extraction lost the path array completion");
+      check(!find(json("SELECT '{}'::jsonb #- "), "ARRAY of keys", CompletionKind::Snippet),
+            "openGauss suggested a PostgreSQL-only JSONB mutation");
+    }
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      const std::string signature = "CREATE FUNCTION tally(p_count NUMBER) RETURN VARCHAR2 ";
+      expect(complete(oracle, signature + "sql_m|"), "SQL_MACRO", CompletionKind::Keyword);
+      expect(complete(oracle, signature + "SQL_MACRO(sca|"), "SCALAR", CompletionKind::Keyword);
+      expect(complete(oracle, signature + "SQL_MACRO(TYPE => tab|"), "TABLE", CompletionKind::Keyword);
+      expect(complete(oracle, signature + "SQL_MACRO(SCALAR) AS BEGIN RETURN p_co|"), "P_COUNT",
+             CompletionKind::Variable);
+      CompletionOptions legacy;
+      legacy.language.oracleMajor = 19;
+      legacy.language.oracleReleaseUpdate = 6;
+      const auto partial = signature + "sql_m";
+      check(!find(completeSql(oracle, partial, partial.size(), nullptr, {}, legacy), "SQL_MACRO",
+                  CompletionKind::Keyword), "Oracle 19.6 suggested SQL_MACRO");
+      const auto rows = "CREATE FUNCTION reports_for(p NUMBER) RETURN VARCHAR2 SQL_MACRO AS "
+          "BEGIN RETURN 'SELECT 1 AS id FROM dual'; END;\n/\n";
+      expect(complete(oracle, std::string(rows) + "SELECT * FROM repor|"),
+             "REPORTS_FOR", CompletionKind::Function);
+      check(!find(complete(oracle, std::string(rows) + "SELECT repor| FROM dual"),
+                  "REPORTS_FOR", CompletionKind::Function), "Oracle table macro was offered as a scalar expression");
+      expect(complete(oracle, "SELECT * FROM (SELECT 1 AS region FROM dual) d, reports_for(d.re|) r"),
+             "REGION", CompletionKind::Column);
+      MemoryCatalog descriptors;
+      descriptors.tables.push_back({"app", "APP", "SALES", {{"NET_TOTAL", ValueType::Integer}}});
+      descriptors.routines.push_back({"app", "APP", "PROJECT_INPUT", 2, 2, false, false});
+      auto &project = descriptors.routines.back();
+      project.oracleSqlMacro = OracleSqlMacroKind::Table;
+      const auto formals = std::make_shared<std::vector<RoutineFormalParameter>>();
+      formals->push_back({"INPUT_ROWS"});
+      formals->push_back({"ATTRS"});
+      formals->at(0).oracleMacroOperand = OracleMacroOperandKind::Relation;
+      formals->at(1).oracleMacroOperand = OracleMacroOperandKind::ColumnNames;
+      project.parameters = formals;
+      expect(complete(oracle, "SELECT * FROM project_input(sa|,COLUMNS(net_total))", &descriptors, "APP"),
+             "SALES", CompletionKind::Table);
+      expect(complete(oracle, "SELECT * FROM project_input(sa|", &descriptors, "APP"),
+             "SALES", CompletionKind::Table);
+      expect(complete(oracle, "SELECT * FROM project_input(SALES,col|)", &descriptors, "APP"),
+             "COLUMNS", CompletionKind::Snippet);
+      expect(complete(oracle, "SELECT * FROM project_input(SALES,COLUMNS(net|))", &descriptors, "APP"),
+             "NET_TOTAL", CompletionKind::Column);
+      expect(complete(oracle, "SELECT * FROM project_input(SALES,COLUMNS(net|", &descriptors, "APP"),
+             "NET_TOTAL", CompletionKind::Column);
+      expect(complete(oracle, "WITH dataset AS (SELECT 42 AS sample_score FROM dual) "
+             "SELECT * FROM project_input(attrs=>COLUMNS(sample_|),input_rows=>dataset)", &descriptors, "APP"),
+             "SAMPLE_SCORE", CompletionKind::Column);
+      expect(complete(oracle, "CREATE PACKAGE reporting AS FUNCTION f RETURN VARCHAR2 sql_m|; END;"),
+             "SQL_MACRO", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE PACKAGE reporting AS FUNCTION f RETURN VARCHAR2 SQL_MACRO(sca|); END;"),
+             "SCALAR", CompletionKind::Keyword);
+      const std::string package = "CREATE PACKAGE reporting AS FUNCTION list_rows(p NUMBER) "
+          "RETURN VARCHAR2 SQL_MACRO(TABLE); END;\n/\n";
+      expect(complete(oracle, package + "SELECT * FROM reporting.list_r|", &descriptors, "APP"),
+             "LIST_ROWS", CompletionKind::Function);
+    }
+    {
+      constexpr auto mysql = Dialect::MySQL;
+      expect(complete(mysql, "INSERT DEL|"), "DELAYED", CompletionKind::Keyword);
+      expect(complete(mysql, "REPLACE DEL|"), "DELAYED", CompletionKind::Keyword);
+      expect(complete(mysql, "SET ses|"), "SESSION", CompletionKind::Keyword);
+      expect(complete(mysql, "SET SESSION sql_m|"), "sql_mode", CompletionKind::Variable);
+      expect(complete(mysql, "SET @customer.id = 1; SELECT @|"), "@customer.id", CompletionKind::Variable);
+      expect(complete(mysql, "SET @'search-key' = 1; SELECT @search|"), "@`search-key`", CompletionKind::Variable);
+      const auto absent = complete(mysql, "SELECT @search|; SET @'search-key' = 1;");
+      check(!find(absent, "@`search-key`", CompletionKind::Variable), "MySQL session variable leaked backwards in the script");
+      expect(complete(mysql, "CREATE US|"), "USER", CompletionKind::Keyword);
+      expect(complete(mysql, "CREATE RO|"), "ROLE", CompletionKind::Keyword);
+      expect(complete(mysql, "CREATE USER reader IDENTIFIED W|"), "WITH", CompletionKind::Keyword);
+      expect(complete(mysql, "CREATE USER reader IDENTIFIED WITH cach|"), "caching_sha2_password", CompletionKind::Keyword);
+      expect(complete(mysql, "CREATE USER reader IDENTIFIED BY RA|"), "RANDOM PASSWORD", CompletionKind::Keyword);
+      expect(complete(mysql, "ALTER USER reader REQU|"), "REQUIRE", CompletionKind::Keyword);
+      expect(complete(mysql, "ALTER USER reader REQUIRE X5|"), "X509", CompletionKind::Keyword);
+      expect(complete(mysql, "ALTER USER reader WITH MAX_U|"), "MAX_USER_CONNECTIONS", CompletionKind::Keyword);
+      expect(complete(mysql, "ALTER USER reader PASSWORD HIS|"), "HISTORY", CompletionKind::Keyword);
+      CompletionOptions older;
+      older.language.mySqlVersion = MySqlVersion{8, 0, 17};
+      const std::string incomplete = "CREATE USER reader IDENTIFIED BY RA";
+      check(!find(completeSql(mysql, incomplete, incomplete.size(), nullptr, {}, older), "RANDOM PASSWORD", CompletionKind::Keyword),
+            "MySQL 8.0.17 offered newer random-password syntax");
+      const std::string accounts = "CREATE USER writer@localhost; CREATE ROLE scheduler; ";
+      const auto target = complete(mysql, accounts + "ALTER USER wri|");
+      const auto *writer = find(target, "writer@localhost", CompletionKind::Keyword);
+      check(writer && writer->insertText == "`writer`@`localhost`", "missing or incorrectly quoted MySQL account suggestion");
+      expect(complete(mysql, accounts + "ALTER USER writer@localhost DEFAULT ROLE sch|"),
+             "scheduler@%", CompletionKind::Keyword);
+      expect(complete(mysql, accounts + "SET PASSWORD FOR wri|"), "writer@localhost", CompletionKind::Keyword);
+      const auto dropped = complete(mysql, accounts + "DROP USER writer@localhost; ALTER USER wri|");
+      check(!find(dropped, "writer@localhost", CompletionKind::Keyword), "dropped account remained in completion");
+      expect(complete(mysql, "RESET BIN|"), "BINARY LOGS AND GTIDS", CompletionKind::Keyword);
+      expect(complete(mysql, "START REP|"), "REPLICA", CompletionKind::Keyword);
+      expect(complete(mysql, "START REPLICA IO_THREAD, SQ|"), "SQL_THREAD", CompletionKind::Keyword);
+      expect(complete(mysql, "START REPLICA UNTIL SOURCE_LOG_FILE='fixture.000001', SOURCE_LOG_P|"),
+             "SOURCE_LOG_POS", CompletionKind::Keyword);
+      expect(complete(mysql, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='localhost', SOURCE_SSL_CA|"),
+             "SOURCE_SSL_CA", CompletionKind::Keyword);
+      expect(complete(mysql, "RESET REPLICA ALL FOR CH|"), "CHANNEL", CompletionKind::Keyword);
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string callback = "CREATE FUNCTION monitor_event() RETURNS event_trigger "
+          "LANGUAGE plpgsql AS $$ BEGIN RETURN; END; $$; ";
+      expect(complete(pg, "CREATE EVENT TR|"), "TRIGGER", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE EVENT TRIGGER inspect_ddl ON ddl_command_e|"),
+             "ddl_command_end", CompletionKind::Keyword);
+      expect(complete(pg, callback + "CREATE EVENT TRIGGER inspect_ddl ON ddl_command_end EXECUTE FUNCTION monitor_|();"),
+             "monitor_event", CompletionKind::Function);
+      const auto created = callback + "CREATE EVENT TRIGGER inspect_ddl ON ddl_command_end EXECUTE FUNCTION monitor_event(); ";
+      expect(complete(pg, created + "ALTER EVENT TRIGGER inspect_|"), "inspect_ddl", CompletionKind::Trigger);
+      expect(complete(pg, "CREATE FUNCTION monitor_event() RETURNS event_trigger LANGUAGE plpgsql "
+                          "AS $$ BEGIN IF tg_t| = 'CREATE TABLE' THEN RETURN; END IF; END; $$;"),
+             "tg_tag", CompletionKind::Variable);
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      expect(complete(pg, "CREATE FOREIGN D|"), "DATA WRAPPER", CompletionKind::Keyword);
+      const std::string setup = "CREATE FOREIGN DATA WRAPPER remote_wrapper; "
+          "CREATE SERVER lookup_srv FOREIGN DATA WRAPPER remote_wrapper; "
+          "CREATE FOREIGN TABLE external_orders (item_id bigint) SERVER lookup_srv; ";
+      expect(complete(pg, setup + "CREATE SERVER other FOREIGN DATA WRAPPER remote_wr|;"),
+             "remote_wrapper", CompletionKind::Keyword);
+      expect(complete(pg, setup + "IMPORT FOREIGN SCHEMA upstream FROM SERVER lookup_| INTO public;"),
+             "lookup_srv", CompletionKind::Keyword);
+      expect(complete(pg, setup + "CREATE FOREIGN TABLE other(id int) SERVER lookup_|;"),
+             "lookup_srv", CompletionKind::Keyword);
+      expect(complete(pg, setup + "SELECT i| FROM external_orders;"), "item_id", CompletionKind::Column);
+      check(!find(complete(pg, setup + "DROP SERVER lookup_srv CASCADE; ALTER SERVER lookup_|"),
+                  "lookup_srv", CompletionKind::Keyword), "dropped foreign server was offered for completion");
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      expect(complete(pg, "SELECT RANDOM(mi|)"), "min", CompletionKind::RoutineParameter);
+      expect(complete(pg, "SELECT RANDOM(10, ma|)"), "max", CompletionKind::RoutineParameter);
+      expect(complete(pg, "SELECT RANDOM_NORMAL(std|)"), "stddev", CompletionKind::RoutineParameter);
+      CompletionOptions pg16;
+      pg16.language.postgresMajor = 16;
+      const std::string input = "SELECT RANDOM(mi";
+      const auto old = completeSql(pg, input, input.size(), nullptr, {}, pg16);
+      check(!find(old, "min", CompletionKind::RoutineParameter), "PostgreSQL 16 offered bounded RANDOM parameters");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       std::string prelude = "CREATE TEMP TABLE local_sample (sample_value integer);\n";
       for (int i = 0; i < 512; ++i)
@@ -79,6 +497,19 @@ int main() {
       check(std::any_of(stopped.diagnostics.begin(), stopped.diagnostics.end(), [](const auto &diagnostic) {
         return diagnostic.code == DiagnosticCode::Stopped;
       }), "calls or SELECT INTO bypassed the prelude budget");
+    }
+    {
+      constexpr auto ora = Dialect::Oracle;
+      auto catalog = fixture();
+      catalog.objects.push_back({CatalogObjectKind::Sequence, "app", "APP", "ENTRY_SEQ", {}, {}});
+      catalog.objects.push_back({CatalogObjectKind::Sequence, "app", "ARCHIVE", "HISTORY_SEQ", {}, {}});
+      expect(complete(ora, "SELECT ENTRY_| FROM dual", &catalog, "APP"), "ENTRY_SEQ", CompletionKind::Sequence);
+      expect(complete(ora, "SELECT ENTRY_SEQ.N| FROM dual", &catalog, "APP"), "NEXTVAL", CompletionKind::Sequence);
+      expect(complete(ora, "SELECT ARCHIVE.HISTORY_SEQ.C| FROM dual", &catalog, "APP"), "CURRVAL", CompletionKind::Sequence);
+      expect(complete(ora, "CREATE SEQUENCE LOCAL_SEQ; SELECT LOCAL_SEQ.N| FROM dual", nullptr, "APP"),
+             "NEXTVAL", CompletionKind::Sequence);
+      const auto invalid = complete(ora, "SELECT dummy FROM dual WHERE ENTRY_SEQ.N| > 1", &catalog, "APP");
+      check(!find(invalid, "NEXTVAL", CompletionKind::Sequence), "NEXTVAL was offered inside a WHERE predicate");
     }
     {
       constexpr auto ora = Dialect::Oracle;
@@ -958,11 +1389,18 @@ int main() {
       expect(at(pg, "GRANT EXECUTE ON ALL ROUTINES IN SCHEMA pub| TO auditor;"), "public", CompletionKind::Schema);
       check(!find(at(pg, "GRANT SELECT ON users TO ord|;"), "orders", CompletionKind::Table),
             "table suggestions must not bleed into the grantee position");
+      expect(at(my, "GRANT SEL|"), "SELECT", CompletionKind::Keyword);
+      expect(at(my, "GRANT SET_ANY_DEFI| ON *.* TO auditor;"), "SET_ANY_DEFINER", CompletionKind::Keyword);
       expect(at(my, "GRANT SELECT (user_|) ON app.orders TO auditor;"), "user_id", CompletionKind::Column);
       expect(at(my, "GRANT EXECUTE ON PROCEDURE app.process_| TO auditor;"),
              "process_order", CompletionKind::Procedure);
       expect(at(Dialect::MariaDB, "REVOKE UPDATE (am|) ON app.orders FROM auditor;"),
              "amount", CompletionKind::Column);
+      expect(at(ms, "GRANT VIEW DEF|"), "DEFINITION", CompletionKind::Keyword);
+      expect(at(ms, "GRANT SELECT ON OBJECT::[public].orders TO PUB|"), "PUBLIC", CompletionKind::Keyword);
+      expect(at(ms, "REVOKE GRANT OPT|"), "OPTION", CompletionKind::Keyword);
+      expect(at(ms, "REVOKE SELECT ON OBJECT::[public].orders TO auditor CA|"), "CASCADE", CompletionKind::Keyword);
+      expect(at(ms, "GRANT UNMASK (am|) ON OBJECT::public.orders TO auditor;"), "amount", CompletionKind::Column);
       expect(at(ms, "GRANT SELECT (user_|) ON OBJECT::public.orders TO auditor;"),
              "user_id", CompletionKind::Column);
       expect(at(ms, "DENY UPDATE ON OBJECT::public.orders (user_|) TO auditor;"),
@@ -1248,6 +1686,125 @@ int main() {
     {
       auto catalog = fixture();
       constexpr auto pg = Dialect::PostgreSQL;
+      const std::string role = "CREATE ROLE \"Case Worker\"; ";
+      catalog.objects.push_back({CatalogObjectKind::Schema, "app", {}, "public", {}, {}});
+      catalog.objects.push_back({CatalogObjectKind::Role, {}, {}, "service_reader", {}, {}});
+      const auto listed = complete(pg, role + "ALTER ROLE Ca| LOGIN;");
+      expect(listed, "Case Worker", CompletionKind::Keyword);
+      check(find(listed, "Case Worker", CompletionKind::Keyword)->insertText == "\"Case Worker\"",
+            "PostgreSQL role suggestion lost its quoted spelling");
+      expect(complete(pg, role + "CREATE ROLE member IN ROLE Ca|;"), "Case Worker", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE ROLE app LOG|;"), "LOGIN", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER ROLE ALL SET search_p|;"), "search_path", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER ROLE ALL SET search_path TO pu|;", &catalog), "public", CompletionKind::Schema);
+      expect(complete(pg, "DROP ROLE IF EXISTS service_r|;", &catalog), "service_reader", CompletionKind::Keyword);
+      const auto gone = complete(pg, role + "DROP ROLE \"Case Worker\"; ALTER ROLE Ca| LOGIN;");
+      check(!find(gone, "Case Worker", CompletionKind::Keyword), "a dropped role leaked into completion");
+      catalog.objects.push_back({CatalogObjectKind::Database, {}, {}, "warehouse", {}, {}});
+      expect(complete(pg, "ALTER DATABASE ware| RENAME TO analytics;", &catalog), "warehouse", CompletionKind::Database);
+      expect(complete(pg, "CREATE DATABASE analytics TEMPLATE ware|;", &catalog), "warehouse", CompletionKind::Database);
+      expect(complete(pg, "CREATE DATABASE analytics WITH LOCALE_P|"), "LOCALE_PROVIDER", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER DATABASE analytics SET search_p|;", &catalog), "search_path", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER DATABASE analytics SET search_path TO pu|;", &catalog), "public", CompletionKind::Schema);
+      expect(complete(pg, "ALTER SCHEMA public OWNER TO service_r|;", &catalog), "service_reader", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE SCHEMA reporting; ALTER SCHEMA reporting RENAME TO reports; DROP SCHEMA rep|;"),
+             "reports", CompletionKind::Schema);
+      const auto hidden = complete(pg, "CREATE SCHEMA reporting; ALTER SCHEMA reporting RENAME TO reports; DROP SCHEMA rep|;");
+      check(!find(hidden, "reporting", CompletionKind::Schema), "an old PostgreSQL schema leaked into completion after a rename");
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      expect(complete(pg, "CREATE TABLE events (id INT, during daterange, PRIMARY KEY (id, during WIT|));"),
+             "WITHOUT OVERLAPS", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE TABLE events (id INT, during daterange, PRIMARY KEY (id, during WITHOUT OVE|));"),
+             "OVERLAPS", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE TABLE holds (id INT, during daterange, FOREIGN KEY (id, PER|) REFERENCES events);"),
+             "PERIOD", CompletionKind::Keyword);
+      const auto local = complete(pg, "CREATE TABLE holds (id INT, due_count INT, during daterange, "
+                                      "FOREIGN KEY (id, PERIOD du|) REFERENCES events);");
+      expect(local, "during", CompletionKind::Column);
+      check(!find(local, "due_count", CompletionKind::Column), "scalar column suggested for a PostgreSQL PERIOD");
+      const std::string parent = "CREATE TABLE events (id INT, during daterange, debug_code INT, "
+                                 "PRIMARY KEY (id, during WITHOUT OVERLAPS)); ";
+      expect(complete(pg, parent + "CREATE TABLE holds (id INT, during daterange, FOREIGN KEY (id, PERIOD during) "
+                                   "REFERENCES events (id, PERIOD du|));"), "during", CompletionKind::Column);
+      expect(complete(pg, parent + "ALTER TABLE events ADD FOREIGN KEY (id, PERIOD du|) REFERENCES events;"),
+             "during", CompletionKind::Column);
+    }
+
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "APP", "ORDERS", {{"ID", ValueType::Integer}}});
+      catalog.objects.push_back({CatalogObjectKind::Synonym, "app", "APP", "REPORT_ALIAS", {}, {}});
+      catalog.objects.push_back({CatalogObjectKind::Synonym, "app", "PUBLIC", "REPORT_SHARED", {}, {}});
+      catalog.objects.push_back({CatalogObjectKind::Index, "app", "APP", "ORDER_IDX", "ORDERS", {}});
+      expect(complete(oracle, "CREATE BITMAP IND|;", &catalog, "APP"), "INDEX", CompletionKind::Keyword);
+      expect(complete(oracle, "ALTER INDEX APP.ORDER_|;", &catalog, "APP"), "ORDER_IDX", CompletionKind::Index);
+      expect(complete(oracle, "ALTER INDEX order_idx REB|;", &catalog, "APP"), "REBUILD", CompletionKind::Keyword);
+      expect(complete(oracle, "ALTER INDEX order_idx REBUILD COMPRESS ADVANCED L|;", &catalog, "APP"),
+             "LOW", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE OR REPLACE FOR|"), "FORCE VIEW", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE FORCE EDITIONING VIE|"), "VIEW", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE VIEW only_id AS SELECT id FROM orders WITH R|;", &catalog, "APP"),
+             "READ ONLY", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE MATERIALIZED VIEW report BUILD DE| AS SELECT id FROM orders;", &catalog, "APP"),
+             "DEFERRED", CompletionKind::Keyword);
+      expect(complete(oracle, "ALTER MATERIALIZED VIEW report REFRESH COMPLETE ON DE|"),
+             "DEMAND", CompletionKind::Keyword);
+      expect(complete(oracle, "DROP MATERIALIZED VIEW report PRES|"), "PRESERVE TABLE", CompletionKind::Keyword);
+      const std::string links = "CREATE DATABASE LINK private_reports.example; "
+          "CREATE PUBLIC DATABASE LINK public_reports.example; ";
+      expect(complete(oracle, "CREATE SHARED PUBLIC DATA|", &catalog, "APP"),
+             "DATABASE LINK", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE DATABASE LINK reporting CONN|", &catalog, "APP"),
+             "CONNECT TO", CompletionKind::Keyword);
+      const auto publicLinks = complete(oracle, links + "DROP PUBLIC DATABASE LINK P|", &catalog, "APP");
+      expect(publicLinks, "PUBLIC_REPORTS.EXAMPLE", CompletionKind::Keyword);
+      check(!find(publicLinks, "PRIVATE_REPORTS.EXAMPLE", CompletionKind::Keyword),
+            "private link suggested for a public database link command");
+      expect(complete(oracle, links + "SELECT * FROM orders@PRIV|;", &catalog, "APP"),
+             "PRIVATE_REPORTS.EXAMPLE", CompletionKind::Keyword);
+      const auto domainSuffix = complete(oracle, links + "SELECT * FROM orders@private_reports.ex|;", &catalog, "APP");
+      const auto *quotedLink = find(domainSuffix, "EXAMPLE", CompletionKind::Keyword);
+      check(quotedLink && quotedLink->insertText == "\"PRIVATE_REPORTS.EXAMPLE\"" &&
+                quotedLink->replacement.begin == links.size() + std::string("SELECT * FROM orders@").size(),
+            "qualified link completion did not replace the suffix with a complete quoted link name");
+      expect(complete(oracle, "SELECT o.I| FROM orders o;", &catalog, "APP"), "ID", CompletionKind::Column);
+      for (const auto *remote : {"SELECT o.I| FROM orders@private_reports o;",
+                                 "SELECT I| FROM orders@private_reports;",
+                                 "UPDATE orders@private_reports SET I| = 1;",
+                                 "INSERT INTO orders@private_reports(I|) VALUES (1);",
+                                 "SELECT I| FROM orders@private_reports WHERE ("}) {
+        const auto remoteFields = complete(oracle, remote, &catalog, "APP");
+        check(!find(remoteFields, "ID", CompletionKind::Column),
+              std::string("completion borrowed a local field for a remote table: ") + remote);
+      }
+      expect(complete(oracle, "CREATE PUBLIC SYN|;", &catalog, "APP"), "SYNONYM", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE SYNONYM reporting FOR ORD|;", &catalog, "APP"), "ORDERS", CompletionKind::Table);
+      expect(complete(oracle, "CREATE TABL|"), "TABLESPACE", CompletionKind::Keyword);
+      expect(complete(oracle, "ALTER TABLESPACE app_files RES|"), "RESIZE", CompletionKind::Keyword);
+      expect(complete(oracle, "CREATE TABLESPACE app_files DATAFILE SIZE 8M AUTOEXTEND ON NE|"),
+             "NEXT", CompletionKind::Keyword);
+      expect(complete(oracle, "ALTER SYNONYM REPORT_AL| COMPILE;", &catalog, "APP"),
+             "REPORT_ALIAS", CompletionKind::Synonym);
+      expect(complete(oracle, "ALTER PUBLIC SYNONYM report_alias COM|;", &catalog, "APP"),
+             "COMPILE", CompletionKind::Keyword);
+      const auto publicName = complete(oracle, "DROP PUBLIC SYNONYM REPORT_|;", &catalog, "APP");
+      expect(publicName, "REPORT_SHARED", CompletionKind::Synonym);
+      check(!find(publicName, "REPORT_ALIAS", CompletionKind::Synonym), "private alias suggested for a public synonym command");
+      const auto relation = complete(oracle, "SELECT * FROM REPORT_|;", &catalog, "APP");
+      expect(relation, "REPORT_SHARED", CompletionKind::Synonym);
+      expect(relation, "REPORT_ALIAS", CompletionKind::Synonym);
+      const std::string deployment = "CREATE SYNONYM alias_orders FOR orders; ";
+      expect(complete(oracle, deployment + "SELECT * FROM ALIAS_|;", &catalog, "APP"), "ALIAS_ORDERS", CompletionKind::Synonym);
+      expect(complete(oracle, deployment + "SELECT a.I| FROM alias_orders a;", &catalog, "APP"), "ID", CompletionKind::Column);
+    }
+
+    {
+      auto catalog = fixture();
+      constexpr auto pg = Dialect::PostgreSQL;
       expect(complete(pg, "SELECT u.na| COLLATE \"C\" FROM users u;", &catalog),
              "name", CompletionKind::Column);
       expect(complete(pg, "SELECT cal|(u.id) COLLATE \"C\" FROM users u;", &catalog),
@@ -1276,6 +1833,23 @@ int main() {
              "utf8mb4_bin", CompletionKind::Keyword);
       expect(complete(Dialect::SQLServer, "SELECT LOWER(N'A') COLLATE database_d|;"),
              "database_default", CompletionKind::Keyword);
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const std::string prior = "DECLARE @batch_count INT = 12; ";
+      for (const auto *use : {"SELECT @bat|;", "SET @bat| = 9;", "SET @batch_count += @bat|;",
+                              "DECLARE @other INT = @bat|;", "SELECT @bat| = 5;", "SELECT @batch_count += @bat|;"}) {
+        const auto result = complete(mssql, prior + use);
+        expect(result, "@batch_count", CompletionKind::Variable);
+        check(find(result, "@batch_count", CompletionKind::Variable)->insertText == "@batch_count",
+              "batch scalar replacement changed its spelling");
+      }
+      for (const auto &site : std::vector<std::string>{prior + "\nGO\nSELECT @bat|;",
+               prior + "EXEC(N'SELECT @bat|');", "DECLARE @batch_count INT = 12, @other INT = @bat|;"})
+        check(!find(complete(mssql, site), "@batch_count", CompletionKind::Variable),
+              "batch scalar escaped its declaration scope in " + site);
+      expect(complete(mssql, "DECLARE @@custom INT = 6; SELECT @@cus|;"), "@@custom", CompletionKind::Variable);
     }
 
     {
@@ -1722,11 +2296,156 @@ int main() {
             "live table suggested as a new recovery name");
     }
     {
+      constexpr auto mysql = Dialect::MySQL;
+      auto catalog = fixture();
+      catalog.objects.push_back({CatalogObjectKind::Database, "", "", "archive", "", ""});
+      TableDefinition archived;
+      archived.database = archived.schema = "archive";
+      archived.name = "orders";
+      archived.columns = {{"archived_amount", ValueType::Integer}};
+      catalog.tables.push_back(std::move(archived));
+      expect(complete(mysql, "EXPLAIN AN|"), "ANALYZE", CompletionKind::Keyword);
+      expect(complete(mysql, "SHOW REP|"), "REPLICA STATUS", CompletionKind::Keyword);
+      expect(complete(mysql, "SHOW REPLICA STATUS FOR CH|"), "CHANNEL", CompletionKind::Keyword);
+      expect(complete(mysql, "SHOW BINARY LOG ST|"), "STATUS", CompletionKind::Keyword);
+      expect(complete(mysql, "EXPLAIN FORMAT = J| SELECT 1"), "JSON", CompletionKind::Keyword);
+      expect(complete(mysql, "EXPLAIN ANALYZE SELECT * FROM ord|", &catalog),
+             "orders", CompletionKind::Table);
+      expect(complete(mysql, "EXPLAIN UPDATE orders SET am| = 1", &catalog),
+             "amount", CompletionKind::Column);
+      expect(complete(mysql, "EXPLAIN FORMAT=JSON IN| SELECT 1"), "INTO", CompletionKind::Keyword);
+      expect(complete(mysql, "EXPLAIN FOR SCH| SELECT 1"), "SCHEMA", CompletionKind::Keyword);
+      expect(complete(mysql, "EXPLAIN FOR SCHEMA arch| SELECT 1", &catalog), "archive", CompletionKind::Database);
+      expect(complete(mysql, "EXPLAIN FOR SCHEMA archive SELECT archived_| FROM orders", &catalog),
+             "archived_amount", CompletionKind::Column);
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       auto catalog = fixture();
+      catalog.objects.push_back({CatalogObjectKind::Schema, "app", {}, "archive", {}, {}});
+      expect(complete(pg, "GRANT SEL|"), "SELECT", CompletionKind::Keyword);
+      expect(complete(pg, "GRANT SELECT ON ord| TO reader", &catalog), "orders", CompletionKind::Table);
+      expect(complete(pg, "GRANT USAGE ON SCHEMA arch| TO reader", &catalog), "archive", CompletionKind::Schema);
+      expect(complete(pg, "GRANT UPDATE (am|) ON orders TO reader", &catalog), "amount", CompletionKind::Column);
+      expect(complete(pg, "SET LOCAL sear|"), "search_path", CompletionKind::Keyword);
+      expect(complete(pg, "SET LOCAL statem|"), "statement_timeout", CompletionKind::Keyword);
+      expect(complete(pg, "SET jit TO OF|"), "OFF", CompletionKind::Keyword);
+      expect(complete(pg, "SET TIME ZONE INTER|"), "INTERVAL", CompletionKind::Keyword);
+      expect(complete(pg, "SHOW serv|"), "server_version", CompletionKind::Keyword);
+      expect(complete(pg, "RESET A|"), "ALL", CompletionKind::Keyword);
+      expect(complete(pg, "SET search_path TO arch|", &catalog), "archive", CompletionKind::Schema);
+      expect(complete(pg, "SET search_path TO DEFA|", &catalog), "DEFAULT", CompletionKind::Keyword);
+      expect(complete(pg, "SELECT 'dog' SIMILAR T|"), "TO", CompletionKind::Keyword);
+      expect(complete(pg, "SELECT 'dog' NOT SIMILAR T|"), "TO", CompletionKind::Keyword);
       expect(complete(pg, "EXP|"), "EXPLAIN", CompletionKind::Keyword);
       expect(complete(pg, "EXPLAIN (co|) SELECT 1"), "COSTS", CompletionKind::Keyword);
       expect(complete(pg, "EXPLAIN (FORMAT js|) SELECT 1"), "JSON", CompletionKind::Keyword);
+      expect(complete(pg, "EXPLAIN (ANALYZE, I|) SELECT 1"), "IO", CompletionKind::Keyword);
+      CompletionOptions server18;
+      server18.language.postgresMajor = 18;
+      const std::string ioPrefix = "EXPLAIN (ANALYZE, I";
+      check(!find(completeSql(pg, ioPrefix, ioPrefix.size(), nullptr, {}, server18),
+                  "IO", CompletionKind::Keyword),
+            "PostgreSQL 18 offered the PostgreSQL 19 EXPLAIN IO option");
+      expect(complete(pg, "REP|"), "REPACK", CompletionKind::Keyword);
+      TableDefinition materialized;
+      materialized.database = "app";
+      materialized.schema = "public";
+      materialized.name = "order_snapshot";
+      materialized.kind = ObjectKind::MaterializedView;
+      materialized.columns = {{"id", ValueType::Integer}};
+      catalog.tables.push_back(std::move(materialized));
+      catalog.objects.push_back({CatalogObjectKind::Index, "app", "public", "order_snapshot_pk", "order_snapshot"});
+      expect(complete(pg, "REIN|"), "REINDEX", CompletionKind::Keyword);
+      expect(complete(pg, "REINDEX (TABL|) INDEX x"), "TABLESPACE", CompletionKind::Keyword);
+      expect(complete(pg, "REINDEX (VERBOSE FA|) TABLE orders"), "FALSE", CompletionKind::Keyword);
+      expect(complete(pg, "REINDEX IN|"), "INDEX", CompletionKind::Keyword);
+      expect(complete(pg, "REINDEX INDEX public.order_s|", &catalog), "order_snapshot_pk", CompletionKind::Index);
+      expect(complete(pg, "REINDEX TABLE CONCURRENTLY order_s|", &catalog),
+          "order_snapshot", CompletionKind::MaterializedView);
+      expect(complete(pg, "REINDEX SCHEMA arch|", &catalog), "archive", CompletionKind::Schema);
+      expect(complete(pg, "REINDEX DATABASE ap|", &catalog), "app", CompletionKind::Database);
+      expect(complete(pg, "DO $$ BEGIN REINDEX INDEX public.order_s|; END; $$", &catalog),
+          "order_snapshot_pk", CompletionKind::Index);
+      expect(complete(pg, "CREATE PUB|"), "PUBLICATION", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE PUBLICATION changes F|"), "FOR", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR ALL TABLES EX|"), "EXCEPT", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR TABLE ord|", &catalog), "orders", CompletionKind::Table);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR TABLE orders (user_|)", &catalog),
+          "user_id", CompletionKind::Column);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR TABLE orders WHERE (amount > 0 AND user_| > 0)", &catalog),
+          "user_id", CompletionKind::Column);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR TABLES IN SCHEMA arch|", &catalog),
+          "archive", CompletionKind::Schema);
+      expect(complete(pg, "CREATE PUBLICATION changes WITH (publish_gen|)"), "PUBLISH_GENERATED_COLUMNS", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE PUBLICATION app_changes; ALTER PUBLICATION app_|", &catalog),
+          "app_changes", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE PUBLICATION changes FOR TABLE orders WHERE (ab|(amount) > 0)", &catalog),
+          "abs", CompletionKind::Function);
+      check(!find(complete(pg, "CREATE PUBLICATION changes FOR TABLE orders WHERE (ran|)", &catalog),
+            "random", CompletionKind::Function), "publication row filters offered a volatile built-in");
+      expect(complete(pg, "CREATE SUB|"), "SUBSCRIPTION", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE SUBSCRIPTION reports CON|"), "CONNECTION", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE SUBSCRIPTION reports SERVER publisher PUB|"), "PUBLICATION", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER SUBSCRIPTION reports REFRESH SEQ|"), "SEQUENCES", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER SUBSCRIPTION reports SET (streaming = PAR|)"), "PARALLEL", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER SUBSCRIPTION reports SKIP (lsn = NO|)"), "NONE", CompletionKind::Keyword);
+      expect(complete(pg,
+          "CREATE SUBSCRIPTION reports CONNECTION 'dbname=test' PUBLICATION remote_orders WITH (connect=false); "
+          "ALTER SUBSCRIPTION rep|", &catalog), "reports", CompletionKind::Keyword);
+      expect(complete(pg,
+          "CREATE SUBSCRIPTION reports CONNECTION 'dbname=test' PUBLICATION remote_orders WITH (connect=false); "
+          "ALTER SUBSCRIPTION reports DROP PUBLICATION remote_o| WITH (refresh=false)", &catalog),
+          "remote_orders", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE EXTE|"), "EXTENSION", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE EXTENSION IF|"), "IF NOT EXISTS", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE EXTENSION hstore WITH SCHEMA arch|", &catalog), "archive", CompletionKind::Schema);
+      expect(complete(pg, "ALTER EXTENSION hstore UPD|"), "UPDATE", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER EXTENSION hstore ADD MATERIAL|"), "MATERIALIZED VIEW", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER EXTENSION hstore ADD TABLE ord|", &catalog), "orders", CompletionKind::Table);
+      expect(complete(pg, "REF|"), "REFRESH MATERIALIZED VIEW", CompletionKind::Keyword);
+      expect(complete(pg, "REFRESH MAT|"), "MATERIALIZED VIEW", CompletionKind::Keyword);
+      expect(complete(pg, "REFRESH MATERIALIZED VIEW CONC|"), "CONCURRENTLY", CompletionKind::Keyword);
+      expect(complete(pg, "REFRESH MATERIALIZED VIEW CONCURRENTLY order_s|", &catalog),
+             "order_snapshot", CompletionKind::MaterializedView);
+      expect(complete(pg, "REFRESH MATERIALIZED VIEW order_snapshot WITH NO|"), "NO DATA", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE TABLE events (event_id integer) PARTITION BY HA|"), "HASH", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE TABLE events (event_id integer) PARTITION BY HASH (event_|)"), "event_id", CompletionKind::Column);
+      expect(complete(pg, "REPACK (CONCUR|) orders"), "CONCURRENTLY", CompletionKind::Keyword);
+      expect(complete(pg, "REPACK (ANALYZE) ord|", &catalog), "orders", CompletionKind::Table);
+      expect(complete(pg, "REPACK (ANALYZE) orders (user_|)", &catalog), "user_id", CompletionKind::Column);
+      expect(complete(pg, "ALTER TABLE orders ATT|"), "ATTACH PARTITION", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE orders DETACH PARTITION orders_old CONC|"), "CONCURRENTLY", CompletionKind::Keyword);
+      expect(complete(pg, "CREATE TABLE orders_1 PARTITION OF orders FOR VALUES FR|"), "FROM", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE orders ENABLE REP|"), "REPLICA", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE orders DISABLE TRIGGER US|"), "USER", CompletionKind::Keyword);
+      expect(complete(pg, "ALTER TABLE orders REPLICA IDENTITY US|"), "USING INDEX", CompletionKind::Keyword);
+      expect(complete(pg, "WAIT F|"), "FOR LSN", CompletionKind::Keyword);
+      expect(complete(pg, "WAIT FOR LSN '0/0' WITH (TIME|)"), "TIMEOUT", CompletionKind::Keyword);
+      expect(complete(pg, "WAIT FOR LSN '0/0' WITH (MODE primary_|)"), "primary_flush", CompletionKind::Keyword);
+      expect(complete(pg, "LISTEN Activity_Changed; NOTIFY activity_ch|"),
+          "activity_changed", CompletionKind::Keyword);
+      expect(complete(pg, R"(LISTEN "Mixed Channel"; UNLISTEN "Mixed|")"),
+          "Mixed Channel", CompletionKind::Keyword);
+      expect(complete(pg, "UNLISTEN |"), "*", CompletionKind::Keyword);
+      expect(complete(pg, "NOTIFY activity_changed, |"), "''", CompletionKind::Snippet);
+      expect(complete(pg, "SELECT pg_notif|"), "PG_NOTIFY", CompletionKind::Function);
+      expect(complete(Dialect::MySQL, "LOAD DATA LO|"), "LOCAL", CompletionKind::Keyword);
+      expect(complete(Dialect::MySQL, "LOAD DATA LOCAL INFILE |"), "''", CompletionKind::Snippet);
+      expect(complete(Dialect::MySQL, "SELECT id FROM orders INTO OUT|"), "OUTFILE", CompletionKind::Keyword);
+      expect(complete(Dialect::MySQL, "SELECT id INTO DUMPFILE |"), "''", CompletionKind::Snippet);
+      expect(complete(Dialect::MySQL, "LOAD DATA INFILE 'fixture.csv' INTO TABLE orders FIELDS ESC|"),
+          "ESCAPED BY", CompletionKind::Keyword);
+      expect(complete(Dialect::SQLServer, "SET QUOTED_I|"), "QUOTED_IDENTIFIER", CompletionKind::Keyword);
+      expect(complete(Dialect::SQLServer, "SET NOCOUNT, XACT_|"), "XACT_ABORT", CompletionKind::Keyword);
+      expect(complete(Dialect::SQLServer, "SET STATISTICS IO, T|"), "TIME", CompletionKind::Keyword);
+      expect(complete(Dialect::SQLServer, "SET NOCOUNT OF|"), "OFF", CompletionKind::Keyword);
+      check(complete(Dialect::SQLServer, "SET QUOTED_IDENTIFIER OFF; SELECT \"ab|c\";").suppressed &&
+            complete(Dialect::SQLServer, "SET QUOTED_IDENTIFIER OFF; SELECT \"abc|").suppressed,
+            "SQL Server offered identifiers inside a double-quoted string after a SET option");
+      const std::string repackPrefix = "REP";
+      check(!find(completeSql(pg, repackPrefix, repackPrefix.size(), nullptr, {}, server18),
+                  "REPACK", CompletionKind::Keyword), "PostgreSQL 18 offered the PostgreSQL 19 REPACK command");
       expect(complete(pg, "EXPLAIN (ANALYZE OFF) SEL|"), "SELECT", CompletionKind::Keyword);
       expect(complete(pg, "EXPLAIN (FORMAT JSON) SELECT * FROM ord|", &catalog),
           "orders", CompletionKind::Table);
@@ -1813,6 +2532,21 @@ int main() {
       const auto outsideFormals = complete(ora, head + source +
           "BEGIN minimum_qty := p_m|; END;", &catalog, "PUBLIC");
       check(!find(outsideFormals, "P_MIN", CompletionKind::Variable), "named cursor formal leaked outside its query");
+    }
+    {
+      constexpr auto ms = Dialect::SQLServer;
+      expect(complete(ms, "DECLARE @subtotal INT = 7 SELECT @sub|"), "@subtotal", CompletionKind::Variable);
+      expect(complete(ms, "SELECT 1; DECLARE @subtotal INT = 7\nSET @subtotal += 1\nSELECT @sub|;"),
+             "@subtotal", CompletionKind::Variable);
+      expect(complete(ms, "DECLARE @subtotal INT; UPDATE items SET @sub| = amount += 2;"),
+             "@subtotal", CompletionKind::Variable);
+      const std::string routine = "CREATE PROCEDURE dbo.p @minimum INT AS BEGIN DECLARE @subtotal INT = 7 ";
+      expect(complete(ms, routine + "SET @sub| += @minimum END;"), "subtotal", CompletionKind::Variable);
+      expect(complete(ms, routine + "SET @subtotal += @mi| END;"), "minimum", CompletionKind::Variable);
+      check(!find(complete(ms, "DECLARE @subtotal INT = 7\nGO\nSELECT @sub|"), "@subtotal", CompletionKind::Variable),
+            "a scalar variable leaked into completion in a later SQL Server batch");
+      check(!find(complete(ms, "SELECT @sub| DECLARE @subtotal INT = 7"), "@subtotal", CompletionKind::Variable),
+            "a later declaration leaked into SQL Server completion");
     }
     {
       constexpr auto ms = Dialect::SQLServer;
@@ -2572,6 +3306,16 @@ int main() {
       catalog.tables.push_back({"app", "public", "JOBS", {{"ID", ValueType::Integer},
           {"OWNER_ID", ValueType::Integer}}, true, true});
       expect(complete(oracle, "SELECT id FROM jobs FOR UPDATE W|", &catalog), "WAIT", CompletionKind::Keyword);
+      expect(complete(oracle, "SELECT id FROM jobs FOR UPDATE WAIT F|", &catalog), "FOREVER", CompletionKind::Keyword);
+      const auto units = complete(oracle, "SELECT id FROM jobs FOR UPDATE OF owner_id WAIT 1 |", &catalog);
+      for (const char *unit : {"SECONDS", "MILLISECONDS", "MICROSECONDS"})
+        expect(units, unit, CompletionKind::Keyword);
+      CompletionOptions oracle19;
+      oracle19.language.oracleMajor = 19;
+      const std::string afterInterval = "SELECT id FROM jobs FOR UPDATE WAIT 1 ";
+      check(!find(completeSql(oracle, afterInterval, afterInterval.size(), &catalog,
+                 {"app", "public", oracle}, oracle19), "MILLISECONDS", CompletionKind::Keyword),
+            "Oracle 19 offered extended lock timeout units");
       const auto targets = complete(oracle, "SELECT j.id FROM jobs j FOR UPDATE OF j.o|", &catalog);
       expect(targets, "OWNER_ID", CompletionKind::Column);
       check(!find(complete(oracle, "SELECT id FROM jobs FOR |", &catalog), "SHARE", CompletionKind::Keyword),
@@ -2657,6 +3401,14 @@ int main() {
       const auto catalog = fixture();
       expect(complete(sqlServer, "SELECT * FROM users u CROSS APPLY STRING_S|", &catalog),
              "STRING_SPLIT", CompletionKind::Function);
+      expect(complete(sqlServer, "SELECT * FROM GENERATE_SER|"), "GENERATE_SERIES", CompletionKind::Function);
+      expect(complete(sqlServer, "SELECT s.va| FROM GENERATE_SERIES(1,3) s;"), "value", CompletionKind::Column);
+      CompletionOptions compatibility;
+      compatibility.language.sqlServerMajor = 16;
+      compatibility.language.sqlServerCompatibilityLevel = 150;
+      const std::string seriesPrefix = "SELECT * FROM GENERATE_SER";
+      check(!find(completeSql(sqlServer, seriesPrefix, seriesPrefix.size(), nullptr, {}, compatibility),
+                  "GENERATE_SERIES", CompletionKind::Function), "completion offered an unavailable SQL Server built-in");
       expect(complete(sqlServer, "SELECT * FROM users u CROSS APPLY STRING_SPLIT(u.na|", &catalog),
              "name", CompletionKind::Column);
       expect(complete(sqlServer, "SELECT s.or| FROM STRING_SPLIT('a,b', ',', 1) s;", &catalog),
@@ -2679,6 +3431,21 @@ int main() {
              "WAIT", CompletionKind::Keyword);
       expect(complete(Dialect::OceanBase, "SELECT id FROM tasks FOR UPDATE W|"),
              "WAIT", CompletionKind::Keyword);
+      expect(complete(Dialect::OceanBase, "SELECT id FROM tasks FOR UPDATE NO_W|"),
+             "NO_WAIT", CompletionKind::Keyword);
+      check(!find(complete(Dialect::Oracle, "SELECT id FROM tasks FOR UPDATE NO_W|"),
+                  "NO_WAIT", CompletionKind::Keyword), "Oracle offered the OceanBase-only WAIT alias");
+      const auto mySqlLock = [](std::string version, std::string text) {
+        CompletionOptions options;
+        options.language.mySqlVersion = parseMySqlVersion(version);
+        return completeSql(Dialect::MySQL, text, text.size(), nullptr, {}, options);
+      };
+      expect(mySqlLock("5.7.44", "SELECT id FROM tasks FOR U"), "UPDATE", CompletionKind::Keyword);
+      check(!find(mySqlLock("5.7.44", "SELECT id FROM tasks FOR S"), "SHARE", CompletionKind::Keyword),
+            "MySQL 5.7 offered FOR SHARE");
+      check(!find(mySqlLock("5.7.44", "SELECT id FROM tasks FOR UPDATE N"), "NOWAIT", CompletionKind::Keyword),
+            "MySQL 5.7 offered NOWAIT");
+      expect(mySqlLock("8.0.1", "SELECT id FROM tasks FOR UPDATE N"), "NOWAIT", CompletionKind::Keyword);
       expect(complete(Dialect::TiDB, "SELECT id FROM tasks FOR UPDATE W|"),
              "WAIT", CompletionKind::Keyword);
       check(!find(complete(Dialect::TiDB, "SELECT id FROM tasks FOR SHARE W|"),
@@ -3019,6 +3786,10 @@ int main() {
       }
       const auto pg=Dialect::PostgreSQL;
       auto catalog=fixture();
+      expect(complete(pg, "SELECT TRIM(lea|)"), "LEADING", CompletionKind::Keyword);
+      expect(complete(pg, "SELECT TRIM(LEADING 'x' fr|)"), "FROM", CompletionKind::Keyword);
+      expect(complete(pg, "SELECT TRIM(BOTH 'x' FROM dis|) FROM users", &catalog),
+             "DisplayName", CompletionKind::Column);
       const auto scope=complete(pg,"SELECT CASE WHEN id>0 THEN dis| FROM users",&catalog);
       expect(scope,"DisplayName",CompletionKind::Column);
       check(scope.parsedScope,"incomplete CASE discarded its SELECT scope");
@@ -3027,6 +3798,23 @@ int main() {
       expect(complete(pg,"SELECT CASE WHEN id BETWEEN 1 AND 3 TH| FROM users",&catalog),"THEN",CompletionKind::Keyword);
       const auto alreadyThen=complete(pg,"SELECT CASE WHEN id>1 | THEN 2 END FROM users",&catalog);
       check(!find(alreadyThen,"THEN",CompletionKind::Keyword),"CASE suggested duplicating the following THEN");
+      expect(complete(Dialect::MySQL,
+                 "CREATE PROCEDURE p() BEGIN WHILE 1 DO SET @counter=1; END W|; END;"),
+             "END WHILE;", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle,
+                 "CREATE PROCEDURE p AS BEGIN LOOP NULL; END L|; END;"),
+             "END LOOP;", CompletionKind::Keyword);
+      expect(complete(Dialect::PostgreSQL,
+                 "DO $$ BEGIN CASE WHEN TRUE THEN NULL; END C|; END; $$;"),
+             "END CASE;", CompletionKind::Keyword);
+      expect(complete(Dialect::PostgreSQL,
+                 "DO $$ BEGIN IF TRUE THEN NULL; EN|; END; $$;"),
+             "END IF;", CompletionKind::Keyword);
+      CompletionOptions duckRoutine;
+      duckRoutine.language.extension = SqlExtension::DuckDb;
+      const std::string duckCreate = "CREATE PRO";
+      check(!find(completeSql(Dialect::PostgreSQL, duckCreate, duckCreate.size(), nullptr, {}, duckRoutine),
+                  "PROCEDURE", CompletionKind::Snippet), "DuckDB completion leaked a PL/pgSQL template");
       expect(complete(Dialect::MySQL,"DELIMITER $$\nCREATE FUNCTION f(_id INT) RETURNS INT "
                       "BEGIN RETURN CASE WHEN _id>0 THEN _i| ELSE 0 END; END$$"),
              "_id",CompletionKind::Variable);
@@ -3544,6 +4332,34 @@ int main() {
       check(!find(create,"FUNCTION",CompletionKind::Snippet) &&
             !find(create,"TRIGGER",CompletionKind::Keyword), "TiDB offered unsupported stored objects");
       expect(complete(oceanbase, "CREATE TABLE t(id INT) TAB|"), "TABLEGROUP", CompletionKind::Keyword);
+      const auto groupCompletion = [](Dialect dialect, LanguageOptions language, std::string text) {
+        CompletionOptions options;
+        options.language = std::move(language);
+        return completeSql(dialect, text, text.size(), nullptr, {}, options);
+      };
+      LanguageOptions oracleMode;
+      oracleMode.extension = SqlExtension::OceanBaseOracle;
+      oracleMode.oceanBaseVersion = parseEngineVersion("4.2.0");
+      expect(groupCompletion(Dialect::Oracle, oracleMode, "CREATE TABLEG"), "TABLEGROUP", CompletionKind::Keyword);
+      expect(groupCompletion(Dialect::Oracle, oracleMode, "ALTER TABLEGROUP order_group SH"), "SHARDING",
+             CompletionKind::Keyword);
+      auto oracleLegacy = oracleMode;
+      oracleLegacy.oceanBaseVersion = parseEngineVersion("4.1.0");
+      check(!find(groupCompletion(Dialect::Oracle, oracleLegacy, "ALTER TABLEGROUP order_group SH"),
+                  "SHARDING", CompletionKind::Keyword), "old OceanBase offered an unavailable SHARDING clause");
+      check(!find(groupCompletion(Dialect::Oracle, {}, "CREATE TABLEG"), "TABLEGROUP", CompletionKind::Keyword),
+            "Oracle inherited the OceanBase-only TABLEGROUP keyword");
+      const std::string declared = "CREATE TABLEGROUP billing_group SHARDING='NONE'; ";
+      expect(groupCompletion(oceanbase, {}, declared + "DROP TABLEGROUP billing"),
+             "billing_group", CompletionKind::TableGroup);
+      expect(groupCompletion(oceanbase, {}, declared + "SHOW CREATE TABLEGROUP billing"),
+             "billing_group", CompletionKind::TableGroup);
+      expect(groupCompletion(oceanbase, {}, declared + "CREATE TABLE bills(id INT) TABLEGROUP=billing"),
+             "billing_group", CompletionKind::TableGroup);
+      expect(groupCompletion(Dialect::Oracle, oracleMode, declared + "ALTER TABLEGROUP billing"),
+             "BILLING_GROUP", CompletionKind::TableGroup);
+      check(!find(groupCompletion(oceanbase, {}, declared + "DROP TABLEGROUP billing_group; DROP TABLEGROUP billing"),
+                  "billing_group", CompletionKind::TableGroup), "dropped group leaked into completion");
       expect(complete(oceanbase, "CREATE INDEX k ON t(id) LO|"), "LOCAL", CompletionKind::Keyword);
       expect(complete(oceanbase, "SHOW TABLEG|"), "TABLEGROUPS", CompletionKind::Keyword);
       check(!find(complete(Dialect::MySQL, "CREATE TABLE t(id INT) TAB|"),
@@ -4158,6 +4974,27 @@ int main() {
     expect(r, "process_order", CompletionKind::Procedure);
     r = complete(pg, "SELECT cal|", &c);
     expect(r, "calculate", CompletionKind::Function);
+    for (const auto &[dialect, value] : std::vector<std::pair<Dialect, std::string>>{
+        {pg, "CURRENT_TIMESTAMP"}, {ms, "GETDATE()"}, {ora, "SYSTIMESTAMP"}}) {
+      expect(complete(dialect, "SELECT " + value + " AT T|"), "TIME ZONE", CompletionKind::Keyword);
+      expect(complete(dialect, "SELECT " + value + " AT TIME Z|"), "ZONE", CompletionKind::Keyword);
+      const auto local = complete(dialect, "SELECT " + value + " AT LO|");
+      check(bool(find(local, "LOCAL", CompletionKind::Keyword)) == (dialect != ms),
+            "AT LOCAL completion ignored the active SQL dialect");
+    }
+    expect(complete(pg, "SELECT s.timez| FROM (SELECT CURRENT_TIMESTAMP AT LOCAL) AS s"),
+           "timezone", CompletionKind::Column);
+    expect(complete(my, "SELECT CAST(received AT T|"), "TIME ZONE", CompletionKind::Keyword);
+    expect(complete(my, "SELECT CAST(received AT TIME ZONE '+00:00' AS DATE|"), "DATETIME", CompletionKind::Keyword);
+    const auto tidbZone = complete(Dialect::TiDB, "SELECT CAST(received AT T|");
+    check(!find(tidbZone, "TIME ZONE", CompletionKind::Keyword), "TiDB completion offered the MySQL UTC CAST clause");
+    expect(complete(Dialect::H2, "SELECT CURRENT_TIMESTAMP AT LO|"), "LOCAL", CompletionKind::Keyword);
+    expect(complete(Dialect::H2, "SELECT CURRENT_TIMESTAMP AT T|"), "TIME ZONE", CompletionKind::Keyword);
+    CompletionOptions legacyH2;
+    legacyH2.language.nativeProductVersion = parseEngineVersion("1.4.197");
+    const std::string zonedH2 = "SELECT CURRENT_TIMESTAMP AT LO";
+    check(!find(completeSql(Dialect::H2, zonedH2, zonedH2.size(), nullptr, {}, legacyH2), "LOCAL", CompletionKind::Keyword),
+          "legacy H2 completion offered unavailable AT LOCAL");
     r = complete(pg, "CALL pro|", &c);
     expect(r, "process_order", CompletionKind::Procedure);
     r = complete(pg, "CREATE TA|");
@@ -4182,6 +5019,8 @@ int main() {
     r = complete(pg, "CREATE TABLE t(id |)");
     expect(r, "INTEGER", CompletionKind::Type);
     r = complete(ora, "CREATE TABLE t(id |)");
+    expect(complete(ora, "CREATE TABLE t(id NUMBER inv|)"), "INVISIBLE", CompletionKind::Keyword);
+    expect(complete(my, "ALTER TABLE users ALTER COLUMN id SET inv|"), "INVISIBLE", CompletionKind::Keyword);
     expect(r, "NUMBER", CompletionKind::Type);
     r = complete(my, "SELECT IFN|");
     expect(r, "IFNULL", CompletionKind::Function);
@@ -4265,6 +5104,20 @@ int main() {
     r = complete(my, "CREATE PROCEDURE p(IN p_value INT) BEGIN "
                     "DECLARE local_value INT DEFAULT p_value; SELECT loc|");
     expect(r, "local_value", CompletionKind::Variable);
+    for (const auto dialect : {my, Dialect::MariaDB}) {
+      const std::string head = "CREATE PROCEDURE p(IN seed INT) BEGIN DECLARE local_value INT; "
+                               "DECLARE other_value INT; SET local_value=seed, ";
+      for (const auto *target : {"oth|=local_value; END;", "|", "oth|"}) {
+        const auto write = complete(dialect, head + target, &c);
+        expect(write, "other_value", CompletionKind::Variable);
+        check(find(write, "other_value", CompletionKind::Variable)->insertText == "other_value",
+              "later SET target completion inserted a new statement");
+      }
+      expect(complete(dialect, head + "other_value=loc|; END;", &c), "local_value", CompletionKind::Variable);
+      const auto defaults = complete(dialect, head + "other_value=DEF|; END;", &c);
+      check(bool(find(defaults, "DEFAULT", CompletionKind::Keyword)) == (dialect == Dialect::MariaDB),
+            "local SET DEFAULT completion failed to respect the dialect");
+    }
     {
       const std::string prefix =
           "DELIMITER //\nCREATE PROCEDURE p() BEGIN DECLARE item_id INT; "
@@ -4653,6 +5506,14 @@ int main() {
              "orders", CompletionKind::Table);
       expect(complete(pg, block + "EXECUTE E'SELECT o.am| FROM public.orders o' INTO result_value;" + end, &catalog),
              "amount", CompletionKind::Column);
+      const auto continuedSql = block + "EXECUTE E'S\\x45LECT o.' -- retain this comment\n"
+          "'am| FROM public.orders o' INTO result_value;" + end;
+      const auto continued = complete(pg, continuedSql, &catalog);
+      expect(continued, "amount", CompletionKind::Column);
+      const auto *continuedColumn = find(continued, "amount", CompletionKind::Column);
+      check(continuedColumn && continuedColumn->replacement.begin == continuedSql.find("'am|") + 1 &&
+                continuedColumn->replacement.end == continuedSql.find('|'),
+            "PostgreSQL completion did not preserve the continuation and its comment");
       expect(complete(pg, block + "EXECUTE $cmd$SELECT cal| FROM public.orders$cmd$;" + end, &catalog),
              "calculate", CompletionKind::Function);
       expect(complete(pg, block + "RETURN QUERY EXECUTE $cmd$SELECT o.am| FROM orders o$cmd$;" + end, &catalog),
@@ -4829,6 +5690,33 @@ int main() {
       indexed.columns={{"ACCOUNT_ID",ValueType::Integer},{"DISPLAY_NAME",ValueType::String}};
       MemoryCatalog oracleCatalog;
       oracleCatalog.tables.push_back(indexed);
+      expect(complete(my, "SHOW WARN|"), "WARNINGS", CompletionKind::Keyword);
+      expect(complete(my, "SHOW WARNINGS LI|"), "LIMIT", CompletionKind::Keyword);
+      expect(complete(my, "SHOW COUNT(*) ER|"), "ERRORS", CompletionKind::Keyword);
+      expect(complete(my, "SIGN|"), "SIGNAL", CompletionKind::Keyword);
+      expect(complete(my, "SIGNAL SQLST|"), "SQLSTATE", CompletionKind::Keyword);
+      expect(complete(my, "SIGNAL SQLSTATE '45000' SET MESS|"), "MESSAGE_TEXT", CompletionKind::Keyword);
+      expect(complete(my, "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'problem', MYSQL_|"),
+             "MYSQL_ERRNO", CompletionKind::Keyword);
+      check(!find(complete(my, "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'problem', MESS|"),
+                  "MESSAGE_TEXT", CompletionKind::Keyword), "standalone SIGNAL suggested a used diagnostic field");
+      const std::string create = "CREATE TABLE activity (account_id NUMBER, observed_on DATE) ";
+      expect(complete(Dialect::Oracle, create + "PARTI|"), "PARTITION BY", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, create + "PARTITION BY RA|"), "RANGE", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, create + "PARTITION BY RANGE (observ|)"), "OBSERVED_ON", CompletionKind::Column);
+      expect(complete(Dialect::Oracle, create + "PARTITION BY RANGE (observed_on) INTE|"), "INTERVAL", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, create + "PARTITION BY RANGE (observed_on) SUBPARTITION BY HASH (acc|)"),
+             "ACCOUNT_ID", CompletionKind::Column);
+      expect(complete(Dialect::Oracle, "ALTER TABLE activity SPL|"), "SPLIT PARTITION", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, "ALTER TABLE activity SPLIT PARTITION p_old I|"), "INTO", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, "ALTER TABLE activity EXCHANGE PARTITION p_old W|"), "WITH TABLE", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, "ALTER TABLE activity EXCHANGE PARTITION p_old WITH TABLE ind|",
+                      &oracleCatalog), "INDEX_SOURCE", CompletionKind::Table);
+      const std::string domain = "CREATE INDEX idx ON index_source (display_name) ";
+      expect(complete(Dialect::Oracle, domain + "INDEXT|", &oracleCatalog), "INDEXTYPE IS", CompletionKind::Keyword);
+      expect(complete(Dialect::Oracle, domain + "INDEXTYPE IS CTXSYS.CON|", &oracleCatalog), "CONTEXT", CompletionKind::Type);
+      expect(complete(Dialect::Oracle, domain + "INDEXTYPE IS CTXSYS.CONTEXT FILTER BY ACC|", &oracleCatalog),
+             "ACCOUNT_ID", CompletionKind::Column);
       for (const auto &[dialect,prefix]:std::vector<std::pair<Dialect,std::string>>{
           {my,"CREATE INDEX idx ON index_source ("},
           {pg,"CREATE UNIQUE INDEX idx ON index_source USING btree ("},
@@ -5077,6 +5965,22 @@ int main() {
         return completeSql(pg, text, cursor, &catalog, {"app", "public", pg}, duck);
       };
       expect(at("SELECT list_fi|"), "list_filter", CompletionKind::Function);
+      expect(at("CREATE MAC|"), "MACRO", CompletionKind::Snippet);
+      expect(at("CREATE FUNCTION scale(p_value INT) AS p_v|"), "p_value", CompletionKind::RoutineParameter);
+      expect(at("CREATE MACRO selector(p_value) AS TABLE (SELECT p_v| + 1)"),
+             "p_value", CompletionKind::RoutineParameter);
+      check(!find(at("CREATE MACRO selector(p_value) AS p_value; SELECT p_v|"), "p_value",
+                  CompletionKind::RoutineParameter), "DuckDB macro parameter escaped its body");
+      expect(at("CREATE MACRO sqr_factor(val) AS val * val; SELECT sqr_f|"),
+             "sqr_factor", CompletionKind::Function);
+      expect(at("CREATE MACRO macro_rows(val) AS TABLE SELECT val AS OutItem;\n"
+                "SELECT OutI| FROM macro_rows(2)"),
+             "OutItem", CompletionKind::Column);
+      const auto dropTableMacro = at("CREATE MACRO macro_list(n) AS TABLE SELECT n AS item;\n"
+                                     "CREATE MACRO macro_len(n) AS n; DROP MACRO TABLE macr|");
+      expect(dropTableMacro, "macro_list", CompletionKind::Function);
+      check(!find(dropTableMacro, "macro_len", CompletionKind::Function),
+            "DROP MACRO TABLE suggested a scalar macro");
       expect(at("SELECT list_transform([1], lam|)"), "LAMBDA", CompletionKind::Snippet);
       expect(at("SELECT list_transform([1], lambda item, position: it| + position)"), "item", CompletionKind::Variable);
       expect(at("SELECT list_transform([1], lambda item: item + id|) FROM users"), "id", CompletionKind::Column);

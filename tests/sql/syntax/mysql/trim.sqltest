@@ -1,0 +1,15 @@
+case mysql-trim-pattern valid <<SQL
+SELECT TRIM(BOTH 'ab' FROM 'abXab'), TRIM(LEADING 'ab' FROM 'x'), TRIM(TRAILING FROM 'x  ');
+SQL
+
+case mysql-trim-converts-numeric-operand valid <<SQL
+SELECT TRIM('x' FROM 123);
+SQL
+
+case mysql-trim-rejects-comma-list syntax-error <<SQL
+SELECT TRIM('aab', 'a');
+SQL
+
+case mysql-trim-requires-specification-before-from syntax-error <<SQL
+SELECT TRIM(FROM '  x  ');
+SQL

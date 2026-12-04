@@ -314,18 +314,21 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
         }
         // PREPARE declares its own parameters. Routine definitions own their bodies.
         if (first == "PREPARE" || (span.compound && first != "DECLARE" && first != "BEGIN")) continue;
-        if (kind == DatabaseKind::PostgreSQL && first == "EXPLAIN" &&
+        if ((kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::CockroachDb) && first == "EXPLAIN" &&
             original.size() <= 1024 * 1024 && std::chrono::steady_clock::now() < deadline) {
             LanguageOptions options;
+            options.extension = compilerProfileFor(kind)->extension;
             options.limits.statements = 1;
             options.limits.nodes = 12000;
             options.limits.tokens = 30000;
             options.shouldStop = [deadline] { return std::chrono::steady_clock::now() >= deadline; };
             const auto parsed = compile(parser, std::string(original), options);
             if (parsed->syntaxValid && parsed->statements.size() == 1) {
-                const auto& explain = parsed->statements.front().postgresExplain;
-                if (explain && explain->enabled(PgExplainOptionKind::GenericPlan))
-                    continue; // PostgreSQL's generic plan owns the written positional placeholders.
+                const auto &statement = parsed->statements.front();
+                // These inspection modes own the written placeholders.
+                if ((statement.postgresExplain && statement.postgresExplain->enabled(PgExplainOptionKind::GenericPlan)) ||
+                    (statement.cockroachExplain && statement.cockroachExplain->mode == CockroachExplainMode::Fingerprint))
+                    continue;
             }
         }
 

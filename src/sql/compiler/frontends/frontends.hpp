@@ -7,6 +7,8 @@ public:
   using Parser::Parser;
 
 protected:
+  bool privilegeStatementAhead() const override;
+  Statement privilegeStatement() override;
   Statement inspectionStatement() override;
   Statement triggerStatement() override;
   DmlGrammar dmlGrammar() const override;
@@ -19,12 +21,40 @@ protected:
   int precedence(std::string_view op) const override;
   bool contextualIdentifier(std::string_view word) const override { return word=="QUICK"; }
 };
-class PostgreSQLParser final : public Parser {
+class PostgreSQLParser : public Parser {
 public:
   using Parser::Parser;
 
+protected:
+  std::pair<std::string, int> binaryOperator() const override;
+  DmlGrammar dmlGrammar() const override;
+  void lockingRead(SelectStatement &) override;
+
 private:
+  bool sessionStatementAhead() const override;
+  Statement sessionStatement() override;
+  Statement searchPathStatement();
+  Statement notificationStatement();
+  PgSettingValue runtimeSettingValue(bool timeZone);
+  bool privilegeStatementAhead() const override;
+  Statement privilegeStatement() override;
   Statement vacuumStatement() override;
+  Statement postgresMaintenanceStatement() override;
+  Statement postgresPublicationStatement() override;
+  void publicationMembers(PgPublicationSyntax &, bool allowAll);
+  void publicationTableList(std::vector<PgPublicationSyntax::Member> &, bool excluded, bool removing);
+  PgPublicationOptions publicationOptions();
+  BasicPgRoleReference<NamePart> replicationOwner();
+  Statement postgresSubscriptionStatement() override;
+  void subscriptionPublications(PgSubscriptionSyntax &);
+  void subscriptionSettings(PgSubscriptionSyntax &);
+  Statement repackStatement();
+  Statement reindexStatement();
+  Statement walWaitStatement();
+  bool maintenanceBoolean();
+  std::string maintenanceOptionName();
+  Token maintenanceValue();
+  void maintenanceError(SourceRange, std::string);
   Statement copyStatement() override;
   Statement triggerStatement() override;
   int optionInteger(int max);
@@ -36,15 +66,50 @@ private:
   bool typeNameToken() const override;
   bool bareProjectionAliasToken() const override;
   ExprId postfix(ExprId) override;
-  DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
   void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
-  void lockingRead(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
   bool nullOrdering() const override { return true; }
-  std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;
+};
+class DuckDbParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  std::pair<std::string, int> binaryOperator() const override;
+};
+class OpenGaussParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+};
+class CockroachParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  bool historicalReadAhead() const override;
+  void lockingRead(SelectStatement &) override;
+  void historicalReadClause(SelectStatement &) override;
+  bool setTransactionCharacteristicsAhead() const override;
+  bool dialectTransactionCharacteristic(TransactionSyntax &) override;
+  void noteTransactionOptions(const TransactionSyntax &) override;
+  ExprId historicalTimestamp();
+  bool dialectExplainAhead() const override;
+  Statement dialectExplain() override;
+};
+class YugabyteParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool dialectExplainAhead() const override;
+  Statement dialectExplain() override;
 };
 class H2Parser final : public Parser {
 public:
@@ -88,7 +153,11 @@ public:
   using Parser::Parser;
 
 private:
+  bool privilegeStatementAhead() const override;
+  Statement privilegeStatement() override;
   bool nameToken() const override;
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
   void hierarchyClause(SelectStatement &) override;
   Statement packageStatement() override;
   DmlGrammar dmlGrammar() const override;
@@ -123,6 +192,12 @@ public:
   using Parser::Parser;
 
 private:
+  ExprId postfix(ExprId base) override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool sessionStatementAhead() const override;
+  Statement sessionStatement() override;
+  bool privilegeStatementAhead() const override;
+  Statement privilegeStatement() override;
   bool nameToken() const override;
   bool functionNameToken() const override;
   bool contextualIdentifier(std::string_view) const override;
@@ -141,8 +216,10 @@ class MariaDBParser final : public MySQLParser {
 public:
   explicit MariaDBParser(Compilation &);
 private:
+  ExprId specializedValue() override;
+  ExprId sequenceIntegerLiteral(bool allowSign);
+  void sequenceOptions(DdlSyntax &, bool alter) override;
   DmlGrammar dmlGrammar() const override;
-  void lockingRead(SelectStatement &) override;
   int precedence(std::string_view op) const override;
 };
 class OceanBaseParser final : public MySQLParser {
@@ -150,7 +227,6 @@ public:
   explicit OceanBaseParser(Compilation &);
 
 private:
-  void lockingRead(SelectStatement &) override;
   DdlGrammar ddlGrammar() const override;
   Statement inspectionStatement() override;
 };
@@ -159,7 +235,6 @@ public:
   using MySQLParser::MySQLParser;
 
 private:
-  void lockingRead(SelectStatement &) override;
   bool nameToken() const override;
   void validateColumnType(const BasicTypeSpec<QualifiedName> &) override;
   DdlGrammar ddlGrammar() const override;

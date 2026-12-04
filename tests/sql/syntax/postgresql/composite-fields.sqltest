@@ -1,0 +1,79 @@
+case explicit-row-ordinal-field valid <<SQL
+SELECT (ROW(42, 'ok'::TEXT)).f1, (ROW(42, 'ok'::TEXT)).f2;
+SQL
+
+case field-precedence-with-cast-and-array-subscript valid <<SQL
+SELECT (ROW(1, ARRAY[1, 5])).f2[2]::bigint;
+SQL
+
+case named-whole-row-field valid <<SQL
+SELECT (t).x FROM (SELECT 5 AS x) AS t;
+SQL
+
+case nearest-column-shadows-whole-row-name semantic-error InvalidQueryShape <<SQL
+SELECT (t).x FROM (SELECT 5 AS t, 4 AS x) AS t;
+SQL
+
+case known-record-has-no-such-field semantic-error UnknownColumn <<SQL
+SELECT (ROW(1, 2)).f3;
+SQL
+
+case scalar-cannot-have-a-field semantic-error InvalidQueryShape <<SQL
+SELECT (1).abc;
+SQL
+
+case composite-wildcard-expands-its-own-fields valid <<SQL
+SELECT (ROW(1, 'ok'::text)).* AS ignored, 3 AS c ORDER BY f2, 3;
+SQL
+
+case composite-wildcard-arity-check semantic-error InvalidQueryShape <<SQL
+SELECT (ROW(1, 'ok'::text)).* ORDER BY 3;
+SQL
+
+case scalar-cannot-expand-fields semantic-error InvalidQueryShape <<SQL
+SELECT (1).*;
+SQL
+
+case expanded-fields-become-derived-columns valid <<SQL
+WITH result AS (SELECT (ROW(1::bigint, 'ok'::text)).*, 2 AS n)
+SELECT f1, f2, n FROM result;
+SQL
+
+case composite-field-can-return-another-composite valid <<SQL
+CREATE TYPE public.zip_info AS ("Code" bigint);
+CREATE TYPE public.address AS (zip public.zip_info, old_zips public.zip_info[]);
+SELECT (ROW(ROW(5)::public.zip_info, ARRAY[ROW(8)::public.zip_info])::public.address).zip."Code";
+SELECT (ROW(ROW(5)::public.zip_info, ARRAY[ROW(8)::public.zip_info])::public.address).old_zips[1]."Code";
+SQL
+
+case scalar-subquery-preserves-its-named-composite valid <<SQL
+CREATE TYPE public.zip_info AS ("Code" bigint);
+SELECT (SELECT ROW(12)::public.zip_info)."Code";
+SQL
+
+case multidimensional-indexing-returns-element-type valid <<SQL
+CREATE TYPE public.zip_info AS ("Code" bigint);
+SELECT (ARRAY[[ROW(15)::public.zip_info]])[1][1]."Code";
+SQL
+
+case slice-remains-an-array semantic-error InvalidQueryShape <<SQL
+CREATE TYPE public.zip_info AS ("Code" bigint);
+SELECT (ARRAY[ROW(15)::public.zip_info])[1:1]."Code";
+SQL
+
+case array-element-field-does-not-exist semantic-error UnknownColumn <<SQL
+CREATE TYPE public.zip_info AS ("Code" bigint);
+SELECT (ARRAY[NULL, ROW(15)::public.zip_info])[2].typo;
+SQL
+
+case nested-composite-field-does-not-exist semantic-error UnknownColumn <<SQL
+CREATE TYPE public.zip_info AS ("Code" bigint);
+CREATE TYPE public.address AS (zip public.zip_info);
+SELECT (ROW(ROW(15)::public.zip_info)::public.address).zip.typo;
+SQL
+
+case derived-composite-array-column semantic-error UnknownColumn <<SQL
+CREATE TYPE public.zip_info AS ("Code" bigint);
+WITH recent AS (SELECT ARRAY[ROW(15)::public.zip_info] AS zips)
+SELECT recent.zips[1].typo FROM recent;
+SQL

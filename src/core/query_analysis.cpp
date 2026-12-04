@@ -11,11 +11,6 @@
 
 namespace navidog {
 namespace {
-sql::compiler::Dialect dialect(DatabaseKind kind) {
-  if (auto selected = compilerDialectFor(kind))
-    return *selected;
-  throw std::invalid_argument("unknown database dialect");
-}
 QString label(SqlAnalysisState state) {
   switch (state) {
   case SqlAnalysisState::Parsed:
@@ -51,13 +46,19 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
       QCryptographicHash::hash(QByteArray(source.data(), int(source.size())),
                                QCryptographicHash::Sha256);
   std::size_t astBytes = 0, generatedBytes = 0;
+  const auto frontend = compilerProfileFor(profile.driver);
+  if (!frontend) {
+    report.truncated = true;
+    return report;
+  }
+  const auto dialect = frontend->dialect;
   std::unique_ptr<sql::compiler::ScriptContext> declarations;
   try {
     declarations = std::make_unique<sql::compiler::ScriptContext>(
-        dialect(profile.driver), nullptr,
+        dialect, nullptr,
         sql::compiler::NameResolutionContext{profile.database.toStdString(),
                                              schema.toStdString(),
-                                             dialect(profile.driver),
+                                             dialect,
                                              {}});
   } catch (const std::exception &) {
     report.truncated = true;
@@ -94,7 +95,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
     }
     try {
       sql::compiler::LanguageOptions options;
-      options.extension = compilerExtensionFor(profile.driver);
+      options.extension = frontend->extension;
       if (profile.driver == DatabaseKind::SQLite) configureSqliteCompiler(options);
       options.setServerVersions(compilerServerVersions(
           profile.driver, profile.version, profile.detectedVersion, profile.serverVersion));
@@ -112,17 +113,17 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
           scriptDialect(profile.driver));
       const bool mysqlTrigger=span.compound && isMySqlFamily(profile.driver) &&
           sql::isCreateTrigger(original,sql::Dialect::MySQL);
-      const bool postgresTrigger = span.compound && dialect(profile.driver) == sql::compiler::Dialect::PostgreSQL &&
+      const bool postgresTrigger = span.compound && dialect == sql::compiler::Dialect::PostgreSQL &&
           sql::isCreateTrigger(original, sql::Dialect::PostgreSQL);
       const bool oraclePackage=span.compound && usesOracleSql(profile.driver) &&
           sql::isPackageSpecification(original,sql::Dialect::Oracle);
       if (span.compound && profile.driver != DatabaseKind::SQLite && !mysqlTrigger && !postgresTrigger && !oraclePackage) {
         auto routine = sql::compiler::compileRoutine(
-            dialect(profile.driver), std::string(original), options,
+            dialect, std::string(original), options,
             declarations.get(),
             {profile.database.toStdString(),
              schema.toStdString(),
-             dialect(profile.driver),
+             dialect,
              {}});
         item.kind = routine.ast.oraclePackageBody ? "PACKAGE BODY"
                   : routine.ast.anonymousBlock ? (routine.ast.dialect == sql::compiler::Dialect::PostgreSQL
@@ -169,10 +170,10 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
           generation.generation.shouldStop = options.shouldStop;
           generation.names = {profile.database.toStdString(),
                               schema.toStdString(),
-                              dialect(profile.driver),
+                              dialect,
                               {}};
           auto generated = sql::compiler::convertSql(
-              dialect(profile.driver), dialect(profile.driver),
+              dialect, dialect,
               std::string(original), generation);
           if (generated.ok()) {
             item.generatedSql = QString::fromStdString(generated.sql);
@@ -204,11 +205,11 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
         continue;
       }
       auto result =
-          sql::compiler::compile(dialect(profile.driver), std::string(original),
+          sql::compiler::compile(dialect, std::string(original),
                                  options, declarations.get(),
                                  {profile.database.toStdString(),
                                   schema.toStdString(),
-                                  dialect(profile.driver),
+                                  dialect,
                                   {}});
       if (result->ok())
         for (auto root : result->model.roots)
@@ -232,7 +233,8 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
       if (result->ok()) {
         item.state = SqlAnalysisState::Parsed;
         const auto &statement = result->model[result->model.roots.front() - 1];
-        if (statement.postgresExplain && statement.postgresExplain->analyze() && statement.source) {
+        if (statement.source && ((statement.postgresExplain && statement.postgresExplain->analyze()) ||
+                                 (statement.cockroachExplain && statement.cockroachExplain->analyze))) {
           const auto &planned = result->model.at(statement.source - 1);
           item.explainCreatesObject = planned.kind == sql::compiler::StatementKind::Create && bool(planned.ddl);
           item.explainCreatesTemporaryObject = item.explainCreatesObject && planned.ddl->temporary;
@@ -255,8 +257,9 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
         sql::compiler::GenerationOptions generationOptions;
         generationOptions.maxBytes = 2 * 1024 * 1024 - generatedBytes;
         generationOptions.shouldStop = options.shouldStop;
-        auto generated = sql::compiler::generateSql(
-            result->model, result->dialect, generationOptions);
+        const auto outputProfile = statement.ddl && statement.ddl->object == sql::compiler::ObjectKind::TableGroup
+            ? *frontend : sql::compiler::DialectProfile{dialect};
+        auto generated = sql::compiler::generateSql(result->model, outputProfile, generationOptions);
         if (generated.ok()) {
           generatedBytes += generated.sql.size();
           item.generatedSql = QString::fromUtf8(generated.sql.data(),

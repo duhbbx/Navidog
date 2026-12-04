@@ -1,0 +1,22 @@
+case mysql-modern-replication-inspection valid <<SQL
+SHOW REPLICA STATUS;
+SHOW REPLICA STATUS FOR CHANNEL 'reporting_1';
+SHOW REPLICAS;
+SHOW BINARY LOG STATUS;
+SHOW BINARY LOGS;
+SQL
+
+case mysql-legacy-replication-inspection valid <<SQL
+SHOW SLAVE STATUS FOR CHANNEL '';
+SHOW SLAVE HOSTS;
+SHOW MASTER STATUS;
+SHOW MASTER LOGS;
+SQL
+
+case replica-channel-requires-a-string syntax-error ExpectedToken <<SQL
+SHOW REPLICA STATUS FOR CHANNEL channel_name;
+SQL
+
+case binlog-show-cannot-use-replica-channel syntax-error ExpectedToken <<SQL
+SHOW BINARY LOGS FOR CHANNEL 'reporting';
+SQL

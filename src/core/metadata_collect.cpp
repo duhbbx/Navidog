@@ -1,12 +1,16 @@
 #include "navidog/catalog.hpp"
+#include "navidog/database_sql.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "navidog/query_context.hpp"
 #include "metadata_relation_proofs.hpp"
+#include "postgres_type_metadata.hpp"
 #include <QCryptographicHash>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
@@ -35,11 +39,85 @@ QString stableKey(const QString &kind, const QString &schema,
           .toHex());
 }
 } // namespace
+void metadata_detail::appendPostgresTypeMetadata(
+    MetadataSnapshot &snapshot, const QString &schema,
+    const std::function<QueryResult(const QString &, int)> &read) {
+  if (snapshot.objects.size() >= 20000) return;
+  ConnectionProfile profile;
+  profile.driver = snapshot.driver;
+  const QString scope = schema.isEmpty() ? QString{} : " AND n.nspname=" + literal(schema, profile);
+  // Select both names and all their members in one catalog snapshot. A
+  // composite backing a table is already represented by the table catalog.
+  const auto rows = read(
+      "WITH visible AS (SELECT t.oid,t.typname,n.nspname,t.typtype,t.typrelid "
+      "FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace "
+      "LEFT JOIN pg_catalog.pg_class c ON c.oid=t.typrelid "
+      "WHERE (t.typtype='e' OR (t.typtype='c' AND c.relkind='c')) "
+      "AND n.nspname NOT IN ('pg_catalog','information_schema') "
+      "AND n.nspname !~ '^pg_(temp_|toast)' "
+      "AND pg_catalog.has_schema_privilege(n.oid,'USAGE') "
+      "AND pg_catalog.has_type_privilege(t.oid,'USAGE')" + scope +
+      ") SELECT v.nspname,v.typname,v.oid::text,v.typtype::text,COALESCE(a.attnum,0)::bigint,"
+      "a.attname::text," + metadata_detail::postgresAttributeTypeSql +
+      " FROM visible v LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=v.typrelid "
+      "AND a.attnum>0 AND NOT a.attisdropped " + metadata_detail::postgresAttributeTypeJoins +
+      "WHERE v.typtype='c' "
+      "UNION ALL SELECT nspname,typname,v.oid::text,typtype::text,"
+      "CASE WHEN e.oid IS NULL THEN 0 ELSE row_number() OVER (PARTITION BY v.oid ORDER BY e.enumsortorder) END,"
+      "e.enumlabel::text,NULL FROM visible v LEFT JOIN pg_catalog.pg_enum e ON e.enumtypid=v.oid "
+      "WHERE typtype='e' ORDER BY 1,2,3,5 LIMIT 8193", 8192);
+  if (rows.cancelled || !rows.error.isEmpty())
+    throw std::runtime_error("PostgreSQL type metadata query failed");
+  if (rows.truncated || rows.cellTruncated || rows.cachedBytes > 2 * 1024 * 1024) {
+    if (snapshot.objectWarning.isEmpty()) snapshot.objectWarning = "复合类型和枚举已达到读取上限";
+    return;
+  }
+
+  QVector<MetadataObject> shapes;
+  QString previousOid;
+  for (const auto &row : rows.rows) {
+    if (row.size() != 7 || row[2].toString().isEmpty() ||
+        (row[3].toString() != "c" && row[3].toString() != "e"))
+      throw std::runtime_error("invalid PostgreSQL type metadata shape");
+    const auto oid = row[2].toString();
+    if (shapes.isEmpty() || previousOid != oid) {
+      MetadataObject type;
+      type.kind = "type";
+      type.database = snapshot.database;
+      type.schema = row[0].toString();
+      type.name = row[1].toString();
+      type.key = stableKey(type.kind, type.schema, oid);
+      type.type = row[3].toString() == "c" ? postgresComposite : postgresEnum;
+      shapes.push_back(std::move(type));
+      previousOid = oid;
+    }
+    const auto ordinal = row[4].toInt();
+    if (ordinal > 0)
+      shapes.back().columns.push_back({row[5].toString(), row[6].toString(), {}, ordinal});
+  }
+  QHash<QString, int> known;
+  qsizetype members = 0;
+  for (int i = 0; i < snapshot.objects.size(); ++i) {
+    const auto &object = std::as_const(snapshot.objects)[i];
+    if (object.kind == "type") known.insert(object.key, i);
+    members += object.columns.size() + object.resultColumns.size();
+  }
+  for (auto &shape : shapes) {
+    if (members + shape.columns.size() > 100000) break;
+    const auto position = known.value(shape.key, -1);
+    if (position < 0 && snapshot.objects.size() >= 20000) continue;
+    members += shape.columns.size();
+    if (position >= 0)
+      snapshot.objects[position] = std::move(shape);
+    else
+      snapshot.objects.push_back(std::move(shape));
+  }
+}
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly) {
   if (usesExtendedCatalog(p.driver))
-    return collectExtendedMetadata(db,p,schema,cancel);
+    return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
   if (usesJdbcCatalog(p.driver))
     return collectJdbcMetadata(db, p, schema, cancel, searchOnly);
   MetadataSnapshot out;
@@ -71,7 +149,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return r;
   };
   QString tables, columns, routines, parameters, postgresRoutineColumns;
-  QString oraclePackageRoutines, oraclePackageParameters;
+  QString oraclePackageRoutines, oraclePackageParameters, oracleMacros;
   auto sch = literal(schema, p), database = literal(p.database, p);
   if (isMySqlFamily(p.driver)) {
     auto settings = query("SELECT @@lower_case_table_names", 1);
@@ -84,7 +162,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              database + " ORDER BY table_name";
     columns = "SELECT "
               "table_schema,table_name,ordinal_position,column_name,column_"
-              "type,CASE WHEN is_nullable='NO' AND extra NOT LIKE '%GENERATED%' THEN 1 ELSE 0 END FROM information_schema.columns WHERE table_schema=" +
+              "type,CASE WHEN is_nullable='NO' AND extra NOT LIKE '%GENERATED%' THEN 1 ELSE 0 END,"
+              "CASE WHEN UPPER(extra) LIKE '%INVISIBLE%' THEN 1 ELSE 0 END "
+              "FROM information_schema.columns WHERE table_schema=" +
               database + " ORDER BY table_name,ordinal_position";
     routines =
         "SELECT "
@@ -131,7 +211,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              "JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.attnum "
              "WHERE pk.conrelid=c.oid AND pk.contype='p' AND pk.convalidated AND NOT pk.condeferrable "
              "AND i.indisvalid AND i.indisready AND i.indimmediate),"
-             "CASE WHEN c.relkind='r' AND NOT c.relrowsecurity THEN 1 ELSE 0 END "
+             "CASE WHEN c.relkind='r' AND NOT c.relrowsecurity THEN 1 ELSE 0 END,"
+             "CASE WHEN c.relkind='f' THEN 1 ELSE 0 END "
              "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind "
              "IN('r','p','v','m','f') AND " +
              filter +
@@ -139,12 +220,13 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              "has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,"
              "REFERENCES') ORDER BY n.nspname,c.relname";
     columns =
-        "SELECT "
-        "n.nspname,c.relname,a.attnum,a.attname,format_type(a.atttypid,a."
-        "atttypmod),CASE WHEN a.attnotnull AND a.attgenerated='' THEN 1 ELSE 0 END,"
+        QStringLiteral("SELECT n.nspname,c.relname,a.attnum,a.attname,") +
+        metadata_detail::postgresAttributeTypeSql +
+        ",CASE WHEN a.attnotnull AND a.attgenerated='' THEN 1 ELSE 0 END,"
         "CASE a.attgenerated WHEN 's' THEN 'stored' WHEN 'v' THEN 'virtual' WHEN '' THEN 'ordinary' END "
         "FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
-        "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE a.attnum>0 AND NOT "
+        "JOIN pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
+        "WHERE a.attnum>0 AND NOT "
         "a.attisdropped AND c.relkind IN('r','p','v','m','f') AND " +
         filter +
         " AND "
@@ -235,6 +317,18 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     columns = "SELECT owner,table_name,column_id,column_name,data_type FROM "
               "all_tab_columns WHERE owner=" +
               sch + " ORDER BY table_name,column_id";
+    const auto versions = compilerServerVersions(p.driver, p.version, p.detectedVersion, out.serverVersion);
+    if (!searchOnly && p.driver == DatabaseKind::Oracle && versions.oracleMajor.value_or(0) >= 21)
+      oracleMacros = "SELECT owner,procedure_name,TO_CHAR(object_id)||':'||subprogram_id,sql_macro "
+                     "FROM all_procedures WHERE owner=" + sch +
+                     " AND sql_macro IN('SCALAR','TABLE') ORDER BY object_id,subprogram_id";
+    if (p.driver == DatabaseKind::Oracle && (!versions.oracleMajor || *versions.oracleMajor >= 12))
+      columns = "SELECT owner,table_name,ROW_NUMBER() OVER(PARTITION BY owner,table_name "
+                "ORDER BY column_id NULLS LAST,internal_column_id),column_name,data_type,"
+                "CASE WHEN nullable='N' AND virtual_column='NO' THEN 1 ELSE 0 END,"
+                "CASE WHEN hidden_column='YES' THEN 1 ELSE 0 END "
+                "FROM all_tab_cols WHERE user_generated='YES' AND owner=" +
+                sch + " ORDER BY table_name,3";
     routines =
         "SELECT p.owner,p.object_name,LOWER(o.object_type),MAX(CASE WHEN "
         "a.position=0 THEN a.data_type "
@@ -249,10 +343,14 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "IN('FUNCTION','PROCEDURE') GROUP BY "
         "p.owner,p.object_name,o.object_type,p.object_id,p.subprogram_id ORDER "
         "BY p.object_name";
+    const QString oracleParameterType = p.driver == DatabaseKind::Oracle ?
+        "CASE WHEN a.type_owner IN('SYS','PUBLIC') AND a.type_name='DBMS_TF' AND "
+        "a.type_subname IN('TABLE_T','COLUMNS_T') THEN 'DBMS_TF.'||a.type_subname ELSE a.data_type END" :
+        "a.data_type";
     parameters =
         "SELECT "
         "p.owner,p.object_name,LOWER(o.object_type),TO_CHAR(p.object_id)||':'||"
-        "p.subprogram_id,a.position,a.argument_name,a.data_type,a.in_out,CASE "
+        "p.subprogram_id,a.position,a.argument_name," + oracleParameterType + ",a.in_out,CASE "
         "WHEN a.in_out IN('IN','IN/OUT') THEN 1 ELSE 0 END,CASE WHEN "
         "a.defaulted='Y' THEN 1 ELSE 0 END,0 FROM all_procedures p JOIN "
         "all_objects o ON o.object_id=p.object_id JOIN "
@@ -279,7 +377,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "ORDER BY p.object_name,p.procedure_name,p.subprogram_id";
     oraclePackageParameters =
         "SELECT p.owner,TO_CHAR(p.object_id)||':'||p.subprogram_id,"
-        "a.position,a.argument_name,a.data_type,a.in_out,"
+        "a.position,a.argument_name," + oracleParameterType + ",a.in_out,"
         "CASE WHEN a.in_out IN('IN','IN/OUT') THEN 1 ELSE 0 END,"
         "CASE WHEN a.defaulted='Y' THEN 1 ELSE 0 END "
         "FROM all_procedures p JOIN all_arguments a ON a.owner=p.owner "
@@ -312,9 +410,14 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              "JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE o.type "
              "IN('U','V') AND o.is_ms_shipped=0 ORDER BY s.name,o.name";
     columns =
-        "SELECT s.name,o.name,c.column_id,c.name,TYPE_NAME(c.user_type_id),CASE WHEN c.is_nullable=0 AND c.is_computed=0 THEN 1 ELSE 0 END "
+        "SELECT s.name,o.name,c.column_id,c.name,CASE WHEN x.name IS NOT NULL AND xs.name IS NOT NULL "
+        "THEN N'xml('+CASE WHEN c.is_xml_document=1 THEN N'DOCUMENT ' ELSE N'CONTENT ' END"
+        "+QUOTENAME(xs.name)+N'.'+QUOTENAME(x.name)+N')' ELSE TYPE_NAME(c.user_type_id) END,"
+        "CASE WHEN c.is_nullable=0 AND c.is_computed=0 THEN 1 ELSE 0 END "
         "FROM sys.columns c JOIN sys.objects o ON o.object_id=c.object_id JOIN "
-        "sys.schemas s ON s.schema_id=o.schema_id WHERE o.type IN('U','V') AND "
+        "sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.xml_schema_collections x "
+        "ON x.xml_collection_id=c.xml_collection_id LEFT JOIN sys.schemas xs ON xs.schema_id=x.schema_id "
+        "WHERE o.type IN('U','V') AND "
         "o.is_ms_shipped=0 ORDER BY s.name,o.name,c.column_id";
     routines =
         "SELECT s.name,o.name,CASE WHEN o.type IN('P','PC') THEN 'procedure' "
@@ -352,6 +455,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       o.noDescendantsKnown = row[4].toInt() == 1;
       o.primaryKey = metadata_detail::decodePrimaryKey(row[5].toString());
       o.rowSecurityDisabledKnown = row.size() >= 7 && row[6].toInt() == 1;
+      if (row.size() >= 8 && row[7].toInt() == 1) o.type = "foreign table";
     }
     relations.insert({o.schema, o.name}, out.objects.size());
     out.objects << o;
@@ -363,6 +467,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     if (found != relations.cend()) {
       MetadataColumn column{row[3].toString(),row[4].toString(),{},row[2].toInt()};
       column.nonNullKnown=row.size()>5 && row[5].toInt()==1 && out.objects[*found].kind=="table";
+      if ((isMySqlFamily(p.driver) || p.driver == DatabaseKind::Oracle) && row.size() > 6)
+        column.hidden = row[6].toInt() == 1;
       if (usesNativePostgres(p.driver) && row.size() > 6 && out.objects[*found].kind == "table") {
         using Storage = sql::compiler::PostgresGeneratedStorage;
         const auto native = row[6].toString();
@@ -395,6 +501,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         row[10].toBool()?RK::TableFunction:kind=="f"?RK::Scalar:RK::Unknown;
       o.volatility=volatility=="i"?FV::Immutable:volatility=="s"?FV::Stable:volatility=="v"?FV::Volatile:FV::Unknown;
       if (o.routineKind==RK::Scalar && o.type=="trigger") o.routineKind=RK::TriggerFunction;
+      if (o.routineKind==RK::Scalar && o.type=="event_trigger") o.routineKind=RK::EventTriggerFunction;
     }
     if(p.driver==DatabaseKind::SQLite && row.size()>=10) {
       const auto kind=row[8].toString();
@@ -538,6 +645,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       " GROUP BY table_schema,table_name,index_name UNION ALL "
       "SELECT trigger_schema,trigger_name,'trigger',event_object_table,trigger_name FROM information_schema.triggers WHERE trigger_schema="+database+
       " UNION ALL SELECT event_schema,event_name,'event','',event_name FROM information_schema.events WHERE event_schema="+database;
+    if (p.driver == DatabaseKind::MariaDB)
+      extraObjects += " UNION ALL SELECT table_schema,table_name,'sequence','',table_name "
+                      "FROM information_schema.tables WHERE table_type='SEQUENCE' AND table_schema=" + database;
   } else if(usesNativePostgres(p.driver)) {
     extraObjects="SELECT ''::text,datname::text,'database'::text,''::text,oid::text FROM pg_database WHERE datallowconn AND has_database_privilege(oid,'CONNECT') UNION ALL "
       "SELECT ''::text,nspname::text,'schema','',oid::text FROM pg_namespace WHERE nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp_%' AND has_schema_privilege(oid,'USAGE') UNION ALL "
@@ -548,13 +658,25 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     extraObjects="SELECT 'main',name,type,tbl_name,name FROM main.sqlite_schema WHERE type IN('index','trigger') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' UNION ALL SELECT '', 'main','schema','','main'";
   } else if(usesSchemaAtConnection(p.driver)) {
     extraObjects="SELECT owner,object_name,LOWER(object_type),'',TO_CHAR(object_id) FROM all_objects WHERE owner="+sch+
-      " AND object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE') UNION ALL SELECT '',username,'schema','',username FROM all_users";
+      (p.driver == DatabaseKind::Oracle
+          ? " AND object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','PACKAGE')"
+          : " AND object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE')") +
+      " UNION ALL SELECT '',username,'schema','',username FROM all_users";
   } else if(p.driver==DatabaseKind::SQLServer) {
     extraObjects="SELECT '' COLLATE DATABASE_DEFAULT,name COLLATE DATABASE_DEFAULT,'database','',CONVERT(nvarchar(20),database_id) FROM sys.databases WHERE HAS_DBACCESS(name)=1 UNION ALL "
       "SELECT '',name COLLATE DATABASE_DEFAULT,'schema','',CONVERT(nvarchar(20),schema_id) FROM sys.schemas UNION ALL "
       "SELECT s.name COLLATE DATABASE_DEFAULT,i.name COLLATE DATABASE_DEFAULT,'index',o.name COLLATE DATABASE_DEFAULT,CONCAT(o.object_id,':',i.index_id) FROM sys.indexes i JOIN sys.objects o ON o.object_id=i.object_id JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE i.name IS NOT NULL AND o.is_ms_shipped=0 AND i.is_disabled=0 AND i.is_hypothetical=0 UNION ALL "
       "SELECT s.name COLLATE DATABASE_DEFAULT,o.name COLLATE DATABASE_DEFAULT,CASE o.type WHEN 'SO' THEN 'sequence' WHEN 'SN' THEN 'synonym' ELSE 'trigger' END,'',CONVERT(nvarchar(20),o.object_id) FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE o.type IN('SO','SN','TR','TA') AND o.is_ms_shipped=0 UNION ALL "
       "SELECT s.name COLLATE DATABASE_DEFAULT,t.name COLLATE DATABASE_DEFAULT,'type','',CONVERT(nvarchar(20),t.user_type_id) FROM sys.types t JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE t.is_user_defined=1";
+  }
+  if (p.driver == DatabaseKind::PostgreSQL) {
+    extraObjects +=
+      " UNION ALL SELECT '',fdwname,'foreignDataWrapper','PostgreSQL foreign-data wrapper',oid::text"
+      " FROM pg_catalog.pg_foreign_data_wrapper WHERE pg_catalog.has_foreign_data_wrapper_privilege(oid,'USAGE')"
+      " UNION ALL SELECT '',srvname,'foreignServer','PostgreSQL foreign server',oid::text"
+      " FROM pg_catalog.pg_foreign_server WHERE pg_catalog.has_server_privilege(oid,'USAGE')"
+      " UNION ALL SELECT '',evtname,'eventTrigger','PostgreSQL event trigger',oid::text"
+      " FROM pg_catalog.pg_event_trigger";
   }
   if(!extraObjects.isEmpty() && elapsed.elapsed()<12000 && out.objects.size()<20000 && !cancel->load()) {
     try {
@@ -568,6 +690,122 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       }
     } catch(const std::exception &) {out.objectWarning="其他对象目录未完成；已读取的表、字段和例程仍可使用";}
   } else if(!extraObjects.isEmpty())out.objectWarning="本轮其他对象候选读取已延后";
+  if (p.driver == DatabaseKind::MariaDB && elapsed.elapsed() < 12000 && !cancel->load() &&
+      std::any_of(out.objects.begin(), out.objects.end(), [](const auto &object) { return object.kind == "sequence"; })) {
+    const auto version = compilerServerVersions(p.driver, p.version, p.detectedVersion, out.serverVersion);
+    if (version.mariaDbVersion && *version.mariaDbVersion >= std::pair<int, int>{11, 5}) {
+      try {
+        const auto rows = query("SELECT sequence_name,data_type FROM information_schema.SEQUENCES "
+                                "WHERE sequence_schema=" + database + " ORDER BY sequence_name", 4096);
+        if (!rows.cellTruncated) {
+          QHash<QString, QString> types;
+          for (const auto &row : rows.rows)
+            if (row.size() == 2) types.insert(row[0].toString(), row[1].toString());
+          for (auto &object : out.objects)
+            if (object.kind == "sequence")
+              object.type = types.value(object.name);
+        }
+      } catch (const std::exception &) {
+        // The sequence names remain usable if typed descriptors are hidden.
+      }
+    }
+  }
+  if (p.driver == DatabaseKind::Oracle && elapsed.elapsed() < 12000 && out.objects.size() < 20000 && !cancel->load()) {
+    const auto previousBytes = total;
+    try {
+      const auto rows = query("SELECT owner,synonym_name,table_owner,table_name,"
+                              "CASE WHEN db_link IS NULL THEN 0 ELSE 1 END FROM all_synonyms WHERE owner=" + sch +
+                              " OR (owner='PUBLIC' AND table_owner=" + sch + ") ORDER BY "
+                              "CASE WHEN owner='PUBLIC' THEN 1 ELSE 0 END,owner,synonym_name",
+                              std::min(4096, 20000 - int(out.objects.size())));
+      QVector<MetadataObject> synonyms;
+      synonyms.reserve(rows.rows.size());
+      for (const auto &row : rows.rows) {
+        if (row.size() != 5) throw std::runtime_error("invalid Oracle synonym metadata shape");
+        MetadataObject object;
+        object.kind = "synonym";
+        object.database = p.database;
+        object.schema = row[0].toString();
+        object.name = row[1].toString();
+        object.key = stableKey(object.kind, object.schema, object.name);
+        MetadataOracleSynonym target{row[2].toString(), row[3].toString(), row[4].toInt() == 1};
+        if (!rows.cellTruncated && !target.name.isEmpty() && (!target.schema.isEmpty() || target.remote))
+          object.oracleSynonym = std::move(target);
+        synonyms.push_back(std::move(object));
+      }
+      out.objects += synonyms;
+      if ((rows.truncated || rows.cellTruncated) && out.objectWarning.isEmpty())
+        out.objectWarning = "Oracle 同义词已达到读取上限";
+    } catch (const std::exception &) {
+      total = previousBytes;
+      if (out.objectWarning.isEmpty()) out.objectWarning = "Oracle 同义词目录未完成";
+    }
+  }
+  if (p.driver == DatabaseKind::Oracle && elapsed.elapsed() < 12000 && out.objects.size() < 20000 && !cancel->load()) {
+    const auto previousBytes = total;
+    try {
+      // A link name is sufficient for completion. Do not select remote user
+      // names, service descriptors or credential metadata.
+      const auto rows = query("SELECT owner,db_link FROM all_db_links WHERE owner IN "
+                              "('PUBLIC',SYS_CONTEXT('USERENV','SESSION_USER')) "
+                              "ORDER BY CASE WHEN owner='PUBLIC' THEN 1 ELSE 0 END,db_link",
+                              std::min(4096, 20000 - int(out.objects.size())));
+      QVector<MetadataObject> links;
+      links.reserve(rows.rows.size());
+      for (const auto &row : rows.rows) {
+        if (row.size() != 2) throw std::runtime_error("invalid Oracle database link metadata shape");
+        MetadataObject link;
+        link.kind = "databaseLink";
+        link.database = p.database;
+        link.schema = row[0].toString();
+        link.name = row[1].toString();
+        link.type = "Oracle database link";
+        link.key = stableKey(link.kind, link.schema, link.name);
+        links.push_back(std::move(link));
+      }
+      out.objects += links;
+      if ((rows.truncated || rows.cellTruncated) && out.objectWarning.isEmpty())
+        out.objectWarning = "Oracle 数据库链接已达到读取上限";
+    } catch (const std::exception &) {
+      total = previousBytes;
+      if (out.objectWarning.isEmpty()) out.objectWarning = "Oracle 数据库链接目录未完成";
+    }
+  }
+  if (const auto profile = compilerProfileFor(p.driver);
+      profile && isOceanBase(p.driver) && elapsed.elapsed() < 12000 && out.objects.size() < 20000 && !cancel->load()) {
+    using namespace sql::compiler;
+    LanguageOptions options;
+    options.setServerVersions(compilerServerVersions(p.driver, p.version, p.detectedVersion, out.serverVersion));
+    options.extension = profile->extension;
+    if (featureStatus(profile->dialect, options, SqlFeature::OceanBaseTableGroupCatalog) == FeatureStatus::Available) {
+      const auto previousBytes = total;
+      try {
+        const auto catalog = p.driver == DatabaseKind::OceanBaseOracle ? "SYS.DBA_OB_TABLEGROUPS"
+                                                                      : "oceanbase.DBA_OB_TABLEGROUPS";
+        const auto rows = query(QString("SELECT tablegroup_name FROM %1 ORDER BY tablegroup_name").arg(catalog),
+                                std::min(4096, 20000 - int(out.objects.size())));
+        QVector<MetadataObject> groups;
+        groups.reserve(rows.rows.size());
+        for (const auto &row : rows.rows) {
+          if (row.size() != 1 || row.front().toString().isEmpty())
+            throw std::runtime_error("invalid OceanBase table group metadata shape");
+          MetadataObject object;
+          object.kind = "tableGroup";
+          object.database = p.database;
+          object.name = row.front().toString();
+          object.type = "OceanBase 表组";
+          object.key = stableKey(object.kind, {}, object.name);
+          groups.push_back(std::move(object));
+        }
+        if (!rows.cellTruncated) out.objects += groups;
+        if ((rows.truncated || rows.cellTruncated) && out.objectWarning.isEmpty())
+          out.objectWarning = "OceanBase 表组候选已达到读取上限";
+      } catch (const std::exception &) {
+        total = previousBytes;
+        if (out.objectWarning.isEmpty()) out.objectWarning = "OceanBase 表组目录未完成";
+      }
+    }
+  }
   if (out.objects.size() > 20000)
     throw std::runtime_error("metadata object limit exceeded");
   if (searchOnly) {
@@ -738,6 +976,31 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       total = previousBytes; // Optional package signatures must not discard standalone metadata.
     }
   }
+  if (!oracleMacros.isEmpty()) {
+    const auto previousBytes = total;
+    try {
+      const auto result = query(oracleMacros, 6000);
+      if (!result.truncated && !result.cellTruncated) {
+        using Kind = sql::compiler::OracleSqlMacroKind;
+        QHash<QString, Kind> macros;
+        for (const auto &row : result.rows) {
+          if (row.size() != 4) continue;
+          const auto kind = row[1].toString().isEmpty() ? "function" : "package_member";
+          const auto value = row[3].toString();
+          if (value == "TABLE" || value == "SCALAR")
+            macros.insert(stableKey(kind, row[0].toString(), row[2].toString()),
+                          value == "TABLE" ? Kind::Table : Kind::Scalar);
+        }
+        for (auto &object : out.objects) {
+          if (object.kind != "function" && object.kind != "package_function") continue;
+          const auto found = macros.constFind(object.key);
+          if (found != macros.cend()) object.oracleSqlMacro = *found;
+        }
+      }
+    } catch (const std::exception &) {
+      total = previousBytes; // Routine names and signatures do not depend on this catalog column.
+    }
+  }
   if (!searchOnly && !postgresRoutineColumns.isEmpty()) {
     const auto previousBytes = total;
     try {
@@ -823,6 +1086,17 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       total = previousBytes; // Return the usable table and routine metadata.
     }
   }
+  if (!searchOnly && !cancel->load() && elapsed.elapsed() < 12000)
+    if (const auto profile = compilerProfileFor(p.driver);
+        profile && sql::compiler::hasFeatureGrammar(*profile, sql::compiler::SqlFeature::PostgresUserTypes)) {
+      const auto previousBytes = total;
+      try {
+        metadata_detail::appendPostgresTypeMetadata(out, {}, query);
+      } catch (const std::exception &) {
+        total = previousBytes;
+        if (out.objectWarning.isEmpty()) out.objectWarning = "复合类型和枚举目录未完成";
+      }
+    }
   if(cancel->load())throw std::runtime_error("metadata refresh cancelled");
   prepareMetadataTypeFacts(out,cancel);
   if(cancel->load())throw std::runtime_error("metadata type enrichment cancelled");

@@ -3,6 +3,13 @@
 #include <map>
 #include <set>
 namespace navidog::sql::optimizer {
+constexpr bool nativePostgres(compiler::DialectProfile profile) {
+  return profile.dialect == compiler::Dialect::PostgreSQL && profile.extension == compiler::SqlExtension::None;
+}
+constexpr bool supportsLocalEvaluation(compiler::DialectProfile profile) {
+  return profile.extension == compiler::SqlExtension::None &&
+      (profile.dialect == compiler::Dialect::PostgreSQL || profile.dialect == compiler::Dialect::SQLite);
+}
 struct PlannerStopped {};
 struct PlannerBudget {};
 struct PlannerFailure {
@@ -20,6 +27,7 @@ struct PlannerContext {
 };
 std::string uppercase(std::string);
 const compiler::ModelSelect &modelQuery(const LogicalPlan &, compiler::QueryId);
+bool postgresOperatorsUnshadowed(const LogicalPlan &, compiler::QueryId);
 const std::shared_ptr<const compiler::TableDefinition> &sourceDefinition(const compiler::ModelTable &);
 const compiler::ModelExpression &modelExpression(const LogicalPlan &,
                                                  ExpressionRef);
@@ -30,6 +38,7 @@ std::optional<ColumnRef> boundScalarColumn(const LogicalPlan &, ExpressionRef);
 bool sameIntegerType(const LogicalPlan &, ExpressionRef, ExpressionRef);
 std::optional<int> signedIntegerBits(const compiler::SqlType &);
 std::optional<std::pair<int, int>> boundedPostgresNumeric(const compiler::SqlType &);
+bool identicalPostgresUnionTypes(const compiler::SqlType &, const compiler::SqlType &);
 std::optional<std::int64_t> exactIntegerLiteral(const LogicalPlan &,ExpressionRef);
 enum class IntegerArrayStatus { Ready, Unsupported, ResourceLimit };
 struct IntegerArrayLiteral {
@@ -65,9 +74,11 @@ integerNullSafeEqualityColumns(const LogicalPlan &,ExpressionRef);
 std::optional<JoinKeyPair> correlatedIntegerEqualityKey(const LogicalPlan &, ExpressionRef,
                                                         compiler::QueryId outer);
 std::optional<std::pair<ColumnRef, ColumnRef>> membershipColumns(const LogicalPlan &, const RelNode &);
+bool nullAwareAntiJoin(const LogicalPlan &, const RelNode &);
 std::optional<std::pair<ColumnRef, ColumnRef>> correlationColumns(const LogicalPlan &, const RelNode &);
 std::vector<ColumnRef> referencedColumns(PlannerContext &, ExpressionRef);
 std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &, ExpressionRef);
+bool totalPostgresIntegerSearch(const LogicalPlan &, ExpressionRef);
 bool movableExpression(PlannerContext &, ExpressionRef);
 // Exact SQL truth for a bounded, relation-independent scalar. -1 is UNKNOWN.
 std::optional<int> evaluateConstantTruth(PlannerContext &, ExpressionRef);

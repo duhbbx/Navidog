@@ -1,8 +1,57 @@
 #include "frontends.hpp"
 #include "../sqlserver_keywords.hpp"
+#include "../sqlserver_type_methods.hpp"
+#include "../sqlserver_session.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include <algorithm>
 #include <set>
 namespace navidog::sql::compiler {
+const SqlServerSetSpelling *sqlServerSetSpelling(SqlServerSetOption option) {
+  const auto found = std::find_if(sqlServerSetSpellings.begin(), sqlServerSetSpellings.end(),
+                                  [&](const auto &entry) { return entry.option == option; });
+  return found == sqlServerSetSpellings.end() ? nullptr : &*found;
+}
+const SqlServerSetSpelling *sqlServerSetSpelling(std::string_view word, bool statistics) {
+  const auto upper = asciiUpper(word);
+  const auto found = std::find_if(sqlServerSetSpellings.begin(), sqlServerSetSpellings.end(),
+                                  [&](const auto &entry) { return entry.statistics == statistics && entry.name == upper; });
+  return found == sqlServerSetSpellings.end() ? nullptr : &*found;
+}
+std::optional<bool> sqlServerSessionChange(const SqlServerSet &setting, SqlServerSetOption requested) {
+  const bool bundled = requested == SqlServerSetOption::QuotedIdentifier || requested == SqlServerSetOption::AnsiNulls;
+  for (const auto option : setting.options)
+    if (option == requested || (bundled && option == SqlServerSetOption::AnsiDefaults))
+      return setting.enabled;
+  return {};
+}
+bool SQLServerParser::sessionStatementAhead() const {
+  if (!at("SET")) return false;
+  const auto &option = tokens_.at(cursor_ + 1);
+  return at("STATISTICS", 1) ||
+      (option.kind == TokenKind::Word && sqlServerSetSpelling(option.value, false));
+}
+Statement SQLServerParser::sessionStatement() {
+  expect("SET");
+  const bool statistics = eat("STATISTICS");
+  auto setting = std::make_shared<SqlServerSet>();
+  do {
+    if (setting->options.size() >= context_.options.limits.columnsPerQuery)
+      fail("SET option count exceeds the list limit", DiagnosticCode::ResourceLimit);
+    const auto *spelling = current().kind == TokenKind::Word
+        ? sqlServerSetSpelling(current().value, statistics) : nullptr;
+    if (!spelling)
+      fail(statistics ? "expected IO, PROFILE, TIME or XML for SET STATISTICS"
+                      : "expected a SQL Server SET option");
+    take();
+    setting->options.push_back(spelling->option);
+  } while (eat(","));
+  setting->enabled = eat("ON");
+  if (!setting->enabled) expect("OFF");
+  Statement statement;
+  statement.kind = StatementKind::SqlServerSet;
+  statement.sqlServerSet = std::move(setting);
+  return statement;
+}
 ExprId Parser::sqlServerStringAgg(QualifiedName name, std::size_t begin) {
   const auto feature = [&](SqlFeature required) {
     return featureStatus(context_.dialect, context_.options, required) == FeatureStatus::Available;
@@ -309,40 +358,86 @@ std::string_view sqlServerRowFunctionName(SqlServerRowFunction kind) {
   case SqlServerRowFunction::GenerateSeries: return "GENERATE_SERIES";
   case SqlServerRowFunction::ContainsTable: return "CONTAINSTABLE";
   case SqlServerRowFunction::FreeTextTable: return "FREETEXTTABLE";
+  case SqlServerRowFunction::XmlNodes: return "nodes";
   case SqlServerRowFunction::UserDefined: return {};
   }
   return {};
 }
 bool Parser::sqlServerTableFunctionAhead() const {
   if (context_.dialect != Dialect::SQLServer) return false;
+  if (current().kind == TokenKind::Parameter && at(".", 1) &&
+      (at("(", 3) || (nameCompletionProbe_ && cursor_ + 2 < tokens_.size() &&
+       tokens_[cursor_ + 2].range.begin == nameCompletionProbe_->offset))) return true;
   if ((at("CONTAINSTABLE") || at("FREETEXTTABLE")) && at("(", 1)) return true;
   if (!nameToken()) return false;
   auto end = std::size_t{1};
   while (at(".", end) && end < 9) end += 2;
   const bool legacyLock = sqlServerLegacyHintAhead(end) && at(")", end + 2);
-  return at("(", end) && !legacyLock;
+  const bool methodProbe = end > 1 && nameCompletionProbe_ && cursor_ + end - 1 < tokens_.size() &&
+      previous().kind == TokenKind::Word && asciiUpper(previous().value) == "APPLY" &&
+      tokens_[cursor_ + end - 1].range.begin == nameCompletionProbe_->offset;
+  return (at("(", end) && !legacyLock) || methodProbe;
 }
 TableSource Parser::sqlServerTableFunctionSource() {
   const auto start = current().range.begin;
   TableSource source;
   auto function = std::make_shared<SqlServerTableFunctionSyntax>();
-  if (at("CONTAINSTABLE") || at("FREETEXTTABLE")) {
+  bool recoveringXmlMethod = false;
+  if (current().kind == TokenKind::Parameter) {
+    const auto variable = take();
+    const auto spelling = context_.source.slice(variable.range);
+    if (spelling.empty() || spelling.front() != '@')
+      fail("an XML table method requires a SQL Server variable");
+    expect(".");
+    auto method = namePart(true);
+    if (nameCompletionProbe_ && method.range.begin == nameCompletionProbe_->offset) {
+      nameCompletionProbe_->sqlServerXmlRowMethod = true;
+      nameCompletionProbe_->sqlServerMethodReceiver = variable.range;
+      method.identifier = context_.ast.intern("nodes");
+      recoveringXmlMethod = !at("(");
+    } else if (context_.ast.identifier(method.identifier) != "nodes") {
+      fail("expected case-sensitive XML table method nodes");
+    }
+    source.name = {method};
+    function->kind = SqlServerRowFunction::XmlNodes;
+    function->xmlReceiver = node({ExprKind::Parameter, variable.range, variable.value, {}, {}});
+  } else if (at("CONTAINSTABLE") || at("FREETEXTTABLE")) {
     const auto token = take();
     source.name = {{context_.ast.intern(token.value), false, token.range}};
     function->kind = asciiUpper(token.value) == "CONTAINSTABLE" ? SqlServerRowFunction::ContainsTable
                                                                 : SqlServerRowFunction::FreeTextTable;
   } else {
+    const bool apply = previous().kind == TokenKind::Word && asciiUpper(previous().value) == "APPLY";
     source.name = referencedName(NameCompletionKind::RowFunction);
     if (source.name.size() > 3)
       fail("remote table-valued functions are unavailable in SQL Server", DiagnosticCode::UnsupportedSyntax);
+    if (apply && nameCompletionProbe_ && source.name.size() > 1 &&
+        source.name.back().range.begin == nameCompletionProbe_->offset) {
+      nameCompletionProbe_->sqlServerXmlRowMethod = true;
+      nameCompletionProbe_->sqlServerMethodReceiver =
+          SourceRange{start, source.name[source.name.size() - 2].range.end};
+      source.name.back().identifier = context_.ast.intern("nodes");
+      recoveringXmlMethod = !at("(");
+    }
   }
   if (source.name.size() == 1 && !source.name.front().quoted) {
     const auto spelling = asciiUpper(std::string(context_.ast.identifier(source.name.front().identifier)));
     for (const auto kind : {SqlServerRowFunction::OpenJson, SqlServerRowFunction::StringSplit, SqlServerRowFunction::GenerateSeries})
       if (spelling == sqlServerRowFunctionName(kind)) function->kind = kind;
   }
-  expect("(");
-  if (sqlServerRankedFullText(function->kind)) {
+  if (function->kind == SqlServerRowFunction::GenerateSeries &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerGenerateSeries) != FeatureStatus::Available) {
+    context_.report(DiagnosticCode::UnsupportedVersion, source.name.front().range,
+                    "GENERATE_SERIES requires SQL Server 2022 and database compatibility level 160");
+    throw ParseFailure{};
+  }
+  if (!recoveringXmlMethod) expect("(");
+  if (recoveringXmlMethod) {
+    // The completion copy has a synthetic XQuery literal in place of an
+    // unwritten argument list. The original document remains untouched.
+    const auto end = previous().range.end;
+    function->arguments.push_back(node({ExprKind::String, {end, end}, "/", {}, {}}));
+  } else if (sqlServerRankedFullText(function->kind)) {
     sqlServerFullTextTableArguments(*function);
     expect(")");
   } else if (!eat(")")) {
@@ -383,7 +478,7 @@ TableSource Parser::sqlServerTableFunctionSource() {
   }
   source.alias = alias(true);
   if (source.alias && at("(")) {
-    if (function->kind != SqlServerRowFunction::UserDefined)
+    if (function->kind != SqlServerRowFunction::UserDefined && function->kind != SqlServerRowFunction::XmlNodes)
       fail("built-in SQL Server table functions do not accept output column alias lists");
     take();
     do {
@@ -403,6 +498,84 @@ TableSource Parser::sqlServerTableFunctionSource() {
 bool SQLServerParser::nameToken() const {
   if (current().kind==TokenKind::Word && sqlServerReservedWord(asciiUpper(current().value))) return false;
   return Parser::nameToken();
+}
+bool SQLServerParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (type.name.empty() || asciiUpper(context_.ast.identifier(type.name.back().identifier)) != "XML" ||
+      (type.name.size() > 1 && (type.name.size() != 2 ||
+          asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "SYS"))) return false;
+  expect("(");
+  auto syntax = std::make_shared<BasicSqlServerXmlType<QualifiedName>>();
+  if (completionNameAhead() && !at("DOCUMENT") && !at("CONTENT"))
+    nameCompletionProbe_->keywords = {"CONTENT", "DOCUMENT"};
+  if (eat("DOCUMENT")) syntax->mode = SqlServerXmlMode::Document;
+  else if (eat("CONTENT")) syntax->mode = SqlServerXmlMode::Content;
+  syntax->collection = qualifiedName();
+  if (syntax->collection.size() > 2)
+    fail("an XML schema collection accepts at most one schema qualifier");
+  expect(")");
+  type.sqlServerXml = std::move(syntax);
+  return true;
+}
+ExprId SQLServerParser::postfix(ExprId base) {
+  const auto &initial = context_.ast.expression(base);
+  if (nameCompletionProbe_ && (initial.kind == ExprKind::Name || initial.kind == ExprKind::Call) &&
+      initial.name.size() > 1 && initial.name.back().range.begin == nameCompletionProbe_->offset) {
+    auto candidate = initial;
+    const auto &column = candidate.name[candidate.name.size() - 2];
+    nameCompletionProbe_->sqlServerMethodReceiver = SourceRange{initial.range.begin, column.range.end};
+    candidate.kind = ExprKind::Call;
+    candidate.name.back().identifier = context_.ast.intern("GetLevel");
+    return node(std::move(candidate));
+  }
+  for (;;) {
+    const auto &input = context_.ast.expression(base);
+    const auto begin = input.range.begin;
+    const auto receiverRange = input.range;
+    const bool methodProbe = nameCompletionProbe_ && cursor_ + 1 < tokens_.size() &&
+        tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset;
+    bool scoped = false;
+    std::optional<SqlServerMethodOwner> typeOwner;
+    QualifiedName name;
+    if (at("::") && input.kind == ExprKind::Name) {
+      std::vector<std::string> owner;
+      for (const auto &part : input.name) owner.push_back(context_.ast.identifier(part.identifier));
+      typeOwner = sqlServerMethodOwner(owner);
+      if (!typeOwner || std::none_of(sqlServerTypeMethods.begin(), sqlServerTypeMethods.end(),
+              [&](const auto &method) { return method.owner == *typeOwner && method.staticMethod; })) return base;
+      name = input.name;
+      scoped = true;
+    } else if (!(at(".") && (at("(", 2) || methodProbe) &&
+                 (input.kind == ExprKind::Parameter || input.kind == ExprKind::SqlServerTypeMethod ||
+                  (previous().kind == TokenKind::Symbol && previous().value == ")" &&
+                   previous().range.end >= input.range.end)))) {
+      return base;
+    }
+    take();
+    std::vector<ExprId> arguments;
+    if (!scoped) arguments.push_back(base);
+    if (methodProbe) {
+      if (scoped) nameCompletionProbe_->sqlServerStaticMethod = typeOwner;
+      else nameCompletionProbe_->sqlServerMethodReceiver = receiverRange;
+      if (!at("(", 1)) {
+        const auto marker = take();
+        name.push_back({context_.ast.intern(scoped ? "GetRoot" : "GetLevel"), false, marker.range});
+        return node({ExprKind::SqlServerTypeMethod, {begin, marker.range.end}, scoped ? "::" : ".",
+                     std::move(name), std::move(arguments)});
+      }
+    }
+    name.push_back(namePart(true));
+    expect("(");
+    if (!eat(")")) {
+      do {
+        if (arguments.size() >= context_.options.limits.columnsPerQuery)
+          fail("type method argument limit exceeded", DiagnosticCode::ResourceLimit);
+        arguments.push_back(expression());
+      } while (eat(","));
+      expect(")");
+    }
+    base = node({ExprKind::SqlServerTypeMethod, {begin, previous().range.end}, scoped ? "::" : ".",
+                 std::move(name), std::move(arguments)});
+  }
 }
 bool SQLServerParser::functionNameToken() const {
   if (current().kind==TokenKind::Word && (at("COALESCE") || at("NULLIF") || at("LEFT") ||

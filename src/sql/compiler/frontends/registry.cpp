@@ -33,17 +33,24 @@ constexpr FrontendRegistration frontends[] = {
 struct NamedProfile {
   std::string_view name;
   DialectProfile profile;
+  std::unique_ptr<Parser> (*create)(Compilation &) = nullptr;
 };
 
 constexpr NamedProfile compatibleProfiles[] = {
-    {"duckdb", {Dialect::PostgreSQL, SqlExtension::DuckDb}},
+    {"duckdb", {Dialect::PostgreSQL, SqlExtension::DuckDb}, makeParser<DuckDbParser>},
     {"clickhouse", {Dialect::MySQL, SqlExtension::ClickHouse}},
-    {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}},
+    {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}, makeParser<CockroachParser>},
     {"doris", {Dialect::MySQL, SqlExtension::Doris}},
     {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}},
-    {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}},
+    {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}, makeParser<YugabyteParser>},
+    {"oceanbase-mysql", {Dialect::OceanBase}},
     {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}},
-    {"opengauss", {Dialect::PostgreSQL, SqlExtension::None}}
+    {"opengauss", {Dialect::PostgreSQL, SqlExtension::OpenGauss}, makeParser<OpenGaussParser>},
+    {"gaussdb", {Dialect::PostgreSQL}},
+    {"kingbase", {Dialect::PostgreSQL}},
+    {"uxdb", {Dialect::PostgreSQL}},
+    {"polardb-postgres", {Dialect::PostgreSQL}},
+    {"polardb-mysql", {Dialect::MySQL}}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {
@@ -61,8 +68,21 @@ bool matchesKey(std::string_view input, std::string_view key) {
 } // namespace
 
 std::unique_ptr<Parser> createParser(Compilation &compilation) {
+  if (compilation.options.extension != SqlExtension::None)
+    for (const auto &entry : compatibleProfiles)
+      if (entry.create && entry.profile.dialect == compilation.dialect &&
+          entry.profile.extension == compilation.options.extension)
+        return entry.create(compilation);
   if (const auto *frontend = findFrontend(compilation.dialect)) return frontend->create(compilation);
   throw std::invalid_argument("unregistered SQL dialect");
+}
+
+std::string_view dialectProfileName(DialectProfile profile) {
+  if (profile.extension != SqlExtension::None)
+    for (const auto &entry : compatibleProfiles)
+      if (entry.profile.dialect == profile.dialect && entry.profile.extension == profile.extension)
+        return entry.name;
+  return dialectName(profile.dialect);
 }
 
 const char *dialectName(Dialect dialect) {
@@ -82,6 +102,28 @@ std::optional<DialectProfile> parseDialectProfile(std::string_view name) {
   for (const auto &entry : compatibleProfiles)
     if (matchesKey(name, entry.name)) return entry.profile;
   if (const auto dialect = parseDialect(name)) return DialectProfile{*dialect};
+  return {};
+}
+
+std::string_view openGaussModeName(OpenGaussMode mode) {
+  switch (mode) {
+  case OpenGaussMode::Oracle: return "A";
+  case OpenGaussMode::MySql: return "B";
+  case OpenGaussMode::Teradata: return "C";
+  case OpenGaussMode::PostgreSql: return "PG";
+  }
+  return {};
+}
+
+std::optional<OpenGaussMode> parseOpenGaussMode(std::string_view name) {
+  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql,
+                          OpenGaussMode::Teradata, OpenGaussMode::PostgreSql}) {
+    const auto canonical = openGaussModeName(mode);
+    if (std::equal(name.begin(), name.end(), canonical.begin(), canonical.end(),
+                   [](char input, char expected) {
+                     return (input >= 'a' && input <= 'z' ? input - ('a' - 'A') : input) == expected;
+                   })) return mode;
+  }
   return {};
 }
 

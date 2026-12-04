@@ -13,9 +13,25 @@ struct HepLimit {};
 bool same(const ColumnRef &a,const ColumnRef &b){return a.query==b.query && a.table==b.table && a.name==b.name;}
 bool columns(const std::vector<ColumnRef> &a,const std::vector<ColumnRef> &b){return a.size()==b.size() && std::equal(a.begin(),a.end(),b.begin(),same);}
 bool expressions(const std::vector<ExpressionRef> &a,const std::vector<ExpressionRef> &b){return a.size()==b.size() && std::equal(a.begin(),a.end(),b.begin(),[](const auto &x,const auto &y){return x.query==y.query && x.expression==y.expression;});}
+
+enum class SqlTruth { False, Unknown, True };
+constexpr unsigned truthBit(SqlTruth value) { return 1u << static_cast<unsigned>(value); }
+constexpr auto False = truthBit(SqlTruth::False), Unknown = truthBit(SqlTruth::Unknown), True = truthBit(SqlTruth::True);
+constexpr std::array sqlTruthValues{SqlTruth::False, SqlTruth::Unknown, SqlTruth::True};
+
+unsigned combineTruth(unsigned left, unsigned right, bool conjunction) {
+  unsigned result = 0;
+  for (const auto a : sqlTruthValues)
+    for (const auto b : sqlTruthValues)
+      if ((left & truthBit(a)) && (right & truthBit(b)))
+        result |= truthBit(conjunction ? std::min(a, b) : std::max(a, b));
+  return result;
+}
+
 class HepPlanner {
   PlannerContext &c;
   LogicalPlan &plan;
+  const bool postgresSemantics;
   RelMetadataQuery metadata;
   std::size_t charged=0;
   std::map<RelId,RelId> memo;
@@ -80,7 +96,7 @@ class HepPlanner {
     return outputType(n.inputs.front(),ordinal,depth+1);
   }
   void preserveValuesTypes(RelId original,RelNode &values) {
-    if (plan.program.sourceDialect!=compiler::Dialect::PostgreSQL ||
+    if (!postgresSemantics ||
         values.outputs.size()>256 || values.outputs.size()!=plan.nodes.at(original).outputs.size())
       return;
     std::vector<compiler::TypeId> types;
@@ -113,7 +129,7 @@ class HepPlanner {
   }
   RelId removeDependentGroupKeys(RelId id, const RelNode &aggregate, const RelNode &input) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || aggregate.kind != RelKind::Aggregate ||
+    if (!postgresSemantics || aggregate.kind != RelKind::Aggregate ||
         aggregate.distinct || !aggregate.groupingSets.empty() || aggregate.keys.size() < 2 ||
         aggregate.keys.size() > 64 || input.query != aggregate.query) return id;
     const auto &q = modelQuery(plan, aggregate.query);
@@ -181,7 +197,7 @@ class HepPlanner {
   }
   RelId removeSingletonAggregate(RelId id, RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
+    if (!postgresSemantics || project.kind != RelKind::Project ||
         project.inputs.size() != 1 || project.keys.empty() || project.keys.size() > 64) return id;
     const auto &aggregate = plan.nodes.at(project.inputs.front());
     if (aggregate.kind != RelKind::Aggregate || aggregate.query != project.query || aggregate.distinct ||
@@ -321,7 +337,7 @@ class HepPlanner {
   }
   RelId filterCaseAggregates(RelId id, RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
+    if (!postgresSemantics || project.kind != RelKind::Project ||
         project.inputs.size() != 1 || project.keys.empty() || project.keys.size()>64)
       return id;
     const auto &aggregate=plan.nodes.at(project.inputs.front());
@@ -423,7 +439,7 @@ class HepPlanner {
   }
   RelId reduceGroupKeyExtrema(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -458,7 +474,7 @@ class HepPlanner {
   }
   RelId moveGlobalAggregateFilter(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>32 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -545,7 +561,7 @@ class HepPlanner {
   }
   RelId mergeAggregateProject(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -660,7 +676,7 @@ class HepPlanner {
   }
   RelId expandDistinctAggregates(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -776,7 +792,7 @@ class HepPlanner {
   }
   RelId pruneAggregateOutputs(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -841,7 +857,7 @@ class HepPlanner {
   }
   RelId preaggregateJoinInput(RelId id,RelNode project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -951,7 +967,7 @@ class HepPlanner {
   }
   RelId mergeExtremumAggregates(RelId id, const RelNode &project) {
     using namespace compiler;
-    if(plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if(!postgresSemantics || project.kind!=RelKind::Project ||
        project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
        project.keys.size()!=project.outputs.size())return id;
     const auto &top=plan.nodes.at(project.inputs.front());
@@ -1053,7 +1069,7 @@ class HepPlanner {
   }
   RelId reduceBigintAverage(RelId id,const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size()) return id;
     const auto &group=plan.nodes.at(project.inputs.front());
@@ -1143,7 +1159,7 @@ class HepPlanner {
   }
   RelId splitGroupingSets(RelId id, const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
+    if (!postgresSemantics || project.kind != RelKind::Project ||
         project.inputs.size() != 1 || project.keys.empty() || project.keys.size() > 32 ||
         project.keys.size() != project.outputs.size()) return id;
     auto aggregateId = project.inputs.front();
@@ -1427,7 +1443,7 @@ class HepPlanner {
   }
   RelId mergeDirectProjections(RelId id, const RelNode &outer) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!postgresSemantics ||
         outer.kind != RelKind::Project || outer.inputs.size() != 1 ||
         outer.keys.empty() || outer.keys.size() > 64 || outer.keys.size() != outer.outputs.size())
       return id;
@@ -1509,7 +1525,7 @@ class HepPlanner {
   }
   RelId reduceValues(RelId id, const RelNode &operation) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!postgresSemantics ||
         (operation.kind != RelKind::Filter && operation.kind != RelKind::Project) ||
         operation.inputs.size() != 1) return id;
     const auto &input = plan.nodes.at(operation.inputs.front());
@@ -1666,7 +1682,7 @@ class HepPlanner {
   }
   RelId pullUpConstantGroupKeys(RelId id,const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size()) return id;
     auto group=plan.nodes.at(project.inputs.front());
@@ -1777,7 +1793,7 @@ class HepPlanner {
     return append(std::move(projection));
   }
   RelId removeConstantSortKeys(RelId id, const RelNode &sort) {
-    if (plan.program.sourceDialect != compiler::Dialect::PostgreSQL || sort.kind != RelKind::Sort ||
+    if (!postgresSemantics || sort.kind != RelKind::Sort ||
         sort.keys.empty() || sort.descending.size() != sort.keys.size() ||
         sort.nullOrdering.size() != sort.keys.size()) return id;
     const auto known = columnsFixedByFilter(sort.inputs.front(), sort.query);
@@ -1818,6 +1834,87 @@ class HepPlanner {
            type.family != compiler::TypeFamily::Null && !type.arrayDimensions &&
            !type.sqliteAffinity && type.opaqueName.empty();
   }
+  // Abstract evaluation for PostgreSQL's native operators. Giving the
+  // preserved side every possible value overapproximates the unmatched rows.
+  std::optional<unsigned> postgresPredicateOnNullSide(ExpressionRef ref, std::size_t nullSide,
+      std::size_t otherSide, std::size_t &visited, std::size_t depth = 0) {
+    using namespace compiler;
+    c.stop();
+    if (++visited > 1024 || depth >= c.options.maxDepth) return {};
+    const auto &expression = modelExpression(plan, ref);
+    const auto operand = [&](std::size_t index) { return ExpressionRef{ref.query, expression.operands[index]}; };
+    const auto recurse = [&](std::size_t index) {
+      return postgresPredicateOnNullSide(operand(index), nullSide, otherSide, visited, depth + 1);
+    };
+    const auto nullExtendedColumn = [&](ExpressionRef value) -> std::optional<bool> {
+      const auto column = boundScalarColumn(plan, value);
+      if (!column || (column->table != nullSide && column->table != otherSide)) return {};
+      return column->table == nullSide;
+    };
+    if (expression.kind == ExprKind::Null) return Unknown;
+    if (expression.kind == ExprKind::Boolean && !expression.unresolvedBooleanName)
+      return expression.value == "TRUE" ? True : False;
+    if (expression.kind == ExprKind::Name && plan.program.types.get(expression.sqlType).family == TypeFamily::Boolean) {
+      if (const auto extended = nullExtendedColumn(ref)) return *extended ? Unknown : False | Unknown | True;
+      return {};
+    }
+    if (expression.kind == ExprKind::IsNull && expression.operands.size() == 1 &&
+        (expression.value == "IS NULL" || expression.value == "IS NOT NULL")) {
+      const auto extended = nullExtendedColumn(operand(0));
+      if (!extended) return {};
+      if (!*extended) return False | True;
+      return expression.value == "IS NULL" ? True : False;
+    }
+    if (expression.kind == ExprKind::Unary && expression.value == "NOT" && expression.operands.size() == 1) {
+      const auto state = recurse(0);
+      if (!state) return {};
+      return (*state & Unknown) | ((*state & False) ? True : 0u) | ((*state & True) ? False : 0u);
+    }
+    if (expression.kind == ExprKind::TruthTest && expression.operands.size() == 1) {
+      const auto state = recurse(0);
+      if (!state) return {};
+      const std::string_view test = expression.value;
+      if (test.substr(0, 3) != "IS ") return {};
+      const bool negated = test.substr(0, 7) == "IS NOT ";
+      const auto suffix = test.substr(negated ? 7 : 3);
+      if (suffix != "TRUE" && suffix != "FALSE" && suffix != "UNKNOWN") return {};
+      const auto expected = suffix == "TRUE" ? True : suffix == "FALSE" ? False : Unknown;
+      return ((*state & expected) ? (negated ? False : True) : 0u) |
+             ((*state & ~expected) ? (negated ? True : False) : 0u);
+    }
+    if (expression.kind != ExprKind::Binary || expression.operands.size() != 2) return {};
+    const auto &op = expression.value;
+    if (op == "AND" || op == "OR") {
+      const auto left = recurse(0), right = recurse(1);
+      if (!left || !right) return {};
+      return combineTruth(*left, *right, op == "AND");
+    }
+    const bool distinct = op == "IS DISTINCT FROM", sameValue = op == "IS NOT DISTINCT FROM";
+    const bool nullSafe = distinct || sameValue;
+    if (!nullSafe && op != "=" && op != "<>" && op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=")
+      return {};
+    struct IntegerNullability { bool canBeNull, canBeValue; };
+    const auto integerState = [&](ExpressionRef value) -> std::optional<IntegerNullability> {
+      const auto &argument = modelExpression(plan, value);
+      // Explicit = NULL can have different semantics with transform_null_equals.
+      if (nullSafe && argument.kind == ExprKind::Null) return IntegerNullability{true, false};
+      if (!signedIntegerBits(plan.program.types.get(argument.sqlType))) return {};
+      if (exactIntegerLiteral(plan, value)) return IntegerNullability{false, true};
+      if (const auto extended = nullExtendedColumn(value)) return IntegerNullability{true, !*extended};
+      return {};
+    };
+    const auto left = integerState(operand(0)), right = integerState(operand(1));
+    if (!left || !right) return {};
+    unsigned result = left->canBeValue && right->canBeValue ? False | True : 0u;
+    if (nullSafe) {
+      if (left->canBeNull && right->canBeNull) result |= distinct ? False : True;
+      if ((left->canBeNull && right->canBeValue) || (left->canBeValue && right->canBeNull))
+        result |= distinct ? True : False;
+    } else if (left->canBeNull || right->canBeNull) {
+      result |= Unknown;
+    }
+    return result;
+  }
   RelId simplifyOuterJoin(RelId id, const RelNode &filter, RelNode join) {
     using compiler::ExprKind;
     using compiler::JoinKind;
@@ -1848,14 +1945,24 @@ class HepPlanner {
         return id;
     }
 
-    // For a null-extended side every direct IS NOT NULL on that side is
-    // false. The builder already split the top-level conjunction. Keep all
-    // original filters and do not reason through OR, casts or user functions.
+    // The builder split the top-level conjunction. Each side needs one term
+    // which cannot be TRUE on its null-extended rows. Keep the original terms.
     bool rejectsNullLeft = false, rejectsNullRight = false;
+    const bool postgres = postgresSemantics;
+    std::size_t visited = 0;
     for (auto ref : filter.predicates) {
       c.stop();
+      if (ref.query != join.query) return id;
+      if (postgres) {
+        const auto nullLeft = postgresPredicateOnNullSide(ref, *left.table, *right.table, visited);
+        const auto nullRight = postgresPredicateOnNullSide(ref, *right.table, *left.table, visited);
+        if (!nullLeft || !nullRight) return id;
+        rejectsNullLeft |= !(*nullLeft & True);
+        rejectsNullRight |= !(*nullRight & True);
+        continue;
+      }
       const auto &predicate = modelExpression(plan, ref);
-      if (ref.query != join.query || predicate.kind != ExprKind::IsNull ||
+      if (predicate.kind != ExprKind::IsNull ||
           predicate.operands.size() != 1 ||
           (predicate.value != "IS NULL" && predicate.value != "IS NOT NULL"))
         return id;
@@ -1967,7 +2074,7 @@ class HepPlanner {
   }
   RelId rewriteInSubquery(RelId id, const RelNode &where,bool marked=false) {
     using namespace compiler;
-    if (marked && plan.program.sourceDialect!=Dialect::PostgreSQL) return id;
+    if (marked && !postgresSemantics) return id;
     if (where.kind != RelKind::Filter || where.inputs.size() != 2 ||
         where.predicates.empty() || where.predicates.size()>64)
       return id;
@@ -2003,7 +2110,8 @@ class HepPlanner {
         dependency.inputs.size() != 1)
       return id;
     const auto &inner = modelQuery(plan, predicate.query);
-    if (inner.kind != compiler::StatementKind::Select || inner.where || inner.having ||
+    const bool postgres = postgresSemantics;
+    if (inner.kind != compiler::StatementKind::Select || (!postgres && inner.where) || inner.having ||
         inner.distinct || inner.limit || inner.offset || inner.setOperation ||
         !inner.groupBy.empty() || !inner.groupingSets.empty() || !inner.orderBy.empty() ||
         !inner.ctes.empty() || inner.tables.size() != 1 || inner.projections.size() != 1)
@@ -2014,8 +2122,9 @@ class HepPlanner {
     if (source.kind == RelKind::Project && source.inputs.size() == 1)
       rightId = source.inputs.front();
     const auto &right = plan.nodes.at(rightId);
-    if (right.kind != RelKind::Scan || right.query != inner.id ||
-        properties(where.inputs[0]).mayHaveEffects || properties(rightId).mayHaveEffects)
+    const bool safeRight = right.kind == RelKind::Scan ? !properties(rightId).mayHaveEffects
+        : postgres && safeMembershipInputFilter(right);
+    if (right.query != inner.id || !safeRight || properties(where.inputs[0]).mayHaveEffects)
       return id;
     auto membership = where;
     membership.kind = anti ? RelKind::AntiJoin : RelKind::SemiJoin;
@@ -2025,13 +2134,13 @@ class HepPlanner {
         {outer.id, predicate.operands.front()}, {inner.id, inner.projections.front().expression}};
     const auto keys = membershipColumns(plan, membership);
     if (!keys) return id;
-    if (anti && !marked) {
+    if (anti && !marked && !postgresSemantics) {
       const auto isNonNull = [&](RelId input, const ColumnRef &key) {
         const auto &fields = properties(input).nonNullColumns;
         return std::any_of(fields.begin(), fields.end(), [&](const auto &field) { return same(field, key); });
       };
-      // A nullable NOT IN key may turn "no equal row" into UNKNOWN. Plain
-      // anti joins are valid only when both sides have a hard non-NULL proof.
+      // Other dialects still require hard nullability proofs. PostgreSQL's
+      // interpreter and SQL emitter both implement the null-aware operation.
       if (!isNonNull(where.inputs[0], keys->first) || !isNonNull(rightId, keys->second))
         return id;
     }
@@ -2039,6 +2148,50 @@ class HepPlanner {
     if (!pre) return id;
     if (!pre->predicates.empty()) membership.inputs[0]=append(std::move(*pre));
     return append(std::move(membership));
+  }
+  bool directProjection(const RelNode &project, const RelNode &input) {
+    if (project.kind != RelKind::Project || project.keys.size() != project.outputs.size()) return false;
+    for (std::size_t i = 0; i < project.keys.size(); ++i) {
+      c.stop();
+      const auto field = boundScalarColumn(plan, project.keys[i]);
+      if (!field || !same(*field, project.outputs[i]) || !containsOutput(input, *field)) return false;
+    }
+    return true;
+  }
+  bool safeMembershipInputFilter(const RelNode &filter) {
+    using compiler::ExprKind;
+    if (filter.kind != RelKind::Filter || filter.inputs.size() != 1 || filter.predicates.empty() ||
+        !postgresOperatorsUnshadowed(plan, filter.query)) return false;
+    const auto &input = plan.nodes.at(filter.inputs.front());
+    if (input.query != filter.query || !columns(input.outputs, filter.outputs)) return false;
+    if (input.kind != RelKind::Scan) {
+      if (input.kind != RelKind::Project || input.inputs.size() != 1) return false;
+      const auto &scan = plan.nodes.at(input.inputs.front());
+      if (scan.kind != RelKind::Scan || scan.query != filter.query || !directProjection(input, scan)) return false;
+    }
+    if (properties(filter.inputs.front()).mayHaveEffects) return false;
+    auto pending = filter.predicates;
+    std::size_t checked = 0;
+    while (!pending.empty()) {
+      c.stop();
+      const auto ref = pending.back();
+      pending.pop_back();
+      if (++checked > 64 || ref.query != filter.query) return false;
+      const auto &expression = modelExpression(plan, ref);
+      if (const auto fields = totalPredicateColumns(plan, ref)) {
+        if (std::any_of(fields->begin(), fields->end(), [&](const auto &field) { return !containsOutput(input, field); }))
+          return false;
+      } else if (const auto comparison = transitiveComparison(ref)) {
+        if (!containsOutput(input, comparison->column)) return false;
+      } else if (const auto field = boundScalarColumn(plan, ref)) {
+        if (postgresGroupingType(plan.program.types.get(expression.sqlType)) != "boolean" || !containsOutput(input, *field))
+          return false;
+      } else if ((expression.kind == ExprKind::Binary && (expression.value == "AND" || expression.value == "OR")) ||
+                 (expression.kind == ExprKind::Unary && expression.value == "NOT") || expression.kind == ExprKind::TruthTest) {
+        for (const auto operand : expression.operands) pending.push_back({ref.query, operand});
+      } else return false;
+    }
+    return true;
   }
   std::optional<RelId> preservedOuterScan(const RelNode &join,compiler::QueryId owner,
                                           bool requireUnique) {
@@ -2057,17 +2210,7 @@ class HepPlanner {
           source=&below;
           continue;
         }
-        if (source->kind!=RelKind::Project || source->keys.size()!=source->outputs.size()) break;
-        bool direct=true;
-        for (std::size_t i=0;i<source->keys.size();++i) {
-          c.stop();
-          const auto field=boundScalarColumn(plan,source->keys[i]);
-          if (!field || !same(*field,source->outputs[i]) || !containsOutput(below,*field)) {
-            direct=false;
-            break;
-          }
-        }
-        if (!direct) break;
+        if (!directProjection(*source, below)) break;
         source=&below;
       }
       return *source;
@@ -2077,7 +2220,7 @@ class HepPlanner {
         keep.query != owner || drop.query != owner || !keep.table || !drop.table ||
         keep.table == drop.table)
       return {};
-    if (plan.program.sourceDialect==compiler::Dialect::PostgreSQL) {
+    if (postgresSemantics) {
       const auto &query=modelQuery(plan,owner);
       const auto &source=query.tables.at(*drop.table);
       const bool only=source.inheritance==compiler::TableInheritance::Only ||
@@ -2141,7 +2284,7 @@ class HepPlanner {
   }
   RelId removeAggregateJoin(RelId id,const RelNode &top) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || top.inputs.size()!=1 ||
+    if (!postgresSemantics || top.inputs.size()!=1 ||
         (top.kind!=RelKind::Project && !(top.kind==RelKind::Aggregate && top.distinct)))
       return id;
     const auto &q=modelQuery(plan,top.query);
@@ -2198,7 +2341,7 @@ class HepPlanner {
   }
   RelId removeChainedOuterInput(RelId id,RelNode project,bool aggregated) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -2287,7 +2430,7 @@ class HepPlanner {
   }
   RelId trimJoinInputs(RelId id,const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>128 ||
         project.keys.size()!=project.outputs.size()) return id;
     auto join=plan.nodes.at(project.inputs.front());
@@ -2378,7 +2521,7 @@ class HepPlanner {
   }
   RelId trimUnaryInput(RelId id,const RelNode &project,RelKind operation) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>128 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -2448,7 +2591,7 @@ class HepPlanner {
   }
   RelId trimCorrelateInputs(RelId id,const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>128 ||
         project.keys.size()!=project.outputs.size())
       return id;
@@ -2542,7 +2685,7 @@ class HepPlanner {
   }
   RelId pushAggregateFilter(RelId id, const RelNode &filter, RelNode aggregate) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         filter.kind != RelKind::Filter || filter.predicates.empty() ||
         aggregate.kind != RelKind::Aggregate || aggregate.query != filter.query || aggregate.distinct ||
         aggregate.keys.empty() || !aggregate.groupingSets.empty() || aggregate.inputs.size() != 1)
@@ -2606,7 +2749,7 @@ class HepPlanner {
   }
   RelId pushUnpivotFilter(RelId id,const RelNode &filter,RelNode unpivot) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect!=Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         filter.kind!=RelKind::Filter || filter.predicates.empty() ||
         unpivot.kind!=RelKind::Unpivot || unpivot.query!=filter.query ||
         unpivot.inputs.size()!=1 || !unpivot.table) return id;
@@ -2657,7 +2800,7 @@ class HepPlanner {
   }
   RelId pushCorrelateFilter(RelId id,const RelNode &filter,RelNode correlate) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || filter.kind!=RelKind::Filter ||
+    if (!postgresSemantics || filter.kind!=RelKind::Filter ||
         filter.predicates.empty() || filter.predicates.size()>64 ||
         correlate.kind!=RelKind::Correlate || correlate.query!=filter.query || !correlate.correlated ||
         correlate.inputs.size()!=2 || correlate.distinct || !correlate.predicates.empty() ||
@@ -2695,30 +2838,6 @@ class HepPlanner {
     result.predicates=std::move(residual);
     return append(std::move(result));
   }
-  bool verifiedIntegerSetInputs(const RelNode &set, const compiler::ModelStatement &query) {
-    if (!query.setOperation || query.setOperation->recursive || set.query != query.id ||
-        set.kind != RelKind::SetOperation || set.inputs.size() != 2 || set.outputs.empty()) return false;
-    const auto &left = modelQuery(plan, query.setOperation->left);
-    const auto &right = modelQuery(plan, query.setOperation->right);
-    const auto baseProjection = [&](RelId arm, const compiler::ModelStatement &source) {
-      const auto &branch = plan.nodes.at(arm);
-      if (branch.query != source.id || branch.outputs.size() != set.outputs.size() ||
-          source.projections.size() != branch.outputs.size() || properties(arm).mayHaveEffects)
-        return false;
-      if (branch.kind == RelKind::Scan) return true;
-      return branch.kind == RelKind::Project && branch.inputs.size() == 1 &&
-            plan.nodes.at(branch.inputs.front()).kind == RelKind::Scan;
-    };
-    if (!baseProjection(set.inputs[0], left) || !baseProjection(set.inputs[1], right)) return false;
-    for (std::size_t i = 0; i < set.outputs.size(); ++i) {
-      c.stop();
-      const ExpressionRef a{left.id, left.projections[i].expression},
-                          b{right.id, right.projections[i].expression};
-      if (!boundScalarColumn(plan, a) || !boundScalarColumn(plan, b) || !sameIntegerType(plan, a, b))
-        return false;
-    }
-    return true;
-  }
   const RelNode *directSetInput(RelId id, compiler::QueryId owner) {
     const auto &node = plan.nodes.at(id);
     if (node.kind != RelKind::Project) return &node;
@@ -2733,16 +2852,16 @@ class HepPlanner {
     }
     return &input;
   }
-  std::optional<std::vector<RelId>> verifiedAggregateUnionLeaves(const RelNode &root) {
+  std::optional<std::vector<RelId>> collectDirectSetArms(const RelNode &root) {
     constexpr std::size_t maxArms = 8;
-    if (root.inputs.size() > maxArms) return {};
+    if (root.inputs.size() < 2 || root.inputs.size() > maxArms) return {};
     const auto width = root.outputs.size();
+    const bool flatten = isUnionAll(root);
     std::vector<RelId> pending, leaves;
     pending.reserve(maxArms);
     leaves.reserve(maxArms);
     pending.insert(pending.end(), root.inputs.rbegin(), root.inputs.rend());
-    std::vector<compiler::TypeId> types(width);
-    c.charge((2 * maxArms * sizeof(RelId)) + (width * sizeof(compiler::TypeId)));
+    c.charge(2 * maxArms * sizeof(RelId));
     while (!pending.empty()) {
       c.stop();
       const auto id = pending.back();
@@ -2751,6 +2870,7 @@ class HepPlanner {
       if (!arm.query || arm.outputs.size() != width || properties(id).mayHaveEffects) return {};
       const auto &query = modelQuery(plan, arm.query);
       if (query.setOperation) {
+        if (!flatten) return {};
         const auto *set = directSetInput(id, query.id);
         if (!set || !isUnionAll(*set) || set->query != query.id || set->outputs.size() != width ||
             set->inputs.size() < 2 || set->inputs.size() > maxArms - leaves.size() - pending.size() ||
@@ -2759,7 +2879,7 @@ class HepPlanner {
         pending.insert(pending.end(), set->inputs.rbegin(), set->inputs.rend());
         continue;
       }
-      if (query.projections.size() != width ||
+      if (!query.catalogChecked || query.projections.size() != width ||
           (arm.kind != RelKind::Scan &&
            (arm.kind != RelKind::Project || arm.inputs.size() != 1 || arm.keys.size() != width ||
             plan.nodes.at(arm.inputs.front()).kind != RelKind::Scan))) return {};
@@ -2767,25 +2887,44 @@ class HepPlanner {
         const ExpressionRef field{query.id, query.projections[i].expression};
         if (arm.kind == RelKind::Project &&
             (arm.keys[i].query != field.query || arm.keys[i].expression != field.expression)) return {};
-        const auto id = modelExpression(plan, field).sqlType;
-        const auto &type = plan.program.types.get(id);
-        const auto bits = signedIntegerBits(type);
-        const auto decimal = boundedPostgresNumeric(type);
-        if ((!bits && !decimal) || !boundScalarColumn(plan, field)) return {};
-        if (!leaves.empty()) {
-          const auto &expected = plan.program.types.get(types[i]);
-          if (bits != signedIntegerBits(expected) || decimal != boundedPostgresNumeric(expected)) return {};
-        }
-        types[i] = id;
+        const auto column = boundScalarColumn(plan, field);
+        if (!column || (arm.kind == RelKind::Scan && !same(*column, arm.outputs[i]))) return {};
       }
       leaves.push_back(id);
     }
-    if (leaves.size() < 2) return {};
+    return leaves;
+  }
+  compiler::TypeId directSetArmType(RelId leaf, std::size_t ordinal) {
+    const auto &query = modelQuery(plan, plan.nodes.at(leaf).query);
+    return query.expressions.at(query.projections[ordinal].expression).sqlType;
+  }
+  std::optional<std::vector<RelId>> verifiedAggregateUnionLeaves(const RelNode &root) {
+    const auto leaves = collectDirectSetArms(root);
+    if (!leaves) return {};
+    const auto width = root.outputs.size();
+    c.charge(width * sizeof(compiler::TypeId));
+    std::vector<compiler::TypeId> types(width);
+    for (const auto leaf : *leaves) {
+      const auto &query = modelQuery(plan, plan.nodes.at(leaf).query);
+      for (std::size_t i = 0; i < width; ++i) {
+        c.stop();
+        const auto typeId = modelExpression(plan, {query.id, query.projections[i].expression}).sqlType;
+        const auto &type = plan.program.types.get(typeId);
+        const auto bits = signedIntegerBits(type);
+        const auto decimal = boundedPostgresNumeric(type);
+        if (!bits && !decimal) return {};
+        if (leaf != leaves->front()) {
+          const auto &expected = plan.program.types.get(types[i]);
+          if (bits != signedIntegerBits(expected) || decimal != boundedPostgresNumeric(expected)) return {};
+        }
+        types[i] = typeId;
+      }
+    }
     return leaves;
   }
   RelId pullUpUnionConstants(RelId id,const RelNode &set) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || !isUnionAll(set) ||
+    if (!postgresSemantics || !isUnionAll(set) ||
         set.inputs.size()!=2 || set.outputs.size()<2 || set.outputs.size()>64)
       return id;
     auto &q=plan.program.queries.at(set.query-1);
@@ -2883,7 +3022,7 @@ class HepPlanner {
   }
   RelId pushProjectionIntoUnion(RelId id,const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || project.kind!=RelKind::Project ||
+    if (!postgresSemantics || project.kind!=RelKind::Project ||
         project.inputs.size()!=1 || project.keys.empty() || project.keys.size()>64 ||
         project.keys.size()!=project.outputs.size()) return id;
     const auto &wrapper=plan.nodes.at(project.inputs.front());
@@ -2899,15 +3038,20 @@ class HepPlanner {
       return id;
     const auto &owner=modelQuery(plan,relation.query);
     const auto *input=directSetInput(wrapper.inputs.front(),owner.id);
-    if (!input || !isUnionAll(*input) || owner.limit || owner.offset || !owner.orderBy.empty() ||
-        wrapper.outputs.size()!=input->outputs.size() || !verifiedIntegerSetInputs(*input,owner))
+    if (!input || !isUnionAll(*input) || !owner.setOperation || owner.setOperation->recursive ||
+        owner.limit || owner.offset || !owner.orderBy.empty() ||
+        wrapper.outputs.size()!=input->outputs.size())
       return id;
     for (const auto &order:q.orderBy) {
-      const auto &key=q.expressions.at(order.expression);
-      if (!key.outputColumn || *key.outputColumn>=project.keys.size()) return id;
+      const ExpressionRef ref{q.id,order.expression};
+      const auto &key=modelExpression(plan,ref);
+      if (key.outputColumn && *key.outputColumn<project.keys.size()) continue;
+      const auto field=boundScalarColumn(plan,ref);
+      if (!field || !containsOutput(project,*field)) return id;
     }
 
-    const auto &first=modelQuery(plan,owner.setOperation->left);
+    const auto arms=verifySetArms(*input,owner,SetColumnTypes::NativeScalars);
+    if (!arms) return id;
     std::vector<std::size_t> positions;
     c.charge(project.keys.size()*sizeof(std::size_t));
     for (auto ref:project.keys) {
@@ -2916,39 +3060,39 @@ class HepPlanner {
       const auto &model=modelExpression(plan,ref);
       if (ref.query!=q.id || !column || column->table!=wrapper.table) return id;
       const auto ordinal=model.binding->column;
-      if (ordinal>=wrapper.outputs.size() || !same(*column,wrapper.outputs[ordinal]) ||
-          !sameIntegerType(plan,ref,{first.id,first.projections[ordinal].expression}))
+      if (ordinal>=wrapper.outputs.size() || !same(*column,wrapper.outputs[ordinal])) return id;
+      const auto type=owner.expressions.at(owner.projections[ordinal].expression).sqlType;
+      if (!identicalPostgresUnionTypes(plan.program.types.get(type),plan.program.types.get(model.sqlType)))
         return id;
       positions.push_back(ordinal);
     }
     if (positions.size()>=input->outputs.size()) return id; // The rule reduces row width.
-    for (auto arm:input->inputs) {
-      const auto &branch=plan.nodes.at(arm);
-      const auto &block=modelQuery(plan,branch.query);
-      if (branch.kind==RelKind::Project &&
-          (branch.keys.size()!=block.projections.size() ||
-           !std::all_of(positions.begin(),positions.end(),[&](auto i) {
-             return branch.keys[i].query==block.id && branch.keys[i].expression==block.projections[i].expression;
-           }))) return id;
-    }
-
     auto result=*input;
+    result.inputs.clear();
     result.outputs.clear();
     for (auto ordinal:positions) result.outputs.push_back(input->outputs[ordinal]);
-    for (auto &arm:result.inputs) {
+    for (const auto &arm:*arms) {
       c.stop();
-      const auto &branch=plan.nodes.at(arm);
+      const auto &branch=plan.nodes.at(arm.input);
       const auto &block=modelQuery(plan,branch.query);
       RelNode narrowed;
       narrowed.kind=RelKind::Project;
       narrowed.query=branch.query;
       narrowed.origin=branch.origin;
-      narrowed.inputs=branch.kind==RelKind::Project?branch.inputs:std::vector<RelId>{arm};
-      for (auto ordinal:positions) {
+      narrowed.inputs=branch.kind==RelKind::Project?branch.inputs:std::vector<RelId>{arm.input};
+      std::vector<IntegerWidening> conversions;
+      for (std::size_t output=0;output<positions.size();++output) {
+        const auto ordinal=positions[output];
         narrowed.outputs.push_back(branch.outputs[ordinal]);
         narrowed.keys.push_back({block.id,block.projections[ordinal].expression});
+        const auto cast=std::lower_bound(arm.widenings.begin(),arm.widenings.end(),ordinal,
+            [](const auto &conversion, auto column) { return conversion.ordinal<column; });
+        if (cast!=arm.widenings.end() && cast->ordinal==ordinal) {
+          c.charge(sizeof(IntegerWidening));
+          conversions.push_back({output,cast->source,cast->target});
+        }
       }
-      arm=append(std::move(narrowed));
+      result.inputs.push_back(applySetWidenings({append(std::move(narrowed)),std::move(conversions)}));
     }
     RelNode rename;
     rename.kind=RelKind::Rename;
@@ -2960,7 +3104,7 @@ class HepPlanner {
   }
   RelId pushAggregateIntoUnion(RelId id, const RelNode &project) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
+    if (!postgresSemantics || project.kind != RelKind::Project ||
         project.inputs.size() != 1 || project.keys.empty() || project.keys.size() > 64 ||
         project.keys.size() != project.outputs.size()) return id;
     auto finalAggregate = plan.nodes.at(project.inputs.front());
@@ -3255,9 +3399,65 @@ class HepPlanner {
     result.inputs = {append(std::move(finalAggregate))};
     return append(std::move(result));
   }
+  enum class SetColumnTypes { SignedIntegers, NativeScalars };
+  struct VerifiedSetArm {
+    RelId input;
+    std::vector<IntegerWidening> widenings;
+  };
+  std::optional<std::vector<VerifiedSetArm>> verifySetArms(
+      const RelNode &set, const compiler::ModelStatement &owner, SetColumnTypes allowed) {
+    const auto width = set.outputs.size();
+    if (set.kind != RelKind::SetOperation || set.setAlgorithm != SetAlgorithm::Native ||
+        !owner.setOperation || owner.setOperation->recursive || !width || width > 64 ||
+        set.query != owner.id || owner.projections.size() != width)
+      return {};
+    if (!isUnionAll(set) && (set.inputs.size() != 2 || plan.nodes.at(set.inputs[0]).query != owner.setOperation->left ||
+                                                      plan.nodes.at(set.inputs[1]).query != owner.setOperation->right))
+      return {};
+    const auto leaves = collectDirectSetArms(set);
+    if (!leaves) return {};
+    std::vector<VerifiedSetArm> arms;
+    arms.reserve(leaves->size());
+    for (const auto leaf : *leaves) arms.push_back({leaf, {}});
+    c.charge(arms.size() * sizeof(VerifiedSetArm));
+    for (std::size_t ordinal = 0; ordinal < width; ++ordinal) {
+      const auto target = owner.expressions.at(owner.projections[ordinal].expression).sqlType;
+      const auto &expected = plan.program.types.get(target);
+      const auto bits = signedIntegerBits(expected);
+      if (allowed == SetColumnTypes::SignedIntegers && !bits) return {};
+      bool hasExactInput = false;
+      for (auto &arm : arms) {
+        c.stop();
+        const auto source = directSetArmType(arm.input, ordinal);
+        const auto &actual = plan.program.types.get(source);
+        if (identicalPostgresUnionTypes(expected, actual)) {
+          hasExactInput = true;
+          continue;
+        }
+        const auto sourceBits = signedIntegerBits(actual);
+        if (!bits || !sourceBits || *sourceBits >= *bits) return {};
+        c.charge(sizeof(IntegerWidening));
+        arm.widenings.push_back({ordinal, source, target});
+      }
+      if (!hasExactInput) return {};
+    }
+    return arms;
+  }
+  RelId applySetWidenings(VerifiedSetArm arm) {
+    if (arm.widenings.empty()) return arm.input;
+    const auto &input = plan.nodes.at(arm.input);
+    RelNode cast;
+    cast.kind = RelKind::Coerce;
+    cast.query = input.query;
+    cast.origin = input.origin;
+    cast.outputs = input.outputs;
+    cast.inputs = {arm.input};
+    cast.integerWidenings = std::move(arm.widenings);
+    return append(std::move(cast));
+  }
   RelId pushSetFilter(RelId id, const RelNode &filter, const RelNode &wrapper) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         filter.kind != RelKind::Filter || filter.predicates.empty() ||
         wrapper.kind != RelKind::Subquery || wrapper.correlated || wrapper.scalar || wrapper.materialized ||
         wrapper.inputs.size() != 1 || !wrapper.table || wrapper.query != filter.query)
@@ -3271,9 +3471,7 @@ class HepPlanner {
     if (!setQuery.setOperation || setQuery.setOperation->recursive || setQuery.limit || setQuery.offset ||
         !setQuery.orderBy.empty()) return id;
     const auto *set = directSetInput(wrapper.inputs.front(), setQuery.id);
-    if (!set || set->outputs.size() != wrapper.outputs.size() ||
-        !verifiedIntegerSetInputs(*set, setQuery)) return id;
-    const auto left = set->inputs[0], right = set->inputs[1];
+    if (!set || set->outputs.size() != wrapper.outputs.size()) return id;
     for (auto predicate : filter.predicates) {
       c.stop();
       if (predicate.query != query.id) return id;
@@ -3282,18 +3480,25 @@ class HepPlanner {
             return column.query == query.id && column.table == *wrapper.table && containsOutput(wrapper, column);
           })) return id;
     }
+    auto arms = verifySetArms(*set, setQuery, SetColumnTypes::NativeScalars);
+    if (!arms) return id;
     // Each arm keeps the set alias's output coordinates. Predicates still
     // reference their original, immutable query expression arena.
     auto moved = *set;
     moved.outputs = filter.outputs;
     auto wrappedFilter = [&](RelId arm) {
-      auto alias = wrapper;
+      RelNode alias;
+      alias.kind = RelKind::Rename;
+      alias.query = wrapper.query;
+      alias.origin = wrapper.origin;
+      alias.outputs = wrapper.outputs;
       alias.inputs = {arm};
       auto selection = filter;
       selection.inputs = {append(std::move(alias))};
       return append(std::move(selection));
     };
-    moved.inputs = {wrappedFilter(left), wrappedFilter(right)};
+    moved.inputs.clear();
+    for (auto &arm : *arms) moved.inputs.push_back(wrappedFilter(applySetWidenings(std::move(arm))));
     return append(std::move(moved));
   }
   struct SetFilterArm {
@@ -3369,7 +3574,7 @@ class HepPlanner {
   }
   RelId mergeSetFilters(RelId id,const RelNode &set) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || set.kind!=RelKind::SetOperation ||
+    if (!postgresSemantics || set.kind!=RelKind::SetOperation ||
         set.setAlgorithm!=SetAlgorithm::Native || set.inputs.size()!=2 || set.outputs.empty() ||
         set.outputs.size()>64 || (set.setKind==SetKind::Union && !set.distinct))
       return id;
@@ -3556,7 +3761,7 @@ class HepPlanner {
   }
   RelId markNonNullWindowSums(RelId id,RelNode window) {
     using namespace compiler;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || window.kind!=RelKind::Window ||
+    if (!postgresSemantics || window.kind!=RelKind::Window ||
         window.inputs.size()!=1 || !window.nonNullWindowSums.empty() || window.windowGroups.empty() ||
         !modelQuery(plan,window.query).catalogChecked)
       return id;
@@ -3600,7 +3805,7 @@ class HepPlanner {
   RelId pushProjectionFilter(RelId id, const RelNode &filter, RelNode wrapper,
                              ProjectionFilterPath path = ProjectionFilterPath::Direct) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         filter.kind != RelKind::Filter || filter.predicates.empty() ||
         wrapper.kind != RelKind::Subquery || wrapper.scalar || wrapper.correlated || wrapper.materialized ||
         wrapper.inputs.size() != 1 || wrapper.query != filter.query || !wrapper.table)
@@ -3740,7 +3945,7 @@ class HepPlanner {
   }
   RelId pushUnionTopN(RelId id, const RelNode &limit, RelNode sort) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || limit.kind != RelKind::Limit ||
+    if (!postgresSemantics || limit.kind != RelKind::Limit ||
         !literalLimit(limit) || !limit.rowLimit || *limit.rowLimit <= 0 ||
         *limit.rowLimit > 9007199254740991. - *limit.rowOffset ||
         sort.kind != RelKind::Sort || sort.query != limit.query || sort.inputs.size() != 1 ||
@@ -3749,9 +3954,12 @@ class HepPlanner {
       return id;
     auto set = plan.nodes.at(sort.inputs.front());
     const auto &query = modelQuery(plan, sort.query);
-    if (set.setKind != SetKind::Union || set.distinct || !columns(set.outputs, sort.outputs) ||
-        !verifiedIntegerSetInputs(set, query) || query.tables.size() != 1 || !query.tables[0].pseudo)
+    if (set.query != query.id || !query.setOperation || query.setOperation->recursive ||
+        !columns(set.outputs, sort.outputs) || query.tables.size() != 1 || !query.tables[0].pseudo)
       return id;
+    if (!isUnionAll(set)) return id;
+    auto arms = verifySetArms(set, query, SetColumnTypes::SignedIntegers);
+    if (!arms) return id;
     // Two rows that tie on every output position are interchangeable even
     // around OFFSET. An ORDER BY prefix can select different visible rows.
     c.charge(set.outputs.size() * sizeof(char));
@@ -3764,13 +3972,13 @@ class HepPlanner {
       compared[*key.outputColumn] = true;
     }
     if (std::find(compared.begin(), compared.end(), false) != compared.end()) return id;
-    for (auto &arm : set.inputs) {
+    set.inputs.clear();
+    for (auto &arm : *arms) {
       RelNode alias;
-      alias.kind = RelKind::Subquery;
+      alias.kind = RelKind::Rename;
       alias.query = query.id;
       alias.origin = set.origin;
-      alias.inputs = {arm};
-      alias.table = 0;
+      alias.inputs = {applySetWidenings(std::move(arm))};
       alias.outputs = set.outputs;
       auto localSort = sort;
       localSort.inputs = {append(std::move(alias))};
@@ -3779,7 +3987,7 @@ class HepPlanner {
       localLimit.rowLimit = *limit.rowLimit + *limit.rowOffset;
       localLimit.rowOffset = 0;
       localLimit.keys.clear();
-      arm = append(std::move(localLimit));
+      set.inputs.push_back(append(std::move(localLimit)));
     }
     sort.inputs = {append(std::move(set))};
     auto result = limit;
@@ -3788,7 +3996,7 @@ class HepPlanner {
   }
   RelId pushOuterJoinTopN(RelId id, const RelNode &limit, RelNode sort) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || limit.kind != RelKind::Limit ||
+    if (!postgresSemantics || limit.kind != RelKind::Limit ||
         !literalLimit(limit) || !limit.rowLimit || *limit.rowLimit <= 0 ||
         *limit.rowLimit > 9007199254740991. - *limit.rowOffset ||
         sort.kind != RelKind::Sort || sort.query != limit.query || sort.inputs.size() != 1 ||
@@ -3883,7 +4091,7 @@ class HepPlanner {
   }
   RelId pruneSetInput(RelId id, const RelNode &set) {
     using compiler::SetKind;
-    if (plan.program.sourceDialect != compiler::Dialect::PostgreSQL ||
+    if (!postgresSemantics ||
         set.kind != RelKind::SetOperation || set.setAlgorithm!=SetAlgorithm::Native ||
         set.inputs.size()!=2 ||
         set.setKind == SetKind::Intersect || set.outputs.empty())
@@ -3933,7 +4141,7 @@ class HepPlanner {
   }
   RelId deriveJoinNullFilters(RelId id, RelNode join) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || join.kind != RelKind::Join ||
+    if (!postgresSemantics || join.kind != RelKind::Join ||
         join.inputs.size() != 2 || join.fixedOrder || join.distinct || join.correlated ||
         join.predicates.empty() || join.predicates.size() > 64 ||
         (join.join != JoinKind::Inner && join.join != JoinKind::Left && join.join != JoinKind::Right)) return id;
@@ -4008,6 +4216,7 @@ class HepPlanner {
   };
   std::optional<JoinComparison> transitiveComparison(ExpressionRef ref) {
     using namespace compiler;
+    if (!postgresOperatorsUnshadowed(plan, ref.query)) return {};
     const auto &expr = modelExpression(plan, ref);
     const auto &op = expr.value;
     if (expr.kind != ExprKind::Binary || expr.operands.size() != 2 ||
@@ -4023,6 +4232,148 @@ class HepPlanner {
       return JoinComparison{std::move(*column), std::move(operation), *number, literal.expression, expr.origin, expr.sqlType};
     }
     return {};
+  }
+  RelId removeDuplicatePredicates(RelId id, const RelNode &filter) {
+    using namespace compiler;
+    if (!c.options.filterPushdown || !postgresSemantics ||
+        plan.program.sourceExtension != SqlExtension::None || filter.kind != RelKind::Filter ||
+        filter.predicates.size() < 2 || filter.predicates.size() > 4096) return id;
+    using PredicateKey = std::tuple<QueryId, std::size_t, std::string, std::string, std::int64_t>;
+    std::set<PredicateKey> seen;
+    auto reduced = filter;
+    reduced.predicates.clear();
+    for (const auto ref : filter.predicates) {
+      c.stop();
+      std::optional<PredicateKey> key;
+      if (ref.query == filter.query) {
+        const auto &expression = modelExpression(plan, ref);
+        if (const auto compared = transitiveComparison(ref)) {
+          const auto &column = compared->column;
+          key.emplace(column.query, column.table, column.name, compared->operation, compared->value);
+        } else if (expression.kind == ExprKind::IsNull && expression.operands.size() == 1) {
+          const ExpressionRef operand{ref.query, expression.operands.front()};
+          if (const auto column = boundScalarColumn(plan, operand); column && scalarType(operand))
+            key.emplace(column->query, column->table, column->name, expression.value, 0);
+        }
+      }
+      if (key) {
+        const auto &columnName = std::get<2>(*key);
+        c.charge(sizeof(PredicateKey) + 96 + columnName.size());
+        if (!seen.insert(std::move(*key)).second) continue;
+      }
+      reduced.predicates.push_back(ref);
+    }
+    return reduced.predicates.size() == filter.predicates.size() ? id : append(std::move(reduced));
+  }
+  RelId removeWeakerIntegerBounds(RelId id, const RelNode &filter) {
+    using namespace compiler;
+    if (!c.options.filterPushdown || !postgresSemantics ||
+        plan.program.sourceExtension != SqlExtension::None || filter.kind != RelKind::Filter ||
+        filter.predicates.size() < 2 || filter.predicates.size() > 4096) return id;
+    using BindingAndDirection = std::tuple<QueryId, std::size_t, std::size_t, bool>;
+    struct Bound {
+      BindingAndDirection key;
+      std::int64_t value;
+      bool strict;
+    };
+    c.charge(filter.predicates.size() * sizeof(std::optional<Bound>));
+    std::vector<std::optional<Bound>> recognized(filter.predicates.size());
+    std::map<BindingAndDirection, Bound> strongest;
+    for (std::size_t i = 0; i < filter.predicates.size(); ++i) {
+      c.stop();
+      const auto ref = filter.predicates[i];
+      if (ref.query != filter.query) continue;
+      const auto comparison = transitiveComparison(ref);
+      if (!comparison || comparison->operation == "=") continue;
+      const auto &expression = modelExpression(plan, ref);
+      const auto columnId = expression.operands.front() == comparison->literal
+          ? expression.operands.back() : expression.operands.front();
+      const auto &binding = modelExpression(plan, {ref.query, columnId}).binding;
+      if (!binding || binding->scope != filter.query) continue;
+      const bool lower = comparison->operation.front() == '>';
+      const Bound bound{{binding->scope, binding->table, binding->column, lower},
+                        comparison->value, comparison->operation.size() == 1};
+      recognized[i] = bound;
+      auto [position, fresh] = strongest.try_emplace(bound.key, bound);
+      if (fresh) {
+        c.charge(sizeof(BindingAndDirection) + sizeof(Bound) + 4 * sizeof(void *));
+        continue;
+      }
+      auto &previous = position->second;
+      const bool tighterValue = lower ? bound.value > previous.value : bound.value < previous.value;
+      if (tighterValue || (bound.value == previous.value && bound.strict && !previous.strict))
+        previous = bound;
+    }
+    auto reduced = filter;
+    reduced.predicates.clear();
+    for (std::size_t i = 0; i < filter.predicates.size(); ++i) {
+      c.stop();
+      if (const auto &bound = recognized[i]) {
+        const auto &best = strongest.at(bound->key);
+        if (bound->value != best.value || bound->strict != best.strict) continue;
+      }
+      reduced.predicates.push_back(filter.predicates[i]);
+    }
+    return reduced.predicates.size() == filter.predicates.size() ? id : append(std::move(reduced));
+  }
+  RelId narrowIntegerPointSets(RelId id, const RelNode &filter) {
+    using namespace compiler;
+    if (!c.options.filterPushdown || !postgresSemantics ||
+        plan.program.sourceExtension != SqlExtension::None || filter.kind != RelKind::Filter ||
+        filter.predicates.empty() || filter.predicates.size() > 256) return id;
+    const auto membership = [&](ExpressionRef ref) {
+      if (ref.query != filter.query) return false;
+      const auto &expression = modelExpression(plan, ref);
+      return expression.kind == ExprKind::In && expression.value == "IN" && !expression.query &&
+          expression.operands.size() >= 3 && expression.operands.size() <= 33;
+    };
+    if (std::none_of(filter.predicates.begin(), filter.predicates.end(), membership)) return id;
+    const auto &proof = properties(id);
+    if (!proof.integerDomains || (proof.mayHaveEffects && !canSkipEmptyFilteredScan(filter))) return id;
+
+    auto result = filter;
+    auto &query = plan.program.queries.at(filter.query - 1);
+    bool changed = false;
+    for (auto &ref : result.predicates) {
+      c.stop();
+      if (query.expressions.size() >= c.options.maxNodes) break;
+      if (!membership(ref) || !totalPostgresIntegerSearch(plan, ref)) continue;
+      const auto &source = modelExpression(plan, ref);
+      const auto column = boundScalarColumn(plan, {ref.query, source.operands.front()});
+      if (!column) continue;
+      const auto domain = std::find_if(proof.integerDomains->begin(), proof.integerDomains->end(),
+          [&](const auto &entry) {
+            return entry.column.query == column->query && entry.column.table == column->table &&
+                   entry.column.name == column->name;
+          });
+      if (domain == proof.integerDomains->end()) continue;
+      std::vector<ExprId> retained{source.operands.front()};
+      std::set<std::int64_t> points;
+      for (std::size_t i = 1; i < source.operands.size(); ++i) {
+        const auto item = source.operands[i];
+        if (modelExpression(plan, {ref.query, item}).kind == ExprKind::Null) {
+          retained.push_back(item);
+          continue;
+        }
+        const auto point = exactIntegerLiteral(plan, {ref.query, item});
+        if (!point) { retained.clear(); break; }
+        const auto range = std::lower_bound(domain->ranges.begin(), domain->ranges.end(), *point,
+            [](const auto &interval, auto value) { return interval.high < value; });
+        if (range != domain->ranges.end() && range->low <= *point && points.insert(*point).second)
+          retained.push_back(item);
+      }
+      // Keep NULL operands and every surrounding predicate. The domain is
+      // an upper bound on rows that can pass this filter, not a replacement
+      // for the predicates that established it.
+      if (points.empty() || retained.empty() || retained.size() == source.operands.size()) continue;
+      auto narrowed = source;
+      narrowed.operands = std::move(retained);
+      c.charge(sizeof(narrowed) + narrowed.value.size() + narrowed.operands.size() * sizeof(ExprId));
+      ref.expression = static_cast<ExprId>(query.expressions.size());
+      query.expressions.push_back(std::move(narrowed));
+      changed = true;
+    }
+    return changed ? append(std::move(result)) : id;
   }
   bool totalTransitivePredicates(const std::vector<ExpressionRef> &terms, compiler::QueryId query) {
     return terms.size() <= 32 && std::all_of(terms.begin(), terms.end(), [&](auto term) {
@@ -4042,6 +4393,32 @@ class HepPlanner {
         !table->rowSecurityDisabledKnown || !table->noDescendantsKnown)
       return {};
     return scan.table;
+  }
+  bool canSkipEmptyFilteredScan(const RelNode &filter) {
+    if (!postgresSemantics ||
+        plan.program.sourceExtension != compiler::SqlExtension::None ||
+        filter.kind != RelKind::Filter || filter.inputs.size() != 1 ||
+        filter.predicates.empty() || filter.predicates.size() > 32) return false;
+    const auto &q = modelQuery(plan, filter.query);
+    if (!transitiveBaseTable(filter.inputs.front(), q)) return false;
+    auto pending = filter.predicates;
+    std::size_t visits = 0;
+    while (!pending.empty()) {
+      c.stop();
+      if (++visits > 128) return false;
+      const auto ref = pending.back();
+      pending.pop_back();
+      if (ref.query != filter.query) return false;
+      if (totalPredicateColumns(plan, ref) || totalPostgresIntegerSearch(plan, ref)) continue;
+      const auto &expression = modelExpression(plan, ref);
+      const bool logical = expression.kind == compiler::ExprKind::Binary && expression.operands.size() == 2 &&
+          (expression.value == "AND" || expression.value == "OR");
+      const bool negated = expression.kind == compiler::ExprKind::Unary && expression.operands.size() == 1 &&
+          expression.value == "NOT";
+      if (!logical && !negated) return false;
+      for (const auto term : expression.operands) pending.push_back({ref.query, term});
+    }
+    return true;
   }
   RelId filterInferredJoinInput(RelId input, compiler::ModelStatement &q, compiler::SourceRange origin,
                                const std::vector<JoinInference> &inferred) {
@@ -4199,7 +4576,7 @@ class HepPlanner {
   }
   RelId pushTransitiveJoinPredicates(RelId id, const RelNode &owner) {
     using namespace compiler;
-    if (!c.options.filterPushdown || plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!c.options.filterPushdown || !postgresSemantics ||
         plan.program.sourceExtension != SqlExtension::None) return id;
     const bool external = owner.kind == RelKind::Filter && owner.inputs.size() == 1;
     const auto &candidate = external ? plan.nodes.at(owner.inputs.front()) : owner;
@@ -4404,7 +4781,7 @@ class HepPlanner {
       const auto expected=(n.kind==RelKind::Join || n.kind==RelKind::SetOperation)?2u:1u;
       if(n.inputs.size()!=expected)return id; // dependent subqueries remain barriers
       const auto &props=properties(id);
-      if(props.mayHaveEffects)return id;
+      if(props.mayHaveEffects && (props.rows.maximum != 0 || !canSkipEmptyFilteredScan(n))) return id;
       if(props.rows.maximum != 0) return pruneSetInput(id, n);
       RelNode empty;empty.kind=RelKind::Values;empty.query=n.query;empty.origin=n.origin;
       empty.outputs=n.outputs;empty.valueCount=0;
@@ -4460,7 +4837,10 @@ class HepPlanner {
       if(n.predicates.size()>4096)throw HepLimit{};
       c.charge(n.predicates.size()*sizeof(ExpressionRef));
       const auto &props=properties(input);
-      bool impossible=false,pureNullTests=true;auto reduced=n;reduced.predicates.clear();
+      bool impossible = false, contradictory = false, pureNullTests = true;
+      std::map<Binding, bool> tests;
+      auto reduced = n;
+      reduced.predicates.clear();
       for(auto ref:n.predicates) {
         c.stop();const auto &e=modelExpression(plan,ref);
         if(e.kind!=compiler::ExprKind::IsNull || e.operands.size()!=1 ||
@@ -4468,12 +4848,20 @@ class HepPlanner {
         const ExpressionRef value{ref.query,e.operands[0]};
         const auto identity=columnIdentity(value);const auto col=resolveColumn(plan,value);
         if(!identity || !col || (plan.program.sourceDialect!=compiler::Dialect::SQLite && !scalarType(value))) {pureNullTests=false;reduced.predicates.push_back(ref);continue;}
+        const bool testsNull = e.value == "IS NULL";
+        if (ref.query == n.query && std::get<0>(*identity) == n.query && scalarType(value)) {
+          const auto [known, inserted] = tests.try_emplace(*identity, testsNull);
+          if (inserted) c.charge(sizeof(Binding) + 64);
+          else if (known->second != testsNull) contradictory = true;
+        }
         const bool nonNull=std::any_of(props.nonNullColumns.begin(),props.nonNullColumns.end(),[&](const auto &known){return same(known,*col);});
-        if(nonNull && e.value=="IS NOT NULL")continue;
+        if(nonNull && !testsNull)continue;
         if(nonNull)impossible=true;
         reduced.predicates.push_back(ref);
       }
-      if(impossible && pureNullTests && !props.mayHaveEffects && (child.kind==RelKind::Scan || child.kind==RelKind::Values)) {
+      const bool provenContradiction = contradictory && pureNullTests && canSkipEmptyFilteredScan(n);
+      if((impossible || provenContradiction) && pureNullTests && !props.mayHaveEffects &&
+         (child.kind==RelKind::Scan || child.kind==RelKind::Values)) {
         RelNode empty;empty.kind=RelKind::Values;empty.query=n.query;empty.origin=n.origin;empty.outputs=n.outputs;empty.valueCount=0;
         preserveValuesTypes(id,empty);
         return append(std::move(empty));
@@ -4492,6 +4880,12 @@ class HepPlanner {
         return append(std::move(merged));
       }
       break;
+    case HepRule::FilterDuplicatePredicates:
+      return removeDuplicatePredicates(id, n);
+    case HepRule::FilterIntegerBounds:
+      return removeWeakerIntegerBounds(id, n);
+    case HepRule::FilterIntegerPointSets:
+      return narrowIntegerPointSets(id, n);
     case HepRule::ProjectRemove:
       if(n.kind==RelKind::Project && !n.keys.empty()) {
         if(n.keys.size()==1 && modelExpression(plan,n.keys[0]).kind==compiler::ExprKind::Star) {
@@ -4581,7 +4975,12 @@ class HepPlanner {
               ? "集合分支硬行数上界为零，删除该分支，按位置保留输出列和原集合的重复行语义"
               : "硬行数上界为零且完整关系没有已知求值影响，保留原输出身份。空输入上的全局聚合仍可能返回行";
         }
-        if(selected==HepRule::FilterNullability)reason="已验证的非空约束、主键或输入谓词与列绑定证明该列非空。证明沿保留列身份的关系节点传播";
+        if(selected==HepRule::FilterNullability)
+          reason="使用同一标量列绑定上的互斥 NULL 测试，或已验证的非空约束、主键和输入谓词。保留其他求值条件";
+        if(selected==HepRule::FilterDuplicatePredicates)reason="同一列绑定上的整数比较或标量 NULL 测试重复出现。保留首次求值、三值逻辑和其他条件";
+        if(selected==HepRule::FilterIntegerBounds)reason="同一整数列的同向范围条件只需保留最严格的边界。保留 NULL 语义和其他谓词";
+        if(selected==HepRule::FilterIntegerPointSets)reason="根据整数列的可能取值范围缩小 IN 候选，保留 NULL 项以及建立范围的所有筛选条件";
+        if(selected==HepRule::SimplifyOuterJoin)reason="筛选条件在补 NULL 的未匹配行上无法为 TRUE，缩小外连接保留的范围。保留原 ON 和 WHERE 条件";
         if(selected==HepRule::SortLimitRemove)reason="硬行数上界证明排序 / 正整数 LIMIT 冗余；输入和排序键没有已知求值影响，非零 OFFSET 保留；统计估计不作证明";
         if(selected==HepRule::SortConstantKeys)reason="排序键由字面量、精确整数等值或 IS NULL 固定。保留其他排序键的方向与 NULL 顺序，WITH TIES 全为常量时保留一个键";
         if(selected==HepRule::SortDuplicateKeys)reason="重复排序键解析到相同作用域 / 表 / 列绑定；保留首次出现的方向和 NULL 顺序，不合并函数或未知列";
@@ -4607,9 +5006,9 @@ class HepPlanner {
         if(selected==HepRule::ProjectMerge)reason="按位置合并派生表的直接列投影。保留结果列名、顺序、类型与底层过滤，避免重复读取和投影无用字段";
         if(selected==HepRule::JoinDeriveNotNull)reason="已验证的整数等值键在 NULL 时无法匹配。仅过滤两侧内连接输入或外连接的可补 NULL 输入";
         if(selected==HepRule::JoinPushTransitivePredicates)reason="整数等值键匹配时值相同。在对应输入提前应用已验证的范围条件，同时保留原条件、重复行和外连接补 NULL 语义";
-        if(selected==HepRule::SimplifyOuterJoin)reason="WHERE 的标量 IS NOT NULL 拒绝对应一侧的补 NULL 行；保留原过滤条件、列身份与基线，统计估计不作证明";
+        if(selected==HepRule::SimplifyOuterJoin)reason="按 SQL 三值逻辑验证，某侧补 NULL 后 WHERE 不可能为 TRUE，可收紧连接类型并保留原过滤条件";
         if(selected==HepRule::DecorrelateExists)reason="EXISTS / NOT EXISTS 只依赖是否有同类型整数等值匹配；保留左侧重复行，右侧重复不放大结果，NULL 不构成匹配";
-        if(selected==HepRule::RewriteInSubquery)reason="WHERE IN 只保留找到等值匹配的行；NOT IN 必须证明两个键都非空，才能使用普通反连接";
+        if(selected==HepRule::RewriteInSubquery)reason="WHERE IN 保留找到等值匹配的行；NOT IN 保留空集与 NULL 的三值逻辑";
         if(selected==HepRule::MarkToSemiOrAntiJoin)reason="IS TRUE 仅接受存在等值匹配的行。IS NOT TRUE 同时接受 FALSE 与 UNKNOWN，因此可用普通反连接";
         if(selected==HepRule::RemoveUnusedOuterJoin)reason="投影只引用保留侧，另一侧的完整唯一键证明每行至多匹配一次；外连接仍保留未匹配行，基线保持原连接";
         if(selected==HepRule::FilterAggregateTranspose)reason="HAVING 只检查有明确绑定的分组列，先过滤输入可减少聚合行。全局聚合与分组集合保留原计划";
@@ -4618,12 +5017,12 @@ class HepPlanner {
         if(selected==HepRule::FilterProjectTranspose)reason="按位置将派生表过滤中的别名绑定回基表列，在直接列投影前过滤";
         if(selected==HepRule::FilterSortTranspose)reason="将可安全求值的派生表过滤移动到排序和直接列投影之前。保留原排序方向、NULL 排序和输出别名，分页仍是边界";
         if(selected==HepRule::FilterWindowTranspose)reason="按所有窗口共有的整数分区键整组过滤，保留参与排序和计算名次的每个分区。窗口结果条件仍在计算后检查";
-        if(selected==HepRule::FilterSetOpTranspose)reason="集合两侧各用原输出别名和同类型整数列应用相同过滤，保留重复和 NULL 的集合语义";
+        if(selected==HepRule::FilterSetOpTranspose)reason="集合各分支按原输出列的位置和类型应用过滤，保留重复行和 NULL 的集合语义";
         if(selected==HepRule::SetOpToFilter)reason="两个分支对同一张普通表选择相同列。合并扫描并使用 OR、AND 或 IS NOT TRUE，保留集合输出、重复行和 NULL 的语义";
-        if(selected==HepRule::SortUnionTranspose)reason="UNION ALL 两侧最多各保留 LIMIT + OFFSET 行。排序涵盖全部输出列，保留全局排序与分页";
+        if(selected==HepRule::SortUnionTranspose)reason="UNION ALL 各分支最多保留 LIMIT + OFFSET 行。分支排序涵盖全部输出列，保留全局排序与分页";
         if(selected==HepRule::AggregateReduceFunctions)reason="PostgreSQL 的 bigint 平均值分解为精确 SUM 和非空 COUNT，以原生 numeric 除法保留精度、NULL 与重复行语义；复用已存在的同组状态";
         if(selected==HepRule::UnionPullUpConstants)reason="UNION ALL 两侧同值同类型的常量从分支投影提到集合上方，保留原列位置、输出类型和重复行";
-        if(selected==HepRule::ProjectSetOpTranspose)reason="UNION ALL 两侧先按同一位置列表选择精确整数列，减少中间行宽，同时保持重复行、NULL 和原输出名";
+        if(selected==HepRule::ProjectSetOpTranspose)reason="UNION ALL 各分支按相同位置保留列，保留集合类型、重复行、NULL 和输出列名";
         if(selected==HepRule::ProjectJoinTranspose)reason="连接输入只携带投影、连接键及已暴露排序所需的列，减少连接中的行宽，保留原输出名与顺序";
         if(selected==HepRule::ProjectFilterTranspose)reason="扫描先取投影和过滤共同需要的列，保留原过滤、结果列名和列顺序";
         if(selected==HepRule::ProjectWindowTranspose)reason="窗口输入只携带输出、分区、排序和帧表达式所需的列，保留原窗口计算与结果列";
@@ -4653,6 +5052,7 @@ class HepPlanner {
   }
 public:
   explicit HepPlanner(PlannerContext &context):c(context),plan(context.result.logical),
+      postgresSemantics(nativePostgres(plan.program.sourceProfile())),
       metadata(plan,{context.options.maxNodes,context.options.maxDepth,
         std::min<std::size_t>(4*1024*1024,context.options.maxBytes),[&context]{context.stop();return false;}}){}
   RelId run() {
@@ -4717,6 +5117,9 @@ const char* hepRuleName(HepRule rule) {
   case HepRule::JoinDeriveNotNull:return "HepJoinDeriveNotNull";
   case HepRule::JoinPushTransitivePredicates:return "HepJoinPushTransitivePredicates";
   case HepRule::FilterNullability:return "HepFilterNullability";
+  case HepRule::FilterDuplicatePredicates:return "HepFilterDuplicatePredicates";
+  case HepRule::FilterIntegerBounds:return "HepFilterIntegerBounds";
+  case HepRule::FilterIntegerPointSets:return "HepFilterIntegerPointSets";
   case HepRule::PruneEmpty:return "HepPruneEmpty";
   case HepRule::SimplifyOuterJoin:return "HepSimplifyOuterJoin";
   case HepRule::DecorrelateExists:return "HepDecorrelateExists";

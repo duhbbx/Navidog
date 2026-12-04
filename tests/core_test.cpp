@@ -39,6 +39,7 @@
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_safety.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
+#include "navidog/sql/compiler/completion.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
@@ -91,6 +92,20 @@ private slots:
         }
         auto findings = inspectQuerySafety(K::MySQL, "SELECT * FROM t FOR UPDATE;", policy);
         QVERIFY(findings.isEmpty());
+        const auto replication = inspectQuerySafety(K::MySQL,
+            "SELECT 'RESET MASTER';\nRESET /* 提示 */ BINARY LOGS AND GTIDS TO 7;\n"
+            "RESET REPLICA ALL FOR CHANNEL 'archive';\nPURGE BINARY LOGS TO 'fixture.000008';\n"
+            "RESET PERSIST IF EXISTS sql_mode;", policy);
+        QCOMPARE(replication.size(), 3);
+        QCOMPARE(replication[0].operation, QString("RESET BINARY LOGS AND GTIDS"));
+        QCOMPARE(replication[0].line, 2);
+        QCOMPARE(replication[1].target, QString("复制通道 archive"));
+        QCOMPARE(replication[2].target, QString("fixture.000008"));
+        for (const auto &finding : replication) {
+            QCOMPARE(finding.risk, QueryRisk::Destructive);
+            QCOMPARE(finding.impact.status, ImpactStatus::Unavailable);
+            QVERIFY(requiresQueryConfirmation(finding, policy));
+        }
         findings = inspectQuerySafety(K::MySQL, "DELETE FROM t WHERE 1", policy);
         QCOMPARE(findings.front().risk, QueryRisk::AlwaysTrue);
         findings = inspectQuerySafety(K::MySQL,
@@ -122,12 +137,55 @@ private slots:
         QCOMPARE(findings[0].table, QByteArray("samples PARTITION (p1) AS selected"));
         QCOMPARE(findings[0].impact.status, ImpactStatus::Pending);
         QVERIFY(!inspectQuerySafety(K::MySQL, "/*! DELETE FROM t */ WHERE id=1", policy).isEmpty());
+        findings = inspectQuerySafety(K::Oracle,
+            "ALTER TABLE ledger DROP PARTITIONS north_area, south_area; "
+            "ALTER TABLE ledger TRUNCATE SUBPARTITION FOR (2025, 1) REUSE STORAGE;", policy);
+        QCOMPARE(findings.size(), 2);
+        QCOMPARE(findings[0].operation, QString("DROP PARTITIONS"));
+        QCOMPARE(findings[0].target, QString("ledger (north_area, south_area)"));
+        QCOMPARE(findings[0].risk, QueryRisk::Destructive);
+        QCOMPARE(findings[1].operation, QString("TRUNCATE SUBPARTITION"));
+        QCOMPARE(findings[1].target, QString("ledger (FOR (2025, 1))"));
+        QCOMPARE(findings[1].risk, QueryRisk::Destructive);
+        findings = inspectQuerySafety(K::Oracle,
+            "DROP TABLESPACE app_files INCLUDING CONTENTS AND DATAFILES; "
+            "ALTER TABLESPACE temp_files DROP TEMPFILE '/fixture/temp.dbf';", policy);
+        QCOMPARE(findings.size(), 2);
+        QCOMPARE(findings[0].operation, QString("DROP TABLESPACE"));
+        QCOMPARE(findings[0].target, QString("app_files"));
+        QCOMPARE(findings[1].operation, QString("DROP TEMPFILE"));
+        QCOMPARE(findings[1].target, QString("temp_files · /fixture/temp.dbf"));
+        for (const auto& finding : findings) {
+            QCOMPARE(finding.risk, QueryRisk::Destructive);
+            QCOMPARE(finding.impact.status, ImpactStatus::Unavailable);
+        }
+        findings = inspectQuerySafety(K::Oracle,
+            "UPDATE orders@reports.example SET amount = 0; DROP DATABASE LINK reports.example;", policy);
+        QCOMPARE(findings.size(), 2);
+        QCOMPARE(findings[0].target, QString("orders@reports.example"));
+        QCOMPARE(findings[0].risk, QueryRisk::NoFilter);
+        QCOMPARE(findings[0].impact.status, ImpactStatus::Unavailable);
+        QCOMPARE(findings[1].target, QString("REPORTS.EXAMPLE"));
+        QCOMPARE(findings[1].risk, QueryRisk::Destructive);
         const auto generic = inspectQueryParameters(K::PostgreSQL,
             "EXPLAIN (GENERIC_PLAN) SELECT $1::integer;", {}, {});
         QVERIFY(generic.parameters.isEmpty());
         const auto custom = inspectQueryParameters(K::PostgreSQL,
             "EXPLAIN (GENERIC_PLAN OFF) SELECT $1::integer;", {}, {});
         QCOMPARE(custom.parameters.size(), 1);
+        const auto fingerprint = inspectQueryParameters(K::CockroachDb,
+            "EXPLAIN (FINGERPRINT) SELECT * FROM t WHERE id = $1;", {}, {});
+        QVERIFY(fingerprint.parameters.isEmpty());
+        const auto cockroachPlan = inspectQueryParameters(K::CockroachDb,
+            "EXPLAIN SELECT * FROM t WHERE id = $1;", {}, {});
+        QCOMPARE(cockroachPlan.parameters.size(), 1);
+        QVERIFY(inspectQuerySafety(K::YugabyteDb,
+            "EXPLAIN (DIST OFF, FORMAT JSON) DELETE FROM t", policy).isEmpty());
+        findings = inspectQuerySafety(K::YugabyteDb,
+            "EXPLAIN (ANALYZE, DIST, DEBUG) DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("t"));
         for (const auto kind : {K::PostgreSQL, K::Oracle, K::SQLServer}) {
             const auto positioned = inspectQuerySafety(kind,
                 "UPDATE ledger SET amount = 3 WHERE CURRENT OF row_cursor;", policy);
@@ -148,6 +206,16 @@ private slots:
         QVERIFY(!findings.isEmpty());
         findings = inspectQuerySafety(K::PostgreSQL, "WITH deleted AS (DELETE FROM t RETURNING id) SELECT * FROM deleted", policy);
         QVERIFY(!findings.isEmpty() && findings.front().risk == QueryRisk::Unverified);
+        QVERIFY(inspectQuerySafety(K::MySQL, "EXPLAIN FORMAT='JSON' DELETE FROM t", policy).isEmpty());
+        findings = inspectQuerySafety(K::MySQL, "DESC ANALYZE FORMAT=TREE DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("t"));
+        findings = inspectQuerySafety(K::MySQL, "EXPLAIN ANALYZE FOR SCHEMA archive DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("archive.t"));
+        QCOMPARE(findings.front().impact.status, ImpactStatus::Unavailable);
         QVERIFY(inspectQuerySafety(K::H2, "EXPLAIN PLAN FOR DELETE FROM t", policy).isEmpty());
         findings = inspectQuerySafety(K::H2, "EXPLAIN ANALYZE /* execute */ DELETE FROM t", policy);
         QCOMPARE(findings.size(), 1);
@@ -158,6 +226,12 @@ private slots:
         QCOMPARE(findings.size(), 1);
         QCOMPARE(findings.front().risk, QueryRisk::None);
         QCOMPARE(findings.front().impact.status, ImpactStatus::Pending);
+        QVERIFY(inspectQuerySafety(K::CockroachDb, "EXPLAIN (PLAN, VERBOSE) DELETE FROM t", policy).isEmpty());
+        findings = inspectQuerySafety(K::CockroachDb, "EXPLAIN (\"analyze\", PLAN) DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().operation, QString("DELETE"));
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("t"));
         QVERIFY(inspectQuerySafety(K::TiDB, "EXPLAIN FORMAT='brief' DELETE FROM t", policy).isEmpty());
         findings = inspectQuerySafety(K::TiDB, "DESC ANALYZE FORMAT='tidb_json' DELETE FROM t", policy);
         QCOMPARE(findings.size(), 1);
@@ -416,14 +490,26 @@ private slots:
         using namespace navidog;
         QueryResult cockroach;
         cockroach.columns = QStringList{"info"};
-        cockroach.rows = {{"• limit"}, {"│ count: 1"}, {"└── • hash join"},
-                          {"    ├── • scan"}, {"    └── • scan"}};
+        cockroach.rows = {{"distribution: local"}, {"vectorized: true"}, {"• limit"}, {"│ count: 1"},
+                          {"└── • hash join"}, {"    ├── • scan"}, {"    │     table: ledger@ledger_pkey"},
+                          {"    │     estimated row count: 1,250 (missing stats)"},
+                          {"    │     filter: note = 'a•│b'"},
+                          {"    └── • scan"}, {"          table: history@"}, {"          actual row count: 6"},
+                          {"index recommendations: 1"}};
         const auto tree = decodeEstimatedPlan(DatabaseKind::CockroachDb,cockroach);
         QVERIFY2(tree.complete,qPrintable(tree.warning));
         QCOMPARE(tree.roots.size(),1);
         QCOMPARE(tree.nodes[0].children.size(),1);
         QCOMPARE(tree.nodes[1].children.size(),2);
         QCOMPARE(tree.nodes[0].properties.value("count"),"1");
+        QCOMPARE(tree.nodes[0].properties.value("distribution"),"local");
+        QCOMPARE(tree.nodes[0].properties.value("index recommendations"),"1");
+        QCOMPARE(tree.nodes[2].object, QString("ledger"));
+        QCOMPARE(tree.nodes[2].index, QString("ledger_pkey"));
+        QCOMPARE(tree.nodes[2].rows.value_or(-1), 1250.);
+        QCOMPARE(tree.nodes[2].properties.value("filter"), QString("note = 'a•│b'"));
+        QVERIFY(!tree.nodes[3].rows);
+        QCOMPARE(tree.nodes[3].properties.value("actual row count"), QString("6"));
         QueryResult doris;
         doris.columns = QStringList{"Explain String"};
         doris.rows = {{"PLAN FRAGMENT 0\n  1:VAGGREGATE\n  0:VOlapScanNode"}};
@@ -433,6 +519,103 @@ private slots:
         QVERIFY(fragment.raw.contains("0:VOlapScanNode"));
         doris.cellTruncated = true;
         QVERIFY(!decodeEstimatedPlan(DatabaseKind::Doris,doris).complete);
+    }
+
+    void compilerUsesVerifiedNativeProductVersion() {
+        using namespace navidog;
+        namespace sc = navidog::sql::compiler;
+        constexpr auto kind = DatabaseKind::CockroachDb;
+        const QString raw = "CockroachDB CCL v26.1.0 (aarch64-unknown-linux-gnu)";
+        const auto configured = compilerServerVersions(kind, DatabaseVersion::Auto, DatabaseVersion::Auto, raw);
+        QVERIFY(configured.nativeProductVersion == sc::parseEngineVersion("26.1.0"));
+        QCOMPARE(detectVersion(kind, raw), DatabaseVersion::Cockroach26);
+        QVERIFY(!compilerProductVersion(kind, "13.0.0"));
+        constexpr auto yb = DatabaseKind::YugabyteDb;
+        const QString ybRaw = "PostgreSQL 15.12-YB-2026.1.3.0-b0 on aarch64-unknown-linux-gnu";
+        const auto ybConfig = compilerServerVersions(yb, DatabaseVersion::Auto, DatabaseVersion::Auto, ybRaw);
+        QVERIFY(ybConfig.nativeProductVersion == sc::parseEngineVersion("2026.1.3.0"));
+        QCOMPARE(detectVersion(yb, ybRaw), DatabaseVersion::YugabyteCalendar);
+        QCOMPARE(detectVersion(yb, "2024.2.1.0"), DatabaseVersion::YugabyteCalendar);
+        QCOMPARE(detectVersion(yb, "YB 2.20.1"), DatabaseVersion::Yugabyte2);
+        QVERIFY(!compilerProductVersion(yb, "15.12"));
+        QVERIFY(!compilerProductVersion(yb, "YB 2x20.1"));
+        const auto ybLegacy = compilerServerVersions(yb, DatabaseVersion::Yugabyte2, DatabaseVersion::Auto, ybRaw);
+        QVERIFY(ybLegacy.nativeProductVersion == sc::parseEngineVersion("2"));
+        const auto explicitFamily = compilerServerVersions(kind, DatabaseVersion::Cockroach25, DatabaseVersion::Cockroach26, raw);
+        QVERIFY(explicitFamily.nativeProductVersion == sc::parseEngineVersion("25"));
+        auto snapshot = std::make_shared<MetadataSnapshot>();
+        snapshot->driver = kind;
+        snapshot->database = "app";
+        snapshot->serverVersion = raw;
+        snapshot->verified = true;
+        snapshot->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        prepareMetadataTypeFacts(*snapshot);
+        QVERIFY(snapshot->compilerVersion && snapshot->compilerVersion->release == configured.nativeProductVersion);
+        QVERIFY(compilerVersionsWithMetadata({}, kind, "app", snapshot).nativeProductVersion ==
+                configured.nativeProductVersion);
+        QVERIFY(!compilerVersionsWithMetadata({}, kind, "another", snapshot).nativeProductVersion);
+        QVERIFY(compilerVersionsWithMetadata(explicitFamily, kind, "app", snapshot).nativeProductVersion ==
+                explicitFamily.nativeProductVersion);
+        snapshot->invalidated = true;
+        QVERIFY(!compilerVersionsWithMetadata({}, kind, "app", snapshot).nativeProductVersion);
+
+        constexpr auto h2 = DatabaseKind::H2;
+        auto oldH2 = compilerServerVersions(h2, DatabaseVersion::Auto, DatabaseVersion::Unknown, "1.4.197 (2018-03-18)");
+        QVERIFY(oldH2.nativeProductVersion == sc::parseEngineVersion("1.4.197"));
+        snapshot->driver = h2;
+        snapshot->serverVersion = "2.3.232 (2024-08-11)";
+        snapshot->invalidated = false;
+        prepareMetadataTypeFacts(*snapshot);
+        QVERIFY(compilerVersionsWithMetadata({}, h2, "app", snapshot).nativeProductVersion ==
+                sc::parseEngineVersion("2.3.232"));
+    }
+
+    void cockroachNativePlanDoesNotExecuteSql() {
+        using namespace navidog;
+        const auto endpoint = qEnvironmentVariableIntValue("NAVIDOG_TEST_COCKROACH_PORT");
+        if (!endpoint) QSKIP("Set the isolated CockroachDB fixture port to run this integration test");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::CockroachDb;
+        profile.host = "127.0.0.1";
+        profile.port = endpoint;
+        profile.user = "root";
+        profile.database = "defaultdb";
+        profile.credentialSource = CredentialSource::Passwordless;
+        profile.tls = false;
+        auto database = connectDatabase(profile);
+        const auto cancel = cancellation();
+        const auto table = "navidog_plan_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+        struct DropFixture {
+            Database &database;
+            QString table;
+            ~DropFixture() {
+                try { database.execute("DROP TABLE IF EXISTS " + table, {}, cancellation()); } catch (...) {}
+            }
+        } drop{*database, table};
+        const auto exec = [&](const QString &sql) { return database->execute(sql, {}, cancel); };
+        auto result = exec("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY, old_value INTEGER)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = exec("INSERT INTO " + table + " VALUES (1, 9)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        const auto stamp = exec("SELECT cluster_logical_timestamp()::STRING");
+        QVERIFY2(stamp.error.isEmpty() && stamp.rows.size() == 1, qPrintable(stamp.error));
+        result = exec("ALTER TABLE " + table + " RENAME COLUMN old_value TO new_value");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        PlanRequestTrace trace;
+        const auto plan = [&](const QString &sql) {
+            const auto response = readQueryPlan(profile, sql, {}, cancel, {}, "public", &trace);
+            return decodeEstimatedPlan(profile.driver, response);
+        };
+        const auto historical = plan("SELECT old_value FROM " + table + " AS OF SYSTEM TIME " +
+                                     stamp.rows.front().front().toString());
+        QVERIFY2(historical.complete, qPrintable(historical.warning));
+        QVERIFY(trace.received && trace.commands.front().startsWith("EXPLAIN (PLAN, VERBOSE) SELECT"));
+        const auto upsert = plan("UPSERT INTO " + table + " VALUES (1, 100) RETURNING NOTHING");
+        QVERIFY2(upsert.complete, qPrintable(upsert.warning));
+        QVERIFY(trace.received && trace.commands.front().startsWith("EXPLAIN (PLAN, VERBOSE) UPSERT"));
+        const auto unchanged = exec("SELECT new_value FROM " + table + " WHERE id = 1");
+        QVERIFY2(unchanged.error.isEmpty() && unchanged.rows.size() == 1, qPrintable(unchanged.error));
+        QCOMPARE(unchanged.rows.front().front().toInt(), 9);
     }
 
     void extendedDriverFixture_data() {
@@ -543,6 +726,22 @@ private slots:
                 if (analytical) create += R"( DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES ("replication_num"="1"))";
                 const auto created = db->execute(create, {}, token);
                 QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+                if (profile.driver == DatabaseKind::YugabyteDb) {
+                    const auto seeded = db->execute("INSERT INTO " + tableName +
+                        " VALUES (7) ON CONFLICT DO NOTHING", {}, token);
+                    QVERIFY2(seeded.error.isEmpty(), qPrintable(seeded.error));
+                    PlanRequestTrace trace;
+                    const auto planRows = readQueryPlan(profile,
+                        "DELETE FROM " + tableName + " WHERE id = 7", {}, token, {}, "public", &trace);
+                    const auto plan = decodeEstimatedPlan(profile.driver, planRows);
+                    QVERIFY2(plan.complete, qPrintable(plan.warning));
+                    QCOMPARE(plan.nodes.front().operation, QString("ModifyTable"));
+                    QVERIFY(trace.received && trace.commands.front().contains("ANALYZE FALSE"));
+                    const auto unchanged = db->execute("SELECT id FROM " + tableName + " WHERE id = 7", {}, token);
+                    QVERIFY2(unchanged.error.isEmpty() && unchanged.rows.size() == 1, qPrintable(unchanged.error));
+                    QCOMPARE(unchanged.rows.front().front().toInt(), 7);
+                    QVERIFY(compilerProductVersion(profile.driver, test.serverVersion));
+                }
                 CatalogNode scope;
                 scope.database = profile.database;
                 scope.schema = profile.driver == DatabaseKind::DuckDb ? "main" : "public";
@@ -1169,11 +1368,20 @@ private slots:
     }
     void slowBackgroundMetadataDoesNotQueueCatalogNavigation(){
         using namespace navidog;QTemporaryDir owned;auto lockedProfile=profile_;lockedProfile.id="owned-locked-metadata";lockedProfile.database=owned.filePath("locked.sqlite");{QFile file(lockedProfile.database);QVERIFY(file.open(QIODevice::WriteOnly));}auto lock=connectDatabase(lockedProfile);auto token=cancellation();QVERIFY(lock->execute("CREATE TABLE owned_lock(id INTEGER)",{},token).error.isEmpty());QVERIFY(lock->execute("BEGIN EXCLUSIVE",{},token).error.isEmpty());
-        QueryService service;service.setMetadataCachePath(localStorePath(owned.path()));QSignalSpy synced(&service,&QueryService::metadataCompleted),catalog(&service,&QueryService::catalogCompleted);QVERIFY(service.metadata(lockedProfile,lockedProfile.database,{},"owned-blocked-refresh",true));QTest::qWait(80);QCOMPARE(synced.count(),0);
+        const auto cachePath = localStorePath(owned.path());
+        auto fixture = connectDatabase(profile_);
+        const auto cached = collectMetadata(*fixture, profile_, {}, token);
+        MetadataStore(cachePath).replace(cached);
+        QueryService service;service.setMetadataCachePath(cachePath);QSignalSpy synced(&service,&QueryService::metadataCompleted),catalog(&service,&QueryService::catalogCompleted);QVERIFY(service.metadata(lockedProfile,lockedProfile.database,{},"owned-blocked-refresh",true));QTest::qWait(80);QCOMPARE(synced.count(),0);
+        service.invalidateMetadata(profile_.id, profile_.database);
+        const auto onDisk = MetadataStore(cachePath).load(cached.key);
+        QVERIFY(onDisk && !onDisk->invalidated);
         QVERIFY(service.metadata(profile_,profile_.database,{},"owned-independent-disk",false));
         QTRY_COMPARE_WITH_TIMEOUT(synced.count(),1,600);
         QCOMPARE(synced[0][0].toString(),QString("owned-independent-disk"));
-        QVERIFY(qvariant_cast<MetadataResult>(synced.takeFirst()[1]).error.isEmpty());
+        const auto disk = qvariant_cast<MetadataResult>(synced.takeFirst()[1]);
+        QVERIFY(disk.error.isEmpty());
+        QVERIFY(disk.snapshot && disk.snapshot->invalidated);
         CatalogNode root;root.kind="connection";QVERIFY(service.catalog(profile_,root,"owned-independent-navigation"));QTRY_COMPARE_WITH_TIMEOUT(catalog.count(),1,600);QCOMPARE(synced.count(),0);auto result=qvariant_cast<CatalogResult>(catalog[0][1]);QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QVERIFY(!result.nodes.isEmpty());QVERIFY(lock->execute("ROLLBACK",{},cancellation()).error.isEmpty());QTRY_COMPARE_WITH_TIMEOUT(synced.count(),1,3000);auto metadata=qvariant_cast<MetadataResult>(synced[0][1]);QVERIFY2(metadata.error.isEmpty(),qPrintable(metadata.error));QVERIFY(metadata.snapshot);
     }
     void plannerCatalogStatisticsRoundTripWithoutScanningBusinessTables() {
@@ -1454,6 +1662,159 @@ private slots:
         store.invalidate(profile_.id,profile_.database);QVERIFY(store.load(snapshot.key)->invalidated);store.replace(snapshot);store.removeProfile(profile_.id);QVERIFY(!store.load(snapshot.key));
         QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));auto bytes=file.readAll();QVERIFY(!bytes.contains("private-row-never-cache"));db->execute("DROP TABLE metadata_owned",{},token);
     }
+    void postgresUserTypeMetadataRoundTrips() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot snapshot;
+      snapshot.key = "postgres-types";
+      snapshot.profileId = "fixture";
+      snapshot.identity = "fixture-server";
+      snapshot.database = "fixture";
+      snapshot.driver = DatabaseKind::PostgreSQL;
+      snapshot.searchPath = {"app"};
+      snapshot.verified = true;
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.objects = {
+          {"addr", "type", "fixture", "app", "addr", "postgres-composite",
+           {{"Zip Code", "numeric(5,0)", {}, 2}}},
+          {"mood", "type", "fixture", "app", "mood", "postgres-enum",
+           {{"", {}, {}, 1}, {"Bob's Mood", {}, {}, 2}}},
+          {"name-only", "type", "fixture", "app", "legacy"}};
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(snapshot);
+      const auto cached = store.load(snapshot.key);
+      QVERIFY(cached && !cached->usable());
+      const NameResolutionContext scope{"fixture", "app", Dialect::PostgreSQL};
+      const MetadataCatalog offline(cached);
+      QCOMPARE(offline.listObjects(scope, CatalogObjectKind::Type, 20).size(), std::size_t(3));
+      QVERIFY(!offline.findPostgresType(scope, {"addr"}));
+      QVERIFY(compile(Dialect::PostgreSQL, "SELECT 'unknown'::app.mood", {}, &offline, scope)->ok());
+
+      auto refreshed = std::make_shared<MetadataSnapshot>(*cached);
+      refreshed->verified = true;
+      const MetadataCatalog catalog(refreshed);
+      const auto address = catalog.findPostgresType(scope, {"addr"});
+      QVERIFY(address && address->postgresType && address->postgresType->composite);
+      const auto &column = address->postgresType->composite->columns.front();
+      QCOMPARE(column.name, std::string("Zip Code"));
+      QVERIFY(column.sqlType);
+      QCOMPARE(column.sqlType->precision, std::optional<int>(5));
+      const auto mood = catalog.findPostgresType(scope, {"app", "mood"});
+      QVERIFY(mood && mood->postgresType && mood->postgresType->enumeration);
+      QCOMPARE(mood->postgresType->enumeration->at(0).value, std::string{});
+      QCOMPARE(mood->postgresType->enumeration->at(1).value, std::string("Bob's Mood"));
+      const auto legacy = catalog.findPostgresType(scope, {"app", "legacy"});
+      QVERIFY(legacy && !legacy->postgresType);
+      QVERIFY(!catalog.findPostgresType(scope, {"other", "app", "addr"}));
+      QVERIFY(compile(Dialect::PostgreSQL,
+          "SELECT (ROW(12)::app.addr).\"Zip Code\", ''::app.mood", {}, &catalog, scope)->ok());
+      QVERIFY(!compile(Dialect::PostgreSQL,
+          "SELECT (ROW(12)::app.addr).typo", {}, &catalog, scope)->ok());
+      QVERIFY(!compile(Dialect::PostgreSQL, "SELECT 'bob'::mood", {}, &catalog, scope)->ok());
+      const std::string field = "SELECT (ROW(12)::app.addr).";
+      const auto completion = completeSql(Dialect::PostgreSQL, field, field.size(), &catalog, scope);
+      QVERIFY(std::any_of(completion.items.begin(), completion.items.end(), [](const auto &candidate) {
+        return candidate.kind == CompletionKind::Column && candidate.insertText == "\"Zip Code\"";
+      }));
+
+      store.invalidate(snapshot.profileId, snapshot.database);
+      QVERIFY(!MetadataCatalog(store.load(snapshot.key)).findPostgresType(scope, {"addr"}));
+    }
+    void postgresUserTypeNativeFixture_data() {
+      using navidog::DatabaseKind;
+      QTest::addColumn<int>("kind");
+      QTest::newRow("postgresql") << int(DatabaseKind::PostgreSQL);
+      QTest::newRow("yugabytedb") << int(DatabaseKind::YugabyteDb);
+    }
+    void postgresUserTypeNativeFixture() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QFETCH(int, kind);
+      const auto driver = static_cast<DatabaseKind>(kind);
+      const bool yugabyte = driver == DatabaseKind::YugabyteDb;
+      const auto endpoint = qEnvironmentVariable(yugabyte ? "NAVIDOG_TEST_YUGABYTE_PORT"
+                                                        : "NAVIDOG_TEST_POSTGRES_TYPES_PORT");
+      if (endpoint.isEmpty()) QSKIP("Set the isolated fixture endpoint to run this integration test");
+      ConnectionProfile profile;
+      profile.id = "postgres-native-type-fixture";
+      profile.driver = driver;
+      profile.host = "127.0.0.1";
+      profile.port = endpoint.toInt();
+      profile.user = yugabyte ? QString("yugabyte") : qEnvironmentVariable("NAVIDOG_TEST_POSTGRES_TYPES_USER");
+      profile.database = yugabyte ? QString("yugabyte") : qEnvironmentVariable("NAVIDOG_TEST_POSTGRES_TYPES_DATABASE");
+      profile.password = yugabyte ? QString{} : qEnvironmentVariable("NAVIDOG_TEST_POSTGRES_TYPES_PASSWORD");
+      profile.credentialSource = profile.password.isEmpty() ? CredentialSource::Passwordless : CredentialSource::Prompt;
+      profile.secretsLoaded = true;
+      profile.tls = false;
+      auto database = connectDatabase(profile);
+      const auto token = cancellation();
+      const auto schema = "type_fixture_" + QUuid::createUuid().toString(QUuid::Id128);
+      const auto exec = [&](const QString &sql) { return database->execute(sql, {}, token); };
+      auto created = exec("CREATE SCHEMA " + schema);
+      QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+      struct OwnedSchema {
+        Database &database;
+        QString name;
+        ~OwnedSchema() {
+          try { database.execute("DROP SCHEMA " + name + " CASCADE", {}, cancellation()); } catch (...) {}
+        }
+      } cleanup{*database, schema};
+      QStringList definitions = {
+               "CREATE TYPE %1.mood AS ENUM ('','A','Bob''s Mood')",
+               "ALTER TYPE %1.mood ADD VALUE 'first' BEFORE ''",
+               "CREATE TYPE %1.empty_record AS ()",
+               "CREATE TYPE %1.empty_enum AS ENUM ()"};
+      if (yugabyte)
+        definitions << "CREATE TYPE %1.address AS (\"Zip Code\" numeric(5,0))";
+      else
+        definitions << "CREATE TYPE %1.address AS (obsolete text, \"Zip Code\" numeric(5,0))"
+                    << "ALTER TYPE %1.address DROP ATTRIBUTE obsolete";
+      definitions << "CREATE TABLE %1.addresses (address %1.address, mood %1.mood)";
+      definitions << "CREATE TYPE %1.parcel AS (destination %1.address, history %1.address[])"
+                  << "CREATE TABLE %1.parcels (parcel %1.parcel, parcels %1.address[])";
+      for (const auto &statement : definitions) {
+        const auto result = exec(statement.arg(schema));
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+      }
+      auto snapshot = std::make_shared<MetadataSnapshot>(collectMetadata(*database, profile, schema, token));
+      QVERIFY2(snapshot->usable(), qPrintable(snapshot->objectWarning));
+      const auto compilerProfile = compilerProfileFor(driver);
+      QVERIFY(compilerProfile);
+      LanguageOptions language;
+      language.extension = compilerProfile->extension;
+      const NameResolutionContext scope{profile.database.toStdString(), schema.toStdString(), Dialect::PostgreSQL};
+      const MetadataCatalog catalog(snapshot);
+      const auto address = catalog.findPostgresType(scope, {"address"});
+      QVERIFY2(address && address->postgresType && address->postgresType->composite, qPrintable(snapshot->objectWarning));
+      QCOMPARE(address->postgresType->composite->columns.size(), std::size_t(1));
+      QCOMPARE(address->postgresType->composite->columns.front().name, std::string("Zip Code"));
+      const auto mood = catalog.findPostgresType(scope, {"mood"});
+      QVERIFY(mood && mood->postgresType && mood->postgresType->enumeration);
+      QCOMPARE(mood->postgresType->enumeration->front().value, std::string("first"));
+      for (const auto &name : {"empty_record", "empty_enum"}) {
+        const auto empty = catalog.findPostgresType(scope, {name});
+        QVERIFY(empty && empty->postgresType);
+        QVERIFY(empty->postgresType->composite ? empty->postgresType->composite->columns.empty()
+                                              : empty->postgresType->enumeration->empty());
+      }
+      const auto text = QString("SELECT (address).\"Zip Code\", 'Bob''s Mood'::%1.mood FROM %1.addresses").arg(schema);
+      auto checked = compile(Dialect::PostgreSQL, text.toStdString(), language, &catalog, scope);
+      QVERIFY2(checked->ok(), checked->diagnostics.empty() ? "no model" : checked->diagnostics.front().message.c_str());
+      const auto native = exec(text);
+      QVERIFY2(native.error.isEmpty(), qPrintable(native.error));
+      QVERIFY(!compile(Dialect::PostgreSQL, QString("SELECT (address).typo FROM %1.addresses").arg(schema).toStdString(),
+                       language, &catalog, scope)->ok());
+      const auto proposed = QString("SELECT (parcel).destination.\"Zip Code\", (parcel).history[1].\"Zip Code\", "
+                                    "parcels[1].\"Zip Code\" FROM %1.parcels").arg(schema);
+      const auto bound = compile(Dialect::PostgreSQL, proposed.toStdString(), language, &catalog, scope);
+      QVERIFY2(bound->ok(), bound->diagnostics.empty() ? "no model" : bound->diagnostics.front().message.c_str());
+      const auto actual = exec(proposed);
+      QVERIFY2(actual.error.isEmpty(), qPrintable(actual.error));
+      const auto badField = QString("SELECT (parcel).history[1].typo FROM %1.parcels").arg(schema);
+      QVERIFY(!compile(Dialect::PostgreSQL, badField.toStdString(), language, &catalog, scope)->ok());
+    }
     void otherObjectMetadataRoundTripsWithoutDataReads() {
       using namespace navidog;using namespace navidog::sql::compiler;
       QTemporaryDir owned;auto p=profile_;p.database=owned.filePath("objects.sqlite");
@@ -1476,6 +1837,203 @@ private slots:
       QVERIFY(cached.listTableIndexes(context,{"owned_objects"},20).empty());
       auto check=compile(Dialect::SQLite,"SELECT n FROM owned_objects",{},&catalog,context);QVERIFY(check->ok());
       QCOMPARE(db->execute("SELECT COUNT(*) FROM owned_objects",{},token).rows[0][0].toInt(),0);
+    }
+    void oracleSynonymMetadataRoundTripsAndInvalidates() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot snapshot;
+      snapshot.key = "oracle-synonym-catalog";
+      snapshot.profileId = "fixture";
+      snapshot.identity = "fixture-server";
+      snapshot.database = "FREEPDB1";
+      snapshot.schema = "APP";
+      snapshot.driver = DatabaseKind::Oracle;
+      snapshot.verified = snapshot.columnsComplete = true;
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.objects = {
+          {"base", "table", "FREEPDB1", "APP", "Orders", {}, {{"ID", "NUMBER"}}},
+          {"private", "synonym", "FREEPDB1", "APP", "REPORT"},
+          {"public", "synonym", "FREEPDB1", "PUBLIC", "REPORT_SHARED"},
+          {"remote", "synonym", "FREEPDB1", "APP", "REPORT_REMOTE"},
+          {"legacy", "synonym", "FREEPDB1", "APP", "LEGACY"},
+          {"linked", "databaseLink", "FREEPDB1", "APP", "WAREHOUSE.EXAMPLE"}};
+      snapshot.objects[1].oracleSynonym = MetadataOracleSynonym{"APP", "Orders"};
+      snapshot.objects[2].oracleSynonym = MetadataOracleSynonym{"APP", "REPORT"};
+      snapshot.objects[3].oracleSynonym = MetadataOracleSynonym{"APP", "Orders", true};
+      const NameResolutionContext context{"FREEPDB1", "APP", Dialect::Oracle};
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(snapshot);
+      const auto cached = store.load(snapshot.key);
+      QVERIFY(cached && !cached->usable());
+      const MetadataCatalog offline(cached);
+      QVERIFY(!offline.findOracleSynonym(context, {"APP", "REPORT"}));
+      QCOMPARE(offline.listObjects(context, CatalogObjectKind::Synonym, 10).size(), std::size_t(4));
+      const auto links = offline.listObjects(context, CatalogObjectKind::DatabaseLink, 10);
+      QCOMPARE(links.size(), std::size_t(1));
+      QCOMPARE(links.front().name, std::string("WAREHOUSE.EXAMPLE"));
+      auto refreshed = std::make_shared<MetadataSnapshot>(*cached);
+      refreshed->verified = true;
+      const MetadataCatalog catalog(refreshed);
+      const auto alias = catalog.findOracleSynonym(context, {"APP", "REPORT"});
+      QVERIFY(alias && alias->oracleSynonym);
+      QCOMPARE(alias->oracleSynonym->target, (std::vector<std::string>{"APP", "Orders"}));
+      QVERIFY(!catalog.findOracleSynonym(context, {"APP", "Report"}));
+      QVERIFY(!catalog.findOracleSynonym({"OTHER", "APP", Dialect::Oracle}, {"APP", "REPORT"}));
+      const auto checked = compile(Dialect::Oracle, "SELECT id FROM report;", {}, &catalog, context);
+      QVERIFY(checked->ok());
+      const auto &table = checked->model.queries.back().tables.front();
+      QCOMPARE(table.oracleSynonym, OracleSynonymResolution::Resolved);
+      QVERIFY(table.definition);
+      const auto wrongColumn = compile(Dialect::Oracle, "SELECT missing FROM report;", {}, &catalog, context);
+      QVERIFY(!wrongColumn->ok());
+      QCOMPARE(wrongColumn->diagnostics.front().code, DiagnosticCode::UnknownColumn);
+      const auto remote = compile(Dialect::Oracle, "SELECT anything FROM report_remote;", {}, &catalog, context);
+      QVERIFY(remote->ok());
+      QCOMPARE(remote->model.queries.back().tables.front().oracleSynonym, OracleSynonymResolution::Remote);
+      store.invalidate(snapshot.profileId, snapshot.database);
+      const MetadataCatalog invalidated(store.load(snapshot.key));
+      QVERIFY(!invalidated.findOracleSynonym(context, {"APP", "REPORT"}));
+      snapshot.objects.removeAt(1);
+      store.replace(snapshot);
+      QCOMPARE(MetadataCatalog(store.load(snapshot.key)).listObjects(context, CatalogObjectKind::Synonym, 10).size(),
+               std::size_t(3));
+    }
+    void mariaDbTypedSequenceMetadataUsesVerifiedDatabaseScope() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot snapshot;
+      snapshot.key = "maria-sequence-catalog";
+      snapshot.profileId = "fixture";
+      snapshot.identity = "fixture-server";
+      snapshot.database = snapshot.schema = "app";
+      snapshot.driver = DatabaseKind::MariaDB;
+      snapshot.caseSensitive = true;
+      snapshot.verified = true;
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.objects = {{"invoice-seq", "sequence", "app", "app", "InvoiceSequence", "smallint unsigned"}};
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(snapshot);
+      const auto cached = store.load(snapshot.key);
+      QVERIFY(cached);
+      const NameResolutionContext context{"app", "app", Dialect::MariaDB};
+      const MetadataCatalog offline(cached);
+      QVERIFY(!offline.findMariaDbSequenceType(context, {"InvoiceSequence"}));
+      QCOMPARE(offline.listObjects(context, CatalogObjectKind::Sequence, 10).size(), std::size_t(1));
+      auto refreshed = std::make_shared<MetadataSnapshot>(*cached);
+      refreshed->verified = true;
+      const MetadataCatalog catalog(refreshed);
+      const auto storageType = catalog.findMariaDbSequenceType(context, {"InvoiceSequence"});
+      QVERIFY(storageType && storageType->unsignedInteger == true && storageType->bits == 16);
+      QVERIFY(!catalog.findMariaDbSequenceType(context, {"invoicesequence"}));
+      QVERIFY(!catalog.findMariaDbSequenceType(context, {"other", "InvoiceSequence"}));
+      LanguageOptions language;
+      language.mariaDbVersion = {13, 0};
+      const auto checked = compile(Dialect::MariaDB, "SELECT NEXTVAL(app.InvoiceSequence);",
+                                   language, &catalog, context);
+      QVERIFY(checked->ok());
+      const auto &query = checked->model.front();
+      const auto &value = query.expressions.at(query.projections.front().expression);
+      const auto &type = checked->model.types.get(value.sqlType);
+      QVERIFY(type.unsignedInteger == true && type.bits == 64);
+      store.invalidate(snapshot.profileId, snapshot.database);
+      const MetadataCatalog invalidated(store.load(snapshot.key));
+      QVERIFY(!invalidated.findMariaDbSequenceType(context, {"InvoiceSequence"}));
+    }
+    void oracleSqlMacroMetadataRoundTripsAndBindsByCallSite() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot snapshot;
+      snapshot.key = "oracle-sql-macro-catalog";
+      snapshot.profileId = "fixture";
+      snapshot.identity = "fixture-server";
+      snapshot.database = "FREEPDB1";
+      snapshot.schema = "APP";
+      snapshot.driver = DatabaseKind::Oracle;
+      snapshot.verified = snapshot.routinesComplete = true;
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.objects = {
+          {"standalone", "function", "FREEPDB1", "APP", "REGION_IDS", "VARCHAR2",
+            {{"R", "DBMS_TF.TABLE_T", "IN", 1}, {"C", "DBMS_TF.COLUMNS_T", "IN", 2}}, 2, 2},
+          {"member", "package_function", "FREEPDB1", "APP", "SCORE", "VARCHAR2",
+            {{"P", "NUMBER", "IN", 1}}, 1, 1}};
+      snapshot.objects[0].oracleSqlMacro = OracleSqlMacroKind::Table;
+      snapshot.objects[1].oracleSqlMacro = OracleSqlMacroKind::Scalar;
+      snapshot.objects[1].packageName = "REPORTING";
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(snapshot);
+      const auto loaded = store.load(snapshot.key);
+      QVERIFY(loaded);
+      const NameResolutionContext names{"FREEPDB1", "APP", Dialect::Oracle};
+      QCOMPARE(MetadataCatalog(loaded).listRoutines(names, false, 10).size(), std::size_t(2));
+      auto verified = std::make_shared<MetadataSnapshot>(*loaded);
+      verified->verified = true;
+      const MetadataCatalog catalog(verified);
+      const auto table = catalog.findRoutines(names, {"REGION_IDS"}, false);
+      QVERIFY(table.size() == 1 && table.front().oracleSqlMacro == OracleSqlMacroKind::Table);
+      QVERIFY(table.front().parameters && table.front().parameters->at(0).oracleMacroOperand == OracleMacroOperandKind::Relation);
+      QCOMPARE(table.front().parameters->at(1).oracleMacroOperand, OracleMacroOperandKind::ColumnNames);
+      const auto scalar = catalog.findRoutines(names, {"REPORTING", "SCORE"}, false);
+      QVERIFY(scalar.size() == 1 && scalar.front().oracleSqlMacro == OracleSqlMacroKind::Scalar);
+      const auto query = compile(Dialect::Oracle, "SELECT dummy FROM region_ids(sys.dual,COLUMNS(dummy))", {}, &catalog, names);
+      QVERIFY(query->ok());
+      const auto &row = query->model.queries.back().tables.front();
+      QVERIFY(row.oracleRowSource && !row.definition->arityKnown);
+      QVERIFY(!compile(Dialect::Oracle, "SELECT region_ids(sys.dual,COLUMNS(dummy)) FROM dual", {}, &catalog, names)->ok());
+      QVERIFY(compile(Dialect::Oracle, "SELECT reporting.score(p => 2) FROM dual", {}, &catalog, names)->ok());
+      QVERIFY(!compile(Dialect::Oracle, "SELECT * FROM reporting.score(2)", {}, &catalog, names)->ok());
+      snapshot.objects[0].oracleSqlMacro.reset();
+      store.replace(snapshot);
+      const auto replaced = store.load(snapshot.key);
+      QVERIFY(replaced);
+      const auto routines = MetadataCatalog(replaced).listRoutines(names, false, 10);
+      QVERIFY(std::none_of(routines.begin(), routines.end(), [](const auto &routine) {
+        return routine.name == "REGION_IDS" && routine.oracleSqlMacro.has_value();
+      }));
+    }
+    void invisibleColumnMetadataRoundTrips() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      QTemporaryDir storage;
+      QVERIFY(storage.isValid());
+      MetadataSnapshot snapshot;
+      snapshot.key = "oracle-column-visibility";
+      snapshot.profileId = "fixture";
+      snapshot.identity = "fixture-server";
+      snapshot.database = "FREEPDB1";
+      snapshot.schema = "APP";
+      snapshot.driver = DatabaseKind::Oracle;
+      snapshot.verified = snapshot.columnsComplete = true;
+      snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+      snapshot.objects = {{"base", "table", "FREEPDB1", "APP", "EVENTS", {},
+                           {{"ID", "NUMBER", {}, 1}, {"DETAIL", "NUMBER", {}, 2}}}};
+      snapshot.objects.front().columns.back().hidden = true;
+      MetadataStore store(storage.filePath("metadata.sqlite"));
+      store.replace(snapshot);
+      auto loaded = store.load(snapshot.key);
+      QVERIFY(loaded);
+      QVERIFY(loaded->objects.front().columns.back().hidden);
+      auto refreshed = std::make_shared<MetadataSnapshot>(*loaded);
+      refreshed->verified = true;
+      const MetadataCatalog catalog(refreshed);
+      const NameResolutionContext names{"FREEPDB1", "APP", Dialect::Oracle};
+      LanguageOptions describe;
+      describe.describeSelectArity = true;
+      auto selected = compile(Dialect::Oracle, "SELECT * FROM EVENTS", describe, &catalog, names);
+      QVERIFY(selected->ok());
+      QCOMPARE(selected->selectArity.value_or(0), std::size_t(1));
+      auto explicitColumns = compile(Dialect::Oracle, "SELECT ID, DETAIL FROM EVENTS", describe, &catalog, names);
+      QVERIFY(explicitColumns->ok());
+      QCOMPARE(explicitColumns->selectArity.value_or(0), std::size_t(2));
+      snapshot.objects.front().columns.back().hidden = false;
+      store.replace(snapshot);
+      loaded = store.load(snapshot.key);
+      QVERIFY(loaded && !loaded->objects.front().columns.back().hidden);
     }
     void sqlServerScopeMetadataKeepsCompatibilityAndCollation() {
       using namespace navidog;
@@ -2128,6 +2686,28 @@ private slots:
         auto path=owned.filePath("invalid.sql");QFile invalid(path);QVERIFY(invalid.open(QIODevice::WriteOnly));invalid.write(QByteArray::fromHex("c028"));invalid.close();QVERIFY_THROWS_EXCEPTION(std::runtime_error,readScriptDocument(path));
         QVERIFY(invalid.open(QIODevice::WriteOnly|QIODevice::Truncate));invalid.write(QByteArray::fromHex("fffe00d8"));invalid.close();QVERIFY_THROWS_EXCEPTION(std::runtime_error,readScriptDocument(path));
         QVERIFY(invalid.open(QIODevice::WriteOnly|QIODevice::Truncate));invalid.write(QByteArray(4*1024*1024+1,'a'));invalid.close();QVERIFY_THROWS_EXCEPTION(std::runtime_error,readScriptDocument(path));
+    }
+    void mariaDbPlanRejectsSequenceAdvancementBeforeConnecting() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MariaDB;
+        auto cancel = cancellation();
+        for (const auto &source : {QString("SELECT id FROM orders WHERE id = NEXTVAL(order_seq)"),
+                                   QString("SELECT NEXT /* sequence */ VALUE FOR order_seq"),
+                                   QString("SELECT SETVAL(order_seq, 11, 0)"),
+                                   QString("SELECT /*M!100300 NEXTVAL(order_seq) */ 1")}) {
+            PlanRequestTrace trace;
+            try {
+                (void)readQueryPlan(profile, source, {}, cancel, {}, {}, &trace);
+                QFAIL("sequence advancement should be rejected before contacting the server");
+            } catch (const std::runtime_error &error) {
+                QVERIFY(QString::fromUtf8(error.what()).contains("推进序列"));
+            }
+            QVERIFY(!trace.issued);
+        }
+        cancel->store(true);
+        QVERIFY(readQueryPlan(profile, "SELECT 'NEXTVAL(order_seq)'", {}, cancel).cancelled);
+        QVERIFY(readQueryPlan(profile, "SELECT LASTVAL(order_seq)", {}, cancel).cancelled);
     }
     void executionPlansDoNotExecuteDmlOrCommitQueryTransactions(){
         using namespace navidog;auto token=cancellation();PlanRequestTrace trace;auto plan=readQueryPlan(profile_,"DELETE FROM orders WHERE id=1",{},token,{}, {},&trace);QVERIFY(trace.issued && trace.received);QVERIFY(trace.commands.front().startsWith("EXPLAIN QUERY PLAN DELETE"));QVERIFY(!trace.serverVersion.isEmpty());QVERIFY2(plan.error.isEmpty(),qPrintable(plan.error));QVERIFY(!plan.rows.isEmpty());auto db=connectDatabase(profile_);QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),100000);
@@ -2849,6 +3429,100 @@ private slots:
         QCOMPARE(navidog::detectVersion(K::PostgreSQL,"unknown"),V::Unknown);
         QVERIFY(!navidog::versionBelongsTo(V::MySQL8_4,K::PostgreSQL));
         auto bad=profile_;bad.version=V::MySQL8_4;QVERIFY_THROWS_EXCEPTION(std::runtime_error,navidog::connectDatabase(bad));
+    }
+    void compilerProfilesKeepCompatibilityModeAndDialectTogether() {
+        using namespace navidog;
+        using namespace sql::compiler;
+        using Kind = DatabaseKind;
+        const auto mysql = compilerProfileFor(Kind::OceanBase);
+        const auto oracle = compilerProfileFor(Kind::OceanBaseOracle);
+        QVERIFY(mysql && mysql->dialect == Dialect::OceanBase && mysql->extension == SqlExtension::None);
+        QVERIFY(oracle && oracle->dialect == Dialect::Oracle && oracle->extension == SqlExtension::OceanBaseOracle);
+        const auto duckdb = compilerProfileFor(Kind::DuckDb);
+        QVERIFY(duckdb && duckdb->dialect == Dialect::PostgreSQL && duckdb->extension == SqlExtension::DuckDb);
+        const auto openGauss = compilerProfileFor(Kind::OpenGauss);
+        QVERIFY(openGauss && openGauss->dialect == Dialect::PostgreSQL && openGauss->extension == SqlExtension::OpenGauss);
+        for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb, Kind::PolarDbPostgres}) {
+            const auto profile = compilerProfileFor(alias);
+            QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);
+        }
+        QVERIFY(!compilerProfileFor(Kind::MongoDb));
+        QVERIFY(!compilerProfileFor(Kind::Unknown));
+    }
+    void openGaussCompilerReadsCompatibilityFromTheSelectedDatabase() {
+        using namespace navidog;
+        using namespace sql::compiler;
+        class Fixture final : public Database {
+        public:
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                statement = sql;
+                QueryResult result;
+                result.rows = {{"(openGauss-lite 5.0.3 build 89d144c2) compiled at 2024-07-31", "B"}};
+                result.truncated = truncated;
+                return result;
+            }
+            QueryResult jdbcMetadata(JdbcMetadata, const QString &, const QString &, QueryLimits,
+                                     const Cancellation &) override { return {}; }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "9.2.4"; }
+            QString statement;
+            bool truncated = false;
+        } database;
+        const auto driver = DatabaseKind::OpenGauss;
+        using Version = DatabaseVersion;
+        const auto raw = QStringLiteral("PostgreSQL 9.2.4 (openGauss-lite 5.0.3 build 89d144c2)");
+        QCOMPARE(detectVersion(driver, raw), Version::OpenGauss5);
+        QCOMPARE(detectVersion(driver, "9.2.4"), Version::Unknown);
+        const auto selected = compilerServerVersions(driver, Version::OpenGauss6, Version::OpenGauss5, raw);
+        QVERIFY(selected.openGaussVersion && selected.openGaussVersion->major == 6);
+        QVERIFY(!selected.openGaussVersion->minor);
+        const auto detected = compilerServerVersions(driver, Version::Auto, Version::Unknown, raw);
+        QVERIFY(detected.openGaussVersion && detected.openGaussVersion->patch == 3 && !detected.postgresMajor);
+        ConnectionProfile profile;
+        profile.driver = driver;
+        profile.id = "opengauss-fixture";
+        profile.database = "app_b";
+        const auto snapshot = collectMetadata(database, profile, "public", cancellation());
+        QCOMPARE(database.statement, QString("SELECT version(), current_setting('sql_compatibility')"));
+        QVERIFY(snapshot.usable() && snapshot.openGaussMode == OpenGaussMode::MySql);
+        const auto verified = std::make_shared<const MetadataSnapshot>(snapshot);
+        const auto version = compilerVersionsWithMetadata({}, driver, "app_b", verified);
+        QVERIFY(version.openGaussVersion && version.openGaussVersion->patch == 3 &&
+                version.openGaussMode == OpenGaussMode::MySql);
+        QVERIFY(!compilerVersionsWithMetadata({}, driver, "app_a", verified).openGaussMode);
+        QVERIFY(compilerVersionsWithMetadata(selected, driver, "app_b", verified).openGaussVersion->major == 6);
+        QTemporaryDir storage;
+        QVERIFY(storage.isValid());
+        MetadataStore store(storage.filePath("metadata.sqlite"));
+        store.replace(snapshot);
+        const auto loaded = store.load(snapshot.key);
+        QVERIFY(loaded && loaded->openGaussMode == OpenGaussMode::MySql);
+        QVERIFY(!compilerVersionsWithMetadata({}, driver, "app_b", loaded).openGaussMode);
+        database.truncated = true;
+        const auto partial = collectMetadata(database, profile, "public", cancellation());
+        QVERIFY(partial.usable() && !partial.openGaussMode);
+        store.replace(partial);
+        const auto replaced = store.load(snapshot.key);
+        QVERIFY(replaced && !replaced->openGaussMode);
+    }
+    void metadataCatalogOffersOceanBaseTableGroups() {
+        using namespace navidog;
+        using namespace sql::compiler;
+        auto snapshot = std::make_shared<MetadataSnapshot>();
+        snapshot->driver = DatabaseKind::OceanBaseOracle;
+        snapshot->database = "tenant_service";
+        snapshot->schema = "ORDERS";
+        MetadataObject group;
+        group.kind = "tableGroup";
+        group.database = snapshot->database;
+        group.name = "BILLING_GROUP";
+        snapshot->objects.push_back(std::move(group));
+        MetadataCatalog catalog(snapshot);
+        const NameResolutionContext context{"tenant_service", "OTHER_SCHEMA", Dialect::Oracle};
+        const auto groups = catalog.listObjects(context, CatalogObjectKind::TableGroup, 20);
+        QCOMPARE(groups.size(), std::size_t{1});
+        QCOMPARE(QString::fromStdString(groups.front().name), QString("BILLING_GROUP"));
+        QVERIFY(catalog.listObjects({"different_tenant","ORDERS",Dialect::Oracle}, CatalogObjectKind::TableGroup, 20).empty());
     }
     void tableActionsCopyRenameClearAndProtectExistingObjects() {
         using namespace navidog;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto cancel=cancellation();

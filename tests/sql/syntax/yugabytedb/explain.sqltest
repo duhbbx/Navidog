@@ -1,0 +1,39 @@
+case distributed-measurements valid <<SQL
+EXPLAIN (ANALYZE, DIST, DEBUG, FORMAT JSON) SELECT id FROM items WHERE id = 1;
+SQL
+
+case disabled-distributed-measurements valid <<SQL
+EXPLAIN (ANALYZE OFF, DIST OFF, DEBUG OFF) DELETE FROM items;
+SQL
+
+case debug-without-dist-server-warning valid <<SQL
+EXPLAIN (DEBUG) SELECT 1;
+SQL
+
+case distributed-measurements-require-execution syntax-error InvalidQueryShape <<SQL
+EXPLAIN (DIST) SELECT 1;
+SQL
+
+case query-and-plan-identifiers valid version=2025.2.3.0 <<SQL
+EXPLAIN (QUERYID, PLANID, FORMAT JSON) SELECT id FROM items;
+SQL
+
+case earlier-release-has-no-plan-identifier-option syntax-error UnsupportedVersion version=2025.2.2.0 <<SQL
+EXPLAIN (PLANID OFF) SELECT 1;
+SQL
+
+case postgres-only-memory-option syntax-error <<SQL
+EXPLAIN (MEMORY) SELECT 1;
+SQL
+
+case postgres-only-generic-plan-option syntax-error <<SQL
+EXPLAIN (GENERIC_PLAN) SELECT 1;
+SQL
+
+case planning-buffers-valid-after-ysql-rebase valid version=2025.1.0.0 <<SQL
+EXPLAIN (BUFFERS) SELECT 1;
+SQL
+
+case legacy-ysql-buffers-require-analysis syntax-error InvalidQueryShape version=2024.2.0.0 <<SQL
+EXPLAIN (BUFFERS) SELECT 1;
+SQL

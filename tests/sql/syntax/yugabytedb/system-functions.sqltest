@@ -1,0 +1,63 @@
+case server-node-fields valid version=2025.1.0.0 <<SQL
+SELECT s.host, s.port, s.universe_uuid FROM pg_catalog.yb_servers() AS s;
+SQL
+
+case yb-servers-legacy-shape semantic-error UnknownColumn version=2.20.0.0 <<SQL
+SELECT s.universe_uuid FROM yb_servers() AS s;
+SQL
+
+case unknown-release-may-have-new-fields valid <<SQL
+SELECT s.universe_uuid FROM yb_servers() AS s;
+SQL
+
+case table-properties-formal-and-derived-columns valid version=2026.1.3.0 <<SQL
+SELECT p.tablets, p.is_colocated
+FROM yb_table_properties(table_oid => 'items'::regclass) AS p(tablets);
+SQL
+
+case table-properties-unknown-named-argument semantic-error RoutineArgumentName <<SQL
+SELECT * FROM yb_table_properties(relation => 'items'::regclass);
+SQL
+
+case table-properties-returns-a-composite-value valid <<SQL
+SELECT (yb_table_properties('items'::regclass)).num_tablets;
+SQL
+
+case scalar-server-attribute-has-no-fields semantic-error InvalidQueryShape <<SQL
+SELECT (yb_server_region()).region;
+SQL
+
+case yugabyte-user-defined-composite-and-enum valid <<SQL
+CREATE TYPE public.status AS ENUM ('registered', 'active');
+CREATE TYPE public.account_state AS (id bigint, status public.status);
+SELECT (ROW(1000, 'active'::public.status)::public.account_state).id;
+SQL
+
+case table-properties-does-not-implicitly-cast-text-to-oid semantic-error InvalidQueryShape <<SQL
+SELECT * FROM yb_table_properties(table_oid => 'items'::text);
+SQL
+
+case yb-hash-literal-needs-type semantic-error InvalidQueryShape <<SQL
+SELECT yb_hash_code('value');
+SQL
+
+case yb-hash-no-array-inputs semantic-error InvalidQueryShape <<SQL
+SELECT yb_hash_code(ARRAY[1, 2]);
+SQL
+
+case select-lock-does-not-lock-the-outer-joined-function valid <<SQL
+SELECT i.id FROM items i LEFT JOIN yb_servers() s ON false FOR UPDATE;
+SQL
+
+case select-lock-rejects-set-returning-projection semantic-error InvalidQueryShape <<SQL
+SELECT yb_servers() FROM items FOR UPDATE;
+SQL
+
+case server-record-does-not-allow-a-typed-redefinition semantic-error InvalidQueryShape <<SQL
+SELECT * FROM yb_servers() AS server_list(address TEXT);
+SQL
+
+case native-placement-functions valid <<SQL
+SELECT yb_server_cloud(), pg_catalog.yb_server_region(), yb_server_zone(),
+       yb_is_database_colocated(check_legacy => TRUE), yb_hash_code(1, 'a'::text);
+SQL

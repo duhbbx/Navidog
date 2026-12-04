@@ -1,11 +1,265 @@
 #include "frontends.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "navidog/sql/compiler/operator_catalog.hpp"
 #include "../postgresql_keywords.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <set>
 namespace navidog::sql::compiler {
+bool PostgreSQLParser::sessionStatementAhead() const {
+  if (context_.options.extension != SqlExtension::None) return false;
+  if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return true;
+  if (!at("SET") && !at("SHOW") && !at("RESET"))
+    return false;
+  if (at("SHOW") || at("RESET")) return true;
+  std::size_t offset = at("LOCAL", 1) || (at("SESSION", 1) && !at("AUTHORIZATION", 2)) ? 2 : 1;
+  if (at("SCHEMA", offset) || at("SEARCH_PATH", offset) || at("NAMES", offset) ||
+      at("ROLE", offset) || (at("SESSION", offset) && at("AUTHORIZATION", offset + 1)) ||
+      (at("TIME", offset) && at("ZONE", offset + 1))) return true;
+  const auto &parameter = tokens_[std::min(cursor_ + offset, tokens_.size() - 1)];
+  if (parameter.kind == TokenKind::Identifier && asciiUpper(parameter.value) == "SEARCH_PATH") return true;
+  while (at(".", offset + 1) && offset < 15) offset += 2;
+  const auto next = cursor_ + offset + 1;
+  return at("TO", offset + 1) || at("=", offset + 1) ||
+         (nameCompletionProbe_ && next < tokens_.size() && tokens_[next].range.begin == nameCompletionProbe_->offset);
+}
+
+Statement PostgreSQLParser::sessionStatement() {
+  if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return notificationStatement();
+  const bool set = at("SET");
+  const std::size_t offset = set && (at("LOCAL", 1) || (at("SESSION", 1) && !at("AUTHORIZATION", 2))) ? 2 : 1;
+  const auto &parameter = tokens_[std::min(cursor_ + offset, tokens_.size() - 1)];
+  if (!at(".", offset + 1) && (asciiUpper(parameter.value) == "SEARCH_PATH" ||
+      (set && at("SCHEMA", offset) && !at("TO", offset + 1) && !at("=", offset + 1))))
+    return searchPathStatement();
+
+  Statement statement;
+  statement.kind = StatementKind::PostgresRuntimeSetting;
+  auto setting = std::make_shared<PgRuntimeSetting>();
+  statement.postgresRuntimeSetting = setting;
+  if (eat("SHOW")) setting->action = PgSettingAction::Show;
+  else if (eat("RESET")) setting->action = PgSettingAction::Reset;
+  else {
+    expect("SET");
+    if (eat("LOCAL")) setting->action = PgSettingAction::SetLocal;
+    else if (offset == 2) eat("SESSION");
+  }
+  if (setting->action == PgSettingAction::Show && at("TABLES"))
+    fail("SHOW TABLES is a MySQL statement, not a PostgreSQL run-time setting", DiagnosticCode::UnsupportedSyntax);
+  setting->parameterOrigin.begin = current().range.begin;
+  bool namesAlias = false;
+  bool principalAlias = false;
+  if (!set && eat("ALL")) {
+    setting->form = PgSettingForm::All;
+  } else if (at("TIME") && at("ZONE", 1)) {
+    take();
+    take();
+    setting->form = PgSettingForm::TimeZone;
+    setting->parameter = {"timezone"};
+  } else if (at("SESSION") && at("AUTHORIZATION", 1)) {
+    take();
+    take();
+    principalAlias = true;
+    setting->parameter = {"session_authorization"};
+  } else if (!set && at("TRANSACTION") && at("ISOLATION", 1)) {
+    take();
+    take();
+    expect("LEVEL");
+    setting->parameter = {"transaction_isolation"};
+  } else if (set && at("ROLE") && !at("TO", 1) && !at("=", 1) && !at(".", 1)) {
+    take();
+    principalAlias = true;
+    setting->parameter = {"role"};
+  } else if (set && at("NAMES") && !at("TO", 1) && !at("=", 1) && !at(".", 1)) {
+    take();
+    namesAlias = true;
+    setting->parameter = {"client_encoding"};
+  } else {
+    do {
+      if (setting->parameter.size() >= 8)
+        fail("PostgreSQL parameter name exceeds the identifier depth limit", DiagnosticCode::ResourceLimit);
+      const auto part = namePart();
+      setting->parameter.push_back(canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), false));
+    } while (eat("."));
+  }
+  setting->parameterOrigin.end = previous().range.end;
+  if (!set) return statement;
+  const bool zone = setting->form == PgSettingForm::TimeZone;
+  if (!zone && !namesAlias && !principalAlias && !eat("TO") && !eat("=")) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
+    fail("expected TO or = after the PostgreSQL parameter name");
+  }
+  if (completionNameAhead()) {
+    nameCompletionProbe_->keywords = zone ? std::vector<std::string>{"DEFAULT", "LOCAL", "INTERVAL"}
+        : namesAlias ? std::vector<std::string>{"DEFAULT"}
+        : principalAlias ? std::vector<std::string>{setting->parameter.front() == "role" ? "NONE" : "DEFAULT"}
+                         : std::vector<std::string>{"DEFAULT"};
+    if (!zone && !namesAlias && !principalAlias && setting->parameter.size() == 1) {
+      const auto &parameter = setting->parameter.front();
+      if (parameter == "jit" || parameter == "enable_seqscan" || parameter == "standard_conforming_strings")
+        nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), {"ON", "OFF"});
+    }
+  }
+  const bool defaultAllowed = !principalAlias || setting->parameter.front() != "role";
+  const bool implicitDefault = namesAlias && (at(";") || current().kind == TokenKind::End);
+  if (implicitDefault || (defaultAllowed && eat("DEFAULT")) || (zone && eat("LOCAL"))) {
+    const auto range = implicitDefault ? SourceRange{setting->parameterOrigin.end, setting->parameterOrigin.end} : previous().range;
+    setting->values.push_back({PgSettingValueKind::Default, {}, range});
+  } else if (!zone && !namesAlias && !principalAlias && at("NULL")) {
+    if (!context_.options.postgresAtLeast(19))
+      fail("an empty SET list written as NULL requires PostgreSQL 19 or later", DiagnosticCode::UnsupportedVersion);
+    setting->values.push_back({PgSettingValueKind::EmptyList, {}, take().range});
+  } else if (namesAlias) {
+    if (current().kind != TokenKind::String) fail("PostgreSQL SET NAMES requires a string literal or DEFAULT");
+    const auto value = take();
+    setting->values.push_back({PgSettingValueKind::Text, value.value, value.range});
+  } else if (principalAlias) {
+    const auto &token = current();
+    if (token.kind != TokenKind::String && token.kind != TokenKind::Identifier &&
+        (token.kind != TokenKind::Word || postgresKeywordClass(asciiUpper(token.value)) == PostgreSqlKeywordClass::Reserved))
+      fail("expected a PostgreSQL authorization identifier");
+    setting->values.push_back(runtimeSettingValue(false));
+  } else {
+    do {
+      if (setting->values.size() >= 256)
+        fail("PostgreSQL setting value count exceeds the local analysis limit", DiagnosticCode::ResourceLimit);
+      setting->values.push_back(runtimeSettingValue(zone));
+    } while (!zone && eat(","));
+  }
+  if (context_.options.postgresMajor && context_.options.postgresAtLeast(19) &&
+      setting->parameter.size() == 1 && setting->parameter.front() == "standard_conforming_strings" &&
+      setting->values.size() == 1) {
+    const auto &value = setting->values.front();
+    const auto text = asciiUpper(value.value);
+    if ((text == "OFF" || text == "FALSE" || text == "NO" || text == "0") &&
+        analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+      analysisDiagnostics_.push_back({DiagnosticCode::UnsupportedVersion, value.origin,
+          "PostgreSQL 19 and later require standard_conforming_strings to remain enabled"});
+  }
+  return statement;
+}
+
+Statement PostgreSQLParser::notificationStatement() {
+  Statement statement;
+  auto notification = std::make_shared<BasicPgNotification<NamePart>>();
+  if (eat("LISTEN")) statement.kind = StatementKind::PostgresListen;
+  else if (eat("NOTIFY")) statement.kind = StatementKind::PostgresNotify;
+  else {
+    expect("UNLISTEN");
+    statement.kind = StatementKind::PostgresUnlisten;
+  }
+  if (statement.kind != StatementKind::PostgresUnlisten || !eat("*"))
+    notification->channel = namePart();
+  if (statement.kind == StatementKind::PostgresNotify && eat(",")) {
+    if (current().kind != TokenKind::String)
+      fail("NOTIFY requires a string literal payload");
+    auto payload = take();
+    notification->payloadOrigin = payload.range;
+    notification->payload = std::move(payload.value);
+  }
+  statement.postgresNotification = std::move(notification);
+  return statement;
+}
+
+PgSettingValue PostgreSQLParser::runtimeSettingValue(bool zone) {
+  PgSettingValue value;
+  value.origin.begin = current().range.begin;
+  if (zone && eat("INTERVAL")) {
+    value.kind = PgSettingValueKind::Interval;
+    if (eat("(")) {
+      int precision = 0;
+      const auto &token = current();
+      const auto *end = token.value.data() + token.value.size();
+      const auto result = std::from_chars(token.value.data(), end, precision);
+      if (token.kind != TokenKind::Number || result.ec != std::errc{} || result.ptr != end)
+        fail("expected an integer time zone interval precision");
+      value.intervalPrecision = precision;
+      take();
+      expect(")");
+    }
+    if (current().kind != TokenKind::String) fail("expected a time zone interval string literal");
+    value.value = take().value;
+    if (!value.intervalPrecision && eat("HOUR")) {
+      value.intervalFields = PgSettingIntervalFields::Hour;
+      if (eat("TO")) {
+        expect("MINUTE");
+        value.intervalFields = PgSettingIntervalFields::HourToMinute;
+      }
+    }
+  } else if (current().kind == TokenKind::Number || at("+") || at("-")) {
+    value.kind = PgSettingValueKind::Number;
+    if (at("+") || at("-")) value.value = take().value;
+    if (current().kind != TokenKind::Number) fail("expected a numeric PostgreSQL setting value");
+    value.value += take().value;
+  } else if (current().kind == TokenKind::String) {
+    value.value = take().value;
+  } else {
+    const auto &token = current();
+    const bool bare = token.kind == TokenKind::Word && postgresKeywordClass(asciiUpper(token.value)) != PostgreSqlKeywordClass::Reserved;
+    if (token.kind != TokenKind::Identifier && !bare && (zone || (!at("TRUE") && !at("FALSE") && !at("ON"))))
+      fail("expected a PostgreSQL setting value");
+    const auto part = take();
+    value.value = canonicalIdentifier(context_.dialect, part.value, part.kind == TokenKind::Identifier);
+  }
+  value.origin.end = previous().range.end;
+  return value;
+}
+
+Statement PostgreSQLParser::searchPathStatement() {
+  Statement statement;
+  statement.kind = StatementKind::PostgresSearchPath;
+  auto setting = std::make_shared<PgSearchPath>();
+  statement.postgresSearchPath = setting;
+  if (eat("SHOW")) setting->action = PgSearchPathAction::Show;
+  else if (eat("RESET")) setting->action = PgSearchPathAction::Reset;
+  else {
+    expect("SET");
+    if (eat("LOCAL")) setting->action = PgSearchPathAction::SetLocal;
+    else eat("SESSION");
+  }
+  if (eat("SCHEMA")) {
+    if (current().kind != TokenKind::String)
+      fail("PostgreSQL SET SCHEMA requires a string literal");
+    setting->schemas.push_back({take().value});
+    return statement;
+  }
+  take(); // SEARCH_PATH, as recognized by sessionStatementAhead().
+  if (setting->action == PgSearchPathAction::Show || setting->action == PgSearchPathAction::Reset)
+    return statement;
+  if (!eat("TO") && !eat("=")) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
+    fail("expected TO or = after search_path");
+  }
+  if (eat("DEFAULT")) {
+    setting->useDefault = true;
+    return statement;
+  }
+  if (at("NULL")) {
+    if (!context_.options.postgresAtLeast(19))
+      fail("an empty SET list written as NULL requires PostgreSQL 19 or later", DiagnosticCode::UnsupportedVersion);
+    take();
+    return statement;
+  }
+  do {
+    if (setting->schemas.size() >= 64)
+      fail("search_path schema count exceeds the local analysis limit", DiagnosticCode::ResourceLimit);
+    if (completionNameAhead()) nameCompletionProbe_->postgresSearchPathSchema = true;
+    if (current().kind == TokenKind::Number || at("+") || at("-")) {
+      const auto sign = at("+") || at("-") ? take().value : "";
+      if (current().kind != TokenKind::Number) fail("expected a numeric search_path value");
+      setting->schemas.push_back({sign + take().value, true});
+    } else if (current().kind == TokenKind::String) {
+      setting->schemas.push_back({take().value});
+    } else {
+      const auto part = namePart(at("TRUE") || at("FALSE") || at("ON"));
+      setting->schemas.push_back({canonicalIdentifier(context_.dialect,
+          context_.ast.identifier(part.identifier), part.quoted)});
+    }
+  } while (eat(","));
+  return statement;
+}
+
 Statement PostgreSQLParser::triggerStatement() {
   Statement result;
   result.kind = StatementKind::Trigger;
@@ -546,6 +800,7 @@ Parser::DmlGrammar PostgreSQLParser::dmlGrammar() const {
   g.updateFrom = true;
   g.deleteUsing = true;
   g.conflict = true;
+  g.insertTargetAlias = true;
   g.returning = true;
   return g;
 }
@@ -557,9 +812,23 @@ ExprId PostgreSQLParser::postfix(ExprId base) {
       base=castType(base,begin);
       continue;
     }
+    if (at(".") && previous().range.end >= input.range.end &&
+        (input.kind == ExprKind::PostgresCompositeField || input.kind == ExprKind::Subquery ||
+         input.kind == ExprKind::Subscript || input.kind == ExprKind::Parameter ||
+         (previous().kind == TokenKind::Symbol && previous().value == ")" &&
+          previous().range.end > input.range.end)) &&
+        hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresCompositeFields)) {
+      take();
+      if (eat("*"))
+        return node({ExprKind::PostgresCompositeWildcard, {begin, previous().range.end}, {}, {}, {base}});
+      auto field = namePart(true);
+      base = node({ExprKind::PostgresCompositeField, {begin, field.range.end}, {}, {field}, {base}});
+      continue;
+    }
     if (!at("[")) return base;
     if (context_.options.extension != SqlExtension::DuckDb && input.kind!=ExprKind::Name &&
-        input.kind!=ExprKind::Parameter && input.kind!=ExprKind::Subquery && previous().range.end<=input.range.end)
+        input.kind!=ExprKind::Parameter && input.kind!=ExprKind::Subquery &&
+        input.kind!=ExprKind::PostgresCompositeField && previous().range.end<=input.range.end)
       fail("a PostgreSQL subscript on this expression requires parentheses");
     Expr access{ExprKind::Subscript,{begin,begin},{},{},{base}};
     while (eat("[")) {
@@ -662,7 +931,7 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
   }
 }
 void PostgreSQLParser::queryTail(SelectStatement &s) {
-  if (at("FOR") && context_.options.extension == SqlExtension::None) {
+  if (at("FOR") && rowLockGrammar(context_.dialect, context_.options).keyStrengths) {
     lockingRead(s);
     pagination(s);
     if (at("FOR")) fail("locking clauses must appear together on one side of pagination");
@@ -671,7 +940,8 @@ void PostgreSQLParser::queryTail(SelectStatement &s) {
   }
 }
 void PostgreSQLParser::lockingRead(SelectStatement &s) {
-  if (context_.options.extension != SqlExtension::None) return;
+  const auto grammar = rowLockGrammar(context_.dialect, context_.options);
+  if (!grammar.keyStrengths) return;
   if (at("FOR") && at("READ", 1)) {
     take();
     take();
@@ -694,12 +964,24 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
     else if (eat("SKIP")) {
       expect("LOCKED");
       lock.wait = RowLockWait::SkipLocked;
+    } else if (at("WAIT")) {
+      if (grammar.update != RowLockWaitGrammar::Integer)
+        fail("row locking supports NOWAIT or SKIP LOCKED in this dialect");
+      take();
+      lock.waitSeconds = std::to_string(ddlUnsignedInteger());
     }
     lock.origin.end = previous().range.end;
     s.rowLocks.push_back(std::move(lock));
   }
 }
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
+  if (context_.options.extension == SqlExtension::None) {
+    if (current().kind == TokenKind::Symbol &&
+        (postgresRegexMatchOperator(current().value) || postgresOverlapOrRangeOperator(current().value)))
+      return {current().value, 70};
+    if (at("SIMILAR") && (depth_ != postgresSubstringInputDepth_ || at("TO", 1)))
+      return {"SIMILAR TO", 60};
+  }
   if (current().kind == TokenKind::Symbol &&
       hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::PostgresJsonOperators)) {
     if (const auto op = postgresJsonOperator(current().value)) {

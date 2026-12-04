@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "oracle_partition.hpp"
 namespace navidog::sql::compiler {
 std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &syntax) {
   std::size_t bytes=sizeof(syntax)+syntax.nameQuoted.size();
@@ -7,6 +8,10 @@ std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &synta
   for(const auto &modifier:syntax.modifiers)bytes+=sizeof(modifier)+modifier.size();
   if(syntax.lengthSemantics)bytes+=syntax.lengthSemantics->size();
   if(syntax.intervalType)bytes+=sizeof(IntervalSpec);
+  if (syntax.sqlServerXml) {
+    bytes += sizeof(*syntax.sqlServerXml);
+    for (const auto &part : syntax.sqlServerXml->collection) bytes += sizeof(part) + part.size();
+  }
   return bytes;
 }
 BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const BasicTypeSpec<QualifiedName> &t) {
@@ -16,7 +21,15 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
     out.nameQuoted.push_back(part.quoted);
   }
   out.arguments=t.arguments;out.modifiers=t.modifiers;out.lengthSemantics=t.lengthSemantics;
-  out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.h2ArrayCardinalities=t.h2ArrayCardinalities;out.origin=t.origin;out.anchor=t.anchor;return out;
+  out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.h2ArrayCardinalities=t.h2ArrayCardinalities;out.origin=t.origin;out.anchor=t.anchor;
+  if (t.sqlServerXml) {
+    auto xml = std::make_shared<BasicSqlServerXmlType<std::vector<std::string>>>();
+    xml->mode = t.sqlServerXml->mode;
+    for (const auto &part : t.sqlServerXml->collection)
+      xml->collection.push_back(canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted));
+    out.sqlServerXml = std::move(xml);
+  }
+  return out;
 }
 void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   auto constraint = [&](const auto &k) { work.push_back(k.check); };
@@ -51,6 +64,10 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     work.push_back(key.expression);
     work.push_back(key.prefixLength);
   }
+  if (d.oracleDomainIndex) {
+    for (const auto column : d.oracleDomainIndex->filterColumns) work.push_back(column);
+    for (const auto &order : d.oracleDomainIndex->orderColumns) work.push_back(order.column);
+  }
   for (const auto &point : d.yugabyteSplitPoints)
     for (const auto &bound : point.bounds) work.push_back(bound.expression);
   for (const auto &index:d.tableIndexes) indexKeys(index);
@@ -67,9 +84,23 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     partitionValues(d.partition->definitions);
   }
   if (d.partitionOperation) partitionValues(d.partitionOperation->definitions);
+  if (d.oraclePartition)
+    visitOraclePartitionExpressions(*d.oraclePartition, [&](ExprId expression) { work.push_back(expression); });
+  if (d.oraclePartitionOperation)
+    visitOraclePartitionOperationExpressions(*d.oraclePartitionOperation, [&](ExprId expression) { work.push_back(expression); });
+  if (d.postgresPartition)
+    for (const auto &key : d.postgresPartition->keys) work.push_back(key.expression);
+  if (d.postgresPartitionLink && d.postgresPartitionLink->bounds) {
+    const auto &bounds = *d.postgresPartitionLink->bounds;
+    for (const auto &datum : bounds.lower) work.push_back(datum.expression);
+    for (const auto &datum : bounds.upper) work.push_back(datum.expression);
+  }
   if (d.sqlServerAlterIndex) work.push_back(d.sqlServerAlterIndex->partition);
   work.push_back(d.predicate);
   work.push_back(d.commentValue);
+  if (d.duckDbMacro)
+    for (const auto &parameter : d.duckDbMacro->parameters)
+      work.push_back(parameter.defaultValue);
   if (d.tiDbTtl) {
     if (d.tiDbTtl->rule) work.push_back(d.tiDbTtl->rule->amount);
     work.push_back(d.tiDbTtl->jobInterval);
@@ -106,6 +137,16 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.initiallyDeferred = k.initiallyDeferred;
     out.clustering = k.clustering;
     out.yugabyteKeyOrder = k.yugabyteKeyOrder;
+    if (const auto &syntax = k.postgres) {
+      auto details = std::make_shared<BasicPgConstraintDetails<std::string>>();
+      details->withoutOverlaps = syntax->withoutOverlaps;
+      details->period = syntax->period;
+      details->referencedPeriod = syntax->referencedPeriod;
+      details->nullsNotDistinct = syntax->nullsNotDistinct;
+      details->match = syntax->match;
+      for (const auto &column : syntax->includedColumns) details->includedColumns.push_back(name(column));
+      out.postgres = std::move(details);
+    }
     out.origin = k.origin;
     return out;
   };
@@ -114,6 +155,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.name = name(col.name);
     out.type = type(col.type);
     out.nullable = col.nullable;
+    out.visibility = col.visibility;
     out.nullabilityOrigin=col.nullabilityOrigin;
     out.defaultValue = id(col.defaultValue);
     out.defaultParenthesized = col.defaultParenthesized;
@@ -126,6 +168,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.collation = qualified(col.collation);
     out.characterSet = qualified(col.characterSet);
     out.comment = col.comment;
+    out.postgresForeignOptions = col.postgresForeignOptions;
     for (const auto &k : col.constraints)
       out.constraints.push_back(constraint(k));
     out.origin = col.origin;
@@ -135,6 +178,14 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.object = in.object;
   out.mysqlAlterDirectives = in.mysqlAlterDirectives;
   out.name = qualified(in.name);
+  if (in.postgresForeignTable) {
+    auto table = std::make_shared<BasicPgForeignTable<std::string, std::vector<std::string>>>();
+    if (in.postgresForeignTable->server) table->server = name(*in.postgresForeignTable->server);
+    for (const auto &parent : in.postgresForeignTable->parents)
+      table->parents.push_back(qualified(parent));
+    table->options = in.postgresForeignTable->options;
+    out.postgresForeignTable = std::move(table);
+  }
   out.indexedTable = qualified(in.indexedTable);
   if (in.sqlServerAlterIndex) {
     auto alteration = std::make_shared<SqlServerAlterIndex>(*in.sqlServerAlterIndex);
@@ -203,6 +254,11 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     if (a.index)
       action.index = lowerTableIndex(*a.index);
     action.indexVisibility = a.indexVisibility;
+    action.columnVisibility = a.columnVisibility;
+    action.fireMode = a.fireMode;
+    action.triggerSelector = a.triggerSelector;
+    action.replicaIdentity = a.replicaIdentity;
+    action.postgresForeignOptions = a.postgresForeignOptions;
     action.value = id(a.value);
     action.defaultParenthesized = a.defaultParenthesized;
     action.nullable = a.nullable;
@@ -231,14 +287,161 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   lowerIndexOptions(in.postgresIndexStorage, out.postgresIndexStorage);
   out.postgresIndexNullsDistinct = in.postgresIndexNullsDistinct;
   out.postgresIndexConcurrently = in.postgresIndexConcurrently;
+  out.postgresAlterScope = in.postgresAlterScope;
+  out.postgresRefresh = in.postgresRefresh;
+  const auto lowerOraclePartitionDescriptor = [&](const auto &input) {
+    OraclePartitionDescriptor<std::string> result;
+    if (input.name) result.name = name(*input.name);
+    if (input.tablespace) result.tablespace = name(*input.tablespace);
+    result.bounds = input.bounds;
+    result.defaultPartition = input.defaultPartition;
+    result.groupedValues = input.groupedValues;
+    result.rangeUpperBound = input.rangeUpperBound;
+    result.origin = input.origin;
+    return result;
+  };
+  if (in.oraclePartition) {
+    const auto &source = *in.oraclePartition;
+    auto partition = std::make_shared<BasicOraclePartitionSpec<std::string>>();
+    const auto names = [&](const auto &input) {
+      std::vector<std::string> output;
+      for (const auto &part : input) output.push_back(name(part));
+      return output;
+    };
+    const auto key = [&](const auto &input) {
+      return OraclePartitionKey<std::string>{input.method, names(input.columns), input.origin};
+    };
+    const auto quantity = [&](const auto &input) -> std::optional<OraclePartitionQuantity<std::string>> {
+      if (!input) return {};
+      return OraclePartitionQuantity<std::string>{input->count, names(input->tablespaces)};
+    };
+    partition->key = key(source.key);
+    if (source.subpartitionKey) partition->subpartitionKey = key(*source.subpartitionKey);
+    partition->interval = source.interval;
+    partition->automaticList = source.automaticList;
+    partition->subpartitionQuantityIsTemplate = source.subpartitionQuantityIsTemplate;
+    partition->tablespaces = names(source.tablespaces);
+    partition->quantity = quantity(source.quantity);
+    partition->subpartitionQuantity = quantity(source.subpartitionQuantity);
+    partition->rowMovement = source.rowMovement;
+    partition->origin = source.origin;
+    for (const auto &part : source.subpartitionTemplate) partition->subpartitionTemplate.push_back(lowerOraclePartitionDescriptor(part));
+    for (const auto &input : source.partitions) {
+      auto &part = partition->partitions.emplace_back();
+      static_cast<OraclePartitionDescriptor<std::string> &>(part) = lowerOraclePartitionDescriptor(input);
+      part.subpartitionQuantity = quantity(input.subpartitionQuantity);
+      for (const auto &subpart : input.subpartitions) part.subpartitions.push_back(lowerOraclePartitionDescriptor(subpart));
+    }
+    visitOraclePartitionExpressions(*partition, [&](ExprId &expression) { expression = id(expression); });
+    out.oraclePartition = std::move(partition);
+  }
+  if (in.oraclePartitionOperation) {
+    const auto &source = *in.oraclePartitionOperation;
+    auto operation = std::make_shared<BasicOraclePartitionOperation<std::string, std::vector<std::string>>>();
+    operation->kind = source.kind;
+    operation->storage = source.storage;
+    operation->indexes = source.indexes;
+    operation->splitKind = source.splitKind;
+    operation->addMethod = source.addMethod;
+    if (source.renamed) operation->renamed = name(*source.renamed);
+    if (source.tablespace) operation->tablespace = name(*source.tablespace);
+    operation->includeIndexes = source.includeIndexes;
+    operation->validate = source.validate;
+    operation->parallel = source.parallel;
+    operation->exchangeTable = qualified(source.exchangeTable);
+    operation->splitValues = source.splitValues;
+    operation->subpartition = source.subpartition;
+    operation->plural = source.plural;
+    operation->mergeThrough = source.mergeThrough;
+    operation->splitGroupedValues = source.splitGroupedValues;
+    operation->cascade = source.cascade;
+    operation->online = source.online;
+    operation->origin = source.origin;
+    for (const auto &input : source.targets) {
+      auto &target = operation->targets.emplace_back();
+      if (input.name) target.name = name(*input.name);
+      target.keyValues = input.keyValues;
+      target.origin = input.origin;
+    }
+    for (const auto &input : source.definitions)
+      operation->definitions.push_back(lowerOraclePartitionDescriptor(input));
+    visitOraclePartitionOperationExpressions(*operation, [&](ExprId &expression) { expression = id(expression); });
+    out.oraclePartitionOperation = std::move(operation);
+  }
+  if (in.postgresPartition) {
+    auto partition = std::make_shared<BasicPgPartitionSpec<std::string, std::vector<std::string>>>();
+    partition->strategy = in.postgresPartition->strategy;
+    partition->origin = in.postgresPartition->origin;
+    for (const auto &key : in.postgresPartition->keys) {
+      auto &lowered = partition->keys.emplace_back();
+      if (key.column) lowered.column = name(*key.column);
+      lowered.expression = id(key.expression);
+      lowered.collation = qualified(key.collation);
+      lowered.operatorClass = qualified(key.operatorClass);
+      lowered.origin = key.origin;
+    }
+    out.postgresPartition = std::move(partition);
+  }
+  if (in.postgresPartitionLink) {
+    auto link = std::make_shared<BasicPgPartitionLink<std::vector<std::string>>>();
+    link->action = in.postgresPartitionLink->action;
+    link->relation = qualified(in.postgresPartitionLink->relation);
+    link->relationOrigin = in.postgresPartitionLink->relationOrigin;
+    link->bounds = in.postgresPartitionLink->bounds;
+    if (link->bounds) {
+      for (auto &datum : link->bounds->lower) datum.expression = id(datum.expression);
+      for (auto &datum : link->bounds->upper) datum.expression = id(datum.expression);
+    }
+    out.postgresPartitionLink = std::move(link);
+  }
   out.postgresIndexOnly = in.postgresIndexOnly;
   out.postgresIndexDescendants = in.postgresIndexDescendants;
+  if (in.oracleIndex) {
+    const auto &source = *in.oracleIndex;
+    auto index = std::make_shared<ModelOracleIndex>();
+    index->operation = source.operation;
+    index->bitmap = source.bitmap;
+    index->subpartition = source.subpartition;
+    index->origin = source.origin;
+    if (source.partition) index->partition = name(*source.partition);
+    if (source.rename) index->rename = name(*source.rename);
+    for (const auto &option : source.options) {
+      ModelOracleIndex::Option lowered{option.kind, {}, option.origin};
+      std::visit([&](const auto &value) {
+        using Value = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<Value, NamePart>) lowered.value = name(value);
+        else lowered.value = value;
+      }, option.value);
+      index->options.push_back(std::move(lowered));
+    }
+    out.oracleIndex = std::move(index);
+  }
+  if (in.oracleDomainIndex) {
+    const auto &source = *in.oracleDomainIndex;
+    auto index = std::make_shared<BasicOracleDomainIndex<std::string, std::vector<std::string>>>();
+    index->type = qualified(source.type);
+    index->parameters = source.parameters;
+    index->parallelism = source.parallelism;
+    index->degree = source.degree;
+    index->local = source.local;
+    index->online = source.online;
+    index->unusable = source.unusable;
+    index->origin = source.origin;
+    for (const auto &partition : source.partitions)
+      index->partitions.push_back({name(partition.name), partition.parameters, partition.origin});
+    for (const auto column : source.filterColumns) index->filterColumns.push_back(id(column));
+    for (const auto &order : source.orderColumns) index->orderColumns.push_back({id(order.column), order.descending});
+    out.oracleDomainIndex = std::move(index);
+  }
   out.mysqlSpecialIndex = lowerSpecialIndex(in.mysqlSpecialIndex);
   out.mysqlIndexVisibility = in.mysqlIndexVisibility;
   for (const auto &index : in.tableIndexes)
     out.tableIndexes.push_back(lowerTableIndex(index));
   for (const auto &opt : in.sequenceOptions)
     out.sequenceOptions.push_back({opt.first, id(opt.second)});
+  if (in.mariaDbSequenceType)
+    out.mariaDbSequenceType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(
+        lowerTypeSpec(c, *in.mariaDbSequenceType));
   out.predicate = id(in.predicate);
   out.commentValue = id(in.commentValue);
   if (in.commentColumn) out.commentColumn = name(*in.commentColumn);
@@ -276,10 +479,105 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.tablespace = in.tablespace;
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
+  out.postgresEnumLabels = in.postgresEnumLabels;
+  if (in.postgresTypeAlter) {
+    using Names = std::vector<std::string>;
+    using Alter = BasicPgTypeAlter<std::string, Names>;
+    auto mapped = std::visit([&](const auto &change) -> Alter {
+      using Change = std::decay_t<decltype(change)>;
+      if constexpr (std::is_same_v<Change, PgTypeRename<NamePart>>) {
+        return PgTypeRename<std::string>{name(change.newName)};
+      } else if constexpr (std::is_same_v<Change, PgTypeSetSchema<NamePart>>) {
+        return PgTypeSetSchema<std::string>{name(change.schema)};
+      } else if constexpr (std::is_same_v<Change, BasicPgRoleReference<NamePart>>) {
+        BasicPgRoleReference<std::string> owner{change.kind, {}, change.origin};
+        if (change.name) owner.name = name(*change.name);
+        return owner;
+      } else if constexpr (std::is_same_v<Change, PgEnumAlter>) {
+        return change;
+      } else {
+        std::vector<BasicPgTypeAttributeAlter<std::string, Names>> attributes;
+        attributes.reserve(change.size());
+        for (const auto &attribute : change) {
+          auto &mapped = attributes.emplace_back();
+          mapped.action = attribute.action;
+          mapped.attribute = name(attribute.attribute);
+          if (attribute.newName) mapped.newName = name(*attribute.newName);
+          if (attribute.type) mapped.type = lowerTypeSpec(c, *attribute.type);
+          mapped.collation = qualified(attribute.collation);
+          mapped.behavior = attribute.behavior;
+          mapped.ifExists = attribute.ifExists;
+          mapped.origin = attribute.origin;
+          mapped.attributeOrigin = attribute.attributeOrigin;
+        }
+        return attributes;
+      }
+    }, *in.postgresTypeAlter);
+    out.postgresTypeAlter = std::make_shared<Alter>(std::move(mapped));
+  }
+  if (const auto &source = in.postgresNamespace) {
+    auto ns = std::make_shared<ModelPgNamespace>();
+    ns->action = source->action;
+    ns->inferredSchemaName = source->inferredSchemaName;
+    if (source->owner) {
+      ns->owner.emplace();
+      ns->owner->kind = source->owner->kind;
+      if (source->owner->name) ns->owner->name = name(*source->owner->name);
+      ns->owner->origin = source->owner->origin;
+    }
+    if (source->newName) ns->newName = name(*source->newName);
+    if (source->tablespace) ns->tablespace = name(*source->tablespace);
+    ns->setting = source->setting;
+    for (const auto &option : source->options) {
+      ModelPgNamespace::Option mapped{option.kind, {}, option.origin};
+      std::visit([&](const auto &value) {
+        using Value = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<Value, PgDatabaseNameValue<NamePart>>)
+          mapped.value = PgDatabaseNameValue<std::string>{name(value.name)};
+        else mapped.value = value;
+      }, option.value);
+      ns->options.push_back(std::move(mapped));
+    }
+    ns->origin = source->origin;
+    out.postgresNamespace = std::move(ns);
+  }
+  if (const auto &source = in.oracleView) {
+    auto view = std::make_shared<ModelOracleView>();
+    view->action = source->action;
+    view->force = source->force;
+    view->editionable = source->editionable;
+    view->editioning = source->editioning;
+    view->bequeathCurrentUser = source->bequeathCurrentUser;
+    view->restriction = source->restriction;
+    if (source->constraint) view->constraint = name(*source->constraint);
+    view->build = source->build;
+    if (source->tablespace) view->tablespace = name(*source->tablespace);
+    view->reducedPrecision = source->reducedPrecision;
+    view->usingIndex = source->usingIndex;
+    view->queryRewrite = source->queryRewrite;
+    view->refreshClause = source->refreshClause;
+    view->refresh = source->refresh;
+    view->timing = source->timing;
+    view->refreshIdentity = source->refreshIdentity;
+    view->origin = source->origin;
+    out.oracleView = std::move(view);
+  }
   out.sqlServerCreateOrAlter = in.sqlServerCreateOrAlter;
   out.sqlServerViewAttributes = in.sqlServerViewAttributes;
   out.mysqlViewOptions = in.mysqlViewOptions;
   out.mysqlLoadableFunction = in.mysqlLoadableFunction;
+  if (in.duckDbMacro) {
+    auto macro = std::make_shared<BasicDuckDbMacro<std::string, std::vector<std::string>>>();
+    macro->functionKeyword = in.duckDbMacro->functionKeyword;
+    macro->table = in.duckDbMacro->table;
+    for (const auto &parameter : in.duckDbMacro->parameters)
+      macro->parameters.push_back({c.ast.identifier(parameter.name.identifier), parameter.origin,
+          parameter.type ? std::optional{type(*parameter.type)} : std::nullopt, id(parameter.defaultValue)});
+    out.name.clear();
+    for (const auto &part : in.name) out.name.push_back(c.ast.identifier(part.identifier));
+    if (!out.names.empty()) out.names = {out.name};
+    out.duckDbMacro = std::move(macro);
+  }
   out.tableComment = in.tableComment;
   out.tabletCount = in.tabletCount;
   out.yugabyteSplitOrigin = in.yugabyteSplitOrigin;

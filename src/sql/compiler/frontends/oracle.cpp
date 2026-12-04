@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 namespace navidog::sql::compiler {
 ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
   auto syntax = std::make_shared<OracleListAgg>();
@@ -117,6 +118,37 @@ Statement OracleParser::packageStatement() {
           expect("RETURN");
           declaration.type=typeSpec();
           declaration.deterministic=eat("DETERMINISTIC");
+          if (completionNameAhead() && !declaration.deterministic && package->auth != PackageAuth::CurrentUser &&
+              featureStatus(context_.dialect, context_.options, SqlFeature::OracleTableMacro) == FeatureStatus::Available)
+            nameCompletionProbe_->keywords.emplace_back("SQL_MACRO");
+        }
+        if (at("SQL_MACRO")) {
+          if (!function || declaration.deterministic || package->auth == PackageAuth::CurrentUser)
+            fail("SQL_MACRO requires a function in a definer-rights package without DETERMINISTIC",
+                 DiagnosticCode::InvalidQueryShape);
+          const auto available = [&](SqlFeature feature, const char *requirement) {
+            const auto status = featureStatus(context_.dialect, context_.options, feature);
+            if (status == FeatureStatus::RequiresNewerVersion) fail(requirement, DiagnosticCode::UnsupportedVersion);
+            if (status == FeatureStatus::Unavailable)
+              fail("SQL_MACRO is unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
+          };
+          available(SqlFeature::OracleTableMacro, "SQL_MACRO requires Oracle 19.7 or later");
+          auto &macro = declaration.oracleSqlMacro.emplace();
+          macro.origin = take().range;
+          if (at("(")) {
+            available(SqlFeature::OracleExplicitMacroKind, "explicit SQL_MACRO kind requires Oracle 21c or later");
+            take();
+            if (completionNameAhead()) nameCompletionProbe_->keywords = {"TABLE", "SCALAR", "TYPE =>"};
+            if (eat("TYPE")) {
+              expect("=>");
+              if (completionNameAhead()) nameCompletionProbe_->keywords = {"TABLE", "SCALAR"};
+            }
+            if (eat("SCALAR")) macro.kind = OracleSqlMacroKind::Scalar;
+            else expect("TABLE");
+            expect(")");
+            macro.explicitKind = true;
+            macro.origin.end = previous().range.end;
+          }
         }
       } else if(eat("EXCEPTION"))declaration.kind=Kind::Exception;
       else {
@@ -156,6 +188,47 @@ Parser::DmlGrammar OracleParser::dmlGrammar() const {
 }
 bool OracleParser::nameToken() const {
   return at("VALUE") || at("KEY") || (!at("LEVEL") && !at("PRIOR") && Parser::nameToken());
+}
+bool OracleParser::dialectRowSourceAhead() const {
+  if (at("TABLE") && at("(", 1)) return true;
+  if (!nameToken()) return false;
+  std::size_t last = 0;
+  while (last < 4 && at(".", last + 1)) last += 2;
+  return at("(", last + 1);
+}
+TableSource OracleParser::dialectRowSource() {
+  const auto begin = current().range.begin;
+  TableSource source;
+  auto &row = source.oracleRowSource.emplace();
+  if (eat("TABLE")) {
+    row.form = OracleRowSource::Form::Collection;
+    expect("(");
+    if (queryAhead()) {
+      const auto queryStart = current().range.begin;
+      const auto query = nestedQuery();
+      Expr subquery{ExprKind::Subquery, {queryStart, previous().range.end}, {}, {}, {}};
+      subquery.query = query;
+      row.value = node(std::move(subquery));
+    } else {
+      row.value = expression();
+      requireScalar(row.value);
+    }
+    expect(")");
+  } else {
+    noteReferencedName(NameCompletionKind::RowFunction);
+    row.value = primary();
+    const auto &call = context_.ast.expression(row.value);
+    if (call.kind != ExprKind::Call || call.name.empty() || call.distinct || call.withinGroup ||
+        call.window || call.oracleListAgg ||
+        std::any_of(call.operands.begin(), call.operands.end(), [&](const auto id) {
+          return context_.ast.expression(id).kind == ExprKind::Star;
+        }))
+      fail("expected a table function call in Oracle FROM");
+  }
+  row.origin = {begin, previous().range.end};
+  source.alias = alias(true);
+  source.range = {begin, previous().range.end};
+  return source;
 }
 void OracleParser::hierarchyClause(SelectStatement &s) {
   if (!at("START") && !at("CONNECT")) return;
@@ -253,11 +326,29 @@ void OracleParser::lockingRead(SelectStatement &s) {
     expect("LOCKED");
     lock.wait = RowLockWait::SkipLocked;
   } else if (eat("WAIT")) {
-    if (at("FOREVER"))
-      fail("WAIT FOREVER is outside the Oracle 19c locking syntax baseline", DiagnosticCode::UnsupportedSyntax);
-    lock.waitSeconds = std::to_string(ddlUnsignedInteger());
-    if (at("SECONDS") || at("MILLISECONDS") || at("MICROSECONDS"))
-      fail("explicit WAIT units are outside the Oracle 19c locking syntax baseline", DiagnosticCode::UnsupportedSyntax);
+    const auto requireExtendedWait = [&] {
+      const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::OracleExtendedRowLockWait);
+      if (status != FeatureStatus::Available)
+        fail("WAIT FOREVER and explicit WAIT units require Oracle 26ai",
+             status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                           : DiagnosticCode::UnsupportedSyntax);
+    };
+    if (at("FOREVER")) {
+      requireExtendedWait();
+      take();
+      lock.wait = RowLockWait::Forever;
+    } else {
+      auto interval = std::to_string(ddlUnsignedInteger());
+      if (at("SECONDS") || at("MILLISECONDS") || at("MICROSECONDS")) {
+        requireExtendedWait();
+        const auto unit = at("SECONDS") ? RowLockWaitUnit::Seconds :
+            at("MILLISECONDS") ? RowLockWaitUnit::Milliseconds : RowLockWaitUnit::Microseconds;
+        take();
+        lock.explicitWait = RowLockDuration{std::move(interval), unit};
+      } else {
+        lock.waitSeconds = std::move(interval);
+      }
+    }
   }
   if (at("FOR") || at("NOWAIT") || at("WAIT") || at("SKIP"))
     fail("Oracle permits a single FOR UPDATE clause with a single wait option");

@@ -1,0 +1,36 @@
+case invisible-column-explicit-reference valid version=12.1 <<SQL
+CREATE TABLE records (a NUMBER, b NUMBER INVISIBLE, c NUMBER);
+INSERT INTO records VALUES (1, 3);
+INSERT INTO records(a,b,c) VALUES (1, 2, 3);
+SELECT b FROM records;
+SQL
+
+case invisible-column-not-in-star semantic-error UnknownColumn <<SQL
+CREATE TABLE records (a NUMBER, b NUMBER INVISIBLE, c NUMBER);
+SELECT b FROM (SELECT * FROM records) r;
+SQL
+
+case implicit-insert-omits-hidden-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE records (a NUMBER, b NUMBER INVISIBLE, c NUMBER);
+INSERT INTO records VALUES (1, 2, 3);
+SQL
+
+case visibility-change-updates-column-availability valid <<SQL
+CREATE TABLE records (a NUMBER, b NUMBER INVISIBLE, c NUMBER);
+ALTER TABLE records MODIFY (b VISIBLE);
+INSERT INTO records VALUES (1, 3, 2);
+SELECT b FROM (SELECT * FROM records) r;
+SQL
+
+case oracle-must-keep-visible-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE records (a NUMBER, b NUMBER INVISIBLE);
+ALTER TABLE records MODIFY (a INVISIBLE);
+SQL
+
+case oracle-virtual-invisible-column valid <<SQL
+CREATE TABLE records (a NUMBER, b NUMBER INVISIBLE GENERATED ALWAYS AS (a + 1));
+SQL
+
+case oracle-eleven-lacks-invisible-columns syntax-error UnsupportedVersion version=11.2 <<SQL
+CREATE TABLE records (a NUMBER, b NUMBER INVISIBLE);
+SQL

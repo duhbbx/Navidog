@@ -6,6 +6,7 @@
 #include <QUuid>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <array>
 namespace navidog {
 namespace {
 [[noreturn]] void fail(const QString &text) {
@@ -21,6 +22,43 @@ QueryResult checked(Database &db, const QString &text, QueryLimits limits,
   if (!result.error.isEmpty())
     fail(result.error);
   return result;
+}
+
+// MariaDB can evaluate sequence expressions when EXPLAIN looks up a const
+// table. Sequence advancement is outside the isolated session's transaction.
+bool advancesMariaDbSequence(std::string_view statement, const sql::LexResult &lexed) {
+  enum class Token { Other, Dot, Next, Value, AdvanceFunction };
+  std::array<Token, 2> leading{Token::Other, Token::Other};
+  const auto scan = [&](const auto &self, std::string_view source, const sql::LexResult &tokens,
+                        bool executableComments) -> bool {
+    for (const auto &token : tokens.tokens) {
+      auto text = source.substr(token.begin, token.end - token.begin);
+      if (token.kind == sql::TokenKind::Comment) {
+        const auto prefix = text.substr(0, 4) == "/*M!" ? 4u : text.substr(0, 3) == "/*!" ? 3u : 0u;
+        if (executableComments && prefix && text.size() >= prefix + 2 && text.substr(text.size() - 2) == "*/") {
+          text = text.substr(prefix, text.size() - prefix - 2);
+          while (!text.empty() && text.front() >= '0' && text.front() <= '9') text.remove_prefix(1);
+          if (self(self, text, sql::lex(text, sql::Dialect::MySQL), false)) return true;
+        }
+        continue;
+      }
+      auto next = Token::Other;
+      if (token.kind == sql::TokenKind::Word) {
+        const auto word = QString::fromLatin1(text.data(), qsizetype(text.size())).toUpper();
+        if (word == "FOR" && leading[0] == Token::Next && leading[1] == Token::Value) return true;
+        if (word == "NEXT") next = Token::Next;
+        else if (word == "VALUE") next = Token::Value;
+        else if ((word == "NEXTVAL" || word == "SETVAL") && leading[1] != Token::Dot)
+          next = Token::AdvanceFunction;
+      } else if (token.kind == sql::TokenKind::Symbol) {
+        if (text == "(" && leading[1] == Token::AdvanceFunction) return true;
+        if (text == ".") next = Token::Dot;
+      }
+      leading = {leading[1], next};
+    }
+    return false;
+  };
+  return scan(scan, statement, lexed, true);
 }
 } // namespace
 QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
@@ -66,18 +104,21 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   const auto original = sql::statementSource(
       std::string_view(bytes.constData(), bytes.size()), span, dialect);
   auto statement = QString::fromUtf8(original.data(), int(original.size()));
-  auto tokens = sql::lex(statement.toStdString(), dialect);
+  auto tokens = sql::lex(original, dialect);
+  if (k == DatabaseKind::MariaDB && advancesMariaDbSequence(original, tokens))
+    fail("MariaDB 即使在估算计划时也可能推进序列，此语句无法安全获取估算计划");
   QString first;
-  for (auto token : tokens.tokens)
-    if (token.kind != sql::TokenKind::Comment &&
-        statement.toUtf8().mid(token.begin, token.end - token.begin) != "(") {
-      first = QString::fromUtf8(
-                  statement.toUtf8().mid(token.begin, token.end - token.begin))
-                  .toUpper();
+  for (const auto &token : tokens.tokens) {
+    const auto word = original.substr(token.begin, token.end - token.begin);
+    if (token.kind != sql::TokenKind::Comment && word != "(") {
+      first = QString::fromUtf8(word.data(), qsizetype(word.size())).toUpper();
       break;
     }
-  const bool h2Query = k == DatabaseKind::H2 && (first == "TABLE" || first == "VALUES");
-  if (!h2Query && !QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"}.contains(first))
+  }
+  const bool valuesOrTable = first == "TABLE" || first == "VALUES";
+  const bool extendedStatement = (k == DatabaseKind::H2 && valuesOrTable) ||
+      (k == DatabaseKind::CockroachDb && (valuesOrTable || first == "UPSERT"));
+  if (!extendedStatement && !QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"}.contains(first))
     fail("执行计划仅支持 SELECT / WITH / INSERT / UPDATE / DELETE / MERGE "
          "等数据语句");
   if (binding) {
@@ -95,6 +136,9 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   if (connected)
     connected();
   applyQuerySchema(*db, profile, schema, cancel);
+  // Historical CockroachDB queries require an implicit statement transaction.
+  if (k == DatabaseKind::CockroachDb)
+    return document(checked(*db, "EXPLAIN (PLAN, VERBOSE) " + statement, limits, cancel, trace, binding));
   db->setAutoCommit(false);
   if (k == DatabaseKind::Dameng)
     return document(checked(*db, "EXPLAIN FOR " + statement, limits, cancel, trace, binding));
@@ -139,7 +183,7 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
       fail("ClickHouse 的执行计划视图支持查询语句");
     return document(checked(*db, "EXPLAIN PLAN json=1 " + statement, limits, cancel, trace));
   }
-  if (k == DatabaseKind::CockroachDb || isAnalyticalMySql(k))
+  if (isAnalyticalMySql(k))
     return document(checked(*db, "EXPLAIN " + statement, limits, cancel, trace,binding));
   if (usesNativePostgres(k) || k == DatabaseKind::OpenGauss)
     return document(checked(*db,

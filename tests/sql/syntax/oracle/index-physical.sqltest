@@ -1,0 +1,44 @@
+catalog documents <<DDL
+CREATE TABLE documents (id NUMBER, category NUMBER, body CLOB);
+DDL
+
+case bitmap-index valid <<SQL
+CREATE BITMAP INDEX category_idx ON documents (category) LOCAL NOLOGGING NOCOMPRESS;
+SQL
+
+case reversed-btree valid catalog=documents <<SQL
+CREATE INDEX event_idx ON documents (id, category) REVERSE NOLOGGING PARALLEL 2
+  TABLESPACE users INVISIBLE PCTFREE 25 INITRANS 3;
+SQL
+
+case rebuild-partition valid <<SQL
+ALTER INDEX app.category_idx REBUILD PARTITION p_day NOLOGGING;
+SQL
+
+case index-rename-visibility-and-drop valid <<SQL
+ALTER INDEX app.event_idx RENAME TO event_new;
+ALTER INDEX app.event_new VISIBLE;
+ALTER INDEX app.event_new REBUILD COMPRESS ADVANCED LOW;
+ALTER INDEX app.event_new MONITORING USAGE;
+DROP INDEX app.event_new ONLINE;
+SQL
+
+case compression-prefix-count semantic-error InvalidQueryShape <<SQL
+CREATE UNIQUE INDEX event_idx ON documents (id, category) COMPRESS 2;
+SQL
+
+case bitmap-reversed-key semantic-error InvalidQueryShape <<SQL
+CREATE BITMAP INDEX category_idx ON documents (category) REVERSE;
+SQL
+
+case index-low-initrans syntax-error InvalidQueryShape <<SQL
+CREATE INDEX event_idx ON documents (id) INITRANS 1;
+SQL
+
+case index-incompatible-rebuild-option syntax-error InvalidQueryShape <<SQL
+ALTER INDEX event_idx REBUILD VISIBLE;
+SQL
+
+case index-null-order syntax-error ExpectedToken <<SQL
+CREATE INDEX event_idx ON documents (id NULLS FIRST);
+SQL

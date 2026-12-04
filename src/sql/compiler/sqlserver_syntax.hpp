@@ -3,6 +3,7 @@
 #include "navidog/sql/compiler/compiler.hpp"
 
 namespace navidog::sql::compiler {
+SqlType sqlServerNumericLiteral(std::string_view, bool negative = false);
 inline bool sqlServerDefinitionRequiresBatch(StatementKind kind,ObjectKind object) {
   return (kind==StatementKind::Create && (object==ObjectKind::Schema || object==ObjectKind::View)) ||
          (kind==StatementKind::Alter && object==ObjectKind::View);

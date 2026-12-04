@@ -1,10 +1,17 @@
 #include "parser.hpp"
 #include "db2_registers.hpp"
+#include "local_scope.hpp"
+#include "mariadb_sequences.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "postgres_temporal_constraints.hpp"
+#include "sqlserver_syntax.hpp"
+#include "sqlserver_type_methods.hpp"
+#include "conversion_internal.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -13,6 +20,7 @@
 namespace navidog::sql::compiler {
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &syntax,Dialect dialect) {
   ColumnDefinition column;column.name=syntax.name;
+  column.hidden = syntax.visibility && !syntax.visibility->visible;
   if (dialect == Dialect::PostgreSQL) {
     column.postgresGenerated = PostgresGeneratedStorage::Ordinary;
     if (syntax.generated)
@@ -106,39 +114,6 @@ SqlType pgNumericLiteral(std::string_view spelling, bool negative = false) {
     type.family = TypeFamily::Integer;
     type.bits = magnitude <= max32 + negative ? 32 : 64;
     type.unsignedInteger = false;
-  }
-  return type;
-}
-SqlType tsqlNumericLiteral(std::string_view spelling) {
-  if (!spelling.empty() && spelling.front() == '-') spelling.remove_prefix(1);
-  SqlType type;
-  type.nullability = Nullability::NotNull;
-  if (spelling.find_first_of("eE") != std::string_view::npos) {
-    type.family = TypeFamily::Floating;
-    type.bits = 64;
-    return type;
-  }
-  const auto dot = spelling.find('.');
-  if (dot == std::string_view::npos) {
-    std::int32_t value = 0;
-    const auto *end = spelling.data() + spelling.size();
-    const auto parsed = std::from_chars(spelling.data(), end, value);
-    if (parsed.ec == std::errc{} && parsed.ptr == end) {
-      type.family = TypeFamily::Integer;
-      type.bits = 32;
-      type.unsignedInteger = false;
-      return type;
-    }
-  }
-  type.family = TypeFamily::Decimal;
-  type.unsignedInteger = false;
-  const auto whole = spelling.substr(0, dot);
-  const auto first = whole.find_first_not_of('0');
-  const auto scale = dot == std::string_view::npos ? 0 : spelling.size() - dot - 1;
-  const auto precision = scale + (first == std::string_view::npos ? 0 : whole.size() - first);
-  if (precision <= 38) {
-    type.precision = std::max(1, static_cast<int>(precision));
-    type.scale = static_cast<int>(scale);
   }
   return type;
 }
@@ -406,6 +381,27 @@ bool pgKnownNonJson(const SqlType &type) {
   return !pgUntyped(type) && (type.arrayDimensions || knownPgCategory(type) ||
       postgresNativeType(type, "jsonpath"));
 }
+bool pgKnownNonText(const SqlType &type) {
+  const auto category = knownPgCategory(type);
+  return (category && *category != PgTypeCategory::Text) ||
+         (type.arrayDimensions && type.opaqueName.empty()) || pgJsonType(type);
+}
+bool pgDifferentArrayElements(SqlType left, SqlType right) {
+  left.arrayDimensions = right.arrayDimensions = 0;
+  const auto a = knownPgCategory(left), b = knownPgCategory(right);
+  if (!a || !b) return false;
+  if (a != b) return true;
+  if (*a == PgTypeCategory::Numeric) {
+    if ((left.family == TypeFamily::Integer) != (right.family == TypeFamily::Integer) ||
+        (left.family == TypeFamily::Floating) != (right.family == TypeFamily::Floating)) return true;
+    return left.bits && right.bits && left.bits != right.bits;
+  }
+  if (*a == PgTypeCategory::DateTime) {
+    return left.family != right.family ||
+        (left.timeZone != TimeZoneKind::Unknown && right.timeZone != TimeZoneKind::Unknown && left.timeZone != right.timeZone);
+  }
+  return false;
+}
 SqlType pgCommon(const std::vector<SqlType> &types) {
   if (types.empty()) return {};
   std::vector<SqlType> concrete;
@@ -494,6 +490,12 @@ class Inference {
   std::vector<std::vector<bool>> nullableTables;
   std::size_t visits=0;
   std::map<std::uint32_t,std::shared_ptr<const SqlType>> localTypes;
+  const SqlType *localType(std::uint32_t symbol) const {
+    if (!symbol) return nullptr;
+    if (c.names.localScope) return c.names.localScope->type(symbol);
+    const auto found = localTypes.find(symbol);
+    return found == localTypes.end() ? nullptr : found->second.get();
+  }
   struct LambdaTypeSource {
     QueryId query;
     ExprId list, seed;
@@ -505,6 +507,7 @@ class Inference {
   std::map<std::tuple<QueryId,std::size_t,std::size_t>,SqlType> unpivotTypes;
   std::map<std::pair<QueryId,ExprId>, SqlType> arrayCastTypes;
   std::map<std::pair<QueryId,ExprId>,std::vector<std::size_t>> arrayShapes;
+  std::map<std::string, std::optional<SqlType>, std::less<>> sqlServerXmlValueTypes;
   [[noreturn]] void limit(const char *text) {c.report(DiagnosticCode::ResourceLimit,{},text);throw CompilationAborted{};}
   void tick(std::size_t depth) {
     if((++visits & 255u)==0)checkStop(c);
@@ -517,9 +520,19 @@ class Inference {
     catch(const std::invalid_argument &){return 0;} // Invalid optional external facts remain unknown.
   }
   void validate(const BasicTypeSpec<std::vector<std::string>> &syntax,TypeUse use) {
-    const auto type=resolveDeclaredType(syntax,c.dialect,use);
+    const auto type = resolveDeclaredType(syntax, c.model.sourceProfile(), use);
     if(!type.error.empty())c.report(DiagnosticCode::InvalidQueryShape,syntax.origin,type.error);
     intern(type.error.empty()?type.type:SqlType{});
+  }
+  std::optional<SqlType> sqlServerXmlValueType(const std::string &literal) {
+    if (const auto found = sqlServerXmlValueTypes.find(literal); found != sqlServerXmlValueTypes.end())
+      return found->second;
+    const auto result = catalogTypeFromText(Dialect::SQLServer, literal);
+    // Common return types repeat across projections. Bound the cache for
+    // queries with many independently chosen type literals.
+    if (sqlServerXmlValueTypes.size() < 64 && literal.size() < 256)
+      sqlServerXmlValueTypes.emplace(literal, result);
+    return result;
   }
   SqlType commonResult(const std::vector<SqlType> &types,
                        std::optional<SourceRange> conflict = {}) {
@@ -673,12 +686,44 @@ class Inference {
       if(r.join==JoinKind::Right || r.join==JoinKind::Full)mark(r.left);
     }
   }
+  SqlType projectedComposite(const ModelStatement &query, const ModelProjection &projection,
+                             std::size_t column, std::size_t depth) {
+    if (!projection.compositeFields || column >= projection.compositeFields->columns.size()) return {};
+    const auto &whole = query.expressions.at(projection.expression);
+    const auto &input = query.expressions.at(whole.operands.front());
+    if (input.kind == ExprKind::Row)
+      return expression(query.id, input.operands.at(column), depth + 1);
+    if (input.rowBinding) {
+      const auto &row = *input.rowBinding;
+      const auto *record = postgresCompositeDefinition(c.model, input, c.options);
+      if (record && record->columns.size() == projection.compositeFields->columns.size())
+        return binding({row.table, column, row.scope}, depth + 1);
+    }
+    const auto &field = projection.compositeFields->columns[column];
+    return field.sqlType ? *field.sqlType : categoryType(field.type);
+  }
   SqlType projected(QueryId query,std::size_t column,std::size_t depth) {
     if(!query || query>c.model.queries.size())return {};
     const auto &q=c.model.queries[query-1];
     if (q.sqlServerOutput && q.sqlServerOutput->mode != SqlServerOutputMode::Browse)
       return column == 0 ? sqlServerSerializedType(*q.sqlServerOutput) : SqlType{};
     const auto &fields=q.kind==StatementKind::Select?q.projections:q.returning;
+    if (q.hasCompositeExpansion) {
+      for (const auto &projection : fields) {
+        const auto &item = q.expressions.at(projection.expression);
+        if (const auto &shape = projection.compositeFields) {
+          if (column < shape->columns.size() && shape->arityKnown)
+            return projectedComposite(q, projection, column, depth);
+          if (!shape->arityKnown) return {};
+          column -= shape->columns.size();
+        } else if (item.kind == ExprKind::Star) {
+          return {};
+        } else if (column-- == 0) {
+          return expression(query, projection.expression, depth + 1);
+        }
+      }
+      return {};
+    }
     if(column>=fields.size())return {};
     // An expanded star can shift later expression ordinals. Its bound
     // definition supplies the column's type when this is a returning shape.
@@ -887,7 +932,22 @@ class Inference {
     if (const auto &function = table.h2RowFunction;
         function && function->kind == H2RowFunctionKind::Unnest && binding.column < function->arguments.size())
       return h2UnnestElement(q.id, function->arguments[binding.column], depth);
-    if(q.valuesQuery && binding.table==0) {
+    if (const auto &function = table.postgresTableFunction;
+        function && !function->arrayOutputArguments.empty()) {
+      const auto field = std::lower_bound(function->arrayOutputArguments.begin(), function->arrayOutputArguments.end(),
+          binding.column, [](const auto &item, auto ordinal) { return item.first < ordinal; });
+      if (field != function->arrayOutputArguments.end() && field->first == binding.column) {
+        type = expression(q.id, field->second, depth + 1);
+        if (type.arrayDimensions) type.arrayDimensions = 0;
+        else type = {};
+        type.nullability = Nullability::Nullable;
+      }
+    }
+    if (const auto &function = table.postgresTableFunction;
+        function && function->withOrdinality && table.definition && !table.definition->columns.empty() &&
+        binding.column == table.definition->columns.size() - 1 && table.definition->columns.back().sqlType) {
+      type = *table.definition->columns.back().sqlType;
+    } else if(q.valuesQuery && binding.table==0) {
       const auto key=std::make_pair(binding.scope,binding.column);
       if(auto known=valuesTypes.find(key);known!=valuesTypes.end())type=known->second;
       else {
@@ -1032,10 +1092,327 @@ class Inference {
     return type.opaqueName.empty() && family != TypeFamily::Unknown && family != TypeFamily::Null &&
            family != TypeFamily::String && family != TypeFamily::Character && family != TypeFamily::VarCharacter;
   }
+  SqlType timeZoneType(const ModelStatement &query, const ModelExpression &call,
+                       const std::vector<SqlType> &operands) {
+    const bool postgres = c.dialect == Dialect::PostgreSQL;
+    const bool duckDb = c.options.extension == SqlExtension::DuckDb;
+    const bool cockroach = c.options.extension == SqlExtension::CockroachDb;
+    const bool openGauss = c.options.extension == SqlExtension::OpenGauss;
+    const bool sqlServer = c.dialect == Dialect::SQLServer;
+    const bool h2 = c.dialect == Dialect::H2;
+    const auto &input = operands.front();
+    const auto character = [](TypeFamily family) {
+      return family == TypeFamily::String || family == TypeFamily::Character || family == TypeFamily::VarCharacter;
+    };
+    const auto numeric = [](TypeFamily family) {
+      return family == TypeFamily::Integer || family == TypeFamily::Decimal || family == TypeFamily::Numeric ||
+             family == TypeFamily::Floating;
+    };
+    const auto known = [](const SqlType &type) {
+      return type.family != TypeFamily::Unknown && type.family != TypeFamily::Null && type.opaqueName.empty();
+    };
+    const auto report = [&](std::size_t operand, const char *message) {
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(call.operands[operand]).origin, message);
+    };
+    const bool intervalZone = (postgres && !duckDb && !cockroach) || h2;
+    if (operands.size() == 2) {
+      const auto &zone = operands.back();
+      const bool valid = (character(zone.family) && !(sqlServer && (zone.flavor == "TEXT" || zone.flavor == "NTEXT")) &&
+                            !(h2 && (zone.flavor == "CLOB" || zone.flavor == "NCLOB"))) ||
+                         (intervalZone && zone.family == TypeFamily::Interval &&
+                            (!h2 || (zone.intervalLeading != IntervalField::Year && zone.intervalLeading != IntervalField::Month))) ||
+                         ((openGauss || h2) && numeric(zone.family));
+      if (zone.arrayDimensions || (known(zone) && !valid)) {
+        report(1, openGauss ? "openGauss AT TIME ZONE requires a character or numeric zone, or an interval offset" :
+                  h2 ? "H2 AT TIME ZONE requires a character or numeric zone, or a day-time interval" :
+                  intervalZone ? "AT TIME ZONE requires a character zone or an interval offset" :
+                                 "AT TIME ZONE requires a character zone expression");
+        return {};
+      }
+      const auto &zoneExpression = query.expressions.at(call.operands.back());
+      if (duckDb && zoneExpression.kind == ExprKind::String &&
+          zoneExpression.value.find_first_of("0123456789") != std::string::npos &&
+          zoneExpression.value.find_first_not_of("0123456789:+- \t") == std::string::npos) {
+        report(1, "DuckDB AT TIME ZONE requires a named zone rather than a numeric UTC offset");
+        return {};
+      }
+    }
+    if (h2) {
+      if (input.arrayDimensions || input.family == TypeFamily::Null ||
+          (known(input) && input.family != TypeFamily::Time && input.family != TypeFamily::Timestamp)) {
+        report(0, "H2 AT TIME ZONE and AT LOCAL require a TIME or TIMESTAMP value");
+        return {};
+      }
+      if (input.family != TypeFamily::Time && input.family != TypeFamily::Timestamp) return {};
+      auto result = input;
+      result.timeZone = TimeZoneKind::With;
+      result.nullability = combined(operands);
+      return result;
+    }
+    if (cockroach && std::any_of(operands.begin(), operands.end(), [](const auto &operand) {
+          return operand.family == TypeFamily::Null;
+        })) return categoryType(ValueType::Null);
+    const bool cockroachString = cockroach && character(input.family);
+    const bool openGaussDate = openGauss && input.family == TypeFamily::Date;
+    const bool openGaussString = openGauss && character(input.family);
+    const bool openGaussNumeric = openGauss && input.family != TypeFamily::Floating && numeric(input.family) &&
+        (!c.options.openGaussMode || c.options.openGaussMode == OpenGaussMode::MySql);
+    const bool postgresPreferred = postgres && !duckDb && (input.flavor == "untyped-string-literal" || cockroachString ||
+        (!cockroach && ((!openGauss && input.family == TypeFamily::Date) || input.family == TypeFamily::Null)));
+    if (duckDb && input.flavor == "untyped-string-literal") {
+      report(0, "DuckDB AT TIME ZONE requires an explicit timestamp or time-with-time-zone type for this literal");
+      return {};
+    }
+    const bool validInput = (input.family == TypeFamily::Timestamp && input.flavor != "oracle-date") ||
+                            (postgres && input.family == TypeFamily::Time && (!duckDb || input.timeZone != TimeZoneKind::Without)) ||
+                            postgresPreferred || openGaussDate || openGaussString || openGaussNumeric ||
+                            (duckDb && (input.family == TypeFamily::Date || input.family == TypeFamily::Null));
+    if (input.arrayDimensions || (known(input) && !validInput)) {
+      report(0, duckDb ? "DuckDB time zone conversion requires a date, timestamp or time with time zone" :
+                cockroach ? "CockroachDB time zone conversion requires a timestamp, time or timestamp string" :
+                openGauss ? "time zone conversion has no matching operand type in this openGauss compatibility mode" :
+                postgres ? "time zone conversion requires a PostgreSQL-compatible date, time or timestamp" :
+                sqlServer ? "AT TIME ZONE requires smalldatetime, datetime, datetime2 or datetimeoffset" :
+                            "Oracle time zone conversion requires a TIMESTAMP value");
+      return {};
+    }
+    SqlType result;
+    if (postgres) {
+      if (!validInput) return {};
+      result.family = input.family == TypeFamily::Time || (duckDb && input.family == TypeFamily::Null)
+                          ? TypeFamily::Time : TypeFamily::Timestamp;
+      if (result.family == TypeFamily::Time) result.timeZone = TimeZoneKind::With;
+      else if (openGaussDate) {
+        // Mode A's DATE spelling maps to timestamp without time zone, but
+        // CURRENT_DATE still returns the actual calendar-date type.
+        const auto &value = query.expressions.at(call.operands.front());
+        if (value.kind == ExprKind::Call && value.name.size() == 1 && asciiUpper(value.name.front()) == "CURRENT_DATE")
+          result.timeZone = TimeZoneKind::Without;
+        else if (c.options.openGaussMode == OpenGaussMode::Oracle) {
+          if (value.kind == ExprKind::TypedLiteral || value.kind == ExprKind::Cast)
+            result.timeZone = TimeZoneKind::With;
+        } else if (c.options.openGaussMode) {
+          result.timeZone = TimeZoneKind::Without;
+        }
+      } else if (postgresPreferred || input.timeZone == TimeZoneKind::With || openGaussNumeric)
+        result.timeZone = TimeZoneKind::Without;
+      else if (input.timeZone == TimeZoneKind::Without || openGaussString || (duckDb && input.family == TypeFamily::Date))
+        result.timeZone = TimeZoneKind::With;
+    } else {
+      result.family = TypeFamily::Timestamp;
+      result.timeZone = TimeZoneKind::With;
+      result.precision = input.precision;
+      if (sqlServer && (validInput || input.family == TypeFamily::Null))
+        result.precision = input.flavor == "smalldatetime" ? 0 : input.flavor == "datetime" ? 3 :
+                           input.precision.value_or(7);
+      if (!sqlServer && input.family == TypeFamily::Null) result.precision = 1;
+    }
+    result.nullability = sqlServer ? Nullability::Nullable : combined(operands);
+    return result;
+  }
+  SqlType mySqlUtcCastType(const ModelStatement &query, const ModelExpression &call, const SqlType &input) {
+    const auto &value = query.expressions.at(call.operands.front());
+    const bool timestampLiteral = value.kind == ExprKind::TypedLiteral && value.castType &&
+        value.castType->name.size() == 1 && asciiUpper(value.castType->name.front()) == "TIMESTAMP";
+    const auto knownNonTimestamp = input.family != TypeFamily::Unknown && input.family != TypeFamily::Null &&
+        input.opaqueName.empty() && (input.family != TypeFamily::Timestamp || !input.flavor.empty());
+    if (input.arrayDimensions || (knownNonTimestamp && !timestampLiteral))
+      c.report(DiagnosticCode::InvalidQueryShape, value.origin, "MySQL UTC CAST requires a TIMESTAMP value");
+    const auto resolved = resolveDeclaredType(*call.castType, c.model.sourceProfile(), TypeUse::Cast);
+    if (!resolved.error.empty()) {
+      c.report(DiagnosticCode::InvalidQueryShape, call.castType->origin, resolved.error);
+      return {};
+    }
+    auto type = resolved.type;
+    type.precision = type.precision.value_or(0);
+    type.nullability = input.nullability;
+    return type;
+  }
   std::string mySqlLiteralCharset(const ModelExpression &e) const {
     auto charset = mySqlLiteralCharacterSet(e.mySqlLiteralIntroducer);
     if (charset == "utf8mb3" && c.dialect == Dialect::TiDB) charset = "utf8";
     return charset;
+  }
+  SqlType postgresRandom(const ModelStatement &query, const ModelExpression &call,
+                        std::string_view name, const std::vector<SqlType> &inputs) {
+    const bool normal = name == "RANDOM_NORMAL";
+    if (normal && !c.options.postgresAtLeast(16)) {
+      c.report(DiagnosticCode::UnsupportedVersion, call.origin, "RANDOM_NORMAL requires PostgreSQL 16 or later");
+      return {};
+    }
+    const auto count = call.argumentCount();
+    if (count > 2 || (!normal && count == 1)) return {};
+    const std::vector<SqlType> arguments(inputs.begin(), inputs.begin() + count);
+    const auto first = normal ? "mean" : "min";
+    const auto second = normal ? "stddev" : "max";
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto &argument = query.expressions.at(call.operands[i]);
+      if (argument.kind != ExprKind::NamedArgument) continue;
+      const auto &parameter = argument.name.front();
+      if ((parameter != first && parameter != second) ||
+          (i == 1 && parameter == first && query.expressions.at(call.operands.front()).kind != ExprKind::NamedArgument)) {
+        c.report(DiagnosticCode::RoutineArgumentName, argument.origin, "unknown or already assigned random-function parameter");
+        return {};
+      }
+    }
+    if (normal || !count) {
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto category = knownPgCategory(arguments[i]);
+        if (arguments[i].arrayDimensions || (category && *category != PgTypeCategory::Numeric))
+          c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(call.operands[i]).origin,
+                   "RANDOM_NORMAL expects double precision parameters");
+      }
+      auto result = catalogTypeFromText(Dialect::PostgreSQL, "double precision").value_or(SqlType{});
+      result.nullability = combined(arguments);
+      return result;
+    }
+    if (!c.options.postgresAtLeast(17)) {
+      c.report(DiagnosticCode::UnsupportedVersion, call.origin, "bounded RANDOM requires PostgreSQL 17 or later");
+      return {};
+    }
+    // PostgreSQL's six range overloads take two inputs of the same type.
+    // Prefer the signature with the most exact matches after implicit casts.
+    struct RangeOverload {
+      const char *type;
+      TypeFamily family;
+      int bits = 0;
+      TimeZoneKind zone = TimeZoneKind::Unknown;
+    };
+    static constexpr RangeOverload overloads[] = {
+        {"integer", TypeFamily::Integer, 32}, {"bigint", TypeFamily::Integer, 64},
+        {"numeric", TypeFamily::Decimal}, {"date", TypeFamily::Date},
+        {"timestamp", TypeFamily::Timestamp, 0, TimeZoneKind::Without},
+        {"timestamptz", TypeFamily::Timestamp, 0, TimeZoneKind::With}};
+    const auto score = [](const SqlType &arg, const RangeOverload &candidate) {
+      if (arg.arrayDimensions) return -1;
+      if (pgUntyped(arg)) return 0;
+      switch (candidate.family) {
+      case TypeFamily::Integer:
+        if (arg.family == TypeFamily::Integer && arg.bits && *arg.bits <= candidate.bits)
+          return *arg.bits == candidate.bits ? 1 : 0;
+        break;
+      case TypeFamily::Decimal:
+        if (arg.family == TypeFamily::Decimal || arg.family == TypeFamily::Numeric) return 1;
+        if (arg.family == TypeFamily::Integer) return 0;
+        break;
+      case TypeFamily::Date:
+        if (arg.family == TypeFamily::Date) return 1;
+        break;
+      case TypeFamily::Timestamp:
+        if (arg.family == TypeFamily::Date) return 0;
+        if (arg.family == TypeFamily::Timestamp &&
+            (arg.timeZone == candidate.zone || candidate.zone == TimeZoneKind::With))
+          return arg.timeZone == candidate.zone ? 1 : 0;
+        break;
+      default: break;
+      }
+      return -1;
+    };
+    if (std::any_of(arguments.begin(), arguments.end(), [](const SqlType &arg) {
+          return (pgTypeIsUnresolved(arg) && !pgUntyped(arg)) || !arg.opaqueName.empty() ||
+                 (arg.family == TypeFamily::Integer && !arg.bits) ||
+                 (arg.family == TypeFamily::Timestamp && arg.timeZone == TimeZoneKind::Unknown);
+        })) return {};
+    const RangeOverload *best = nullptr;
+    int bestScore = -1;
+    bool ambiguous = false, later = false;
+    for (const auto &candidate : overloads) {
+      const auto lower = score(arguments[0], candidate), upper = score(arguments[1], candidate);
+      if (lower < 0 || upper < 0) continue;
+      const bool temporal = candidate.family == TypeFamily::Date || candidate.family == TypeFamily::Timestamp;
+      if (temporal && !c.options.postgresAtLeast(19)) {
+        later = true;
+        continue;
+      }
+      const auto matches = lower + upper;
+      if (matches > bestScore) {
+        best = &candidate;
+        bestScore = matches;
+        ambiguous = false;
+      } else if (matches == bestScore) {
+        ambiguous = true;
+      }
+    }
+    if (!best && later) {
+      c.report(DiagnosticCode::UnsupportedVersion, call.origin, "date and timestamp RANDOM bounds require PostgreSQL 19 or later");
+      return {};
+    }
+    if (ambiguous && std::any_of(arguments.begin(), arguments.end(), [](const SqlType &arg) {
+          return arg.flavor == "postgres-bind-parameter";
+        })) return {};
+    if (!best || ambiguous) {
+      c.report(DiagnosticCode::InvalidQueryShape, call.origin, ambiguous
+          ? "RANDOM bounds are ambiguous; cast them to an explicit supported type"
+          : "RANDOM bounds have no common integer, numeric, date or timestamp overload");
+      return {};
+    }
+    auto result = catalogTypeFromText(Dialect::PostgreSQL, best->type).value_or(SqlType{});
+    result.nullability = combined(arguments);
+    return result;
+  }
+  SqlType postgresOverlapOrContainment(const ModelStatement &query, const ModelExpression &e,
+                                     const std::vector<SqlType> &inputs) {
+    const auto &left = inputs[0], &right = inputs[1];
+    const auto boolean = [&] { return categoryType(ValueType::Boolean, combined(inputs)); };
+    const auto invalid = [&](std::size_t index, std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(e.operands[index]).origin, std::move(message));
+    };
+    if (left.arrayDimensions || right.arrayDimensions) {
+      if (e.value != "&&" && e.value != "@>" && e.value != "<@") {
+        invalid(left.arrayDimensions ? 0 : 1, "PostgreSQL range position operators do not accept arrays");
+        return {};
+      }
+      if (left.arrayDimensions && right.arrayDimensions) {
+        if (pgDifferentArrayElements(left, right))
+          invalid(1, "PostgreSQL array overlap and containment require the same element type");
+      } else {
+        const auto index = left.arrayDimensions ? 1u : 0u;
+        if (knownPgCategory(inputs[index]) || pgJsonType(inputs[index]))
+          invalid(index, "PostgreSQL array overlap and containment require two array operands");
+      }
+      return boolean();
+    }
+    const auto knownTextQuery = [](const SqlType &value) { return postgresNativeType(value, "tsquery"); };
+    if (knownTextQuery(left) || knownTextQuery(right)) {
+      const auto other = knownTextQuery(left) ? 1u : 0u;
+      if (e.value != "&&" || knownPgCategory(inputs[other]) || pgJsonType(inputs[other])) {
+        invalid(other, "PostgreSQL accepts tsquery && tsquery, which returns a tsquery");
+        return {};
+      }
+      auto type = knownTextQuery(left) ? left : right;
+      type.nullability = combined(inputs);
+      return type;
+    }
+      const auto a = postgresBuiltinRange(left), b = postgresBuiltinRange(right);
+    if (a || b) {
+      if (((a && a->multirange) || (b && b->multirange)) && !c.options.postgresAtLeast(14)) {
+        c.report(DiagnosticCode::UnsupportedVersion, e.origin, "multirange operators require PostgreSQL 14 or later");
+      } else if (a && b && a->subtype != b->subtype) {
+        invalid(1, "PostgreSQL range operators require matching range element types");
+      } else if (!a || !b) {
+        const auto other = a ? 1u : 0u;
+        if (knownPgCategory(inputs[other]) || pgJsonType(inputs[other]))
+          invalid(other, "PostgreSQL range overlap and position require two range or multirange operands");
+      }
+      return boolean();
+    }
+    if ((knownPgCategory(left) || pgJsonType(left)) && (knownPgCategory(right) || pgJsonType(right)))
+      invalid(1, "no PostgreSQL overlap or range overload for these scalar types");
+    for (const auto geometry : {"box", "polygon", "circle"})
+      if (e.value != "-|-" && postgresNativeType(left, geometry) && postgresNativeType(right, geometry))
+        return boolean();
+    return {}; // Extension types and unresolved overloads are left to the server.
+  }
+  bool requireJsonFeature(SqlFeature feature, SourceRange origin, const char *featureName, const char *version) {
+    const auto status = featureStatus(c.dialect, c.options, feature);
+    if (status == FeatureStatus::Available) return true;
+    const auto message = status == FeatureStatus::RequiresNewerVersion ?
+        std::string(featureName) + " requires PostgreSQL " + version + " or later" :
+        std::string(featureName) + " is unavailable in the " +
+            std::string(dialectProfileName(c.model.sourceProfile())) + " dialect profile";
+    c.report(status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion :
+                 DiagnosticCode::UnsupportedSyntax, origin, message);
+    return false;
   }
   SqlType postgresJsonBinary(const ModelStatement &query, const ModelExpression &e,
                              PostgresJsonOperator op, const std::vector<SqlType> &inputs) {
@@ -1054,6 +1431,10 @@ class Inference {
     };
     const auto boolean = [&] { return categoryType(ValueType::Boolean, combined(inputs)); };
 
+    if (e.value == "@@" &&
+        ((postgresNativeType(left, "tsvector") && postgresNativeType(right, "tsquery")) ||
+         (postgresNativeType(left, "tsquery") && postgresNativeType(right, "tsvector"))))
+      return boolean();
     if (!json && !jsonb && op.overloaded && !(containment && rightJsonb)) {
       // Arrays, ranges, geometric types, full text and extensions can use
       // the same spelling. Leave unresolved overloads for the server.
@@ -1066,12 +1447,12 @@ class Inference {
       return {};
     }
     if (!json && !jsonb && !leftUntyped && !rightJsonb) return {};
-    if (op.right == Operand::JsonPath &&
-        featureStatus(c.dialect, c.options, SqlFeature::PostgresJsonPathOperators) == FeatureStatus::RequiresNewerVersion) {
-      c.report(DiagnosticCode::UnsupportedVersion, e.origin,
-               "PostgreSQL JSON path operators require PostgreSQL 12 or later");
+    if (op.right == Operand::JsonPath && (json || jsonb) &&
+        !requireJsonFeature(SqlFeature::PostgresJsonPathOperators, e.origin, "JSON path operator", "12"))
       return {};
-    }
+    if (op.result == Result::Jsonb && jsonb &&
+        !requireJsonFeature(SqlFeature::PostgresJsonMutationOperators, e.origin, "JSONB deletion operator", "9.5"))
+      return {};
 
     auto element = right;
     element.arrayDimensions = 0;
@@ -1131,8 +1512,11 @@ class Inference {
     std::vector<SqlType> operands;for(auto child:e.operands)operands.push_back(expression(query,child,depth+1));
     auto type=categoryType(e.type);
     auto child=[&](std::size_t index){return index<operands.size()?operands[index]:SqlType{};};
-    if(e.outputColumn && *e.outputColumn<q.projections.size() && q.projections[*e.outputColumn].expression!=id)
-      type=expression(query,q.projections[*e.outputColumn].expression,depth+1);
+    if(e.outputColumn && *e.outputColumn<q.projections.size() && q.projections[*e.outputColumn].expression!=id) {
+      const auto &projection = q.projections[*e.outputColumn];
+      type = e.expandedOutputField ? projectedComposite(q, projection, e.expandedOutputField - 1, depth)
+                                   : expression(query, projection.expression, depth + 1);
+    }
     else if (e.localRecordMember) {
       if (e.kind != ExprKind::Star && e.localRecord)
         for (const auto &column : e.localRecord->columns)
@@ -1168,7 +1552,12 @@ class Inference {
         }
       }
     }
-    else if(e.localSymbol && localTypes.count(e.localSymbol) && localTypes.at(e.localSymbol))type=*localTypes.at(e.localSymbol);
+    else if (c.options.extension == SqlExtension::DuckDb && e.localSymbol &&
+             e.localSymbol <= q.context.localSymbols().size()) {
+      const auto &local = q.context.localSymbols()[e.localSymbol - 1];
+      if (local.symbol == e.localSymbol && local.sqlType) type = *local.sqlType;
+    }
+    else if (const auto *local = localType(e.localSymbol)) type = *local;
     else if(e.binding)type=binding(*e.binding,depth+1);
     else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
     else if(e.rowBinding) {
@@ -1184,9 +1573,99 @@ class Inference {
     } else switch(e.kind) {
     case ExprKind::Null:type=categoryType(ValueType::Null);break;
     case ExprKind::HierarchyValue:
+    case ExprKind::OracleSequenceValue:
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
       type.nullability=Nullability::NotNull;
       break;
+    case ExprKind::SequenceValue:
+      type = mariaDbSequenceResultType(c.options, c.model.types.get(e.sqlType).unsignedInteger);
+      e.type = ValueType::Integer;
+      e.routineVolatility = FunctionVolatility::Volatile;
+      break;
+    case ExprKind::PostgresMultiUnnest:
+      for (std::size_t index = 0; index < operands.size(); ++index)
+        if (!operands[index].arrayDimensions && operands[index].opaqueName.empty() &&
+            operands[index].family != TypeFamily::Unknown)
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[index]).origin,
+                   "multiple-array UNNEST requires each argument to be an array of known type");
+      break;
+    case ExprKind::PostgresSubstring: {
+      const auto source = child(0);
+      const auto category = knownPgCategory(source);
+      const bool bytes = category == PgTypeCategory::Bytes;
+      const bool text = category == PgTypeCategory::Text;
+      if ((category && !text && !bytes) || source.arrayDimensions)
+        c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                 "PostgreSQL SUBSTRING requires a string or byte string input");
+      const auto canBePosition = [](const SqlType &arg) {
+        return !arg.arrayDimensions && (pgUntyped(arg) || pgTypeIsUnresolved(arg) ||
+            !arg.opaqueName.empty() || (arg.family == TypeFamily::Integer && (!arg.bits || *arg.bits <= 32)));
+      };
+      const auto begin = std::next(operands.begin());
+      const bool positional = e.value != "SIMILAR" && std::all_of(begin, operands.end(), canBePosition);
+      const bool pattern = e.value != "FOR" && !bytes && std::none_of(begin, operands.end(), pgKnownNonText);
+      if (!positional && !pattern)
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                 "PostgreSQL SUBSTRING requires 32-bit positions or a text pattern and escape");
+      if (bytes) type = source;
+      else if (text || pattern || pgUntyped(source)) {
+        type = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
+        type.collation = source.collation;
+      }
+      type.nullability = pattern ? Nullability::Nullable : combined(operands);
+      break;
+    }
+    case ExprKind::SqlTrim: {
+      const auto &source = operands.front();
+      const bool duck = c.options.extension == SqlExtension::DuckDb;
+      const bool openGauss = c.options.extension == SqlExtension::OpenGauss;
+      const bool postgresOperands = c.dialect == Dialect::PostgreSQL &&
+          (!openGauss || c.options.openGaussMode == OpenGaussMode::PostgreSql);
+      const auto byteDomain = std::find_if(operands.begin(), operands.end(), [](const auto &operand) {
+        return knownPgCategory(operand) == PgTypeCategory::Bytes;
+      });
+      const bool bytes = postgresOperands && !duck && byteDomain != operands.end();
+      if (postgresOperands || c.dialect == Dialect::SQLServer)
+        for (std::size_t index = 0; index < operands.size(); ++index) {
+          const auto &operand = operands[index];
+          const auto category = knownPgCategory(operand);
+          if (operand.arrayDimensions || pgJsonType(operand) || (category && category !=
+              (bytes ? PgTypeCategory::Bytes : PgTypeCategory::Text)))
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[index]).origin,
+                     bytes ? "TRIM byte-string operands must both use BYTEA" : "TRIM requires text operands");
+        }
+      if (bytes && operands.size() == 1)
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin, "PostgreSQL BYTEA TRIM requires explicit trim bytes");
+      if (c.dialect == Dialect::SQLServer && operands.size() == 2) {
+        const auto &flavor = operands.back().flavor;
+        if (flavor == "max" || flavor == "TEXT" || flavor == "NTEXT")
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.back()).origin,
+                   "SQL Server TRIM characters require a non-LOB character type");
+      }
+      if (c.dialect == Dialect::Oracle && e.operands.size() == 2) {
+        const auto &characters = q.expressions.at(e.operands.back());
+        if (characters.kind == ExprKind::String &&
+            std::count_if(characters.value.begin(), characters.value.end(),
+                [](unsigned char ch) { return (ch & 0xc0) != 0x80; }) > 1)
+          c.report(DiagnosticCode::InvalidQueryShape, characters.origin,
+                   "Oracle TRIM accepts one trim character");
+      }
+      if (bytes) type = *byteDomain;
+      else if (c.dialect == Dialect::PostgreSQL && !duck) {
+        static const auto text = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
+        type = text;
+        type.collation = source.collation;
+      } else if (c.dialect == Dialect::SQLServer && knownPgCategory(source) == PgTypeCategory::Text) {
+        type = source;
+        if (type.family == TypeFamily::Character) type.family = TypeFamily::VarCharacter;
+      } else {
+        type = categoryType(ValueType::String);
+      }
+      const bool nullableEmpty = c.dialect == Dialect::Oracle ||
+          (openGauss && (!c.options.openGaussMode || c.options.openGaussMode == OpenGaussMode::Oracle));
+      type.nullability = nullableEmpty ? Nullability::Nullable : combined(operands);
+      break;
+    }
     case ExprKind::Db2SpecialRegister: {
       const auto *reg = db2SpecialRegister(e.value);
       if (!reg) break;
@@ -1213,6 +1692,11 @@ class Inference {
       break;
     }
     case ExprKind::String:
+      if (c.options.extension == SqlExtension::OpenGauss && e.value.empty() &&
+          c.options.openGaussMode == OpenGaussMode::Oracle) {
+        type = categoryType(ValueType::Null, Nullability::Nullable);
+        break;
+      }
       type=categoryType(c.dialect==Dialect::Oracle && e.value.empty()?ValueType::Null:ValueType::String,Nullability::NotNull);
       type.flavor=c.dialect==Dialect::PostgreSQL?"untyped-string-literal":"connection-string-literal";
       if (const auto charset = mySqlLiteralCharset(e); !charset.empty()) {
@@ -1223,7 +1707,11 @@ class Inference {
           type.length = e.value.size();
           type.lengthUnit = LengthUnit::Bytes;
         }
-      } else if(c.dialect==Dialect::PostgreSQL)type.family=TypeFamily::Unknown;
+      } else if (c.dialect == Dialect::PostgreSQL) {
+        type.family = TypeFamily::Unknown;
+        if (c.options.extension == SqlExtension::OpenGauss && e.value.empty() && !c.options.openGaussMode)
+          type.nullability = Nullability::Unknown;
+      }
       else if (c.dialect == Dialect::H2) {
         type.family = TypeFamily::VarCharacter;
         type.lengthUnit = LengthUnit::Characters;
@@ -1232,6 +1720,14 @@ class Inference {
     case ExprKind::Parameter:
       if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
         type = categoryType(ValueType::String);
+      if (e.sqlServerScalar && q.context.sqlServerScalars &&
+          *e.sqlServerScalar < q.context.sqlServerScalars->size()) {
+        const auto &binding = (*q.context.sqlServerScalars)[*e.sqlServerScalar];
+        if (binding.type) {
+          type = *binding.type;
+          e.type = valueCategory(type);
+        }
+      }
       if (!e.localSymbol && c.dialect == Dialect::PostgreSQL && !e.value.empty() && e.value.front() == '$') {
         const auto &resolved = c.model.types.get(e.sqlType);
         if (const auto *declared = preparedParameterType(q, e)) type = *declared;
@@ -1245,7 +1741,7 @@ class Inference {
         type = pgNumericLiteral(e.value);
         if (type.family == TypeFamily::Decimal) e.type = ValueType::Decimal;
       } else if (c.dialect == Dialect::SQLServer) {
-        type = tsqlNumericLiteral(e.value);
+        type = sqlServerNumericLiteral(e.value);
         e.type = valueCategory(type);
       } else if (c.dialect == Dialect::MySQL) {
         type = mysqlNumericLiteral(e.value);
@@ -1318,10 +1814,19 @@ class Inference {
       e.type = valueCategory(type);
       break;
     }
+    case ExprKind::AtTimeZone:
+      type = e.castType ? mySqlUtcCastType(q, e, operands.front()) : timeZoneType(q, e, operands);
+      e.routineVolatility = FunctionVolatility::Stable;
+      break;
     case ExprKind::Cast:case ExprKind::Convert:
       if(e.castType) {
-        validate(*e.castType,TypeUse::Cast);const auto resolved=resolveDeclaredType(*e.castType,c.dialect,TypeUse::Cast);
+        validate(*e.castType, TypeUse::Cast);
+        const auto resolved = resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Cast);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        if (c.dialect == Dialect::SQLServer && sqlServerMethodOwner(type.opaqueName) == SqlServerMethodOwner::HierarchyId &&
+            child(0).family == TypeFamily::Integer)
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "SQL Server does not support an integer cast to hierarchyid");
         type.nullability=child(0).nullability==Nullability::Nullable?Nullability::Nullable:Nullability::Unknown;
         if (e.kind==ExprKind::Convert && (e.value!="CONVERT" ||
             (e.operands.size()==2 && child(1).nullability==Nullability::Nullable)))
@@ -1334,6 +1839,61 @@ class Inference {
         }
       }
       break;
+    case ExprKind::SqlServerTypeMethod: {
+      const bool scoped = e.value == "::";
+      const auto owner = scoped ? sqlServerMethodOwner(e.name, true) : sqlServerMethodOwner(child(0).opaqueName);
+      if (!owner) {
+        if (!scoped && child(0).family != TypeFamily::Unknown && child(0).family != TypeFamily::Null)
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "SQL Server type methods require a CLR or XML receiver");
+        break;
+      }
+      const auto *method = sqlServerTypeMethod(*owner, e.name.back(), scoped);
+      if (!method) {
+        c.report(DiagnosticCode::UnknownRoutine, e.origin,
+                 std::string(sqlServerMethodOwnerName(*owner)) + " has no matching case-sensitive method " + e.name.back());
+        break;
+      }
+      const std::size_t actual = operands.size() - (scoped ? 0u : 1u);
+      if (actual != method->arity) {
+        c.report(DiagnosticCode::RoutineArgumentCount, e.origin,
+                 std::string(method->name) + " requires " + std::to_string(method->arity) + " argument(s)");
+        break;
+      }
+      if (*owner == SqlServerMethodOwner::HierarchyId && method->name == "GetAncestor" &&
+          child(0).nullability == Nullability::NotNull)
+        if (const auto depth = exactSignedIntegerLiteral(q, e.operands[1]); depth && *depth < 0)
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[1]).origin,
+                   "GetAncestor does not accept a negative level count");
+      if (*owner == SqlServerMethodOwner::Xml) {
+        if (!q.context.sqlServerQuotedIdentifier.value_or(c.options.sqlServerQuotedIdentifier))
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "XML scalar methods require SET QUOTED_IDENTIFIER ON");
+        for (std::size_t i = 1; i < e.operands.size(); ++i) {
+          const auto &argument = q.expressions.at(e.operands[i]);
+          if (argument.kind != ExprKind::String)
+            c.report(DiagnosticCode::InvalidQueryShape, argument.origin,
+                     i == 1 ? "the XML method's XQuery argument must be a string literal" :
+                              "the XML value method's SQL type must be a string literal");
+        }
+      }
+      if (method->result == SqlServerMethodResult::LiteralType) {
+        const auto &result = q.expressions.at(e.operands[2]);
+        if (result.kind != ExprKind::String || result.value.size() > 4096) break;
+        const auto resolved = sqlServerXmlValueType(result.value);
+        if (!resolved || sqlServerForbiddenXmlValueType(*resolved)) {
+          c.report(DiagnosticCode::InvalidQueryShape, result.origin,
+                   "invalid SQL type for the XML value method");
+          break;
+        }
+        type = *resolved;
+        type.nullability = Nullability::Nullable;
+      } else {
+        type = sqlServerFixedMethodType(*method);
+      }
+      e.type = valueCategory(type);
+      break;
+    }
     case ExprKind::Exists:type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
     case ExprKind::IsNull:case ExprKind::TruthTest:type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
     case ExprKind::PostgresJsonPredicate:
@@ -1371,9 +1931,14 @@ class Inference {
           type.unsignedInteger = false;
         }
       }
-      if (c.dialect == Dialect::SQLServer && e.value == "-" && tsqlNumericRank(type) == 1) {
-        type.bits = 16;
-        type.unsignedInteger = false;
+      if (c.dialect == Dialect::SQLServer && e.value == "-" && e.operands.size() == 1) {
+        const auto &inner = q.expressions.at(e.operands.front());
+        if (inner.kind == ExprKind::Number) {
+          type = sqlServerNumericLiteral(inner.value, true);
+        } else if (tsqlNumericRank(type) == 1) {
+          type.bits = 16;
+          type.unsignedInteger = false;
+        }
       }
       break;
     case ExprKind::LikeEscape: {
@@ -1383,6 +1948,11 @@ class Inference {
         c.report(DiagnosticCode::InvalidQueryShape,e.origin,"LIKE ESCAPE requires three operands");
         break;
       }
+      if (c.dialect == Dialect::PostgreSQL && postgresSimilarMatchOperator(e.value))
+        for (std::size_t i = 0; i < operands.size(); ++i)
+          if (pgKnownNonText(operands[i]))
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[i]).origin,
+                     "PostgreSQL SIMILAR TO expects text operands");
       const auto &escape=q.expressions.at(e.operands[2]);
       if (c.dialect==Dialect::MySQL && escape.kind==ExprKind::Null)
         type.nullability=combined(std::vector<SqlType>{operands[0],operands[1]});
@@ -1403,6 +1973,20 @@ class Inference {
     }
     case ExprKind::Binary: {
       const auto a=child(0),b=child(1);
+      if (c.options.extension == SqlExtension::DuckDb && (e.value == "/" || e.value == "//")) {
+        type = inferDuckDbDivision(q, e, a, b, c.options.duckDbIntegerDivision);
+        type.nullability = Nullability::Nullable;
+        e.type = valueCategory(type);
+        break;
+      }
+      if (c.options.extension == SqlExtension::OpenGauss && e.value == "/" &&
+          a.family == TypeFamily::Integer && b.family == TypeFamily::Integer &&
+          a.opaqueName.empty() && b.opaqueName.empty() && !a.arrayDimensions && !b.arrayDimensions) {
+        type.family = TypeFamily::Floating;
+        type.bits = 64;
+        type.nullability = Nullability::Nullable;
+        break;
+      }
       if (e.value == "MEMBER OF") {
         const auto &right = q.expressions.at(e.operands.at(1));
         if (right.kind == ExprKind::Row || nonJsonMySqlType(b.family) ||
@@ -1434,6 +2018,21 @@ class Inference {
         break;
       }
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle;
+      if (pg && c.options.extension == SqlExtension::None &&
+          (postgresOverlapOrRangeOperator(e.value) ||
+           ((e.value == "@>" || e.value == "<@") && (a.arrayDimensions || b.arrayDimensions)))) {
+        type = postgresOverlapOrContainment(q, e, operands);
+        break;
+      }
+      if (pg && (postgresRegexMatchOperator(e.value) || postgresSimilarMatchOperator(e.value))) {
+        for (std::size_t i = 0; i < operands.size(); ++i)
+          if (pgKnownNonText(operands[i]))
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[i]).origin,
+                     "PostgreSQL " + e.value + " expects text operands");
+        type = categoryType(ValueType::Boolean);
+        type.nullability = combined(operands);
+        break;
+      }
       if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresJsonOperators)) {
         if (const auto op = postgresJsonOperator(e.value)) {
           type = postgresJsonBinary(q, e, *op, operands);
@@ -1450,6 +2049,12 @@ class Inference {
           break;
         }
         if (jsonbConcat) {
+          if (!hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresJsonMutationOperators)) {
+            if (jsonb && postgresNativeType(b, "jsonb"))
+              requireJsonFeature(SqlFeature::PostgresJsonMutationOperators, e.origin, "JSONB concatenation operator", "9.5");
+            type = {};
+            break;
+          }
           type = jsonb ? a : b;
           type.nullability = combined(operands);
           break;
@@ -1457,7 +2062,18 @@ class Inference {
       }
       if(e.value=="+" || e.value=="-") {
         const auto dateTime=[](const SqlType &t){return t.family==TypeFamily::Date || t.family==TypeFamily::Time || t.family==TypeFamily::Timestamp;};
-        if(dateTime(a) && b.family==TypeFamily::Interval) {
+        const auto legacySqlServerDate = [](const SqlType &value) {
+          return value.family == TypeFamily::Timestamp && !value.arrayDimensions &&
+                 (value.flavor == "datetime" || value.flavor == "smalldatetime");
+        };
+        const auto numericDays = [](const SqlType &value) {
+          return !value.arrayDimensions && value.opaqueName.empty() &&
+              (value.family == TypeFamily::Integer || value.family == TypeFamily::Decimal ||
+               value.family == TypeFamily::Numeric || value.family == TypeFamily::Floating);
+        };
+        if (c.dialect == Dialect::SQLServer && legacySqlServerDate(a) && numericDays(b)) type = a;
+        else if (c.dialect == Dialect::SQLServer && legacySqlServerDate(b) && numericDays(a)) type = b;
+        else if(dateTime(a) && b.family==TypeFamily::Interval) {
           type=a;
           if(pg && a.family==TypeFamily::Date){type.family=TypeFamily::Timestamp;type.timeZone=TimeZoneKind::Without;}
           // MySQL returns DATETIME for DATE + sub-day intervals, DATE for
@@ -1508,6 +2124,18 @@ class Inference {
       break;
     case ExprKind::Quantified: {
       type.nullability=Nullability::Nullable;
+      const auto op = std::string_view(e.value).substr(0, e.value.find(' '));
+      if (c.dialect == Dialect::PostgreSQL && postgresRegexMatchOperator(op)) {
+        if (pgKnownNonText(operands.front()))
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                   "PostgreSQL regular-expression comparison expects text on the left");
+        auto item = e.query ? projected(e.query, 0, depth + 1) : child(1);
+        if (!e.query) item.arrayDimensions = 0;
+        if (pgKnownNonText(item))
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "PostgreSQL regular-expression comparison expects a text query column or text array");
+        if (e.query || child(1).arrayDimensions) break;
+      }
       if (!e.query && c.dialect==Dialect::PostgreSQL && operands.size()==2) {
         const auto &array=operands[1];
         const auto location=q.expressions.at(e.operands[1]).origin;
@@ -1535,6 +2163,53 @@ class Inference {
         type.nullability=Nullability::NotNull;
       } else type=arrayType(query,id,e,std::move(operands));
       break;
+    case ExprKind::PostgresCompositeWildcard: {
+      const auto record = child(0);
+      if (!e.expandsComposite)
+        c.report(DiagnosticCode::UnsupportedSyntax, e.origin, "composite wildcard is only supported as a projection");
+      else if (pgKnownNonJson(record) || pgJsonType(record) ||
+               postgresNativeType(record, "oid") || postgresNativeType(record, "uuid"))
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin, "wildcard expansion requires a composite value");
+      break;
+    }
+    case ExprKind::PostgresCompositeField: {
+      const auto &input = q.expressions.at(e.operands.front());
+      const auto &name = e.name.front();
+      if (input.kind == ExprKind::Row) {
+        std::size_t position = 0;
+        if (name.size() > 1 && name.front() == 'f' && name[1] != '0') {
+          const auto end = name.data() + name.size();
+          const auto parsed = std::from_chars(name.data() + 1, end, position);
+          if (parsed.ec != std::errc{} || parsed.ptr != end) position = 0;
+        }
+        if (position && position <= input.operands.size()) {
+          type = expression(q.id, input.operands[position - 1], depth + 1);
+        } else {
+          c.report(DiagnosticCode::UnknownColumn, e.origin, "field not found in anonymous record: " + name);
+        }
+        break;
+      }
+      if (const auto *shape = postgresCompositeDefinition(c.model, input, c.options)) {
+        const auto field = std::find_if(shape->columns.begin(), shape->columns.end(),
+                                        [&](const auto &column) { return column.name == name; });
+        if (field == shape->columns.end()) {
+          if (shape->complete)
+            c.report(DiagnosticCode::UnknownColumn, e.origin, "field not found in composite value: " + name);
+        } else if (input.rowBinding) {
+          const auto &row = *input.rowBinding;
+          type = binding({row.table, std::size_t(field - shape->columns.begin()), row.scope}, depth + 1);
+        } else {
+          type = field->sqlType ? *field->sqlType : categoryType(field->type);
+        }
+        break;
+      }
+      const auto record = child(0);
+      if (pgKnownNonJson(record) || pgJsonType(record) ||
+          postgresNativeType(record, "oid") || postgresNativeType(record, "uuid"))
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                 "field selection requires a composite value");
+      break;
+    }
     case ExprKind::Subscript: {
       type=child(0);
       type.nullability=Nullability::Nullable;
@@ -1570,6 +2245,10 @@ class Inference {
                      "PostgreSQL array bounds must be coercible to integer");
         }
       } else if (nativeJson("jsonb")) {
+        if (!requireJsonFeature(SqlFeature::PostgresJsonbSubscripts, e.origin, "JSONB subscripting", "14")) {
+          type = {};
+          break;
+        }
         if (slice) c.report(DiagnosticCode::InvalidQueryShape,e.origin,"PostgreSQL JSONB subscripts do not support slices");
         for (std::size_t i=1;!slice && i<operands.size();++i) {
           const auto &index=operands[i];
@@ -1627,6 +2306,11 @@ class Inference {
       type = child(0);
       break;
     case ExprKind::Call: {
+      if (e.oracleMacroOperand) break;
+      if (e.openGaussIncomingValue) {
+        type = child(0);
+        break;
+      }
       if (e.mySqlFullText) {
         type.family = TypeFamily::Floating;
         type.bits = 64;
@@ -1663,7 +2347,48 @@ class Inference {
         type.nullability = Nullability::Nullable;
         break;
       }
-      const auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.argumentCount());
+      const auto op=builtinOperator(c.model.sourceProfile(),e.name,e.nameQuoted,e.argumentCount());
+      if (op && op->nativeResult && (!e.routineResolved || e.routineSchema == "pg_catalog") &&
+          (e.name.size() == 2 || postgresCatalogOperatorsFirst(q.context))) {
+        if (op->nativeParameters) {
+          const auto &parameters = *op->nativeParameters;
+          for (std::size_t arg = 0; arg < std::min(parameters.size(), operands.size()); ++arg) {
+            const auto &value = operands[arg];
+            const auto actual = knownPgCategory(value);
+            const auto expected = knownPgCategory(parameters[arg]);
+            auto id = e.operands[arg];
+            if (q.expressions.at(id).kind == ExprKind::NamedArgument)
+              id = q.expressions.at(id).operands.front();
+            const bool untypedString = q.expressions.at(id).kind == ExprKind::String;
+            const bool incompatibleOid = postgresNativeType(parameters[arg], "oid") &&
+                actual && value.family != TypeFamily::Integer && !untypedString;
+            const bool gaussInstrCast = op->nativeProfile == SqlExtension::OpenGauss && op->name == "INSTR" &&
+                ((actual == PgTypeCategory::Numeric && expected == PgTypeCategory::Text) ||
+                 (actual == PgTypeCategory::Boolean && expected == PgTypeCategory::Numeric));
+            // Leave unknown, user-defined and string literal coercions to the server.
+            if (value.arrayDimensions || incompatibleOid ||
+                (actual && expected && actual != expected && !gaussInstrCast && !untypedString))
+              c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(id).origin,
+                       "argument type is incompatible with the native " + op->name + " signature");
+          }
+        }
+        if (op->nativeProfile == SqlExtension::YugabyteDb && op->name == "YB_HASH_CODE")
+          for (std::size_t arg = 0; arg < operands.size(); ++arg) {
+            const auto &input = q.expressions.at(e.operands[arg]);
+            if (input.kind == ExprKind::String || input.kind == ExprKind::Null)
+              c.report(DiagnosticCode::InvalidQueryShape, input.origin,
+                       "YB_HASH_CODE requires a declared type for this argument");
+            else if (operands[arg].arrayDimensions)
+              c.report(DiagnosticCode::InvalidQueryShape, input.origin,
+                       "YB_HASH_CODE does not support array inputs");
+          }
+        type = *op->nativeResult;
+        if (op->strict && std::any_of(operands.begin(), operands.end(), [](const auto &argument) {
+              return argument.family == TypeFamily::Null || argument.nullability == Nullability::Nullable;
+            }))
+          type.nullability = Nullability::Nullable;
+        break;
+      }
       if (e.mySqlJsonValue) {
         const auto &document = q.expressions.at(e.operands.front());
         const auto &path = q.expressions.at(e.operands.at(1));
@@ -1760,6 +2485,10 @@ class Inference {
       }
       if (c.dialect == Dialect::PostgreSQL && op &&
           (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+        if (c.options.extension == SqlExtension::None && (op->name == "RANDOM" || op->name == "RANDOM_NORMAL")) {
+          type = postgresRandom(q, e, op->name, operands);
+          break;
+        }
         if (op->name == "ARRAY_AGG" && operands.size() == 1) {
           type = commonResult({child(0)});
           if (type.family != TypeFamily::Unknown || !type.opaqueName.empty()) type.arrayDimensions = 1;
@@ -1943,7 +2672,7 @@ class Inference {
         if (!nativeAggregate || e.routineKind != RoutineKind::Aggregate || !op || op->kind != RoutineKind::Aggregate)
           break;
       }
-      if(!op)break;
+      if (!op) break;
       const auto name=asciiUpper(e.name.back());
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle,
         my=isMySqlDialect(c.dialect);
@@ -2015,18 +2744,34 @@ class Inference {
             report(name+" integer literal exceeds this dialect's signed execution range");
         }
       }
-      if(pg || ora || my || c.dialect==Dialect::SQLServer) {
-        if(name=="NOW" || name=="CURRENT_TIMESTAMP" || name=="LOCALTIMESTAMP" || name=="GETDATE" || name=="SYSDATETIME" || name=="SYSDATE" || name=="SYSTIMESTAMP" || (my && name=="UTC_TIMESTAMP")) {
+      const bool h2 = c.dialect == Dialect::H2;
+      const bool openGaussMySql = c.options.extension == SqlExtension::OpenGauss &&
+          c.options.openGaussMode == OpenGaussMode::MySql;
+      if(pg || ora || my || h2 || c.dialect==Dialect::SQLServer) {
+        if(name=="NOW" || name=="CURRENT_TIMESTAMP" || name=="LOCALTIMESTAMP" || name=="GETDATE" || name=="SYSDATETIME" || name=="SYSDATE" || name=="SYSTIMESTAMP" || (my && name=="UTC_TIMESTAMP") ||
+           (c.dialect==Dialect::SQLServer && (name=="GETUTCDATE" || name=="SYSUTCDATETIME" || name=="SYSDATETIMEOFFSET"))) {
           type={};type.family=TypeFamily::Timestamp;
           type.timeZone=(pg && (name=="NOW" || name=="CURRENT_TIMESTAMP")) || (ora && (name=="SYSTIMESTAMP" || name=="CURRENT_TIMESTAMP"))?TimeZoneKind::With:TimeZoneKind::Without;
+          if (h2 && name == "CURRENT_TIMESTAMP") type.timeZone = TimeZoneKind::With;
+          if (c.options.extension == SqlExtension::OpenGauss && (name == "CURRENT_TIMESTAMP" || name == "NOW")) {
+            if (openGaussMySql) type.timeZone = TimeZoneKind::Without;
+            else if (!c.options.openGaussMode) type.timeZone = TimeZoneKind::Unknown;
+          }
           if(my || name=="GETDATE")type.flavor="datetime";
+          if (c.dialect == Dialect::SQLServer) {
+            if (name == "CURRENT_TIMESTAMP" || name == "GETUTCDATE") type.flavor = "datetime";
+            if (name == "SYSDATETIMEOFFSET") type.timeZone = TimeZoneKind::With;
+          }
           if(ora && name=="SYSDATE")type.flavor="oracle-date";
           type.nullability=Nullability::NotNull;
         } else if(name=="CURRENT_DATE" || (my && (name=="CURDATE" || name=="UTC_DATE"))) {
           type={};type.family=ora?TypeFamily::Timestamp:TypeFamily::Date;if(ora)type.flavor="oracle-date";
           type.nullability=Nullability::NotNull;
         } else if(name=="CURRENT_TIME" || name=="LOCALTIME" || (my && (name=="CURTIME" || name=="UTC_TIME"))) {
-          type={};type.family=TypeFamily::Time;type.timeZone=pg && name=="CURRENT_TIME"?TimeZoneKind::With:TimeZoneKind::Without;
+          type={};type.family=TypeFamily::Time;
+          type.timeZone = (pg || h2) && name == "CURRENT_TIME" && !openGaussMySql ? TimeZoneKind::With : TimeZoneKind::Without;
+          if (c.options.extension == SqlExtension::OpenGauss && !c.options.openGaussMode && name == "CURRENT_TIME")
+            type.timeZone = TimeZoneKind::Unknown;
           type.nullability=Nullability::NotNull;
         }
       }
@@ -2064,7 +2809,7 @@ class Inference {
             if (nonzero==std::string_view::npos) type.precision=0;
             else {
               digits.remove_prefix(nonzero);
-              if (negative || digits.size()>1 || digits.front()>'0'+(ora?9:6))
+              if (negative || digits.size()>1 || digits.front()>'0'+((ora || h2)?9:6))
                 c.report(DiagnosticCode::InvalidQueryShape,argument.origin,"temporal precision is outside this dialect's supported range");
               else type.precision=digits.front()-'0';
             }
@@ -2074,6 +2819,7 @@ class Inference {
             type.precision.reset();
           } else c.report(DiagnosticCode::InvalidQueryShape,argument.origin,"temporal precision requires an integer literal");
         } else if(my && precisionFunction)type.precision=0;
+        else if(h2 && precisionFunction)type.precision=type.family==TypeFamily::Time?0:6;
       }
       if(op->kind==RoutineKind::Aggregate) {
         const auto resolved=resolveAggregateType(c.dialect,name,child(0),c.options.db2Aggregates);
@@ -2179,6 +2925,7 @@ class Inference {
              !e.value.empty() && e.value.front() == '$';
     };
     const auto boolean = categoryType(ValueType::Boolean);
+    const auto text = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
     const auto integer = pgNumericLiteral("0");
     const auto bigint = pgNumericLiteral("2147483648");
     // Lowering reserves a root before visiting its subqueries, so contiguous
@@ -2221,6 +2968,12 @@ class Inference {
           const auto &args = e.operands;
           if (args.size() == 1 && e.kind == ExprKind::Cast) {
             here(args.front(), c.model.types.get(e.sqlType));
+          } else if (e.kind == ExprKind::Binary && args.size() == 2 && c.options.extension == SqlExtension::None &&
+                     (e.value == "&&" || e.value == "@>" || e.value == "<@") &&
+                     (typeOf(args.front()).arrayDimensions || typeOf(args.back()).arrayDimensions)) {
+            const auto &left = typeOf(args.front()), &right = typeOf(args.back());
+            if (left.arrayDimensions) here(args.back(), left);
+            if (right.arrayDimensions) here(args.front(), right);
           } else if (e.kind == ExprKind::Binary && args.size() == 2 &&
                      hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresJsonOperators) &&
                      postgresJsonOperator(e.value)) {
@@ -2241,6 +2994,17 @@ class Inference {
             }
             if (op.right == Operand::Json && postgresNativeType(right, "jsonb"))
               here(args.front(), right);
+          } else if ((e.kind == ExprKind::Binary || e.kind == ExprKind::LikeEscape) && args.size() >= 2 &&
+                     (postgresRegexMatchOperator(e.value) || postgresSimilarMatchOperator(e.value))) {
+            for (auto argument : args) here(argument, text);
+          } else if (e.kind == ExprKind::Quantified && !args.empty() &&
+                     postgresRegexMatchOperator(std::string_view(e.value).substr(0, e.value.find(' ')))) {
+            here(args.front(), text);
+            if (!e.query && args.size() == 2) {
+              auto array = text;
+              array.arrayDimensions = 1;
+              here(args.back(), array);
+            }
           } else if (e.kind==ExprKind::Subscript && !args.empty() && typeOf(args.front()).arrayDimensions) {
             for (auto i=std::next(args.begin());i!=args.end();++i) here(*i,integer);
           } else if (e.kind==ExprKind::In && !e.query && args.size()>1) {
@@ -2302,7 +3066,25 @@ class Inference {
             }
             here(args.back(), expected);
           } else if (e.kind==ExprKind::Call && !args.empty()) {
-            const auto op = builtinOperator(c.dialect, e.name, e.nameQuoted, args.size());
+            const auto op = builtinOperator(c.model.sourceProfile(), e.name, e.nameQuoted, args.size());
+            if (op && op->nativeParameters &&
+                (!e.routineResolved || e.routineSchema == "pg_catalog") &&
+                (e.name.size() == 2 || postgresCatalogOperatorsFirst(q.context))) {
+              const auto &parameters = *op->nativeParameters;
+              for (std::size_t i = 0; i < std::min(args.size(), parameters.size()); ++i) {
+                const auto &value = q.expressions.at(args[i]);
+                here(value.kind == ExprKind::NamedArgument ? value.operands.front() : args[i], parameters[i]);
+              }
+            }
+            if (c.options.extension == SqlExtension::None && op &&
+                (op->name == "RANDOM" || op->name == "RANDOM_NORMAL") &&
+                (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+              const auto &expected = c.model.types.get(e.sqlType);
+              for (auto argument : args) {
+                const auto &value = q.expressions.at(argument);
+                here(value.kind == ExprKind::NamedArgument ? value.operands.front() : argument, expected);
+              }
+            }
             if (op && op->kind==RoutineKind::Window &&
                 (!e.routineResolved || (e.routineSchema=="pg_catalog" && e.routineKind==RoutineKind::Window))) {
               if (op->name=="NTILE") here(args.front(),integer);
@@ -2347,11 +3129,13 @@ class Inference {
           if (target.definition && target.definition->complete && target.definition->arityKnown) {
             const auto &columns = target.definition->columns;
             std::map<std::string_view, std::size_t> ordinals;
+            std::vector<std::size_t> implicitOrdinals;
             const auto targetType = [&](std::size_t ordinal) {
               return ordinal < columns.size() ? binding({*q.targetTable, ordinal, q.id}, 0) : SqlType{};
             };
             const auto positionType = [&](const auto &names, std::size_t position) {
-              if (names.empty()) return targetType(position);
+              if (names.empty()) return position < implicitOrdinals.size() ?
+                  targetType(implicitOrdinals[position]) : SqlType{};
               if (position >= names.size()) return SqlType{};
               const auto found = ordinals.find(names[position]);
               return found != ordinals.end() ? targetType(found->second) : SqlType{};
@@ -2359,6 +3143,7 @@ class Inference {
             for (std::size_t i = 0; i < columns.size(); ++i) {
               tick(0);
               ordinals.emplace(columns[i].name, i);
+              if (!columns[i].hidden) implicitOrdinals.push_back(i);
             }
             const auto row = [&](const auto &names, const auto &values) {
               for (std::size_t i = 0; i < values.size(); ++i) {
@@ -2378,7 +3163,12 @@ class Inference {
               };
               for (const auto &assignment : assignments) {
                 tick(0);
-                if (!assignment.value || assignment.targets.empty()) continue;
+                if (!assignment.value || assignment.sqlServerOperation == SqlServerScalarOperator::XmlModify) continue;
+                if (assignment.targets.empty()) {
+                  if (assignment.sqlServerVariable && assignment.sqlServerOperation == SqlServerScalarOperator::Assign)
+                    here(assignment.value, typeOf(assignment.sqlServerVariable));
+                  continue;
+                }
                 if (assignment.targets.size() == 1) {
                   observeAssignment(assignment.targets.front(), assignment.value);
                   continue;
@@ -2445,11 +3235,68 @@ class Inference {
     }
     return changed;
   }
+  void validateSqlServerXmlContextNodes(const ModelSelect &query) {
+    const auto contextNode = [&](ExprId id) {
+      const auto &expression = query.expressions.at(id);
+      return expression.kind == ExprKind::Name &&
+          c.model.types.get(expression.sqlType).flavor == sqlServerXmlContextNode;
+    };
+    if (std::none_of(query.tables.begin(), query.tables.end(), [](const auto &table) {
+          return table.sqlServerFunction && table.sqlServerFunction->kind == SqlServerRowFunction::XmlNodes;
+        }) && std::none_of(query.expressions.begin(), query.expressions.end(), [&](const auto &expression) {
+          return c.model.types.get(expression.sqlType).flavor == sqlServerXmlContextNode;
+        })) return;
+    std::vector<bool> permitted(query.expressions.size()), materialized(query.expressions.size());
+    for (const auto &table : query.tables)
+      if (table.sqlServerFunction && table.sqlServerFunction->xmlReceiver) {
+        const auto id = table.sqlServerFunction->xmlReceiver;
+        permitted[id] = true;
+        const auto &receiver = query.expressions.at(id);
+        const auto &type = c.model.types.get(receiver.sqlType);
+        if (sqlServerMethodOwner(type.opaqueName) != SqlServerMethodOwner::Xml &&
+            (type.family != TypeFamily::Unknown || !type.opaqueName.empty()))
+          c.report(DiagnosticCode::InvalidQueryShape, receiver.origin, "the nodes method requires an XML receiver");
+      }
+    for (const auto &parent : query.expressions) {
+      tick(0);
+      for (std::size_t i = 0; i < parent.operands.size(); ++i) {
+        const auto id = parent.operands[i];
+        if (!contextNode(id)) continue;
+        if (parent.kind == ExprKind::IsNull ||
+            (parent.kind == ExprKind::SqlServerTypeMethod && i == 0 && parent.value != "::"))
+          permitted[id] = true;
+        else
+          materialized[id] = true;
+      }
+    }
+    const auto projection = [&](ExprId id) {
+      materialized[id] = true;
+      const auto &expression = query.expressions[id];
+      if (expression.kind != ExprKind::Star) return;
+      for (const auto &table : query.tables) {
+        if (!table.sqlServerFunction || table.sqlServerFunction->kind != SqlServerRowFunction::XmlNodes) continue;
+        if (expression.name.empty() || expression.name.size() == 1 ||
+            asciiUpper(expression.name.front()) == asciiUpper(table.alias)) {
+          c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                   "XML nodes context columns cannot appear in a wildcard projection");
+          break;
+        }
+      }
+    };
+    for (const auto &item : query.projections) projection(item.expression);
+    for (const auto &item : query.returning) projection(item.expression);
+    for (auto id : query.groupBy) materialized[id] = true;
+    for (const auto &item : query.orderBy) materialized[item.expression] = true;
+    for (ExprId id = 1; id < query.expressions.size(); ++id)
+      if (contextNode(id) && (materialized[id] || !permitted[id]))
+        c.report(DiagnosticCode::InvalidQueryShape, query.expressions[id].origin,
+                 "an XML nodes context column can only be used by XML methods or a null test");
+  }
 public:
   explicit Inference(Compilation &context):c(context),states(c.model.queries.size()),nullableTables(c.model.queries.size()){}
-  void run() {
-    if(c.names.locals.size()>8192)limit("SQL local type context symbol limit exceeded");
-    for(const auto &symbol:c.names.locals) {
+  void run(const std::vector<QueryId> &bindingOrder) {
+    if(c.names.localSymbols().size()>8192)limit("SQL local type context symbol limit exceeded");
+    if (!c.names.localScope) for(const auto &symbol:c.names.locals) {
       auto inserted=localTypes.emplace(symbol.symbol,symbol.sqlType);
       if(!inserted.second && (!symbol.sqlType || !inserted.first->second || *symbol.sqlType!=*inserted.first->second))inserted.first->second.reset();
     }
@@ -2500,10 +3347,21 @@ public:
         }
     }
     const auto inferExpressions = [&] {
-      for (auto &q : c.model.queries)
+      // Query IDs are reserved before binding nested queries. Visit in
+      // binding completion order so a chain of CTEs reuses inferred types.
+      for (auto query : bindingOrder) {
+        const auto &q = c.model.queries.at(query - 1);
         for (ExprId id = 1; id < q.expressions.size(); ++id) expression(q.id,id,0);
+      }
     };
     inferExpressions();
+    if (c.dialect == Dialect::SQLServer &&
+        std::any_of(c.model.queries.begin(), c.model.queries.end(), [](const auto &query) {
+          return std::any_of(query.tables.begin(), query.tables.end(), [](const auto &table) {
+            return table.sqlServerFunction && table.sqlServerFunction->kind == SqlServerRowFunction::XmlNodes;
+          });
+        }))
+      for (const auto &query : c.model.queries) validateSqlServerXmlContextNodes(query);
     for (auto &q:c.model.queries)
       for (std::size_t i=0;i<q.tables.size();++i)
         if (const auto &unpivot=q.tables[i].unpivot) {
@@ -2530,6 +3388,21 @@ public:
       arrayShapes.clear();
       for (auto &queryStates : states) std::fill(queryStates.begin(), queryStates.end(), 0);
       inferExpressions();
+    }
+    for (auto &q : c.model.queries) {
+      if (!q.hasCompositeExpansion) continue;
+      auto &projections = q.kind == StatementKind::Select ? q.projections : q.returning;
+      for (auto &projection : projections) {
+        if (!projection.compositeFields) continue;
+        auto fields = *projection.compositeFields;
+        for (std::size_t i = 0; i < fields.columns.size(); ++i) {
+          tick(0);
+          auto type = projectedComposite(q, projection, i, 0);
+          fields.columns[i].type = valueCategory(type);
+          fields.columns[i].sqlType = std::make_shared<const SqlType>(std::move(type));
+        }
+        projection.compositeFields = std::make_shared<const TableDefinition>(std::move(fields));
+      }
     }
     if (c.dialect == Dialect::H2)
       for (auto &q : c.model.queries)
@@ -2610,7 +3483,9 @@ public:
   }
 };
 }
-void inferSqlTypes(Compilation &compilation) { Inference(compilation).run(); }
+void inferSqlTypes(Compilation &compilation, const std::vector<QueryId> &bindingOrder) {
+  Inference(compilation).run(bindingOrder);
+}
 SqlType postgresCycleMarkType(Compilation &c, const ModelExpression &mark, const ModelExpression &normal) {
   const auto typeOf = [&](const ModelExpression &entry) {
     switch (entry.kind) {

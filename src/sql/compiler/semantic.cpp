@@ -46,7 +46,8 @@ ValueType typeCategory(const std::vector<std::string> &name, Dialect dialect) {
       return ValueType::Binary;
   return ValueType::Unknown;
 }
-void inferModelTypes(ModelSelect &query, Dialect dialect) {
+void inferModelTypes(ModelSelect &query, DialectProfile profile) {
+  const auto dialect = profile.dialect;
   auto common = [](ValueType a, ValueType b) {
     if (a == ValueType::Null)
       return b;
@@ -69,7 +70,7 @@ void inferModelTypes(ModelSelect &query, Dialect dialect) {
     };
     if (e.outputColumn && *e.outputColumn < query.projections.size()) {
       const auto ref = query.projections[*e.outputColumn].expression;
-      if (ref < query.expressions.size())
+      if (!e.expandedOutputField && ref < query.expressions.size())
         e.type = query.expressions[ref].type;
       continue;
     }
@@ -77,12 +78,16 @@ void inferModelTypes(ModelSelect &query, Dialect dialect) {
       e.type = child(0);
       continue;
     }
+    if (e.kind == ExprKind::SqlTrim) {
+      e.type = child(0) == ValueType::Binary ? ValueType::Binary : ValueType::String;
+      continue;
+    }
     if (e.kind == ExprKind::TypedLiteral) {
       e.type=e.castType?valueCategory(resolveDeclaredType(*e.castType,dialect,TypeUse::Literal).type):ValueType::Unknown;
       continue;
     }
     if (e.kind == ExprKind::Cast || e.kind == ExprKind::Convert) {
-      e.type = e.castType ? valueCategory(resolveDeclaredType(*e.castType,dialect,TypeUse::Cast).type) : typeCategory(e.name, dialect);
+      e.type = e.castType ? valueCategory(resolveDeclaredType(*e.castType, profile, TypeUse::Cast).type) : typeCategory(e.name, dialect);
       continue;
     }
     if (e.kind == ExprKind::Unary) {
@@ -102,6 +107,8 @@ void inferModelTypes(ModelSelect &query, Dialect dialect) {
     if (e.kind == ExprKind::Binary) {
       if (e.value == "DIV") {
         e.type = ValueType::Integer;
+      } else if (profile.extension == SqlExtension::DuckDb && (e.value == "/" || e.value == "//")) {
+        e.type = ValueType::Unknown;
       } else if (e.value == "+" || e.value == "-" || e.value == "*" ||
           e.value == "/" || e.value == "%") {
         const auto a = child(0), b = child(1);
@@ -332,8 +339,9 @@ class Semantics {
     }
     if (e.routineResolved && e.routineSchema!="pg_catalog")
       return;
-    auto op=builtinOperator(c.dialect,e.name,e.nameQuoted,e.argumentCount());
-    if(!op)return;
+    auto op=builtinOperator(c.model.sourceProfile(),e.name,e.nameQuoted,e.argumentCount());
+    if (!op || (op->nativeProfile != SqlExtension::None && e.name.size() == 1 &&
+                !postgresCatalogOperatorsFirst(q.context))) return;
     if (c.dialect == Dialect::SQLServer && op->name == "STRING_AGG" && e.argumentCount() == 2) {
       std::vector<ExprId> work{e.operands[1]};
       while (!work.empty()) {
@@ -362,6 +370,11 @@ class Semantics {
     }
     if (e.routineResolved) return;
     const auto count=e.argumentCount();
+    if (c.dialect == Dialect::PostgreSQL && op->name == "RANDOM" && count &&
+        (count != 2 || c.options.extension != SqlExtension::None)) {
+      report(e, "invalid argument count for RANDOM", DiagnosticCode::RoutineArgumentCount);
+      return;
+    }
     if (isMySqlDialect(c.dialect) && op->name == "JSON_OBJECT" && count % 2)
       report(e, "JSON_OBJECT requires key/value argument pairs", DiagnosticCode::RoutineArgumentCount);
     const bool multi=(isMySqlDialect(c.dialect)) && op->name=="COUNT" && e.distinct && count>1;
@@ -601,6 +614,21 @@ class Semantics {
     for (const auto &arm : q.conflicts) {
       condition(q, arm.where);
       condition(q, arm.targetWhere);
+      if (arm.action == ConflictClause::Action::DuplicateKey &&
+          c.options.extension == SqlExtension::OpenGauss && c.options.openGaussMode &&
+          c.options.openGaussMode != OpenGaussMode::MySql && q.target && q.target->definition) {
+        const auto &table = *q.target->definition;
+        std::set<std::string_view> keyColumns;
+        if (table.primaryKeyKnown) keyColumns.insert(table.primaryKey.begin(), table.primaryKey.end());
+        for (const auto &key : table.strictUniqueKeys) keyColumns.insert(key.begin(), key.end());
+        for (const auto &assignment : arm.assignments) {
+          for (const auto target : assignment.targets) {
+            const auto &column = expr(q, target);
+            if (!column.name.empty() && keyColumns.count(column.name.back()))
+              report(column, "openGauss forbids assigning this key column in ON DUPLICATE KEY UPDATE in the current mode");
+          }
+        }
+      }
       if (arm.action == ConflictClause::Action::Select) {
         if (arm.targets.empty() && arm.constraint.empty())
           c.report(DiagnosticCode::InvalidQueryShape, arm.actionRange,
@@ -700,6 +728,9 @@ class Semantics {
         report(e,"PostgreSQL pagination cannot reference a column of the current query");
       if (e.query && !schemaClause.empty())
         report(e, "subqueries are not allowed in " + std::string(schemaClause));
+      if (e.oracleMacroExpansion &&
+          (schemaClause == "generated column expressions" || schemaClause == "index expressions"))
+        report(e, "Oracle SQL macros are not allowed in " + std::string(schemaClause));
       if (schemaClause == "functional index keys") {
         if (e.kind == ExprKind::Variable || e.kind == ExprKind::Parameter || e.localSymbol)
           report(e, "functional index keys cannot depend on parameters or variables");
@@ -903,6 +934,7 @@ public:
       scalar(key.prefixLength);
     };
     for (const auto &key : ddl.keys) indexKey(key);
+    if (ddl.oracleDomainIndex) validateOracleDomainIndex(q, ddl);
     for (const auto &point : ddl.yugabyteSplitPoints)
       for (const auto &bound : point.bounds) scalar(bound.expression, "tablet split bounds");
     std::set<std::string> indexNames;
@@ -926,6 +958,24 @@ public:
     scalar(ddl.predicate, "index predicates");
     for (const auto &option : ddl.sequenceOptions)
       scalar(option.second);
+  }
+  void validateOracleDomainIndex(const ModelSelect &q, const ModelDdl &ddl) {
+    const auto &index = *ddl.oracleDomainIndex;
+    const auto issue = [&](std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, index.origin, std::move(message));
+    };
+    if (ddl.unique) issue("Oracle domain indexes cannot be UNIQUE");
+    if (ddl.keys.size() != 1) {
+      issue("Oracle domain indexes require one base column");
+    } else {
+      const auto &column = expr(q, ddl.keys.front().expression);
+      if (column.kind != ExprKind::Name)
+        report(column, "Oracle domain indexes require a column or object attribute");
+    }
+    std::set<std::string> partitions;
+    for (const auto &partition : index.partitions)
+      if (!partitions.insert(partition.name).second)
+        c.report(DiagnosticCode::DuplicateAlias, partition.origin, "duplicate domain index partition: " + partition.name);
   }
   template<class Key>
   void validateMySqlSpecialIndex(const ModelSelect &q, const BasicMySqlSpecialIndex<std::string> &index,
@@ -993,9 +1043,14 @@ public:
     c.report(DiagnosticCode::InvalidQueryShape,autoColumn->origin,"AUTO_INCREMENT requires an index on this column");
   }
   void viewDefinition(const ModelSelect &view) {
+    if (!view.ddl || !view.source) return;
     const bool sqlServer = c.dialect == Dialect::SQLServer;
-    if ((!sqlServer && c.dialect != Dialect::MySQL && c.dialect != Dialect::MariaDB && c.dialect != Dialect::OceanBase) ||
-        !view.ddl || view.ddl->object != ObjectKind::View || !view.source) return;
+    const bool oracleMacroProhibited = c.dialect == Dialect::Oracle &&
+        (view.ddl->object == ObjectKind::MaterializedView ||
+         (view.ddl->object == ObjectKind::View && view.ddl->oracleView && view.ddl->oracleView->editioning));
+    const bool validateColumnNames = view.ddl->object == ObjectKind::View &&
+        (sqlServer || c.dialect == Dialect::MySQL || c.dialect == Dialect::MariaDB || c.dialect == Dialect::OceanBase);
+    if (!oracleMacroProhibited && !validateColumnNames) return;
     const auto &attributes = view.ddl->sqlServerViewAttributes;
     const bool schemaBound = std::find(attributes.begin(), attributes.end(),
         SqlServerViewAttribute::SchemaBinding) != attributes.end();
@@ -1006,7 +1061,7 @@ public:
       if (!name.empty() && !names.insert(asciiUpper(name)).second)
         c.report(DiagnosticCode::DuplicateAlias, origin, "duplicate view column: " + name);
     };
-    if (!declared.empty()) {
+    if (validateColumnNames && !declared.empty()) {
       for (const auto &name : declared) duplicate(name, view.origin);
       if (!source.setOperation && !source.projections.empty() &&
           std::none_of(source.projections.begin(), source.projections.end(), [&](const auto &projection) {
@@ -1014,7 +1069,7 @@ public:
           }) && declared.size() != source.projections.size())
         c.report(DiagnosticCode::InvalidQueryShape, view.origin,
                  "view column list does not match the SELECT output count");
-    } else {
+    } else if (validateColumnNames) {
       for (const auto &projection : source.projections) {
         const auto &value = expr(source, projection.expression);
         if (!projection.alias.empty()) duplicate(projection.alias, value.origin);
@@ -1041,7 +1096,9 @@ public:
       const auto &query = c.model.queries.at(id - 1);
       for (const auto &value : query.expressions) {
         if ((++visits & 63u) == 0) checkStop(c);
-        if (value.kind == ExprKind::Variable || value.kind == ExprKind::Parameter || value.localSymbol)
+        if (oracleMacroProhibited && value.oracleMacroExpansion)
+          report(value, "Oracle SQL macros are not allowed in materialized views or editioning views");
+        if (validateColumnNames && (value.kind == ExprKind::Variable || value.kind == ExprKind::Parameter || value.localSymbol))
           report(value, "view definitions cannot reference variables or parameters");
         if (value.query) pending.push_back(value.query);
       }
@@ -1054,7 +1111,7 @@ public:
         }
         const bool sqlServerTemporary = sqlServer && !relation.name.empty() &&
             relation.name.back().find('#') == 0;
-        if ((sqlServerTemporary || (relation.definition && relation.definition->sessionTemporary)) &&
+        if (validateColumnNames && (sqlServerTemporary || (relation.definition && relation.definition->sessionTemporary)) &&
             !relation.name.empty()) {
           const auto origin=relation.sourceNameOrigin.end?relation.sourceNameOrigin:query.origin;
           c.report(DiagnosticCode::InvalidQueryShape,origin,
@@ -1431,6 +1488,8 @@ public:
         }
         if (e.kind == ExprKind::Call && callKind(e, c.dialect) == RoutineKind::TriggerFunction)
           report(e, "PostgreSQL trigger functions must be attached with CREATE TRIGGER");
+        if (e.kind == ExprKind::Call && callKind(e, c.dialect) == RoutineKind::EventTriggerFunction)
+          report(e, "PostgreSQL event trigger functions must be attached with CREATE EVENT TRIGGER");
         if (e.kind == ExprKind::Call && e.distinct && e.operands.size() == 1 &&
             expr(q, e.operands[0]).kind == ExprKind::Star)
           report(e, "DISTINCT cannot be applied to the * wildcard");
@@ -1438,12 +1497,52 @@ public:
     }
   }
 };
+void validateMySqlReadNesting(Compilation &c, const std::vector<QueryId> &bindingOrder) {
+  if (c.dialect != Dialect::MySQL || c.options.extension != SqlExtension::None) return;
+  constexpr std::size_t maxNesting = 63;
+  struct Depth {
+    std::size_t levels = 0;
+    SourceRange origin;
+  };
+  std::vector<Depth> depths(c.model.queries.size() + 1);
+  for (const auto id : bindingOrder) {
+    checkStop(c);
+    const auto &query = c.model.at(id - 1);
+    if (query.kind != StatementKind::Select) continue;
+    auto &depth = depths[id];
+    const auto include = [&](QueryId child, std::size_t additional, SourceRange origin) {
+      if (!child || child >= depths.size()) return;
+      const auto levels = std::min(maxNesting + 1, depths[child].levels + additional);
+      if (levels > depth.levels) depth = {levels, origin};
+    };
+    // The server expands only CTEs referenced by a query. UNION arms belong
+    // to the same query level, and a recursive working table is already bound.
+    if (query.setOperation) {
+      include(query.setOperation->left, 0, query.setOperation->origin);
+      include(query.setOperation->right, 0, query.setOperation->origin);
+    }
+    for (const auto &table : query.tables)
+      if (!table.pseudo && !table.workingTableOf)
+        include(table.query, 1, table.sourceNameOrigin);
+    for (const auto &expression : query.expressions)
+      include(expression.query, 1, expression.origin);
+  }
+  for (const auto id : c.model.roots) {
+    const auto &depth = depths.at(id);
+    if (depth.levels > maxNesting)
+      c.report(DiagnosticCode::InvalidQueryShape, depth.origin.end > depth.origin.begin ?
+                   depth.origin : c.model.at(id - 1).origin,
+               "this query exceeds MySQL's maximum of 63 nested SELECT levels");
+  }
+}
 } // namespace
-void validateModelSemantics(Compilation &c) {
+void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingOrder) {
   Semantics(c).run();
   validateGroupingSemantics(c);
+  validateMySqlReadNesting(c, bindingOrder);
 }
 void validateTypedDialectSemantics(Compilation &c) {
+  validateCockroachHistoricalReads(c);
   if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlSpecialIndex))
     Semantics(c).validateMySqlSpecialIndexes();
   if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlFullTextSearch))
@@ -1457,6 +1556,17 @@ void validateTypedDialectSemantics(Compilation &c) {
   }
   if (c.dialect == Dialect::Oracle)
     for (const auto &query : c.model.queries) {
+      checkStop(c);
+      if (query.ddl && query.ddl->oracleDomainIndex && query.ddl->keys.size() == 1) {
+        const auto &type = query.ddl->oracleDomainIndex->type;
+        if (type.size() == 2 && type[0] == "CTXSYS" && type[1] == "CONTEXT") {
+          const auto &column = query.expressions.at(query.ddl->keys.front().expression);
+          const auto family = c.model.types.get(column.sqlType).family;
+          if (family == TypeFamily::Integer || family == TypeFamily::Numeric ||
+              family == TypeFamily::Decimal || family == TypeFamily::Floating)
+            c.report(DiagnosticCode::InvalidQueryShape, column.origin, "Oracle Text CONTEXT requires a document column");
+        }
+      }
       if (!query.transaction || !query.transaction->oracleTransactionName) continue;
       const auto &name = *query.transaction->oracleTransactionName;
       // The server character set determines the byte length of non-ASCII names.
@@ -1498,6 +1608,20 @@ void validateTypedDialectSemantics(Compilation &c) {
   }
   if (c.dialect != Dialect::Oracle) return;
   validateOracleFlashback(c);
+  for (const auto &q : c.model.queries)
+    for (const auto &table : q.tables) {
+      if (!table.oracleRowSource) continue;
+      checkStop(c);
+      const auto &input = q.expressions.at(table.oracleRowSource->syntax.value);
+      const auto &type = c.model.types.get(input.sqlType);
+      const auto category = valueCategory(type);
+      // Oracle 19c does not publish the macro marker with routine metadata.
+      const bool possibleMacro = input.routineResolved && category == ValueType::String;
+      if (!input.oracleMacroExpansion && !type.arrayDimensions &&
+          !possibleMacro && category != ValueType::Unknown && category != ValueType::Null)
+        c.report(DiagnosticCode::InvalidQueryShape, input.origin,
+                 "Oracle FROM requires a collection or a table function with rows");
+    }
   for (const auto &q : c.model.queries)
     for (const auto id : {q.limit, q.offset}) {
       if (!id) continue;

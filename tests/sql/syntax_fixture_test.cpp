@@ -20,6 +20,7 @@ constexpr std::pair<sql::DiagnosticCode, std::string_view> diagnosticNames[] = {
     {sql::DiagnosticCode::LexicalError, "LexicalError"},
     {sql::DiagnosticCode::ExpectedToken, "ExpectedToken"},
     {sql::DiagnosticCode::UnsupportedSyntax, "UnsupportedSyntax"},
+    {sql::DiagnosticCode::UnsupportedVersion, "UnsupportedVersion"},
     {sql::DiagnosticCode::ResourceLimit, "ResourceLimit"},
     {sql::DiagnosticCode::DuplicateAlias, "DuplicateAlias"},
     {sql::DiagnosticCode::UnknownTable, "UnknownTable"},
@@ -57,7 +58,8 @@ Expectation readExpectation(const std::string &outcome, std::istringstream &entr
   const auto optionStart = entry.tellg();
   std::string diagnostic;
   if ((entry >> diagnostic) && (diagnostic.compare(0, 2, "<<") == 0 ||
-                               diagnostic.compare(0, 8, "catalog=") == 0)) {
+                               diagnostic.compare(0, 8, "catalog=") == 0 ||
+                               diagnostic.compare(0, 8, "version=") == 0)) {
     entry.seekg(optionStart);
     return {failure, {}};
   }
@@ -152,11 +154,62 @@ void loadCatalog(sql::Dialect dialect, const sql::LanguageOptions &options, cons
   }
 }
 
-void checkFixture(sql::DialectProfile profile, SqlBlock block, const Expectation &expected,
-                  const std::string &outcome, const SqlBlock *catalogFixture) {
-  const auto dialect = profile.dialect;
+sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::string &version) {
   sql::LanguageOptions options;
   options.extension = profile.extension;
+  if (version.empty()) return options;
+  const auto parsed = sql::parseEngineVersion(version);
+  if (!parsed) throw std::runtime_error("invalid server version: " + version);
+  using Dialect = sql::Dialect;
+  using Extension = sql::SqlExtension;
+  if (profile.dialect == Dialect::OceanBase || profile.extension == Extension::OceanBaseOracle) {
+    options.oceanBaseVersion = parsed;
+    return options;
+  }
+  if (profile.extension == Extension::OpenGauss) {
+    options.openGaussVersion = parsed;
+    return options;
+  }
+  if (profile.extension != Extension::None) {
+    options.nativeProductVersion = parsed;
+    return options;
+  }
+  switch (profile.dialect) {
+  case Dialect::MySQL:
+    options.mySqlVersion = sql::parseMySqlVersion(version);
+    if (!options.mySqlVersion) throw std::runtime_error("MySQL version requires a minor number");
+    break;
+  case Dialect::MariaDB:
+    if (!parsed->minor || parsed->revision) throw std::runtime_error("invalid MariaDB version");
+    options.mariaDbVersion = {parsed->major, *parsed->minor};
+    break;
+  case Dialect::PostgreSQL: options.postgresMajor = parsed->major; break;
+  case Dialect::H2: options.nativeProductVersion = parsed; break;
+  case Dialect::Oracle:
+    options.oracleMajor = parsed->major;
+    options.oracleReleaseUpdate = parsed->minor;
+    break;
+  case Dialect::SQLServer: options.sqlServerMajor = parsed->major; break;
+  case Dialect::TiDB:
+    if (parsed->revision) throw std::runtime_error("invalid TiDB version");
+    options.tiDbVersion = parsed;
+    break;
+  case Dialect::SQLite:
+    if (parsed->major > 999 || parsed->minor.value_or(0) > 999 ||
+        parsed->patch.value_or(0) > 999 || parsed->revision)
+      throw std::runtime_error("invalid SQLite version");
+    options.sqliteVersionNumber = parsed->major * 1000000 +
+        parsed->minor.value_or(0) * 1000 + parsed->patch.value_or(0);
+    break;
+  default:
+    throw std::runtime_error("server version is not modeled for this fixture dialect");
+  }
+  return options;
+}
+void checkFixture(sql::DialectProfile profile, SqlBlock block, const Expectation &expected,
+                  const std::string &outcome, const SqlBlock *catalogFixture, const std::string &version) {
+  const auto dialect = profile.dialect;
+  const auto options = fixtureLanguage(profile, version);
   sql::MemoryCatalog emptyCatalog;
   sql::ScriptContext context(dialect, &emptyCatalog);
   const sql::CatalogSnapshot *catalog = nullptr;
@@ -188,7 +241,7 @@ void checkFixture(sql::DialectProfile profile, SqlBlock block, const Expectation
           std::equal(significant.front().value.begin(), significant.front().value.end(),
                      delimiter.begin(), delimiter.end(),
                      [](unsigned char input, char expected) { return std::toupper(input) == expected; });
-      if (clientRoutine || sql::isRoutineStart(dialect,significant)) {
+      if (clientRoutine || sql::isRoutineStart(profile,significant)) {
         const auto routine=sql::compileRoutine(dialect,std::string(statement->source.text()),options,catalog);
         requireMatch(expected,statement->source,routine.ok(),false,routine.diagnostics,outcome,block.firstLine);
         return;
@@ -230,7 +283,7 @@ void runSuite(const fs::path &path, Counts &counts) {
     if (!(fields >> directive) || directive.front() == '#') continue;
     const auto headerLine = line;
     std::optional<Expectation> expected;
-    std::string catalog;
+    std::string catalog, version;
     SqlBlock block;
     bool readingBody = false;
     try {
@@ -239,12 +292,15 @@ void runSuite(const fs::path &path, Counts &counts) {
       if (directive == "case") {
         if (!(fields >> outcome)) throw std::runtime_error("missing expected outcome");
         expected = readExpectation(outcome, fields);
-        fields >> end;
-        if (end.compare(0, 8, "catalog=") == 0) {
-          catalog = end.substr(8);
-          if (catalog.empty()) throw std::runtime_error("empty catalog name");
+        while (fields >> end) {
+          std::string *option = nullptr;
+          if (end.compare(0, 8, "catalog=") == 0) option = &catalog;
+          else if (end.compare(0, 8, "version=") == 0) option = &version;
+          else break;
+          if (!option->empty() || end.size() == 8)
+            throw std::runtime_error("duplicate or empty fixture option: " + end);
+          *option = end.substr(8);
           end.clear();
-          fields >> end;
         }
       } else {
         fields >> end;
@@ -291,7 +347,7 @@ void runSuite(const fs::path &path, Counts &counts) {
       const auto fixture = catalogs.find(catalog);
       if (!catalog.empty() && fixture == catalogs.end()) throw std::runtime_error("unknown catalog: " + catalog);
       checkFixture(*dialect, std::move(block), *expected, outcome,
-                   fixture != catalogs.end() ? &fixture->second : nullptr);
+                   fixture != catalogs.end() ? &fixture->second : nullptr, version);
       ++counts.passed;
       std::cout << "PASS " << label << ':' << headerLine << " [" << name << "]\n";
     } catch (const std::exception &error) {

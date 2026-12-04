@@ -204,6 +204,28 @@ std::optional<std::pair<int, int>> boundedPostgresNumeric(const compiler::SqlTyp
     return std::pair{*type.precision, *type.scale};
   return {};
 }
+bool identicalPostgresUnionTypes(const compiler::SqlType &left, const compiler::SqlType &right) {
+  using compiler::TypeFamily;
+  if (left.arrayDimensions || left.sqliteAffinity || !left.opaqueName.empty() ||
+      !left.opaqueArguments.empty() || !left.opaqueModifiers.empty()) return false;
+  const auto supported = [&] {
+    switch (left.family) {
+    case TypeFamily::Integer: return signedIntegerBits(left).has_value();
+    case TypeFamily::Decimal: return boundedPostgresNumeric(left).has_value();
+    case TypeFamily::Boolean: case TypeFamily::Date: case TypeFamily::Timestamp:
+      return left.flavor.empty();
+    case TypeFamily::String: return left.flavor == "TEXT";
+    case TypeFamily::Character: return left.flavor.empty();
+    case TypeFamily::VarCharacter: return left.flavor.empty() || left.flavor == "TEXT";
+    default: return false;
+    }
+  };
+  if (!supported()) return false;
+  if (left.nullability == right.nullability) return left == right;
+  auto normalized = left;
+  normalized.nullability = right.nullability;
+  return normalized == right;
+}
 namespace {
 constexpr std::string_view arrayWhitespace=" \t\n\r\f\v";
 void skipArrayWhitespace(std::string_view &text) {
@@ -484,8 +506,14 @@ std::optional<ExtremumLookup> matchExtremumLookup(const LogicalPlan &plan, const
 bool isUnionAll(const RelNode &rel) {
   return rel.kind == RelKind::SetOperation && rel.setKind == compiler::SetKind::Union && !rel.distinct;
 }
+bool postgresOperatorsUnshadowed(const LogicalPlan &plan, compiler::QueryId query) {
+  return nativePostgres(plan.program.sourceProfile()) &&
+      compiler::postgresCatalogOperatorsFirst(modelQuery(plan, query).context);
+}
+
 static std::optional<JoinKeyPair> integerEqualityOperands(
     const LogicalPlan &plan, ExpressionRef ref, IntegerEquality comparison = IntegerEquality::SameType) {
+  if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL && !postgresOperatorsUnshadowed(plan, ref.query)) return {};
   const auto &condition = modelExpression(plan, ref);
   if (condition.kind != compiler::ExprKind::Binary || condition.value != "=" ||
       condition.operands.size() != 2)
@@ -510,7 +538,7 @@ integerEqualityColumns(const LogicalPlan &plan, ExpressionRef ref, IntegerEquali
 }
 std::optional<std::pair<ColumnRef,ColumnRef>>
 integerNullSafeEqualityColumns(const LogicalPlan &plan,ExpressionRef ref) {
-  if (plan.program.sourceDialect!=compiler::Dialect::PostgreSQL) return {};
+  if (plan.program.sourceDialect != compiler::Dialect::PostgreSQL || !postgresOperatorsUnshadowed(plan, ref.query)) return {};
   const auto &condition=modelExpression(plan,ref);
   if (condition.kind!=compiler::ExprKind::Binary || condition.value!="IS NOT DISTINCT FROM" ||
       condition.operands.size()!=2) return {};
@@ -541,13 +569,22 @@ std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &p
       (condition.value != "=" && condition.value != "<>" && condition.value != "!=" &&
        condition.value != "<" && condition.value != ">" && condition.value != "<=" && condition.value != ">="))
     return {};
+  if (plan.program.sourceDialect == Dialect::PostgreSQL && !postgresOperatorsUnshadowed(plan, ref.query)) return {};
   const ExpressionRef left{ref.query, condition.operands[0]}, right{ref.query, condition.operands[1]};
   auto a = boundScalarColumn(plan, left), b = boundScalarColumn(plan, right);
-  if (a && b && sameIntegerType(plan, left, right))
-    return std::vector<ColumnRef>{std::move(*a), std::move(*b)};
+  const bool postgres = nativePostgres(plan.program.sourceProfile());
+  if (a && b) {
+    if (sameIntegerType(plan, left, right) || (postgres &&
+        signedIntegerBits(plan.program.types.get(modelExpression(plan, left).sqlType)) &&
+        signedIntegerBits(plan.program.types.get(modelExpression(plan, right).sqlType))))
+      return std::vector<ColumnRef>{std::move(*a), std::move(*b)};
+    return {};
+  }
   if (bool(a) == bool(b)) return {};
   const auto &value = modelExpression(plan, a ? right : left);
   const auto &type = plan.program.types.get(modelExpression(plan, a ? left : right).sqlType);
+  if (postgres && signedIntegerBits(type) && exactIntegerLiteral(plan, a ? right : left))
+    return std::vector<ColumnRef>{a ? std::move(*a) : std::move(*b)};
   // The literal fits a signed 32-bit value. Comparing it to a native integer
   // of at least that width does not need a narrowing or textual conversion.
   if (type.family != TypeFamily::Integer || !type.bits || *type.bits < 32 ||
@@ -572,9 +609,6 @@ boundJoinKeys(const LogicalPlan &plan,const RelNode &join,const JoinKeyPair &key
   if (join.inputs.size()!=2 || join.predicates.size()!=1) return {};
   const auto &outer=plan.nodes.at(join.inputs[0]);
   const auto &inner = plan.nodes.at(join.inputs[1]);
-  if (!sameIntegerType(plan,keys.left,keys.right) ||
-      !signedIntegerBits(plan.program.types.get(modelExpression(plan,keys.left).sqlType)))
-    return {};
   const auto &left=modelExpression(plan,keys.left), &right=modelExpression(plan,keys.right);
   if (!left.binding || !right.binding ||
       (left.binding->scope==right.binding->scope && left.binding->table==right.binding->table))
@@ -591,11 +625,32 @@ boundJoinKeys(const LogicalPlan &plan,const RelNode &join,const JoinKeyPair &key
 }
 std::optional<std::pair<ColumnRef,ColumnRef>>
 membershipColumns(const LogicalPlan &plan,const RelNode &join) {
-  return join.membershipKeys?boundJoinKeys(plan,join,*join.membershipKeys):std::nullopt;
+  if (!join.membershipKeys || join.predicates.size() != 1) return {};
+  const auto &keys = *join.membershipKeys;
+  const auto &left = plan.program.types.get(modelExpression(plan, keys.left).sqlType);
+  const auto &right = plan.program.types.get(modelExpression(plan, keys.right).sqlType);
+  if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL) {
+    if (!postgresOperatorsUnshadowed(plan, join.predicates.front().query)) return {};
+    const bool integer = signedIntegerBits(left) && signedIntegerBits(right);
+    const bool boolean = postgresGroupingType(left) == "boolean" && postgresGroupingType(right) == "boolean";
+    if (!integer && !boolean) return {};
+  } else if (!signedIntegerBits(left) || !sameIntegerType(plan, keys.left, keys.right)) return {};
+  return boundJoinKeys(plan, join, keys);
+}
+bool nullAwareAntiJoin(const LogicalPlan &plan, const RelNode &join) {
+  using compiler::ExprKind;
+  if (join.kind != RelKind::AntiJoin || join.predicates.size() != 1) return false;
+  const auto &test = modelExpression(plan, join.predicates.front());
+  return (test.kind == ExprKind::In && test.value == "NOT IN") ||
+         (test.kind == ExprKind::Quantified && (test.value == "<> ALL" || test.value == "!= ALL"));
 }
 std::optional<std::pair<ColumnRef,ColumnRef>>
 correlationColumns(const LogicalPlan &plan,const RelNode &join) {
-  return join.correlationKeys?boundJoinKeys(plan,join,*join.correlationKeys):std::nullopt;
+  if (!join.correlationKeys) return {};
+  const auto &keys = *join.correlationKeys;
+  if (!sameIntegerType(plan, keys.left, keys.right) ||
+      !signedIntegerBits(plan.program.types.get(modelExpression(plan, keys.left).sqlType))) return {};
+  return boundJoinKeys(plan, join, keys);
 }
 std::vector<ColumnRef> referencedColumns(PlannerContext &c, ExpressionRef ref) {
   std::vector<ColumnRef> out;
@@ -674,6 +729,10 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         context.fail(q.origin,"local planning requires read-only, bound CTEs");
     if (q.selectInto)
       context.fail(q.origin, "procedural SELECT INTO changes local state and requires a routine plan");
+    if (q.sqlServerAssignsFromSelect())
+      context.fail(q.origin, "SQL Server SELECT assignments change local variables and require a native batch");
+    if (q.mysqlFileOutput)
+      context.fail(q.mysqlFileOutput->origin, "MySQL file output has external effects and requires the native server");
     if (q.limitUnit == compiler::RowLimitUnit::Percent)
       context.fail(q.origin, "Oracle percentage pagination requires the native query planner");
     if (q.limitWithTies && (q.kind != compiler::StatementKind::Select ||
@@ -682,6 +741,11 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       context.fail(q.origin, "invalid WITH TIES limit in optimizer input");
     if (q.scope.parentTables)
       context.charge(q.scope.parentTables->size() * sizeof(std::size_t));
+    const auto nativeAssignment = [](const auto &assignment) {
+      return assignment.sqlServerVariable || assignment.sqlServerOperation != compiler::SqlServerScalarOperator::Assign;
+    };
+    if (std::any_of(q.assignments.begin(), q.assignments.end(), nativeAssignment))
+      context.fail(q.origin, "SQL Server variable or compound updates require the native query planner");
     if (q.groupingSets.size()>256) context.fail(q.origin,"optimizer grouping set limit exceeded");
     std::size_t groupingReferences=0;
     for (const auto &set:q.groupingSets) {
@@ -713,6 +777,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         context.charge(sizeof(branch)+branch.values.size()*sizeof(ExprId));
         for (const auto &name:branch.columns) context.charge(sizeof(name)+name.size());
         for (const auto &assignment:branch.assignments) {
+          if (nativeAssignment(assignment))
+            context.fail(branch.origin, "SQL Server variable or compound updates require the native query planner");
           if (!valid(assignment.value) || assignment.targets.empty() || assignment.targets.size()>4096 ||
               !std::all_of(assignment.targets.begin(),assignment.targets.end(),valid))
             context.fail(branch.origin,"invalid MERGE assignment in optimizer input");
@@ -727,6 +793,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
                    "Db2 write or session isolation requires the database optimizer");
     if (!q.rowLocks.empty())
       context.fail(q.rowLocks.front().origin, "locking reads must use the database optimizer");
+    if (q.hasCompositeExpansion)
+      context.fail(q.origin, "composite expansion uses the database's field and evaluation order");
     if (!q.distinctOn.empty())
       context.fail(q.origin, "DISTINCT ON requires row selection with native PostgreSQL tie-breaking");
     if (q.sqlServerOutput)
@@ -744,7 +812,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
           return branch.identityOverride != compiler::IdentityOverride::None;
         }))
       context.fail(q.origin, "identity overrides must use the database optimizer");
-    if (q.prewhere || q.qualify || q.systemTime || q.limitBy || q.groupByAll ||
+    if (q.prewhere || q.qualify || q.systemTime || q.context.cockroachHistoricalRead || q.limitBy || q.groupByAll ||
         q.clickHouseInterpolation ||
         std::any_of(q.orderBy.begin(), q.orderBy.end(), [](const auto &item) {
           return bool(item.clickHouseFill);
@@ -759,12 +827,18 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         q.rows.size() > options.maxNodes)
       context.fail(q.origin,
                    "statement shape exceeds local optimizer limits");
-    if (q.context.locals.size() > 4096 || q.context.routines.size() > 4096 ||
+    if (q.context.localSymbols().size() > 4096 || q.context.routines.size() > 4096 ||
         q.namedWindows.size() > 1024)
       context.fail(q.origin, "optimizer scope payload exceeds limits");
     if (q.targetReference && !q.targetReference->sqlServerHints.empty())
       context.fail(q.targetReference->sqlServerHints.front().origin, "SQL Server target hints must use the database optimizer");
     for (const auto &table : q.tables) {
+      if (table.definition && table.definition->postgresForeignServer)
+        context.fail(table.sourceNameOrigin, "foreign table scans require the database optimizer and wrapper capabilities");
+      if (table.oracleDatabaseLink)
+        context.fail(table.oracleDatabaseLink->origin, "remote relations must use the database optimizer");
+      if (table.oracleSynonym != compiler::OracleSynonymResolution::None)
+        context.fail(table.sourceNameOrigin, "Oracle synonym access paths must use the database optimizer");
       if (!table.indexHints.empty())
         context.fail(table.indexHints.front().origin, "table index hints must use the database optimizer");
       if (!table.sqlServerHints.empty())
@@ -850,7 +924,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       references += row.size();
       context.charge(sizeof(row) + row.size() * sizeof(compiler::ExprId));
     }
-    for (const auto &local : q.context.locals) {
+    for (const auto &local : q.context.localSymbols()) {
       std::size_t bytes = sizeof(local);
       for (const auto &part : local.name)
         bytes += sizeof(part) + part.size();
@@ -876,6 +950,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       for (const auto &projection:output.projections) context.charge(projection.alias.size());
     }
     for (const auto &e : q.expressions) {
+      if (e.kind == compiler::ExprKind::SequenceValue || e.kind == compiler::ExprKind::OracleSequenceValue)
+        context.fail(e.origin, "sequence values depend on native evaluation order and session state");
       if (e.oracleListAgg) context.fail(e.origin, "Oracle LISTAGG must use the database optimizer");
       if (e.mysqlGroupConcat) context.fail(e.origin, "GROUP_CONCAT must use the database optimizer");
       if (e.kind == compiler::ExprKind::Db2SpecialRegister)

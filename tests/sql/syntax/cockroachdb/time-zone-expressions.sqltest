@@ -1,0 +1,17 @@
+case string-and-native-time-inputs valid <<SQL
+SELECT CAST('2026-12-04 08:00:00' AS varchar) AT TIME ZONE 'UTC',
+       TIME '08:00:00' AT TIME ZONE 'UTC',
+       TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE 'Asia/Shanghai';
+SQL
+
+case no-date-timezone-overload semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2026-12-04' AT TIME ZONE 'UTC';
+SQL
+
+case no-interval-offset-overload semantic-error InvalidQueryShape <<SQL
+SELECT CURRENT_TIMESTAMP AT TIME ZONE INTERVAL '1 hour';
+SQL
+
+case no-cockroach-at-local unsupported <<SQL
+SELECT CURRENT_TIMESTAMP AT LOCAL;
+SQL

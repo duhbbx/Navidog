@@ -1,5 +1,97 @@
 #include "frontends.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
+#include "../mysql_variables.hpp"
 namespace navidog::sql::compiler {
+namespace {
+MySqlSetScope mySqlSetScope(std::string_view value) {
+  const auto word = asciiUpper(std::string(value));
+  if (word == "SESSION" || word == "LOCAL") return MySqlSetScope::Session;
+  if (word == "GLOBAL") return MySqlSetScope::Global;
+  if (word == "PERSIST") return MySqlSetScope::Persist;
+  if (word == "PERSIST_ONLY") return MySqlSetScope::PersistOnly;
+  return MySqlSetScope::Implicit;
+}
+}
+
+bool Parser::mysqlSetVariablesAhead() const {
+  if (!at("SET") || cursor_ + 1 >= tokens_.size()) return false;
+  const auto &first = tokens_[cursor_ + 1];
+  if (first.kind == TokenKind::Variable) return true;
+  const auto assignmentAt = [&](std::size_t offset) { return at("=", offset) || at(":=", offset); };
+  if (assignmentAt(2) || (at(".", 2) && assignmentAt(4))) return true;
+  return first.kind == TokenKind::Word && mySqlSetScope(first.value) != MySqlSetScope::Implicit &&
+      cursor_ + 2 < tokens_.size() &&
+      (tokens_[cursor_ + 2].kind == TokenKind::Identifier || tokens_[cursor_ + 2].kind == TokenKind::Word ||
+       tokens_[cursor_ + 2].kind == TokenKind::Variable);
+}
+
+Statement Parser::mysqlSetVariables() {
+  Statement statement;
+  statement.kind = StatementKind::MySqlSetVariables;
+  auto targets = std::make_shared<std::vector<MySqlSetTarget>>();
+  expect("SET");
+  do {
+    if (targets->size() >= context_.options.limits.columnsPerQuery)
+      fail("variable assignment count exceeds budget", DiagnosticCode::ResourceLimit);
+    MySqlSetTarget target;
+    target.origin.begin = current().range.begin;
+    if (current().kind == TokenKind::Word) target.scope = mySqlSetScope(current().value);
+    if (target.scope != MySqlSetScope::Implicit) {
+      if ((target.scope == MySqlSetScope::Persist || target.scope == MySqlSetScope::PersistOnly) &&
+          (context_.dialect != Dialect::MySQL || !context_.options.mySqlAtLeast(8, 0, 11)))
+        fail("PERSIST and PERSIST_ONLY require MySQL 8.0 or later", DiagnosticCode::UnsupportedVersion);
+      take();
+    }
+    if (current().kind == TokenKind::Variable) {
+      if (target.scope != MySqlSetScope::Implicit)
+        fail("a scope prefix requires an unqualified system variable name");
+      const auto token = take();
+      if (isCanonicalMySqlUserVariable(token.value)) {
+        target.kind = MySqlSetTargetKind::UserVariable;
+        target.name.push_back(token.value);
+      } else {
+        target.kind = MySqlSetTargetKind::DoubleAtSystemVariable;
+        auto spelling = std::string_view(token.value).substr(2);
+        const auto delimiter = spelling.find('.');
+        if (delimiter != std::string_view::npos) {
+          const auto prefix = spelling.substr(0, delimiter);
+          const auto scope = mySqlSetScope(prefix);
+          if (scope == MySqlSetScope::Session || scope == MySqlSetScope::Global)
+            target.scope = scope;
+          else
+            target.name.emplace_back(prefix);
+          spelling.remove_prefix(delimiter + 1);
+        }
+        target.name.emplace_back(spelling);
+      }
+    } else {
+      target.name.emplace_back(context_.ast.identifier(namePart().identifier));
+      if (eat(".")) target.name.emplace_back(context_.ast.identifier(namePart().identifier));
+    }
+    target.origin.end = previous().range.end;
+    if (!eat(":=")) expect("=");
+    ExprId value = 0;
+    const bool user = target.kind == MySqlSetTargetKind::UserVariable;
+    if (eat("DEFAULT")) {
+      if (user) fail("MySQL user variables require an expression instead of DEFAULT");
+    } else {
+      const bool valueEndsHere = cursor_ + 1 < tokens_.size() &&
+          (tokens_[cursor_ + 1].kind == TokenKind::End || at(";", 1) || at(",", 1));
+      if (!user && valueEndsHere && (at("ON") || at("OFF") || at("BINARY") || at("ALL"))) {
+        const auto token = take();
+        value = node({ExprKind::String, token.range, token.value, {}, {}});
+      } else {
+        value = expression();
+        requireScalar(value);
+      }
+    }
+    targets->push_back(std::move(target));
+    statement.arguments.push_back(value);
+  } while (eat(","));
+  statement.mysqlSetTargets = std::move(targets);
+  return statement;
+}
+
 std::string_view mySqlFullTextModeName(MySqlFullTextMode mode) {
   switch (mode) {
   case MySqlFullTextMode::Default: return {};
@@ -225,28 +317,52 @@ RowLockSyntax MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
   return lock;
 }
 void MySQLParser::lockingRead(SelectStatement &s) {
-  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None)
-    return;
-  while (at("FOR") || at("LOCK")) {
-    if (s.setOperation)
+  using Wait = RowLockWaitGrammar;
+  const auto grammar = rowLockGrammar(context_.dialect, context_.options);
+  if (grammar.update == Wait::Unavailable || (!at("FOR") && !at("LOCK"))) return;
+  const bool nativeMySql = context_.dialect == Dialect::MySQL;
+  const bool oldMySql = nativeMySql && grammar.share == Wait::Unavailable;
+  const auto requireEnhancedLock = [&] {
+    fail("FOR SHARE, OF, NOWAIT and SKIP LOCKED require MySQL 8.0.1 or later",
+         DiagnosticCode::UnsupportedVersion);
+  };
+  do {
+    if (nativeMySql && s.setOperation)
       fail("MySQL requires parentheses around a SELECT with row locks in a set operation");
-    if (s.valuesQuery)
+    if (nativeMySql && s.valuesQuery)
       fail("MySQL row locking requires SELECT");
-    auto clause = rowLockPrefix(true, true);
-    if (!clause.legacyShare) {
-      if (eat("NOWAIT")) clause.wait = RowLockWait::NoWait;
-      else if (eat("SKIP")) {
+    if (oldMySql && at("FOR") && at("SHARE", 1)) requireEnhancedLock();
+    if (oldMySql && at("FOR") && at("UPDATE", 1) && at("OF", 2)) requireEnhancedLock();
+    auto lock = rowLockPrefix(grammar.share != Wait::Unavailable,
+                              grammar.targets == RowLockTargets::Relations);
+    const auto wait = lock.legacyShare ? grammar.legacyShare :
+                      lock.strength == RowLockStrength::Share ? grammar.share : grammar.update;
+    if (oldMySql && !lock.legacyShare && (at("NOWAIT") || at("SKIP"))) requireEnhancedLock();
+    if (wait >= Wait::Immediate) {
+      if (eat("NOWAIT") || (grammar.noWaitAlias && eat("NO_WAIT"))) {
+        lock.wait = RowLockWait::NoWait;
+      } else if (eat("SKIP")) {
         expect("LOCKED");
-        clause.wait = RowLockWait::SkipLocked;
+        lock.wait = RowLockWait::SkipLocked;
+      } else if (wait >= Wait::Integer && eat("WAIT")) {
+        if (wait == Wait::Integer) {
+          lock.waitSeconds = std::to_string(ddlUnsignedInteger());
+        } else {
+          if (wait == Wait::NumericWithPlus) eat("+");
+          if (current().kind != TokenKind::Number)
+            fail("WAIT requires an unsigned numeric literal");
+          lock.waitSeconds = take().value;
+        }
       }
-      if (at("NOWAIT") || at("SKIP"))
-        fail("use only one wait option for a MySQL locking clause");
     }
-    clause.origin.end = previous().range.end;
-    if (!s.rowLocks.empty() && (clause.targets.empty() || s.rowLocks.front().targets.empty()))
+    if ((!grammar.multiple && (at("FOR") || at("LOCK"))) ||
+        at("WAIT") || at("NOWAIT") || at("SKIP") || (grammar.noWaitAlias && at("NO_WAIT")))
+      fail("unsupported wait option or additional locking clause");
+    lock.origin.end = previous().range.end;
+    if (!s.rowLocks.empty() && (lock.targets.empty() || s.rowLocks.front().targets.empty()))
       fail("a MySQL lock without OF cannot be combined with another locking clause");
-    s.rowLocks.push_back(std::move(clause));
-  }
+    s.rowLocks.push_back(std::move(lock));
+  } while (at("FOR") || at("LOCK"));
 }
 Statement MySQLParser::triggerStatement() {
   Statement result;

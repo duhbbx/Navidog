@@ -267,6 +267,12 @@ class Interpreter {
     }
     if (e.localSymbol || e.window)
       fail(e.origin, "expression has a procedure, subquery or unsupported window dependency");
+    const bool usesOperator = (e.kind == ExprKind::Binary && e.value != "AND" && e.value != "OR") ||
+        (e.kind == ExprKind::Unary && e.value != "NOT") ||
+        e.kind == ExprKind::Between || e.kind == ExprKind::In || e.kind == ExprKind::Quantified ||
+        (e.kind == ExprKind::Case && e.value == "simple");
+    if (usesOperator && !sqlite && !postgresOperatorsUnshadowed(plan, ref.query))
+      fail(e.origin, "PostgreSQL search_path may resolve this operator to a user definition");
     if (e.query) {
       const auto dependency = subqueries.find({ref.query, e.query});
       if (dependency == subqueries.end())
@@ -1767,9 +1773,17 @@ class Interpreter {
   Rows membership(const RelNode &join,std::size_t depth) {
     const auto fields=membershipColumns(plan,join);
     if (sqlite || !fields)
-      fail(join.origin,"local membership requires verified PostgreSQL integer keys");
+      fail(join.origin,"local membership requires verified PostgreSQL signed integer or Boolean keys");
     const auto &keys=*join.membershipKeys;
     const auto &right=modelExpression(plan,keys.right);
+    const auto width=signedIntegerBits(plan.program.types.get(right.sqlType));
+    const auto keyOf = [&](const LocalValue &value) -> std::optional<std::int64_t> {
+      if (std::holds_alternative<std::monostate>(value)) return {};
+      if (width) {
+        if (const auto *key = std::get_if<std::int64_t>(&value)) return *key;
+      } else if (const auto *key = std::get_if<bool>(&value)) return *key ? 1 : 0;
+      fail(join.origin, "local membership row has an incompatible key type");
+    };
     const auto slot=[&](RelId source,const ColumnRef &field) {
       const auto &columns=plan.nodes.at(source).outputs;
       const auto found=std::find_if(columns.begin(),columns.end(),[&](const auto &column) {
@@ -1780,23 +1794,19 @@ class Interpreter {
     const auto leftOrdinal=slot(join.inputs.front(),fields->first);
     const auto rightOrdinal=slot(join.inputs.back(),fields->second);
     const bool anti=join.kind==RelKind::AntiJoin;
-    const auto &predicate=modelExpression(plan,join.predicates.front());
-    // A planned NOT IN can encounter NULLs if the source metadata changed.
-    const bool nullAware=anti && (predicate.kind==ExprKind::In ||
-                                  predicate.kind==ExprKind::Quantified);
+    const bool nullAware = nullAwareAntiJoin(plan, join);
     auto outer=execute(join.inputs[0],depth+1);
     if (outer.empty()) return outer;
     const RelationKeySet *lookup=nullptr;
     RelationKeySet keysAtSource;
-    if (relations && !nullAware && plan.nodes.at(join.inputs.back()).kind==RelKind::Scan &&
+    if (relations && width && !nullAware && plan.nodes.at(join.inputs.back()).kind==RelKind::Scan &&
         outer.size()<=RelationKeySet::maxKeys) {
       charge(join.origin,sizeof(RelationKeySet::Column)+outer.size()*sizeof(RelationKeySet::Key));
-      const auto width=signedIntegerBits(plan.program.types.get(right.sqlType));
       keysAtSource.columns.push_back({right.binding->column,*width});
       keysAtSource.keys.reserve(outer.size());
       for (const auto &row:outer) {
         step(join.origin);
-        if (const auto *value=std::get_if<std::int64_t>(&row.at(leftOrdinal)))
+        if (const auto value=keyOf(row.at(leftOrdinal)); value && fitsSignedInteger(*value, *width))
           keysAtSource.keys.push_back({*value,0,0,0});
       }
       std::sort(keysAtSource.keys.begin(),keysAtSource.keys.end());
@@ -1805,17 +1815,18 @@ class Interpreter {
     }
     auto inner=execute(join.inputs[1],depth+1,{},nullptr,nullptr,lookup);
     std::unordered_set<std::int64_t> matches;
-    charge(join.origin,inner.size()*(sizeof(std::int64_t)+4*sizeof(void *)));
-    matches.reserve(inner.size());
+    const auto keyCapacity = width ? inner.size() : std::min<std::size_t>(2, inner.size());
+    charge(join.origin,keyCapacity*(sizeof(std::int64_t)+4*sizeof(void *)));
+    matches.reserve(keyCapacity);
     bool hasNull=false;
     for (const auto &row:inner) {
       step(join.origin);
-      if (const auto *key=std::get_if<std::int64_t>(&row.at(rightOrdinal))) matches.insert(*key);
+      if (const auto key=keyOf(row.at(rightOrdinal))) matches.insert(*key);
       else hasNull=true;
     }
     const auto removed=std::remove_if(outer.begin(),outer.end(),[&](const auto &row) {
       step(join.origin);
-      const auto *key=std::get_if<std::int64_t>(&row.at(leftOrdinal));
+      const auto key=keyOf(row.at(leftOrdinal));
       const bool exists=key && matches.find(*key)!=matches.end();
       if (nullAware && !inner.empty() && (!key || hasNull)) return true;
       return exists==anti;
@@ -3808,7 +3819,7 @@ public:
 
 std::optional<int> evaluateConstantTruth(PlannerContext &context, ExpressionRef ref) {
   const auto &plan = context.result.logical;
-  if (plan.program.sourceDialect != Dialect::PostgreSQL && plan.program.sourceDialect != Dialect::SQLite)
+  if (!supportsLocalEvaluation(plan.program.sourceProfile()))
     return std::nullopt;
   InterpreterLimits limits;
   limits.maxSteps = 512;
@@ -3824,6 +3835,7 @@ std::optional<int> evaluateConstantTruth(PlannerContext &context, ExpressionRef 
 
 std::optional<std::vector<std::size_t>> evaluateLiteralFilter(
     PlannerContext &context, const RelNode &filter, const RelNode &input, const RelNode &values) {
+  if (!supportsLocalEvaluation(context.result.logical.program.sourceProfile())) return std::nullopt;
   InterpreterLimits limits;
   limits.maxRows = 256;
   limits.maxSteps = 16384;
@@ -3933,9 +3945,9 @@ std::vector<LocalParameter> collectLocalParameters(PlannerContext &context) {
 Interpretation runInterpretation(const ModelProgram &model, InterpreterLimits limits,
                                  RelationProvider *relations,const LocalExchangeSpec *exchange=nullptr) {
   return guardedLocal([&] {
-    if (model.sourceDialect!=Dialect::PostgreSQL && model.sourceDialect!=Dialect::SQLite)
+    if (!supportsLocalEvaluation(model.sourceProfile()))
       throw RuntimeFailure{{DiagnosticCode::UnsupportedSyntax, {},
-                            "local interpreter currently supports PostgreSQL and SQLite semantics"}};
+                            "local interpretation requires native PostgreSQL or SQLite semantics"}};
     normalizeLimits(limits);
     const auto deadline=Clock::now()+std::chrono::milliseconds(limits.maxTimeMs);
     const auto options=localPlannerOptions(limits);
@@ -3986,8 +3998,8 @@ Interpretation runPrepared(const PreparedLocalQuery &query, const LocalRow &bind
 
 LocalPreparation prepareLocalQuery(const ModelProgram &model, InterpreterLimits limits) {
   return guardedLocal([&] {
-    if (model.sourceDialect!=Dialect::PostgreSQL)
-      throw RuntimeFailure{{DiagnosticCode::UnsupportedSyntax,{},"local prepare currently requires PostgreSQL"}};
+    if (!nativePostgres(model.sourceProfile()))
+      throw RuntimeFailure{{DiagnosticCode::UnsupportedSyntax,{},"local prepare requires native PostgreSQL semantics"}};
     normalizeLimits(limits);
     const auto deadline=Clock::now()+std::chrono::milliseconds(limits.maxTimeMs);
     const auto options=localPlannerOptions(limits);

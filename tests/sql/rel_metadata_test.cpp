@@ -357,6 +357,12 @@ int main(){try{
           {"owned_key WHERE id BETWEEN -7 AND -3 OR id BETWEEN -5 AND 3",11},
           {"owned_key WHERE id IN (1,5,ABS(n))",{}},
           {"owned_composite_key WHERE id BETWEEN 2 AND 4 AND n BETWEEN -5 AND 2",24},
+          {"owned_key WHERE id BETWEEN SYMMETRIC 9 AND 8",2},
+          {"owned_key WHERE id NOT BETWEEN 8 AND 9 AND id BETWEEN 7 AND 10",2},
+          {"owned_key WHERE id NOT BETWEEN 9 AND 8 AND id BETWEEN 7 AND 10",4},
+          {"owned_key WHERE id NOT BETWEEN NULL AND 9 AND id BETWEEN 9 AND 10",1},
+          {"owned_key WHERE id NOT BETWEEN 8 AND NULL AND id BETWEEN 7 AND 8",1},
+          {"owned_key WHERE id <> 8 AND id BETWEEN 7 AND 9",2},
           {"owned_composite_key WHERE id BETWEEN 2 AND 4",{}},
           {"owned_repeat WHERE id BETWEEN 1 AND 2",{}}}) {
       const auto bound=c::compile(c::Dialect::PostgreSQL,"SELECT n FROM "+clause,{},&typed);
@@ -370,6 +376,14 @@ int main(){try{
     }
     for (const auto *predicate:{"id=7 AND (id=8 OR (id=9 AND id=10))",
                                 "id>7 AND id<8","id< -2147483648","id BETWEEN 9 AND 8",
+                                "id BETWEEN SYMMETRIC 9 AND 8 AND id=7",
+                                "id NOT BETWEEN SYMMETRIC 9 AND 8 AND id=9",
+                                "id NOT BETWEEN 8 AND 9 AND id=8",
+                                "id BETWEEN NULL AND 9",
+                                "id NOT BETWEEN SYMMETRIC NULL AND 9",
+                                "id NOT BETWEEN NULL AND 9 AND id<=9",
+                                "id NOT BETWEEN 8 AND NULL AND id>=8",
+                                "id=8 AND id<>8","id=8 AND 8!=id",
                                 "id IN (1,5) AND id BETWEEN 2 AND 4","id NOT IN (1,NULL)",
                                 "id = ANY(ARRAY[]::int[])","id = ANY(NULL::int[])",
                                 "id <> ALL(ARRAY[1,NULL])","id = ANY(ARRAY[1,5]) AND id BETWEEN 2 AND 4",
@@ -708,7 +722,13 @@ int main(){try{
              {"RIGHT", "a.n IS NOT NULL", JoinKind::Inner},
              {"FULL", "a.n IS NOT NULL", JoinKind::Left},
              {"FULL", "b.n IS NOT NULL", JoinKind::Right},
-             {"FULL", "a.n IS NOT NULL AND b.n IS NOT NULL", JoinKind::Inner}}) {
+             {"FULL", "a.n IS NOT NULL AND b.n IS NOT NULL", JoinKind::Inner},
+             {"LEFT", "b.n > 2 OR b.n < -2", JoinKind::Inner},
+             {"RIGHT", "NOT (a.n = 4)", JoinKind::Inner},
+             {"FULL", "(a.n >= 0) IS TRUE", JoinKind::Left},
+             {"FULL", "b.n IS DISTINCT FROM NULL", JoinKind::Right},
+             {"FULL", "a.n IS NOT DISTINCT FROM 7 AND (b.n <= 7) IS FALSE", JoinKind::Inner},
+             {"FULL", "a.n < b.n", JoinKind::Inner}}) {
       auto result = plan(query(join, predicate), {});
       const auto event = std::find_if(result.rules.begin(), result.rules.end(),
           [](const auto &r) { return r.rule == "HepSimplifyOuterJoin"; });
@@ -726,6 +746,11 @@ int main(){try{
              query("LEFT", "a.n IS NOT NULL"),
              query("LEFT", "b.n IS NULL"),
              query("LEFT", "b.n IS NOT NULL OR a.n IS NOT NULL"),
+             query("LEFT", "(b.n > 2) IS NOT FALSE"),
+             query("LEFT", "(b.n = 2) IS UNKNOWN"),
+             query("LEFT", "b.n IS DISTINCT FROM 7"),
+             query("LEFT", "b.n IS NOT DISTINCT FROM a.n"),
+             query("LEFT", "b.n = NULL"),
              query("LEFT", "b.n IS NOT NULL AND random()>0"),
              query("LEFT", "b.n IS NOT NULL", "ON a.id+1=b.id"),
              query("LEFT", "b.n IS NOT NULL", "USING (id)")}) {
@@ -832,6 +857,27 @@ int main(){try{
     check(!fired(plan(setFilter("UNION ALL"), disabledRule), "HepFilterSetOpTranspose") &&
           !fired(o::optimize(parse(setFilter("UNION ALL"))), "HepFilterSetOpTranspose"),
           "set distribution ignored configuration or unverified catalog");
+    const std::string setArm = "SELECT n AS score,id FROM owned_key";
+    const std::string otherArm = "SELECT n,id FROM owned_other";
+    const auto filterBranches = [](const std::string &body) {
+      return "SELECT s.k,s.pk FROM (" + body + ") s(k,pk) WHERE s.k>=7 ORDER BY 1,2";
+    };
+    auto unionArms = setArm;
+    for (std::size_t armCount = 2; armCount <= 9; ++armCount) {
+      unionArms += " UNION ALL " + otherArm;
+      const bool withinBudget = armCount <= 8;
+      check(fired(plan(filterBranches(unionArms), {}), "HepFilterSetOpTranspose") == withinBudget,
+            "filter pushdown ignored the branch budget");
+      check(fired(plan(unionArms + " ORDER BY 1 DESC NULLS FIRST,2 LIMIT 4 OFFSET 2", {}),
+                  "HepSortUnionTranspose") == withinBudget, "top-N pushdown ignored the branch budget");
+    }
+    for (const auto &branchBoundary : {"(" + otherArm + " ORDER BY 1)", "(" + otherArm + " LIMIT 4)",
+         "(" + otherArm + " UNION " + otherArm + ")"}) {
+      const auto body = setArm + " UNION ALL " + branchBoundary + " UNION ALL " + otherArm;
+      check(!fired(plan(filterBranches(body), {}), "HepFilterSetOpTranspose") &&
+            !fired(plan(body + " ORDER BY 1,2 LIMIT 4", {}), "HepSortUnionTranspose"),
+            "set pushdown crossed a branch sort, page or duplicate boundary");
+    }
 
     const std::string projectedFilter =
         "SELECT s.shown FROM (SELECT n AS original,id FROM owned_key) s(shown,filter_id) "
@@ -1013,7 +1059,10 @@ int main(){try{
            std::pair<const char *,o::RelKind>{"a.n IN (SELECT b.n FROM owned_other b)",o::RelKind::SemiJoin},
            {"a.n = ANY (SELECT b.n FROM owned_other b)",o::RelKind::SemiJoin},
            {"a.id NOT IN (SELECT b.id FROM owned_other b)",o::RelKind::AntiJoin},
-           {"a.id <> ALL (SELECT b.id FROM owned_other b)",o::RelKind::AntiJoin}}) {
+           {"a.id <> ALL (SELECT b.id FROM owned_other b)",o::RelKind::AntiJoin},
+           {"a.n NOT IN (SELECT b.id FROM owned_other b)",o::RelKind::AntiJoin},
+           {"a.id NOT IN (SELECT b.n FROM owned_other b)",o::RelKind::AntiJoin},
+           {"a.n <> ALL (SELECT b.n FROM owned_other b)",o::RelKind::AntiJoin}}) {
       auto rewrite=plan(std::string("SELECT a.n FROM owned_key a WHERE ")+entry.first+";",{});
       const auto event=std::find_if(rewrite.rules.begin(),rewrite.rules.end(),
           [](const auto &rule) { return rule.rule=="HepRewriteInSubquery"; });
@@ -1023,12 +1072,16 @@ int main(){try{
             node.membershipKeys->left.query==node.query &&
             node.membershipKeys->right.query!=node.query,
             "IN rewrite did not preserve independently scoped key expressions");
+      if (entry.second == o::RelKind::AntiJoin)
+        check(std::any_of(rewrite.best.nodes.begin(), rewrite.best.nodes.end(), [](const auto &physical) {
+          return physical.kind == o::PhysicalKind::HashAntiJoin &&
+                 physical.description.find("track right-side NULLs and empty input") != std::string::npos;
+        }), "physical anti join did not track nullable membership semantics");
     }
     for (const auto &predicate : {
-           "a.n NOT IN (SELECT b.id FROM owned_other b)",
-           "a.id NOT IN (SELECT b.n FROM owned_other b)",
            "a.id = ALL (SELECT b.id FROM owned_other b)",
            "a.id IN (SELECT b.id FROM owned_other b WHERE b.n=a.n)",
+           "a.n NOT IN (SELECT b.n FROM owned_other b WHERE b.id=a.id)",
            "a.n IN (SELECT b.n FROM owned_other b LIMIT 1)",
            "a.id IN (SELECT ABS(b.id) FROM owned_other b)",
            "a.id IN (SELECT b.id FROM owned_other b) OR a.n IS NULL"}) {
@@ -1110,6 +1163,41 @@ int main(){try{
     auto constant=parse("SELECT 1 LIMIT 0;");auto pruned=o::optimize(constant,nullptr,only);
     check(pruned.ok() && fired(pruned,"HepPruneEmpty"),"configured isolated prune-empty rule is unusable");
     only.heuristic.enabled=false;auto disabled=o::optimize(constant,nullptr,only);check(disabled.ok() && !fired(disabled,"HepPruneEmpty"),"disabled prune rule ran");
+  }
+  {
+    c::MemoryCatalog schema;
+    c::SqlType integer;
+    integer.family=c::TypeFamily::Integer;integer.bits=32;integer.unsignedInteger=false;
+    c::TableDefinition proven;
+    proven.name = "proof_range";
+    proven.schema = "public";
+    proven.columns = {{"n", c::ValueType::Integer, std::make_shared<const c::SqlType>(integer)}};
+    proven.noDescendantsKnown = proven.rowSecurityDisabledKnown = true;
+    schema.tables.push_back(proven);
+    const auto run = [&](const std::string &query, c::NameResolutionContext names = {}) {
+      auto parsed = c::compile(c::Dialect::PostgreSQL, query, {}, &schema, std::move(names));
+      check(parsed->ok(), "integer empty filter fixture failed to compile");
+      o::PlannerOptions options;
+      options.heuristic.rules = {o::HepRule::PruneEmpty};
+      return o::optimize(parsed->model, nullptr, options);
+    };
+    const std::string impossible = "SELECT n AS kept_column FROM public.proof_range WHERE n >= 10 AND n < 0";
+    const auto pruned = run(impossible);
+    check(pruned.ok() && fired(pruned,"HepPruneEmpty") &&
+          pruned.logical.nodes.at(pruned.heuristicRoot).outputs.front().name == "kept_column",
+          "proven empty integer filter kept its scan or lost output identity");
+    c::NameResolutionContext shadowed;
+    shadowed.postgresSearchPath = std::make_shared<const std::vector<c::PgSearchPathEntry>>(
+        std::vector<c::PgSearchPathEntry>{{"shadow_operators"}, {"pg_catalog"}});
+    const auto custom = run(impossible, shadowed);
+    o::RelMetadataQuery metadata(custom.logical);
+    const auto *facts = metadata.properties(custom.logical.root);
+    check(custom.ok() && facts && facts->rows.maximum != 0 && !fired(custom,"HepPruneEmpty"),
+          "shadowed PostgreSQL comparisons were used as a proof of emptiness");
+    check(!fired(run(impossible + " AND random() >= 0"), "HepPruneEmpty"),
+          "empty filter discarded a volatile predicate");
+    schema.tables.front().rowSecurityDisabledKnown = false;
+    check(!fired(run(impossible), "HepPruneEmpty"), "empty filter discarded an unverified row security policy");
   }
   {
     c::MemoryCatalog schema;

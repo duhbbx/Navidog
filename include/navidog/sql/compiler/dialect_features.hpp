@@ -1,5 +1,6 @@
 #pragma once
 #include "compiler.hpp"
+#include <array>
 
 namespace navidog::sql::compiler {
 
@@ -17,12 +18,19 @@ enum class SqlFeature {
   TiDbTtl,
   TiDbTtlJobInterval,
   TiDbIndexAdvisor,
+  OceanBaseTableGroup,
+  OceanBaseTableGroupSharding,
+  OceanBaseShowTableGroups,
   BoundedRecursiveUnion,
   PostgresJsonOperators,
   PostgresJsonPathOperators,
+  PostgresJsonMutationOperators,
+  PostgresJsonbSubscripts,
   PostgresGroupingQuantifier,
   PostgresConflictSelect,
   PostgresCopyJson,
+  PostgresRepack,
+  PostgresWalWait,
   WindowNullTreatment,
   WindowValuePosition,
   OracleExistenceGuard,
@@ -31,7 +39,9 @@ enum class SqlFeature {
   OracleGroupingAll,
   OracleModernSetOperators,
   OracleDirectDelete,
+  OracleExtendedRowLockWait,
   SqlServerNamedWindows,
+  SqlServerGenerateSeries,
   SqlServerApproxPercentiles,
   SqlServerExactPercentiles,
   SqlServerStringAgg,
@@ -44,10 +54,67 @@ enum class SqlFeature {
   PostgresStoredGenerated,
   PostgresVirtualGenerated,
   PostgresSetGenerationExpression,
-  PostgresDropGenerationExpression
+  PostgresDropGenerationExpression,
+  PostgresTemporalConstraints,
+  MySqlEnhancedRowLocks,
+  OceanBaseTableGroupCatalog,
+  RoutineSqlBody,
+  DuckDbMacros,
+  StandardTrim,
+  PostgresTrimList,
+  SqlServerTrimDirection,
+  InvisibleColumns,
+  OracleTableMacro,
+  OracleExplicitMacroKind,
+  OpenGaussDatabaseExistenceGuard,
+  OpenGaussDuplicateKey,
+  OpenGaussOnConflict,
+  CockroachUpsert,
+  CockroachReturningNothing,
+  CockroachHistoricalRead,
+  CockroachExplain,
+  CockroachExplainFingerprint,
+  YugabyteExplain,
+  YugabyteExplainPlanIds,
+  PostgresRowLocks,
+  PostgresCompositeFields,
+  PostgresUserTypes,
+  PostgresAlterTypeAttributes,
+  PostgresDropTypeAttribute,
+  NativeRoutineEmission,
+  MariaDbSequences,
+  MariaDbTypedSequences,
+  MariaDbRowAndAnchoredTypes,
+  MariaDbRowAndAnchoredResults,
+  AtTimeZone,
+  AtLocalTimeZone,
+  MySqlUtcCast,
+  Count
 };
 
 enum class FeatureStatus { Unavailable, RequiresNewerVersion, Available };
+
+constexpr SqlFeature oracleMacroFeature(OracleSqlMacroKind kind) {
+  return kind == OracleSqlMacroKind::Table ? SqlFeature::OracleTableMacro : SqlFeature::OracleExplicitMacroKind;
+}
+constexpr std::string_view oracleMacroSpelling(const OracleSqlMacro &macro) {
+  if (!macro.explicitKind) return "SQL_MACRO";
+  return macro.kind == OracleSqlMacroKind::Table ? "SQL_MACRO(TABLE)" : "SQL_MACRO(SCALAR)";
+}
+bool oracleMacroResultTypeAllowed(const BasicTypeSpec<std::vector<std::string>> &, const SqlType &);
+
+enum class RowLockTargets { None, Relations, Columns };
+enum class RowLockWaitGrammar { Unavailable, Plain, Immediate, Integer, Numeric, NumericWithPlus };
+struct RowLockGrammar {
+  RowLockTargets targets = RowLockTargets::None;
+  RowLockWaitGrammar update = RowLockWaitGrammar::Unavailable;
+  RowLockWaitGrammar share = RowLockWaitGrammar::Unavailable;
+  RowLockWaitGrammar legacyShare = RowLockWaitGrammar::Unavailable;
+  bool keyStrengths = false;
+  bool noWaitAlias = false;
+  bool multiple = false;
+};
+RowLockGrammar rowLockGrammar(Dialect, const LanguageOptions &);
 bool intersectBindsTighter(Dialect);
 bool supportsSetAll(DialectProfile, SetKind);
 bool supportsExplicitSetDistinct(DialectProfile, SetKind);
@@ -58,6 +125,8 @@ bool hasFeatureGrammar(DialectProfile profile, SqlFeature feature);
 
 // Resolve the feature against the selected server version and compatibility mode.
 FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, SqlFeature feature);
+inline constexpr std::array<std::string_view, 3> oceanBaseTableGroupShardingModes{
+    "NONE", "PARTITION", "ADAPTIVE"};
 bool oracleExistenceGuardObject(ObjectKind);
 bool mysqlAlterIndexGuard(Dialect, AlterKind, bool unique = false);
 constexpr bool mysqlIndexAlteration(AlterKind kind) {

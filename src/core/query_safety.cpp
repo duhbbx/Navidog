@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QStringList>
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -97,7 +98,7 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
     const auto tokens = sql::lex(source, dialect).tokens;
     int depth = 0;
     bool with = false, alter = false, first = true, explain = false, analyze = false, opening = false;
-    bool procedural = false;
+    bool procedural = false, oracleAlterTablespace = false;
     Head possible;
     for (auto current = tokens.begin(); current != tokens.end(); ++current) {
         const auto& t = *current;
@@ -107,7 +108,8 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
             if (dialect == sql::Dialect::MySQL &&
                 (prefix.substr(0, 3) == "/*!" || prefix == "/*M!")) {
                 static const QRegularExpression contained(
-                    R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD)\b)", QRegularExpression::CaseInsensitiveOption);
+                    R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD|RESET\s+(?:MASTER|REPLICA|SLAVE|BINARY\s+LOGS)|PURGE\s+(?:BINARY|MASTER)\s+LOGS)\b)",
+                    QRegularExpression::CaseInsensitiveOption);
                 if (contained.match(fromSql(spelling)).hasMatch())
                     possible = {"可执行注释", t.begin, t.end, true};
             }
@@ -124,6 +126,39 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
         if (t.kind != sql::TokenKind::Word || (depth != 0 && !explain && !firstInCte)) continue;
         const auto word = fromSql(spelling).toUpper();
         if (first) {
+            if (dialect == sql::Dialect::Oracle && (word == "ALTER" || word == "DROP")) {
+                const auto next = std::find_if(std::next(current), tokens.end(),
+                    [](const auto& token) { return token.kind != sql::TokenKind::Comment; });
+                if (next != tokens.end() && next->kind == sql::TokenKind::Word &&
+                    fromSql(source.substr(next->begin, next->end - next->begin)).toUpper() == "TABLESPACE") {
+                    if (word == "DROP") return {"DROP TABLESPACE", t.begin, next->end, false};
+                    oracleAlterTablespace = true;
+                }
+            }
+            if (dialect == sql::Dialect::MySQL && (word == "RESET" || word == "PURGE")) {
+                const auto match = [&](std::initializer_list<std::string_view> suffix) -> Head {
+                    auto next = std::next(current);
+                    auto end = t.end;
+                    auto operation = word;
+                    for (auto expected : suffix) {
+                        while (next != tokens.end() && next->kind == sql::TokenKind::Comment) ++next;
+                        if (next == tokens.end() || next->kind != sql::TokenKind::Word ||
+                            fromSql(source.substr(next->begin, next->end - next->begin)).toUpper() != fromSql(expected)) return {};
+                        operation += " " + fromSql(expected);
+                        end = next->end;
+                        ++next;
+                    }
+                    return {operation, t.begin, end, false};
+                };
+                if (word == "RESET") {
+                    for (const auto *entry : {"MASTER", "REPLICA", "SLAVE"})
+                        if (auto head = match({entry}); !head.operation.isEmpty()) return head;
+                    if (auto head = match({"BINARY", "LOGS", "AND", "GTIDS"}); !head.operation.isEmpty()) return head;
+                } else {
+                    for (const auto *entry : {"BINARY", "MASTER"})
+                        if (auto head = match({entry, "LOGS"}); !head.operation.isEmpty()) return head;
+                }
+            }
             first = false;
             with = word == "WITH";
             alter = word == "ALTER";
@@ -137,13 +172,18 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
         }
         if (explain && (word == "ANALYZE" || word == "ANALYSE")) analyze = true;
         if (explain && analyze && depth == 0 && word == "WITH") with = true;
-        if (alter && depth == 0 && dialect == sql::Dialect::MySQL &&
-            (word == "DROP" || word == "TRUNCATE" || word == "DISCARD")) {
+        if (alter && depth == 0 && (dialect == sql::Dialect::MySQL || dialect == sql::Dialect::Oracle) &&
+            (word == "DROP" || word == "TRUNCATE" || (word == "DISCARD" && dialect == sql::Dialect::MySQL))) {
             const auto next = std::find_if(std::next(current), tokens.end(),
                 [](const auto& token) { return token.kind != sql::TokenKind::Comment; });
-            if (next != tokens.end() && next->kind == sql::TokenKind::Word &&
-                fromSql(source.substr(next->begin, next->end - next->begin)).compare("PARTITION", Qt::CaseInsensitive) == 0)
-                return {word + " PARTITION", t.begin, next->end, false};
+            if (next != tokens.end() && next->kind == sql::TokenKind::Word) {
+                const auto selector = fromSql(source.substr(next->begin, next->end - next->begin)).toUpper();
+                if (selector == "PARTITION" || (dialect == sql::Dialect::Oracle &&
+                    (selector == "PARTITIONS" || selector == "SUBPARTITION" || selector == "SUBPARTITIONS")))
+                    return {word + " " + selector, t.begin, next->end, false};
+                if (oracleAlterTablespace && word == "DROP" && (selector == "DATAFILE" || selector == "TEMPFILE"))
+                    return {word + " " + selector, t.begin, next->end, false};
+            }
         }
         if (depth == 0 && (word == "DELETE" || word == "UPDATE" || word == "TRUNCATE") &&
             (!explain || analyze)) {
@@ -164,6 +204,10 @@ void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
         stmt.limit.withTies || stmt.outputInto ||
         (stmt.targetInTables ? stmt.tables.size() != 1 : !stmt.tables.empty())) return;
     const auto& target = *stmt.target;
+    if (target.oracleDatabaseLink) {
+        finding.impact.detail = "目标通过 Oracle 数据库链接访问，无法在当前数据库预查";
+        return;
+    }
     if (!target.sqlServerHints.empty() || target.sampling || target.clickHouseSampling || target.jsonTable ||
         target.tiDbSnapshot || target.pivot || target.unpivot || target.rowMatch ||
         target.postgresFunction != sc::PostgresRowFunction::None) return;
@@ -366,7 +410,7 @@ bool mightNeedQuerySafety(DatabaseKind kind, const QString& text) {
     if (text.isEmpty()) return false;
     if (isCommandDatabase(kind)) return true;
     static const QRegularExpression candidate(
-        R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD)\b)", QRegularExpression::CaseInsensitiveOption);
+        R"(\b(?:UPDATE|DELETE|TRUNCATE|DROP|DISCARD|RESET|PURGE)\b)", QRegularExpression::CaseInsensitiveOption);
     return candidate.match(text).hasMatch();
 }
 
@@ -379,16 +423,16 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
     const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
     const auto dialect = scriptDialect(kind);
     const auto spans = sql::splitStatements(source, dialect);
-    const auto frontend = compilerDialectFor(kind).value_or(sc::Dialect::Oracle);
+    const auto frontend = compilerProfileFor(kind).value_or(sc::DialectProfile{sc::Dialect::Oracle});
     const auto deadline = Clock::now() + std::chrono::milliseconds(220);
     const auto parse = [&](std::string_view sql) {
         sc::LanguageOptions options;
-        options.extension = compilerExtensionFor(kind);
+        options.extension = frontend.extension;
         options.limits.nodes = 12000;
         options.limits.tokens = 30000;
         options.limits.statements = 1;
         options.shouldStop = [stop, deadline] { return (stop && stop->load()) || Clock::now() >= deadline; };
-        return sc::compile(frontend, std::string(sql), options);
+        return sc::compile(frontend.dialect, std::string(sql), options);
     };
     std::size_t lastByte = 0;
     int position = 0, line = 1;
@@ -403,20 +447,26 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         const auto span = spans[i];
         const auto original = sql::statementSource(source, span, dialect);
         bool explainStart = false;
-        auto head = mutationHead(original, dialect, &explainStart, kind == DatabaseKind::TiDB);
+        auto head = mutationHead(original, dialect, &explainStart,
+                                 kind == DatabaseKind::MySQL || kind == DatabaseKind::TiDB);
         std::unique_ptr<sc::Compilation> parsedExplain;
         const sc::Statement* explainedWrite = nullptr;
-        if (explainStart && (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::H2 ||
-                             kind == DatabaseKind::TiDB) &&
+        if (explainStart && (kind == DatabaseKind::MySQL || kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::H2 ||
+                             kind == DatabaseKind::TiDB || kind == DatabaseKind::CockroachDb ||
+                             kind == DatabaseKind::YugabyteDb) &&
             original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
                 parsedExplain = parse(original);
                 if (parsedExplain->syntaxValid && parsedExplain->statements.size() == 1) {
                     const auto& explain = parsedExplain->statements.front();
-                    if ((explain.postgresExplain || explain.h2Explain || explain.tiDbExplain) && explain.source) {
+                    if ((explain.postgresExplain || explain.h2Explain || explain.mysqlExplain ||
+                         explain.tiDbExplain || explain.cockroachExplain) &&
+                        explain.source) {
                         const bool analyze = (explain.postgresExplain && explain.postgresExplain->analyze()) ||
                             explain.h2Explain == sc::H2ExplainMode::Analyze ||
-                            (explain.tiDbExplain && explain.tiDbExplain->analyze);
+                            (explain.mysqlExplain && explain.mysqlExplain->analyze) ||
+                            (explain.tiDbExplain && explain.tiDbExplain->analyze) ||
+                            (explain.cockroachExplain && explain.cockroachExplain->analyze);
                         if (!analyze) continue;
                         explainedWrite = &parsedExplain->ast.query(explain.source);
                         const auto start = explainedWrite->range.begin;
@@ -438,10 +488,16 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         advance(span.begin + head.end);
         item.end = position;
         item.operation = head.operation;
-        const bool partitionOperation = head.operation.endsWith(" PARTITION");
-        item.risk = (head.operation == "TRUNCATE" || head.operation == "DROP" || partitionOperation) ?
+        const bool partitionOperation = head.operation.endsWith("PARTITION") || head.operation.endsWith("PARTITIONS");
+        const bool replicationOperation = head.operation.startsWith("RESET ") || head.operation.startsWith("PURGE ");
+        const bool oracleStorageOperation = head.operation == "DROP TABLESPACE" ||
+            head.operation == "DROP DATAFILE" || head.operation == "DROP TEMPFILE";
+        item.risk = (head.operation == "TRUNCATE" || head.operation == "DROP" || partitionOperation ||
+                     replicationOperation || oracleStorageOperation) ?
             QueryRisk::Destructive : QueryRisk::Unverified;
         item.impact = {ImpactStatus::Unavailable, 0, -1, false, "此写入形式没有可安全生成的预查"};
+        if (replicationOperation) item.impact.detail = "此操作影响日志或复制状态，无法按行数预查";
+        if (oracleStorageOperation) item.impact.detail = "此操作删除表空间或数据库文件，无法按行数预查";
         if (!head.opaque && original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
                 auto parsed = parsedExplain ? std::move(parsedExplain) : parse(original);
@@ -456,10 +512,15 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                     if (stmt.kind == sc::StatementKind::Update || stmt.kind == sc::StatementKind::Delete) {
                         if (stmt.target && !stmt.target->name.empty()) {
                             const auto& name = stmt.target->name;
-                            const auto end = stmt.target->partitionSelection.empty() ? name.back().range.end
-                                : stmt.target->partitionSelectionRange.end;
+                            const auto end = stmt.target->oracleDatabaseLink
+                                ? stmt.target->oracleDatabaseLink->origin.end
+                                : stmt.target->partitionSelection.empty() ? name.back().range.end
+                                    : stmt.target->partitionSelectionRange.end;
                             item.target = fromSql(original.substr(name.front().range.begin,
                                 end - name.front().range.begin)).left(240);
+                            if (const auto& explain = parsed->statements.front().mysqlExplain;
+                                explain && explain->schema && name.size() == 1)
+                                item.target = QString::fromStdString(*explain->schema) + "." + item.target;
                         }
                         if (stmt.currentOf) {
                             item.risk = QueryRisk::None;
@@ -468,11 +529,41 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                         } else {
                             item.risk = !stmt.where ? QueryRisk::NoFilter :
                                 constantTruth(parsed->ast, stmt.where, kind) == true ? QueryRisk::AlwaysTrue : QueryRisk::None;
-                            planRelationalProbe(item, original, *parsed, stmt);
+                            const auto& explain = parsed->statements.front().mysqlExplain;
+                            if (explain && explain->schema)
+                                item.impact.detail = "FOR SCHEMA 指定了其他库，本次不在当前库预查";
+                            else
+                                planRelationalProbe(item, original, *parsed, stmt);
                         }
+                    } else if (replicationOperation && stmt.mySqlReplication) {
+                        const auto &operation = *stmt.mySqlReplication;
+                        if (operation.action == sc::MySqlReplicationAction::Reset) {
+                            QStringList targets;
+                            for (const auto &reset : operation.resets) {
+                                if (reset.binaryLogs) targets << "二进制日志和 GTID 历史";
+                                else if (reset.channel) targets << "复制通道 " + QString::fromStdString(*reset.channel);
+                                else targets << (reset.all ? "所有复制通道" : "复制通道");
+                            }
+                            item.target = targets.join("、").left(240);
+                        } else if (operation.logFile) item.target = QString::fromStdString(*operation.logFile).left(240);
+                    } else if (oracleStorageOperation && stmt.oracleStorage) {
+                        const auto& operation = *stmt.oracleStorage;
+                        if (operation.name) {
+                            const auto range = operation.name->range;
+                            item.target = fromSql(original.substr(range.begin, range.end - range.begin)).left(240);
+                        }
+                        if (operation.reference) {
+                            const auto file = std::get_if<std::string>(&*operation.reference);
+                            const auto description = file ? QString::fromStdString(*file) :
+                                QString::number(qulonglong(std::get<std::uint64_t>(*operation.reference)));
+                            item.target = (item.target + " · " + description).left(240);
+                        }
+                    } else if (stmt.oracleDatabaseLink && stmt.oracleDatabaseLink->action == sc::OracleDatabaseLinkAction::Drop) {
+                        item.target = QString::fromStdString(stmt.oracleDatabaseLink->name);
+                        item.impact.detail = "此操作删除 Oracle 数据库链接，无法按行数预查";
                     } else if (stmt.ddl && (stmt.kind == sc::StatementKind::Truncate ||
                                stmt.kind == sc::StatementKind::Drop ||
-                               (partitionOperation && stmt.ddl->partitionOperation))) {
+                               (partitionOperation && (stmt.ddl->partitionOperation || stmt.ddl->oraclePartitionOperation)))) {
                         const auto& ddl = *stmt.ddl;
                         if (!ddl.name.empty()) {
                             const auto range = sc::SourceRange{ddl.name.front().range.begin, ddl.name.back().range.end};
@@ -495,6 +586,12 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                                     if (!partitionList.isEmpty()) item.table += " PARTITION (" + partitionList + ")";
                                     item.impact.status = ImpactStatus::Pending;
                                 }
+                            }
+                            if (const auto& operation = ddl.oraclePartitionOperation;
+                                operation && !operation->targets.empty()) {
+                                const auto start = operation->targets.front().origin.begin;
+                                const auto end = operation->targets.back().origin.end;
+                                item.target += " (" + fromSql(original.substr(start, end - start)).left(240) + ")";
                             }
                             if (stmt.kind == sc::StatementKind::Truncate && ddl.truncateTargets.size() == 1 &&
                                 ddl.dropBehavior != sc::DropBehavior::Cascade) {

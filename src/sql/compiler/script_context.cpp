@@ -1,14 +1,23 @@
 #include "navidog/sql/compiler/script_context.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include "parser.hpp"
+#include "oracle_partition.hpp"
+#include "postgres_extension.hpp"
+#include "postgres_subscription.hpp"
+#include "postgres_temporal_constraints.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "db2_registers.hpp"
+#include "mysql_variables.hpp"
+#include "sqlserver_session.hpp"
+#include "sqlserver_local_scalar.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
 #include <set>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace navidog::sql::compiler {
 namespace {
@@ -44,6 +53,11 @@ struct ScriptContext::Impl {
   using Relations = std::map<Key, DeclaredRelation>;
   using ObjectKey = std::tuple<CatalogObjectKind, Key, std::string>;
   using Objects = std::map<ObjectKey, std::optional<CatalogObjectDefinition>>;
+  using PgSchemaOrigins = std::map<Key, std::optional<std::string>>;
+  using PgRoutineSchemas = std::map<std::size_t, std::optional<std::string>>;
+  using PgForeignImports = std::map<Key, bool>;
+  using DuckDbMacroKey = std::pair<Key, bool>; // Scalar and table macros occupy distinct namespaces.
+  using DuckDbMacros = std::map<DuckDbMacroKey, std::shared_ptr<const RoutineDefinition>>;
   template<class Map>
   using UndoLog = std::vector<std::pair<typename Map::key_type,
                                        std::optional<typename Map::mapped_type>>>;
@@ -52,10 +66,28 @@ struct ScriptContext::Impl {
   std::map<Key, std::vector<RoutineDefinition>> packages;
   std::set<std::pair<Key, OracleRoutineObject>> staleOracleSignatures;
   Objects objects;
+  PgSchemaOrigins pgSchemaOrigins;
+  PgRoutineSchemas pgRoutineSchemas;
+  PgForeignImports pgForeignImports;
+  DuckDbMacros duckDbMacros;
+  bool inheritedMySqlAccounts = true;
   UndoLog<Relations> relationUndo;
   UndoLog<Objects> objectUndo;
+  UndoLog<PgSchemaOrigins> pgSchemaUndo;
+  UndoLog<PgRoutineSchemas> pgRoutineSchemaUndo;
+  UndoLog<PgForeignImports> pgForeignImportUndo;
+  UndoLog<DuckDbMacros> duckDbMacroUndo;
+  struct PgPathState {
+    std::shared_ptr<const std::vector<PgSearchPathEntry>> entries;
+    bool unknown = false;
+  };
+  PgPathState pgSessionPath, pgEffectivePath;
+  bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
-    std::size_t relationEdits, objectEdits, routines, bytes, cursorGeneration;
+    std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits, duckDbMacroEdits;
+    std::size_t routines, bytes, cursorGeneration;
+    PgPathState pgSessionPath, pgEffectivePath;
+    bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited;
   };
   struct Savepoint {
     std::string name;
@@ -67,6 +99,12 @@ struct ScriptContext::Impl {
   OracleTransaction oracleTransaction = OracleTransaction::Current;
   std::optional<std::string> oracleSessionSchema;
   std::optional<bool> oracleGroupByPosition;
+  struct OracleTablespace {
+    OracleStorageKind kind;
+    std::optional<bool> bigfile;
+  };
+  std::map<std::string, std::optional<OracleTablespace>> oracleTablespaces;
+  std::optional<bool> sqlServerQuotedIdentifier, sqlServerAnsiNulls;
   bool startsWithSavepoint = false;
   struct PreparedHandle {
     bool allocated = true;
@@ -83,6 +121,8 @@ struct ScriptContext::Impl {
   std::map<std::string, CursorHandle> cursors;
   std::map<std::pair<bool,std::string>, std::string> sqlServerCursors;
   std::map<std::string, MySqlHandlerBinding> mysqlHandlers;
+  std::map<std::string, std::string> mysqlUserVariables;
+  std::set<std::string> postgresNotificationChannels; // Names referenced in the script, not active listeners.
   std::size_t cursorGeneration = 0;
   bool cursorNamespaceComplete = false;
 
@@ -103,7 +143,10 @@ struct ScriptContext::Impl {
     }
   }
   Checkpoint checkpoint() const {
-    return {relationUndo.size(), objectUndo.size(), routines.size(), bytes, cursorGeneration};
+    return {relationUndo.size(), objectUndo.size(), pgSchemaUndo.size(), pgRoutineSchemaUndo.size(),
+            pgForeignImportUndo.size(), duckDbMacroUndo.size(),
+            routines.size(), bytes, cursorGeneration,
+            pgSessionPath, pgEffectivePath, pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
   }
   void begin(bool fromSavepoint = false) {
     if (!transactionStart) {
@@ -111,32 +154,77 @@ struct ScriptContext::Impl {
       startsWithSavepoint = fromSavepoint;
     }
   }
-  void rewind(Checkpoint state) {
+  void rewind(Checkpoint state, bool typeDdlRollbackUnknown = false) {
+    std::set<ObjectKey> uncertainTypes;
+    if (typeDdlRollbackUnknown)
+      for (std::size_t i = state.objectEdits; i < objectUndo.size(); ++i)
+        if (std::get<0>(objectUndo[i].first) == CatalogObjectKind::Type)
+          uncertainTypes.insert(objectUndo[i].first);
     rewind(relations, relationUndo, state.relationEdits);
     rewind(objects, objectUndo, state.objectEdits);
+    rewind(pgSchemaOrigins, pgSchemaUndo, state.pgSchemaEdits);
+    rewind(pgRoutineSchemas, pgRoutineSchemaUndo, state.pgRoutineSchemaEdits);
+    rewind(pgForeignImports, pgForeignImportUndo, state.pgForeignImportEdits);
+    rewind(duckDbMacros, duckDbMacroUndo, state.duckDbMacroEdits);
     routines.resize(state.routines);
     bytes = state.bytes;
+    pgSessionPath = std::move(state.pgSessionPath);
+    pgEffectivePath = std::move(state.pgEffectivePath);
+    pgSessionPrincipalUnknown = state.pgSessionPrincipalUnknown;
+    pgEffectivePrincipalUnknown = state.pgEffectivePrincipalUnknown;
+    inherited = state.inherited;
+    // YugabyteDB can run DDL in a separate transaction or roll it back with
+    // the outer transaction, depending on server settings and isolation.
+    // Suppress stale shapes for precisely the affected type identities.
+    for (const auto &identity : uncertainTypes) {
+      const auto &key = std::get<1>(identity);
+      bytes += sizeof(Objects::value_type) + 2 * (key.database.size() + key.schema.size() + key.name.size());
+      putObject(identity, CatalogObjectDefinition{CatalogObjectKind::Type, key.database, key.schema, key.name});
+    }
     for (auto &[name, cursor] : cursors) {
       (void)name;
       if (cursor.generation > state.cursorGeneration) cursor.open = false;
     }
   }
   void finish() {
+    pgEffectivePath = pgSessionPath;
+    pgEffectivePrincipalUnknown = pgSessionPrincipalUnknown;
     transactionStart.reset();
     savepoints.clear();
     relationUndo.clear();
     objectUndo.clear();
+    pgSchemaUndo.clear();
+    pgRoutineSchemaUndo.clear();
+    pgForeignImportUndo.clear();
+    duckDbMacroUndo.clear();
     startsWithSavepoint = false;
   }
-  void clearDeclarations() {
+  void clearDeclarations(bool keepMySqlAccounts = false) {
     finish();
     inherited = false;
     relations.clear();
     routines.clear();
     packages.clear();
     staleOracleSignatures.clear();
-    objects.clear();
-    bytes = 0;
+    pgSchemaOrigins.clear();
+    pgRoutineSchemas.clear();
+    pgForeignImports.clear();
+    duckDbMacros.clear();
+    if (keepMySqlAccounts) {
+      bytes = 0;
+      for (auto it = objects.begin(); it != objects.end();) {
+        if (std::get<0>(it->first) != CatalogObjectKind::MySqlAccount) it = objects.erase(it);
+        else {
+          const auto &name = std::get<1>(it->first);
+          bytes += sizeof(it->first) + sizeof(it->second) + 2 * (name.name.size() + name.schema.size());
+          ++it;
+        }
+      }
+    } else {
+      objects.clear();
+      inheritedMySqlAccounts = false;
+      bytes = 0;
+    }
   }
   std::string canonical(std::string s) const {
     return insensitive ? fold(std::move(s)) : s;
@@ -164,6 +252,10 @@ struct ScriptContext::Impl {
   Key packageKey(const std::string &database, const std::string &owner, const std::string &name) const {
     return key({database, owner, dialect}, {name});
   }
+  static Key duckDbMacroKey(const NameResolutionContext &, const std::vector<std::string> &, bool temporary = false);
+  static std::vector<Key> duckDbMacroKeys(const NameResolutionContext &, const std::vector<std::string> &);
+  std::shared_ptr<const RoutineDefinition> exactDuckDbMacro(const DuckDbMacroKey &) const;
+  std::optional<Diagnostic> observeDuckDbMacro(const ModelProgram &, const ModelStatement &);
   bool oracleSignatureStale(const std::string &database, const std::string &schema,
                            const std::string &package, const std::string &name, bool procedure) const {
     if (staleOracleSignatures.empty()) return false;
@@ -173,37 +265,169 @@ struct ScriptContext::Impl {
   }
   ObjectKey objectKey(CatalogObjectKind kind, const NameResolutionContext &ctx,
                       const std::vector<std::string> &name, const std::string &parent) const {
+    // PostgreSQL roles and databases are cluster-wide and quoted names retain case.
+    if (kind == CatalogObjectKind::Role || kind == CatalogObjectKind::TableGroup ||
+        (dialect == Dialect::PostgreSQL && kind == CatalogObjectKind::Database))
+      return {kind, {{}, {}, name.empty() ? std::string{} : name.back()}, {}};
+    if (kind == CatalogObjectKind::MySqlAccount)
+      return {kind, {{}, fold(ctx.schema), name.empty() ? std::string{} : name.back()}, {}};
     auto object = key(ctx, name);
+    if (kind == CatalogObjectKind::Schema || kind == CatalogObjectKind::Publication ||
+        kind == CatalogObjectKind::Subscription || kind == CatalogObjectKind::ForeignDataWrapper ||
+        kind == CatalogObjectKind::ForeignServer || kind == CatalogObjectKind::EventTrigger) object.schema.clear();
     const bool tableOwned = kind == CatalogObjectKind::Statistic ||
         (kind == CatalogObjectKind::Index && (mysql(dialect) || dialect == Dialect::SQLServer));
     if (kind == CatalogObjectKind::Index && mysql(dialect)) object.name = fold(std::move(object.name));
     return {kind, std::move(object), tableOwned ? canonical(parent) : std::string{}};
   }
-  bool baseCurrent() const { return inherited && base && base->current(); }
-  std::optional<Diagnostic> put(Key key, DeclaredRelation relation,
-                                SourceRange origin, std::size_t objectBytes = 0) {
-    std::size_t charge =
-        sizeof(DeclaredRelation) + sizeof(Key) + key.database.size() +
+  bool baseCurrent() const { return inherited && !pgEffectivePrincipalUnknown && base && base->current(); }
+  bool baseMySqlAccountsCurrent() const { return inheritedMySqlAccounts && base && base->current(); }
+  void forgetMySqlAccounts() {
+    for (auto it = objects.begin(); it != objects.end();) {
+      if (std::get<0>(it->first) == CatalogObjectKind::MySqlAccount) it = objects.erase(it);
+      else ++it;
+    }
+    inheritedMySqlAccounts = false;
+  }
+  std::optional<Diagnostic> observeMySqlAccounts(const MySqlAccountManagement &, SourceRange);
+  State mySqlAccountState(const ObjectKey &) const;
+  using RelationChange = std::pair<Key, DeclaredRelation>;
+  static std::size_t relationCharge(const Key &key, const DeclaredRelation &relation) {
+    std::size_t charge = sizeof(DeclaredRelation) + sizeof(Key) + key.database.size() +
         key.schema.size() + key.name.size() + relation.table.name.size() +
         relation.table.database.size() + relation.table.schema.size() +
-        (relation.table.tiDbTtlColumn ? relation.table.tiDbTtlColumn->size() : 0);
-    for (const auto &col : relation.table.columns)
-      charge += sizeof(col) + col.name.size();
-    for (const auto &key : relation.table.primaryKey)
-      charge += sizeof(key) + key.size();
-    if (relations.size() >= 1024 || relation.table.columns.size() > 8192 ||
+        (relation.table.tiDbTtlColumn ? relation.table.tiDbTtlColumn->size() : 0) +
+        (relation.table.postgresForeignServer ? relation.table.postgresForeignServer->size() : 0);
+    for (const auto &column : relation.table.columns) charge += sizeof(column) + column.name.size();
+    for (const auto &name : relation.table.primaryKey) charge += sizeof(name) + name.size();
+    if (relation.table.postgresTemporalKeys)
+      for (const auto &key : *relation.table.postgresTemporalKeys) {
+        charge += sizeof(key);
+        for (const auto &name : key.columns) charge += sizeof(name) + name.size();
+      }
+    return charge;
+  }
+  std::optional<Diagnostic> put(Key key, DeclaredRelation relation, SourceRange origin,
+                                std::size_t objectBytes = 0, std::optional<RelationChange> related = {}) {
+    const auto charge = relationCharge(key, relation) +
+        (related ? relationCharge(related->first, related->second) : 0);
+    const auto extra = related && !relations.count(related->first) ? 1u : 0u;
+    if (relations.size() + extra >= 1024 || relation.table.columns.size() > 8192 ||
+        (related && related->second.table.columns.size() > 8192) ||
         objectBytes > 8 * 1024 * 1024 - bytes || charge > 8 * 1024 * 1024 - bytes - objectBytes)
-      return Diagnostic{
-          DiagnosticCode::ResourceLimit, origin,
-          "script declaration context exceeds object/column/byte budget"};
+      return Diagnostic{DiagnosticCode::ResourceLimit, origin,
+                        "script declaration context exceeds object/column/byte budget"};
+    const auto write = [&](Key identity, DeclaredRelation change) {
+      if (transactionStart) remember(relations, relationUndo, identity);
+      relations.insert_or_assign(std::move(identity), std::move(change));
+    };
     bytes += charge + objectBytes;
-    if (transactionStart) remember(relations, relationUndo, key);
-    relations[std::move(key)] = std::move(relation);
+    if (related) write(std::move(related->first), std::move(related->second));
+    write(std::move(key), std::move(relation));
     return {};
   }
   void putObject(ObjectKey key, std::optional<CatalogObjectDefinition> object) {
     if (transactionStart) remember(objects, objectUndo, key);
     objects.insert_or_assign(std::move(key), std::move(object));
+  }
+  std::optional<Diagnostic> observePostgresNamespace(const ModelStatement &);
+  std::optional<Diagnostic> observePostgresType(const ModelStatement &, const ScriptContext &);
+  std::optional<Diagnostic> observePostgresForeignData(const ModelStatement &);
+  bool droppedPostgresForeignServer(const NameResolutionContext &context, const std::string &name) const {
+    const auto entry = objects.find(objectKey(CatalogObjectKind::ForeignServer, context, {name}, {}));
+    return entry != objects.end() && !entry->second;
+  }
+  // A missing physical schema denotes a schema created or removed by the script.
+  std::optional<std::string> postgresPhysicalSchema(const Key &key) const {
+    if (pgSchemaOrigins.empty()) return key.schema;
+    const auto found = pgSchemaOrigins.find({key.database, {}, key.schema});
+    return found == pgSchemaOrigins.end() ? std::optional<std::string>{key.schema} : found->second;
+  }
+  std::map<std::string, std::string> postgresSchemaMoves(const std::string &database) const {
+    std::map<std::string, std::string> result;
+    for (const auto &[key, original] : pgSchemaOrigins)
+      if (key.database == database && original && *original != key.name) result.emplace(*original, key.name);
+    return result;
+  }
+  const std::string *postgresVisibleSchema(const std::map<std::string, std::string> &moves,
+      const std::string &database, const std::string &schema) const {
+    if (const auto moved = moves.find(schema); moved != moves.end()) return &moved->second;
+    if (const auto modified = pgSchemaOrigins.find({database, {}, schema});
+        modified != pgSchemaOrigins.end() && modified->second != schema) return nullptr;
+    return &schema;
+  }
+  std::optional<std::vector<std::string>> postgresPhysicalName(const Key &key, const std::vector<std::string> &name) const {
+    const auto physical = postgresPhysicalSchema(key);
+    if (!physical) return {};
+    if (*physical == key.schema || name.empty()) return name;
+    auto result = name;
+    if (result.size() == 1) result.insert(result.begin(), *physical);
+    else result[result.size() - 2] = *physical;
+    return result;
+  }
+  std::optional<std::string_view> postgresRoutineSchema(std::size_t index) const {
+    const auto moved = pgRoutineSchemas.find(index);
+    if (moved == pgRoutineSchemas.end()) return routines[index].schema;
+    if (moved->second) return *moved->second;
+    return {};
+  }
+  std::optional<Diagnostic> observePostgresPublication(const ModelPgPublication &, const NameResolutionContext &);
+  std::optional<Diagnostic> observePostgresSubscription(const ModelPgSubscription &, const NameResolutionContext &);
+  std::optional<Diagnostic> observePostgresRole(const ModelPgRole &role) {
+    using Action = PgRoleAction;
+    constexpr auto kind = CatalogObjectKind::Role;
+    if ((role.action == Action::Create || role.action == Action::Rename || role.action == Action::Drop) &&
+        (role.targets.empty() || std::any_of(role.targets.begin(), role.targets.end(),
+             [](const auto &target) { return !target.name; }) || (role.action == Action::Rename && !role.newName)))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, role.origin, "missing PostgreSQL role name"};
+    const auto key = [&](const std::string &name) { return objectKey(kind, names, {name}, {}); };
+    const auto state = [&](const std::string &name) -> std::optional<bool> {
+      const auto entry = objects.find(key(name));
+      return entry == objects.end() ? std::nullopt : std::optional<bool>(entry->second.has_value());
+    };
+    const auto missing = [&](const auto &roles) -> std::optional<Diagnostic> {
+      for (const auto &ref : roles)
+        if (ref.name && state(*ref.name) == false)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, ref.origin,
+                            "PostgreSQL role has been dropped or renamed earlier in this script: " + *ref.name};
+      return {};
+    };
+    const auto duplicate = [&](const std::string &name, SourceRange origin) -> std::optional<Diagnostic> {
+      if (state(name) == true)
+        return Diagnostic{DiagnosticCode::DuplicateAlias, origin, "PostgreSQL role already exists in this script: " + name};
+      return {};
+    };
+    if (role.action != Action::Create && !(role.action == Action::Drop && role.ifExists))
+      if (auto error = missing(role.targets)) return error;
+    if (auto error = missing(role.members)) return error;
+    for (const auto &membership : role.membership)
+      if (auto error = missing(membership.roles)) return error;
+    Objects changes;
+    const auto declare = [&](const auto &name) {
+      changes.insert_or_assign(key(name), CatalogObjectDefinition{kind, {}, {}, name, {}, "PostgreSQL role"});
+    };
+    if (role.action == Action::Create) {
+      const auto &target = role.targets.front();
+      if (auto error = duplicate(*target.name, target.origin)) return error;
+      declare(*target.name);
+    } else if (role.action == Action::Rename) {
+      if (auto error = duplicate(*role.newName, role.origin)) return error;
+      changes.insert_or_assign(key(*role.targets.front().name), std::nullopt);
+      declare(*role.newName);
+    } else if (role.action == Action::Drop) {
+      for (const auto &target : role.targets)
+        changes.insert_or_assign(key(*target.name), std::nullopt);
+    }
+    std::size_t added = 0, charge = 0;
+    for (const auto &[key, value] : changes) {
+      if (!objects.count(key)) ++added;
+      charge += sizeof(key) + sizeof(value) + std::get<1>(key).name.size() + (value ? value->name.size() : 0);
+    }
+    if (objects.size() + added > 4096 || charge > 8 * 1024 * 1024 - bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, role.origin, "script role declarations exceed the object/byte budget"};
+    bytes += charge;
+    for (auto &[key, value] : changes) putObject(key, std::move(value));
+    return {};
   }
   struct IndexEdits {
     Objects changes;
@@ -367,6 +591,75 @@ struct ScriptContext::Impl {
     return out;
   }
 };
+
+std::optional<Diagnostic> ScriptContext::Impl::observePostgresPublication(
+    const ModelPgPublication &command, const NameResolutionContext &context) {
+  using Action = PgPublicationAction;
+  using Scope = PgPublicationScope;
+  constexpr auto kind = CatalogObjectKind::Publication;
+  if (command.names.empty() || (command.action == Action::Rename && !command.rename))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, command.origin, "missing PostgreSQL publication name"};
+  const auto identity = [&](const std::string &name) { return objectKey(kind, context, {name}, {}); };
+  const auto declared = [&](const auto &name) { return objects.find(identity(name)); };
+  const auto &name = command.names.front();
+  const auto known = declared(name);
+  const auto present = known != objects.end() && known->second.has_value();
+  const auto previous = present ? known->second->postgresPublicationScope : std::nullopt;
+  if (command.action == Action::Create && present)
+    return Diagnostic{DiagnosticCode::DuplicateAlias, command.nameOrigins.front(),
+                      "PostgreSQL publication already exists in this script: " + name};
+  if (command.action != Action::Create && !command.ifExists) {
+    for (std::size_t i = 0; i < command.names.size(); ++i) {
+      const auto target = declared(command.names[i]);
+      if (target != objects.end() && !target->second)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, command.nameOrigins[i],
+                          "PostgreSQL publication has been dropped or renamed: " + command.names[i]};
+    }
+  }
+  const auto requested = command.allTables && command.allSequences ? Scope::AllTablesAndSequences :
+      command.allTables ? Scope::AllTables : command.allSequences ? Scope::AllSequences :
+      command.members.empty() ? Scope::Empty : Scope::Explicit;
+  const bool previousAll = previous == Scope::AllTables || previous == Scope::AllSequences ||
+      previous == Scope::AllTablesAndSequences;
+  if (previousAll && (command.action == Action::Add || command.action == Action::Remove ||
+       (command.action == Action::SetMembers && requested == Scope::Explicit)))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, command.origin,
+                      "an ALL TABLES or ALL SEQUENCES publication cannot use explicit member edits"};
+  Objects changes;
+  const auto declare = [&](const std::string &newName, std::optional<Scope> scope) {
+    CatalogObjectDefinition entry{kind, context.database, {}, newName, {}, "PostgreSQL publication"};
+    entry.postgresPublicationScope = scope;
+    changes.insert_or_assign(identity(newName), std::move(entry));
+  };
+  if (command.action == Action::Create || command.action == Action::SetMembers) {
+    declare(name, requested);
+  } else if (command.action == Action::Add) {
+    declare(name, Scope::Explicit);
+  } else if (command.action == Action::Remove) {
+    declare(name, std::nullopt);
+  } else if (command.action == Action::Drop) {
+    for (const auto &target : command.names) changes.insert_or_assign(identity(target), std::nullopt);
+  } else if (command.action == Action::Rename) {
+    const auto replacement = declared(*command.rename);
+    if (replacement != objects.end() && replacement->second)
+      return Diagnostic{DiagnosticCode::DuplicateAlias, command.origin,
+                        "PostgreSQL publication already exists in this script: " + *command.rename};
+    changes.insert_or_assign(identity(name), std::nullopt);
+    declare(*command.rename, previous);
+  }
+  std::size_t added = 0, charge = 0;
+  for (const auto &[key, value] : changes) {
+    if (!objects.count(key)) ++added;
+    const auto &object = std::get<1>(key);
+    charge += sizeof(key) + sizeof(value) + object.name.size() + object.database.size();
+    if (value) charge += value->name.size() + value->database.size() + value->detail.size();
+  }
+  if (objects.size() + added > 4096 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, command.origin, "script publication declarations exceed the object/byte budget"};
+  bytes += charge;
+  for (auto &[key, value] : changes) putObject(key, std::move(value));
+  return {};
+}
 ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
                              NameResolutionContext names)
     : d(std::make_unique<Impl>()) {
@@ -380,6 +673,12 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   if (dialect == Dialect::Db2)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->names = parent->namesAtStatement(std::move(d->names));
+  if (dialect == Dialect::PostgreSQL) {
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
+      d->names.cockroachTransactionTimestamp = parent->namesAtStatement({}).cockroachTransactionTimestamp;
+  }
+  if (dialect == Dialect::PostgreSQL)
+    d->pgSessionPath = d->pgEffectivePath = {d->names.postgresSearchPath, d->names.postgresSearchPathUnknown};
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive =
       base ? base->relationNameEquals("A", "a")
@@ -395,17 +694,32 @@ void ScriptContext::invalidate() {
   d->cursorNamespaceComplete = false;
   d->sqlServerCursors.clear();
   d->mysqlHandlers.clear();
+  d->mysqlUserVariables.clear();
   d->names.sqlServerTablesComplete = false;
+  d->names.sqlServerScalars.reset();
+  d->names.sqlServerScalarsComplete = false;
   d->oracleTransaction = Impl::OracleTransaction::Current;
   d->oracleSessionSchema.reset();
   d->oracleGroupByPosition.reset();
+  d->oracleTablespaces.clear();
   d->names.tiDbReadContext = TiDbReadContext::Current;
+  d->names.cockroachTransactionTimestamp.reset();
+  if (d->dialect == Dialect::PostgreSQL && (d->pgSessionPath.entries || d->pgSessionPath.unknown))
+    d->pgSessionPath = d->pgEffectivePath = {{}, true};
   if (d->dialect == Dialect::Db2) {
     d->names.schema.clear();
     d->names.db2SchemaUnknown = true;
     d->names.db2SessionIsolation.reset();
     d->names.db2RoutinePath.reset();
   }
+}
+std::vector<std::string> ScriptContext::mysqlUserVariables(std::size_t limit) const {
+  std::vector<std::string> variables;
+  for (const auto &entry : d->mysqlUserVariables) {
+    if (variables.size() >= limit) break;
+    variables.push_back(entry.second);
+  }
+  return variables;
 }
 std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, std::size_t limit) const {
   std::vector<std::string> names;
@@ -419,6 +733,30 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
   if (d->oracleGroupByPosition) result.oracleGroupByPositionEnabled = *d->oracleGroupByPosition;
   if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
+  if (d->dialect == Dialect::PostgreSQL) {
+    result.cockroachTransactionTimestamp = d->names.cockroachTransactionTimestamp;
+    result.postgresSearchPath = d->pgEffectivePath.entries;
+    result.postgresSearchPathUnknown = d->pgEffectivePath.unknown ||
+        (d->pgEffectivePrincipalUnknown && !result.postgresSearchPath);
+    if (result.postgresSearchPath || result.postgresSearchPathUnknown) {
+      result.schema.clear();
+      if (result.postgresSearchPath) {
+        const auto known = listObjects(result, CatalogObjectKind::Schema, 512);
+        for (const auto &entry : *result.postgresSearchPath) {
+          const auto &schema = entry.name;
+          if (schema.empty()) continue;
+          if (schema == "$user" || schema == "pg_temp") break;
+          const auto declaration = d->objects.find(d->objectKey(CatalogObjectKind::Schema, result, {schema}, {}));
+          if (declaration != d->objects.end() && !declaration->second) continue;
+          if (schema == "pg_catalog" || schema == d->names.schema ||
+              std::any_of(known.begin(), known.end(), [&](const auto &item) { return item.name == schema; }))
+            result.schema = schema;
+          // An unverified first entry might exist and be the creation target.
+          break;
+        }
+      }
+    }
+  }
   if (d->dialect == Dialect::Db2) {
     result.schema = d->names.schema;
     result.db2SchemaUnknown = d->names.db2SchemaUnknown;
@@ -428,12 +766,25 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->dialect == Dialect::SQLServer) {
     result.sqlServerTables = d->names.sqlServerTables;
     result.sqlServerTablesComplete = d->names.sqlServerTablesComplete;
+    result.sqlServerScalars = d->names.sqlServerScalars;
+    result.sqlServerScalarsComplete = d->names.sqlServerScalarsComplete;
   }
   return result;
+}
+void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
+  if (d->sqlServerQuotedIdentifier) options.sqlServerQuotedIdentifier = *d->sqlServerQuotedIdentifier;
+  if (d->sqlServerAnsiNulls) {
+    // The deprecated OFF mode still works in SQL Server 2022 (16.x).
+    // A script setting alone cannot establish OFF on an unverified release.
+    const bool offSupported = options.sqlServerMajor && *options.sqlServerMajor <= 16;
+    options.sqlServerAnsiNulls = *d->sqlServerAnsiNulls || offSupported ? d->sqlServerAnsiNulls : std::nullopt;
+  }
 }
 void ScriptContext::sqlServerBatchBoundary() {
   d->names.sqlServerTables.reset();
   d->names.sqlServerTablesComplete = true;
+  d->names.sqlServerScalars.reset();
+  d->names.sqlServerScalarsComplete = true;
   for (auto it = d->sqlServerCursors.begin(); it != d->sqlServerCursors.end();)
     if (!it->first.first) it = d->sqlServerCursors.erase(it);
     else ++it;
@@ -443,6 +794,14 @@ std::vector<std::string> ScriptContext::cursorNames(std::size_t limit) const {
   for (const auto &[name, handle] : d->cursors) {
     if (names.size() >= limit) break;
     if (handle.open) names.push_back(name);
+  }
+  return names;
+}
+std::vector<std::string> ScriptContext::postgresNotificationChannels(std::size_t limit) const {
+  std::vector<std::string> names;
+  for (const auto &name : d->postgresNotificationChannels) {
+    if (names.size() >= limit) break;
+    names.push_back(name);
   }
   return names;
 }
@@ -493,6 +852,8 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
   if (name.empty() || name.size() > 3)
     return {};
   if (ctx.db2SchemaUnknown && name.size() == 1) return {};
+  if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
+    return postgresPathRelation(ctx, name.front()).first;
   if (d->dialect == Dialect::Oracle &&
       name == std::vector<std::string>{"SYS", "DUAL"}) {
     TableDefinition table;
@@ -502,12 +863,65 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
     table.columns = {{"DUMMY", ValueType::String}};
     return table;
   }
-  if (auto it = d->relations.find(d->key(ctx, name)); it != d->relations.end())
+  const auto key = d->key(ctx, name);
+  if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state == State::Present
                ? std::optional<TableDefinition>{it->second.table}
                : std::optional<TableDefinition>{};
-  return d->baseCurrent() ? d->base->findTable(ctx, name)
-                          : std::optional<TableDefinition>{};
+  if (!d->baseCurrent()) return {};
+  if (d->pgSchemaOrigins.empty()) return d->base->findTable(ctx, name);
+  const auto physical = d->postgresPhysicalName(key, name);
+  auto table = physical ? d->base->findTable(ctx, *physical) : std::nullopt;
+  if (table && *physical != name) table->schema = key.schema;
+  return table;
+}
+std::optional<CatalogObjectDefinition> ScriptContext::findOracleSynonym(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  if (name.empty() || name.size() > 2) return {};
+  const auto key = d->objectKey(CatalogObjectKind::Synonym, ctx, name, {});
+  if (const auto found = d->objects.find(key); found != d->objects.end()) return found->second;
+  return d->baseCurrent() ? d->base->findOracleSynonym(ctx, name) : std::optional<CatalogObjectDefinition>{};
+}
+ScriptContext::OracleRelation ScriptContext::resolveOracleRelation(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  using Status = OracleSynonymResolution;
+  if (name.empty() || name.size() > 2) return {findTable(ctx, name), Status::None};
+  std::vector<std::pair<std::string, std::string>> visited;
+  std::shared_ptr<const OracleSynonymReference> reference;
+  const auto *target = &name;
+  bool allowPublic = name.size() == 1;
+  bool provisional = false;
+  while (visited.size() < 64) {
+    if (auto table = findTable(ctx, *target)) {
+      if (provisional) {
+        table->complete = false;
+        table->arityKnown = false;
+      }
+      return {std::move(table), visited.empty() ? Status::None : provisional ? Status::Provisional : Status::Resolved};
+    }
+    const auto &owner = target->size() == 2 ? target->front() : ctx.schema;
+    auto alias = owner == "PUBLIC" ? std::optional<CatalogObjectDefinition>{} : findOracleSynonym(ctx, *target);
+    if (!alias && allowPublic) {
+      alias = findOracleSynonym(ctx, {"PUBLIC", target->back()});
+      // Incomplete schema metadata cannot rule out a real object shadowing a public synonym.
+      if (alias && !tableLookupComplete(ctx, *target)) provisional = true;
+    }
+    if (!alias) {
+      if (visited.empty()) return {};
+      return {{}, !provisional && tableLookupComplete(ctx, *target) ? Status::Broken : Status::Unresolved};
+    }
+    const auto identity = std::make_pair(alias->schema, alias->name);
+    if (std::find(visited.begin(), visited.end(), identity) != visited.end())
+      return {{}, provisional ? Status::Unresolved : Status::Cycle};
+    if (!alias->oracleSynonym || alias->oracleSynonym->target.empty()) return {{}, Status::Unresolved};
+    if (alias->oracleSynonym->remote) return {{}, Status::Remote};
+    visited.push_back(identity);
+    reference = std::move(alias->oracleSynonym);
+    target = &reference->target;
+    // Oracle permits public fallback inside a synonym chain, even when the synonym's target was qualified.
+    allowPublic = true;
+  }
+  return {{}, Status::DepthLimit};
 }
 bool ScriptContext::tableLookupComplete(
     const NameResolutionContext &ctx,
@@ -515,18 +929,757 @@ bool ScriptContext::tableLookupComplete(
   if (name.empty() || name.size() > 3)
     return false;
   if (ctx.db2SchemaUnknown && name.size() == 1) return false;
-  if (auto it = d->relations.find(d->key(ctx, name)); it != d->relations.end())
+  if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
+    return postgresPathRelation(ctx, name.front()).second;
+  const auto key = d->key(ctx, name);
+  if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state != State::Unknown;
+  if (d->pgForeignImports.count({key.database, {}, key.schema})) return false;
+  if (!d->pgSchemaOrigins.empty()) {
+    const auto physical = d->postgresPhysicalName(key, name);
+    return !physical || (d->baseCurrent() && d->base->tableLookupComplete(ctx, *physical));
+  }
   return d->baseCurrent() && d->base->tableLookupComplete(ctx, name);
 }
+std::pair<std::optional<TableDefinition>, bool>
+ScriptContext::postgresPathRelation(const NameResolutionContext &ctx, const std::string &name) const {
+  if (!ctx.postgresSearchPath || ctx.postgresSearchPath->size() > 64) return {{}, false};
+  std::optional<TableDefinition> table;
+  bool complete = true;
+  const auto consider = [&](const std::string &schema) {
+    if (schema == "$user") {
+      complete = false;
+      return false;
+    }
+    if (schema.empty()) return false;
+    const std::vector<std::string> qualified{schema, name};
+    table = findTable(ctx, qualified);
+    if (table) {
+      // Keep candidate names for completion when an earlier namespace is unverified.
+      if (!complete) table->complete = table->arityKnown = false;
+      return true;
+    }
+    complete &= tableLookupComplete(ctx, qualified);
+    return false;
+  };
+  const auto &path = *ctx.postgresSearchPath;
+  for (const std::string implicit : {"pg_temp", "pg_catalog"})
+    if (std::none_of(path.begin(), path.end(), [&](const auto &entry) { return entry.name == implicit; }) && consider(implicit))
+      return {std::move(table), complete};
+  for (const auto &entry : path)
+    if (consider(entry.name)) break;
+  return {std::move(table), complete};
+}
+std::optional<SqlType> ScriptContext::findMariaDbSequenceType(const NameResolutionContext &ctx,
+    const std::vector<std::string> &name) const {
+  if (d->dialect != Dialect::MariaDB || name.empty() || name.size() > 2) return {};
+  const auto key = d->objectKey(CatalogObjectKind::Sequence, ctx, name, {});
+  if (const auto found = d->objects.find(key); found != d->objects.end())
+    return found->second && !found->second->detail.empty() ?
+        catalogTypeFromText(Dialect::MariaDB, found->second->detail) : std::nullopt;
+  return d->baseCurrent() ? d->base->findMariaDbSequenceType(ctx, name) : std::nullopt;
+}
+std::optional<CatalogObjectDefinition> ScriptContext::findPostgresType(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  if (name.empty() || name.size() > 3 || ctx.dialect != Dialect::PostgreSQL) return {};
+  const auto find = [&](const std::vector<std::string> &spelling) -> std::optional<CatalogObjectDefinition> {
+    const auto key = d->objectKey(CatalogObjectKind::Type, ctx, spelling, {});
+    const auto entry = d->objects.find(key);
+    if (entry != d->objects.end()) return entry->second;
+    return d->baseCurrent() ? d->base->findPostgresType(ctx, spelling) : std::optional<CatalogObjectDefinition>{};
+  };
+  if (name.size() != 1) return find(name);
+  if (ctx.postgresSearchPathUnknown) return {};
+  if (!ctx.postgresSearchPath) return find(name);
+  const auto &path = *ctx.postgresSearchPath;
+  if (path.size() > 64) return {};
+  for (const std::string schema : {"pg_temp", "pg_catalog"})
+    if (std::none_of(path.begin(), path.end(), [&](const auto &entry) { return entry.name == schema; }))
+      if (auto type = find({schema, name.front()})) return type;
+  for (const auto &entry : path) {
+    if (entry.name == "$user") return {};
+    if (auto type = find({entry.name, name.front()})) return type;
+  }
+  return {};
+}
+std::optional<Diagnostic> ScriptContext::Impl::observePostgresType(
+    const ModelStatement &query, const ScriptContext &context) {
+  const auto &ddl = *query.ddl;
+  const bool create = query.kind == StatementKind::Create;
+  const bool alter = query.kind == StatementKind::Alter;
+  if (!create && !alter && query.kind != StatementKind::Drop) return {};
+  constexpr auto kind = CatalogObjectKind::Type;
+  Objects changes;
+  bool affectsDependents = !create && ddl.dropBehavior == DropBehavior::Cascade;
+  const auto identityOf = [&](const CatalogObjectDefinition &object) {
+    return ObjectKey{kind, {object.database, object.schema, object.name}, {}};
+  };
+  const auto edit = [&](const std::vector<std::string> &name) -> std::optional<Diagnostic> {
+    if (name.empty()) return {};
+    auto identity = objectKey(kind, query.context, name, {});
+    if (!create)
+      if (const auto known = context.findPostgresType(query.context, name)) identity = identityOf(*known);
+    const auto found = objects.find(identity);
+    const bool knownDuplicate = found != objects.end() && found->second && found->second->postgresType;
+    const bool knownAbsent = found != objects.end() && !found->second;
+    if (create ? knownDuplicate : knownAbsent) {
+      if (!create && ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin,
+          create ? "type already declared in this script" : "type already dropped in this script"};
+    }
+    if (!create) {
+      changes.insert_or_assign(identity, std::nullopt);
+      return {};
+    }
+    const auto &owner = std::get<1>(identity);
+    auto type = std::make_shared<PostgresTypeDefinition>();
+    type->enumeration = ddl.postgresEnumLabels;
+    if (type->enumeration) {
+      type->enumValues.reserve(type->enumeration->size());
+      for (const auto &label : *type->enumeration) type->enumValues.insert(label.value);
+    } else {
+      auto composite = std::make_shared<TableDefinition>();
+      composite->database = owner.database;
+      composite->schema = owner.schema;
+      composite->name = owner.name;
+      composite->kind = ObjectKind::Type;
+      for (const auto &field : ddl.definitions) composite->columns.push_back(declaredColumn(field, dialect));
+      type->composite = std::move(composite);
+    }
+    CatalogObjectDefinition object{kind, owner.database, owner.schema, owner.name, {},
+                                   type->enumeration ? "enumeration" : "composite type"};
+    object.postgresType = std::move(type);
+    changes.insert_or_assign(identity, std::move(object));
+    return {};
+  };
+  if (alter) {
+    if (!ddl.postgresTypeAlter) return {};
+    auto known = context.findPostgresType(query.context, ddl.name);
+    if (!known) return {};
+    const auto original = identityOf(*known);
+    const auto error = std::visit([&](const auto &change) -> std::optional<Diagnostic> {
+      using Change = std::decay_t<decltype(change)>;
+      if constexpr (std::is_same_v<Change, PgTypeRename<std::string>> ||
+                    std::is_same_v<Change, PgTypeSetSchema<std::string>>) {
+        if constexpr (std::is_same_v<Change, PgTypeRename<std::string>>) known->name = change.newName;
+        else known->schema = change.schema;
+        const auto &former = std::get<1>(original);
+        if (known->name != former.name || known->schema != former.schema) {
+          changes.emplace(original, std::nullopt);
+          if (known->postgresType && known->postgresType->composite) {
+            auto type = std::make_shared<PostgresTypeDefinition>(*known->postgresType);
+            auto record = std::make_shared<TableDefinition>(*type->composite);
+            record->schema = known->schema;
+            record->name = known->name;
+            type->composite = std::move(record);
+            known->postgresType = std::move(type);
+          }
+        }
+      } else if constexpr (std::is_same_v<Change, BasicPgRoleReference<std::string>>) {
+        return {}; // Ownership does not change the type's value shape.
+      } else if constexpr (std::is_same_v<Change, PgEnumAlter>) {
+        if (!known->postgresType) return {};
+        if (!known->postgresType->enumeration)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin, "the type is not an enum"};
+        const auto &old = *known->postgresType;
+        if (old.enumValues.count(change.label.value)) {
+          if (change.ifNotExists) return {};
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, change.label.origin, "enum label already exists"};
+        }
+        if (change.existing && !old.enumValues.count(change.existing->value))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, change.existing->origin, "referenced enum label does not exist"};
+        auto labels = std::make_shared<std::vector<PostgresEnumLabel>>(*old.enumeration);
+        auto position = labels->end();
+        if (change.existing)
+          position = std::find_if(labels->begin(), labels->end(), [&](const auto &label) {
+            return label.value == change.existing->value;
+          });
+        if (change.action == PgEnumValueAction::Rename) *position = change.label;
+        else {
+          if (change.action == PgEnumValueAction::InsertAfter) ++position;
+          labels->insert(position, change.label);
+        }
+        auto type = std::make_shared<PostgresTypeDefinition>();
+        type->enumeration = std::move(labels);
+        type->enumValues.reserve(type->enumeration->size());
+        for (const auto &label : *type->enumeration) type->enumValues.insert(label.value);
+        known->postgresType = std::move(type);
+      } else {
+        if (!known->postgresType) return {};
+        if (!known->postgresType->composite)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin, "the type is not composite"};
+        using Action = PgTypeAttributeAction;
+        affectsDependents = std::any_of(change.begin(), change.end(), [](const auto &attribute) {
+          return attribute.behavior == DropBehavior::Cascade;
+        });
+        std::set<std::string> touched;
+        for (const auto &attribute : change) {
+          // The engine applies grouped alterations in internal passes.
+          // Repeated edits to the same attribute need that ordering to
+          // establish a complete shape.
+          if (!touched.insert(attribute.attribute).second) {
+            known->postgresType.reset();
+            changes.emplace(original, std::move(known));
+            return {};
+          }
+        }
+        const auto &previous = *known->postgresType->composite;
+        auto record = std::make_shared<TableDefinition>(previous);
+        std::unordered_map<std::string_view, std::size_t> fields;
+        fields.reserve(previous.columns.size());
+        for (std::size_t i = 0; i < previous.columns.size(); ++i) fields.emplace(previous.columns[i].name, i);
+        std::vector<bool> dropped(previous.columns.size() + change.size(), false);
+        for (const auto &attribute : change) {
+          const auto field = fields.find(attribute.attribute);
+          const bool present = field != fields.end();
+          if (attribute.action == Action::Add && present)
+            return Diagnostic{DiagnosticCode::DuplicateAlias, attribute.attributeOrigin, "composite attribute already exists"};
+          if (attribute.action != Action::Add && !present) {
+            if (attribute.ifExists) continue;
+            return Diagnostic{DiagnosticCode::UnknownColumn, attribute.attributeOrigin, "composite attribute does not exist"};
+          }
+          if (attribute.action == Action::Drop) dropped[field->second] = true;
+          else if (attribute.action == Action::Rename) {
+            if (attribute.attribute != *attribute.newName && fields.count(*attribute.newName))
+              return Diagnostic{DiagnosticCode::DuplicateAlias, attribute.origin, "new composite attribute name already exists"};
+            record->columns[field->second].name = *attribute.newName;
+          } else {
+            BasicColumnSpec<std::string, std::vector<std::string>> column;
+            column.name = attribute.attribute;
+            column.type = *attribute.type;
+            column.collation = attribute.collation;
+            auto definition = declaredColumn(column, dialect);
+            if (attribute.action == Action::Add) record->columns.push_back(std::move(definition));
+            else record->columns[field->second] = std::move(definition);
+          }
+        }
+        std::size_t ordinal = 0;
+        record->columns.erase(std::remove_if(record->columns.begin(), record->columns.end(),
+            [&](const auto &) { return dropped[ordinal++]; }), record->columns.end());
+        auto type = std::make_shared<PostgresTypeDefinition>();
+        type->composite = std::move(record);
+        known->postgresType = std::move(type);
+      }
+      if (known) {
+        const auto identity = identityOf(*known);
+        changes.insert_or_assign(identity, std::move(known));
+      }
+      return {};
+    }, *ddl.postgresTypeAlter);
+    if (error) return error;
+  } else if (create || ddl.names.empty()) {
+    if (auto diagnostic = edit(ddl.name)) return diagnostic;
+  } else {
+    for (const auto &name : ddl.names)
+      if (auto diagnostic = edit(name)) return diagnostic;
+  }
+  std::size_t newEntries = 0, charge = 3 * (query.origin.end - query.origin.begin);
+  for (const auto &[identity, object] : changes) {
+    newEntries += !objects.count(identity);
+    charge += sizeof(Objects::value_type);
+    const auto &key = std::get<1>(identity);
+    charge += 2 * (key.database.size() + key.schema.size() + key.name.size());
+    if (object && object->postgresType && object->postgresType->composite)
+      for (const auto &column : object->postgresType->composite->columns)
+        charge += sizeof(ColumnDefinition) + sizeof(SqlType) + column.name.size();
+    else if (object && object->postgresType && object->postgresType->enumeration)
+      for (const auto &label : *object->postgresType->enumeration)
+        charge += sizeof(PostgresEnumLabel) + sizeof(std::string) + 4 * sizeof(void *) + 2 * label.value.size();
+  }
+  if (objects.size() + newEntries > 4096 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, query.origin, "script type context exceeds its budget"};
+  bytes += charge;
+  for (auto &entry : changes) putObject(entry.first, std::move(entry.second));
+  if (affectsDependents) inherited = false;
+  return {};
+}
+State ScriptContext::Impl::mySqlAccountState(const ObjectKey &key) const {
+  for (auto layer = this; layer;) {
+    if (const auto found = layer->objects.find(key); found != layer->objects.end())
+      return found->second ? State::Present : State::Absent;
+    const auto *parent = layer->baseMySqlAccountsCurrent()
+        ? dynamic_cast<const ScriptContext *>(layer->base) : nullptr;
+    layer = parent ? parent->d.get() : nullptr;
+  }
+  return State::Unknown;
+}
+
+std::optional<Diagnostic> ScriptContext::Impl::observeMySqlAccounts(const MySqlAccountManagement &command, SourceRange origin) {
+  using Action = MySqlAccountAction;
+  constexpr auto kind = CatalogObjectKind::MySqlAccount;
+  finish(); // Account statements sit outside MySQL DML transaction boundaries.
+  if (!command.atomic) return {}; // The legacy server can apply part of an account list on failure.
+  const bool rename = command.action == Action::RenameUser;
+  const bool create = command.action == Action::CreateUser || command.action == Action::CreateRole;
+  const bool drop = command.action == Action::DropUser || command.action == Action::DropRole;
+  const auto identity = [&](const RoleAccount &account) -> ObjectKey {
+    return {kind, {{}, fold(account.host.value_or("%")), account.name}, {}};
+  };
+  if ((rename || drop) && std::any_of(command.targets.begin(), command.targets.end(), [](const auto &target) {
+        return target.account.currentUser || (target.renameTo && target.renameTo->currentUser);
+      })) {
+    forgetMySqlAccounts();
+    return {};
+  }
+  Objects changes;
+  const auto state = [&](const ObjectKey &key) {
+    const auto pending = changes.find(key);
+    if (pending != changes.end()) return pending->second ? State::Present : State::Absent;
+    return mySqlAccountState(key);
+  };
+  const auto add = [&](const ObjectKey &key) {
+    const auto &name = std::get<1>(key);
+    changes.insert_or_assign(key, CatalogObjectDefinition{kind, {}, name.schema, name.name, {}, "MySQL account"});
+  };
+  for (const auto &target : command.targets) {
+    const auto &account = target.account;
+    if (account.currentUser || target.currentSessionFunction) continue;
+    const auto key = identity(account);
+    const auto known = state(key);
+    if (create) {
+      if (known == State::Present && command.guarded) continue;
+      if (known == State::Present)
+        return Diagnostic{DiagnosticCode::DuplicateAlias, account.range, "MySQL account already exists in this script"};
+      add(key);
+    } else {
+      if (known == State::Absent && command.guarded) continue;
+      if (known == State::Absent)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, account.range, "MySQL account was removed earlier in this script"};
+      if (rename) {
+        if (!target.renameTo)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, account.range, "MySQL account rename has no destination"};
+        const auto to = identity(*target.renameTo);
+        if (state(to) == State::Present || (std::get<1>(key).name == std::get<1>(to).name &&
+                                          std::get<1>(key).schema == std::get<1>(to).schema))
+          return Diagnostic{DiagnosticCode::DuplicateAlias, target.renameTo->range,
+                            "MySQL account rename destination already exists"};
+        changes.insert_or_assign(key, std::nullopt);
+        add(to);
+      } else if (drop) changes.insert_or_assign(key, std::nullopt);
+      else if (known == State::Unknown && !command.guarded) add(key);
+    }
+  }
+  if (!command.guarded)
+    for (const auto &role : command.defaultRoles)
+      if (!role.currentUser && state(identity(role)) == State::Absent)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, role.range, "MySQL default role was removed earlier in this script"};
+  std::size_t added = 0, charge = 0;
+  for (const auto &[key, object] : changes) {
+    const auto &name = std::get<1>(key);
+    added += objects.count(key) == 0;
+    charge += sizeof(key) + sizeof(object) + 2 * (name.name.size() + name.schema.size());
+  }
+  if (objects.size() + added > 4096 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, origin, "MySQL account declarations exceed the script budget"};
+  bytes += charge;
+  for (auto &[key, object] : changes) putObject(key, std::move(object));
+  return {};
+}
+
+std::optional<Diagnostic> ScriptContext::Impl::observePostgresSubscription(
+    const ModelPgSubscription &command, const NameResolutionContext &context) {
+  using Action = PgSubscriptionAction;
+  using Option = PgSubscriptionOption;
+  constexpr auto kind = CatalogObjectKind::Subscription;
+  const auto key = [&](const std::string &name) { return objectKey(kind, context, {name}, {}); };
+  const auto action = command.action;
+  const auto identity = key(command.name);
+  const auto previous = objects.find(identity);
+  const bool known = previous != objects.end();
+  const bool present = known && previous->second.has_value();
+  const auto error = [&](std::string message) {
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, command.nameOrigin, std::move(message)};
+  };
+  if (action == Action::Create && present)
+    return error("PostgreSQL subscription already exists in this script: " + command.name);
+  if (action != Action::Create && known && !present && !command.ifExists)
+    return error("PostgreSQL subscription has been dropped or renamed: " + command.name);
+  auto state = std::make_shared<PgSubscriptionState>();
+  if (present && previous->second->postgresSubscriptionState)
+    *state = *previous->second->postgresSubscriptionState;
+
+  if ((pgSubscriptionRefreshes(command) || action == Action::RefreshSequences) && state->enabled == false)
+    return error("a disabled PostgreSQL subscription cannot refresh");
+  if (transactionStart && (pgSubscriptionEffect(command) == TransactionEffect::ForbiddenInTransaction ||
+      (action == Action::Drop && state->hasSlot == true)))
+    return error("this PostgreSQL subscription operation must run outside the active script transaction");
+  if (action == Action::Enable && state->hasSlot == false)
+    return error("assign a replication slot before enabling the PostgreSQL subscription");
+
+  const auto flag = [&](Option option) { return pgSubscriptionBoolean(command, option); };
+  const auto slot = pgSubscriptionText(command, Option::SlotName);
+  if (action == Action::Create) {
+    state->enabled = flag(Option::Connect).value_or(true) && flag(Option::Enabled).value_or(true);
+    state->hasSlot = slot != "none";
+  } else if (action == Action::SetOptions) {
+    if (slot == "none" && state->enabled == true)
+      return error("disable the PostgreSQL subscription before unsetting its slot");
+    if (state->hasSlot == false && (flag(Option::Failover).has_value() || flag(Option::TwoPhase) == true))
+      return error("assign a replication slot before changing failover or enabling two-phase replication");
+    if (slot) state->hasSlot = *slot != "none";
+  } else if (action == Action::Disable || action == Action::Enable) {
+    state->enabled = action == Action::Enable;
+  }
+
+  std::size_t listBytes = 0;
+  if (action == Action::Create || action == Action::SetPublications) {
+    state->publications = std::make_shared<const std::vector<std::string>>(command.publications);
+  } else if ((action == Action::AddPublications || action == Action::DropPublications) && state->publications) {
+    const auto &previousList = *state->publications;
+    std::unordered_set<std::string_view> names(previousList.begin(), previousList.end());
+    const bool add = action == Action::AddPublications;
+    for (std::size_t i = 0; i < command.publications.size(); ++i) {
+      const auto &publication = command.publications[i];
+      if (add ? !names.insert(publication).second : !names.erase(publication))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, command.publicationOrigins[i],
+                          add ? "publication is already in this subscription: " + publication
+                              : "publication is absent from this subscription: " + publication};
+    }
+    if (names.empty()) return error("a PostgreSQL subscription needs at least one publication");
+    std::vector<std::string> list;
+    list.reserve(names.size());
+    for (const auto &publication : previousList)
+      if (names.count(publication)) list.push_back(publication);
+    if (add) list.insert(list.end(), command.publications.begin(), command.publications.end());
+    state->publications = std::make_shared<const std::vector<std::string>>(std::move(list));
+  }
+  if (state->publications && (!present || !previous->second->postgresSubscriptionState ||
+      previous->second->postgresSubscriptionState->publications != state->publications)) {
+    if (state->publications->size() > 4096)
+      return Diagnostic{DiagnosticCode::ResourceLimit, command.origin, "script subscription publication list exceeds the object budget"};
+    for (const auto &publication : *state->publications) listBytes += sizeof(std::string) + publication.size();
+  }
+
+  Objects changes;
+  const auto declare = [&](const std::string &name) {
+    CatalogObjectDefinition entry{kind, context.database, {}, name, {}, "PostgreSQL subscription"};
+    entry.postgresSubscriptionState = state;
+    changes.insert_or_assign(key(name), std::move(entry));
+  };
+  if (action == Action::Drop) changes.insert_or_assign(identity, std::nullopt);
+  else if (action == Action::Rename) {
+    if (!command.rename) return error("subscription replacement name is missing");
+    const auto destination = objects.find(key(*command.rename));
+    if (destination != objects.end() && destination->second)
+      return error("PostgreSQL subscription already exists in this script: " + *command.rename);
+    changes.insert_or_assign(identity, std::nullopt);
+    declare(*command.rename);
+  } else declare(command.name);
+
+  std::size_t added = 0, charge = listBytes;
+  for (const auto &[objectKey, value] : changes) {
+    if (!objects.count(objectKey)) ++added;
+    const auto &object = std::get<1>(objectKey);
+    charge += sizeof(objectKey) + sizeof(value) + object.name.size() + object.database.size();
+    if (value) charge += sizeof(PgSubscriptionState) + value->name.size() + value->database.size() + value->detail.size();
+  }
+  if (objects.size() + added > 4096 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, command.origin, "script subscriptions exceed the object/byte budget"};
+  bytes += charge;
+  for (auto &[objectKey, value] : changes) putObject(objectKey, std::move(value));
+  return {};
+}
+
+std::optional<Diagnostic> ScriptContext::Impl::observePostgresNamespace(const ModelStatement &statement) {
+  using Action = PgNamespaceAction;
+  const auto &ddl = *statement.ddl;
+  if (ddl.name.empty()) return {}; // AUTHORIZATION of an implicit session principal has no written schema name.
+  const bool schema = ddl.object == ObjectKind::Schema;
+  const auto kind = schema ? CatalogObjectKind::Schema : CatalogObjectKind::Database;
+  const auto &context = statement.context;
+  const auto &target = ddl.name.front();
+  const auto identity = [&](const std::string &name) { return objectKey(kind, context, {name}, {}); };
+  const auto state = [&](const std::string &name) -> std::optional<bool> {
+    const auto declaration = objects.find(identity(name));
+    if (declaration != objects.end()) return declaration->second.has_value();
+    if (baseCurrent()) {
+      const auto existing = base->listObjects(context, kind, 512);
+      if (std::any_of(existing.begin(), existing.end(), [&](const auto &entry) { return entry.name == name; }))
+        return true;
+    }
+    return {};
+  };
+  const auto error = [&](std::string message) -> std::optional<Diagnostic> {
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, statement.origin, std::move(message)};
+  };
+  if (transactionStart && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+    return error("this database operation cannot run inside a transaction block");
+  const auto &ns = ddl.postgresNamespace;
+  const bool rename = ns && ns->action == Action::Rename;
+  const bool create = statement.kind == StatementKind::Create;
+  const bool drop = statement.kind == StatementKind::Drop;
+  const auto previous = state(target);
+  if (create && previous == true) {
+    if (ddl.ifNotExists) return {};
+    return error("PostgreSQL database or schema already exists: " + target);
+  }
+  if (!create && !drop && previous == false)
+    return error("PostgreSQL database or schema was removed earlier in the script: " + target);
+  if (!schema && !context.database.empty() && target == context.database && (drop || rename))
+    return error("cannot drop or rename the currently connected PostgreSQL database");
+  if (!schema && create && !context.database.empty() && target == context.database)
+    return error("the currently connected PostgreSQL database already exists");
+  if (rename && (!ns->newName || *ns->newName == target || state(*ns->newName) == true))
+    return error("PostgreSQL database or schema rename destination already exists");
+  if (!create && !drop && !rename) return {};
+  Objects objectChanges;
+  PgSchemaOrigins schemaChanges;
+  Relations relationChanges;
+  PgRoutineSchemas routineChanges;
+  PgForeignImports foreignImportChanges;
+  const auto declare = [&](const std::string &name) {
+    objectChanges.insert_or_assign(identity(name),
+        CatalogObjectDefinition{kind, schema ? context.database : std::string{}, {}, name, {}, "script declaration"});
+  };
+  if (create) {
+    declare(target);
+    if (schema && (!ddl.ifNotExists || previous == false)) schemaChanges[{context.database, {}, target}] = std::nullopt;
+  } else {
+    const auto names = ddl.names.empty() ? std::vector<std::vector<std::string>>{ddl.name} : ddl.names;
+    const auto changeSchema = [&](const std::string &name, const std::optional<std::string> &replacement) -> bool {
+      if (!schema) return true;
+      Key schemaIdentity{context.database, {}, name};
+      if (replacement)
+        schemaChanges[{context.database, {}, *replacement}] =
+            postgresPhysicalSchema({context.database, name, {}});
+      if (pgForeignImports.count(schemaIdentity)) {
+        foreignImportChanges.emplace(schemaIdentity, false);
+        if (replacement) foreignImportChanges.emplace(Key{context.database, {}, *replacement}, true);
+      }
+      schemaChanges[std::move(schemaIdentity)] = std::nullopt;
+      for (const auto &[key, relation] : relations) {
+        if (key.database != context.database || key.schema != name || relation.state == State::Absent) continue;
+        if (!replacement && ddl.dropBehavior != DropBehavior::Cascade && relation.state == State::Present) return false;
+        if (replacement) {
+          auto moved = relation;
+          moved.table.schema = *replacement;
+          relationChanges.insert_or_assign({key.database, *replacement, key.name}, std::move(moved));
+        }
+        relationChanges.insert_or_assign(key, DeclaredRelation{State::Absent, {}});
+      }
+      for (std::size_t index = 0; index < routines.size(); ++index) {
+        if (routines[index].database != context.database || postgresRoutineSchema(index) != name) continue;
+        if (!replacement && ddl.dropBehavior != DropBehavior::Cascade) return false;
+        routineChanges[index] = replacement;
+      }
+      for (const auto &[key, object] : objects) {
+        const auto &objectId = std::get<1>(key);
+        if (objectId.database != context.database || objectId.schema != name) continue;
+        if (replacement) {
+          auto move = object;
+          if (move) move->schema = *replacement;
+          objectChanges[{std::get<0>(key), {context.database, *replacement, objectId.name}, std::get<2>(key)}] = std::move(move);
+        }
+        objectChanges[key] = std::nullopt;
+      }
+      return true;
+    };
+    for (const auto &name : names) {
+      const auto old = state(name.front());
+      if (drop && old == false) {
+        if (ddl.ifExists) continue;
+        return error("PostgreSQL database or schema was already removed: " + name.front());
+      }
+      if (!changeSchema(name.front(), rename ? ns->newName : std::nullopt))
+        return error("a PostgreSQL schema with dependent objects requires DROP SCHEMA CASCADE");
+      objectChanges[identity(name.front())] = std::nullopt;
+    }
+    if (rename) declare(*ns->newName);
+  }
+  const auto adds = [](const auto &changes, const auto &state) {
+    return std::count_if(changes.begin(), changes.end(), [&](const auto &entry) { return !state.count(entry.first); });
+  };
+  std::size_t charge = 0;
+  for (const auto &[key, relation] : relationChanges) charge += relationCharge(key, relation);
+  for (const auto &[key, value] : objectChanges) {
+    const auto &entry = std::get<1>(key);
+    charge += sizeof(key) + sizeof(value) + 2 * (entry.database.size() + entry.schema.size() + entry.name.size());
+  }
+  for (const auto &[key, value] : schemaChanges)
+    charge += sizeof(key) + sizeof(value) + key.database.size() + key.name.size() + (value ? value->size() : 0);
+  for (const auto &[index, value] : routineChanges)
+    charge += sizeof(index) + sizeof(value) + (value ? value->size() : 0);
+  for (const auto &[key, value] : foreignImportChanges)
+    charge += sizeof(key) + sizeof(value) + key.database.size() + key.name.size();
+  if (objects.size() + adds(objectChanges, objects) > 4096 ||
+      relations.size() + adds(relationChanges, relations) > 1024 ||
+      pgForeignImports.size() + adds(foreignImportChanges, pgForeignImports) > 1024 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, statement.origin, "PostgreSQL namespace changes exceed the script context budget"};
+  for (auto &[key, value] : relationChanges) {
+    if (transactionStart) remember(relations, relationUndo, key);
+    relations.insert_or_assign(key, std::move(value));
+  }
+  for (auto &[key, value] : objectChanges) putObject(key, std::move(value));
+  for (auto &[key, value] : schemaChanges) {
+    if (transactionStart) remember(pgSchemaOrigins, pgSchemaUndo, key);
+    pgSchemaOrigins.insert_or_assign(key, std::move(value));
+  }
+  for (auto &[index, value] : routineChanges) {
+    if (transactionStart) remember(pgRoutineSchemas, pgRoutineSchemaUndo, index);
+    pgRoutineSchemas.insert_or_assign(index, std::move(value));
+  }
+  for (const auto &[key, value] : foreignImportChanges) {
+    if (transactionStart) remember(pgForeignImports, pgForeignImportUndo, key);
+    if (value) pgForeignImports.insert_or_assign(key, true);
+    else pgForeignImports.erase(key);
+  }
+  bytes += charge;
+  return {};
+}
+
+std::optional<Diagnostic> ScriptContext::Impl::observePostgresForeignData(const ModelStatement &query) {
+  using Action = PgForeignDataAction;
+  using Object = PgForeignDataObject;
+  constexpr auto wrapperKind = CatalogObjectKind::ForeignDataWrapper;
+  constexpr auto serverKind = CatalogObjectKind::ForeignServer;
+  const auto &command = *query.postgresForeignData;
+  const auto &context = query.context;
+  const auto key = [&](auto kind, const std::string &name) {
+    return objectKey(kind, context, {name}, {});
+  };
+  const auto issue = [&](std::string message) -> std::optional<Diagnostic> {
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin, std::move(message)};
+  };
+  if (command.server && droppedPostgresForeignServer(context, *command.server) &&
+      !(command.action == Action::Drop && command.guarded))
+    return issue("foreign-data command references a server dropped or renamed earlier in this script");
+  if (command.action == Action::Import) {
+    if (!command.namespaceTarget) return issue("IMPORT FOREIGN SCHEMA requires a local schema");
+    const Key schema{context.database, {}, *command.namespaceTarget};
+    const auto charge = sizeof(schema) + schema.database.size() + schema.name.size();
+    if (!pgForeignImports.count(schema)) {
+      if (pgForeignImports.size() >= 1024 || charge > 8 * 1024 * 1024 - bytes)
+        return Diagnostic{DiagnosticCode::ResourceLimit, query.origin, "foreign schema imports exceed script context limits"};
+      if (transactionStart) remember(pgForeignImports, pgForeignImportUndo, schema);
+      pgForeignImports.emplace(schema, true);
+      bytes += charge;
+    }
+    // Keep positive declarations and unmodified schema metadata. A wrapper can
+    // import a name dropped earlier in this schema, so old tombstones expire.
+    for (auto it = relations.begin(); it != relations.end();) {
+      const auto &name = it->first;
+      if (name.database != schema.database || name.schema != schema.name || it->second.state == State::Present) {
+        ++it;
+        continue;
+      }
+      if (transactionStart) remember(relations, relationUndo, name);
+      it = relations.erase(it);
+    }
+    return {};
+  }
+  if (command.object == Object::UserMapping) return {};
+  if (!command.name) return issue("missing foreign-data object name");
+  const bool wrapper = command.object == Object::Wrapper;
+  const auto kind = wrapper ? wrapperKind : serverKind;
+  const auto identity = key(kind, *command.name);
+  const auto found = objects.find(identity);
+  const bool known = found != objects.end();
+  const bool present = known && found->second.has_value();
+  if (command.action == Action::Create) {
+    if (present) {
+      if (command.guarded) return {};
+      return issue("foreign-data object is already declared in this script");
+    }
+    if (command.wrapper) {
+      const auto dependency = objects.find(key(wrapperKind, *command.wrapper));
+      if (dependency != objects.end() && !dependency->second)
+        return issue("server references a wrapper dropped or renamed earlier in this script");
+    }
+  } else if (known && !present) {
+    if (command.guarded) return {};
+    return issue("foreign-data object was dropped or renamed earlier in this script");
+  }
+  if (command.rename && *command.name == *command.rename) return {};
+  if (command.action == Action::Alter && !command.rename) return {};
+
+  Objects edits;
+  std::map<Key, DeclaredRelation> remoteTables;
+  auto object = present ? *found->second : CatalogObjectDefinition{
+      kind, context.database, {}, *command.name, {}, wrapper ? "PostgreSQL foreign-data wrapper" : "PostgreSQL foreign server"};
+  if (command.action == Action::Create) {
+    if (command.wrapper && (!command.guarded || known)) object.parent = *command.wrapper;
+    edits.emplace(identity, std::move(object));
+  } else {
+    edits.emplace(identity, std::nullopt);
+    std::set<std::string> affectedServers;
+    if (!wrapper) affectedServers.insert(*command.name);
+    if (command.rename) {
+      const auto target = key(kind, *command.rename);
+      if (const auto existing = objects.find(target); existing != objects.end() && existing->second)
+        return issue("a foreign-data object already has the target name");
+      object.name = *command.rename;
+      edits.emplace(target, std::move(object));
+    }
+    if (wrapper) {
+      for (const auto &[id, server] : objects) {
+        if (std::get<0>(id) != serverKind || std::get<1>(id).database != context.database ||
+            !server || server->parent != *command.name) continue;
+        if (command.rename) {
+          auto renamed = *server;
+          renamed.parent = *command.rename;
+          edits.emplace(id, std::move(renamed));
+        } else {
+          affectedServers.insert(server->name);
+          if (command.dropBehavior != DropBehavior::Cascade)
+            return issue("dropping this wrapper also requires dropping its declared servers");
+          edits.emplace(id, std::nullopt);
+        }
+      }
+    }
+    for (const auto &[id, relation] : relations) {
+      if (id.database != context.database || relation.state != State::Present || !relation.table.postgresForeignServer ||
+          !affectedServers.count(*relation.table.postgresForeignServer)) continue;
+      if (command.rename) {
+        auto renamed = relation;
+        renamed.table.postgresForeignServer = *command.rename;
+        remoteTables.emplace(id, std::move(renamed));
+      } else if (command.dropBehavior == DropBehavior::Cascade) {
+        remoteTables.emplace(id, DeclaredRelation{State::Absent, {}});
+      } else {
+        return issue("dropping this server also requires dropping its declared foreign tables");
+      }
+    }
+  }
+
+  std::size_t charge = 0, extra = 0;
+  for (const auto &[id, value] : edits) {
+    const auto &object = std::get<1>(id);
+    charge += sizeof(id) + object.database.size() + object.name.size();
+    if (value) charge += sizeof(*value) + value->database.size() + value->name.size() +
+        value->parent.size() + value->detail.size();
+    extra += !objects.count(id);
+  }
+  for (const auto &[id, value] : remoteTables) charge += relationCharge(id, value);
+  if (objects.size() + extra > 4096 || charge > 8 * 1024 * 1024 - bytes)
+    return Diagnostic{DiagnosticCode::ResourceLimit, query.origin, "foreign-data declarations exceed script context limits"};
+  bytes += charge;
+  if (command.action == Action::Drop && command.dropBehavior == DropBehavior::Cascade) inherited = false;
+  for (auto &[id, value] : edits) putObject(id, std::move(value));
+  for (auto &[id, value] : remoteTables) {
+    if (transactionStart) remember(relations, relationUndo, id);
+    relations.insert_or_assign(id, std::move(value));
+  }
+  return {};
+}
+
 std::vector<CatalogObjectDefinition>
 ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind kind,std::size_t limit) const {
-  auto out=d->baseCurrent()?d->base->listObjects(ctx,kind,limit):std::vector<CatalogObjectDefinition>{};
+  const bool account = kind == CatalogObjectKind::MySqlAccount;
+  const bool postgresDatabase = d->dialect == Dialect::PostgreSQL && kind == CatalogObjectKind::Database;
+  auto out = (account ? d->baseMySqlAccountsCurrent() : d->baseCurrent())
+      ? d->base->listObjects(ctx, kind, limit) : std::vector<CatalogObjectDefinition>{};
   const auto ownerDeclaration = [&](const CatalogObjectDefinition &object) {
     return d->relations.find(d->key({object.database, object.schema, d->dialect}, {object.parent}));
   };
   const bool mysqlIndex = kind == CatalogObjectKind::Index && mysql(d->dialect);
-  out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &object) {
+  const auto moves = d->postgresSchemaMoves(ctx.database);
+  out.erase(std::remove_if(out.begin(), out.end(), [&](auto &object) {
+    if (!d->pgSchemaOrigins.empty() && !object.schema.empty() &&
+        kind != CatalogObjectKind::Schema && !postgresDatabase) {
+      const auto visible = d->postgresVisibleSchema(moves, object.database, object.schema);
+      if (!visible) return true;
+      object.schema = *visible;
+    }
     if (mysqlIndex) {
       const auto owner = ownerDeclaration(object);
       if (owner != d->relations.end() &&
@@ -538,7 +1691,9 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
   }), out.end());
   for (const auto &[key, object] : d->objects) {
     if (out.size() >= limit) break;
-    if (std::get<0>(key) != kind || !object || std::get<1>(key).database != d->canonical(ctx.database)) continue;
+    if (std::get<0>(key) != kind || !object ||
+        (kind != CatalogObjectKind::Role && kind != CatalogObjectKind::TableGroup &&
+         !account && !postgresDatabase && std::get<1>(key).database != d->canonical(ctx.database))) continue;
     if (mysqlIndex) {
       const auto owner = ownerDeclaration(*object);
       if (owner != d->relations.end() && owner->second.state != State::Present) continue;
@@ -559,12 +1714,17 @@ std::vector<std::string> ScriptContext::listTableStatistics(const NameResolution
 std::vector<std::string> ScriptContext::listRelationObjects(const NameResolutionContext &ctx,
     const std::vector<std::string> &name, std::size_t limit, CatalogObjectKind type) const {
   if (ctx.db2SchemaUnknown && name.size() == 1) return {};
-  const auto declared = d->relations.find(d->key(ctx, name));
+  const auto key = d->key(ctx, name);
+  const auto declared = d->relations.find(key);
   if (declared != d->relations.end() && declared->second.state != State::Present) return {};
   std::vector<std::string> out;
-  if ((declared == d->relations.end() || declared->second.retainsCatalogObjects) && d->baseCurrent())
-    out = type == CatalogObjectKind::Index ? d->base->listTableIndexes(ctx, name, limit)
-                                          : d->base->listTableStatistics(ctx, name, limit);
+  if ((declared == d->relations.end() || declared->second.retainsCatalogObjects) && d->baseCurrent()) {
+    const auto from = d->pgSchemaOrigins.empty() ? std::optional<std::vector<std::string>>{name}
+                                                : d->postgresPhysicalName(key, name);
+    if (from)
+      out = type == CatalogObjectKind::Index ? d->base->listTableIndexes(ctx, *from, limit)
+                                            : d->base->listTableStatistics(ctx, *from, limit);
+  }
   const auto table = findTable(ctx, name);
   if (!table || (table->kind != ObjectKind::Table && d->dialect != Dialect::SQLServer)) return out;
   const NameResolutionContext owner{table->database, table->schema, d->dialect};
@@ -592,9 +1752,12 @@ std::vector<std::string> ScriptContext::tableIndexKeys(const NameResolutionConte
   const NameResolutionContext owner{table->database, table->schema, d->dialect};
   const auto found = d->objects.find(d->objectKey(CatalogObjectKind::Index, owner, {std::string(index)}, table->name));
   if (found != d->objects.end()) return found->second ? found->second->indexKeys : std::vector<std::string>{};
-  const auto declared = d->relations.find(d->key(ctx, name));
+  const auto key = d->key(ctx, name);
+  const auto declared = d->relations.find(key);
   if ((declared != d->relations.end() && !declared->second.retainsCatalogObjects) || !d->baseCurrent()) return {};
-  return d->base->tableIndexKeys(ctx, name, index);
+  if (d->pgSchemaOrigins.empty()) return d->base->tableIndexKeys(ctx, name, index);
+  if (const auto from = d->postgresPhysicalName(key, name)) return d->base->tableIndexKeys(ctx, *from, index);
+  return {};
 }
 std::vector<TableDefinition>
 ScriptContext::listRelations(const NameResolutionContext &ctx,
@@ -604,13 +1767,19 @@ ScriptContext::listRelations(const NameResolutionContext &ctx,
 std::vector<TableDefinition>
 ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t limit,
                                  const RelationNameFilter &accept) const {
+  const auto moves = d->postgresSchemaMoves(ctx.database);
   const auto visible=[&](const std::string &database,const std::string &schema,
                          const std::string &name, ObjectKind kind) {
-    return (!accept || accept(database,schema,name,kind)) &&
-        !d->relations.count(d->key({database,schema,d->dialect},{name}));
+    const auto exposed = d->pgSchemaOrigins.empty() ? &schema
+        : d->postgresVisibleSchema(moves, database, schema);
+    return exposed && (!accept || accept(database,*exposed,name,kind)) &&
+        !d->relations.count(d->key({database,*exposed,d->dialect},{name}));
   };
   auto out = d->baseCurrent() ? d->base->matchingRelations(ctx,limit,visible)
                               : std::vector<TableDefinition>{};
+  if (!moves.empty())
+    for (auto &relation : out)
+      if (const auto moved = moves.find(relation.schema); moved != moves.end()) relation.schema = moved->second;
   for (const auto &entry : d->relations)
     if (out.size() < limit && entry.second.state == State::Present &&
         entry.first.database == d->canonical(ctx.database) &&
@@ -619,6 +1788,113 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
   if (out.size() > limit)
     out.resize(limit);
   return out;
+}
+Key ScriptContext::Impl::duckDbMacroKey(const NameResolutionContext &context,
+                                        const std::vector<std::string> &name, bool temporary) {
+  const auto &database = name.size() == 3 ? name.front() : context.database;
+  const auto &schema = name.size() >= 2 ? name[name.size() - 2] : context.schema;
+  return {temporary ? "temp" : fold(database.empty() ? "memory" : database),
+          fold(temporary && name.size() == 1 ? "main" : (schema.empty() ? "main" : schema)),
+          fold(name.back())};
+}
+std::vector<Key> ScriptContext::Impl::duckDbMacroKeys(const NameResolutionContext &context,
+                                                       const std::vector<std::string> &name) {
+  if (name.empty() || name.size() > 3) return {};
+  std::vector<Key> keys;
+  if (name.size() == 1 || (name.size() == 2 && fold(name.front()) == "main"))
+    keys.push_back(duckDbMacroKey(context, name, true));
+  keys.push_back(duckDbMacroKey(context, name));
+  return keys;
+}
+std::shared_ptr<const RoutineDefinition>
+ScriptContext::Impl::exactDuckDbMacro(const DuckDbMacroKey &key) const {
+  for (const auto *scope = this; scope;) {
+    const auto found = scope->duckDbMacros.find(key);
+    if (found != scope->duckDbMacros.end()) return found->second;
+    const auto *parent = scope->inherited ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
+    scope = parent ? parent->d.get() : nullptr;
+  }
+  return {};
+}
+std::shared_ptr<const RoutineDefinition>
+ScriptContext::duckDbMacro(const NameResolutionContext &context,
+                          const std::vector<std::string> &name, bool table) const {
+  for (const auto &key : Impl::duckDbMacroKeys(context, name))
+    if (auto definition = d->exactDuckDbMacro({key, table})) return definition;
+  return {};
+}
+std::optional<Diagnostic>
+ScriptContext::Impl::observeDuckDbMacro(const ModelProgram &program, const ModelStatement &query) {
+  const auto &ddl = *query.ddl;
+  const auto &macro = *ddl.duckDbMacro;
+  if (ddl.name.empty() || ddl.name.size() > 3) return {};
+  const auto budget = [&] {
+    return Diagnostic{DiagnosticCode::ResourceLimit, query.origin, "script macro context exceeds its budget"};
+  };
+  const auto publish = [&](DuckDbMacroKey key, std::shared_ptr<const RoutineDefinition> definition, std::size_t charge) {
+    if (transactionStart) remember(duckDbMacros, duckDbMacroUndo, key);
+    bytes += charge;
+    duckDbMacros.insert_or_assign(std::move(key), std::move(definition));
+  };
+  if (query.kind == StatementKind::Drop) {
+    const auto keys = duckDbMacroKeys(query.context, ddl.name);
+    // Without TABLE, DuckDB attempts the scalar namespace before the table namespace.
+    for (bool table : {false, true}) {
+      if (macro.table && !table) continue;
+      for (const auto &key : keys) {
+        if (!exactDuckDbMacro({key, table})) continue;
+        const auto charge = sizeof(DuckDbMacroKey) + key.database.size() + key.schema.size() + key.name.size();
+        if (charge > 8 * 1024 * 1024 - bytes) return budget();
+        publish({key, table}, {}, charge);
+        return {};
+      }
+    }
+    return {};
+  }
+  if (query.kind != StatementKind::Create || ddl.ifNotExists) return {};
+  const auto key = duckDbMacroKey(query.context, ddl.name, ddl.temporary);
+  const DuckDbMacroKey identity{key, macro.table};
+  if (!ddl.orReplace && exactDuckDbMacro(identity))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin, "macro already created in this script"};
+  auto definition = std::make_shared<RoutineDefinition>();
+  definition->database = key.database;
+  definition->schema = key.schema;
+  definition->name = ddl.name.back();
+  definition->kind = macro.table ? RoutineKind::TableFunction : RoutineKind::Scalar;
+  auto parameters = std::make_shared<std::vector<RoutineFormalParameter>>();
+  std::size_t charge = sizeof(*definition) + sizeof(identity) +
+      2 * (key.database.size() + key.schema.size() + key.name.size());
+  for (const auto &parameter : macro.parameters) {
+    auto &formal = parameters->emplace_back();
+    formal.name = parameter.name;
+    if (parameter.type && !parameter.type->name.empty()) formal.typeName = parameter.type->name.back();
+    formal.hasDefault = parameter.defaultValue != 0;
+    definition->minArguments += !formal.hasDefault;
+    charge += sizeof(formal) + formal.name.size() + formal.typeName.size();
+  }
+  definition->maxArguments = parameters->size();
+  definition->parameters = std::move(parameters);
+  if (macro.table && query.source && query.source <= program.queries.size()) {
+    const auto &body = program.queries[query.source - 1];
+    auto shape = std::make_shared<TableDefinition>();
+    std::set<std::string> aliases;
+    if (!body.setOperation && !body.valuesQuery)
+      for (const auto &projection : body.projections) {
+        const auto &expression = body.expressions.at(projection.expression);
+        if (projection.alias.empty() || projection.implicitAlias ||
+            projection.duckDbExpanded || expression.kind == ExprKind::Star ||
+            !aliases.insert(fold(projection.alias)).second) break;
+        shape->columns.push_back({projection.alias, ValueType::Unknown});
+      }
+    if (!shape->columns.empty() && shape->columns.size() == body.projections.size()) {
+      for (const auto &column : shape->columns) charge += sizeof(column) + column.name.size();
+      definition->tableResult = std::move(shape);
+    }
+  }
+  if ((!duckDbMacros.count(identity) && duckDbMacros.size() >= 1024) || charge > 8 * 1024 * 1024 - bytes)
+    return budget();
+  publish(identity, std::move(definition), charge);
+  return {};
 }
 std::vector<RoutineDefinition>
 ScriptContext::findRoutines(const NameResolutionContext &ctx,
@@ -637,20 +1913,32 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
     for (const auto &schema : path) append(schema);
     return routines;
   }
-  auto out = d->baseCurrent() ? d->base->findRoutines(ctx, name, procedure)
-                              : std::vector<RoutineDefinition>{};
+  const auto key = d->key(ctx, name);
+  auto out = std::vector<RoutineDefinition>{};
+  if (d->baseCurrent()) {
+    if (d->pgSchemaOrigins.empty()) out = d->base->findRoutines(ctx, name, procedure);
+    else if (const auto physical = d->postgresPhysicalName(key, name)) {
+      out = d->base->findRoutines(ctx, *physical, procedure);
+      if (*physical != name)
+        for (auto &routine : out) routine.schema = key.schema;
+    }
+  }
   out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &item) {
     return d->oracleSignatureStale(item.database, item.schema, item.packageName, item.name, item.procedure);
   }), out.end());
-  const auto key = d->key(ctx, name);
-  for (const auto &routine : d->routines)
+  for (std::size_t index = 0; index < d->routines.size(); ++index) {
+    const auto &routine = d->routines[index];
+    const auto schema = d->postgresRoutineSchema(index);
+    if (!schema) continue;
     if (routine.procedure == procedure &&
         (routine.packageName.empty()
-          ? d->key({routine.database, routine.schema, d->dialect}, {routine.name}).database == key.database &&
-            d->key({routine.database, routine.schema, d->dialect}, {routine.name}).schema == key.schema &&
+          ? d->canonical(routine.database) == key.database && d->canonical(std::string(*schema)) == key.schema &&
             (mysql(d->dialect) ? fold(routine.name) == fold(key.name) : relationNameEquals(routine.name, key.name))
-          : oraclePackagedRoutineMatches(ctx, routine, name)))
+          : oraclePackagedRoutineMatches(ctx, routine, name))) {
       out.push_back(routine);
+      if (out.back().schema != *schema) out.back().schema = *schema;
+    }
+  }
   if (d->dialect == Dialect::Oracle && name.size() >= 2 && name.size() <= 3) {
     const auto &owner = name.size() == 3 ? name.front() : ctx.schema;
     const auto package = d->packages.find(d->packageKey(ctx.database, owner, name[name.size() - 2]));
@@ -693,6 +1981,10 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
   if (d->dialect == Dialect::Oracle && name.size() == 3 &&
       d->packages.count(d->packageKey(ctx.database, name[0], name[1])))
     return true;
+  if (!d->pgSchemaOrigins.empty() && !name.empty()) {
+    const auto physical = d->postgresPhysicalName(d->key(ctx, name), name);
+    return !physical || (d->baseCurrent() && d->base->routineLookupComplete(ctx, *physical, procedure));
+  }
   return d->baseCurrent() &&
          d->base->routineLookupComplete(ctx, name, procedure);
 }
@@ -704,12 +1996,29 @@ ScriptContext::listRoutines(const NameResolutionContext &ctx, bool procedure,
 std::vector<RoutineDefinition>
 ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,std::size_t limit,
                                 const RoutineNameFilter &accept) const {
+  const auto moves = d->postgresSchemaMoves(ctx.database);
   auto out = d->baseCurrent() ? d->base->matchingRoutines(ctx, procedure, limit,
       [&](const auto &database, const auto &schema, const auto &package, const auto &name) {
-        return (package.empty() || !d->packages.count(d->packageKey(database, schema, package))) &&
+        const auto exposed = d->pgSchemaOrigins.empty() ? &schema
+            : d->postgresVisibleSchema(moves, database, schema);
+        return exposed && (package.empty() || !d->packages.count(d->packageKey(database, *exposed, package))) &&
                !d->oracleSignatureStale(database, schema, package, name, procedure) &&
-               (!accept || accept(database, schema, package, name));
+               (!accept || accept(database, *exposed, package, name));
       }) : std::vector<RoutineDefinition>{};
+  if (!moves.empty())
+    for (auto &routine : out)
+      if (const auto moved = moves.find(routine.schema); moved != moves.end()) routine.schema = moved->second;
+  if (!procedure) {
+    const auto database = fold(ctx.database.empty() ? "memory" : ctx.database);
+    for (const auto &[identity, macro] : d->duckDbMacros) {
+      if (out.size() >= limit) break;
+      const auto &key = identity.first;
+      if (!macro || (key.database != database && key.database != "temp") ||
+          (accept && !accept(database, macro->schema, {}, macro->name))) continue;
+      out.push_back(*macro);
+      out.back().database = ctx.database;
+    }
+  }
   const auto append = [&](const auto &routines) {
     for (const auto &routine : routines) {
       if (out.size() >= limit) break;
@@ -718,7 +2027,15 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
         out.push_back(routine);
     }
   };
-  append(d->routines);
+  for (std::size_t index = 0; index < d->routines.size() && out.size() < limit; ++index) {
+    const auto &routine = d->routines[index];
+    const auto schema = d->postgresRoutineSchema(index);
+    if (schema && routine.procedure == procedure && relationNameEquals(routine.database, ctx.database) &&
+        (!accept || accept(routine.database, std::string(*schema), routine.packageName, routine.name))) {
+      out.push_back(routine);
+      if (out.back().schema != *schema) out.back().schema = *schema;
+    }
+  }
   for (const auto &package : d->packages) {
     if (out.size() >= limit) break;
     if (!d->staleOracleSignatures.count({package.first, OracleRoutineObject::Package}))
@@ -801,6 +2118,61 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (q.sqlServerSet) {
+    if (const auto value = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::QuotedIdentifier))
+      d->sqlServerQuotedIdentifier = value;
+    if (const auto value = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::AnsiNulls))
+      d->sqlServerAnsiNulls = value;
+    return {};
+  }
+  if (q.postgresNotification) {
+    const auto &channel = q.postgresNotification->channel;
+    if (channel && channel->size() <= 1024 && d->postgresNotificationChannels.size() < 512)
+      d->postgresNotificationChannels.insert(*channel);
+    return {};
+  }
+  if (const auto &targets = q.mysqlSetTargets) {
+    for (const auto &target : *targets) {
+      if (d->mysqlUserVariables.size() >= 2048) break;
+      if (target.kind != MySqlSetTargetKind::UserVariable || target.name.size() != 1 ||
+          target.name.front().size() > 4 * 64 + 3) continue;
+      const auto name = mySqlUserVariableName(target.name.front());
+      if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), target.name.front());
+    }
+    return {};
+  }
+  if (const auto &load = q.mysqlLoadData) {
+    if (load->inputFields)
+      for (const auto &field : *load->inputFields) {
+        if (d->mysqlUserVariables.size() >= 2048) break;
+        const auto name = mySqlUserVariableName(field.userVariable);
+        if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), field.userVariable);
+      }
+    return {};
+  }
+  if (const auto &setting = q.postgresSearchPath) {
+    const bool local = setting->action == PgSearchPathAction::SetLocal;
+    if (setting->action == PgSearchPathAction::Show || (local && !d->transactionStart)) return {};
+    const bool useDefault = setting->useDefault || setting->action == PgSearchPathAction::Reset;
+    d->pgEffectivePath = useDefault ? Impl::PgPathState{{}, true} :
+        Impl::PgPathState{std::shared_ptr<const std::vector<PgSearchPathEntry>>(setting, &setting->schemas), false};
+    if (!local) d->pgSessionPath = d->pgEffectivePath;
+    return {};
+  }
+  if (const auto &setting = q.postgresRuntimeSetting) {
+    const bool local = setting->action == PgSettingAction::SetLocal;
+    if (setting->action == PgSettingAction::Show || (local && !d->transactionStart)) return {};
+    if (setting->action == PgSettingAction::Reset && setting->form == PgSettingForm::All)
+      d->pgSessionPath = d->pgEffectivePath = Impl::PgPathState{{}, true};
+    if (setting->parameter.size() == 1) {
+      const auto parameter = asciiUpper(setting->parameter.front());
+      if (parameter == "ROLE" || parameter == "SESSION_AUTHORIZATION") {
+        d->pgEffectivePrincipalUnknown = true;
+        if (!local) d->pgSessionPrincipalUnknown = true;
+      }
+    }
+    return {};
+  }
   if (q.db2SetPath) return observeDb2Path(d->names, *q.db2SetPath);
   if (q.db2SetIsolation) {
     d->names.db2SessionIsolation = q.db2SetIsolation->level;
@@ -871,6 +2243,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     restored.complete = restored.arityKnown = false;
     return d->put(key, {State::Present, std::move(restored)}, q.origin);
   }
+  if (q.cockroachExplain) {
+    if (q.cockroachExplain->analyze && q.source) return observe(program, q.source);
+    return {};
+  }
   if (q.postgresExplain) {
     if (q.source && q.source <= program.queries.size()) {
       const auto &statement = program.queries[q.source - 1];
@@ -895,8 +2271,31 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return Diagnostic{DiagnosticCode::InvalidQueryShape, reference.nameOrigin,
                         "cursor is closed or undeclared: " + reference.name};
   }
-  if (q.kind == StatementKind::DeclareTableVariable)
+  if (q.sqlServerScalarDeclarations) {
+    auto active = d->names;
+    active.sqlServerScalarCaseSensitive = q.context.sqlServerScalarCaseSensitive;
+    auto variables = active.sqlServerScalars ? std::make_shared<std::vector<SqlServerLocalScalar>>(*active.sqlServerScalars)
+                                             : std::make_shared<std::vector<SqlServerLocalScalar>>();
+    active.sqlServerScalars = variables;
+    for (const auto &declaration : *q.sqlServerScalarDeclarations) {
+      const auto &name = declaration.binding.variable;
+      if (variables->size() >= 1024)
+        return Diagnostic{DiagnosticCode::ResourceLimit, name.origin, "SQL Server scalar variable count exceeded"};
+      if (sqlServerScalarIndex(active, name.name) || sqlServerLocalTable(active, name.name) ||
+          d->sqlServerCursors.count({false, fold(name.name)}))
+        return Diagnostic{DiagnosticCode::DuplicateAlias, name.origin,
+                          "SQL Server variable is already declared in this batch: " + name.name};
+      variables->push_back(declaration.binding);
+    }
+    d->names.sqlServerScalars = std::move(variables);
+    return {};
+  }
+  if (q.kind == StatementKind::DeclareTableVariable) {
+    if (q.ddl && !q.ddl->name.empty() && sqlServerScalarIndex(q.context, q.ddl->name.front()))
+      return Diagnostic{DiagnosticCode::DuplicateAlias, q.origin,
+                        "SQL Server variable is already declared in this batch: " + q.ddl->name.front()};
     return declareSqlServerLocalTable(d->names, q);
+  }
   if (q.sqlServerCursor) {
     const auto &cursor = *q.sqlServerCursor;
     using Action = SqlServerCursorAction;
@@ -904,6 +2303,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (cursor.action == Action::Declare || cursor.action == Action::DeclareVariable ||
         cursor.action == Action::Assign) {
       const bool variable = cursor.reference == CursorReferenceKind::Variable;
+      if (cursor.action == Action::DeclareVariable && sqlServerScalarIndex(q.context, cursor.name))
+        return Diagnostic{DiagnosticCode::DuplicateAlias, cursor.nameOrigin,
+                          "SQL Server variable is already declared in this batch: " + cursor.name};
       const bool global = !variable && cursor.scope == SqlServerCursorScope::Global;
       if (d->sqlServerCursors.size() < 1024 || d->sqlServerCursors.count({global, spelling}))
         d->sqlServerCursors[{global, spelling}] = cursor.name;
@@ -977,6 +2379,14 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
     return {};
   }
+  if (d->transactionStart && q.postgresReindex && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                      "this PostgreSQL REINDEX form must run outside the active script transaction"};
+  if (q.postgresPublication) return d->observePostgresPublication(*q.postgresPublication, q.context);
+  if (q.postgresSubscription) return d->observePostgresSubscription(*q.postgresSubscription, q.context);
+  if (d->transactionStart && q.postgresRepack && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                      "this PostgreSQL REPACK form must run outside the active script transaction"};
   if (d->transactionStart && q.sqliteMaintenance && q.sqliteMaintenance->action == SqliteMaintenanceAction::Vacuum)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "SQLite VACUUM must run outside the active script transaction"};
@@ -1029,6 +2439,22 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   if (q.transaction) {
     const auto &control = *q.transaction;
+    if (program.sourceExtension == SqlExtension::CockroachDb) {
+      auto &snapshot = d->names.cockroachTransactionTimestamp;
+      if (control.access == TransactionAccess::ReadWrite && snapshot)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "a CockroachDB historical transaction cannot switch to READ WRITE"};
+      if (control.cockroachTimestamp) {
+        // Standalone SET TRANSACTION modifies that statement's implicit
+        // transaction only. It cannot affect the next standalone query.
+        if (control.action == TransactionAction::Begin || d->transactionStart || snapshot) {
+          const auto &time = q.expressions.at(control.cockroachTimestamp);
+          snapshot = std::make_shared<const std::string>(fixedCockroachTimestamp(time).value_or(std::string{}));
+        }
+      }
+      if (control.action == TransactionAction::Commit || control.action == TransactionAction::Rollback)
+        snapshot.reset();
+    }
     const bool tracked = d->dialect == Dialect::PostgreSQL || d->dialect == Dialect::SQLite;
     if (!tracked) {
       if (control.release == TransactionEndOption::Yes)
@@ -1036,7 +2462,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       else if (!tiDbHistoricalRead(initialTiDbRead) &&
                (control.action == TransactionAction::Rollback || control.action == TransactionAction::RollbackTo ||
                 control.action == TransactionAction::NamedRollback))
-        d->clearDeclarations();
+        d->clearDeclarations(d->dialect == Dialect::MySQL);
       return {};
     }
     switch (control.action) {
@@ -1053,7 +2479,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       break;
     case TransactionAction::Rollback:
       if (d->transactionStart) {
-        d->rewind(*d->transactionStart);
+        d->rewind(*d->transactionStart, program.sourceExtension == SqlExtension::YugabyteDb);
         d->finish();
       } else {
         invalidate();
@@ -1080,7 +2506,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         break;
       }
       if (control.action == TransactionAction::RollbackTo) {
-        d->rewind(found->checkpoint);
+        d->rewind(found->checkpoint, program.sourceExtension == SqlExtension::YugabyteDb);
         d->savepoints.erase(found.base(), d->savepoints.end());
       } else {
         d->savepoints.erase(std::prev(found.base()), d->savepoints.end());
@@ -1088,12 +2514,238 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       }
       break;
     }
+    case TransactionAction::SetCharacteristics:
+      break;
     case TransactionAction::SetSnapshot:
     case TransactionAction::OracleSet:
     case TransactionAction::NamedRollback:
       invalidate();
       break;
     }
+    return {};
+  }
+  if (q.postgresRole) return d->observePostgresRole(*q.postgresRole);
+  if (q.mySqlAccount) return d->observeMySqlAccounts(*q.mySqlAccount, q.origin);
+  if (q.mySqlReplication && q.mySqlReplication->action == MySqlReplicationAction::FlushPrivileges) {
+    d->forgetMySqlAccounts();
+    return {};
+  }
+  if (q.oracleStorage) {
+    using Action = OracleStorageAction;
+    using Space = OracleStorageKind;
+    const auto &storage = *q.oracleStorage;
+    if (!storage.name) return {}; // ALTER DATABASE DATAFILE/TEMPFILE references a file directly.
+    const auto &name = *storage.name;
+    const auto action = storage.action;
+    auto &spaces = d->oracleTablespaces;
+    const auto found = spaces.find(name);
+    const bool known = found != spaces.end();
+    const bool present = known && found->second.has_value();
+    const auto error = [&](std::string message, DiagnosticCode code = DiagnosticCode::InvalidQueryShape) {
+      return Diagnostic{code, storage.origin, std::move(message)};
+    };
+    const auto record = [&](const std::string &key, std::optional<Impl::OracleTablespace> entry) -> std::optional<Diagnostic> {
+      if (!spaces.count(key) && (spaces.size() >= 4096 || key.size() > 1024))
+        return error("script Oracle tablespaces exceed the object/name limit", DiagnosticCode::ResourceLimit);
+      spaces.insert_or_assign(key, entry);
+      return {};
+    };
+    if (action == Action::Create) {
+      if (present && !storage.guarded) return error("Oracle tablespace already exists in this script: " + name, DiagnosticCode::DuplicateAlias);
+      // Existing storage settings are unknown when a guarded CREATE may do nothing.
+      if (storage.guarded && (!known || present)) return {};
+      return record(name, Impl::OracleTablespace{storage.kind, storage.bigfile});
+    }
+    if (known && !present) {
+      if (!storage.guarded) return error("Oracle tablespace was dropped earlier in this script: " + name);
+      return {};
+    }
+    if (action == Action::Drop) return record(name, std::nullopt);
+    if (action == Action::Rename && storage.rename && *storage.rename != name) {
+      const auto destination = spaces.find(*storage.rename);
+      if (destination != spaces.end() && destination->second)
+        return error("Oracle tablespace already exists in this script: " + *storage.rename, DiagnosticCode::DuplicateAlias);
+      if (!present && storage.guarded) return {};
+      if (!present) {
+        if (auto problem = record(name, std::nullopt)) return problem;
+        spaces.erase(*storage.rename); // The source layout was not known.
+        return {};
+      }
+      if (auto problem = record(*storage.rename, found->second)) return problem;
+      return record(name, std::nullopt);
+    }
+    if (!present) return {};
+    const auto &state = *found->second;
+    const bool temporary = state.kind == Space::Temporary;
+    if ((action == Action::AddFile || action == Action::DropFile) && storage.tempfile != temporary)
+      return error("Oracle file kind differs from the tablespace declared in this script");
+    if ((action == Action::AddFile || action == Action::DropFile) && state.bigfile == true)
+      return error("a BIGFILE tablespace cannot add or drop individual files");
+    if ((action == Action::Resize || action == Action::Autoextend) && state.bigfile == false)
+      return error("resize a SMALLFILE tablespace through ALTER DATABASE DATAFILE or TEMPFILE");
+    if ((action == Action::Shrink || action == Action::Group || action == Action::DefaultTemporary) && !temporary)
+      return error("this Oracle storage command requires a temporary tablespace");
+    if ((action == Action::Logging || action == Action::DefaultPermanent) && state.kind != Space::Permanent)
+      return error("this Oracle storage command requires a permanent tablespace");
+    if (action == Action::Retention && state.kind != Space::Undo)
+      return error("RETENTION requires an undo tablespace");
+    return {};
+  }
+  if (q.postgresEventTrigger) {
+    using Action = PgEventTriggerAction;
+    constexpr auto kind = CatalogObjectKind::EventTrigger;
+    const auto &trigger = *q.postgresEventTrigger;
+    const auto identity = [&](const auto &name) { return d->objectKey(kind, q.context, {name}, {}); };
+    const auto state = [&](const auto &key) -> std::optional<bool> {
+      const auto found = d->objects.find(key);
+      return found == d->objects.end() ? std::nullopt : std::optional{found->second.has_value()};
+    };
+    const auto origin = q.origin;
+    const auto error = [&](std::string message) -> std::optional<Diagnostic> {
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, origin, std::move(message)};
+    };
+    const auto primary = identity(trigger.name);
+    const auto present = state(primary);
+    if (trigger.action == Action::Create && present == true)
+      return error("event trigger is already declared in this script");
+    if (trigger.action != Action::Create && present == false) {
+      if (trigger.guarded) return {};
+      return error("event trigger was dropped or renamed earlier in this script");
+    }
+    const bool create = trigger.action == Action::Create;
+    const bool drop = trigger.action == Action::Drop;
+    if (!create && !drop && !trigger.rename) return {};
+    std::optional<Impl::ObjectKey> renamed;
+    if (trigger.rename) {
+      renamed = identity(*trigger.rename);
+      if (state(*renamed) == true || *trigger.rename == trigger.name)
+        return error("event trigger rename destination already exists");
+    }
+    const auto charge = sizeof(primary) + sizeof(CatalogObjectDefinition) +
+        2 * (q.context.database.size() + trigger.name.size() + (trigger.rename ? trigger.rename->size() : 0));
+    if (d->objects.size() + !present.has_value() + (renamed && !state(*renamed).has_value()) > 4096 ||
+        charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, origin, "script event triggers exceed the object/byte budget"};
+    d->bytes += charge;
+    if (!create) d->putObject(primary, std::nullopt);
+    if (!drop) {
+      const auto &name = trigger.rename ? *trigger.rename : trigger.name;
+      d->putObject(renamed ? *renamed : primary,
+                   CatalogObjectDefinition{kind, q.context.database, {}, name, {}, "PostgreSQL event trigger"});
+    }
+    return {};
+  }
+  if (q.postgresForeignData) return d->observePostgresForeignData(q);
+  if (q.oracleDatabaseLink) {
+    const auto &link = *q.oracleDatabaseLink;
+    using Action = OracleDatabaseLinkAction;
+    using Mode = OracleDatabaseLinkMode;
+    constexpr auto kind = CatalogObjectKind::DatabaseLink;
+    // A private link belongs to the connected user even after CURRENT_SCHEMA changes.
+    auto owner = q.context;
+    if (d->oracleSessionSchema) owner.schema = d->names.schema;
+    if (link.publicLink) owner.schema = "PUBLIC";
+    const auto key = d->objectKey(kind, owner, {link.name}, {});
+    const auto found = d->objects.find(key);
+    const bool known = found != d->objects.end();
+    const bool present = known && found->second.has_value();
+    const auto issue = [&](std::string message, SourceRange origin) -> std::optional<Diagnostic> {
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, origin, std::move(message)};
+    };
+    if (link.action == Action::Create && present) {
+      if (link.guarded) return {};
+      return issue("this Oracle database link already exists in the script", link.nameOrigin);
+    }
+    if (link.action != Action::Create && known && !present) {
+      if (link.guarded) return {};
+      return issue("this Oracle database link was dropped earlier in the script", link.nameOrigin);
+    }
+    if (link.action == Action::Alter) {
+      if (!present || !found->second->oracleDatabaseLinkState) return {};
+      const auto &state = *found->second->oracleDatabaseLinkState;
+      if (link.shared != state.shared)
+        return issue("ALTER DATABASE LINK must preserve the link's SHARED mode", link.nameOrigin);
+      if (!link.shared && link.mode == Mode::FixedUser) {
+        if (state.mode == Mode::ConnectedUser || state.mode == Mode::CurrentUser)
+          return issue("a connected-user or current-user database link has no stored password to change", link.nameOrigin);
+        if (state.mode == Mode::FixedUser && link.connection->user != state.fixedUser)
+          return issue("ALTER DATABASE LINK cannot change the fixed username", link.connection->origin);
+      }
+      if (link.authentication && link.authentication->password && !state.authenticationUser.empty() &&
+          link.authentication->user != state.authenticationUser)
+        return issue("ALTER SHARED DATABASE LINK cannot change the authentication username", link.authentication->origin);
+      return {};
+    }
+    const auto &identity = std::get<1>(key);
+    const auto charge = sizeof(key) + sizeof(CatalogObjectDefinition) + sizeof(OracleDatabaseLinkState) +
+        2 * (identity.database.size() + identity.schema.size() + identity.name.size()) +
+        (link.connection ? link.connection->user.size() : 0) +
+        (link.authentication ? link.authentication->user.size() : 0);
+    if ((!known && d->objects.size() >= 4096) || charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script Oracle database links exceed the object/byte budget"};
+    d->finish();
+    d->bytes += charge;
+    if (link.action == Action::Drop) {
+      d->putObject(key, std::nullopt);
+    } else {
+      CatalogObjectDefinition object{kind, identity.database, identity.schema, link.name, {}, "Oracle database link"};
+      if (!link.guarded || known)
+        object.oracleDatabaseLinkState = std::make_shared<OracleDatabaseLinkState>(OracleDatabaseLinkState{
+            link.mode, link.shared, link.connection ? link.connection->user : std::string{},
+            link.authentication ? link.authentication->user : std::string{}});
+      d->putObject(key, std::move(object));
+    }
+    return {};
+  }
+  if (q.oracleSynonym) {
+    const auto &synonym = *q.oracleSynonym;
+    using Action = OracleSynonymAction;
+    if (synonym.name.empty() || (synonym.action == Action::Create && synonym.target.empty()))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "missing Oracle synonym name or target"};
+    const auto name = synonym.publicSynonym ? std::vector<std::string>{"PUBLIC", synonym.name.back()} : synonym.name;
+    constexpr auto kind = CatalogObjectKind::Synonym;
+    const auto key = d->objectKey(kind, q.context, name, {});
+    const auto found = d->objects.find(key);
+    const bool known = found != d->objects.end();
+    const bool present = known && found->second.has_value();
+    if (synonym.action == Action::Create) {
+      if (present && synonym.guarded) return {};
+      if ((present && !synonym.replace) || (!synonym.publicSynonym && findTable(q.context, name)))
+        return Diagnostic{DiagnosticCode::DuplicateAlias, synonym.nameOrigin,
+                          "an object with this Oracle synonym name already exists"};
+    } else if (known && !present && !synonym.guarded) {
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, synonym.nameOrigin,
+                        "the Oracle synonym was dropped earlier in this script"};
+    }
+    if (synonym.action != Action::Create && synonym.action != Action::Drop) return {};
+    const auto &identity = std::get<1>(key);
+    auto charge = sizeof(key) + sizeof(CatalogObjectDefinition) +
+        2 * (identity.database.size() + identity.schema.size() + identity.name.size());
+    if (synonym.action == Action::Create) {
+      charge += sizeof(OracleSynonymReference) + q.context.schema.size();
+      for (const auto &part : synonym.target) charge += sizeof(part) + part.size();
+    }
+    if ((!known && d->objects.size() >= 4096) || charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script Oracle synonyms exceed the object/byte budget"};
+    d->finish(); // Oracle synonym DDL commits separately from the current transaction.
+    d->bytes += charge;
+    if (synonym.action == Action::Drop) {
+      d->putObject(key, std::nullopt);
+      return {};
+    }
+    CatalogObjectDefinition object{kind, identity.database, identity.schema, synonym.name.back(), {}, "Oracle synonym"};
+    if (!synonym.guarded || known) {
+      auto reference = std::make_shared<OracleSynonymReference>();
+      reference->target = synonym.target;
+      if (reference->target.size() == 1) reference->target.insert(reference->target.begin(), q.context.schema);
+      reference->remote = !synonym.databaseLink.empty();
+      object.oracleSynonym = std::move(reference);
+    }
+    d->putObject(key, std::move(object));
+    return {};
+  }
+  if (q.postgresExtension) {
+    if (!postgresExtensionMembershipOnly(q.postgresExtension->action)) d->inherited = false;
     return {};
   }
   if (q.kind == StatementKind::Call) {
@@ -1116,6 +2768,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                                 member.parameters.size(), member.parameters.size(), procedure};
       routine.packageName = owner.name;
       routine.kind = procedure ? RoutineKind::Procedure : RoutineKind::Scalar;
+      if (member.oracleSqlMacro) routine.oracleSqlMacro = member.oracleSqlMacro->kind;
       routine.resultType = typeCategory(member.type.name, d->dialect);
       if (!procedure)
         routine.sqlType = std::make_shared<const SqlType>(
@@ -1125,7 +2778,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                 owner.database.size() + owner.schema.size() + typeSyntaxBytes(member.type);
       for (const auto &parameter : member.parameters) {
         if (parameter.defaultValue) --routine.minArguments;
-        parameters->push_back({parameter.name, parameter.defaultValue != 0});
+        auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, parameter.defaultValue != 0});
+        if (routine.oracleSqlMacro && parameter.type.anchor == TypeAnchor::None)
+          formal.oracleMacroOperand = oracleMacroOperandKind(parameter.type.name);
         charge += sizeof(RoutineFormalParameter) + parameter.name.size();
       }
       routine.parameters = std::move(parameters);
@@ -1210,6 +2865,45 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (!q.ddl)
     return {};
   const auto &ddl = *q.ddl;
+  if (ddl.object == ObjectKind::Type) return d->observePostgresType(q, *this);
+  if (ddl.duckDbMacro) return d->observeDuckDbMacro(program, q);
+  constexpr auto tableGroup = CatalogObjectKind::TableGroup;
+  if (ddl.object == ObjectKind::TableGroup && !ddl.name.empty()) {
+    const auto key = d->objectKey(tableGroup, q.context, ddl.name, {});
+    const auto entry = d->objects.find(key);
+    const auto known = entry == d->objects.end() ? std::optional<bool>{} :
+                                                   std::optional{entry->second.has_value()};
+    const bool create = q.kind == StatementKind::Create;
+    const bool drop = q.kind == StatementKind::Drop;
+    if (create && known == true) {
+      if (ddl.ifNotExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "table group already created in this script"};
+    }
+    if (!create && known == false) {
+      if (drop && ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "table group already dropped in this script"};
+    }
+    if (!create && !drop) return {};
+    const auto &name = ddl.name.back();
+    const auto charge = sizeof(key) + sizeof(CatalogObjectDefinition) + name.size() * 2;
+    if ((!known.has_value() && d->objects.size() >= 1024) || charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script table group context exceeds its budget"};
+    d->bytes += charge;
+    if (create) {
+      d->putObject(key, CatalogObjectDefinition{tableGroup, {}, {}, name, {}, "OceanBase table group"});
+    } else {
+      d->putObject(key, std::nullopt);
+    }
+    return {};
+  }
+  for (const auto &option : ddl.distribution) {
+    if (option.kind != DistributionOptionKind::TableGroup) continue;
+    const auto *name = std::get_if<std::string>(&option.value);
+    if (!name || name->empty()) continue;
+    const auto entry = d->objects.find(d->objectKey(tableGroup, q.context, {*name}, {}));
+    if (entry != d->objects.end() && !entry->second)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, option.origin, "table group already dropped in this script"};
+  }
   const bool tableChanged = ddl.object == ObjectKind::Table &&
       (q.kind == StatementKind::Alter || q.kind == StatementKind::Drop ||
        q.kind == StatementKind::Truncate || q.kind == StatementKind::Rename);
@@ -1236,6 +2930,25 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       ddl.actions.size() > 8192)
     return Diagnostic{DiagnosticCode::ResourceLimit, q.origin,
                       "script declaration column/action budget exceeded"};
+  if (d->dialect == Dialect::PostgreSQL &&
+      ((program.sourceExtension == SqlExtension::None &&
+        (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema)) ||
+       (program.sourceExtension == SqlExtension::OpenGauss && ddl.object == ObjectKind::Database)) &&
+      (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop)) {
+    if (!ddl.postgresNamespace || ddl.postgresNamespace->elements.empty() || ddl.name.empty())
+      return d->observePostgresNamespace(q);
+    const auto checkpoint = d->checkpoint();
+    const bool standalone = !d->transactionStart;
+    if (standalone) d->begin();
+    auto error = d->observePostgresNamespace(q);
+    for (const auto child : ddl.postgresNamespace->elements) {
+      if (error) break;
+      error = observe(program, child);
+    }
+    if (error) d->rewind(checkpoint);
+    if (standalone) d->finish();
+    return error;
+  }
   if (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema) {
     if (d->dialect == Dialect::Db2) d->clearDeclarations();
     else invalidate();
@@ -1253,7 +2966,29 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
   }
   if(ddl.object==ObjectKind::Index || ddl.object==ObjectKind::Sequence) {
-    const auto kind=ddl.object==ObjectKind::Index?CatalogObjectKind::Index:CatalogObjectKind::Sequence;
+    const auto kind = ddl.object==ObjectKind::Index ?
+        CatalogObjectKind::Index : CatalogObjectKind::Sequence;
+    const bool mariaSequence = d->dialect == Dialect::MariaDB && ddl.object == ObjectKind::Sequence;
+    std::string detail = "script declaration";
+    if (mariaSequence && (q.kind == StatementKind::Create || ddl.mariaDbSequenceType)) {
+      const auto key = d->objectKey(kind, q.context, ddl.name, {});
+      const auto prior = d->objects.find(key);
+      const bool dropped = prior != d->objects.end() && !prior->second;
+      if (q.kind == StatementKind::Create && ddl.ifNotExists && !dropped) {
+        if (prior != d->objects.end() || findMariaDbSequenceType(q.context, ddl.name)) return {};
+        detail.clear();
+      } else {
+        if (q.kind == StatementKind::Alter && ddl.ifExists &&
+            (prior == d->objects.end() || !prior->second) && !findMariaDbSequenceType(q.context, ddl.name)) return {};
+        detail = "bigint";
+        if (ddl.mariaDbSequenceType) {
+          const auto &type = *ddl.mariaDbSequenceType;
+          detail = type.name.front();
+          if (std::find(type.modifiers.begin(), type.modifiers.end(), "UNSIGNED") != type.modifiers.end())
+            detail += " UNSIGNED";
+        }
+      }
+    }
     auto put=[&](const std::vector<std::string> &name,bool present)->std::optional<Diagnostic>{
       auto objectContext=q.context;
       if(ddl.object==ObjectKind::Index && name.size()==1 && !ddl.indexedTable.empty()) {
@@ -1263,7 +2998,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       auto key=d->key(objectContext,name);
       const auto parent=ddl.object==ObjectKind::Index && !ddl.indexedTable.empty()?ddl.indexedTable.back():std::string{};
       auto objectKey = d->objectKey(kind, objectContext, name, parent);
-      std::size_t charge=sizeof(CatalogObjectDefinition)+sizeof(Key)+key.database.size()*2+key.schema.size()*2+key.name.size()*2+parent.size()*2;
+      std::size_t charge=sizeof(CatalogObjectDefinition)+sizeof(Key)+key.database.size()*2+key.schema.size()*2+key.name.size()*2+parent.size()*2+detail.size();
       std::vector<std::string> keys;
       if (present && ddl.object == ObjectKind::Index && d->dialect == Dialect::SQLServer) {
         for (const auto &entry : ddl.keys) {
@@ -1276,24 +3011,80 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if(d->objects.size()>=1024 || charge>8*1024*1024-d->bytes)
         return Diagnostic{DiagnosticCode::ResourceLimit,q.origin,"script object context budget exceeded"};
       d->bytes+=charge;
-      if(present)d->putObject(std::move(objectKey),CatalogObjectDefinition{kind,key.database,key.schema,name.empty()?std::string{}:name.back(),parent,"script declaration",std::move(keys)});
+      if(present)d->putObject(std::move(objectKey),CatalogObjectDefinition{kind,key.database,key.schema,name.empty()?std::string{}:name.back(),parent,detail,std::move(keys)});
       else d->putObject(std::move(objectKey),std::nullopt);
       return {};
     };
     if(q.kind==StatementKind::Create)return put(ddl.name,true);
+    if (mariaSequence && q.kind == StatementKind::Alter && ddl.mariaDbSequenceType)
+      return put(ddl.name, true);
     if(q.kind==StatementKind::Drop) {
       if(ddl.names.empty())return put(ddl.name,false);
       for(const auto &name:ddl.names)if(auto error=put(name,false))return error;
     }
     return {};
   }
+  if (ddl.postgresRefresh) {
+    const auto current = findTable(q.context, ddl.name);
+    if (!current || current->kind != ObjectKind::MaterializedView) return {};
+    auto table = *current;
+    table.postgresMaterializedViewPopulated = ddl.postgresRefresh->withData.value_or(true);
+    auto identity = d->key(q.context, {table.database, table.schema, table.name});
+    const auto prior = d->relations.find(identity);
+    const bool inheritsCatalog = prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects;
+    return d->put(std::move(identity), {State::Present, std::move(table), inheritsCatalog}, q.origin);
+  }
   if (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::View &&
       ddl.object != ObjectKind::MaterializedView)
     return {};
   auto key = d->key(q.context, ddl.name);
+  const auto &oracleView = ddl.oracleView;
+  if (q.kind == StatementKind::Alter && oracleView) {
+    const auto view = findTable(q.context, ddl.name);
+    if (!view) {
+      if (!ddl.ifExists && tableLookupComplete(q.context, ddl.name))
+        return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "Oracle view to alter does not exist"};
+      return {};
+    }
+    if (view->kind != ddl.object)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Oracle view maintenance targets a different object kind"};
+    const auto action = oracleView->action;
+    if (action != OracleViewAction::ReadOnly && action != OracleViewAction::ReadWrite) return {};
+    if (view->oracleEditioningView == false)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, oracleView->origin, "only Oracle editioning views can change their read mode"};
+    auto definition = *view;
+    definition.oracleViewReadOnly = action == OracleViewAction::ReadOnly;
+    return d->put(std::move(key), {State::Present, std::move(definition)}, q.origin);
+  }
+  if (q.kind == StatementKind::Drop && oracleView && oracleView->action == OracleViewAction::PreserveTable) {
+    auto view = findTable(q.context, ddl.name);
+    if (!view) {
+      if (!tableLookupComplete(q.context, ddl.name))
+        return d->put(std::move(key), {State::Unknown, {}}, q.origin);
+      if (ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "Oracle materialized view to drop does not exist"};
+    }
+    if (view->kind != ObjectKind::MaterializedView) {
+      if (ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "PRESERVE TABLE requires an Oracle materialized view"};
+    }
+    view->kind = ObjectKind::Table;
+    return d->put(std::move(key), {State::Present, std::move(*view)}, q.origin);
+  }
+  const bool explicitPostgresPath = d->dialect == Dialect::PostgreSQL &&
+      (q.context.postgresSearchPath || q.context.postgresSearchPathUnknown);
+  if (explicitPostgresPath && q.kind == StatementKind::Create && ddl.temporary) key.schema = "pg_temp";
+  if (explicitPostgresPath && !ddl.temporary && ddl.name.size() == 1) {
+    if (q.kind == StatementKind::Create && key.schema.empty()) return {};
+    if (q.kind == StatementKind::Alter) {
+      if (!tableLookupComplete(q.context, ddl.name)) return {};
+      if (const auto target = findTable(q.context, ddl.name)) key.schema = target->schema;
+    }
+  }
   const bool tracksIndexes = ddl.object == ObjectKind::Table &&
       hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlAlterIndex);
-  const auto putTable = [&](Key identity, TableDefinition table, bool keepIndexes) -> std::optional<Diagnostic> {
+  const auto putTable = [&](Key identity, TableDefinition table, bool keepIndexes,
+                            std::optional<Impl::RelationChange> related = {}) -> std::optional<Diagnostic> {
     Impl::IndexEdits edits;
     if (tracksIndexes && identity.name == key.name)
       if (auto error = d->stageIndexEdits(*this, q, table, keepIndexes, edits))
@@ -1302,7 +3093,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     const bool inheritIndexes = keepIndexes &&
         (prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects);
     if (auto error = d->put(std::move(identity), {State::Present, std::move(table), inheritIndexes},
-                            q.origin, edits.bytes))
+                            q.origin, edits.bytes, std::move(related)))
       return error;
     d->commitIndexEdits(std::move(edits));
     return {};
@@ -1311,10 +3102,25 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     const auto names = ddl.names.empty()
                            ? std::vector<std::vector<std::string>>{ddl.name}
                            : ddl.names;
-    for (const auto &name : names)
+    if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
+      for (const auto &name : names)
+        if (const auto current = findTable(q.context, name); current &&
+            (ddl.postgresForeignTable ? !current->postgresForeignServer : current->postgresForeignServer.has_value()))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                            "DROP TABLE and DROP FOREIGN TABLE address different relation kinds"};
+    }
+    for (const auto &name : names) {
+      auto target = d->key(q.context, name);
+      if (explicitPostgresPath && name.size() == 1) {
+        if (!tableLookupComplete(q.context, name)) continue;
+        const auto table = findTable(q.context, name);
+        if (!table) continue;
+        target.schema = table->schema;
+      }
       if (auto error =
-              d->put(d->key(q.context, name), {State::Absent, {}}, q.origin))
+              d->put(std::move(target), {State::Absent, {}}, q.origin))
         return error;
+    }
     // CASCADE can affect dependent objects outside the declared table itself.
     if (ddl.dropBehavior == DropBehavior::Cascade ||
         ddl.dropBehavior == DropBehavior::CascadeConstraints)
@@ -1323,6 +3129,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   const bool replacingView = q.kind == StatementKind::Alter && ddl.object == ObjectKind::View && q.source;
   if (q.kind == StatementKind::Create || replacingView) {
+    const bool nativeOracleView = program.sourceDialect == Dialect::Oracle &&
+        program.sourceExtension == SqlExtension::None && ddl.object == ObjectKind::View;
+    const bool onPrebuilt = oracleView && oracleView->build == OracleMaterializedBuild::Prebuilt;
     if (replacingView) {
       const auto target = findTable(q.context, ddl.name);
       if (!target && tableLookupComplete(q.context, ddl.name))
@@ -1332,11 +3141,13 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
     auto prior = d->relations.find(key);
     if (prior != d->relations.end() && prior->second.state == State::Present &&
-        !ddl.ifNotExists && !ddl.orReplace && !ddl.sqlServerCreateOrAlter && !replacingView && !ddl.temporary)
+        !ddl.ifNotExists && !ddl.orReplace && !ddl.sqlServerCreateOrAlter && !replacingView && !ddl.temporary &&
+        !(onPrebuilt && prior->second.table.kind == ObjectKind::Table))
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                         "relation is already declared in this script context"};
     if (ddl.ifNotExists) {
-      if (findTable(q.context, ddl.name))
+      const auto existing = findTable(q.context, ddl.name);
+      if (existing && (!onPrebuilt || existing->kind != ObjectKind::Table))
         return {};
       if (!tableLookupComplete(q.context, ddl.name))
         return d->put(std::move(key), {State::Unknown, {}}, q.origin);
@@ -1344,6 +3155,11 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     TableDefinition table;
     if (ddl.virtualTable) {
       table.complete = table.arityKnown = false;
+    } else if (ddl.postgresPartitionLink) {
+      const auto parent = findTable(q.context, ddl.postgresPartitionLink->relation);
+      if (parent) table = *parent;
+      else table.complete = table.arityKnown = false;
+      table.rowSecurityDisabledKnown = false;
     } else if (!ddl.likeTable.empty()) {
       auto existing = findTable(q.context, ddl.likeTable);
       if (existing)
@@ -1365,6 +3181,36 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       table.columns = std::move(columns);
       table.complete = table.arityKnown = true;
     }
+    if (nativeOracleView && ddl.orReplace) {
+      const auto existing = findTable(q.context, ddl.name);
+      if (existing && existing->kind != ObjectKind::View)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Oracle view replacement targets a different object kind"};
+      if (existing && existing->oracleEditioningView &&
+          *existing->oracleEditioningView != (oracleView && oracleView->editioning))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Oracle cannot replace a view with a different editioning kind"};
+    }
+    if (nativeOracleView) {
+      table.oracleEditioningView = oracleView && oracleView->editioning;
+      table.oracleViewReadOnly = oracleView && oracleView->restriction == OracleViewRestriction::ReadOnly;
+      if (oracleView && !oracleView->deferredDiagnostics.empty()) table.complete = table.arityKnown = false;
+    }
+    if (onPrebuilt) {
+      const auto container = findTable(q.context, ddl.name);
+      if (!container && tableLookupComplete(q.context, ddl.name))
+        return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "ON PREBUILT TABLE requires an existing container table"};
+      if (container && container->kind != ObjectKind::Table)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "ON PREBUILT TABLE requires a table, not a view"};
+      if (container && container->complete && table.complete) {
+        std::set<std::string_view> containerColumns;
+        for (const auto &column : container->columns) containerColumns.insert(column.name);
+        for (const auto &column : table.columns) {
+          if (!containerColumns.count(column.name))
+            return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                              "Oracle materialized view column is absent from its prebuilt table: " + column.name};
+        }
+      }
+      if (container) table = *container;
+    }
     if(q.source && ddl.object==ObjectKind::Table && ddl.definitions.empty())for(auto &column:table.columns) {
       column.nonNullKnown=false;
       if(column.sqlType){auto type=*column.sqlType;type.nullability=Nullability::Unknown;column.sqlType=std::make_shared<const SqlType>(std::move(type));}
@@ -1374,13 +3220,92 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     table.name = ddl.name.back();
     table.kind = ddl.object;
     table.sessionTemporary = ddl.temporary;
+    if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::MaterializedView)
+      table.postgresMaterializedViewPopulated = !ddl.withNoData;
+    if (d->dialect == Dialect::Oracle && ddl.object == ObjectKind::Table) {
+      table.oraclePartitionMethod = OraclePartitionMethod::Unpartitioned;
+      table.oracleSubpartitionMethod = OraclePartitionMethod::Unpartitioned;
+      if (ddl.oraclePartition) {
+        const auto &partition = *ddl.oraclePartition;
+        table.oraclePartitionMethod = partition.key.method;
+        table.oraclePartitionArity = partition.key.columns.size();
+        table.oracleRangeHasUnboundedEnd = partition.key.method == OraclePartitionMethod::Range &&
+            !partition.partitions.empty() && oracleUnboundedRangeEnd(partition.partitions.back());
+        if (partition.subpartitionKey) {
+          table.oracleSubpartitionMethod = partition.subpartitionKey->method;
+          table.oracleSubpartitionArity = partition.subpartitionKey->columns.size();
+        }
+      }
+    }
     if (d->dialect == Dialect::TiDB && ddl.object == ObjectKind::Table) {
       if (ddl.likeTable.empty()) table.tiDbTtlColumn = std::string{};
       if (ddl.tiDbTtl)
         if (auto error = applyTiDbTtl(table, *ddl.tiDbTtl)) return error;
     }
-    table.noDescendantsKnown = d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table;
-    if (ddl.likeTable.empty() && !ddl.virtualTable) {
+    if (ddl.postgresForeignTable) {
+      const auto &foreign = *ddl.postgresForeignTable;
+      if (!foreign.server || d->droppedPostgresForeignServer(q.context, *foreign.server))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "foreign table requires a server that has not been dropped or renamed"};
+      table.postgresForeignServer = foreign.server;
+      table.rowSecurityDisabledKnown = false;
+      if (!foreign.parents.empty()) {
+        TableDefinition inheritedColumns;
+        std::unordered_map<std::string, std::size_t> positions;
+        for (const auto &parent : foreign.parents) {
+          const auto declaration = findTable(q.context, parent);
+          if (!declaration) {
+            inheritedColumns.complete = inheritedColumns.arityKnown = false;
+            continue;
+          }
+          inheritedColumns.complete &= declaration->complete;
+          inheritedColumns.arityKnown &= declaration->arityKnown;
+          for (const auto &column : declaration->columns) {
+            const auto [position, added] = positions.emplace(column.name, inheritedColumns.columns.size());
+            if (added) {
+              if (inheritedColumns.columns.size() >= 8192)
+                return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "foreign table inheritance exceeds the column budget"};
+              inheritedColumns.columns.push_back(column);
+            } else {
+              auto &existing = inheritedColumns.columns[position->second];
+              existing.nonNullKnown |= column.nonNullKnown;
+              if (existing.type != column.type) {
+                existing.type = ValueType::Unknown;
+                existing.sqlType.reset();
+              }
+            }
+          }
+        }
+        for (auto &column : table.columns) {
+          const auto [position, added] = positions.emplace(column.name, inheritedColumns.columns.size());
+          if (added) {
+            if (inheritedColumns.columns.size() >= 8192)
+              return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "foreign table inheritance exceeds the column budget"};
+            inheritedColumns.columns.push_back(std::move(column));
+          } else {
+            auto &existing = inheritedColumns.columns[position->second];
+            column.nonNullKnown |= existing.nonNullKnown;
+            existing = std::move(column);
+          }
+        }
+        table.columns = std::move(inheritedColumns.columns);
+        table.complete = inheritedColumns.complete;
+        table.arityKnown = inheritedColumns.arityKnown;
+      }
+    }
+    table.noDescendantsKnown = d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table &&
+        !ddl.postgresPartition && !ddl.postgresForeignTable;
+    if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
+      table.postgresPartitionStrategy = ddl.postgresPartition ? ddl.postgresPartition->strategy : PgPartitionStrategy::Unpartitioned;
+      table.postgresPartitionArity = ddl.postgresPartition ? ddl.postgresPartition->keys.size() : 0;
+      table.postgresUnlogged = ddl.unlogged;
+      table.postgresPartitionChild = ddl.postgresPartitionLink && ddl.postgresPartitionLink->action == PgPartitionLinkAction::CreateChild;
+    }
+    if (ddl.likeTable.empty() && !ddl.virtualTable && !ddl.postgresPartitionLink) {
+      if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
+        table.postgresTemporalKeys = declaredPostgresTemporalKeys(ddl);
+        table.postgresTemporalKeysComplete = true;
+      }
       table.primaryKeyKnown = true;
       table.primaryKey.clear();
       for (const auto &col : ddl.definitions)
@@ -1390,7 +3315,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
             table.primaryKey.push_back(col.name);
       for (const auto &constraint : ddl.constraints)
         if (constraint.kind == ConstraintKind::PrimaryKey &&
-            constraint.deferrable != true)
+            constraint.deferrable != true && !postgresWithoutOverlaps(constraint))
           table.primaryKey = constraint.columns;
       if(d->dialect==Dialect::SQLite && !table.primaryKey.empty()) {
         bool nonNull=true;
@@ -1408,7 +3333,46 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         if(!nonNull && !rowidAlias)table.primaryKey.clear();
       }
     }
-    return putTable(key, std::move(table), false);
+    std::optional<Impl::RelationChange> parentEdit;
+    if (ddl.postgresPartitionLink) {
+      const auto &link = *ddl.postgresPartitionLink;
+      if (auto parent = findTable(q.context, link.relation); parent && parent->noDescendantsKnown) {
+        parent->noDescendantsKnown = false;
+        const NameResolutionContext actual{parent->database, parent->schema, d->dialect};
+        auto parentKey = d->key(actual, {parent->name});
+        const auto prior = d->relations.find(parentKey);
+        const auto keepsObjects = prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects;
+        parentEdit.emplace(std::move(parentKey), DeclaredRelation{State::Present, std::move(*parent), keepsObjects});
+      }
+    }
+    if (ddl.postgresForeignTable && !ddl.postgresForeignTable->parents.empty()) {
+      std::map<Key, DeclaredRelation> ancestors;
+      for (const auto &name : ddl.postgresForeignTable->parents) {
+        if (auto parent = findTable(q.context, name); parent && parent->noDescendantsKnown) {
+          parent->noDescendantsKnown = false;
+          auto parentKey = d->key({parent->database, parent->schema, d->dialect}, {parent->name});
+          const auto prior = d->relations.find(parentKey);
+          const auto keepObjects = prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects;
+          ancestors.insert_or_assign(std::move(parentKey), DeclaredRelation{State::Present, std::move(*parent), keepObjects});
+        }
+      }
+      std::size_t charge = 0, count = 1;
+      for (const auto &[identity, relation] : ancestors) {
+        charge += Impl::relationCharge(identity, relation);
+        count += !d->relations.count(identity);
+      }
+      if (d->relations.size() + count > 1024 || charge > 8 * 1024 * 1024 - d->bytes ||
+          Impl::relationCharge(key, {State::Present, table, false}) > 8 * 1024 * 1024 - d->bytes - charge)
+        return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "foreign table inheritance exceeds script context limits"};
+      if (auto error = putTable(key, std::move(table), false, std::move(parentEdit))) return error;
+      for (auto &[identity, relation] : ancestors) {
+        if (d->transactionStart) d->remember(d->relations, d->relationUndo, identity);
+        d->relations.insert_or_assign(identity, std::move(relation));
+      }
+      d->bytes += charge;
+      return {};
+    }
+    return putTable(key, std::move(table), false, std::move(parentEdit));
   }
   if (q.kind == StatementKind::Alter) {
     auto found = findTable(q.context, ddl.name);
@@ -1422,6 +3386,34 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
+    if (ddl.postgresForeignTable && !table.postgresForeignServer)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "ALTER FOREIGN TABLE targets a local relation"};
+    if (const auto &partition = ddl.oraclePartitionOperation; partition && !partition->subpartition) {
+      if (partition->kind == OraclePartitionOperationKind::Drop)
+        table.oracleRangeHasUnboundedEnd = false; // The selector can include the high partition.
+      if (partition->kind == OraclePartitionOperationKind::Add &&
+          partition->addMethod == OraclePartitionMethod::Range && !partition->definitions.empty())
+        table.oracleRangeHasUnboundedEnd = oracleUnboundedRangeEnd(partition->definitions.back());
+      return putTable(key, std::move(table), true);
+    }
+    if (ddl.postgresPartitionLink) {
+      if (d->transactionStart && ddl.postgresPartitionLink->action == PgPartitionLinkAction::DetachConcurrently)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "concurrent partition detach must run outside the active script transaction"};
+      table.noDescendantsKnown = false;
+      std::optional<Impl::RelationChange> related;
+      if (auto child = findTable(q.context, ddl.postgresPartitionLink->relation)) {
+        auto childKey = d->key({child->database, child->schema, d->dialect}, {child->name});
+        if (!(key < childKey) && !(childKey < key))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, ddl.postgresPartitionLink->relationOrigin,
+                            "a PostgreSQL partition cannot be its own parent"};
+        child->postgresPartitionChild = ddl.postgresPartitionLink->action == PgPartitionLinkAction::Attach;
+        const auto prior = d->relations.find(childKey);
+        const bool inheritsObjects = prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects;
+        related = Impl::RelationChange{std::move(childKey), {State::Present, std::move(*child), inheritsObjects}};
+      }
+      return putTable(key, std::move(table), true, std::move(related));
+    }
     if (auto error = applyTableAlterations(table, ddl, d->dialect,
           [this](auto left, auto right) { return columnNameEquals(left, right); }))
       return error;
@@ -1434,7 +3426,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         !ddl.partition && !ddl.partitionOperation &&
         std::all_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
           return mysqlIndexAlteration(action.kind) || action.kind == AlterKind::AddColumn ||
-                 action.kind == AlterKind::SetDefault || action.kind == AlterKind::DropDefault;
+                 action.kind == AlterKind::SetDefault || action.kind == AlterKind::DropDefault ||
+                 action.kind == AlterKind::SetColumnVisibility;
         });
     return putTable(std::move(newKey), std::move(table), keepIndexes);
   }
@@ -1454,18 +3447,37 @@ std::optional<Diagnostic> applyTableAlterations(
   if (ddl.actions.empty() && !ddl.mysqlAlterDirectives.empty() && !ddl.partition && !ddl.partitionOperation)
     return {};
   if (!ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
-        [](const auto &action) { return mysqlIndexAlteration(action.kind); })) return {};
+        [](const auto &action) {
+          return mysqlIndexAlteration(action.kind) || action.kind == AlterKind::PostgresTriggerMode ||
+              action.kind == AlterKind::PostgresRuleMode || action.kind == AlterKind::PostgresReplicaIdentity;
+        })) return {};
   // Constraint changes/dependencies need a dedicated key model. Never
   // keep a primary-key exemption after an unmodeled ALTER.
   table.primaryKeyKnown = false;
   table.primaryKey.clear();
+  if (dialect == Dialect::PostgreSQL) {
+    const bool onlyAddedConstraints = !ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
+        [](const auto &action) { return action.kind == AlterKind::AddConstraint; });
+    if (onlyAddedConstraints) {
+      if (const auto added = declaredPostgresTemporalKeys(ddl)) {
+        auto keys = std::make_shared<std::vector<PostgresTemporalKeyDefinition>>();
+        if (table.postgresTemporalKeys) *keys = *table.postgresTemporalKeys;
+        keys->insert(keys->end(), added->begin(), added->end());
+        table.postgresTemporalKeys = std::move(keys);
+      }
+    } else {
+      table.postgresTemporalKeys.reset();
+      table.postgresTemporalKeysComplete = false;
+    }
+  }
   for(auto &column:table.columns)if(!column.nonNullKnown && column.sqlType && column.sqlType->nullability==Nullability::NotNull) {
     auto type=*column.sqlType;type.nullability=Nullability::Unknown;column.sqlType=std::make_shared<const SqlType>(std::move(type));
   }
   for (const auto &action : ddl.actions) {
     if (mysqlIndexAlteration(action.kind)) continue;
     const auto *name = action.name ? &*action.name : nullptr;
-    if (!name && isMySqlDialect(dialect) && action.kind == AlterKind::ModifyColumn && action.column)
+    if (!name && (isMySqlDialect(dialect) || dialect == Dialect::Oracle) &&
+        action.kind == AlterKind::ModifyColumn && action.column)
       name = &action.column->name;
     auto column = std::find_if(
         table.columns.begin(), table.columns.end(), [&](const auto &col) {
@@ -1475,6 +3487,11 @@ std::optional<Diagnostic> applyTableAlterations(
         table.tiDbTtlColumn && !table.tiDbTtlColumn->empty() && columnNameEquals(*table.tiDbTtlColumn, *name);
     if (altersTtlField && action.kind == AlterKind::DropColumn)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "remove TTL before dropping its column"};
+    if (action.kind == AlterKind::PostgresForeignOptions) {
+      if (action.name && column == table.columns.end() && table.complete)
+        return Diagnostic{DiagnosticCode::UnknownColumn, action.origin, "foreign table column not found in this script context"};
+      continue;
+    }
     if (action.kind == AlterKind::AddColumn && action.column) {
       const auto exists = std::any_of(
           table.columns.begin(), table.columns.end(), [&](const auto &col) {
@@ -1508,6 +3525,11 @@ std::optional<Diagnostic> applyTableAlterations(
       if (column != table.columns.end())
         column->name = *action.newName;
       if (altersTtlField) table.tiDbTtlColumn = *action.newName;
+    } else if (action.kind == AlterKind::SetColumnVisibility && action.columnVisibility) {
+      if (column != table.columns.end()) column->hidden = !action.columnVisibility->visible;
+      else if (table.complete)
+        return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
+                          "ALTER column not found in this script context"};
     } else if (action.kind == AlterKind::AlterType && action.type) {
       if (column != table.columns.end()) {
         column->type = action.type->arrayDimensions ? ValueType::Unknown : typeCategory(action.type->name,dialect);
@@ -1519,14 +3541,32 @@ std::optional<Diagnostic> applyTableAlterations(
                 action.kind == AlterKind::ChangeColumn) &&
                action.column) {
       if (column != table.columns.end()) {
-        *column = declaredColumn(*action.column,dialect);
+        if (dialect == Dialect::Oracle) {
+          const auto &definition = *action.column;
+          const bool wasHidden = column->hidden;
+          if (!definition.type.name.empty()) {
+            auto replacement = declaredColumn(definition, dialect);
+            if (!definition.nullable) replacement.nonNullKnown = column->nonNullKnown;
+            *column = std::move(replacement);
+          } else if (definition.nullable) {
+            auto type = column->sqlType ? *column->sqlType : categoryType(column->type);
+            type.nullability = *definition.nullable ? Nullability::Nullable : Nullability::NotNull;
+            column->sqlType = std::make_shared<const SqlType>(std::move(type));
+            column->nonNullKnown = !*definition.nullable;
+          }
+          column->hidden = definition.visibility ? !definition.visibility->visible : wasHidden;
+          if (wasHidden && !column->hidden)
+            std::rotate(column, std::next(column), table.columns.end());
+        } else {
+          *column = declaredColumn(*action.column, dialect);
+        }
         if (altersTtlField) {
           if (!possibleTiDbTtlColumn(column->type, column->sqlType.get()))
             return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
                               "the TTL column must retain a DATE, DATETIME or TIMESTAMP type"};
           table.tiDbTtlColumn = column->name;
         }
-      } else if (isMySqlDialect(dialect) && name) {
+      } else if ((isMySqlDialect(dialect) || dialect == Dialect::Oracle) && name) {
         if (table.complete)
           return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
                             "ALTER column not found in this script context"};
@@ -1574,6 +3614,12 @@ std::optional<Diagnostic> applyTableAlterations(
       table.name = *action.newName;
     }
   }
+  if ((dialect == Dialect::Oracle || dialect == Dialect::MySQL || dialect == Dialect::MariaDB) &&
+      table.complete && !ddl.actions.empty() &&
+      !table.columns.empty() && std::all_of(table.columns.begin(), table.columns.end(),
+                                          [](const auto &column) { return column.hidden; }))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, ddl.actions.back().origin,
+                      "a table must have a visible column"};
   return {};
 }
 } // namespace navidog::sql::compiler

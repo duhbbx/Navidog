@@ -1,0 +1,46 @@
+catalog ledger <<DDL
+CREATE TABLE accounts (account_id integer, balance numeric, note text);
+DDL
+
+case grant-and-revoke-column-privileges valid catalog=ledger <<SQL
+GRANT SELECT (account_id), UPDATE (balance) ON TABLE accounts TO reporting WITH GRANT OPTION GRANTED BY CURRENT_USER;
+REVOKE GRANT OPTION FOR UPDATE (balance) ON accounts FROM reporting CASCADE;
+SQL
+
+case schema-scoped-grants valid <<SQL
+GRANT SELECT ON ALL TABLES IN SCHEMA public, analytics TO reporting;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO reporting;
+GRANT USAGE ON public.unresolved_sequence TO reporting;
+GRANT EXECUTE ON ALL ROUTINES IN SCHEMA public TO reporting;
+SQL
+
+case role-membership-options valid <<SQL
+GRANT read_only TO reporting WITH ADMIN OPTION, SET FALSE, INHERIT TRUE GRANTED BY CURRENT_USER;
+REVOKE ADMIN OPTION FOR read_only FROM reporting RESTRICT;
+SQL
+
+case native-target-kinds valid <<SQL
+GRANT EXECUTE ON FUNCTION public.daily_total(IN amount numeric) TO CURRENT_ROLE;
+GRANT SELECT ON LARGE OBJECT 4294967295 TO reporting;
+GRANT SET ON PARAMETER application_name TO reporting;
+SQL
+
+case bad-privilege-for-object semantic-error InvalidQueryShape <<SQL
+GRANT EXECUTE ON TABLE accounts TO reporting;
+SQL
+
+case unknown-granted-column semantic-error UnknownColumn catalog=ledger <<SQL
+GRANT UPDATE (balance, absent) ON TABLE accounts TO reporting;
+SQL
+
+case public-cannot-grant semantic-error InvalidQueryShape <<SQL
+GRANT SELECT ON accounts TO PUBLIC WITH GRANT OPTION;
+SQL
+
+case mismatched-revoke-option semantic-error InvalidQueryShape <<SQL
+REVOKE ADMIN OPTION FOR SELECT ON accounts FROM reporting;
+SQL
+
+case named-roles-do-not-allow-grant-option syntax-error ExpectedToken <<SQL
+GRANT read_only TO reporting WITH GRANT OPTION;
+SQL

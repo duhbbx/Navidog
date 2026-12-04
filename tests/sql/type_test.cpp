@@ -19,6 +19,36 @@ SqlType declared(Dialect d,const std::string &text) {
 const SqlType &projected(const Compilation &c,std::size_t column=0) {
   const auto &q=c.model.front();return c.model.types.get(q.expressions.at(q.projections.at(column).expression).sqlType);
 }
+void duckDbNumericDomains() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const DialectProfile duck{pg, SqlExtension::DuckDb};
+  const auto decimal = catalogTypeFromText(duck, "DECIMAL");
+  check(decimal && decimal->precision == 18 && decimal->scale == 3, "DuckDB decimal default was lost");
+  const auto wide = catalogTypeFromText(duck, "UINT128");
+  check(wide && wide->bits == 128 && wide->unsignedInteger == true, "DuckDB unsigned integer width was lost");
+  check(!catalogTypeFromText(duck, "DECIMAL(39,1)"), "DuckDB accepted an oversized DECIMAL");
+  LanguageOptions options;
+  options.extension = duck.extension;
+  const std::string source = "SELECT 5 / 2, -5 // 2, CAST(5 AS SMALLINT) // 2, CAST(5 AS FLOAT) / 2, 5 // 2.0";
+  const auto unknown = compile(pg, source, options);
+  check(unknown->ok() && projected(*unknown).family == TypeFamily::Unknown,
+        "unknown DuckDB integer division setting produced a definite type");
+  options.duckDbIntegerDivision = false;
+  const auto floating = compile(pg, source, options);
+  check(floating->ok() && projected(*floating).family == TypeFamily::Floating && projected(*floating).bits == 64,
+        "DuckDB default integer operand division must return DOUBLE");
+  check(projected(*floating, 1).family == TypeFamily::Integer && projected(*floating, 1).bits == 32 &&
+        projected(*floating, 2).bits == 16, "DuckDB // did not preserve the signed integer width");
+  check(projected(*floating, 3).family == TypeFamily::Floating && projected(*floating, 3).bits == 32 &&
+        projected(*floating, 4).bits == 64, "DuckDB floating and decimal division result types differ");
+  options.duckDbIntegerDivision = true;
+  const auto integer = compile(pg, source, options);
+  check(integer->ok() && projected(*integer).family == TypeFamily::Integer,
+        "DuckDB integer_division setting did not affect /");
+  check(!compile(pg, source)->ok(), "DuckDB integer division was accepted by the native PostgreSQL frontend");
+  check(dumpModel(*integer).find("\"dialectProfile\":\"duckdb\"") != std::string::npos,
+        "DuckDB model did not expose its actual dialect profile");
+}
 void canonicalArena() {
   TypeContext arena;check(arena.size()==1,"unknown type sentinel missing");
   SqlType integer;integer.family=TypeFamily::Integer;integer.bits=32;
@@ -319,6 +349,16 @@ void postgresParameterTypes() {
   checkParameter(*source,"$4",TypeFamily::Integer,32,1);
   checkParameter(*source,"$5",TypeFamily::Integer,64,1);
 
+  LanguageOptions cockroach;
+  cockroach.extension = SqlExtension::CockroachDb;
+  const auto native = compile(pg, "SELECT with_max_staleness($1, $2), with_min_timestamp($3), hlc_to_timestamp($4);",
+                              cockroach);
+  check(native->ok(), "CockroachDB native function call did not bind");
+  checkParameter(*native, "$1", TypeFamily::Interval, {}, 1);
+  checkParameter(*native, "$2", TypeFamily::Boolean, {}, 1);
+  checkParameter(*native, "$3", TypeFamily::Timestamp, {}, 1);
+  checkParameter(*native, "$4", TypeFamily::Decimal, {}, 1);
+
   const auto set=parse(pg,"VALUES ($1),(2) UNION ALL SELECT $2;");
   checkParameter(*set,"$1",TypeFamily::Integer,32,1);
   checkParameter(*set,"$2",TypeFamily::Integer,32,1);
@@ -332,6 +372,62 @@ void postgresParameterTypes() {
     return batch->model.types.get(q.expressions.at(cast.operands.front()).sqlType);
   };
   check(facts(first).bits==32 && facts(second).flavor=="TEXT","parameter numbers leaked across statements");
+
+  const auto patterns = parse(pg, "SELECT $1 ~* ANY ($2), 'a_b' SIMILAR TO $3 ESCAPE $4");
+  checkParameter(*patterns, "$1", TypeFamily::VarCharacter, {}, 1);
+  checkParameter(*patterns, "$2", TypeFamily::VarCharacter, {}, 1);
+  checkParameter(*patterns, "$3", TypeFamily::VarCharacter, {}, 1);
+  checkParameter(*patterns, "$4", TypeFamily::VarCharacter, {}, 1);
+  const auto &patternQuery = patterns->model.at(patterns->model.roots.front() - 1);
+  const auto &match = patternQuery.expressions.at(patternQuery.projections.front().expression);
+  check(patterns->model.types.get(patternQuery.expressions.at(match.operands.back()).sqlType).arrayDimensions == 1,
+        "quantified PostgreSQL regex lost its text array parameter");
+  const auto zipped = parse(pg, "SELECT u.item_id, u.code, u.position FROM "
+      "UNNEST(ARRAY[1, 2], ARRAY['x']) WITH ORDINALITY AS u(item_id, code, position)");
+  check(projected(*zipped, 0).family == TypeFamily::Integer && projected(*zipped, 0).bits == 32 &&
+        projected(*zipped, 0).nullability == Nullability::Nullable,
+        "multi-array UNNEST must preserve the integer element type and pad NULLs");
+  check(valueCategory(projected(*zipped, 1)) == ValueType::String && projected(*zipped, 1).nullability == Nullability::Nullable,
+        "multi-array UNNEST must preserve the string element type and pad NULLs");
+  check(projected(*zipped, 2).bits == 64 && projected(*zipped, 2).nullability == Nullability::NotNull,
+        "multi-array UNNEST must expose non-null bigint ordinality");
+
+  const auto random = parse(pg, "SELECT RANDOM(), RANDOM(1, 2::bigint), RANDOM(1, 2.5), "
+      "RANDOM(DATE '2024-01-01', DATE '2024-02-01'), "
+      "RANDOM(TIMESTAMP '2024-01-01', TIMESTAMPTZ '2024-02-01 00:00:00+00'), "
+      "RANDOM_NORMAL(stddev => 2)");
+  check(projected(*random, 0).family == TypeFamily::Floating && projected(*random, 0).bits == 64 &&
+        projected(*random, 1).bits == 64 && projected(*random, 2).family == TypeFamily::Decimal,
+        "PostgreSQL RANDOM resolves numeric overloads using implicit widening");
+  check(projected(*random, 3).family == TypeFamily::Date &&
+        projected(*random, 4).family == TypeFamily::Timestamp &&
+        projected(*random, 4).timeZone == TimeZoneKind::With && projected(*random, 5).bits == 64,
+        "PostgreSQL RANDOM preserves date, timestamp and normal-distribution result types");
+  const auto randomParameters = parse(pg, "SELECT RANDOM(1::bigint, max => $1), RANDOM_NORMAL($2)");
+  checkParameter(*randomParameters, "$1", TypeFamily::Integer, 64, 1);
+  checkParameter(*randomParameters, "$2", TypeFamily::Floating, 64, 1);
+  const auto overlap = parse(pg, "SELECT ARRAY[1] && $1, $2 <@ ARRAY['a'], "
+      "'cat'::tsquery && 'dog'::tsquery, '[1,4)'::int4range -|- '[4,5)'::int4range");
+  checkParameter(*overlap, "$1", TypeFamily::Integer, 32, 1);
+  checkParameter(*overlap, "$2", TypeFamily::VarCharacter, {}, 1);
+  check(projected(*overlap, 0).family == TypeFamily::Boolean &&
+        projected(*overlap, 2).opaqueName == std::vector<std::string>{"tsquery"} &&
+        projected(*overlap, 3).family == TypeFamily::Boolean,
+        "PostgreSQL overlap must distinguish array, full-text and range result types");
+  LanguageOptions noMultiranges;
+  noMultiranges.postgresMajor = 13;
+  const auto olderRange = compile(pg, "SELECT '[1,4)'::int4range && '{[2,3)}'::int4multirange", noMultiranges);
+  check(!olderRange->ok() && olderRange->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+        "PostgreSQL 13 must report the multirange version boundary");
+  for (const auto &[version, sql] : std::vector<std::pair<int, const char *>>{
+      {15, "SELECT RANDOM_NORMAL()"}, {16, "SELECT RANDOM(1, 2)"},
+      {18, "SELECT RANDOM(DATE '2024-01-01', DATE '2024-02-01')"}}) {
+    LanguageOptions old;
+    old.postgresMajor = version;
+    const auto result = compile(pg, sql, old);
+    check(!result->ok() && result->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+          "PostgreSQL random overload was exposed on an older server version");
+  }
 }
 void castDialectContracts() {
   for(const auto &target:{"INTEGER","INT","BIGINT","SMALLINT","VARCHAR(30)","BOOLEAN","TIMESTAMP","SIGNED(3)","DATE(3)","DOUBLE(3)","CHAR VARYING(20)"})
@@ -668,6 +764,7 @@ void mysqlNumericArithmetic() {
 
 }
 int main(){try{
+  duckDbNumericDomains();
   canonicalArena();declaredDomains();catalogTypeParsing();typedCastsAndOwnership();qualifiedNativeTypes();aggregateResultDomains();db2AggregateDomains();postgresNumericResolution();postgresParameterTypes();sqlServerNumericArithmetic();mysqlNumericArithmetic();castDialectContracts();typedLiterals();intervalAndExtractContexts();intervalDeclarationContexts();storedNullabilityConstraints();nullableScopes();routineTypeContexts();scriptTypesAndLimits();
   std::cout<<"PASS canonical type contexts, declarations, casts, scopes, script updates and budgets\n";return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL SQL types: "<<e.what()<<'\n';return 1;}}

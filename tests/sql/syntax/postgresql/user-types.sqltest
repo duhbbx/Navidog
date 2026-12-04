@@ -1,0 +1,51 @@
+case composite-type-with-collation valid <<SQL
+CREATE TYPE app.address AS (postal_code BIGINT, "City" TEXT COLLATE "C");
+SQL
+
+case empty-composite valid <<SQL
+CREATE TYPE app.empty_row AS ();
+SQL
+
+case composite-duplicate-field semantic-error DuplicateAlias <<SQL
+CREATE TYPE app.address AS (code INT, code TEXT);
+SQL
+
+case enum-values-retain-case-and-quoting valid <<SQL
+CREATE TYPE app.state AS ENUM ('new', 'New', 'quoted''value');
+SQL
+
+case empty-enum valid <<SQL
+CREATE TYPE app.empty_enum AS ENUM ();
+SQL
+
+case enum-label-must-be-quoted syntax-error <<SQL
+CREATE TYPE app.state AS ENUM (1);
+SQL
+
+case duplicate-enum-value semantic-error InvalidQueryShape <<SQL
+CREATE TYPE app.state AS ENUM ('duplicate', 'duplicate');
+SQL
+
+case drop-multiple-guarded-types valid <<SQL
+DROP TYPE IF EXISTS app.old, app.outdated CASCADE;
+SQL
+
+case script-cast-to-declared-composite valid <<SQL
+CREATE TYPE app.address AS (city TEXT, postal_code INTEGER);
+SELECT (ROW('Shanghai', 200000)::app.address).city;
+SQL
+
+case composite-field-checks-declared-type semantic-error UnknownColumn <<SQL
+CREATE TYPE app.address AS (city TEXT, postal_code INTEGER);
+SELECT (ROW('Shanghai', 200000)::app.address).street;
+SQL
+
+case row-cast-validates-composite-width semantic-error InvalidQueryShape <<SQL
+CREATE TYPE app.address AS (city TEXT, postal_code INTEGER);
+SELECT ROW('Shanghai')::app.address;
+SQL
+
+case enum-cast-validates-the-local-labels semantic-error InvalidQueryShape <<SQL
+CREATE TYPE app.status AS ENUM ('new', 'Ready');
+SELECT 'ready'::app.status;
+SQL

@@ -17,7 +17,7 @@ DELETE FROM ledger WHERE CURRENT OF items;
 ROLLBACK;
 SQL
 
-case postgres-positioned-write-cannot-add-another-predicate unsupported <<SQL
+case postgres-positioned-write-cannot-add-another-predicate syntax-error ExpectedToken <<SQL
 UPDATE ledger SET amount = 3 WHERE CURRENT OF items AND id = 2;
 SQL
 

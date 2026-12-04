@@ -1,0 +1,42 @@
+catalog ledger <<DDL
+CREATE TABLE documents (id integer PRIMARY KEY, note text);
+DDL
+
+case alter-table-trigger-modes valid <<SQL
+ALTER TABLE documents DISABLE TRIGGER ALL;
+ALTER TABLE documents ENABLE TRIGGER USER;
+ALTER TABLE ONLY (public.documents) ENABLE REPLICA TRIGGER notify_change;
+ALTER TABLE public.documents * ENABLE ALWAYS TRIGGER "uppercase trigger";
+ALTER TABLE IF EXISTS documents DISABLE TRIGGER notify_change, ENABLE TRIGGER another_trigger;
+SQL
+
+case alter-table-rule-modes valid <<SQL
+ALTER TABLE documents DISABLE RULE rewrite_update;
+ALTER TABLE documents ENABLE RULE rewrite_update;
+ALTER TABLE documents ENABLE REPLICA RULE rewrite_update;
+ALTER TABLE documents ENABLE ALWAYS RULE rewrite_update;
+SQL
+
+case alter-table-replica-identity valid <<SQL
+ALTER TABLE documents REPLICA IDENTITY DEFAULT;
+ALTER TABLE documents REPLICA IDENTITY FULL;
+ALTER TABLE documents REPLICA IDENTITY NOTHING;
+ALTER TABLE documents REPLICA IDENTITY USING INDEX document_pk;
+SQL
+
+case replica-identity-and-trigger-mode-preserve-primary-key-dependency valid catalog=ledger <<SQL
+ALTER TABLE documents REPLICA IDENTITY FULL, DISABLE TRIGGER USER;
+SELECT id, note FROM documents GROUP BY id;
+SQL
+
+case replica-trigger-mode-requires-a-named-trigger syntax-error ExpectedToken <<SQL
+ALTER TABLE documents ENABLE REPLICA TRIGGER ALL;
+SQL
+
+case disable-has-no-replica-modifier syntax-error ExpectedToken <<SQL
+ALTER TABLE documents DISABLE REPLICA TRIGGER notify_change;
+SQL
+
+case table-replica-index-name-must-be-unqualified syntax-error ExpectedToken <<SQL
+ALTER TABLE documents REPLICA IDENTITY USING INDEX public.document_pk;
+SQL

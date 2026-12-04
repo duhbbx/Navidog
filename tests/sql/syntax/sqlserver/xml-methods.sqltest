@@ -1,0 +1,186 @@
+# Native XML scalar methods. XQuery text remains a SQL string literal.
+
+case scalar-xml-methods valid <<SQL
+DECLARE @doc xml = N'<r><a>42</a></r>';
+SELECT @doc.value('(/r/a/text())[1]', 'int'), @doc.exist('/r'), @doc.query('/r');
+SQL
+
+case native-type-literal valid <<SQL
+DECLARE @doc xml;
+SELECT @doc.value(N'(/r/a/text())[1]', N'sys.int'), @doc.value('(/r/a/text())[1]', 'nvarchar(max)');
+SQL
+
+case chained-xml-methods valid <<SQL
+DECLARE @doc xml;
+SELECT @doc.query('/r').[value]('(/r/a/text())[1]', 'decimal(12,3)');
+SQL
+
+case declared-xml-column valid <<SQL
+CREATE TABLE #docs (body xml);
+SELECT d.body.value('(/r/a/@id)[1]', 'int'), body.exist('/r') FROM #docs AS d;
+SQL
+
+case parenthesized-argument valid <<SQL
+SELECT CAST('<r/>' AS xml).query(('/r'));
+SQL
+
+case quoted-identifier-off semantic-error InvalidQueryShape <<SQL
+SET QUOTED_IDENTIFIER OFF;
+DECLARE @doc xml;
+SELECT @doc.query('/r');
+SQL
+
+case quoted-identifier-reenabled valid <<SQL
+SET QUOTED_IDENTIFIER OFF;
+SET QUOTED_IDENTIFIER ON;
+DECLARE @doc xml;
+SELECT @doc.query('/r');
+SQL
+
+case xml-method-case-sensitive semantic-error UnknownRoutine <<SQL
+DECLARE @doc xml;
+SELECT @doc.VALUE('(/r/a/text())[1]', 'int');
+SQL
+
+case xml-method-arity semantic-error RoutineArgumentCount <<SQL
+DECLARE @doc xml;
+SELECT @doc.value('/r');
+SQL
+
+case xquery-must-be-literal semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml, @q nvarchar(40);
+SELECT @doc.exist(@q);
+SQL
+
+case concatenation-is-not-xquery-literal semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT @doc.query('/r' + '/a');
+SQL
+
+case result-type-must-be-literal semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml, @t nvarchar(40);
+SELECT @doc.value('(/r/a/text())[1]', @t);
+SQL
+
+case xml-type-not-scalar-value-result semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT @doc.value('(/r/a/text())[1]', 'xml');
+SQL
+
+case legacy-lob-not-xml-value-result semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT @doc.value('(/r/a/text())[1]', 'sys.ntext');
+SQL
+
+case clr-type-not-xml-value-result semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT @doc.value('(/r/a/text())[1]', 'geometry');
+SQL
+
+case invalid-precision-in-xml-value-result semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT @doc.value('(/r/a/text())[1]', 'decimal(700,1)');
+SQL
+
+case typed-xml-declaration valid <<SQL
+DECLARE @doc sys.xml(DOCUMENT [dbo].[Order Schema]) = N'<r>42</r>';
+SELECT @doc.value('(/r)[1]', 'int');
+SQL
+
+case typed-xml-default-content valid <<SQL
+DECLARE @doc xml(dbo.NumberElements) = N'<r>42</r><r>17</r>';
+SELECT @doc.value('(/r)[2]', 'int');
+SQL
+
+case typed-xml-explicit-content valid <<SQL
+CREATE TABLE #docs (body xml(CONTENT dbo.NumberElements));
+SELECT d.body.query('/r') FROM #docs AS d;
+SQL
+
+case typed-xml-cast-and-convert valid <<SQL
+SELECT CAST('<r>42</r>' AS xml(DOCUMENT dbo.NumberElements)).exist('/r'),
+       CONVERT(XML(DOCUMENT dbo.NumberElements), '<r>42</r>').value('(/r)[1]', 'int');
+SQL
+
+case typed-xml-quoted-collection valid <<SQL
+DECLARE @doc xml([document]);
+SQL
+
+case typed-xml-missing-schema-collection syntax-error ExpectedToken <<SQL
+DECLARE @doc xml(DOCUMENT);
+SQL
+
+case typed-xml-empty-collection syntax-error ExpectedToken <<SQL
+DECLARE @doc xml();
+SQL
+
+case typed-xml-schema-collection-excess-qualifiers syntax-error ExpectedToken <<SQL
+DECLARE @doc xml(CONTENT db.dbo.NumberElements);
+SQL
+
+case xml-nodes-variable valid <<SQL
+DECLARE @doc xml = '<r><a id="7"/></r>';
+SELECT n.item.value('(@id)[1]', 'int') FROM @doc.nodes('/r/a') AS n(item);
+SQL
+
+case xml-nodes-apply valid <<SQL
+CREATE TABLE #docs (body xml);
+SELECT n.item.query('.') FROM #docs AS d CROSS APPLY d.body.nodes('/r/a') AS n(item);
+SQL
+
+case xml-nodes-implicit-column valid <<SQL
+CREATE TABLE #docs (body xml);
+SELECT n.item.query('.') FROM #docs AS d CROSS APPLY body.nodes('/r/a') AS n(item);
+SQL
+
+case xml-nodes-outer-apply-null-test valid <<SQL
+CREATE TABLE #docs (body xml);
+SELECT COUNT(*) FROM #docs AS d OUTER APPLY d.body.nodes('/r/a') AS n(item) WHERE n.item IS NULL;
+SQL
+
+case xml-nodes-nested-apply valid <<SQL
+DECLARE @doc xml = '<r><a id="7"/></r>';
+SELECT a.item.value('(@id)[1]', 'int')
+FROM @doc.nodes('/r') AS n(parent)
+CROSS APPLY n.parent.nodes('a') AS a(item);
+SQL
+
+case xml-nodes-alias-required semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT 1 FROM @doc.nodes('/r');
+SQL
+
+case xml-nodes-column-alias-required semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT 1 FROM @doc.nodes('/r') AS n;
+SQL
+
+case xml-nodes-requires-literal semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml, @path nvarchar(100);
+SELECT 1 FROM @doc.nodes(@path) AS n(item);
+SQL
+
+case xml-nodes-requires-xml semantic-error InvalidQueryShape <<SQL
+DECLARE @doc int;
+SELECT 1 FROM @doc.nodes('/r') AS n(item);
+SQL
+
+case xml-nodes-cross-join-invalid-scope semantic-error InvalidQueryShape <<SQL
+CREATE TABLE #docs (body xml);
+SELECT n.item.query('.') FROM #docs AS d CROSS JOIN d.body.nodes('/r/a') AS n(item);
+SQL
+
+case xml-nodes-context-column-not-materializable semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT n.item FROM @doc.nodes('/r') AS n(item);
+SQL
+
+case xml-nodes-context-column-not-countable semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT COUNT(n.item) FROM @doc.nodes('/r') AS n(item);
+SQL
+
+case xml-nodes-context-column-not-wildcard semantic-error InvalidQueryShape <<SQL
+DECLARE @doc xml;
+SELECT n.* FROM @doc.nodes('/r') AS n(item);
+SQL

@@ -2,6 +2,10 @@
 #include <algorithm>
 
 namespace navidog::sql::compiler {
+TableSource Parser::dialectRowSource() {
+  fail("unsupported dialect row source", DiagnosticCode::UnsupportedSyntax);
+}
+
 RelationId Parser::relation(Statement &s, Relation r) {
   if (syntaxNodes_ + context_.ast.size() + context_.ast.queryCount() >=
       context_.options.limits.nodes)
@@ -61,6 +65,13 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   const auto location=expression.range;
   const bool unnest=kind==PostgresRowFunction::Unnest;
   const auto count=expression.operands.size();
+  if (unnest && postgresMultiUnnest(call)) {
+    TableSource source;
+    source.name = expression.name;
+    auto function = std::make_shared<PostgresTableFunctionSyntax>();
+    function->members.push_back({call, {}});
+    return finishPostgresTableFunction(std::move(source), std::move(function), start);
+  }
   if (expression.kind!=ExprKind::Call || expression.distinct || count<(unnest?1u:2u) ||
       count>(unnest?1u:4u) || std::any_of(expression.operands.begin(),expression.operands.end(),[&](auto operand) {
         return context_.ast.expression(operand).kind==ExprKind::Star;
@@ -103,6 +114,36 @@ bool Parser::postgresTableFunctionAhead() const {
   while (name < 6 && at(".", name + 1)) name += 2;
   return at("(", name + 1);
 }
+bool Parser::postgresMultiUnnest(ExprId call) {
+  auto &expression = context_.ast.mutableExpression(call);
+  if (context_.options.extension != SqlExtension::None || expression.kind != ExprKind::Call ||
+      expression.name.size() != 1 || expression.operands.size() < 2 || expression.distinct ||
+      expression.aggregateInputOrder || expression.withinGroup || expression.window) return false;
+  const auto &part = expression.name.front();
+  if (canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted) != "unnest")
+    return false;
+  if (expression.operands.size() > std::min<std::size_t>(64, context_.options.limits.columnsPerQuery))
+    fail("UNNEST array count exceeds the local limit", DiagnosticCode::ResourceLimit);
+  for (const auto id : expression.operands) {
+    const auto &argument = context_.ast.expression(id);
+    if (argument.kind == ExprKind::Star || argument.kind == ExprKind::NamedArgument)
+      fail("multiple-array UNNEST requires positional array expressions");
+  }
+  expression.kind = ExprKind::PostgresMultiUnnest;
+  return true;
+}
+void Parser::postgresFunctionColumns(std::vector<PostgresTableFunctionSyntax::Column> &columns, NamePart name) {
+  for (;;) {
+    if (columns.size() >= context_.options.limits.columnsPerQuery)
+      fail("function output column limit exceeded", DiagnosticCode::ResourceLimit);
+    auto type = typeSpec();
+    const SourceRange origin{name.range.begin, type.origin.end};
+    columns.push_back({std::move(name), std::move(type), origin});
+    if (!eat(",")) break;
+    name = namePart();
+  }
+  expect(")");
+}
 TableSource Parser::postgresTableFunctionSource() {
   const auto start = current().range.begin;
   auto function = std::make_shared<PostgresTableFunctionSyntax>();
@@ -112,19 +153,6 @@ TableSource Parser::postgresTableFunctionSource() {
     take();
     expect("(");
   }
-  const auto columnDefinitions = [&](auto &columns, NamePart first) {
-    auto name = std::move(first);
-    for (;;) {
-      if (columns.size() >= context_.options.limits.columnsPerQuery)
-        fail("function output column limit exceeded", DiagnosticCode::ResourceLimit);
-      auto type = typeSpec();
-      const SourceRange origin{name.range.begin, type.origin.end};
-      columns.push_back({std::move(name), std::move(type), origin});
-      if (!eat(",")) break;
-      name = namePart();
-    }
-    expect(")");
-  };
   TableSource source;
   do {
     if (function->members.size() >=
@@ -140,14 +168,21 @@ TableSource Parser::postgresTableFunctionSource() {
         }))
       fail("expected an ordinary function call at this PostgreSQL row source");
     if (source.name.empty()) source.name = expression.name;
+    const bool multiUnnest = postgresMultiUnnest(call);
     auto &member = function->members.emplace_back();
     member.call = call;
     if (function->rowsFrom && eat("AS")) {
+      if (multiUnnest) fail("multiple-array UNNEST takes output aliases, not typed record columns");
       expect("(");
-      columnDefinitions(member.columns, namePart());
+      postgresFunctionColumns(member.columns, namePart());
     }
   } while (function->rowsFrom && eat(","));
   if (function->rowsFrom) expect(")");
+  return finishPostgresTableFunction(std::move(source), std::move(function), start);
+}
+TableSource Parser::finishPostgresTableFunction(TableSource source,
+    std::shared_ptr<PostgresTableFunctionSyntax> function, std::size_t start) {
+  const bool multiUnnest = context_.ast.expression(function->members.front().call).kind == ExprKind::PostgresMultiUnnest;
   if (at("WITH") && at("ORDINALITY", 1)) {
     take();
     take();
@@ -156,19 +191,19 @@ TableSource Parser::postgresTableFunctionSource() {
   if (at("AS") && at("(", 1)) {
     take();
     take();
-    if (function->members.size() != 1 || function->withOrdinality ||
+    if (multiUnnest || function->members.size() != 1 || function->withOrdinality ||
         !function->members.front().columns.empty())
       fail("put typed column definitions on the individual ROWS FROM member");
-    columnDefinitions(function->members.front().columns, namePart());
+    postgresFunctionColumns(function->members.front().columns, namePart());
   } else {
     source.alias = alias(true);
     if (source.alias && eat("(")) {
       auto first = namePart();
       if (!at(",") && !at(")")) {
-        if (function->members.size() != 1 || function->withOrdinality ||
+        if (multiUnnest || function->members.size() != 1 || function->withOrdinality ||
             !function->members.front().columns.empty())
           fail("put typed column definitions on the individual ROWS FROM member");
-        columnDefinitions(function->members.front().columns, std::move(first));
+        postgresFunctionColumns(function->members.front().columns, std::move(first));
       } else {
         source.columnAliases.push_back(std::move(first));
         while (eat(",")) {
@@ -198,13 +233,15 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
     take();
     const auto root = joinedTable(s, preceding);
     expect(")");
-    if (at("AS") || nameToken())
+    if (!historicalReadAhead() && (at("AS") || nameToken()))
       fail("aliases on joined table groups require a separate namespace",
            DiagnosticCode::UnsupportedSyntax);
     return root;
   }
+  const auto lateralBegin = current().range.begin;
   const bool lateralKeyword = context_.dialect == Dialect::PostgreSQL && eat("LATERAL");
-  if (lateralKeyword) noteReferencedName(NameCompletionKind::RowFunction);
+  const bool lateralDerived = lateralKeyword && derivedTableAhead();
+  if (lateralKeyword && !lateralDerived) noteReferencedName(NameCompletionKind::RowFunction);
   const bool json = at("JSON_TABLE") && at("(", 1);
   const bool pgJson = json && context_.dialect == Dialect::PostgreSQL &&
                       context_.options.extension == SqlExtension::None;
@@ -213,17 +250,18 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
   const auto function=postgresRowFunctionAhead();
   const bool builtin = function != PostgresRowFunction::None && s.kind == StatementKind::Select;
   const bool postgresFunction = builtin || postgresTableFunctionAhead();
-  if (lateralKeyword && !postgresFunction && !pgJson)
-    fail("a leading LATERAL currently requires a PostgreSQL function row source",
-         DiagnosticCode::UnsupportedSyntax);
+  if (lateralKeyword && !lateralDerived && !postgresFunction && !pgJson)
+    fail("LATERAL requires a PostgreSQL table function or a parenthesized query");
   auto source = pgJson ? postgresJsonTableSource() : json ? jsonTableSource()
       : builtin ? postgresFunctionSource(function)
       : postgresFunction ? postgresTableFunctionSource()
       : sqlServerTableFunctionAhead() ? sqlServerTableFunctionSource()
       : sqliteJsonWalkAhead() ? sqliteJsonWalkSource()
+      : dialectRowSourceAhead() ? dialectRowSource()
       : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
   source.sourceLateralKeyword = lateralKeyword;
-  if (postgresFunction || pgJson) source.lateralOuter = preceding;
+  if (lateralDerived) source.range.begin = lateralBegin;
+  if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource) source.lateralOuter = preceding;
   Relation r;
   r.table = s.tables.size();
   r.range = source.range;
@@ -303,7 +341,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
         (s.kind != StatementKind::Select || postgresRowFunctionAhead() == PostgresRowFunction::None));
     if (lateral && !genericPostgresAhead && (s.kind != StatementKind::Select || natural ||
         (!(at("(") && derivedTableAhead()) && !postgresTableFunctionAhead() &&
-         !sqlServerTableFunctionAhead()) ||
+         !sqlServerTableFunctionAhead() && !dialectRowSourceAhead()) ||
         (kind != JoinKind::Cross && kind != JoinKind::Inner && kind != JoinKind::Left)))
       fail("lateral joins require a supported table function or derived query and a CROSS, INNER or LEFT join",
            DiagnosticCode::UnsupportedSyntax);
@@ -362,7 +400,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
     r.range = {begin, previous().range.end};
     if (s.relations[r.right - 1].left == 0) {
       auto &leaf = s.tables[s.relations[r.right - 1].table];
-      if (r.lateral) leaf.lateralLeft = left;
+      if (r.lateral || (leaf.oracleRowSource && kind != JoinKind::Right && kind != JoinKind::Full))
+        leaf.lateralLeft = left;
       leaf.join = r.join;
       leaf.condition = r.condition;
     }
@@ -375,10 +414,14 @@ void Parser::fromClause(Statement &s) {
   while (eat(",")) {
     Relation r;
     r.left = left;
+    const auto firstRightTable = s.tables.size();
     r.right = joinedTable(s, left);
     r.join = JoinKind::Cross;
     r.comma = true;
     r.range = {s.relations[left - 1].range.begin, previous().range.end};
+    if (context_.dialect == Dialect::PostgreSQL)
+      r.lateral = std::any_of(s.tables.begin() + firstRightTable, s.tables.end(),
+                             [&](const auto &table) { return table.lateralOuter == left; });
     if (!s.relations[r.right - 1].left) {
       auto &leaf = s.tables[s.relations[r.right - 1].table];
       leaf.join = JoinKind::Cross;
@@ -386,8 +429,6 @@ void Parser::fromClause(Statement &s) {
         r.lateral = r.implicitLateral = true;
         leaf.lateralLeft = left;
       }
-      if (leaf.postgresFunction != PostgresRowFunction::None || leaf.postgresTableFunction || leaf.postgresJsonTable)
-        r.lateral = true;
     }
     left = relation(s, std::move(r));
   }

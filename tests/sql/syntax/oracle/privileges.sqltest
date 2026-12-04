@@ -1,0 +1,43 @@
+catalog emp <<DDL
+CREATE TABLE employees (emp_id NUMBER, department NUMBER, display_name VARCHAR2(60));
+DDL
+
+case object-column-and-reference-privileges valid catalog=emp <<SQL
+GRANT INSERT (emp_id), UPDATE (department), REFERENCES (emp_id) ON employees TO employee_admin;
+REVOKE REFERENCES ON employees FROM employee_admin CASCADE CONSTRAINTS;
+SQL
+
+case system-and-role-privileges valid <<SQL
+GRANT CREATE SESSION, CREATE TABLE, UNLIMITED TABLESPACE, app_member TO deployer WITH ADMIN OPTION;
+REVOKE app_member FROM deployer;
+SQL
+
+case directories-and-containers valid <<SQL
+GRANT READ, WRITE ON DIRECTORY document_area TO editors CONTAINER=CURRENT;
+REVOKE READ ON DIRECTORY document_area FROM editors CONTAINER=CURRENT;
+SQL
+
+case oracle-schema-privileges valid <<SQL
+GRANT SELECT ANY TABLE ON SCHEMA analytics TO analyst WITH ADMIN OPTION;
+REVOKE SELECT ANY TABLE ON SCHEMA analytics FROM analyst;
+SQL
+
+case select-is-not-a-column-grant semantic-error InvalidQueryShape catalog=emp <<SQL
+GRANT SELECT (emp_id) ON employees TO viewer;
+SQL
+
+case grant-column-does-not-exist semantic-error UnknownColumn catalog=emp <<SQL
+GRANT UPDATE (missing_field) ON employees TO viewer;
+SQL
+
+case directory-privilege-kind semantic-error InvalidQueryShape <<SQL
+GRANT SELECT ON DIRECTORY document_area TO viewer;
+SQL
+
+case admin-is-not-object-delegation semantic-error InvalidQueryShape <<SQL
+GRANT SELECT ON employees TO viewer WITH ADMIN OPTION;
+SQL
+
+case no-select-privilege-revoke-cascade semantic-error InvalidQueryShape <<SQL
+REVOKE SELECT ON employees FROM viewer CASCADE CONSTRAINTS;
+SQL

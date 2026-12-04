@@ -129,7 +129,7 @@ std::optional<RelNode> reduceDecimalPredicates(PlannerContext &context,const Rel
   using namespace compiler;
   auto &plan=context.result.logical;
   if (plan.program.sourceDialect!=Dialect::PostgreSQL || original.inputs.size()!=1 ||
-      original.predicates.empty() || original.predicates.size()>64 ||
+      !postgresOperatorsUnshadowed(plan, original.query) || original.predicates.empty() || original.predicates.size()>64 ||
       (original.kind!=RelKind::Filter && original.kind!=RelKind::Calc))
     return {};
   auto &scope=plan.program.queries.at(original.query-1);

@@ -3,6 +3,103 @@
 #include <algorithm>
 
 namespace navidog::sql::compiler {
+namespace {
+int hexDigit(char ch) {
+  if (ch >= '0' && ch <= '9') return ch - '0';
+  if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+  if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+  return -1;
+}
+std::optional<std::pair<std::uint32_t, std::size_t>> unicodeEscape(std::string_view text) {
+  if (text.size() < 2 || text.front() != '\\' || (text[1] != 'u' && text[1] != 'U')) return {};
+  const std::size_t width = text[1] == 'u' ? 6 : 10;
+  if (text.size() < width) return {};
+  std::uint32_t point = 0;
+  for (std::size_t i = 2; i < width; ++i) {
+    const int digit = hexDigit(text[i]);
+    if (digit < 0) return {};
+    point = (point << 4) | static_cast<std::uint32_t>(digit);
+  }
+  return std::pair{point, width};
+}
+PostgresStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
+  PostgresStringEscape result;
+  result.encodedWidth = width;
+  if (point <= 0x7f) {
+    result.decodedWidth = 1;
+    result.bytes[0] = static_cast<char>(point);
+    return result;
+  }
+  result.decodedWidth = point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+  for (auto i = result.decodedWidth - 1; i > 0; --i) {
+    result.bytes[i] = static_cast<char>(0x80 | (point & 0x3f));
+    point >>= 6;
+  }
+  constexpr std::array<unsigned, 5> prefix{0, 0, 0xc0, 0xe0, 0xf0};
+  result.bytes[0] = static_cast<char>(prefix[result.decodedWidth] | point);
+  return result;
+}
+} // namespace
+
+std::optional<std::size_t> postgresStringContinuation(std::string_view text, std::size_t at) {
+  bool sawNewline = false;
+  while (at < text.size()) {
+    const auto ch = text[at];
+    if (ch == '\n' || ch == '\r') sawNewline = true;
+    else if (ch == '-' && at + 1 < text.size() && text[at + 1] == '-') {
+      at = text.find_first_of("\r\n", at + 2);
+      if (at == text.npos) return {};
+      continue;
+    } else if (ch != ' ' && ch != '\t' && ch != '\f' && ch != '\v') {
+      if (sawNewline && ch == '\'') return at;
+      return {};
+    }
+    ++at;
+  }
+  return {};
+}
+
+std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view text) {
+  if (text.size() < 2 || text.front() != '\\') return {};
+  const auto ch = text[1];
+  if (ch == 'u' || ch == 'U') {
+    const auto first = unicodeEscape(text);
+    if (!first) return {};
+    auto [point, width] = *first;
+    if (point >= 0xd800 && point <= 0xdbff) {
+      const auto second = unicodeEscape(text.substr(width));
+      if (!second || second->first < 0xdc00 || second->first > 0xdfff) return {};
+      point = 0x10000 + ((point - 0xd800) << 10) + (second->first - 0xdc00);
+      width += second->second;
+    }
+    if (!point || point > 0x10ffff || (point >= 0xdc00 && point <= 0xdfff)) return {};
+    return utf8Escape(point, width);
+  }
+  std::size_t width = 2;
+  auto byte = static_cast<unsigned char>(ch);
+  if (ch >= '0' && ch <= '7') {
+    byte = static_cast<unsigned char>(ch - '0');
+    while (width < 4 && width < text.size() && text[width] >= '0' && text[width] <= '7') {
+      byte = static_cast<unsigned char>((byte << 3) | (text[width] - '0'));
+      ++width;
+    }
+  } else if (ch == 'x' && width < text.size() && hexDigit(text[width]) >= 0) {
+    byte = static_cast<unsigned char>(hexDigit(text[width++]));
+    if (width < text.size() && hexDigit(text[width]) >= 0)
+      byte = static_cast<unsigned char>((byte << 4) | hexDigit(text[width++]));
+  } else {
+    switch (ch) {
+    case 'b': byte = '\b'; break;
+    case 'f': byte = '\f'; break;
+    case 'n': byte = '\n'; break;
+    case 'r': byte = '\r'; break;
+    case 't': byte = '\t'; break;
+    default: break;
+    }
+  }
+  if (!byte) return {};
+  return PostgresStringEscape{width, 1, {static_cast<char>(byte)}};
+}
 
 std::optional<SqlLiteralMap> SqlLiteralMap::create(
     Dialect dialect, const LanguageOptions &options, std::string_view source,
@@ -53,14 +150,28 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
       checkAt = pos + 1024;
     }
     const auto ch = source[pos];
-    if ((map.backslash && ch == '\\') || ch == map.quote) {
+    if (dialect == Dialect::PostgreSQL && options.extension == SqlExtension::None &&
+        ch == '\\' && map.backslash) {
+      const auto escape = decodePostgresStringEscape(source.substr(pos, map.payload.end - pos));
+      if (!escape) return {};
+      map.escapes.push_back({pos, decoded, escape->encodedWidth, escape->decodedWidth});
+      pos += escape->encodedWidth;
+      decoded += escape->decodedWidth;
+    } else if ((map.backslash && ch == '\\') || ch == map.quote) {
       if (pos + 1 >= map.payload.end) return {};
       const auto escaped = source[pos + 1];
-      if (ch == map.quote && escaped != ch) return {};
+      if (ch == map.quote && escaped != ch) {
+        if (dialect != Dialect::PostgreSQL || options.extension != SqlExtension::None) return {};
+        const auto next = postgresStringContinuation(source.substr(0, map.payload.end), pos + 1);
+        if (!next) return {};
+        map.escapes.push_back({pos, decoded, *next - pos + 1, 0});
+        pos = *next + 1;
+        continue;
+      }
       // MySQL preserves the backslash for escaped LIKE wildcards.
       const std::size_t width = mysql && ch == '\\' &&
           (escaped == '%' || escaped == '_') ? 2 : 1;
-      map.escapes.push_back({pos, decoded, width});
+      map.escapes.push_back({pos, decoded, 2, width});
       pos += 2;
       decoded += width;
     } else {
@@ -80,25 +191,36 @@ std::optional<std::size_t> SqlLiteralMap::decodedOffset(std::size_t offset) cons
   --entry;
   const auto delta = offset - entry->source;
   if (!delta) return entry->decoded;
-  if (delta < 2) return {};
-  return entry->decoded + entry->decodedWidth + delta - 2;
+  if (delta < entry->encodedWidth) return {};
+  return entry->decoded + entry->decodedWidth + delta - entry->encodedWidth;
 }
 
-std::optional<std::size_t> SqlLiteralMap::sourceOffset(std::size_t offset) const {
+std::optional<std::size_t> SqlLiteralMap::sourceOffset(std::size_t offset, bool afterGap) const {
   if (offset > size) return {};
   auto entry = std::upper_bound(escapes.begin(), escapes.end(), offset,
       [](std::size_t position, const Escape &escape) { return position < escape.decoded; });
   if (entry == escapes.begin()) return payload.begin + offset;
   --entry;
   const auto delta = offset - entry->decoded;
-  if (!delta) return entry->source;
+  if (!delta) {
+    if (afterGap) return entry->source + (entry->decodedWidth ? 0 : entry->encodedWidth);
+    return std::lower_bound(escapes.begin(), entry, offset,
+        [](const Escape &escape, std::size_t position) { return escape.decoded < position; })->source;
+  }
   if (delta < entry->decodedWidth) return {};
-  return entry->source + 2 + delta - entry->decodedWidth;
+  return entry->source + entry->encodedWidth + delta - entry->decodedWidth;
 }
 
 std::optional<SourceRange> SqlLiteralMap::sourceRange(SourceRange range) const {
   if (range.begin > range.end) return {};
-  const auto begin = sourceOffset(range.begin), end = sourceOffset(range.end);
+  // Completion edits that straddle a continuation would erase intervening SQL
+  // comments or quote delimiters. Keep edits inside one source segment.
+  const auto inside = std::upper_bound(escapes.begin(), escapes.end(), range.begin,
+      [](std::size_t position, const Escape &escape) { return position < escape.decoded; });
+  for (auto e = inside; e != escapes.end() && e->decoded < range.end; ++e)
+    if (!e->decodedWidth) return {};
+  const auto begin = sourceOffset(range.begin, true);
+  const auto end = range.begin == range.end ? begin : sourceOffset(range.end, false);
   if (!begin || !end) return {};
   return SourceRange{*begin, *end};
 }

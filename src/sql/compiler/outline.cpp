@@ -1,5 +1,6 @@
 #include "sqlserver_alter_index.hpp"
 #include "navidog/sql/compiler/outline.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "conversion_internal.hpp"
 #include "parser.hpp"
 
@@ -124,6 +125,12 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   };
   if (sql.ddl) {
     const auto &ddl = *sql.ddl;
+    if (ddl.postgresNamespace)
+      for (const auto id : ddl.postgresNamespace->elements) {
+        if (!id || id > ast.queryCount()) continue;
+        const auto &element = ast.query(id);
+        if (auto *entry = child(excerpt(shifted(element.range, shift)), element.range)) query(*entry, id);
+      }
     for (const auto &field : ddl.definitions)
       if (auto *column = child(withName("COLUMN", ast.identifier(field.name.identifier)), field.origin))
         for (const auto &key : field.constraints)
@@ -227,12 +234,15 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     if (tree.orderSiblingsRange.end) child("ORDER SIBLINGS BY", tree.orderSiblingsRange);
   }
   for (const auto &arm : sql.conflicts) {
-    if (arm.action == ConflictClause::Action::DuplicateKey) child("ON DUPLICATE KEY UPDATE", arm.origin);
+    if (isDuplicateKeyAction(arm.action))
+      child(arm.action == ConflictClause::Action::DuplicateKeyNothing ?
+            "ON DUPLICATE KEY UPDATE NOTHING" : "ON DUPLICATE KEY UPDATE", arm.origin);
     else if (arm.action == ConflictClause::Action::Select) child("ON CONFLICT DO SELECT", arm.origin);
     else if (arm.action != ConflictClause::Action::None)
       child(arm.action == ConflictClause::Action::Nothing ? "ON CONFLICT DO NOTHING" : "ON CONFLICT DO UPDATE", arm.origin);
   }
   if (sql.postgresReturning) child("RETURNING", sql.postgresReturning->origin);
+  if (sql.cockroachReturningNothing) child("RETURNING NOTHING", *sql.cockroachReturningNothing);
   const auto addPartitions = [&](Node &parent, const auto &definitions) {
     for (const auto &part : definitions) {
       auto *entry = add(parent.children, withName("PARTITION", ast.identifier(part.name.identifier)),
@@ -293,6 +303,10 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     child("WITH " + std::string(db2IsolationName(*sql.db2WriteIsolation->level)), sql.db2WriteIsolation->origin);
   if (sql.transaction && sql.transaction->action == TransactionAction::OracleSet)
     child("SET TRANSACTION options", sql.transaction->oracleOptionsRange);
+  if (sql.transaction && sql.transaction->cockroachTimestamp)
+    child("AS OF SYSTEM TIME", sql.transaction->cockroachSnapshotOrigin);
+  if (sql.systemTime)
+    child("AS OF SYSTEM TIME", ast.expression(sql.systemTime).range);
   if (sql.transaction && sql.transaction->tiDbSnapshot)
     child("AS OF TIMESTAMP", sql.transaction->tiDbSnapshot->origin);
   if (sql.currentOf) {
@@ -301,7 +315,8 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     child(withName(cursor.kind == CursorReferenceKind::Global ? "CURRENT OF GLOBAL" : "CURRENT OF", name),
           cursor.origin);
   }
-  if (sql.source && (sql.h2Explain || sql.postgresExplain || sql.tiDbExplain || sql.postgresCursor || sql.sqlServerCursor ||
+  if (sql.source && (sql.h2Explain || sql.postgresExplain || sql.mysqlExplain || sql.tiDbExplain ||
+                     sql.cockroachExplain || sql.postgresCursor || sql.sqlServerCursor ||
                      (sql.prepared && sql.prepared->action == PreparedAction::Prepare))) {
     const auto &nested = ast.query(sql.source);
     std::string label = statementKindName(nested.kind);
@@ -362,9 +377,21 @@ std::unique_ptr<Compilation> syntaxOnly(Dialect dialect, std::string input,
 
 std::string statementName(const Compilation &parsed, const Statement &stmt,
                           const std::string &verb) {
+  if (stmt.postgresEventTrigger)
+    return withName(verb + " EVENT TRIGGER", parsed.ast.identifier(stmt.postgresEventTrigger->name.identifier));
+  if (stmt.postgresForeignData) {
+    using Object = PgForeignDataObject;
+    const auto &command = *stmt.postgresForeignData;
+    const auto type = command.object == Object::Schema ? "FOREIGN SCHEMA" :
+        command.object == Object::Server ? "SERVER" :
+        command.object == Object::UserMapping ? "USER MAPPING" : "FOREIGN DATA WRAPPER";
+    const auto &object = command.name ? command.name : command.server;
+    return withName(verb + " " + type, object ? parsed.ast.identifier(object->identifier) : std::string{});
+  }
   if (stmt.ddl)
-    return withName(verb + " " + asciiUpper(objectKindName(stmt.ddl->object)),
+    return withName(verb + (stmt.ddl->postgresForeignTable ? " FOREIGN " : " ") + asciiUpper(objectKindName(stmt.ddl->object)),
                     nameOf(parsed.ast, stmt.ddl->name));
+  if (stmt.oracleDatabaseLink) return withName(verb + " DATABASE LINK", stmt.oracleDatabaseLink->name);
   if (stmt.trigger) return withName(verb + " TRIGGER", nameOf(parsed.ast, stmt.trigger->name));
   if (stmt.package) return withName(verb + " PACKAGE", nameOf(parsed.ast, stmt.package->name));
   if (stmt.sqliteMaintenance)
@@ -378,7 +405,8 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
   }
   if (stmt.prepared && !stmt.prepared->all)
     return withName(verb, parsed.ast.identifier(stmt.prepared->name.identifier));
-  if (stmt.target) return withName(statementKindName(stmt.kind), nameOf(parsed.ast, stmt.target->name));
+  if (stmt.target)
+    return withName(stmt.cockroachUpsert ? "UPSERT" : statementKindName(stmt.kind), nameOf(parsed.ast, stmt.target->name));
   if (!stmt.routine.empty()) return withName(verb, nameOf(parsed.ast, stmt.routine));
   return stmt.kind == StatementKind::Select ? verb : statementKindName(stmt.kind);
 }
@@ -951,8 +979,9 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       const auto begin = tokens[i].range.begin;
       const auto type = definitionType(tokens, i);
       const auto verb = asciiUpper(tokens[i].value);
-      const bool routine = isRoutineStart(dialect, tokens, i);
+      const bool routine = isRoutineStart({dialect, options.extension}, tokens, i);
       const bool routineDefinition = verb != "DROP" &&
+          !hasFeatureGrammar({dialect, options.extension}, SqlFeature::DuckDbMacros) &&
           (routine || keyword(tokens, type, "FUNCTION") ||
            keyword(tokens, type, "PROCEDURE") || keyword(tokens, type, "PROC"));
       const bool package = keyword(tokens, type, "PACKAGE");
@@ -1016,7 +1045,18 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
         i = parser.definition(start, verb, kind);
       }
       if (i <= start) {
-        builder.add(builder.result.roots, builder.excerpt(nodeRange), nodeRange, 0, true);
+        auto linkType = type;
+        if (keyword(tokens, linkType, "SHARED")) ++linkType;
+        if (keyword(tokens, linkType, "PUBLIC")) ++linkType;
+        const bool oracleLink = dialect == Dialect::Oracle && keyword(tokens, linkType, "DATABASE") &&
+            keyword(tokens, linkType + 1, "LINK");
+        const bool foreignData = dialect == Dialect::PostgreSQL &&
+            ((keyword(tokens, type, "USER") && keyword(tokens, type + 1, "MAPPING")) ||
+             keyword(tokens, type, "SERVER") || keyword(tokens, type, "FOREIGN") ||
+             (verb == "IMPORT" && keyword(tokens, start + 1, "FOREIGN")));
+        auto label = oracleLink ? verb + " DATABASE LINK" :
+            foreignData ? verb + " FOREIGN DATA" : builder.excerpt(nodeRange);
+        builder.add(builder.result.roots, std::move(label), nodeRange, 0, true);
         i = last + 1;
       }
     }

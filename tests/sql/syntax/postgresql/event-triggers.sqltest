@@ -1,0 +1,70 @@
+# https://www.postgresql.org/docs/19/sql-createeventtrigger.html
+case event-trigger-lifecycle valid <<SQL
+CREATE EVENT TRIGGER ddl_tracker ON ddl_command_start WHEN TAG IN ('create table', 'ALTER TABLE')
+  EXECUTE FUNCTION audit.record_ddl();
+ALTER EVENT TRIGGER ddl_tracker DISABLE;
+ALTER EVENT TRIGGER ddl_tracker ENABLE REPLICA;
+ALTER EVENT TRIGGER ddl_tracker ENABLE ALWAYS;
+ALTER EVENT TRIGGER ddl_tracker ENABLE;
+ALTER EVENT TRIGGER ddl_tracker RENAME TO updated_tracker;
+ALTER EVENT TRIGGER updated_tracker OWNER TO CURRENT_USER;
+COMMENT ON EVENT TRIGGER updated_tracker IS 'test details';
+COMMENT ON EVENT TRIGGER updated_tracker IS NULL;
+DROP EVENT TRIGGER updated_tracker RESTRICT;
+DROP EVENT TRIGGER IF EXISTS updated_tracker;
+SQL
+
+case distinct-event-types valid <<SQL
+CREATE EVENT TRIGGER track_login ON login EXECUTE FUNCTION log_event();
+CREATE EVENT TRIGGER track_end ON ddl_command_end EXECUTE PROCEDURE log_event();
+CREATE EVENT TRIGGER track_drop ON sql_drop WHEN TAG IN ('DROP TABLE') EXECUTE FUNCTION log_event();
+CREATE EVENT TRIGGER track_rewrite ON table_rewrite WHEN TAG IN ('ALTER TABLE','ALTER TYPE') EXECUTE FUNCTION log_event();
+SQL
+
+case filter-validation syntax-error InvalidQueryShape <<SQL
+CREATE EVENT TRIGGER wrong_tag ON ddl_command_start WHEN TAG IN ('CREATE DATABASE') EXECUTE FUNCTION log_event();
+SQL
+
+case rewrite-requires-alter-table-or-type syntax-error InvalidQueryShape <<SQL
+CREATE EVENT TRIGGER wrong_tag ON table_rewrite WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION log_event();
+SQL
+
+case no-login-tag-filter syntax-error InvalidQueryShape <<SQL
+CREATE EVENT TRIGGER wrong_tag ON login WHEN TAG IN ('LOGIN') EXECUTE FUNCTION log_event();
+SQL
+
+case no-callback-arguments syntax-error ExpectedToken <<SQL
+CREATE EVENT TRIGGER wrong_call ON ddl_command_end EXECUTE FUNCTION log_event(1);
+SQL
+
+case renamed-event-trigger semantic-error InvalidQueryShape <<SQL
+CREATE EVENT TRIGGER observed ON ddl_command_start EXECUTE FUNCTION log_event();
+ALTER EVENT TRIGGER observed RENAME TO replacement;
+ALTER EVENT TRIGGER observed DISABLE;
+SQL
+
+case event-trigger-arguments-in-scope routine-valid <<SQL
+CREATE FUNCTION audit_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_TAG = 'CREATE TABLE' AND TG_EVENT = 'ddl_command_end' THEN
+    RETURN;
+  END IF;
+END;
+$$;
+SQL
+
+case event-trigger-no-return-value routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION audit_wrong() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN NULL;
+END;
+$$;
+SQL
+
+case event-trigger-no-formal-parameters routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION audit_wrong(p integer) RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN;
+END;
+$$;
+SQL

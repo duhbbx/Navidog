@@ -1,5 +1,6 @@
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "sqlserver_local_scalar.hpp"
 #include <utility>
 #include <algorithm>
 #include <map>
@@ -23,6 +24,9 @@ class RoutineEmitter {
   std::set<std::uint32_t> labeledLoops, repeatLoops;
   std::map<ProceduralScopeId, std::uint32_t> numericLoopScopes;
   const RoutineAst &ast() const { return model.syntax; }
+  DialectProfile targetProfile() const {
+    return {target, options.targetLanguage ? options.targetLanguage->extension : SqlExtension::None};
+  }
   bool mysql() const {
     return isMySqlDialect(target);
   }
@@ -128,6 +132,12 @@ class RoutineEmitter {
                    const std::vector<std::string> &sourceFields = {}) {
     if (mssql() && t.name == std::vector<std::string>{"CURSOR"}) return "CURSOR";
     if (t.anchor != TypeAnchor::None) {
+      if (ast().dialect == Dialect::MariaDB || target == Dialect::MariaDB) {
+        if (ast().dialect != target)
+          fail(t.origin, "MariaDB anchored types require their native lookup scope and row shape");
+        const auto prefix = t.anchor == TypeAnchor::RowType ? "ROW TYPE OF " : "TYPE OF ";
+        return prefix + (source ? variable(source) : qualified(t.name));
+      }
       std::string result = source ? variable(source, t.name.size() > 1 + sourceFields.size())
                                   : qualified(t.name);
       for (const auto &member : sourceFields) result += "." + quote(member);
@@ -153,13 +163,30 @@ class RoutineEmitter {
           fail(e.origin, "Oracle PL/SQL scalar subqueries require explicit "
                          "SELECT INTO/cardinality handling");
     auto expression = generateExpression(
-        node.code, q.id, q.projections.front().expression, target, names);
+        node.code, q.id, q.projections.front().expression, targetProfile(), names);
     if (!expression.ok())
       throw EmitFailure{expression.diagnostics.front()};
     return expression.sql;
   }
+  std::string assignmentDestination(const ProceduralAstNode &node) {
+    if (node.kind == ProceduralKind::MySqlSessionAssignment) {
+      if (!mysql() || !isCanonicalMySqlUserVariable(node.sessionVariable))
+        fail(node.origin, "unsupported MySQL session variable spelling");
+      return node.sessionVariable;
+    }
+    auto destination = variable(node.target, node.targetField.has_value());
+    if (node.targetField) destination += "." + quote(*node.targetField);
+    for (const auto &field : node.targetFieldPath) destination += "." + quote(field);
+    return destination;
+  }
+  std::string assignmentValue(const ProceduralModelNode &node) {
+    if (!node.syntax.mariaDbAssignmentDefault) return scalar(node);
+    if (target != Dialect::MariaDB || ast().dialect != target)
+      fail(*node.syntax.mariaDbAssignmentDefault, "routine DEFAULT requires MariaDB runtime initialization semantics");
+    return "DEFAULT";
+  }
   std::string postgresSelectTail(const ProceduralModelNode &node) {
-    auto generated = generateSql(node.code, target, names);
+    auto generated = generateSql(node.code, targetProfile(), names);
     if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
     const auto end = generated.sql.find_last_not_of(" \t\r\n");
     if (generated.sql.rfind("SELECT ", 0) != 0 || end == std::string::npos || generated.sql[end] != ';')
@@ -244,6 +271,16 @@ class RoutineEmitter {
       fail(ast().origin, "an anonymous block requires the source dialect's procedural semantics");
     if (ast().oraclePackageBody && (!oracle() || !options.qualifiers.empty()))
       fail(ast().origin, "Oracle package bodies require the original package and schema scope");
+    if (const auto &macro = ast().oracleSqlMacro) {
+      const auto language = options.targetLanguage.value_or(options.language);
+      if (!oracle() || target != ast().dialect || !options.qualifiers.empty() ||
+          featureStatus(target, language, SqlFeature::OracleTableMacro) == FeatureStatus::Unavailable)
+        fail(macro->origin, "Oracle SQL macros require the original dialect and schema resolution of their returned SQL");
+      if (featureStatus(target, language, SqlFeature::OracleTableMacro) == FeatureStatus::RequiresNewerVersion ||
+          (macro->explicitKind && featureStatus(target, language, SqlFeature::OracleExplicitMacroKind) != FeatureStatus::Available))
+        fail(macro->origin, "target Oracle version does not support this SQL_MACRO declaration",
+             DiagnosticCode::UnsupportedVersion);
+    }
     if (ast().name.empty() && !ast().anonymousBlock)
       fail(ast().origin, "routine name is missing");
     const auto guardOrigin = ast().ifNotExistsOrigin.value_or(ast().origin);
@@ -261,6 +298,8 @@ class RoutineEmitter {
         fail(ast().origin, "PostgreSQL routine result sets require an explicit target mapping");
       if (ast().postgresTrigger)
         fail(ast().origin, "PostgreSQL trigger functions require an explicit target row and trigger mapping");
+      if (ast().postgresEventTrigger)
+        fail(ast().origin, "PostgreSQL event trigger functions require an explicit target event mapping");
       if (ast().cursors.size() > 1)
         fail(ast().cursors[1].origin,
              "cursor lifetime, FETCH and NOT FOUND require a target dialect mapping");
@@ -394,9 +433,12 @@ class RoutineEmitter {
         fail(node.syntax.origin, "target needs an explicit procedural loop and BREAK mapping");
       if (node.syntax.kind == ProceduralKind::Case)
         validateCase(node);
-      if (node.syntax.kind == ProceduralKind::Sql && ast().function && mssql())
-        fail(node.syntax.origin, "SQL Server scalar functions cannot preserve "
-                                 "arbitrary table side effects/result sets");
+      if (node.syntax.kind == ProceduralKind::Sql && ast().function && mssql()) {
+        const bool nativeAssignment = ast().dialect == Dialect::SQLServer && node.code.roots.size() == 1 &&
+            node.code.at(node.code.roots.front() - 1).sqlServerAssignsFromSelect();
+        if (!nativeAssignment)
+          fail(node.syntax.origin, "SQL Server scalar functions cannot preserve arbitrary table side effects/result sets");
+      }
       if (node.syntax.kind == ProceduralKind::Return && !ast().function &&
           mysql())
         fail(node.syntax.origin,
@@ -567,7 +609,21 @@ class RoutineEmitter {
     }
   }
   std::vector<Diagnostic> errors;
+  std::string mariaDbRowType(const MariaDbRowType &row) {
+    if (target != Dialect::MariaDB || ast().dialect != target)
+      fail(row.origin, "MariaDB ROW types require a native record mapping");
+    std::string sql = "ROW (";
+    const char *separator = "";
+    for (const auto &field : row.fields) {
+      sql += separator + quote(field.name) + " " + type(field.type);
+      if (!field.characterSet.empty()) sql += " CHARACTER SET " + quote(field.characterSet);
+      if (!field.collation.empty()) sql += " COLLATE " + quote(field.collation);
+      separator = ", ";
+    }
+    return sql + ")";
+  }
   std::string declarationType(const ProceduralSymbol &symbol) {
+    if (symbol.mariaDbRowType) return mariaDbRowType(*symbol.mariaDbRowType);
     if (symbol.type.anchor == TypeAnchor::None) {
       if (symbol.oracleRefCursorType)
         return scopedOracleType(ast().oracleRefCursorTypes.at(symbol.oracleRefCursorType), symbol.type.name.size() > 1);
@@ -739,7 +795,7 @@ class RoutineEmitter {
         separator = ", ";
       }
       if (!definition.parameters.empty()) heading += ')';
-      const auto generated = generateSql(node.code, target, names);
+      const auto generated = generateSql(node.code, targetProfile(), names);
       if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
       line(heading + " FOR " + generated.sql);
       return;
@@ -753,7 +809,7 @@ class RoutineEmitter {
         if (n.dynamicSqlArguments) {
           line(head + postgresDynamicCommand(node) + ";");
         } else {
-          const auto generated = generateSql(node.code, target, names);
+          const auto generated = generateSql(node.code, targetProfile(), names);
           if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
           line(head + generated.sql);
         }
@@ -931,11 +987,35 @@ class RoutineEmitter {
     case ProceduralKind::OracleRecordFieldDefault:
       fail(n.origin, "a declaration default must be emitted inside its declaration");
     case ProceduralKind::Assign: {
-      auto destination = variable(n.target, n.targetField.has_value());
-      if (n.targetField) destination += "." + quote(*n.targetField);
-      for (const auto &field : n.targetFieldPath) destination += "." + quote(field);
-      line((mysql() || mssql() ? "SET " : "") + destination +
-           (mysql() || mssql() ? " = " : " := ") + scalar(node) + ";");
+      auto operation = mysql() || mssql() ? std::string_view{"="} : std::string_view{":="};
+      if (n.sqlServerOperation != SqlServerScalarOperator::Assign) {
+        if (!mssql() || ast().dialect != target)
+          fail(n.origin, "SQL Server compound assignment needs exact target operator and assignment conversion semantics");
+        operation = sqlServerScalarOperatorName(n.sqlServerOperation);
+        if (operation.empty()) fail(n.origin, "unrecognized SQL Server assignment operator");
+      }
+      line((mysql() || mssql() ? "SET " : "") + assignmentDestination(n) + " " +
+           std::string(operation) + " " + assignmentValue(node) + ";");
+      break;
+    }
+    case ProceduralKind::MySqlSetAssignments: {
+      if (!mysql() || target != ast().dialect)
+        fail(n.origin, "multiple SET assignments require the source dialect's execution and error order");
+      append(std::string(std::size_t(indent) * 2, ' '));
+      const char *separator = "SET ";
+      for (const auto assignment : n.children) {
+        if (++emissionVisits > options.generation.maxVisits)
+          fail(n.origin, "routine SET generation exceeds the visit limit", DiagnosticCode::ResourceLimit);
+        const auto &item = model.nodes.at(assignment);
+        if (item.syntax.kind != ProceduralKind::Assign && item.syntax.kind != ProceduralKind::MySqlSessionAssignment)
+          fail(item.syntax.origin, "invalid assignment inside routine SET");
+        append(separator);
+        append(assignmentDestination(item.syntax));
+        append(" = ");
+        append(assignmentValue(item));
+        separator = ", ";
+      }
+      append(";\n");
       break;
     }
     case ProceduralKind::Return:
@@ -971,7 +1051,7 @@ class RoutineEmitter {
       }
       if (n.oracleProcedureInvocation && !oracle())
         fail(n.origin, "direct PL/SQL procedure calls require Oracle name and parameter semantics");
-      auto sql = generateSql(node.code, target, names);
+      auto sql = generateSql(node.code, targetProfile(), names);
       if (!sql.ok())
         throw EmitFailure{sql.diagnostics.front()};
       if (n.oracleProcedureInvocation) {
@@ -1088,7 +1168,7 @@ class RoutineEmitter {
           if (n.oracleDynamicSql) {
             line(oracleDynamicCommand(node, "OPEN " + cursor + " FOR ") + ";");
           } else {
-            auto sql = generateSql(node.code, target, names);
+            auto sql = generateSql(node.code, targetProfile(), names);
             if (!sql.ok()) throw EmitFailure{sql.diagnostics.front()};
             line("OPEN " + cursor + " FOR " + sql.sql);
           }
@@ -1113,7 +1193,7 @@ class RoutineEmitter {
         fail(n.origin, "invalid cursor reference in the routine model");
       const auto cursor = quote(ast().cursors[n.cursor->cursor].name);
       if (n.kind == ProceduralKind::CursorDeclare) {
-        auto query = generateSql(node.code, target, names);
+        auto query = generateSql(node.code, targetProfile(), names);
         if (!query.ok()) throw EmitFailure{query.diagnostics.front()};
         if (mysql()) {
           line("DECLARE " + cursor + " CURSOR FOR " + query.sql);
@@ -1219,7 +1299,7 @@ class RoutineEmitter {
           destination=variable(*symbol,false);
         else {
           destination=std::get<std::string>(item.destination);
-          if (!isSimpleMySqlUserVariable(destination))
+          if (!isCanonicalMySqlUserVariable(destination))
             fail(item.origin,"invalid MySQL diagnostic user variable");
         }
         if (i) text+=", ";
@@ -1232,10 +1312,7 @@ class RoutineEmitter {
       break;
     }
     case ProceduralKind::MySqlSessionAssignment: {
-      const auto &var = n.sessionVariable;
-      if (!mysql() || !isSimpleMySqlUserVariable(var))
-        fail(n.origin, "unsupported MySQL session variable spelling");
-      line("SET " + var + " = " + scalar(node) + ";");
+      line("SET " + assignmentDestination(n) + " = " + scalar(node) + ";");
       break;
     }
     case ProceduralKind::PostgresRaise: {
@@ -1352,7 +1429,7 @@ class RoutineEmitter {
       } else if (source.syntax.cursor) {
         query = cursorCall(*source.syntax.cursor);
       } else {
-        auto generated = generateSql(source.code, target, names);
+        auto generated = generateSql(source.code, targetProfile(), names);
         if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
         const auto end = generated.sql.find_last_not_of(" \t\r\n");
         if (end == std::string::npos || generated.sql[end] != ';')
@@ -1669,7 +1746,7 @@ public:
                                                     : " IN OUT ");
         else if (named)
           header += ' ';
-        header += type(p.type, p.typeSource);
+        header += p.mariaDbRowType ? mariaDbRowType(*p.mariaDbRowType) : type(p.type, p.typeSource);
         if (mssql() && p.mode != ParameterMode::In)
           header += " OUTPUT";
       }
@@ -1688,7 +1765,8 @@ public:
           header += ')';
         } else {
           if (ast().postgresSetReturning) header += "SETOF ";
-          header += type(ast().result, ast().resultTypeSource);
+          header += ast().mariaDbRowResult ? mariaDbRowType(*ast().mariaDbRowResult) :
+                                           type(ast().result, ast().resultTypeSource);
         }
       }
       line(header);
@@ -1709,7 +1787,11 @@ public:
           postgresQuotedBody("AS", body == PostgresRoutineBody::SqlString);
         }
       } else if (oracle()) {
-        line(ast().securityDefiner ? "AUTHID DEFINER" : "AUTHID CURRENT_USER");
+        if (const auto &macro = ast().oracleSqlMacro) {
+          line(std::string(oracleMacroSpelling(*macro)));
+        } else {
+          line(ast().securityDefiner ? "AUTHID DEFINER" : "AUTHID CURRENT_USER");
+        }
         line("AS");
         line("BEGIN");
         ++indent;

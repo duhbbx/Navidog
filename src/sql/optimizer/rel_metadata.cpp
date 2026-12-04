@@ -195,14 +195,43 @@ std::optional<IntegerRanges> quantifiedRanges(const LogicalPlan &plan,Expression
   const auto range=inequalityRange(domain,op,chooseLow?*low:*high);
   return range.low<=range.high?IntegerRanges{range}:IntegerRanges{};
 }
+std::optional<IntegerRanges> betweenRanges(const LogicalPlan &plan, ExpressionRef ref, IntegerRange domain) {
+  using compiler::ExprKind;
+  const auto &expression = modelExpression(plan, ref);
+  const bool symmetric = expression.value == "BETWEEN SYMMETRIC" || expression.value == "NOT BETWEEN SYMMETRIC";
+  const bool negate = expression.value == "NOT BETWEEN" || expression.value == "NOT BETWEEN SYMMETRIC";
+  if (expression.value != "BETWEEN" && !symmetric && !negate) return {};
+  const ExpressionRef lower{ref.query, expression.operands[1]}, upper{ref.query, expression.operands[2]};
+  const bool lowerNull = modelExpression(plan, lower).kind == ExprKind::Null;
+  const bool upperNull = modelExpression(plan, upper).kind == ExprKind::Null;
+  auto low = exactIntegerLiteral(plan, lower);
+  auto high = exactIntegerLiteral(plan, upper);
+  if ((!low && !lowerNull) || (!high && !upperNull)) return {};
+  if (lowerNull || upperNull) {
+    if (!negate || symmetric || (lowerNull && upperNull)) return IntegerRanges{};
+    // In a negated asymmetric BETWEEN, a false comparison makes the
+    // conjunction false even when the other bound is NULL.
+    const auto range = lowerNull ? inequalityRange(domain, ">", *high) : inequalityRange(domain, "<", *low);
+    return range.low <= range.high ? IntegerRanges{range} : IntegerRanges{};
+  }
+  if (symmetric && *low > *high) std::swap(low, high);
+  const IntegerRange inside{std::max(domain.low, *low), std::min(domain.high, *high)};
+  if (inside.low > inside.high) return negate ? IntegerRanges{domain} : IntegerRanges{};
+  if (!negate) return IntegerRanges{inside};
+  IntegerRanges outside;
+  if (domain.low < inside.low) outside.push_back({domain.low, inside.low - 1});
+  if (domain.high > inside.high) outside.push_back({inside.high + 1, domain.high});
+  return outside;
+}
 std::optional<IntegerPredicate> integerPredicate(const LogicalPlan &plan,ExpressionRef ref) {
   using compiler::ExprKind;
+  if (!postgresOperatorsUnshadowed(plan, ref.query)) return {};
   const auto &expression=modelExpression(plan,ref);
-  const bool between=expression.kind==ExprKind::Between && expression.value=="BETWEEN" &&
-      expression.operands.size()==3;
+  const bool between=expression.kind==ExprKind::Between && expression.operands.size()==3;
   const bool equality=expression.value=="=" || expression.value=="IS NOT DISTINCT FROM";
+  const bool unequal=expression.value=="<>" || expression.value=="!=";
   const bool comparison=expression.kind==ExprKind::Binary && expression.operands.size()==2 &&
-      (equality || expression.value=="<" || expression.value=="<=" ||
+      (equality || unequal || expression.value=="<" || expression.value=="<=" ||
        expression.value==">" || expression.value==">=");
   const bool membership=expression.kind==ExprKind::In && !expression.query && expression.operands.size()>1 &&
       (expression.value=="IN" || expression.value=="NOT IN");
@@ -225,15 +254,16 @@ std::optional<IntegerPredicate> integerPredicate(const LogicalPlan &plan,Express
     if (!ranges) return {};
     return IntegerPredicate{std::move(*column),std::move(*ranges)};
   }
-  const auto value=exactIntegerLiteral(plan,literal);
-  if (!value) return {};
   IntegerRange range{minimum,maximum};
   if (between) {
-    const auto high=exactIntegerLiteral(plan,{ref.query,expression.operands[2]});
-    if (!high) return {};
-    range.low=std::max(range.low,*value);
-    range.high=std::min(range.high,*high);
-  } else if (equality) {
+    auto ranges = betweenRanges(plan, ref, range);
+    if (!ranges) return {};
+    return IntegerPredicate{std::move(*column), std::move(*ranges)};
+  }
+  const auto value=exactIntegerLiteral(plan,literal);
+  if (!value) return {};
+  if (unequal) return IntegerPredicate{std::move(*column), pointRanges({*value}, range, true)};
+  if (equality) {
     range.low=std::max(range.low,*value);
     range.high=std::min(range.high,*value);
   } else {
@@ -244,6 +274,10 @@ std::optional<IntegerPredicate> integerPredicate(const LogicalPlan &plan,Express
 void tighten(std::optional<Count> &bound, std::optional<Count> candidate) {
   if (candidate && (!bound || *candidate < *bound)) bound = candidate;
 }
+}
+bool totalPostgresIntegerSearch(const LogicalPlan &plan, ExpressionRef predicate) {
+  return plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
+      plan.program.sourceExtension == compiler::SqlExtension::None && integerPredicate(plan, predicate).has_value();
 }
 bool coversNonNullUniqueKey(const RelProperties &input, const std::vector<ColumnRef> &columns) {
   return std::any_of(input.uniqueKeys.begin(), input.uniqueKeys.end(), [&](const auto &fields) {
@@ -1568,7 +1602,8 @@ struct RelMetadataQuery::Impl {
       break;
     }
     case RelKind::SemiJoin:case RelKind::AntiJoin: {
-      if(inputs.size()!=2 || !membershipColumns(plan,n))
+      const auto keys=membershipColumns(plan,n);
+      if(inputs.size()!=2 || !keys)
         return fail(MetadataStatus::InvalidGraph,"membership join metadata requires a verified equality key");
       const auto &left=plan.nodes[n.inputs[0]];
       if(n.outputs.size()!=left.outputs.size() ||
@@ -1579,6 +1614,8 @@ struct RelMetadataQuery::Impl {
       p.rows.minimum=0;
       if(right.maximum && !*right.maximum)
         p.rows=n.kind==RelKind::AntiJoin?inputs[0]->rows:RowBounds{0,Count{0}};
+      else if (right.minimum && nullAwareAntiJoin(plan, n) && !contains(p.nonNullColumns, keys->first))
+        p.nonNullColumns.push_back(keys->first);
       break;
     }
     case RelKind::Correlate:

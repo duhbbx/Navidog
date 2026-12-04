@@ -1,0 +1,27 @@
+case sqlserver-basic-trim valid version=14 <<SQL
+SELECT TRIM('ab' FROM 'abXba'), TRIM(' x ');
+SQL
+
+case sqlserver-direction-trim valid version=16 <<SQL
+SELECT TRIM(LEADING 'ab' FROM 'abXba'), TRIM(TRAILING 'a' FROM 'baaaa');
+SQL
+
+case sqlserver-2016-trim syntax-error UnsupportedVersion version=13 <<SQL
+SELECT TRIM(' x ');
+SQL
+
+case sqlserver-2019-direction-trim syntax-error UnsupportedVersion version=15 <<SQL
+SELECT TRIM(LEADING 'x' FROM 'xxx');
+SQL
+
+case sqlserver-trim-direction-needs-characters syntax-error <<SQL
+SELECT TRIM(LEADING FROM '  x');
+SQL
+
+case sqlserver-trim-rejects-numeric-operand semantic-error InvalidQueryShape <<SQL
+SELECT TRIM('x' FROM 123);
+SQL
+
+case sqlserver-trim-rejects-max-character-set semantic-error InvalidQueryShape <<SQL
+SELECT TRIM(CAST('x' AS VARCHAR(MAX)) FROM 'xyz');
+SQL

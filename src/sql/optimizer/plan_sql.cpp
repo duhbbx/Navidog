@@ -1037,6 +1037,40 @@ class PlanRenderer {
     return acceptedInput && plan.program.types.get(call.sqlType) ==
         resolveAggregateType(Dialect::PostgreSQL, name, type).type;
   }
+  const SqlType *directUnionFieldType(RelId id, std::size_t ordinal, std::size_t depth = 0) {
+    const auto &input = node(id);
+    if (depth >= std::min<std::size_t>(64, options.maxNesting) || ordinal >= input.outputs.size()) return nullptr;
+    visit(input.origin);
+    if ((input.kind == RelKind::Project || input.kind == RelKind::Calc) &&
+        input.keys.size() == input.outputs.size()) {
+      const auto ref = input.keys[ordinal];
+      return ref.query == input.query && boundScalarColumn(plan, ref)
+          ? &plan.program.types.get(modelExpression(plan, ref).sqlType) : nullptr;
+    }
+    if (input.kind == RelKind::Scan && input.table) {
+      const auto &query = modelQuery(plan, input.query);
+      const auto &field = input.outputs[ordinal];
+      if (!query.catalogChecked || field.query != query.id || field.table != input.table ||
+          *input.table >= query.tables.size()) return nullptr;
+      const auto &table = query.tables[*input.table].definition;
+      if (!table || !table->complete) return nullptr;
+      const auto column = std::find_if(table->columns.begin(), table->columns.end(), [&](const auto &candidate) {
+        return candidate.name == field.name;
+      });
+      return column == table->columns.end() ? nullptr : column->sqlType.get();
+    }
+    if (input.inputs.size() != 1 || node(input.inputs.front()).outputs.size() != input.outputs.size()) return nullptr;
+    switch (input.kind) {
+    case RelKind::Coerce:
+      if (std::any_of(input.integerWidenings.begin(), input.integerWidenings.end(),
+                      [&](const auto &cast) { return cast.ordinal == ordinal; })) return nullptr;
+      break;
+    case RelKind::Filter: case RelKind::Rename: case RelKind::Sort: case RelKind::Limit: case RelKind::Subquery:
+      break;
+    default: return nullptr;
+    }
+    return directUnionFieldType(input.inputs.front(), ordinal, depth + 1);
+  }
   void setOperation(const RelNode &n,const ModelStatement &query,const Demand &needed,
                     bool visible,std::size_t depth) {
     if (!query.setOperation && !query.groupingSets.empty()) {
@@ -1047,7 +1081,9 @@ class PlanRenderer {
       fail(n.origin,"relational SQL set operation needs bounded explicit arms");
     std::vector<int> widths(n.outputs.size());
     std::vector<bool> exactNumeric(n.outputs.size());
+    std::vector<const SqlType *> exactScalars(n.outputs.size());
     const bool allowExactNumeric = n.setKind == SetKind::Union && !n.distinct && n.setAlgorithm == SetAlgorithm::Native;
+    const bool allowNativeScalars = n.setAlgorithm == SetAlgorithm::Native && nativePostgres(plan.program.sourceProfile());
     for (std::size_t arm=0;arm<n.inputs.size();++arm) {
       const auto child=n.inputs[arm];
       if (n.outputs.size()!=node(child).outputs.size())
@@ -1055,12 +1091,16 @@ class PlanRenderer {
       for (std::size_t i=0;i<n.outputs.size();++i) {
         const auto width=integerWidth(child,i);
         const bool exact = !width && allowExactNumeric && exactNumericUnionState(child, i);
-        if ((!width && !exact) || (arm && exact != exactNumeric[i]) ||
+        const auto *scalar = !width && !exact && allowNativeScalars ? directUnionFieldType(child, i) : nullptr;
+        const auto *expectedScalar = arm ? exactScalars[i] : scalar;
+        if ((!width && !exact && !scalar) || (arm && exact != exactNumeric[i]) ||
+            ((scalar || expectedScalar) && (!scalar || !expectedScalar || !identicalPostgresUnionTypes(*scalar, *expectedScalar))) ||
             (n.setAlgorithm != SetAlgorithm::Native && arm && width != widths[i]))
-          fail(n.origin,"relational SQL set inputs require independently typed integers or exact UNION ALL states");
+          fail(n.origin,"relational SQL set inputs require verified integer types, matching native columns or exact aggregate states");
         if (!arm) {
           widths[i] = width.value_or(0);
           exactNumeric[i] = exact;
+          exactScalars[i] = scalar;
         }
       }
     }
@@ -1098,7 +1138,7 @@ class PlanRenderer {
   }
   void membership(const RelNode &n,const Demand &needed,bool visible,std::size_t depth) {
     const auto keys=membershipColumns(plan,n);
-    if (!keys) fail(n.origin,"relational SQL membership needs a verified integer key pair");
+    if (!keys) fail(n.origin,"relational SQL membership needs a verified equality key pair");
     auto outer=input(n.inputs[0]),inner=input(n.inputs[1]);
     const auto slot=[&](const Input &source,const ColumnRef &field) {
       const auto &columns=source.node->outputs;
@@ -1115,20 +1155,15 @@ class PlanRenderer {
     inputColumns(n,outer,needed,visible);
     write(" FROM ");
     from(n.inputs[0],outer,depth);
-    if (n.kind==RelKind::AntiJoin && !n.predicates.empty()) {
-      const auto &original=modelExpression(plan,n.predicates.front());
-      if (original.kind==ExprKind::In || original.kind==ExprKind::Quantified) {
-        // Retain UNKNOWN and empty-set semantics if a database's
-        // non-null proofs have changed since the plan was built.
-        write(" WHERE ");
-        column(outer,outerKey);
-        write(" NOT IN (SELECT ");
-        column(inner,innerKey);
-        write(" FROM ");
-        from(n.inputs[1],inner,depth);
-        write(")");
-        return;
-      }
+    if (nullAwareAntiJoin(plan, n)) {
+      write(" WHERE ");
+      column(outer,outerKey);
+      write(" NOT IN (SELECT ");
+      column(inner,innerKey);
+      write(" FROM ");
+      from(n.inputs[1],inner,depth);
+      write(")");
+      return;
     }
     write(n.kind==RelKind::AntiJoin?" WHERE NOT EXISTS (SELECT 1 FROM ":" WHERE EXISTS (SELECT 1 FROM ");
     from(n.inputs[1],inner,depth);
@@ -1629,8 +1664,8 @@ class PlanRenderer {
 public:
   PlanRenderer(const LogicalPlan &p,const GenerationOptions &limits):plan(p),options(limits) {}
   std::string run(RelId root) {
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL)
-      fail({},"relational SQL backend currently requires PostgreSQL");
+    if (!nativePostgres(plan.program.sourceProfile()))
+      fail({}, "relational SQL generation requires native PostgreSQL semantics");
     // An unused data-modifying CTE is still executed by PostgreSQL. A
     // read-only emitter must reject one even when it is outside the root DAG.
     for (const auto &query:plan.program.queries) {

@@ -1,0 +1,84 @@
+case all-attribute-actions valid <<SQL
+CREATE TYPE app.address AS (legacy text, code integer);
+ALTER TYPE app.address ADD ATTRIBUTE city text COLLATE "C" RESTRICT,
+    DROP ATTRIBUTE IF EXISTS legacy, ALTER ATTRIBUTE code SET DATA TYPE bigint;
+ALTER TYPE app.address RENAME ATTRIBUTE code TO "Postal Code";
+SELECT (ROW(42,'Paris')::app.address)."Postal Code";
+SQL
+
+case alternate-retype-spelling valid <<SQL
+ALTER TYPE app.address ALTER ATTRIBUTE city TYPE character varying(100) COLLATE "C" CASCADE;
+SQL
+
+case enum-sort-and-case valid <<SQL
+CREATE TYPE app.state AS ENUM ('New','Done');
+ALTER TYPE app.state ADD VALUE 'First' BEFORE 'New';
+ALTER TYPE app.state ADD VALUE IF NOT EXISTS 'New' AFTER 'absent';
+ALTER TYPE app.state RENAME VALUE 'Done' TO 'can''t';
+SELECT 'can''t'::app.state, 'First'::app.state;
+SQL
+
+case rename-owner-move valid <<SQL
+CREATE TYPE app.address AS (code bigint);
+ALTER TYPE app.address OWNER TO CURRENT_USER;
+ALTER TYPE app.address RENAME TO parcel;
+ALTER TYPE app.parcel SET SCHEMA archive;
+SELECT (ROW(1)::archive.parcel).code;
+SQL
+
+case composite-edit-rollback valid <<SQL
+CREATE TYPE app.address AS (code integer);
+BEGIN;
+ALTER TYPE app.address ADD ATTRIBUTE temporary text;
+SAVEPOINT s;
+ALTER TYPE app.address RENAME ATTRIBUTE code TO wrong;
+ROLLBACK TO s;
+SELECT (ROW(1,'x')::app.address).code;
+ROLLBACK;
+SELECT (ROW(1)::app.address).code;
+SQL
+
+case type-guard-is-invalid syntax-error <<SQL
+ALTER TYPE IF EXISTS app.address DROP ATTRIBUTE city;
+SQL
+
+case rename-cannot-be-combined syntax-error <<SQL
+ALTER TYPE app.address RENAME ATTRIBUTE city TO town, DROP ATTRIBUTE legacy;
+SQL
+
+case removing-unknown-attribute semantic-error UnknownColumn <<SQL
+CREATE TYPE app.address AS (code integer);
+ALTER TYPE app.address DROP ATTRIBUTE city;
+SQL
+
+case adding-duplicate-attribute semantic-error DuplicateAlias <<SQL
+CREATE TYPE app.address AS (code integer);
+ALTER TYPE app.address ADD ATTRIBUTE code integer;
+SQL
+
+case removed-attribute-no-longer-binds semantic-error UnknownColumn <<SQL
+CREATE TYPE app.address AS (code integer, city text);
+ALTER TYPE app.address DROP ATTRIBUTE city;
+SELECT (ROW(1)::app.address).city;
+SQL
+
+case enum-add-neighbor-must-exist semantic-error InvalidQueryShape <<SQL
+CREATE TYPE app.state AS ENUM ('New');
+ALTER TYPE app.state ADD VALUE 'Other' AFTER 'absent';
+SQL
+
+case enum-rename-source-must-exist semantic-error InvalidQueryShape <<SQL
+CREATE TYPE app.state AS ENUM ('New');
+ALTER TYPE app.state RENAME VALUE 'absent' TO 'Other';
+SQL
+
+case enum-operation-requires-enum semantic-error InvalidQueryShape <<SQL
+CREATE TYPE app.address AS (code integer);
+ALTER TYPE app.address ADD VALUE 'Other';
+SQL
+
+case enum-rename-changes-labels semantic-error InvalidQueryShape <<SQL
+CREATE TYPE app.state AS ENUM ('New');
+ALTER TYPE app.state RENAME VALUE 'New' TO 'Old';
+SELECT 'New'::app.state;
+SQL

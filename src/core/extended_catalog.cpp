@@ -1,6 +1,8 @@
 #include "navidog/trigger_design.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/document_commands.hpp"
+#include "postgres_type_metadata.hpp"
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonDocument>
 #include <QSet>
@@ -208,7 +210,9 @@ QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) 
     return columnsSql(p.driver, scopeName(p,node), node.object);
 }
 MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& p, const QString& schema,
-                                         const Cancellation& cancel) {
+                                         const Cancellation& cancel, bool searchOnly) {
+    QElapsedTimer elapsed;
+    elapsed.start();
     MetadataSnapshot out;
     out.profileId = p.id;
     out.identity = metadataIdentity(p);
@@ -229,7 +233,14 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
     out.searchPath = QStringList{scope};
     out.caseSensitive = kind != DatabaseKind::DuckDb;
     const auto tables = checked(db,tableListSql(kind,scope),15000,cancel);
-    const auto columns = checked(db,columnsSql(kind,scope),50000,cancel);
+    const auto columns = checked(db, kind == DatabaseKind::YugabyteDb ?
+        QStringLiteral("SELECT c.relname,a.attname,") + metadata_detail::postgresAttributeTypeSql + ",a.attnum "
+        "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
+        "WHERE a.attnum>0 AND NOT a.attisdropped AND c.relkind IN('r','p','v','m','f') "
+        "AND pg_catalog.has_column_privilege(c.oid,a.attnum,'SELECT,INSERT,UPDATE,REFERENCES') "
+        "AND n.nspname=" + literal(scope,kind) + " ORDER BY c.relname,a.attnum" :
+        columnsSql(kind,scope), 50000, cancel);
     QHash<QString,int> indexes;
     for (const auto& row : tables.rows) {
         MetadataObject object;
@@ -249,6 +260,23 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
     }
     out.tablesComplete = !tables.truncated && !tables.cellTruncated && !tables.cancelled;
     out.columnsComplete = !columns.truncated && !columns.cellTruncated && !columns.cancelled;
+    if (kind == DatabaseKind::YugabyteDb && !searchOnly && !cancel->load()) {
+        if (elapsed.elapsed() < 12000) {
+            try {
+                metadata_detail::appendPostgresTypeMetadata(out, scope, [&](const QString &sql, int rows) {
+                    return checked(db, sql, rows, cancel);
+                });
+            } catch (const std::exception &) {
+                out.objectWarning = "复合类型和枚举目录未完成";
+            }
+        }
+        prepareMetadataTypeFacts(out,cancel);
+        if (cancel->load()) throw std::runtime_error("metadata refresh cancelled");
+        out.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        out.verified = true;
+        if (p.http.enabled || !p.advanced.initialSql.trimmed().isEmpty())
+            out.tablesComplete = out.columnsComplete = false;
+    }
     return out;
 }
 }

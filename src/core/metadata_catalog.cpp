@@ -1,5 +1,6 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/metadata_cache.hpp"
+#include "postgres_type_metadata.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -19,6 +20,15 @@ sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
       versions.db2Aggregates.largeAggregation = snapshot->db2Aggregates.largeAggregation;
     if (!versions.db2Aggregates.decimalMode)
       versions.db2Aggregates.decimalMode = snapshot->db2Aggregates.decimalMode;
+  } else if (kind == DatabaseKind::H2 || kind == DatabaseKind::OpenGauss || isDistributedPostgres(kind)) {
+    if (kind == DatabaseKind::OpenGauss && !versions.openGaussMode)
+      versions.openGaussMode = snapshot->openGaussMode;
+    auto &selected = kind == DatabaseKind::OpenGauss ? versions.openGaussVersion : versions.nativeProductVersion;
+    if (!selected || !selected->minor) {
+      const auto actual = snapshot->compilerVersion ? snapshot->compilerVersion->release :
+          compilerProductVersion(kind, snapshot->serverVersion);
+      if (actual && (!selected || selected->major == actual->major)) selected = actual;
+    }
   }
   return versions;
 }
@@ -68,8 +78,11 @@ sql::compiler::ValueType valueType(const QString &text, DatabaseKind kind) {
 void prepareMetadataTypeFacts(MetadataSnapshot &snapshot,const Cancellation &cancel) {
   snapshot.lookup.reset();
   snapshot.typeFacts.clear();
-  const auto dialect=compilerDialect(snapshot.driver);
-  if(!dialect)return;
+  snapshot.compilerVersion.reset();
+  if (snapshot.driver == DatabaseKind::H2 || snapshot.driver == DatabaseKind::OpenGauss || isDistributedPostgres(snapshot.driver))
+    snapshot.compilerVersion = MetadataProductVersion{compilerProductVersion(snapshot.driver, snapshot.serverVersion)};
+  const auto profile = compilerProfileFor(snapshot.driver);
+  if (!profile) return;
   std::set<std::string> attempted;
   std::size_t bytes = 0;
   const auto prepare = [&](const QString &nativeType) {
@@ -79,7 +92,7 @@ void prepareMetadataTypeFacts(MetadataSnapshot &snapshot,const Cancellation &can
     if (attempted.size() >= 512) return false;
     attempted.insert(name);
     try {
-      if (auto type = sql::compiler::catalogTypeFromText(*dialect, name)) {
+      if (auto type = sql::compiler::catalogTypeFromText(*profile, name)) {
         sql::compiler::TypeContext measure;
         measure.intern(*type);
         bytes += 2 * name.size() + measure.accountedBytes();
@@ -106,6 +119,7 @@ struct MetadataLookupIndex {
   std::map<std::string,std::shared_ptr<const sql::compiler::SqlType>> types;
   std::unordered_map<std::string,std::vector<std::size_t>> names;
   std::unordered_map<std::string,std::vector<std::size_t>> relationObjects;
+  std::unordered_map<std::size_t, std::shared_ptr<const sql::compiler::PostgresTypeDefinition>> postgresTypes;
 };
 MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataSnapshotPtr> related)
     : snapshot_(std::move(snapshot)), related_(std::move(related)) {
@@ -131,13 +145,43 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataS
     const auto &o = snapshot_->objects[i];
     const auto kind = o.kind == "view" || o.kind=="materializedView" ? "table" : o.kind.toStdString();
     const auto schema = normalized(o.schema.toStdString());
-    const auto name = kind != "table" && isMySqlFamily(snapshot_->driver)
+    const auto name = kind != "table" && kind != "sequence" && isMySqlFamily(snapshot_->driver)
         ? folded(o.name.toStdString()) : normalized(o.name.toStdString());
     const auto key = o.packageName.isEmpty() ? indexKey(kind, schema, name)
         : packagedRoutineKey(kind, schema, normalized(o.packageName.toStdString()), name);
     lookup->names[key].push_back(std::size_t(i));
     if ((kind == "index" || kind == "statistic") && !o.type.isEmpty())
       lookup->relationObjects[indexKey(kind, schema, normalized(o.type.toStdString()))].push_back(std::size_t(i));
+    if (!snapshot_->verified || kind != "type") continue;
+    using namespace sql::compiler;
+    if (o.type == metadata_detail::postgresComposite) {
+      auto record = std::make_shared<TableDefinition>();
+      record->kind = ObjectKind::Type;
+      record->database = o.database.toStdString();
+      record->schema = o.schema.toStdString();
+      record->name = o.name.toStdString();
+      record->columns.reserve(o.columns.size());
+      for (const auto &column : o.columns) {
+        ColumnDefinition field{column.name.toStdString(), valueType(column.type, snapshot_->driver)};
+        if (const auto type = lookup->types.find(column.type.toStdString()); type != lookup->types.end())
+          field.sqlType = type->second;
+        record->columns.push_back(std::move(field));
+      }
+      auto type = std::make_shared<PostgresTypeDefinition>();
+      type->composite = std::move(record);
+      lookup->postgresTypes.emplace(i, std::move(type));
+    } else if (o.type == metadata_detail::postgresEnum) {
+      auto labels = std::make_shared<std::vector<PostgresEnumLabel>>();
+      labels->reserve(o.columns.size());
+      auto type = std::make_shared<PostgresTypeDefinition>();
+      type->enumValues.reserve(o.columns.size());
+      for (const auto &column : o.columns) {
+        labels->push_back({column.name.toStdString(), {}});
+        type->enumValues.insert(labels->back().value);
+      }
+      type->enumeration = std::move(labels);
+      lookup->postgresTypes.emplace(i, std::move(type));
+    }
   }
   // Publish the entire immutable index together. Concurrent workers use
   // the one that wins publication and never observe partially built names.
@@ -236,16 +280,75 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
   using K=sql::compiler::CatalogObjectKind;
   static const std::map<K,QString> kinds={{K::Database,"database"},{K::Schema,"schema"},{K::Index,"index"},
     {K::Sequence,"sequence"},{K::Trigger,"trigger"},{K::Type,"type"},{K::Synonym,"synonym"},
-    {K::Package,"package"},{K::Event,"event"},{K::Statistic,"statistic"}};
+    {K::Package,"package"},{K::Event,"event"},{K::Statistic,"statistic"},{K::DatabaseLink,"databaseLink"},
+    {K::ForeignDataWrapper,"foreignDataWrapper"},{K::ForeignServer,"foreignServer"},{K::EventTrigger,"eventTrigger"},
+    {K::TableGroup,"tableGroup"}};
   std::vector<sql::compiler::CatalogObjectDefinition> out;
   if(!snapshot_ || snapshot_->invalidated || ctx.database!=snapshot_->database.toStdString())return out;
   auto found=kinds.find(kind);if(found==kinds.end())return out;
   for(const auto &o:snapshot_->objects) {
     if(out.size()>=limit)break;
     if(o.kind!=found->second)continue;
-    out.push_back({kind,o.database.toStdString(),o.schema.toStdString(),o.name.toStdString(),o.type.toStdString(),{}});
+    const bool composite = kind == K::Type && o.type == metadata_detail::postgresComposite;
+    const bool enumeration = kind == K::Type && o.type == metadata_detail::postgresEnum;
+    out.push_back({kind,o.database.toStdString(),o.schema.toStdString(),o.name.toStdString(),
+                   composite || enumeration || kind == K::Sequence ? std::string{} : o.type.toStdString(),
+                   composite ? "composite type" : enumeration ? "enumeration" :
+                   kind == K::Sequence ? o.type.toStdString() : ""});
   }
   return out;
+}
+std::optional<sql::compiler::SqlType> MetadataCatalog::findMariaDbSequenceType(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  using namespace sql::compiler;
+  if (ctx.dialect != Dialect::MariaDB || name.empty() || name.size() > 2) return {};
+  const auto &database = name.size() == 2 ? name.front() : ctx.database;
+  if (auto alternate = relatedSnapshot(database))
+    return MetadataCatalog(std::move(alternate)).findMariaDbSequenceType(ctx, name);
+  if (!lookup_ || !current() || snapshot_->driver != DatabaseKind::MariaDB ||
+      normalized(database) != normalized(snapshot_->database.toStdString())) return {};
+  const auto found = lookup_->names.find(indexKey("sequence", normalized(database), normalized(name.back())));
+  if (found == lookup_->names.end()) return {};
+  const auto &object = snapshot_->objects[int(found->second.front())];
+  if (object.type.isEmpty()) return {};
+  return catalogTypeFromText(Dialect::MariaDB, object.type.toStdString());
+}
+std::optional<sql::compiler::CatalogObjectDefinition> MetadataCatalog::findOracleSynonym(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  using namespace sql::compiler;
+  if (!lookup_ || !current() || snapshot_->driver != DatabaseKind::Oracle ||
+      ctx.database != snapshot_->database.toStdString() || name.empty() || name.size() > 2) return {};
+  const auto &owner = name.size() == 2 ? name.front() : ctx.schema;
+  const auto found = lookup_->names.find(indexKey("synonym", owner, name.back()));
+  if (found == lookup_->names.end()) return {};
+  const auto &object = snapshot_->objects[int(found->second.front())];
+  CatalogObjectDefinition result{CatalogObjectKind::Synonym, ctx.database, owner, name.back(), {}, "Oracle synonym"};
+  if (object.oracleSynonym) {
+    const auto &target = *object.oracleSynonym;
+    result.oracleSynonym = std::make_shared<OracleSynonymReference>(OracleSynonymReference{
+        {target.schema.toStdString(), target.name.toStdString()}, target.remote});
+  }
+  return result;
+}
+std::optional<sql::compiler::CatalogObjectDefinition> MetadataCatalog::findPostgresType(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  using namespace sql::compiler;
+  if (!lookup_ || !current() || ctx.dialect != Dialect::PostgreSQL ||
+      (ctx.postgresSearchPathUnknown && name.size() == 1)) return {};
+  for (const auto &schema : resolvedSchemas(ctx, name)) {
+    const auto found = lookup_->names.find(indexKey("type", normalized(schema), normalized(name.back())));
+    if (found == lookup_->names.end()) continue;
+    const auto id = found->second.front();
+    const auto &object = snapshot_->objects[int(id)];
+    CatalogObjectDefinition result{CatalogObjectKind::Type, ctx.database, schema, object.name.toStdString(),
+                                   {}, {}};
+    if (const auto shape = lookup_->postgresTypes.find(id); shape != lookup_->postgresTypes.end()) {
+      result.postgresType = shape->second;
+      result.detail = result.postgresType->composite ? "composite type" : "enumeration";
+    }
+    return result;
+  }
+  return {};
 }
 std::vector<sql::compiler::TableDefinition>
 MetadataCatalog::listRelations(const sql::compiler::NameResolutionContext &ctx,
@@ -276,6 +379,8 @@ MetadataCatalog::matchingRelations(const sql::compiler::NameResolutionContext &c
     if (accept && !accept(t.database,t.schema,t.name,t.kind)) continue;
     t.complete = snapshot_->columnsComplete;
     t.arityKnown = t.complete;
+    if (usesNativePostgres(snapshot_->driver) && o.kind == "table" && o.type == "foreign table")
+      t.postgresForeignServer = std::string{};
     out.push_back(std::move(t));
   }
   return out;
@@ -309,6 +414,7 @@ MetadataCatalog::matchingRoutines(const sql::compiler::NameResolutionContext &ct
                    std::size_t(o.maxArgs), procedure, o.variadic,
                    valueType(o.type, snapshot_->driver),o.routineKind,o.volatility});
     routine.packageName = std::move(package);
+    routine.oracleSqlMacro = o.oracleSqlMacro;
   }
   return out;
 }
@@ -345,6 +451,7 @@ std::vector<std::string> MetadataCatalog::resolvedSchemas(
     if (ctx.db2SchemaUnknown) return {};
     if (!ctx.schema.empty()) return {ctx.schema};
   }
+  if (ctx.dialect == sql::compiler::Dialect::Oracle && !ctx.schema.empty()) return {ctx.schema};
   std::vector<std::string> result;
   for (const auto &p : snapshot_->searchPath)
     result.push_back(p.toStdString());
@@ -376,12 +483,15 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
                      : sql::compiler::ObjectKind::Table;
     table.complete = snapshot_->columnsComplete;
     table.arityKnown = snapshot_->columnsComplete;
+    if (usesNativePostgres(snapshot_->driver) && object.kind == "table" && object.type == "foreign table")
+      table.postgresForeignServer = std::string{};
     table.noDescendantsKnown = object.noDescendantsKnown && object.kind == "table";
     table.rowSecurityDisabledKnown = object.rowSecurityDisabledKnown && object.kind == "table";
     for (const auto &column : object.columns) {
       sql::compiler::ColumnDefinition definition{column.name.toStdString(),valueType(column.type,snapshot_->driver)};
       definition.nonNullKnown=column.nonNullKnown && object.kind=="table";
       definition.postgresGenerated = column.postgresGenerated;
+      definition.hidden = column.hidden;
       if(auto type=lookup_->types.find(column.type.toStdString());type!=lookup_->types.end())definition.sqlType=type->second;
       table.columns.push_back(std::move(definition));
       if ((isMySqlFamily(snapshot_->driver) || !snapshot_->caseSensitive) &&
@@ -478,6 +588,7 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
                                 std::size_t(std::max(0, o.maxArgs)), procedure,
                                 o.variadic, valueType(o.type, snapshot_->driver), o.routineKind, o.volatility};
       routine.packageName = o.packageName.toStdString();
+      routine.oracleSqlMacro = o.oracleSqlMacro;
       const auto driver = snapshot_->driver;
       if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == DatabaseKind::SQLServer) {
         auto formals = std::make_shared<std::vector<RoutineFormalParameter>>();
@@ -492,9 +603,13 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
           auto name = column->name.toStdString();
           if (driver == DatabaseKind::SQLServer && !name.empty() && name.front() == '@')
             name.erase(0, 1);
-          formals->push_back({std::move(name), hasDefault, column->variadic,
+          auto &formal = formals->emplace_back(RoutineFormalParameter{std::move(name), hasDefault, column->variadic,
                               driver != DatabaseKind::SQLServer || hasDefault,
                               column->type.toStdString(), !column->input});
+          if (routine.oracleSqlMacro) {
+            if (formal.typeName == "DBMS_TF.TABLE_T") formal.oracleMacroOperand = OracleMacroOperandKind::Relation;
+            if (formal.typeName == "DBMS_TF.COLUMNS_T") formal.oracleMacroOperand = OracleMacroOperandKind::ColumnNames;
+          }
         }
         if (formals->size() == routine.maxArguments && (!usesNativePostgres(driver) || defaults == 0)) {
           std::reverse(formals->begin(), formals->end());

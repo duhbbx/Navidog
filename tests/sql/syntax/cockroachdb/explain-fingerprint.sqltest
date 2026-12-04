@@ -1,0 +1,19 @@
+case fingerprint-native-release valid version=26.1.0 <<SQL
+EXPLAIN (FINGERPRINT) SELECT id FROM items WHERE id = 42;
+SQL
+
+case fingerprint-does-not-use-wire-release syntax-error UnsupportedVersion version=25.2.3 <<SQL
+EXPLAIN (FINGERPRINT) SELECT 1;
+SQL
+
+case fingerprint-older-native-minor syntax-error UnsupportedVersion version=26.0 <<SQL
+EXPLAIN (FINGERPRINT) SELECT 1;
+SQL
+
+case fingerprint-cannot-analyze syntax-error InvalidQueryShape version=26.1.0 <<SQL
+EXPLAIN ANALYZE (FINGERPRINT) SELECT 1;
+SQL
+
+case fingerprint-cannot-add-plan-flags syntax-error InvalidQueryShape version=26.1.0 <<SQL
+EXPLAIN (FINGERPRINT, VERBOSE) SELECT 1;
+SQL

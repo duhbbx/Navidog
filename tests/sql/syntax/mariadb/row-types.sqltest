@@ -1,0 +1,107 @@
+# Native procedural ROW types are structural records.
+
+case explicit-local-row routine-valid <<SQL
+CREATE PROCEDURE explicit_local()
+BEGIN
+  DECLARE rec ROW (Label VARCHAR(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, amount DECIMAL(9,3));
+  SET rec.label = 'example';
+  SET rec.AMOUNT = 1.2346;
+  SELECT rec.Label, rec.amount;
+END;
+SQL
+
+case default-row-value routine-valid <<SQL
+CREATE PROCEDURE explicit_default()
+BEGIN
+  DECLARE rec ROW (id INT, amount DECIMAL(9,3)) DEFAULT ROW(7,1.2346);
+  SELECT rec.id, rec.amount;
+END;
+SQL
+
+case explicit-row-formal-parameter routine-valid <<SQL
+CREATE PROCEDURE explicit_parameter(p ROW (amount DECIMAL(9,3), id INT))
+BEGIN
+  SELECT p.amount,p.id;
+END;
+SQL
+
+case explicit-row-function-result routine-valid version=11.7 <<SQL
+CREATE FUNCTION explicit_return() RETURNS ROW (id INT, amount DECIMAL(9,3))
+DETERMINISTIC RETURN ROW(7,1.2346);
+SQL
+
+case explicit-row-function-result-requires-version routine-error UnsupportedVersion version=11.4 <<SQL
+CREATE FUNCTION explicit_return() RETURNS ROW (id INT, amount DECIMAL(9,3))
+DETERMINISTIC RETURN ROW(7,1.2346);
+SQL
+
+case explicit-row-field-select-into-11-4 routine-valid version=11.4 <<SQL
+CREATE PROCEDURE explicit_field()
+BEGIN
+  DECLARE rec ROW (id INT, amount DECIMAL(9,3));
+  DECLARE cloned TYPE OF rec;
+  SELECT 7 INTO cloned.id;
+  SELECT cloned.id;
+END;
+SQL
+
+case explicit-row-destination-fetch routine-valid <<SQL
+CREATE PROCEDURE explicit_fetch()
+BEGIN
+  DECLARE rec ROW (name VARCHAR(12), amount DECIMAL(9,3));
+  DECLARE cur CURSOR FOR SELECT 'example', 1.2346;
+  OPEN cur;
+  FETCH cur INTO rec;
+  CLOSE cur;
+  SELECT rec.name,rec.amount;
+END;
+SQL
+
+case wrong-default-width routine-runtime <<SQL
+CREATE PROCEDURE explicit_wrong_default()
+BEGIN
+  DECLARE rec ROW (id INT) DEFAULT ROW(7,1.2346);
+  SELECT rec.id;
+END;
+SQL
+
+case wrong-row-return-width routine-runtime version=13.0 <<SQL
+CREATE FUNCTION explicit_wrong_result() RETURNS ROW (id INT, label VARCHAR(12), stamp DATE)
+DETERMINISTIC RETURN ROW(7,'example');
+SQL
+
+case duplicate-fields-case-insensitively routine-error DuplicateAlias <<SQL
+CREATE PROCEDURE explicit_duplicate()
+BEGIN
+  DECLARE rec ROW (item INT, ITEM UNSIGNED);
+END;
+SQL
+
+case missing-field-on-write routine-error UnknownColumn <<SQL
+CREATE PROCEDURE explicit_missing_field()
+BEGIN
+  DECLARE rec ROW (item INT);
+  SET rec.absent = 7;
+END;
+SQL
+
+case empty-field-list routine-error ExpectedToken <<SQL
+CREATE PROCEDURE explicit_empty()
+BEGIN
+  DECLARE rec ROW ();
+END;
+SQL
+
+case nested-row-type-is-rejected routine-error ExpectedToken <<SQL
+CREATE PROCEDURE explicit_nested()
+BEGIN
+  DECLARE rec ROW (inner_row ROW (nested_field INT));
+END;
+SQL
+
+case type-anchor-is-unavailable-on-field routine-error ExpectedToken <<SQL
+CREATE PROCEDURE explicit_anchor()
+BEGIN
+  DECLARE rec ROW (value TYPE OF products.amount);
+END;
+SQL

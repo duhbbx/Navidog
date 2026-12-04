@@ -1,200 +1,289 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include <initializer_list>
 
 namespace navidog::sql::compiler {
 namespace {
 
-enum class MinimumVersion { Any, MySql8, MySql8_0_13, MySql8_0_19, MySql8_0_31, MariaDb10_6, TiDb3, TiDb6_5, TiDb6_6, TiDb8_5, TiDb8_5_7,
-                            Postgres12, Postgres13, Postgres14, Postgres17, Postgres18, Postgres19, Oracle19_28, Oracle21, Oracle23, Oracle26ai,
-                            SqlServer2022, SqlServer2012, SqlServer2012Compatibility110, SqlServer2017,
-                            SqlServer2017Compatibility110, SqlServer2022Compatibility110,
-                            SqlServerCompatibility160, SqlServer2025 };
+using VersionRequirement = bool (*)(const LanguageOptions &);
 
-std::optional<MinimumVersion> featureVersion(DialectProfile profile, SqlFeature feature) {
-  using Version = MinimumVersion;
-  switch (feature) {
-  case SqlFeature::Qualify:
-    if (supportsQualify(profile.dialect, profile.extension)) return Version::Any;
-    break;
-  case SqlFeature::MySqlValuesRow:
-    if (profile.dialect == Dialect::MySQL && profile.extension == SqlExtension::None)
-      return Version::MySql8_0_19;
-    break;
-  case SqlFeature::MySqlSpecialIndex:
-  case SqlFeature::MySqlFullTextSearch:
-    if ((profile.dialect == Dialect::MySQL || profile.dialect == Dialect::MariaDB) &&
-        profile.extension == SqlExtension::None)
-      return Version::Any;
-    break;
-  case SqlFeature::MySqlOnlineDdl:
-    if (profile.extension != SqlExtension::None) break;
-    if (profile.dialect == Dialect::MySQL || profile.dialect == Dialect::MariaDB) return Version::Any;
-    if (profile.dialect == Dialect::TiDB) return Version::TiDb3;
-    break;
-  case SqlFeature::MySqlAlterIndex:
-    if (profile.extension == SqlExtension::None && isMySqlDialect(profile.dialect)) return Version::Any;
-    break;
-  case SqlFeature::MySqlExpressionIndex:
-    if (profile.extension != SqlExtension::None) break;
-    if (profile.dialect == Dialect::MySQL) return Version::MySql8_0_13;
-    if (profile.dialect == Dialect::TiDB || profile.dialect == Dialect::OceanBase) return Version::Any;
-    break;
-  case SqlFeature::MySqlIntersectExcept:
-    if (profile.dialect == Dialect::MySQL && profile.extension == SqlExtension::None)
-      return Version::MySql8_0_31;
-    break;
-  case SqlFeature::MySqlIndexVisibility:
-    if (profile.extension != SqlExtension::None) break;
-    if (profile.dialect == Dialect::MySQL) return Version::MySql8;
-    if (profile.dialect == Dialect::MariaDB) return Version::MariaDb10_6;
-    if (profile.dialect == Dialect::TiDB || profile.dialect == Dialect::OceanBase) return Version::Any;
-    break;
-  case SqlFeature::TiDbTtl:
-  case SqlFeature::TiDbTtlJobInterval:
-    if (profile.dialect == Dialect::TiDB && profile.extension == SqlExtension::None)
-      return feature == SqlFeature::TiDbTtl ? Version::TiDb6_5 : Version::TiDb6_6;
-    break;
-  case SqlFeature::TiDbPartialIndex:
-    if (profile.dialect == Dialect::TiDB && profile.extension == SqlExtension::None) return Version::TiDb8_5_7;
-    break;
-  case SqlFeature::TiDbIndexAdvisor:
-    if (profile.dialect == Dialect::TiDB && profile.extension == SqlExtension::None) return Version::TiDb8_5;
-    break;
-  case SqlFeature::BoundedRecursiveUnion:
-    if (profile.extension != SqlExtension::None) break;
-    if (profile.dialect == Dialect::MySQL) return Version::MySql8_0_19;
-    if (profile.dialect == Dialect::TiDB) return Version::Any;
-    break;
-  case SqlFeature::PostgresJsonOperators:
-  case SqlFeature::PostgresJsonPathOperators:
-    if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
-      return feature == SqlFeature::PostgresJsonOperators ? Version::Any : Version::Postgres12;
-    break;
-  case SqlFeature::PostgresGroupingQuantifier:
-    if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
-      return Version::Postgres14;
-    break;
-  case SqlFeature::PostgresStoredGenerated:
-  case SqlFeature::PostgresVirtualGenerated:
-    if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
-      return feature == SqlFeature::PostgresStoredGenerated ? Version::Postgres12 : Version::Postgres18;
-    break;
-  case SqlFeature::PostgresSetGenerationExpression:
-  case SqlFeature::PostgresDropGenerationExpression:
-    if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
-      return feature == SqlFeature::PostgresSetGenerationExpression ? Version::Postgres17 : Version::Postgres13;
-    break;
-  case SqlFeature::PostgresConflictSelect:
-  case SqlFeature::PostgresCopyJson:
-    if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None)
-      return Version::Postgres19;
-    break;
-  case SqlFeature::WindowNullTreatment:
-  case SqlFeature::WindowValuePosition:
-    if (profile.extension != SqlExtension::None) break;
-    if (profile.dialect == Dialect::Oracle) return Version::Any;
-    if (profile.dialect == Dialect::MySQL) return Version::MySql8;
-    if (feature == SqlFeature::WindowNullTreatment) {
-      if (profile.dialect == Dialect::PostgreSQL) return Version::Postgres19;
-      if (profile.dialect == Dialect::SQLServer) return Version::SqlServer2022;
-    }
-    break;
-  case SqlFeature::OracleExistenceGuard:
-    if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
-      return Version::Oracle19_28;
-    break;
-  case SqlFeature::OracleModernSetOperators:
-    if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
-      return Version::Oracle21;
-    break;
-  case SqlFeature::OracleGroupingAliases:
-  case SqlFeature::OracleDirectDelete:
-    if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
-      return Version::Oracle23;
-    break;
-  case SqlFeature::OracleGroupingPositions:
-  case SqlFeature::OracleGroupingAll:
-    if (profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None)
-      return Version::Oracle26ai;
-    break;
-  case SqlFeature::SqlServerNamedWindows:
-    if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
-      return Version::SqlServerCompatibility160;
-    break;
-  case SqlFeature::SqlServerApproxPercentiles:
-  case SqlFeature::SqlServerExactPercentiles:
-    if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
-      return feature == SqlFeature::SqlServerApproxPercentiles ? Version::SqlServer2022Compatibility110
-                                                               : Version::SqlServer2012Compatibility110;
-    break;
-  case SqlFeature::SqlServerSequence:
-    if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
-      return Version::SqlServer2012;
-    break;
-  case SqlFeature::SqlServerStringAgg:
-  case SqlFeature::SqlServerStringAggOrder:
-    if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
-      return feature == SqlFeature::SqlServerStringAgg ? Version::SqlServer2017
-                                                        : Version::SqlServer2017Compatibility110;
-    break;
-  case SqlFeature::SqlServerDistinctComparison:
-    if (profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None)
-      return Version::SqlServer2022;
-    break;
-  case SqlFeature::SqlServerJsonConstructor:
-    if (profile.dialect == Dialect::SQLServer) return Version::SqlServer2022;
-    break;
-  case SqlFeature::SqlServerJsonAggregate:
-  case SqlFeature::SqlServerJsonReturning:
-    if (profile.dialect == Dialect::SQLServer) return Version::SqlServer2025;
-    break;
-  }
-  return {};
+bool anyVersion(const LanguageOptions &) { return true; }
+
+template<int Major, int Minor, int Patch = 0>
+bool mysqlVersion(const LanguageOptions &options) {
+  return options.mySqlAtLeast(Major, Minor, Patch);
 }
 
-bool meetsMinimumVersion(const LanguageOptions &options, MinimumVersion version) {
-  switch (version) {
-  case MinimumVersion::Any: return true;
-  case MinimumVersion::MySql8: return options.mySqlAtLeast(8, 0);
-  case MinimumVersion::MySql8_0_13: return options.mySqlAtLeast(8, 0, 13);
-  case MinimumVersion::MySql8_0_19: return options.mySqlAtLeast(8, 0, 19);
-  case MinimumVersion::MySql8_0_31: return options.mySqlAtLeast(8, 0, 31);
-  case MinimumVersion::MariaDb10_6: return options.mariaDbAtLeast(10, 6);
-  case MinimumVersion::TiDb3: return !options.tiDbVersion || options.tiDbVersion->couldMeet(3);
-  case MinimumVersion::TiDb6_5: return !options.tiDbVersion || options.tiDbVersion->couldMeet(6, 5);
-  case MinimumVersion::TiDb6_6: return !options.tiDbVersion || options.tiDbVersion->couldMeet(6, 6);
-  case MinimumVersion::TiDb8_5: return !options.tiDbVersion || options.tiDbVersion->couldMeet(8, 5);
-  case MinimumVersion::TiDb8_5_7: return !options.tiDbVersion || options.tiDbVersion->couldMeet(8, 5, 7);
-  case MinimumVersion::Postgres12: return options.postgresAtLeast(12);
-  case MinimumVersion::Postgres13: return options.postgresAtLeast(13);
-  case MinimumVersion::Postgres14: return options.postgresAtLeast(14);
-  case MinimumVersion::Postgres17: return options.postgresAtLeast(17);
-  case MinimumVersion::Postgres18: return options.postgresAtLeast(18);
-  case MinimumVersion::Postgres19: return options.postgresAtLeast(19);
-  case MinimumVersion::Oracle19_28:
-    return options.oracleMajor == 19 ? options.oracleReleaseUpdate.value_or(0) >= 28 : options.oracleAtLeast(23);
-  case MinimumVersion::Oracle21: return options.oracleAtLeast(21);
-  case MinimumVersion::Oracle23: return options.oracleAtLeast(23);
-  case MinimumVersion::Oracle26ai:
-    return !options.oracleMajor || *options.oracleMajor >= 26 ||
-        (*options.oracleMajor == 23 && options.oracleReleaseUpdate.value_or(26) >= 26);
-  case MinimumVersion::SqlServer2022: return options.sqlServerAtLeast(16);
-  case MinimumVersion::SqlServer2012: return options.sqlServerAtLeast(11);
-  case MinimumVersion::SqlServer2012Compatibility110:
-    return options.sqlServerAtLeast(11) && options.sqlServerCompatibilityLevel.value_or(110) >= 110;
-  case MinimumVersion::SqlServer2017: return options.sqlServerAtLeast(14);
-  case MinimumVersion::SqlServer2017Compatibility110:
-    return options.sqlServerAtLeast(14) && options.sqlServerCompatibilityLevel.value_or(110) >= 110;
-  case MinimumVersion::SqlServer2022Compatibility110:
-    return options.sqlServerAtLeast(16) && options.sqlServerCompatibilityLevel.value_or(110) >= 110;
-  case MinimumVersion::SqlServerCompatibility160:
-    return options.sqlServerAtLeast(16) &&
-           (!options.sqlServerCompatibilityLevel || *options.sqlServerCompatibilityLevel >= 160);
-  case MinimumVersion::SqlServer2025: return options.sqlServerAtLeast(17);
-  }
-  return false;
+template<int Major, int Minor>
+bool mariaDbVersion(const LanguageOptions &options) {
+  return options.mariaDbAtLeast(Major, Minor);
+}
+
+template<int Major, int Minor = 0, int Patch = 0>
+bool tiDbVersion(const LanguageOptions &options) {
+  return !options.tiDbVersion || options.tiDbVersion->couldMeet(Major, Minor, Patch);
+}
+
+template<int Major, int Minor>
+bool oceanBaseVersion(const LanguageOptions &options) {
+  return !options.oceanBaseVersion || options.oceanBaseVersion->couldMeet(Major, Minor);
+}
+
+template<int Major>
+bool openGaussVersion(const LanguageOptions &options) {
+  return !options.openGaussVersion || options.openGaussVersion->couldMeet(Major);
+}
+
+template<int Major, int Minor, int Patch = 0>
+bool nativeProductVersion(const LanguageOptions &options) {
+  return !options.nativeProductVersion || options.nativeProductVersion->couldMeet(Major, Minor, Patch);
+}
+bool yugabyteDropTypeAttribute(const LanguageOptions &options) {
+  const auto &release = options.nativeProductVersion;
+  return !release || (release->major == 2025 ? release->couldMeet(2025, 2, 5)
+                                             : release->couldMeet(2026, 1, 1));
+}
+
+template<int Major>
+bool postgresVersion(const LanguageOptions &options) {
+  return options.postgresAtLeast(Major);
+}
+
+template<int Major>
+bool oracleVersion(const LanguageOptions &options) {
+  return options.oracleAtLeast(Major);
+}
+
+bool oracleExistenceGuardVersion(const LanguageOptions &options) {
+  return options.oracleMajor == 19 ? options.oracleReleaseUpdate.value_or(0) >= 28
+                                   : options.oracleAtLeast(23);
+}
+
+bool oracleTableMacroVersion(const LanguageOptions &options) {
+  return options.oracleMajor == 19 ? options.oracleReleaseUpdate.value_or(0) >= 7
+                                   : options.oracleAtLeast(20);
+}
+
+bool oracle26ai(const LanguageOptions &options) {
+  return !options.oracleMajor || *options.oracleMajor >= 26 ||
+         (*options.oracleMajor == 23 && options.oracleReleaseUpdate.value_or(26) >= 26);
+}
+
+template<int Major, int Compatibility = 0>
+bool sqlServerVersion(const LanguageOptions &options) {
+  return options.sqlServerAtLeast(Major) &&
+         (!options.sqlServerCompatibilityLevel || *options.sqlServerCompatibilityLevel >= Compatibility);
+}
+
+struct FeatureRequirement {
+  SqlFeature feature;
+  VersionRequirement version = anyVersion;
+};
+
+template<class Enum>
+constexpr std::size_t index(Enum value) { return static_cast<std::size_t>(value); }
+
+constexpr auto featureTable = [] {
+  using F = SqlFeature;
+  using D = Dialect;
+  using E = SqlExtension;
+  using FeatureSet = std::array<VersionRequirement, index(F::Count)>;
+  using CompatibilityModes = std::array<FeatureSet, index(E::Count)>;
+  std::array<CompatibilityModes, index(D::Db2) + 1> table{};
+  const auto registerFeatures = [&](DialectProfile profile, std::initializer_list<FeatureRequirement> features) {
+    auto &profileFeatures = table[index(profile.dialect)][index(profile.extension)];
+    for (const auto &feature : features) {
+      auto &check = profileFeatures[index(feature.feature)];
+      if (check) throw "duplicate SQL feature registration for profile";
+      check = feature.version;
+    }
+  };
+
+  registerFeatures({D::MySQL}, {
+    {F::MySqlUtcCast, mysqlVersion<8, 0, 22>},
+    {F::StandardTrim},
+    {F::InvisibleColumns, mysqlVersion<8, 0, 23>},
+    {F::RoutineSqlBody},
+    {F::MySqlValuesRow, mysqlVersion<8, 0, 19>},
+    {F::MySqlSpecialIndex},
+    {F::MySqlFullTextSearch},
+    {F::MySqlOnlineDdl},
+    {F::MySqlAlterIndex},
+    {F::MySqlExpressionIndex, mysqlVersion<8, 0, 13>},
+    {F::MySqlIndexVisibility, mysqlVersion<8, 0>},
+    {F::MySqlIntersectExcept, mysqlVersion<8, 0, 31>},
+    {F::MySqlEnhancedRowLocks, mysqlVersion<8, 0, 1>},
+    {F::BoundedRecursiveUnion, mysqlVersion<8, 0, 19>},
+    {F::WindowNullTreatment, mysqlVersion<8, 0>},
+    {F::WindowValuePosition, mysqlVersion<8, 0>},
+  });
+  registerFeatures({D::MariaDB}, {
+    {F::MariaDbSequences, mariaDbVersion<10, 3>},
+    {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
+    {F::MariaDbRowAndAnchoredTypes, mariaDbVersion<10, 3>},
+    {F::MariaDbRowAndAnchoredResults, mariaDbVersion<11, 7>},
+    {F::InvisibleColumns, mariaDbVersion<10, 3>},
+    {F::StandardTrim},
+    {F::RoutineSqlBody},
+    {F::MySqlSpecialIndex},
+    {F::MySqlFullTextSearch},
+    {F::MySqlOnlineDdl},
+    {F::MySqlAlterIndex},
+    {F::MySqlIndexVisibility, mariaDbVersion<10, 6>},
+  });
+  registerFeatures({D::TiDB}, {
+    {F::MySqlOnlineDdl, tiDbVersion<3>},
+    {F::MySqlAlterIndex},
+    {F::MySqlExpressionIndex},
+    {F::MySqlIndexVisibility},
+    {F::BoundedRecursiveUnion},
+    {F::TiDbTtl, tiDbVersion<6, 5>},
+    {F::TiDbTtlJobInterval, tiDbVersion<6, 6>},
+    {F::TiDbPartialIndex, tiDbVersion<8, 5, 7>},
+    {F::TiDbIndexAdvisor, tiDbVersion<8, 5>},
+  });
+  const auto oceanBaseTableGroups = {
+    FeatureRequirement{F::OceanBaseTableGroup},
+    FeatureRequirement{F::OceanBaseTableGroupSharding, oceanBaseVersion<4, 2>},
+    FeatureRequirement{F::OceanBaseTableGroupCatalog, oceanBaseVersion<4, 0>},
+  };
+  registerFeatures({D::OceanBase}, oceanBaseTableGroups);
+  registerFeatures({D::Oracle, E::OceanBaseOracle}, oceanBaseTableGroups);
+  registerFeatures({D::OceanBase}, {
+    {F::StandardTrim},
+    {F::RoutineSqlBody},
+    {F::MySqlAlterIndex},
+    {F::MySqlExpressionIndex},
+    {F::MySqlIndexVisibility},
+    {F::OceanBaseShowTableGroups},
+  });
+  registerFeatures({D::PostgreSQL}, {
+    {F::AtTimeZone}, {F::AtLocalTimeZone, postgresVersion<17>},
+    {F::StandardTrim},
+    {F::PostgresTrimList},
+    {F::PostgresRowLocks},
+    {F::PostgresCompositeFields},
+    {F::PostgresUserTypes}, {F::PostgresAlterTypeAttributes}, {F::PostgresDropTypeAttribute},
+    {F::RoutineSqlBody},
+    {F::PostgresJsonOperators},
+    {F::PostgresJsonPathOperators, postgresVersion<12>},
+    {F::PostgresJsonMutationOperators},
+    {F::PostgresJsonbSubscripts, postgresVersion<14>},
+    {F::PostgresGroupingQuantifier, postgresVersion<14>},
+    {F::PostgresConflictSelect, postgresVersion<19>},
+    {F::PostgresCopyJson, postgresVersion<19>},
+    {F::PostgresRepack, postgresVersion<19>},
+    {F::PostgresWalWait, postgresVersion<19>},
+    {F::PostgresStoredGenerated, postgresVersion<12>},
+    {F::PostgresVirtualGenerated, postgresVersion<18>},
+    {F::PostgresSetGenerationExpression, postgresVersion<17>},
+    {F::PostgresDropGenerationExpression, postgresVersion<13>},
+    {F::PostgresTemporalConstraints, postgresVersion<18>},
+    {F::WindowNullTreatment, postgresVersion<19>},
+  });
+  registerFeatures({D::Oracle}, {
+    {F::AtTimeZone}, {F::AtLocalTimeZone},
+    {F::StandardTrim},
+    {F::OracleTableMacro, oracleTableMacroVersion},
+    {F::OracleExplicitMacroKind, oracleVersion<21>},
+    {F::InvisibleColumns, oracleVersion<12>},
+    {F::RoutineSqlBody},
+    {F::WindowNullTreatment},
+    {F::WindowValuePosition},
+    {F::OracleExistenceGuard, oracleExistenceGuardVersion},
+    {F::OracleModernSetOperators, oracleVersion<21>},
+    {F::OracleGroupingAliases, oracleVersion<23>},
+    {F::OracleDirectDelete, oracleVersion<23>},
+    {F::OracleGroupingPositions, oracle26ai},
+    {F::OracleGroupingAll, oracle26ai},
+    {F::OracleExtendedRowLockWait, oracle26ai},
+  });
+  registerFeatures({D::SQLServer}, {
+    {F::AtTimeZone, sqlServerVersion<13>},
+    {F::StandardTrim, sqlServerVersion<14>},
+    {F::SqlServerTrimDirection, sqlServerVersion<16, 160>},
+    {F::RoutineSqlBody},
+    {F::WindowNullTreatment, sqlServerVersion<16>},
+    {F::SqlServerNamedWindows, sqlServerVersion<16, 160>},
+    {F::SqlServerGenerateSeries, sqlServerVersion<16, 160>},
+    {F::SqlServerApproxPercentiles, sqlServerVersion<16, 110>},
+    {F::SqlServerExactPercentiles, sqlServerVersion<11, 110>},
+    {F::SqlServerStringAgg, sqlServerVersion<14>},
+    {F::SqlServerStringAggOrder, sqlServerVersion<14, 110>},
+    {F::SqlServerSequence, sqlServerVersion<11>},
+    {F::SqlServerDistinctComparison, sqlServerVersion<16>},
+    {F::SqlServerJsonConstructor, sqlServerVersion<16>},
+    {F::SqlServerJsonAggregate, sqlServerVersion<17>},
+    {F::SqlServerJsonReturning, sqlServerVersion<17>},
+  });
+  registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}});
+  registerFeatures({D::PostgreSQL, E::CockroachDb}, {
+    {F::AtTimeZone},
+    {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},
+    {F::CockroachExplain}, {F::CockroachExplainFingerprint, nativeProductVersion<26, 1>}, {F::PostgresRowLocks},
+  });
+  registerFeatures({D::PostgreSQL, E::YugabyteDb}, {
+    {F::AtTimeZone},
+    {F::RoutineSqlBody}, {F::YugabyteExplain}, {F::YugabyteExplainPlanIds, nativeProductVersion<2025, 2, 3>},
+    {F::PostgresRowLocks},
+    {F::PostgresCompositeFields},
+    {F::PostgresUserTypes}, {F::PostgresDropTypeAttribute, yugabyteDropTypeAttribute}, {F::NativeRoutineEmission},
+  });
+  registerFeatures({D::PostgreSQL, E::OpenGauss}, {
+    {F::AtTimeZone}, {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},
+    {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>},
+    {F::OpenGaussDuplicateKey}, {F::OpenGaussOnConflict, openGaussVersion<7>}
+  });
+  registerFeatures({D::H2}, {{F::AtTimeZone, nativeProductVersion<1, 4, 200>},
+                             {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
+  registerFeatures({D::PostgreSQL, E::DuckDb}, {
+    {F::AtTimeZone}, {F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList},
+  });
+  registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});
+  registerFeatures({D::MySQL, E::StarRocks}, {{F::Qualify}});
+  return table;
+}();
+
+VersionRequirement featureVersion(DialectProfile profile, SqlFeature feature) {
+  const auto dialect = index(profile.dialect);
+  const auto extension = index(profile.extension);
+  if (dialect >= featureTable.size() || extension >= featureTable.front().size() ||
+      index(feature) >= index(SqlFeature::Count))
+    return nullptr;
+  return featureTable[dialect][extension][index(feature)];
 }
 
 } // namespace
+
+RowLockGrammar rowLockGrammar(Dialect dialect, const LanguageOptions &options) {
+  using Targets = RowLockTargets;
+  using Wait = RowLockWaitGrammar;
+  if (dialect == Dialect::Oracle &&
+      (options.extension == SqlExtension::None || options.extension == SqlExtension::OceanBaseOracle))
+    return {Targets::Columns, Wait::Integer};
+  if (dialect == Dialect::PostgreSQL) {
+    if (options.extension == SqlExtension::OpenGauss)
+      return {Targets::Relations, Wait::Integer, Wait::Integer, Wait::Unavailable, true, false, true};
+    if (hasFeatureGrammar({dialect, options.extension}, SqlFeature::PostgresRowLocks))
+      return {Targets::Relations, Wait::Immediate, Wait::Immediate, Wait::Unavailable, true, false, true};
+  }
+  if (options.extension != SqlExtension::None) return {};
+  switch (dialect) {
+  case Dialect::MySQL:
+    if (featureStatus(dialect, options, SqlFeature::MySqlEnhancedRowLocks) == FeatureStatus::Available)
+      return {Targets::Relations, Wait::Immediate, Wait::Immediate, Wait::Plain, false, false, true};
+    return {Targets::None, Wait::Plain, Wait::Unavailable, Wait::Plain};
+  case Dialect::MariaDB:
+    return {Targets::None, Wait::NumericWithPlus, Wait::Unavailable, Wait::NumericWithPlus};
+  case Dialect::OceanBase:
+    return {Targets::None, Wait::Numeric, Wait::Unavailable, Wait::Plain, false, true};
+  case Dialect::TiDB:
+    return {Targets::Relations, Wait::Integer, Wait::Immediate, Wait::Plain};
+  case Dialect::H2:
+    return {Targets::None, Wait::Numeric};
+  default:
+    return {};
+  }
+}
 
 bool intersectBindsTighter(Dialect dialect) {
   return dialect != Dialect::Oracle && dialect != Dialect::OceanBase && dialect != Dialect::SQLite;
@@ -220,13 +309,13 @@ bool supportsExplicitSetDistinct(DialectProfile profile, SetKind kind) {
 }
 
 bool hasFeatureGrammar(DialectProfile profile, SqlFeature feature) {
-  return featureVersion(profile, feature).has_value();
+  return featureVersion(profile, feature) != nullptr;
 }
 
 FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, SqlFeature feature) {
   const auto minimum = featureVersion({dialect, options.extension}, feature);
   if (!minimum) return FeatureStatus::Unavailable;
-  return meetsMinimumVersion(options, *minimum) ? FeatureStatus::Available : FeatureStatus::RequiresNewerVersion;
+  return minimum(options) ? FeatureStatus::Available : FeatureStatus::RequiresNewerVersion;
 }
 
 bool windowSupportsNullTreatment(Dialect dialect, std::string_view nativeName) {
@@ -273,6 +362,19 @@ std::optional<PostgresJsonOperator> postgresJsonOperator(std::string_view spelli
 bool postgresNativeType(const SqlType &type, std::string_view name) {
   return !type.arrayDimensions && !type.opaqueName.empty() && type.opaqueName.back() == name &&
       (type.opaqueName.size() == 1 || (type.opaqueName.size() == 2 && type.opaqueName.front() == "pg_catalog"));
+}
+OracleMacroOperandKind oracleMacroOperandKind(const std::vector<std::string> &name) {
+  if (name.size() < 2 || name.size() > 3 || (name.size() == 3 && name.front() != "SYS"))
+    return OracleMacroOperandKind::Scalar;
+  if (name[name.size() - 2] != "DBMS_TF") return OracleMacroOperandKind::Scalar;
+  if (name.back() == "TABLE_T") return OracleMacroOperandKind::Relation;
+  if (name.back() == "COLUMNS_T") return OracleMacroOperandKind::ColumnNames;
+  return OracleMacroOperandKind::Scalar;
+}
+bool oracleMacroResultTypeAllowed(const BasicTypeSpec<std::vector<std::string>> &syntax, const SqlType &type) {
+  return syntax.anchor != TypeAnchor::None ||
+      ((type.family == TypeFamily::Unknown || valueCategory(type) == ValueType::String) &&
+       (syntax.name.size() != 1 || syntax.name.front() != "LONG"));
 }
 
 std::optional<SqlServerJsonSyntax> sqlServerJsonSyntax(std::string_view name) {

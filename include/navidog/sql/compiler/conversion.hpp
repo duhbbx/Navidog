@@ -66,7 +66,8 @@ enum class ProceduralKind {
   OracleRecordDeclaration,
   OracleRecordFieldDefault,
   OracleLocalSubprogram,
-  OracleParameterDefault
+  OracleParameterDefault,
+  MySqlSetAssignments // One SET statement with ordered local or user assignments.
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -143,6 +144,15 @@ struct CursorUse {
   PgCursorScroll openScroll = PgCursorScroll::Default;
   std::optional<ProceduralCursorMovement> movement = {};
 };
+struct MariaDbRowField {
+  std::string name;
+  BasicTypeSpec<std::vector<std::string>> type;
+  std::string characterSet, collation;
+};
+struct MariaDbRowType {
+  std::vector<MariaDbRowField> fields;
+  SourceRange origin;
+};
 struct ProceduralSymbol {
   ProceduralSymbolId id = 0;
   ProceduralScopeId scope = 0;
@@ -161,14 +171,10 @@ struct ProceduralSymbol {
   bool nocopy = false;
   OracleRecordTypeId oracleRecordType = 0;
   std::vector<std::string> typeSourceFields;
+  std::shared_ptr<const MariaDbRowType> mariaDbRowType;
 };
 enum class ExceptionConditionKind { Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException };
 enum class MySqlHandlerMode { Continue, Exit };
-enum class MySqlDiagnosticField {
-  ClassOrigin, SubclassOrigin, MessageText, ErrorNumber, ConstraintCatalog,
-  ConstraintSchema, ConstraintName, CatalogName, SchemaName, TableName, ColumnName, CursorName,
-  ReturnedSqlstate, RowNumber, Number, RowCount
-};
 struct MySqlDiagnosticTarget {
   std::variant<ProceduralSymbolId,std::string> destination;
   MySqlDiagnosticField field;
@@ -275,6 +281,8 @@ struct ProceduralAstNode {
   std::optional<OracleProcedureInvocation> oracleProcedureInvocation;
   bool discardRows = false; // PL/pgSQL PERFORM executes a query without returning its rows.
   std::optional<std::string> targetField; // Assignment to a procedural record member.
+  std::optional<SourceRange> mariaDbAssignmentDefault; // Re-evaluate the declared local default at runtime.
+  SqlServerScalarOperator sqlServerOperation = SqlServerScalarOperator::Assign;
   SourceRange targetFieldOrigin;
   std::vector<std::string> targetFieldPath;
   std::optional<std::vector<std::uint32_t>> dynamicSqlArguments;
@@ -303,6 +311,7 @@ struct OraclePackageMember {
   ProceduralScopeId scope = 0;
   std::uint32_t body = 0; // A forward declaration has no body.
   SourceRange origin, header;
+  std::optional<OracleSqlMacro> oracleSqlMacro;
 };
 struct OracleLocalSubprogram {
   OraclePackageMember declaration;
@@ -333,7 +342,7 @@ struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
   bool function = false;
   bool anonymousBlock = false;
-  bool postgresTrigger = false;
+  bool postgresTrigger = false, postgresEventTrigger = false;
   PostgresRoutineBody postgresBody = PostgresRoutineBody::PlPgSql;
   RoutineDefinitionAction action = RoutineDefinitionAction::Create;
   RoutineDataAccess dataAccess = RoutineDataAccess::Unspecified;
@@ -347,8 +356,10 @@ struct RoutineAst {
   BasicTypeSpec<std::vector<std::string>> result;
   ProceduralSymbolId resultTypeSource = 0;
   bool postgresSetReturning = false;
+  std::shared_ptr<const MariaDbRowType> mariaDbRowResult;
   std::vector<RoutineOutputColumn> postgresOutputColumns;
   std::optional<OraclePackageBody> oraclePackageBody;
+  std::optional<OracleSqlMacro> oracleSqlMacro;
   std::optional<MySqlEvent> mysqlEvent;
   std::vector<ProceduralScope> scopes; // ID 0 reserved.
   std::vector<ProceduralSymbol> symbols;
@@ -364,6 +375,7 @@ struct RoutineAst {
 // The token stream contains significant tokens, in source order.
 // Oracle anonymous PL/SQL blocks use the same procedural parser.
 bool isRoutineStart(Dialect, const std::vector<Token> &, std::size_t index = 0);
+bool isRoutineStart(DialectProfile, const std::vector<Token> &, std::size_t index = 0);
 struct ProceduralModelNode {
   ProceduralAstNode syntax;
   ModelProgram code; // Scalar projection or complete embedded SQL statement.
@@ -392,6 +404,7 @@ RoutineCompilation compileRoutine(Dialect, std::string, LanguageOptions = {},
 struct ScriptCheckResult {
   std::vector<Diagnostic> diagnostics;
   std::vector<Diagnostic> runtimeDiagnostics;
+  std::vector<SourceRange> oracleSqlMacroAttributes;
   std::size_t statements = 0, routines = 0;
   bool complete = true, metadataUsed = false;
   bool ok() const {return complete && diagnostics.empty();}
@@ -419,7 +432,9 @@ enum class ConversionChangeKind {
   CteSyntax, WindowExclusion, SymmetricBounds, DateLiteral, OneRowSource,
   UpdateTarget, DdlCommit, RoutineBody, AggregateFilter, GroupingQuantifier,
   WindowNullTreatment, WindowValuePosition, WindowDeclaration, CopyOption,
-  NullSafeComparison, GroupingAlias, GroupingPosition, GroupingAll, SequenceCache, DeleteTarget
+  NullSafeComparison, GroupingAlias, GroupingPosition, GroupingAll, SequenceCache, DeleteTarget,
+  InspectionSyntax, ReplicationTerminology, IntegerSeries, DistinctSelection, LegacyInsertDelayed, TriggerCallbackSyntax,
+  TrimSyntax
 };
 struct ConversionChange {
   ConversionChangeKind kind;

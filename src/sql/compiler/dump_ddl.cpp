@@ -1,5 +1,6 @@
 #include "sqlserver_alter_index.hpp"
 #include "mysql_online_ddl.hpp"
+#include "postgres_namespace.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include <iomanip>
 #include <ostream>
@@ -111,6 +112,148 @@ public:
     out << ':';
   }
   template<class Name>
+  void oraclePartitionQuantity(const OraclePartitionQuantity<Name> &quantity) {
+    out << "{\"count\":" << quantity.count;
+    key("tablespaces");
+    list(quantity.tablespaces);
+    out << '}';
+  }
+  template<class Name>
+  void oraclePartitionDescriptor(const OraclePartitionDescriptor<Name> &part) {
+    out << "{\"name\":";
+    value(part.name);
+    key("tablespace"); value(part.tablespace);
+    key("default"); value(part.defaultPartition);
+    key("range"); range(part.origin);
+    key("bounds");
+    oraclePartitionBounds(part.bounds);
+    key("groupedValues"); value(part.groupedValues);
+    key("rangeUpperBound"); value(part.rangeUpperBound);
+  }
+  void oraclePartitionTuple(const std::vector<OraclePartitionBound> &tuple) {
+    out << '[';
+    for (std::size_t i = 0; i < tuple.size(); ++i) {
+      if (i) out << ',';
+      const auto &bound = tuple[i];
+      out << "{\"expression\":" << bound.expression;
+      key("maximum"); value(bound.maximum);
+      key("range"); range(bound.origin);
+      out << '}';
+    }
+    out << ']';
+  }
+  void oraclePartitionBounds(const std::vector<std::vector<OraclePartitionBound>> &bounds) {
+    out << '[';
+    for (std::size_t i = 0; i < bounds.size(); ++i) {
+      if (i) out << ',';
+      oraclePartitionTuple(bounds[i]);
+    }
+    out << ']';
+  }
+  template<class Name, class Qualified>
+  void oraclePartitionOperation(const BasicOraclePartitionOperation<Name, Qualified> &operation) {
+    key("oraclePartitionOperation");
+    out << "{\"kind\":";
+    value(std::string(oraclePartitionOperationName(operation.kind)));
+    key("range"); range(operation.origin);
+    key("subpartition"); value(operation.subpartition);
+    key("plural"); value(operation.plural);
+    key("storage"); out << int(operation.storage);
+    key("indexes"); out << int(operation.indexes);
+    key("splitKind"); out << int(operation.splitKind);
+    if (operation.addMethod) {
+      key("addMethod"); value(std::string(oraclePartitionMethodName(*operation.addMethod)));
+    }
+    key("renamed"); value(operation.renamed);
+    key("tablespace"); value(operation.tablespace);
+    key("includeIndexes"); value(operation.includeIndexes);
+    key("validate"); value(operation.validate);
+    if (operation.parallel) {
+      key("parallel"); out << *operation.parallel;
+    }
+    key("exchangeTable"); list(operation.exchangeTable);
+    key("mergeThrough"); value(operation.mergeThrough);
+    key("splitGroupedValues"); value(operation.splitGroupedValues);
+    key("online"); value(operation.online);
+    key("cascade"); value(operation.cascade);
+    key("splitValues"); oraclePartitionBounds(operation.splitValues);
+    key("targets");
+    out << '[';
+    for (std::size_t i = 0; i < operation.targets.size(); ++i) {
+      if (i) out << ',';
+      const auto &target = operation.targets[i];
+      out << "{\"name\":";
+      value(target.name);
+      key("range"); range(target.origin);
+      key("keyValues"); oraclePartitionTuple(target.keyValues);
+      out << '}';
+    }
+    out << ']';
+    key("definitions");
+    out << '[';
+    for (std::size_t i = 0; i < operation.definitions.size(); ++i) {
+      if (i) out << ',';
+      oraclePartitionDescriptor(operation.definitions[i]);
+      out << '}';
+    }
+    out << "]}";
+  }
+  template<class Name>
+  void oraclePartition(const BasicOraclePartitionSpec<Name> &partition) {
+    const auto partitionKey = [&](const auto &layout) {
+      out << "{\"method\":";
+      value(std::string(oraclePartitionMethodName(layout.method)));
+      key("columns"); list(layout.columns);
+      key("range"); range(layout.origin);
+      out << '}';
+    };
+    const auto children = [&](const auto &descriptors) {
+      out << '[';
+      for (std::size_t i = 0; i < descriptors.size(); ++i) {
+        if (i) out << ',';
+        oraclePartitionDescriptor(descriptors[i]);
+        out << '}';
+      }
+      out << ']';
+    };
+    key("oraclePartition");
+    out << "{\"key\":";
+    partitionKey(partition.key);
+    key("range"); range(partition.origin);
+    key("interval"); out << partition.interval;
+    key("automaticList"); value(partition.automaticList);
+    key("tablespaces"); list(partition.tablespaces);
+    key("rowMovement"); value(partition.rowMovement);
+    if (partition.quantity) {
+      key("quantity"); oraclePartitionQuantity(*partition.quantity);
+    }
+    if (partition.subpartitionKey) {
+      key("subpartitionKey"); partitionKey(*partition.subpartitionKey);
+      if (partition.subpartitionQuantity) {
+        key("subpartitionQuantity"); oraclePartitionQuantity(*partition.subpartitionQuantity);
+        key("subpartitionQuantityIsTemplate"); value(partition.subpartitionQuantityIsTemplate);
+      }
+      if (!partition.subpartitionTemplate.empty()) {
+        key("subpartitionTemplate"); children(partition.subpartitionTemplate);
+      }
+    }
+    key("partitions");
+    out << '[';
+    for (std::size_t i = 0; i < partition.partitions.size(); ++i) {
+      if (i) out << ',';
+      const auto &part = partition.partitions[i];
+      oraclePartitionDescriptor(part);
+      if (part.subpartitionQuantity) {
+        key("subpartitionQuantity"); oraclePartitionQuantity(*part.subpartitionQuantity);
+      }
+      if (!part.subpartitions.empty()) {
+        key("subpartitions"); children(part.subpartitions);
+      }
+      out << '}';
+    }
+    out << "]}";
+  }
+  template<class Name>
   void partitionDefinitions(const std::vector<PartitionDefinition<Name>> &definitions) {
     out << '[';
     for (std::size_t i = 0; i < definitions.size(); ++i) {
@@ -193,6 +336,13 @@ public:
       key("typeAnchor");
       value(std::string(t.anchor == TypeAnchor::Type ? "%TYPE" : "%ROWTYPE"));
     }
+    if (t.sqlServerXml) {
+      const auto &xml = *t.sqlServerXml;
+      key("sqlServerXml"); out << "{\"mode\":";
+      value(std::string(xml.mode == SqlServerXmlMode::Document ? "DOCUMENT" :
+                        xml.mode == SqlServerXmlMode::Content ? "CONTENT" : "DEFAULT"));
+      key("collection"); list(xml.collection); out << '}';
+    }
     if(t.intervalType) {
       const auto &s=*t.intervalType;key("intervalType");out<<"{\"leading\":";value(std::string(intervalFieldName(s.leading)));
       key("trailing");value(std::string(intervalFieldName(s.trailing)));
@@ -224,6 +374,18 @@ public:
     value(k.deferrable);
     key("initiallyDeferred");
     value(k.initiallyDeferred);
+    if (k.postgres) {
+      const auto &options = *k.postgres;
+      if (options.withoutOverlaps) { key("withoutOverlaps"); range(*options.withoutOverlaps); }
+      if (options.period) { key("period"); range(*options.period); }
+      if (options.referencedPeriod) { key("referencedPeriod"); range(*options.referencedPeriod); }
+      if (options.nullsNotDistinct) { key("nullsNotDistinct"); value(options.nullsNotDistinct); }
+      if (!options.includedColumns.empty()) { key("includedColumns"); list(options.includedColumns); }
+      if (options.match != PgForeignKeyMatch::Default) {
+        key("match");
+        value(std::string(options.match == PgForeignKeyMatch::Full ? "FULL" : "SIMPLE"));
+      }
+    }
     if (k.clustering != PrimaryKeyClustering::Unspecified) {
       key("clustering");
       value(std::string(k.clustering == PrimaryKeyClustering::Clustered ? "clustered" : "nonclustered"));
@@ -257,11 +419,27 @@ public:
     range(k.origin);
     out << '}';
   }
+  void postgresForeignOptions(const std::vector<PgForeignOption> &options) {
+    if (options.empty()) return;
+    key("options");
+    out << '[';
+    for (std::size_t i = 0; i < options.size(); ++i) {
+      if (i) out << ',';
+      const auto &option = options[i];
+      out << "{\"action\":" << int(option.action);
+      key("name");
+      value(option.name);
+      if (option.value) out << ",\"value\":\"[redacted]\"";
+      out << '}';
+    }
+    out << ']';
+  }
   template <class N, class Q> void column(const BasicColumnSpec<N, Q> &col) {
     out << "{\"name\":";
     value(col.name);
     key("type");
     type(col.type);
+    postgresForeignOptions(col.postgresForeignOptions);
     key("nullable");
     value(col.nullable);
     key("default");
@@ -288,6 +466,10 @@ public:
     out << col.identityIncrement;
     key("stored");
     value(col.stored);
+    if (col.visibility) {
+      key("visible");
+      value(col.visibility->visible);
+    }
     key("collation");
     list(col.collation);
     key("characterSet");
@@ -327,6 +509,101 @@ public:
     value(std::string(objectKindName(d.object)));
     key("name");
     list(d.name);
+    if (d.postgresEnumLabels) {
+      key("enumLabels");
+      out << '[';
+      bool first = true;
+      for (const auto &label : *d.postgresEnumLabels) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"value\":";
+        value(label.value);
+        key("origin");
+        range(label.origin);
+        out << '}';
+      }
+      out << ']';
+    }
+    if (d.postgresTypeAlter) {
+      key("postgresTypeAlter");
+      out << "{\"action\":";
+      std::visit([&](const auto &change) {
+        using Change = std::decay_t<decltype(change)>;
+        if constexpr (std::is_same_v<Change, PgTypeRename<N>>) {
+          value(std::string("rename"));
+          key("newName"); value(change.newName);
+        } else if constexpr (std::is_same_v<Change, PgTypeSetSchema<N>>) {
+          value(std::string("set-schema"));
+          key("schema"); value(change.schema);
+        } else if constexpr (std::is_same_v<Change, BasicPgRoleReference<N>>) {
+          value(std::string("owner"));
+          key("ownerKind"); out << int(change.kind);
+          if (change.name) { key("owner"); value(*change.name); }
+        } else if constexpr (std::is_same_v<Change, PgEnumAlter>) {
+          value(std::string(change.action == PgEnumValueAction::Rename ? "rename-value" : "add-value"));
+          key("label"); value(change.label.value);
+          key("labelOrigin"); range(change.label.origin);
+          if (change.existing) {
+            key("existing"); value(change.existing->value);
+            key("existingOrigin"); range(change.existing->origin);
+            if (change.action != PgEnumValueAction::Rename) {
+              key("placement");
+              value(std::string(change.action == PgEnumValueAction::InsertBefore ? "before" : "after"));
+            }
+          }
+          key("ifNotExists"); value(change.ifNotExists);
+        } else {
+          value(std::string("attributes"));
+          key("attributes");
+          out << '[';
+          bool first = true;
+          for (const auto &attribute : change) {
+            if (!first) out << ',';
+            first = false;
+            out << "{\"action\":";
+            switch (attribute.action) {
+            case PgTypeAttributeAction::Add: value(std::string("add")); break;
+            case PgTypeAttributeAction::Drop: value(std::string("drop")); break;
+            case PgTypeAttributeAction::Retype: value(std::string("retype")); break;
+            case PgTypeAttributeAction::Rename: value(std::string("rename")); break;
+            }
+            key("attribute"); value(attribute.attribute);
+            if (attribute.newName) { key("newName"); value(*attribute.newName); }
+            if (attribute.type) { key("type"); type(*attribute.type); }
+            if (!attribute.collation.empty()) { key("collation"); list(attribute.collation); }
+            key("ifExists"); value(attribute.ifExists);
+            key("behavior"); out << int(attribute.behavior);
+            key("origin"); range(attribute.origin);
+            out << '}';
+          }
+          out << ']';
+        }
+      }, *d.postgresTypeAlter);
+      out << '}';
+    }
+    if (d.duckDbMacro) {
+      key("duckDbMacro");
+      out << "{\"table\":" << (d.duckDbMacro->table ? "true" : "false")
+          << ",\"functionKeyword\":" << (d.duckDbMacro->functionKeyword ? "true" : "false")
+          << ",\"parameters\":[";
+      bool first = true;
+      for (const auto &parameter : d.duckDbMacro->parameters) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(parameter.name);
+        if (parameter.type) {
+          key("type");
+          type(*parameter.type);
+        }
+        key("defaultValue");
+        out << parameter.defaultValue;
+        key("origin");
+        range(parameter.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
     key("indexedTable");
     list(d.indexedTable);
     key("indexMethod");
@@ -480,6 +757,14 @@ public:
         out << ',';
       comma = true;
       out << "{\"kind\":" << int(a.kind);
+      if (a.kind == AlterKind::PostgresTriggerMode || a.kind == AlterKind::PostgresRuleMode) {
+        out << ",\"fireMode\":" << int(a.fireMode);
+        if (a.kind == AlterKind::PostgresTriggerMode)
+          out << ",\"triggerSelector\":" << int(a.triggerSelector);
+      }
+      postgresForeignOptions(a.postgresForeignOptions);
+      if (a.kind == AlterKind::PostgresReplicaIdentity)
+        out << ",\"replicaIdentity\":" << int(a.replicaIdentity);
       key("name");
       value(a.name);
       key("newName");
@@ -489,6 +774,10 @@ public:
         column(*a.column);
       else
         out << "null";
+      if (a.columnVisibility) {
+        key("columnVisible");
+        value(a.columnVisibility->visible);
+      }
       key("constraint");
       if (a.constraint)
         constraint(*a.constraint);
@@ -569,6 +858,66 @@ public:
       key("yugabyteIndexNonconcurrently");
       value(true);
     }
+    if (d.postgresRefresh) {
+      key("postgresRefresh");
+      out << "{\"concurrently\":";
+      value(d.postgresRefresh->concurrently);
+      key("withData"); value(d.postgresRefresh->withData);
+      key("range"); range(d.postgresRefresh->origin);
+      out << '}';
+    }
+    if (d.oraclePartition) oraclePartition(*d.oraclePartition);
+    if (d.oraclePartitionOperation) oraclePartitionOperation(*d.oraclePartitionOperation);
+    if (d.postgresPartition) {
+      key("postgresPartition");
+      const auto &partition = *d.postgresPartition;
+      out << "{\"strategy\":";
+      value(std::string(pgPartitionStrategyName(partition.strategy)));
+      out << ",\"keys\":[";
+      bool keyComma = false;
+      for (const auto &part : partition.keys) {
+        if (keyComma) out << ',';
+        keyComma = true;
+        out << "{\"column\":";
+        value(part.column);
+        out << ",\"expression\":" << part.expression << ",\"collation\":";
+        list(part.collation);
+        out << ",\"operatorClass\":";
+        list(part.operatorClass);
+        out << '}';
+      }
+      out << "]}";
+    }
+    if (d.postgresPartitionLink) {
+      const auto &link = *d.postgresPartitionLink;
+      key("postgresPartitionLink");
+      out << "{\"action\":" << int(link.action) << ",\"relation\":";
+      list(link.relation);
+      if (link.bounds) {
+        const auto &bounds = *link.bounds;
+        out << ",\"bounds\":{\"kind\":" << int(bounds.kind);
+        if (bounds.kind == PgPartitionBoundKind::Hash)
+          out << ",\"modulus\":" << bounds.modulus << ",\"remainder\":" << bounds.remainder;
+        const auto endpoint = [&](const char *label, const auto &values) {
+          if (values.empty()) return;
+          key(label);
+          out << '[';
+          bool comma = false;
+          for (const auto &datum : values) {
+            if (comma) out << ',';
+            comma = true;
+            out << "{\"kind\":" << int(datum.kind) << ",\"expression\":" << datum.expression << '}';
+          }
+          out << ']';
+        };
+        endpoint("lower", bounds.lower);
+        endpoint("upper", bounds.upper);
+        out << '}';
+      }
+      out << '}';
+    }
+    if (d.postgresAlterScope != PgAlterTableScope::Implicit)
+      out << ",\"postgresAlterScope\":" << int(d.postgresAlterScope);
     if (d.postgresIndexOnly) {
       key("indexOnly");
       value(true);
@@ -584,6 +933,82 @@ public:
     if (!d.postgresIndexStorage.empty()) {
       key("indexStorage");
       indexOptions(d.postgresIndexStorage);
+    }
+    if (d.oracleIndex) {
+      const auto &index = *d.oracleIndex;
+      key("oracleIndex");
+      out << "{\"operation\":"; value(std::string(oracleIndexOperationName(index.operation)));
+      key("range"); range(index.origin);
+      key("bitmap"); value(index.bitmap);
+      if (index.partition) {
+        key("partition"); value(*index.partition);
+        key("subpartition"); value(index.subpartition);
+      }
+      if (index.rename) { key("rename"); value(*index.rename); }
+      key("options"); out << '[';
+      bool comma = false;
+      for (const auto &option : index.options) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"kind\":"; value(std::string(oracleIndexOptionName(option.kind)));
+        key("value");
+        std::visit([&](const auto &setting) {
+          using Value = std::decay_t<decltype(setting)>;
+          if constexpr (std::is_same_v<Value, std::monostate>) value(true);
+          else if constexpr (std::is_same_v<Value, unsigned>) out << setting;
+          else if constexpr (std::is_same_v<Value, OracleIndexParallel>) {
+            out << "{\"mode\":" << int(setting.mode);
+            if (setting.degree) { key("degree"); out << setting.degree; }
+            out << '}';
+          } else if constexpr (std::is_same_v<Value, OracleIndexCompression>) {
+            out << "{\"mode\":"; value(std::string(oracleIndexCompressionName(setting.mode)));
+            if (setting.prefix) { key("prefix"); out << *setting.prefix; }
+            out << '}';
+          } else value(setting);
+        }, option.value);
+        key("range"); range(option.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
+    if (d.oracleDomainIndex) {
+      const auto &index = *d.oracleDomainIndex;
+      key("oracleDomainIndex");
+      out << "{\"type\":"; list(index.type);
+      key("range"); range(index.origin);
+      key("local"); value(index.local);
+      key("online"); value(index.online);
+      key("unusable"); value(index.unusable);
+      key("parallelism"); out << int(index.parallelism);
+      if (index.degree) { key("degree"); out << index.degree; }
+      if (index.parameters) { key("parameters"); value(*index.parameters); }
+      key("filterColumns"); out << '[';
+      for (std::size_t i = 0; i < index.filterColumns.size(); ++i) {
+        if (i) out << ',';
+        out << index.filterColumns[i];
+      }
+      out << ']';
+      key("orderColumns"); out << '[';
+      bool comma = false;
+      for (const auto &order : index.orderColumns) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"column\":" << order.column;
+        key("descending"); value(order.descending);
+        out << '}';
+      }
+      out << ']';
+      key("partitions"); out << '[';
+      comma = false;
+      for (const auto &partition : index.partitions) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"name\":"; value(partition.name);
+        key("range"); range(partition.origin);
+        if (partition.parameters) { key("parameters"); value(*partition.parameters); }
+        out << '}';
+      }
+      out << "]}";
     }
     if (d.mysqlSpecialIndex) mysqlSpecialIndex(*d.mysqlSpecialIndex);
     if (d.mysqlIndexVisibility) mysqlIndexVisibility(*d.mysqlIndexVisibility);
@@ -681,6 +1106,158 @@ public:
     value(d.onCommit);
     key("viewCheck");
     value(d.viewCheck);
+    if (d.postgresForeignTable) {
+      const auto &table = *d.postgresForeignTable;
+      key("postgresForeignTable");
+      out << "{\"server\":";
+      value(table.server);
+      key("parents");
+      out << '[';
+      for (std::size_t i = 0; i < table.parents.size(); ++i) {
+        if (i) out << ',';
+        list(table.parents[i]);
+      }
+      out << ']';
+      postgresForeignOptions(table.options);
+      out << '}';
+    }
+    if (d.postgresNamespace) {
+      const auto &ns = *d.postgresNamespace;
+      key("postgresNamespace");
+      out << "{\"action\":";
+      value(std::string(postgresNamespaceActionName(ns.action)));
+      key("inferredSchemaName"); value(ns.inferredSchemaName);
+      key("newName"); value(ns.newName);
+      key("tablespace"); value(ns.tablespace);
+      key("elements");
+      out << '[';
+      for (std::size_t index = 0; index < ns.elements.size(); ++index) {
+        if (index) out << ',';
+        out << ns.elements[index];
+      }
+      out << ']';
+      if (ns.owner) {
+        key("owner");
+        out << "{\"kind\":" << int(ns.owner->kind);
+        key("name"); value(ns.owner->name);
+        key("origin"); range(ns.owner->origin);
+        out << '}';
+      }
+      key("options");
+      out << '[';
+      for (std::size_t index = 0; index < ns.options.size(); ++index) {
+        if (index) out << ',';
+        const auto &option = ns.options[index];
+        out << "{\"name\":";
+        value(std::string(postgresDatabaseOption(option.kind).name));
+        key("value");
+        std::visit([&](const auto &setting) {
+          using Value = std::decay_t<decltype(setting)>;
+          if constexpr (std::is_same_v<Value, std::monostate>) out << "null";
+          else if constexpr (std::is_same_v<Value, PgDatabaseNameValue<NamePart>> ||
+                             std::is_same_v<Value, PgDatabaseNameValue<std::string>>) value(setting.name);
+          else if constexpr (std::is_same_v<Value, std::int64_t>) out << setting;
+          else if constexpr (std::is_same_v<Value, OpenGaussMode>) value(std::string(openGaussModeName(setting)));
+          else value(setting);
+        }, option.value);
+        key("origin"); range(option.origin);
+        out << '}';
+      }
+      out << ']';
+      if (ns.setting) {
+        key("setting");
+        if (const auto *setting = std::get_if<PgRuntimeSetting>(&*ns.setting)) {
+          out << "{\"action\":" << int(setting->action) << ",\"form\":" << int(setting->form);
+          key("parameter"); list(setting->parameter);
+          key("values");
+          out << '[';
+          for (std::size_t index = 0; index < setting->values.size(); ++index) {
+            if (index) out << ',';
+            const auto &argument = setting->values[index];
+            out << "{\"kind\":" << int(argument.kind);
+            key("value"); value(argument.value);
+            key("intervalFields"); out << int(argument.intervalFields);
+            key("intervalPrecision"); if (argument.intervalPrecision) out << *argument.intervalPrecision; else out << "null";
+            key("origin"); range(argument.origin);
+            out << '}';
+          }
+          out << "]}";
+        } else if (const auto *path = std::get_if<PgSearchPath>(&*ns.setting)) {
+          out << "{\"searchPathAction\":" << int(path->action);
+          key("default"); value(path->useDefault);
+          key("schemas");
+          out << '[';
+          for (std::size_t index = 0; index < path->schemas.size(); ++index) {
+            if (index) out << ',';
+            out << "{\"name\":";
+            value(path->schemas[index].name);
+            key("numeric"); value(path->schemas[index].numeric);
+            out << '}';
+          }
+          out << "]}";
+        } else {
+          out << "{\"fromCurrent\":";
+          list(std::get<PgRoleSettingFromCurrent>(*ns.setting).parameter);
+          out << '}';
+        }
+      }
+      key("origin"); range(ns.origin);
+      out << '}';
+    }
+    if (d.oracleView) {
+      const auto &view = *d.oracleView;
+      key("oracleView");
+      out << "{\"action\":";
+      value(std::string(oracleViewActionName(view.action)));
+      key("force"); value(view.force);
+      key("editionable"); value(view.editionable);
+      key("editioning");
+      value(view.editioning);
+      key("bequeathCurrentUser"); value(view.bequeathCurrentUser);
+      if (view.restriction) {
+        key("restriction");
+        value(std::string(*view.restriction == OracleViewRestriction::ReadOnly ? "READ ONLY" : "CHECK OPTION"));
+      }
+      key("constraint"); value(view.constraint);
+      if (view.build) {
+        key("build");
+        value(std::string(oracleMaterializedBuildName(*view.build)));
+      }
+      key("tablespace"); value(view.tablespace);
+      key("reducedPrecision"); value(view.reducedPrecision);
+      key("usingIndex"); value(view.usingIndex);
+      key("queryRewrite"); value(view.queryRewrite);
+      if (view.refresh) {
+        key("refresh");
+        value(std::string(oracleMaterializedRefreshName(*view.refresh)));
+      }
+      if (view.timing) {
+        key("timing");
+        value(std::string(oracleRefreshTimingName(*view.timing)));
+      }
+      if (view.refreshIdentity) {
+        key("refreshIdentity");
+        value(std::string(*view.refreshIdentity == OracleMaterializedIdentity::RowId ? "ROWID" : "PRIMARY KEY"));
+      }
+      if (!view.deferredDiagnostics.empty()) {
+        key("deferredDiagnostics");
+        out << '[';
+        for (std::size_t i = 0; i < view.deferredDiagnostics.size(); ++i) {
+          if (i) out << ',';
+          const auto &diagnostic = view.deferredDiagnostics[i];
+          out << "{\"code\":" << int(diagnostic.code);
+          key("origin");
+          range(diagnostic.range);
+          key("message");
+          value(diagnostic.message);
+          out << '}';
+        }
+        out << ']';
+      }
+      key("origin");
+      range(view.origin);
+      out << '}';
+    }
     if (d.sqlServerCreateOrAlter) { key("sqlServerCreateOrAlter"); value(true); }
     if (!d.sqlServerViewAttributes.empty()) {
       key("sqlServerViewAttributes");
@@ -869,6 +1446,10 @@ public:
       }
       key("definitions"); partitionDefinitions(partition.definitions);
       out << '}';
+    }
+    if (d.mariaDbSequenceType) {
+      key("mariaDbSequenceType");
+      type(*d.mariaDbSequenceType);
     }
     key("sequenceOptions");
     out << '[';

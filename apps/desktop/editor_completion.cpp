@@ -119,10 +119,11 @@ void CompletionTask::run() {
     return;
   }
   try {
-    const auto dialect = navidog::compilerDialectFor(kind).value_or(sc::Dialect::SQLite);
+    const auto profile = navidog::compilerProfileFor(kind).value_or(sc::DialectProfile{sc::Dialect::SQLite});
+    const auto dialect = profile.dialect;
     sc::CompletionOptions options;
     options.language.calciteExtensions=calciteExtensions;
-    options.language.extension=navidog::compilerExtensionFor(kind);
+    options.language.extension=profile.extension;
     if (kind == navidog::DatabaseKind::SQLite) navidog::configureSqliteCompiler(options.language);
     options.language.setServerVersions(versions);
     options.language.limits.sourceBytes = 256 * 1024;
@@ -183,7 +184,7 @@ void CompletionTask::run() {
       case K::ClickHouse: additions = QStringList{"PREWHERE","QUALIFY","arrayJoin","uniqExact","toStartOfDay","countIf"}; break;
       case K::Doris: case K::StarRocks: additions = QStringList{"BITMAP_UNION","DATE_TRUNC","APPROX_COUNT_DISTINCT"}; break;
       case K::OpenGauss: additions = QStringList{"LISTAGG","GROUPING","NVL"}; break;
-      case K::CockroachDb: additions = QStringList{"unique_rowid","crdb_internal"}; break;
+      case K::CockroachDb: additions = QStringList{"crdb_internal"}; break;
       case K::YugabyteDb: additions = QStringList{"yb_servers","yb_table_properties"}; break;
       default: break;
       }

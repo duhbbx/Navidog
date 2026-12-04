@@ -1,0 +1,147 @@
+# Stored programs use MariaDB's native TYPE OF and ROW TYPE OF syntax.
+
+catalog anchors <<SQL
+CREATE TABLE anchor_items (id INT UNSIGNED, Amount DECIMAL(9,3), title VARCHAR(12), internal SMALLINT INVISIBLE);
+SQL
+
+case local-and-parameter-anchor routine-valid <<SQL
+CREATE PROCEDURE anchor_locals(seed DECIMAL(9,3), price TYPE OF seed)
+BEGIN
+  DECLARE number TYPE OF SEED DEFAULT 1.2346;
+  DECLARE copied TYPE OF number DEFAULT price;
+  SELECT copied;
+END;
+SQL
+
+case column-type-anchor routine-valid catalog=anchors <<SQL
+CREATE PROCEDURE anchor_column()
+BEGIN
+  DECLARE amount_value TYPE OF anchor_items.amount DEFAULT 1.2346;
+  SELECT amount_value;
+END;
+SQL
+
+case table-row-type-and-fields routine-valid catalog=anchors <<SQL
+CREATE PROCEDURE anchor_row()
+BEGIN
+  DECLARE rec ROW TYPE OF anchor_items;
+  SELECT id, Amount, title, internal INTO rec FROM anchor_items;
+  SET rec.AMOUNT = 1.2346;
+  SET rec.TITLE = 'new';
+  SELECT Rec.Amount, rec.title, rec.internal;
+END;
+SQL
+
+case row-field-into-in-11-4 routine-error InvalidQueryShape version=11.4 catalog=anchors <<SQL
+CREATE PROCEDURE anchor_field()
+BEGIN
+  DECLARE rec ROW TYPE OF anchor_items;
+  SELECT 1.2346 INTO rec.amount;
+END;
+SQL
+
+case row-field-into-in-12-3 routine-valid version=12.3 catalog=anchors <<SQL
+CREATE PROCEDURE anchor_field()
+BEGIN
+  DECLARE rec ROW TYPE OF anchor_items;
+  SELECT 1.2346 INTO rec.amount;
+END;
+SQL
+
+case row-field-into-in-13-0-uses-parent-width routine-runtime version=13.0 catalog=anchors <<SQL
+CREATE PROCEDURE anchor_field()
+BEGIN
+  DECLARE rec ROW TYPE OF anchor_items;
+  SELECT 1.2346 INTO rec.amount;
+END;
+SQL
+
+case row-variable-type-copy routine-valid catalog=anchors <<SQL
+CREATE PROCEDURE anchor_copy()
+BEGIN
+  DECLARE rec ROW TYPE OF anchor_items;
+  DECLARE dup TYPE OF rec;
+  SET dup = ROW(7, 1.2346, 'ok', 8);
+  SELECT dup.Amount;
+END;
+SQL
+
+case row-assignment-mismatched-width routine-runtime catalog=anchors <<SQL
+CREATE PROCEDURE anchor_wrong_width()
+BEGIN
+  DECLARE rec ROW TYPE OF anchor_items;
+  SET rec = ROW(7, 1.2346);
+END;
+SQL
+
+case row-comparison-in-select valid <<SQL
+SELECT ROW(1, 2) = ROW(1, 2);
+SQL
+
+case row-cannot-be-scalar-projection semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1, 2);
+SQL
+
+case cursor-row-type-and-whole-fetch routine-valid catalog=anchors <<SQL
+CREATE PROCEDURE anchor_cursor()
+BEGIN
+  DECLARE incoming CURSOR FOR SELECT title AS Label, Amount AS Price FROM anchor_items;
+  BEGIN
+    DECLARE rec ROW TYPE OF incoming;
+    OPEN incoming;
+    FETCH incoming INTO rec;
+    CLOSE incoming;
+    SELECT rec.label, rec.PRICE;
+  END;
+END;
+SQL
+
+case invisible-column-belongs-to-table-row routine-runtime catalog=anchors <<SQL
+CREATE PROCEDURE anchor_invisible()
+BEGIN
+  DECLARE rec ROW TYPE OF anchor_items;
+  SELECT * INTO rec FROM anchor_items;
+END;
+SQL
+
+case missing-column-resolved-at-call routine-runtime catalog=anchors <<SQL
+CREATE PROCEDURE anchor_missing()
+BEGIN
+  DECLARE amount_value TYPE OF anchor_items.not_yet_created;
+  SELECT amount_value;
+END;
+SQL
+
+case unknown-bare-variable-anchor routine-error UnknownColumn <<SQL
+CREATE PROCEDURE anchor_unknown()
+BEGIN
+  DECLARE value_copy TYPE OF missing_variable;
+  SELECT value_copy;
+END;
+SQL
+
+case unknown-record-write-field routine-error UnknownColumn catalog=anchors <<SQL
+CREATE PROCEDURE anchor_unknown_field()
+BEGIN
+  DECLARE rec ROW TYPE OF anchor_items;
+  SET rec.nonexistent = 4;
+END;
+SQL
+
+case anchors-not-in-10-2 routine-error UnsupportedVersion version=10.2 <<SQL
+CREATE PROCEDURE anchor_legacy()
+BEGIN
+  DECLARE rec ROW TYPE OF anchor_items;
+  SELECT rec.title;
+END;
+SQL
+
+case scalar-anchored-return routine-valid version=11.7 <<SQL
+CREATE FUNCTION anchor_return() RETURNS TYPE OF anchor_items.Amount DETERMINISTIC
+RETURN 1.2346;
+SQL
+
+case anchored-return-version routine-error UnsupportedVersion version=11.4 <<SQL
+CREATE FUNCTION anchor_return() RETURNS TYPE OF anchor_items.Amount DETERMINISTIC
+RETURN 1.2346;
+SQL

@@ -18,7 +18,7 @@ bool Parser::transactionAhead() const {
       return true;
   }
   if (context_.dialect == Dialect::Oracle && at("SET") && at("TRANSACTION", 1)) return true;
-  return at("COMMIT") || at("ROLLBACK") ||
+  return setTransactionCharacteristicsAhead() || at("COMMIT") || at("ROLLBACK") ||
          (!mssql && at("SAVEPOINT")) || (mssql && at("SAVE")) ||
          ((pg || sqlite || dmlGrammar().mysql) && at("RELEASE")) ||
          ((pg || sqlite) && at("END")) || (pg && at("ABORT")) ||
@@ -78,6 +78,61 @@ void Parser::oracleTransactionOptions(TransactionSyntax &control) {
   control.oracleOptionsRange.end = previous().range.end;
 }
 
+void Parser::transactionCharacteristics(TransactionSyntax &control, bool start) {
+  const bool pg = context_.dialect == Dialect::PostgreSQL;
+  const bool mysql = dmlGrammar().mysql;
+  bool comma = false;
+  while (true) {
+    noteTransactionOptions(control);
+    if (eat("READ")) {
+      if (control.access != TransactionAccess::Default)
+        fail("transaction access mode specified more than once");
+      if (eat("ONLY")) {
+        control.access = TransactionAccess::ReadOnly;
+        if (context_.dialect == Dialect::TiDB && start) {
+          if (completionNameAhead()) tiDbSnapshotNote(TiDbSnapshotCompletion::OptionalClause, {"AS OF TIMESTAMP"});
+          if (at("AS")) {
+            if (comma || control.consistentSnapshot)
+              fail("TiDB historical transaction clauses cannot be combined with other transaction characteristics");
+            control.tiDbSnapshot = tiDbSnapshotClause();
+            return;
+          }
+        }
+      } else { expect("WRITE"); control.access = TransactionAccess::ReadWrite; }
+    } else if (pg && eat("ISOLATION")) {
+      if (control.isolation != TransactionIsolation::Default)
+        fail("transaction isolation level specified more than once");
+      expect("LEVEL");
+      if (eat("SERIALIZABLE")) control.isolation = TransactionIsolation::Serializable;
+      else if (eat("REPEATABLE")) {
+        expect("READ");
+        control.isolation = TransactionIsolation::RepeatableRead;
+      } else {
+        expect("READ");
+        if (eat("COMMITTED")) control.isolation = TransactionIsolation::ReadCommitted;
+        else { expect("UNCOMMITTED"); control.isolation = TransactionIsolation::ReadUncommitted; }
+      }
+    } else if (pg && (at("NOT") || at("DEFERRABLE"))) {
+      if (control.deferrable) fail("transaction deferrability specified more than once");
+      control.deferrable = !eat("NOT");
+      expect("DEFERRABLE");
+    } else if (mysql && eat("WITH")) {
+      if (control.consistentSnapshot) fail("consistent snapshot specified more than once");
+      expect("CONSISTENT");
+      expect("SNAPSHOT");
+      control.consistentSnapshot = true;
+    } else if (!dialectTransactionCharacteristic(control)) {
+      if (comma) fail("expected transaction characteristic after comma");
+      break;
+    }
+    comma = eat(",");
+    if (!comma && !pg) break;
+  }
+  if (control.cockroachTimestamp && control.access == TransactionAccess::ReadWrite)
+    context_.report(DiagnosticCode::InvalidQueryShape, control.cockroachSnapshotOrigin,
+                    "AS OF SYSTEM TIME cannot be combined with READ WRITE");
+}
+
 Statement Parser::transactionStatement() {
   Statement statement;
   statement.kind = StatementKind::Transaction;
@@ -108,6 +163,15 @@ Statement Parser::transactionStatement() {
     control.tiDbSnapshot = tiDbSnapshotClause();
     return statement;
   }
+  if (setTransactionCharacteristicsAhead()) {
+    take();
+    expect("TRANSACTION");
+    control.action = TransactionAction::SetCharacteristics;
+    const auto begin = cursor_;
+    transactionCharacteristics(control, false);
+    if (cursor_ == begin) fail("SET TRANSACTION requires a transaction characteristic");
+    return statement;
+  }
   if (at("BEGIN") || at("START")) {
     const bool start = eat("START");
     if (!start) expect("BEGIN");
@@ -126,54 +190,7 @@ Statement Parser::transactionStatement() {
       eat("TRANSACTION");
     }
 
-    if (pg || (mysql && start)) {
-      bool comma = false;
-      while (true) {
-        if (eat("READ")) {
-          if (control.access != TransactionAccess::Default)
-            fail("transaction access mode specified more than once");
-          if (eat("ONLY")) {
-            control.access = TransactionAccess::ReadOnly;
-            if (context_.dialect == Dialect::TiDB && start) {
-              if (completionNameAhead()) tiDbSnapshotNote(TiDbSnapshotCompletion::OptionalClause, {"AS OF TIMESTAMP"});
-              if (at("AS")) {
-                if (comma || control.consistentSnapshot)
-                  fail("TiDB historical transaction clauses cannot be combined with other transaction characteristics");
-                control.tiDbSnapshot = tiDbSnapshotClause();
-                return statement;
-              }
-            }
-          } else { expect("WRITE"); control.access = TransactionAccess::ReadWrite; }
-        } else if (pg && eat("ISOLATION")) {
-          if (control.isolation != TransactionIsolation::Default)
-            fail("transaction isolation level specified more than once");
-          expect("LEVEL");
-          if (eat("SERIALIZABLE")) control.isolation = TransactionIsolation::Serializable;
-          else if (eat("REPEATABLE")) {
-            expect("READ");
-            control.isolation = TransactionIsolation::RepeatableRead;
-          } else {
-            expect("READ");
-            if (eat("COMMITTED")) control.isolation = TransactionIsolation::ReadCommitted;
-            else { expect("UNCOMMITTED"); control.isolation = TransactionIsolation::ReadUncommitted; }
-          }
-        } else if (pg && (at("NOT") || at("DEFERRABLE"))) {
-          if (control.deferrable) fail("transaction deferrability specified more than once");
-          control.deferrable = !eat("NOT");
-          expect("DEFERRABLE");
-        } else if (mysql && eat("WITH")) {
-          if (control.consistentSnapshot) fail("consistent snapshot specified more than once");
-          expect("CONSISTENT");
-          expect("SNAPSHOT");
-          control.consistentSnapshot = true;
-        } else {
-          if (comma) fail("expected transaction characteristic after comma");
-          break;
-        }
-        comma = eat(",");
-        if (!comma && !pg) break;
-      }
-    }
+    if (pg || (mysql && start)) transactionCharacteristics(control, start);
     return statement;
   }
 
@@ -222,6 +239,9 @@ Statement Parser::transactionStatement() {
         fail("AND CHAIN cannot be combined with RELEASE");
     }
   }
+  if (context_.options.extension == SqlExtension::CockroachDb &&
+      control.chain != TransactionEndOption::Default)
+    fail("CockroachDB does not support AND CHAIN transaction control");
   return statement;
 }
 } // namespace navidog::sql::compiler

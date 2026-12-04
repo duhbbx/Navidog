@@ -1,6 +1,7 @@
 #include "navidog/sql/optimizer/optimizer.hpp"
 #include "navidog/sql/optimizer/materialized_view.hpp"
 #include "navidog/sql/optimizer/plan_sql.hpp"
+#include "navidog/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -215,6 +216,155 @@ void transitiveJoinPredicates() {
       return rule.rule == "HepJoinPushTransitivePredicates";
     });
   };
+  {
+    const auto parsed = sc::compile(names.dialect,
+        "SELECT payload FROM left_input WHERE key >= 7 AND 7 <= key AND "
+        "payload IS NOT NULL AND payload IS NOT NULL AND key < 10 AND random() >= 0 AND random() >= 0",
+        {}, &catalog, names);
+    check(parsed->ok(), "duplicate predicate fixture did not compile");
+    opt::PlannerOptions options;
+    options.heuristic.rules = {opt::HepRule::FilterDuplicatePredicates};
+    const auto result = opt::optimize(parsed->model, nullptr, options);
+    const auto rule = std::find_if(result.rules.begin(), result.rules.end(), [](const auto &item) {
+      return item.rule == "HepFilterDuplicatePredicates";
+    });
+    check(result.ok() && rule != result.rules.end() &&
+          result.logical.nodes.at(rule->before).predicates.size() == 7 &&
+          result.logical.nodes.at(rule->after).predicates.size() == 5,
+          "duplicate filtering lost a distinct or volatile predicate");
+  }
+  {
+    constexpr auto query =
+        "SELECT payload FROM left_input WHERE key >= 0 AND 3 < key AND key >= 3 AND "
+        "10 > key AND key < 20 AND payload IS NOT NULL AND random() >= 0 AND key > $1";
+    const auto parsed = sc::compile(names.dialect, query, {}, &catalog, names);
+    check(parsed->ok(), "integer-bound fixture did not compile");
+    opt::PlannerOptions options;
+    options.heuristic.rules = {opt::HepRule::FilterIntegerBounds};
+    const auto result = opt::optimize(parsed->model, nullptr, options);
+    const auto rule = std::find_if(result.rules.begin(), result.rules.end(), [](const auto &item) {
+      return item.rule == "HepFilterIntegerBounds";
+    });
+    check(result.ok() && rule != result.rules.end(), "integer bounds were not reduced");
+    const auto &before = result.logical.nodes.at(rule->before).predicates;
+    const auto &after = result.logical.nodes.at(rule->after).predicates;
+    check(before.size() == 8 && after.size() == 5, "integer-bound filtering changed unrelated predicates");
+    for (std::size_t i = 0; i < after.size(); ++i) {
+      constexpr std::size_t retained[] = {1, 3, 5, 6, 7};
+      check(after[i].query == before[retained[i]].query &&
+            after[i].expression == before[retained[i]].expression,
+            "integer-bound filtering changed strictness, binding or predicate order");
+    }
+    const auto printable = sc::compile(names.dialect,
+        "SELECT key FROM left_input WHERE key >= 0 AND 3 < key AND 10 > key AND key < 20",
+        {}, &catalog, names);
+    check(printable->ok(), "printable integer-bound fixture did not compile");
+    const auto printablePlan = opt::optimize(printable->model, nullptr, options);
+    const auto emitted = opt::generatePlanSql(printablePlan.logical, printablePlan.heuristicRoot);
+    check(emitted.ok(), emitted.diagnostics.empty() ? "integer-bound plan SQL was empty" : emitted.diagnostics.front().message);
+    const auto roundTrip = sc::compile(names.dialect, emitted.sql, {}, &catalog, names);
+    check(roundTrip->ok(), roundTrip->diagnostics.empty() ? "integer-bound plan SQL did not reparse" :
+          roundTrip->diagnostics.front().message + " in " + emitted.sql);
+    auto operatorNamespace = names;
+    operatorNamespace.postgresSearchPath = std::make_shared<const std::vector<sc::PgSearchPathEntry>>(
+        std::vector<sc::PgSearchPathEntry>{{"custom_operators"}, {"pg_catalog"}});
+    const auto shadowed = sc::compile(names.dialect,
+        "SELECT key FROM public.left_input WHERE key >= 0 AND key > 3",
+        {}, &catalog, operatorNamespace);
+    check(shadowed->ok(), "custom operator namespace fixture did not compile");
+    const auto unproven = opt::optimize(shadowed->model, nullptr, options);
+    check(std::none_of(unproven.rules.begin(), unproven.rules.end(), [](const auto &item) {
+      return item.rule == "HepFilterIntegerBounds";
+    }), "integer-bound rule assumed built-in operators could not be shadowed");
+    options.filterPushdown = false;
+    const auto disabled = opt::optimize(parsed->model, nullptr, options);
+    check(std::none_of(disabled.rules.begin(), disabled.rules.end(), [](const auto &item) {
+      return item.rule == "HepFilterIntegerBounds";
+    }), "integer-bound rule ran with filtering disabled");
+  }
+  {
+    opt::PlannerOptions options;
+    options.heuristic.rules = {opt::HepRule::FilterIntegerPointSets};
+    const auto optimize = [&](std::string_view predicate, const sc::NameResolutionContext &scope) {
+      const auto parsed = sc::compile(scope.dialect,
+          "SELECT payload FROM public.left_input WHERE " + std::string(predicate), {}, &catalog, scope);
+      check(parsed->ok(), "invalid integer IN fixture");
+      auto optimized = opt::optimize(parsed->model, nullptr, options);
+      check(optimized.ok() && optimized.heuristicComplete, "incomplete integer IN plan");
+      return optimized;
+    };
+    const auto rewritten = optimize("key IN (1, 2, 3, 3, 4, NULL) AND key >= 2 AND key < 4 AND key <> 2", names);
+    const auto rule = [](const auto &plan) {
+      return std::find_if(plan.rules.begin(), plan.rules.end(), [](const auto &item) {
+        return item.rule == "HepFilterIntegerPointSets";
+      });
+    };
+    const auto step = rule(rewritten);
+    check(step != rewritten.rules.end(), "integer IN candidates were not narrowed");
+    const auto &before = rewritten.logical.nodes.at(step->before).predicates;
+    const auto &after = rewritten.logical.nodes.at(step->after).predicates;
+    check(before.size() == 4 && after.size() == 4, "IN narrowing dropped other predicates");
+    const auto &query = rewritten.logical.program.at(after.front().query - 1);
+    const auto &narrowed = query.expressions.at(after.front().expression);
+    check(narrowed.operands.size() == 3 &&
+          query.expressions.at(narrowed.operands[1]).value == "3" &&
+          query.expressions.at(narrowed.operands[2]).kind == sc::ExprKind::Null,
+          "IN narrowing lost the surviving integer or NULL");
+    const auto emitted = opt::generatePlanSql(rewritten.logical, rewritten.heuristicRoot);
+    check(emitted.ok() && sc::compile(names.dialect, emitted.sql, {}, &catalog, names)->ok(),
+          "IN narrowing emitted invalid PostgreSQL");
+
+    const auto volatileFilter = optimize("key IN (1, 2, 3) AND key > 1 AND random() > 0.2", names);
+    check(rule(volatileFilter) == volatileFilter.rules.end(), "IN narrowing changed a volatile filter");
+    const auto nullableNotIn = optimize("key NOT IN (1, 2, NULL) AND key > 1", names);
+    check(rule(nullableNotIn) == nullableNotIn.rules.end(), "IN narrowing changed NOT IN with NULL");
+    auto custom = names;
+    custom.postgresSearchPath = std::make_shared<const std::vector<sc::PgSearchPathEntry>>(
+        std::vector<sc::PgSearchPathEntry>{{"custom_operators"}, {"pg_catalog"}});
+    const auto shadowed = optimize("key IN (1, 2, 3) AND key > 1", custom);
+    check(rule(shadowed) == shadowed.rules.end(), "IN narrowing used unproven operator semantics");
+  }
+  {
+    auto small = table("bounded_input");
+    small.columns.front().sqlType = std::make_shared<const sc::SqlType>(
+        *sc::catalogTypeFromText(sc::Dialect::PostgreSQL, "smallint"));
+    catalog.tables.push_back(std::move(small));
+    opt::PlannerOptions options;
+    options.heuristic.rules = {opt::HepRule::PruneEmpty};
+    const auto checkPruning = [&](const std::string &predicate, bool prune,
+                                  const sc::NameResolutionContext &context = {"fixture", "public", sc::Dialect::PostgreSQL}) {
+      const auto parsed = sc::compile(context.dialect,
+          "SELECT key AS first_key, payload FROM public.bounded_input WHERE " + predicate, {}, &catalog, context);
+      check(parsed->ok(), parsed->diagnostics.empty() ? "invalid empty-filter fixture" : parsed->diagnostics.front().message);
+      const auto result = opt::optimize(parsed->model, nullptr, options);
+      check(result.ok(), result.diagnostics.empty() ? "empty-filter optimization failed" : result.diagnostics.front().message);
+      const auto pruned = std::any_of(result.rules.begin(), result.rules.end(), [&](const auto &step) {
+        return step.rule == "HepPruneEmpty" && result.logical.nodes.at(step.before).kind == opt::RelKind::Filter;
+      });
+      check(pruned == prune, "unexpected filter pruning: " + predicate);
+      if (prune) {
+        const auto emitted = opt::generatePlanSql(result.logical, result.heuristicRoot);
+        check(emitted.ok() && emitted.sql.find("bounded_input") == std::string::npos &&
+              emitted.sql.find("smallint") != std::string::npos &&
+              sc::compile(context.dialect, emitted.sql, {}, &catalog, context)->ok(),
+              emitted.diagnostics.empty() ? "empty filter lost its typed output" : emitted.diagnostics.front().message);
+      }
+    };
+    checkPruning("key > 32767", true);
+    checkPruning("key = ANY(ARRAY[10,11,NULL]) AND key NOT BETWEEN 10 AND 11", true);
+    checkPruning("key BETWEEN 3 AND 5 AND (key < 2 OR key > 8)", true);
+    checkPruning("key NOT IN (1,NULL)", true);
+    checkPruning("key <> ALL(ARRAY[]::int[]) AND key IS NULL", false);
+    checkPruning("key > 32767 AND random() >= 0", false);
+    checkPruning("key > 32767 AND payload / 0 > 1", false);
+    auto shadowed = names;
+    shadowed.postgresSearchPath = std::make_shared<const std::vector<sc::PgSearchPathEntry>>(
+        std::vector<sc::PgSearchPathEntry>{{"custom_operators"}, {"pg_catalog"}});
+    checkPruning("key > 32767", false, shadowed);
+    catalog.tables.back().rowSecurityDisabledKnown = false;
+    checkPruning("key NOT IN (1,NULL)", false);
+    catalog.tables.pop_back();
+  }
   for (const auto *query : {
         "SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE -3<a.key;",
         "SELECT a.payload,b.payload FROM left_input a LEFT JOIN right_input b ON a.key=b.key WHERE a.key>=7;",
@@ -261,6 +411,91 @@ void transitiveJoinPredicates() {
   catalog.tables.front().noDescendantsKnown = false;
   check(occurrences(plan("SELECT a.payload,b.payload FROM left_input a JOIN right_input b ON a.key=b.key WHERE a.key>=7;")) == 0,
         "unverified table inheritance was accepted");
+}
+void typedUnionProjection() {
+  constexpr auto pg = sc::Dialect::PostgreSQL;
+  const sc::NameResolutionContext names{"fixture", "public", pg};
+  sc::MemoryCatalog catalog;
+  for (int i = 1; i <= 10; ++i) {
+    sc::TableDefinition table;
+    table.database = names.database;
+    table.schema = names.schema;
+    table.name = "arm_" + std::to_string(i);
+    table.noDescendantsKnown = table.rowSecurityDisabledKnown = true;
+    for (const auto &[name, declaration] : std::vector<std::pair<const char *, const char *>>{
+        {"label", "text"}, {"amount", i == 10 ? "numeric(12,4)" : "numeric(12,3)"}, {"enabled", "boolean"},
+        {"recorded", "timestamp(2) with time zone"}, {"day", "date"},
+        {"unused", "varchar(17)"}, {"different", i == 9 ? "bigint" : "integer"}}) {
+      auto type = sc::catalogTypeFromText(pg, declaration);
+      check(type.has_value(), "fixture PostgreSQL type is invalid");
+      type->nullability = i == 1 ? sc::Nullability::NotNull : sc::Nullability::Nullable;
+      table.columns.push_back({name, sc::valueCategory(*type), std::make_shared<const sc::SqlType>(*type)});
+    }
+    catalog.tables.push_back(std::move(table));
+  }
+  opt::PlannerOptions options;
+  options.heuristic.rules = {opt::HepRule::ProjectSetOpTranspose};
+  const auto optimize = [&](const std::string &sql) {
+    const auto parsed = sc::compile(pg, sql, {}, &catalog, names);
+    check(parsed->ok(), parsed->diagnostics.empty() ? "invalid projection input" : parsed->diagnostics.front().message);
+    auto plan = opt::optimize(parsed->model, nullptr, options);
+    check(plan.ok() && plan.heuristicComplete, plan.diagnostics.empty() ? "projection optimization incomplete" :
+                                                                    plan.diagnostics.front().message);
+    return plan;
+  };
+  const auto arm = [](int i) {
+    return "SELECT label,amount,enabled,recorded,day,unused,different FROM arm_" + std::to_string(i);
+  };
+  const auto wrap = [](const std::string &body, const std::string &order = " ORDER BY 2 NULLS FIRST,1") {
+    return "SELECT label AS caption,amount,enabled,recorded,day,label AS repeated FROM (" + body + ") u" + order;
+  };
+  const auto fired = [](const auto &plan) {
+    return std::find_if(plan.rules.begin(), plan.rules.end(),
+        [](const auto &rule) { return rule.rule == "HepProjectSetOpTranspose"; });
+  };
+  auto body = arm(1);
+  for (int i = 2; i <= 8; ++i) {
+    body += " UNION ALL " + arm(i);
+    const auto plan = optimize(wrap(body));
+    const auto event = fired(plan);
+    check(event != plan.rules.end(), "matching scalar projection did not move into " + std::to_string(i) + " arms");
+    const auto &rename = plan.logical.nodes.at(event->after);
+    const auto &united = plan.logical.nodes.at(rename.inputs.front());
+    check(united.kind == opt::RelKind::SetOperation && united.inputs.size() == static_cast<std::size_t>(i) &&
+          united.outputs.size() == 6 && rename.outputs.front().name == "caption" &&
+          rename.outputs.back().name == "repeated", "rewritten projection lost order, aliases or arm count");
+    const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+    check(emitted.ok(), emitted.diagnostics.empty() ? "projection SQL missing" : emitted.diagnostics.front().message);
+    check(emitted.sql.find("\"unused\"") == std::string::npos &&
+          emitted.sql.find("\"different\"") == std::string::npos &&
+          sc::compile(pg, emitted.sql, {}, &catalog, names)->ok(), "narrowed UNION ALL SQL did not reparse");
+  }
+  const auto nested = optimize(wrap("(" + arm(1) + " UNION ALL " + arm(2) + ") UNION ALL (" +
+                                   arm(3) + " UNION ALL " + arm(4) + ")"));
+  check(fired(nested) != nested.rules.end() && opt::generatePlanSql(nested.logical, nested.heuristicRoot).ok(),
+        "nested direct UNION ALL was not narrowed");
+  const auto widening = optimize("SELECT different AS a,label,different AS b FROM (" + arm(1) +
+      " UNION ALL " + arm(9) + ") u ORDER BY 1,2,3");
+  const auto widened = fired(widening);
+  check(widened != widening.rules.end(), "lossless signed integer projection was not pushed");
+  const auto &rename = widening.logical.nodes.at(widened->after);
+  const auto &united = widening.logical.nodes.at(rename.inputs.front());
+  const auto &cast = widening.logical.nodes.at(united.inputs.front());
+  check(cast.kind == opt::RelKind::Coerce && cast.integerWidenings.size() == 2 &&
+        cast.integerWidenings.front().ordinal == 0 && cast.integerWidenings.back().ordinal == 2,
+        "projection did not remap repeated integer casts to the narrowed output positions");
+  const auto generated = opt::generatePlanSql(widening.logical, widening.heuristicRoot);
+  check(generated.ok() && sc::compile(pg, generated.sql, {}, &catalog, names)->ok(),
+        "narrowed integer widening did not produce valid SQL");
+  for (const auto &sql : {wrap(body + " UNION ALL " + arm(1)),  // Arm budget.
+       wrap(arm(1) + " UNION ALL " + arm(10)),               // Incompatible scalar precision.
+       wrap(arm(1) + " UNION " + arm(2)),
+       wrap(arm(1) + " UNION ALL (" + arm(2) + " LIMIT 1)"),
+       wrap(arm(1) + " UNION ALL " + arm(2), " ORDER BY unused"),
+       wrap(arm(1) + " UNION ALL SELECT label,amount,enabled,recorded,day,unused,1/different FROM arm_2")}) {
+    const auto plan = optimize(sql);
+    check(fired(plan) == plan.rules.end(), "projection crossed a UNION ALL barrier: " + sql);
+  }
 }
 void branchUnionExtrema() {
   constexpr auto pg = sc::Dialect::PostgreSQL;
@@ -448,9 +683,94 @@ void branchUnionExtrema() {
           "UNION preaggregation crossed a type, DISTINCT, effect or row limit boundary");
   }
 }
+void operatorNamespaceRules() {
+  constexpr auto pg = sc::Dialect::PostgreSQL;
+  sc::MemoryCatalog catalog;
+  sc::TableDefinition table;
+  table.name = "observed_values";
+  table.schema = "public";
+  table.columns = {{"n", sc::ValueType::Integer}};
+  table.columns.front().sqlType = std::make_shared<const sc::SqlType>(
+      sc::resolveDeclaredType({{"integer"}}, pg).type);
+  table.noDescendantsKnown = table.rowSecurityDisabledKnown = true;
+  catalog.tables.push_back(table);
+  sc::NameResolutionContext names{"", "public", pg};
+  const auto plan = [&](const std::string &sql, const std::vector<sc::PgSearchPathEntry> &path,
+                        opt::PlannerOptions options = {}) {
+    names.postgresSearchPath = std::make_shared<const std::vector<sc::PgSearchPathEntry>>(path);
+    const auto parsed = sc::compile(pg, sql, {}, &catalog, names);
+    check(parsed->ok(), parsed->diagnostics.empty() ? "operator fixture did not bind" : parsed->diagnostics.front().message);
+    auto result = opt::optimize(parsed->model, nullptr, options);
+    check(result.ok(), "operator fixture did not get a plan");
+    return result;
+  };
+  const auto rule = [](const opt::OptimizationResult &result, const std::string &name) {
+    return std::any_of(result.rules.begin(), result.rules.end(), [&](const auto &entry) { return entry.rule == name; });
+  };
+  const std::vector<sc::PgSearchPathEntry> builtins{{"pg_catalog"}, {"app_operators"}};
+  const std::vector<sc::PgSearchPathEntry> overloads{{"app_operators"}, {"pg_catalog"}};
+  const auto decimal = "SELECT n FROM public.observed_values WHERE CAST(n AS NUMERIC(12,0)) = 5.0";
+  check(rule(plan(decimal, builtins), "ReduceDecimals"), "built-in decimal comparison was not available for reduction");
+  check(!rule(plan(decimal, overloads), "ReduceDecimals"), "decimal reduction changed an overloadable PostgreSQL comparison");
+  for (const auto *predicate : {"1 = 1", "5.0 = 5.0", "2 BETWEEN 1 AND 3", "2 IN (1,2,3)"}) {
+    const auto sql = std::string("SELECT n FROM public.observed_values WHERE ") + predicate;
+    check(rule(plan(sql, builtins), "FilterRemoveTrue"), "built-in constant predicate did not fold");
+    const auto unresolved = plan(sql, overloads);
+    check(!rule(unresolved, "FilterRemoveTrue") && !rule(unresolved, "FilterToEmpty"),
+          "constant folding assumed the built-in PostgreSQL comparison");
+  }
+  check(rule(plan("SELECT 1 WHERE NULL IS NULL", overloads), "FilterRemoveTrue"),
+        "non-overloadable NULL syntax was disabled by PostgreSQL search_path");
+
+  const std::string contradiction = "SELECT n AS kept FROM public.observed_values WHERE n IS NULL AND n IS NOT NULL";
+  opt::PlannerOptions nullTestsOnly;
+  nullTestsOnly.heuristic.rules = {opt::HepRule::FilterNullability};
+  const auto pruned = plan(contradiction, overloads, nullTestsOnly);
+  const auto &output = pruned.logical.nodes.at(pruned.heuristicRoot);
+  check(rule(pruned, "HepFilterNullability") && output.outputs.front().name == "kept",
+        "mutually exclusive scalar NULL tests did not preserve output identity");
+  const auto risky = plan(contradiction + " AND CAST('bad' AS INTEGER) = 10", overloads, nullTestsOnly);
+  check(!rule(risky, "HepFilterNullability"), "contradiction skipped a potentially failing conjunct");
+  catalog.tables.front().rowSecurityDisabledKnown = false;
+  check(!rule(plan(contradiction, overloads, nullTestsOnly), "HepFilterNullability"),
+        "contradiction pruning skipped an unverified PostgreSQL row policy");
+
+  catalog.tables.front().postgresForeignServer = "warehouse";
+  const auto remote = sc::compile(pg, "SELECT n FROM public.observed_values WHERE n = 4;", {}, &catalog, names);
+  check(remote->ok(), "foreign table must remain a valid SQL row source");
+  const auto rejected = opt::optimize(remote->model);
+  check(!rejected.ok() && rejected.diagnostics.front().message.find("foreign table scans") != std::string::npos,
+        "local optimizer assumed a known table shape established remote storage semantics");
+
+  const auto inherited = sc::compile(pg, "CREATE TABLE public.primary_rows (n INTEGER); "
+      "CREATE FOREIGN TABLE public.remote_rows () INHERITS (public.primary_rows) SERVER warehouse; "
+      "SELECT n FROM public.primary_rows;", {}, nullptr, names);
+  check(inherited->ok(), "foreign inheritance fixture did not compile");
+  const auto &parent = inherited->model.queries.back().tables.front();
+  check(parent.definition && !parent.definition->noDescendantsKnown,
+        "foreign child left its parent eligible for local-table-only rewrites");
+}
 int main() {
   try {
+    {
+      sc::LanguageOptions duckdb;
+      duckdb.extension = sc::SqlExtension::DuckDb;
+      const auto parsed = sc::compile(sc::Dialect::PostgreSQL,
+          "SELECT 1 AS result WHERE 5 / 2 = 2", duckdb);
+      check(parsed->ok(), "DuckDB constant predicate did not parse");
+      const auto plan = opt::optimize(parsed->model);
+      check(plan.ok() && plan.best.root, "DuckDB no longer has a local cost plan");
+      const auto sql = opt::generatePlanSql(plan);
+      check(!sql.ok() && sql.sql.empty(), "DuckDB plan reached the PostgreSQL generator");
+      const auto reverse = sc::compile(sc::Dialect::PostgreSQL,
+          "SELECT 1 AS result WHERE 5 / 2 = 2.5", duckdb);
+      const auto reversePlan = opt::optimize(reverse->model);
+      check(reverse->ok() && reversePlan.ok() &&
+            reversePlan.best.nodes.at(reversePlan.best.root).rows > 0,
+            "cost estimator treated DuckDB division as PostgreSQL integer division");
+    }
     materializedViewMatching();
+    operatorNamespaceRules();
     {
       constexpr auto pg = sc::Dialect::PostgreSQL;
       sc::MemoryCatalog catalog;
@@ -713,14 +1033,84 @@ int main() {
     }
     auto tautology=opt::optimize(parse("SELECT id FROM a WHERE 1=1;"),&stats);
     check(tautology.ok() && opt::dumpOptimization(tautology).find("FilterRemoveTrue")!=std::string::npos,"tautology was not removed");
-    for (const auto *predicate : {"1 = 1 AND 1 = 1", "id > 4 AND 1 = 1 AND 1 = 1"}) {
-      const auto sql = std::string("SELECT id FROM a WHERE ") + predicate + ";";
-      const auto parsed = sc::compile(sc::Dialect::MySQL, sql);
-      check(parsed->ok(), "MySQL duplicate true conditions did not compile");
-      const auto result = opt::optimize(parsed->model, &stats);
-      check(result.ok() && std::any_of(result.advice.begin(), result.advice.end(),
-          [](const auto &a) { return a.kind == opt::AdviceKind::ConstantPredicate; }),
-          "Advice missing for MySQL duplicate true conditions: " + sql);
+    {
+      sc::LanguageOptions language;
+      language.extension = sc::SqlExtension::OpenGauss;
+      const auto checkFold = [&](const char *predicate, const char *wanted, const char *forbidden) {
+        const auto parsed = sc::compile(sc::Dialect::PostgreSQL,
+            std::string("SELECT id FROM a WHERE ") + predicate, language);
+        check(parsed->ok(), "openGauss empty-string predicate did not compile");
+        const auto result = opt::optimize(parsed->model, &stats);
+        const auto hasRule = [&](std::string_view name) {
+          return std::any_of(result.rules.begin(), result.rules.end(),
+                             [&](const auto &rule) { return rule.rule == name; });
+        };
+        check(result.ok() && (!wanted || hasRule(wanted)) && !hasRule(forbidden),
+              "openGauss filter rewrite did not follow the selected empty-string mode");
+      };
+      for (const bool isNull : {true, false}) {
+        const auto *predicate = isNull ? "'' IS NULL" : "'' IS NOT NULL";
+        const auto *keep = "FilterRemoveTrue";
+        const auto *empty = "FilterToEmpty";
+        language.openGaussMode.reset();
+        checkFold(predicate, nullptr, empty);
+        checkFold(predicate, nullptr, keep);
+        language.openGaussMode = sc::OpenGaussMode::Oracle;
+        checkFold(predicate, isNull ? keep : empty, isNull ? empty : keep);
+        for (const auto mode : {sc::OpenGaussMode::MySql, sc::OpenGaussMode::Teradata,
+                                sc::OpenGaussMode::PostgreSql}) {
+          language.openGaussMode = mode;
+          checkFold(predicate, isNull ? empty : keep, isNull ? keep : empty);
+        }
+      }
+    }
+    const auto mySqlFile = sc::compile(sc::Dialect::MySQL,
+        "SELECT id FROM a WHERE 1 = 1 INTO OUTFILE 'test.csv';");
+    check(mySqlFile->ok() && !opt::optimize(mySqlFile->model, &stats).ok(),
+          "the local optimizer treated a MySQL file write as a plain SELECT");
+    {
+      constexpr auto tsql = sc::Dialect::SQLServer;
+      sc::ScriptContext session(tsql, nullptr);
+      const auto filtered = [&] {
+        const auto statement = sc::compile(tsql, "SELECT id FROM a WHERE NULL = NULL;",
+                                           {}, &session);
+        check(statement->ok(), "SQL Server NULL equality did not compile");
+        const auto analysis = opt::optimize(statement->model, &stats);
+        check(analysis.ok(), "SQL Server NULL equality did not produce a cost estimate");
+        return opt::dumpOptimization(analysis).find("FilterToEmpty") != std::string::npos;
+      };
+      check(!filtered(), "SQL Server NULL equality was folded before its mode was established");
+      const auto set = [&](const std::string &sql) {
+        const auto statement = sc::compile(tsql, sql);
+        check(statement->ok() && !session.observe(statement->model, statement->model.roots.front()),
+              "SQL Server session setting was not tracked");
+      };
+      set("SET NOCOUNT, ANSI_NULLS ON;");
+      check(filtered(), "explicit ANSI_NULLS ON did not permit standard constant folding");
+      session.sqlServerBatchBoundary();
+      check(filtered(), "GO dropped the SQL Server null equality setting");
+      set("SET ANSI_DEFAULTS OFF;");
+      check(!filtered(), "SQL Server NULL equality was changed under ANSI_DEFAULTS OFF");
+      sc::LanguageOptions server2022;
+      server2022.sqlServerMajor = 16;
+      const auto legacy = sc::compile(tsql, "SELECT id FROM a WHERE NULL = NULL AND 1 <> NULL;",
+                                    server2022, &session);
+      check(legacy->ok(), "SQL Server 2022 ANSI_NULLS OFF predicate did not parse");
+      const auto reduced = opt::optimize(legacy->model, &stats);
+      check(reduced.ok() && opt::dumpOptimization(reduced).find("FilterRemoveTrue") != std::string::npos,
+            "SQL Server 2022 ANSI_NULLS OFF should retain all rows for the tested comparisons");
+    }
+    for (const auto dialect : {sc::Dialect::MySQL, sc::Dialect::PostgreSQL, sc::Dialect::Oracle,
+                               sc::Dialect::SQLServer, sc::Dialect::SQLite}) {
+      for (const auto *predicate : {"1 = 1 AND 1 = 1", "id > 4 AND 1 = 1 AND 1 = 1"}) {
+        const auto sql = std::string("SELECT id FROM a WHERE ") + predicate + ";";
+        const auto parsed = sc::compile(dialect, sql);
+        check(parsed->ok(), std::string(sc::dialectName(dialect)) + " duplicate true conditions did not compile");
+        const auto result = opt::optimize(parsed->model, &stats);
+        check(result.ok() && std::any_of(result.advice.begin(), result.advice.end(),
+            [](const auto &a) { return a.kind == opt::AdviceKind::ConstantPredicate; }),
+            std::string(sc::dialectName(dialect)) + " advice missing for duplicate true conditions: " + sql);
+      }
     }
     {
       auto exact = opt::optimize(parse("SELECT 1 WHERE 2 NOT IN(3,NULL);"));
@@ -1005,9 +1395,15 @@ int main() {
       check(!opt::optimize(malformed).ok(),"grouping budget ignored");
     }
     transitiveJoinPredicates();
+    typedUnionProjection();
     branchUnionExtrema();
     auto unsupported = opt::optimize(parse("CREATE TABLE t(id INTEGER);"));
     check(!unsupported.ok(), "DDL incorrectly given query cost");
+    const auto assigning = sc::compile(sc::Dialect::SQLServer, "SELECT @state = 7;");
+    check(assigning->ok() && !opt::optimize(assigning->model).ok(), "variable assignment planned as a read query");
+    const auto sequence = sc::compile(sc::Dialect::MariaDB, "SELECT NEXT VALUE FOR invoice_seq;");
+    check(sequence->ok() && !opt::optimize(sequence->model).ok(),
+          "MariaDB sequence advancement was accepted for local replanning");
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "
                  "indexes, barriers, resource limits\n";
     return 0;

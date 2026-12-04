@@ -1,0 +1,14 @@
+case native-time-zone-operator valid version=5.0.3 <<SQL
+SELECT DATE '2026-12-04' AT TIME ZONE 'UTC',
+       CAST('2026-12-04 08:00:00' AS text) AT TIME ZONE 'UTC',
+       TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE 3,
+       CURRENT_TIMESTAMP AT TIME ZONE INTERVAL '1 hour';
+SQL
+
+case local-zone-operator-unavailable unsupported version=5.0.3 <<SQL
+SELECT CURRENT_TIMESTAMP AT LOCAL;
+SQL
+
+case boolean-is-not-a-time-zone semantic-error InvalidQueryShape version=5.0.3 <<SQL
+SELECT CURRENT_TIMESTAMP AT TIME ZONE TRUE;
+SQL

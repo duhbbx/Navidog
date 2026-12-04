@@ -2,6 +2,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 #include <limits>
+#include <stdexcept>
 #include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
@@ -17,15 +18,93 @@ constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  TI=mask(Dialect::TiDB), OB=mask(Dialect::OceanBase),
  H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
-struct Entry { OperatorInfo info;unsigned dialects;bool pgQualified; };
-const std::unordered_map<std::string,Entry> &registry() {
-  static const auto entries=[] {
-    std::unordered_map<std::string,Entry> out;
-    auto add=[&](const char* name,RoutineKind kind,unsigned dialects,
-                 std::size_t lo,std::size_t hi,ValueType type=ValueType::Unknown,
-                 bool first=false,bool common=false,bool qualified=true,
-                 FunctionVolatility volatility=FunctionVolatility::Immutable) {
-      out.emplace(name,Entry{{name,kind,volatility,lo,hi,type,first,common,false,true},dialects,qualified});
+std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
+  SqlType type;
+  type.family = family;
+  if (!opaque.empty()) type.opaqueName.push_back(std::move(opaque));
+  return std::make_shared<const SqlType>(std::move(type));
+}
+const std::shared_ptr<const SqlType> &nativeBigint() {
+  static const auto type = [] {
+    SqlType integer;
+    integer.family = TypeFamily::Integer;
+    integer.bits = 64;
+    integer.unsignedInteger = false;
+    return std::make_shared<const SqlType>(std::move(integer));
+  }();
+  return type;
+}
+const TableDefinition *yugabyteServersResult(const LanguageOptions &options) {
+  static const auto legacy = [] {
+    const auto text = nativeType(TypeFamily::String);
+    const auto &integer = nativeBigint();
+    TableDefinition result;
+    result.columns = {{"host", ValueType::String, text}, {"port", ValueType::Integer, integer},
+                      {"num_connections", ValueType::Integer, integer}, {"node_type", ValueType::String, text},
+                      {"cloud", ValueType::String, text}, {"region", ValueType::String, text},
+                      {"zone", ValueType::String, text}, {"public_ip", ValueType::String, text},
+                      {"uuid", ValueType::String, text}};
+    return result;
+  }();
+  static const auto current = [] {
+    auto result = legacy;
+    result.columns.push_back({"universe_uuid", ValueType::String, legacy.columns.front().sqlType});
+    return result;
+  }();
+  static const auto partial = [] {
+    auto result = legacy;
+    result.complete = result.arityKnown = false;
+    return result;
+  }();
+  const auto &release = options.nativeProductVersion;
+  if (!release || !release->minor) return &partial;
+  if (release->major == 2) {
+    if (*release->minor < 20 || (*release->minor == 25 && !release->patch)) return &partial;
+    return release->couldMeet(2, 25, 2) ? &current : &legacy;
+  }
+  return release->couldMeet(2025, 1) ? &current : &legacy;
+}
+const TableDefinition *yugabyteTablePropertiesResult(const LanguageOptions &) {
+  static const auto shape = [] {
+    const auto oid = nativeType(TypeFamily::Unknown, "oid");
+    const auto boolean = nativeType(TypeFamily::Boolean);
+    const auto &integer = nativeBigint();
+    TableDefinition result;
+    result.columns = {{"num_tablets", ValueType::Integer, integer},
+                      {"num_hash_key_columns", ValueType::Integer, integer},
+                      {"is_colocated", ValueType::Boolean, boolean},
+                      {"tablegroup_oid", ValueType::Unknown, oid},
+                      {"colocation_id", ValueType::Unknown, oid}};
+    return result;
+  }();
+  return &shape;
+}
+struct Entry { OperatorInfo info; unsigned dialects; bool nativeQualified; };
+using Entries = std::vector<Entry>;
+const std::unordered_map<std::string, Entries> &registry() {
+  static const auto entries = [] {
+    std::unordered_map<std::string, Entries> out;
+    const auto insert = [&](OperatorInfo info, unsigned dialects, bool qualified) {
+      auto &variants = out[info.name];
+      for (const auto &variant : variants)
+        if ((variant.dialects & dialects) && variant.info.nativeProfile == info.nativeProfile)
+          throw std::logic_error("overlapping SQL builtin profiles for " + info.name);
+      variants.push_back({std::move(info), dialects, qualified});
+    };
+    const auto add = [&](const char *name, RoutineKind kind, unsigned dialects,
+                         std::size_t lo, std::size_t hi, ValueType type = ValueType::Unknown,
+                         bool first = false, bool common = false, bool qualified = true,
+                         FunctionVolatility volatility = FunctionVolatility::Immutable) {
+      OperatorInfo info;
+      info.name = name;
+      info.kind = kind;
+      info.volatility = volatility;
+      info.minArguments = lo;
+      info.maxArguments = hi;
+      info.fixedResult = type;
+      info.resultFromFirst = first;
+      info.commonResult = common;
+      insert(std::move(info), dialects, qualified);
     };
     const auto agg=RoutineKind::Aggregate, scalar=RoutineKind::Scalar, win=RoutineKind::Window;
     add("GROUPING",scalar,PG|ORA|SS|MY,1,64,ValueType::Integer,false,false,false);
@@ -59,12 +138,18 @@ const std::unordered_map<std::string,Entry> &registry() {
     for (auto name:{"PERCENTILE_DISC","PERCENTILE_CONT"})
       add(name,agg,PG|SS,2,2);
     for (auto name:{"MODE","PERCENTILE_DISC","PERCENTILE_CONT"})
-      out.at(name).info.requiresWithinGroup=true;
+      out.at(name).front().info.requiresWithinGroup=true;
     for (auto name : {"APPROX_PERCENTILE_CONT", "APPROX_PERCENTILE_DISC"}) {
       add(name, agg, SS, 2, 2, ValueType::Unknown, false, false, false, FunctionVolatility::Volatile);
-      out.at(name).info.requiresWithinGroup = true;
+      out.at(name).front().info.requiresWithinGroup = true;
     }
     add("UNNEST",RoutineKind::TableFunction,PG,1,1,ValueType::Unknown);
+    add("PG_LISTENING_CHANNELS", RoutineKind::TableFunction, PG, 0, 0, ValueType::String,
+        false, false, true, FunctionVolatility::Stable);
+    add("PG_NOTIFY", scalar, PG, 2, 2, ValueType::Unknown,
+        false, false, true, FunctionVolatility::Volatile);
+    add("PG_NOTIFICATION_QUEUE_USAGE", scalar, PG, 0, 0, ValueType::Unknown,
+        false, false, true, FunctionVolatility::Volatile);
     for (const auto *name : {"SUPPRESS_REDUNDANT_UPDATES_TRIGGER", "TSVECTOR_UPDATE_TRIGGER",
                              "TSVECTOR_UPDATE_TRIGGER_COLUMN"})
       add(name, RoutineKind::TriggerFunction, PG, 0, 0, ValueType::Unknown, false, false, true,
@@ -145,7 +230,7 @@ const std::unordered_map<std::string,Entry> &registry() {
     for (auto name:{"CURRENT_CATALOG","CURRENT_ROLE","CURRENT_SCHEMA","USER"})
       add(name,scalar,PG,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     for (auto name:{"USER","SESSION_USER","SYSTEM_USER"})
-      if (auto found=out.find(name);found!=out.end()) found->second.dialects|=SS;
+      if (auto found=out.find(name);found!=out.end()) found->second.front().dialects|=SS;
       else add(name,scalar,SS,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     for(auto name:{"CURRENT_TIME","CURRENT_TIMESTAMP","LOCALTIME","LOCALTIMESTAMP"})
       add(name,scalar,std::string_view(name)=="CURRENT_TIMESTAMP"?ALL:ALL&~SS,0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Stable);
@@ -153,8 +238,10 @@ const std::unordered_map<std::string,Entry> &registry() {
     for (auto name : {"SESSIONTIMEZONE", "DBTIMEZONE"})
       add(name,scalar,ORA,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     add("INTERVAL",scalar,MY,2,many,ValueType::Integer);
-    for(auto name:{"GETDATE","SYSDATETIME"})add(name,scalar,SS,0,0,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
+    for(auto name:{"GETDATE","GETUTCDATE","SYSDATETIME","SYSUTCDATETIME","SYSDATETIMEOFFSET"})
+      add(name,scalar,SS,0,0,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
     add("RANDOM",scalar,PG|SQ,0,0,ValueType::Unknown,false,false,true,FunctionVolatility::Volatile);
+    add("RANDOM_NORMAL",scalar,PG,0,2,ValueType::Unknown,false,false,true,FunctionVolatility::Volatile);
     add("RANDOMBLOB",scalar,SQ,1,1,ValueType::Binary,false,false,true,FunctionVolatility::Volatile);
     add("RAND",scalar,MY|SS,0,1,ValueType::Decimal,false,false,true,FunctionVolatility::Volatile);
     add("UUID",scalar,MY,0,0,ValueType::String,false,false,true,FunctionVolatility::Volatile);
@@ -163,9 +250,104 @@ const std::unordered_map<std::string,Entry> &registry() {
     for(auto name:{"VAR","VARP","STDEV","STDEVP"})add(name,agg,SS,1,1,ValueType::Decimal);
     for(auto name:{"REGEXP_LIKE","JSON_EXISTS","LNNVL","XMLEXISTS"})add(name,scalar,ORA,1,4,ValueType::Boolean);
     for(auto name:{"CONTAINS","FREETEXT"})add(name,scalar,SS,2,3,ValueType::Boolean);
+    const auto addProfile = [&](DialectProfile profile, const char *name, RoutineKind kind,
+                                std::size_t minimum, std::size_t maximum, FunctionVolatility volatility,
+                                const std::shared_ptr<const SqlType> &result, bool strict,
+                                std::vector<SqlType> parameters = {},
+                                std::vector<RoutineFormalParameter> formals = {},
+                                const TableDefinition *(*tableResult)(const LanguageOptions &) = nullptr) {
+      OperatorInfo info;
+      info.name = name;
+      info.kind = kind;
+      info.minArguments = minimum;
+      info.maxArguments = maximum;
+      info.volatility = volatility;
+      info.strict = strict;
+      info.nativeProfile = profile.extension;
+      info.nativeResult = result;
+      info.nativeTableResult = tableResult;
+      if (!parameters.empty())
+        info.nativeParameters = std::make_shared<const std::vector<SqlType>>(std::move(parameters));
+      if (!formals.empty())
+        info.nativeFormals = std::make_shared<const std::vector<RoutineFormalParameter>>(std::move(formals));
+      info.fixedResult = valueCategory(*result);
+      insert(std::move(info), mask(profile.dialect), true);
+    };
+    SqlType stamp;
+    stamp.family = TypeFamily::Timestamp;
+    stamp.timeZone = TimeZoneKind::With;
+    const auto timestamp = std::make_shared<const SqlType>(std::move(stamp));
+    SqlType decimalType;
+    decimalType.family = TypeFamily::Decimal;
+    const auto decimal = std::make_shared<const SqlType>(std::move(decimalType));
+    const auto &integer = nativeBigint();
+    SqlType jsonType;
+    jsonType.opaqueName = {"jsonb"};
+    const auto json = std::make_shared<const SqlType>(std::move(jsonType));
+    SqlType interval, boolean;
+    interval.family = TypeFamily::Interval;
+    boolean.family = TypeFamily::Boolean;
+    constexpr auto volatileCall = FunctionVolatility::Volatile;
+    constexpr DialectProfile cockroach{Dialect::PostgreSQL, SqlExtension::CockroachDb};
+    constexpr DialectProfile openGauss{Dialect::PostgreSQL, SqlExtension::OpenGauss};
+    addProfile(cockroach, "FOLLOWER_READ_TIMESTAMP", scalar, 0, 0, volatileCall, timestamp, true);
+    addProfile(cockroach, "WITH_MAX_STALENESS", scalar, 1, 2, volatileCall, timestamp, true, {interval, boolean});
+    addProfile(cockroach, "WITH_MIN_TIMESTAMP", scalar, 1, 2, volatileCall, timestamp, true, {*timestamp, boolean});
+    addProfile(cockroach, "CLUSTER_LOGICAL_TIMESTAMP", scalar, 0, 0, volatileCall, decimal, true);
+    addProfile(cockroach, "HLC_TO_TIMESTAMP", scalar, 1, 1, FunctionVolatility::Immutable, timestamp, true, {*decimal});
+    addProfile(cockroach, "UNIQUE_ROWID", scalar, 0, 0, volatileCall, integer, true);
+    addProfile(cockroach, "UNORDERED_UNIQUE_ROWID", scalar, 0, 0, volatileCall, integer, true);
+    addProfile(cockroach, "JSON_OBJECT_AGG", agg, 2, 2, FunctionVolatility::Stable, json, false);
+    addProfile(cockroach, "JSONB_OBJECT_AGG", agg, 2, 2, FunctionVolatility::Stable, json, false);
+
+    SqlType integer32 = *integer;
+    integer32.bits = 32;
+    const auto int32 = std::make_shared<const SqlType>(std::move(integer32));
+    SqlType textType;
+    textType.family = TypeFamily::String;
+    const auto text = std::make_shared<const SqlType>(std::move(textType));
+    addProfile(openGauss, "PG_GET_TABLEDEF", scalar, 1, 1, FunctionVolatility::Stable, text, true);
+    addProfile(openGauss, "WORKING_VERSION_NUM", scalar, 0, 0, volatileCall, int32, true);
+    addProfile(openGauss, "INSTR", scalar, 2, 4, FunctionVolatility::Immutable, int32, true,
+               {*text, *text, *int32, *int32});
+
+    constexpr DialectProfile yugabyte{Dialect::PostgreSQL, SqlExtension::YugabyteDb};
+    constexpr auto stable = FunctionVolatility::Stable;
+    const auto uuid = nativeType(TypeFamily::Unknown, "uuid");
+    const auto oid = nativeType(TypeFamily::Unknown, "oid");
+    const auto record = nativeType(TypeFamily::Unknown, "record");
+    const auto varchar = nativeType(TypeFamily::VarCharacter);
+    const auto boolType = std::make_shared<const SqlType>(boolean);
+    addProfile(yugabyte, "YB_SERVERS", RoutineKind::TableFunction, 0, 0, volatileCall, record, true,
+               {}, {}, yugabyteServersResult);
+    addProfile(yugabyte, "YB_TABLE_PROPERTIES", scalar, 1, 1, stable, record, true, {*oid},
+               {{"table_oid", false, false, true, "oid"}}, yugabyteTablePropertiesResult);
+    addProfile(yugabyte, "YB_HASH_CODE", scalar, 1, many, FunctionVolatility::Immutable, int32, false);
+    addProfile(yugabyte, "YB_IS_LOCAL_TABLE", scalar, 1, 1, stable, boolType, true, {*oid});
+    addProfile(yugabyte, "YB_IS_DATABASE_COLOCATED", scalar, 0, 1, stable, boolType, true,
+               {boolean}, {{"check_legacy", true, false, true, "boolean"}});
+    addProfile(yugabyte, "YB_CATALOG_VERSION", scalar, 0, 0, volatileCall, integer, true);
+    addProfile(yugabyte, "YB_GET_CURRENT_TRANSACTION", scalar, 0, 0, volatileCall, uuid, true);
+    for (auto name : {"YB_SERVER_CLOUD", "YB_SERVER_REGION", "YB_SERVER_ZONE"})
+      addProfile(yugabyte, name, scalar, 0, 0, stable, varchar, true);
     return out;
   }();
   return entries;
+}
+
+const Entry *operatorVariant(DialectProfile profile, const Entries &variants) {
+  const Entry *family = nullptr;
+  for (const auto &entry : variants) {
+    if (!(entry.dialects & mask(profile.dialect))) continue;
+    if (entry.info.nativeProfile == profile.extension) return &entry;
+    if (entry.info.nativeProfile == SqlExtension::None) family = &entry;
+  }
+  return family;
+}
+const Entry *operatorVariant(DialectProfile profile, const std::string &name) {
+  const auto &entries = registry();
+  const auto found = entries.find(name);
+  return found == entries.end() ? nullptr : operatorVariant(profile, found->second);
 }
 
 TypeResolution db2AggregateType(std::string_view name, const SqlType &input,
@@ -262,6 +444,42 @@ TypeResolution db2AggregateType(std::string_view name, const SqlType &input,
   return result;
 }
 } // namespace
+bool postgresRegexMatchOperator(std::string_view op) {
+  return op == "~" || op == "~*" || op == "!~" || op == "!~*";
+}
+bool postgresSimilarMatchOperator(std::string_view op) {
+  return op == "SIMILAR TO" || op == "NOT SIMILAR TO";
+}
+bool postgresCatalogOperatorsFirst(const NameResolutionContext &names) {
+  if (names.postgresSearchPathUnknown) return false;
+  if (!names.postgresSearchPath) return true;
+  const auto &path = *names.postgresSearchPath;
+  const auto catalog = std::find_if(path.begin(), path.end(), [](const auto &entry) {
+    return entry.name == "pg_catalog";
+  });
+  // Unlisted pg_catalog is implicitly searched before the configured schemas.
+  return catalog == path.end() || catalog == path.begin();
+}
+const TableDefinition *postgresCompositeDefinition(const ModelProgram &program,
+    const ModelExpression &expression, const LanguageOptions &options, const ModelStatement *current) {
+  if (expression.postgresCompositeResult)
+    return expression.postgresCompositeArray ? nullptr : expression.postgresCompositeResult.get();
+  if (expression.rowBinding) {
+    const auto &binding = *expression.rowBinding;
+    const auto &owner = current && current->id == binding.scope
+        ? *current : program.queries.at(binding.scope - 1);
+    return binding.table < owner.tables.size() ? owner.tables[binding.table].definition.get() : nullptr;
+  }
+  if (expression.kind == ExprKind::Call && expression.routineResolved && expression.routineSchema == "pg_catalog") {
+    const auto builtin = builtinOperator(program.sourceProfile(), expression.name,
+                                         expression.nameQuoted, expression.argumentCount());
+    if (builtin && builtin->nativeTableResult) return builtin->nativeTableResult(options);
+  }
+  return nullptr;
+}
+bool postgresOverlapOrRangeOperator(std::string_view op) {
+  return op == "&&" || op == "&<" || op == "&>" || op == "-|-";
+}
 TypeResolution resolveAggregateType(Dialect dialect, std::string_view function, const SqlType &input,
                                     const Db2AggregateOptions &db2) {
   const auto name = asciiUpper(function);
@@ -318,8 +536,13 @@ TypeResolution resolveAggregateType(Dialect dialect, std::string_view function, 
   }
   return out;
 }
-std::optional<OperatorInfo> builtinOperator(Dialect dialect,
+std::optional<OperatorInfo> builtinOperator(Dialect dialect, const std::vector<std::string> &name,
+    const std::vector<bool> &quoted, std::size_t arguments) {
+  return builtinOperator({dialect, SqlExtension::None}, name, quoted, arguments);
+}
+std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
     const std::vector<std::string>& name,const std::vector<bool>& quoted,std::size_t arguments) {
+  const auto dialect = profile.dialect;
   if(name.empty() || name.size()>2)return {};
   const auto last=name.size()-1;
   const auto uppercaseName = asciiUpper(name[last]);
@@ -332,9 +555,9 @@ std::optional<OperatorInfo> builtinOperator(Dialect dialect,
   const bool nativeSchema = qualified && ((dialect == Dialect::PostgreSQL && name[0] == "pg_catalog") ||
                                            (dialect == Dialect::Db2 && name[0] == "SYSIBM"));
   if (qualified && !nativeSchema) return {};
-  auto it=registry().find(uppercaseName);
-  if(it==registry().end() || !(it->second.dialects & mask(dialect)) || (qualified && !it->second.pgQualified))return {};
-  auto out=it->second.info;
+  const auto *entry = operatorVariant(profile, uppercaseName);
+  if (!entry || (qualified && !entry->nativeQualified)) return {};
+  auto out = entry->info;
   if (dialect == Dialect::SQLServer && sqlServerExactPercentile(out.name)) {
     out.kind = RoutineKind::Window;
     out.volatility = FunctionVolatility::Volatile;
@@ -348,6 +571,7 @@ std::optional<OperatorInfo> builtinOperator(Dialect dialect,
   if(dialect==Dialect::Oracle && out.name=="REPLACE")out.minArguments=2;
   if(out.name=="ROUND") {out.maxArguments=dialect==Dialect::SQLServer?3:2;if(dialect==Dialect::SQLServer)out.minArguments=2;}
   if(dialect==Dialect::PostgreSQL && out.name=="NOW")out.maxArguments=0;
+  if(dialect==Dialect::PostgreSQL && out.name=="RANDOM")out.maxArguments=2;
   if(dialect==Dialect::SQLServer && out.name=="AVG") {out.fixedResult=ValueType::Unknown;out.resultFromFirst=true;}
   if(dialect==Dialect::SQLite && (out.name=="MIN" || out.name=="MAX") && arguments>1) {
     out.kind=RoutineKind::Scalar;out.minArguments=2;out.maxArguments=many;
@@ -355,10 +579,15 @@ std::optional<OperatorInfo> builtinOperator(Dialect dialect,
   return out;
 }
 std::vector<OperatorInfo> builtinOperators(Dialect dialect) {
+  return builtinOperators({dialect, SqlExtension::None});
+}
+std::vector<OperatorInfo> builtinOperators(DialectProfile profile) {
+  const auto dialect = profile.dialect;
   std::vector<OperatorInfo> out;
   for (const auto &entry : registry()) {
-    if (!(entry.second.dialects & mask(dialect))) continue;
-    auto info = entry.second.info;
+    const auto *variant = operatorVariant(profile, entry.second);
+    if (!variant) continue;
+    auto info = variant->info;
     if (dialect == Dialect::SQLServer && sqlServerExactPercentile(info.name)) {
       info.kind = RoutineKind::Window;
       info.volatility = FunctionVolatility::Volatile;
@@ -377,9 +606,8 @@ bool builtinAcceptsDistinct(Dialect dialect,std::string_view spelling) {
   if (name=="STD" || name=="STDDEV" || name=="STDDEV_POP" || name=="STDDEV_SAMP" ||
       name=="VARIANCE" || name=="VAR_POP" || name=="VAR_SAMP") return dialect==Dialect::TiDB;
   if (dialect!=Dialect::OceanBase) {
-    const auto found=registry().find(name);
-    if (found!=registry().end() && (found->second.dialects & mask(dialect)) &&
-        found->second.info.kind!=RoutineKind::Aggregate) return false;
+    if (const auto *entry = operatorVariant({dialect, SqlExtension::None}, name);
+        entry && entry->info.kind != RoutineKind::Aggregate) return false;
   }
   return true;
 }
@@ -438,6 +666,7 @@ const char* routineKindName(RoutineKind kind) {
   case RoutineKind::Procedure:return "procedure";
   case RoutineKind::TableFunction:return "table-function";
   case RoutineKind::TriggerFunction:return "trigger-function";
+  case RoutineKind::EventTriggerFunction:return "event-trigger-function";
   default:return "unknown";
   }
 }

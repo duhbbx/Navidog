@@ -269,6 +269,7 @@ Parser::DmlGrammar SQLiteParser::dmlGrammar() const {
   g.defaultExpression = false;
   g.updateFrom = true;
   g.conflict = true;
+  g.insertTargetAlias = true;
   g.returning = true;
   return g;
 }

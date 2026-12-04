@@ -1,0 +1,34 @@
+case array-overlap valid <<SQL
+SELECT ARRAY[1, 2] && ARRAY[2, 3], ARRAY[[1, 2]] && ARRAY[2], ARRAY[1] @> ARRAY[1, 1];
+SQL
+
+case array-overlap-parameter valid <<SQL
+SELECT ARRAY[1, 2] && $1, $2 <@ ARRAY['a', 'b'];
+SQL
+
+case array-overlap-mismatched-elements semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY[1] && ARRAY[2::BIGINT];
+SQL
+
+case array-overlap-requires-arrays semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY[1] && 1;
+SQL
+
+case array-containment-mismatched-elements semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY[1] @> ARRAY[1::BIGINT];
+SQL
+
+case range-overlap-and-position valid <<SQL
+SELECT '[1,4)'::int4range && '{[2,3)}'::int4multirange,
+       '[1,4)'::int4range &< '[2,5)'::int4range,
+       '[1,4)'::int4range &> '[2,5)'::int4range,
+       '[1,4)'::int4range -|- '[4,5)'::int4range;
+SQL
+
+case range-overlap-mismatched-elements semantic-error InvalidQueryShape <<SQL
+SELECT '[1,4)'::int4range && '[2,3)'::int8range;
+SQL
+
+case full-text-and-geometry-overlap valid <<SQL
+SELECT 'fat | rat'::tsquery && 'cat'::tsquery, '((0,0),(3,3))'::box && '((1,1),(2,2))'::box;
+SQL

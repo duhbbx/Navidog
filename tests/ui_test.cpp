@@ -2198,6 +2198,59 @@ private slots:
         poll.start();QTimer watchdog;watchdog.setSingleShot(true);connect(&watchdog,&QTimer::timeout,[&]{if(active)active->reject();else if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget()))d->reject();});watchdog.start(5000);
         showSqlConversion(nullptr,Dialect::MySQL,original);poll.stop();QCOMPARE(stage,3);QVERIFY(success);QVERIFY(scope);QVERIFY(explained);QVERIFY(highlighted);QVERIFY(cleared);QVERIFY(failed);
     }
+    void sqlConversionUsesSelectedSqlServerNullMode() {
+        using namespace navidog::sql::compiler;
+        QString failure;
+        int stage = 0;
+        QTimer poll;
+        poll.setInterval(15);
+        connect(&poll, &QTimer::timeout, this, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->objectName() != "sqlConversionDialog") return;
+            auto *mode = dialog->findChild<QComboBox *>("conversionSourceAnsiNulls");
+            auto *targetMode = dialog->findChild<QComboBox *>("conversionTargetAnsiNulls");
+            auto *run = dialog->findChild<QToolButton *>("convertSqlNow");
+            auto *output = dialog->findChild<QPlainTextEdit *>("conversionOutput");
+            auto *diagnostics = dialog->findChild<QListWidget *>("conversionDiagnostics");
+            if (!mode || !mode->isVisible() || !targetMode || targetMode->isVisible() || !run || !output || !diagnostics) {
+                failure = "SQL Server source mode control is missing or visible for the wrong dialect";
+                dialog->reject();
+                return;
+            }
+            if (!run->isEnabled()) return;
+            if (stage == 0) {
+                ++stage;
+                run->click();
+            } else if (stage == 1) {
+                if (diagnostics->count() == 0 || !output->toPlainText().isEmpty()) {
+                    failure = "conversion accepted unknown ANSI_NULLS";
+                    dialog->reject();
+                    return;
+                }
+                ++stage;
+                mode->setCurrentIndex(mode->findText("OFF"));
+                run->click();
+            } else {
+                if (!output->toPlainText().contains("NULL IS NULL"))
+                    failure = "conversion did not use the selected ANSI_NULLS OFF mode";
+                ++stage;
+                dialog->reject();
+            }
+        });
+        QTimer watchdog;
+        watchdog.setSingleShot(true);
+        connect(&watchdog, &QTimer::timeout, this, [&] {
+            failure = "SQL Server mode conversion timed out";
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+        });
+        watchdog.start(5000);
+        poll.start();
+        showSqlConversion(nullptr, Dialect::SQLServer, "SELECT 1 WHERE NULL = NULL;");
+        poll.stop();
+        watchdog.stop();
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QCOMPARE(stage, 3);
+    }
     void sqlConversionVersionsAreIndependent() {
         using namespace navidog::sql::compiler;
         using navidog::DatabaseKind;
@@ -3360,6 +3413,18 @@ a
         result=checkEditorSql("SELECT 'not closed",DatabaseKind::MySQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QVERIFY(result.diagnostics[0].error);
         QString broken=QString("SELECT '")+QChar(0xd800)+"'; SELECT FROM";result=checkEditorSql(broken,DatabaseKind::MySQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QCOMPARE(result.diagnostics[0].begin,broken.indexOf("FROM"));
         result=checkEditorSql("CREATE TABLE t(a int,a int)",DatabaseKind::PostgreSQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QVERIFY(result.diagnostics[0].error);
+        const QString scalarBatch = "DECLARE @amount INT = 2; SELECT @amount += 3; SELECT @amount;";
+        result = checkEditorSql(scalarBatch, DatabaseKind::SQLServer, {}, {}, cancel);
+        QVERIFY(result.diagnostics.isEmpty());
+        const auto outsideBatch = scalarBatch + "\nGO\nSELECT @amount;";
+        result = checkEditorSql(outsideBatch, DatabaseKind::SQLServer, {}, {}, cancel);
+        QCOMPARE(result.diagnostics.size(), 1);
+        QVERIFY(result.diagnostics.front().error);
+        QCOMPARE(outsideBatch.mid(result.diagnostics.front().begin,
+                                 result.diagnostics.front().end - result.diagnostics.front().begin), QString("@amount"));
+        result = checkEditorSql("SELECT @unknown;", DatabaseKind::SQLServer, {}, {}, cancel);
+        QCOMPARE(result.diagnostics.size(), 1);
+        QVERIFY(result.diagnostics.front().error);
         const QString anonymousPg = "SELECT 1; DO $$ DECLARE item record; BEGIN "
                                     "FOR item IN SELECT 1 AS id LOOP PERFORM item.missing; END LOOP; END $$;";
         result=checkEditorSql(anonymousPg,DatabaseKind::PostgreSQL,"owned","public",cancel);

@@ -1,4 +1,5 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "navidog/sql/compiler/operator_catalog.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <cmath>
@@ -438,11 +439,16 @@ public:
       }
     } leave{depth, active, id};
     const auto &q = query(id);
+    if (q.cockroachUpsert)
+      context.fail(*q.cockroachUpsert, "CockroachDB UPSERT needs native primary-key conflict detection");
     if (q.groupQuantifier && !q.groupingSetMultiplicityResolved)
       context.fail(q.groupQuantifier->origin, "GROUP BY DISTINCT needs server-resolved grouping expression identities");
-    for (const auto &arm : q.conflicts)
+    for (const auto &arm : q.conflicts) {
+      if (plan.program.sourceExtension == SqlExtension::OpenGauss && arm.action != ConflictClause::Action::None)
+        context.fail(arm.origin, "openGauss UPSERT requires the native planner for conflict and assignment semantics");
       if (arm.action == ConflictClause::Action::Select)
         context.fail(arm.origin, "ON CONFLICT DO SELECT needs native conflict detection and row visibility");
+    }
     if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
           return bool(table.h2RowFunction);
         }))
@@ -482,10 +488,36 @@ public:
       if (native != q.expressions.end())
         context.fail(native->origin, "PostgreSQL operator " + native->value + " requires server evaluation");
     }
+    if (plan.program.sourceProfile().dialect == Dialect::PostgreSQL &&
+        plan.program.sourceProfile().extension == SqlExtension::None) {
+      for (const auto &expression : q.expressions)
+        if (expression.kind == ExprKind::Binary && postgresOverlapOrRangeOperator(expression.value))
+          context.fail(expression.origin, "PostgreSQL overlap and range operators require native overload resolution");
+      const auto pattern = std::find_if(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+        if (expression.kind == ExprKind::PostgresSubstring) return true;
+        if (expression.kind == ExprKind::Binary || expression.kind == ExprKind::LikeEscape)
+          return postgresRegexMatchOperator(expression.value) || postgresSimilarMatchOperator(expression.value);
+        if (expression.kind == ExprKind::Quantified)
+          return postgresRegexMatchOperator(std::string_view(expression.value).substr(0, expression.value.find(' ')));
+        return false;
+      });
+      if (pattern != q.expressions.end())
+        context.fail(pattern->origin, "PostgreSQL string and pattern operators require native type and collation semantics");
+    }
     if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
           return bool(table.oracleFlashback);
         }))
       context.fail(q.origin, "Oracle flashback must be evaluated by the database at the requested snapshot");
+    for (const auto &table : q.tables)
+      if (table.oracleRowSource)
+        context.fail(table.oracleRowSource->syntax.origin, "Oracle table functions and collections require native evaluation");
+    for (const auto &expression : q.expressions)
+      if (expression.oracleMacroExpansion)
+        context.fail(expression.origin, "Oracle SQL macro expansion requires native parsing and privilege resolution");
+    if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+          return expression.kind == ExprKind::OracleSequenceValue;
+        }))
+      context.fail(q.origin, "Oracle sequence values require database session state and native row evaluation");
     if (std::any_of(q.tables.begin(), q.tables.end(), [&](const auto &table) {
           return table.tiDbSnapshot || (tiDbHistoricalRead(q.context.tiDbReadContext) &&
                                         !table.pseudo && !table.query && !table.name.empty());
@@ -660,6 +692,14 @@ public:
       auto projected = unary(RelKind::Project, root, q);
       auto &project = plan.nodes[projected];
       project.outputs.clear();
+      std::set<std::pair<std::size_t, std::string_view>> hidden;
+      if (std::any_of(q.projections.begin(), q.projections.end(), [&](const auto &projection) {
+            return expression(q, projection.expression).kind == ExprKind::Star;
+          }))
+        for (std::size_t index = 0; index < q.tables.size(); ++index)
+          if (const auto &definition = q.tables[index].definition)
+            for (const auto &field : definition->columns)
+              if (field.hidden) hidden.emplace(index, field.name);
       for (const auto &p : q.projections) {
         const auto &e = expression(q, p.expression);
         if (!p.excludedColumns.empty() || !p.replacements.empty() || !p.renames.empty())
@@ -667,6 +707,7 @@ public:
         project.keys.push_back({q.id, p.expression});
         if (e.kind == ExprKind::Star) {
           for (const auto &col : plan.nodes[root].outputs) {
+            if (hidden.count({col.table, col.name})) continue;
             if (e.name.size() > 1) {
               if (col.table >= q.tables.size())
                 continue;

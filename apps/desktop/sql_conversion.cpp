@@ -47,6 +47,13 @@ QString changeReason(sc::ConversionChangeKind kind) {
   case Kind::GroupingPosition: return "解析分组位置或保留数值分组键的含义";
   case Kind::GroupingAll: return "从 SELECT 的有效表达式生成明确的分组键";
   case Kind::SequenceCache: return "在目标数据库采用每次分配一个序列值的设置";
+  case Kind::InspectionSyntax: return "按目标 MySQL 版本调整二进制日志查看语句";
+  case Kind::ReplicationTerminology: return "按目标 MySQL 版本调整复制命令或选项的写法";
+  case Kind::IntegerSeries: return "显式设置整数序列的步长和类型，保留结果列名";
+  case Kind::DistinctSelection: return "按原分组键和排序计算行号，每组保留第一行";
+  case Kind::LegacyInsertDelayed: return "源 MySQL 同步执行 INSERT DELAYED，目标使用普通 INSERT";
+  case Kind::TriggerCallbackSyntax: return "使用目标 PostgreSQL 版本支持的触发器函数调用写法";
+  case Kind::TrimSyntax: return "使用两种方言共有的单字符 TRIM 写法";
   case Kind::WindowNullTreatment: return "保留源窗口函数读取 NULL 的行为";
   case Kind::WindowValuePosition: return "保留从窗口末端或开头选择值的行为";
   case Kind::WindowDeclaration: return "将命名窗口展开成等价的窗口定义";
@@ -69,9 +76,10 @@ class ConversionTask final : public QObject, public QRunnable {
   Q_OBJECT
 public:
   sc::Dialect source, target;
-  sc::SqlExtension extension = sc::SqlExtension::None;
+  sc::SqlExtension extension = sc::SqlExtension::None, targetExtension = sc::SqlExtension::None;
   sc::FormatStyle style;
   sc::ServerVersionOptions sourceVersions, targetVersions;
+  std::optional<bool> sourceAnsiNulls, targetAnsiNulls;
   QString text, fromQualifier, toQualifier;
   bool allowDdl = false;
   sc::NameResolutionContext names;
@@ -85,7 +93,10 @@ public:
       sc::ConversionOptions options;
       options.language.setServerVersions(sourceVersions);
       options.language.extension = extension;
+      options.language.sqlServerAnsiNulls = sourceAnsiNulls;
       options.targetLanguage.emplace().setServerVersions(targetVersions);
+      options.targetLanguage->extension = targetExtension;
+      options.targetLanguage->sqlServerAnsiNulls = targetAnsiNulls;
       options.names = names;
       navidog::MetadataCatalog catalog(snapshot);
       if (snapshot && snapshot->usable() &&
@@ -140,7 +151,9 @@ class ConversionDialog final : public navidog::ui::Dialog {
   navidog::MetadataSnapshotPtr snapshot;
   sc::FormatStyle formatting;
   navidog::ui::Select *sourceDialect, *targetDialect, *targetVersion, *targetCompatibility;
+  navidog::ui::Select *sourceAnsiNulls, *targetAnsiNulls;
   QLabel *compatibilityLabel;
+  QLabel *sourceAnsiNullsLabel, *targetAnsiNullsLabel;
   SqlEditor *source;
   SqlReadOnlyView *output;
   QPlainTextEdit *model;
@@ -163,6 +176,14 @@ class ConversionDialog final : public navidog::ui::Dialog {
   }
   navidog::DatabaseKind targetKind() const {
     return targetDialect->currentData(Qt::UserRole + 1).value<navidog::DatabaseKind>();
+  }
+  void setAnsiNullsVisibility() {
+    const bool sourceIsSqlServer = sourceDialect->currentData().toInt() == int(sc::Dialect::SQLServer);
+    const bool targetIsSqlServer = targetKind() == navidog::DatabaseKind::SQLServer;
+    sourceAnsiNullsLabel->setVisible(sourceIsSqlServer);
+    sourceAnsiNulls->setVisible(sourceIsSqlServer);
+    targetAnsiNullsLabel->setVisible(targetIsSqlServer);
+    targetAnsiNulls->setVisible(targetIsSqlServer);
   }
   sc::ServerVersionOptions targetVersionOptions() const {
     const auto version = targetVersion->currentData().value<navidog::DatabaseVersion>();
@@ -245,6 +266,11 @@ class ConversionDialog final : public navidog::ui::Dialog {
         static_cast<sc::Dialect>(targetDialect->currentData().toInt());
     task->sourceVersions = currentSourceVersions();
     task->targetVersions = targetVersionOptions();
+    task->targetExtension = navidog::compilerExtensionFor(targetKind());
+    if (task->source == sc::Dialect::SQLServer && sourceAnsiNulls->currentData().isValid())
+      task->sourceAnsiNulls = sourceAnsiNulls->currentData().toBool();
+    if (task->target == sc::Dialect::SQLServer && targetAnsiNulls->currentData().isValid())
+      task->targetAnsiNulls = targetAnsiNulls->currentData().toBool();
     task->text = source->toPlainText();
     task->style = formatting;
     task->names = names;
@@ -340,18 +366,22 @@ public:
     targetDialect->setObjectName("conversionTargetDialect");
     using Kind = navidog::DatabaseKind;
     for (auto engine : {Kind::MySQL, Kind::PostgreSQL, Kind::Oracle, Kind::SQLServer,
-                        Kind::SQLite, Kind::MariaDB, Kind::OceanBase, Kind::TiDB, Kind::H2, Kind::Db2}) {
+                        Kind::SQLite, Kind::MariaDB, Kind::OceanBase, Kind::OceanBaseOracle,
+                        Kind::TiDB, Kind::H2, Kind::Db2}) {
       const auto d = navidog::compilerDialectFor(engine);
       if (!d) continue;
       const auto label = navidog::databaseKindName(engine);
       sourceDialect->addItem(label, int(*d));
+      sourceDialect->setItemData(sourceDialect->count() - 1, int(navidog::compilerExtensionFor(engine)), Qt::UserRole + 1);
       sourceDialect->setItemData(sourceDialect->count() - 1, QVariant::fromValue(engine), Qt::UserRole + 2);
       targetDialect->addItem(label, int(*d));
       targetDialect->setItemData(targetDialect->count() - 1, QVariant::fromValue(engine), Qt::UserRole + 1);
     }
     sourceDialect->setCurrentIndex(sourceDialect->findData(int(initial)));
     const auto sourceExtension = navidog::compilerExtensionFor(sourceKind);
-    if (sourceExtension != sc::SqlExtension::None) {
+    const auto sourceItem = sourceDialect->findData(QVariant::fromValue(sourceKind), Qt::UserRole + 2);
+    if (sourceItem >= 0) sourceDialect->setCurrentIndex(sourceItem);
+    else if (sourceExtension != sc::SqlExtension::None) {
       sourceDialect->addItem(navidog::databaseKindName(sourceKind), int(initial));
       const int index = sourceDialect->count() - 1;
       sourceDialect->setItemData(index, int(sourceExtension), Qt::UserRole + 1);
@@ -381,9 +411,23 @@ public:
     targetCompatibility = new navidog::ui::Select;
     targetCompatibility->setObjectName("conversionTargetCompatibility");
     versionsLayout->addWidget(targetCompatibility);
+    const auto ansiNullsSelector = [&](const char *label, const char *objectName, QLabel *&text) {
+      text = new QLabel(QString::fromUtf8(label));
+      auto *select = new navidog::ui::Select;
+      select->setObjectName(QString::fromLatin1(objectName));
+      select->addItem("未指定");
+      select->addItem("ON", true);
+      select->addItem("OFF", false);
+      versionsLayout->addWidget(text);
+      versionsLayout->addWidget(select);
+      return select;
+    };
+    sourceAnsiNulls = ansiNullsSelector("源 ANSI_NULLS", "conversionSourceAnsiNulls", sourceAnsiNullsLabel);
+    targetAnsiNulls = ansiNullsSelector("目标 ANSI_NULLS", "conversionTargetAnsiNulls", targetAnsiNullsLabel);
     versionsLayout->addStretch();
     layout->addLayout(versionsLayout);
     setTargetVersionChoices();
+    setAnsiNullsVisibility();
     auto *mappings = new QHBoxLayout;
     from = new navidog::ui::TextInput;
     to = new navidog::ui::TextInput;
@@ -413,7 +457,7 @@ public:
     splitter->addWidget(left);
     auto *right = new QTabWidget;
     output = new SqlReadOnlyView;
-    output->setDialect(static_cast<sc::Dialect>(targetDialect->currentData().toInt()));
+    output->setDatabaseKind(targetKind());
     output->setObjectName("conversionOutput");
     output->setPlaceholderText(
         "全部语句转换并验证通过后，在这里显示目标 SQL。");
@@ -473,12 +517,14 @@ public:
     connect(sourceDialect, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this] {
               configureSourceEditor();
+              setAnsiNullsVisibility();
               invalidate();
             });
     connect(targetDialect, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this] {
-              output->setDialect(static_cast<sc::Dialect>(targetDialect->currentData().toInt()));
+              output->setDatabaseKind(targetKind());
               setTargetVersionChoices();
+              setAnsiNullsVisibility();
               invalidate();
             });
     connect(targetVersion, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
@@ -486,6 +532,8 @@ public:
       invalidate();
     });
     connect(targetCompatibility, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { invalidate(); });
+    connect(sourceAnsiNulls, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { invalidate(); });
+    connect(targetAnsiNulls, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { invalidate(); });
     connect(ddl, &QCheckBox::toggled, this, [this] { invalidate(); });
     const auto locate = [this](QListWidgetItem *item) {
           if (!item->data(Qt::UserRole).isValid())

@@ -29,9 +29,14 @@ public:
     bool open = false;
   };
   std::optional<MySqlHandlerBinding> mysqlHandler(std::string_view alias) const;
+  std::shared_ptr<const RoutineDefinition> duckDbMacro(const NameResolutionContext &,
+      const std::vector<std::string> &, bool table) const;
   std::vector<MySqlHandlerBinding> mysqlHandlers(std::size_t limit) const;
+  std::vector<std::string> mysqlUserVariables(std::size_t limit) const;
+  std::vector<std::string> postgresNotificationChannels(std::size_t limit) const;
   std::vector<std::string> sqlServerCursorNames(bool globalOnly, std::size_t limit) const;
   void sqlServerBatchBoundary();
+  void applyLanguageOptions(LanguageOptions &) const;
   NameResolutionContext namesAtStatement(NameResolutionContext) const;
   bool current() const override;
   bool relationNameEquals(std::string_view, std::string_view) const override;
@@ -41,6 +46,17 @@ public:
             const std::vector<std::string> &) const override;
   bool tableLookupComplete(const NameResolutionContext &,
                            const std::vector<std::string> &) const override;
+  struct OracleRelation {
+    std::optional<TableDefinition> table;
+    OracleSynonymResolution synonym = OracleSynonymResolution::None;
+  };
+  OracleRelation resolveOracleRelation(const NameResolutionContext &, const std::vector<std::string> &) const;
+  std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
+      const std::vector<std::string> &) const override;
+  std::optional<CatalogObjectDefinition> findPostgresType(const NameResolutionContext &,
+      const std::vector<std::string> &) const override;
+  std::optional<SqlType> findMariaDbSequenceType(const NameResolutionContext &,
+      const std::vector<std::string> &) const override;
   std::vector<RoutineDefinition> findRoutines(const NameResolutionContext &,
                                               const std::vector<std::string> &,
                                               bool) const override;
@@ -64,6 +80,8 @@ public:
                                                   const RoutineNameFilter &) const override;
 
 private:
+  std::pair<std::optional<TableDefinition>, bool>
+  postgresPathRelation(const NameResolutionContext &, const std::string &) const;
   std::vector<std::string> listRelationObjects(const NameResolutionContext &, const std::vector<std::string> &,
       std::size_t limit, CatalogObjectKind) const;
   struct Impl;

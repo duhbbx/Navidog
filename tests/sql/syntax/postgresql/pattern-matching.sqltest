@@ -1,0 +1,51 @@
+# POSIX matching and SQL patterns have different anchoring and escape rules.
+case postgres-regex-operators valid <<SQL
+SELECT 'Navidog' ~ '^Nav', 'Navidog' ~* '^nav', 'Navidog' !~ '^nav', 'Navidog' !~* '^dog';
+SELECT 'dog' ~ ANY (ARRAY['^cat', '^dog']);
+SELECT 'dog' !~ ALL (SELECT 'cat'::text);
+SQL
+
+case postgres-similar-escape valid <<SQL
+SELECT 'Navidog' SIMILAR TO 'Navi(dog|cat)', 'a_b' NOT SIMILAR TO 'a!_b' ESCAPE '!';
+SELECT 'abc' SIMILAR TO 'a%' ESCAPE '', 'abc' SIMILAR TO 'a%' ESCAPE NULL;
+SQL
+
+case postgres-similar-requires-to syntax-error ExpectedToken <<SQL
+SELECT 'abc' SIMILAR 'a%';
+SQL
+
+case postgres-similar-nonassociative syntax-error ExpectedToken <<SQL
+SELECT 'a' LIKE 'a' SIMILAR TO 'a';
+SQL
+
+case postgres-similar-unquantified syntax-error ExpectedToken <<SQL
+SELECT 'dog' SIMILAR TO ANY (ARRAY['cat', 'dog']);
+SQL
+
+case postgres-regex-requires-text semantic-error InvalidQueryShape <<SQL
+SELECT 123 ~ '23';
+SQL
+
+case postgres-regex-requires-text-array semantic-error InvalidQueryShape <<SQL
+SELECT 'dog' ~ ANY (ARRAY[1, 2]);
+SQL
+
+case postgres-similar-escape-width semantic-error InvalidQueryShape <<SQL
+SELECT 'abc' SIMILAR TO 'a%' ESCAPE 'ab';
+SQL
+
+case postgres-keyword-substring valid <<SQL
+SELECT SUBSTRING('hello' FROM 2 FOR 3), SUBSTRING('hello' FOR 3 FROM 2);
+SELECT SUBSTRING('hello' FOR 2), SUBSTRING('hello' FROM 'e.*o');
+SELECT SUBSTRING('hello' SIMILAR '%#"e_l#"%' ESCAPE '#');
+SELECT SUBSTRING('hello' FROM '%#"e_l#"%' FOR '#');
+SELECT SUBSTRING(decode('001122', 'hex') FROM 2 FOR 1);
+SQL
+
+case postgres-keyword-substring-int-width semantic-error InvalidQueryShape <<SQL
+SELECT SUBSTRING('hello' FROM 2::bigint FOR 3);
+SQL
+
+case postgres-keyword-substring-requires-escape syntax-error ExpectedToken <<SQL
+SELECT SUBSTRING('hello' SIMILAR 'h%');
+SQL

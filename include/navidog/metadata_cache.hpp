@@ -14,6 +14,11 @@ struct MetadataColumn {
   bool input = true, hasDefault = false, variadic = false;
   bool nonNullKnown=false; // Verified immediate constraint on an ordinary table column.
   sql::compiler::PostgresGeneratedStorage postgresGenerated = sql::compiler::PostgresGeneratedStorage::Unknown;
+  bool hidden = false;
+};
+struct MetadataOracleSynonym {
+  QString schema, name;
+  bool remote = false;
 };
 struct MetadataObject {
   QString key, kind, database, schema, name, type;
@@ -30,6 +35,8 @@ struct MetadataObject {
   QVector<MetadataColumn> resultColumns; // Separate from routine parameters.
   QString packageName;
   QString comments;
+  std::optional<MetadataOracleSynonym> oracleSynonym;
+  std::optional<sql::compiler::OracleSqlMacroKind> oracleSqlMacro;
 };
 struct MetadataLookupIndex;
 class MetadataLookupSlot {
@@ -48,10 +55,16 @@ public:
     std::atomic_store(&index_,std::shared_ptr<const MetadataLookupIndex>{});
   }
 };
+struct MetadataProductVersion {
+  std::optional<sql::compiler::EngineVersion> release;
+};
 struct MetadataSnapshot {
   QString key, profileId, identity, database, schema, serverVersion;
   DatabaseKind driver = DatabaseKind::Unknown;
   std::optional<int> sqlServerCompatibilityLevel;
+  std::optional<sql::compiler::OpenGaussMode> openGaussMode;
+  // Absent until metadata preparation. An empty release records an unrecognized version string.
+  std::optional<MetadataProductVersion> compilerVersion;
   sql::compiler::Db2AggregateOptions db2Aggregates; // Current server settings, only used from a live snapshot.
   QStringList searchPath;
   QVector<MetadataObject> objects;
@@ -100,7 +113,7 @@ public:
   explicit MetadataStore(const QString &path);
   ~MetadataStore();
   MetadataStore(const MetadataStore &) = delete;
-  MetadataSnapshotPtr load(const QString &key);
+  MetadataSnapshotPtr load(const QString &key, bool pendingInvalidation = false);
   QVector<QPair<QString, QString>> searchScopes(const ConnectionProfile&);
   QVector<CachedObjectName> searchObjectNames(const QString &profileId,
                                               const QString &identity,
@@ -124,6 +137,12 @@ public:
   std::vector<sql::compiler::RoutineDefinition> matchingRoutines(const sql::compiler::NameResolutionContext&,
       bool,std::size_t,const sql::compiler::RoutineNameFilter &) const override;
   std::vector<sql::compiler::CatalogObjectDefinition> listObjects(const sql::compiler::NameResolutionContext&,sql::compiler::CatalogObjectKind,std::size_t) const override;
+  std::optional<sql::compiler::CatalogObjectDefinition> findOracleSynonym(
+      const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;
+  std::optional<sql::compiler::CatalogObjectDefinition> findPostgresType(
+      const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;
+  std::optional<sql::compiler::SqlType> findMariaDbSequenceType(
+      const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;
   std::vector<std::string> listTableIndexes(const sql::compiler::NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;
   std::vector<std::string> listTableStatistics(const sql::compiler::NameResolutionContext &,

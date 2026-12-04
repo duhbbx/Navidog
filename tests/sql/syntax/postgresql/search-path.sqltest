@@ -1,0 +1,34 @@
+# The raw list follows PostgreSQL SET semantics. A quoted comma is part of one schema name.
+case path-set-show-reset valid <<SQL
+SET search_path TO app_schema, public;
+SHOW search_path;
+SET SESSION search_path = 'a, b', "$user", "CaseSensitive", pg_temp;
+SET SCHEMA 'public';
+RESET search_path;
+SQL
+
+case path-local-and-default valid <<SQL
+BEGIN;
+SET LOCAL search_path TO app_schema;
+SAVEPOINT configuration;
+SET SESSION search_path TO public;
+ROLLBACK TO configuration;
+SET LOCAL search_path TO DEFAULT;
+COMMIT;
+SQL
+
+case path-empty-list valid <<SQL
+SET search_path TO NULL;
+SQL
+
+case path-missing-separator syntax-error ExpectedToken <<SQL
+SET search_path public;
+SQL
+
+case path-default-cannot-be-mixed syntax-error ExpectedToken <<SQL
+SET search_path TO public, DEFAULT;
+SQL
+
+case path-set-schema-uses-string syntax-error ExpectedToken <<SQL
+SET SCHEMA public;
+SQL

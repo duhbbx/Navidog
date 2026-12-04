@@ -2190,6 +2190,34 @@ private slots:
         QCOMPARE(pushed.rows.at(1).at(1).toInt(),9);
         QCOMPARE(pushed.rows.at(2).at(1).toInt(),10);
         QVERIFY(pushed.rows.at(4).at(1).isNull());
+        run("INSERT INTO public.on_left_owned VALUES(8,-5),(NULL,4),(9,NULL)");
+        run("INSERT INTO public.on_right_owned VALUES(10,-7),(NULL,5),(11,NULL)");
+        for (const auto &[condition, shouldReduce] : std::vector<std::pair<std::string, bool>>{
+                 {"b.n > 7 OR b.n < -2", true},
+                 {"(a.n > 1) IS FALSE", true},
+                 {"b.n IS DISTINCT FROM NULL", true},
+                 {"NOT (a.n IS NULL OR b.n IS NULL)", true},
+                 {"a.n < b.n", true},
+                 {"(b.n > 7) IS NOT FALSE", false},
+                 {"b.n IS DISTINCT FROM 7", false},
+                 {"b.n IS NOT DISTINCT FROM a.n", false}}) {
+            const auto query = "SELECT a.id AS left_id,b.id AS right_id,a.n AS left_value,b.n AS right_value "
+                               "FROM public.on_left_owned a FULL JOIN public.on_right_owned b ON a.id=b.id WHERE " +
+                               condition + " ORDER BY 1,2,3,4;";
+            const auto bound = compile(Dialect::PostgreSQL, query, {}, &catalog, context);
+            QVERIFY2(bound->ok(), query.c_str());
+            const auto optimized = opt::optimize(bound->model);
+            QVERIFY(optimized.ok());
+            const bool reduced = std::any_of(optimized.rules.begin(), optimized.rules.end(),
+                [](const auto &rule) { return rule.rule == "HepSimplifyOuterJoin"; });
+            QCOMPARE(reduced, shouldReduce);
+            if (reduced) {
+                const auto emitted = opt::generatePlanSql(optimized.logical, optimized.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "No regenerated SQL" :
+                    emitted.diagnostics.front().message.c_str());
+                QCOMPARE(run(QString::fromStdString(emitted.sql)).rows, run(QString::fromStdString(query)).rows);
+            }
+        }
         run("DROP TABLE public.on_left_owned, public.on_right_owned");
     }catch(const std::exception &e){QFAIL(e.what());}}
     void aggregateFilterPushdownPreservesGroupedRows() {try {
@@ -2243,6 +2271,18 @@ private slots:
         };
         run("CREATE TABLE public.set_left_owned(n INT)");
         run("CREATE TABLE public.set_right_owned(n INT)");
+        const auto createTypedArm = [&](const QString &name, const QString &type) {
+            run(QStringLiteral("CREATE TABLE public.%1 (n %2, label TEXT, price NUMERIC(12,3), "
+                               "active BOOLEAN, logged_at TIMESTAMPTZ(2))").arg(name, type));
+            run(QStringLiteral("INSERT INTO public.%1 VALUES "
+                               "(NULL,NULL,NULL,NULL,NULL), (7,'a',1.250,true,'2026-12-03 06:00Z'), "
+                               "(7,'a',1.250,true,'2026-12-03 06:00Z'), (-8,NULL,2.125,false,NULL)").arg(name));
+        };
+        createTypedArm("set_small_owned", "SMALLINT");
+        createTypedArm("set_int_owned", "INT");
+        createTypedArm("set_big_owned", "BIGINT");
+        run("INSERT INTO public.set_big_owned VALUES (2147483648,'b',2000.123,true,'2026-12-04 06:00Z')");
+        run("INSERT INTO public.set_big_owned VALUES (7,'other',1.250,true,'2026-12-03 06:00Z')");
         run("INSERT INTO public.set_left_owned VALUES(NULL),(NULL),(1),(1),(2),(3),(3)");
         run("INSERT INTO public.set_right_owned VALUES(NULL),(1),(2),(2),(4)");
         const auto snapshot=collectMetadata(*db,profile_,"public",token);
@@ -2265,6 +2305,122 @@ private slots:
             QCOMPARE(original.rows,pushed.rows);
             QCOMPARE(pushed.rows.size(),rows);
         }
+        const std::string leftArm = "SELECT n FROM public.set_left_owned";
+        const std::string rightArm = "SELECT n FROM public.set_right_owned";
+        for (const auto &input : {leftArm + " UNION ALL " + rightArm + " UNION ALL " + leftArm,
+             "(" + leftArm + " UNION ALL " + rightArm + ") UNION ALL (" + rightArm + " UNION ALL " + leftArm + ")"}) {
+            for (const auto *predicate : {"s.k>=2 AND s.k<=3", "s.k IS NULL"}) {
+                const auto sql = "SELECT s.k FROM (" + input + ") s(k) WHERE " + predicate + " ORDER BY 1 NULLS FIRST";
+                const auto parsed = compile(Dialect::PostgreSQL, sql, {}, &catalog, context);
+                QVERIFY2(parsed->ok(), parsed->diagnostics.empty() ? "invalid SQL" : parsed->diagnostics.front().message.c_str());
+                const auto plan = opt::optimize(parsed->model);
+                QVERIFY(plan.ok());
+                const auto event = std::find_if(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+                    return rule.rule == "HepFilterSetOpTranspose";
+                });
+                QVERIFY(event != plan.rules.end());
+                QVERIFY(plan.logical.nodes.at(event->after).inputs.size() > 2);
+                const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+                const auto original = run(QString::fromStdString(sql));
+                const auto rewritten = run(QString::fromStdString(emitted.sql));
+                QCOMPARE(rewritten.rows, original.rows);
+                QCOMPARE(rewritten.columns, original.columns);
+                QCOMPARE(rewritten.columnTypes, original.columnTypes);
+            }
+        }
+        const std::string smallArm = "SELECT n,label,price,active,logged_at FROM public.set_small_owned";
+        const std::string intArm = "SELECT n,label,price,active,logged_at FROM public.set_int_owned";
+        const std::string bigArm = "SELECT n,label,price,active,logged_at FROM public.set_big_owned";
+        for (const auto &input : {smallArm + " UNION ALL " + intArm + " UNION ALL " + bigArm,
+                                  "(" + bigArm + " UNION ALL " + smallArm + ") UNION ALL " + intArm}) {
+            for (const auto *predicate : {"s.k>=7 AND s.k<2147483649", "s.tag IS NULL", "s.k IS NULL"}) {
+                const auto sql = "SELECT s.k,s.tag,s.price,s.active,s.logged_at FROM (" + input +
+                    ") s(k,tag,price,active,logged_at) WHERE " + predicate + " ORDER BY 1 NULLS FIRST,2,3,4,5";
+                const auto parsed = compile(Dialect::PostgreSQL, sql, {}, &catalog, context);
+                QVERIFY2(parsed->ok(), parsed->diagnostics.empty() ? "invalid SQL" : parsed->diagnostics.front().message.c_str());
+                const auto plan = opt::optimize(parsed->model);
+                QVERIFY(plan.ok());
+                const auto event = std::find_if(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+                    return rule.rule == "HepFilterSetOpTranspose";
+                });
+                QVERIFY(event != plan.rules.end());
+                const auto &after = plan.logical.nodes.at(event->after);
+                QCOMPARE(after.inputs.size(), std::size_t(3));
+                int casts = 0;
+                for (const auto arm : after.inputs) {
+                    const auto &filter = plan.logical.nodes.at(arm);
+                    const auto &alias = plan.logical.nodes.at(filter.inputs.front());
+                    const auto &child = plan.logical.nodes.at(alias.inputs.front());
+                    if (child.kind == opt::RelKind::Coerce) ++casts;
+                }
+                QCOMPARE(casts, 2);
+                const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+                const auto original = run(QString::fromStdString(sql));
+                const auto rewritten = run(QString::fromStdString(emitted.sql));
+                QCOMPARE(rewritten.rows, original.rows);
+                QCOMPARE(rewritten.columns, original.columns);
+                QCOMPARE(rewritten.columnTypes, original.columnTypes);
+            }
+        }
+        for (const auto *operation : {"UNION", "INTERSECT", "INTERSECT ALL", "EXCEPT", "EXCEPT ALL"}) {
+            const auto setSql = bigArm + " " + operation + " " + smallArm;
+            const auto compiled = compile(Dialect::PostgreSQL, setSql, {}, &catalog, context);
+            QVERIFY2(compiled->ok(), compiled->diagnostics.empty() ? "invalid SQL" : compiled->diagnostics.front().message.c_str());
+            const auto memo = opt::optimize(compiled->model);
+            QVERIFY(memo.ok());
+            const auto widened = std::find_if(memo.rules.begin(), memo.rules.end(), [](const auto &rule) {
+                return rule.rule == "CoerceInputs";
+            });
+            QVERIFY(widened != memo.rules.end());
+            const auto &originalSet = memo.logical.nodes.at(widened->before);
+            const auto &coercedSet = memo.logical.nodes.at(widened->after);
+            QCOMPARE(coercedSet.inputs.front(), originalSet.inputs.front());
+            const auto &explicitCast = memo.logical.nodes.at(coercedSet.inputs.back());
+            QCOMPARE(explicitCast.integerWidenings.size(), std::size_t(1));
+            QCOMPARE(explicitCast.integerWidenings.front().ordinal, std::size_t(0));
+            const auto regenerated = opt::generatePlanSql(memo.logical, widened->after);
+            QVERIFY2(regenerated.ok(), regenerated.diagnostics.empty() ? "no SQL" : regenerated.diagnostics.front().message.c_str());
+            const auto ordered = [](std::string sql) {
+                if (sql.back() == ';') sql.pop_back();
+                return QString::fromStdString("SELECT * FROM (" + sql + ") s ORDER BY 1 NULLS FIRST,2,3,4,5");
+            };
+            const auto native = run(ordered(setSql));
+            const auto rewritten = run(ordered(regenerated.sql));
+            QCOMPARE(rewritten.rows, native.rows);
+            QCOMPARE(rewritten.columns, native.columns);
+            QCOMPARE(rewritten.columnTypes, native.columnTypes);
+            for (const auto *predicate : {"s.k>=7", "s.tag IS NULL", "s.k<=-8"}) {
+                const auto sql = "SELECT s.k FROM (" + bigArm + " " + operation + " " + smallArm +
+                    ") s(k,tag,price,active,logged_at) WHERE " + predicate + " ORDER BY 1 NULLS FIRST";
+                const auto parsed = compile(Dialect::PostgreSQL, sql, {}, &catalog, context);
+                QVERIFY2(parsed->ok(), parsed->diagnostics.empty() ? "invalid SQL" : parsed->diagnostics.front().message.c_str());
+                opt::PlannerOptions options;
+                options.heuristic.rules = {opt::HepRule::FilterSetOpTranspose};
+                const auto plan = opt::optimize(parsed->model, nullptr, options);
+                QVERIFY(plan.ok());
+                const auto selected = std::find_if(plan.rules.begin(), plan.rules.end(), [](const auto &event) {
+                    return event.rule == "HepFilterSetOpTranspose";
+                });
+                QVERIFY(selected != plan.rules.end());
+                const auto &set = plan.logical.nodes.at(selected->after);
+                QCOMPARE(set.inputs.size(), std::size_t(2));
+                const auto &filter = plan.logical.nodes.at(set.inputs.back());
+                const auto &alias = plan.logical.nodes.at(filter.inputs.front());
+                const auto &cast = plan.logical.nodes.at(alias.inputs.front());
+                QCOMPARE(cast.kind, opt::RelKind::Coerce);
+                QCOMPARE(cast.integerWidenings.size(), std::size_t(1));
+                const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+                const auto expected = run(QString::fromStdString(sql));
+                const auto actual = run(QString::fromStdString(emitted.sql));
+                QCOMPARE(actual.rows, expected.rows);
+                QCOMPARE(actual.columns, expected.columns);
+                QCOMPARE(actual.columnTypes, expected.columnTypes);
+            }
+        }
+        run("DROP TABLE public.set_small_owned,public.set_int_owned,public.set_big_owned");
         opt::MemoryStatistics stats;
         opt::TableStatistics leftStats;
         leftStats.database=profile_.database.toStdString();
@@ -3833,6 +3989,11 @@ private slots:
         run("CREATE TABLE public.emit_members_left_owned(id integer NOT NULL,ref integer)");
         run("CREATE TABLE public.emit_members_right_owned(id integer)");
         run("CREATE TABLE public.emit_members_key_owned(id integer PRIMARY KEY)");
+        run("CREATE TABLE public.emit_members_wide_owned(id integer NOT NULL, k bigint, flag boolean)");
+        run("CREATE TABLE public.emit_members_narrow_owned(k smallint, flag boolean, active boolean)");
+        run("INSERT INTO public.emit_members_wide_owned VALUES "
+            "(1,-32768,TRUE),(2,40000,FALSE),(3,NULL,NULL),(4,2,TRUE),(4,2,TRUE),(5,9223372036854775807,FALSE)");
+        run("INSERT INTO public.emit_members_narrow_owned VALUES (2,TRUE,TRUE),(2,TRUE,TRUE),(NULL,NULL,TRUE),(3,FALSE,FALSE)");
         run("INSERT INTO public.emit_members_left_owned VALUES (1,2),(1,2),(3,9),(4,NULL)");
         run("INSERT INTO public.emit_members_right_owned VALUES (2),(2),(NULL)");
         run("INSERT INTO public.emit_members_key_owned VALUES (1),(2)");
@@ -3882,6 +4043,46 @@ private slots:
             QCOMPARE(actual.rows,expected.rows);
             QCOMPARE(actual.columns,expected.columns);
             QCOMPARE(actual.columnTypes,expected.columnTypes);
+        }
+        for (const std::string predicate:{"NOT IN", "<> ALL"}) {
+            const auto sql=source+"l.ref "+predicate+" (SELECT r.id FROM public.emit_members_right_owned r)"+order;
+            const auto plan=planFor(sql);
+            QVERIFY(std::any_of(plan.rules.begin(),plan.rules.end(),[](const auto &rule) {
+                return rule.rule=="HepRewriteInSubquery";
+            }));
+            const auto emitted=opt::generatePlanSql(plan.logical,plan.heuristicRoot);
+            QVERIFY2(emitted.ok(),emitted.diagnostics.empty()?sql.c_str():emitted.diagnostics.front().message.c_str());
+            QVERIFY(emitted.sql.find(" NOT IN ")!=std::string::npos);
+            for (const auto &scenario:{std::pair<const char *,int>{"(2),(2),(NULL)",0}, {"(2),(2)",1}, {"",4}}) {
+                run("TRUNCATE public.emit_members_right_owned");
+                if (*scenario.first) run(std::string("INSERT INTO public.emit_members_right_owned VALUES ")+scenario.first);
+                const auto expected=run(sql), actual=run(emitted.sql);
+                QCOMPARE(expected.rows.size(),scenario.second);
+                QCOMPARE(actual.rows,expected.rows);
+                QCOMPARE(actual.columns,expected.columns);
+                QCOMPARE(actual.columnTypes,expected.columnTypes);
+            }
+        }
+        const std::string mixed = "SELECT l.id FROM public.emit_members_wide_owned l WHERE ";
+        for (const auto &predicate : {
+                 "l.k IN (SELECT r.k FROM public.emit_members_narrow_owned r)",
+                 "l.k <> ALL (SELECT r.k FROM public.emit_members_narrow_owned r)",
+                 "l.k NOT IN (SELECT r.k FROM public.emit_members_narrow_owned r WHERE r.active AND r.k IS NOT NULL)",
+                 "l.k NOT IN (SELECT r.k FROM public.emit_members_narrow_owned r WHERE r.k > 0 AND r.active)",
+                 "l.flag IN (SELECT r.flag FROM public.emit_members_narrow_owned r WHERE r.active)",
+                 "l.flag NOT IN (SELECT r.flag FROM public.emit_members_narrow_owned r WHERE r.active AND r.flag IS NOT NULL)",
+                 "l.flag NOT IN (SELECT r.flag FROM public.emit_members_narrow_owned r WHERE r.active IS UNKNOWN)"}) {
+            const auto sql = mixed + predicate + " ORDER BY 1;";
+            const auto plan = planFor(sql);
+            QVERIFY(std::any_of(plan.rules.begin(), plan.rules.end(), [](const auto &rule) {
+                return rule.rule == "HepRewriteInSubquery";
+            }));
+            const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+            QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? sql.c_str() : emitted.diagnostics.front().message.c_str());
+            const auto expected = run(sql), actual = run(emitted.sql);
+            QCOMPARE(actual.rows, expected.rows);
+            QCOMPARE(actual.columns, expected.columns);
+            QCOMPARE(actual.columnTypes, expected.columnTypes);
         }
     }catch(const std::exception &e){QFAIL(e.what());}}
     void correlatedScalarQueriesUseCurrentRowsAndSqlTruth() {try {
@@ -4701,6 +4902,18 @@ private slots:
         run("CREATE TABLE public.project_set_right_owned(k int,v bigint,c int,d smallint,x int)");
         run("INSERT INTO public.project_set_left_owned VALUES (1,2,4,7,99),(1,2,5,7,99),(2,NULL,6,8,98)");
         run("INSERT INTO public.project_set_right_owned VALUES (1,2,6,7,97),(2,NULL,8,12,96),(NULL,7,4,1,95)");
+        for (const auto *table : {"left", "middle", "right"}) {
+            const std::string name = table;
+            const auto markerType = name == "left" ? "smallint" : name == "right" ? "bigint" : "integer";
+            run("CREATE TABLE public.project_set_typed_" + std::string(table) + "_owned "
+                "(caption text, price numeric(12,3), valid boolean, event_at timestamptz(2), "
+                "day date, unused varchar(17), marker " + markerType + ")");
+            run("INSERT INTO public.project_set_typed_" + std::string(table) + "_owned VALUES "
+                "('Z',-1.023,false,'2026-12-03 13:00:00.123+09','2026-12-03','ignored',1),"
+                "('甲',0.456,true,'2026-12-03 02:10:00.010-03','2026-12-02','ignored',2),"
+                "(NULL,NULL,NULL,NULL,NULL,NULL,3)");
+        }
+        run("INSERT INTO public.project_set_typed_right_owned (caption, marker) VALUES ('large',2147483648)");
         const auto snapshot=std::make_shared<const MetadataSnapshot>(collectMetadata(*db,profile_,"public",token));
         const MetadataCatalog catalog(snapshot);
         const NameResolutionContext names{profile_.database.toStdString(),"public",Dialect::PostgreSQL};
@@ -4750,6 +4963,40 @@ private slots:
             const auto plan=model(text,options);
             QVERIFY2(rule(plan)==plan.rules.end(),text.c_str());
         }
+        const std::string first = "SELECT caption,price,valid,event_at,day,unused,marker "
+                                  "FROM public.project_set_typed_left_owned";
+        const std::string second = "SELECT caption,price,valid,event_at,day,unused,marker "
+                                   "FROM public.project_set_typed_middle_owned";
+        const std::string third = "SELECT caption,price,valid,event_at,day,unused,marker "
+                                  "FROM public.project_set_typed_right_owned";
+        const auto typedQuery = [](const std::string &set) {
+            return "SELECT caption AS label,price,valid,event_at,day,caption AS repeated FROM (" + set +
+                ") s ORDER BY price NULLS FIRST,label,valid,event_at,day,repeated;";
+        };
+        for (const auto &typed : {typedQuery(first + " UNION ALL " + second + " UNION ALL " + third),
+             typedQuery("(" + first + " UNION ALL " + second + ") UNION ALL (" + third + " UNION ALL " + first + ")")}) {
+            const auto plan = model(typed, options);
+            QVERIFY2(rule(plan) != plan.rules.end(), opt::dumpOptimization(plan).c_str());
+            const auto emitted = opt::generatePlanSql(plan.logical, plan.heuristicRoot);
+            QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+            const auto expected = run(typed), actual = run(emitted.sql);
+            QCOMPARE(actual.rows, expected.rows);
+            QCOMPARE(actual.columns, expected.columns);
+            QCOMPARE(actual.columnTypes, expected.columnTypes);
+        }
+        for (const auto &arms : {first + " UNION ALL " + second + " UNION ALL " + third,
+             "(" + third + " UNION ALL " + first + ") UNION ALL (" + second + " UNION ALL " + first + ")"}) {
+            const auto sql = "SELECT marker AS seq,caption,marker AS repeated,price FROM (" + arms +
+                ") s ORDER BY 1 NULLS FIRST,2,3,4";
+            const auto plan = model(sql, options);
+            QVERIFY(rule(plan) != plan.rules.end());
+            const auto emitted = opt::generatePlanSql(plan.logical,plan.heuristicRoot);
+            QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+            const auto expected = run(sql), actual = run(emitted.sql);
+            QCOMPARE(actual.rows, expected.rows);
+            QCOMPARE(actual.columns, expected.columns);
+            QCOMPARE(actual.columnTypes, expected.columnTypes);
+        }
     }catch(const std::exception &e){QFAIL(e.what());}}
     void unionTopNPreservesOrderedPage() {try {
         using namespace navidog;
@@ -4764,8 +5011,12 @@ private slots:
         };
         run("CREATE TABLE public.page_left_owned(n INT,id INT)");
         run("CREATE TABLE public.page_right_owned(v INT,seq INT)");
+        run("CREATE TABLE public.page_small_owned(n SMALLINT,id BIGINT)");
+        run("CREATE TABLE public.page_big_owned(n BIGINT,id SMALLINT)");
         run("INSERT INTO public.page_left_owned VALUES(NULL,10),(7,3),(7,3),(7,4),(5,6),(3,9),(1,11)");
         run("INSERT INTO public.page_right_owned VALUES(NULL,10),(7,3),(7,7),(6,5),(4,8),(2,12)");
+        run("INSERT INTO public.page_small_owned VALUES(NULL,10),(7,3),(7,3),(3,2147483648),(-8,NULL)");
+        run("INSERT INTO public.page_big_owned VALUES(2147483649,2),(7,3),(3,NULL),(NULL,10),(-8,2)");
         const auto snapshot=collectMetadata(*db,profile_,"public",token);
         const MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));
         const NameResolutionContext context{profile_.database.toStdString(),"public",Dialect::PostgreSQL};
@@ -4798,6 +5049,54 @@ private slots:
         }
         const auto rewritten="("+left+order+" LIMIT 6) UNION ALL ("+right+order+" LIMIT 6)"+order+" LIMIT 4 OFFSET 2";
         QCOMPARE(run(QString::fromStdString(source)).rows,run(QString::fromStdString(rewritten)).rows);
+        for (const auto &branches : {left + " UNION ALL " + right + " UNION ALL " + left,
+             "(" + left + " UNION ALL " + right + ") UNION ALL (" + right + " UNION ALL " + left + ")"}) {
+            for (const auto *page : {" LIMIT 4 OFFSET 2", " LIMIT 2 OFFSET 10", " LIMIT 5 OFFSET 50"}) {
+                const auto sql = branches + order + page;
+                const auto optimized = planned(sql);
+                const auto distributed = std::find_if(optimized.rules.begin(), optimized.rules.end(),
+                    [](const auto &rule) { return rule.rule == "HepSortUnionTranspose"; });
+                QVERIFY(distributed != optimized.rules.end());
+                const auto &globalPage = optimized.logical.nodes.at(distributed->after);
+                const auto &globalOrder = optimized.logical.nodes.at(globalPage.inputs.front());
+                const auto &all = optimized.logical.nodes.at(globalOrder.inputs.front());
+                QVERIFY(all.inputs.size() > 2);
+                for (const auto arm : all.inputs) {
+                    const auto &local = optimized.logical.nodes.at(arm);
+                    QVERIFY(local.kind == opt::RelKind::Limit && local.rowOffset == 0 && local.rowLimit &&
+                            *local.rowLimit == *globalPage.rowLimit + *globalPage.rowOffset);
+                }
+                const auto emitted = opt::generatePlanSql(optimized.logical, optimized.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+                const auto original = run(QString::fromStdString(sql));
+                const auto generated = run(QString::fromStdString(emitted.sql));
+                QCOMPARE(generated.rows, original.rows);
+                QCOMPARE(generated.columns, original.columns);
+                QCOMPARE(generated.columnTypes, original.columnTypes);
+            }
+        }
+        const std::string small = "SELECT n AS score,id FROM public.page_small_owned";
+        const std::string big = "SELECT n AS score,id FROM public.page_big_owned";
+        for (const auto &branches : {small + " UNION ALL " + left + " UNION ALL " + big,
+             "(" + big + " UNION ALL " + small + ") UNION ALL (" + right + " UNION ALL " + small + ")"}) {
+            for (const auto *suffix : {" ORDER BY 1 DESC NULLS FIRST,2 NULLS LAST LIMIT 6 OFFSET 2",
+                                       " ORDER BY 1 ASC NULLS LAST,2 DESC NULLS FIRST LIMIT 4 OFFSET 6"}) {
+                const auto sql = branches + suffix;
+                const auto optimized = planned(sql);
+                const auto distributed = std::find_if(optimized.rules.begin(), optimized.rules.end(),
+                    [](const auto &rule) { return rule.rule == "HepSortUnionTranspose"; });
+                QVERIFY(distributed != optimized.rules.end());
+                const auto emitted = opt::generatePlanSql(optimized.logical, optimized.heuristicRoot);
+                QVERIFY2(emitted.ok(), emitted.diagnostics.empty() ? "no SQL" : emitted.diagnostics.front().message.c_str());
+                QVERIFY(emitted.sql.find(" AS bigint)") != std::string::npos);
+                const auto expected = run(QString::fromStdString(sql));
+                const auto result = run(QString::fromStdString(emitted.sql));
+                QCOMPARE(result.rows, expected.rows);
+                QCOMPARE(result.columns, expected.columns);
+                QCOMPARE(result.columnTypes, expected.columnTypes);
+            }
+        }
+        run("DROP TABLE public.page_small_owned,public.page_big_owned");
         opt::MemoryStatistics estimates;
         for (const auto &[name, columns] : std::vector<std::pair<std::string,std::vector<std::string>>>{
                  {"page_left_owned",{"n","id"}},{"page_right_owned",{"v","seq"}}}) {
@@ -6334,7 +6633,7 @@ private slots:
                 QCOMPARE(result.rows.size(),expectedRows);
             };
             membership("IN (SELECT id FROM public.key_nullable_owned)",true,1);
-            membership("NOT IN (SELECT id FROM public.key_nullable_owned)",false,0);
+            membership("NOT IN (SELECT id FROM public.key_nullable_owned)",true,0);
             membership("NOT IN (SELECT id FROM ONLY public.key_parent_owned)",true,1);
         };
         confirm(MetadataCatalog(std::make_shared<const MetadataSnapshot>(snapshot)));
@@ -6619,6 +6918,53 @@ private slots:
             const auto plan=planned(sql);
             QVERIFY2(rule(plan)==plan.rules.end(),sql.c_str());
         }
+    }catch(const std::exception &e){QFAIL(e.what());}}
+    void emptyIntegerSearchPlansMatchOwnedPostgres() {try {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      namespace opt=navidog::sql::optimizer;
+      auto db=connectDatabase(profile_);
+      const auto token=cancellation();
+      const auto run=[&](const QString &sql) {
+        auto result=db->execute(sql,{},token);
+        if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+        return result;
+      };
+      run("CREATE TABLE public.empty_integer_search_owned (s SMALLINT, k BIGINT)");
+      run("INSERT INTO public.empty_integer_search_owned VALUES "
+          "(NULL,1),(-32768,-9223372036854775808),(32767,9223372036854775807),"
+          "(1,NULL),(3,10),(3,10),(10,11),(11,12)");
+      const MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(
+          collectMetadata(*db,profile_,"public",token)));
+      const NameResolutionContext context{profile_.database.toStdString(),"public",Dialect::PostgreSQL};
+      const auto inspect=[&](const QString &predicate, bool allowPruning) {
+        const QString sql="SELECT s AS first_key,k AS second_key FROM public.empty_integer_search_owned WHERE "+predicate;
+        const auto compiled=compile(context.dialect,sql.toStdString(),{},&catalog,context);
+        QVERIFY2(compiled->ok(),compiled->diagnostics.empty()?qPrintable(sql):compiled->diagnostics.front().message.c_str());
+        opt::PlannerOptions options;
+        options.heuristic.rules={opt::HepRule::PruneEmpty};
+        const auto planned=opt::optimize(compiled->model,nullptr,options);
+        QVERIFY2(planned.ok(),planned.diagnostics.empty()?qPrintable(sql):planned.diagnostics.front().message.c_str());
+        const bool pruned=std::any_of(planned.rules.begin(),planned.rules.end(),[&](const auto &rule) {
+          return rule.rule=="HepPruneEmpty" && planned.logical.nodes.at(rule.before).kind==opt::RelKind::Filter;
+        });
+        QCOMPARE(pruned,allowPruning);
+        if (!allowPruning) return;
+        const auto generated=opt::generatePlanSql(planned.logical,planned.heuristicRoot);
+        QVERIFY2(generated.ok(),generated.diagnostics.empty()?qPrintable(sql):generated.diagnostics.front().message.c_str());
+        const auto original=run(sql), updated=run(QString::fromStdString(generated.sql));
+        QCOMPARE(original.columns,updated.columns);
+        QCOMPARE(original.columnTypes,updated.columnTypes);
+        QCOMPARE(original.rows,updated.rows);
+      };
+      inspect("s > 32767",true);
+      inspect("k BETWEEN -9223372036854775808 AND -2 AND k >= -1",true);
+      inspect("s = ANY(ARRAY[10,11,NULL]) AND s NOT BETWEEN 10 AND 11",true);
+      inspect("s BETWEEN 3 AND 5 AND (s < 2 OR s > 8)",true);
+      inspect("s NOT IN (1,NULL)",true);
+      inspect("s <> ALL(ARRAY[]::int[]) AND s IS NULL",false);
+      inspect("s > 32767 AND random() >= 0",false);
+      run("DROP TABLE public.empty_integer_search_owned");
     }catch(const std::exception &e){QFAIL(e.what());}}
     void dependentGroupKeysMatchOwnedPostgres() {try {
       using namespace navidog;

@@ -174,6 +174,14 @@ MetadataStore::MetadataStore(const QString &path)
           "CREATE TABLE IF NOT EXISTS routine_package_names(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "package_name TEXT NOT NULL,PRIMARY KEY(scope,object_key),"
           "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS oracle_sql_macros(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+          "kind TEXT NOT NULL CHECK(kind IN('scalar','table')),PRIMARY KEY(scope,object_key),"
+          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS oracle_synonym_targets(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+          "target_schema TEXT NOT NULL CHECK(length(target_schema)<=128),"
+          "target_name TEXT NOT NULL CHECK(length(target_name) BETWEEN 1 AND 128),"
+          "remote INTEGER NOT NULL CHECK(remote IN(0,1)),PRIMARY KEY(scope,object_key),"
+          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS routine_result_columns(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "ordinal INTEGER NOT NULL,name TEXT NOT NULL,type TEXT NOT NULL,PRIMARY KEY(scope,object_key,ordinal),"
           "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
@@ -183,6 +191,9 @@ MetadataStore::MetadataStore(const QString &path)
           "CREATE TABLE IF NOT EXISTS member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
           "storage TEXT NOT NULL CHECK(storage IN('stored','virtual')),PRIMARY KEY(scope,object_key,ordinal),"
           "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS invisible_members(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
+          "PRIMARY KEY(scope,object_key,ordinal),FOREIGN KEY(scope,object_key,ordinal) "
+          "REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS table_proofs(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "no_descendants_known INTEGER NOT NULL CHECK(no_descendants_known IN(0,1)),"
           "primary_key_json TEXT NOT NULL CHECK(length(primary_key_json)<=65536),"
@@ -193,6 +204,8 @@ MetadataStore::MetadataStore(const QString &path)
           "REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS sqlserver_scope_properties(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
           "ON DELETE CASCADE,compatibility_level INTEGER NOT NULL CHECK(compatibility_level BETWEEN 1 AND 255));"
+          "CREATE TABLE IF NOT EXISTS opengauss_scope_properties(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
+          "ON DELETE CASCADE,mode TEXT NOT NULL CHECK(mode IN('A','B','C','PG')));"
           "CREATE TABLE IF NOT EXISTS definition_scopes(scope TEXT PRIMARY KEY REFERENCES scopes(cache_key) "
           "ON DELETE CASCADE,complete INTEGER NOT NULL);"
           "CREATE TABLE IF NOT EXISTS object_definitions(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
@@ -210,7 +223,7 @@ MetadataStore::MetadataStore(const QString &path)
                           QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 }
 MetadataStore::~MetadataStore() = default;
-MetadataSnapshotPtr MetadataStore::load(const QString &key) {
+MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalidation) {
   auto out = std::make_shared<MetadataSnapshot>();
   Stmt scope(
       d->db,
@@ -229,7 +242,7 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
   out->driver = databaseKindFromKey(scope.text(4));
   out->serverVersion = scope.text(5);
   out->refreshedMs = scope.number(6);
-  out->invalidated = scope.number(7);
+  out->invalidated = pendingInvalidation || scope.number(7);
   out->tablesComplete = scope.number(8);
   out->columnsComplete = scope.number(9);
   out->routinesComplete = scope.number(10);
@@ -238,6 +251,11 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
     Stmt properties(d->db, "SELECT compatibility_level FROM sqlserver_scope_properties WHERE scope=?");
     properties.bind(1, key);
     if (properties.row()) out->sqlServerCompatibilityLevel = int(properties.number(0));
+  } else if (out->driver == DatabaseKind::OpenGauss) {
+    Stmt properties(d->db, "SELECT mode FROM opengauss_scope_properties WHERE scope=?");
+    properties.bind(1, key);
+    if (properties.row())
+      out->openGaussMode = sql::compiler::parseOpenGaussMode(properties.text(0).toStdString());
   }
   for (const auto &value :
        QJsonDocument::fromJson(scope.text(12).toUtf8()).array())
@@ -268,9 +286,11 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
     o.packageName = objects.text(14);
     loadedBytes += 2LL * o.packageName.size();
     const auto kind=objects.number(9),volatility=objects.number(10);
-    if(kind>=0 && kind<=static_cast<int>(sql::compiler::RoutineKind::TriggerFunction))o.routineKind=static_cast<sql::compiler::RoutineKind>(kind);
+    if(kind>=0 && kind<=static_cast<int>(sql::compiler::RoutineKind::EventTriggerFunction))o.routineKind=static_cast<sql::compiler::RoutineKind>(kind);
     if (usesNativePostgres(out->driver) && o.kind == "function" && o.type == "trigger")
       o.routineKind = sql::compiler::RoutineKind::TriggerFunction;
+    if (usesNativePostgres(out->driver) && o.kind == "function" && o.type == "event_trigger")
+      o.routineKind = sql::compiler::RoutineKind::EventTriggerFunction;
     if(volatility>=0 && volatility<=static_cast<int>(sql::compiler::FunctionVolatility::Volatile))o.volatility=static_cast<sql::compiler::FunctionVolatility>(volatility);
     if (o.kind == "table") {
       o.noDescendantsKnown = objects.number(11) == 1;
@@ -288,11 +308,37 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
       throw std::runtime_error("metadata cache snapshot byte limit exceeded");
     out->objects << o;
   }
+  if (out->driver == DatabaseKind::Oracle) {
+    Stmt macros(d->db, "SELECT object_key,kind FROM oracle_sql_macros WHERE scope=?");
+    macros.bind(1, key);
+    while (macros.row()) {
+      const auto index = positions.value(macros.text(0), -1);
+      if (index < 0) continue;
+      auto &object = out->objects[index];
+      if (object.kind != "function" && object.kind != "package_function") continue;
+      using Kind = sql::compiler::OracleSqlMacroKind;
+      const auto kind = macros.text(1);
+      if (kind == "table") object.oracleSqlMacro = Kind::Table;
+      else if (kind == "scalar") object.oracleSqlMacro = Kind::Scalar;
+    }
+    Stmt synonyms(d->db, "SELECT object_key,target_schema,target_name,remote FROM oracle_synonym_targets WHERE scope=?");
+    synonyms.bind(1, key);
+    while (synonyms.row()) {
+      const auto index = positions.value(synonyms.text(0), -1);
+      if (index < 0 || out->objects[index].kind != "synonym") continue;
+      MetadataOracleSynonym target{synonyms.text(1), synonyms.text(2), synonyms.number(3) == 1};
+      loadedBytes += 2LL * (target.schema.size() + target.name.size());
+      if (loadedBytes > 16 * 1024 * 1024)
+        throw std::runtime_error("metadata cache snapshot byte limit exceeded");
+      out->objects[index].oracleSynonym = std::move(target);
+    }
+  }
   Stmt members(
       d->db,
-      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage "
+      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage,i.ordinal IS NOT NULL "
       "FROM members m LEFT JOIN member_constraints c ON c.scope=m.scope AND c.object_key=m.object_key AND c.ordinal=m.ordinal "
       "LEFT JOIN member_generation g ON g.scope=m.scope AND g.object_key=m.object_key AND g.ordinal=m.ordinal "
+      "LEFT JOIN invisible_members i ON i.scope=m.scope AND i.object_key=m.object_key AND i.ordinal=m.ordinal "
       "WHERE m.scope=? ORDER BY m.object_key,m.ordinal");
   members.bind(1, key);
   int count = 0;
@@ -315,6 +361,7 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key) {
       c.postgresGenerated = sql::compiler::PostgresGeneratedStorage::Stored;
     else if (storage == "virtual")
       c.postgresGenerated = sql::compiler::PostgresGeneratedStorage::Virtual;
+    c.hidden = members.number(10) == 1;
     loadedBytes += 2LL * (c.name.size() + c.type.size() + c.mode.size());
     if (loadedBytes > 16 * 1024 * 1024)
       throw std::runtime_error("metadata cache snapshot byte limit exceeded");
@@ -510,6 +557,13 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
       properties.bind(2, *s.sqlServerCompatibilityLevel);
       properties.done();
     }
+    if (s.driver == DatabaseKind::OpenGauss && s.openGaussMode) {
+      const auto mode = sql::compiler::openGaussModeName(*s.openGaussMode);
+      Stmt properties(d->db, "INSERT INTO opengauss_scope_properties VALUES(?,?)");
+      properties.bind(1, s.key);
+      properties.bind(2, QString::fromLatin1(mode.data(), qsizetype(mode.size())));
+      properties.done();
+    }
     if (s.definitionsRead) {
       Stmt definitions(d->db, "INSERT INTO definition_scopes VALUES(?,?)");
       definitions.bind(1, s.key);
@@ -527,9 +581,12 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         member(d->db, "INSERT INTO members VALUES(?,?,?,?,?,?,?,?,?)"),
         resultColumn(d->db, "INSERT INTO routine_result_columns VALUES(?,?,?,?,?)"),
         packageName(d->db, "INSERT INTO routine_package_names VALUES(?,?,?)"),
+        oracleMacro(d->db, "INSERT INTO oracle_sql_macros VALUES(?,?,?)"),
+        synonym(d->db, "INSERT INTO oracle_synonym_targets VALUES(?,?,?,?,?)"),
         property(d->db,"INSERT INTO routine_properties VALUES(?,?,?,?)"),
         constraint(d->db,"INSERT INTO member_constraints VALUES(?,?,?,1)"),
         generation(d->db, "INSERT INTO member_generation VALUES(?,?,?,?)"),
+        invisibleMember(d->db, "INSERT INTO invisible_members VALUES(?,?,?)"),
         tableProof(d->db,"INSERT INTO table_proofs VALUES(?,?,?,?)"),
         rowSecurity(d->db,"INSERT INTO row_security_disabled VALUES(?,?)"),
         source(d->db,"INSERT INTO object_definitions VALUES(?,?,?)");
@@ -568,6 +625,26 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         packageName.bind(2, o.key);
         packageName.bind(3, o.packageName);
         packageName.done();
+      }
+      if (s.driver == DatabaseKind::Oracle && o.oracleSqlMacro &&
+          (o.kind == "function" || o.kind == "package_function")) {
+        oracleMacro.bind(1, s.key);
+        oracleMacro.bind(2, o.key);
+        oracleMacro.bind(3, *o.oracleSqlMacro == sql::compiler::OracleSqlMacroKind::Table
+            ? QStringLiteral("table") : QStringLiteral("scalar"));
+        oracleMacro.done();
+      }
+      if (s.driver == DatabaseKind::Oracle && o.kind == "synonym" && o.oracleSynonym) {
+        const auto &target = *o.oracleSynonym;
+        bytes += 2LL * (target.schema.size() + target.name.size());
+        if (bytes > 16 * 1024 * 1024)
+          throw std::runtime_error("metadata cache snapshot byte limit exceeded");
+        synonym.bind(1, s.key);
+        synonym.bind(2, o.key);
+        synonym.bind(3, target.schema);
+        synonym.bind(4, target.name);
+        synonym.bind(5, target.remote);
+        synonym.done();
       }
       if (!o.definition.isEmpty() && s.definitionsRead) {
         source.bind(1, s.key);
@@ -611,6 +688,12 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         member.bind(8, c.hasDefault);
         member.bind(9, c.variadic);
         member.done();
+        if (c.hidden) {
+          invisibleMember.bind(1, s.key);
+          invisibleMember.bind(2, o.key);
+          invisibleMember.bind(3, c.ordinal);
+          invisibleMember.done();
+        }
         if(c.nonNullKnown && o.kind=="table") {constraint.bind(1,s.key);constraint.bind(2,o.key);constraint.bind(3,c.ordinal);constraint.done();}
         if (o.kind == "table" && sql::compiler::postgresGeneratedColumn(c.postgresGenerated)) {
           generation.bind(1, s.key);

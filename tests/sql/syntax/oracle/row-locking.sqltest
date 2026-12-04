@@ -68,6 +68,20 @@ case wait-option-cannot-repeat syntax-error ExpectedToken <<SQL
 SELECT id FROM jobs FOR UPDATE NOWAIT WAIT 6;
 SQL
 
-case wait-time-unit-newer-baseline unsupported <<SQL
+case explicit-wait-units valid catalog=jobs <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT 3 SECONDS;
 SELECT id FROM jobs FOR UPDATE WAIT 3 MILLISECONDS;
+SELECT id FROM jobs FOR UPDATE WAIT 1 MICROSECONDS;
+SQL
+
+case explicit-wait-forever valid catalog=jobs <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT FOREVER;
+SQL
+
+case explicit-wait-exceeds-range semantic-error InvalidQueryShape <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT 4294967296 MICROSECONDS;
+SQL
+
+case explicit-wait-duplicate-option syntax-error ExpectedToken <<SQL
+SELECT id FROM jobs FOR UPDATE WAIT FOREVER NOWAIT;
 SQL

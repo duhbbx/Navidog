@@ -1,0 +1,32 @@
+case user-variable-quotes-and-dots valid <<SQL
+SET @code.id = 1, @'search-key' := CONCAT('desk', '-', 2), @"A""B" = 3, @`C``D` = 4;
+SELECT @code.id, @'search-key', @"A""B", @`C``D`;
+SQL
+
+case single-select-reads-variables valid <<SQL
+SELECT @left., @.right, @`contains a space`, @@session.sql_mode;
+SQL
+
+case system-settings-scopes valid <<SQL
+SET SESSION sql_mode = '', LOCAL cte_max_recursion_depth = 200;
+SET @@session.sql_mode = @@global.sql_mode;
+SET @@session.sql_mode = DEFAULT, @@local.cte_max_recursion_depth := 100;
+SET GLOBAL host_cache_size = 128, connect_timeout = DEFAULT;
+SET PERSIST_ONLY max_connections = 150;
+SQL
+
+case scalar-subquery-in-variable-assignment valid <<SQL
+SET @price = (SELECT MAX(amount) FROM orders);
+SQL
+
+case user-default-is-illegal syntax-error ExpectedToken <<SQL
+SET @item = DEFAULT;
+SQL
+
+case user-variable-cannot-use-session-keyword syntax-error ExpectedToken <<SQL
+SET SESSION @item = 1;
+SQL
+
+case variable-cannot-be-table-name syntax-error ExpectedToken <<SQL
+SELECT * FROM @`table name`;
+SQL

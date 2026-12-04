@@ -1,0 +1,47 @@
+case mysql-standalone-signal-valid valid <<SQL
+SIGNAL SQLSTATE '45000';
+SET @notice = 'operator warning';
+SIGNAL SQLSTATE VALUE '01000' SET MESSAGE_TEXT = @notice, MYSQL_ERRNO = 1234;
+SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = @@session.sql_mode, CLASS_ORIGIN = _utf8mb4'local';
+SIGNAL SQLSTATE '01000' SET MYSQL_ERRNO = '1234', MESSAGE_TEXT = TRUE;
+SQL
+
+case mysql-signal-must-have-a-condition syntax-error ExpectedToken <<SQL
+SIGNAL SET MESSAGE_TEXT = 'problem';
+SQL
+
+case mysql-signal-must-not-use-success-class semantic-error InvalidQueryShape <<SQL
+SIGNAL SQLSTATE '00000';
+SQL
+
+case mysql-signal-sqlstate-must-be-five-uppercase-ascii-characters semantic-error InvalidQueryShape <<SQL
+SIGNAL SQLSTATE '01ab0';
+SQL
+
+case mysql-standalone-named-condition-requires-declaration semantic-error InvalidQueryShape <<SQL
+SIGNAL app_warning SET MESSAGE_TEXT = 'problem';
+SQL
+
+case mysql-standalone-resignal-requires-active-handler semantic-error InvalidQueryShape <<SQL
+RESIGNAL SET MESSAGE_TEXT = 'problem';
+SQL
+
+case mysql-signal-diagnostic-field-non-null semantic-error InvalidQueryShape <<SQL
+SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = NULL;
+SQL
+
+case mysql-signal-diagnostic-field-is-assigned-once semantic-error InvalidQueryShape <<SQL
+SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = 'a', MESSAGE_TEXT = 'b';
+SQL
+
+case mysql-signal-error-number-is-bounded semantic-error InvalidQueryShape <<SQL
+SIGNAL SQLSTATE '01000' SET MYSQL_ERRNO = 65536;
+SQL
+
+case mysql-signal-disallows-computed-values syntax-error ExpectedToken <<SQL
+SIGNAL SQLSTATE '01000' SET MYSQL_ERRNO = 1234 + 1;
+SQL
+
+case mysql-signal-reserves-built-in-read-only-diagnostics syntax-error ExpectedToken <<SQL
+SIGNAL SQLSTATE '01000' SET RETURNED_SQLSTATE = '45000';
+SQL

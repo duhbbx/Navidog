@@ -1,0 +1,49 @@
+case drop-attributes-on-2025-line valid version=2025.2.5.0 <<SQL
+ALTER TYPE app.shipment DROP ATTRIBUTE temporary, DROP ATTRIBUTE IF EXISTS discarded RESTRICT;
+SQL
+
+case drop-attributes-on-2026-line valid version=2026.1.1.0 <<SQL
+CREATE TYPE app.address AS (code BIGINT, city TEXT);
+ALTER TYPE app.address DROP ATTRIBUTE city;
+SELECT (ROW(1)::app.address).code;
+SQL
+
+case older-2025-drop-attribute syntax-error UnsupportedVersion version=2025.2.4.0 <<SQL
+ALTER TYPE app.shipment DROP ATTRIBUTE temporary;
+SQL
+
+case older-2026-drop-attribute syntax-error UnsupportedVersion version=2026.1.0.0 <<SQL
+ALTER TYPE app.shipment DROP ATTRIBUTE temporary;
+SQL
+
+case legacy-drop-attribute syntax-error UnsupportedVersion version=2.25.2.0 <<SQL
+ALTER TYPE app.shipment DROP ATTRIBUTE temporary;
+SQL
+
+case unsupported-attribute-add unsupported version=2026.1.3.0 <<SQL
+ALTER TYPE app.shipment ADD ATTRIBUTE city text;
+SQL
+
+case unsupported-attribute-rename unsupported version=2026.1.3.0 <<SQL
+ALTER TYPE app.shipment RENAME ATTRIBUTE city TO town;
+SQL
+
+case unsupported-attribute-retype unsupported version=2026.1.3.0 <<SQL
+ALTER TYPE app.shipment ALTER ATTRIBUTE city TYPE text;
+SQL
+
+case enum-edit-and-owner valid <<SQL
+CREATE TYPE app.state AS ENUM ('a','b');
+ALTER TYPE app.state ADD VALUE 'c' AFTER 'a';
+ALTER TYPE app.state RENAME VALUE 'b' TO 'd';
+ALTER TYPE app.state OWNER TO CURRENT_USER;
+SELECT 'd'::app.state;
+SQL
+
+case keep-possibly-persisted-label-after-rollback valid <<SQL
+CREATE TYPE app.state AS ENUM ('original');
+BEGIN;
+ALTER TYPE app.state RENAME VALUE 'original' TO 'changed';
+ROLLBACK;
+SELECT 'changed'::app.state;
+SQL

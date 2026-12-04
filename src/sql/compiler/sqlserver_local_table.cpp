@@ -38,18 +38,17 @@ std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &cont
   context.sqlServerTables = std::move(tables);
   return {};
 }
-bool Parser::sqlServerTableVariableAhead(std::size_t offset) const {
+bool Parser::sqlServerLocalVariableAhead(std::size_t offset) const {
   if (context_.dialect != Dialect::SQLServer || offset >= tokens_.size() - cursor_) return false;
   const auto &token = tokens_[cursor_ + offset];
-  return token.kind == TokenKind::Parameter && token.value.size() > 1 &&
-         token.value[0] == '@' && token.value[1] != '@';
+  return token.kind == TokenKind::Parameter && !token.value.empty() && token.value.front() == '@';
 }
 bool Parser::sqlServerTableDeclarationAhead() const {
-  return at("DECLARE") && sqlServerTableVariableAhead(1) &&
+  return at("DECLARE") && sqlServerLocalVariableAhead(1) &&
          (at("TABLE", 2) || (at("AS", 2) && at("TABLE", 3)));
 }
 bool Parser::sqlServerTableVariableName(TableSource &source, NameCompletionKind kind) {
-  if (!sqlServerTableVariableAhead()) return false;
+  if (!sqlServerLocalVariableAhead()) return false;
   if (kind != NameCompletionKind::None && nameCompletionProbe_ &&
       current().range.begin == nameCompletionProbe_->offset) {
     nameCompletionProbe_->sqlServerTableVariable = true;

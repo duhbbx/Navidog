@@ -1,0 +1,110 @@
+# https://www.postgresql.org/docs/19/ddl-foreign-data.html
+case local-wrapper-and-mapping-lifecycle valid <<SQL
+CREATE FOREIGN DATA WRAPPER mock NO HANDLER NO VALIDATOR OPTIONS (label 'x');
+ALTER FOREIGN DATA WRAPPER mock OPTIONS (SET label 'y', ADD metadata 'true');
+CREATE SERVER warehouse TYPE 'fixture' VERSION 'v1' FOREIGN DATA WRAPPER mock;
+ALTER SERVER warehouse VERSION 'v2' OPTIONS (endpoint 'no connection');
+CREATE USER MAPPING FOR CURRENT_USER SERVER warehouse OPTIONS (user 'synthetic', password 'SampleOnly');
+ALTER USER MAPPING FOR CURRENT_USER SERVER warehouse OPTIONS (SET password 'SampleReplacement');
+CREATE FOREIGN TABLE external_orders (order_id bigint NOT NULL, cost integer OPTIONS (column_name 'price'),
+  CONSTRAINT nonnegative CHECK (cost >= 0)) SERVER warehouse OPTIONS (table_name 'orders');
+ALTER SERVER warehouse RENAME TO new_warehouse;
+SELECT order_id, cost FROM external_orders;
+DROP USER MAPPING FOR CURRENT_USER SERVER new_warehouse;
+DROP FOREIGN TABLE external_orders;
+DROP SERVER new_warehouse RESTRICT;
+DROP FOREIGN DATA WRAPPER mock;
+SQL
+
+case selective-schema-import valid <<SQL
+CREATE SERVER rls FOREIGN DATA WRAPPER postgres_fdw;
+IMPORT FOREIGN SCHEMA upstream LIMIT TO (orders, sales) FROM SERVER rls INTO reporting OPTIONS (import_default 'true');
+IMPORT FOREIGN SCHEMA "PublicData" EXCEPT ("Internal") FROM SERVER rls INTO reporting;
+SQL
+
+case foreign-table-inheritance-and-partitions valid <<SQL
+CREATE TABLE data_parent (category integer);
+CREATE FOREIGN TABLE external_data (id integer)
+  INHERITS (data_parent) SERVER fallback;
+CREATE TABLE partitioned_data (account_id integer) PARTITION BY RANGE (account_id);
+CREATE FOREIGN TABLE external_partition PARTITION OF partitioned_data
+  FOR VALUES FROM (0) TO (100) SERVER fallback;
+SQL
+
+case duplicate-options syntax-error InvalidQueryShape <<SQL
+CREATE SERVER ware FOREIGN DATA WRAPPER postgres_fdw OPTIONS (host 'one', host 'two');
+SQL
+
+case wrong-foreign-table-constraint syntax-error InvalidQueryShape <<SQL
+CREATE FOREIGN TABLE external_orders (id int PRIMARY KEY) SERVER warehouse;
+SQL
+
+case altered-foreign-data-option-without-value syntax-error ExpectedToken <<SQL
+ALTER USER MAPPING FOR CURRENT_USER SERVER warehouse OPTIONS (SET password);
+SQL
+
+case foreign-table-columns-bound semantic-error UnknownColumn <<SQL
+CREATE SERVER remote_store FOREIGN DATA WRAPPER postgres_fdw;
+CREATE FOREIGN TABLE related (item_id integer) SERVER remote_store;
+SELECT missing FROM related;
+SQL
+
+case local-restrict-protects-server-dependencies semantic-error InvalidQueryShape <<SQL
+CREATE FOREIGN DATA WRAPPER mock;
+CREATE SERVER warehouse FOREIGN DATA WRAPPER mock;
+CREATE FOREIGN TABLE external_orders (id int) SERVER warehouse;
+DROP SERVER warehouse;
+SQL
+
+case cascade-invalidates-server-dependency semantic-error InvalidQueryShape <<SQL
+CREATE FOREIGN DATA WRAPPER mock;
+CREATE SERVER warehouse FOREIGN DATA WRAPPER mock;
+DROP FOREIGN DATA WRAPPER mock CASCADE;
+CREATE FOREIGN TABLE external_orders (id int) SERVER warehouse;
+SQL
+
+case transactional-reinstatement valid <<SQL
+CREATE FOREIGN DATA WRAPPER mock;
+CREATE SERVER warehouse FOREIGN DATA WRAPPER mock;
+BEGIN;
+DROP SERVER warehouse;
+ROLLBACK;
+CREATE FOREIGN TABLE external_orders (id int) SERVER warehouse;
+SELECT id FROM external_orders;
+SQL
+
+case alter-foreign-table-options-and-shape valid <<SQL
+CREATE FOREIGN TABLE warehouse_rows (id integer, description text) SERVER remote;
+ALTER FOREIGN TABLE warehouse_rows ADD COLUMN note text, OPTIONS (ADD schema_name 'upstream'),
+  ALTER COLUMN description OPTIONS (SET column_name 'body');
+ALTER FOREIGN TABLE warehouse_rows RENAME TO renamed_rows;
+SELECT id, description, note FROM renamed_rows;
+SQL
+
+case foreign-column-option-must-address-known-column semantic-error UnknownColumn <<SQL
+CREATE FOREIGN TABLE warehouse_rows (id integer) SERVER remote;
+ALTER FOREIGN TABLE warehouse_rows ALTER COLUMN gone OPTIONS (ADD column_name 'id');
+SQL
+
+case importing-into-a-new-schema-does-not-invent-negative-metadata valid <<SQL
+CREATE SCHEMA inbound;
+IMPORT FOREIGN SCHEMA upstream FROM SERVER warehouse INTO inbound;
+SELECT actual_column FROM inbound.possibly_imported;
+ALTER SCHEMA inbound RENAME TO imported;
+SELECT actual_column FROM imported.possibly_imported;
+SQL
+
+case import-affects-only-its-target-schema semantic-error UnknownTable <<SQL
+CREATE SCHEMA inbound;
+CREATE SCHEMA other;
+IMPORT FOREIGN SCHEMA upstream FROM SERVER warehouse INTO inbound;
+SELECT * FROM other.missing;
+SQL
+
+case rolled-back-import-restores-negative-metadata semantic-error UnknownTable <<SQL
+CREATE SCHEMA inbound;
+BEGIN;
+IMPORT FOREIGN SCHEMA upstream FROM SERVER warehouse INTO inbound;
+ROLLBACK;
+SELECT * FROM inbound.missing;
+SQL

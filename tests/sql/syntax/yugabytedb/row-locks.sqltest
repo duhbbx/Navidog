@@ -1,0 +1,36 @@
+case two-aliased-targets valid <<SQL
+SELECT i.id FROM items AS i JOIN groups AS g ON i.group_id = g.id
+FOR KEY SHARE OF g FOR UPDATE OF i NOWAIT;
+SQL
+
+case lock-strength-and-pagination valid <<SQL
+SELECT id FROM items FOR NO KEY UPDATE SKIP LOCKED LIMIT 1;
+SQL
+
+case numeric-wait-does-not-use-yugabyte-syntax syntax-error <<SQL
+SELECT id FROM items FOR UPDATE WAIT 1;
+SQL
+
+case qualified-lock-target semantic-error InvalidQueryShape <<SQL
+SELECT i.id FROM public.items AS i FOR UPDATE OF public.items;
+SQL
+
+case cte-cannot-be-an-explicit-lock-target semantic-error InvalidQueryShape <<SQL
+WITH data AS (SELECT id FROM items) SELECT id FROM data FOR UPDATE OF data;
+SQL
+
+case row-lock-with-aggregation semantic-error InvalidQueryShape <<SQL
+SELECT count(*) FROM items FOR SHARE;
+SQL
+
+case row-lock-with-distinct semantic-error InvalidQueryShape <<SQL
+SELECT DISTINCT id FROM items FOR UPDATE;
+SQL
+
+case row-lock-with-window semantic-error InvalidQueryShape <<SQL
+SELECT row_number() OVER (ORDER BY id) FROM items FOR UPDATE;
+SQL
+
+case independent-scalar-subquery-aggregation valid <<SQL
+SELECT (SELECT count(*) FROM groups) AS tally, i.id FROM items AS i FOR UPDATE OF i;
+SQL

@@ -18,16 +18,16 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
         return sql::Dialect::SQLServer;
     return sql::Dialect::SQLite;
 }
+inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind) {
+    return sql::compiler::parseDialectProfile(databaseKindKey(kind).toStdString());
+}
+inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
+    if (const auto profile = compilerProfileFor(kind)) return profile->dialect;
+    return {};
+}
 inline sql::compiler::SqlExtension compilerExtensionFor(DatabaseKind kind) {
-    using E = sql::compiler::SqlExtension;
-    if (kind == DatabaseKind::DuckDb) return E::DuckDb;
-    if (kind == DatabaseKind::ClickHouse) return E::ClickHouse;
-    if (kind == DatabaseKind::CockroachDb) return E::CockroachDb;
-    if (kind == DatabaseKind::Doris) return E::Doris;
-    if (kind == DatabaseKind::StarRocks) return E::StarRocks;
-    if (kind == DatabaseKind::YugabyteDb) return E::YugabyteDb;
-    if (kind == DatabaseKind::OceanBaseOracle) return E::OceanBaseOracle;
-    return E::None;
+    if (const auto profile = compilerProfileFor(kind)) return profile->extension;
+    return sql::compiler::SqlExtension::None;
 }
 inline std::optional<int> compilerPostgresMajor(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
     if (kind != DatabaseKind::PostgreSQL) return {};
@@ -147,6 +147,17 @@ inline std::optional<sql::compiler::EngineVersion> compilerDistributedMySqlVersi
     if (actual && actual->major == major) return actual;
     return sql::compiler::EngineVersion{major, {}, {}, {}};
 }
+inline std::optional<sql::compiler::EngineVersion> compilerProductVersion(DatabaseKind kind, const QString &raw) {
+    if (kind == DatabaseKind::H2)
+        return sql::compiler::parseEngineVersion(raw.trimmed().section(' ', 0, 0).toStdString());
+    if (kind == DatabaseKind::OpenGauss)
+        return sql::compiler::parseEngineVersion(openGaussVersionNumber(raw).toStdString());
+    if (kind == DatabaseKind::CockroachDb)
+        return sql::compiler::parseEngineVersion(cockroachVersionNumber(raw).toStdString());
+    if (kind == DatabaseKind::YugabyteDb)
+        return sql::compiler::parseEngineVersion(yugabyteVersionNumber(raw).toStdString());
+    return {};
+}
 inline sql::compiler::ServerVersionOptions compilerServerVersions(
     DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
     sql::compiler::ServerVersionOptions result;
@@ -160,21 +171,50 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
         result.tiDbVersion = compilerDistributedMySqlVersion(kind, selected, detected, raw);
     else if (isOceanBase(kind))
         result.oceanBaseVersion = compilerDistributedMySqlVersion(kind, selected, detected, raw);
+    else if (kind == DatabaseKind::H2) {
+        using V = DatabaseVersion;
+        const auto exact = compilerProductVersion(kind, raw);
+        const bool automatic = selected == V::Auto || selected == V::Unknown;
+        if (exact && (automatic || exact->major == 2)) result.nativeProductVersion = exact;
+        else if (selected == V::H2_2 || (automatic && detected == V::H2_2))
+            result.nativeProductVersion = sql::compiler::EngineVersion{2, {}, {}, {}};
+    }
+    else if (kind == DatabaseKind::OpenGauss) {
+        using V = DatabaseVersion;
+        const auto exact = compilerProductVersion(kind, raw);
+        const bool automatic = selected == V::Auto || selected == V::Unknown;
+        const auto version = automatic ? detected : selected;
+        const int family = version == V::OpenGauss5 ? 5 : version == V::OpenGauss6 ? 6 :
+                           version == V::OpenGauss7 ? 7 : 0;
+        if (exact && (automatic || exact->major == family)) result.openGaussVersion = exact;
+        else if (family) result.openGaussVersion = sql::compiler::EngineVersion{family, {}, {}, {}};
+    }
+    if (kind == DatabaseKind::CockroachDb) {
+        using V = DatabaseVersion;
+        const auto exact = compilerProductVersion(kind, raw);
+        const bool automatic = selected == V::Auto || selected == V::Unknown;
+        const auto version = automatic ? detected : selected;
+        const int family = version == V::Cockroach24 ? 24 : version == V::Cockroach25 ? 25 :
+                           version == V::Cockroach26 ? 26 : 0;
+        if (exact && (automatic || exact->major == family)) result.nativeProductVersion = exact;
+        else if (family) result.nativeProductVersion = sql::compiler::EngineVersion{family, {}, {}, {}};
+    }
+    if (kind == DatabaseKind::YugabyteDb) {
+        using V = DatabaseVersion;
+        const auto exact = compilerProductVersion(kind, raw);
+        if (selected == V::Auto || selected == V::Unknown ||
+            (selected == V::YugabyteCalendar && exact && exact->major >= 2024)) {
+            result.nativeProductVersion = exact;
+        } else if (selected == V::Yugabyte2) {
+            if (exact && exact->major == 2) result.nativeProductVersion = exact;
+            else result.nativeProductVersion = sql::compiler::EngineVersion{2, {}, {}, {}};
+        }
+    }
     if (result.oracleMajor == 19 && raw.startsWith(QStringLiteral("19."))) {
         bool valid = false;
         const auto update = raw.section('.', 1, 1).toInt(&valid);
         if (valid && update >= 0) result.oracleReleaseUpdate = update;
     }
     return result;
-}
-inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
-    using D = sql::compiler::Dialect;
-    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::DuckDb)
-        return D::PostgreSQL;
-    if (kind == DatabaseKind::PolarDbMySql || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse)
-        return D::MySQL;
-    if (usesOracleSql(kind))
-        return D::Oracle;
-    return sql::compiler::parseDialect(databaseKindKey(kind).toStdString());
 }
 }

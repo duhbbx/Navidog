@@ -50,3 +50,11 @@ SQL
 case wrong-database-auto-random unsupported <<SQL
 CREATE TABLE t (id BIGINT PRIMARY KEY AUTO_RANDOM);
 SQL
+
+case alter-tablegroup-sharding valid <<SQL
+ALTER TABLEGROUP tickets SHARDING = 'NONE';
+SQL
+
+case sharding-value-is-case-sensitive semantic-error InvalidQueryShape <<SQL
+ALTER TABLEGROUP tickets SHARDING = 'adaptive';
+SQL

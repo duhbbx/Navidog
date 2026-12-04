@@ -13,11 +13,6 @@
 
 namespace {
 using namespace navidog::sql::compiler;
-Dialect compilerDialect(navidog::DatabaseKind kind) {
-  if (auto selected = navidog::compilerDialectFor(kind))
-    return *selected;
-  throw std::invalid_argument("unsupported database kind");
-}
 QThreadPool &checkPool() {
   static QThreadPool pool;
   static const bool configured = [] {
@@ -190,9 +185,12 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     return out;
   }
   try {
+    const auto profile = navidog::compilerProfileFor(kind);
+    if (!profile) throw std::invalid_argument("unsupported database kind");
+    const auto dialect = profile->dialect;
     LanguageOptions options;
     options.calciteExtensions=calciteExtensions;
-    options.extension=navidog::compilerExtensionFor(kind);
+    options.extension=profile->extension;
     if (kind == navidog::DatabaseKind::SQLite) navidog::configureSqliteCompiler(options);
     options.setServerVersions(versions);
     options.limits.sourceBytes = maxBytes;
@@ -208,10 +206,9 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
       return (cancel && cancel->load()) ||
              std::chrono::steady_clock::now() >= deadline;
     };
-    auto c = compile(compilerDialect(kind),
+    auto c = compile(dialect,
                      std::string(bytes.constData(), bytes.size()), options,
                      nullptr, {database.toStdString(), schema.toStdString()});
-    const auto dialect = compilerDialect(kind);
     const auto lexicalKind =
         dialect == Dialect::PostgreSQL ? navidog::sql::Dialect::PostgreSQL
         : dialect == Dialect::Oracle  ? navidog::sql::Dialect::Oracle
@@ -319,8 +316,10 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     bool statementStart = true;
     for (const auto &token : originalTokens.tokens) {
       if (token.kind == navidog::sql::TokenKind::Comment) continue;
+      if (dialect == Dialect::SQLServer && source[token.begin] == '@') dynamicBatch = true;
       if (token.kind == navidog::sql::TokenKind::Word) {
         auto word = QString::fromUtf8(source.data() + token.begin, int(token.end - token.begin)).toUpper();
+        dynamicBatch |= dialect == Dialect::SQLServer && word == "GO";
         if (statementStart) {
           procedural |= (dialect == Dialect::PostgreSQL && word == "DO") ||
                         (dialect == Dialect::Oracle && (word == "BEGIN" || word == "DECLARE"));
@@ -359,12 +358,9 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
                                snapshot->schema == schema && snapshot->usable();
     if (usesScriptContext()) {
       navidog::MetadataCatalog catalog(snapshot);
-      auto checked = checkSqlScript(compilerDialect(kind), source, options,
-                                    usableCatalog ? &catalog : nullptr,
-                                    {database.toStdString(),
-                                     schema.toStdString(),
-                                     compilerDialect(kind),
-                                     {}});
+      NameResolutionContext scope{database.toStdString(), schema.toStdString(), dialect, {}};
+      scope.sqlServerScalarsComplete = dialect == Dialect::SQLServer;
+      auto checked = checkSqlScript(dialect, source, options, usableCatalog ? &catalog : nullptr, std::move(scope));
       for (const auto &d : c->diagnostics)
         if (d.message.rfind("疑似中文", 0) == 0)
           checked.diagnostics.push_back(d);
@@ -387,7 +383,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     if (!usesScriptContext() && snapshot && snapshot->driver == kind &&
         snapshot->database == database && snapshot->schema == schema &&
         snapshot->usable()) {
-      const auto compilerKind = compilerDialect(kind);
+      const auto compilerKind = dialect;
       auto spans = navidog::sql::splitStatements(source, lexicalKind);
       bool safe = spans.size() <= 128;
       std::vector<bool> checkable;

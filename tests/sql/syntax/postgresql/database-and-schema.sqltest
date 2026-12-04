@@ -1,0 +1,116 @@
+catalog existing_namespace <<DDL
+CREATE TABLE unrelated (id INTEGER);
+DDL
+
+case postgres-create-database-options valid <<SQL
+CREATE DATABASE warehouse WITH OWNER warehouse_role TEMPLATE template0 ENCODING 'UTF8'
+  STRATEGY WAL_LOG LOCALE_PROVIDER 'builtin' BUILTIN_LOCALE 'C' TABLESPACE pg_default
+  CONNECTION LIMIT 24 ALLOW_CONNECTIONS TRUE IS_TEMPLATE FALSE;
+SQL
+
+case postgres-create-database-defaults valid <<SQL
+CREATE DATABASE reports OWNER DEFAULT TEMPLATE DEFAULT ENCODING DEFAULT
+  TABLESPACE 'pg_default' ALLOW_CONNECTIONS 1 IS_TEMPLATE 'off';
+SQL
+
+case postgres-alter-database-options valid <<SQL
+ALTER DATABASE warehouse CONNECTION LIMIT 18 ALLOW_CONNECTIONS false IS_TEMPLATE true;
+ALTER DATABASE warehouse SET TABLESPACE "report space";
+SQL
+
+case postgres-alter-database-config valid <<SQL
+ALTER DATABASE warehouse SET search_path TO reporting, public;
+ALTER DATABASE warehouse SET work_mem FROM CURRENT;
+ALTER DATABASE warehouse SET TIME ZONE 'UTC';
+ALTER DATABASE warehouse RESET work_mem;
+ALTER DATABASE warehouse RESET ALL;
+SQL
+
+case postgres-database-guarded-drop valid <<SQL
+DROP DATABASE IF EXISTS warehouse (FORCE);
+SQL
+
+case postgres-database-duplicate-settings syntax-error ExpectedToken <<SQL
+CREATE DATABASE warehouse WITH OWNER reporting OWNER other_role;
+SQL
+
+case postgres-database-invalid-limit syntax-error InvalidQueryShape <<SQL
+ALTER DATABASE warehouse CONNECTION LIMIT -2;
+SQL
+
+case postgres-database-invalid-provider syntax-error InvalidQueryShape <<SQL
+CREATE DATABASE warehouse TEMPLATE template0 LOCALE_PROVIDER libc ICU_LOCALE 'en';
+SQL
+
+case postgres-schema-default-name valid <<SQL
+CREATE SCHEMA IF NOT EXISTS AUTHORIZATION reporting;
+CREATE SCHEMA AUTHORIZATION CURRENT_USER;
+SQL
+
+case postgres-schema-quoted-reserved-prefix valid <<SQL
+CREATE SCHEMA "PG_Reports";
+SQL
+
+case postgres-schema-reserved-prefix syntax-error InvalidQueryShape <<SQL
+ALTER SCHEMA reporting RENAME TO pg_reports;
+SQL
+
+case postgres-schema-rename-table-scope valid <<SQL
+CREATE SCHEMA reporting;
+CREATE TABLE reporting.items (id INTEGER);
+ALTER SCHEMA reporting RENAME TO archival;
+SELECT id FROM archival.items;
+SQL
+
+case postgres-schema-rename-removes-old-table-scope semantic-error UnknownTable <<SQL
+CREATE SCHEMA reporting;
+CREATE TABLE reporting.items (id INTEGER);
+ALTER SCHEMA reporting RENAME TO archival;
+SELECT id FROM reporting.items;
+SQL
+
+case postgres-schema-drop-restrict-local-dependency semantic-error InvalidQueryShape <<SQL
+CREATE SCHEMA reporting;
+CREATE TABLE reporting.items (id INTEGER);
+DROP SCHEMA reporting RESTRICT;
+SQL
+
+case postgres-schema-embedded-definition valid <<SQL
+CREATE SCHEMA reporting AUTHORIZATION report_user
+  GRANT SELECT ON active_orders TO read_only
+  CREATE VIEW active_orders AS SELECT id FROM orders
+  CREATE INDEX orders_id ON orders(id)
+  CREATE TABLE orders(id INTEGER CHECK (id > 0))
+  CREATE SEQUENCE ticket;
+SELECT id FROM reporting.active_orders;
+SQL
+
+case postgres-schema-embedded-forward-foreign-key valid <<SQL
+CREATE SCHEMA reporting
+  CREATE TABLE child (parent_id INTEGER REFERENCES parent(id))
+  CREATE TABLE parent (id INTEGER PRIMARY KEY);
+SQL
+
+case postgres-schema-embedded-owner-inferred valid <<SQL
+CREATE SCHEMA AUTHORIZATION reporting CREATE TABLE orders (id INTEGER);
+SELECT id FROM reporting.orders;
+SQL
+
+case postgres-schema-embedded-if-not-exists syntax-error ExpectedToken <<SQL
+CREATE SCHEMA IF NOT EXISTS reporting CREATE TABLE items (id INTEGER);
+SQL
+
+case postgres-schema-embedded-cross-schema syntax-error InvalidQueryShape <<SQL
+CREATE SCHEMA reporting CREATE TABLE other.items (id INTEGER);
+SQL
+
+case postgres-schema-embedded-unsupported-ctas syntax-error ExpectedToken <<SQL
+CREATE SCHEMA reporting CREATE TABLE items AS SELECT 1 AS id;
+SQL
+
+case postgres-schema-embedded-rollback semantic-error UnknownTable catalog=existing_namespace <<SQL
+BEGIN;
+CREATE SCHEMA reporting CREATE TABLE items (id INTEGER);
+ROLLBACK;
+SELECT id FROM reporting.items;
+SQL

@@ -1,0 +1,127 @@
+case oracle-range-bound-expressions valid <<SQL
+CREATE TABLE readings (observed_on DATE, amount NUMBER)
+PARTITION BY RANGE (observed_on) (
+  PARTITION p_old VALUES LESS THAN (TO_DATE('2024-01-01', 'YYYY-MM-DD')) TABLESPACE users,
+  PARTITION p_other VALUES LESS THAN (MAXVALUE)
+) ENABLE ROW MOVEMENT;
+SQL
+
+case oracle-numeric-and-date-intervals valid <<SQL
+CREATE TABLE readings (observed_on DATE)
+PARTITION BY RANGE (observed_on)
+INTERVAL (NUMTOYMINTERVAL(1, 'MONTH')) STORE IN (users)
+(PARTITION p_old VALUES LESS THAN (DATE '2024-01-01'));
+CREATE TABLE measurements (sample_no NUMBER)
+PARTITION BY RANGE (sample_no) INTERVAL (100)
+(PARTITION p_old VALUES LESS THAN (1000));
+SQL
+
+case oracle-hash-and-system-partitioning valid <<SQL
+CREATE TABLE readings (channel NUMBER) PARTITION BY HASH (channel) PARTITIONS 4 STORE IN (users);
+CREATE TABLE storage_rows (sample_no NUMBER) PARTITION BY SYSTEM (PARTITION one, PARTITION two);
+CREATE TABLE default_storage (sample_no NUMBER) PARTITION BY SYSTEM;
+SQL
+
+case oracle-list-and-row-valued-list-partitions valid <<SQL
+CREATE TABLE assignments (channel NUMBER, area VARCHAR2(20))
+PARTITION BY LIST (channel, area) (
+  PARTITION p_selected VALUES ((1, 'North'), (2, NULL)),
+  PARTITION p_other VALUES (DEFAULT)
+);
+CREATE TABLE visits (site_id NUMBER) PARTITION BY LIST (site_id) AUTOMATIC
+STORE IN (users) (PARTITION p_seed VALUES (1));
+SQL
+
+case oracle-composite-partition-template valid <<SQL
+CREATE TABLE readings (observed_on DATE, channel NUMBER)
+PARTITION BY RANGE (observed_on) SUBPARTITION BY LIST (channel)
+SUBPARTITION TEMPLATE (
+  SUBPARTITION p_wireless VALUES (1, 2) TABLESPACE users,
+  SUBPARTITION p_other VALUES (DEFAULT)
+) (
+  PARTITION p_old VALUES LESS THAN (DATE '2024-01-01'),
+  PARTITION p_other VALUES LESS THAN (MAXVALUE)
+);
+SQL
+
+case oracle-composite-hash-overrides valid <<SQL
+CREATE TABLE readings (observed_on DATE, channel NUMBER)
+PARTITION BY RANGE (observed_on) SUBPARTITION BY HASH (channel) SUBPARTITIONS 4 (
+  PARTITION p_old VALUES LESS THAN (DATE '2024-01-01') SUBPARTITIONS 2 STORE IN (users),
+  PARTITION p_other VALUES LESS THAN (MAXVALUE)
+    (SUBPARTITION p_other_first TABLESPACE users, SUBPARTITION p_other_second)
+);
+SQL
+
+case oracle-partition-key-must-name-a-declared-column semantic-error UnknownColumn <<SQL
+CREATE TABLE readings (sample_no NUMBER) PARTITION BY HASH (sample_id) PARTITIONS 2;
+SQL
+
+case oracle-partition-bound-must-match-key-arity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (sample_no NUMBER, channel NUMBER)
+PARTITION BY RANGE (sample_no, channel) (PARTITION p_first VALUES LESS THAN (10));
+SQL
+
+case oracle-interval-requires-one-partition-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (sample_no NUMBER, channel NUMBER)
+PARTITION BY RANGE (sample_no, channel) INTERVAL (1) (PARTITION p_first VALUES LESS THAN (10, 5));
+SQL
+
+case oracle-interval-key-scalar-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (sample_no VARCHAR2(10))
+PARTITION BY RANGE (sample_no) INTERVAL (1) (PARTITION p_first VALUES LESS THAN ('A'));
+SQL
+
+case oracle-interval-cannot-follow-an-unbounded-range semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (sample_no NUMBER)
+PARTITION BY RANGE (sample_no) INTERVAL (1) (PARTITION p_first VALUES LESS THAN (MAXVALUE));
+SQL
+
+case oracle-cannot-add-range-after-all-maxvalue semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (sample_no NUMBER)
+PARTITION BY RANGE (sample_no) (
+  PARTITION p_last VALUES LESS THAN (MAXVALUE),
+  PARTITION p_first VALUES LESS THAN (10)
+);
+SQL
+
+case oracle-automatic-list-cannot-have-a-default-partition semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (sample_no NUMBER)
+PARTITION BY LIST (sample_no) AUTOMATIC (PARTITION p_default VALUES (DEFAULT));
+SQL
+
+case oracle-duplicate-partition-name semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (sample_no NUMBER)
+PARTITION BY RANGE (sample_no) (
+  PARTITION p_repeat VALUES LESS THAN (10),
+  PARTITION p_REPEAT VALUES LESS THAN (20)
+);
+SQL
+
+case oracle-nonconstant-partition-bound semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (sample_no NUMBER)
+PARTITION BY RANGE (sample_no) (PARTITION p_first VALUES LESS THAN (1 + :maximum));
+SQL
+
+case oracle-flat-multicolumn-list-bound valid <<SQL
+CREATE TABLE readings (sample_no NUMBER, channel VARCHAR2(5)) PARTITION BY LIST (sample_no, channel)
+(PARTITION p_selected VALUES (1, 'A', 2, 'B'), PARTITION p_default VALUES (DEFAULT));
+SQL
+
+case oracle-hash-quantity-template valid <<SQL
+CREATE TABLE readings (sample_no NUMBER, channel NUMBER)
+PARTITION BY RANGE (sample_no) SUBPARTITION BY HASH (channel) SUBPARTITION TEMPLATE 2
+(PARTITION p_first VALUES LESS THAN (5));
+SQL
+
+case oracle-system-partition-tablespaces valid <<SQL
+CREATE TABLE readings (sample_no NUMBER) PARTITION BY SYSTEM PARTITIONS 2 STORE IN (users);
+SQL
+
+case oracle-duplicate-explicit-subpartition-across-parents semantic-error InvalidQueryShape <<SQL
+CREATE TABLE readings (sample_no NUMBER, channel NUMBER)
+PARTITION BY RANGE (sample_no) SUBPARTITION BY HASH (channel) (
+  PARTITION p_first VALUES LESS THAN (5) (SUBPARTITION repeated),
+  PARTITION p_second VALUES LESS THAN (10) (SUBPARTITION repeated)
+);
+SQL

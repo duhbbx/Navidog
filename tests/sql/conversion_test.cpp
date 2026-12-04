@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
+#include "navidog/sql/compiler/outline.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <future>
@@ -32,6 +33,51 @@ public:
   bool routineLookupComplete(const NameResolutionContext &,
       const std::vector<std::string> &,bool) const override { return true; }
 };
+void duckDbMacroEmission() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions language;
+  language.extension = SqlExtension::DuckDb;
+  const DialectProfile duck{pg, language.extension};
+  const std::string input =
+      "CREATE FUNCTION ScAlE(X INT, offset_value := 2) AS X + offset_value;\n"
+      "CREATE TEMP MACRO t(x) AS TABLE (SELECT x AS MixedCase);\n"
+      "DROP FUNCTION t;";
+  require(!compile(pg, input)->ok(), "PostgreSQL accepted DuckDB macro syntax");
+  const auto source = compile(pg, input, language);
+  require(source->ok() && source->model.roots.size() == 3, "DuckDB macro IR was not built");
+  const auto emitted = generateSql(source->model, duck);
+  require(emitted.ok() && compile(pg, emitted.sql, language)->ok(),
+          "native macro emission did not reparse");
+  require(emitted.sql.find("\"ScAlE\"(\"X\" INT") != std::string::npos &&
+          emitted.sql.find("AS \"MixedCase\"") != std::string::npos,
+          "native macro emission changed identifiers");
+  ConversionOptions options;
+  options.language = language;
+  options.targetLanguage = language;
+  good(pg, pg, input, options);
+  good(pg, pg, "CREATE MACRO half(x INT) AS x // 2;", options);
+  options.language.duckDbIntegerDivision = true;
+  options.targetLanguage->duckDbIntegerDivision = false;
+  bad(pg, pg, "CREATE MACRO half(x INT) AS x / 2;", options);
+  good(pg, pg, "CREATE MACRO half(x INT) AS x // 2;", options);
+  options.targetLanguage.reset();
+  bad(pg, pg, input, options);
+  bad(pg, Dialect::MySQL, input, options);
+}
+void standardTrimConversion() {
+  constexpr auto pg = Dialect::PostgreSQL, my = Dialect::MySQL, ora = Dialect::Oracle;
+  const auto trimmed = good(pg, my, "SELECT TRIM(LEADING 'x' FROM 'xxaxy') AS result");
+  require(trimmed.sql.find("TRIM(LEADING 'x' FROM 'xxaxy')") != std::string::npos,
+          "single-character TRIM conversion lost the trim direction");
+  require(std::any_of(trimmed.changes.begin(), trimmed.changes.end(), [](const auto &change) {
+    return change.kind == ConversionChangeKind::TrimSyntax;
+  }), "TRIM conversion did not report its rewrite");
+  good(my, pg, "SELECT TRIM(BOTH 'x' FROM 'xxaxyxx') AS result");
+  good(pg, ora, "SELECT TRIM(LEADING 'x' FROM 'xxaxy') AS result");
+  bad(pg, ora, "SELECT TRIM(BOTH 'x' FROM 'xxxx') AS result");
+  bad(pg, my, "SELECT TRIM(BOTH 'ab' FROM 'baxyaba') AS result");
+  bad(pg, my, "SELECT TRIM(LEADING 'x' FROM 'xxaxy')");
+}
 void nativeNullSafeComparisons() {
   constexpr auto pg = Dialect::PostgreSQL, my = Dialect::MySQL, sql = Dialect::SQLServer, sqlite = Dialect::SQLite;
   const auto distinct = good(pg, my, "SELECT 1 WHERE NOT (NULL IS DISTINCT FROM -7)");
@@ -327,6 +373,8 @@ void portableSequences() {
 
 int main() {
   try {
+    duckDbMacroEmission();
+    standardTrimConversion();
     nativeNullSafeComparisons();
     portableSequences();
     versionedSetConversion();
@@ -395,6 +443,982 @@ int main() {
       require(same.sql.find("ORDER BY \"a\" ASC NULLS FIRST, \"n\" DESC") != std::string::npos,
               "aggregate argument ordering was not preserved");
       bad(Dialect::PostgreSQL, Dialect::MySQL, sql);
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string roles = "CREATE ROLE base_reader NOLOGIN; "
+          "CREATE USER \"App Worker\" ENCRYPTED PASSWORD 'fixture-pass' VALID UNTIL 'infinity' "
+          "CONNECTION LIMIT 8 IN ROLE base_reader; "
+          "ALTER ROLE \"App Worker\" IN DATABASE app SET search_path = public, \"$user\"; "
+          "ALTER ROLE ALL SET statement_timeout FROM CURRENT; "
+          "ALTER USER \"App Worker\" PASSWORD NULL; ALTER ROLE \"App Worker\" RESET ALL; "
+          "ALTER USER \"App Worker\" RENAME TO app_worker; DROP ROLE IF EXISTS app_worker, base_reader;";
+      const auto roundtrip = good(pg, pg, roles);
+      require(roundtrip.sql.find("CREATE USER \"App Worker\" ") != std::string::npos &&
+                  roundtrip.sql.find("SET \"statement_timeout\" FROM CURRENT") != std::string::npos &&
+                  roundtrip.sql.find("ENCRYPTED PASSWORD 'fixture-pass'") != std::string::npos,
+              "PostgreSQL role aliases, password or role defaults were lost");
+      const auto ast = compile(pg, roles);
+      require(ast->ok() && dumpModel(*ast).find("fixture-pass") == std::string::npos,
+              "the IR inspection output exposed a role password");
+      const auto formatted = formatSql(pg, "create role r nologin connection limit 12 in role \"Case Role\";");
+      require(formatted.ok() && formatted.sql.find("NOLOGIN") != std::string::npos &&
+                  formatted.sql.find("\"Case Role\"") != std::string::npos && checkSqlScript(pg, formatted.sql).ok(),
+              "role formatter changed quoted names or left role attributes unformatted");
+      bad(pg, Dialect::MySQL, "CREATE USER app_user;");
+      for (const auto *invalid : {"CREATE ROLE pg_reserved;", "CREATE ROLE r LOGIN NOLOGIN;",
+                                  "CREATE ROLE r ENCRYPTED PASSWORD NULL;", "CREATE ROLE r IN ROLE r;",
+                                  "CREATE ROLE r VALID UNTIL now();", "ALTER ROLE r CONNECTION LIMIT -2;",
+                                  "ALTER ROLE r SET LOCAL search_path TO public;", "DROP ROLE r CASCADE;",
+                                  "CREATE ROLE r; DROP ROLE r; ALTER ROLE r LOGIN;"})
+        require(!checkSqlScript(pg, invalid).ok(), "invalid PostgreSQL role command passed checking");
+      require(checkSqlScript(pg, "BEGIN; CREATE ROLE r; ROLLBACK; CREATE ROLE r; "
+                                 "BEGIN; SAVEPOINT before_rename; ALTER ROLE r RENAME TO renamed; "
+                                 "ROLLBACK TO SAVEPOINT before_rename; ALTER ROLE r NOLOGIN; COMMIT;").ok(),
+              "role declarations did not follow transaction and savepoint rollback");
+      const auto scope = "CREATE ROLE r; ALTER ROLE r IN DATABASE production SET search_path TO hidden; "
+                         "CREATE ROLE member IN ROLE r;";
+      require(checkSqlScript(pg, scope).ok(), "role configuration changed the current compilation namespace");
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string parent = "CREATE TABLE valid_prices (id INT, during daterange, note TEXT, "
+          "PRIMARY KEY (id, during WITHOUT OVERLAPS) INCLUDE (note)); ";
+      const std::string child = "CREATE TABLE valid_orders (price_id INT, during daterange, "
+          "FOREIGN KEY (price_id, PERIOD during) REFERENCES valid_prices (id, PERIOD during) "
+          "MATCH FULL ON DELETE NO ACTION);";
+      const auto generated = good(pg, pg, parent + child);
+      require(generated.sql.find("\"during\" WITHOUT OVERLAPS) INCLUDE (\"note\")") != std::string::npos &&
+                  generated.sql.find("(\"price_id\", PERIOD \"during\")") != std::string::npos &&
+                  generated.sql.find("MATCH FULL ON DELETE NO ACTION") != std::string::npos &&
+                  checkSqlScript(pg, generated.sql).ok(), "temporal constraints lost their key or coverage semantics");
+      ConversionOptions older;
+      older.targetLanguage.emplace().postgresMajor = 17;
+      const auto downgrade = convertSql(pg, pg, parent, older);
+      require(!downgrade.ok() && downgrade.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "PG17 conversion accepted a PG18 temporal constraint");
+      bad(pg, Dialect::MySQL, parent);
+      for (const auto *invalid : {"CREATE TABLE bad_key (during daterange, UNIQUE (during WITHOUT OVERLAPS));",
+                                  "CREATE TABLE bad_key (id INT, n INT, PRIMARY KEY (id, n WITHOUT OVERLAPS));",
+                                  "CREATE TABLE bad_fk (id INT, during daterange, FOREIGN KEY (id, PERIOD during) "
+                                                    "REFERENCES valid_prices (id, during));",
+                                  "CREATE TABLE bad_fk (id INT, during int4range, FOREIGN KEY (id, PERIOD during) "
+                                                    "REFERENCES valid_prices);",
+                                  "CREATE TABLE bad_fk (id INT, during daterange, FOREIGN KEY (id, PERIOD during) "
+                                                    "REFERENCES valid_prices ON UPDATE CASCADE);",
+                                  "CREATE TABLE bad_fk (id INT, during daterange, FOREIGN KEY (id, during) "
+                                                    "REFERENCES valid_prices);"})
+        require(!checkSqlScript(pg, parent + invalid).ok(), "invalid PostgreSQL temporal constraint passed");
+      const auto alter = "CREATE TABLE valid_prices (id INT, during daterange); "
+                         "ALTER TABLE valid_prices ADD PRIMARY KEY (id, during WITHOUT OVERLAPS); ";
+      require(checkSqlScript(pg, alter + child).ok(), "an ALTER temporal key was invisible to a later foreign key");
+      const auto ordinary = "CREATE TABLE valid_prices (id INT, during daterange, PRIMARY KEY (id, during)); ";
+      require(!checkSqlScript(pg, ordinary + child).ok(), "an ordinary primary key satisfied PERIOD coverage");
+      for (const auto *dml : {"UPDATE t FOR PORTION OF during FROM 1 TO 5 SET id=11;",
+                              "DELETE FROM t FOR PORTION OF during FROM 1 TO 5;"})
+        require(!checkSqlScript(pg, dml).ok(), "unreleased PostgreSQL FOR PORTION syntax was accepted");
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string routine = "CREATE FUNCTION audit_ddl() RETURNS event_trigger AS $$ "
+          "BEGIN IF tg_event = 'ddl_command_end' AND tg_tag = 'CREATE TABLE' THEN RETURN; END IF; END; "
+          "$$ LANGUAGE plpgsql; ";
+      const std::string trigger = "CREATE EVENT TRIGGER audit_ddl_trigger ON ddl_command_end "
+          "WHEN TAG IN ('create table') EXECUTE FUNCTION audit_ddl();";
+      const auto body = compileRoutine(pg, routine, options.language);
+      require(body.ok() && body.ast.postgresEventTrigger && routineSignature(body.ast).kind == RoutineKind::EventTriggerFunction,
+              "PL/pgSQL did not bind its event trigger callback context");
+      const auto native = good(pg, pg, routine + trigger, options);
+      require(native.sql.find("WHEN TAG IN ('CREATE TABLE')") != std::string::npos &&
+                  checkSqlScript(pg, native.sql, options.language).ok(),
+              "event trigger filter or callback was not preserved");
+      bad(pg, Dialect::MySQL, trigger, options);
+      options.targetLanguage.emplace().postgresMajor = 10;
+      const auto old = good(pg, pg, trigger, options);
+      require(old.sql.find("EXECUTE PROCEDURE") != std::string::npos && old.changes.size() == 1 &&
+                  old.changes.front().kind == ConversionChangeKind::TriggerCallbackSyntax,
+              "older PostgreSQL callback syntax was not recorded");
+      options.targetLanguage->postgresMajor = 16;
+      const auto login = convertSql(pg, pg, "CREATE EVENT TRIGGER login_notice ON login EXECUTE FUNCTION callback();", options);
+      require(!login.ok() && login.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "a PostgreSQL 16 target accepted a LOGIN event trigger");
+      const auto badSignature = checkSqlScript(pg,
+          "CREATE FUNCTION audit_ddl() RETURNS integer LANGUAGE SQL AS $$ SELECT 1 $$; " + trigger, options.language);
+      require(!badSignature.ok() && badSignature.diagnostics.front().code == DiagnosticCode::InvalidQueryShape,
+              "an ordinary function was accepted as an event trigger callback");
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string script = "CREATE FOREIGN DATA WRAPPER adapter NO HANDLER NO CONNECTION; "
+          "CREATE SERVER reports FOREIGN DATA WRAPPER adapter OPTIONS (host 'FixtureHost'); "
+          "CREATE USER MAPPING FOR CURRENT_USER SERVER reports OPTIONS (password 'FixturePassword'); "
+          "CREATE FOREIGN TABLE remote_orders (id int OPTIONS (column_name 'FixtureColumn')) "
+          "SERVER reports OPTIONS (table_name 'FixtureName'); "
+          "ALTER FOREIGN TABLE remote_orders OPTIONS (SET table_name 'FixtureRenamed'); "
+          "SELECT id FROM remote_orders;";
+      const auto parsed = compile(pg, script, options.language);
+      require(parsed->ok(), "foreign-data script failed to compile");
+      const auto &table = parsed->model.queries.back().tables.front();
+      require(table.definition && table.definition->postgresForeignServer == "reports",
+              "foreign table lost its server identity during local name resolution");
+      for (const auto &dump : {dumpAST(*parsed), dumpModel(*parsed)}) {
+        require(dump.find("postgresForeignData") != std::string::npos &&
+                    dump.find("postgresForeignTable") != std::string::npos &&
+                    dump.find("FixtureHost") == std::string::npos && dump.find("FixturePassword") == std::string::npos &&
+                    dump.find("FixtureColumn") == std::string::npos && dump.find("FixtureName") == std::string::npos &&
+                    dump.find("FixtureRenamed") == std::string::npos,
+                "foreign-data AST or model dump exposed private option values");
+      }
+      const auto generated = good(pg, pg, script, options);
+      require(generated.sql.find("ALTER FOREIGN TABLE \"remote_orders\" OPTIONS (SET") != std::string::npos &&
+                  generated.sql.find("FixturePassword") != std::string::npos &&
+                  checkSqlScript(pg, generated.sql, options.language).ok(),
+              "foreign-data SQL generation changed its table options or deployment");
+      bad(pg, Dialect::MySQL, script, options);
+      MemoryCatalog catalog;
+      TableDefinition remote{"app", "public", "remote_orders", {{"id", ValueType::Integer}}};
+      remote.postgresForeignServer = "reports";
+      catalog.tables.push_back(std::move(remote));
+      options.catalog = &catalog;
+      options.names = {"app", "public", pg};
+      bad(pg, Dialect::MySQL, "SELECT id FROM remote_orders;", options);
+      const auto malformed = outlineSql(pg, "CREATE USER MAPPING FOR CURRENT_USER SERVER reports OPTIONS (password 'secret',);");
+      require(malformed.roots.size() == 1 && malformed.roots.front().label.find("secret") == std::string::npos,
+              "outline of an invalid foreign-data command exposed credentials");
+      options.targetLanguage.emplace().postgresMajor = 18;
+      const auto older = convertSql(pg, pg, "CREATE FOREIGN DATA WRAPPER adapter NO CONNECTION;", options);
+      require(!older.ok() && older.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "CONNECTION callback was emitted for an older PostgreSQL server");
+    }
+
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      ConversionOptions options;
+      options.language.oracleMajor = 23;
+      options.language.oracleReleaseUpdate = 26;
+      const std::string script = "CREATE OR REPLACE NONEDITIONABLE SYNONYM app.writer FOR core.orders@remote.example; "
+          "CREATE PUBLIC SYNONYM IF NOT EXISTS reports FOR missing_relation; "
+          "CREATE SYNONYM local_config SHARING = NONE FOR core.settings; "
+          "ALTER PUBLIC SYNONYM IF EXISTS reports COMPILE; "
+          "ALTER SYNONYM app.writer EDITIONABLE; DROP PUBLIC SYNONYM IF EXISTS reports FORCE;";
+      const auto generated = good(oracle, oracle, script, options);
+      require(generated.sql.find("CREATE OR REPLACE NONEDITIONABLE SYNONYM \"APP\".\"WRITER\"") != std::string::npos &&
+                  generated.sql.find("@\"REMOTE\".\"EXAMPLE\"") != std::string::npos &&
+                  generated.sql.find("DROP PUBLIC SYNONYM IF EXISTS \"REPORTS\" FORCE") != std::string::npos &&
+                  checkSqlScript(oracle, generated.sql, options.language).ok(),
+              "Oracle synonym qualification, database link or deployment options were lost");
+      require(checkSqlScript(oracle, "CREATE SYNONYM future_report FOR reporting.orders;").ok(),
+              "a valid Oracle synonym was rejected because its target might be absent");
+      for (const auto *invalid : {"CREATE PUBLIC SYNONYM app.a FOR t;", "CREATE SYNONYM a FOR a;",
+                                  "ALTER PUBLIC SYNONYM a EDITIONABLE;", "ALTER SYNONYM a COMPILE NONEDITIONABLE;",
+                                  "CREATE OR REPLACE SYNONYM IF NOT EXISTS a FOR t;", "CREATE SYNONYM a FOR x.y.z;"})
+        require(!checkSqlScript(oracle, invalid, options.language).ok(), "invalid Oracle synonym command passed");
+      options.targetLanguage.emplace().oracleMajor = 19;
+      options.targetLanguage->oracleReleaseUpdate = 27;
+      const auto older = convertSql(oracle, oracle, "DROP SYNONYM IF EXISTS missing_report;", options);
+      require(!older.ok() && older.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "guarded synonym DDL accepted an Oracle version without the guard");
+      bad(oracle, Dialect::PostgreSQL, "CREATE SYNONYM reporting FOR app.report;");
+    }
+
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      const std::string header = "create function score_twice(p number) return varchar2 ";
+      const std::string scalar = header + "sql_macro(type => scalar) as begin return 'score_twice.p * 2'; end;\n/\n";
+      const std::string table = "create function region_ids return varchar2 sql_macro "
+          "as begin return 'SELECT 1 AS id FROM dual'; end;\n/\n";
+      const auto script = scalar + "SELECT score_twice(7) AS score FROM dual;";
+      const auto generated = good(oracle, oracle, script);
+      require(generated.sql.find("SQL_MACRO(SCALAR)") != std::string::npos &&
+                  generated.sql.find("AUTHID") == std::string::npos &&
+                  generated.modelJson.find("\"oracleSqlMacro\":{\"kind\":\"scalar\"") != std::string::npos &&
+                  checkSqlScript(oracle, generated.sql).ok(),
+              "Oracle SQL macro generation lost the attribute or its native invocation semantics");
+      const auto formatted = formatSql(oracle, script);
+      require(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("SQL_MACRO") != std::string::npos &&
+                  formatted.sql.find("'score_twice.p * 2'") != std::string::npos &&
+                  formatSql(oracle, formatted.sql).sql == formatted.sql,
+              "Oracle SQL macro formatting changed returned SQL or failed to reach a stable format");
+      require(!checkSqlScript(oracle, scalar + "SELECT score_twice() FROM dual;").ok(),
+              "Oracle SQL macro parameters were not retained by script binding");
+      require(!checkSqlScript(oracle, table + "SELECT region_ids() FROM dual;").ok() &&
+                  checkSqlScript(oracle, table + "BEGIN DBMS_OUTPUT.PUT_LINE(region_ids()); END;\n/").ok(),
+              "Oracle SQL and PL/SQL disagree on whether a table macro returns its definition text");
+      const auto rows = table + "SELECT r.id FROM TABLE(region_ids()) r;";
+      const auto emittedRows = good(oracle, oracle, rows);
+      require(emittedRows.sql.find("TABLE(") != std::string::npos &&
+                  emittedRows.modelJson.find("\"oracleMacroExpansion\":\"table\"") != std::string::npos &&
+                  emittedRows.modelJson.find("\"oracleRowSource\":{\"form\":\"collection\"") != std::string::npos &&
+                  checkSqlScript(oracle, emittedRows.sql).ok(),
+              "Oracle table macro wrapper or macro binding was lost during generation");
+      require(!checkSqlScript(oracle, scalar + "SELECT * FROM score_twice(7);").ok(),
+              "a known Oracle scalar macro was accepted as a row source");
+      const auto collections = "SELECT n.column_value FROM (SELECT SYS.ODCINUMBERLIST(1,2) AS nums FROM dual) d, "
+          "TABLE(d.nums) n; SELECT n.column_value FROM TABLE(SELECT SYS.ODCINUMBERLIST(1,2) FROM dual) n;";
+      require(checkSqlScript(oracle, good(oracle, oracle, collections).sql).ok(),
+              "Oracle collection row sources lost their subquery or left scope");
+      bad(oracle, Dialect::PostgreSQL, "SELECT * FROM TABLE(SYS.ODCINUMBERLIST(1,2));");
+      bad(oracle, Dialect::PostgreSQL, scalar);
+      const auto definitions = scalar + table + "CREATE TABLE measurements(n NUMBER, id NUMBER);";
+      require(checkSqlScript(oracle, definitions +
+                  "CREATE VIEW v AS SELECT score_twice(n) AS score FROM measurements;").ok(),
+              "a supported Oracle view rejected a SQL macro");
+      for (const auto *invalid : {
+          "CREATE INDEX ix ON measurements(score_twice(n) + 2);",
+          "ALTER TABLE measurements ADD (v NUMBER GENERATED ALWAYS AS (score_twice(n)));",
+          "CREATE MATERIALIZED VIEW mv AS SELECT score_twice(n) AS score FROM measurements;",
+          "CREATE MATERIALIZED VIEW mv AS SELECT id FROM (SELECT id FROM region_ids()) r;"}) {
+        const auto checked = checkSqlScript(oracle, definitions + invalid);
+        require(!checked.ok() &&
+                    std::any_of(checked.diagnostics.begin(), checked.diagnostics.end(), [](const auto &diagnostic) {
+                      return diagnostic.message.find("Oracle SQL macros are not allowed") != std::string::npos;
+                    }),
+                "an unsupported Oracle macro use was not attributed to the macro call");
+      }
+      ConversionOptions downgrade;
+      downgrade.targetLanguage.emplace().oracleMajor = 19;
+      downgrade.targetLanguage->oracleReleaseUpdate = 28;
+      const auto older = convertSql(oracle, oracle, scalar, downgrade);
+      require(!older.ok() && older.diagnostics.front().code == DiagnosticCode::UnsupportedVersion &&
+                  good(oracle, oracle, table, downgrade).sql.find("SQL_MACRO\n") != std::string::npos,
+              "Oracle 19c target accepted a scalar macro or lost its implicit table macro syntax");
+      downgrade.targetLanguage->extension = SqlExtension::OceanBaseOracle;
+      bad(oracle, oracle, table, downgrade);
+    }
+
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      ConversionOptions options;
+      options.language.oracleMajor = 23;
+      options.language.oracleReleaseUpdate = 26;
+      const std::string script = "create shared database link sales.example@branch connect to reader identified by "
+          "SampleReaderPwd authenticated by proxy identified by \"sample ProxyPwd\" using 'HiddenTestDescriptor'; "
+          "alter shared database link if exists sales.example@branch authenticated by proxy identified by OtherSamplePwd;";
+      const auto parsed = compile(oracle, script, options.language);
+      require(parsed->ok() && parsed->model.roots.size() == 2, "Oracle database link DDL failed");
+      for (const auto &dump : {dumpAST(*parsed), dumpModel(*parsed)}) {
+        require(dump.find("oracleDatabaseLink") != std::string::npos &&
+                    dump.find("SALES.EXAMPLE@BRANCH") != std::string::npos &&
+                    dump.find("SampleReaderPwd") == std::string::npos && dump.find("sample ProxyPwd") == std::string::npos &&
+                    dump.find("HiddenTestDescriptor") == std::string::npos &&
+                    dump.find("OtherSamplePwd") == std::string::npos,
+                "Oracle database link dump dropped its identity or exposed credentials");
+      }
+      const auto invalidOutline = outlineSql(oracle,
+          "CREATE DATABASE LINK reporting CONNECT TO reader IDENTIFIED BY 'SampleReaderPwd';");
+      require(invalidOutline.roots.size() == 1 &&
+                  invalidOutline.roots.front().label == "CREATE DATABASE LINK",
+              "Oracle database link outline exposed malformed credential text");
+      const auto native = good(oracle, oracle, script, options);
+      require(native.sql.find("SALES.EXAMPLE@BRANCH") != std::string::npos &&
+                  native.sql.find(" IDENTIFIED BY SampleReaderPwd") != std::string::npos &&
+                  native.sql.find(" IDENTIFIED BY \"sample ProxyPwd\"") != std::string::npos &&
+                  checkSqlScript(oracle, native.sql, options.language).ok(),
+              "Oracle database link regeneration changed its credentials or syntax");
+      FormatOptions styling;
+      styling.language = options.language;
+      const auto formatted = formatSql(oracle, script, {}, styling);
+      require(formatted.ok() && formatted.sql.find("SampleReaderPwd") != std::string::npos &&
+                  checkSqlScript(oracle, formatted.sql, options.language).ok(),
+              "Oracle database link formatting changed password spelling or syntax");
+      bad(oracle, Dialect::PostgreSQL, script, options);
+      options.targetLanguage.emplace().oracleMajor = 19;
+      options.targetLanguage->oracleReleaseUpdate = 27;
+      const auto downgrade = convertSql(oracle, oracle, "DROP DATABASE LINK IF EXISTS sales.example;", options);
+      require(!downgrade.ok() && downgrade.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "guarded database link DDL accepted an Oracle version without the guard");
+      options.targetLanguage.reset();
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"test", "APP", "SALES", {{"LOCAL_CODE", ValueType::Integer}}});
+      options.catalog = &catalog;
+      options.names = {"test", "APP", oracle};
+      for (const auto *query : {"SELECT r.only_remote FROM sales@slow.example r;",
+                                "INSERT INTO sales@slow.example (only_remote) VALUES (1);",
+                                "UPDATE sales@slow.example r SET r.only_remote = 2 WHERE r.only_remote = 1;",
+                                "DELETE FROM sales@slow.example WHERE only_remote = 2;"}) {
+        const auto reemitted = good(oracle, oracle, query, options);
+        require(reemitted.sql.find("@\"SLOW.EXAMPLE\"") != std::string::npos &&
+                    checkSqlScript(oracle, reemitted.sql, options.language, &catalog, options.names).ok(),
+                "Oracle remote relation round trip lost its link or bound to a local object");
+        bad(oracle, Dialect::PostgreSQL, query, options);
+      }
+    }
+
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      using Status = OracleSynonymResolution;
+      const NameResolutionContext names{"test", "APP", oracle};
+      const auto bind = [&](std::string sql, const CatalogSnapshot *catalog = nullptr) {
+        return compile(oracle, std::move(sql), {}, catalog, names);
+      };
+      const std::string setup = "CREATE TABLE core.orders (id INT, amount INT); "
+                                "CREATE SYNONYM direct_orders FOR core.orders; "
+                                "CREATE SYNONYM orders_alias FOR direct_orders; ";
+      const auto goodChain = bind(setup + "SELECT o.amount FROM orders_alias o;");
+      require(goodChain->ok() && goodChain->model.queries.back().tables.front().oracleSynonym == Status::Resolved &&
+                  goodChain->model.queries.back().tables.front().definition->schema == "CORE",
+              "Oracle synonym chain did not bind to the target's columns");
+      const auto hasDiagnostic = [](const auto &result, DiagnosticCode code, std::string_view message) {
+        return std::any_of(result->diagnostics.begin(), result->diagnostics.end(), [&](const auto &diagnostic) {
+          return diagnostic.code == code && diagnostic.message.find(message) != std::string::npos;
+        });
+      };
+      require(hasDiagnostic(bind(setup + "SELECT o.missing FROM orders_alias o;"), DiagnosticCode::UnknownColumn, "column"),
+              "known Oracle synonym accepted an invalid column");
+      require(hasDiagnostic(bind(setup + "DROP TABLE core.orders; SELECT * FROM orders_alias;"),
+                            DiagnosticCode::UnknownTable, "synonym target"), "dropped Oracle target remained resolvable");
+      require(hasDiagnostic(bind("CREATE SYNONYM a FOR b; CREATE SYNONYM b FOR a; SELECT * FROM a;"),
+                            DiagnosticCode::InvalidQueryShape, "circular Oracle synonym"), "synonym cycle was not diagnosed");
+      const auto remote = bind(setup + "CREATE SYNONYM remote_orders FOR core.orders@remote; SELECT x.col FROM remote_orders x;");
+      require(remote->ok() && remote->model.queries.back().tables.front().oracleSynonym == Status::Remote &&
+                  !remote->model.queries.back().tables.front().definition, "remote Oracle alias bound to a local table");
+      const std::string publicSetup = "CREATE TABLE core.orders (id INT); CREATE PUBLIC SYNONYM orders_alias FOR core.orders; ";
+      const auto provisional = bind(publicSetup + "SELECT o.unknown_column FROM orders_alias o;");
+      require(provisional->ok() && provisional->model.queries.back().tables.front().oracleSynonym == Status::Provisional,
+              "open schema produced a definitive error from a public synonym's provisional target");
+      MemoryCatalog completeSchema;
+      const auto wrongScope = bind(publicSetup + "SELECT * FROM app.orders_alias;", &completeSchema);
+      require(hasDiagnostic(wrongScope, DiagnosticCode::UnknownTable, "snapshot"),
+              "explicit outer schema incorrectly fell back to a public synonym");
+      const auto qualifiedTarget = bind(publicSetup + "CREATE SYNONYM report FOR core.orders_alias; SELECT id FROM report;",
+                                       &completeSchema);
+      require(qualifiedTarget->ok() && qualifiedTarget->model.queries.back().tables.front().oracleSynonym == Status::Resolved,
+              "a qualified synonym target did not try a public alias within the chain");
+      const auto shadow = bind(publicSetup + "CREATE TABLE app.orders_alias (local_code INT); "
+                                           "SELECT local_code FROM orders_alias;");
+      require(shadow->ok() && shadow->model.queries.back().tables.front().oracleSynonym == Status::None,
+              "a public synonym shadowed the local relation");
+
+      ScriptContext context(oracle, nullptr, names);
+      const auto script = bind(setup);
+      require(script->ok(), "Oracle synonym deployment invalid");
+      for (const auto root : script->model.roots)
+        require(!context.observe(script->model, root), "could not retain Oracle synonym deployment");
+      ConversionOptions options;
+      options.names = names;
+      options.catalog = &context;
+      const auto translated = convertSql(oracle, Dialect::PostgreSQL, "SELECT amount FROM orders_alias;", options);
+      require(!translated.ok() && translated.sql.empty() && translated.diagnostics.front().message.find("synonym") != std::string::npos,
+              "Oracle synonym reference crossed engines without a target mapping");
+      const auto regenerated = good(oracle, oracle, "SELECT amount FROM orders_alias;", options);
+      require(regenerated.sql.find("\"ORDERS_ALIAS\"") != std::string::npos, "native regeneration replaced the synonym spelling");
+    }
+
+    {
+      constexpr auto mysql = Dialect::MySQL;
+      ConversionOptions options;
+      options.language.mySqlVersion = MySqlVersion{8, 4, 11};
+      std::string boundary;
+      for (int i = 0; i < 255; ++i) boundary += u8"\U0001f642";
+      const auto declaration = [](const std::string &type, const std::string &member) {
+        return "CREATE TABLE test_choices (choice " + type + "('" + member + "')) CHARACTER SET utf8mb4;";
+      };
+      for (const std::string type : {"ENUM", "SET"}) {
+        const auto source = declaration(type, boundary + "  ");
+        require(compile(mysql, source, options.language)->ok(), "a 255-character multibyte MySQL member failed");
+        const auto generated = good(mysql, mysql, source, options);
+        require(generated.sql.find(boundary) != std::string::npos, "MySQL regeneration corrupted a multibyte member");
+        const auto malformed = compile(mysql, declaration(type, boundary + "X"), options.language);
+        require(!malformed->ok() && malformed->diagnostics.front().code == DiagnosticCode::InvalidQueryShape,
+                "an oversized MySQL enumeration member was accepted");
+      }
+      require(compile(mysql, declaration("ENUM", "a,b"), options.language)->ok() &&
+                  !compile(mysql, declaration("SET", "a,b"), options.language)->ok(),
+              "MySQL ENUM and SET have different comma rules");
+      for (const auto *invalid : {"CREATE TABLE enum_values (choice ENUM);",
+                                  "CREATE TABLE enum_values (choice ENUM(1));",
+                                  "CREATE TABLE set_values (choice SET('a') UNSIGNED);"})
+        require(!compile(mysql, invalid, options.language)->ok(), "invalid MySQL ENUM or SET syntax was accepted");
+      options.language.mySqlVersion = MySqlVersion{5, 7, 44};
+      require(compile(mysql, declaration("ENUM", std::string(256, 'x')), options.language)->ok(),
+              "modern MySQL ENUM member limits were imposed on 5.7");
+    }
+
+    {
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string source = "insert delayed into jobs(id) values (1);";
+      ConversionOptions options;
+      options.language.mySqlVersion = MySqlVersion{8, 4, 11};
+      const auto formatted = formatSql(mysql, source);
+      require(formatted.ok() && formatted.sql.find("INSERT DELAYED") != std::string::npos,
+              "MySQL formatting failed to retain the legacy DELAYED modifier");
+      const auto native = good(mysql, mysql, source, options);
+      require(native.sql.find("INSERT DELAYED") != std::string::npos,
+              "native MySQL generation dropped the DELAYED compatibility warning");
+      const auto postgres = good(mysql, Dialect::PostgreSQL, source, options);
+      require(postgres.sql.find("DELAYED") == std::string::npos &&
+                  postgres.changes.size() == 1 && postgres.changes.front().kind == ConversionChangeKind::LegacyInsertDelayed,
+              "MySQL conversion failed to explain removing the ignored keyword");
+      bad(mysql, Dialect::PostgreSQL, "REPLACE DELAYED INTO jobs (id) VALUES (1);", options);
+      options.targetLanguage.emplace().mySqlVersion = MySqlVersion{5, 6, 0};
+      bad(mysql, mysql, source, options);
+      options.language.mySqlVersion = MySqlVersion{5, 6, 0};
+      bad(mysql, Dialect::PostgreSQL, source, options);
+      bad(mysql, Dialect::PostgreSQL, source);
+    }
+
+    {
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string source = "CREATE ROLE IF NOT EXISTS 'reader'@'%'; "
+          "create user if not exists 'writer'@'localhost' identified with caching_sha2_password by 'sample_one', "
+          "'reviewer'@'localhost' identified by 'sample_two' DEFAULT ROLE 'reader'@'%' "
+          "REQUIRE ISSUER '/CN=Issuer' SUBJECT '/CN=Subject' WITH MAX_USER_CONNECTIONS 3 MAX_USER_CONNECTIONS 4 "
+          "PASSWORD EXPIRE INTERVAL 90 DAY PASSWORD HISTORY 5 PASSWORD HISTORY 6 PASSWORD REQUIRE CURRENT OPTIONAL "
+          "FAILED_LOGIN_ATTEMPTS 2 PASSWORD_LOCK_TIME UNBOUNDED ACCOUNT LOCK ATTRIBUTE '{\"team\":\"sql\"}'; "
+          "ALTER USER 'writer'@'localhost' IDENTIFIED BY 'sample_new' REPLACE 'sample_previous' RETAIN CURRENT PASSWORD; "
+          "ALTER USER 'writer'@'localhost' DISCARD OLD PASSWORD; "
+          "ALTER USER 'reviewer'@'localhost' DEFAULT ROLE NONE; "
+          "RENAME USER 'writer'@'localhost' TO 'writer_new'@'localhost'; "
+          "DROP USER IF EXISTS 'writer_new'@'localhost','reviewer'@'localhost'; DROP ROLE IF EXISTS reader;";
+      const auto typed = compile(mysql, source);
+      require(typed->ok() && typed->model.queries.at(1).mySqlAccount &&
+                  typed->model.queries.at(1).transactionEffect == TransactionEffect::ImplicitCommit,
+              "MySQL accounts were not represented as typed administrative DDL");
+      for (const auto &dump : {dumpAST(*typed), dumpModel(*typed)})
+        require(dump.find("mySqlAccount") != std::string::npos && dump.find("[redacted]") != std::string::npos &&
+                    dump.find("sample_") == std::string::npos, "account SQL dump exposed an authentication secret");
+      const auto rebuilt = good(mysql, mysql, source);
+      require(rebuilt.sql.find("'writer'@'localhost'") != std::string::npos &&
+                  rebuilt.sql.find("REQUIRE ISSUER '/CN=Issuer' AND SUBJECT '/CN=Subject'") != std::string::npos &&
+                  rebuilt.sql.find("MAX_USER_CONNECTIONS 3 MAX_USER_CONNECTIONS 4") != std::string::npos &&
+                  rebuilt.sql.find("PASSWORD HISTORY 5 PASSWORD HISTORY 6") != std::string::npos &&
+                  rebuilt.sql.find("REPLACE 'sample_previous' RETAIN CURRENT PASSWORD") != std::string::npos &&
+                  rebuilt.modelJson.find("sample_") == std::string::npos && checkSqlScript(mysql, rebuilt.sql).ok(),
+              "native account regeneration changed ordering, escaping or authentication semantics");
+      const auto formatted = formatSql(mysql, source);
+      require(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("'writer'@'localhost'") != std::string::npos &&
+                  checkSqlScript(mysql, formatted.sql).ok(), "formatter changed the MySQL account token boundaries");
+      bad(mysql, Dialect::PostgreSQL, "CREATE USER writer IDENTIFIED BY 'sample_one';");
+      bad(mysql, Dialect::MariaDB, "ALTER USER writer PASSWORD REQUIRE CURRENT;");
+      require(checkSqlScript(mysql, "CREATE USER u IDENTIFIED WITH custom_plugin AS X'4142'; "
+                                    "ALTER USER USER() IDENTIFIED BY RANDOM PASSWORD; "
+                                    "CREATE USER IF NOT EXISTS CURRENT_USER();").ok(), "native authentication variant was rejected");
+      const auto factors = good(mysql, mysql, "CREATE USER u IDENTIFIED BY 'sample_1' AND IDENTIFIED WITH second_plugin "
+                                             "AS X'4142' AND IDENTIFIED BY RANDOM PASSWORD;");
+      require(factors.sql.find("AND IDENTIFIED WITH 'second_plugin' AS X'4142'") != std::string::npos &&
+                  factors.modelJson.find("4142") == std::string::npos, "multifactor plugin credential did not round-trip privately");
+      for (const auto *invalid : {"CREATE USER u REQUIRE SSL AND X509;", "CREATE USER u ATTRIBUTE '[1]';",
+                                  "CREATE USER u PASSWORD EXPIRE INTERVAL 0 DAY;", "CREATE USER u FAILED_LOGIN_ATTEMPTS 32768;",
+                                  "CREATE USER u PASSWORD_LOCK_TIME 32768;", "DROP ROLE CURRENT_USER;",
+                                  "ALTER USER a,b DEFAULT ROLE NONE;", "CREATE ROLE a IDENTIFIED BY 'sample_one';"})
+        require(!checkSqlScript(mysql, invalid).ok(), "malformed account statement passed");
+      LanguageOptions v57;
+      v57.mySqlVersion = MySqlVersion{5, 7, 44};
+      require(checkSqlScript(mysql, "CREATE USER u IDENTIFIED BY PASSWORD '*LEGACY';", v57).ok() &&
+                  !checkSqlScript(mysql, "CREATE ROLE reader;", v57).ok(), "MySQL 5.7 account grammar was misclassified");
+      ConversionOptions version;
+      version.targetLanguage.emplace().mySqlVersion = MySqlVersion{8, 0, 17};
+      require(!convertSql(mysql, mysql, "CREATE USER u IDENTIFIED BY RANDOM PASSWORD;", version).ok(),
+              "the target version guard accepted random password generation on MySQL 8.0.17");
+      version.targetLanguage->mySqlVersion = MySqlVersion{9, 0, 0};
+      require(!convertSql(mysql, mysql, "CREATE USER u IDENTIFIED WITH mysql_native_password BY 'sample_one';", version).ok(),
+              "a removed authentication plugin was emitted to MySQL 9.0");
+
+      const auto password = good(mysql, mysql, "SET PASSWORD FOR writer@localhost = 'fixture_password' "
+          "REPLACE 'fixture_prior' RETAIN CURRENT PASSWORD; SET PASSWORD TO RANDOM;");
+      require(password.sql.find("SET PASSWORD FOR 'writer'@'localhost' = 'fixture_password'") != std::string::npos &&
+                  password.sql.find("SET PASSWORD TO RANDOM") != std::string::npos &&
+                  password.modelJson.find("fixture_") == std::string::npos,
+              "typed password change lost its recipient, operation or redaction");
+      require(checkSqlScript(mysql, "SET PASSWORD = PASSWORD('fixture_legacy');", v57).ok() &&
+                  !checkSqlScript(mysql, "SET PASSWORD = PASSWORD('fixture_legacy');").ok(),
+              "legacy password hashing was not version-scoped");
+      const auto factorChange = good(mysql, mysql,
+          "ALTER USER writer ADD 2 FACTOR IDENTIFIED WITH plugin_a ADD 3 FACTOR IDENTIFIED WITH plugin_b; "
+          "ALTER USER writer MODIFY 2 FACTOR IDENTIFIED BY RANDOM PASSWORD ACCOUNT LOCK; "
+          "ALTER USER writer DROP 2 FACTOR DROP 3 FACTOR; ALTER USER writer 2 FACTOR INITIATE REGISTRATION; "
+          "ALTER USER USER() 3 FACTOR FINISH REGISTRATION SET CHALLENGE_RESPONSE AS X'4243'; "
+          "ALTER USER writer 2 FACTOR UNREGISTER;");
+      require(factorChange.sql.find("DROP 2 FACTOR DROP 3 FACTOR") != std::string::npos &&
+                  factorChange.sql.find("USER() 3 FACTOR FINISH REGISTRATION SET CHALLENGE_RESPONSE AS X'4243'") != std::string::npos &&
+                  factorChange.modelJson.find("4243") == std::string::npos,
+              "multiple authentication factors changed operation or emitted a secret in IR");
+      require(!checkSqlScript(mysql, "ALTER USER writer ADD 1 FACTOR IDENTIFIED BY 'fixture';").ok() &&
+                  !checkSqlScript(mysql, "ALTER USER writer DROP 2 FACTOR 3 FACTOR;").ok() &&
+                  !checkSqlScript(mysql, "ALTER USER writer DROP 2 FACTOR ADD 3 FACTOR IDENTIFIED BY 'fixture';").ok(),
+              "invalid factor operation syntax passed");
+
+      const std::string names = "CREATE USER writer@LocalHost, Writer@localhost; ";
+      require(checkSqlScript(mysql, names + "RENAME USER writer@localhost TO editor@localhost, "
+                            "editor@localhost TO publisher@localhost; ALTER USER publisher@localhost ACCOUNT LOCK;").ok(),
+              "MySQL account renames were not applied sequentially");
+      require(!checkSqlScript(mysql, names + "CREATE USER writer@LOCALHOST;").ok(),
+              "a case-insensitive host duplicate escaped the account ledger");
+      require(checkSqlScript(mysql, names + "CREATE USER IF NOT EXISTS writer@LOCALHOST;").ok(),
+              "a guarded duplicate account was rejected");
+      require(!checkSqlScript(mysql, names + "DROP USER writer@localhost; ROLLBACK; "
+                            "SET PASSWORD FOR writer@localhost = 'fixture_changed';").ok(),
+              "rollback restored a removed account despite an implicit commit");
+      require(checkSqlScript(mysql, "ALTER USER deployment_account ACCOUNT LOCK;").ok(),
+              "an account outside the script was required to be present in a local catalog");
+      require(!checkSqlScript(mysql, "CREATE ROLE role_a; DROP ROLE role_a; CREATE USER writer DEFAULT ROLE role_a;").ok(),
+              "a locally dropped role was accepted as a default role");
+    }
+
+    {
+      constexpr auto mysql = Dialect::MySQL;
+      ConversionOptions options;
+      options.language.mySqlVersion = MySqlVersion{8, 0, 36};
+      options.targetLanguage.emplace().mySqlVersion = MySqlVersion{8, 4, 11};
+      const std::string source = "RESET MASTER TO 7; PURGE MASTER LOGS TO 'fixture.000008'; "
+          "CHANGE MASTER TO MASTER_HOST='localhost',MASTER_PASSWORD='fixture_secret',MASTER_PORT=65536, "
+          "MASTER_SSL=2,MASTER_TLS_CIPHERSUITES=NULL,MASTER_HEARTBEAT_PERIOD=.5, "
+          "PRIVILEGE_CHECKS_USER='reader'@'localhost',REQUIRE_ROW_FORMAT=1,IGNORE_SERVER_IDS=() FOR CHANNEL 'archive'; "
+          "START SLAVE IO_THREAD,SQL_THREAD UNTIL MASTER_LOG_POS=4,MASTER_LOG_FILE='fixture.000008' FOR CHANNEL 'archive'; "
+          "STOP SLAVE IO_THREAD FOR CHANNEL 'archive'; RESET SLAVE ALL FOR CHANNEL 'archive'; FLUSH LOCAL PRIVILEGES;";
+      const auto rebuilt = good(mysql, mysql, source, options);
+      require(rebuilt.sql.find("RESET BINARY LOGS AND GTIDS TO 7") != std::string::npos &&
+                  rebuilt.sql.find("PURGE BINARY LOGS TO 'fixture.000008'") != std::string::npos &&
+                  rebuilt.sql.find("CHANGE REPLICATION SOURCE TO SOURCE_HOST = 'localhost', SOURCE_PASSWORD = 'fixture_secret'") != std::string::npos &&
+                  rebuilt.sql.find("SOURCE_PORT = 65536, SOURCE_SSL = 2, SOURCE_TLS_CIPHERSUITES = NULL") != std::string::npos &&
+                  rebuilt.sql.find("START REPLICA IO_THREAD, SQL_THREAD UNTIL SOURCE_LOG_POS = 4, SOURCE_LOG_FILE") != std::string::npos &&
+                  rebuilt.sql.find("RESET REPLICA ALL FOR CHANNEL 'archive'") != std::string::npos &&
+                  rebuilt.modelJson.find("fixture_secret") == std::string::npos,
+              "MySQL replication conversion changed coordinates, option values or IR secret handling");
+      require(std::count_if(rebuilt.changes.begin(), rebuilt.changes.end(), [](const auto &entry) {
+        return entry.kind == ConversionChangeKind::ReplicationTerminology;
+      }) > 8, "MySQL replication terminology changes were not reported");
+      const auto structured = compile(mysql, source, options.language);
+      require(structured->ok() && dumpAST(*structured).find("fixture_secret") == std::string::npos &&
+                  structured->model.queries.front().transactionEffect == TransactionEffect::ImplicitCommit &&
+                  structured->model.queries.at(1).transactionEffect == TransactionEffect::PreservesTransaction,
+              "replication transaction classification or credential redaction changed");
+      require(checkSqlScript(mysql, rebuilt.sql, *options.targetLanguage).ok(), "modern MySQL replication SQL failed revalidation");
+      std::swap(options.language, *options.targetLanguage);
+      const auto downgraded = good(mysql, mysql, "RESET BINARY LOGS AND GTIDS TO 5; "
+          "CHANGE REPLICATION SOURCE TO SOURCE_LOG_POS=4 FOR CHANNEL 'archive';", options);
+      require(downgraded.sql.find("RESET MASTER TO 5") != std::string::npos &&
+                  downgraded.sql.find("SOURCE_LOG_POS = 4") != std::string::npos,
+              "MySQL 8.0 downgrade lost binary-log or source coordinates");
+      options.targetLanguage->mySqlVersion = MySqlVersion{8, 0, 21};
+      const auto oldThread = good(mysql, mysql, "START REPLICA UNTIL SOURCE_LOG_FILE='fixture.000008',SOURCE_LOG_POS=4;", options);
+      require(oldThread.sql.find("START SLAVE UNTIL MASTER_LOG_FILE") != std::string::npos,
+              "replica generation ignored the pre-8.0.22 spelling");
+      const auto purge = good(mysql, mysql, "PURGE BINARY LOGS BEFORE DATE_SUB(NOW(), INTERVAL 1 DAY);");
+      require(purge.sql.find("BEFORE DATE_SUB(NOW(), INTERVAL 1 DAY)") != std::string::npos,
+              "native purge lost its date expression");
+      bad(mysql, Dialect::PostgreSQL, "RESET BINARY LOGS AND GTIDS;");
+      for (const auto *invalid : {"RESET BINARY LOGS AND GTIDS TO 0;", "RESET BINARY LOGS AND GTIDS TO 2000000001;",
+                                  "START REPLICA UNTIL SOURCE_LOG_FILE='f';", "START REPLICA SQL_THREAD USER='fixture';",
+                                  "START REPLICA UNTIL SOURCE_LOG_POS=4,RELAY_LOG_FILE='f';", "RESET MASTER;",
+                                  "CHANGE REPLICATION SOURCE TO SOURCE_AUTO_POSITION=1,RELAY_LOG_POS=4;",
+                                  "CHANGE REPLICATION SOURCE TO REQUIRE_ROW_FORMAT=2;"})
+        require(!checkSqlScript(mysql, invalid, options.language).ok(), "invalid MySQL replication command passed");
+    }
+
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      ConversionOptions options;
+      options.language.oracleMajor = 23;
+      const std::string storage =
+          "CREATE SMALLFILE TABLESPACE app_data DATAFILE SIZE 8M AUTOEXTEND ON NEXT 1M MAXSIZE 20M "
+          "EXTENT MANAGEMENT LOCAL UNIFORM SIZE 1M SEGMENT SPACE MANAGEMENT AUTO; "
+          "ALTER TABLESPACE app_data ADD DATAFILE SIZE 8 M AUTOEXTEND OFF; "
+          "ALTER TABLESPACE app_data RENAME TO app_files; "
+          "ALTER TABLESPACE app_files READ ONLY; ALTER TABLESPACE app_files READ WRITE; "
+          "CREATE BIGFILE TEMPORARY TABLESPACE temp_data TEMPFILE SIZE 10M AUTOEXTEND ON MAXSIZE UNLIMITED "
+          "TABLESPACE GROUP local_temp EXTENT MANAGEMENT LOCAL UNIFORM SIZE 1M; "
+          "ALTER TABLESPACE temp_data SHRINK SPACE KEEP 6M; "
+          "ALTER DATABASE DATAFILE 4 RESIZE 20M; ALTER DATABASE TEMPFILE '/fixture/temp.dbf' AUTOEXTEND OFF; "
+          "ALTER DATABASE DEFAULT TEMPORARY TABLESPACE temp_data; "
+          "DROP TABLESPACE IF EXISTS app_files INCLUDING CONTENTS AND DATAFILES CASCADE CONSTRAINTS;";
+      const auto converted = convertSql(oracle, oracle, storage, options);
+      require(converted.ok() && converted.sql.find("DROP TABLESPACE IF EXISTS \"APP_FILES\"") != std::string::npos &&
+                  converted.sql.find("DATAFILE 4 RESIZE 20M") != std::string::npos &&
+                  converted.modelJson.find("\"bytes\":8388608") != std::string::npos &&
+                  checkSqlScript(oracle, converted.sql, options.language).ok(), "Oracle storage definition lost units or file operations");
+      FormatOptions formatting;
+      formatting.language = options.language;
+      const auto formatted = formatSql(oracle, storage, {}, formatting);
+      require(formatted.ok() && checkSqlScript(oracle, formatted.sql, options.language).ok(),
+              "Oracle formatter changed storage syntax or size units");
+      require(checkSqlScript(oracle, "SELECT 1M, 2E, 1E-3, 1E+3 FROM dual;").ok(),
+              "Oracle size alias tokenization changed exponent expressions");
+      for (const auto *invalid : {"CREATE BIGFILE TABLESPACE t DATAFILE 'a' SIZE 8M,'b' SIZE 8M;",
+                                 "CREATE TEMPORARY TABLESPACE t TEMPFILE SIZE 8M EXTENT MANAGEMENT LOCAL AUTOALLOCATE;",
+                                 "CREATE TABLESPACE t DATAFILE SIZE 8M BLOCKSIZE 8;",
+                                 "CREATE TABLESPACE t DATAFILE SIZE 20E;",
+                                 "CREATE TABLESPACE t DATAFILE SIZE 8M MINIMUM EXTENT 1M MINIMUM EXTENT 2M;",
+                                 "CREATE TABLESPACE t DATAFILE SIZE 8M AUTOEXTEND OFF NEXT 1M;",
+                                 "CREATE BIGFILE TABLESPACE t DATAFILE SIZE 8M; ALTER TABLESPACE t ADD DATAFILE SIZE 8M;",
+                                 "CREATE SMALLFILE TABLESPACE t DATAFILE SIZE 8M; ALTER TABLESPACE t RENAME TO u; ALTER TABLESPACE u RESIZE 9M;",
+                                 "CREATE TEMPORARY TABLESPACE t TEMPFILE SIZE 8M; ALTER TABLESPACE t ADD DATAFILE SIZE 8M;",
+                                 "DROP TABLESPACE t; ALTER TABLESPACE t ONLINE;"})
+        require(!checkSqlScript(oracle, invalid, options.language).ok(), "invalid Oracle storage statement passed");
+      require(checkSqlScript(oracle, "CREATE BIGFILE TABLESPACE IF NOT EXISTS t DATAFILE SIZE 8M; "
+                                    "ALTER TABLESPACE t ADD DATAFILE SIZE 8M;", options.language).ok(),
+              "an existing external tablespace must retain its unknown layout");
+      require(checkSqlScript(oracle, "ALTER TABLESPACE external_ts ADD DATAFILE SIZE 8M;").ok(),
+              "storage command incorrectly required a deployed tablespace");
+      LanguageOptions before;
+      before.oracleMajor = 19;
+      before.oracleReleaseUpdate = 27;
+      require(!checkSqlScript(oracle, "CREATE TABLESPACE IF NOT EXISTS t DATAFILE SIZE 8M;", before).ok(),
+              "Oracle 19.27 accepted guarded tablespace DDL");
+      bad(oracle, Dialect::PostgreSQL, "CREATE TABLESPACE app_data DATAFILE SIZE 8M;");
+    }
+
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      ConversionOptions options;
+      options.language.oracleMajor = 23;
+      options.language.oracleReleaseUpdate = 26;
+      const std::string indexes =
+          "CREATE BITMAP INDEX app.category_idx ON app.events(category) LOCAL NOLOGGING; "
+          "CREATE INDEX app.event_idx ON app.events(id, category) COMPRESS 1 PARALLEL 4 INVISIBLE; "
+          "ALTER INDEX app.event_idx REBUILD COMPRESS ADVANCED LOW TABLESPACE users; "
+          "ALTER INDEX app.event_idx RENAME TO renamed; DROP INDEX IF EXISTS app.renamed ONLINE;";
+      const auto converted = convertSql(oracle, oracle, indexes, options);
+      require(converted.ok() && converted.sql.find("CREATE BITMAP INDEX") != std::string::npos &&
+                  converted.sql.find("REBUILD COMPRESS ADVANCED LOW") != std::string::npos &&
+                  converted.sql.find("RENAME TO \"RENAMED\"") != std::string::npos &&
+                  checkSqlScript(oracle, converted.sql, options.language).ok(),
+              "Oracle index conversion lost its physical or maintenance options");
+      const auto formatted = formatSql(oracle, indexes, {});
+      require(formatted.ok() && checkSqlScript(oracle, formatted.sql, options.language).ok(),
+              "formatted Oracle index DDL could not be reparsed");
+      for (const auto *invalid : {"ALTER INDEX IF EXISTS app.event_idx REBUILD;",
+                                 "ALTER INDEX event_idx REBUILD PARTITION p1 REVERSE;",
+                                 "CREATE INDEX event_idx ON events(id) PARALLEL 0;",
+                                 "DROP INDEX event_idx FORCE ONLINE;"})
+        require(!checkSqlScript(oracle, invalid, options.language).ok(), "invalid Oracle index command passed");
+      bad(oracle, Dialect::PostgreSQL, "CREATE BITMAP INDEX category_idx ON events(category);");
+      bad(oracle, Dialect::PostgreSQL, "ALTER INDEX event_idx REBUILD;");
+      options.allowDdlTransactionChange = true;
+      require(convertSql(oracle, Dialect::PostgreSQL, "CREATE INDEX event_idx ON events(id);", options).ok(),
+              "ordinary Oracle index conversion was blocked");
+      require(!checkSqlScript(oracle, "CREATE TABLE documents (body CLOB); "
+                                      "CREATE INDEX body_idx ON documents (body);").ok(),
+              "bound Oracle LOB key was accepted as a B-tree key");
+    }
+
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      ConversionOptions options;
+      options.language.oracleMajor = 23;
+      options.language.oracleReleaseUpdate = 26;
+      const std::string views =
+          "CREATE OR REPLACE FORCE EDITIONABLE EDITIONING VIEW app.e AS SELECT id FROM app.events WITH READ ONLY; "
+          "ALTER VIEW app.e READ WRITE; "
+          "CREATE VIEW app.c BEQUEATH CURRENT_USER AS SELECT id FROM app.events WITH CHECK OPTION CONSTRAINT c_rule; "
+          "CREATE MATERIALIZED VIEW app.r BUILD DEFERRED REFRESH COMPLETE ON DEMAND "
+          "DISABLE QUERY REWRITE AS SELECT id FROM app.events; "
+          "ALTER MATERIALIZED VIEW app.r REFRESH COMPLETE ON COMMIT ENABLE QUERY REWRITE; "
+          "DROP MATERIALIZED VIEW IF EXISTS app.r PRESERVE TABLE;";
+      const auto converted = convertSql(oracle, oracle, views, options);
+      require(converted.ok() && converted.sql.find("FORCE EDITIONABLE EDITIONING VIEW") != std::string::npos &&
+                  converted.sql.find("WITH CHECK OPTION CONSTRAINT \"C_RULE\"") != std::string::npos &&
+                  converted.sql.find("BUILD DEFERRED REFRESH COMPLETE ON DEMAND") != std::string::npos &&
+                  converted.sql.find("PRESERVE TABLE") != std::string::npos &&
+                  checkSqlScript(oracle, converted.sql, options.language).ok(),
+              "Oracle view clauses were lost during regeneration");
+      const auto formatted = formatSql(oracle, views, {});
+      require(formatted.ok() && checkSqlScript(oracle, formatted.sql, options.language).ok(),
+              "Oracle view formatting produced invalid SQL");
+      const auto forced = compile(oracle, "CREATE TABLE event_source (id NUMBER); "
+                                          "CREATE FORCE VIEW events AS SELECT other_id FROM event_source;");
+      require(forced->ok() && forced->model.queries.at(forced->model.roots.back() - 1).ddl->oracleView &&
+                  dumpModel(*forced).find("deferredDiagnostics") != std::string::npos,
+              "Oracle FORCE should retain unresolved bindings as deferred diagnostics");
+      const std::string lifecycle = "CREATE TABLE event_source (id NUMBER); "
+                                    "CREATE EDITIONING VIEW events AS SELECT id FROM event_source; ";
+      require(!checkSqlScript(oracle, lifecycle + "CREATE OR REPLACE VIEW events AS SELECT id FROM event_source;").ok(),
+              "conventional view incorrectly replaced an editioning view");
+      require(!checkSqlScript(oracle, lifecycle + "ALTER VIEW events READ ONLY; UPDATE events SET id = 7;").ok(),
+              "script accepted a write against a read-only editioning view");
+      require(checkSqlScript(oracle, lifecycle + "ALTER VIEW events READ ONLY; "
+                                                 "ALTER VIEW events READ WRITE; UPDATE events SET id = 7;").ok(),
+              "script did not restore write access after ALTER VIEW READ WRITE");
+      require(!checkSqlScript(oracle, "ALTER MATERIALIZED VIEW IF EXISTS app.events COMPILE;", options.language).ok(),
+              "Oracle 23.26 accepted a guarded ALTER MATERIALIZED VIEW");
+      bad(oracle, Dialect::PostgreSQL, "CREATE VIEW events AS SELECT id FROM event_source WITH READ ONLY;");
+      bad(oracle, Dialect::PostgreSQL, "CREATE MATERIALIZED VIEW events BUILD DEFERRED AS SELECT id FROM event_source;");
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string deployment =
+          "CREATE DATABASE reports TEMPLATE template0 OWNER reports_user ENCODING 'UTF8' "
+          "LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C' STRATEGY WAL_LOG CONNECTION LIMIT 7; "
+          "ALTER DATABASE reports SET search_path = reporting, public; "
+          "ALTER DATABASE reports SET work_mem FROM CURRENT; "
+          "ALTER DATABASE reports RENAME TO \"Case Reports\"; "
+          "ALTER DATABASE \"Case Reports\" OWNER TO CURRENT_USER; "
+          "DROP DATABASE IF EXISTS \"Case Reports\" (FORCE);";
+      const auto converted = convertSql(pg, pg, deployment, options);
+      require(converted.ok() && converted.sql.find("BUILTIN_LOCALE 'C'") != std::string::npos &&
+                  converted.sql.find("FROM CURRENT") != std::string::npos &&
+                  converted.sql.find("WITH (FORCE)") != std::string::npos &&
+                  converted.modelJson.find("postgresNamespace") != std::string::npos,
+              "PostgreSQL namespace conversion lost deployment details");
+      require(checkSqlScript(pg, converted.sql, options.language).ok(),
+              "PostgreSQL configuration regeneration did not reparse");
+      LanguageOptions old;
+      old.postgresMajor = 12;
+      options.targetLanguage = old;
+      require(!convertSql(pg, pg, deployment, options).ok(), "PG12 accepted future database options");
+      bad(pg, Dialect::MySQL, "CREATE DATABASE reports TEMPLATE template0;");
+      require(checkSqlScript(pg, "BEGIN; ALTER DATABASE test OWNER TO CURRENT_USER; "
+                                "ALTER DATABASE test SET search_path TO public; ROLLBACK;").ok(),
+              "transactional ALTER DATABASE actions were incorrectly blocked inside a transaction");
+      require(!checkSqlScript(pg, "BEGIN; ALTER DATABASE test SET TABLESPACE pg_default; ROLLBACK;").ok(),
+              "physical database tablespace move is forbidden inside a transaction");
+      require(!checkSqlScript(pg, "BEGIN; DROP DATABASE IF EXISTS test WITH (FORCE); ROLLBACK;").ok(),
+              "DROP DATABASE FORCE was accepted inside a transaction");
+      require(!checkSqlScript(pg, "DROP DATABASE app;", {}, nullptr, {"app", "public", pg}).ok(),
+              "a PostgreSQL script accepted deleting its connected database");
+
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "reporting", "orders", {{"total", ValueType::Integer}}});
+      catalog.routines.push_back({"app", "reporting", "total_count", 0, 0, false, false, ValueType::Integer});
+      catalog.objects.push_back({CatalogObjectKind::Schema, "app", {}, "reporting", {}, {}});
+      const NameResolutionContext names{"app", "public", pg};
+      const auto moved = compile(pg, "BEGIN; SAVEPOINT preserve_scope; ALTER SCHEMA reporting RENAME TO archive; "
+                                    "SELECT total, archive.total_count() FROM archive.orders; "
+                                    "ROLLBACK TO preserve_scope; SELECT total, reporting.total_count() FROM reporting.orders; COMMIT;",
+                                 {}, &catalog, names);
+      require(moved->ok(), "schema rename did not resolve the cached table and routine before rollback");
+      for (const auto &entry : moved->model.queries) {
+        if (entry.kind != StatementKind::Select) continue;
+        require(entry.tables.size() == 1 && entry.tables.front().definition && entry.projections.size() == 2 &&
+                    entry.expressions.at(entry.projections[1].expression).routineResolved,
+                "schema rename lost a cached relation or routine binding");
+      }
+      require(!compile(pg, "ALTER SCHEMA reporting RENAME TO archive; SELECT total FROM reporting.orders;",
+                       {}, &catalog, names)->ok(), "the old schema still resolved a moved cached table");
+      require(compile(pg, "CREATE SCHEMA temp_reports; CREATE TABLE temp_reports.actual (id INTEGER); "
+                         "BEGIN; ALTER SCHEMA temp_reports RENAME TO archive; "
+                         "SELECT id FROM archive.actual; ROLLBACK; SELECT id FROM temp_reports.actual;",
+                      {}, &catalog, names)->ok(), "local table declarations did not follow and roll back a schema rename");
+      const std::string compound = "CREATE SCHEMA app_report GRANT SELECT ON v TO PUBLIC "
+                                   "CREATE VIEW v AS SELECT id FROM t "
+                                   "CREATE TABLE t(id INTEGER); SELECT id FROM app_report.v;";
+      const auto bundle = convertSql(pg, pg, compound);
+      const auto tableAt = bundle.sql.find("CREATE TABLE");
+      const auto viewAt = bundle.sql.find("CREATE VIEW");
+      const auto grantAt = bundle.sql.find("GRANT SELECT");
+      require(bundle.ok() && tableAt != std::string::npos && tableAt < viewAt && viewAt < grantAt &&
+                  checkSqlScript(pg, bundle.sql).ok(),
+              "compound PostgreSQL schema generation lost its dependency ordering");
+    }
+
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      MemoryCatalog catalog;
+      const auto integer = std::make_shared<const SqlType>(*catalogTypeFromText(pg, "integer"));
+      TableDefinition input{"app", "public", "pick_rows", {{"id", ValueType::Integer, integer},
+          {"category", ValueType::Integer, integer}, {"score", ValueType::Integer, integer}}};
+      input.primaryKeyKnown = input.noDescendantsKnown = input.rowSecurityDisabledKnown = true;
+      input.primaryKey = {"id"};
+      catalog.tables.push_back(input);
+      ConversionOptions options;
+      options.catalog = &catalog;
+      options.names = {"app", "public", pg};
+      const std::string source = "SELECT DISTINCT ON (p.category) p.category AS group_id, p.id AS chosen_id "
+                                 "FROM public.pick_rows p WHERE p.score >= 0 OR p.score IS NULL "
+                                 "ORDER BY group_id NULLS FIRST, p.score DESC NULLS LAST, chosen_id LIMIT 3 OFFSET 1;";
+      for (auto dialect : {Dialect::Oracle, Dialect::SQLServer, Dialect::MySQL}) {
+        const auto ranked = convertSql(pg, dialect, source, options);
+        require(ranked.ok() && ranked.sql.find("ROW_NUMBER() OVER (PARTITION BY") != std::string::npos &&
+                    ranked.sql.find("DISTINCT ON") == std::string::npos &&
+                    ranked.sql.find("chosen_id") != std::string::npos &&
+                    checkSqlScript(dialect, ranked.sql).ok(),
+                ranked.diagnostics.empty() ? "DISTINCT ON ranking lost output or order" : ranked.diagnostics.front().message.c_str());
+        require(std::any_of(ranked.changes.begin(), ranked.changes.end(), [](const auto &change) {
+                  return change.kind == ConversionChangeKind::DistinctSelection;
+                }), "DISTINCT ON rewrite was not listed in conversion changes");
+        if (dialect == Dialect::SQLServer || dialect == Dialect::MySQL)
+          require(ranked.sql.find("CASE WHEN") != std::string::npos && ranked.sql.find("NULLS LAST") == std::string::npos,
+                  "NULL ranking was not converted to target syntax");
+        require(convertSql(pg, dialect, "SELECT DISTINCT ON (category) category, score FROM pick_rows "
+                                      "ORDER BY 1, score DESC;", options).ok(),
+                "DISTINCT ON with ordinal keys and identical outputs on ties failed");
+        require(!convertSql(pg, dialect, "SELECT DISTINCT ON (category) category, id FROM pick_rows "
+                                       "ORDER BY category, score DESC;", options).ok(),
+                "DISTINCT ON conversion silently chose an arbitrary tied row");
+      }
+      auto preWindow = options;
+      preWindow.targetLanguage = LanguageOptions{};
+      preWindow.targetLanguage->mySqlVersion = MySqlVersion{5, 7};
+      require(!convertSql(pg, Dialect::MySQL, source, preWindow).ok(),
+              "DISTINCT ON converted to a MySQL version without ranking");
+      catalog.tables.front().noDescendantsKnown = false;
+      require(!convertSql(pg, Dialect::Oracle, source, options).ok(),
+              "DISTINCT ON conversion treated an inherited table key as globally unique");
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const std::string declaration = "DECLARE @start INT = 2, @amount DECIMAL(8,2), @word NVARCHAR(20) = N'起点'; ";
+      const auto script = declaration + "DECLARE @next AS INT = @start + 1; "
+          "SET @next += 7; SET @next ^= 3; SET @word += N'结束'; SELECT @next, @amount, @word;";
+      const auto generated = good(mssql, mssql, script);
+      require(generated.sql.find("@next += 7") != std::string::npos &&
+                  generated.sql.find("@next ^= 3") != std::string::npos &&
+                  generated.sql.find("@amount DECIMAL(8, 2)") != std::string::npos &&
+                  checkSqlScript(mssql, generated.sql).ok(), "typed scalar statements did not round-trip");
+      bad(mssql, Dialect::PostgreSQL, script);
+      bad(mssql, Dialect::PostgreSQL, "SELECT @@ROWCOUNT;");
+      bad(mssql, Dialect::PostgreSQL, "SELECT @external_value;");
+      const auto spelling = good(mssql, mssql,
+          "DECLARE @ INT = 1, @a#x INT = 2, @b@x INT = 3, @@custom INT = 4; "
+          "SELECT @, @a#x, @b@x, @@custom, @@ROWCOUNT;");
+      require(spelling.sql.find("SELECT @, @a#x, @b@x, @@custom, @@ROWCOUNT") != std::string::npos,
+              "SQL Server local identifiers and system registers were not preserved");
+      require(!compile(mssql, "DECLARE @@ROWCOUNT INT = 1;")->ok(),
+              "a reserved system register was accepted as a local declaration");
+      for (const auto &invalid : std::vector<std::string>{"DECLARE @v INT = @v;",
+                                 "DECLARE @a INT = 3, @b INT = (SELECT @a);", "DECLARE @v NTEXT;",
+                                 declaration + "DECLARE @start TABLE (id INT);",
+                                 declaration + "DECLARE @start INT;",
+                                 declaration + "\nGO\nSET @start = 6;",
+                                 declaration + "\nGO\nSELECT @start;"})
+        require(!checkSqlScript(mssql, invalid).ok(), "invalid batch scalar passed semantic checking");
+      const auto bound = compile(mssql, declaration + "SELECT @amount;");
+      const auto &q = bound->model.at(bound->model.roots.back() - 1);
+      const auto &reference = q.expressions.at(q.projections.front().expression);
+      const auto &type = bound->model.types.get(reference.sqlType);
+      require(bound->ok() && reference.sqlServerScalar && type.precision == 8 && type.scale == 2,
+              "batch scalar reference lost its declared type");
+      NameResolutionContext names;
+      names.sqlServerScalarsComplete = true;
+      auto lookup = "DECLARE @CaseProbe INT = 3; SELECT @caseprobe;";
+      names.sqlServerScalarCaseSensitive = false;
+      LanguageOptions syntax;
+      syntax.sqlServerCaseSensitiveIdentifiers = true;
+      require(compile(mssql, lookup, syntax, nullptr, names)->ok(),
+              "database identifier rules overrode the instance's scalar variable collation");
+      names.sqlServerScalarCaseSensitive = true;
+      require(!compile(mssql, lookup, {}, nullptr, names)->ok(),
+              "case-sensitive variable scope falsely accepted a differently spelled variable");
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const std::string batch = "DECLARE @amount INT = 4 SET @amount += 5 "
+                                "SELECT @amount AS amount SELECT @amount + 2 AS adjusted";
+      const auto unit = compile(mssql, batch);
+      require(unit->ok() && unit->model.roots.size() == 4 &&
+                  unit->model.at(unit->model.roots.back() - 1).projections.size() == 1,
+              "SQL Server implicit statement boundaries lost a scalar or SELECT");
+      const auto checked = checkSqlScript(mssql, batch);
+      require(checked.ok() && checked.statements == 4, "SQL Server script check counted batches instead of roots");
+      const auto generated = good(mssql, mssql, batch + "\nGO\nSELECT 23");
+      const auto reparsed = checkSqlScript(mssql, generated.sql);
+      require(reparsed.ok() && reparsed.statements == 5 && generated.sql.find("\nGO\n") != std::string::npos,
+              "SQL Server implicit statements changed across conversion");
+      const auto paginated = good(mssql, Dialect::PostgreSQL, "SELECT TOP (2) 1 SELECT TOP (3) 2");
+      require(paginated.changes.size() == 2 && paginated.changes[0].statement == 1 &&
+                  paginated.changes[1].statement == 2,
+              "conversion change report lost the owning implicit statement number");
+      require(!checkSqlScript(mssql, batch + "\nGO\nSELECT @amount").ok(), "GO retained a local scalar");
+      const std::string quotedModes = "SET QUOTED_IDENTIFIER OFF SELECT \"a\" AS v SELECT \"b\" AS v "
+                                      "SET ANSI_NULLS, QUOTED_IDENTIFIER ON SELECT \"v\" FROM (SELECT 7 AS v) t";
+      const auto quotes = good(mssql, mssql, quotedModes);
+      require(quotes.sql.find("SELECT 'a'") != std::string::npos && quotes.sql.find("SELECT 'b'") != std::string::npos &&
+                  quotes.sql.find("SELECT [v]") != std::string::npos && checkSqlScript(mssql, quotes.sql).ok(),
+              "an implicit SQL Server boundary changed double-quoted token types");
+      const std::string cte = "WITH c AS (SELECT 2 AS x) SELECT x FROM c";
+      require(checkSqlScript(mssql, "SELECT 1; " + cte).ok() && checkSqlScript(mssql, "SELECT 1\nGO\n" + cte).ok() &&
+                  !checkSqlScript(mssql, "SELECT 1 " + cte).ok(), "SQL Server CTE separator rules changed");
+      const std::string merge = "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET n = s.n";
+      require(!checkSqlScript(mssql, merge + "\nGO\nSELECT 1").ok() &&
+                  checkSqlScript(mssql, merge + ";\nGO\nSELECT 1").ok(), "GO satisfied the mandatory MERGE semicolon");
+      bad(mssql, mssql, merge + "\nGO\nSELECT 1");
+      LanguageOptions bounded;
+      bounded.limits.statements = 4;
+      require(checkSqlScript(mssql, batch, bounded).ok() &&
+                  !checkSqlScript(mssql, "SELECT 0; " + batch, bounded).ok(), "implicit statements bypassed the script limit");
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const std::string declarations = "DECLARE @x INT = 3, @y INT = 2; ";
+      const auto converted = good(mssql, mssql, declarations +
+          "SELECT @x = MAX(i), @y += MIN(i) FROM (VALUES (5), (4)) AS v(i); SELECT @x, @y;");
+      require(converted.sql.find("SELECT @x = MAX(") != std::string::npos &&
+                  converted.sql.find("@y += MIN(") != std::string::npos,
+              "SELECT assignments lost the targets or compound operators");
+      const auto routine = "CREATE FUNCTION dbo.typed(@p INT) RETURNS INT AS BEGIN "
+                           "DECLARE @value INT; SELECT @value = @p; RETURN @value; END;";
+      require(compileRoutine(mssql, routine).ok(), "SELECT assignment lost the routine's source scope");
+      const auto generatedRoutine = good(mssql, mssql, routine);
+      require(generatedRoutine.sql.find("SELECT @") != std::string::npos &&
+                  compileRoutine(mssql, generatedRoutine.sql.substr(0, generatedRoutine.sql.rfind("\nGO"))).ok(),
+              "SELECT assignment lost the routine's generated symbol binding");
+      const auto nested = compileRoutine(mssql, "CREATE PROCEDURE p AS BEGIN SELECT @missing = 4; END;");
+      require(!nested.ok() && nested.diagnostics.front().message.find("@missing") != std::string::npos,
+              "routine SELECT assignment did not validate the target variable");
+      for (const auto *invalid : {"SELECT @x = 7, 8;", "SELECT @x = 4 AS a;", "SELECT @x = 4, @x = 5;",
+                                  "SELECT @x = 1 UNION ALL SELECT 2;", "SELECT @x = 3 INTO #target;",
+                                  "SELECT * FROM (SELECT @x = 8) t;", "SELECT @x = 3 FOR JSON PATH;"})
+        require(!checkSqlScript(mssql, declarations + invalid).ok(), "invalid SELECT assignment passed");
+      bad(mssql, Dialect::PostgreSQL, "SELECT @x = 7;");
+      LanguageOptions shape;
+      shape.describeSelectArity = shape.describeQueryOutput = true;
+      const auto checked = compile(mssql, "SELECT @x = 7 WHERE 1 = 0;", shape);
+      require(checked->ok() && checked->model.front().sqlServerAssignsFromSelect() &&
+                  !checked->selectArity && !checked->queryOutput,
+              "SELECT assignment was presented as returning rows");
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const std::string source = "CREATE FUNCTION dbo.adjust(@seed INT) RETURNS INT AS BEGIN "
+                                 "DECLARE @n INT = @seed SET @n += 3 SET @n *= 2 "
+                                 "SET @n ^= CASE WHEN @seed > 0 THEN 4 ELSE 0 END RETURN @n END;";
+      const auto output = good(mssql, mssql, source);
+      require(output.sql.find(" += 3;") != std::string::npos &&
+                  output.sql.find(" *= 2;") != std::string::npos &&
+                  output.sql.find(" ^= CASE") != std::string::npos &&
+                  output.modelJson.find("\"sqlServerOperation\":\"^=\"") != std::string::npos &&
+                  checkSqlScript(mssql, output.sql).ok(), "procedural assignments lost scope, boundaries or operator semantics");
+      require(checkSqlScript(mssql, formatSql(mssql, source).sql).ok(), "formatting changed compound procedure syntax");
+      for (const auto *invalid : {"SET @missing += 3;", "@seed = 4;", "SET seed += 3;", "SET @seed := 2;",
+                                 "DECLARE value INT;", "SET @seed += 1 THROW 50000, 'bad', 1;"}) {
+        const auto routine = std::string("CREATE PROCEDURE dbo.adjust @seed INT AS BEGIN ") + invalid + " END;";
+        require(!compileRoutine(mssql, routine).ok(), "invalid Transact-SQL procedural assignment passed checking");
+      }
+      bad(mssql, Dialect::PostgreSQL, source);
+    }
+
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const std::string declarations = "DECLARE @x INT = -1; CREATE TABLE #assignment (id INT, amount INT, phrase NVARCHAR(30)); ";
+      const auto source = declarations +
+          "UPDATE #assignment SET @x = amount += 4, phrase += N'!' WHERE id=1; "
+          "UPDATE t SET @x += t.amount, t.amount ^= 2 FROM #assignment AS t WHERE t.id=1; "
+          "MERGE #assignment AS t USING (SELECT 1 AS id) AS s ON t.id=s.id "
+          "WHEN MATCHED THEN UPDATE SET t.amount += 2, @x = t.amount; SELECT @x;";
+      const auto generated = good(mssql, mssql, source);
+      require(generated.sql.find("@x = [amount] += 4") != std::string::npos &&
+                  generated.sql.find("@x += [t].[amount]") != std::string::npos &&
+                  generated.sql.find("[t].[amount] ^= 2") != std::string::npos &&
+                  generated.modelJson.find("\"sqlServerOperation\":\"+=\"") != std::string::npos &&
+                  checkSqlScript(mssql, generated.sql).ok(), "DML assignment lost a column, operator or variable result");
+      require(checkSqlScript(mssql, formatSql(mssql, source).sql).ok(), "formatting changed compound SQL Server assignments");
+      for (const auto *invalid : {"UPDATE #assignment SET @missing = amount;", "UPDATE #assignment SET amount += DEFAULT;",
+                                 "UPDATE #assignment SET @x += amount = 7;", "UPDATE #assignment SET amount += 1, amount *= 2;",
+                                 "MERGE #assignment AS t USING (SELECT 1 AS id) s ON t.id=s.id "
+                                 "WHEN MATCHED THEN UPDATE SET @x = t.amount = 3;"})
+        require(!checkSqlScript(mssql, declarations + invalid).ok(), "invalid SQL Server SET clause passed checking");
+      bad(mssql, Dialect::PostgreSQL, "UPDATE items SET amount += 4;");
+      require(!compile(Dialect::PostgreSQL, "UPDATE items SET amount += 4;")->ok(), "compound UPDATE leaked into PostgreSQL");
+      const auto routine = "CREATE PROCEDURE dbo.change_amount @x INT OUTPUT AS BEGIN "
+                           "UPDATE dbo.items SET @x = amount += 1 WHERE id = 1; END;";
+      const auto procedure = good(mssql, mssql, routine);
+      require(procedure.sql.find("@x = [amount] += 1") != std::string::npos &&
+                  checkSqlScript(mssql, procedure.sql).ok(), "a captured UPDATE value lost the procedure parameter");
     }
 
     {
@@ -624,7 +1648,718 @@ int main() {
                                              generated.diagnostics.front().message.c_str());
     }
     {
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string variableSource =
+          "SET @@LOCAL.sql_mode = DEFAULT, @ref.id := (SELECT 7), @'dash-key' = 2; "
+          "SELECT @ref.id, @\"dash-key\", @`back``tick`;";
+      const auto variables = convertSql(mysql, mysql, variableSource);
+      require(variables.ok() && variables.sql.find("@@SESSION.sql_mode = DEFAULT") != std::string::npos &&
+                  variables.sql.find("@`dash-key`") != std::string::npos && compile(mysql, variables.sql)->ok(),
+              "MySQL SET and quoted user variables must round trip without changing names or scopes");
+      require(!convertSql(mysql, Dialect::PostgreSQL, variableSource).ok(),
+              "a MySQL SET batch must preserve runtime session variable semantics");
+      const auto automaticCommit = compile(mysql, "SET @@SESSION.autocommit = 1");
+      require(automaticCommit->ok() && automaticCommit->model.front().transactionEffect == TransactionEffect::Dynamic,
+              "switching MySQL autocommit can commit an active transaction");
+      for (const auto *script : {
+            R"(SET sql_mode = 'ANSI_QUOTES'; SELECT "id" FROM jobs;)",
+            R"(SET @@LOCAL.sql_mode = 'PIPES_AS_CONCAT'; SELECT 'a' || 'b';)",
+            R"(SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; SELECT 'a\b';)",
+            R"(SET sql_mode = @@GLOBAL.sql_mode; SELECT "id" FROM jobs;)"}) {
+        const auto guarded = convertSql(mysql, mysql, script);
+        require(!guarded.ok() && guarded.sql.empty() && !guarded.diagnostics.empty() &&
+                    guarded.diagnostics.front().message.find("SQL_MODE") != std::string::npos &&
+                    guarded.diagnostics.front().range.begin > std::string_view(script).find(';'),
+                "MySQL conversion interpreted a token under a stale session mode");
+      }
+      const auto unchanged = convertSql(mysql, mysql,
+          R"(SET GLOBAL sql_mode = 'ANSI_QUOTES'; SET @flag = 'PIPES_AS_CONCAT'; SELECT "abc", 'a' || 'b';)");
+      require(unchanged.ok(), "global settings and user variables must not affect session SQL modes");
+      const std::string explain =
+          "EXPLAIN INSERT INTO jobs (id, status) VALUES (1, 'pending'); "
+          "EXPLAIN ANALYZE FORMAT=TREE SELECT id FROM jobs; "
+          "EXPLAIN ANALYZE INSERT INTO jobs (id) VALUES (2); "
+          "EXPLAIN FORMAT=JSON FOR CONNECTION 42; "
+          "EXPLAIN FORMAT=JSON INTO @plan FOR DATABASE archive SELECT id FROM jobs;";
+      const auto converted = convertSql(mysql, mysql, explain);
+      require(converted.ok() && converted.sql.find("EXPLAIN INSERT") != std::string::npos &&
+                  converted.sql.find("EXPLAIN ANALYZE FORMAT = TREE") != std::string::npos &&
+                  converted.sql.find("FOR CONNECTION 42") != std::string::npos &&
+                  converted.sql.find("INTO @plan FOR SCHEMA `archive`") != std::string::npos &&
+                  compile(mysql, converted.sql)->ok(),
+              "MySQL EXPLAIN must round trip its pending statement and output options");
+      require(!convertSql(mysql, Dialect::PostgreSQL, explain).ok(),
+              "MySQL EXPLAIN must preserve native optimizer semantics");
+      LanguageOptions mysql57;
+      mysql57.mySqlVersion = MySqlVersion{5, 7, {}};
+      const auto older = compile(mysql, "EXPLAIN ANALYZE SELECT 1", mysql57);
+      require(!older->ok() && older->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "MySQL 5.7 must reject EXPLAIN ANALYZE as a version mismatch");
+      LanguageOptions mysql80;
+      mysql80.mySqlVersion = MySqlVersion{8, 0, 36};
+      LanguageOptions mysql84;
+      mysql84.mySqlVersion = MySqlVersion{8, 4, 0};
+      ConversionOptions binlogUpgrade;
+      binlogUpgrade.language = mysql80;
+      binlogUpgrade.targetLanguage = mysql84;
+      const auto newerLogs = convertSql(mysql, mysql, "SHOW MASTER STATUS; SHOW MASTER LOGS;", binlogUpgrade);
+      require(newerLogs.ok() && newerLogs.sql.find("SHOW BINARY LOG STATUS") != std::string::npos &&
+                  newerLogs.sql.find("SHOW BINARY LOGS") != std::string::npos && newerLogs.changes.size() == 2 &&
+                  newerLogs.changes.front().kind == ConversionChangeKind::InspectionSyntax,
+              "MySQL 8.4 did not replace removed binlog inspection aliases");
+      require(!convertSql(mysql, mysql, "SHOW SLAVE STATUS;", binlogUpgrade).ok(),
+              "replica-status conversion guessed incompatible result names across versions");
+      ConversionOptions binlogDowngrade;
+      binlogDowngrade.language = mysql84;
+      binlogDowngrade.targetLanguage = mysql80;
+      const auto olderStatus = convertSql(mysql, mysql, "SHOW BINARY LOG STATUS;", binlogDowngrade);
+      require(olderStatus.ok() && olderStatus.sql.find("SHOW MASTER STATUS") != std::string::npos,
+              "MySQL 8.0 conversion did not retain binary log status semantics");
+      const auto channel = convertSql(mysql, mysql, "SHOW REPLICA STATUS FOR CHANNEL 'archive';");
+      require(channel.ok() && channel.sql.find("FOR CHANNEL 'archive'") != std::string::npos,
+              "same-version replica status lost its replication channel");
+      for (const auto *sql : {"EXPLAIN FOR SCHEMA archive SELECT 1",
+                              "EXPLAIN FORMAT=JSON INTO @plan SELECT 1"}) {
+        const auto result = compile(mysql, sql, mysql80);
+        require(!result->ok() && result->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+                "MySQL 8.0 must reject the newer EXPLAIN controls");
+      }
+    }
+    {
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string grants =
+          "GRANT SELECT (id), UPDATE (note) ON app.tasks TO 'read''er'@'localhost' WITH GRANT OPTION; "
+          "GRANT 'report_role' TO 'read''er'@'localhost' WITH ADMIN OPTION; "
+          "GRANT SELECT ON *.* TO 'report_role' AS CURRENT_USER() WITH ROLE NONE; "
+          "REVOKE IF EXISTS UPDATE (note) ON app.tasks FROM 'read''er'@'localhost' IGNORE UNKNOWN USER;";
+      const auto regenerated = convertSql(mysql, mysql, grants);
+      require(regenerated.ok() && compile(mysql, regenerated.sql)->ok() &&
+                  regenerated.sql.find("ON `app`.`tasks` TO 'read''er'@'localhost'") != std::string::npos &&
+                  regenerated.sql.find("WITH ADMIN OPTION") != std::string::npos &&
+                  regenerated.sql.find("AS CURRENT_USER WITH ROLE NONE") != std::string::npos &&
+                  regenerated.sql.find("IGNORE UNKNOWN USER") != std::string::npos,
+              "MySQL privilege regeneration lost account names, scope or authorization options");
+      require(!convertSql(mysql, Dialect::PostgreSQL, grants).ok(),
+              "conversion guessed authorization semantics for MySQL privileges");
+      ConversionOptions older;
+      older.targetLanguage = LanguageOptions{};
+      older.targetLanguage->mySqlVersion = MySqlVersion{8, 0, 29};
+      require(!convertSql(mysql, mysql, grants, older).ok(), "REVOKE IF EXISTS must be rejected on MySQL 8.0.29");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string source =
+          "REPACK (ANALYZE, VERBOSE OFF) public.tasks (id) USING INDEX task_pk; "
+          "WAIT FOR LSN 'a/00000001' WITH (MODE primary_flush, TIMEOUT '.1s', NO_THROW false); "
+          "WAIT FOR LSN '0/0' WITH (TIMEOUT 010);";
+      const auto converted = convertSql(pg, pg, source, options);
+      require(converted.ok() && converted.sql.find("REPACK (VERBOSE OFF, ANALYZE)") != std::string::npos &&
+                  converted.sql.find("WAIT FOR LSN 'A/1'") != std::string::npos &&
+                  converted.sql.find("TIMEOUT '100', NO_THROW OFF") != std::string::npos &&
+                  converted.sql.find("TIMEOUT '10'") != std::string::npos,
+              "PostgreSQL maintenance emission lost a scope, numeric unit or status option");
+      require(!convertSql(pg, Dialect::Oracle, source, options).ok(),
+              "conversion guessed Oracle storage or WAL behavior");
+      options.targetLanguage = options.language;
+      options.targetLanguage->postgresMajor = 18;
+      require(!convertSql(pg, pg, source, options).ok(),
+              "conversion emitted PostgreSQL 19 maintenance syntax for version 18");
+      auto postgres19 = options.language;
+      postgres19.describeQueryOutput = true;
+      const auto wait = compile(pg, "WAIT FOR LSN '0/0' WITH (NO_THROW);", postgres19);
+      require(wait->ok() && wait->queryOutput && wait->queryOutput->columns.size() == 1 &&
+                  wait->queryOutput->columns[0].name == "status" &&
+                  wait->queryOutput->columns[0].type == ValueType::String,
+              "WAIT FOR LSN did not describe its result row");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string source =
+          "REINDEX (TABLESPACE 'With Space', VERBOSE true, VERBOSE false, CONCURRENTLY off) "
+          "INDEX CONCURRENTLY public.orders_by_date; REINDEX DATABASE;";
+      const auto parsed = compile(pg, source, options.language);
+      require(parsed->ok() && parsed->model.roots.size() == 2, "PostgreSQL REINDEX did not parse into separate roots");
+      const auto &index = *parsed->model.at(parsed->model.roots.front() - 1).postgresReindex;
+      require(index.target == PgReindexTarget::Index && index.usesConcurrentRebuild() &&
+                  index.verbose == false && index.concurrently == false && index.tablespace == "With Space" &&
+                  index.name == std::vector<std::string>{"public", "orders_by_date"},
+              "REINDEX lost PostgreSQL option precedence or object identity");
+      const auto converted = good(pg, pg, source, options);
+      require(converted.sql.find("REINDEX (VERBOSE OFF, CONCURRENTLY OFF, TABLESPACE \"With Space\")") != std::string::npos &&
+                  converted.sql.find("INDEX CONCURRENTLY \"public\".\"orders_by_date\"") != std::string::npos,
+              "REINDEX regeneration lost the outer CONCURRENTLY or a quoted tablespace");
+      bad(pg, Dialect::SQLite, source, options);
+      options.targetLanguage = options.language;
+      options.targetLanguage->postgresMajor = 15;
+      bad(pg, pg, source, options);
+      options.language.postgresMajor = 11;
+      require(compile(pg, "REINDEX (VERBOSE) TABLE orders;", options.language)->ok() &&
+                  !compile(pg, "REINDEX TABLE CONCURRENTLY orders;", options.language)->ok(),
+              "PostgreSQL 11 REINDEX option or concurrency compatibility diverged");
+      options.language.postgresMajor = 13;
+      require(!compile(pg, "REINDEX (TABLESPACE app_space) TABLE orders;", options.language)->ok(),
+              "PostgreSQL 13 accepted the later REINDEX tablespace option");
+      options.language.postgresMajor = 19;
+      NameResolutionContext names;
+      names.database = "app";
+      require(!compile(pg, "REINDEX DATABASE unrelated;", options.language, nullptr, names)->ok() &&
+                  !compile(pg, "REINDEX INDEX unrelated.public.idx;", options.language, nullptr, names)->ok(),
+              "REINDEX accepted a different explicit database despite a known connection context");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string source =
+          "CREATE PUBLICATION changes FOR TABLE ONLY public.orders (id) WHERE (id > 0), "
+          "public.accounts WHERE (account_key > 2) "
+          "WITH (publish = 'insert, update', publish_generated_columns = stored); "
+          "CREATE PUBLICATION global_changes FOR ALL TABLES EXCEPT (TABLE public.orders), ALL SEQUENCES; "
+          "ALTER PUBLICATION changes RENAME TO recent_changes; ALTER PUBLICATION recent_changes OWNER TO CURRENT_USER;";
+      const auto converted = good(pg, pg, source, options);
+      require(converted.sql.find("FOR TABLE ONLY \"public\".\"orders\" (\"id\") WHERE") != std::string::npos &&
+                  converted.sql.find("ALL TABLES EXCEPT (TABLE \"public\".\"orders\"), ALL SEQUENCES") != std::string::npos &&
+                  converted.sql.find("OWNER TO CURRENT_USER") != std::string::npos,
+              "logical replication SQL regeneration lost qualifiers, scopes or ownership");
+      const auto parsed = compile(pg, converted.sql, options.language);
+      require(parsed->ok() && parsed->model.roots.size() == 4, "regenerated publication SQL failed to compile");
+      const auto &first = *parsed->model.at(parsed->model.roots.front() - 1).postgresPublication;
+      require(first.members.size() == 2 && first.members[0].filter && first.members[1].filter &&
+                  first.members[0].filter->scope != first.members[1].filter->scope,
+              "publication row filters share one model scope");
+      const auto &firstScope = parsed->model.at(first.members[0].filter->scope - 1);
+      const auto &secondScope = parsed->model.at(first.members[1].filter->scope - 1);
+      require(firstScope.tables.size() == 1 && firstScope.tables.front().name.back() == "orders" &&
+                  secondScope.tables.size() == 1 && secondScope.tables.front().name.back() == "accounts",
+              "publication row filters were bound against the wrong relations");
+      bad(pg, Dialect::MySQL, source, options);
+      options.targetLanguage = options.language;
+      options.targetLanguage->postgresMajor = 18;
+      bad(pg, pg, source, options);
+      auto old = options.language;
+      old.postgresMajor = 14;
+      require(compile(pg, "CREATE PUBLICATION changes FOR TABLE orders;", old)->ok() &&
+                  !compile(pg, "CREATE PUBLICATION changes FOR TABLE orders WHERE (id = 1);", old)->ok(),
+              "PostgreSQL publication row filters were accepted before version 15");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string source =
+          "CREATE SUBSCRIPTION changes CONNECTION 'host=localhost password=fixture-sql-secret' PUBLICATION remote_orders "
+          "WITH (connect=false, slot_name=NONE, streaming=parallel, origin=ANY, wal_receiver_timeout='1.5 s'); "
+          "ALTER SUBSCRIPTION changes SKIP (lsn='a/0000001f'); ALTER SUBSCRIPTION changes SKIP (lsn=NONE);";
+      const auto parsed = compile(pg, source, options.language);
+      require(parsed->ok() && parsed->model.roots.size() == 3,
+              "PostgreSQL subscription did not produce typed statement roots");
+      for (const auto &dump : {dumpAST(*parsed), dumpModel(*parsed)})
+        require(dump.find("[redacted]") != std::string::npos && dump.find("fixture-sql-secret") == std::string::npos,
+                "SQL compiler dump exposed a subscription connection string");
+      const auto converted = good(pg, pg, source, options);
+      require(converted.sql.find("password=fixture-sql-secret") != std::string::npos &&
+                  converted.sql.find("wal_receiver_timeout = '1.5 s'") != std::string::npos &&
+                  dumpModel(*parsed).find("\"milliseconds\":1500") != std::string::npos &&
+                  converted.sql.find("SKIP (lsn = 'A/1F')") != std::string::npos,
+              "regeneration changed the connection string, WAL position or timeout");
+      bad(pg, Dialect::Oracle, source, options);
+      options.targetLanguage = options.language;
+      options.targetLanguage->postgresMajor = 18;
+      bad(pg, pg, source, options);
+      auto old = options.language;
+      old.postgresMajor = 15;
+      require(!compile(pg, "ALTER SUBSCRIPTION changes SET (streaming=parallel);", old)->ok() &&
+                  compile(pg, "ALTER SUBSCRIPTION changes SET (streaming=TRUE);", old)->ok(),
+              "PARALLEL streaming was not version-gated separately from streaming");
+      old.postgresMajor = 13;
+      require(!compile(pg, "ALTER SUBSCRIPTION changes ADD PUBLICATION remote_orders;", old)->ok() &&
+                  compile(pg, "ALTER SUBSCRIPTION changes SET PUBLICATION remote_orders;", old)->ok(),
+              "ADD PUBLICATION was exposed before PostgreSQL 14");
+    }
+    {
+      constexpr auto tsql = Dialect::SQLServer;
+      ConversionOptions options;
+      options.language.sqlServerMajor = 16;
+      const std::string source =
+          "GRANT SELECT (doc_id), UPDATE (remarks) ON OBJECT::ledger.documents TO [report reader] "
+          "WITH GRANT OPTION AS dbo; "
+          "DENY UPDATE ON OBJECT::ledger.documents (remarks) TO PUBLIC CASCADE; "
+          "REVOKE GRANT OPTION FOR SELECT ON SCHEMA::ledger TO [report reader] CASCADE AS dbo; "
+          "GRANT UNMASK ON ledger.documents (remarks) TO report_reader;";
+      const auto converted = convertSql(tsql, tsql, source, options);
+      require(converted.ok() && compile(tsql, converted.sql, options.language)->ok() &&
+                  converted.sql.find("ON OBJECT::[ledger].[documents]") != std::string::npos &&
+                  converted.sql.find("TO PUBLIC CASCADE") != std::string::npos &&
+                  converted.sql.find("REVOKE GRANT OPTION FOR SELECT ON SCHEMA::[ledger] TO") != std::string::npos &&
+                  converted.sql.find("WITH GRANT OPTION AS [dbo]") != std::string::npos,
+              "SQL Server authorization regeneration changed a class, principal or delegation option");
+      require(!convertSql(tsql, Dialect::PostgreSQL, source, options).ok(),
+              "conversion guessed SQL Server authorization semantics for another engine");
+      options.targetLanguage = options.language;
+      options.targetLanguage->sqlServerMajor = 15;
+      require(!convertSql(tsql, tsql, source, options).ok(),
+              "conversion emitted granular UNMASK for SQL Server 2019");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string source =
+          "ALTER TABLE ONLY (public.docs) ENABLE REPLICA TRIGGER task_trigger; "
+          "ALTER TABLE public.docs * DISABLE TRIGGER USER, ENABLE ALWAYS RULE update_rule; "
+          "ALTER TABLE public.docs REPLICA IDENTITY USING INDEX doc_pk;";
+      const auto converted = convertSql(pg, pg, source);
+      require(converted.ok() && compile(pg, converted.sql)->ok() &&
+                  converted.sql.find("ONLY \"public\".\"docs\" ENABLE REPLICA TRIGGER") != std::string::npos &&
+                  converted.sql.find(" * DISABLE TRIGGER USER, ENABLE ALWAYS RULE") != std::string::npos &&
+                  converted.sql.find("REPLICA IDENTITY USING INDEX \"doc_pk\"") != std::string::npos,
+              "PostgreSQL ALTER TABLE controls lost inheritance scope, firing modes or replication identity");
+      require(!convertSql(pg, Dialect::SQLServer, source).ok(),
+              "conversion guessed firing mode or logical replication semantics in SQL Server");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const auto partitioned = convertSql(pg, pg,
+          "CREATE TABLE ledger (city text COLLATE \"C\" PRIMARY KEY) PARTITION BY LIST (city COLLATE \"C\" pg_catalog.text_ops); "
+          "CREATE TABLE fragment (id integer, d date) PARTITION BY RANGE (EXTRACT(YEAR FROM d), (id % 8));");
+      require(partitioned.ok() && compile(pg, partitioned.sql)->ok() &&
+                  partitioned.sql.find("PARTITION BY LIST") != std::string::npos &&
+                  partitioned.sql.find("COLLATE \"C\" \"pg_catalog\".\"text_ops\"") != std::string::npos &&
+                  partitioned.sql.find("EXTRACT(YEAR FROM") != std::string::npos,
+              "PostgreSQL partition conversion lost a strategy, collation, operator class or expression");
+      require(!convertSql(pg, Dialect::MySQL, "CREATE TABLE t (id integer) PARTITION BY HASH (id);").ok(),
+              "PostgreSQL hash partitioning was treated as equivalent to MySQL");
+      ConversionOptions oldest;
+      oldest.language.postgresMajor = 19;
+      oldest.targetLanguage = oldest.language;
+      oldest.targetLanguage->postgresMajor = 10;
+      require(!convertSql(pg, pg, "CREATE TABLE t (id integer) PARTITION BY HASH (id);", oldest).ok(),
+              "conversion emitted PostgreSQL hash partitioning for version 10");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      ConversionOptions options;
+      options.language.postgresMajor = 19;
+      const std::string partitions =
+          "CREATE TABLE readings (site integer, id integer) PARTITION BY RANGE (id); "
+          "CREATE TABLE readings_recent PARTITION OF readings FOR VALUES FROM (10) TO (MAXVALUE) PARTITION BY HASH (site); "
+          "CREATE TABLE readings_0 PARTITION OF readings_recent FOR VALUES WITH (REMAINDER 0, MODULUS 2); "
+          "ALTER TABLE readings DETACH PARTITION readings_recent CONCURRENTLY;";
+      const auto regenerated = convertSql(pg, pg, partitions, options);
+      require(regenerated.ok() && compile(pg, regenerated.sql, options.language)->ok() &&
+                  regenerated.sql.find("PARTITION OF \"readings\" FOR VALUES FROM (10) TO (MAXVALUE)") != std::string::npos &&
+                  regenerated.sql.find("MODULUS 2, REMAINDER 0") != std::string::npos &&
+                  regenerated.sql.find("DETACH PARTITION \"readings_recent\" CONCURRENTLY") != std::string::npos,
+              "PostgreSQL partition DDL regeneration lost a parent, endpoint or detach mode");
+      require(!convertSql(pg, Dialect::Oracle, partitions, options).ok(),
+              "conversion discarded PostgreSQL's native partition attachment semantics");
+      options.targetLanguage = options.language;
+      options.targetLanguage->postgresMajor = 13;
+      require(!convertSql(pg, pg, partitions, options).ok(),
+              "conversion emitted concurrent partition detach for PostgreSQL 13");
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string source = "SELECT 'dog' ~* ANY (ARRAY['cat', 'DOG']), "
+          "('Nav' || 'idog') ~ '^Navi', 'a_b' NOT SIMILAR TO 'a!_b' ESCAPE '!';";
+      const auto formatted = convertSql(pg, pg, source);
+      require(formatted.ok() && compile(pg, formatted.sql)->ok() &&
+                  formatted.sql.find("~* ANY") != std::string::npos &&
+                  formatted.sql.find("NOT SIMILAR TO") != std::string::npos,
+              "PostgreSQL pattern operators must keep their distinct grammar on regeneration");
+      require(!convertSql(pg, Dialect::MySQL, source).ok(),
+              "PostgreSQL patterns require an explicit target regex mapping");
+    }
+    {
+      constexpr auto ora = Dialect::Oracle;
+      const std::string source = "SELECT app.entry_seq.nextval, app.entry_seq.currval@remote_link.example FROM dual;";
+      const auto parsed = compile(ora, source);
+      require(parsed->ok() && dumpModel(*parsed).find("oracleSequenceValue") != std::string::npos,
+              "Oracle sequence references must preserve their typed meaning in the model");
+      const auto generated = convertSql(ora, ora, source);
+      require(generated.ok() && generated.sql.find(".NEXTVAL") != std::string::npos &&
+                  generated.sql.find(".CURRVAL@\"REMOTE_LINK\".\"EXAMPLE\"") != std::string::npos && compile(ora, generated.sql)->ok(),
+              "Oracle sequence references did not round trip");
+      require(!convertSql(ora, Dialect::PostgreSQL, source).ok(),
+              "Oracle sequence values must not silently become PostgreSQL columns");
+      const std::string partitions = "CREATE TABLE events (bucket NUMBER, category VARCHAR2(20)) "
+          "PARTITION BY RANGE (bucket) INTERVAL (5) STORE IN (users) "
+          "SUBPARTITION BY LIST (category) SUBPARTITION TEMPLATE "
+          "(SUBPARTITION subtype VALUES ('A'), SUBPARTITION fallback VALUES (DEFAULT)) "
+          "(PARTITION initial VALUES LESS THAN (10)) ENABLE ROW MOVEMENT;";
+      const auto originalPartitions = compile(ora, partitions);
+      require(originalPartitions->ok() && dumpAST(*originalPartitions).find("oraclePartition") != std::string::npos &&
+                  dumpModel(*originalPartitions).find("subpartitionTemplate") != std::string::npos,
+              "Oracle partition information did not reach the AST and model");
+      const auto nativePartitions = convertSql(ora, ora, partitions);
+      require(nativePartitions.ok() && nativePartitions.sql.find("SUBPARTITION TEMPLATE") != std::string::npos &&
+                  nativePartitions.sql.find("VALUES (DEFAULT)") != std::string::npos &&
+                  nativePartitions.sql.find("ENABLE ROW MOVEMENT") != std::string::npos && compile(ora, nativePartitions.sql)->ok(),
+              "Oracle partition conversion lost routing, storage or row movement options");
+      require(!convertSql(ora, Dialect::PostgreSQL, partitions).ok(),
+              "Oracle partition conversion dropped a native routing or storage policy");
+      const std::string partitionMaintenance =
+          "ALTER TABLE activity EXCHANGE PARTITION FOR (DATE '2025-05-01') WITH TABLE staging "
+          "INCLUDING INDEXES WITHOUT VALIDATION UPDATE GLOBAL INDEXES; "
+          "ALTER TABLE activity TRUNCATE PARTITIONS p_first, p_second DROP ALL STORAGE UPDATE INDEXES CASCADE;";
+      const auto nativeMaintenance = convertSql(ora, ora, partitionMaintenance);
+      require(nativeMaintenance.ok() &&
+                  nativeMaintenance.sql.find("PARTITION FOR (DATE '2025-05-01')") != std::string::npos &&
+                  nativeMaintenance.sql.find("INCLUDING INDEXES WITHOUT VALIDATION UPDATE GLOBAL INDEXES") != std::string::npos &&
+                  nativeMaintenance.sql.find("DROP ALL STORAGE UPDATE INDEXES CASCADE") != std::string::npos &&
+                  compile(ora, nativeMaintenance.sql)->ok(),
+              "Oracle maintenance regeneration lost its selectors, data validation or index options");
+      const auto originalMaintenance = compile(ora, partitionMaintenance);
+      require(originalMaintenance->ok() && dumpAST(*originalMaintenance).find("oraclePartitionOperation") != std::string::npos &&
+                  dumpModel(*originalMaintenance).find("oraclePartitionOperation") != std::string::npos,
+              "Oracle partition maintenance was not lowered to typed model nodes");
+      require(!convertSql(ora, Dialect::PostgreSQL, partitionMaintenance).ok(),
+              "Oracle partition maintenance emitted without target routing and index guarantees");
+
+      const std::string automaticList = "CREATE TABLE events (bucket NUMBER) "
+          "PARTITION BY LIST (bucket) AUTOMATIC (PARTITION initial VALUES (10));";
+      ConversionOptions oracle12;
+      oracle12.targetLanguage = LanguageOptions{};
+      oracle12.targetLanguage->oracleMajor = 12;
+      oracle12.targetLanguage->oracleReleaseUpdate = 1;
+      require(!convertSql(ora, ora, automaticList, oracle12).ok(),
+              "Oracle 12.1 accepted a generated automatic list partition");
+      oracle12.targetLanguage->oracleReleaseUpdate = 2;
+      require(convertSql(ora, ora, automaticList, oracle12).ok(),
+              "Oracle 12.2 rejected a generated automatic list partition");
+      const std::string index = "CREATE INDEX idx_text ON documents (content) INDEXTYPE IS CTXSYS.CONTEXT "
+          "FILTER BY category ORDER BY created_at DESC LOCAL (PARTITION p1 PARAMETERS ('SYNC (MANUAL)')) "
+          "PARALLEL 4 PARAMETERS ('SYNC (EVERY ''SYSDATE+1'')');";
+      const auto domain = compile(ora, index);
+      require(domain->ok() && dumpModel(*domain).find("oracleDomainIndex") != std::string::npos,
+              "Oracle domain index clauses did not reach the model");
+      const auto domainSql = convertSql(ora, ora, index);
+      require(domainSql.ok() && domainSql.sql.find("INDEXTYPE IS \"CTXSYS\".\"CONTEXT\"") != std::string::npos &&
+                  domainSql.sql.find("SYNC (EVERY ''SYSDATE+1'')") != std::string::npos && compile(ora, domainSql.sql)->ok(),
+              "Oracle domain index failed to preserve its type and cartridge parameters");
+      require(!convertSql(ora, Dialect::PostgreSQL, index).ok(),
+              "a domain index cannot be translated as an ordinary PostgreSQL index");
+      const std::string grants = "GRANT CREATE SESSION, app_reader TO \"App Worker\" WITH ADMIN OPTION; "
+          "GRANT UPDATE (description), REFERENCES (item_id) ON app.items TO \"App Worker\" WITH GRANT OPTION; "
+          "GRANT READ, WRITE ON DIRECTORY import_area TO PUBLIC CONTAINER = CURRENT; "
+          "REVOKE REFERENCES ON app.items FROM \"App Worker\" CASCADE CONSTRAINTS;";
+      const auto nativeGrants = convertSql(ora, ora, grants);
+      require(nativeGrants.ok() && nativeGrants.sql.find("ON DIRECTORY \"IMPORT_AREA\" TO PUBLIC CONTAINER = CURRENT") != std::string::npos &&
+                  nativeGrants.sql.find("CASCADE CONSTRAINTS") != std::string::npos && compile(ora, nativeGrants.sql)->ok(),
+              "Oracle privilege conversion lost names, scope or revoke dependencies");
+      require(!convertSql(ora, Dialect::PostgreSQL, grants).ok(), "Oracle privileges need explicit target authorization semantics");
+      ConversionOptions oracle19;
+      oracle19.targetLanguage = LanguageOptions{};
+      oracle19.targetLanguage->oracleMajor = 19;
+      require(!convertSql(ora, ora, "GRANT SELECT ANY TABLE ON SCHEMA app TO viewer;", oracle19).ok(),
+              "Oracle 19c accepted a schema privilege from a newer version");
+    }
+    {
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string warnings = "SET @detail = 'problem'; SIGNAL SQLSTATE VALUE '01000' "
+          "SET MESSAGE_TEXT = @detail, MYSQL_ERRNO = 1234, CLASS_ORIGIN = _utf8mb4'custom';";
+      const auto original = compile(mysql, warnings);
+      require(original->ok() && dumpAST(*original).find("mysqlSignal") != std::string::npos &&
+                  dumpModel(*original).find("MESSAGE_TEXT") != std::string::npos,
+              "MySQL SIGNAL did not preserve diagnostic fields in the AST and IR");
+      const auto emitted = convertSql(mysql, mysql, warnings);
+      require(emitted.ok() && emitted.sql.find("SIGNAL SQLSTATE '01000'") != std::string::npos &&
+                  emitted.sql.find("MYSQL_ERRNO = 1234") != std::string::npos && compile(mysql, emitted.sql)->ok(),
+              "MySQL SIGNAL failed to round trip its state code or assignments");
+      require(!convertSql(mysql, Dialect::PostgreSQL, warnings).ok(),
+              "MySQL SIGNAL did not preserve diagnostic severity and session semantics");
+      const std::string inspection = "SHOW WARNINGS LIMIT 2 OFFSET 1; SHOW COUNT(*) ERRORS;";
+      const auto diagnostics = compile(mysql, inspection);
+      require(diagnostics->ok() && diagnostics->model[0].tables.front().definition->columns.at(1).name == "Code" &&
+                  diagnostics->model[1].tables.front().definition->columns.front().name == "@@session.error_count",
+              "MySQL diagnostics inspection did not expose native output column names");
+      const auto nativeInspection = convertSql(mysql, mysql, inspection);
+      require(nativeInspection.ok() && nativeInspection.sql.find("SHOW WARNINGS LIMIT 1, 2") != std::string::npos &&
+                  nativeInspection.sql.find("SHOW COUNT(*) ERRORS") != std::string::npos && compile(mysql, nativeInspection.sql)->ok(),
+              "MySQL diagnostics inspection lost its pagination or count mode");
+      require(!convertSql(mysql, Dialect::PostgreSQL, inspection).ok(),
+              "diagnostic inspection was emitted without equivalent target session semantics");
+      const std::string load = "LOAD DATA LOCAL INFILE '/tmp/jobs.csv' IGNORE INTO TABLE jobs "
+          "CHARACTER SET 'utf8mb4' COLUMNS ESCAPED BY '' TERMINATED BY '\\t' TERMINATED BY ',' "
+          "OPTIONALLY ENCLOSED BY '\"' LINES TERMINATED BY '\\n' IGNORE 1 LINES "
+          "(job_id, @label, job_id) SET label = UPPER(@label), status = DEFAULT;";
+      const auto file = compile(mysql, load);
+      require(file->ok() && file->model.front().mysqlLoadData &&
+                  file->model.front().mysqlLoadData->inputFields->size() == 3 &&
+                  dumpAST(*file).find("inputFields") != std::string::npos &&
+                  dumpModel(*file).find("OPTIONALLY ENCLOSED BY") != std::string::npos,
+              "MySQL input path, duplicate fields or ordered delimiters were lost from AST or IR");
+      const auto nativeLoad = convertSql(mysql, mysql, load);
+      require(nativeLoad.ok() && nativeLoad.sql.find("IGNORE 1 ROWS") != std::string::npos &&
+                  nativeLoad.sql.find("(`job_id`, @label, `job_id`)") != std::string::npos &&
+                  compile(mysql, nativeLoad.sql)->ok(),
+              "MySQL LOAD DATA did not round trip its row and file policies");
+      require(compile(mysql, "LOAD DATA INFILE 'f' INTO TABLE jobs ();")->ok() &&
+                  !compile(mysql, "LOAD DATA INFILE 'f' INTO TABLE jobs FIELDS ENCLOSED BY '中';")->ok() &&
+                  !compile(mysql, "LOAD DATA INFILE 'f' INTO TABLE jobs IGNORE -1 ROWS;")->ok() &&
+                  !convertSql(mysql, Dialect::PostgreSQL, load).ok(),
+              "MySQL LOAD DATA accepted an invalid delimiter, row count or target dialect");
+      MemoryCatalog importCatalog;
+      importCatalog.tables.push_back({"fixture", "", "jobs", {{"job_id", ValueType::Integer}}});
+      const auto missing = compile(mysql, "LOAD DATA INFILE 'f' INTO TABLE jobs (missing);",
+                                   {}, &importCatalog, {"fixture", "", mysql});
+      require(!missing->ok() && missing->diagnostics.front().code == DiagnosticCode::UnknownColumn,
+              "LOAD DATA did not validate input fields against catalog columns");
+      const std::string exports =
+          "SELECT id INTO OUTFILE 'before.csv' FIELDS TERMINATED BY ',' FROM jobs; "
+          "SELECT id FROM jobs INTO OUTFILE 'lock-before.csv' FOR UPDATE; "
+          "SELECT id FROM jobs FOR UPDATE INTO OUTFILE 'lock-after.csv'; "
+          "SELECT id FROM jobs LIMIT 1 INTO DUMPFILE 'row.bin'; "
+          "SELECT 1 UNION ALL SELECT id INTO OUTFILE 'union.csv' FROM jobs; "
+          "TABLE jobs ORDER BY id INTO OUTFILE 'table.csv';";
+      const auto output = compile(mysql, exports);
+      require(output->ok() && dumpAST(*output).find("mysqlFileOutput") != std::string::npos &&
+                  dumpModel(*output).find(R"("kind":"DUMPFILE")") != std::string::npos,
+              "MySQL SELECT INTO files were not retained in the AST and IR");
+      const auto nativeExport = convertSql(mysql, mysql, exports);
+      require(nativeExport.ok() && nativeExport.sql.find("INTO OUTFILE 'lock-before.csv' FOR UPDATE") != std::string::npos &&
+                  nativeExport.sql.find("FOR UPDATE INTO OUTFILE 'lock-after.csv'") != std::string::npos &&
+                  compile(mysql, nativeExport.sql)->ok(),
+              "MySQL file conversion changed output clause placement");
+      for (const auto *invalid : {"SELECT * FROM (SELECT 1 INTO OUTFILE 'sub.csv') s;",
+                                  "SELECT 1 INTO OUTFILE 'first.csv' UNION ALL SELECT 2;",
+                                  "SELECT 1 UNION SELECT 2 INTO OUTFILE 'second.csv' UNION SELECT 3;",
+                                  "SELECT 1 INTO DUMPFILE 'raw.bin' FIELDS TERMINATED BY ',';",
+                                  "SELECT id INTO OUTFILE 'one.csv' FROM jobs INTO OUTFILE 'two.csv';"})
+        require(!compile(mysql, invalid)->ok(), "MySQL file output accepted an invalid placement or format");
+      LanguageOptions precedingVersion;
+      precedingVersion.mySqlVersion = MySqlVersion{8, 0, 19};
+      require(!compile(mysql, "SELECT id FROM jobs FOR UPDATE INTO OUTFILE 'new.csv';", precedingVersion)->ok() &&
+                  !convertSql(mysql, Dialect::PostgreSQL, "SELECT 1 INTO OUTFILE 'one.csv';").ok(),
+              "file output used unavailable target MySQL syntax or crossed an engine boundary");
+      const auto routineExport = convertSql(mysql, mysql,
+          "CREATE FUNCTION write_sample() RETURNS INT DETERMINISTIC "
+          "BEGIN SELECT 1 INTO DUMPFILE 'one.bin'; RETURN 1; END;");
+      require(routineExport.ok() && routineExport.sql.find("INTO DUMPFILE 'one.bin'") != std::string::npos,
+              "MySQL routine file output was confused with a local variable destination");
+    }
+    {
+      constexpr auto tsql = Dialect::SQLServer;
+      const std::string script =
+          R"(SET NOCOUNT, QUOTED_IDENTIFIER OFF; SELECT "a; b" AS [label], "", "C:\data", "cit""y"; )"
+          R"(SET STATISTICS IO, TIME ON; SET ANSI_DEFAULTS ON; SELECT "n" FROM (SELECT 1 AS [n]) AS [d];)";
+      const auto parsed = compile(tsql, script);
+      require(parsed->ok() && parsed->model.roots.size() == 5, "SQL Server SET and quoted identifier mode did not parse");
+      require(checkSqlScript(tsql, script).diagnostics.empty(),
+              "SQL Server script diagnostics ignored a previous QUOTED_IDENTIFIER option");
+      const auto &strings = parsed->model.at(parsed->model.roots.at(1) - 1);
+      const auto &quotedColumn = parsed->model.at(parsed->model.roots.at(4) - 1);
+      require(strings.expressions.at(strings.projections.at(0).expression).kind == ExprKind::String &&
+                  strings.expressions.at(strings.projections.at(1).expression).value.empty() &&
+                  strings.expressions.at(strings.projections.at(2).expression).value == R"(C:\data)" &&
+                  strings.expressions.at(strings.projections.at(3).expression).value == "cit\"y" &&
+                  quotedColumn.expressions.at(quotedColumn.projections.at(0).expression).kind == ExprKind::Name,
+              "SQL Server double quotes did not follow their statement's session mode");
+      require(dumpAST(*parsed).find("QUOTED_IDENTIFIER") != std::string::npos &&
+                  dumpModel(*parsed).find("STATISTICS TIME") != std::string::npos,
+              "SQL Server SET options were lost from the AST or IR");
+      const auto native = convertSql(tsql, tsql, script);
+      require(native.ok() && native.sql.find("SET NOCOUNT, QUOTED_IDENTIFIER OFF") != std::string::npos &&
+                  native.sql.find("'a; b'") != std::string::npos &&
+                  native.sql.find("SET STATISTICS IO, TIME ON") != std::string::npos &&
+                  compile(tsql, native.sql)->ok(),
+              "SQL Server SET and double-quoted strings did not round trip");
+      const auto batches = convertSql(tsql, tsql,
+          "SET QUOTED_IDENTIFIER OFF;\nGO\nSELECT \"abc\";\nGO\n"
+          "SET QUOTED_IDENTIFIER ON;\nGO\nSELECT \"abc\" FROM (SELECT 1 AS [abc]) AS [d];");
+      require(batches.ok() && batches.sql.find("'abc'") != std::string::npos &&
+                  batches.sql.find("[abc]") != std::string::npos,
+              "SQL Server mode did not reach a subsequent GO batch");
+      require(!compile(tsql, R"(SELECT "";)")->ok() && !compile(tsql, "SET NOCOUNT, TIME ON;")->ok() &&
+                  !compile(tsql, "SET STATISTICS IO GOOD;")->ok(),
+              "SQL Server SET accepted an invalid setting or empty identifier");
+      require(!convertSql(tsql, Dialect::PostgreSQL, "SET NOCOUNT ON;").ok(),
+              "SQL Server SET was emitted without matching target session semantics");
+      ConversionOptions initialOff;
+      initialOff.language.sqlServerQuotedIdentifier = false;
+      require(convertSql(tsql, tsql,
+                         R"(SELECT "first"; SET QUOTED_IDENTIFIER ON; SELECT "second" FROM (SELECT 2 AS [second]) AS [d];)",
+                         initialOff).ok(), "SQL Server conversion ignored its initial quote mode");
+      constexpr auto pg = Dialect::PostgreSQL;
+      const auto nullEquality = "SELECT 1 WHERE NULL = NULL;";
+      require(!convertSql(tsql, pg, nullEquality).ok() && !convertSql(pg, tsql, nullEquality).ok() &&
+                  convertSql(tsql, pg, "SELECT 1 WHERE NULL IS NULL;").ok(),
+              "cross-dialect conversion assumed a SQL Server NULL equality mode");
+      ConversionOptions standard;
+      standard.language.sqlServerAnsiNulls = true;
+      standard.targetLanguage = standard.language;
+      require(convertSql(tsql, pg, nullEquality, standard).ok() &&
+                  convertSql(pg, tsql, nullEquality, standard).ok(),
+              "an explicit SQL Server ANSI_NULLS ON session did not permit conversion");
+      LanguageOptions server2022;
+      server2022.sqlServerMajor = 16;
+      const auto ansiState = compile(tsql,
+          "SET ANSI_NULLS OFF; SELECT 1 WHERE NULL = NULL; SET ANSI_NULLS ON; SELECT 2 WHERE NULL = NULL;", server2022);
+      require(ansiState->ok() && ansiState->model.at(1).context.sqlServerAnsiNulls == false &&
+                  ansiState->model.at(3).context.sqlServerAnsiNulls == true,
+              "SQL Server IR lost a session setting between statements");
+      ConversionOptions legacy;
+      legacy.language.sqlServerAnsiNulls = false;
+      const auto legacyNulls = convertSql(tsql, pg, "SELECT 1 WHERE NULL = NULL AND 1 <> NULL;", legacy);
+      require(legacyNulls.ok() && legacyNulls.changes.size() == 2 &&
+                  legacyNulls.sql.find("NULL IS NULL") != std::string::npos &&
+                  legacyNulls.sql.find("1 IS NOT NULL") != std::string::npos,
+              "verified SQL Server ANSI_NULLS OFF did not preserve literal NULL equality");
+      for (const auto *sensitive : {"SELECT 1 WHERE 1 NOT IN (SELECT CAST(NULL AS INT));",
+                                    "SELECT CASE NULL WHEN CAST(NULL AS INT) THEN 1 ELSE 0 END;"}) {
+        const auto blocked = convertSql(tsql, pg, sensitive, legacy);
+        require(!blocked.ok() && blocked.diagnostics.front().message.find("ANSI_NULLS") != std::string::npos,
+                "SQL Server NULL-sensitive membership or CASE converted without equivalent semantics");
+      }
+    }
+    {
+      constexpr auto pg = Dialect::PostgreSQL;
+      const std::string notification =
+          R"(LISTEN Notice_Channel; BEGIN; NOTIFY Notice_Channel, E'one\\two'; )"
+          R"(NOTIFY "Mixed Channel", $$中文's$$; COMMIT; UNLISTEN "Mixed Channel"; UNLISTEN *;)";
+      const auto notifications = compile(pg, notification);
+      require(notifications->ok() &&
+                  dumpAST(*notifications).find("postgresNotification") != std::string::npos &&
+                  dumpModel(*notifications).find(R"("channel":"notice_channel")") != std::string::npos,
+              "PostgreSQL notification channels and payloads were lost from the AST or IR");
+      const auto nativeNotification = convertSql(pg, pg, notification);
+      require(nativeNotification.ok() &&
+                  nativeNotification.sql.find(R"(NOTIFY "notice_channel", E'one\\two')") != std::string::npos &&
+                  nativeNotification.sql.find("UNLISTEN *") != std::string::npos &&
+                  compile(pg, nativeNotification.sql)->ok(),
+              "PostgreSQL transport changed channel or payload bytes in a native round trip");
+      require(!compile(pg, "NOTIFY samples, repeat('x', 8001);")->ok() &&
+                  !compile(pg, "LISTEN app.samples;")->ok() &&
+                  !convertSql(pg, Dialect::SQLServer, notification).ok(),
+              "PostgreSQL notification accepted an expression, qualified channel or incompatible target");
+      const auto notifyProcedure = convertSql(pg, pg,
+          "CREATE PROCEDURE announce() LANGUAGE plpgsql AS $$ BEGIN NOTIFY announce, 'done'; END; $$;");
+      require(notifyProcedure.ok() && notifyProcedure.sql.find(R"(NOTIFY "announce", 'done')") != std::string::npos,
+              "PostgreSQL notification inside a routine did not survive conversion");
+      const auto continuedNotification = convertSql(pg, pg, "NOTIFY announce, E'\\u4E2D'\n '\\x41';");
+      require(continuedNotification.ok() && continuedNotification.sql.find("'中A'") != std::string::npos,
+              "PostgreSQL notification lost escape decoding across a continued string");
+      const std::string extension = "CREATE EXTENSION IF NOT EXISTS hstore WITH SCHEMA archive VERSION '1.8'; "
+          "ALTER EXTENSION hstore SET SCHEMA public; "
+          "ALTER EXTENSION hstore ADD FUNCTION public.echo_id(IN value integer); "
+          "ALTER EXTENSION hstore DROP FUNCTION public.echo_id(integer); "
+          "DROP EXTENSION hstore RESTRICT;";
+      const auto extensionModel = compile(pg, extension);
+      require(extensionModel->ok() && dumpAST(*extensionModel).find("postgresExtension") != std::string::npos &&
+                  dumpModel(*extensionModel).find(R"("signature":[)") != std::string::npos,
+              "PostgreSQL extension edits did not preserve their membership and signatures");
+      const auto nativeExtension = convertSql(pg, pg, extension);
+      require(nativeExtension.ok() && nativeExtension.sql.find("VERSION '1.8'") != std::string::npos &&
+                  nativeExtension.sql.find("DROP EXTENSION \"hstore\" RESTRICT") != std::string::npos &&
+                  compile(pg, nativeExtension.sql)->ok(),
+              "PostgreSQL extension deployment failed round-trip without metadata");
+      require(!convertSql(pg, Dialect::Oracle, extension).ok(),
+              "PostgreSQL extension install was emitted for an incompatible engine");
+      const std::string refresh = "REFRESH MATERIALIZED VIEW CONCURRENTLY public.activity WITH DATA; "
+          "REFRESH MATERIALIZED VIEW public.activity WITH NO DATA;";
+      const auto refreshModel = compile(pg, refresh);
+      require(refreshModel->ok() && dumpAST(*refreshModel).find("postgresRefresh") != std::string::npos &&
+                  dumpModel(*refreshModel).find(R"("withData":false)") != std::string::npos,
+              "PostgreSQL materialized refresh did not preserve concurrency and population in the model");
+      const auto nativeRefresh = convertSql(pg, pg, refresh);
+      require(nativeRefresh.ok() &&
+                  nativeRefresh.sql.find("CONCURRENTLY \"public\".\"activity\" WITH DATA") != std::string::npos &&
+                  compile(pg, nativeRefresh.sql)->ok(),
+              "PostgreSQL materialized refresh did not regenerate without object lookup");
+      require(!convertSql(pg, Dialect::Oracle, refresh).ok(),
+              "materialized view refresh requires equivalent target concurrency and population semantics");
+      const std::string ioSource = "EXPLAIN (ANALYZE, IO, FORMAT JSON) SELECT 1;";
+      const auto explained = compile(pg, ioSource);
+      require(explained->ok() && dumpModel(*explained).find(R"("name":"IO","value":true)") != std::string::npos,
+              "PostgreSQL EXPLAIN IO must preserve its option in the model");
+      const std::string pathSource = "SET LOCAL search_path TO 'a, b', pg_temp, 123; SHOW search_path; RESET search_path;";
+      const auto path = convertSql(pg, pg, pathSource);
+      require(path.ok() && path.sql.find("'a, b', 'pg_temp', 123") != std::string::npos &&
+                  compile(pg, path.sql)->ok(), "PostgreSQL search_path must preserve numeric and literal list entries");
+      require(!convertSql(pg, Dialect::MySQL, pathSource).ok(), "a PostgreSQL search path cannot become MySQL USE");
+      const std::string settings =
+          "BEGIN; SET LOCAL statement_timeout = '5s'; SET datestyle TO ISO, DMY; "
+          "SET app.flag TO -1.25; SET TIME ZONE INTERVAL '-08:00' HOUR TO MINUTE; "
+          "SET TIME ZONE -7; SHOW TIME ZONE; SET NAMES 'UTF8'; RESET app.flag; "
+          "SHOW ALL; RESET ALL; SET SESSION AUTHORIZATION DEFAULT; SET ROLE NONE; COMMIT;";
+      const auto settingsSql = convertSql(pg, pg, settings);
+      require(settingsSql.ok() && settingsSql.sql.find("SET LOCAL \"statement_timeout\" TO '5s'") != std::string::npos &&
+                  settingsSql.sql.find("\"app\".\"flag\" TO -1.25") != std::string::npos &&
+                  settingsSql.sql.find("INTERVAL '-08:00' HOUR TO MINUTE") != std::string::npos &&
+                  compile(pg, settingsSql.sql)->ok(), "PostgreSQL session settings lost their native forms");
+      require(!convertSql(pg, Dialect::MySQL, settings).ok(), "PostgreSQL configuration leaked into another dialect");
+      const auto affectedLiteral = convertSql(pg, pg,
+          R"(SET standard_conforming_strings = off; SELECT 'a\b';)");
+      require(!affectedLiteral.ok() && affectedLiteral.sql.empty() && !affectedLiteral.diagnostics.empty() &&
+                  affectedLiteral.diagnostics.front().message.find("reads this string literal") != std::string::npos,
+              "PostgreSQL conversion interpreted a regular string under a stale escape mode");
+      const auto explicitLiteral = convertSql(pg, pg,
+          R"(SET standard_conforming_strings = off; SELECT E'a\\b', $$a\b$$;)");
+      require(explicitLiteral.ok() && explicitLiteral.sql.find(R"(E'a\\b')") != std::string::npos,
+              "PostgreSQL conversion failed to preserve unambiguous backslashes");
+      ConversionOptions newer;
+      newer.targetLanguage = LanguageOptions{};
+      newer.targetLanguage->postgresMajor = 19;
+      const auto unsupportedOff = convertSql(pg, pg, "SET standard_conforming_strings TO false;", newer);
+      require(!unsupportedOff.ok() && !unsupportedOff.diagnostics.empty() &&
+                  unsupportedOff.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "PostgreSQL 19 conversion accepted a removed legacy string mode");
+      newer.language.postgresMajor = 19;
+      require(convertSql(pg, pg, R"(RESET ALL; SELECT 'a\b';)", newer).ok(),
+              "known PostgreSQL 19 mode rejected a standard string after RESET ALL");
+      const std::string grants =
+          "GRANT SELECT (id), UPDATE (note) ON TABLE public.tasks TO \"ReadTeam\" WITH GRANT OPTION; "
+          "GRANT activity TO analyst WITH INHERIT FALSE, SET TRUE GRANTED BY CURRENT_USER; "
+          "GRANT EXECUTE ON FUNCTION public.lookup_task(arg integer) TO analyst; "
+          "REVOKE GRANT OPTION FOR SELECT (id) ON public.tasks FROM \"ReadTeam\" CASCADE; "
+          "REVOKE SET OPTION FOR activity FROM analyst RESTRICT;";
+      const auto nativeGrants = convertSql(pg, pg, grants);
+      require(nativeGrants.ok() && nativeGrants.sql.find("INHERIT FALSE") != std::string::npos &&
+                  nativeGrants.sql.find("GRANTED BY CURRENT_USER") != std::string::npos &&
+                  nativeGrants.sql.find("\"ReadTeam\"") != std::string::npos && compile(pg, nativeGrants.sql)->ok(),
+              "PostgreSQL privileges lost an authorization scope or delegation option");
+      require(!convertSql(pg, Dialect::Oracle, grants).ok(), "cross-dialect conversion guessed privilege mappings");
+      ConversionOptions pg15;
+      pg15.targetLanguage = LanguageOptions{};
+      pg15.targetLanguage->postgresMajor = 15;
+      require(!convertSql(pg, pg, grants, pg15).ok(), "PostgreSQL 15 accepted version 16 role options");
+      const auto commaLateral = convertSql(pg, pg,
+          "SELECT x.next_id FROM (SELECT 4 AS id) AS items, LATERAL (SELECT items.id + 1 AS next_id) AS x;");
+      require(commaLateral.ok() && commaLateral.sql.find(", LATERAL (") != std::string::npos &&
+                  compile(pg, commaLateral.sql)->ok(),
+              "PostgreSQL comma LATERAL must keep the correlation and source keyword");
+      const auto zippedUnnest = convertSql(pg, pg,
+          "SELECT u.i, u.code, u.n FROM UNNEST(ARRAY[1, 2], ARRAY['x']) WITH ORDINALITY AS u(i, code, n);");
+      require(zippedUnnest.ok() && zippedUnnest.sql.find("UNNEST(ARRAY") != std::string::npos &&
+                  compile(pg, zippedUnnest.sql)->ok(), "zip expansion must retain native NULL padding and ordinality syntax");
+      const auto keywordSubstring = convertSql(pg, pg,
+          "SELECT SUBSTRING('hello' FOR 2 FROM 2), SUBSTRING('hello' SIMILAR '%#\"ell#\"%' ESCAPE '#');");
+      require(keywordSubstring.ok() && keywordSubstring.sql.find("FROM 2 FOR 2") != std::string::npos &&
+                  keywordSubstring.sql.find(" ESCAPE ") != std::string::npos && compile(pg, keywordSubstring.sql)->ok(),
+              "PostgreSQL keyword substring must round trip both positional and SQL pattern forms");
+      const std::string boundedRandom = "SELECT pg_catalog.random(min => 1, max => 2::bigint);";
+      const auto random = convertSql(pg, pg, boundedRandom);
+      require(random.ok() && compile(pg, random.sql)->ok() && !convertSql(pg, Dialect::SQLite, boundedRandom).ok(),
+              "bounded RANDOM must preserve PostgreSQL semantics during conversion");
+      const std::string overlap = "SELECT (ARRAY[1,2] && ARRAY[2]) AND TRUE, "
+          "'[1,4)'::int4range -|- '[4,6)'::int4range, 'cat'::tsquery && 'dog'::tsquery;";
+      const auto nativeOverlap = convertSql(pg, pg, overlap);
+      require(nativeOverlap.ok() && nativeOverlap.sql.find(" && ") != std::string::npos &&
+                  nativeOverlap.sql.find(" -|- ") != std::string::npos && compile(pg, nativeOverlap.sql)->ok(),
+              "PostgreSQL overlap and range operators must round trip with native precedence");
+      require(!convertSql(pg, Dialect::MySQL, overlap).ok(),
+              "PostgreSQL collection overlap is not MySQL boolean AND");
+      const auto ioRoundTrip = convertSql(pg, pg, ioSource);
+      require(ioRoundTrip.ok() && ioRoundTrip.sql.find("IO ON") != std::string::npos &&
+                  compile(pg, ioRoundTrip.sql)->ok(),
+              "PostgreSQL EXPLAIN IO must round trip");
+      LanguageOptions postgres18;
+      postgres18.postgresMajor = 18;
+      const auto older = compile(pg, ioSource, postgres18);
+      require(!older->ok() && older->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "PostgreSQL 18 must reject the EXPLAIN IO option as a version mismatch");
       const std::string source = "EXPLAIN (FORMAT JSON, ANALYZE true, ANALYZE false) "
           "UPDATE items SET price = price + 1 WHERE id = 10 RETURNING id;";
       LanguageOptions options;
@@ -646,12 +2381,22 @@ int main() {
       const auto old = compile(pg, "EXPLAIN (MEMORY) SELECT 42;", options);
       require(!old->ok() && old->diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
               "MEMORY needs PostgreSQL 17 or newer");
-      options.postgresMajor = 17;
+      options.postgresMajor = 12;
       const auto noAnalyze = compile(pg, "EXPLAIN (BUFFERS TRUE) SELECT 42;", options);
       require(!noAnalyze->ok() && noAnalyze->diagnostics.front().code == DiagnosticCode::InvalidQueryShape,
-              "BUFFERS without ANALYZE needs PostgreSQL 18 or newer");
-      options.postgresMajor = 18;
-      require(compile(pg, "EXPLAIN (BUFFERS TRUE) SELECT 42;", options)->ok(), "EXPLAIN BUFFERS on 18");
+              "BUFFERS without ANALYZE needs PostgreSQL 13 or newer");
+      options.postgresMajor = 13;
+      require(compile(pg, "EXPLAIN (BUFFERS TRUE) SELECT 42;", options)->ok(), "EXPLAIN BUFFERS on 13");
+
+      FormatOptions ybFormat;
+      ybFormat.language.extension = SqlExtension::YugabyteDb;
+      const auto formattedYb = formatSql(pg, "explain (analyze, dist, debug, format json) select debug from items;",
+                                         {}, ybFormat);
+      require(formattedYb.ok() && formattedYb.syntaxSupported, "format distributed EXPLAIN");
+      require(formattedYb.sql.find("EXPLAIN (ANALYZE, DIST, DEBUG, FORMAT JSON)") != std::string::npos,
+              "format YugabyteDB option keywords");
+      require(formattedYb.sql.find("debug") != std::string::npos,
+              "keep an identifier even if its spelling matches a plan option");
     }
     {
       const auto ora = Dialect::Oracle;
@@ -1382,6 +3127,76 @@ END;
       require(!compile(pg,"SELECT n FROM generate_series(1) s(n)")->ok(),"series accepted one argument");
       bad(pg,my,series);
     }
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const auto output = [&](const std::string &source) {
+        const auto compilation = compile(mssql, source);
+        require(compilation->ok(), ("valid SQL Server series failed: " + source).c_str());
+        const auto &query = compilation->model.at(compilation->model.roots.back() - 1);
+        return *query.tables.front().definition->columns.front().sqlType;
+      };
+      require(output("SELECT value FROM GENERATE_SERIES(-2147483648,-2147483647,1);").bits == 32 &&
+                  output("SELECT value FROM GENERATE_SERIES(NULL,CAST(3 AS BIGINT),NULL);").bits == 64 &&
+                  output("DECLARE @first BIGINT = 1; SELECT value FROM GENERATE_SERIES(@first,CAST(3 AS BIGINT));").bits == 64,
+              "SQL Server series lost the integer argument type or batch variable type");
+      const auto decimal = output("SELECT value FROM GENERATE_SERIES(CAST(1.1 AS DECIMAL(4,1)),"
+                                  "CAST(1.3 AS DECIMAL(4,2)),CAST(0.1 AS DECIMAL(4,1)));");
+      require(decimal.precision == 5 && decimal.scale == 2, "SQL Server series lost its combined decimal precision");
+      for (const auto *arguments : {"CAST(1 AS BIGINT),2", "1,2,CAST(1 AS SMALLINT)", "1e0,3e0,1e0",
+                                    "CAST(1 AS BIT),CAST(1 AS BIT)", "'1','3'", "1,3,0",
+                                    "1.1,3.0,CAST(0.1 AS DECIMAL(2,1))",
+                                    "CAST(1 AS DECIMAL(38,20)),CAST(3 AS DECIMAL(38,2))"})
+        require(!compile(mssql, std::string("SELECT * FROM GENERATE_SERIES(") + arguments + ");")->ok(),
+                (std::string("invalid SQL Server series argument was accepted: ") + arguments).c_str());
+      LanguageOptions older;
+      older.sqlServerMajor = 15;
+      const std::string series = "SELECT value FROM GENERATE_SERIES(1,3);";
+      require(!compile(mssql, series, older)->ok(), "SQL Server 2019 accepted GENERATE_SERIES");
+      older.sqlServerMajor = 16;
+      older.sqlServerCompatibilityLevel = 150;
+      require(!compile(mssql, series, older)->ok(), "compatibility level 150 accepted GENERATE_SERIES");
+      ConversionOptions conversion;
+      conversion.targetLanguage = older;
+      const auto converted = convertSql(mssql, mssql, series, conversion);
+      require(!converted.ok(), "SQL Server target accepted a series unavailable in its compatibility level");
+      older.sqlServerCompatibilityLevel = 160;
+      require(compile(mssql, series, older)->ok(), "SQL Server 2022 failed to bind GENERATE_SERIES");
+    }
+    {
+      constexpr auto mssql = Dialect::SQLServer;
+      const auto ascending = good(pg, mssql,
+          "SELECT g.v FROM pg_catalog.generate_series(1,5,2) AS g(v) ORDER BY g.v NULLS LAST;");
+      require(ascending.sql.find("[value] AS [v]") != std::string::npos &&
+                  ascending.sql.find("CAST(2 AS INT)") != std::string::npos &&
+                  ascending.sql.find("NULLS LAST") == std::string::npos,
+              "PostgreSQL series lost its projected field or integer step in SQL Server");
+      const auto empty = good(pg, mssql, "SELECT * FROM generate_series(5,1) ORDER BY 1;");
+      require(empty.sql.find("CAST(1 AS INT))") != std::string::npos &&
+                  empty.sql.find("[value] AS [generate_series]") != std::string::npos,
+              "PostgreSQL default step or implicit series field changed");
+      const auto descending = good(mssql, pg, "SELECT g.value FROM GENERATE_SERIES(4,1) AS g ORDER BY g.value;");
+      require(descending.sql.find("CAST(-1 AS INT)") != std::string::npos &&
+                  descending.sql.find("AS \"g\"(\"value\")") != std::string::npos &&
+                  std::any_of(descending.changes.begin(), descending.changes.end(), [](const auto &change) {
+                    return change.kind == ConversionChangeKind::IntegerSeries;
+                  }),
+              "SQL Server descending default step or column binding changed");
+      const auto big = good(pg, mssql, "SELECT v FROM generate_series(NULL::bigint,9223372036854775807::bigint,2) AS g(v);");
+      require(big.sql.find("CAST(NULL AS BIGINT)") != std::string::npos &&
+                  big.sql.find("CAST(2 AS BIGINT)") != std::string::npos, "bigint series lost typed NULL or widened step");
+      for (const auto *source : {"SELECT * FROM generate_series(1,3) WITH ORDINALITY;",
+                                 "SELECT g FROM generate_series(1,3) AS g(v);",
+                                 "SELECT * FROM generate_series(1.1,3.0,0.5);",
+                                 "SELECT * FROM generate_series(1,3,0);",
+                                 "SELECT * FROM generate_series(1,$1::integer);"})
+        bad(pg, mssql, source);
+      bad(mssql, pg, "SELECT value FROM GENERATE_SERIES(CAST(1 AS SMALLINT),CAST(3 AS SMALLINT));");
+      ConversionOptions older;
+      older.targetLanguage.emplace().sqlServerCompatibilityLevel = 150;
+      const auto incompatible = convertSql(pg, mssql, "SELECT * FROM generate_series(1,3);", older);
+      require(!incompatible.ok() && incompatible.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "cross-dialect series accepted a legacy SQL Server target");
+    }
     for (const auto dialect : {my,Dialect::MariaDB}) {
       const std::string definition="create aggregate function if not exists `sum_udf` returns int soname 'demo''lib.so';";
       const auto parsed=compile(dialect,definition);
@@ -1458,6 +3273,40 @@ END;
     }
     {
       const auto tidb = Dialect::TiDB, ob = Dialect::OceanBase;
+      LanguageOptions oracleMode;
+      oracleMode.extension = SqlExtension::OceanBaseOracle;
+      oracleMode.oceanBaseVersion = parseEngineVersion("4.3.5.5");
+      ConversionOptions oracleGroup;
+      oracleGroup.language = oracleMode;
+      oracleGroup.targetLanguage = oracleMode;
+      const std::string groupSql = "CREATE TABLEGROUP test_group SHARDING = 'NONE'; "
+                                   "ALTER TABLEGROUP test_group SHARDING = 'ADAPTIVE'; "
+                                   "DROP TABLEGROUP test_group;";
+      const auto roundTrip = convertSql(Dialect::Oracle, Dialect::Oracle, groupSql, oracleGroup);
+      require(roundTrip.ok() && roundTrip.targetValidated &&
+                roundTrip.sql.find("ALTER TABLEGROUP") != std::string::npos,
+              "Oracle-mode tablegroup failed to round-trip through the target profile");
+      oracleGroup.targetLanguage->extension = SqlExtension::None;
+      const auto nativeOracle = convertSql(Dialect::Oracle, Dialect::Oracle, groupSql, oracleGroup);
+      require(!nativeOracle.ok() && nativeOracle.sql.empty(),
+              "native Oracle accepted an OceanBase-specific definition");
+      oracleGroup.targetLanguage = oracleMode;
+      oracleGroup.targetLanguage->oceanBaseVersion = parseEngineVersion("4.1.0");
+      const auto downlevelGroup = convertSql(Dialect::Oracle, Dialect::Oracle, groupSql, oracleGroup);
+      require(!downlevelGroup.ok() && downlevelGroup.sql.empty() &&
+                  downlevelGroup.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "target version did not reject SHARDING before OceanBase 4.2");
+      ConversionOptions rowLockVersion;
+      rowLockVersion.language.mySqlVersion = parseMySqlVersion("8.0.1");
+      rowLockVersion.targetLanguage.emplace().mySqlVersion = parseMySqlVersion("5.7.44");
+      const auto oldLock = convertSql(Dialect::MySQL, Dialect::MySQL,
+          "SELECT id FROM jobs FOR UPDATE NOWAIT;", rowLockVersion);
+      require(!oldLock.ok() && oldLock.sql.empty() &&
+                  oldLock.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+              "target MySQL version changed locking behavior");
+      const auto legacyLock = convertSql(Dialect::MySQL, Dialect::MySQL,
+          "SELECT id FROM jobs LOCK IN SHARE MODE;", rowLockVersion);
+      require(legacyLock.ok(), "legacy MySQL locking clause should survive downlevel conversion");
       const std::string random = "CREATE TABLE t(id BIGINT PRIMARY KEY CLUSTERED AUTO_RANDOM);";
       require(good(tidb,tidb,random).sql.find("AUTO_RANDOM") != std::string::npos,
               "TiDB ID allocation was discarded");
@@ -1746,6 +3595,22 @@ END;
               symmetric.changes.front().before=="BETWEEN SYMMETRIC 3 AND 1" &&
               symmetric.changes.front().after=="BETWEEN 1 AND 3",
             "conversion omitted the reason and ordered bounds");
+    ConversionOptions shadowedBounds;
+    shadowedBounds.names.postgresSearchPath = std::make_shared<const std::vector<PgSearchPathEntry>>(
+        std::vector<PgSearchPathEntry>{{"custom_operators"}, {"pg_catalog"}});
+    for (const auto *sql : {"SELECT 5 BETWEEN SYMMETRIC 5 AND 1;", "SELECT 5 = 1;",
+                            "SELECT 5 IN (1, 2);", "SELECT 5 IS DISTINCT FROM 1;"}) {
+      const auto refusal = convertSql(pg, my, sql, shadowedBounds);
+      require(!refusal.ok() && refusal.sql.empty() &&
+                  refusal.diagnostics.front().message.find("custom operators") != std::string::npos,
+              "conversion assumed built-in comparison semantics on a shadowed search path");
+      require(convertSql(pg, pg, sql, shadowedBounds).ok(),
+              "same-dialect regeneration lost a comparison with a custom search path");
+    }
+    shadowedBounds.names.postgresSearchPath = std::make_shared<const std::vector<PgSearchPathEntry>>(
+        std::vector<PgSearchPathEntry>{{"custom_operators"}});
+    require(convertSql(pg, my, "SELECT 5 BETWEEN SYMMETRIC 5 AND 1;", shadowedBounds).ok(),
+            "conversion overlooked the implicitly first pg_catalog search path");
     ConversionOptions compact;
     compact.generation.compactExpressions=true;
     const auto readable=good(my,pg,

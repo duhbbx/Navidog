@@ -1,0 +1,112 @@
+case subscription-offline-lifecycle valid <<SQL
+CREATE SUBSCRIPTION subscriber CONNECTION 'host=localhost dbname=fixture' PUBLICATION remote_orders, remote_accounts
+  WITH (connect = false, slot_name = NONE, streaming = parallel, origin = ANY, retain_dead_tuples = false,
+        max_retention_duration = 30000, wal_receiver_timeout = '1.5 s');
+ALTER SUBSCRIPTION subscriber ADD PUBLICATION remote_audit WITH (refresh = false);
+ALTER SUBSCRIPTION subscriber DROP PUBLICATION remote_accounts WITH (refresh = false);
+ALTER SUBSCRIPTION subscriber SET PUBLICATION remote_orders WITH (refresh = false, copy_data = false);
+ALTER SUBSCRIPTION subscriber SKIP (lsn = 'A/0000000F');
+ALTER SUBSCRIPTION subscriber SKIP (lsn = NONE);
+ALTER SUBSCRIPTION subscriber CONNECTION 'host=localhost dbname=fixture_replacement';
+ALTER SUBSCRIPTION subscriber RENAME TO subscriber_renamed;
+ALTER SUBSCRIPTION subscriber_renamed OWNER TO CURRENT_ROLE;
+ALTER SUBSCRIPTION subscriber_renamed SET (slot_name = NONE, binary = true);
+BEGIN;
+DROP SUBSCRIPTION IF EXISTS subscriber_renamed RESTRICT;
+COMMIT;
+SQL
+
+case subscription-publisher-foreign-server valid <<SQL
+CREATE SUBSCRIPTION subscriber SERVER publisher_server PUBLICATION remote_orders WITH (connect=false);
+ALTER SUBSCRIPTION subscriber SERVER other_server;
+SQL
+
+case subscription-refresh-options-valid-with-unknown-state valid <<SQL
+ALTER SUBSCRIPTION remote_sub REFRESH SEQUENCES;
+ALTER SUBSCRIPTION remote_sub REFRESH PUBLICATION WITH (copy_data = OFF);
+SQL
+
+case subscription-slot-creation-outside-transaction semantic-error InvalidQueryShape <<SQL
+BEGIN;
+CREATE SUBSCRIPTION subscriber CONNECTION 'dbname=fixture' PUBLICATION remote_orders;
+ROLLBACK;
+SQL
+
+case subscription-drop-named-slot-outside-transaction semantic-error InvalidQueryShape <<SQL
+CREATE SUBSCRIPTION subscriber CONNECTION 'dbname=fixture' PUBLICATION remote_orders WITH (connect = false);
+BEGIN;
+DROP SUBSCRIPTION subscriber;
+ROLLBACK;
+SQL
+
+case subscription-refresh-outside-transaction semantic-error InvalidQueryShape <<SQL
+BEGIN;
+ALTER SUBSCRIPTION remote_sub REFRESH PUBLICATION WITH (copy_data = false);
+ROLLBACK;
+SQL
+
+case subscription-slot-none-and-enable semantic-error InvalidQueryShape <<SQL
+CREATE SUBSCRIPTION subscriber CONNECTION 'dbname=fixture' PUBLICATION remote_orders
+  WITH (enabled = true, create_slot = false, slot_name = NONE);
+SQL
+
+case subscription-conflicting-offline-options semantic-error InvalidQueryShape <<SQL
+CREATE SUBSCRIPTION subscriber CONNECTION 'dbname=fixture' PUBLICATION remote_orders
+  WITH (connect = false, copy_data);
+SQL
+
+case subscription-duplicate-publications semantic-error InvalidQueryShape <<SQL
+CREATE SUBSCRIPTION subscriber CONNECTION 'dbname=fixture' PUBLICATION remote_orders, remote_orders WITH (connect = false);
+SQL
+
+case subscription-absent-publication-removal semantic-error InvalidQueryShape <<SQL
+CREATE SUBSCRIPTION subscriber CONNECTION 'dbname=fixture' PUBLICATION remote_orders WITH (connect = false);
+ALTER SUBSCRIPTION subscriber DROP PUBLICATION remote_accounts WITH (refresh = false);
+SQL
+
+case subscription-cannot-remove-last-publication semantic-error InvalidQueryShape <<SQL
+CREATE SUBSCRIPTION subscriber CONNECTION 'dbname=fixture' PUBLICATION remote_orders WITH (connect = false);
+ALTER SUBSCRIPTION subscriber DROP PUBLICATION remote_orders WITH (refresh = false);
+SQL
+
+case subscription-disabled-sequence-resync semantic-error InvalidQueryShape <<SQL
+CREATE SUBSCRIPTION subscriber CONNECTION 'dbname=fixture' PUBLICATION remote_orders WITH (connect = false);
+ALTER SUBSCRIPTION subscriber REFRESH SEQUENCES;
+SQL
+
+case subscription-enable-requires-slot semantic-error InvalidQueryShape <<SQL
+CREATE SUBSCRIPTION subscriber CONNECTION 'dbname=fixture' PUBLICATION remote_orders WITH (connect = false, slot_name = NONE);
+ALTER SUBSCRIPTION subscriber ENABLE;
+SQL
+
+case subscription-invalid-slot-name semantic-error InvalidQueryShape <<SQL
+ALTER SUBSCRIPTION subscriber SET (slot_name = 'MIXED');
+SQL
+
+case subscription-skip-zero-lsn semantic-error InvalidQueryShape <<SQL
+ALTER SUBSCRIPTION subscriber SKIP (lsn = '0/0');
+SQL
+
+case subscription-duration-domain semantic-error InvalidQueryShape <<SQL
+ALTER SUBSCRIPTION subscriber SET (max_retention_duration = -1);
+SQL
+
+case subscription-inherited-timeout-uses-unitless-sentinel valid <<SQL
+ALTER SUBSCRIPTION subscriber SET (wal_receiver_timeout = ' -1 ');
+SQL
+
+case subscription-duration-rejects-negative-units semantic-error InvalidQueryShape <<SQL
+ALTER SUBSCRIPTION subscriber SET (wal_receiver_timeout = '-1 ms');
+SQL
+
+case subscription-no-connect-option-on-alter syntax-error ExpectedToken <<SQL
+ALTER SUBSCRIPTION subscriber SET (connect = false);
+SQL
+
+case subscription-rollback-restores-publications valid <<SQL
+CREATE SUBSCRIPTION subscriber CONNECTION 'dbname=fixture' PUBLICATION remote_orders WITH (connect = false);
+BEGIN;
+ALTER SUBSCRIPTION subscriber ADD PUBLICATION remote_audit WITH (refresh = false);
+ROLLBACK;
+ALTER SUBSCRIPTION subscriber ADD PUBLICATION remote_audit WITH (refresh = false);
+SQL

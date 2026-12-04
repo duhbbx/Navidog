@@ -1,5 +1,8 @@
 #include "parser.hpp"
+#include "sqlserver_syntax.hpp"
+#include "sqlserver_type_methods.hpp"
 #include <algorithm>
+#include <charconv>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -24,6 +27,39 @@ std::optional<int> integer(std::string text) {
   try { const auto value=std::stoll(text);if(value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max())return {};return int(value); }
   catch(const std::exception &){return {};}
 }
+}
+SqlType sqlServerNumericLiteral(std::string_view spelling, bool negative) {
+  SqlType type;
+  type.nullability = Nullability::NotNull;
+  if (spelling.find_first_of("eE") != std::string_view::npos) {
+    type.family = TypeFamily::Floating;
+    type.bits = 64;
+    return type;
+  }
+  const auto dot = spelling.find('.');
+  if (dot == std::string_view::npos) {
+    std::uint64_t magnitude = 0;
+    const auto *end = spelling.data() + spelling.size();
+    const auto parsed = std::from_chars(spelling.data(), end, magnitude);
+    const auto max = static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max());
+    if (parsed.ec == std::errc{} && parsed.ptr == end && magnitude <= max + negative) {
+      type.family = TypeFamily::Integer;
+      type.bits = 32;
+      type.unsignedInteger = false;
+      return type;
+    }
+  }
+  type.family = TypeFamily::Decimal;
+  type.unsignedInteger = false;
+  const auto whole = spelling.substr(0, dot);
+  const auto first = whole.find_first_not_of('0');
+  const auto scale = dot == std::string_view::npos ? 0 : spelling.size() - dot - 1;
+  const auto precision = scale + (first == std::string_view::npos ? 0 : whole.size() - first);
+  if (precision <= 38) {
+    type.precision = std::max(1, static_cast<int>(precision));
+    type.scale = static_cast<int>(scale);
+  }
+  return type;
 }
 const std::vector<std::string> &mysqlCastTypeNames() {
   static const std::vector<std::string> names={"BINARY","CHAR","NCHAR","DATE","DATETIME","DECIMAL","DOUBLE","FLOAT","JSON","REAL","SIGNED","TIME","UNSIGNED","YEAR","POINT","LINESTRING","POLYGON","MULTIPOINT","MULTILINESTRING","MULTIPOLYGON","GEOMETRYCOLLECTION"};
@@ -117,6 +153,43 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   TypeResolution result;auto &type=result.type;
   type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
   if(syntax.name.empty())return result;
+  if (syntax.sqlServerXml && (dialect != Dialect::SQLServer ||
+      sqlServerMethodOwner(syntax.name) != SqlServerMethodOwner::Xml)) {
+    result.error = "XML schema collection facets require the SQL Server XML type";
+    return result;
+  }
+  if (dialect == Dialect::SQLServer)
+    if (const auto owner = sqlServerMethodOwner(syntax.name)) {
+      const auto name = sqlServerMethodOwnerName(*owner);
+      if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
+        result.error = std::string(name) + " does not accept these type modifiers";
+      else {
+        type.opaqueName = {std::string(name)};
+        if (syntax.sqlServerXml) {
+          const auto &xml = *syntax.sqlServerXml;
+          if (xml.collection.empty() || xml.collection.size() > 2)
+            result.error = "typed XML requires a valid schema collection name";
+          else {
+            type.opaqueModifiers = {xml.mode == SqlServerXmlMode::Document ? "DOCUMENT" : "CONTENT"};
+            type.opaqueArguments = xml.collection;
+          }
+        }
+      }
+      return result;
+    }
+  if (dialect == Dialect::SQLServer && syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS") {
+    static const std::set<std::string> nativeTypes{
+        "BIGINT", "BINARY", "BIT", "CHAR", "DATE", "DATETIME", "DATETIME2", "DATETIMEOFFSET",
+        "DECIMAL", "FLOAT", "IMAGE", "INT", "MONEY", "NCHAR", "NTEXT", "NUMERIC", "NVARCHAR",
+        "REAL", "SMALLDATETIME", "SMALLINT", "SMALLMONEY", "TEXT", "TIME", "TINYINT",
+        "UNIQUEIDENTIFIER", "VARBINARY", "VARCHAR"};
+    if (nativeTypes.count(upper(syntax.name.back()))) {
+      auto plain = syntax;
+      plain.name.erase(plain.name.begin());
+      if (!plain.nameQuoted.empty()) plain.nameQuoted.erase(plain.nameQuoted.begin());
+      return resolveDeclaredType(plain, dialect, use);
+    }
+  }
   if (dialect == Dialect::H2)
     for (const auto maximum : syntax.h2ArrayCardinalities)
       if (maximum && *maximum > 65536) {
@@ -294,7 +367,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     }
   } else if(name=="BOOL" || name=="BOOLEAN") {type.family=TypeFamily::Boolean;if(mysql(dialect)){type.family=TypeFamily::Integer;type.bits=8;type.unsignedInteger=false;}}
   else if(name=="BIT" && dialect==Dialect::SQLServer){type.family=TypeFamily::Integer;type.bits=1;type.unsignedInteger=true;}
-  else if(name=="INTERVAL" && (dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle)) {
+  else if(name=="INTERVAL" && (dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle || dialect==Dialect::H2)) {
     type.family=TypeFamily::Interval;
     if(syntax.intervalType) {
       const auto &s=*syntax.intervalType;
@@ -312,11 +385,18 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     if(!syntax.arguments.empty()) {type.precision=arg(0);if(!type.precision || *type.precision<0 || *type.precision>6)error("interval precision must be between 0 and 6");}
   }
   else if(name=="DATE") {count(0);type.family=dialect==Dialect::Oracle?TypeFamily::Timestamp:TypeFamily::Date;if(dialect==Dialect::Oracle)type.flavor="oracle-date";}
+  else if(name=="SMALLDATETIME" && dialect==Dialect::SQLServer) {
+    count(0);type.family=TypeFamily::Timestamp;type.timeZone=TimeZoneKind::Without;type.flavor="smalldatetime";
+  }
   else if(name=="TIME" || name=="TIMESTAMP" || name=="DATETIME" || name=="DATETIME2" || name=="TIMESTAMPTZ" || name=="TIMETZ" || name=="DATETIMEOFFSET") {
     if(dialect==Dialect::SQLServer && name=="TIMESTAMP"){type.family=TypeFamily::Binary;type.length=8;type.lengthUnit=LengthUnit::Bytes;type.flavor="rowversion";}
     else {
       type.family=name=="TIME" || name=="TIMETZ"?TypeFamily::Time:TypeFamily::Timestamp;
-      count(1);if(!syntax.arguments.empty()){type.precision=arg(0);if(!type.precision || *type.precision<0 || *type.precision>(dialect==Dialect::SQLServer?7:dialect==Dialect::Oracle?9:6))error("fractional-second precision is outside this dialect's supported range");}
+      const auto maxPrecision = dialect == Dialect::SQLServer ? 7 :
+          (dialect == Dialect::Oracle || dialect == Dialect::H2) ? 9 : 6;
+      count(1);if(!syntax.arguments.empty()){type.precision=arg(0);if(!type.precision || *type.precision<0 || *type.precision>maxPrecision)error("fractional-second precision is outside this dialect's supported range");}
+      if (dialect == Dialect::H2 && !type.precision)
+        type.precision = use == TypeUse::Literal ? 9 : type.family == TypeFamily::Time ? 0 : 6;
       type.timeZone=name=="TIMESTAMPTZ" || name=="TIMETZ" || name=="DATETIMEOFFSET" || has("WITH TIME ZONE")?TimeZoneKind::With:has("WITH LOCAL TIME ZONE")?TimeZoneKind::Local:TimeZoneKind::Without;
       type.flavor=name=="DATETIME" || (mysql(dialect) && use==TypeUse::Literal && name=="TIMESTAMP")?"datetime":std::string{};
       if(use==TypeUse::Literal && dialect==Dialect::Oracle && name=="TIMESTAMP" && syntax.modifiers.empty())
@@ -368,11 +448,21 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   }
   return result;
 }
-std::optional<SqlType> catalogTypeFromText(Dialect dialect,std::string text) {
+TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
+                                   DialectProfile profile, TypeUse use) {
+  if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::DuckDb)
+    if (auto native = resolveDuckDbNumericType(syntax)) return *native;
+  return resolveDeclaredType(syntax, profile.dialect, use);
+}
+std::optional<SqlType> catalogTypeFromText(Dialect dialect, std::string text) {
+  return catalogTypeFromText(DialectProfile{dialect}, std::move(text));
+}
+std::optional<SqlType> catalogTypeFromText(DialectProfile profile, std::string text) {
   if(text.empty() || text.size()>4096)return {};
   LanguageOptions options;options.limits.sourceBytes=4096;options.limits.tokens=256;
   options.limits.nodes=256;options.limits.nesting=16;options.limits.types=32;
-  Compilation parsed(dialect,std::move(text),options,"<catalog type>");
+  options.extension = profile.extension;
+  Compilation parsed(profile.dialect,std::move(text),options,"<catalog type>");
   try {
     lex(parsed);
     if(!parsed.diagnostics.empty())return {};
@@ -380,7 +470,7 @@ std::optional<SqlType> catalogTypeFromText(Dialect dialect,std::string text) {
     const auto syntax=parser->parseTypeAt(0);
     for(const auto &token:parsed.tokens)
       if(token.range.begin>=syntax.origin.end && token.kind!=TokenKind::End && token.kind!=TokenKind::Comment)return {};
-    const auto resolved=resolveDeclaredType(lowerTypeSpec(parsed,syntax),dialect,TypeUse::Catalog);
+    const auto resolved=resolveDeclaredType(lowerTypeSpec(parsed,syntax),profile,TypeUse::Catalog);
     if(!resolved.error.empty())return {};
     return resolved.type;
   }catch(const ParseFailure &){return {};}catch(const CompilationAborted &){return {};}

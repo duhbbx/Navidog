@@ -1,0 +1,34 @@
+catalog member_fixture <<DDL
+CREATE TABLE extension_member (id integer NOT NULL);
+DDL
+
+case postgres-extension-install-move-update-and-drop valid <<SQL
+CREATE EXTENSION IF NOT EXISTS hstore WITH VERSION '1.8' SCHEMA public CASCADE;
+CREATE EXTENSION pg_trgm WITH;
+ALTER EXTENSION hstore UPDATE;
+ALTER EXTENSION hstore UPDATE TO '1.8';
+ALTER EXTENSION hstore SET SCHEMA public;
+DROP EXTENSION IF EXISTS hstore, pg_trgm RESTRICT;
+SQL
+
+case postgres-extension-membership-keeps-qualified-identities valid <<SQL
+ALTER EXTENSION hstore ADD TABLE public.member_table;
+ALTER EXTENSION hstore DROP MATERIALIZED VIEW public.member_snapshot;
+ALTER EXTENSION hstore ADD FUNCTION public.member_function(IN id integer, VARIADIC labels text[]);
+ALTER EXTENSION hstore DROP PROCEDURE member_procedure(integer);
+ALTER EXTENSION hstore ADD OPERATOR CLASS my_schema.my_class USING btree;
+ALTER EXTENSION hstore ADD CAST (smallint AS integer);
+ALTER EXTENSION hstore DROP TRANSFORM FOR public.my_type LANGUAGE plpgsql;
+SQL
+
+case postgres-extension-name-is-not-a-schema-object syntax-error ExpectedToken <<SQL
+CREATE EXTENSION archive.hstore;
+SQL
+
+case postgres-extension-has-one-installation-schema syntax-error ExpectedToken <<SQL
+CREATE EXTENSION hstore SCHEMA old SCHEMA public;
+SQL
+
+case postgres-extension-membership-needs-correct-relation-kind semantic-error InvalidQueryShape catalog=member_fixture <<SQL
+ALTER EXTENSION hstore ADD VIEW extension_member;
+SQL

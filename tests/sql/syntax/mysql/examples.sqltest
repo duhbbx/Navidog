@@ -170,10 +170,18 @@ case table-with-where syntax-error <<SQL
 TABLE t1 WHERE id = 1;
 SQL
 
-case subquery-limit-in-not-supported unsupported <<SQL
+case subquery-limit-in-rejected-by-mysql semantic-error InvalidQueryShape <<SQL
 SELECT * FROM t1 WHERE s1 IN (SELECT s2 FROM t2 ORDER BY s1 LIMIT 1);
 SQL
 
+case subquery-limit-quantified-rejected-by-mysql semantic-error InvalidQueryShape <<SQL
+SELECT * FROM t1 WHERE s1 = ANY (SELECT s2 FROM t2 LIMIT 1);
+SQL
+
+case subquery-limit-under-exists-or-derived-table valid <<SQL
+SELECT * FROM t1 WHERE EXISTS (SELECT 1 FROM t2 LIMIT 1);
+SELECT * FROM t1 WHERE s1 IN (SELECT v.s2 FROM (SELECT s2 FROM t2 LIMIT 1) v);
+SQL
 
 catalog users <<DDL
 CREATE TABLE users (id integer, name varchar(32), email varchar(64));

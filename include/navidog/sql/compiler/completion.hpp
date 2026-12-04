@@ -14,7 +14,7 @@ enum class CompletionKind {
   Variable,
   RoutineParameter,
   Type,
-  Database, MaterializedView, Index, Sequence, Trigger, Synonym, Package, Event, Cursor, Label, PreparedStatement, Statistic
+  Database, MaterializedView, Index, Sequence, Trigger, Synonym, Package, Event, Cursor, Label, PreparedStatement, Statistic, TableGroup
 };
 struct CompletionItem {
   std::string label, insertText, detail;

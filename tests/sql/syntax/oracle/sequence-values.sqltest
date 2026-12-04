@@ -1,0 +1,81 @@
+# CURRVAL's initialization is a runtime session property.
+case oracle-sequence-projection valid <<SQL
+CREATE SEQUENCE entries_seq START WITH 1;
+SELECT entries_seq.NEXTVAL, entries_seq.CURRVAL FROM dual;
+SELECT COALESCE(entries_seq.NEXTVAL, 0) FROM dual;
+SELECT app.entries_seq.CURRVAL FROM dual;
+SELECT app.entries_seq.NEXTVAL@remote_example.region FROM dual;
+SELECT entries_seq.CURRVAL @ remote_example FROM dual;
+SQL
+
+case oracle-sequence-dml valid <<SQL
+CREATE TABLE entries (id NUMBER);
+INSERT INTO entries(id) VALUES (entries_seq.NEXTVAL);
+INSERT INTO entries(id) SELECT entries_seq.NEXTVAL FROM dual;
+UPDATE entries SET id = 1 + entries_seq.CURRVAL WHERE id = 0;
+SQL
+
+case oracle-sequence-default-and-ctas valid <<SQL
+CREATE TABLE entries (id NUMBER DEFAULT entries_seq.NEXTVAL);
+CREATE TABLE entries_copy AS SELECT entries_seq.NEXTVAL AS id FROM dual;
+CREATE MATERIALIZED VIEW entries_mv AS SELECT entries_seq.NEXTVAL AS id FROM entries;
+SQL
+
+case oracle-plsql-sequence routine-valid <<SQL
+CREATE FUNCTION next_entry RETURN NUMBER IS
+  entry_id NUMBER;
+BEGIN
+  entry_id := entries_seq.NEXTVAL;
+  RETURN entries_seq.CURRVAL;
+END;
+/
+SQL
+
+case oracle-sequence-member-can-be-a-column valid <<SQL
+CREATE TABLE entries (id NUMBER, nextval NUMBER);
+SELECT entries_seq.NEXTVAL FROM entries entries_seq ORDER BY entries_seq.id;
+SQL
+
+case oracle-sequence-where semantic-error InvalidQueryShape <<SQL
+SELECT * FROM dual WHERE 1 = entries_seq.NEXTVAL;
+SQL
+
+case oracle-sequence-subquery semantic-error InvalidQueryShape <<SQL
+SELECT (SELECT entries_seq.NEXTVAL FROM dual) FROM dual;
+SQL
+
+case oracle-sequence-distinct semantic-error InvalidQueryShape <<SQL
+SELECT DISTINCT entries_seq.NEXTVAL FROM dual;
+SQL
+
+case oracle-sequence-ordered-query semantic-error InvalidQueryShape <<SQL
+SELECT entries_seq.NEXTVAL FROM dual ORDER BY dummy;
+SQL
+
+case oracle-sequence-limit semantic-error InvalidQueryShape <<SQL
+SELECT entries_seq.NEXTVAL FROM dual FETCH FIRST 1 ROW ONLY;
+SQL
+
+case oracle-sequence-window semantic-error InvalidQueryShape <<SQL
+SELECT ROW_NUMBER() OVER (ORDER BY entries_seq.NEXTVAL) FROM dual;
+SQL
+
+case oracle-sequence-aggregate semantic-error InvalidQueryShape <<SQL
+SELECT SUM(entries_seq.NEXTVAL) FROM dual;
+SQL
+
+case oracle-sequence-mixed-aggregate semantic-error InvalidQueryShape <<SQL
+SELECT entries_seq.NEXTVAL, COUNT(*) FROM dual;
+SQL
+
+case oracle-sequence-separate-analytic-expression valid <<SQL
+SELECT entries_seq.NEXTVAL, ROW_NUMBER() OVER (ORDER BY dummy) FROM dual;
+SQL
+
+case oracle-sequence-union semantic-error InvalidQueryShape <<SQL
+SELECT entries_seq.NEXTVAL FROM dual UNION ALL SELECT 1 FROM dual;
+SQL
+
+case oracle-sequence-view semantic-error InvalidQueryShape <<SQL
+CREATE VIEW entries_view AS SELECT entries_seq.NEXTVAL AS id FROM dual;
+SQL

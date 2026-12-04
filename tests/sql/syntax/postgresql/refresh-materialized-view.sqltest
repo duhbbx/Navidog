@@ -1,0 +1,51 @@
+catalog inventory <<DDL
+CREATE TABLE measurements (sample_id integer NOT NULL, reading integer);
+DDL
+
+case postgres-materialized-view-refresh-transaction valid catalog=inventory <<SQL
+CREATE MATERIALIZED VIEW reading_snapshot AS SELECT sample_id, reading FROM measurements WITH NO DATA;
+CREATE UNIQUE INDEX reading_snapshot_id ON reading_snapshot (sample_id);
+REFRESH MATERIALIZED VIEW reading_snapshot WITH DATA;
+BEGIN;
+REFRESH MATERIALIZED VIEW CONCURRENTLY reading_snapshot;
+ROLLBACK;
+REFRESH MATERIALIZED VIEW reading_snapshot WITH NO DATA;
+SQL
+
+case postgres-concurrent-refresh-cannot-clear-the-view semantic-error InvalidQueryShape <<SQL
+REFRESH MATERIALIZED VIEW CONCURRENTLY reading_snapshot WITH NO DATA;
+SQL
+
+case postgres-concurrent-refresh-needs-populated-view semantic-error InvalidQueryShape catalog=inventory <<SQL
+CREATE MATERIALIZED VIEW reading_snapshot AS SELECT sample_id, reading FROM measurements WITH NO DATA;
+CREATE UNIQUE INDEX reading_snapshot_id ON reading_snapshot (sample_id);
+REFRESH MATERIALIZED VIEW CONCURRENTLY reading_snapshot;
+SQL
+
+case postgres-refresh-population-is-rolled-back semantic-error InvalidQueryShape catalog=inventory <<SQL
+CREATE MATERIALIZED VIEW reading_snapshot AS SELECT sample_id, reading FROM measurements WITH NO DATA;
+CREATE UNIQUE INDEX reading_snapshot_id ON reading_snapshot (sample_id);
+BEGIN;
+REFRESH MATERIALIZED VIEW reading_snapshot WITH DATA;
+ROLLBACK;
+REFRESH MATERIALIZED VIEW CONCURRENTLY reading_snapshot;
+SQL
+
+case postgres-refresh-no-data-change-is-rolled-back valid catalog=inventory <<SQL
+CREATE MATERIALIZED VIEW reading_snapshot AS SELECT sample_id, reading FROM measurements WITH NO DATA;
+CREATE UNIQUE INDEX reading_snapshot_id ON reading_snapshot (sample_id);
+REFRESH MATERIALIZED VIEW reading_snapshot;
+BEGIN;
+REFRESH MATERIALIZED VIEW reading_snapshot WITH NO DATA;
+ROLLBACK;
+REFRESH MATERIALIZED VIEW CONCURRENTLY reading_snapshot;
+SQL
+
+case postgres-refresh-target-must-be-materialized semantic-error InvalidQueryShape catalog=inventory <<SQL
+CREATE VIEW reading_view AS SELECT * FROM measurements;
+REFRESH MATERIALIZED VIEW reading_view;
+SQL
+
+case postgres-refresh-known-missing-view semantic-error UnknownTable catalog=inventory <<SQL
+REFRESH MATERIALIZED VIEW missing_view;
+SQL

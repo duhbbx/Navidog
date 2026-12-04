@@ -1,16 +1,42 @@
 #include "parser.hpp"
+#include "local_scope.hpp"
+#include "navidog/sql/compiler/script_context.hpp"
 #include <charconv>
 #include <algorithm>
 #include <array>
 #include <limits>
 
 namespace navidog::sql::compiler {
+const std::vector<ExternalSymbol> &NameResolutionContext::localSymbols() const {
+  return localScope ? localScope->symbols() : locals;
+}
+void NameResolutionContext::clearLocalSymbols() {
+  locals.clear();
+  localScope.reset();
+}
 std::string_view rowLockStrengthName(RowLockStrength strength) {
   switch (strength) {
   case RowLockStrength::Update: return "UPDATE";
   case RowLockStrength::Share: return "SHARE";
   case RowLockStrength::NoKeyUpdate: return "NO KEY UPDATE";
   case RowLockStrength::KeyShare: return "KEY SHARE";
+  }
+  return {};
+}
+std::string_view rowLockWaitName(RowLockWait wait) {
+  switch (wait) {
+  case RowLockWait::Wait: return "WAIT";
+  case RowLockWait::NoWait: return "NOWAIT";
+  case RowLockWait::SkipLocked: return "SKIP LOCKED";
+  case RowLockWait::Forever: return "FOREVER";
+  }
+  return {};
+}
+std::string_view rowLockWaitUnitName(RowLockWaitUnit unit) {
+  switch (unit) {
+  case RowLockWaitUnit::Seconds: return "SECONDS";
+  case RowLockWaitUnit::Milliseconds: return "MILLISECONDS";
+  case RowLockWaitUnit::Microseconds: return "MICROSECONDS";
   }
   return {};
 }
@@ -146,6 +172,10 @@ const char *objectKindName(ObjectKind k) {
     return "PROCEDURE";
   case ObjectKind::Routine:
     return "ROUTINE";
+  case ObjectKind::Macro:
+    return "MACRO";
+  case ObjectKind::Type:
+    return "TYPE";
   }
   return "UNKNOWN";
 }
@@ -161,17 +191,20 @@ const char *distributionOptionName(DistributionOptionKind kind) {
   return "";
 }
 ProceduralRecordField findProceduralRecordField(std::shared_ptr<const TableDefinition> owner,
-    std::vector<std::string>::const_iterator first, std::vector<std::string>::const_iterator end) {
+    std::vector<std::string>::const_iterator first, std::vector<std::string>::const_iterator end,
+    bool caseInsensitive) {
   while (owner && first != end) {
     const auto &name = *first++;
     const auto field = std::find_if(owner->columns.begin(), owner->columns.end(),
-        [&](const auto &column) { return column.name == name; });
+        [&](const auto &column) {
+          return column.name == name || (caseInsensitive && asciiUpper(column.name) == asciiUpper(name));
+        });
     if (field == owner->columns.end()) {
       const bool complete = owner->complete;
       return {std::move(owner), {}, nullptr, complete};
     }
     if (owner->nestedRecords) {
-      const auto child = owner->nestedRecords->find(name);
+      const auto child = owner->nestedRecords->find(field->name);
       if (child != owner->nestedRecords->end()) {
         if (first == end) return {owner, child->second, &*field, false, true};
         owner = child->second;
@@ -209,6 +242,62 @@ const char *statementKindName(StatementKind k) {
     return "SET CURRENT ISOLATION";
   case StatementKind::OracleSession:
     return "ALTER SESSION";
+  case StatementKind::PostgresSearchPath:
+    return "POSTGRES SEARCH_PATH";
+  case StatementKind::PostgresRuntimeSetting:
+    return "POSTGRES SETTING";
+  case StatementKind::PostgresListen:
+    return "LISTEN";
+  case StatementKind::PostgresNotify:
+    return "NOTIFY";
+  case StatementKind::PostgresUnlisten:
+    return "UNLISTEN";
+  case StatementKind::PostgresReindex:
+    return "REINDEX";
+  case StatementKind::PostgresPublication:
+    return "PUBLICATION";
+  case StatementKind::PostgresSubscription:
+    return "SUBSCRIPTION";
+  case StatementKind::PostgresRepack:
+    return "REPACK";
+  case StatementKind::PostgresWalWait:
+    return "WAIT FOR LSN";
+  case StatementKind::Deny:
+    return "DENY";
+  case StatementKind::Grant:
+    return "GRANT";
+  case StatementKind::Revoke:
+    return "REVOKE";
+  case StatementKind::PostgresExtension:
+    return "EXTENSION";
+  case StatementKind::RefreshMaterializedView:
+    return "REFRESH MATERIALIZED VIEW";
+  case StatementKind::MySqlSignal:
+    return "SIGNAL";
+  case StatementKind::MySqlSetVariables:
+  case StatementKind::SqlServerSet:
+  case StatementKind::SqlServerAssignScalar:
+    return "SET";
+  case StatementKind::SqlServerDeclareScalar:
+    return "DECLARE";
+  case StatementKind::PostgresRole:
+    return "ROLE";
+  case StatementKind::OracleSynonym:
+    return "SYNONYM";
+  case StatementKind::OracleDatabaseLink:
+    return "DATABASE LINK";
+  case StatementKind::PostgresForeignData:
+    return "FOREIGN DATA";
+  case StatementKind::PostgresEventTrigger:
+    return "EVENT TRIGGER";
+  case StatementKind::OracleStorage:
+    return "TABLESPACE";
+  case StatementKind::MySqlAccount:
+    return "ACCOUNT";
+  case StatementKind::MySqlReplication:
+    return "REPLICATION";
+  case StatementKind::MySqlLoadData:
+    return "LOAD DATA";
   case StatementKind::TiDbRecovery:
     return "RECOVERY";
   case StatementKind::TiDbIndexAdvisor:
@@ -402,6 +491,9 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
                 "source byte limit exceeded");
     return out;
   }
+  if (d == Dialect::SQLServer)
+    if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
+      script->applyLanguageOptions(options);
   auto out = std::make_unique<Compilation>(d, std::move(sql), options,
                                            std::move(file));
   names.dialect = d;
@@ -423,9 +515,7 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
       return out;
     }
     if (out->syntaxValid) {
-      lowerAndBind(*out, catalog, names);
-      validateModelSemantics(*out);
-      inferSqlTypes(*out);
+      lowerAndAnalyze(*out, catalog, names);
       validateTypedDialectSemantics(*out);
       const auto exactSignedDomain=[](const SqlType &type,int dimensions) {
         return type.family==TypeFamily::Integer && type.unsignedInteger==false &&

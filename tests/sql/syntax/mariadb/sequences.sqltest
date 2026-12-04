@@ -1,0 +1,114 @@
+# MariaDB 11.4 sequence expressions and literal arguments.
+
+case sequence-keyword-values valid <<SQL
+SELECT NEXT VALUE FOR app.invoice_seq, PREVIOUS VALUE FOR app.invoice_seq;
+SQL
+
+case sequence-function-values valid <<SQL
+SELECT NEXTVAL (invoice_seq), LASTVAL(app.invoice_seq);
+SQL
+
+case sequence-default-expression valid <<SQL
+CREATE TABLE invoices (id BIGINT DEFAULT (NEXT VALUE FOR invoice_seq));
+SQL
+
+case setval-signed-literal valid <<SQL
+SELECT SETVAL(invoice_seq, -7, FALSE), SETVAL(app.invoice_seq, +25, 2);
+SQL
+
+case setval-optional-flag valid <<SQL
+SELECT SETVAL(invoice_seq, 25);
+SQL
+
+case nextval-requires-an-identifier syntax-error ExpectedToken <<SQL
+SELECT NEXTVAL('invoice_seq');
+SQL
+
+case sequence-extra-qualifier syntax-error ExpectedToken <<SQL
+SELECT NEXT VALUE FOR db.schema.invoice_seq;
+SQL
+
+case setval-value-is-a-literal syntax-error ExpectedToken <<SQL
+SELECT SETVAL(invoice_seq, 3 + 7, 0);
+SQL
+
+case setval-flag-is-a-literal syntax-error ExpectedToken <<SQL
+SELECT SETVAL(invoice_seq, 25, 1=1);
+SQL
+
+case setval-no-decimal-literal syntax-error ExpectedToken <<SQL
+SELECT SETVAL(invoice_seq, 37.0);
+SQL
+
+case create-standalone-sequence valid <<SQL
+CREATE OR REPLACE SEQUENCE invoice_seq START=10 INCREMENT=3 NOCACHE NOCYCLE
+ENGINE=InnoDB COMMENT='Invoice sequence';
+SQL
+
+case alter-sequence-restart valid <<SQL
+ALTER SEQUENCE IF EXISTS invoice_seq RESTART WITH 30;
+ALTER SEQUENCE invoice_seq RESTART;
+SQL
+
+case sequence-default-control valid <<SQL
+CREATE SEQUENCE invoice_seq START WITH 10 NO MINVALUE NO MAXVALUE NO CYCLE NOCACHE;
+ALTER SEQUENCE invoice_seq INCREMENT BY 0;
+SQL
+
+case drop-several-sequences valid <<SQL
+DROP SEQUENCE IF EXISTS invoice_seq, audit_seq;
+SQL
+
+case show-create-sequence valid <<SQL
+SHOW CREATE SEQUENCE app.invoice_seq;
+SQL
+
+case typed-sequence-since-11-5 valid version=11.5 <<SQL
+CREATE SEQUENCE invoice_seq AS BIGINT UNSIGNED START=18446744073709551500 NOCACHE;
+SQL
+
+case typed-sequence-legacy-disabled syntax-error UnsupportedVersion version=11.4 <<SQL
+CREATE SEQUENCE invoice_seq AS BIGINT UNSIGNED;
+SQL
+
+case typed-sequence-option-order valid version=13.0 <<SQL
+CREATE SEQUENCE invoice_seq START=4 AS SMALLINT SIGNED;
+ALTER SEQUENCE invoice_seq AS INT;
+ALTER SEQUENCE invoice_seq RESTART=10;
+SQL
+
+case typed-sequence-alter-cannot-combine-options semantic-error InvalidQueryShape version=13.0 <<SQL
+ALTER SEQUENCE invoice_seq RESTART=10 AS INT;
+SQL
+
+case typed-sequence-duplicate syntax-error ExpectedToken version=13.0 <<SQL
+CREATE SEQUENCE invoice_seq AS SMALLINT START=4 AS INT;
+SQL
+
+case typed-sequence-display-width syntax-error ExpectedToken version=13.0 <<SQL
+CREATE SEQUENCE invoice_seq AS SMALLINT(4) UNSIGNED;
+SQL
+
+case typed-sequence-physical-bound-clamping valid version=13.0 <<SQL
+CREATE SEQUENCE invoice_seq AS TINYINT MINVALUE=-9999 MAXVALUE=9999 START=0;
+SQL
+
+case typed-sequence-start-outside-integer-type semantic-error InvalidQueryShape version=13.0 <<SQL
+CREATE SEQUENCE invoice_seq AS TINYINT START WITH 999;
+SQL
+
+case typed-sequence-unsigned-minimum semantic-error InvalidQueryShape version=13.0 <<SQL
+CREATE SEQUENCE invoice_seq AS TINYINT UNSIGNED MINVALUE=0 START=0;
+SQL
+
+case sequence-min-max-inverted semantic-error InvalidQueryShape <<SQL
+CREATE SEQUENCE invoice_seq MINVALUE=20 MAXVALUE=1 START=9;
+SQL
+
+case sequence-cache-conflict syntax-error ExpectedToken <<SQL
+CREATE SEQUENCE invoice_seq CACHE=8 NOCACHE;
+SQL
+
+case sequence-unsupported-spaced-cache syntax-error ExpectedToken <<SQL
+CREATE SEQUENCE invoice_seq NO CACHE;
+SQL

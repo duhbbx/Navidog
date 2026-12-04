@@ -1,0 +1,9 @@
+case ysql-datetime-zone-conversion valid <<SQL
+SELECT TIMESTAMP '2026-12-04 08:00:00' AT TIME ZONE 'Asia/Shanghai',
+       TIMESTAMP WITH TIME ZONE '2026-12-04 08:00:00+08' AT TIME ZONE INTERVAL '1 hour',
+       TIME '08:00:00' AT TIME ZONE 'UTC';
+SQL
+
+case ysql-no-at-local-in-postgres-15-baseline unsupported version=2026.1.3 <<SQL
+SELECT CURRENT_TIMESTAMP AT LOCAL;
+SQL

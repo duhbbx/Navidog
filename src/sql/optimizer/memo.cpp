@@ -183,8 +183,13 @@ class Memo {
   };
   bool nullConstant(const ModelExpression &e) const {
     return e.kind == ExprKind::Null ||
-           (logical.program.sourceDialect == Dialect::Oracle &&
-            e.kind == ExprKind::String && e.value.empty());
+           (e.kind == ExprKind::String && e.value.empty() &&
+            (logical.program.sourceDialect == Dialect::Oracle ||
+             logical.program.types.get(e.sqlType).family == TypeFamily::Null));
+  }
+  std::optional<bool> standardNullEquality(QueryId id) const {
+    if (logical.program.sourceDialect == Dialect::SQLServer) return query(id).context.sqlServerAnsiNulls;
+    return true;
   }
   // Exact, deliberately small constant domain. Never calls a function, folds
   // a subquery/cast, compares collation-sensitive strings or approximates a
@@ -209,8 +214,14 @@ class Memo {
       if (value.kind == ExprKind::Boolean)
         return std::pair<int, std::string>{
             0, uppercase(value.value) == "TRUE" ? "1" : "0"};
-      if (value.kind == ExprKind::String)
+      if (value.kind == ExprKind::String) {
+        // A product can change empty-string semantics with the selected database mode.
+        // Only a proven non-null literal can be folded through IS NULL here.
+        if (value.value.empty() &&
+            logical.program.types.get(value.sqlType).nullability != Nullability::NotNull)
+          return {};
         return std::pair<int, std::string>{2, {}};
+      }
       if (value.kind != ExprKind::Number || value.value.empty() ||
           value.value.size() > 18 ||
           value.value.find_first_not_of("0123456789") != std::string::npos)
@@ -231,7 +242,8 @@ class Memo {
       return value ? std::optional<int>{*value < 0 ? -1 : 1 - *value}
                    : std::nullopt;
     }
-    if (e.kind == ExprKind::IsNull && e.operands.size() == 1) {
+    if (e.kind == ExprKind::IsNull && e.operands.size() == 1 &&
+        (e.value == "IS NULL" || e.value == "IS NOT NULL")) {
       auto value = scalar(modelExpression(logical, {ref.query, e.operands[0]}));
       if (!value)
         return {};
@@ -251,6 +263,8 @@ class Memo {
         return *a == 0 || *b == 0 ? 0 : *a < 0 || *b < 0 ? -1 : 1;
       return *a == 1 || *b == 1 ? 1 : *a < 0 || *b < 0 ? -1 : 0;
     }
+    if (dialect == Dialect::PostgreSQL && !postgresOperatorsUnshadowed(logical, ref.query))
+      return {};
     const bool nullSafe = e.value == "NULL_SAFE_EQUAL" ||
                           e.value == "IS DISTINCT FROM" ||
                           e.value == "IS NOT DISTINCT FROM";
@@ -267,9 +281,14 @@ class Memo {
       return (e.value == "IS DISTINCT FROM" ? !equal : equal) ? 1 : 0;
     }
     if (a->first < 0 || b->first < 0) {
+      const bool equal = a->first == b->first;
+      if (e.value == "=" || e.value == "<>") {
+        const auto ansiNulls = standardNullEquality(ref.query);
+        if (!ansiNulls) return {};
+        if (!*ansiNulls) return (e.value == "=" ? equal : !equal) ? 1 : 0;
+      }
       if (!nullSafe)
         return -1;
-      const bool equal = a->first == b->first;
       return (e.value == "IS DISTINCT FROM" ? !equal : equal) ? 1 : 0;
     }
     if (a->first != b->first || a->first == 2)
@@ -339,6 +358,7 @@ class Memo {
         else if (!nullConstant(value))
           known = false;
       }
+      if (null && standardNullEquality(ref.query) != true) return {};
       if (known)
         if (auto col = resolveColumn(logical, {ref.query, e.operands[0]})) {
           const auto nonNull = 1 - nullFraction(*col);
@@ -361,9 +381,13 @@ class Memo {
                  &right = modelExpression(logical, {ref.query, e.operands[1]});
       const auto a = resolveColumn(logical, {ref.query, e.operands[0]}),
                  b = resolveColumn(logical, {ref.query, e.operands[1]});
-      const bool distinct = e.value == "IS DISTINCT FROM";
+      const bool hasNullLiteral = nullConstant(left) || nullConstant(right);
+      const bool plainEquality = e.value == "=" || e.value == "<>" || e.value == "!=";
+      const auto ansiNulls = hasNullLiteral && plainEquality ? standardNullEquality(ref.query) : std::optional<bool>{true};
+      if (!ansiNulls) return {};
+      const bool distinct = e.value == "IS DISTINCT FROM" || (!*ansiNulls && e.value != "=");
       const bool nullSafe = e.value == "NULL_SAFE_EQUAL" || distinct ||
-                            e.value == "IS NOT DISTINCT FROM";
+                            e.value == "IS NOT DISTINCT FROM" || !*ansiNulls;
       auto polarity = [&](Truth value) {
         if (distinct)
           std::swap(value.yes, value.no);
@@ -374,7 +398,7 @@ class Memo {
         const auto estimate = (1 - nullFraction(*a)) * .5;
         return polarity({estimate, 1 - estimate, true});
       }
-      if (nullConstant(left) || nullConstant(right)) {
+      if (hasNullLiteral) {
         if (!nullSafe)
           return {0, 0, false};
         if (nullConstant(left) && nullConstant(right))
@@ -618,14 +642,27 @@ class Memo {
         c.fail(n.origin, "membership join requires two inputs and an equality key");
       const auto keys = membershipColumns(logical, n);
       if (!keys) c.fail(n.origin, "membership join has an invalid equality key");
+      const auto inputNullFraction = [&](std::size_t side, const ColumnRef &key) {
+        const auto *facts = properties(n.inputs[side]);
+        if (facts && std::any_of(facts->nonNullColumns.begin(), facts->nonNullColumns.end(),
+                                 [&](const auto &column) { return sameColumn(column, key); })) return 0.0;
+        return nullFraction(key);
+      };
       const auto leftDistinct = ndv(keys->first).first;
-      const auto rightNonNull = in[1].rows * (1.0 - nullFraction(keys->second));
+      const auto leftNonNull = in[0].rows * (1.0 - inputNullFraction(0, keys->first));
+      const auto rightNullFraction = inputNullFraction(1, keys->second);
+      const auto rightNonNull = in[1].rows * (1.0 - rightNullFraction);
       const auto rightDistinct = std::min(ndv(keys->second).first, rightNonNull);
       // Marginal NDVs do not determine the overlap of the two key domains.
       // This rough coverage estimate is always marked as assumed.
-      const auto matching = in[0].rows * (1.0 - nullFraction(keys->first)) *
-                            std::min(1.0, rightDistinct / leftDistinct);
-      out.rows = n.kind == RelKind::SemiJoin ? matching : in[0].rows - matching;
+      const auto matching = leftNonNull * std::min(1.0, rightDistinct / leftDistinct);
+      if (n.kind == RelKind::SemiJoin) out.rows = matching;
+      else if (in[1].rows > 0 && nullAwareAntiJoin(logical, n)) {
+        // Assume independent right-key nulls for the estimate. At execution,
+        // a single NULL rejects every unmatched left key and an empty right
+        // input keeps all left rows, including those with NULL keys.
+        out.rows = (leftNonNull - matching) * std::pow(1.0 - rightNullFraction, in[1].rows);
+      } else out.rows = in[0].rows - matching;
       out.assumed = true;
       break;
     }
@@ -1849,7 +1886,7 @@ class Memo {
     equivalent(group,std::move(combined),"FullToLeftAndRightJoin",id,
                "左连接保留全部匹配和左侧未匹配的行，再合并右连接中左键补 NULL 的行，保留重复和列顺序");
   }
-  std::optional<TypeId> integerOutputType(const RelNode &relation, std::size_t ordinal) const {
+  std::optional<TypeId> outputType(const RelNode &relation, std::size_t ordinal) const {
     const auto &source = query(relation.query);
     if (source.kind != StatementKind::Select || relation.outputs.size() != source.projections.size() ||
         ordinal >= relation.outputs.size() || relation.outputs[ordinal].name == "*")
@@ -1863,8 +1900,12 @@ class Memo {
       if (found != relation.integerWidenings.end() && found->ordinal == ordinal)
         typeId = found->target;
     }
-    if (!signedIntegerBits(logical.program.types.get(typeId))) return {};
+    if (!typeId) return {};
     return typeId;
+  }
+  std::optional<TypeId> integerOutputType(const RelNode &relation, std::size_t ordinal) const {
+    const auto type = outputType(relation, ordinal);
+    return type && signedIntegerBits(logical.program.types.get(*type)) ? type : std::nullopt;
   }
   bool sameIntegerOutputs(const RelNode &left, const RelNode &right) {
     const auto width = left.outputs.size();
@@ -1878,8 +1919,9 @@ class Memo {
     return true;
   }
   void coerceSetInputs(GroupId group, RelId id, const RelNode &set) {
-    if (logical.program.sourceDialect != Dialect::PostgreSQL ||
-        set.kind != RelKind::SetOperation || set.inputs.size() != 2 || set.outputs.empty())
+    if (!nativePostgres(logical.program.sourceProfile()) || set.kind != RelKind::SetOperation ||
+        set.setAlgorithm != SetAlgorithm::Native || set.inputs.size() != 2 ||
+        set.outputs.empty() || set.outputs.size() > 64)
       return;
     const auto &source = query(set.query);
     if (!source.setOperation || source.setOperation->recursive ||
@@ -1889,6 +1931,7 @@ class Memo {
     const auto *proof = properties(id);
     if (!proof || proof->mayHaveEffects) return;
     std::vector<RelNode> casts;
+    std::vector<bool> exactInput(set.outputs.size());
     for (const auto arm : set.inputs) {
       const auto &branch = node(arm);
       if (branch.outputs.size() != set.outputs.size()) return;
@@ -1900,15 +1943,22 @@ class Memo {
       coerce.outputs = branch.outputs;
       for (std::size_t i = 0; i < set.outputs.size(); ++i) {
         c.stop();
-        const auto input = integerOutputType(branch, i), output = integerOutputType(set, i);
+        const auto input = outputType(branch, i), output = outputType(set, i);
         if (!input || !output) return;
-        const auto from = *logical.program.types.get(*input).bits;
-        const auto to = *logical.program.types.get(*output).bits;
-        if (from > to) return;
-        if (from < to) coerce.integerWidenings.push_back({i, *input, *output});
+        const auto &actual = logical.program.types.get(*input);
+        const auto &expected = logical.program.types.get(*output);
+        if (identicalPostgresUnionTypes(expected, actual)) {
+          exactInput[i] = true;
+          continue;
+        }
+        const auto from = signedIntegerBits(actual);
+        const auto to = signedIntegerBits(expected);
+        if (!from || !to || *from >= *to) return;
+        coerce.integerWidenings.push_back({i, *input, *output});
       }
       casts.push_back(std::move(coerce));
     }
+    if (std::find(exactInput.begin(), exactInput.end(), false) != exactInput.end()) return;
     auto replacement = set;
     bool changed = false;
     for (std::size_t i = 0; i < casts.size(); ++i) {
@@ -3791,12 +3841,14 @@ class Memo {
       const auto left = physical->nodes[children[0]],
                  right = physical->nodes[children[1]];
       const bool membership = n.kind != RelKind::Join;
+      const bool nullAware = nullAwareAntiJoin(logical, n);
       if (membership) {
         base.rows = std::min(base.rows, left.rows);
         if (!right.rows)
           base.rows = n.kind == RelKind::AntiJoin ? left.rows : 0;
         base.kind = n.kind == RelKind::SemiJoin ? PhysicalKind::NestedLoopSemiJoin : PhysicalKind::NestedLoopAntiJoin;
-        base.description = "test right-side existence; preserve left duplicates and ignore NULL equality";
+        base.description = nullAware ? "null-aware anti join; empty right input preserves every left row"
+                                     : "test right-side existence; preserve left duplicates and ignore NULL equality";
       } else if(n.join==JoinKind::Inner || n.join==JoinKind::Cross) {if(left.rows==0 || right.rows==0)base.rows=0;}
       else if(n.join==JoinKind::Left) {if(left.rows==0)base.rows=0;else if(right.rows==0)base.rows=left.rows;}
       else if(n.join==JoinKind::Right) {if(right.rows==0)base.rows=0;else if(left.rows==0)base.rows=right.rows;}
@@ -3840,6 +3892,7 @@ class Memo {
           } else
             hash.description =
                 buildLeft ? "hash build left" : "hash build right";
+          if (nullAware) hash.description += "; track right-side NULLs and empty input";
           best = choose(best, addPlan(hash));
         }
       }

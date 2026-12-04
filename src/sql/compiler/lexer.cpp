@@ -1,4 +1,7 @@
 #include "parser.hpp"
+#include "mysql_variables.hpp"
+#include "sql_literal.hpp"
+#include "sqlserver_local_scalar.hpp"
 #include <cctype>
 
 namespace navidog::sql::compiler {
@@ -63,7 +66,7 @@ public:
   void run() {
     while (i < s.size() && c.diagnostics.empty()) {
       checkStop(c);
-      if (space(s[i])) {
+      if (space(s[i]) || (pg && s[i] == '\v')) {
         ++i;
         continue;
       }
@@ -181,10 +184,10 @@ public:
         continue;
       }
       if (s[i] == '"') {
-        bool identifier = !mysql || c.options.mysqlAnsiQuotes;
+        const bool identifier = mssql ? c.options.sqlServerQuotedIdentifier : !mysql || c.options.mysqlAnsiQuotes;
         quoted(start, '"',
                identifier ? TokenKind::Identifier : TokenKind::String,
-               !identifier && !c.options.mysqlNoBackslashEscapes);
+               mysql && !identifier && !c.options.mysqlNoBackslashEscapes);
         continue;
       }
       if (s[i] == '`' && (mysql || sqlite)) {
@@ -205,6 +208,17 @@ public:
         if (system)
           ++i;
         const auto nameStart = i;
+        if (!system && i < s.size() && (s[i] == '`' || s[i] == '\'' || s[i] == '"')) {
+          const auto delimiter = s[i];
+          const bool string = delimiter == '\'' || (delimiter == '"' && !c.options.mysqlAnsiQuotes);
+          quoted(start, delimiter, TokenKind::Variable, string && !c.options.mysqlNoBackslashEscapes);
+          continue;
+        }
+        if (!system) {
+          while (i < s.size() && mySqlVariableWordCharacter(s[i])) ++i;
+          emit(i == nameStart ? TokenKind::Symbol : TokenKind::Variable, start);
+          continue;
+        }
         while (i < s.size() && word(s[i]))
           ++i;
         if (system && i < s.size() && s[i] == '.') {
@@ -220,17 +234,16 @@ public:
           emit(TokenKind::Variable, start);
         continue;
       }
-      if (mssql && s.compare(i, 2, "@@") == 0) {
-        i += 2;
-        const auto name = i;
-        while (i < s.size() && word(s[i])) ++i;
-        if (i == name) error(start, "expected SQL Server system variable name");
-        else emit(TokenKind::Variable, start);
+      if (mssql && s[i] == '@') {
+        ++i;
+        while (i < s.size() && (word(s[i]) || s[i] == '#' || s[i] == '@')) ++i;
+        const auto name = std::string_view(s).substr(start, i - start);
+        emit(sqlServerSystemRegister(name) ? TokenKind::Variable : TokenKind::Parameter, start);
         continue;
       }
       if ((s[i] == ':' && (oracle || sqlite || c.dialect == Dialect::Db2) && i + 1 < s.size() &&
            s[i + 1] != ':' && s[i + 1] != '=') ||
-          (s[i] == '@' && (mssql || sqlite)) || (s[i] == '$' && sqlite)) {
+          (s[i] == '@' && sqlite) || (s[i] == '$' && sqlite)) {
         ++i;
         while (i < s.size() && word(s[i]))
           ++i;
@@ -301,6 +314,14 @@ public:
       if (digit(s[i]) || (s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]) && !mysqlBinaryName(i + 1))) {
         while (i < s.size() && digit(s[i]))
           ++i;
+        // Oracle treats a storage suffix as a following word. In expression
+        // context the same token can be an alias, while E+3 is an exponent.
+        if (oracle && i > start && i < s.size() && std::string_view("kKmMgGtTpPeE").find(s[i]) != std::string_view::npos &&
+            (i + 1 == s.size() || (!word(s[i + 1]) && ((s[i] != 'e' && s[i] != 'E') ||
+                                                   (s[i + 1] != '+' && s[i + 1] != '-'))))) {
+          emit(TokenKind::Number, start);
+          continue;
+        }
         if (i < s.size() && s[i] == '.' && (!(pg || oracle) || s.compare(i, 2, "..") != 0)) {
           ++i;
           while (i < s.size() && digit(s[i]))
@@ -372,6 +393,12 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
+      if (mssql && i + 1 < s.size() && s[i + 1] == '=' &&
+          std::string_view("+-*/%&^|").find(s[i]) != std::string_view::npos) {
+        i += 2;
+        emit(TokenKind::Symbol, start);
+        continue;
+      }
       for (auto op : {"<=>", "::", "<=", ">=", "<>", "!=", "||", "&&", ":="}) {
         if (s.compare(i, std::char_traits<char>::length(op), op) == 0) {
           i += std::char_traits<char>::length(op);
@@ -382,7 +409,7 @@ public:
       }
       if (combined)
         continue;
-      if (((pg || c.dialect == Dialect::H2) && (s[i] == '[' || s[i] == ']')) ||
+      if ((oracle && s[i] == '@') || ((pg || c.dialect == Dialect::H2) && (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
         ++i;
@@ -403,7 +430,7 @@ private:
   const std::string &s;
   bool mysql, pg, oracle, mssql, sqlite, opaqueComments, recoverSymbols;
   enum class RolePrefix {
-    Start, Set, SetDefault, Accounts, Create, CreateOr, Definition, DefinitionAlgorithm,
+    Start, Set, SetDefault, Accounts, AccountAction, Create, CreateOr, Definition, DefinitionAlgorithm,
     DefinitionAlgorithmValue, Definer, Other
   };
   RolePrefix rolePrefix = RolePrefix::Start;
@@ -523,6 +550,14 @@ private:
           rolePrefix = RolePrefix::Create;
         else if (rolePrefix == RolePrefix::Start && keyword == "ALTER")
           rolePrefix = RolePrefix::Definition;
+        else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Start && (keyword == "DROP" || keyword == "RENAME"))
+          rolePrefix = RolePrefix::AccountAction;
+        else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Start && keyword == "CHANGE")
+          rolePrefix = RolePrefix::Accounts;
+        else if (c.dialect == Dialect::MySQL &&
+                 (rolePrefix == RolePrefix::Create || rolePrefix == RolePrefix::Definition || rolePrefix == RolePrefix::AccountAction) &&
+                 (keyword == "USER" || keyword == "ROLE"))
+          rolePrefix = RolePrefix::Accounts;
         else if ((rolePrefix == RolePrefix::Create || rolePrefix == RolePrefix::Definition) &&
                  keyword == "ALGORITHM")
           rolePrefix = RolePrefix::DefinitionAlgorithm;
@@ -540,6 +575,10 @@ private:
           rolePrefix = RolePrefix::SetDefault;
         else if ((rolePrefix == RolePrefix::Set || rolePrefix == RolePrefix::SetDefault) && keyword == "ROLE")
           rolePrefix = RolePrefix::Accounts;
+        else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Set && keyword == "PASSWORD")
+          rolePrefix = RolePrefix::Accounts;
+        else if (c.dialect == Dialect::MySQL && rolePrefix == RolePrefix::Start && (keyword == "GRANT" || keyword == "REVOKE"))
+          rolePrefix = RolePrefix::Accounts;
         else
           rolePrefix = RolePrefix::Other;
       }
@@ -551,6 +590,8 @@ private:
   }
   void quoted(std::size_t start, char close, TokenKind kind, bool escapes) {
     ++i;
+    const bool postgresString = pg && c.options.extension == SqlExtension::None && close == '\'' &&
+        kind == TokenKind::String;
     std::string value;
     while (i < s.size()) {
       char ch = s[i++];
@@ -560,7 +601,32 @@ private:
           ++i;
           continue;
         }
-        if (kind == TokenKind::Identifier && value.empty())
+        if (postgresString) {
+          if (const auto next = postgresStringContinuation(s, i)) {
+            i = *next + 1;
+            continue;
+          }
+          if (escapes) {
+            for (std::string_view decoded = value; !decoded.empty();) {
+              const auto bytes = utf8CharacterBytes(decoded, false);
+              if (!bytes) {
+                error(start, "PostgreSQL string escapes produce invalid UTF-8");
+                return;
+              }
+              decoded.remove_prefix(bytes);
+            }
+          }
+        }
+        if (kind == TokenKind::Variable) {
+          std::string canonical = "@`";
+          for (const char nameCharacter : value) {
+            if (nameCharacter == '`') canonical += '`';
+            canonical += nameCharacter;
+          }
+          canonical += '`';
+          if (!isCanonicalMySqlUserVariable(canonical)) error(start, "invalid quoted MySQL user variable name");
+          else emit(kind, start, std::move(canonical));
+        } else if (kind == TokenKind::Identifier && value.empty() && !(mssql && close == '"'))
           error(start, "empty quoted identifier");
         else
           emit(kind, start, std::move(value));
@@ -569,6 +635,16 @@ private:
       if (ch == '\\' && escapes) {
         if (i == s.size())
           break;
+        if (postgresString) {
+          const auto escape = decodePostgresStringEscape(std::string_view(s).substr(i - 1));
+          if (!escape) {
+            error(start, "invalid Unicode or zero-byte escape in PostgreSQL string");
+            return;
+          }
+          value.append(escape->bytes.data(), escape->decodedWidth);
+          i += escape->encodedWidth - 1;
+          continue;
+        }
         ch = s[i++];
         switch (ch) {
         case 'n':

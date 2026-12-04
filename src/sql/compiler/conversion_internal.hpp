@@ -1,7 +1,11 @@
 #pragma once
 #include "navidog/sql/compiler/conversion.hpp"
+#include "mysql_variables.hpp"
 #include <set>
 namespace navidog::sql::compiler {
+std::optional<Diagnostic> rewritePostgresDistinctSelection(const ModelProgram &, ModelStatement &,
+                                                          Dialect target, const LanguageOptions &);
+
 inline constexpr std::string_view postgresRaiseLevels[]{
     "DEBUG", "LOG", "INFO", "NOTICE", "WARNING", "EXCEPTION"};
 inline constexpr std::string_view postgresRaiseOptions[]{
@@ -67,14 +71,14 @@ inline constexpr MySqlDiagnosticFieldInfo mysqlDiagnosticFields[] = {
     {MySqlDiagnosticField::Number,"NUMBER",MySqlDiagnosticUse::Statement},
     {MySqlDiagnosticField::RowCount,"ROW_COUNT",MySqlDiagnosticUse::Statement},
 };
+inline bool validMySqlSignalState(std::string_view state) {
+  return state.size() == 5 && state.substr(0, 2) != "00" &&
+      state.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") == state.npos;
+}
 inline const MySqlDiagnosticFieldInfo *mysqlDiagnosticInfo(MySqlDiagnosticField id) {
   for (const auto &field:mysqlDiagnosticFields)
     if (field.id==id) return &field;
   return nullptr;
-}
-inline bool isSimpleMySqlUserVariable(const std::string &value) {
-  return value.size()>1 && value.front()=='@' &&
-         value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789$_",1)==std::string::npos;
 }
 enum class OracleLocalCallable { Subprogram, RecordConstructor };
 RoutineDefinition oracleLocalSignature(const RoutineAst &, const OracleLocalSubprogram &);
@@ -141,7 +145,7 @@ inline bool postgresRoutineHasOutputParameters(const RoutineAst &ast) {
   return false;
 }
 inline bool postgresFunctionAllowsBareReturn(const RoutineAst &ast) {
-  return ast.postgresSetReturning || postgresRoutineHasOutputParameters(ast) ||
+  return ast.postgresEventTrigger || ast.postgresSetReturning || postgresRoutineHasOutputParameters(ast) ||
          (ast.result.anchor == TypeAnchor::None && !ast.result.name.empty() &&
           ast.result.name.back() == "void" &&
           (ast.result.name.size() == 1 || (ast.result.name.size() == 2 && ast.result.name.front() == "pg_catalog")));
@@ -176,6 +180,17 @@ inline bool postgresRefcursor(const ProceduralSymbol &symbol) {
          !type.name.empty() && type.name.back() == "refcursor" &&
          (type.name.size() == 1 || (type.name.size() == 2 && type.name.front() == "pg_catalog"));
 }
+enum class RoutineEnd { If, Case, Loop, While };
+inline std::string_view routineEndKeyword(RoutineEnd end) {
+  switch (end) {
+  case RoutineEnd::If: return "IF";
+  case RoutineEnd::Case: return "CASE";
+  case RoutineEnd::Loop: return "LOOP";
+  case RoutineEnd::While: return "WHILE";
+  }
+  return {};
+}
+
 struct RoutineCompletionSite {
   std::size_t offset = std::string::npos;
   bool statement = false;
@@ -191,7 +206,7 @@ struct RoutineCompletionSite {
   std::map<std::string, bool> sqlServerDeclaredCursors; // Spelling and explicit GLOBAL scope.
   bool cursorAssociationPresent = false;
   std::vector<std::string> cursorArguments;
-  bool closesIf = false;
+  std::optional<RoutineEnd> closingKeyword;
   bool cursorName = false;
   bool variableTarget = false;
   bool scalarVariable = false;
@@ -206,6 +221,9 @@ struct RoutineCompletionSite {
   bool anchorCanBeRow = false;
   bool anchorLocalAllowed = false;
   bool anchorCursorAllowed = false;
+  bool mariaDbAnchorType = false;
+  std::optional<bool> mysqlAssignmentDefault; // Present at a SET value start, true for MariaDB local targets.
+  TypeAnchor mariaDbAnchorReference = TypeAnchor::None;
   std::vector<std::string> keywords, conditionNames, preparedNames;
   std::vector<std::pair<std::string,bool>> labels; // Name and whether it names a loop.
 };
