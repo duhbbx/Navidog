@@ -2992,6 +2992,7 @@ public:
     };
     lowerAssignments(s.assignments, m.assignments);
     m.mergeOn = ids.at(s.mergeOn);
+    m.db2MergeElseIgnore = s.db2MergeElseIgnore;
     for (const auto &in : s.mergeClauses) {
       ModelMergeClause out;
       out.match = in.match;
@@ -3000,6 +3001,8 @@ public:
       out.deleteWhere = ids.at(in.deleteWhere);
       out.defaultValues = in.defaultValues;
       out.identityOverride = in.identityOverride;
+      out.db2Signal = in.db2Signal;
+      if (out.db2Signal) out.db2Signal->message = ids.at(out.db2Signal->message);
       out.origin = in.origin;
       for (const auto &col : in.columns)
         out.columns.push_back(identifier(c, col));
@@ -3481,7 +3484,8 @@ public:
           std::vector<std::pair<std::string,bool>> assignedColumns;
           const bool strictAssignments = c.dialect == Dialect::PostgreSQL ||
                                          c.dialect == Dialect::Oracle ||
-                                         c.dialect == Dialect::SQLServer;
+                                         c.dialect == Dialect::SQLServer ||
+                                         (c.dialect == Dialect::Db2 && m.kind == StatementKind::Merge);
           for (const auto &a : assignments) {
             if (a.sqlServerVariable) {
               const auto &variable = m.expressions.at(a.sqlServerVariable);
@@ -3565,13 +3569,16 @@ public:
              pendingQueries, branchShape);
         bind(m, clause.deleteWhere, branchVisible, false, ctes, outer,
              pendingQueries, branchShape);
+        if (clause.db2Signal)
+          bind(m, clause.db2Signal->message, branchVisible, false, ctes, outer,
+               pendingQueries, branchShape);
         bindAssignments(clause.assignments, branchVisible, branchShape, false);
         for (auto id : clause.values)
           bind(m, id, branchVisible, false, ctes, outer, pendingQueries,
                branchShape);
         validateTargetColumns(clause.columns,s.mergeClauses[i].columns,
                               m.target?m.target->definition.get():nullptr,"MERGE INSERT");
-        if (clause.columns.empty())
+        if (clause.action == MergeAction::Insert && !clause.defaultValues && clause.columns.empty())
           validateImplicitInsertWidth(m, clause.values.size(), clause.origin);
       }
       if (c.dialect == Dialect::Oracle && m.targetTable) {
@@ -4699,6 +4706,7 @@ private:
     for (const auto &clause : s.mergeClauses) {
       work.push_back(clause.condition);
       work.push_back(clause.deleteWhere);
+      if (clause.db2Signal) work.push_back(clause.db2Signal->message);
       work.insert(work.end(), clause.values.begin(), clause.values.end());
       assignmentWork(clause.assignments);
     }
@@ -6409,7 +6417,10 @@ private:
     const bool skipIdentity = dameng && generated && generated->kind == IdentityKind::Identity;
     const auto width = static_cast<std::size_t>(std::count_if(definition.columns.begin(), definition.columns.end(),
         [&](const auto &field) { return !field.hidden && (!skipIdentity || !columnEquals(generated->name, field.name)); }));
-    if (dameng && generated && generated->kind != IdentityKind::None && supplied < width)
+    if (c.dialect == Dialect::Db2 && m.kind == StatementKind::Merge && supplied != width)
+      c.report(DiagnosticCode::InvalidQueryShape, origin,
+               "Db2 MERGE INSERT without a column list must supply one value per visible target column");
+    else if (dameng && generated && generated->kind != IdentityKind::None && supplied < width)
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "Dameng INSERT without a column list must supply every writable column");
     else if (supplied > width)

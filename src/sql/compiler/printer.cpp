@@ -7,6 +7,7 @@
 #include "mysql_file_transfer.hpp"
 #include "mysql_variables.hpp"
 #include "db2_registers.hpp"
+#include "db2_merge.hpp"
 #include "firebird_context.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -4699,6 +4700,10 @@ class Printer {
     });
   }
   void merge(const ModelStatement &q) {
+    if ((db2() || program.sourceDialect == Dialect::Db2) && dialect != program.sourceDialect)
+      fail("Db2 MERGE requires native row matching and update semantics");
+    if (q.db2MergeElseIgnore && !db2())
+      fail("ELSE IGNORE is specific to Db2 LUW MERGE");
     if ((h2() || program.sourceDialect == Dialect::H2) && dialect != program.sourceDialect)
       fail("H2 MERGE requires native row matching and update semantics");
     if (q.h2MergeKeys) {
@@ -4740,6 +4745,8 @@ class Printer {
         expr(q, clause.condition);
       }
       put(" THEN ");
+      if (clause.db2Signal && clause.action != MergeAction::Signal)
+        fail("invalid Db2 MERGE SIGNAL action", DiagnosticCode::InvalidQueryShape);
       switch (clause.action) {
       case MergeAction::Update:
         put("UPDATE SET ");
@@ -4755,6 +4762,16 @@ class Printer {
           fail("DO NOTHING is PostgreSQL-specific");
         put("DO NOTHING");
         break;
+      case MergeAction::Signal:
+        if (!db2() || !clause.db2Signal || !validDb2MergeSqlState(clause.db2Signal->sqlState))
+          fail("invalid Db2 MERGE SIGNAL action", DiagnosticCode::InvalidQueryShape);
+        put("SIGNAL SQLSTATE ");
+        literal(clause.db2Signal->sqlState);
+        if (clause.db2Signal->message) {
+          put(" SET MESSAGE_TEXT = ");
+          expr(q, clause.db2Signal->message, ExpressionRoot::Delimited);
+        }
+        break;
       case MergeAction::Insert:
         put("INSERT");
         if (!clause.columns.empty()) {
@@ -4765,8 +4782,8 @@ class Printer {
         }
         identityOverride(clause.identityOverride, clause.defaultValues);
         if (clause.defaultValues) {
-          if (oracle())
-            fail("Oracle MERGE has no DEFAULT VALUES branch");
+          if (oracle() || db2())
+            fail("this MERGE dialect requires an explicit VALUES list");
           put(" DEFAULT VALUES");
         } else {
           put(" VALUES (");
@@ -4786,6 +4803,8 @@ class Printer {
         expr(q, clause.deleteWhere);
       }
     }
+    if (q.db2MergeElseIgnore) put(" ELSE IGNORE");
+    writeIsolation(q);
     if (mssql() || pg()) returning(q);
   }
   void ddl(const ModelStatement &);
@@ -4902,8 +4921,9 @@ public:
       fail("Db2 isolation, cursor and optimization clauses have no proven target mapping");
     if (q.db2WriteIsolation &&
         (!db2() || program.sourceDialect != dialect || !q.db2WriteIsolation->level ||
-         (q.kind != StatementKind::Insert && q.kind != StatementKind::Update && q.kind != StatementKind::Delete)))
-      fail("Db2 write isolation requires a native INSERT, UPDATE or DELETE");
+         (q.kind != StatementKind::Insert && q.kind != StatementKind::Update &&
+          q.kind != StatementKind::Delete && q.kind != StatementKind::Merge)))
+      fail("Db2 write isolation requires a native INSERT, UPDATE, DELETE or MERGE");
     if (db2() && q.kind == StatementKind::Select && !q.from && !q.setOperation && !q.valuesQuery)
       fail("Db2 SELECT requires a FROM relation; a FROM-less query needs an explicit rewrite");
     if (db2() && (q.insertSource == InsertSource::DefaultValues ||

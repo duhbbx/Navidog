@@ -788,6 +788,33 @@ void trinoScalarArrayUnnestConversion() {
           "UNNEST conversion ignored the target major version guard");
 }
 
+void db2MergeEmission() {
+  constexpr auto db2 = Dialect::Db2;
+  const std::string input = "merge into sales.stock t using (values (1, 9, 'new')) s(k,qty,label) on t.id=s.k "
+      "when matched and s.qty < 0 then signal sqlstate value '23I01' set message_text = s.label concat ' is invalid' "
+      "when matched then update set (amount, label) = (s.qty, null) "
+      "when not matched then insert (id, amount, label) values (s.k, default, s.label) else ignore with rs;";
+  const auto original = compile(db2, input);
+  require(original->ok() && dumpAST(*original).find("\"db2ElseIgnore\"") != std::string::npos &&
+          dumpModel(*original).find("\"sqlState\":\"23I01\"") != std::string::npos,
+          "Db2 MERGE lost native action metadata in the AST or IR");
+  const auto &statement = original->model.at(original->model.roots.front() - 1);
+  require(statement.mergeClauses.size() == 3 && statement.mergeClauses.front().db2Signal &&
+          statement.mergeClauses.front().db2Signal->message && statement.db2WriteIsolation,
+          "Db2 MERGE lost action order, SIGNAL expression or isolation");
+  const auto replay = good(db2, db2, input);
+  require(replay.sql.find("SIGNAL SQLSTATE '23I01' SET MESSAGE_TEXT") != std::string::npos &&
+          replay.sql.find("ELSE IGNORE WITH RS") != std::string::npos && compile(db2, replay.sql)->ok(),
+          "Db2 MERGE IR generation did not preserve SIGNAL, isolation or the ELSE branch");
+  const auto formatted = formatSql(db2, input);
+  require(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("\nELSE IGNORE") != std::string::npos &&
+          formatted.sql.find("\nWITH RS") != std::string::npos && checkSqlScript(db2, formatted.sql).ok() &&
+          formatSql(db2, formatted.sql).sql == formatted.sql, "Db2 MERGE formatter changed semantics or lost clause layout");
+  bad(db2, Dialect::PostgreSQL, input);
+  bad(Dialect::PostgreSQL, db2,
+      "MERGE INTO stock t USING staged s ON t.id=s.id WHEN MATCHED THEN DELETE;");
+}
+
 int main() {
   try {
     firebirdRoutineEmission();
@@ -797,6 +824,7 @@ int main() {
     mysqlDoEmission();
     sqlServerExecuteResultDefinitions();
     trinoScalarArrayUnnestConversion();
+    db2MergeEmission();
     {
       constexpr auto fb = Dialect::Firebird;
       constexpr auto pg = Dialect::PostgreSQL;

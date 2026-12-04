@@ -834,6 +834,19 @@ int main() {
       expect(complete(d, "EXPLAIN PLAN SET QUERYTAG = 'monthly' FOR SE|"), "SELECT", CompletionKind::Keyword);
       expect(complete(d, "EXPLAIN PLAN FOR SELECT o.or| FROM orders o", &catalog, "SALES"),
              "ORDER_ID", CompletionKind::Column);
+      expect(complete(d, "MER|"), "MERGE INTO", CompletionKind::Keyword);
+      expect(complete(d, "MERGE INTO sales.or|", &catalog, "SALES"), "ORDERS", CompletionKind::Table);
+      const std::string merge = "MERGE INTO orders o USING (VALUES 1) AS s(id) ON o.order_id=s.id ";
+      expect(complete(d, merge + "WHEN NOT M|"), "MATCHED", CompletionKind::Keyword);
+      expect(complete(d, merge + "WHEN MATCHED THEN SIG|"), "SIGNAL SQLSTATE", CompletionKind::Keyword);
+      expect(complete(d, merge + "WHEN NOT MATCHED THEN SIGNAL SQLST|"), "SQLSTATE", CompletionKind::Keyword);
+      expect(complete(d, merge + "WHEN MATCHED THEN SIGNAL SQLSTATE '70001' SET MESS|"),
+             "MESSAGE_TEXT", CompletionKind::Keyword);
+      expect(complete(d, merge + "WHEN MATCHED THEN UPDATE SET or|", &catalog, "SALES"),
+             "ORDER_ID", CompletionKind::Column);
+      expect(complete(d, merge + "WHEN MATCHED THEN DELETE EL|"), "ELSE IGNORE", CompletionKind::Keyword);
+      expect(complete(d, merge + "WHEN MATCHED THEN DELETE ELSE IGN|"), "IGNORE", CompletionKind::Keyword);
+      expect(complete(d, merge + "WHEN MATCHED THEN DELETE ELSE IGNORE WITH R|"), "RR", CompletionKind::Keyword);
       expect(complete(d, "SET CURRENT_PATH = SY|", &catalog), "SYSTEM PATH", CompletionKind::Keyword);
       expect(complete(d, "SET PATH = SALES, CURRENT PACKAGE P|", &catalog), "PATH", CompletionKind::Keyword);
       catalog.objects.push_back({CatalogObjectKind::Schema, "app", "SALES", "SALES"});

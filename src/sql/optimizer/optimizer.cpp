@@ -768,6 +768,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       using namespace compiler;
       if (q.h2MergeKeys)
         context.fail(q.origin, "H2 KEY-based MERGE requires the database optimizer");
+      if (model.sourceDialect == Dialect::Db2)
+        context.fail(q.origin, "Db2 MERGE requires the database optimizer");
       if (!q.mergeOn || q.mergeOn>=q.expressions.size() || !q.targetTable ||
           *q.targetTable>=q.tables.size() || !q.sourceFrom || q.sourceFrom>=q.relations.size() ||
           q.mergeClauses.empty() || q.mergeClauses.size()>256 || q.limit || q.offset)

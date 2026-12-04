@@ -351,7 +351,12 @@ Statement Db2Parser::dialectExplain() {
 }
 
 void Db2Parser::writeStatementTail(Statement &statement) {
-  if (completionNameAhead()) nameCompletionProbe_->keywords = {"WITH"};
+  if (completionNameAhead()) {
+    if (statement.kind == StatementKind::Merge)
+      nameCompletionProbe_->keywords.emplace_back("WITH");
+    else
+      nameCompletionProbe_->keywords = {"WITH"};
+  }
   if (!eat("WITH")) return;
   const auto begin = previous().range.begin;
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"UR", "CS", "RS", "RR"};

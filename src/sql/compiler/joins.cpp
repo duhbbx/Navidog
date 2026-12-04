@@ -373,7 +373,9 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
     r.explicitLateral = lateralKeyword;
     r.fixedOrder = fixedOrder;
     r.comma = comma;
-    if (eat("ON")) {
+    const bool mergeOwnsOn = context_.dialect == Dialect::Db2 &&
+        s.kind == StatementKind::Merge && kind == JoinKind::Cross;
+    if (!mergeOwnsOn && eat("ON")) {
       if (apply || natural || (kind == JoinKind::Cross && !dmlGrammar().mysql && !sqlite))
         fail("ON is invalid on this join");
       r.condition = expression();

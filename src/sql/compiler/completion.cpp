@@ -9858,7 +9858,7 @@ class Completer {
              "WITH","BEGIN","COMMIT","ROLLBACK","TRUNCATE","SET"};
       if (dialect == Dialect::Db2)
         words.insert(words.end(), {"VALUES", "SET SCHEMA", "SET PATH", "SET CURRENT ISOLATION",
-                                  "LOCK TABLE", "SET CURRENT LOCK TIMEOUT", "EXPLAIN"});
+                                  "LOCK TABLE", "SET CURRENT LOCK TIMEOUT", "EXPLAIN", "MERGE INTO"});
       if (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
           dialect == Dialect::MySQL || dialect == Dialect::MariaDB)
         words.insert(words.end(), {"GRANT", "REVOKE"});

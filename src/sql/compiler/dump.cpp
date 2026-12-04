@@ -2769,9 +2769,14 @@ void rows(std::ostream &out, const std::vector<std::vector<ExprId>> &values) {
 }
 template <class Branch, class Columns>
 void mergeJson(std::ostream &out, ExprId on, RelationId source,
-               const std::vector<Branch> &clauses, Columns columns) {
-  out << ",\"merge\":{\"on\":" << on << ",\"source\":" << source
-      << ",\"clauses\":[";
+               const std::vector<Branch> &clauses,
+               const std::optional<SourceRange> &db2ElseIgnore, Columns columns) {
+  out << ",\"merge\":{\"on\":" << on << ",\"source\":" << source;
+  if (db2ElseIgnore) {
+    out << ",\"db2ElseIgnore\":";
+    range(out, *db2ElseIgnore);
+  }
+  out << ",\"clauses\":[";
   for (std::size_t i = 0; i < clauses.size(); ++i) {
     if (i)
       out << ',';
@@ -2785,12 +2790,19 @@ void mergeJson(std::ostream &out, ExprId on, RelationId source,
         << json(clause.action == MergeAction::Update   ? "update"
                 : clause.action == MergeAction::Delete ? "delete"
                 : clause.action == MergeAction::Insert ? "insert"
+                : clause.action == MergeAction::Signal ? "signal"
                                                        : "nothing")
         << ",\"condition\":" << clause.condition
         << ",\"deleteAfterUpdateWhere\":" << clause.deleteWhere
         << ",\"defaultValues\":" << (clause.defaultValues ? "true" : "false")
         << ",\"origin\":";
     range(out, clause.origin);
+    if (clause.db2Signal) {
+      out << ",\"db2Signal\":{\"sqlState\":" << json(clause.db2Signal->sqlState)
+          << ",\"stateOrigin\":";
+      range(out, clause.db2Signal->stateOrigin);
+      out << ",\"message\":" << clause.db2Signal->message << '}';
+    }
     if (clause.identityOverride != IdentityOverride::None)
       out << ",\"identityOverride\":" << json(clause.identityOverride == IdentityOverride::System ? "system" : "user");
     out << ",\"columns\":";
@@ -2884,7 +2896,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
     out << ",\"h2MergeKeys\":";
     names(out, c, *s.h2MergeKeys);
   } else if (s.kind == StatementKind::Merge)
-    mergeJson(out, s.mergeOn, s.from, s.mergeClauses,
+    mergeJson(out, s.mergeOn, s.from, s.mergeClauses, s.db2MergeElseIgnore,
               [&](const auto &columns) { names(out, c, columns); });
   out << ",\"routine\":";
   names(out, c, s.routine);
@@ -3011,7 +3023,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
     out << ",\"h2MergeKeys\":";
     strings(out, *m.h2MergeKeys);
   } else if (m.kind == StatementKind::Merge)
-    mergeJson(out, m.mergeOn, m.sourceFrom, m.mergeClauses,
+    mergeJson(out, m.mergeOn, m.sourceFrom, m.mergeClauses, m.db2MergeElseIgnore,
               [&](const auto &columns) { strings(out, columns); });
 
   out << ",\"routine\":";

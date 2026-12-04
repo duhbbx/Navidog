@@ -599,7 +599,8 @@ class Layout {
     const bool hierarchyKeyword = dialect == Dialect::Oracle && hierarchyKeywords.count(token.up);
     const bool h2Keyword = dialect == Dialect::H2 && token.up == "MINUS";
     static const std::unordered_set<std::string> db2Keywords = {
-        "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS", "SQLID", "RESET", "DIRTY", "STABILITY"};
+        "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS", "SQLID", "RESET", "DIRTY", "STABILITY",
+        "SQLSTATE", "MESSAGE_TEXT", "CONCAT"};
     const bool db2Keyword = dialect == Dialect::Db2 && (db2Keywords.count(token.up) ||
         db2SpecialRegister(token.up) || db2SpecialRegister("CURRENT " + token.up));
     const bool firebirdKeyword = dialect == Dialect::Firebird &&
@@ -692,6 +693,8 @@ class Layout {
     if (b.wildcardModifier || a.clickHouseInterpolation) return true;
     if (b.symbol("(")) {
       if (b.inlineTypeModifier) return false;
+      if (state.kind == Kind::Merge &&
+          (a.is("USING") || a.is("ON") || a.is("INSERT") || a.is("SET"))) return true;
       if (a.wildcardModifier || a.is("EXPLAIN")) return true;
       if ((a.is("ANALYZE") || a.is("ANALYSE")) && is(previousCodeToken(i - 1), "EXPLAIN"))
         return true;
@@ -1281,7 +1284,8 @@ public:
       if (t.is("THEN") && (blocks.empty() || blocks.back().kind != "CASE" ||
                            blocks.back().proceduralCase)) {
         emit(i);
-        if (dialect == Dialect::Firebird && routine && state.kind != Kind::Merge) {
+        if (state.kind == Kind::Merge) continue;
+        if (dialect == Dialect::Firebird && routine) {
           if (!next(i, "BEGIN")) {
             state = {};
             state.base = indent;
@@ -1294,7 +1298,7 @@ public:
           newLine(blockIndent());
         } else if (!blocks.empty() && blocks.back().handler) {
           newLine(blocks.back().base + 2 * style.indentWidth);
-        } else if (state.kind != Kind::Merge) {
+        } else {
           if (!branch)
             blocks.push_back({"IF", indent});
           branch = false;
@@ -1455,7 +1459,8 @@ public:
             (state.clause == Clause::From || state.clause == Clause::Where || state.clause == Clause::Order ||
              state.clause == Clause::Group || state.clause == Clause::Having || state.clause == Clause::Set)) ||
            ((state.kind == Kind::Select || (dialect == Dialect::Db2 &&
-             (state.kind == Kind::Update || state.kind == Kind::Delete || state.kind == Kind::Insert))) &&
+             (state.kind == Kind::Update || state.kind == Kind::Delete ||
+              state.kind == Kind::Insert || state.kind == Kind::Merge))) &&
              queryTailStart(i)) ||
            ((state.kind == Kind::Insert || state.kind == Kind::Select) && conflictStart(i)) ||
            t.is("RETURNING") || (dialect == Dialect::SQLServer && t.is("OUTPUT")) ||
@@ -1465,6 +1470,7 @@ public:
            t.is("INTERSECT") || (t.is("EXCEPT") && !t.wildcardModifier) || (t.is("ON") && state.join) ||
            (t.is("USING") && state.kind == Kind::Merge) ||
            (t.is("ON") && state.kind == Kind::Merge) ||
+           (dialect == Dialect::Db2 && state.kind == Kind::Merge && t.is("ELSE") && next(i, "IGNORE")) ||
            (t.is("WHEN") && state.kind == Kind::Merge))) {
         Clause clause = t.is("FROM") || directDeleteSource ? Clause::From
                         : t.is("WHERE")  ? Clause::Where
@@ -1894,6 +1900,9 @@ FormatResult runFormat(Dialect dialect, std::string source,
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
         if (statement.db2SetPath) markTraversal(statement.range);
         if (statement.db2SetLockTimeout || statement.firebirdSession) markTraversal(statement.range);
+        if (dialect == Dialect::Db2 && statement.kind == StatementKind::Merge)
+          for (const auto &branch : statement.mergeClauses)
+            if (branch.db2Signal) markTraversal({branch.origin.begin, branch.db2Signal->stateOrigin.end});
         if (statement.db2Explain && statement.source) {
           markTraversal(statement.db2Explain->origin);
           auto child = tokenAt(ast->ast.query(statement.source).range.begin);

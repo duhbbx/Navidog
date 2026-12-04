@@ -1453,10 +1453,11 @@ public:
       if (q.clickHouseInterpolation)
         for (const auto &item : q.clickHouseInterpolation->items)
           walk(q, item.expression, false, false);
-      walk(q, q.mergeOn, false, false);
+      walk(q, q.mergeOn, false, false, c.dialect == Dialect::Db2 ? "Db2 MERGE ON" : "");
       for (const auto &clause : q.mergeClauses) {
         walk(q, clause.condition, false, false);
         walk(q, clause.deleteWhere, false, false);
+        if (clause.db2Signal) walk(q, clause.db2Signal->message, false, false);
         for (auto id : clause.values)
           walk(q, id, false, false);
         for (const auto &a : clause.assignments)

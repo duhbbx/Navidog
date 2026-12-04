@@ -1795,8 +1795,13 @@ struct Assignment {
   SqlServerScalarOperator sqlServerOperation = SqlServerScalarOperator::Assign;
 };
 enum class MergeMatch { Matched, NotMatchedTarget, NotMatchedSource };
-enum class MergeAction { Update, Delete, Insert, Nothing };
+enum class MergeAction { Update, Delete, Insert, Nothing, Signal };
 enum class IdentityOverride { None, System, User };
+struct Db2MergeSignal {
+  std::string sqlState;
+  SourceRange stateOrigin;
+  ExprId message = 0;
+};
 template <class Name> struct BasicFirebirdUpsert {
   std::vector<Name> matching;
   SourceRange origin, matchingOrigin;
@@ -1810,6 +1815,7 @@ template<class Name>struct BasicMergeClause {
   std::vector<ExprId> values;
   bool defaultValues=false;
   IdentityOverride identityOverride = IdentityOverride::None;
+  std::optional<Db2MergeSignal> db2Signal;
   SourceRange origin;
 };
 using MergeClause=BasicMergeClause<NamePart>;
@@ -3331,6 +3337,7 @@ struct Statement {
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
   std::vector<MergeClause> mergeClauses;
+  std::optional<SourceRange> db2MergeElseIgnore;
   std::optional<std::vector<NamePart>> h2MergeKeys;
   std::optional<TableSource> target;
   bool targetInTables = false;
@@ -4009,6 +4016,7 @@ struct ModelStatement {
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
   std::vector<ModelMergeClause> mergeClauses;
+  std::optional<SourceRange> db2MergeElseIgnore;
   std::optional<std::vector<std::string>> h2MergeKeys;
   std::string sourceFile;
   TransactionEffect transactionEffect = TransactionEffect::PreservesTransaction;

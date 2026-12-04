@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "db2_merge.hpp"
 #include <array>
 #include <set>
 namespace navidog::sql::compiler {
@@ -63,14 +64,23 @@ Statement Parser::h2MergeInto() {
 
 Statement Parser::merge() {
   const auto grammar = ddlGrammar();
+  const bool db2 = context_.dialect == Dialect::Db2;
   const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
-  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2)
+  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2)
     fail("MERGE is unavailable in this dialect baseline");
   Statement s;
   s.kind = StatementKind::Merge;
   if (postgresModern && !context_.options.postgresAtLeast(15))
     fail("MERGE requires PostgreSQL 15 or later", DiagnosticCode::UnsupportedVersion);
+  const auto offer = [&](std::initializer_list<const char *> options) {
+    if ((!grammar.h2 && !db2) || !nameCompletionProbe_ ||
+        current().range.begin != nameCompletionProbe_->offset) return;
+    auto &site = *nameCompletionProbe_;
+    site.keywords.insert(site.keywords.end(), options.begin(), options.end());
+    site.keywordPunctuation = true;
+  };
   expect("MERGE");
+  offer({"INTO"});
   if (grammar.sqlserver) {
     dmlTop(s);
     eat("INTO");
@@ -81,18 +91,13 @@ Statement Parser::merge() {
     fail("MERGE target must be a named relation");
   if (grammar.h2 && s.target->name.size() > 2)
     fail("H2 MERGE requires a table with at most one schema qualifier");
-  const auto offerH2 = [&](std::initializer_list<const char *> options) {
-    if (!grammar.h2 || !nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
-    auto &site = *nameCompletionProbe_;
-    site.keywords.insert(site.keywords.end(), options.begin(), options.end());
-    site.keywordPunctuation = true;
-  };
+  offer({"USING"});
   expect("USING");
-  s.from = tableFactor(s);
-  if (s.relations.at(s.from - 1).left)
+  s.from = db2 ? joinedTable(s) : tableFactor(s);
+  if (!db2 && s.relations.at(s.from - 1).left)
     fail("MERGE joined sources require an explicit source subquery",
          DiagnosticCode::UnsupportedSyntax);
-  offerH2({"ON"});
+  offer({"ON"});
   expect("ON");
   if (grammar.oracle) {
     expect("(");
@@ -105,19 +110,20 @@ Statement Parser::merge() {
   std::array<std::size_t, 3> counts{};
   std::array<MergeAction, 3> firstAction{};
   std::array<bool, 3> firstConditional{};
-  offerH2({"WHEN MATCHED", "WHEN NOT MATCHED"});
+  offer({"WHEN MATCHED", "WHEN NOT MATCHED"});
   while (eat("WHEN")) {
     if (s.mergeClauses.size() >= 256)
       fail("MERGE clause count exceeds budget", DiagnosticCode::ResourceLimit);
     MergeClause clause;
     clause.origin.begin = previous().range.begin;
-    offerH2({"MATCHED", "NOT MATCHED"});
+    offer({"MATCHED", "NOT MATCHED"});
     if (eat("NOT")) {
-      offerH2({"MATCHED"});
+      offer({"MATCHED"});
       expect("MATCHED");
       clause.match = MergeMatch::NotMatchedTarget;
       if (at("BY")) {
         if (grammar.h2) fail("H2 MERGE uses WHEN NOT MATCHED without BY SOURCE or BY TARGET");
+        if (db2) fail("Db2 LUW MERGE uses WHEN NOT MATCHED without BY SOURCE or BY TARGET");
         if (postgresModern && !context_.options.postgresAtLeast(17))
           fail("MERGE BY SOURCE / BY TARGET requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
         take();
@@ -132,7 +138,7 @@ Statement Parser::merge() {
     } else
       expect("MATCHED");
     const auto category = std::size_t(clause.match);
-    offerH2({"AND", "THEN"});
+    offer({"AND", "THEN"});
     if (eat("AND")) {
       if (grammar.oracle)
         fail(
@@ -140,18 +146,20 @@ Statement Parser::merge() {
       clause.condition = expression();
       requireScalar(clause.condition);
     }
-    offerH2({"THEN"});
+    offer({"THEN"});
     expect("THEN");
     if (clause.match == MergeMatch::NotMatchedTarget)
-      offerH2({"INSERT"});
+      offer({"INSERT"});
     else
-      offerH2({"UPDATE SET", "DELETE"});
+      offer({"UPDATE SET", "DELETE"});
+    if (db2) offer({"SIGNAL SQLSTATE"});
     if (eat("UPDATE")) {
       if (clause.match == MergeMatch::NotMatchedTarget)
         fail("unmatched target branch cannot UPDATE");
       clause.action = MergeAction::Update;
+      offer({"SET"});
       expect("SET");
-      assignments(clause.assignments, !grammar.postgres, &*s.target);
+      assignments(clause.assignments, !grammar.postgres && !db2, &*s.target);
       if (grammar.oracle) {
         for (const auto &a : clause.assignments)
           if (a.targets.size() != 1)
@@ -207,11 +215,12 @@ Statement Parser::merge() {
       }
       clause.identityOverride = identityOverrideClause();
       if (eat("DEFAULT")) {
-        if (grammar.oracle || grammar.h2)
+        if (grammar.oracle || grammar.h2 || db2)
           fail("MERGE requires an explicit VALUES list in this dialect");
         expect("VALUES");
         clause.defaultValues = true;
       } else {
+        offer({"VALUES"});
         expect("VALUES");
         expect("(");
         do {
@@ -226,12 +235,36 @@ Statement Parser::merge() {
         clause.condition = expression();
         requireScalar(clause.condition);
       }
+    } else if (db2 && eat("SIGNAL")) {
+      clause.action = MergeAction::Signal;
+      offer({"SQLSTATE"});
+      expect("SQLSTATE");
+      offer({"VALUE"});
+      eat("VALUE");
+      if (current().kind != TokenKind::String)
+        fail("Db2 MERGE SIGNAL requires a five-character SQLSTATE literal");
+      const auto state = take();
+      if (!validDb2MergeSqlState(state.value)) {
+        context_.report(DiagnosticCode::InvalidQueryShape, state.range, "invalid SQLSTATE for Db2 MERGE SIGNAL");
+        throw ParseFailure{};
+      }
+      auto &signal = clause.db2Signal.emplace(Db2MergeSignal{state.value, state.range, 0});
+      offer({"SET MESSAGE_TEXT"});
+      if (eat("SET")) {
+        offer({"MESSAGE_TEXT"});
+        expect("MESSAGE_TEXT");
+        expect("=");
+        signal.message = expression();
+        requireScalar(signal.message);
+      }
     } else if (eat("DO")) {
       if (!grammar.postgres)
         fail("MERGE DO NOTHING is only enabled for PostgreSQL");
       expect("NOTHING");
       clause.action = MergeAction::Nothing;
-    } else
+    } else if (db2)
+      fail("expected Db2 MERGE UPDATE, DELETE, INSERT or SIGNAL");
+    else
       fail("expected MERGE UPDATE, DELETE, INSERT or DO NOTHING");
     if (grammar.postgres && exhausted[category])
       fail("unreachable MERGE branch follows an unconditional branch",
@@ -256,10 +289,20 @@ Statement Parser::merge() {
     }
     clause.origin.end = previous().range.end;
     s.mergeClauses.push_back(std::move(clause));
-    offerH2({"WHEN MATCHED", "WHEN NOT MATCHED"});
+    offer({"WHEN MATCHED", "WHEN NOT MATCHED"});
   }
   if (s.mergeClauses.empty())
     fail("MERGE requires at least one WHEN branch");
+  if (db2) {
+    offer({"ELSE IGNORE"});
+    if (eat("ELSE")) {
+      const auto begin = previous().range.begin;
+      offer({"IGNORE"});
+      expect("IGNORE");
+      s.db2MergeElseIgnore = SourceRange{begin, previous().range.end};
+    }
+    writeStatementTail(s);
+  }
   if (postgresModern && !context_.options.postgresAtLeast(17) && at("RETURNING"))
     fail("MERGE RETURNING requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
   if (grammar.sqlserver || postgresModern) returning(s);

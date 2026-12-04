@@ -259,6 +259,19 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     else if (arm.action != ConflictClause::Action::None)
       child(arm.action == ConflictClause::Action::Nothing ? "ON CONFLICT DO NOTHING" : "ON CONFLICT DO UPDATE", arm.origin);
   }
+  for (const auto &branch : sql.mergeClauses) {
+    std::string label = branch.match == MergeMatch::Matched ? "WHEN MATCHED" :
+        branch.match == MergeMatch::NotMatchedTarget ? "WHEN NOT MATCHED" : "WHEN NOT MATCHED BY SOURCE";
+    switch (branch.action) {
+    case MergeAction::Update: label += " → UPDATE"; break;
+    case MergeAction::Delete: label += " → DELETE"; break;
+    case MergeAction::Insert: label += " → INSERT"; break;
+    case MergeAction::Nothing: label += " → DO NOTHING"; break;
+    case MergeAction::Signal: label += " → SIGNAL"; break;
+    }
+    child(std::move(label), branch.origin);
+  }
+  if (sql.db2MergeElseIgnore) child("ELSE IGNORE", *sql.db2MergeElseIgnore);
   if (sql.postgresReturning) child("RETURNING", sql.postgresReturning->origin);
   if (sql.cockroachReturningNothing) child("RETURNING NOTHING", *sql.cockroachReturningNothing);
   const auto addPartitions = [&](Node &parent, const auto &definitions) {
@@ -353,7 +366,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   }
 
   // Follow expression references without publishing a node for every literal.
-  std::vector<ExprId> expressions{sql.where, sql.having};
+  std::vector<ExprId> expressions{sql.where, sql.having, sql.mergeOn};
   if (sql.hierarchy) {
     expressions.push_back(sql.hierarchy->startWith);
     expressions.push_back(sql.hierarchy->connectBy);
@@ -375,6 +388,13 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     expressions.push_back(arm.targetWhere);
     expressions.push_back(arm.where);
     for (const auto &assignment : arm.assignments) expressions.push_back(assignment.value);
+  }
+  for (const auto &branch : sql.mergeClauses) {
+    expressions.push_back(branch.condition);
+    expressions.push_back(branch.deleteWhere);
+    if (branch.db2Signal) expressions.push_back(branch.db2Signal->message);
+    expressions.insert(expressions.end(), branch.values.begin(), branch.values.end());
+    for (const auto &assignment : branch.assignments) expressions.push_back(assignment.value);
   }
   std::unordered_set<ExprId> seen;
   while (!expressions.empty() && room(depth)) {
