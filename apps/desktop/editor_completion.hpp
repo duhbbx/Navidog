@@ -43,8 +43,8 @@ private:
   QVector<navidog::MetadataSnapshotPtr> related_;
   bool calciteExtensions_ = false;
   navidog::sql::compiler::ServerVersionOptions serverVersions_;
-  std::uint64_t generation_ = 0, runningGeneration_ = 0;
-  bool running_ = false, requested_ = false;
+  std::uint64_t generation_ = 0;
+  bool running_ = false, requested_ = false, activeRequest_ = false;
   Activation activation_ = Activation::Automatic;
   std::shared_ptr<std::atomic_bool> cancel_;
   void start();

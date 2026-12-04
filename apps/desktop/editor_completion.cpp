@@ -271,7 +271,7 @@ void SqlCompletionController::setMetadataSnapshot(
   // Refresh the active request against the new snapshot without requiring
   // another keystroke. A request already invalidated by focus or an edit
   // is not reopened by a background cache update.
-  const bool refresh = requested_ || (running_ && generation_ == runningGeneration_);
+  const bool refresh = activeRequest_;
   const auto activation = activation_;
   metadata_ = std::move(metadata);
   related_ = std::move(related);
@@ -283,12 +283,14 @@ void SqlCompletionController::invalidate() {
   ++generation_;
   timer_.stop();
   requested_ = false;
+  activeRequest_ = false;
   if (cancel_)
     cancel_->store(true);
   emit cleared();
 }
 void SqlCompletionController::request(Activation activation) {
   requested_ = true;
+  activeRequest_ = true;
   activation_ = activation;
   if (!running_)
     timer_.start(activation == Activation::Manual ? 0 : 70);
@@ -351,7 +353,7 @@ void SqlCompletionController::start() {
   cancel_ = task->cancel;
   running_ = true;
   requested_ = false;
-  const auto stamp = runningGeneration_ = generation_;
+  const auto stamp = generation_;
   connect(
       task, &CompletionTask::completed, this,
       [this, stamp](const EditorCompletionResult &result) {

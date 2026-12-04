@@ -18,9 +18,11 @@
 #include <QStandardItemModel>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
+#include <QTextEdit>
 #include <QTextLayout>
 #include <QToolTip>
 #include <QTreeView>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 
@@ -67,7 +69,8 @@ void refreshSqlTextAppearance(QWidget &widget) {
   auto name = font.family();
   name.replace('\\', "\\\\").replace('"', "\\\"");
   const auto rule = QString("%1 { font-family: \"%2\"; font-size: %3pt; }")
-      .arg(qobject_cast<QPlainTextEdit *>(&widget) ? "QPlainTextEdit" : "QLineEdit",
+      .arg(qobject_cast<QPlainTextEdit *>(&widget) ? "QPlainTextEdit" :
+           qobject_cast<QTextEdit *>(&widget) ? "QTextEdit" : "QLineEdit",
            name, QString::number(font.pointSize()));
   if (widget.styleSheet() != rule) {
     widget.setFont(font);
@@ -75,6 +78,8 @@ void refreshSqlTextAppearance(QWidget &widget) {
   }
   if (auto *edit = qobject_cast<QPlainTextEdit *>(&widget))
     edit->setTabStopDistance(edit->fontMetrics().horizontalAdvance(' ') * indent);
+  else if (auto *richEdit = qobject_cast<QTextEdit *>(&widget))
+    richEdit->setTabStopDistance(richEdit->fontMetrics().horizontalAdvance(' ') * indent);
 }
 
 class SqlAppearanceWatcher final : public QObject {
@@ -121,6 +126,8 @@ void installSqlTextAppearance(QWidget &widget) {
   widget.setProperty(sqlLocalIndent, 4);
   if (auto *edit = qobject_cast<QPlainTextEdit *>(&widget))
     edit->document()->setDocumentMargin(0);
+  else if (auto *richEdit = qobject_cast<QTextEdit *>(&widget))
+    richEdit->document()->setDocumentMargin(0);
   new SqlAppearanceWatcher(widget);
   refreshSqlTextAppearance(widget);
 }
@@ -311,14 +318,21 @@ private:
   navidog::sql::Dialect dialect_ = navidog::sql::Dialect::PostgreSQL;
   navidog::DatabaseKind commandKind_ = navidog::DatabaseKind::Unknown;
 };
-void installSqlHighlighting(QPlainTextEdit &view, navidog::DatabaseKind kind) {
-  auto *highlighter = new SqlHighlighter(view.document());
-  highlighter->setDialect(displayDialect(kind));
-  highlighter->setCommandMode(kind);
+void appendPlainLogText(QTextEdit &view, const QString &text) {
+  auto *vertical = view.verticalScrollBar();
+  const bool follow = vertical->value() == vertical->maximum();
+  QTextCursor cursor(view.document());
+  cursor.movePosition(QTextCursor::End);
+  cursor.beginEditBlock();
+  if (!view.document()->isEmpty()) cursor.insertBlock(QTextBlockFormat{}, QTextCharFormat{});
+  cursor.insertText(text);
+  cursor.endEditBlock();
+  if (follow) vertical->setValue(vertical->maximum());
 }
 
 namespace {
-void appendHighlightedLog(QPlainTextEdit &view, QString text,
+template <typename View>
+void appendHighlightedLog(View &view, QString text,
                           navidog::DatabaseKind kind, int prefixLength, const QColor &color,
                           const std::shared_ptr<const QString> &copyText) {
   auto *document = view.document();
@@ -332,7 +346,10 @@ void appendHighlightedLog(QPlainTextEdit &view, QString text,
   if (!highlighter)
     highlighter = new SqlHighlighter(document, true);
   text.replace("\r\n", "\n").replace('\r', '\n').replace(QChar::ParagraphSeparator, '\n');
-  view.appendPlainText(text);
+  if constexpr (std::is_same_v<View, QTextEdit>)
+    appendPlainLogText(view, text);
+  else
+    view.appendPlainText(text);
   const int firstLine = document->blockCount() - int(text.count('\n') + 1);
   auto block = document->findBlockByNumber(qMax(0, firstLine));
   for (; block.isValid(); block = block.next()) {
@@ -350,6 +367,16 @@ void appendSqlToLog(QPlainTextEdit &view, const QString &sql,
 }
 
 void appendColoredLogText(QPlainTextEdit &view, const QString &text, const QColor &color,
+                          const std::shared_ptr<const QString> &copyText) {
+  appendHighlightedLog(view, text, navidog::DatabaseKind::Unknown, 0, color, copyText);
+}
+
+void appendSqlToLog(QTextEdit &view, const QString &sql, navidog::DatabaseKind kind,
+                    const std::shared_ptr<const QString> &copyText) {
+  appendHighlightedLog(view, sql, kind, 0, {}, copyText);
+}
+
+void appendColoredLogText(QTextEdit &view, const QString &text, const QColor &color,
                           const std::shared_ptr<const QString> &copyText) {
   appendHighlightedLog(view, text, navidog::DatabaseKind::Unknown, 0, color, copyText);
 }
@@ -390,9 +417,9 @@ void SqlReadOnlyView::setSourceSql(const QString &sql) {
   sourceSql_ = sql;
   setPlainText(sourceSql_);
 }
-SqlEditor::SqlEditor(QWidget *parent)
+SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
     : SqlTextView(parent), highlighter_(new SqlHighlighter(document())),
-      completionList_(new QTreeView(this)) {
+      completionList_(new QTreeView(completionHost ? completionHost : this)) {
   highlighter_->setParent(this);
   setObjectName("sqlEditor");
   setSqlTextStyle(this);
@@ -427,12 +454,12 @@ SqlEditor::SqlEditor(QWidget *parent)
   });
   connect(completionController_, &SqlCompletionController::cleared, this, [this] {
     completionRevision_ = -1;
-    completionList_->hide();
+    if (completionList_) completionList_->hide();
   });
 
-  // The list is an editor child. It can receive clicks on a candidate without
+  // The list is a child of the editor or its container. It can receive clicks without
   // opening a Qt::Popup, which grabs mouse events for the entire window.
-  auto *popup = completionList_;
+  auto *popup = completionList_.data();
   popup->setObjectName("sqlCompletionPopup");
   popup->setAccessibleName("SQL 补全");
   popup->setFocusPolicy(Qt::NoFocus);
@@ -494,11 +521,15 @@ SqlEditor::SqlEditor(QWidget *parent)
   });
   // Typing can scroll the caret into view after the edit event. Hide any
   // previous list while scrolling, but keep the request for the current text.
-  connect(verticalScrollBar(), &QScrollBar::valueChanged, completionList_, &QWidget::hide);
-  connect(horizontalScrollBar(), &QScrollBar::valueChanged, completionList_, &QWidget::hide);
+  connect(verticalScrollBar(), &QScrollBar::valueChanged, popup, &QWidget::hide);
+  connect(horizontalScrollBar(), &QScrollBar::valueChanged, popup, &QWidget::hide);
   observeDocument();
   updateMargins();
 }
+SqlEditor::~SqlEditor() {
+  delete completionList_.data();
+}
+
 void SqlEditor::acceptCompletion(const QModelIndex &index) {
   if (!index.isValid()) return;
   if (isReadOnly() || document()->revision() != completionRevision_)
@@ -526,14 +557,21 @@ void SqlEditor::acceptCompletion(const QModelIndex &index) {
 
 void SqlEditor::dismissCompletion() {
   completionController_->invalidate();
-  completionList_->hide();
+  if (completionList_) completionList_->hide();
 }
 
 void SqlEditor::showCompletionList() {
-  const auto viewportBounds = viewport()->geometry();
-  const auto area = viewportBounds.adjusted(1, 1, -1, -1);
-  const auto caret = cursorRect().translated(viewport()->pos());
-  const int gap = qMax(24, fontMetrics().height() + 12);
+  auto *host = completionList_->parentWidget();
+  const bool overlay = host != this;
+  const QRect viewportBounds(viewport()->mapTo(host, QPoint{}), viewport()->size());
+  auto area = viewportBounds;
+  if (overlay) {
+    area.setTop(host->rect().top());
+    area.setBottom(host->rect().bottom());
+  }
+  area.adjust(1, 1, -1, -1);
+  const auto caret = cursorRect().translated(viewportBounds.topLeft());
+  const int gap = overlay ? 4 : qMax(24, fontMetrics().height() + 12);
   const int rowHeight = qMax(fontMetrics().height(), completionList_->sizeHintForRow(0));
   const int frameHeight = 2 * completionList_->frameWidth();
   const int desiredHeight = qMin(7, completionList_->model()->rowCount()) * rowHeight + frameHeight;
@@ -559,7 +597,7 @@ void SqlEditor::showCompletionList() {
 
 void SqlEditor::resizeEvent(QResizeEvent *event) {
   SqlTextView::resizeEvent(event);
-  if (completionList_->isVisible()) showCompletionList();
+  if (completionList_ && completionList_->isVisible()) showCompletionList();
 }
 
 QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, int top) {
@@ -699,34 +737,14 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     event->accept();
     return;
   }
-  const auto commandModifiers = Qt::ControlModifier | Qt::AltModifier |
-                                Qt::MetaModifier | Qt::ShiftModifier;
-  if (completionList_->isVisible() && !(event->modifiers() & commandModifiers)) {
-    const auto key = event->key();
-    if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Tab) {
-      const auto selected = completionList_->currentIndex();
-      if (selected.isValid() && document()->revision() == completionRevision_) {
-        acceptCompletion(selected);
-        event->accept();
-        return;
-      }
-      dismissCompletion();
-    } else if (key == Qt::Key_Down || key == Qt::Key_Up ||
-               key == Qt::Key_PageDown || key == Qt::Key_PageUp) {
-      const int step = key == Qt::Key_PageDown || key == Qt::Key_PageUp ? 7 : 1;
-      const int direction = key == Qt::Key_Down || key == Qt::Key_PageDown ? 1 : -1;
-      const auto *model = completionList_->model();
-      const int row = qBound(0, completionList_->currentIndex().row() + direction * step,
-                             model->rowCount() - 1);
-      const auto selected = model->index(row, 0);
-      completionList_->setCurrentIndex(selected);
-      completionList_->scrollTo(selected);
-      event->accept();
-      return;
-    }
-  }
-  if (event->key() == Qt::Key_Space &&
-      (event->modifiers() & Qt::ControlModifier)) {
+  if (handleCompletionKey(event))
+    return;
+  const auto completionShortcut = Qt::ControlModifier
+#ifdef Q_OS_MACOS
+      | Qt::MetaModifier
+#endif
+      ;
+  if (event->key() == Qt::Key_Space && (event->modifiers() & completionShortcut)) {
     showCompletion();
     return;
   }
@@ -748,6 +766,36 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
         (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)))
     requestCompletionForText(event->text());
 }
+
+bool SqlEditor::handleCompletionKey(QKeyEvent *event) {
+  const auto modifiers = Qt::ControlModifier | Qt::AltModifier |
+                         Qt::MetaModifier | Qt::ShiftModifier;
+  if (isReadOnly() || !completionList_ || !completionList_->isVisible() || (event->modifiers() & modifiers))
+    return false;
+  const auto key = event->key();
+  if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Tab) {
+    const auto selected = completionList_->currentIndex();
+    if (selected.isValid() && document()->revision() == completionRevision_)
+      acceptCompletion(selected);
+    else
+      dismissCompletion();
+  } else if (key == Qt::Key_Down || key == Qt::Key_Up ||
+             key == Qt::Key_PageDown || key == Qt::Key_PageUp) {
+    const int step = key == Qt::Key_PageDown || key == Qt::Key_PageUp ? 7 : 1;
+    const int direction = key == Qt::Key_Down || key == Qt::Key_PageDown ? 1 : -1;
+    const auto *model = completionList_->model();
+    const int row = qBound(0, completionList_->currentIndex().row() + direction * step,
+                           model->rowCount() - 1);
+    const auto selected = model->index(row, 0);
+    completionList_->setCurrentIndex(selected);
+    completionList_->scrollTo(selected);
+  } else {
+    return false;
+  }
+  event->accept();
+  return true;
+}
+
 void SqlEditor::inputMethodEvent(QInputMethodEvent *event) {
   const auto committed = event->commitString();
   QPlainTextEdit::inputMethodEvent(event);

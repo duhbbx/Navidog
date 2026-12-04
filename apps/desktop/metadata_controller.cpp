@@ -80,6 +80,7 @@ void MetadataController::setAutoRefreshEnabled(bool enabled) {
 
 MetadataController::Context MetadataController::contextFor(const WorkspacePane &pane) const {
   Context context;
+  auto database = pane.database;
   if (auto *query = dynamic_cast<const QueryPane *>(&pane);
       query && query->kind == navidog::WorkspaceTabKind::Query) {
     context.editor = query->editor;
@@ -94,14 +95,20 @@ MetadataController::Context MetadataController::contextFor(const WorkspacePane &
   } else if (auto *snippet = dynamic_cast<const QuerySnippetPane *>(&pane)) {
     context.editor = snippet->sqlEditor();
   } else {
-    return context;
+    const auto editor = pane.metadataEditor();
+    if (!editor.editor)
+      return context;
+    context.editor = editor.editor;
+    context.schema = editor.schema;
+    context.sessionLocal = editor.sessionLocal;
+    if (!editor.database.isEmpty()) database = editor.database;
   }
 
   const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                     [&](const auto &p) { return p.id == pane.profileId; });
   if (profile != profiles_.cend() && !navidog::isCommandDatabase(profile->driver)) {
     context.profile = &*profile;
-    context.database = navidog::metadataDatabase(*profile, pane.database);
+    context.database = navidog::metadataDatabase(*profile, database);
     context.key = navidog::metadataKey(*profile, context.database, context.schema);
   }
   return context;
@@ -166,7 +173,8 @@ void MetadataController::updateContext(WorkspacePane &pane) {
   const auto context = contextFor(pane);
   if (!context.editor || pane.property("closingWorkspace").toBool())
     return;
-  if (dynamic_cast<QueryPane *>(&pane) || dynamic_cast<QuerySnippetPane *>(&pane))
+  if (dynamic_cast<QueryPane *>(&pane) || dynamic_cast<QuerySnippetPane *>(&pane) ||
+      pane.metadataEditor().editor)
     connect(context.editor, &QPlainTextEdit::textChanged, this,
             &MetadataController::editorChanged, Qt::UniqueConnection);
   if (pane.property("metadataKey").toString() != context.key)

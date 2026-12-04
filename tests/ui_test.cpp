@@ -103,8 +103,10 @@
 #include <QFontMetrics>
 #include <QRegularExpression>
 #include <QTextBlock>
+#include <QAbstractTextDocumentLayout>
 #include <QTextLayout>
 #include <QTextBrowser>
+#include <QTextEdit>
 
 class UiTest : public QObject {
     Q_OBJECT
@@ -1860,6 +1862,40 @@ private slots:
                 ++matches;
             }
         QCOMPARE(matches,2);
+    }
+    void mysqlObjectCompletionRefreshesAsMetadataArrives() {
+        using namespace navidog;
+        SqlEditor editor;
+        editor.setDiagnosticContext(DatabaseKind::MySQL, "owned");
+        editor.setPlainText("USE owned_ne");
+        editor.moveCursor(QTextCursor::End);
+        auto *controller = editor.findChild<SqlCompletionController*>();
+        QVERIFY(controller);
+        QSignalSpy ready(controller, &SqlCompletionController::ready);
+        controller->request(SqlCompletionController::Activation::Manual);
+        QTRY_COMPARE(ready.count(), 1);
+        const auto initial = qvariant_cast<EditorCompletionResult>(ready.takeFirst().front());
+        QVERIFY(std::none_of(initial.items.begin(), initial.items.end(), [](const auto &item) {
+            return item.kind == "database";
+        }));
+
+        auto snapshot = std::make_shared<MetadataSnapshot>();
+        snapshot->driver = DatabaseKind::MySQL;
+        snapshot->database = "owned";
+        snapshot->verified = true;
+        snapshot->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        MetadataObject database;
+        database.name = "owned_next";
+        database.kind = "database";
+        database.database = snapshot->database;
+        snapshot->objects << database;
+        editor.setMetadataSnapshot(snapshot);
+        QTRY_COMPARE(ready.count(), 1);
+        const auto refreshed = qvariant_cast<EditorCompletionResult>(ready.takeFirst().front());
+        QVERIFY(std::any_of(refreshed.items.begin(), refreshed.items.end(), [](const auto &item) {
+            return item.kind == "database" && item.label == "owned_next";
+        }));
+        QCOMPARE(editor.toPlainText(), QString("USE owned_ne"));
     }
     void automaticCompletionAcceptsEnterAndResumesAfterEscape() {
         SqlEditor editor;editor.setDiagnosticContext(navidog::DatabaseKind::PostgreSQL);editor.resize(800,500);editor.show();editor.activateWindow();editor.setFocus();
@@ -4069,7 +4105,7 @@ private slots:
                     if (!passed) qWarning("Settings check failed: %s", detail);
                     saw &= passed;
                 };
-                check(dialog->windowTitle() == "设置" && categories->count() == 8 && pages->count() == 8 &&
+                check(dialog->windowTitle() == "设置" && categories->count() == 9 && pages->count() == 9 &&
                       tabs->count() == 4 && categories->currentRow() == 3 &&
                       !categories->item(3)->icon().pixmap(16, 16).isNull(), "initial format page and category icons");
                 dialog->resize(1120, 700);
@@ -4117,6 +4153,16 @@ private slots:
                 auto *cursor = dialog->findChild<QComboBox*>("settingsSshCursorStyle");
                 cursor->setCurrentIndex(cursor->findData(int(SshCursorStyle::Bar)));
                 dialog->findChild<QCheckBox*>("settingsSshCursorBlink")->setChecked(false);
+                search->setText("输出字号");
+                check(searchResults->count() == 1, "find console output font");
+                QTest::keyClick(search, Qt::Key_Return);
+                check(categories->currentItem()->text() == "数据库命令行" && pages->currentIndex() == 8,
+                      "jump to database console preferences");
+                dialog->findChild<QSpinBox*>("settingsConsoleInputFontSize")->setValue(15);
+                dialog->findChild<QSpinBox*>("settingsConsoleOutputFontSize")->setValue(18);
+                dialog->findChild<QSpinBox*>("settingsConsoleInputLines")->setValue(410);
+                dialog->findChild<QSpinBox*>("settingsConsoleResultRows")->setValue(750);
+                dialog->findChild<QSpinBox*>("settingsConsoleRetainedLines")->setValue(850);
             }
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
         });
@@ -4124,6 +4170,11 @@ private slots:
         QCOMPARE(saved.sshDefaults.keepAliveSeconds,55);
         QCOMPARE(saved.sshCursorStyle,SshCursorStyle::Bar);
         QVERIFY(!saved.sshCursorBlink);
+        QCOMPARE(saved.databaseConsole.inputFontSize, 15);
+        QCOMPARE(saved.databaseConsole.outputFontSize, 18);
+        QCOMPARE(saved.databaseConsole.inputLines, 410);
+        QCOMPARE(saved.databaseConsole.resultRows, 750);
+        QCOMPARE(saved.databaseConsole.retainedLines, 850);
         QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();file.close();
         QTimer::singleShot(0,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;dialog->findChild<QSpinBox*>("formatIndentWidth")->setValue(7);dialog->reject();});
         QVERIFY(!editApplicationSettings(nullptr,path,navidog::sql::compiler::Dialect::PostgreSQL,"select 1;"));QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),bytes);file.close();
@@ -6907,8 +6958,19 @@ a
             QTRY_VERIFY(checked);
         }
     }
-    void databaseMenuRunsConsoleSearchAndDictionary() {
+    void databaseMenuRunsConsoleWithCompletion() {
         QTemporaryDir directory;
+        ApplicationSettings settings;
+        settings.databaseConsole = {15, 17, 2, 2, 50};
+        saveApplicationSettings(navidog::localStorePath(directory.path()), settings);
+        navidog::ConnectionProfile fixture;
+        fixture.driver = navidog::DatabaseKind::SQLite;
+        fixture.database = navidog::ensureDemoDatabase(directory.path());
+        auto db = navidog::connectDatabase(fixture);
+        const auto view = db->execute("CREATE VIEW console_order_view AS SELECT customer_id FROM orders",
+                                      {}, navidog::cancellation());
+        QVERIFY2(view.error.isEmpty(), qPrintable(view.error));
+        db.reset();
         MainWindow window(directory.path());
         window.show();
         auto *navigation = window.findChild<NavigationPane *>("navigationPane");
@@ -6928,13 +6990,82 @@ a
         };
         QVERIFY(invoke("contextDatabaseConsole"));
         QTRY_VERIFY(window.findChild<QPlainTextEdit *>("databaseConsoleInput"));
-        auto *command = window.findChild<QPlainTextEdit *>("databaseConsoleInput");
+        auto *command = window.findChild<SqlEditor *>("databaseConsoleInput");
+        QVERIFY(command);
+        auto* service = window.findChild<navidog::QueryService*>();
+        QVERIFY(service);
+        const auto profile = navidog::ProfileStore(navidog::localStorePath(directory.path())).load().front();
+        navidog::CatalogNode connectionNode;
+        connectionNode.kind = "connection";
+        if (!service->isConnected(profile.id))
+            QVERIFY(service->catalog(profile, connectionNode, "owned-console-metadata"));
+        QTRY_VERIFY(service->isConnected(profile.id));
+        auto *output = window.findChild<QTextEdit *>("databaseConsoleOutput");
+        auto* split = window.findChild<QSplitter *>("databaseConsoleSplit");
+        QVERIFY(split && output);
+        QCOMPARE(split->orientation(), Qt::Vertical);
+        QCOMPARE(command->font().pointSize(), 15);
+        QCOMPARE(output->font().pointSize(), 17);
+        QCOMPARE(output->lineWrapMode(), QTextEdit::NoWrap);
+        QCOMPARE(output->document()->maximumBlockCount(), 50);
+        QVERIFY(!window.findChild<QLabel *>("databaseConsolePrompt"));
+        QVERIFY(window.findChild<QLabel *>("databaseConsoleContext"));
+        QTRY_VERIFY(split->sizes().value(0) > split->sizes().value(1));
+        const auto beforeDrag = split->sizes();
+        auto* handle = split->handle(1);
+        const auto center = handle->rect().center();
+        QTest::mousePress(handle, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::mouseMove(handle, center - QPoint(0, 55));
+        QTest::mouseRelease(handle, Qt::LeftButton, Qt::NoModifier, center);
+        QTRY_VERIFY(split->sizes()[1] > beforeDrag[1]);
+
         QSignalSpy consoleFinished(&window, &MainWindow::queryFinished);
+        auto* console = window.findChild<QWidget *>("databaseConsole");
+        auto* popup = console->findChild<QTreeView *>("sqlCompletionPopup");
+        QVERIFY(popup && popup->parentWidget() == console);
+        command->setFocus();
+        command->setPlainText("SELECT 1");
+        QTRY_VERIFY_WITH_TIMEOUT(command->diagnosticStatus().contains("元数据有效"), 8000);
+        command->clear();
+        QTest::keyClicks(command, "SEL");
+        QTRY_VERIFY(popup->isVisible());
+        QTest::keyClick(command, Qt::Key_Return);
+        QVERIFY(command->toPlainText().startsWith("SELECT", Qt::CaseInsensitive));
+        QVERIFY(output->toPlainText().isEmpty() && consoleFinished.isEmpty());
+
+        const auto completeCandidate = [command, popup](const QString& text, const QString& candidate) {
+            command->setPlainText(text);
+            command->moveCursor(QTextCursor::End);
+            QStringList suggestions;
+            const auto selectCandidate = [command, popup, candidate, &suggestions] {
+                if (popup->isVisible()) {
+                    suggestions.clear();
+                    for (int row = 0; row < popup->model()->rowCount(); ++row) {
+                        const auto index = popup->model()->index(row, 0);
+                        const auto label = index.data().toString();
+                        suggestions << label;
+                        if (label.section('.', -1).compare(candidate, Qt::CaseInsensitive) != 0) continue;
+                        popup->setCurrentIndex(index);
+                        return true;
+                    }
+                }
+                command->showCompletion();
+                return false;
+            };
+            QTRY_VERIFY2_WITH_TIMEOUT(selectCandidate(),
+                qPrintable(command->property("sqlCompletionStatus").toString() + " · " +
+                           command->diagnosticStatus() + " · " + suggestions.join(", ")), 5000);
+            QTest::keyClick(command, Qt::Key_Tab);
+            QVERIFY(command->toPlainText().contains(candidate, Qt::CaseInsensitive));
+        };
+        completeCandidate("SELECT * FROM ord", "orders");
+        completeCandidate("SELECT * FROM orders WHERE custo", "customer_id");
+        completeCandidate("SELECT * FROM console_order_v", "console_order_view");
+        QVERIFY(consoleFinished.isEmpty());
         const auto sql = QString("SELECT 'session_marker' AS command_result\n-- ") + QString(3000, 'x');
         command->setPlainText(sql);
         QTRY_VERIFY(!command->document()->firstBlock().layout()->formats().isEmpty());
         QTest::keyClick(command, Qt::Key_Return);
-        auto *output = window.findChild<QPlainTextEdit *>("databaseConsoleOutput");
         QTRY_COMPARE(consoleFinished.count(), 1);
         QTRY_VERIFY(command->isEnabled());
         QVERIFY2(output->toPlainText().contains("\ncommand_result\nsession_marker\n"),
@@ -6957,9 +7088,14 @@ a
             }
         });
         dismissErrorDialog.start(20);
+        command->setFocus();
         command->setPlainText("SELECT * FROM console_table_does_not_exist");
+        command->moveCursor(QTextCursor::End);
+        QTest::keyClick(command, Qt::Key_Escape);
         QTest::keyClick(command, Qt::Key_Return);
-        QTRY_COMPARE(consoleFinished.count(), 2);
+        const auto* consoleStatus = console->findChild<QLabel*>("databaseConsoleStatus");
+        QVERIFY(consoleStatus);
+        QTRY_VERIFY2_WITH_TIMEOUT(consoleFinished.count() == 2, qPrintable(consoleStatus->text()), 5000);
         QTRY_VERIFY(command->isEnabled());
         dismissErrorDialog.stop();
         QVERIFY(!errorDialogShown);
@@ -6971,6 +7107,51 @@ a
         QCOMPARE(errorFormats.first().format.foreground().color(), QColor("#a33231"));
         window.findChild<QToolButton *>("copyDatabaseConsoleError")->click();
         QCOMPARE(QApplication::clipboard()->text(), error);
+        command->setFocus();
+        command->setPlainText("SELECT 1\n-- second");
+        command->moveCursor(QTextCursor::End);
+        QTest::keyClick(command, Qt::Key_Return, Qt::ShiftModifier);
+        QCOMPARE(command->document()->blockCount(), 2);
+        QVERIFY(consoleStatus->text().contains("2 行"));
+        command->setPlainText("SELECT 1\n-- second\n-- third");
+        command->moveCursor(QTextCursor::End);
+        QTest::keyClick(command, Qt::Key_Escape);
+        QTest::keyClick(command, Qt::Key_Return);
+        QCOMPARE(consoleFinished.count(), 2);
+        QVERIFY(command->toPlainText().endsWith("-- third"));
+
+        command->setPlainText("SELECT 1 AS id, '中' AS customer UNION ALL SELECT 23, '中文abc' UNION ALL SELECT 345, 'excluded_row'");
+        command->moveCursor(QTextCursor::End);
+        QTest::keyClick(command, Qt::Key_Escape);
+        QTest::keyClick(command, Qt::Key_Return);
+        QTRY_COMPARE(consoleFinished.count(), 3);
+        const auto header = output->document()->find("id\t|\tcustomer").block();
+        QVERIFY(header.isValid());
+        QCOMPARE(header.next().text(), QString("1\t|\t中"));
+        QCOMPARE(header.next().next().text(), QString("23\t|\t中文abc"));
+        QVERIFY(header.next().next().next().text().contains("已截断"));
+        QCOMPARE(output->toPlainText().count("excluded_row"), 1); // Only in the echoed command.
+        QVERIFY(!output->toPlainText().contains("sqlite>"));
+        output->document()->documentLayout()->documentSize();
+        const auto divider = [](const QTextBlock& block) {
+            return block.layout()->lineAt(0).cursorToX(int(block.text().indexOf('|')));
+        };
+        QVERIFY(divider(header) > 0);
+        QCOMPARE(divider(header), divider(header.next()));
+        QCOMPARE(divider(header), divider(header.next().next()));
+
+        QTimer::singleShot(0, &window, [] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->findChild<QSpinBox *>("settingsConsoleOutputFontSize")->setValue(20);
+            dialog->findChild<QSpinBox *>("settingsConsoleRetainedLines")->setValue(5);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        window.findChild<QAction *>("applicationSettingsAction")->trigger();
+        QCOMPARE(command->font().pointSize(), 15);
+        QCOMPARE(output->font().pointSize(), 20);
+        QCOMPARE(output->document()->blockCount(), 5);
+        QVERIFY(!output->toPlainText().contains("session_marker"));
         const auto consoleScreenshot = qEnvironmentVariable("NAVIDOG_CONSOLE_SCREENSHOT");
         if (!consoleScreenshot.isEmpty())
             QVERIFY(window.findChild<QWidget *>("databaseConsole")->grab().save(consoleScreenshot));
@@ -6978,6 +7159,27 @@ a
         QVERIFY(output->toPlainText().isEmpty());
         QVERIFY(!window.findChild<QToolButton *>("copyDatabaseConsoleError")->isEnabled());
 
+    }
+
+    void databaseMenuRunsSearchAndDictionary() {
+        QTemporaryDir directory;
+        MainWindow window(directory.path());
+        window.show();
+        auto *navigation = window.findChild<NavigationPane *>("navigationPane");
+        auto *tree = window.findChild<QTreeWidget *>("connectionTree");
+        auto *root = tree->topLevelItem(0);
+        root->setExpanded(true);
+        QTRY_COMPARE(root->childCount(), 1);
+        auto *database = root->child(0);
+
+        const auto invoke = [&](const QString& name) {
+            QMenu menu;
+            navigation->populateContextMenu(&menu, database);
+            auto *action = menu.findChild<QAction *>(name);
+            if (!action || !action->isEnabled()) return false;
+            action->trigger();
+            return true;
+        };
         QVERIFY(invoke("contextDatabaseSearch"));
         QTRY_VERIFY(window.findChild<QLineEdit *>("databaseSearchTerm"));
         auto *term = window.findChild<QLineEdit *>("databaseSearchTerm");

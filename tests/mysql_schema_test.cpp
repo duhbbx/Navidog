@@ -123,6 +123,40 @@ private slots:
         result=searchDatabaseObjects(p_,"owned_search_second",request,cache,false,token);
         QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().node.kind,QString("view"));
     }
+    void consoleTracksDatabaseOnItsOwnSession() {
+        using namespace navidog;
+        const auto token = cancellation();
+        auto db = connectDatabase(p_);
+        const auto created = db->execute("CREATE DATABASE navidog_console_scope", {}, token);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+
+        QueryService service;
+        QSignalSpy done(&service, &QueryService::completed);
+        QueryExecutionOptions options;
+        options.sessionId = "owned-console-database";
+        options.trackSessionDatabase = true;
+        QVERIFY(service.run(p_, "USE `navidog_console_scope`;", {}, options));
+        QTRY_COMPARE(done.count(), 1);
+        const auto switched = qvariant_cast<QueryOutcome>(done.takeFirst().front());
+        QVERIFY2(switched.result.error.isEmpty(), qPrintable(switched.result.error));
+        QCOMPARE(switched.sessionDatabase, QString("navidog_console_scope"));
+        QCOMPARE(switched.database, p_.database);
+        QVERIFY(switched.sessionContextChanged);
+        QCOMPARE(switched.results.size(), 1);
+
+        QVERIFY(service.run(p_, "SELECT DATABASE()", {}, options));
+        QTRY_COMPARE(done.count(), 1);
+        const auto selected = qvariant_cast<QueryOutcome>(done.takeFirst().front());
+        QCOMPARE(selected.result.rows.value(0).value(0).toString(), switched.sessionDatabase);
+        QVERIFY(selected.sessionDatabase.isEmpty());
+
+        QVERIFY(service.run(p_, "USE navidog_owned; SELECT DATABASE()", {}, options));
+        QTRY_COMPARE(done.count(), 1);
+        const auto batch = qvariant_cast<QueryOutcome>(done.takeFirst().front());
+        QVERIFY2(batch.result.error.isEmpty(), qPrintable(batch.result.error));
+        QCOMPARE(batch.sessionDatabase, p_.database);
+        QCOMPARE(batch.results.size(), 2);
+    }
     void tableBrowserReadsStatisticsAndDefinitionFromServer() {
         using namespace navidog;
         auto db = connectDatabase(p_);
