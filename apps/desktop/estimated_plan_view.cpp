@@ -173,6 +173,7 @@ void EstimatedPlanView::setPlan(const navidog::EstimatedPlan &plan) {
   if(r.issued)source=QString("来源：%1数据库计划请求 · 连接：%2 · 数据库：%3%4 · 隔离会话 · %5 ms%6")
     .arg(navidog::databaseKindName(plan.driver),r.connectionName,r.database,r.schema.isEmpty()?QString{}:" · Schema："+r.schema).arg(r.elapsedMs).arg(r.received?" · 已收到响应":" · 未取得完整响应");
   else source=plan.raw.isEmpty()?"尚未取得数据库执行计划":"来源：已解析的计划文档，未附在线请求记录";
+  if(r.genericParameters)source+=" · 通用参数计划（按占位符估算）";
   source_->setText(source);
   QString request=source+"\n服务器版本："+r.serverVersion+"\n请求时间（UTC）："+r.requestedAtUtc+"\n\n以下为实际交给驱动的计划请求语句；连接初始化 / Schema 设置不在此列表。原 SQL 未作为普通 DML 执行。\n";
   if(!r.issued)request="没有在线计划请求记录；不能根据导入的文档推断已经连接过数据库。\n";

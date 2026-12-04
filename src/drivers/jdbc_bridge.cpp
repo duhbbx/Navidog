@@ -363,10 +363,9 @@ public:
                              QueryLimits limits, const Cancellation& token) override {
         return executeQuery(query, parameters, limits, token, Operation::Query);
     }
-    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &token,
-                                 const QVector<QVariant> &parameters) override {
-        if (!dameng_) return Database::readPreparedPlan(sql, limits, token, parameters);
-        return executeQuery("EXPLAIN " + sql, parameters, limits, token, Operation::DamengPlanText);
+    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &token) override {
+        if (!dameng_) return Database::readPreparedPlan(sql, limits, token);
+        return executeQuery("EXPLAIN " + sql, {}, limits, token, Operation::DamengPlanText);
     }
 
 private:

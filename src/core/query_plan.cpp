@@ -145,19 +145,22 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   if (k == DatabaseKind::Firebird) {
     if (trace) {
       trace->issued = true;
+      trace->genericParameters = binding != nullptr;
       trace->commands << statement << "Firebird isc_info_sql_explain_plan";
     }
     return document(db->readPreparedPlan(statement, limits, cancel));
   }
   db->setAutoCommit(false);
   if (k == DatabaseKind::Dameng) {
-    if (first == "MERGE") {
+    // DM JDBC exposes zero bind slots on EXPLAIN. The native text plan can
+    // still describe the original question marks without executing the DML.
+    if (first == "MERGE" || binding) {
       if (trace) {
         trace->issued = true;
+        trace->genericParameters = binding != nullptr;
         trace->commands << "EXPLAIN " + statement;
       }
-      return document(db->readPreparedPlan(statement, limits, cancel,
-          binding ? binding->values : QVector<QVariant>{}));
+      return document(db->readPreparedPlan(statement, limits, cancel));
     }
     return document(checked(*db, "EXPLAIN FOR " + statement, limits, cancel, trace, binding));
   }

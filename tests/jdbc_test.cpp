@@ -328,6 +328,18 @@ private slots:
             QVERIFY(mergeTrace.issued && mergeTrace.received);
             QCOMPARE(mergeTrace.commands.value(0), "EXPLAIN " + merge);
             QCOMPARE(mergePlan.nodes.front().object, name);
+            const auto boundMerge = "MERGE INTO " + name +
+                " D USING (SELECT CAST(? AS INT) AS ID) S ON(D.ID=S.ID) WHEN MATCHED THEN UPDATE SET D.NAME=?";
+            const auto markers = bindQueryParameters(inspectQueryParameters(profile.driver, boundMerge, {}, {}),
+                                                     {1, QStringLiteral("parameter-value")});
+            QCOMPARE(markers.size(), 1);
+            PlanRequestTrace boundTrace;
+            const auto boundPlan = decodeEstimatedPlan(profile.driver,
+                readQueryPlan(profile, boundMerge, {}, cancel, {}, {}, &boundTrace, &markers.front()));
+            QVERIFY2(boundPlan.complete, qPrintable(boundPlan.warning));
+            QVERIFY(boundTrace.issued && boundTrace.received && boundTrace.genericParameters);
+            QCOMPARE(boundTrace.commands.value(0), "EXPLAIN " + boundMerge);
+            QCOMPARE(boundPlan.nodes.front().object, name);
             const auto explicitPlan = db->execute("-- textual plan\nEXPLAIN SELECT ID FROM " + name, {}, cancel);
             QVERIFY2(explicitPlan.error.isEmpty(), qPrintable(explicitPlan.error));
             QCOMPARE(explicitPlan.columns, QStringList{"PLAN"});

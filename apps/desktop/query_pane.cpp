@@ -611,9 +611,12 @@ void QueryPane::applyOutcome(const navidog::QueryOutcome &outcome,
     for (const auto& statement : outcome.statementTrace)
         messages->appendSql(QString("执行 SQL · 第 %1 条").arg(statement.index + 1),
                             statement.sql, source, statement.begin, statement.end);
-    if (outcome.explained)
+    if (outcome.explained) {
         for (const auto& command : outcome.estimatedPlan.request.commands)
             messages->appendSql("执行计划请求", navidog::queryTraceText(command), source, 0, source.length);
+        if (outcome.estimatedPlan.request.genericParameters)
+            messages->appendPlainText("执行计划使用占位符估算，参数值未发送。");
+    }
     if (hasResults)
         summary->setText(summaryText);
     messages->appendPlainText(QDateTime::currentDateTime().toString("HH:mm:ss") +

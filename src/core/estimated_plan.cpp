@@ -838,6 +838,7 @@ QByteArray estimatedPlanJson(const EstimatedPlan &plan, int maxBytes) {
        "server estimates; not actual rows/timing; COST is database-specific"}};
   const auto &request=plan.request;
   root.insert("request",QJsonObject{{"issued",request.issued},{"received",request.received},{"isolatedSession",request.isolated},
+    {"genericParameters",request.genericParameters},
     {"connection",request.connectionName},{"database",request.database},{"schema",request.schema},{"serverVersion",request.serverVersion},
     {"requestedAtUtc",request.requestedAtUtc},{"elapsedMs",double(request.elapsedMs)},{"commands",QJsonArray::fromStringList(request.commands)}});
   QJsonArray nodes, roots;

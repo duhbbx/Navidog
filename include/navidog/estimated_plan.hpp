@@ -21,6 +21,7 @@ struct PlanRequestTrace {
   QStringList commands;
   qint64 elapsedMs=0;
   bool issued=false,received=false,isolated=true;
+  bool genericParameters=false; // Server planned placeholders without runtime values.
 };
 struct EstimatedPlan {
   DatabaseKind driver = DatabaseKind::Unknown;
