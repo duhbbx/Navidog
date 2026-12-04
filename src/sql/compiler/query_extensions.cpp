@@ -303,7 +303,9 @@ QueryId Parser::nestedQuery() {
 
 bool Parser::namedWindowsAllowed() const {
   return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
-         context_.dialect == Dialect::SQLite || dmlGrammar().mysql ||
+         context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Firebird ||
+         (context_.dialect == Dialect::Trino && context_.options.extension != SqlExtension::PrestoSql) ||
+         dmlGrammar().mysql ||
          featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
 }
 void Parser::requireNamedWindows() const {
@@ -311,6 +313,8 @@ void Parser::requireNamedWindows() const {
   if (context_.dialect == Dialect::SQLServer)
     fail("named windows require SQL Server 2022 or later and database compatibility level 160 or higher",
          DiagnosticCode::UnsupportedVersion);
+  if (context_.options.extension == SqlExtension::PrestoSql)
+    fail("PrestoSQL 350 requires an inline OVER specification", DiagnosticCode::UnsupportedVersion);
   fail("named windows are unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
 }
 std::string Parser::windowName(const NamePart &part) const {
@@ -917,12 +921,12 @@ bool Parser::queryAhead(std::size_t ahead) const {
 }
 bool Parser::tableQueryAhead(std::size_t ahead) const {
   return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::MySQL ||
-          context_.dialect == Dialect::H2) && at("TABLE", ahead);
+          context_.dialect == Dialect::H2 || context_.dialect == Dialect::Trino) && at("TABLE", ahead);
 }
 bool Parser::valuesQueryAhead(std::size_t ahead) const {
   return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::SQLite ||
           context_.dialect == Dialect::MySQL || context_.dialect == Dialect::H2 ||
-          context_.dialect == Dialect::Db2) && at("VALUES", ahead);
+          context_.dialect == Dialect::Db2 || context_.dialect == Dialect::Trino) && at("VALUES", ahead);
 }
 int Parser::setPrecedence() const {
   if (at("INTERSECT"))
@@ -945,9 +949,12 @@ Statement Parser::setTail(Statement left, int minimum) {
     };
     if (left.mysqlFileOutput)
       indicate("file output belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
+    if (dialect == Dialect::Firebird && op != "UNION")
+      indicate("Firebird set queries support UNION only", DiagnosticCode::ExpectedToken);
     if (op == "MINUS" && dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase)
       indicate("MINUS set operator requires Oracle, H2 or OceanBase", DiagnosticCode::UnsupportedSyntax);
-    if (op == "EXCEPT" && dialect == Dialect::Oracle && oracleModern != FeatureStatus::Available)
+    if (op == "EXCEPT" && dialect == Dialect::Oracle && profile.extension != SqlExtension::Dameng &&
+        oracleModern != FeatureStatus::Available)
       indicate("Oracle EXCEPT requires native Oracle 21c or later; use MINUS for distinct results",
                oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
                                                                   : DiagnosticCode::UnsupportedSyntax);
@@ -955,19 +962,20 @@ Statement Parser::setTail(Statement left, int minimum) {
     if (dialect == Dialect::MySQL && kind != SetKind::Union &&
         featureStatus(dialect, context_.options, SqlFeature::MySqlIntersectExcept) == FeatureStatus::RequiresNewerVersion)
       indicate("INTERSECT and EXCEPT require MySQL 8.0.31 or later", DiagnosticCode::UnsupportedVersion);
+    const bool oracleQuantifier = dialect == Dialect::Oracle && profile.extension != SqlExtension::Dameng;
     const auto allowAll = supportsSetAll(profile, kind) &&
-        (dialect != Dialect::Oracle || kind == SetKind::Union || oracleModern == FeatureStatus::Available);
+        (!oracleQuantifier || kind == SetKind::Union || oracleModern == FeatureStatus::Available);
     const auto allowDistinct = supportsExplicitSetDistinct(profile, kind) &&
-        (dialect != Dialect::Oracle || oracleModern == FeatureStatus::Available);
+        (!oracleQuantifier || oracleModern == FeatureStatus::Available);
     const auto offer = [&](bool quantifier) {
       if (!completionNameAhead()) return;
       auto &site = *nameCompletionProbe_;
       site.keywords = {"SELECT"};
       if (dialect != Dialect::SQLite) site.keywords.emplace_back("(");
-      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::H2)
+      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::H2 || dialect == Dialect::Trino)
         site.keywords.emplace_back("TABLE");
       if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite ||
-          dialect == Dialect::H2 || dialect == Dialect::Db2)
+          dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Trino)
         site.keywords.emplace_back("VALUES");
       if (quantifier && allowAll) site.keywords.emplace_back("ALL");
       if (quantifier && allowDistinct) site.keywords.emplace_back("DISTINCT");

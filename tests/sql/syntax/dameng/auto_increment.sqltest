@@ -1,0 +1,67 @@
+case generate-and-change-boundary valid <<SQL
+CREATE TABLE work_items (id INTEGER AUTO_INCREMENT PRIMARY KEY, weight INT) AUTO_INCREMENT=20;
+INSERT INTO work_items (weight) VALUES (1);
+ALTER TABLE work_items AUTO_INCREMENT 100;
+INSERT INTO work_items VALUES (NULL,2), (120,3);
+UPDATE work_items SET id=125 WHERE weight=3;
+SQL
+
+case compound-unique-key-with-identity-at-second-position valid <<SQL
+CREATE TABLE ledger (id SMALLINT AUTO_INCREMENT, list_id INT, UNIQUE(list_id,id)) AUTO_INCREMENT 30;
+SQL
+
+case partition-layout-precedes-boundary valid <<SQL
+CREATE TABLE ledger (id INT PRIMARY KEY AUTO_INCREMENT) PARTITION BY RANGE (id) (
+  PARTITION p1 VALUES LESS THAN (100), PARTITION p2 VALUES LESS THAN (MAXVALUE)
+) AUTO_INCREMENT=45;
+SQL
+
+case boundary-is-accepted-on-table-with-no-auto-column valid <<SQL
+CREATE TABLE ledger (id INT PRIMARY KEY, amount INT) AUTO_INCREMENT=20;
+ALTER TABLE ledger AUTO_INCREMENT=0;
+SQL
+
+case reject-partition-layout-after-boundary syntax-error <<SQL
+CREATE TABLE ledger (id INT PRIMARY KEY AUTO_INCREMENT) AUTO_INCREMENT=45
+  PARTITION BY RANGE (id) (PARTITION p VALUES LESS THAN (MAXVALUE));
+SQL
+
+case reject-negative-boundary syntax-error <<SQL
+CREATE TABLE ledger (id INT AUTO_INCREMENT PRIMARY KEY, amount INT) AUTO_INCREMENT=-5;
+SQL
+
+case reject-unsigned-bigint-boundary syntax-error <<SQL
+ALTER TABLE ledger AUTO_INCREMENT=18446744073709551615;
+SQL
+
+case reject-auto-without-unique-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT AUTO_INCREMENT, amount INT);
+SQL
+
+case reject-decimal-auto semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id DECIMAL(10,0) AUTO_INCREMENT PRIMARY KEY, amount INT);
+SQL
+
+case reject-both-types-of-auto-generation semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, sequence_id INT AUTO_INCREMENT UNIQUE);
+SQL
+
+case reject-default-value-for-implicit-auto-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT AUTO_INCREMENT PRIMARY KEY, amount INT);
+INSERT INTO ledger VALUES (DEFAULT,4);
+SQL
+
+case reject-short-implicit-auto-row semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT AUTO_INCREMENT PRIMARY KEY, amount INT, reason INT);
+INSERT INTO ledger VALUES (NULL,4);
+SQL
+
+case reject-short-implicit-identity-row semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY PRIMARY KEY, amount INT, reason INT);
+INSERT INTO ledger VALUES (4);
+SQL
+
+case reject-identity-toggle-for-auto-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT AUTO_INCREMENT PRIMARY KEY, amount INT);
+SET IDENTITY_INSERT ledger ON;
+SQL

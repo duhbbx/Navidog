@@ -1,0 +1,149 @@
+case implicit-and-explicit-identity-insert valid <<SQL
+CREATE TABLE ledger (id INT IDENTITY(5,3) PRIMARY KEY, amount INTEGER);
+INSERT INTO ledger VALUES (11);
+SET IDENTITY_INSERT ledger ON WITH REPLACE NULL;
+INSERT INTO ledger (id, amount) VALUES (NULL,12), (41,13);
+SET IDENTITY_INSERT ledger OFF;
+INSERT INTO ledger (amount) VALUES (14);
+SQL
+
+case signed-identity-options valid <<SQL
+CREATE TABLE ledger (id BIGINT IDENTITY(-9223372036854775807,+1), amount INTEGER);
+CREATE TABLE notes (id NUMERIC(10,0) IDENTITY(-5,-2), body VARCHAR(40));
+CREATE TABLE stamps (id NUMBER(10,0) IDENTITY, stamp INTEGER);
+SQL
+
+case reject-standard-oracle-identity syntax-error <<SQL
+CREATE TABLE ledger (id INT GENERATED ALWAYS AS IDENTITY, amount INT);
+SQL
+
+case reject-missing-increment syntax-error <<SQL
+CREATE TABLE ledger (id INT IDENTITY(5), amount INT);
+SQL
+
+case reject-non-integer-options semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY(1+2,3), amount INT);
+SQL
+
+case reject-zero-increment semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY(5,-00), amount INT);
+SQL
+
+case reject-out-of-range-integer-option semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY(-2147483649,1), amount INT);
+SQL
+
+case reject-out-of-range-decimal-identity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id DECIMAL(3,0) IDENTITY(1,1000), amount INT);
+SQL
+
+case reject-identity-token-larger-than-signed-bigint semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id BIGINT IDENTITY(-9223372036854775808,1), amount INT);
+SQL
+
+case reject-smallint semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id SMALLINT IDENTITY, amount INT);
+SQL
+
+case reject-decimal-scale semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id DECIMAL(10,1) IDENTITY, amount INT);
+SQL
+
+case reject-two-identities semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, amount BIGINT IDENTITY);
+SQL
+
+case reject-default semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY DEFAULT 1, amount INT);
+SQL
+
+case reject-explicit-null-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY NULL, amount INT);
+SQL
+
+case reject-temporary-identity semantic-error InvalidQueryShape <<SQL
+CREATE GLOBAL TEMPORARY TABLE ledger (id INT IDENTITY, amount INT);
+SQL
+
+case target-must-be-table-or-schema-table syntax-error <<SQL
+SET IDENTITY_INSERT db.owner.ledger ON;
+SQL
+
+case replace-null-requires-on syntax-error <<SQL
+SET IDENTITY_INSERT ledger OFF WITH REPLACE NULL;
+SQL
+
+case no-column-list-excludes-identity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, amount INT);
+SET IDENTITY_INSERT ledger ON;
+INSERT INTO ledger VALUES (1,2);
+SQL
+
+case reject-setting-on-table-without-identity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT, amount INT);
+SET IDENTITY_INSERT ledger OFF;
+SQL
+
+case off-clears-current-identity-table semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, amount INT);
+CREATE TABLE history (id INT IDENTITY, amount INT);
+SET IDENTITY_INSERT ledger ON;
+SET IDENTITY_INSERT history OFF;
+INSERT INTO ledger (id,amount) VALUES (1,2);
+SQL
+
+case only-one-active-table semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, amount INT);
+CREATE TABLE history (id INT IDENTITY, amount INT);
+SET IDENTITY_INSERT ledger ON;
+SET IDENTITY_INSERT history ON;
+INSERT INTO ledger (id,amount) VALUES (1,2);
+SQL
+
+case reject-null-without-replacement semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, amount INT);
+SET IDENTITY_INSERT ledger ON;
+INSERT INTO ledger (id,amount) VALUES (NULL,2);
+SQL
+
+case reject-update-of-identity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, amount INT);
+UPDATE ledger SET id=3 WHERE amount=2;
+SQL
+
+case reject-off-merge-explicit-identity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, amount INT);
+SET IDENTITY_INSERT ledger OFF;
+MERGE INTO ledger d USING (SELECT 3 AS id) s ON (d.amount=s.id)
+WHEN NOT MATCHED THEN INSERT (id,amount) VALUES (s.id,s.id);
+SQL
+
+case identity-name-follows-column-alterations valid <<SQL
+CREATE TABLE ledger (amount INT);
+ALTER TABLE ledger ADD id INT IDENTITY(6,2);
+SET IDENTITY_INSERT ledger ON;
+ALTER TABLE ledger ADD notes INT;
+ALTER TABLE ledger RENAME COLUMN id TO item_id;
+INSERT INTO ledger (item_id,amount,notes) VALUES (41,2,3);
+ALTER TABLE ledger DROP COLUMN item_id;
+ALTER TABLE ledger ADD new_id INT IDENTITY;
+INSERT INTO ledger VALUES (4,5);
+SQL
+
+case reject-second-identity-via-alter semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, amount INT);
+ALTER TABLE ledger ADD another_id INT IDENTITY;
+SQL
+
+case reject-modifying-existing-identity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, amount INT);
+ALTER TABLE ledger MODIFY id BIGINT;
+SQL
+
+case identity-value-functions valid <<SQL
+SELECT IDENT_CURRENT('LEDGER'), IDENT_SEED('LEDGER'), IDENT_INCR('LEDGER'), SCOPE_IDENTITY(), GLOBAL_IDENTITY() FROM dual;
+SQL
+
+case identity-value-function-arity semantic-error RoutineArgumentCount <<SQL
+SELECT IDENT_SEED('LEDGER', 2) FROM dual;
+SQL

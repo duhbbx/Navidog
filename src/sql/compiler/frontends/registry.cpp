@@ -27,7 +27,9 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::OceanBase, "oceanbase", makeParser<OceanBaseParser>},
     {Dialect::TiDB, "tidb", makeParser<TiDBParser>},
     {Dialect::H2, "h2", makeParser<H2Parser>},
-    {Dialect::Db2, "db2", makeParser<Db2Parser>}
+    {Dialect::Db2, "db2", makeParser<Db2Parser>},
+    {Dialect::Firebird, "firebird", makeParser<FirebirdParser>},
+    {Dialect::Trino, "trino", makeParser<TrinoParser>}
 };
 
 struct NamedProfile {
@@ -44,7 +46,9 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}, nullptr},
     {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}, makeParser<YugabyteParser>},
     {"oceanbase-mysql", {Dialect::OceanBase, SqlExtension::None}, nullptr},
-    {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}, nullptr},
+    {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}, makeParser<OceanBaseOracleParser>},
+    {"dameng", {Dialect::Oracle, SqlExtension::Dameng}, makeParser<DamengParser>},
+    {"prestosql", {Dialect::Trino, SqlExtension::PrestoSql}, makeParser<PrestoSqlParser>},
     {"opengauss", {Dialect::PostgreSQL, SqlExtension::OpenGauss}, makeParser<OpenGaussParser>},
     {"gaussdb", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
     {"kingbase", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},

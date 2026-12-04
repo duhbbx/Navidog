@@ -1,0 +1,64 @@
+case mixed-handlers-and-using routine-valid <<SQL
+EXECUTE BLOCK RETURNS (message_text VARCHAR(1024), engine_code INTEGER) AS
+BEGIN
+  EXCEPTION rejected_amount USING ('reservation', 42);
+  WHEN EXCEPTION rejected_amount, GDSCODE arith_except, SQLCODE -802, SQLSTATE '22012' DO
+  BEGIN
+    message_text = RDB$ERROR(MESSAGE);
+    engine_code = RDB$ERROR(GDSCODE);
+    SUSPEND;
+  END
+  WHEN ANY DO EXCEPTION;
+END
+SQL
+
+case message-expression-and-nested-handler routine-valid <<SQL
+CREATE PROCEDURE report_error (reason VARCHAR(20)) AS
+BEGIN
+  BEGIN
+    EXCEPTION rejected_amount 'category: ' || reason;
+    WHEN EXCEPTION rejected_amount DO EXCEPTION;
+  END
+  WHEN ANY DO EXIT;
+END
+SQL
+
+case bare-raise-outside-handler-is-accepted routine-valid <<SQL
+EXECUTE BLOCK AS BEGIN EXCEPTION; END
+SQL
+
+case handler-must-follow-executable-code routine-error ExpectedToken <<SQL
+EXECUTE BLOCK AS BEGIN WHEN ANY DO EXIT; END
+SQL
+
+case handler-must-be-last routine-error ExpectedToken <<SQL
+EXECUTE BLOCK AS BEGIN EXCEPTION; WHEN ANY DO EXIT; EXIT; END
+SQL
+
+case any-cannot-be-mixed-with-specific-conditions routine-error ExpectedToken <<SQL
+EXECUTE BLOCK AS BEGIN EXCEPTION; WHEN ANY, SQLCODE -802 DO EXIT; END
+SQL
+
+case sqlstate-code-must-have-five-characters routine-error ExpectedToken <<SQL
+EXECUTE BLOCK AS BEGIN EXCEPTION; WHEN SQLSTATE '2201' DO EXIT; END
+SQL
+
+case exception-using-has-nine-slot-limit routine-error InvalidQueryShape <<SQL
+EXECUTE BLOCK AS BEGIN EXCEPTION rejected_amount USING (1,2,3,4,5,6,7,8,9,10); END
+SQL
+
+case placeholder-expression-binds-local routine-error UnknownColumn <<SQL
+EXECUTE BLOCK AS BEGIN EXCEPTION rejected_amount USING (missing_amount); END
+SQL
+
+case error-context-only-in-psql unsupported <<SQL
+SELECT RDB$ERROR(MESSAGE) FROM RDB$DATABASE;
+SQL
+
+case invalid-error-detail-selector routine-error ExpectedToken <<SQL
+EXECUTE BLOCK RETURNS (msg VARCHAR(1024)) AS
+BEGIN
+  EXCEPTION;
+  WHEN ANY DO msg = RDB$ERROR(SQLERRM);
+END
+SQL

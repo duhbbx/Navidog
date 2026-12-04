@@ -1,5 +1,6 @@
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
+#include "firebird_context.hpp"
 #include "local_scope.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -9,6 +10,7 @@
 #include "navidog/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <charconv>
+#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
@@ -18,6 +20,16 @@
 #include <utility>
 
 namespace navidog::sql::compiler {
+const char *firebirdDatabaseEventName(FirebirdDatabaseEvent event) {
+  switch (event) {
+  case FirebirdDatabaseEvent::Connect: return "CONNECT";
+  case FirebirdDatabaseEvent::Disconnect: return "DISCONNECT";
+  case FirebirdDatabaseEvent::TransactionStart: return "TRANSACTION START";
+  case FirebirdDatabaseEvent::TransactionCommit: return "TRANSACTION COMMIT";
+  case FirebirdDatabaseEvent::TransactionRollback: return "TRANSACTION ROLLBACK";
+  }
+  return "";
+}
 namespace {
 struct Failure {};
 std::optional<Diagnostic> unavailableRoutine(Dialect dialect, const LanguageOptions &options,
@@ -37,6 +49,51 @@ void recordDiagnostic(RoutineCompilation &out, std::size_t limit, Diagnostic dia
       [](const auto &a, const auto &b) { return a.range.begin < b.range.begin; });
   if (diagnostic.range.begin < last->range.begin)
     *last = std::move(diagnostic);
+}
+std::optional<std::string> firebirdLiteralBindingError(
+    const ModelExpression &expression, const FirebirdDynamicSql &command,
+    const LanguageOptions &options) {
+  if (expression.kind != ExprKind::String || expression.value.empty()) return {};
+  Compilation payload(Dialect::Firebird, expression.value, options, "<dynamic SQL>");
+  lex(payload);
+  if (!payload.diagnostics.empty()) return {};
+  const auto start = std::find_if(payload.tokens.begin(), payload.tokens.end(), [](const auto &token) {
+    return token.kind != TokenKind::Comment;
+  });
+  if (start == payload.tokens.end() || start->kind != TokenKind::Word) return {};
+  const auto operation = asciiUpper(start->value);
+  if (operation != "SELECT" && operation != "WITH" && operation != "INSERT" &&
+      operation != "UPDATE" && operation != "DELETE" && operation != "MERGE") return {};
+  std::size_t positional = 0;
+  std::set<std::string> named;
+  for (auto token = start; token != payload.tokens.end(); ++token) {
+    if (token->kind == TokenKind::Parameter && token->value == "?") ++positional;
+    if (token->kind != TokenKind::Symbol || token->value != ":") continue;
+    const auto next = std::next(token);
+    if (next == payload.tokens.end() || next->range.begin != token->range.end) continue;
+    if (next->kind == TokenKind::Identifier)
+      return "Firebird dynamic SQL placeholder names must be unquoted identifiers";
+    if (next->kind == TokenKind::Word) named.insert(asciiUpper(next->value));
+  }
+  const bool namedBindings = !command.bindings.empty() && command.bindings.front().name.has_value();
+  if (positional && !named.empty())
+    return "Firebird dynamic SQL cannot mix named and positional placeholders";
+  if (positional && namedBindings)
+    return "Firebird dynamic SQL uses positional placeholders but received named arguments";
+  if (!named.empty() && (!namedBindings && !command.bindings.empty()))
+    return "Firebird dynamic SQL uses named placeholders but received positional arguments";
+  if (!namedBindings) {
+    if (!named.empty()) return "Firebird dynamic SQL is missing a binding for :" + *named.begin();
+    if (positional != command.bindings.size())
+      return "Firebird dynamic SQL positional argument count does not match the command text";
+    return {};
+  }
+  for (const auto &binding : command.bindings) {
+    if (!named.erase(*binding.name) && !binding.excess)
+      return "Firebird dynamic SQL has no placeholder for " + *binding.name;
+  }
+  if (!named.empty()) return "Firebird dynamic SQL is missing a binding for :" + *named.begin();
+  return {};
 }
 bool mysql(Dialect d) {
   return isMySqlDialect(d);
@@ -85,6 +142,7 @@ class RoutineParser {
   std::uint32_t lastLoop = 0;
   std::optional<bool> oracleMemberFunction;
   bool functionContext() const { return oracleMemberFunction.value_or(out.ast.function); }
+  bool firebird() const { return lexed.dialect == Dialect::Firebird; }
   const Token &token(std::size_t n = 0) const {
     return tokens.at(std::min(at + n, tokens.size() - 1));
   }
@@ -210,12 +268,14 @@ class RoutineParser {
     out.ast.symbols.push_back(std::move(v));
     return id;
   }
-  void declareImplicit(std::string name, std::string type, unsigned dimensions = 0) {
+  ProceduralSymbolId declareImplicit(std::string name, std::string type, unsigned dimensions = 0,
+                                     bool readOnly = false) {
     ProceduralSymbol symbol;
     symbol.id = static_cast<ProceduralSymbolId>(out.ast.symbols.size());
     symbol.scope = scope;
     symbol.kind = SymbolKind::Implicit;
     symbol.record = type == "record";
+    symbol.constant = readOnly;
     symbol.name = std::move(name);
     symbol.type.name.push_back(std::move(type));
     symbol.type.arrayDimensions = dimensions;
@@ -226,6 +286,7 @@ class RoutineParser {
     auto &symbols = out.ast.scopes[scope].symbols;
     symbols.insert(symbols.begin(), out.ast.symbols.back().id);
     symbolsByScope[scope].insert_or_assign(out.ast.symbols.back().name, out.ast.symbols.back().id);
+    return out.ast.symbols.back().id;
   }
   void declareTriggerVariables() {
     declareImplicit("new", "record");
@@ -237,13 +298,14 @@ class RoutineParser {
     declareImplicit("tg_nargs", "integer");
     declareImplicit("tg_argv", "text", 1);
   }
-  SourceRange expressionUntil(const std::set<std::string> &stops) {
+  SourceRange expressionUntil(const std::set<std::string> &stops, bool stopAtFirebirdCursor = false) {
     const auto begin = token().range.begin;
     std::size_t end = begin;
     int parens = 0, cases = 0, brackets = 0;
     while (token().kind != TokenKind::End) {
       const auto word = structuralSpelling(token());
-      if (!parens && !cases && !brackets && stops.count(word))
+      if (!parens && !cases && !brackets &&
+          (stops.count(word) || (stopAtFirebirdCursor && word == "AS" && is("CURSOR", 1))))
         break;
       if (word == "(")
         ++parens;
@@ -508,7 +570,7 @@ class RoutineParser {
         result.origin.end = tokens[at - 1].range.end;
         return result;
       }
-      const auto resolved = resolveDeclaredType(result, lexed.dialect, use);
+      const auto resolved = resolveDeclaredType(result, lexed.model.sourceProfile(), use);
       if (!resolved.error.empty()) {
         out.diagnostics.push_back({DiagnosticCode::InvalidQueryShape, result.origin, resolved.error});
         throw Failure{};
@@ -601,6 +663,57 @@ class RoutineParser {
       n.origin = {begin, tokens[at - 1].range.end};
       pendingDeclarations.push_back(node(std::move(n)));
     }
+  }
+  void firebirdDeclarationType(ProceduralSymbol &symbol, TypeUse use) {
+    if (is("TYPE") && is("OF", 1) && is("COLUMN", 2)) {
+      symbol.type.origin.begin = take().range.begin;
+      take();
+      take();
+      symbol.type.name = qualified();
+      if (symbol.type.name.size() != 2) fail("TYPE OF COLUMN requires relation.column");
+      symbol.type.anchor = TypeAnchor::Type;
+      symbol.type.origin.end = tokens[at - 1].range.end;
+    } else {
+      symbol.type = type(symbol.typeSource, use);
+    }
+    if (eat("NOT")) {
+      need("NULL");
+      symbol.firebirdNotNull = true;
+    }
+    if (eat("COLLATE")) symbol.firebirdCollation = name(false);
+  }
+  SourceRange firebirdInitializer(const std::set<std::string> &stops) {
+    const auto first = at;
+    const auto range = expressionUntil(stops);
+    std::size_t literal = first;
+    const auto leading = structuralSpelling(tokens[first]);
+    if (leading == "+" || leading == "-") ++literal;
+    if (literal + 1 == at && tokens[literal].kind == TokenKind::Number) return range;
+    if (first + 2 == at && (leading == "DATE" || leading == "TIME" || leading == "TIMESTAMP") &&
+        tokens[first + 1].kind == TokenKind::String) return range;
+    if (first + 1 == at && (tokens[first].kind == TokenKind::String || leading == "NULL" ||
+        leading == "TRUE" || leading == "FALSE" || firebirdContextVariable(leading))) return range;
+    failAt(range, "Firebird defaults require a literal or a context variable", DiagnosticCode::InvalidQueryShape);
+  }
+  void firebirdVariable() {
+    const auto begin = take().range.begin;
+    eat("VARIABLE");
+    ProceduralSymbol symbol;
+    symbol.name = name();
+    symbol.origin.begin = begin;
+    firebirdDeclarationType(symbol, TypeUse::Declaration);
+    if (eat("DEFAULT") || eat("=")) symbol.initializer = firebirdInitializer({";"});
+    symbol.origin.end = token().range.begin;
+    need(";");
+    if (findInScope(out.ast.scopes[scope].parent, symbol.name))
+      failAt(symbol.origin, "Firebird local variable duplicates a module parameter", DiagnosticCode::DuplicateAlias);
+    ProceduralAstNode declaration;
+    declaration.kind = ProceduralKind::Declare;
+    declaration.scope = scope;
+    declaration.origin = {begin, tokens[at - 1].range.end};
+    declaration.expression = symbol.initializer;
+    declaration.target = declare(std::move(symbol));
+    pendingDeclarations.push_back(node(std::move(declaration)));
   }
   void oracleTypeKeywords(std::initializer_list<const char *> words) {
     if (completionSite && completionSite->offset == token().range.begin)
@@ -897,14 +1010,14 @@ class RoutineParser {
     return node(std::move(handler));
   }
   std::vector<std::uint32_t> pendingDeclarations;
-  void requireUnusedMySqlLabel(const std::string &label,std::size_t begin) {
+  void requireUnusedLoopLabel(const std::string &label,std::size_t begin) {
     if (!label.empty() && std::any_of(jumpTargets.begin(),jumpTargets.end(),[&](const auto &target) {
           return target.label==label;
         }))
-      failAt({begin,token().range.begin},"duplicate active MySQL label: "+label,DiagnosticCode::DuplicateAlias);
+      failAt({begin,token().range.begin},"duplicate active label: "+label,DiagnosticCode::DuplicateAlias);
   }
   void beginLoop(ProceduralAstNode &node) {
-    if (mysql(lexed.dialect)) requireUnusedMySqlLabel(node.loopLabel,node.origin.begin);
+    if (mysql(lexed.dialect) || firebird()) requireUnusedLoopLabel(node.loopLabel, node.origin.begin);
     node.loop=++lastLoop;
     jumpTargets.push_back({node.loop,node.scope,node.loopLabel});
   }
@@ -946,10 +1059,10 @@ class RoutineParser {
   }
   std::string loopLabel(bool my, bool pl) {
     auto loopAt = [&](std::size_t n) {
-      return is("LOOP", n) || is("WHILE", n) || (my && is("REPEAT", n)) || (pl && is("FOR", n)) ||
+      return is("LOOP", n) || is("WHILE", n) || (my && is("REPEAT", n)) || ((pl || firebird()) && is("FOR", n)) ||
              (lexed.dialect == Dialect::PostgreSQL && is("FOREACH", n));
     };
-    if (my && is(":", 1) && loopAt(2)) {
+    if ((my || firebird()) && is(":", 1) && loopAt(2)) {
       auto label = name();
       need(":");
       return label;
@@ -968,19 +1081,20 @@ class RoutineParser {
     node.kind = jump == "CONTINUE" || jump == "ITERATE" ? ProceduralKind::Continue : ProceduralKind::Exit;
     const auto labelRange = token().range;
     const bool iterate=node.kind==ProceduralKind::Continue;
-    if (completionSite && labelRange.begin == completionSite->offset) {
+    const bool breaks = firebird() && jump == "BREAK";
+    if (!breaks && completionSite && labelRange.begin == completionSite->offset) {
       completionSite->labelTarget = true;
-      if (!my) completionSite->keywords = {"WHEN"};
+      if (!my && !firebird()) completionSite->keywords = {"WHEN"};
       for (auto it=jumpTargets.rbegin();it!=jumpTargets.rend();++it)
         if (!it->label.empty() && (!iterate || it->id))
           completionSite->labels.emplace_back(it->label,it->id!=0);
     }
     std::string label;
-    if (my || (!is("WHEN") && !is(";"))) label=name();
+    if (my || (!breaks && !is(";") && (firebird() || !is("WHEN")))) label=name();
     const auto target=std::find_if(jumpTargets.rbegin(),jumpTargets.rend(),[&](const auto &candidate) {
       return (!iterate || candidate.id) && (label.empty() || candidate.label==label);
     });
-    if (!label.empty() && !my) {
+    if (!label.empty() && !my && !firebird()) {
       const auto stop=target==jumpTargets.rend()?0:target->scope;
       for (auto visible = scope; visible && visible != stop; visible = out.ast.scopes[visible].parent) {
         if (out.ast.scopes[visible].label != label) continue;
@@ -998,7 +1112,7 @@ class RoutineParser {
     if (target->id) node.loop=target->id;
     else node.blockTarget=target->scope;
     node.loopLabel = std::move(label);
-    if (!my && eat("WHEN")) node.expression = expressionUntil({";"});
+    if (!my && !firebird() && eat("WHEN")) node.expression = expressionUntil({";"});
     need(";");
   }
   std::vector<std::uint32_t> list(const std::set<std::string> &ends,
@@ -1011,7 +1125,7 @@ class RoutineParser {
       }
       if (ends.count(structuralSpelling(token())))
         break;
-      if (eat(";"))
+      if (!firebird() && eat(";"))
         continue;
       if (!completionRecovery) {
         result.push_back(statement());
@@ -1044,6 +1158,88 @@ class RoutineParser {
     }
     return result;
   }
+  void firebirdExceptionHandlers(ProceduralAstNode &block, bool hasStatements) {
+    while (is("WHEN")) {
+      if (!hasStatements) fail("Firebird WHEN requires an executable statement before the handler");
+      ProceduralAstNode handler;
+      handler.kind = ProceduralKind::ExceptionHandler;
+      handler.origin.begin = take().range.begin;
+      completionKeywords({"ANY", "EXCEPTION", "SQLSTATE", "SQLCODE", "GDSCODE"});
+      if (eat("ANY")) {
+        ExceptionCondition condition;
+        condition.kind = ExceptionConditionKind::Others;
+        condition.origin = tokens[at - 1].range;
+        handler.conditions.push_back(std::move(condition));
+      } else {
+        do {
+          if (handler.conditions.size() >= lexed.options.limits.columnsPerQuery)
+            fail("Firebird exception condition count exceeds the list limit", DiagnosticCode::ResourceLimit);
+          completionKeywords({"EXCEPTION", "SQLSTATE", "SQLCODE", "GDSCODE"});
+          ExceptionCondition condition;
+          condition.origin.begin = token().range.begin;
+          if (eat("EXCEPTION")) {
+            condition.name = {name(false)};
+          } else if (eat("SQLSTATE")) {
+            condition.kind = ExceptionConditionKind::SqlState;
+            condition.sqlState = sqlStateCode();
+          } else if (eat("SQLCODE")) {
+            condition.kind = ExceptionConditionKind::FirebirdSqlCode;
+            const bool negative = eat("-");
+            const auto &number = token();
+            if (number.kind != TokenKind::Number) fail("Firebird SQLCODE requires a signed integer");
+            unsigned magnitude = 0;
+            const auto end = number.value.data() + number.value.size();
+            const auto parsed = std::from_chars(number.value.data(), end, magnitude);
+            if (parsed.ec != std::errc() || parsed.ptr != end || magnitude > (negative ? 32768u : 32767u))
+              fail("Firebird SQLCODE is outside the signed 16-bit range", DiagnosticCode::InvalidQueryShape);
+            condition.firebirdSqlCode = negative ? -static_cast<int>(magnitude) : static_cast<int>(magnitude);
+            take();
+          } else {
+            need("GDSCODE");
+            condition.kind = ExceptionConditionKind::FirebirdGdsCode;
+            condition.name = {name(false)};
+          }
+          condition.origin.end = tokens[at - 1].range.end;
+          handler.conditions.push_back(std::move(condition));
+        } while (eat(","));
+      }
+      completionKeywords({"DO"});
+      need("DO");
+      handler.scope = enter();
+      ++handlerDepth;
+      handler.children.push_back(statement());
+      --handlerDepth;
+      leave();
+      handler.origin.end = tokens[at - 1].range.end;
+      block.handlers.push_back(node(std::move(handler)));
+    }
+  }
+  void firebirdRaise(ProceduralAstNode &n) {
+    if (eat(";")) {
+      // Firebird permits the bare form outside a handler, where it has no effect.
+      n.kind = ProceduralKind::Rethrow;
+      return;
+    }
+    n.kind = ProceduralKind::FirebirdRaise;
+    n.conditionName = name(false);
+    completionKeywords({"USING"});
+    if (eat("USING")) {
+      need("(");
+      do {
+        if (n.children.size() >= 9)
+          fail("Firebird EXCEPTION accepts at most nine substitution values", DiagnosticCode::InvalidQueryShape);
+        ProceduralAstNode value;
+        value.kind = ProceduralKind::DynamicSqlArgument;
+        value.scope = scope;
+        value.origin = value.expression = expressionUntil({",", ")"});
+        n.children.push_back(node(std::move(value)));
+      } while (eat(","));
+      need(")");
+    } else if (!is(";")) {
+      n.expression = expressionUntil({";"});
+    }
+    need(";");
+  }
   void exceptionHandlers(ProceduralAstNode &block) {
     const bool pg = lexed.dialect == Dialect::PostgreSQL;
     if (!pg && lexed.dialect != Dialect::Oracle)
@@ -1063,7 +1259,7 @@ class RoutineParser {
           othersSeen = true;
         } else if (pg && eat("SQLSTATE")) {
           condition.kind = ExceptionConditionKind::SqlState;
-          condition.sqlState = postgresSqlState();
+          condition.sqlState = sqlStateCode();
         } else {
           condition.name = qualified();
           if (pg && condition.name.size() != 1) fail("PL/pgSQL exception condition must be unqualified");
@@ -1215,7 +1411,7 @@ class RoutineParser {
     if (mysqlBlockLabelAhead()) {
       label=name();
       need(":");
-      requireUnusedMySqlLabel(label,begin);
+      requireUnusedLoopLabel(label,begin);
     } else if (hasLabel()) label=readLabel();
     const auto id=enter();
     if (my && !label.empty()) jumpTargets.push_back({0,id,label});
@@ -1226,7 +1422,14 @@ class RoutineParser {
     n.origin.begin = begin;
     auto old = std::move(pendingDeclarations);
     pendingDeclarations.clear();
-    if (eat("DECLARE") || oracleHeader) {
+    if (firebird()) {
+      while (oracleHeader && is("DECLARE")) {
+        const auto suffix = is("NO", 2) && is("SCROLL", 3) ? 4u : is("SCROLL", 2) ? 3u : 2u;
+        if (is("CURSOR", suffix)) pendingDeclarations.push_back(firebirdCursorDeclaration());
+        else firebirdVariable();
+      }
+      if (oracleHeader) completionKeywords({"DECLARE", "BEGIN"});
+    } else if (eat("DECLARE") || oracleHeader) {
       bool localSubprogramsStarted = false;
       while (!is("BEGIN") && token().kind != TokenKind::End) {
         if (localSubprogramsStarted && !is("FUNCTION") && !is("PROCEDURE"))
@@ -1275,11 +1478,16 @@ class RoutineParser {
     }
     n.children = std::move(pendingDeclarations);
     pendingDeclarations = std::move(old);
-    auto body = list({"END", "EXCEPTION"});
+    auto body = firebird() ? list({"END", "WHEN"}) : list({"END", "EXCEPTION"});
     if (body.empty() && lexed.dialect == Dialect::Oracle)
       fail("PL/SQL BEGIN requires an executable statement");
     n.children.insert(n.children.end(), body.begin(), body.end());
-    if (eat("EXCEPTION")) exceptionHandlers(n);
+    if (firebird()) {
+      if (!body.empty()) completionKeywords({"WHEN", "END"});
+      firebirdExceptionHandlers(n, !body.empty());
+    } else if (eat("EXCEPTION")) {
+      exceptionHandlers(n);
+    }
     need("END");
     if (my) {
       if (token().kind==TokenKind::Word || token().kind==TokenKind::Identifier) {
@@ -1297,7 +1505,7 @@ class RoutineParser {
       if (name(false) != oracleEndName)
         failAt(endName, "routine end name does not match its declaration", DiagnosticCode::InvalidQueryShape);
     }
-    if (!my && lexed.dialect != Dialect::SQLServer &&
+    if (!my && !firebird() && lexed.dialect != Dialect::SQLServer &&
         token().kind == TokenKind::Word && !is("IF") && !is("LOOP") &&
         !is("WHILE") && !is("ELSE") && !is("LANGUAGE"))
       fail("named block endings are not covered",
@@ -1480,6 +1688,54 @@ class RoutineParser {
     endLoop(n, "LOOP");
     leave();
   }
+  void firebirdQueryFor(ProceduralAstNode &n) {
+    n.kind = ProceduralKind::QueryFor;
+    auto &loop = n.queryFor.emplace();
+    completionKeywords({"SELECT", "WITH", "EXECUTE STATEMENT"});
+    ProceduralAstNode query;
+    query.kind = ProceduralKind::QueryForSource;
+    query.scope = scope;
+    std::optional<ProceduralCursor> cursor;
+    if (eat("EXECUTE")) {
+      query.origin.begin = tokens[at - 1].range.begin;
+      firebirdDynamicCommand(query, true);
+    } else {
+      if (!is("SELECT") && !is("WITH")) fail("Firebird FOR requires SELECT, WITH or EXECUTE STATEMENT");
+      query.origin = query.expression = expressionUntil({"INTO", "DO", ";"}, true);
+      auto &selection = query.firebirdForSelect.emplace();
+      if (eat("INTO")) dynamicDestinationList(selection.targets, "FOR SELECT INTO");
+      if (eat("AS")) {
+        need("CURSOR");
+        cursor.emplace();
+        cursor->origin = token().range;
+        cursor->name = name();
+        cursor->firebirdImplicit = true;
+      }
+      if (selection.targets.empty() && !cursor) fail("FOR SELECT requires INTO or AS CURSOR");
+    }
+    completionKeywords({"DO"});
+    need("DO");
+    query.origin.end = tokens[at - 1].range.end;
+    n.scope = enter();
+    query.loopBodyScope = scope;
+    if (cursor) {
+      const auto cursorId = query.firebirdForSelect->cursor = declareCursor(*cursor);
+      ProceduralSymbol record;
+      record.kind = SymbolKind::LoopRecord;
+      record.name = cursor->name;
+      record.origin = cursor->origin;
+      record.type.name = {"record"};
+      record.type.origin = cursor->origin;
+      record.constant = record.record = true;
+      query.target = declare(std::move(record));
+      out.ast.cursors[cursorId].firebirdRecord = query.target;
+    }
+    loop.source = node(std::move(query));
+    beginLoop(n);
+    n.children.push_back(statement());
+    jumpTargets.pop_back();
+    leave();
+  }
   std::uint32_t postgresDiagnosticValue(const std::set<std::string> &stops) {
     ProceduralAstNode value;
     value.kind = ProceduralKind::PostgresDiagnosticValue;
@@ -1491,7 +1747,7 @@ class RoutineParser {
     return lexed.dialect == Dialect::PostgreSQL && is(word) &&
            !is(":=", 1) && !is("=", 1) && !is(".", 1) && !is("[", 1);
   }
-  std::string postgresSqlState() {
+  std::string sqlStateCode() {
     if (token().kind != TokenKind::String || token().value.size() != 5 ||
         token().value.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos)
       fail("SQLSTATE must be a five-character uppercase code");
@@ -1541,7 +1797,7 @@ class RoutineParser {
       condition.origin.begin = token().range.begin;
       if (eat("SQLSTATE")) {
         condition.kind = ExceptionConditionKind::SqlState;
-        condition.sqlState = postgresSqlState();
+        condition.sqlState = sqlStateCode();
       } else {
         condition.name.push_back(name(false));
       }
@@ -1666,6 +1922,7 @@ class RoutineParser {
   }
   ProceduralSymbolId scalarTarget(std::string_view action, ProceduralAstNode *assignment = nullptr) {
     const auto start = token().range.begin;
+    if (firebird()) eat(":");
     ProceduralSymbolId id = 0;
     const bool positionalParameter = lexed.dialect == Dialect::PostgreSQL &&
         token().kind == TokenKind::Parameter && !token().value.empty() && token().value.front() == '$';
@@ -1891,6 +2148,8 @@ class RoutineParser {
     if (oracleTypes.count({scope, cursor.name}))
       failAt(cursor.origin, "a PL/SQL cursor cannot share a name with a local type",
              DiagnosticCode::DuplicateAlias);
+    if (firebird() && findCursor(cursor.name))
+      failAt(cursor.origin, "duplicate active Firebird cursor: " + cursor.name, DiagnosticCode::DuplicateAlias);
     if (!cursors.emplace(std::make_pair(scope, cursor.name), id).second)
       failAt(cursor.origin, "duplicate cursor: " + cursor.name, DiagnosticCode::DuplicateAlias);
     cursor.id = id;
@@ -2286,6 +2545,90 @@ class RoutineParser {
     n.origin.end = tokens[at - 1].range.end;
     return node(std::move(n));
   }
+
+  std::uint32_t firebirdCursorDeclaration() {
+    const auto start = take().range.begin;
+    ProceduralCursor cursor;
+    cursor.origin.begin = token().range.begin;
+    cursor.name = name();
+    if (find(cursor.name))
+      failAt(cursor.origin, "Firebird cursor duplicates a variable or parameter", DiagnosticCode::DuplicateAlias);
+    if (eat("NO")) {
+      need("SCROLL");
+      cursor.scroll = PgCursorScroll::No;
+    } else if (eat("SCROLL")) {
+      cursor.scroll = PgCursorScroll::Yes;
+    }
+    need("CURSOR");
+    need("FOR");
+    need("(");
+    if (!is("SELECT") && !is("WITH") && !is("(")) fail("Firebird cursor requires a SELECT query");
+    ProceduralAstNode declaration;
+    declaration.kind = ProceduralKind::CursorDeclare;
+    declaration.scope = scope;
+    declaration.expression = expressionUntil({")"});
+    need(")");
+    need(";");
+    cursor.origin.end = tokens[at - 1].range.end;
+    const auto id = declareCursor(cursor);
+    ProceduralSymbol record;
+    record.name = cursor.name;
+    record.origin = cursor.origin;
+    record.type.name = {"record"};
+    record.type.origin = cursor.origin;
+    record.typeCursor = id;
+    record.constant = record.record = true;
+    out.ast.cursors.at(id).firebirdRecord = declare(std::move(record));
+    declaration.cursor = CursorUse{id, cursor.origin};
+    declaration.origin = {start, cursor.origin.end};
+    return node(std::move(declaration));
+  }
+
+  void firebirdCursorStatement(ProceduralAstNode &statement) {
+    const auto operation = structuralSpelling(take());
+    statement.kind = operation == "OPEN" ? ProceduralKind::CursorOpen :
+        operation == "CLOSE" ? ProceduralKind::CursorClose : ProceduralKind::CursorFetch;
+    auto &cursor = statement.cursor.emplace();
+    if (operation == "FETCH") {
+      static constexpr std::pair<const char *, PgCursorDirection> directions[] = {
+          {"NEXT", PgCursorDirection::Next}, {"PRIOR", PgCursorDirection::Prior},
+          {"FIRST", PgCursorDirection::First}, {"LAST", PgCursorDirection::Last},
+          {"RELATIVE", PgCursorDirection::Relative}, {"ABSOLUTE", PgCursorDirection::Absolute}};
+      for (const auto &[keyword, direction] : directions) {
+        if (!eat(keyword)) continue;
+        auto &movement = cursor.movement.emplace();
+        movement.direction = direction;
+        if (direction == PgCursorDirection::Relative || direction == PgCursorDirection::Absolute) {
+          ProceduralAstNode count;
+          count.scope = scope;
+          count.kind = ProceduralKind::CursorExpression;
+          count.origin = count.expression = expressionUntil({"FROM", ";"});
+          movement.count = node(std::move(count));
+        }
+        need("FROM");
+        break;
+      }
+      if (atCompletionSite() && !cursor.movement)
+        completionSite->cursorKeywords = {"NEXT FROM", "PRIOR FROM", "FIRST FROM", "LAST FROM", "RELATIVE", "ABSOLUTE"};
+    }
+    cursor.origin = token().range;
+    if (atCompletionSite()) completionSite->cursorName = true;
+    const auto spelling = name();
+    cursor.cursor = findCursor(spelling);
+    if (cursor.cursor && out.ast.cursors.at(cursor.cursor).firebirdImplicit)
+      failAt(cursor.origin, "FOR SELECT cursors cannot be opened, fetched, or closed explicitly",
+             DiagnosticCode::InvalidQueryShape);
+    if (!cursor.cursor)
+      recordDiagnostic(out, lexed.options.limits.diagnostics,
+          {DiagnosticCode::InvalidQueryShape, cursor.origin, "undeclared Firebird cursor: " + spelling});
+    if (cursor.cursor && cursor.movement && cursor.movement->direction != PgCursorDirection::Next &&
+        out.ast.cursors.at(cursor.cursor).scroll != PgCursorScroll::Yes)
+      failAt(cursor.origin, "this Firebird FETCH direction requires a SCROLL cursor", DiagnosticCode::InvalidQueryShape);
+    if (operation == "FETCH" && eat("INTO"))
+      dynamicDestinationList(cursor.destinations, "FETCH INTO");
+    need(";");
+  }
+
   void cursorStatement(ProceduralAstNode &n) {
     const auto operation = structuralSpelling(take());
     n.kind = operation == "OPEN" ? ProceduralKind::CursorOpen
@@ -2322,12 +2665,15 @@ class RoutineParser {
   void selectTargets(ProceduralAstNode &n, std::size_t begin, std::size_t end) {
     if (lexed.dialect == Dialect::SQLServer || (!is("SELECT") && !is("WITH"))) return;
     const auto [select, into] = selectIntoTokens(begin, end);
-    if (into == end) return;
+    if (into == end) {
+      if (firebird()) fail("Firebird PSQL SELECT requires INTO destinations");
+      return;
+    }
     at = into + 1;
     if (lexed.dialect == Dialect::MySQL && (is("OUTFILE") || is("DUMPFILE"))) return;
     auto &assignment = n.selectInto.emplace();
     assignment.origin.begin = tokens[into].range.begin;
-    assignment.mode = mysql(lexed.dialect) ? SelectIntoMode::SingleRowOrUnchanged :
+    assignment.mode = (firebird() || mysql(lexed.dialect)) ? SelectIntoMode::SingleRowOrUnchanged :
         lexed.dialect == Dialect::Oracle ? SelectIntoMode::ExactlyOne : SelectIntoMode::FirstRowOrNull;
     if (lexed.dialect == Dialect::PostgreSQL && eat("STRICT"))
       assignment.mode = SelectIntoMode::ExactlyOne;
@@ -2337,6 +2683,8 @@ class RoutineParser {
     do {
       if (assignment.targets.size() >= lexed.options.limits.columnsPerQuery)
         fail("SELECT INTO target count exceeds the column limit", DiagnosticCode::ResourceLimit);
+      if (firebird() && completionSite && (atCompletionSite() ||
+          (is(":") && token(1).range.begin == completionSite->offset))) completionSite->variableTarget = true;
       ProceduralAstNode destination;
       const auto id = scalarTarget("SELECT INTO", !mysql(lexed.dialect) || lexed.dialect == Dialect::MariaDB
                                                    ? &destination : nullptr);
@@ -2354,12 +2702,56 @@ class RoutineParser {
     if (wholeRecord && !assignment.recordTarget)
       fail("a record must be the sole SELECT INTO target", DiagnosticCode::InvalidQueryShape);
     assignment.origin.end = tokens[at - 1].range.end;
+    if (firebird() && at < end) fail("Firebird SELECT INTO must follow the query clauses");
     const bool beforeProjection = lexed.dialect == Dialect::PostgreSQL && into == select + 1;
     if (at < end && !beforeProjection && !is("FROM") && !is("WHERE") && !is("GROUP") && !is("HAVING") &&
         !is("WINDOW") && !is("ORDER") && !is("LIMIT") && !is("OFFSET") && !is("FETCH") &&
         !is("FOR") && !is("UNION") && !is("EXCEPT") && !is("INTERSECT") && !is("MINUS"))
       fail("expected SELECT clause after INTO targets");
     at = end;
+  }
+  void firebirdReturningTargets(ProceduralAstNode &statement, std::size_t end) {
+    const auto start = at;
+    int parens = 0;
+    bool returning = false;
+    while (at < end) {
+      if (!parens && is("RETURNING")) returning = true;
+      if (!parens && returning && is("INTO")) break;
+      if (is("(")) ++parens;
+      else if (is(")")) --parens;
+      take();
+    }
+    if (!returning) {
+      at = start;
+      return;
+    }
+    auto &into = statement.firebirdReturningInto.emplace();
+    into.origin.begin = token().range.begin;
+    need("INTO");
+    dynamicDestinationList(into.targets, "RETURNING INTO");
+    if (at != end) fail("Firebird RETURNING INTO must end the write statement");
+    into.origin.end = tokens[at - 1].range.end;
+    at = start;
+  }
+  void firebirdProcedureTargets(ProceduralAstNode &statement, std::size_t end) {
+    const auto start = at;
+    int parens = 0;
+    while (at < end && (parens || !is("RETURNING_VALUES"))) {
+      if (is("(")) ++parens;
+      else if (is(")")) --parens;
+      take();
+    }
+    if (at < end) {
+      auto &output = statement.firebirdReturningInto.emplace();
+      output.procedure = true;
+      output.origin.begin = take().range.begin;
+      const bool parenthesized = eat("(");
+      dynamicDestinationList(output.targets, "RETURNING_VALUES");
+      if (parenthesized) need(")");
+      if (at != end) fail("Firebird RETURNING_VALUES must end the procedure invocation");
+      output.origin.end = tokens[at - 1].range.end;
+    }
+    at = start;
   }
   void preparedCompletion(std::size_t first,std::size_t end) {
     if (!completionSite) return;
@@ -2482,6 +2874,89 @@ class RoutineParser {
     ProceduralAstNode n;
     n.scope = scope;
     n.origin.begin = begin;
+    if (firebird()) {
+      n.loopLabel = loopLabel(false, false);
+      if (is("BEGIN")) return block();
+      if (eat("IN")) {
+        need("AUTONOMOUS");
+        need("TRANSACTION");
+        completionKeywords({"DO"});
+        need("DO");
+        n.kind = ProceduralKind::FirebirdAutonomousTransaction;
+        n.children.push_back(statement());
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
+      if (eat("EXCEPTION")) {
+        firebirdRaise(n);
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
+      if (eat("DECLARE")) fail("Firebird declarations belong before the module BEGIN");
+      if (eat("FOR")) {
+        firebirdQueryFor(n);
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
+      if (is("EXECUTE") && (is("STATEMENT", 1) ||
+          (completionSite && token(1).range.begin == completionSite->offset && !is("PROCEDURE", 1)))) {
+        take();
+        n.kind = ProceduralKind::ExecuteDynamic;
+        firebirdDynamicCommand(n, false);
+        need(";");
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
+      if (is("OPEN") || is("FETCH") || is("CLOSE")) {
+        firebirdCursorStatement(n);
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
+      if (is("LEAVE") || is("BREAK") || is("CONTINUE")) {
+        loopJump(n, false);
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
+      if (is("IF") || is("WHILE")) {
+        n.kind = eat("IF") ? ProceduralKind::If : ProceduralKind::While;
+        if (n.kind == ProceduralKind::While) need("WHILE");
+        need("(");
+        n.expression = expressionUntil({")"});
+        need(")");
+        if (n.kind == ProceduralKind::If) {
+          completionKeywords({"THEN"});
+          need("THEN");
+          n.children.push_back(statement());
+          completionKeywords({"ELSE"});
+          if (eat("ELSE")) n.otherwise.push_back(statement());
+        } else {
+          completionKeywords({"DO"});
+          need("DO");
+          beginLoop(n);
+          n.children.push_back(statement());
+          jumpTargets.pop_back();
+        }
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
+      if (is("SUSPEND") || is("EXIT")) {
+        if (eat("SUSPEND")) {
+          if (out.ast.function || out.ast.firebirdModule->outputs.empty())
+            fail("Firebird SUSPEND requires a procedure or block with output parameters",
+                 DiagnosticCode::InvalidQueryShape);
+          n.kind = ProceduralKind::FirebirdSuspend;
+        } else {
+          need("EXIT");
+          n.kind = ProceduralKind::FirebirdExit;
+        }
+        need(";");
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
+      if (is("RETURN") && !out.ast.function) fail("use EXIT to leave a Firebird procedure or block");
+      if (is("NULL") || is("DO") || is("CALL") || is("CASE") || is("SET"))
+        fail("this construct is unavailable as a Firebird PSQL statement");
+    }
     n.loopLabel = loopLabel(my, plLoop);
     if (is("BEGIN") || mysqlBlockLabelAhead() || hasLabel() ||
         (is("DECLARE") && lexed.dialect != Dialect::SQLServer)) {
@@ -2545,9 +3020,11 @@ class RoutineParser {
     const bool pgExecute = lexed.dialect == Dialect::PostgreSQL && is("EXECUTE") &&
                            !is(":=", 1) && !is("=", 1) && !is(".", 1);
     const bool oracleExecute = lexed.dialect == Dialect::Oracle && is("EXECUTE") && is("IMMEDIATE", 1);
+    const bool firebirdExecuteProcedure = firebird() && is("EXECUTE") && is("PROCEDURE", 1);
     if ((!plLoop && is("FOR")) || (!plLoop && (is("EXIT") || is("CONTINUE"))) ||
         (!plLoop && !my && is("LOOP")) || (!my && (is("REPEAT") || is("LEAVE") || is("ITERATE"))) ||
-        (!prepared && !tsqlExec && !pgExecute && !oracleExecute && (is("EXECUTE") || is("EXEC"))) || (!cursor && !tsqlCursor && (is("OPEN") || is("FETCH") || is("CLOSE"))) ||
+        (!prepared && !tsqlExec && !pgExecute && !oracleExecute && !firebirdExecuteProcedure &&
+         (is("EXECUTE") || is("EXEC"))) || (!cursor && !tsqlCursor && (is("OPEN") || is("FETCH") || is("CLOSE"))) ||
         (lexed.dialect != Dialect::PostgreSQL && is("RAISE") && !is(";", 1)) ||
         (!signal && (is("SIGNAL") || is("RESIGNAL"))) ||
         (!transaction && (is("COMMIT") || is("ROLLBACK"))))
@@ -2739,7 +3216,7 @@ class RoutineParser {
     } else if (is("SELECT") || is("INSERT") || is("UPDATE") || is("DELETE") ||
                (mysql(lexed.dialect) && is("REPLACE")) ||
                (out.ast.mysqlEvent && is("TRUNCATE")) ||
-               is("WITH") || is("CALL") || is("MERGE") ||
+               is("WITH") || is("CALL") || is("MERGE") || firebirdExecuteProcedure ||
                (lexed.dialect == Dialect::PostgreSQL &&
                 ((is("WAIT") && is("FOR", 1)) ||
                  ((is("REPACK") || is("REINDEX")) && !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
@@ -2754,7 +3231,13 @@ class RoutineParser {
       const auto end = at;
       if (prepared) preparedCompletion(first,end);
       at = first;
-      selectTargets(n, first, end);
+      if (firebirdExecuteProcedure) {
+        n.firebirdProcedureCall = true;
+        firebirdProcedureTargets(n, end);
+      } else if (firebird() && (is("INSERT") || is("UPDATE") || is("DELETE") || is("MERGE")))
+        firebirdReturningTargets(n, end);
+      else
+        selectTargets(n, first, end);
       at = end;
       if (!eventBody || token().kind != TokenKind::End) statementEnd();
     } else if (oracleProcedureInvocation(n)) {
@@ -2774,7 +3257,7 @@ class RoutineParser {
         if (!operation) fail("expected a SQL Server assignment operator");
         n.sqlServerOperation = *operation;
         take();
-      } else if (!eat(":=") && !eat("=")) {
+      } else if (!eat("=") && (firebird() || !eat(":="))) {
         fail("expected assignment operator");
       }
       n.kind = ProceduralKind::Assign;
@@ -2935,6 +3418,103 @@ class RoutineParser {
         completionSite->offset == tokens[first].range.begin)
       completionSite->dynamicSqlLiteral = true;
     return expression;
+  }
+  void firebirdDynamicCommand(ProceduralAstNode &n, bool loop) {
+    completionKeywords({"STATEMENT"});
+    need("STATEMENT");
+    auto &command = n.firebirdDynamicSql.emplace();
+    static const std::set<std::string> clauses{"WITH", "AS", "PASSWORD", "ROLE", "ON", "INTO", "DO", ";"};
+    bool parameterized = false;
+    if (is("(")) {
+      if (completionSite && token(1).range.begin == completionSite->offset &&
+          token(1).kind == TokenKind::String && (is(")", 2) || token(2).kind == TokenKind::End))
+        completionSite->dynamicSqlLiteral = true;
+      std::size_t parens = 1;
+      for (std::size_t ahead = 1; token(ahead).kind != TokenKind::End && !is(";", ahead); ++ahead) {
+        if ((ahead & 255u) == 0) checkStop(lexed);
+        if (is("(", ahead)) ++parens;
+        else if (is(")", ahead) && --parens == 0) {
+          parameterized = is("(", ahead + 1);
+          break;
+        }
+      }
+    }
+    const auto argument = [&](const std::set<std::string> &stops) {
+      ProceduralAstNode value;
+      value.kind = ProceduralKind::DynamicSqlArgument;
+      value.scope = scope;
+      value.origin = value.expression = expressionUntil(stops);
+      return node(std::move(value));
+    };
+    if (parameterized) {
+      need("(");
+      n.expression = dynamicCommandExpression({")"});
+      need(")");
+      need("(");
+      std::set<std::string> names;
+      do {
+        if (command.bindings.size() >= lexed.options.limits.columnsPerQuery)
+          fail("Firebird EXECUTE STATEMENT argument count exceeds the limit", DiagnosticCode::ResourceLimit);
+        FirebirdDynamicBinding binding;
+        binding.excess = is("EXCESS") && !is(":=", 1) && eat("EXCESS");
+        const bool named = binding.excess || is(":=", 1);
+        if (!command.bindings.empty() && named != command.bindings.front().name.has_value())
+          fail("Firebird EXECUTE STATEMENT cannot mix positional and named arguments", DiagnosticCode::InvalidQueryShape);
+        if (named) {
+          const auto origin = token().range;
+          if (token().kind != TokenKind::Word)
+            fail("Firebird dynamic parameter names must be unquoted identifiers");
+          binding.name = name(false);
+          if (!names.insert(*binding.name).second)
+            failAt(origin, "Firebird dynamic parameter is assigned more than once", DiagnosticCode::InvalidQueryShape);
+          need(":=");
+        }
+        binding.value = argument({",", ")"});
+        command.bindings.push_back(std::move(binding));
+      } while (eat(","));
+      need(")");
+    } else {
+      n.expression = dynamicCommandExpression(clauses);
+    }
+    for (;;) {
+      if (atCompletionSite()) {
+        completionSite->keywords = {"WITH COMMON TRANSACTION", "WITH AUTONOMOUS TRANSACTION",
+            "WITH CALLER PRIVILEGES", "AS USER", "PASSWORD", "ROLE", "ON EXTERNAL", "INTO"};
+      }
+      if (eat("WITH")) {
+        if (eat("CALLER")) {
+          need("PRIVILEGES");
+          if (command.callerPrivileges) fail("duplicate WITH CALLER PRIVILEGES");
+          command.callerPrivileges = true;
+        } else {
+          if (command.transaction != FirebirdDynamicTransaction::Default)
+            fail("duplicate Firebird EXECUTE STATEMENT transaction option");
+          command.transaction = eat("AUTONOMOUS") ? FirebirdDynamicTransaction::Autonomous
+                                                  : FirebirdDynamicTransaction::Common;
+          if (command.transaction == FirebirdDynamicTransaction::Common) need("COMMON");
+          need("TRANSACTION");
+        }
+      } else if (eat("ON")) {
+        need("EXTERNAL");
+        if (eat("DATA")) need("SOURCE");
+        if (command.dataSource) fail("duplicate ON EXTERNAL DATA SOURCE");
+        command.dataSource = argument(clauses);
+      } else if (eat("AS")) {
+        need("USER");
+        if (command.user) fail("duplicate AS USER");
+        command.user = argument(clauses);
+      } else if (eat("PASSWORD")) {
+        if (command.password) fail("duplicate PASSWORD");
+        command.password = argument(clauses);
+      } else if (eat("ROLE")) {
+        if (command.role) fail("duplicate ROLE");
+        command.role = argument(clauses);
+      } else {
+        break;
+      }
+    }
+    if (eat("INTO")) dynamicDestinationList(command.targets, "EXECUTE STATEMENT INTO");
+    if (loop && command.targets.empty()) fail("FOR EXECUTE STATEMENT requires INTO targets");
   }
   void oracleDynamicCommand(ProceduralAstNode &n, bool openCursor = false) {
     using Destination = OracleDynamicDestination;
@@ -3569,6 +4149,187 @@ class RoutineParser {
     out.model.syntax = out.ast;
   }
 
+  void firebirdParameters(std::vector<ProceduralSymbolId> &parameters, bool output) {
+    need("(");
+    if (!out.ast.anonymousBlock && !output && eat(")")) return;
+    bool defaults = false;
+    do {
+      if (parameters.size() >= lexed.options.limits.columnsPerQuery)
+        fail("Firebird parameter limit exceeded", DiagnosticCode::ResourceLimit);
+      ProceduralSymbol parameter;
+      parameter.kind = output ? SymbolKind::OutputParameter : SymbolKind::Parameter;
+      parameter.mode = output ? ParameterMode::Out : ParameterMode::In;
+      parameter.origin.begin = token().range.begin;
+      parameter.name = name();
+      firebirdDeclarationType(parameter, TypeUse::Signature);
+      if (!output && out.ast.anonymousBlock) {
+        need("=");
+        if (token().kind != TokenKind::Parameter || token().value != "?")
+          fail("EXECUTE BLOCK input parameters require a ? marker");
+        out.ast.firebirdModule->inputMarkers.push_back(take().range);
+      } else if (!output && (eat("DEFAULT") || eat("="))) {
+        parameter.initializer = firebirdInitializer({",", ")"});
+        defaults = true;
+      } else if (!output && defaults) {
+        fail("Firebird input parameters with defaults must be last", DiagnosticCode::InvalidQueryShape);
+      }
+      parameter.origin.end = token().range.begin;
+      parameters.push_back(declare(std::move(parameter)));
+      if (!output) {
+        const auto &input = out.ast.symbols[parameters.back()];
+        std::uint32_t initializer = 0;
+        if (input.initializer.end > input.initializer.begin) {
+          ProceduralAstNode declaration;
+          declaration.kind = ProceduralKind::FirebirdParameterDefault;
+          declaration.scope = scope;
+          declaration.target = input.id;
+          declaration.origin = input.origin;
+          declaration.expression = input.initializer;
+          initializer = node(std::move(declaration));
+        }
+        out.ast.firebirdModule->inputDefaults.push_back(initializer);
+      }
+    } while (eat(","));
+    need(")");
+  }
+
+  void firebirdTriggerHeader(FirebirdTrigger &trigger) {
+    const bool altering = out.ast.action == RoutineDefinitionAction::Alter;
+    const auto relation = [&] {
+      if (atCompletionSite()) completionSite->firebirdTriggerRelation = true;
+      trigger.relationOrigin = token().range;
+      trigger.relation = name(false);
+    };
+    completionKeywords({"FOR", "ACTIVE", "INACTIVE", "BEFORE", "AFTER", "ON"});
+    if (!altering && eat("FOR")) relation();
+    if (eat("ACTIVE")) trigger.active = true;
+    else if (eat("INACTIVE")) trigger.active = false;
+    if (!altering && trigger.relation.empty() && eat("ON")) {
+      using Event = FirebirdDatabaseEvent;
+      completionKeywords({"CONNECT", "DISCONNECT", "TRANSACTION START", "TRANSACTION COMMIT", "TRANSACTION ROLLBACK"});
+      if (eat("CONNECT")) trigger.databaseEvent = Event::Connect;
+      else if (eat("DISCONNECT")) trigger.databaseEvent = Event::Disconnect;
+      else {
+        need("TRANSACTION");
+        completionKeywords({"START", "COMMIT", "ROLLBACK"});
+        if (eat("START")) trigger.databaseEvent = Event::TransactionStart;
+        else if (eat("COMMIT")) trigger.databaseEvent = Event::TransactionCommit;
+        else {
+          need("ROLLBACK");
+          trigger.databaseEvent = Event::TransactionRollback;
+        }
+      }
+    } else if (!altering || is("BEFORE") || is("AFTER")) {
+      if (eat("BEFORE")) trigger.timing = TriggerTiming::Before;
+      else {
+        need("AFTER");
+        trigger.timing = TriggerTiming::After;
+      }
+      do {
+        completionKeywords({"INSERT", "UPDATE", "DELETE"});
+        const auto origin = token().range;
+        TriggerEvent event;
+        if (eat("INSERT")) event = TriggerEvent::Insert;
+        else if (eat("UPDATE")) event = TriggerEvent::Update;
+        else if (eat("DELETE")) event = TriggerEvent::Delete;
+        else fail("expected a Firebird DML trigger event", DiagnosticCode::UnsupportedSyntax);
+        if (std::find(trigger.events.begin(), trigger.events.end(), event) != trigger.events.end())
+          failAt(origin, "duplicate Firebird trigger event", DiagnosticCode::InvalidQueryShape);
+        trigger.events.push_back(event);
+      } while (eat("OR"));
+      if (!altering && trigger.relation.empty()) {
+        completionKeywords({"ON"});
+        need("ON");
+        relation();
+      }
+    }
+    completionKeywords({"POSITION", "SQL SECURITY", "AS"});
+    if (eat("POSITION")) {
+      const auto &number = token();
+      unsigned position = 0;
+      if (number.kind != TokenKind::Number) fail("Firebird trigger POSITION requires an unsigned integer");
+      const auto end = number.value.data() + number.value.size();
+      const auto parsed = std::from_chars(number.value.data(), end, position);
+      if (parsed.ec != std::errc() || parsed.ptr != end || position > 32767)
+        fail("Firebird trigger POSITION must be between 0 and 32767", DiagnosticCode::InvalidQueryShape);
+      take();
+      trigger.position = position;
+    }
+    if (altering && eat("DROP")) {
+      need("SQL");
+      need("SECURITY");
+      trigger.dropSecurity = true;
+    }
+  }
+  void firebirdRoutine() {
+    const auto begin = token().range.begin;
+    auto &module = out.ast.firebirdModule.emplace();
+    if (eat("EXECUTE")) {
+      need("BLOCK");
+      out.ast.anonymousBlock = true;
+    } else {
+      if (eat("ALTER")) {
+        out.ast.action = RoutineDefinitionAction::Alter;
+      } else if (eat("RECREATE")) {
+        out.ast.action = RoutineDefinitionAction::Recreate;
+      } else {
+        need("CREATE");
+        if (eat("OR")) {
+          need("ALTER");
+          out.ast.action = RoutineDefinitionAction::CreateOrAlter;
+        }
+      }
+      if (eat("FUNCTION")) out.ast.function = true;
+      else if (eat("TRIGGER")) module.trigger.emplace();
+      else need("PROCEDURE");
+      out.ast.name = {name(false)};
+    }
+    enter();
+    if (module.trigger) firebirdTriggerHeader(*module.trigger);
+    else if (is("(")) firebirdParameters(out.ast.parameters, false);
+    if (out.ast.function) {
+      completionKeywords({"RETURNS"});
+      need("RETURNS");
+      ProceduralSymbol result;
+      firebirdDeclarationType(result, TypeUse::Signature);
+      if (result.firebirdNotNull) fail("Firebird function result types do not accept NOT NULL");
+      out.ast.result = std::move(result.type);
+      module.resultCollation = std::move(result.firebirdCollation);
+      out.ast.deterministic = eat("DETERMINISTIC");
+    } else if (!module.trigger && eat("RETURNS")) {
+      firebirdParameters(module.outputs, true);
+    }
+    if (!out.ast.anonymousBlock && !(module.trigger && module.trigger->dropSecurity) && eat("SQL")) {
+      need("SECURITY");
+      completionKeywords({"DEFINER", "INVOKER"});
+      if (eat("DEFINER")) module.securityDefiner = true;
+      else {
+        need("INVOKER");
+        module.securityDefiner = false;
+      }
+    }
+    completionKeywords({"AS"});
+    if (module.trigger && out.ast.action == RoutineDefinitionAction::Alter && !is("AS")) {
+      const auto &trigger = *module.trigger;
+      if (!trigger.active && !trigger.timing && !trigger.position && !trigger.dropSecurity && !module.securityDefiner)
+        fail("ALTER TRIGGER requires a header or body change");
+    } else {
+      need("AS");
+      if (module.trigger && !module.trigger->databaseEvent) {
+        auto &trigger = *module.trigger;
+        if (trigger.events.size() != 1 || trigger.events.front() != TriggerEvent::Insert)
+          trigger.oldRow = declareImplicit("OLD", "record", 0, true);
+        if (trigger.events.size() != 1 || trigger.events.front() != TriggerEvent::Delete)
+          trigger.newRow = declareImplicit("NEW", "record", 0, trigger.timing == TriggerTiming::After);
+      }
+      out.ast.body = block(true);
+    }
+    eat(";");
+    out.ast.origin = {begin, tokens[at - 1].range.end};
+    leave();
+    out.model.syntax = out.ast;
+  }
+
 public:
   RoutineParser(Dialect d, std::string text, LanguageOptions opts, bool recovery = false,
                 RoutineCompletionSite *site = nullptr)
@@ -3592,6 +4353,10 @@ public:
     try {
       if (!lexed.diagnostics.empty()) {
         out.diagnostics = lexed.diagnostics;
+        return out;
+      }
+      if (firebird()) {
+        firebirdRoutine();
         return out;
       }
       if (lexed.dialect == Dialect::PostgreSQL && is("DO")) {
@@ -3761,6 +4526,8 @@ void lower(RoutineCompilation &out, const std::string &source,
     report({DiagnosticCode::InvalidQueryShape,out.ast.nodes.at(out.ast.body).origin,
             "MySQL stored functions require a RETURN statement"});
   out.model.syntax = out.ast;
+  const auto *firebirdTrigger = out.ast.firebirdModule && out.ast.firebirdModule->trigger
+      ? &*out.ast.firebirdModule->trigger : nullptr;
   std::shared_ptr<const TableDefinition> triggerRows;
   if (catalog && out.ast.postgresTrigger) {
     auto destination = out.ast.name;
@@ -3772,6 +4539,13 @@ void lower(RoutineCompilation &out, const std::string &source,
       triggerRows = candidate.tableResult;
       break;
     }
+  } else if (catalog && firebirdTrigger && !firebirdTrigger->relation.empty()) {
+    const std::vector<std::string> name{firebirdTrigger->relation};
+    if (auto table = catalog->findTable(names, name))
+      triggerRows = std::make_shared<const TableDefinition>(std::move(*table));
+    else if (!completionAt && catalog->tableLookupComplete(names, name))
+      report({DiagnosticCode::UnknownTable, firebirdTrigger->relationOrigin,
+              "Firebird trigger relation not found: " + firebirdTrigger->relation});
   }
   std::vector<RoutineDefinition> recordSignatures(out.ast.oracleRecordTypes.size());
   for (OracleRecordTypeId id = 1; id < out.ast.oracleRecordTypes.size(); ++id) {
@@ -3846,7 +4620,8 @@ void lower(RoutineCompilation &out, const std::string &source,
     names.database = out.ast.name.front();
     names.schema.clear();
   }
-  if (!out.ast.name.empty() && !out.ast.oraclePackageBody && !out.ast.mysqlEvent) {
+  if (!out.ast.name.empty() && !out.ast.oraclePackageBody && !out.ast.mysqlEvent &&
+      !(out.ast.firebirdModule && out.ast.firebirdModule->trigger)) {
     auto declared = routineSignature(out.ast);
     declared.database = names.database;
     declared.schema = names.schema;
@@ -3858,7 +4633,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   }
   bool stableCatalog = true;
   for (const auto &node : out.ast.nodes)
-    if (node.kind == ProceduralKind::Sql &&
+    if (node.kind == ProceduralKind::Sql && !node.firebirdProcedureCall &&
         node.sqlServerOperation != SqlServerScalarOperator::XmlModify &&
         node.expression.end > node.expression.begin) {
       const auto text = asciiUpper(
@@ -4080,7 +4855,9 @@ void lower(RoutineCompilation &out, const std::string &source,
         return;
       }
       type = resolved.type;
-      if (isPostgresTriggerRow(out.ast, symbol)) record = triggerRows;
+      if (isPostgresTriggerRow(out.ast, symbol) ||
+          (firebirdTrigger && (symbol.id == firebirdTrigger->oldRow || symbol.id == firebirdTrigger->newRow)))
+        record = triggerRows;
     }
     if (postgresTypes && !type.arrayDimensions) {
       if (!record) record = postgresRecord(type);
@@ -4393,6 +5170,12 @@ void lower(RoutineCompilation &out, const std::string &source,
         for (const auto &target : node.postgresDynamicInto->targets) checkTarget(target);
       if (node.arrayFor)
         for (const auto &target : node.arrayFor->targets) checkTarget(target);
+      if (node.firebirdForSelect)
+        for (const auto &target : node.firebirdForSelect->targets) checkTarget(target);
+      if (node.firebirdReturningInto)
+        for (const auto &target : node.firebirdReturningInto->targets) checkTarget(target);
+      if (node.firebirdDynamicSql)
+        for (const auto &target : node.firebirdDynamicSql->targets) checkTarget(target);
       if (node.oracleDynamicSql) {
         for (const auto &target : node.oracleDynamicSql->targets) checkTarget(target);
         for (const auto &binding : node.oracleDynamicSql->binds)
@@ -4412,7 +5195,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     }
     if (node.expression.end > node.expression.begin) {
       const bool returnQuery = node.kind == ProceduralKind::ReturnQuery && !node.dynamicSqlArguments;
-      const bool dynamicLoop = queryLoopSource && node.dynamicSqlArguments;
+      const bool dynamicLoop = queryLoopSource && (node.dynamicSqlArguments || node.firebirdDynamicSql);
       const bool scalar = node.kind != ProceduralKind::Sql && node.kind != ProceduralKind::SqlServerTableDeclaration &&
                           !cursorQuery && !cursorOpenQuery && !returnQuery &&
                           (!queryLoopSource || dynamicLoop);
@@ -4421,13 +5204,15 @@ void lower(RoutineCompilation &out, const std::string &source,
                                  : scalar || node.discardRows ? "SELECT " : "";
       const std::string suffix = node.oracleProcedureInvocation == OracleProcedureInvocation::Bare
                                       ? "()"
-                                  : scalar && out.ast.dialect == Dialect::Oracle ? " FROM SYS.DUAL" : "";
+                                  : scalar && out.ast.dialect == Dialect::Oracle ? " FROM SYS.DUAL"
+                                  : scalar && out.ast.firebirdModule ? " FROM RDB$DATABASE" : "";
       auto text = source.substr(node.expression.begin,
                                 node.expression.end - node.expression.begin);
-      if (node.selectInto) {
+      if (node.selectInto || node.firebirdReturningInto) {
         // Keep the SQL compiler's offsets aligned with the original body.
         // The procedural clause is parsed and bound separately.
-        for (auto offset = node.selectInto->origin.begin; offset < node.selectInto->origin.end; ++offset) {
+        const auto into = node.selectInto ? node.selectInto->origin : node.firebirdReturningInto->origin;
+        for (auto offset = into.begin; offset < into.end; ++offset) {
           auto &ch = text.at(offset - node.expression.begin);
           if (ch != '\n' && ch != '\r') ch = ' ';
         }
@@ -4449,6 +5234,8 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       context.clearLocalSymbols();
       context.dialect = out.ast.dialect;
+      context.firebirdPsql = bool(out.ast.firebirdModule);
+      context.firebirdDmlTrigger = firebirdTrigger && !firebirdTrigger->databaseEvent;
       context.environment = !scalar && !node.oracleProcedureInvocation ? SemanticEnvironment::Sql
                             : (node.kind == ProceduralKind::If ||
                                node.kind == ProceduralKind::CaseWhen ||
@@ -4481,7 +5268,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (postgresSql)
         context.localPolicy = LocalNamePolicy::PreferColumns;
       else if (!scalar || postgresScalar)
-        context.localPolicy = out.ast.dialect == Dialect::Oracle
+        context.localPolicy = (out.ast.dialect == Dialect::Oracle || out.ast.firebirdModule)
                                   ? LocalNamePolicy::PreferColumns
                               : out.ast.dialect == Dialect::PostgreSQL
                                   ? LocalNamePolicy::ErrorOnConflict
@@ -4559,9 +5346,9 @@ void lower(RoutineCompilation &out, const std::string &source,
       const bool checkRecordWidth = (out.ast.dialect == Dialect::Oracle || mariaDb) &&
           selectIntoRecordShape && selectIntoRecordShape->complete;
       queryOptions.describeSelectArity = cursorQuery || cursorOpenQuery || checkRecordWidth ||
-          (postgresScalar && !completionAt);
+          (node.firebirdForSelect && !node.firebirdForSelect->targets.empty()) || (postgresScalar && !completionAt);
       queryOptions.describeQueryOutput = (queryLoopSource && !dynamicLoop) || cursorOpenQuery ||
-          (cursorQuery && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL ||
+          (cursorQuery && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL || out.ast.firebirdModule ||
                            (mariaDb && node.cursor && cursorRecords.count(node.cursor->cursor))));
       std::unique_ptr<Compilation> c;
       if (probe && node.expression.begin <= probe->offset && probe->offset < node.expression.end) {
@@ -4827,10 +5614,18 @@ void lower(RoutineCompilation &out, const std::string &source,
               out.records[symbol] = c->queryOutput;
         }
       }
+      if (!completionAt && node.firebirdDynamicSql && c->ok() && c->model.roots.size() == 1) {
+        const auto &query = c->model.at(c->model.roots.front() - 1);
+        if (query.projections.size() == 1)
+          if (auto error = firebirdLiteralBindingError(
+              query.expressions.at(query.projections.front().expression), *node.firebirdDynamicSql, opts))
+            report({DiagnosticCode::InvalidQueryShape, node.expression, std::move(*error)});
+      }
       if (!completionAt && opts.checkEmbeddedSql && c->ok()) {
         std::vector<Diagnostic> warnings;
         checkStatementSqlLiterals(*c, warnings);
-        if ((node.dynamicSqlArguments || node.oracleDynamicSql) && c->model.roots.size() == 1) {
+        if ((node.dynamicSqlArguments || node.oracleDynamicSql || node.firebirdDynamicSql) &&
+            c->model.roots.size() == 1) {
           const auto &query = c->model.at(c->model.roots.front() - 1);
           if (query.projections.size() == 1)
             checkSqlLiteral(out.ast.dialect, opts, c->source.text(),
@@ -4864,6 +5659,10 @@ void lower(RoutineCompilation &out, const std::string &source,
             }
           }
         }
+        if (!completionAt && node.firebirdForSelect && !node.firebirdForSelect->targets.empty() &&
+            c->selectArity && *c->selectArity != node.firebirdForSelect->targets.size())
+          report({DiagnosticCode::InvalidQueryShape, node.origin,
+                  "FOR SELECT INTO target count does not match the query result"});
         const bool correctShape = output &&
             (out.ast.dialect != Dialect::Oracle ||
              c->model.at(c->model.roots.front() - 1).kind == StatementKind::Select);
@@ -5037,7 +5836,17 @@ void lower(RoutineCompilation &out, const std::string &source,
           auto &reference = *q.currentOf;
           reference.origin = shiftRange(reference.origin);
           reference.nameOrigin = shiftRange(reference.nameOrigin);
-          if (!completionAt && out.ast.dialect == Dialect::Oracle) {
+          if (!completionAt && out.ast.firebirdModule) {
+            for (auto owner = node.scope; owner && !reference.localSymbol; owner = out.ast.scopes.at(owner).parent)
+              for (const auto cursor : out.ast.scopes.at(owner).cursors)
+                if (const auto &definition = out.ast.cursors.at(cursor); definition.name == reference.name) {
+                  reference.localSymbol = definition.firebirdRecord;
+                  break;
+                }
+            if (!reference.localSymbol)
+              report({DiagnosticCode::InvalidQueryShape, reference.nameOrigin,
+                      "undeclared Firebird cursor: " + reference.name});
+          } else if (!completionAt && out.ast.dialect == Dialect::Oracle) {
             ProceduralCursorId bound = 0;
             for (auto scope = node.scope; scope && !bound; scope = out.ast.scopes[scope].parent)
               for (const auto id : out.ast.scopes[scope].cursors)
@@ -5054,6 +5863,27 @@ void lower(RoutineCompilation &out, const std::string &source,
                       "WHERE CURRENT OF requires an Oracle FOR UPDATE cursor"});
           }
         }
+        if (!completionAt && node.firebirdProcedureCall && node.firebirdReturningInto &&
+            q.id == lowered.code.roots.front() && !q.routine.empty()) {
+          const auto package = q.routine.size() == 2 ? q.routine.front() : std::string{};
+          std::shared_ptr<const TableDefinition> output;
+          for (const auto &definition : context.routines)
+            if (definition.procedure && definition.name == q.routine.back() && definition.packageName == package)
+              output = definition.tableResult;
+          if (!output && queryCatalog) {
+            const auto definitions = queryCatalog->findRoutines(context, q.routine, true);
+            if (definitions.size() == 1) output = definitions.front().tableResult;
+          }
+          if (output && output->arityKnown && output->columns.size() != node.firebirdReturningInto->targets.size())
+            report({DiagnosticCode::InvalidQueryShape, node.firebirdReturningInto->origin,
+                    "RETURNING_VALUES target count does not match the Firebird procedure outputs"});
+        }
+        if (!completionAt && node.firebirdReturningInto && q.id == lowered.code.roots.front() &&
+            !q.returning.empty() && std::none_of(q.returning.begin(), q.returning.end(), [&](const auto &projection) {
+              return q.expressions.at(projection.expression).kind == ExprKind::Star;
+            }) && q.returning.size() != node.firebirdReturningInto->targets.size())
+          report({DiagnosticCode::InvalidQueryShape, node.firebirdReturningInto->origin,
+                  "RETURNING INTO target count does not match the Firebird write result"});
         for (auto &e : q.expressions) {
           if(e.castType) {
             auto syntax=*e.castType;
@@ -5101,6 +5931,7 @@ void lower(RoutineCompilation &out, const std::string &source,
               e.kind == ExprKind::Parameter && !e.value.empty() && e.value.front() == '@';
           const bool pgPositional = out.ast.dialect == Dialect::PostgreSQL &&
               e.kind == ExprKind::Parameter && !e.value.empty() && e.value.front() == '$';
+          const bool firebirdLocal = q.context.firebirdPsql && e.kind == ExprKind::Parameter;
           if (out.ast.dialect == Dialect::SQLServer && !tsqlLocal)
             continue;
           if (e.binding || e.rowBinding || e.localSymbol || e.outputColumn || !e.coalescedBindings.empty())
@@ -5109,7 +5940,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           // catalog metadata can leave those names unresolved by design.
           const bool localOnly = out.ast.dialect != Dialect::PostgreSQL ||
               (q.id == lowered.code.roots.front() && q.tables.empty());
-          if (tsqlLocal || pgPositional ||
+          if (tsqlLocal || pgPositional || firebirdLocal ||
               (localOnly && q.context.environment != SemanticEnvironment::Sql && !e.name.empty()))
             report(
                 {DiagnosticCode::UnknownColumn, e.origin,
@@ -5141,7 +5972,7 @@ void lower(RoutineCompilation &out, const std::string &source,
 }
 
 void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options) {
-  if (!out.ok() || !mysql(out.ast.dialect) || out.ast.cursors.size() <= 1)
+  if (!out.ok() || (!mysql(out.ast.dialect) && !out.ast.firebirdModule) || out.ast.cursors.size() <= 1)
     return;
   using Kind = ProceduralKind;
   auto warn = [&](SourceRange origin, std::string reason) {
@@ -5152,7 +5983,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
   for (const auto &node : out.model.nodes) {
     if (node.syntax.kind == Kind::CursorDeclare)
       widths.at(node.syntax.cursor->cursor) = node.cursorArity;
-    if (node.syntax.kind == Kind::CursorFetch) {
+    if (node.syntax.kind == Kind::CursorFetch && !out.ast.firebirdModule) {
       const auto &use = *node.syntax.cursor;
       std::optional<std::size_t> targets = use.targets.size();
       const bool row = out.ast.dialect == Dialect::MariaDB && use.targets.size() == 1 &&
@@ -5321,7 +6152,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
         else exit=states;
       }
       return false;
-    case Kind::Return: case Kind::Continue:
+    case Kind::Return: case Kind::Continue: case Kind::FirebirdExit:
       return false;
     default:
       if (affectsSession(id)) states.clear();
@@ -5396,6 +6227,7 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
            asciiUpper(tokens[i].value) == word;
   };
   if (dialect == Dialect::PostgreSQL && keyword(index, "DO")) return true;
+  if (dialect == Dialect::Firebird && keyword(index, "EXECUTE")) return keyword(index + 1, "BLOCK");
   if (dialect == Dialect::Oracle) {
     if (keyword(index, "BEGIN") || keyword(index, "DECLARE")) return true;
     const auto symbol = [&](std::size_t i, std::string_view spelling) {
@@ -5408,15 +6240,17 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
       return true;
   }
   const bool tsql = dialect == Dialect::SQLServer;
+  const bool firebird = dialect == Dialect::Firebird;
   const bool alteringEvent = mysqlEventDialect(dialect) && keyword(index, "ALTER");
   if (keyword(index, "CREATE")) {
     ++index;
     if (keyword(index, "OR")) {
-      if (!keyword(index + 1, tsql ? "ALTER" : "REPLACE"))
+      if (!keyword(index + 1, tsql || firebird ? "ALTER" : "REPLACE"))
         return false;
       index += 2;
     }
-  } else if ((tsql && keyword(index, "ALTER")) || alteringEvent) {
+  } else if (((tsql || firebird) && keyword(index, "ALTER")) ||
+             (firebird && keyword(index, "RECREATE")) || alteringEvent) {
     ++index;
   } else {
     return false;
@@ -5449,6 +6283,7 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
   if (mysqlEventDialect(dialect) && keyword(index, "EVENT")) return true;
   if (alteringEvent) return false;
   return keyword(index, "FUNCTION") || keyword(index, "PROCEDURE") ||
+         (firebird && keyword(index, "TRIGGER")) ||
          (tsql && keyword(index, "PROC"));
 }
 RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source,
@@ -5535,6 +6370,19 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
         resolveDeclaredType(ast.result, ast.dialect, TypeUse::Signature).type);
     result.resultType = ast.result.arrayDimensions ? ValueType::Unknown : typeCategory(ast.result.name, ast.dialect);
   }
+  if (ast.firebirdModule && result.procedure && !ast.firebirdModule->trigger) {
+    if (std::any_of(ast.nodes.begin(), ast.nodes.end(), [](const auto &node) {
+          return node.kind == ProceduralKind::FirebirdSuspend;
+        })) result.kind = RoutineKind::TableFunction;
+    auto shape = std::make_shared<TableDefinition>();
+    shape->name = result.name;
+    for (const auto id : ast.firebirdModule->outputs) {
+      const auto &column = ast.symbols.at(id);
+      const auto type = resolveDeclaredType(column.type, ast.dialect, TypeUse::Signature).type;
+      shape->columns.push_back({column.name, valueCategory(type), std::make_shared<const SqlType>(type)});
+    }
+    result.tableResult = std::move(shape);
+  }
   if (ast.postgresSetReturning) {
     auto shape = std::make_shared<TableDefinition>();
     shape->name = result.name;
@@ -5608,7 +6456,7 @@ RoutineCompilation compileRoutine(Dialect d, std::string source,
                                   LanguageOptions opts,
                                   const CatalogSnapshot *catalog,
                                   NameResolutionContext names) {
-  if (mysql(d) || d == Dialect::Oracle) {
+  if (mysql(d) || d == Dialect::Oracle || d == Dialect::Firebird) {
     RoutineCompilation wrapped;
     auto normalized = normalizeConversionScript(d, source, opts, wrapped.diagnostics);
     if (!wrapped.diagnostics.empty())
@@ -5655,11 +6503,13 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
   case RoutineDefinitionAction::CreateOrReplace: action = "CREATE OR REPLACE"; break;
   case RoutineDefinitionAction::CreateOrAlter: action = "CREATE OR ALTER"; break;
   case RoutineDefinitionAction::Alter: action = "ALTER"; break;
+  case RoutineDefinitionAction::Recreate: action = "RECREATE"; break;
   }
   if (c.ast.anonymousBlock) action = "EXECUTE";
   out << "{\"action\":\"" << action << "\",\"kind\":\""
       << (c.ast.oraclePackageBody ? "packageBody" : c.ast.anonymousBlock ? "anonymousBlock" :
-          c.ast.mysqlEvent ? "event" : c.ast.function ? "function" : "procedure")
+          c.ast.mysqlEvent ? "event" : c.ast.firebirdModule && c.ast.firebirdModule->trigger ? "trigger" :
+          c.ast.function ? "function" : "procedure")
       << "\",\"sourceDialect\":";
   quoted(std::string(dialectName(c.ast.dialect)));
   if (const auto &macro = c.ast.oracleSqlMacro)
@@ -5668,6 +6518,46 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         << "\",\"explicitKind\":" << (macro->explicitKind ? "true" : "false")
         << ",\"range\":[" << macro->origin.begin << ',' << macro->origin.end << "]}";
   if (c.ast.explicitLanguageSql) out << ",\"explicitLanguageSql\":true";
+  if (const auto &module = c.ast.firebirdModule) {
+    out << ",\"firebirdModule\":{\"outputs\":[";
+    bool comma = false;
+    for (const auto output : module->outputs) {
+      if (comma) out << ',';
+      comma = true;
+      out << output;
+    }
+    out << "],\"inputMarkers\":[";
+    comma = false;
+    for (const auto marker : module->inputMarkers) {
+      if (comma) out << ',';
+      comma = true;
+      out << '[' << marker.begin << ',' << marker.end << ']';
+    }
+    out << ']';
+    if (module->securityDefiner) out << ",\"securityDefiner\":" << (*module->securityDefiner ? "true" : "false");
+    if (module->resultCollation) {
+      out << ",\"resultCollation\":";
+      quoted(*module->resultCollation);
+    }
+    if (const auto &trigger = module->trigger) {
+      out << ",\"trigger\":{\"relation\":";
+      quoted(trigger->relation);
+      out << ",\"relationOrigin\":[" << trigger->relationOrigin.begin << ',' << trigger->relationOrigin.end << ']';
+      if (trigger->active) out << ",\"active\":" << (*trigger->active ? "true" : "false");
+      if (trigger->timing) { out << ",\"timing\":"; quoted(triggerTimingName(*trigger->timing)); }
+      if (trigger->databaseEvent) { out << ",\"databaseEvent\":"; quoted(firebirdDatabaseEventName(*trigger->databaseEvent)); }
+      if (trigger->position) out << ",\"position\":" << *trigger->position;
+      out << ",\"events\":[";
+      for (std::size_t i = 0; i < trigger->events.size(); ++i) {
+        if (i) out << ',';
+        quoted(triggerEventName(trigger->events[i]));
+      }
+      out << "],\"oldRow\":" << trigger->oldRow << ",\"newRow\":" << trigger->newRow;
+      if (trigger->dropSecurity) out << ",\"dropSecurity\":true";
+      out << '}';
+    }
+    out << '}';
+  }
   if (c.ast.postgresBody != PostgresRoutineBody::PlPgSql) {
     out << ",\"postgresBody\":";
     quoted(c.ast.postgresBody == PostgresRoutineBody::SqlAtomic ? "sqlAtomic"
@@ -5829,6 +6719,11 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     if (s.oracleRefCursorType) out << ",\"refCursorType\":" << s.oracleRefCursorType;
     if (s.oracleCursorRowType) out << ",\"refCursorRowType\":" << s.oracleCursorRowType;
     if (s.oracleRecordType) out << ",\"oracleRecordType\":" << s.oracleRecordType;
+    if (s.firebirdNotNull) out << ",\"notNull\":true";
+    if (s.firebirdCollation) {
+      out << ",\"collation\":";
+      quoted(*s.firebirdCollation);
+    }
     if (!s.typeSourceFields.empty()) {
       out << ",\"anchorFieldPath\":[";
       for (std::size_t part = 0; part < s.typeSourceFields.size(); ++part) {
@@ -5847,6 +6742,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         << ",\"origin\":[" << cursor.origin.begin << ',' << cursor.origin.end << "],\"name\":";
     quoted(cursor.name);
     if (cursor.postgresVariable) out << ",\"variable\":" << cursor.postgresVariable;
+    if (cursor.firebirdRecord) out << ",\"cursorRecord\":" << cursor.firebirdRecord;
+    if (cursor.firebirdImplicit) out << ",\"implicit\":true";
     if (cursor.scroll != PgCursorScroll::Default)
       out << ",\"scroll\":" << static_cast<int>(cursor.scroll);
     if (!cursor.parameters.empty()) {
@@ -6152,6 +7049,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         out << "{\"kind\":" << int(condition.kind) << ",\"errorCode\":" << condition.errorCode
             << ",\"sqlState\":";
         quoted(condition.sqlState);
+        if (condition.kind == ExceptionConditionKind::FirebirdSqlCode)
+          out << ",\"firebirdSqlCode\":" << condition.firebirdSqlCode;
         out << ",\"name\":[";
         for (std::size_t k = 0; k < condition.name.size(); ++k) {
           if (k) out << ',';
@@ -6195,6 +7094,56 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       out << '}';
     }
     if (n.postgresScalarQuery) out << ",\"postgresScalarQuery\":true";
+    if (n.syntax.firebirdReturningInto) {
+      const auto &into = *n.syntax.firebirdReturningInto;
+      out << ",\"firebirdReturningInto\":{\"procedure\":" << (into.procedure ? "true" : "false")
+          << ",\"origin\":["
+          << into.origin.begin << ',' << into.origin.end << "],\"targets\":[";
+      for (std::size_t j = 0; j < into.targets.size(); ++j) {
+        if (j) out << ',';
+        out << into.targets[j].symbol;
+      }
+      out << "]}";
+    }
+    if (n.syntax.firebirdDynamicSql) {
+      const auto &command = *n.syntax.firebirdDynamicSql;
+      out << ",\"firebirdDynamicSql\":{\"transaction\":" << int(command.transaction)
+          << ",\"callerPrivileges\":" << (command.callerPrivileges ? "true" : "false")
+          << ",\"dataSource\":" << command.dataSource << ",\"user\":" << command.user
+          << ",\"password\":" << command.password << ",\"role\":" << command.role
+          << ",\"bindings\":[";
+      for (std::size_t index = 0; index < command.bindings.size(); ++index) {
+        if (index) out << ',';
+        const auto &binding = command.bindings[index];
+        out << "{\"value\":" << binding.value << ",\"excess\":" << (binding.excess ? "true" : "false");
+        if (binding.name) {
+          out << ",\"name\":";
+          quoted(*binding.name);
+        }
+        out << '}';
+      }
+      out << "],\"targets\":[";
+      for (std::size_t index = 0; index < command.targets.size(); ++index) {
+        if (index) out << ',';
+        const auto &target = command.targets[index];
+        out << "{\"symbol\":" << target.symbol << ",\"origin\":[" << target.origin.begin << ',' << target.origin.end << ']';
+        if (target.field) {
+          out << ",\"field\":";
+          quoted(*target.field);
+        }
+        out << '}';
+      }
+      out << "]}";
+    }
+    if (n.syntax.firebirdForSelect) {
+      const auto &loop = *n.syntax.firebirdForSelect;
+      out << ",\"firebirdForSelect\":{\"cursor\":" << loop.cursor << ",\"targets\":[";
+      for (std::size_t j = 0; j < loop.targets.size(); ++j) {
+        if (j) out << ',';
+        out << loop.targets[j].symbol;
+      }
+      out << "]}";
+    }
     if (n.syntax.oracleRefCursor) out << ",\"refCursorType\":" << n.syntax.oracleRefCursor;
     if (n.syntax.oracleRecord) out << ",\"oracleRecordType\":" << n.syntax.oracleRecord;
     if (n.syntax.oracleSubprogram) {

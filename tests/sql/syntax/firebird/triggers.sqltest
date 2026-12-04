@@ -1,0 +1,80 @@
+catalog ledger <<SQL
+CREATE TABLE events (id INTEGER NOT NULL PRIMARY KEY, amount DECIMAL(18,2));
+CREATE TABLE event_log (id INTEGER, previous_amount DECIMAL(18,2));
+SQL
+
+case before-row-trigger-can-write-new routine-valid catalog=ledger <<SQL
+CREATE OR ALTER TRIGGER normalize_event ACTIVE BEFORE INSERT OR UPDATE ON events POSITION 7
+SQL SECURITY INVOKER AS
+BEGIN
+  IF (INSERTING AND NEW.amount IS NULL) THEN
+    SELECT 0 FROM RDB$DATABASE INTO :NEW.amount;
+  IF (UPDATING) THEN
+    INSERT INTO event_log (id, previous_amount) VALUES (NEW.id, OLD.amount);
+END
+SQL
+
+case legacy-for-relation-header routine-valid catalog=ledger <<SQL
+RECREATE TRIGGER audit_event FOR events INACTIVE AFTER DELETE POSITION 32767 AS
+BEGIN
+  INSERT INTO event_log VALUES (OLD.id, OLD.amount);
+END
+SQL
+
+case database-trigger-uses-session-context routine-valid catalog=ledger <<SQL
+CREATE TRIGGER audit_transactions INACTIVE ON TRANSACTION ROLLBACK POSITION 3 AS
+BEGIN
+  IF (CURRENT_TRANSACTION > 0) THEN EXIT;
+END
+SQL
+
+case alter-headers-preserve-unspecified-attributes routine-valid <<SQL
+ALTER TRIGGER audit_transactions INACTIVE POSITION 0 DROP SQL SECURITY;
+SQL
+
+case unknown-relation routine-error UnknownTable catalog=ledger <<SQL
+CREATE TRIGGER audit_event ACTIVE AFTER DELETE ON missing AS BEGIN END
+SQL
+
+case unknown-event-column routine-error UnknownColumn catalog=ledger <<SQL
+CREATE TRIGGER normalize_event BEFORE UPDATE ON events AS
+BEGIN
+  NEW.amount = OLD.missing_column;
+END
+SQL
+
+case insert-only-trigger-does-not-have-old routine-error UnknownColumn catalog=ledger <<SQL
+CREATE TRIGGER normalize_event BEFORE INSERT ON events AS
+BEGIN
+  NEW.amount = OLD.amount;
+END
+SQL
+
+case after-trigger-cannot-write-new routine-error InvalidQueryShape catalog=ledger <<SQL
+CREATE TRIGGER normalize_event AFTER UPDATE ON events AS
+BEGIN
+  NEW.amount = 2;
+END
+SQL
+
+case old-is-read-only routine-error InvalidQueryShape catalog=ledger <<SQL
+CREATE TRIGGER normalize_event BEFORE UPDATE ON events AS
+BEGIN
+  OLD.amount = 2;
+END
+SQL
+
+case database-trigger-has-no-row-events routine-error UnknownColumn <<SQL
+CREATE TRIGGER audit_transactions ON TRANSACTION COMMIT AS
+BEGIN
+  IF (INSERTING) THEN EXIT;
+END
+SQL
+
+case duplicates-timing-events routine-error InvalidQueryShape catalog=ledger <<SQL
+CREATE TRIGGER audit_event AFTER INSERT OR INSERT ON events AS BEGIN END
+SQL
+
+case invalid-position routine-error InvalidQueryShape catalog=ledger <<SQL
+CREATE TRIGGER audit_event AFTER INSERT ON events POSITION 32768 AS BEGIN END
+SQL

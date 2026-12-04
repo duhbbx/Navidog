@@ -261,7 +261,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
       : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
   source.sourceLateralKeyword = lateralKeyword;
   if (lateralDerived) source.range.begin = lateralBegin;
-  if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource) source.lateralOuter = preceding;
+  if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource || source.trinoUnnest || source.firebirdProcedure)
+    source.lateralOuter = preceding;
   Relation r;
   r.table = s.tables.size();
   r.range = source.range;
@@ -283,7 +284,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
       fixedOrder = kind == JoinKind::Cross && !comma;
     } else {
       natural = eat("NATURAL");
-      if (natural && !dmlGrammar().naturalUsing)
+      if (natural && (!dmlGrammar().naturalUsing || context_.dialect == Dialect::Trino))
         fail("NATURAL JOIN is unavailable in this dialect",
              DiagnosticCode::UnsupportedSyntax);
       if (eat("STRAIGHT_JOIN")) {
@@ -354,6 +355,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
         (rightTable->postgresTableFunction || rightTable->postgresJsonTable);
     const bool postgresFunction = rightTable &&
         (genericPostgresFunction || rightTable->postgresFunction != PostgresRowFunction::None);
+    const bool trinoUnnest = rightTable && rightTable->trinoUnnest;
     const bool postgresLateral = lateralKeyword || postgresFunction;
     r.implicitLateral = !rightRelation.left && s.tables[rightRelation.table].jsonTable != nullptr;
     if (r.implicitLateral && (natural ||
@@ -365,8 +367,9 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
       fail("PostgreSQL set-returning function requires CROSS, INNER or LEFT join in this subset",DiagnosticCode::UnsupportedSyntax);
     r.join = kind;
     r.natural = natural;
-    const bool forbidsLeftReference = genericPostgresFunction && (kind == JoinKind::Right || kind == JoinKind::Full);
-    r.lateral = !forbidsLeftReference && (lateral || r.implicitLateral || postgresFunction);
+    const bool forbidsLeftReference = (genericPostgresFunction || trinoUnnest) &&
+        (kind == JoinKind::Right || kind == JoinKind::Full);
+    r.lateral = !forbidsLeftReference && (lateral || r.implicitLateral || postgresFunction || trinoUnnest);
     r.explicitLateral = lateralKeyword;
     r.fixedOrder = fixedOrder;
     r.comma = comma;
@@ -400,7 +403,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
     r.range = {begin, previous().range.end};
     if (s.relations[r.right - 1].left == 0) {
       auto &leaf = s.tables[s.relations[r.right - 1].table];
-      if (r.lateral || (leaf.oracleRowSource && kind != JoinKind::Right && kind != JoinKind::Full))
+      if (r.lateral || leaf.trinoUnnest || leaf.firebirdProcedure ||
+          (leaf.oracleRowSource && kind != JoinKind::Right && kind != JoinKind::Full))
         leaf.lateralLeft = left;
       leaf.join = r.join;
       leaf.condition = r.condition;
@@ -419,7 +423,7 @@ void Parser::fromClause(Statement &s) {
     r.join = JoinKind::Cross;
     r.comma = true;
     r.range = {s.relations[left - 1].range.begin, previous().range.end};
-    if (context_.dialect == Dialect::PostgreSQL)
+    if (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Trino)
       r.lateral = std::any_of(s.tables.begin() + firstRightTable, s.tables.end(),
                              [&](const auto &table) { return table.lateralOuter == left; });
     if (!s.relations[r.right - 1].left) {

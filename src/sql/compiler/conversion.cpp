@@ -1,5 +1,7 @@
+#include "bounded_output.hpp"
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "navidog/sql/firebird_terminator.hpp"
 #include "mysql_online_ddl.hpp"
 #include "mysql_replication.hpp"
 #include "oracle_grouping.hpp"
@@ -13,7 +15,7 @@
 #include <algorithm>
 #include <limits>
 #include <set>
-#include <sstream>
+#include <ostream>
 #include <type_traits>
 
 namespace navidog::sql::compiler {
@@ -557,12 +559,86 @@ std::string mysqlClientDefinition(std::string sql) {
   while(sql.find(delimiter)!=std::string::npos)delimiter+='$';
   return "DELIMITER "+delimiter+"\n"+sql+delimiter+"\nDELIMITER ;";
 }
+
+std::string firebirdClientDefinition(std::string sql) {
+  while (!sql.empty() && std::isspace(static_cast<unsigned char>(sql.back()))) sql.pop_back();
+  std::string delimiter = "^";
+  for (std::size_t serial = 0; sql.find(delimiter) != std::string::npos; ++serial)
+    delimiter = "^nvd" + std::to_string(serial) + "^";
+  return "SET TERM " + delimiter + ";\n" + sql + delimiter + "\nSET TERM ;" + delimiter;
+}
+
+std::string normalizeFirebirdScript(Compilation &c, const std::string &source,
+                                    std::vector<Diagnostic> &errors,
+                                    std::vector<std::size_t> *separators,
+                                    std::vector<FirebirdClientToken> *clientTokens) {
+  std::string result = source;
+  std::string_view delimiter = ";";
+  bool boundary = true;
+  std::size_t token = 0, nextPoll = 0;
+  const auto mask = [&](std::size_t begin, std::size_t end) {
+    for (auto i = begin; i < end; ++i)
+      if (result[i] != '\n' && result[i] != '\r') result[i] = ' ';
+  };
+  const auto keyword = [&](std::size_t i, std::string_view word) {
+    return c.tokens[i].kind == TokenKind::Word && asciiUpper(c.tokens[i].value) == word;
+  };
+  for (std::size_t i = 0; i < source.size();) {
+    if (i >= nextPoll) {
+      try {
+        checkStop(c);
+      } catch (const CompilationAborted &) {
+        errors = c.diagnostics;
+        return {};
+      }
+      nextPoll = i + 1024;
+    }
+    while (c.tokens[token].range.end <= i) ++token;
+    const auto &current = c.tokens[token];
+    if (current.range.begin == i) {
+      if (current.kind == TokenKind::Comment || current.kind == TokenKind::Identifier ||
+          current.kind == TokenKind::String) {
+        if (current.kind != TokenKind::Comment) boundary = false;
+        i = current.range.end;
+        continue;
+      }
+      if (boundary && keyword(token, "SET") && keyword(token + 1, "TERM")) {
+        const auto directive = detail::readFirebirdTerminator(source, c.tokens[token + 1].range.end, delimiter);
+        if (directive.error != detail::FirebirdTerminatorError::None) {
+          issue(errors, {i, directive.end ? directive.end : c.tokens[token + 1].range.end},
+                directive.end ? "invalid Firebird SET TERM delimiter" : "Firebird SET TERM requires the current delimiter");
+          return {};
+        }
+        mask(i, directive.end);
+        if (clientTokens) clientTokens->push_back({{i, directive.end}, true});
+        i = directive.end;
+        delimiter = directive.next;
+        continue;
+      }
+    }
+    if (source.compare(i, delimiter.size(), delimiter) == 0) {
+      if (delimiter != ";") {
+        mask(i, i + delimiter.size());
+        result[i] = ';';
+        if (separators) separators->push_back(i);
+        if (clientTokens) clientTokens->push_back({{i, i + delimiter.size()}, false});
+      }
+      i += delimiter.size();
+      boundary = true;
+    } else {
+      if (!std::isspace(static_cast<unsigned char>(source[i]))) boundary = false;
+      ++i;
+    }
+  }
+  return result;
+}
 } // namespace
 std::string normalizeConversionScript(Dialect dialect,
                                       const std::string &source,
                                       LanguageOptions options,
                                       std::vector<Diagnostic> &errors,
-                                      std::vector<std::size_t> *clientSeparators) {
+                                      std::vector<std::size_t> *clientSeparators,
+                                      std::vector<FirebirdClientToken> *firebirdTokens) {
   if (source.size() > options.limits.sourceBytes) {
     issue(errors, {}, "source byte limit exceeded");
     return {};
@@ -578,6 +654,8 @@ std::string normalizeConversionScript(Dialect dialect,
     errors = c.diagnostics;
     return {};
   }
+  if (dialect == Dialect::Firebird)
+    return normalizeFirebirdScript(c, source, errors, clientSeparators, firebirdTokens);
   std::vector<SourceRange> opaque;
   for (const auto &t : c.tokens)
     if (t.kind == TokenKind::String || t.kind == TokenKind::Identifier ||
@@ -1294,9 +1372,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       "LOWER",      "UPPER",       "CHAR_LENGTH", "CHARACTER_LENGTH",
       "ROW_NUMBER", "RANK",        "DENSE_RANK",  "LAG",
       "LEAD",       "FIRST_VALUE", "LAST_VALUE", "GROUPING"};
-  const auto nullFirst = [](Dialect dialect) {
-    return mysqlFamily(dialect) || dialect == Dialect::SQLite ||
-           dialect == Dialect::SQLServer;
+  const auto nullFirst = [](Dialect dialect, bool descending) {
+    if (dialect == Dialect::Trino) return false;
+    const bool ascendingFirst = mysqlFamily(dialect) || dialect == Dialect::SQLite ||
+        dialect == Dialect::SQLServer || dialect == Dialect::Firebird;
+    return ascendingFirst != descending;
   };
   auto preserveNullOrdering = [&](const ModelStatement &query, auto &ordering, SourceRange origin) {
     if (family)
@@ -1326,16 +1406,17 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       const auto explicitBefore = !order.nulls.empty();
       const auto desired =
           order.nulls.empty()
-              ? ((nullFirst(source) != order.descending) ? "FIRST" : "LAST")
+              ? (nullFirst(source, order.descending) ? "FIRST" : "LAST")
               : order.nulls;
       const bool explicitNulls = target == Dialect::PostgreSQL ||
                                  target == Dialect::Oracle ||
-                                 target == Dialect::SQLite || target == Dialect::Db2;
+                                 target == Dialect::SQLite || target == Dialect::Db2 ||
+                                 target == Dialect::Firebird || target == Dialect::Trino;
       if (explicitNulls) {
-        if (!order.nulls.empty() || target == Dialect::Db2 || nullFirst(source) != nullFirst(target))
+        if (!order.nulls.empty() || target == Dialect::Db2 || nullFirst(source, order.descending) != nullFirst(target, order.descending))
           order.nulls = desired;
       } else if (desired ==
-                 ((nullFirst(target) != order.descending) ? "FIRST" : "LAST"))
+                 (nullFirst(target, order.descending) ? "FIRST" : "LAST"))
         order.nulls.clear();
       else
         issue(errors, origin,
@@ -1817,7 +1898,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           featureStatus(target, targetLanguage, SqlFeature::MySqlIntersectExcept) == FeatureStatus::RequiresNewerVersion)
         errors.push_back({DiagnosticCode::UnsupportedVersion, set.origin, "INTERSECT and EXCEPT require MySQL 8.0.31 or later"});
       if (set.all) {
-        if (target == Dialect::Oracle &&
+        if (target == Dialect::Oracle && targetLanguage.extension != SqlExtension::Dameng &&
             featureStatus(target, targetLanguage, SqlFeature::OracleModernSetOperators) != FeatureStatus::Available)
           errors.push_back({DiagnosticCode::UnsupportedVersion, set.origin, "INTERSECT ALL and MINUS ALL require Oracle 21c or later"});
         else if (!supportsSetAll({target, targetLanguage.extension}, set.kind))
@@ -1834,7 +1915,63 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           return cte.materialization != CteMaterialization::Default;
         }))
       issue(errors, q.origin, "CTE materialization and evaluation sharing require matching target semantics");
+    if (source != target && (source == Dialect::Trino || target == Dialect::Trino) &&
+        q.kind != StatementKind::Select)
+      issue(errors, q.origin, "cross-engine Trino writes require connector-specific DDL, DML and transaction mappings");
+    if (model.sourceExtension == SqlExtension::Dameng &&
+        targetLanguage.extension != SqlExtension::Dameng) {
+      if (q.kind != StatementKind::Select || q.hierarchy || !q.rowLocks.empty())
+        issue(errors, q.origin, "Dameng conversion of writes, hierarchy or locking requires native semantic mapping");
+      if (q.limitUnit == RowLimitUnit::Percent || (q.limitWithTies && q.orderBy.empty()))
+        issue(errors, q.origin, "Dameng TOP percent or unordered ties requires native row-selection semantics");
+      for (const auto &expression : q.expressions) {
+        const bool pseudocolumn = expression.kind == ExprKind::Name && expression.name.size() == 1 &&
+            (expression.name.front() == "ROWNUM" || expression.name.front() == "ROWID");
+        if (expression.castType || expression.kind == ExprKind::Call || pseudocolumn)
+          issue(errors, expression.origin, "Dameng casts, routines and pseudocolumns require an explicit type mapping");
+      }
+    }
     if (source != target) {
+      bool convertedRowsRange = false;
+      if (q.rowNumberRange) {
+        const auto range = *q.rowNumberRange;
+        auto &firstValue = q.expressions.at(range.first);
+        auto &lastValue = q.expressions.at(range.last);
+        const auto first = exactSignedIntegerLiteral(q, range.first, false);
+        const auto last = exactSignedIntegerLiteral(q, range.last, false);
+        if (source == Dialect::Firebird && target == Dialect::PostgreSQL &&
+            targetLanguage.extension == SqlExtension::None && q.kind == StatementKind::Select &&
+            !q.orderBy.empty() && first && last && *first >= 1 && *last >= *first &&
+            firstValue.kind == ExprKind::Number && lastValue.kind == ExprKind::Number) {
+          const auto offset = *first - 1;
+          const auto count = *last - *first + 1;
+          change(Change::Pagination, range.origin, "ROWS " + firstValue.value + " TO " + lastValue.value,
+                 "LIMIT " + std::to_string(count) + " OFFSET " + std::to_string(offset));
+          firstValue.value = std::to_string(offset);
+          lastValue.value = std::to_string(count);
+          q.offset = range.first;
+          q.limit = range.last;
+          q.limitSyntax = LimitSyntax::LimitOffset;
+          q.rowNumberRange.reset();
+          convertedRowsRange = true;
+        } else {
+          issue(errors, range.origin,
+                "inclusive ROWS TO converts to PostgreSQL for an ordered SELECT with positive, ascending integer bounds");
+        }
+      }
+      if ((source == Dialect::Firebird || target == Dialect::Firebird) &&
+          (q.kind == StatementKind::Update || q.kind == StatementKind::Delete) &&
+          (q.limit || q.offset || !q.orderBy.empty()))
+        issue(errors, q.origin, "ordered or bounded Firebird writes require explicit target row selection");
+      if (target == Dialect::Firebird && q.setOperation) {
+        if (q.setOperation->kind != SetKind::Union)
+          issue(errors, q.origin, "Firebird only supports the UNION set operator");
+        for (const auto &order : q.orderBy) {
+          const auto &key = q.expressions.at(order.expression);
+          if (key.kind != ExprKind::Number || !key.outputColumn)
+            issue(errors, key.origin, "Firebird UNION ordering requires an output column position");
+        }
+      }
       if (q.limitUnit == RowLimitUnit::Percent)
         issue(errors, q.origin, "Oracle percentage pagination requires matching percentage, offset and ties semantics");
       if (q.limit || q.offset) {
@@ -1848,16 +1985,22 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if (!simple(q.limit) || !simple(q.offset))
           issue(errors,q.origin,"non-literal, NULL or dynamic pagination requires an explicit numeric, null and target grammar mapping");
       }
-      if (q.limit || q.offset) {
+      if (!convertedRowsRange && (q.limit || q.offset)) {
         const auto pagination=[&](Dialect dialect)->std::string {
           if(dialect==Dialect::SQLServer && !q.offset)return q.limitWithTies?"TOP WITH TIES":"TOP";
           if(q.limitWithTies)return "FETCH FIRST … WITH TIES";
-          if(dialect==Dialect::Oracle || dialect==Dialect::SQLServer)
+          if(dialect==Dialect::Trino)
+            return q.offset ? (q.limit ? "OFFSET … LIMIT" : "OFFSET") : "LIMIT";
+          if(dialect==Dialect::Oracle || dialect==Dialect::SQLServer || dialect==Dialect::Firebird)
             return q.limit ? (q.offset ? "OFFSET … ROWS FETCH NEXT" : "FETCH NEXT") : "OFFSET … ROWS";
           return q.offset ? (q.limit?"LIMIT … OFFSET":"OFFSET") : "LIMIT";
         };
         auto written=pagination(source);
         if(q.limitSyntax==LimitSyntax::CommaLimit)written="LIMIT offset, count";
+        else if(q.limitSyntax==LimitSyntax::Top && model.sourceExtension == SqlExtension::Dameng)written="TOP";
+        else if(q.limitSyntax==LimitSyntax::FirebirdFirstSkip)
+          written=q.limit ? (q.offset ? "FIRST … SKIP" : "FIRST") : "SKIP";
+        else if(q.limitSyntax==LimitSyntax::FirebirdRows)written="ROWS";
         else if(q.limitSyntax==LimitSyntax::Fetch) {
           if(q.limitWithTies)written="FETCH FIRST … WITH TIES";
           else if(q.offset && q.limit)written="OFFSET … ROWS FETCH NEXT";
@@ -2019,6 +2162,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (q.postgresExplain->sourceForIdentifiers && !options.qualifiers.empty())
         issue(errors, q.origin, "changing qualifiers would change the query and plan identifiers");
     }
+    if (q.oceanBaseExplain && (source != target || model.sourceExtension != targetLanguage.extension))
+      issue(errors, q.oceanBaseExplain->origin, "OceanBase EXPLAIN requires matching tenant mode and plan output");
+    if (q.trinoExplain && target != Dialect::Trino)
+      issue(errors, q.trinoExplain->origin, "Trino EXPLAIN requires native distributed, validation and analysis modes");
+    if (q.damengExplain && targetLanguage.extension != SqlExtension::Dameng)
+      issue(errors, q.damengExplain->origin, "Dameng EXPLAIN requires native plan output and persistence");
+    if (q.damengReadOnly && targetLanguage.extension != SqlExtension::Dameng)
+      issue(errors, *q.damengReadOnly, "Dameng FOR READ ONLY requires a target cursor policy");
+    if (q.firebirdUpsert && target != Dialect::Firebird)
+      issue(errors, q.firebirdUpsert->origin, "Firebird UPDATE OR INSERT can update multiple NULL-matching rows");
+    if (q.firebirdReturning && target != Dialect::Firebird)
+      issue(errors, *q.firebirdReturning, "Firebird RETURNING requires native row versions and affected-row output");
     if (q.cockroachExplain) {
       if (!hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachExplain))
         issue(errors, q.origin, "CockroachDB EXPLAIN requires a target with equivalent plan semantics");
@@ -2064,17 +2219,21 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             "mapping");
     if (source!=target && q.outputInto)
       issue(errors,q.outputInto->origin,"OUTPUT INTO requires explicit mapping of its additional write target");
-    if (!family && q.kind == StatementKind::Select && !q.setOperation) {
-      if (target == Dialect::Oracle && !q.from && q.tables.empty()) {
+    if ((!family || (model.sourceExtension == SqlExtension::Dameng &&
+                     targetLanguage.extension != SqlExtension::Dameng)) &&
+        q.kind == StatementKind::Select && !q.setOperation) {
+      if ((target == Dialect::Oracle || target == Dialect::Firebird) && !q.from && q.tables.empty()) {
         ModelTable dual;
-        dual.name = {"SYS", "DUAL"};
-        q.tables.push_back(dual);
-        q.scope.tables.push_back({"DUAL", 0});
+        dual.name = target == Dialect::Firebird ? std::vector<std::string>{"RDB$DATABASE"}
+                                                : std::vector<std::string>{"SYS", "DUAL"};
+        q.scope.tables.push_back({dual.name.back(), 0});
+        q.tables.push_back(std::move(dual));
         ModelRelation leaf;
         leaf.table = 0;
         q.relations.push_back(leaf);
         q.from = RelationId(q.relations.size());
-        change(Change::OneRowSource,q.origin,"SELECT","SELECT … FROM SYS.DUAL");
+        change(Change::OneRowSource, q.origin, "SELECT",
+               target == Dialect::Firebird ? "SELECT … FROM RDB$DATABASE" : "SELECT … FROM SYS.DUAL");
       } else if (source == Dialect::Oracle && target != Dialect::Oracle &&
                  q.tables.size() == 1 &&
                  q.tables[0].name == std::vector<std::string>{"SYS", "DUAL"}) {
@@ -2161,6 +2320,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.targetReference->sqlServerHints.front().origin,
             "SQL Server target hints require native locking and access-path semantics");
     for (auto &t : q.tables) {
+      if (t.trinoUnnest && target != Dialect::Trino)
+        issue(errors, t.trinoUnnest->syntax.origin,
+              "Trino UNNEST requires matching array, map, and ordinality semantics");
       if (t.oracleRowSource && (source != target || model.sourceExtension != targetLanguage.extension ||
                                 !options.qualifiers.empty()))
         issue(errors, t.oracleRowSource->syntax.origin, "Oracle table functions and collections require native row-source semantics");
@@ -2225,6 +2387,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
          (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
     for (auto &e : q.expressions) {
+      if (e.kind == ExprKind::Subscript && source != target &&
+          (source == Dialect::Firebird || target == Dialect::Firebird))
+        issue(errors, e.origin, "Firebird subscripting requires the source array bounds and dimensionality");
       if (e.oracleMacroExpansion && (source != target || model.sourceExtension != targetLanguage.extension ||
                                      !options.qualifiers.empty()))
         issue(errors, e.origin, "Oracle SQL macro expansion requires the original dialect and schema resolution");
@@ -2916,6 +3081,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.ddl) {
       auto &d = *q.ddl;
+      if (d.trino && target != Dialect::Trino)
+        issue(errors, q.origin, "Trino table properties, LIKE options, and object security require a native target mapping");
       if (d.object == ObjectKind::Sequence && (source == Dialect::MariaDB || target == Dialect::MariaDB)) {
         if (source != target)
           issue(errors, q.origin, "MariaDB sequence DDL requires native storage and allocation semantics");
@@ -3261,6 +3428,12 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   result.target = target;
   auto targetLanguage = conversionTargetLanguage(options);
   const DialectProfile targetProfile{target, targetLanguage.extension};
+  const bool damengSource = options.language.extension == SqlExtension::Dameng;
+  const bool damengTarget = targetProfile.extension == SqlExtension::Dameng;
+  if (damengTarget && !damengSource) {
+    issue(result.diagnostics, {}, "target Dameng conversion requires verified source type and session mappings");
+    return result;
+  }
   const bool openGaussSource = options.language.extension == SqlExtension::OpenGauss;
   const bool openGaussTarget = targetProfile.extension == SqlExtension::OpenGauss;
   if ((openGaussSource || openGaussTarget) &&
@@ -3269,7 +3442,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     return result;
   }
   if (targetProfile.extension != SqlExtension::None &&
-      !openGaussTarget &&
+      !openGaussTarget && !damengTarget &&
+      !(targetProfile.extension == SqlExtension::PrestoSql && source == Dialect::Trino) &&
       !(targetProfile.extension == SqlExtension::CockroachDb && options.language.extension == targetProfile.extension) &&
       !(hasFeatureGrammar(targetProfile, SqlFeature::YugabyteExplain) &&
         options.language.extension == targetProfile.extension) &&
@@ -3305,10 +3479,31 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     ScriptContext context(source, &catalog, options.names);
     ScriptLexicalHazards lexicalHazards;
     std::size_t cursor = 0, count = 0;
-    std::ostringstream report;
-    report << "{\"source\":\"" << dialectName(source) << "\",\"target\":\""
-           << dialectName(target) << "\",\"statements\":[";
+    BoundedOutputBuffer reportBuffer(options.maxModelBytes, options.language.shouldStop);
+    std::ostream report(&reportBuffer);
+    report.exceptions(std::ios::badbit | std::ios::failbit);
+    const auto reportModel = [&](const auto &write) {
+      if (!options.maxModelBytes || result.modelReportTruncated) return;
+      try {
+        write();
+      } catch (const std::length_error &) {
+        result.modelReportTruncated = true;
+        reportBuffer.value.clear();
+      }
+    };
+    reportModel([&] {
+      report << "{\"source\":\"" << dialectName(source) << "\",\"target\":\""
+             << dialectName(target) << "\",\"statements\":[";
+    });
     bool comma = false;
+    const auto reportStatement = [&](std::size_t begin, std::size_t end, const auto &dump) {
+      reportModel([&] {
+        if (comma) report << ',';
+        report << "{\"sourceRange\":{\"begin\":" << begin << ",\"end\":" << end
+               << "},\"model\":" << dump(reportBuffer.remaining()) << "}";
+        comma = true;
+      });
+    };
     std::string generated;
     bool sqlServerBatchClosed=false,insertedSqlServerBatch=false;
     auto batch = separators.begin();
@@ -3331,7 +3526,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           ++batch;
         }
       std::size_t end = begin;
-      std::string sql, model;
+      std::string sql;
       bool needsSqlServerBatch=false,closesSqlServerBatch=false;
       const auto checkLexicalMode = [&](bool routine) {
         if (const auto range = lexicalHazards.firstSensitiveToken(stream, cursor, end, normalized, routine)) {
@@ -3365,8 +3560,6 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           shift(result.diagnostics, begin);
           break;
         }
-        model = dumpRoutineModel(routine, options.generation.maxBytes,
-                                 options.language.shouldStop);
         auto emitted = emitRoutine(routine.model, target, options);
         if (!emitted.ok()) {
           result.diagnostics = emitted.diagnostics;
@@ -3406,12 +3599,17 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         if (mysqlFamily(target)) {
           sql = mysqlClientDefinition(std::move(sql));
+        } else if (target == Dialect::Firebird) {
+          sql = firebirdClientDefinition(std::move(sql));
         } else if (target == Dialect::SQLServer) {
           sql += "\nGO";
           needsSqlServerBatch=true;
           closesSqlServerBatch=true;
         } else if (target == Dialect::Oracle)
           sql += "\n/";
+        reportStatement(begin, end, [&](std::size_t remaining) {
+          return dumpRoutineModel(routine, remaining, options.language.shouldStop);
+        });
       } else {
         end = scriptStatementEnd(source, stream, cursor, normalized.size(),
                                  batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
@@ -3444,7 +3642,6 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           shift(result.diagnostics, begin);
           break;
         }
-        model = dumpModel(*c);
         auto program = c->model;
         const ConversionChanges change{&result,statementNumber,begin,end,&c->statements};
         if (!lowerTarget(program, target, options, result.diagnostics,change)) {
@@ -3488,6 +3685,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           const auto &package=program.queries.at(program.roots.front()-1).package;
           if(package && !package->drop)sql+="\n/";
         }
+        reportStatement(begin, end, [&](std::size_t remaining) { return dumpModel(*c, remaining); });
       }
       if (end <= begin) {
         issue(result.diagnostics, {begin, begin},
@@ -3505,18 +3703,6 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           insertedSqlServerBatch=true;
         }
       }
-      if (comma)
-        report << ',';
-      comma = true;
-      if (model.size() > options.generation.maxBytes ||
-          static_cast<std::size_t>(report.tellp()) >
-              options.generation.maxBytes - model.size()) {
-        issue(result.diagnostics, {begin, end},
-              "conversion report byte limit exceeded");
-        break;
-      }
-      report << "{\"sourceRange\":{\"begin\":" << begin << ",\"end\":" << end
-             << "},\"model\":" << model << "}";
       const bool newTargetBatch = needsSqlServerBatch || (sourceBatch && target == Dialect::SQLServer);
       const std::string separator=generated.empty()?"":
           newTargetBatch && !sqlServerBatchClosed?"\nGO\n\n":"\n\n";
@@ -3532,7 +3718,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       generated += sql;
       sqlServerBatchClosed=closesSqlServerBatch;
     }
-    report << "]}";
+    reportModel([&] { report << "]}"; });
     if (!count && result.diagnostics.empty())
       issue(result.diagnostics, {}, "no SQL statements to convert");
     if (result.diagnostics.empty()) {
@@ -3545,7 +3731,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
                    left.before==right.before && left.after==right.after;
           }),result.changes.end());
       result.sql = std::move(generated);
-      result.modelJson = report.str();
+      result.modelJson = std::move(reportBuffer.value);
       result.targetValidated = true;
       if (insertedSqlServerBatch)
         result.notes.push_back("SQL Server definition batches use GO client separators; execute with a batch-aware client.");
@@ -3576,6 +3762,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     result.modelJson.clear();
     result.changes.clear();
     result.changesTruncated=false;
+    result.modelReportTruncated = false;
     result.targetValidated = false;
   }
   return result;

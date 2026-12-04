@@ -101,6 +101,9 @@ Statement Parser::statement(bool nested) {
                                      (at("DROP") && at("PREPARE", 1)))) {
       if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
       s = preparedStatement();
+    } else if (dialectPreparedAhead()) {
+      if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
+      s = dialectPrepared();
     } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
                (at("PREPARE") || at("EXECUTE") || at("DEALLOCATE"))) {
       if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
@@ -177,9 +180,11 @@ Statement Parser::statement(bool nested) {
     } else if (context_.dialect == Dialect::SQLite && (at("VACUUM") || at("ANALYZE") || at("REINDEX"))) {
       if (!ctes.empty()) fail("WITH cannot precede a SQLite maintenance statement");
       s = sqliteMaintenanceStatement();
-    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None && at("REFRESH")) {
+    } else if (at("REFRESH") &&
+               ((context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None) ||
+                hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews))) {
       if (!ctes.empty() || nested) fail("REFRESH MATERIALIZED VIEW requires a standalone statement");
-      s = postgresRefreshMaterializedView();
+      s = refreshMaterializedView();
     } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
                (at("REPACK") || at("REINDEX") || at("WAIT"))) {
       if (!ctes.empty() || nested) fail("PostgreSQL maintenance commands require a standalone statement");
@@ -237,9 +242,11 @@ Statement Parser::statement(bool nested) {
     } else if (context_.dialect == Dialect::H2 && at("CALL") &&
                at("(", 2) && (at("TABLE", 1) || at("TABLE_DISTINCT", 1))) {
       s = h2CallTable();
-    } else if (at("CALL"))
+    } else if (callAhead()) {
+      if (context_.dialect == Dialect::Firebird && !ctes.empty())
+        fail("Firebird EXECUTE PROCEDURE is a standalone statement");
       s = callStatement();
-    else if (at("MERGE"))
+    } else if (at("MERGE"))
       s = context_.dialect == Dialect::H2 && !h2MergeUsingAhead() ? h2MergeInto() : merge();
     else if (at("INSERT"))
       s = insert();
@@ -317,8 +324,12 @@ Statement Parser::statement(bool nested) {
     s.recursiveWith = recursive;
   }
   s.range = {begin, previous().range.end};
+  validateDialectStatement(s);
   endStatement(nested);
   return s;
+}
+Statement Parser::dialectPrepared() {
+  fail("prepared statement control is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
 }
 Statement Parser::sessionStatement() {
   fail("this dialect does not support the requested session setting", DiagnosticCode::UnsupportedSyntax);
@@ -683,6 +694,8 @@ void Parser::returning(Statement &s) {
     projections(s.returning);
     if (mariaDb && at("INTO")) fail("MariaDB RETURNING does not accept INTO");
     if (s.postgresReturning) s.postgresReturning->origin.end = previous().range.end;
+    if (context_.dialect == Dialect::Firebird && (s.kind == StatementKind::Update || s.firebirdUpsert))
+      s.firebirdReturning = SourceRange{start, previous().range.end};
     if (g.output && eat("INTO")) {
       auto &sink=s.outputInto.emplace();
       sink.origin.begin=start;
@@ -769,7 +782,7 @@ void Parser::orderBy(Statement &s) {
 void Parser::dmlTail(Statement &s, bool allowLimit) {
   if (eat("WHERE")) {
     const auto dialect = context_.dialect;
-    const bool positioned = dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
+    const bool positioned = dialect == Dialect::Oracle || dialect == Dialect::SQLServer || dialect == Dialect::Firebird ||
         (dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None);
     if (positioned && at("CURRENT") && (at("OF", 1) ||
         (nameCompletionProbe_ && tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset))) {
@@ -814,6 +827,7 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
       s.limit.syntax = LimitSyntax::LimitOffset;
     }
   }
+  beforeWriteReturning(s);
   if (!dmlGrammar().output)
     returning(s);
 }
@@ -981,9 +995,10 @@ RowLockStrength Parser::postgresRowLockStrength() {
   return RowLockStrength::Update;
 }
 IdentityOverride Parser::identityOverrideClause() {
-  if (context_.dialect != Dialect::PostgreSQL || context_.options.extension != SqlExtension::None || !at("OVERRIDING"))
+  if (!at("OVERRIDING") || context_.options.extension != SqlExtension::None ||
+      (context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::Firebird))
     return IdentityOverride::None;
-  if (!context_.options.postgresAtLeast(10))
+  if (context_.dialect == Dialect::PostgreSQL && !context_.options.postgresAtLeast(10))
     fail("OVERRIDING requires PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);
   take();
   const bool system = eat("SYSTEM");
@@ -1171,9 +1186,10 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
     if (row.empty() && !allowEmpty)
       fail("empty VALUES row is only available in MySQL mode");
     statement.rows.push_back(std::move(row));
-    if (at(",") && !multiple)
-      fail("multi-row VALUES is unavailable in the Oracle 19c baseline",
-           DiagnosticCode::UnsupportedSyntax);
+    if (at(",") && !multiple) {
+      if (context_.dialect == Dialect::Firebird) fail("Firebird INSERT VALUES requires a single row");
+      fail("multi-row VALUES is unavailable in the Oracle 19c baseline", DiagnosticCode::UnsupportedSyntax);
+    }
   } while (eat(","));
 }
 Statement Parser::update() {

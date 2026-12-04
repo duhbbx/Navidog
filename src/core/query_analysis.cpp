@@ -126,8 +126,8 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
              dialect,
              {}});
         item.kind = routine.ast.oraclePackageBody ? "PACKAGE BODY"
-                  : routine.ast.anonymousBlock ? (routine.ast.dialect == sql::compiler::Dialect::PostgreSQL
-                                                   ? "DO" : "PL/SQL BLOCK")
+                  : routine.ast.anonymousBlock ? (routine.ast.firebirdModule ? "EXECUTE BLOCK"
+                      : routine.ast.dialect == sql::compiler::Dialect::PostgreSQL ? "DO" : "PL/SQL BLOCK")
                   : routine.ast.function ? "FUNCTION" : "PROCEDURE";
         if (routine.ok()) {
           if (auto error = declarations->observe(routine))

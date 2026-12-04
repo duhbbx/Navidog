@@ -1,0 +1,232 @@
+#include "frontends.hpp"
+#include "../firebird_context.hpp"
+
+namespace navidog::sql::compiler {
+
+bool FirebirdParser::dialectRowSourceAhead() const {
+  if (!nameToken()) return false;
+  std::size_t end = 1;
+  while (at(".", end) && cursor_ + end + 1 < tokens_.size()) {
+    const auto &part = tokens_[cursor_ + end + 1];
+    if (part.kind != TokenKind::Word && part.kind != TokenKind::Identifier) break;
+    end += 2;
+  }
+  return at("(", end);
+}
+
+TableSource FirebirdParser::dialectRowSource() {
+  TableSource source;
+  auto &procedure = source.firebirdProcedure.emplace();
+  procedure.origin.begin = current().range.begin;
+  source.name = referencedName(NameCompletionKind::RowFunction);
+  if (source.name.size() > 2) fail("Firebird FROM procedure uses procedure or package.procedure");
+  expect("(");
+  do {
+    if (procedure.arguments.size() >= context_.options.limits.columnsPerQuery)
+      fail("Firebird procedure argument count exceeds the list limit", DiagnosticCode::ResourceLimit);
+    const auto argument = expression();
+    requireScalar(argument);
+    procedure.arguments.push_back(argument);
+  } while (eat(","));
+  expect(")");
+  procedure.origin.end = previous().range.end;
+  source.alias = alias(true);
+  source.range = {procedure.origin.begin, previous().range.end};
+  return source;
+}
+
+ExprId FirebirdParser::specializedValue() {
+  if (current().kind != TokenKind::Word || at(".", 1)) return 0;
+  const auto spelling = asciiUpper(current().value);
+  if (spelling == "RDB$ERROR" && at("(", 1)) {
+    if (!context_.names.firebirdPsql)
+      fail("RDB$ERROR is only available in Firebird PSQL", DiagnosticCode::UnsupportedSyntax);
+    const auto function = take();
+    expect("(");
+    if (completionNameAhead())
+      nameCompletionProbe_->keywords = {"GDSCODE", "SQLCODE", "SQLSTATE", "EXCEPTION", "MESSAGE"};
+    const auto field = firebirdErrorField(asciiUpper(current().value));
+    if (!field || current().kind != TokenKind::Word)
+      fail("expected a Firebird RDB$ERROR context field");
+    const auto fieldToken = take();
+    expect(")");
+    return node({ExprKind::Call, {function.range.begin, previous().range.end}, "KEYWORD",
+                 {{context_.ast.intern(spelling), false, function.range},
+                  {context_.ast.intern(std::string(field->name)), false, fieldToken.range}}, {}});
+  }
+  if (at("(", 1)) return 0;
+  const auto *value = firebirdContextVariable(spelling);
+  if (!value || (value->psqlOnly && !context_.names.firebirdPsql) ||
+      (value->relationTriggerOnly && !context_.names.firebirdDmlTrigger)) return 0;
+  const auto token = take();
+  return node({ExprKind::Call, token.range, "KEYWORD",
+               {{context_.ast.intern(spelling), false, token.range}}, {}});
+}
+
+ExprId FirebirdParser::postfix(ExprId base) {
+  if (!at("[")) return base;
+  const auto &source = context_.ast.expression(base);
+  if (source.kind != ExprKind::Name || previous().value == ")")
+    fail("Firebird subscripting requires an array column or variable", DiagnosticCode::InvalidQueryShape);
+  take();
+  const auto begin = source.range.begin;
+  std::vector<ExprId> operands{base};
+  do {
+    if (operands.size() == 17)
+      fail("Firebird arrays support at most 16 subscripts", DiagnosticCode::InvalidQueryShape);
+    const auto index = expression();
+    requireScalar(index);
+    operands.push_back(index);
+  } while (eat(","));
+  expect("]");
+  auto axes = std::string(operands.size() - 1, static_cast<char>(SubscriptKind::Index));
+  return node({ExprKind::Subscript, {begin, previous().range.end}, std::move(axes), {}, std::move(operands)});
+}
+
+Statement FirebirdParser::callStatement() {
+  if (at("CALL")) fail("Firebird uses EXECUTE PROCEDURE", DiagnosticCode::UnsupportedSyntax);
+  Statement invocation;
+  invocation.kind = StatementKind::Call;
+  expect("EXECUTE");
+  expect("PROCEDURE");
+  invocation.routine = referencedName(NameCompletionKind::Procedure);
+  if (invocation.routine.size() > 2)
+    fail("Firebird procedure references use procedure or package.procedure", DiagnosticCode::InvalidQueryShape);
+  const bool grouped = eat("(");
+  if (grouped || (current().kind != TokenKind::End && !at(";"))) {
+    std::unordered_set<std::string> named;
+    do {
+      const auto value = callArgument(invocation.routine, invocation.arguments.size(), named, true);
+      requireScalar(value);
+      invocation.arguments.push_back(value);
+    } while (eat(","));
+  }
+  if (grouped) expect(")");
+  return invocation;
+}
+
+Parser::DmlGrammar FirebirdParser::dmlGrammar() const {
+  DmlGrammar grammar;
+  grammar.returning = true;
+  grammar.multiValues = false;
+  grammar.leadingWith = false;
+  grammar.qualifiedAssignment = true;
+  return grammar;
+}
+
+bool FirebirdParser::nameToken() const {
+  return at("FIRST") || at("SKIP") || Parser::nameToken();
+}
+
+ExprId FirebirdParser::firstSkipValue() {
+  if (!eat("(")) return limitValue();
+  const auto value = expression();
+  requireScalar(value);
+  expect(")");
+  return value;
+}
+
+bool FirebirdParser::firstSkipBoundAhead() const {
+  const auto kind = tokens_.at(cursor_ + 1).kind;
+  return at("(", 1) || kind == TokenKind::Number || kind == TokenKind::Parameter;
+}
+
+void FirebirdParser::selectBeforeQuantifier(SelectStatement &query) {
+  if (completionNameAhead()) nameCompletionProbe_->expressionKeywords = {"FIRST", "SKIP", "DISTINCT"};
+  if (at("FIRST") && firstSkipBoundAhead()) {
+    take();
+    query.limit.count = firstSkipValue();
+  }
+  if (completionNameAhead() && query.limit.count) nameCompletionProbe_->expressionKeywords = {"SKIP", "DISTINCT"};
+  if (at("SKIP") && firstSkipBoundAhead()) {
+    take();
+    query.limit.offset = firstSkipValue();
+  }
+  if (query.limit.count || query.limit.offset) query.limit.syntax = LimitSyntax::FirebirdFirstSkip;
+}
+
+void FirebirdParser::selectPrefix(SelectStatement &query) {
+  // FIRST and SKIP can also be ordinary column names. Parentheses may
+  // introduce a call when the row-limit position has already passed.
+  if ((at("FIRST") || at("SKIP")) && !at("(", 1) && firstSkipBoundAhead() &&
+      (query.distinct || query.limit.syntax == LimitSyntax::FirebirdFirstSkip))
+    fail("FIRST and SKIP must precede the Firebird SELECT quantifier");
+}
+
+void FirebirdParser::rowsClause(Statement &statement) {
+  if (!eat("ROWS")) return;
+  const auto begin = previous().range.begin;
+  const auto first = expression();
+  requireScalar(first);
+  statement.limit.syntax = LimitSyntax::FirebirdRows;
+  if (!eat("TO")) {
+    statement.limit.count = first;
+    return;
+  }
+  const auto last = expression();
+  requireScalar(last);
+  statement.limit.rowNumberRange = RowNumberRange{first, last, {begin, previous().range.end}};
+}
+
+void FirebirdParser::pagination(SelectStatement &query) {
+  if (at("LIMIT")) fail("Firebird pagination uses FIRST/SKIP, ROWS or OFFSET/FETCH");
+  if (query.limit.syntax != LimitSyntax::None && (at("ROWS") || at("OFFSET") || at("FETCH")))
+    fail("FIRST/SKIP cannot be combined with ROWS or OFFSET/FETCH");
+  rowsClause(query);
+  if (query.limit.syntax == LimitSyntax::FirebirdRows) {
+    if (at("OFFSET") || at("FETCH")) fail("ROWS cannot be combined with OFFSET/FETCH");
+    return;
+  }
+  offsetFetch(query, false);
+  if (query.limit.withTies) fail("Firebird FETCH only supports ROWS ONLY");
+}
+
+void FirebirdParser::beforeWriteReturning(Statement &statement) {
+  orderBy(statement);
+  rowsClause(statement);
+}
+
+Statement FirebirdParser::update() {
+  if (!at("OR", 1)) return Parser::update();
+  Statement statement;
+  statement.kind = StatementKind::Insert;
+  auto &upsert = statement.firebirdUpsert.emplace();
+  upsert.origin.begin = current().range.begin;
+  expect("UPDATE");
+  expect("OR");
+  expect("INSERT");
+  expect("INTO");
+  auto &target = statement.target.emplace();
+  target.range.begin = current().range.begin;
+  target.name = referencedName(NameCompletionKind::Relation);
+  if (target.name.size() != 1) fail("Firebird UPDATE OR INSERT expects a local table or view");
+  target.range.end = previous().range.end;
+  if (at("(")) columnList(statement.columns);
+  statement.identityOverride = identityOverrideClause();
+  expect("VALUES");
+  writeValues(statement, false, false);
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"MATCHING", "ORDER BY", "ROWS", "RETURNING"};
+  if (eat("MATCHING")) {
+    upsert.matchingOrigin.begin = previous().range.begin;
+    expect("(");
+    do {
+      if (upsert.matching.size() >= context_.options.limits.columnsPerQuery)
+        fail("Firebird MATCHING column limit exceeded", DiagnosticCode::ResourceLimit);
+      noteTableColumn(target.name);
+      upsert.matching.push_back(namePart());
+    } while (eat(","));
+    expect(")");
+    upsert.matchingOrigin.end = previous().range.end;
+  }
+  beforeWriteReturning(statement);
+  returning(statement);
+  upsert.origin.end = previous().range.end;
+  return statement;
+}
+
+std::pair<std::string, int> FirebirdParser::binaryOperator() const {
+  if (at("||")) return {"CONCAT", 100};
+  return Parser::binaryOperator();
+}
+
+} // namespace navidog::sql::compiler

@@ -890,7 +890,80 @@ public:
       walk(q, id, false, false, clause);
     };
     auto constraint = [&](const auto &key) { scalar(key.check, "CHECK constraints"); };
+    bool damengIdentitySeen = false;
     auto column = [&](const auto &col) {
+      if (c.options.extension == SqlExtension::Dameng && col.identity != IdentityKind::None) {
+        const bool autoIncrement = col.identity == IdentityKind::AutoIncrement;
+        if (damengIdentitySeen)
+          c.report(DiagnosticCode::InvalidQueryShape, col.origin,
+                   "Dameng permits one automatic key column per table");
+        damengIdentitySeen = true;
+        if (ddl.temporary || ddl.globalTemporary)
+          c.report(DiagnosticCode::InvalidQueryShape, col.origin,
+                   "Dameng temporary tables cannot contain identity columns");
+        const auto type = col.type.name.size() == 1 &&
+                          (col.type.nameQuoted.empty() || !col.type.nameQuoted.front())
+            ? asciiUpper(col.type.name.front()) : std::string{};
+        const auto &arguments = col.type.arguments;
+        const bool integerType = (type == "INT" || type == "INTEGER" || type == "BIGINT") && arguments.empty();
+        const bool fixedType = (type == "DEC" || type == "DECIMAL" || type == "NUMERIC" || type == "NUMBER") &&
+            (arguments.size() <= 1 || (arguments.size() == 2 &&
+             arguments.back().value.find_first_not_of('0') == std::string::npos));
+        const bool smallInteger = (type == "SMALLINT" || type == "TINYINT") && arguments.empty();
+        if ((!integerType && !(autoIncrement ? smallInteger : fixedType)) || col.type.arrayDimensions)
+          c.report(DiagnosticCode::InvalidQueryShape, col.origin,
+                   autoIncrement ? "Dameng AUTO_INCREMENT requires an integer column" :
+                       "Dameng IDENTITY requires INT, BIGINT or a fixed-point number with zero scale");
+        if (col.defaultValue || col.nullable == true)
+          c.report(DiagnosticCode::InvalidQueryShape, col.origin,
+                   "Dameng identity columns cannot declare DEFAULT or NULL");
+        if (autoIncrement && q.kind == StatementKind::Create) {
+          const auto containsKey = [&](const auto &key) {
+            return (key.kind == ConstraintKind::PrimaryKey || key.kind == ConstraintKind::Unique) &&
+                std::find(key.columns.begin(), key.columns.end(), col.name) != key.columns.end();
+          };
+          if (!std::any_of(col.constraints.begin(), col.constraints.end(), containsKey) &&
+              !std::any_of(ddl.constraints.begin(), ddl.constraints.end(), containsKey))
+            c.report(DiagnosticCode::InvalidQueryShape, col.origin,
+                     "Dameng AUTO_INCREMENT must be part of a primary key or unique constraint");
+        }
+        unsigned precision = 0;
+        if (fixedType && !arguments.empty()) {
+          const auto &option = arguments.front().value;
+          const auto end = option.data() + option.size();
+          const auto parsed = std::from_chars(option.data(), end, precision);
+          if (parsed.ec != std::errc{} || parsed.ptr != end) precision = 0;
+        }
+        const auto validateOption = [&](ExprId id, bool increment) {
+          if (!id) return;
+          const auto &original = expr(q, id);
+          const bool signedNumber = original.kind == ExprKind::Unary && original.operands.size() == 1 &&
+              (original.value == "+" || original.value == "-");
+          const auto &number = signedNumber ? expr(q, original.operands.front()) : original;
+          if (number.kind != ExprKind::Number || number.value.empty() ||
+              number.value.find_first_not_of("0123456789") != std::string::npos)
+            c.report(DiagnosticCode::InvalidQueryShape, original.origin,
+                     "Dameng identity options require signed integer literals");
+          else {
+            const bool negative = signedNumber && original.value == "-";
+            const auto first = number.value.find_first_not_of('0');
+            const auto magnitude = first == std::string::npos ? std::string_view{} :
+                std::string_view(number.value).substr(first);
+            if (increment && magnitude.empty())
+              c.report(DiagnosticCode::InvalidQueryShape, original.origin,
+                       "Dameng identity increment cannot be zero");
+            // DM8 parses the unsigned token before applying its sign.
+            const std::string_view maximum = type != "BIGINT" && integerType
+                ? (negative ? "2147483648" : "2147483647") : "9223372036854775807";
+            if ((precision && magnitude.size() > precision) || magnitude.size() > maximum.size() ||
+                (magnitude.size() == maximum.size() && magnitude > maximum))
+              c.report(DiagnosticCode::InvalidQueryShape, original.origin,
+                       "Dameng identity option exceeds the supported range for this column");
+          }
+        };
+        validateOption(col.identityStart, false);
+        validateOption(col.identityIncrement, true);
+      }
       if (c.dialect==Dialect::TiDB && col.generated && col.identity==IdentityKind::AutoIncrement)
         c.report(DiagnosticCode::InvalidQueryShape,col.origin,"TiDB generated columns cannot also be AUTO_INCREMENT");
       if (c.dialect==Dialect::TiDB && col.type.name.size()==1 &&

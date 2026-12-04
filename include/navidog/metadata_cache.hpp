@@ -38,6 +38,8 @@ struct MetadataObject {
   QString comments;
   std::optional<MetadataOracleSynonym> oracleSynonym;
   std::optional<sql::compiler::OracleSqlMacroKind> oracleSqlMacro;
+  QString damengGeneratedColumn;
+  sql::compiler::IdentityKind damengGeneratedKind = sql::compiler::IdentityKind::None;
 };
 QString metadataObjectFingerprint(const QString &kind, const QString &schema, const QString &identity);
 struct MetadataLookupIndex;

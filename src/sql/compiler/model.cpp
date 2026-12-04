@@ -4,6 +4,7 @@
 #include "aggregate_functions.hpp"
 #include "index_hints.hpp"
 #include "local_scope.hpp"
+#include "trino_prepared.hpp"
 #include "mariadb_sequences.hpp"
 #include "parser.hpp"
 #include "mysql_online_ddl.hpp"
@@ -257,6 +258,19 @@ ValueType literalType(const ModelExpression &e) {
     return ValueType::Unknown;
   }
 }
+std::optional<SourceRange> trinoColumnOrQuery(Compilation &context, ExprId root) {
+  if (!root) return {};
+  auto pending = std::vector<ExprId>{root};
+  while (!pending.empty()) {
+    checkStop(context);
+    const auto &expression = context.ast.expression(pending.back());
+    pending.pop_back();
+    if (expression.kind == ExprKind::Name || expression.kind == ExprKind::Star || expression.query)
+      return expression.range;
+    pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());
+  }
+  return {};
+}
 void inspectPreparedSource(const Compilation &owner, const ModelExpression &source, ModelPrepared &prepared) {
   if (source.kind != ExprKind::String)
     return;
@@ -340,7 +354,7 @@ public:
   Lowering(Compilation &c, const CatalogSnapshot *catalog,
            const NameResolutionContext &names, std::vector<QueryId> &bindingOrder)
       : c(c), catalog(catalog), names(names),
-        foldCteCase(c.dialect == Dialect::SQLite || c.options.extension == SqlExtension::DuckDb ||
+        foldCteCase(c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino || c.options.extension == SqlExtension::DuckDb ||
                     (catalog && catalog->relationNameEquals("A", "a"))),
         bindingOrder(bindingOrder) {}
   QueryId run(const SelectStatement &s, const Ctes &parentCtes = {}, Frames outer = {},
@@ -372,6 +386,40 @@ public:
     m.h2Explain = s.h2Explain;
     m.mysqlExplain = s.mysqlExplain;
     m.tiDbExplain = s.tiDbExplain;
+    m.trinoExplain = s.trinoExplain;
+    if (m.trinoExplain) {
+      if (const auto error = trinoExplainError(*m.trinoExplain, c.options.extension); !error.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, m.trinoExplain->origin, std::string(error));
+    }
+    m.damengReadOnly = s.damengReadOnly;
+    if (s.damengIdentityInsert) {
+      const auto &command = *s.damengIdentityInsert;
+      const auto table = qualified(c, command.table);
+      const auto found = catalog ? catalog->findTable(names, table) : std::nullopt;
+      if (found && (found->kind != ObjectKind::Table ||
+                    (found->damengGeneratedColumn && found->damengGeneratedColumn->kind != IdentityKind::Identity)))
+        c.report(DiagnosticCode::InvalidQueryShape, command.origin,
+                 "SET IDENTITY_INSERT requires a table with an identity column");
+      if (!found && catalog && catalog->tableLookupComplete(names, table))
+        c.report(DiagnosticCode::UnknownTable, command.origin, "IDENTITY_INSERT target is not in the catalog");
+      m.damengIdentityInsert = BasicDamengIdentityInsert<std::vector<std::string>>{
+          table, command.enabled, command.replaceNull, command.origin};
+    }
+    if (s.damengExplain) {
+      const auto &command = *s.damengExplain;
+      auto &lowered = m.damengExplain.emplace();
+      lowered.structured = command.structured;
+      lowered.origin = command.origin;
+      if (command.planName) lowered.planName = identifier(c, *command.planName);
+      if (s.source && command.structured && c.ast.query(s.source).kind == StatementKind::Merge)
+        c.report(DiagnosticCode::InvalidQueryShape, command.origin,
+                 "Dameng MERGE requires the text EXPLAIN form");
+    }
+    if (s.oceanBaseExplain) {
+      const auto &command = *s.oceanBaseExplain;
+      m.oceanBaseExplain = BasicOceanBaseExplain<std::vector<std::string>>{
+          command.mode, command.pretty, qualified(c, command.into), command.statementId, command.origin};
+    }
     m.cockroachExplain = s.cockroachExplain;
     m.h2TableCall = s.h2TableCall;
     m.postgresExplain = s.postgresExplain;
@@ -645,7 +693,8 @@ public:
         (s.valuesQuery || (s.setOperation && !isMySqlDialect(c.dialect) && c.dialect != Dialect::H2)))
       c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
                "row locking cannot be applied to a set operation or VALUES");
-    if (!m.rowLocks.empty() && c.dialect == Dialect::Oracle && s.limit.syntax != LimitSyntax::None)
+    if (!m.rowLocks.empty() && c.dialect == Dialect::Oracle &&
+        c.options.extension != SqlExtension::Dameng && s.limit.syntax != LimitSyntax::None)
       c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
                "Oracle FOR UPDATE cannot be combined with OFFSET or FETCH in the 19c baseline");
     m.sqlServerValueConstructor = s.sqlServerValueConstructor;
@@ -654,6 +703,10 @@ public:
     m.origin = s.range;
     m.insertSource = s.insertSource;
     m.identityOverride = s.identityOverride;
+    if (s.firebirdUpsert)
+      m.firebirdUpsert = BasicFirebirdUpsert<std::string>{
+          qualified(c, s.firebirdUpsert->matching), s.firebirdUpsert->origin, s.firebirdUpsert->matchingOrigin};
+    m.firebirdReturning = s.firebirdReturning;
     m.modifiers = s.modifiers;
     for (const auto &col : s.columns)
       m.columns.push_back(identifier(c, col));
@@ -663,7 +716,7 @@ public:
     }
     for (const auto &target : s.deleteTargets)
       m.deleteTargets.push_back(qualified(c, target));
-    if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 ||
+    if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 || c.dialect == Dialect::Trino ||
          c.dialect == Dialect::PostgreSQL) &&
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
@@ -693,7 +746,7 @@ public:
       auto declarations = std::make_shared<std::vector<ModelSqlServerScalarDeclaration>>();
       for (const auto &syntax : *s.sqlServerScalarDeclarations) {
         auto type = lowerTypeSpec(c, syntax.type);
-        auto resolved = resolveDeclaredType(type, c.dialect, TypeUse::Declaration);
+        auto resolved = resolveDeclaredType(type, c.model.sourceProfile(), TypeUse::Declaration);
         const auto base = type.name.size() == 1 ? asciiUpper(type.name.front()) : std::string{};
         if (!resolved.error.empty())
           c.report(DiagnosticCode::InvalidQueryShape, type.origin, resolved.error);
@@ -1124,11 +1177,14 @@ public:
       out.type = literalType(out);
       if (!out.duckDbLambdaSymbol && (out.kind == ExprKind::Name || out.kind == ExprKind::Parameter ||
           (c.dialect == Dialect::PostgreSQL && out.kind == ExprKind::Star && !out.name.empty()))) {
-        auto spelling = out.kind == ExprKind::Parameter
+        const bool firebirdPsql = c.dialect == Dialect::Firebird && c.names.firebirdPsql;
+        const bool firebirdSqlColumn = firebirdPsql && out.kind == ExprKind::Name &&
+            m.context.environment == SemanticEnvironment::Sql;
+        auto spelling = out.kind == ExprKind::Parameter && !firebirdPsql
                             ? std::vector<std::string>{out.value}
                             : out.name;
         spelling = canonicalLocalName(std::move(spelling), c.model.sourceProfile());
-        if (out.kind != ExprKind::Star)
+        if (!firebirdSqlColumn && out.kind != ExprKind::Star)
           if (const auto *local = localBinding(spelling)) {
             out.localSymbol = local->symbol;
             out.type = local->type;
@@ -1469,6 +1525,12 @@ public:
       m.limitSyntax = s.limit.syntax;
       m.limitWithTies = s.limit.withTies;
       m.limitUnit = s.limit.unit;
+      if (s.limit.rowNumberRange) {
+        const auto &range = *s.limit.rowNumberRange;
+        m.rowNumberRange = RowNumberRange{ids.at(range.first), ids.at(range.last), range.origin};
+        for (const auto endpoint : {m.rowNumberRange->first, m.rowNumberRange->last})
+          bind(m, endpoint, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
+      }
       bind(m, m.limit, {}, false, ctes, {}, pendingQueries,
            std::make_shared<const Shape>());
       bind(m, m.offset, {}, false, ctes, {}, pendingQueries,
@@ -1490,17 +1552,33 @@ public:
       auto &prepared = m.prepared.emplace();
       prepared.action = s.prepared->action;
       prepared.all = s.prepared->all;
-      if (!prepared.all) prepared.name = identifier(c, s.prepared->name);
+      const bool immediate = prepared.action == PreparedAction::ExecuteImmediate;
+      if (!prepared.all && !immediate) prepared.name = identifier(c, s.prepared->name);
       prepared.parameterCount = s.prepared->parameterCount;
       for (const auto &type : s.prepared->parameterTypes)
         prepared.parameterTypes.push_back(lowerTypeSpec(c, type));
       prepared.source = ids.at(s.prepared->source);
-      if (c.dialect == Dialect::PostgreSQL) prepared.preservesHandles = true;
-      if (prepared.source)
+      if (c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Trino) prepared.preservesHandles = true;
+      if (immediate) {
+        const auto &payload = m.expressions.at(prepared.source);
+        if (const auto checked = analyzeTrinoImmediate(c, payload)) {
+          prepared.parameterCount = checked->argumentCount;
+          prepared.preservesHandles = checked->preservesScope;
+          if (*prepared.parameterCount != s.prepared->arguments.size())
+            c.report(DiagnosticCode::InvalidQueryShape, payload.origin,
+                     "EXECUTE IMMEDIATE USING argument count does not match the SQL literal");
+        }
+      } else if (prepared.source) {
         inspectPreparedSource(c, m.expressions.at(prepared.source), prepared);
-      for (auto argument : s.prepared->arguments)
+      }
+      for (auto argument : s.prepared->arguments) {
         prepared.arguments.push_back(ids.at(argument));
-      if (prepared.action == PreparedAction::Execute)
+        if (c.dialect != Dialect::Trino) continue;
+        if (const auto range = trinoColumnOrQuery(c, argument))
+          c.report(DiagnosticCode::InvalidQueryShape, *range,
+                   "Trino EXECUTE USING requires expressions without column references or subqueries");
+      }
+      if (prepared.action == PreparedAction::Execute || immediate)
         m.transactionEffect = TransactionEffect::Dynamic;
     }
     if (s.target) {
@@ -1603,7 +1681,7 @@ public:
       if (t.ordinalityColumn)
         out.ordinalityColumn=identifier(c,*t.ordinalityColumn);
       const bool explicitLateral = t.lateralLeft && !t.jsonTable && !t.postgresTableFunction &&
-                                   !t.postgresJsonTable && !t.oracleRowSource;
+                                   !t.postgresJsonTable && !t.oracleRowSource && !t.trinoUnnest && !t.firebirdProcedure;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
       const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink
@@ -1618,6 +1696,63 @@ public:
         auto output = sqliteJsonWalkOutput(out.alias.empty() ? out.name.back() : out.alias);
         chargeColumns(output.columns.size());
         out.definition = std::make_shared<const TableDefinition>(std::move(output));
+      } else if (t.firebirdProcedure) {
+        out.firebirdProcedure = t.firebirdProcedure;
+        auto visible = lateralTableInputs(s, t, m.tables.size() - tableOffset);
+        for (auto &index : visible) index += tableOffset;
+        const auto scope = shapeForTables(m, visible);
+        for (auto &argument : out.firebirdProcedure->arguments) {
+          argument = ids.at(argument);
+          bind(m, argument, visible, false, ctes, outer, pendingQueries, scope);
+        }
+        const auto &procedure = *out.firebirdProcedure;
+        auto shape = firebirdProcedureOutput(out.name, procedure.arguments.size(), procedure.origin, true);
+        if (shape) {
+          chargeColumns(shape->columns.size());
+          out.definition = std::make_shared<const TableDefinition>(std::move(*shape));
+        }
+      } else if (t.trinoUnnest) {
+        auto function = std::make_shared<ModelTrinoUnnest>();
+        function->syntax = *t.trinoUnnest;
+        function->argumentTables = lateralTableInputs(s, t, m.tables.size() - tableOffset);
+        for (auto &index : function->argumentTables) index += tableOffset;
+        const auto shape = shapeForTables(m, function->argumentTables);
+        const bool restrictLeft = t.join == JoinKind::Right || t.join == JoinKind::Full;
+        std::unordered_set<std::size_t> forbiddenTables;
+        if (restrictLeft && t.lateralLeft) {
+          for (const auto table : lateralInputs(s, t.lateralLeft, m.tables.size() - tableOffset))
+            forbiddenTables.insert(table + tableOffset);
+        }
+        TableDefinition definition;
+        definition.name = out.alias;
+        for (auto &argument : function->syntax.arguments) {
+          argument = ids.at(argument);
+          bind(m, argument, function->argumentTables, false, ctes, outer, pendingQueries, shape);
+          validateTrinoUnnestArgument(m, argument, forbiddenTables);
+          auto type = trinoEarlyType(m, argument);
+          auto fields = trinoUnnestFields(type);
+          if (fields.empty()) {
+            definition.arityKnown = definition.complete = false;
+          } else if (definition.arityKnown) {
+            if (fields.size() > c.options.limits.columnsPerQuery - definition.columns.size())
+              limit("Trino UNNEST output column limit exceeded");
+            definition.columns.insert(definition.columns.end(),
+                                      std::make_move_iterator(fields.begin()), std::make_move_iterator(fields.end()));
+          }
+        }
+        if (function->syntax.withOrdinality && definition.arityKnown) {
+          if (definition.columns.size() == c.options.limits.columnsPerQuery)
+            limit("Trino UNNEST output column limit exceeded");
+          definition.columns.push_back({{}, ValueType::Integer, std::make_shared<const SqlType>(trinoOrdinalityType())});
+        }
+        if (!t.columnAliases.empty()) {
+          out.columnAliases = qualified(c, t.columnAliases);
+          applyDerivedColumnAliases(definition, out.columnAliases,
+              {t.columnAliases.front().range.begin, t.columnAliases.back().range.end});
+        }
+        chargeColumns(definition.columns.size());
+        out.definition = std::make_shared<const TableDefinition>(std::move(definition));
+        out.trinoUnnest = std::move(function);
       } else if (t.h2RowFunction) {
         const auto &source = *t.h2RowFunction;
         auto &function = out.h2RowFunction.emplace();
@@ -1887,6 +2022,18 @@ public:
         } else if (catalog) {
           definition = catalog->findTable(names, out.name);
         }
+        if (!definition && c.dialect == Dialect::Firebird && out.name.size() == 1 &&
+            out.name.front() == "RDB$DATABASE") {
+          definition.emplace();
+          definition->name = out.name.front();
+          // System column availability varies by server version.
+          definition->complete = false;
+          definition->arityKnown = false;
+        }
+        if (!definition && c.dialect == Dialect::Firebird && s.kind == StatementKind::Select) {
+          definition = firebirdProcedureOutput(out.name, 0, out.sourceNameOrigin, false);
+          if (definition) out.firebirdProcedure = FirebirdProcedureSource{{}, out.sourceNameOrigin};
+        }
         if (!definition && c.dialect == Dialect::SQLite) {
           const auto kind = sqliteJsonWalkRelation(out.name);
           if (kind && sqliteJsonWalkAvailable(c.options, *kind)) {
@@ -2062,6 +2209,10 @@ public:
     m.limitSyntax = s.limit.syntax;
     m.limitWithTies = s.limit.withTies;
     m.limitUnit = s.limit.unit;
+    if (s.limit.rowNumberRange) {
+      const auto &range = *s.limit.rowNumberRange;
+      m.rowNumberRange = RowNumberRange{ids.at(range.first), ids.at(range.last), range.origin};
+    }
     for (auto id : s.groupBy)
       m.groupBy.push_back(ids[id]);
     for(const auto &set:s.groupingSets) {
@@ -2073,9 +2224,36 @@ public:
       m.orderBy.push_back(lowerOrder(order));
     if (s.ddl) {
       m.ddl = lowerDdl(c, *s.ddl, ids);
+      if (const auto &native = s.ddl->trino) {
+        const auto option = [&](ExprId value) {
+          if (const auto range = trinoColumnOrQuery(c, value))
+            c.report(DiagnosticCode::InvalidQueryShape, *range,
+                     "Trino property values and column defaults cannot reference columns or subqueries");
+        };
+        for (const auto &property : native->properties) option(property.value);
+        for (const auto &column : native->columnProperties)
+          for (const auto &property : column.second) option(property.value);
+        for (const auto &column : s.ddl->definitions) option(column.defaultValue);
+        if (catalog)
+          for (const auto &like : native->likes) {
+            const auto name = qualified(c, like.table);
+            if (!catalog->findTable(names, name) && catalog->tableLookupComplete(names, name))
+              c.report(DiagnosticCode::UnknownTable, like.origin, "table used by Trino LIKE is not in the supplied catalog");
+          }
+      }
       if (s.ddl->postgresNamespace && !s.ddl->postgresNamespace->elements.empty())
         lowerPostgresSchemaElements(*s.ddl->postgresNamespace, *m.ddl);
       const auto &ddl = *m.ddl;
+      if (c.dialect == Dialect::Trino && ddl.object == ObjectKind::MaterializedView &&
+          s.kind != StatementKind::Create && catalog && catalog->current()) {
+        const auto &parts = s.ddl->name;
+        const SourceRange range{parts.front().range.begin, parts.back().range.end};
+        const auto target = catalog->findTable(names, ddl.name);
+        if (target && target->kindKnown && target->kind != ObjectKind::MaterializedView)
+          c.report(DiagnosticCode::InvalidQueryShape, range, "Trino materialized view command targets a different relation type");
+        else if (!target && !ddl.ifExists && catalog->tableLookupComplete(names, ddl.name))
+          c.report(DiagnosticCode::UnknownTable, range, "Trino materialized view does not exist");
+      }
       if (ddl.object == ObjectKind::Type) {
         std::set<std::string> names;
         for (const auto &attribute : ddl.definitions) {
@@ -2302,6 +2480,19 @@ public:
       out.table = r.table + tableOffset;
       const bool explicitLateral = lowerLateralAsApply(s, r);
       out.join = explicitLateral && r.join == JoinKind::Inner ? JoinKind::Cross : r.join;
+      if (c.dialect == Dialect::Trino && r.right) {
+        const auto &right = s.relations.at(r.right - 1);
+        if (!right.left && s.tables.at(right.table).trinoUnnest) {
+          if (r.condition) {
+            const auto &on = c.ast.expression(r.condition);
+            if (on.kind != ExprKind::Boolean || asciiUpper(on.value) != "TRUE")
+              c.report(DiagnosticCode::InvalidQueryShape, on.range, "Trino JOIN involving UNNEST requires ON TRUE");
+          } else if (!r.usingColumns.empty()) {
+            c.report(DiagnosticCode::InvalidQueryShape, r.usingColumns.front().range,
+                     "Trino JOIN involving UNNEST requires ON TRUE");
+          }
+        }
+      }
       if (isMySqlDialect(c.dialect) && r.join == JoinKind::Cross && (r.condition || !r.usingColumns.empty())) {
         out.join = JoinKind::Inner;
         out.sourceJoinKind = JoinKind::Cross;
@@ -2582,6 +2773,20 @@ public:
     }
     if (s.kind == StatementKind::UnlockTables)
       m.transactionEffect = TransactionEffect::Dynamic;
+    if (s.trinoSession) {
+      const auto &syntax = *s.trinoSession;
+      auto &command = m.trinoSession.emplace();
+      command.action = syntax.action;
+      command.name = qualified(c, syntax.name);
+      command.value = ids.at(syntax.value);
+      command.origin = syntax.origin;
+      command.role = syntax.role;
+      command.roleCatalog = qualified(c, syntax.roleCatalog);
+      for (const auto &entry : syntax.path) command.path.push_back(qualified(c, entry));
+      if (const auto range = trinoColumnOrQuery(c, syntax.value))
+        c.report(DiagnosticCode::InvalidQueryShape, *range, "Trino session values cannot reference columns or subqueries");
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    }
     if (s.inspection) {
       const auto &in = *s.inspection;
       ModelInspection inspection;
@@ -2592,14 +2797,18 @@ public:
       if (in.database) inspection.database = identifier(c, *in.database);
       if (in.column) inspection.column = identifier(c, *in.column);
       inspection.pattern = ids.at(in.pattern);
+      inspection.escape = ids.at(in.escape);
       inspection.jobCount = in.jobCount;
       inspection.diagnosticOptions = in.diagnosticOptions;
       inspection.legacyReplicationTerminology = in.legacyReplicationTerminology;
       inspection.replicationChannel = in.replicationChannel;
       const bool relation = in.kind == InspectionKind::Columns || in.kind == InspectionKind::Describe ||
+          in.kind == InspectionKind::TableStatistics ||
+          (in.kind == InspectionKind::Grants && in.object == InspectionObject::Table) ||
           in.kind == InspectionKind::Indexes || (in.kind == InspectionKind::CreateDefinition &&
-          (in.object == InspectionObject::Table || in.object == InspectionObject::View));
-      if (relation && catalog) {
+          (in.object == InspectionObject::Table || in.object == InspectionObject::View ||
+           in.object == InspectionObject::MaterializedView));
+      if (relation && catalog && !inspection.target.empty()) {
         auto targetName = inspection.target;
         if (inspection.database && targetName.size() == 1)
           targetName.insert(targetName.begin(), *inspection.database);
@@ -2872,7 +3081,13 @@ public:
           catalog = nullptr;
         m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
                        s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain ||
-                           s.cockroachExplain || createAs || prepared, oracleSequenceSource);
+                           s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || s.trinoExplain ||
+                           createAs || prepared || (c.dialect == Dialect::Trino && m.prepared), oracleSequenceSource);
+      }
+      if (c.dialect == Dialect::Trino && m.ddl && m.ddl->object == ObjectKind::Table && !m.ddl->columns.empty()) {
+        const auto result = output(c.model.queries.at(m.source - 1));
+        if (result.arityKnown && result.columns.size() != m.ddl->columns.size())
+          c.report(DiagnosticCode::InvalidQueryShape, s.range, "Trino CREATE TABLE AS output alias count does not match the query");
       }
       if (oracleViewSource) {
         names.schema = originalSchema;
@@ -2960,8 +3175,10 @@ public:
     }
     if (m.kind == StatementKind::Insert || m.h2MergeKeys) {
       const auto *definition = m.target ? m.target->definition.get() : nullptr;
-      const auto label = m.h2MergeKeys ? "MERGE" : "INSERT";
+      const auto label = m.h2MergeKeys ? "MERGE" : m.firebirdUpsert ? "UPDATE OR INSERT" : "INSERT";
       validateTargetColumns(m.columns, s.columns, definition, label);
+      if (m.firebirdUpsert)
+        validateFirebirdUpsert(m, s, definition);
       if (m.h2MergeKeys) {
         validateTargetColumns(*m.h2MergeKeys, *s.h2MergeKeys, definition, "MERGE KEY");
         if (m.h2MergeKeys->empty() && definition && definition->primaryKeyKnown &&
@@ -3391,6 +3608,18 @@ public:
     Visible returnVisible = visible;
     auto returnShape = visibleShape;
     if (s.postgresReturning && m.target) bindPostgresReturning(*s.postgresReturning, m, returnVisible);
+    if (s.firebirdReturning && m.target) {
+      for (const auto version : {DmlRowVersion::Old, DmlRowVersion::New}) {
+        auto row = *m.target;
+        row.alias = version == DmlRowVersion::Old ? "OLD" : "NEW";
+        row.name = {row.alias};
+        row.pseudo = true;
+        row.rowVersion = version;
+        returnVisible.push_back(m.tables.size());
+        m.scope.tables.push_back({row.alias, m.tables.size()});
+        m.tables.push_back(std::move(row));
+      }
+    }
     const bool sqlServerOutput = c.dialect == Dialect::SQLServer && (!m.returning.empty() || m.outputInto);
     if (sqlServerOutput && m.target && m.targetTable) {
       // T-SQL OUTPUT reads the target through inserted/deleted. Other
@@ -3436,6 +3665,9 @@ public:
          std::make_shared<const Shape>());
     bind(m, m.offset, {}, false, ctes, paginationOuter, pendingQueries,
          std::make_shared<const Shape>());
+    if (m.rowNumberRange)
+      for (const auto endpoint : {m.rowNumberRange->first, m.rowNumberRange->last})
+        bind(m, endpoint, {}, false, ctes, paginationOuter, pendingQueries, std::make_shared<const Shape>());
     if (m.mysqlSignal) validateMySqlSignal(c, m);
     for (auto argument : m.arguments)
       bind(m, argument, {}, false, ctes, outer, pendingQueries,
@@ -3739,6 +3971,8 @@ public:
     }
     if (c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None)
       validatePostgresGeneratedWrites(c, m, insertSourceWidth);
+    if (c.options.extension == SqlExtension::Dameng)
+      validateDamengIdentityWrites(m, s);
     auto id = m.id;
     if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
       validateOracleSequenceUse(m, loweringDepth == 1 || oracleSequenceProjection);
@@ -4009,7 +4243,7 @@ private:
     };
     const auto lowerType=[&](const auto &input,TypeUse use) {
       auto type=lowerTypeSpec(c,input);
-      auto resolved=resolveDeclaredType(type,c.dialect,use);
+      auto resolved=resolveDeclaredType(type,c.model.sourceProfile(),use);
       if(!resolved.error.empty())
         c.report(DiagnosticCode::InvalidQueryShape,type.origin,resolved.error);
       if(use==TypeUse::Signature && (!type.arguments.empty() || type.lengthSemantics))
@@ -4284,7 +4518,8 @@ private:
       for (const auto &replacement : p.replacements) work.push_back(replacement.expression);
     }
     for (const auto &t : s.tables) {
-      if (!t.lateralLeft || t.jsonTable || t.postgresTableFunction || t.postgresJsonTable || t.oracleRowSource)
+      if (!t.lateralLeft || t.jsonTable || t.postgresTableFunction || t.postgresJsonTable || t.oracleRowSource ||
+          t.trinoUnnest || t.firebirdProcedure)
         work.push_back(t.condition);
       if (t.jsonTable) work.push_back(t.jsonTable->document);
       if (t.postgresJsonTable) {
@@ -4302,6 +4537,10 @@ private:
       }
       if (t.sqliteJsonWalk)
         work.insert(work.end(), t.sqliteJsonWalk->arguments.begin(), t.sqliteJsonWalk->arguments.end());
+      if (t.trinoUnnest)
+        work.insert(work.end(), t.trinoUnnest->arguments.begin(), t.trinoUnnest->arguments.end());
+      if (t.firebirdProcedure)
+        work.insert(work.end(), t.firebirdProcedure->arguments.begin(), t.firebirdProcedure->arguments.end());
       if (t.tiDbSnapshot) work.push_back(t.tiDbSnapshot->timestamp);
       if (t.oracleFlashback) {
         if (t.oracleFlashback->asOf) work.push_back(t.oracleFlashback->asOf->value);
@@ -4327,7 +4566,11 @@ private:
       if (t.unpivot) for (const auto &input:t.unpivot->inputs)
         work.insert(work.end(),input.labels.begin(),input.labels.end());
     }
-    if (s.inspection) work.push_back(s.inspection->pattern);
+    if (s.inspection) {
+      work.push_back(s.inspection->pattern);
+      work.push_back(s.inspection->escape);
+    }
+    if (s.trinoSession) work.push_back(s.trinoSession->value);
     if (s.pragma) work.push_back(s.pragma->argument);
     if (s.sqliteMaintenance) work.push_back(s.sqliteMaintenance->filename);
     if (s.trigger) work.push_back(s.trigger->when);
@@ -4348,6 +4591,8 @@ private:
     work.push_back(s.having);
     work.push_back(s.limit.count);
     work.push_back(s.limit.offset);
+    if (s.limit.rowNumberRange)
+      work.insert(work.end(), {s.limit.rowNumberRange->first, s.limit.rowNumberRange->last});
     for (auto id : s.groupBy)
       work.push_back(id);
     for (const auto &o : s.orderBy) {
@@ -4452,7 +4697,7 @@ private:
     trigger.postgres = std::move(native);
   }
   bool lowerLateralAsApply(const Statement &s, const Relation &r) const {
-    if (!r.lateral || r.implicitLateral) return false;
+    if (!r.lateral || r.implicitLateral || c.dialect == Dialect::Trino) return false;
     const auto &right = s.relations.at(r.right - 1);
     return right.left || (!s.tables.at(right.table).postgresTableFunction && !s.tables.at(right.table).postgresJsonTable);
   }
@@ -4482,6 +4727,120 @@ private:
     }
     return inputs;
   }
+  void validateTrinoUnnestArgument(const ModelStatement &query, ExprId root,
+                                  const std::unordered_set<std::size_t> &forbiddenTables) {
+    std::vector<ExprId> work{root};
+    while (!work.empty()) {
+      checkStop(c);
+      const auto &value = query.expressions.at(work.back());
+      work.pop_back();
+      if (value.binding && value.binding->scope == query.id && forbiddenTables.count(value.binding->table))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 "Trino RIGHT or FULL JOIN cannot correlate UNNEST with its left input");
+      if (value.kind == ExprKind::Window || value.routineKind == RoutineKind::Aggregate ||
+          value.routineKind == RoutineKind::Window)
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 "Trino UNNEST arguments cannot contain aggregate or window functions");
+      work.insert(work.end(), value.operands.begin(), value.operands.end());
+    }
+  }
+  SqlType trinoEarlyType(const ModelStatement &query, ExprId id, std::size_t depth = 0) {
+    if (depth >= 32) return {};
+    checkStop(c);
+    const auto &value = query.expressions.at(id);
+    if (value.sqlType) return c.model.types.get(value.sqlType);
+    if (value.castType) {
+      const auto type = resolveDeclaredType(*value.castType, Dialect::Trino, TypeUse::Cast);
+      if (type.error.empty()) return type.type;
+      return {};
+    }
+    if (value.binding && value.binding->scope == query.id) {
+      const auto &binding = *value.binding;
+      const auto &definition = query.tables.at(binding.table).definition;
+      if (definition && binding.column < definition->columns.size()) {
+        const auto &column = definition->columns[binding.column];
+        return column.sqlType ? *column.sqlType : categoryType(column.type);
+      }
+    }
+    if (value.kind == ExprKind::Row) {
+      auto shape = std::make_shared<StructuredSqlType>();
+      shape->kind = StructuredTypeKind::Row;
+      shape->names.resize(value.operands.size());
+      for (const auto field : value.operands) shape->fields.push_back(trinoEarlyType(query, field, depth + 1));
+      SqlType row;
+      row.structured = std::move(shape);
+      return row;
+    }
+    if (trinoMapConstructor(value)) {
+      if (!value.operands.empty() && value.operands.size() != 2) return {};
+      auto shape = std::make_shared<StructuredSqlType>();
+      shape->kind = StructuredTypeKind::Map;
+      for (const auto operand : value.operands) {
+        auto field = trinoEarlyType(query, operand, depth + 1);
+        if (field.arrayDimensions) --field.arrayDimensions;
+        else field = {};
+        shape->fields.push_back(std::move(field));
+      }
+      shape->fields.resize(2);
+      SqlType map;
+      map.structured = std::move(shape);
+      return map;
+    }
+    if (value.kind == ExprKind::ArrayConstructor && !value.query) {
+      std::optional<SqlType> element;
+      for (const auto item : value.operands) {
+        auto type = trinoEarlyType(query, item, depth + 1);
+        if (type.family == TypeFamily::Null && !type.arrayDimensions) continue;
+        if (!type.structured && !type.arrayDimensions && type.family == TypeFamily::Unknown && type.opaqueName.empty())
+          return {};
+        if (!element) element = std::move(type);
+        else if (element->arrayDimensions != type.arrayDimensions ||
+                 bool(element->structured) != bool(type.structured) ||
+                 (element->structured && (element->structured->kind != type.structured->kind ||
+                                          element->structured->names != type.structured->names)))
+          return {};
+      }
+      auto array = element.value_or(categoryType(ValueType::Null));
+      ++array.arrayDimensions;
+      return array;
+    }
+    switch (value.kind) {
+    case ExprKind::Number: return categoryType(value.value.find_first_of(".eE") == std::string::npos ? ValueType::Integer : ValueType::Decimal);
+    case ExprKind::String: return categoryType(ValueType::String);
+    case ExprKind::Boolean: return categoryType(ValueType::Boolean);
+    case ExprKind::BinaryLiteral: return categoryType(ValueType::Binary);
+    case ExprKind::Null: return categoryType(ValueType::Null);
+    default: return categoryType(value.type);
+    }
+  }
+  std::optional<TableDefinition> firebirdProcedureOutput(const std::vector<std::string> &name,
+                                                         std::size_t arguments, SourceRange origin, bool explicitCall) {
+    if (name.empty() || name.size() > 2) return {};
+    const auto package = name.size() == 2 ? name.front() : std::string{};
+    const auto declared = std::find_if(names.routines.rbegin(), names.routines.rend(), [&](const auto &routine) {
+      return routine.procedure && routine.name == name.back() && routine.packageName == package;
+    });
+    const auto available = declared != names.routines.rend() || !catalog
+        ? std::vector<RoutineDefinition>{} : catalog->findRoutines(names, name, true);
+    const auto *signature = declared != names.routines.rend() ? &*declared :
+        available.size() == 1 ? &available.front() : nullptr;
+    if (!signature && !explicitCall) return {};
+    if (signature) {
+      if (signature->kind == RoutineKind::Procedure)
+        c.report(DiagnosticCode::InvalidQueryShape, origin,
+                 "Firebird FROM requires a selectable stored procedure with SUSPEND");
+      else if (arguments < signature->minArguments || arguments > signature->maxArguments)
+        c.report(DiagnosticCode::RoutineArgumentCount, origin, "argument count does not match the Firebird procedure signature");
+      if (signature->tableResult) return *signature->tableResult;
+    } else if (catalog && catalog->routineLookupComplete(names, name, true)) {
+      c.report(DiagnosticCode::UnknownRoutine, origin, "Firebird procedure not found in the current catalog");
+    }
+    TableDefinition shape;
+    shape.name = name.back();
+    shape.complete = shape.arityKnown = false;
+    return shape;
+  }
+
   TableDefinition postgresFunctionOutput(const ModelSelect &query, const ModelTable &table,
                                          ModelPostgresTableFunction &function) {
     TableDefinition result;
@@ -5246,7 +5605,7 @@ private:
         type.unsignedInteger = false;
       } else {
         column.type = lowerTypeSpec(c, source.type);
-        const auto declared = resolveDeclaredType(column.type, c.dialect, TypeUse::Declaration);
+        const auto declared = resolveDeclaredType(column.type, c.model.sourceProfile(), TypeUse::Declaration);
         if (declared.error.empty()) type = declared.type;
         else c.report(DiagnosticCode::InvalidQueryShape, source.type.origin, declared.error);
       }
@@ -5295,7 +5654,7 @@ private:
           field.nonNullKnown = !complemented;
         } else {
           column.type = lowerTypeSpec(c, source.type);
-          const auto resolved = resolveDeclaredType(column.type, c.dialect, TypeUse::Declaration);
+          const auto resolved = resolveDeclaredType(column.type, c.model.sourceProfile(), TypeUse::Declaration);
           if (!resolved.error.empty())
             c.report(DiagnosticCode::InvalidQueryShape, source.type.origin, resolved.error);
           field.type = typeCategory(column.type.name, c.dialect);
@@ -5321,6 +5680,15 @@ private:
       for (std::size_t i = 0; i < row.size(); ++i) {
         const auto cell = q.expressions[row[i]].type;
         auto &column = columns[i].type;
+        if (c.dialect == Dialect::Trino) {
+          auto &fact = columns[i].sqlType;
+          if (&row == &q.rows.front()) {
+            auto type = trinoEarlyType(q, row[i]);
+            if (type.arrayDimensions || type.structured) fact = std::make_shared<const SqlType>(std::move(type));
+          } else if (fact && cell != ValueType::Null && *fact != trinoEarlyType(q, row[i])) {
+            fact.reset();
+          }
+        }
         if (column == ValueType::Null) column = cell;
         else if (cell != ValueType::Null && column != cell) {
           const bool numbers = (column == ValueType::Integer && cell == ValueType::Decimal) ||
@@ -5384,7 +5752,7 @@ private:
     definition.complete = definition.arityKnown &&
         std::all_of(definition.columns.begin(), definition.columns.end(),
                     [](const auto &column) { return !column.name.empty(); });
-    if (exact) {
+    if (exact && c.dialect != Dialect::Trino) {
       std::set<std::string> names;
       for (const auto &alias : aliases)
         if (!names.insert(c.dialect == Dialect::MySQL ? asciiUpper(alias) : alias).second) {
@@ -5797,9 +6165,31 @@ private:
   bool mysqlColumnNames() const {
     return isMySqlDialect(c.dialect);
   }
+  void validateFirebirdUpsert(const ModelStatement &model, const Statement &statement,
+                             const TableDefinition *definition) {
+    const auto &keys = model.firebirdUpsert->matching;
+    validateTargetColumns(keys, statement.firebirdUpsert->matching, definition, "MATCHING");
+    const auto *matching = keys.empty()
+        ? (definition && definition->primaryKeyKnown ? &definition->primaryKey : nullptr) : &keys;
+    if (!matching) return;
+    if (matching->empty()) {
+      c.report(DiagnosticCode::InvalidQueryShape, statement.target->range,
+               "Firebird UPDATE OR INSERT requires MATCHING when the target has no primary key");
+      return;
+    }
+    if (model.columns.empty()) return;
+    for (std::size_t i = 0; i < matching->size(); ++i)
+      if (std::none_of(model.columns.begin(), model.columns.end(),
+                       [&](const auto &column) { return columnEquals(column, (*matching)[i]); })) {
+        const auto origin = keys.empty() ? statement.target->range : statement.firebirdUpsert->matching[i].range;
+        c.report(DiagnosticCode::InvalidQueryShape, origin,
+                 "Firebird matching column requires a supplied value: " + (*matching)[i]);
+      }
+  }
   bool columnEquals(std::string_view a, std::string_view b) const {
     return a == b || (catalog && catalog->columnNameEquals(a, b)) ||
-           ((mysqlColumnNames() || c.dialect == Dialect::SQLite || c.options.extension == SqlExtension::DuckDb) &&
+           ((mysqlColumnNames() || c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino ||
+             c.options.extension == SqlExtension::DuckDb) &&
             asciiUpper(a) == asciiUpper(b));
   }
   void validateTargetColumns(const std::vector<std::string> &columns,
@@ -5836,17 +6226,102 @@ private:
       }
     }
   }
+  void validateDamengIdentityWrites(const ModelSelect &m, const Statement &syntax) {
+    if (!m.target || !m.target->definition || !m.target->definition->damengGeneratedColumn ||
+        m.target->definition->damengGeneratedColumn->kind == IdentityKind::None)
+      return;
+    const auto &definition = *m.target->definition;
+    const auto &generated = *definition.damengGeneratedColumn;
+    const bool manualIdentity = generated.kind == IdentityKind::Identity;
+    const auto validateUpdate = [&](const std::vector<Assignment> &assignments) {
+      if (!manualIdentity) return;
+      for (const auto &assignment : assignments)
+        for (const auto id : assignment.targets) {
+          const auto &target = m.expressions.at(id);
+          if (!target.name.empty() && columnEquals(target.name.back(), generated.name))
+            c.report(DiagnosticCode::InvalidQueryShape, target.origin,
+                     "Dameng identity columns cannot be updated");
+        }
+    };
+    const auto &state = m.context.damengIdentityInsert;
+    const bool matchingState = state && state->enabled && !state->table.empty() &&
+        relationEquals(state->table.back(), definition.name) &&
+        (state->table.size() < 2 || definition.schema.empty() ||
+         relationEquals(state->table.front(), definition.schema));
+    const auto writtenColumn = [&](const std::vector<std::string> &columns) {
+      return std::find_if(columns.begin(), columns.end(), [&](const auto &column) {
+        return columnEquals(column, generated.name);
+      });
+    };
+    const auto validateExplicit = [&](SourceRange origin) {
+      if (manualIdentity && state && !matchingState)
+        c.report(DiagnosticCode::InvalidQueryShape, origin,
+                 "explicit identity values require SET IDENTITY_INSERT ON for this table");
+    };
+    const auto validateValue = [&](ExprId id) {
+      const auto &value = m.expressions.at(id);
+      if (value.kind == ExprKind::Default || (manualIdentity && value.kind == ExprKind::Null &&
+                                              matchingState && !state->replaceNull))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 value.kind == ExprKind::Default ? "Dameng auto-generated keys cannot use DEFAULT" :
+                     "NULL identity values require WITH REPLACE NULL");
+    };
+    const auto implicitAutoOrdinal = [&]() {
+      std::size_t index = 0;
+      if (!definition.complete || !definition.arityKnown || manualIdentity)
+        return std::optional<std::size_t>{};
+      for (const auto &field : definition.columns) {
+        if (field.hidden) continue;
+        if (columnEquals(field.name, generated.name)) return std::optional<std::size_t>{index};
+        ++index;
+      }
+      return std::optional<std::size_t>{};
+    };
+    if (m.kind == StatementKind::Update) validateUpdate(m.assignments);
+    if (m.kind == StatementKind::Insert) {
+      std::optional<std::size_t> index;
+      if (m.columns.empty()) index = implicitAutoOrdinal();
+      else if (const auto match = writtenColumn(m.columns); match != m.columns.end()) {
+        index = static_cast<std::size_t>(match - m.columns.begin());
+        validateExplicit(syntax.columns[*index].range);
+      }
+      if (index)
+        for (const auto &row : m.rows)
+          if (*index < row.size()) validateValue(row[*index]);
+    }
+    for (const auto &arm : m.mergeClauses) {
+      validateUpdate(arm.assignments);
+      const auto match = writtenColumn(arm.columns);
+      if (match != arm.columns.end()) {
+        const auto index = static_cast<std::size_t>(match - arm.columns.begin());
+        validateExplicit(arm.origin);
+        if (index < arm.values.size()) validateValue(arm.values[index]);
+      } else if (arm.columns.empty()) {
+        const auto index = implicitAutoOrdinal();
+        if (index && *index < arm.values.size()) validateValue(arm.values[*index]);
+      }
+    }
+  }
   void validateImplicitInsertWidth(const ModelSelect &m, std::size_t supplied,
                                    SourceRange origin) {
-    if (m.target && m.target->definition && m.target->definition->complete &&
-        m.target->definition->arityKnown &&
-        supplied > static_cast<std::size_t>(std::count_if(m.target->definition->columns.begin(),
-            m.target->definition->columns.end(), [](const auto &column) { return !column.hidden; })))
+    if (!m.target || !m.target->definition || !m.target->definition->complete ||
+        !m.target->definition->arityKnown)
+      return;
+    const auto &definition = *m.target->definition;
+    const auto &generated = definition.damengGeneratedColumn;
+    const bool dameng = c.options.extension == SqlExtension::Dameng;
+    const bool skipIdentity = dameng && generated && generated->kind == IdentityKind::Identity;
+    const auto width = static_cast<std::size_t>(std::count_if(definition.columns.begin(), definition.columns.end(),
+        [&](const auto &field) { return !field.hidden && (!skipIdentity || !columnEquals(generated->name, field.name)); }));
+    if (dameng && generated && generated->kind != IdentityKind::None && supplied < width)
+      c.report(DiagnosticCode::InvalidQueryShape, origin,
+               "Dameng INSERT without a column list must supply every writable column");
+    else if (supplied > width)
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "INSERT supplies more values than the target has columns");
   }
   bool relationEquals(std::string_view a, std::string_view b) const {
-    if (c.dialect == Dialect::SQLite || c.options.extension == SqlExtension::DuckDb)
+    if (c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino || c.options.extension == SqlExtension::DuckDb)
       return asciiUpper(a) == asciiUpper(b);
     return catalog ? catalog->relationNameEquals(a, b) : a == b;
   }
@@ -6858,8 +7333,9 @@ private:
           for (std::size_t i = 0; i < m.tables.size(); ++i) {
             if (!matchesTable(m, i, prefix))
               continue;
-            foundTable = true;
             const auto &t = m.tables[i];
+            if (prefix.empty() && m.firebirdReturning && t.rowVersion) continue;
+            foundTable = true;
             if (!t.definition) {
               result.complete = false;
               result.arityKnown = false;
@@ -6867,7 +7343,7 @@ private:
               continue;
             }
             chargeColumns(t.definition->columns.size());
-            const bool absent = t.rowVersion && postgresRowVersionMayBeMissing(m, *t.rowVersion);
+            const bool absent = t.rowVersion && dmlRowVersionMayBeMissing(m, *t.rowVersion);
             for (std::size_t col = 0; col < t.definition->columns.size(); ++col) {
               if (t.definition->columns[col].hidden || omittedSlot(i, col)) continue;
               result.columns.push_back(t.definition->columns[col]);
@@ -6949,7 +7425,11 @@ private:
           name = e.name.back();
         if (name.empty())
           result.complete = false;
-        const auto sqlType = e.sqlType ? std::make_shared<const SqlType>(c.model.types.get(e.sqlType)) : nullptr;
+        auto sqlType = e.sqlType ? std::make_shared<const SqlType>(c.model.types.get(e.sqlType)) : nullptr;
+        if (!sqlType && c.dialect == Dialect::Trino) {
+          auto type = trinoEarlyType(m, p.expression);
+          if (type.arrayDimensions || type.structured) sqlType = std::make_shared<const SqlType>(std::move(type));
+        }
         const auto typedCategory = sqlType ? valueCategory(*sqlType) : ValueType::Unknown;
         result.columns.push_back({std::move(name),
             typedCategory == ValueType::Unknown ? e.type : typedCategory, sqlType});
@@ -7014,10 +7494,14 @@ private:
                  "this MySQL window argument requires a declared routine integer variable");
       return;
     }
-    if (e.duckDbLambdaSymbol || e.name.empty() || (e.localSymbol && m.context.localPolicy ==
-                                                LocalNamePolicy::PreferLocals))
+    // A colon explicitly selects a Firebird record variable. An unadorned
+    // qualifier can instead refer to a SQL table or RETURNING row version.
+    const bool firebirdImplicitRecord = m.context.firebirdPsql && e.localRecordMember &&
+        m.context.environment == SemanticEnvironment::Sql && e.kind == ExprKind::Name;
+    if (e.duckDbLambdaSymbol || e.name.empty() || (e.localSymbol && !firebirdImplicitRecord &&
+        m.context.localPolicy == LocalNamePolicy::PreferLocals))
       return;
-    const auto local = e.localSymbol;
+    auto local = e.localSymbol;
     const auto bindSequence = [&] {
       if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None ||
           e.kind != ExprKind::Name || local || e.localRecord || e.name.size() < 2 || e.name.size() > 3 ||
@@ -7040,11 +7524,18 @@ private:
       auto found = lookup(*it, e);
       if (qualified && !found.qualifier)
         continue;
+      if (firebirdImplicitRecord && found.qualifier) {
+        local = e.localSymbol = 0;
+        e.localRecordMember = false;
+        e.localRecordMembers = 0;
+        e.localRecord.reset();
+        e.type = ValueType::Unknown;
+      }
       const auto bindRow = [&] {
         const bool triggerRow = it->query->trigger && it->query->trigger->postgres;
         const bool wholeRow = !star && !qualified &&
             hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresCompositeFields);
-        if (!it->query->postgresReturning && !triggerRow && !wholeRow) return false;
+        if (!it->query->postgresReturning && !it->query->firebirdReturning && !triggerRow && !wholeRow) return false;
         for (const auto index : it->visible) {
           const auto &table = it->query->tables.at(index);
           const auto alias = table.alias.empty() && !table.name.empty() ? table.name.back() : table.alias;
@@ -7370,6 +7861,7 @@ private:
       if (procedure || !call || c.options.extension == SqlExtension::None) return {};
       const auto builtin = builtinOperator(c.model.sourceProfile(), name, call->nameQuoted, arguments);
       if (!builtin || builtin->nativeProfile == SqlExtension::None) return {};
+      if (c.dialect != Dialect::PostgreSQL) return builtin->fixedResult;
       const bool catalogFirst = name.size() == 2 || postgresCatalogOperatorsFirst(names);
       if (catalogFirst &&
           arguments >= builtin->minArguments && arguments <= builtin->maxArguments) {

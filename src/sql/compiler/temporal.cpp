@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <array>
 #include <set>
@@ -6,6 +7,7 @@
 namespace navidog::sql::compiler {
 namespace {
 constexpr std::array<const char *,7> fields={"","YEAR","MONTH","DAY","HOUR","MINUTE","SECOND"};
+constexpr std::array<int, 7> trinoLeadingPrecision = {0, 9, 10, 9, 10, 12, 13};
 constexpr std::array<const char *,21> units={"","YEAR","QUARTER","MONTH","WEEK","DAY","HOUR","MINUTE","SECOND","MICROSECOND","YEAR_MONTH","DAY_HOUR","DAY_MINUTE","DAY_SECOND","HOUR_MINUTE","HOUR_SECOND","MINUTE_SECOND","DAY_MICROSECOND","HOUR_MICROSECOND","MINUTE_MICROSECOND","SECOND_MICROSECOND"};
 IntervalField field(std::string text) {
   text=asciiUpper(text);for(std::size_t i=1;i<fields.size();++i)if(text==fields[i])return static_cast<IntervalField>(i);
@@ -20,8 +22,8 @@ const char *intervalFieldName(IntervalField f) {const auto i=static_cast<std::si
 const char *intervalUnitName(IntervalUnit u) {const auto i=static_cast<std::size_t>(u);return i<units.size()?units[i]:"";}
 std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   const bool my=isMySqlDialect(d);
-  const bool pg=d==Dialect::PostgreSQL,ora=d==Dialect::Oracle,h2=d==Dialect::H2;
-  if(!my && !pg && !ora && !h2)return "interval syntax is unavailable in target dialect";
+  const bool pg=d==Dialect::PostgreSQL,ora=d==Dialect::Oracle,h2=d==Dialect::H2,trino=d==Dialect::Trino;
+  if(!my && !pg && !ora && !h2 && !trino)return "interval syntax is unavailable in target dialect";
   if(static_cast<unsigned>(s.leading)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.trailing)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.mysqlUnit)>static_cast<unsigned>(IntervalUnit::SecondMicrosecond))return "invalid interval unit";
@@ -30,17 +32,20 @@ std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
     return {};
   }
   if(s.mysqlUnit!=IntervalUnit::None)return "MySQL interval unit in literal qualifier";
-  if(s.leadingPrecision && (!(ora || h2) || *s.leadingPrecision<(h2?1:0) || *s.leadingPrecision>(h2?18:9)))return "invalid interval leading precision";
-  if(s.fractionalPrecision && (*s.fractionalPrecision<0 || *s.fractionalPrecision>(pg?6:9)))return "invalid interval fractional precision";
+  const auto maximumLeading = trino ? trinoLeadingPrecision[static_cast<std::size_t>(s.leading)] : h2 ? 18 : 9;
+  if(s.leadingPrecision && (!(ora || h2 || trino) || *s.leadingPrecision<(h2 || trino ? 1 : 0) || *s.leadingPrecision>maximumLeading))return "invalid interval leading precision";
+  if(s.fractionalPrecision && (*s.fractionalPrecision<0 || *s.fractionalPrecision>(trino?12:pg?6:9)))return "invalid interval fractional precision";
   if(s.prefixPrecision && (!pg || !s.fractionalPrecision))return "invalid interval prefix precision";
   if(ora && s.leading==IntervalField::None)return "Oracle interval requires a leading field";
   if(h2 && s.leading==IntervalField::None)return "H2 interval requires a leading field";
+  if (trino && s.leading == IntervalField::None) return "Trino interval requires a leading field";
   if(s.trailing!=IntervalField::None &&
      (s.leading==IntervalField::None || s.trailing<=s.leading || (s.leading<=IntervalField::Month && s.trailing>IntervalField::Month)))return "invalid interval field range";
   const auto end=s.trailing==IntervalField::None?s.leading:s.trailing;
   if(s.fractionalPrecision && end!=IntervalField::Second && !(pg && s.prefixPrecision && end==IntervalField::None))return "interval fractional precision requires SECOND";
   if(ora && s.leading==IntervalField::Second && s.fractionalPrecision && !s.leadingPrecision)return "Oracle leading SECOND requires leading precision before fractional precision";
   if(h2 && s.leading==IntervalField::Second && s.fractionalPrecision && !s.leadingPrecision)return "H2 leading SECOND requires leading precision before fractional precision";
+  if(trino && s.leading==IntervalField::Second && s.fractionalPrecision && !s.leadingPrecision)return "Trino leading SECOND requires leading precision before fractional precision";
   return {};
 }
 bool validExtractField(std::string_view field,Dialect d) {
@@ -75,12 +80,55 @@ IntervalUnit Parser::mySqlIntervalUnit() {
   take();
   return found;
 }
+IntervalSpec Parser::trinoIntervalQualifier() {
+  IntervalSpec qualifier;
+  const auto intervalField = [&] {
+    const auto value = current().kind == TokenKind::Word ? field(current().value) : IntervalField::None;
+    if (value == IntervalField::None) fail("expected a Trino interval field");
+    take();
+    return value;
+  };
+  const auto precision = [&] {
+    if (featureStatus(context_.dialect, context_.options, SqlFeature::TrinoIntervalPrecision) != FeatureStatus::Available)
+      fail("Trino interval precision requires release 484 or newer", DiagnosticCode::UnsupportedVersion);
+    if (current().kind != TokenKind::Number || current().value.size() > 2 ||
+        current().value.find_first_not_of("0123456789") != std::string::npos)
+      fail("Trino interval precision must be an integer");
+    return std::stoi(take().value);
+  };
+  qualifier.leading = intervalField();
+  if (eat("(")) {
+    qualifier.leadingPrecision = precision();
+    if (qualifier.leading == IntervalField::Second && eat(",")) qualifier.fractionalPrecision = precision();
+    expect(")");
+  }
+  if (eat("TO")) {
+    qualifier.trailing = intervalField();
+    if (qualifier.trailing == IntervalField::Second && eat("(")) {
+      qualifier.fractionalPrecision = precision();
+      expect(")");
+    }
+  }
+  if (const auto error = validateIntervalSpec(qualifier, Dialect::Trino); !error.empty()) fail(error);
+  return qualifier;
+}
 ExprId Parser::intervalExpression() {
   const auto begin=take().range.begin;IntervalSpec spec;
   Expr result;result.kind=ExprKind::Interval;result.range.begin=begin;
   if(dmlGrammar().mysql) {
     result.operands.push_back(expression());requireScalar(result.operands.back());
     spec.mysqlUnit=mySqlIntervalUnit();
+  } else if (context_.dialect == Dialect::Trino) {
+    const bool negative = eat("-");
+    if (!negative) eat("+");
+    if (current().kind != TokenKind::String) fail("INTERVAL literal requires a string value");
+    result.value = take().value;
+    if (negative) {
+      if (!result.value.empty() && result.value.front() == '-') result.value.erase(0, 1);
+      else if (!result.value.empty() && result.value.front() == '+') result.value.front() = '-';
+      else result.value.insert(result.value.begin(), '-');
+    }
+    spec = trinoIntervalQualifier();
   } else {
     const bool h2 = context_.dialect == Dialect::H2;
     const bool standardPrecision = ddlGrammar().oracle || h2;
@@ -104,7 +152,7 @@ ExprId Parser::intervalExpression() {
       else if (!result.value.empty() && result.value.front() == '+') result.value.front() = '-';
       else result.value.insert(result.value.begin(), '-');
     }
-    spec.leading=field(current().value);
+    spec.leading=current().kind == TokenKind::Word ? field(current().value) : IntervalField::None;
     if(spec.leading!=IntervalField::None) {
       take();
       if(standardPrecision && eat("(")) {
@@ -116,7 +164,7 @@ ExprId Parser::intervalExpression() {
         expect(")");
       }
       if(eat("TO")) {
-        spec.trailing=field(current().value);
+        spec.trailing=current().kind == TokenKind::Word ? field(current().value) : IntervalField::None;
         if(spec.trailing==IntervalField::None)fail("expected a trailing interval field");
         take();
         const auto a=static_cast<int>(spec.leading),b=static_cast<int>(spec.trailing);
@@ -141,6 +189,10 @@ ExprId Parser::intervalExpression() {
   result.range.end=previous().range.end;return node(std::move(result));
 }
 void Parser::intervalTypeTail(BasicTypeSpec<QualifiedName> &type) {
+  if (context_.dialect == Dialect::Trino) {
+    type.intervalType = std::make_shared<const IntervalSpec>(trinoIntervalQualifier());
+    return;
+  }
   const bool h2 = context_.dialect == Dialect::H2;
   const bool standardPrecision = ddlGrammar().oracle || h2;
   if(!ddlGrammar().postgres && !standardPrecision)fail("INTERVAL types are unavailable in this dialect",DiagnosticCode::ExpectedToken);

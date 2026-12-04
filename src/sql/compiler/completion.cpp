@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "db2_registers.hpp"
+#include "firebird_context.hpp"
 #include "navidog/sql/compiler/completion.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "sqlserver_local_scalar.hpp"
@@ -596,6 +597,15 @@ class Completer {
            wordAt(list, index - 4, "RECOMMEND") && wordAt(list, index - 3, "INDEX") &&
            wordAt(list, index - 2, "RUN") && wordAt(list, index - 1, "FOR");
   }
+  bool trinoImmediateSource(const std::vector<Token> &list, const Token &literal) const {
+    if (!allowEmbeddedSql || literal.kind != TokenKind::String || dialect != Dialect::Trino ||
+        featureStatus(dialect, options.language, SqlFeature::TrinoExecuteImmediate) != FeatureStatus::Available)
+      return false;
+    const auto position = std::lower_bound(list.begin(), list.end(), literal.range.begin,
+        [](const Token &token, std::size_t offset) { return token.range.begin < offset; });
+    const auto index = std::size_t(position - list.begin());
+    return index >= 2 && wordAt(list, index - 2, "EXECUTE") && wordAt(list, index - 1, "IMMEDIATE");
+  }
   bool preparedSource(const std::vector<Token> &list, const Token &literal) {
     if (!mysqlPreparedLiterals() || literal.kind != TokenKind::String)
       return false;
@@ -613,7 +623,8 @@ class Completer {
   }
   bool routineDynamicPrefix(const std::vector<Token> &list, std::size_t at) const {
     if (!allowEmbeddedSql || !routineHeader ||
-        !(dialect == Dialect::Oracle || (dialect == Dialect::PostgreSQL && base)))
+        !(dialect == Dialect::Oracle || dialect == Dialect::Firebird ||
+          (dialect == Dialect::PostgreSQL && base)))
       return false;
     auto preceding = std::lower_bound(list.begin(), list.end(), at,
         [](const Token &token, std::size_t offset) { return token.range.begin < offset; });
@@ -625,6 +636,10 @@ class Completer {
       }
       return false;
     };
+    if (dialect == Dialect::Firebird) {
+      if (preceding != list.begin() && isSymbol(*(preceding - 1), "(")) --preceding;
+      return previousWord("STATEMENT") && previousWord("EXECUTE");
+    }
     if (dialect == Dialect::Oracle) {
       const auto saved = preceding;
       if (previousWord("FOR")) return true;
@@ -817,7 +832,7 @@ class Completer {
         return false;
       }
     }
-    if (dialect == Dialect::Oracle && recoverLiteral) {
+    if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) && recoverLiteral) {
       for (const auto &d : outer.diagnostics) {
         const auto at = d.range.begin;
         if (at >= cursor || d.range.end != source.size() || !routineDynamicPrefix(significant, at))
@@ -886,7 +901,7 @@ class Completer {
           duckDbColumnLiteral = t.range;
           break;
         }
-        if (preparedSource(significant, t) ||
+        if (preparedSource(significant, t) || trinoImmediateSource(significant, t) ||
             (t.kind == TokenKind::String && tiDbAdvisorSource(significant, t.range.begin))) {
           result.suppressed = true;
           completeSqlLiteral(t);
@@ -908,7 +923,8 @@ class Completer {
           break;
         }
         result.suppressed = true;
-        if (dialect == Dialect::Oracle) completeRoutineDynamicSource(significant, t);
+        if (dialect == Dialect::Oracle || dialect == Dialect::Firebird)
+          completeRoutineDynamicSource(significant, t);
         else if (dialect == Dialect::SQLServer) completeSqlServerDynamicSource(significant, t);
         return false;
       }
@@ -1169,6 +1185,7 @@ class Completer {
   }
   bool namedWindowCompletion() const {
     return dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite || dialect == Dialect::H2 ||
+           dialect == Dialect::Firebird || (dialect == Dialect::Trino && options.language.extension != SqlExtension::PrestoSql) ||
            mysql(dialect) || sqlServerNamedWindowCompletion();
   }
   bool namedWindowDefinition(std::size_t opening) {
@@ -1734,6 +1751,13 @@ class Completer {
                           table.h2RowFunction->arguments.end(), coversArgument)) {
             visibleHere = &noArgumentTables;
             rowSourceArgument = h2Argument = true;
+            break;
+          }
+          if (table.trinoUnnest &&
+              std::any_of(table.trinoUnnest->syntax.arguments.begin(),
+                          table.trinoUnnest->syntax.arguments.end(), coversArgument)) {
+            visibleHere = &table.trinoUnnest->argumentTables;
+            rowSourceArgument = true;
             break;
           }
           if (table.postgresJsonTable && (coversArgument(table.postgresJsonTable->document) ||
@@ -7417,8 +7441,14 @@ class Completer {
       return;
     }
     if (dialect == Dialect::Oracle && before.size() == 1 && wordAt(before, 0, "SET") &&
-        qualifier.empty() && !quotedPrefix && !parameterPrefix)
+        qualifier.empty() && !quotedPrefix && !parameterPrefix) {
       add("TRANSACTION", "TRANSACTION ", "configure the current transaction", CompletionKind::Keyword, 148);
+      if (options.language.extension == SqlExtension::Dameng) {
+        add("IDENTITY_INSERT", "IDENTITY_INSERT ", "configure explicit identity values", CompletionKind::Keyword, 149);
+        expect = Expect::FixedKeywords;
+        return;
+      }
+    }
     if (dialect == Dialect::Oracle && before.size() == 1 && wordAt(before, 0, "ALTER") &&
         qualifier.empty() && !quotedPrefix && !parameterPrefix) {
       add("SESSION SET", "SESSION SET ", "configure the current session", CompletionKind::Keyword, 148);
@@ -7700,8 +7730,8 @@ class Completer {
     if (nameSite.cursorName) {
       expect = Expect::FixedKeywords;
       keywordChoices = std::move(nameSite.keywords);
-      if (dialect == Dialect::Oracle)
-        cursorNames();
+      if (dialect == Dialect::Oracle || dialect == Dialect::Firebird)
+        cursorNames(false, dialect == Dialect::Firebird);
       if ((dialect == Dialect::SQLServer && !nameSite.sqlServerGlobalCursor) ||
           dialect == Dialect::PostgreSQL)
         variables(true);
@@ -7941,7 +7971,14 @@ class Completer {
         keywordChoices.insert(keywordChoices.end(), nameSite.keywords.begin(), nameSite.keywords.end());
       return;
     }
-    if (!nameSite.keywords.empty()) {
+    // The synthetic SELECT used to compile a PSQL scalar can suggest query
+    // prefixes such as FIRST and SKIP. The editor is in the scalar itself.
+    const bool firebirdScalar = routine.ast.firebirdModule && routineQueryContext &&
+        routineQueryContext->environment != SemanticEnvironment::Sql && expressionSlot;
+    if (!firebirdScalar && qualifier.empty() && !quotedPrefix && !parameterPrefix)
+      for (const auto &word : nameSite.expressionKeywords)
+        add(word, word + " ", "optional keyword before an expression", CompletionKind::Keyword, 120);
+    if (!nameSite.keywords.empty() && !firebirdScalar) {
       if (nameSite.kind == NameCompletionKind::MaterializedView) {
         if (!quotedPrefix && !parameterPrefix && qualifier.empty())
           for (const auto &word : nameSite.keywords)
@@ -7999,6 +8036,11 @@ class Completer {
       expect=Expect::VariableTarget;
       return;
     }
+    if (routine.ast.firebirdModule && !before.empty() && isSymbol(before.back(), ":")) {
+      expect = Expect::ScalarVariable;
+      punctuationCompletion = true;
+      return;
+    }
     if (((!quotedPrefix && !routineSite.keywords.empty()) || !routineSite.conditionNames.empty()) &&
         !parameterPrefix && qualifier.empty()) {
       if (!quotedPrefix) keywordChoices=std::move(routineSite.keywords);
@@ -8011,13 +8053,19 @@ class Completer {
       expect=Expect::ScalarVariable;
       return;
     }
+    if (routineSite.firebirdTriggerRelation) {
+      expect = Expect::Relation;
+      nameSite.kind = NameCompletionKind::Relation;
+      return;
+    }
     if (routineSite.cursorName) {
       expect = Expect::CursorName;
       if (dialect == Dialect::PostgreSQL) {
         variables(true);
+      }
+      if (dialect == Dialect::PostgreSQL || dialect == Dialect::Firebird)
         for (const auto &word : routineSite.cursorKeywords)
           add(word, word, "cursor direction", CompletionKind::Keyword, 142);
-      }
       return;
     }
     if (routineSite.oraclePackageName) {
@@ -8158,6 +8206,10 @@ class Completer {
       objectKind = CatalogObjectKind::Schema;
       expect = Expect::CatalogObject;
       return;
+    case NameCompletionKind::Database:
+      objectKind = CatalogObjectKind::Database;
+      expect = Expect::CatalogObject;
+      return;
     case NameCompletionKind::Sequence:
       objectKind = CatalogObjectKind::Sequence;
       expect = Expect::CatalogObject;
@@ -8292,8 +8344,12 @@ class Completer {
     const auto newline = begin ? source.rfind('\n', begin - 1) : std::string::npos;
     const auto line = newline == std::string::npos ? 0 : newline + 1;
     const auto indent = source.substr(line, skipHorizontal(line) - line);
-    add("IF", "IF condition THEN\n" + indent + "  \n" + indent + "END IF;",
-        "procedural IF statement", CompletionKind::Snippet, 170, 3, 9);
+    if (dialect == Dialect::Firebird)
+      add("IF", "IF (condition) THEN\n" + indent + "BEGIN\n" + indent + "  \n" + indent + "END",
+          "procedural IF statement", CompletionKind::Snippet, 170, 4, 9);
+    else
+      add("IF", "IF condition THEN\n" + indent + "  \n" + indent + "END IF;",
+          "procedural IF statement", CompletionKind::Snippet, 170, 3, 9);
   }
   std::optional<TableDefinition> definition(const VisibleRelation &relation) {
     if (relation.table.definition)
@@ -8727,7 +8783,7 @@ class Completer {
       if (!qualifier.empty()) break;
     }
   }
-  void cursorNames(bool includeOracleVariables = false) {
+  void cursorNames(bool includeOracleVariables = false, bool includeImplicitFirebird = false) {
     const bool qualified = dialect == Dialect::Oracle && !qualifier.empty();
     std::set<std::string> shadowed;
     for (auto scope = visibleRoutineScope(); scope; scope = routine.ast.scopes[scope].parent) {
@@ -8737,7 +8793,8 @@ class Completer {
       for (auto id : routine.ast.scopes[scope].cursors) {
         stop();
         const auto &cursor = routine.ast.cursors[id];
-        if (qualified || cursor.origin.end > result.replacement.begin ||
+        if (qualified || (cursor.firebirdImplicit && !includeImplicitFirebird) ||
+            cursor.origin.end > result.replacement.begin ||
             !shadowed.insert(key(cursor.name)).second)
           continue;
         const auto reserved = [&](const std::string &name) {
@@ -8838,7 +8895,7 @@ class Completer {
     std::set<std::string> shadowed;
     std::set<std::string> relationColumns, relationAliases;
     std::size_t inspected = 0;
-    if (routineQueryContext && routineQueryContext->localPolicy != LocalNamePolicy::PreferLocals &&
+    if (dialect != Dialect::Firebird && routineQueryContext && routineQueryContext->localPolicy != LocalNamePolicy::PreferLocals &&
         qualifier.empty() && expect == Expect::Expression)
       for (const auto &relation : visible) {
         stop();
@@ -8888,6 +8945,9 @@ class Completer {
         auto text = dialect == Dialect::SQLServer
                               ? "@" + label
                               : positional ? label : spelling(label, quotedPrefix);
+        if (routine.ast.firebirdModule && routineQueryContext && expect == Expect::Expression &&
+            routineQueryContext->environment == SemanticEnvironment::Sql &&
+            (before.empty() || !isSymbol(before.back(), ":"))) text.insert(text.begin(), ':');
         if (!positional && relationColumns.count(key(label))) {
           const auto &scopeLabel = routineSymbolLabel(routine.ast, symbol);
           if (scopeLabel.empty() || relationAliases.count(key(scopeLabel))) continue;
@@ -8896,6 +8956,7 @@ class Completer {
         std::string detail = symbol.kind == SymbolKind::Parameter
                 ? positional && !symbol.name.empty() ? "routine parameter · " + symbol.name : "routine parameter"
                 : symbol.kind == SymbolKind::OutputParameter ? "result column variable"
+                : dialect == Dialect::Firebird && symbol.typeCursor ? "Firebird cursor row"
                 : isPostgresTriggerRow(routine.ast, symbol) ? "trigger row"
                 : symbol.kind == SymbolKind::Implicit ? "PL/pgSQL implicit variable"
                 : symbol.kind == SymbolKind::LoopRecord ? "cursor loop record"
@@ -8919,14 +8980,17 @@ class Completer {
   }
   bool catalogQualifierMatches(const std::string &database,const std::string &schema) const {
     if (qualifier.empty()) return true;
-    if (dialect == Dialect::SQLServer && qualifier.size() == 2)
+    if ((dialect == Dialect::SQLServer || dialect == Dialect::Trino) && qualifier.size() == 2)
       return key(qualifier.front()) == key(database) && key(qualifier.back()) == key(schema);
+    if (dialect == Dialect::Trino && nameSite.kind == NameCompletionKind::Schema)
+      return qualifier.size() == 1 && key(qualifier.front()) == key(database);
     return qualifier.size() == 1 && key(qualifier.front()) == key(mysql(dialect) ? database : schema);
   }
   NameResolutionContext qualifiedCatalogContext() const {
     auto lookup = names;
     if ((mysql(dialect) && qualifier.size() == 1) ||
-        (dialect == Dialect::SQLServer && qualifier.size() == 2))
+        ((dialect == Dialect::SQLServer || dialect == Dialect::Trino) && qualifier.size() == 2) ||
+        (dialect == Dialect::Trino && nameSite.kind == NameCompletionKind::Schema && qualifier.size() == 1))
       lookup.database = qualifier.front();
     return lookup;
   }
@@ -9001,7 +9065,7 @@ class Completer {
       for (const auto &cte : nameSite.ctes)
         add(cte, spelling(cte, quotedPrefix), "CTE", CompletionKind::Table, 130);
     }
-    if ((dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle) &&
+    if ((dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::Firebird) &&
         (kind == NameCompletionKind::RowSource || onlyFunctions))
       functions(Invocation::RowSource);
     if (dialect==Dialect::PostgreSQL && kind != NameCompletionKind::Relation && !physicalRelation &&
@@ -9039,6 +9103,14 @@ class Completer {
         add(name, name + (opened ? "" : "()"), "H2 row function", CompletionKind::Function, 115,
             name.size() + (opened ? 0 : 1));
       }
+    }
+    if (dialect == Dialect::Trino && qualifier.empty() && !onlyFunctions) trinoCatalogPrefixes();
+    if (dialect == Dialect::Trino && kind == NameCompletionKind::RowSource &&
+        !quotedPrefix && qualifier.empty()) {
+      const auto next = skipHorizontal(result.replacement.end);
+      const bool opened = next < source.size() && source[next] == '(';
+      add("UNNEST", opened ? "UNNEST" : "UNNEST()", "Trino ARRAY / MAP row source",
+          CompletionKind::Function, 115, opened ? 6 : 7);
     }
     if (dialect == Dialect::SQLServer) {
       const auto lead = before.empty() ? std::string{} : fold(before.back().value);
@@ -9091,11 +9163,25 @@ class Completer {
       }
     }
   }
+  void trinoCatalogPrefixes() {
+    if (!catalog) return;
+    auto lookup = names;
+    lookup.database.clear();
+    const auto catalogs = catalog->listObjects(lookup, CatalogObjectKind::Database, options.maxCatalogEntries + 1);
+    result.truncated |= catalogs.size() > options.maxCatalogEntries;
+    for (std::size_t i = 0; i < std::min(catalogs.size(), options.maxCatalogEntries); ++i) {
+      stop();
+      const auto &name = catalogs[i].name;
+      add(name, spelling(name, quotedPrefix) + ".", "Trino catalog", CompletionKind::Database, 65);
+    }
+  }
   void objects(CatalogObjectKind kind, std::optional<bool> tableValued = {}) {
     if(!catalog)return;
     const auto publicSynonym = kind == CatalogObjectKind::Synonym &&
         nameSite.kind == NameCompletionKind::OracleSynonym ? nameSite.oraclePublicSynonym : std::optional<bool>{};
     const bool tenantObject = kind == CatalogObjectKind::TableGroup;
+    if (dialect == Dialect::Trino && qualifier.empty() && kind != CatalogObjectKind::Database)
+      trinoCatalogPrefixes();
     if (tenantObject && !qualifier.empty()) return;
     if(qualifier.empty() && kind!=CatalogObjectKind::Schema && kind!=CatalogObjectKind::Database &&
        !tenantObject && !publicSynonym.value_or(false)) {
@@ -9157,7 +9243,9 @@ class Completer {
       {CatalogObjectKind::TableGroup,CompletionKind::TableGroup},
       {CatalogObjectKind::Publication,CompletionKind::Keyword},{CatalogObjectKind::Subscription,CompletionKind::Keyword}};
     auto found=kinds.find(kind);if(found==kinds.end())return;
-    auto list=catalog->listObjects(qualifiedCatalogContext(),kind,options.maxCatalogEntries+1);
+    auto lookup = qualifiedCatalogContext();
+    if (dialect == Dialect::Trino && kind == CatalogObjectKind::Database) lookup.database.clear();
+    auto list=catalog->listObjects(lookup,kind,options.maxCatalogEntries+1);
     result.truncated|=list.size()>options.maxCatalogEntries;
     for(std::size_t i=0;i<std::min(list.size(),options.maxCatalogEntries);++i)emit(list[i],found->second);
   }
@@ -9206,11 +9294,18 @@ class Completer {
   }
   enum class Invocation { Expression, Procedure, RowSource, ExecuteScalar, TriggerFunction, EventTriggerFunction };
   void functions(Invocation site = Invocation::Expression) {
-    const bool procedure = site == Invocation::Procedure;
     const bool tableValued = site == Invocation::RowSource;
+    const bool procedure = site == Invocation::Procedure || (tableValued && dialect == Dialect::Firebird);
     const bool trigger = site == Invocation::TriggerFunction;
     const bool eventTrigger = site == Invocation::EventTriggerFunction;
     const bool bareCall = (procedure && dialect == Dialect::SQLServer) || site == Invocation::ExecuteScalar;
+    if (dialect == Dialect::Trino && site == Invocation::Expression && qualifier.empty() && !quotedPrefix) {
+      add("CURRENT_PATH", "CURRENT_PATH", "current SQL path", CompletionKind::Function, 90);
+      if (featureStatus(dialect, options.language, SqlFeature::TrinoCurrentNamespace) == FeatureStatus::Available) {
+        add("CURRENT_CATALOG", "CURRENT_CATALOG", "current catalog", CompletionKind::Function, 90);
+        add("CURRENT_SCHEMA", "CURRENT_SCHEMA", "current schema", CompletionKind::Function, 90);
+      }
+    }
     if (postgresMergeReturning && !procedure && !tableValued && qualifier.empty() && !quotedPrefix) {
       const auto end = skipHorizontal(result.replacement.end);
       add("MERGE_ACTION", end < source.size() && source[end] == '(' ? "MERGE_ACTION" : "MERGE_ACTION()",
@@ -9283,6 +9378,11 @@ class Completer {
             !mysql(dialect);
         return qualify ? std::vector<std::string>{schema} : std::vector<std::string>{};
       }
+      if (dialect == Dialect::Firebird && database == names.database) {
+        if (qualifier.empty()) return std::vector<std::string>{package};
+        if (qualifier.size() == 1 && key(qualifier.front()) == key(package)) return std::vector<std::string>{};
+        return {};
+      }
       if (dialect != Dialect::Oracle || database != names.database) return {};
       if (qualifier.empty()) {
         if (!schema.empty() && key(schema) != key(names.schema)) return std::vector<std::string>{schema, package};
@@ -9305,6 +9405,7 @@ class Completer {
     const auto emit = [&](const RoutineDefinition &r, std::string_view category) {
       if (r.procedure != procedure || trigger != (r.kind == RoutineKind::TriggerFunction) ||
           eventTrigger != (r.kind == RoutineKind::EventTriggerFunction)) return;
+      if (tableValued && dialect == Dialect::Firebird && r.kind != RoutineKind::TableFunction) return;
       if (r.proceduralScope) {
         const bool scoped = qualifier.size() == 1 && r.proceduralLabel == qualifier.front();
         if (r.oracleRecordType && !options.language.oracleAtLeast(18)) return;
@@ -9348,14 +9449,18 @@ class Completer {
         insertion += spelling(part) + ".";
       }
       if (!r.packageName.empty() && !scope->empty())
-        add(label.substr(0, label.size() - 1), insertion, "Oracle package",
+        add(label.substr(0, label.size() - 1), insertion, dialect == Dialect::Firebird ? "Firebird package" : "Oracle package",
             CompletionKind::Package, 115);
       const bool onDb2Path = dialect == Dialect::Db2 && names.db2RoutinePath &&
           db2PathContains(*names.db2RoutinePath, r.schema);
-      call(label + r.name, insertion + spelling(r.name, quotedPrefix),
-           std::to_string(r.minArguments) + ".." + (r.variadic ? "*" : std::to_string(r.maxArguments)) +
-               " args" + std::string(category) + (onDb2Path ? " · SQL path" : ""),
-           procedure ? CompletionKind::Procedure : CompletionKind::Function, onDb2Path ? 125 : 100);
+      const auto name = insertion + spelling(r.name, quotedPrefix);
+      const auto detail = std::to_string(r.minArguments) + ".." + (r.variadic ? "*" : std::to_string(r.maxArguments)) +
+          " args" + std::string(category) + (onDb2Path ? " · SQL path" : "");
+      if (dialect == Dialect::Firebird && procedure && r.minArguments == 0)
+        add(label + r.name, name, detail, CompletionKind::Procedure, 100);
+      else
+        call(label + r.name, name, detail, procedure ? CompletionKind::Procedure : CompletionKind::Function,
+             onDb2Path ? 125 : 100);
     };
     const bool handlerRead = nameSite.mysqlHandlerExpression ||
         (cursorQuery && cursorQuery->mysqlHandler &&
@@ -9653,6 +9758,32 @@ class Completer {
       if (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
           dialect == Dialect::MySQL || dialect == Dialect::MariaDB)
         words.insert(words.end(), {"GRANT", "REVOKE"});
+      if (dialect == Dialect::Trino) {
+        words = {"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "DELETE FROM", "CREATE TABLE", "CREATE VIEW",
+                 "ALTER TABLE", "DROP", "EXPLAIN", "SHOW", "DESCRIBE", "USE", "SET SESSION", "RESET SESSION", "SET PATH", "SET ROLE",
+                 "PREPARE", "EXECUTE", "DEALLOCATE PREPARE", "CREATE MATERIALIZED VIEW",
+                 "REFRESH MATERIALIZED VIEW", "DROP MATERIALIZED VIEW"};
+        if (options.language.extension != SqlExtension::PrestoSql) words.insert(words.end(), {"UPDATE", "MERGE INTO"});
+        if (featureStatus(dialect, options.language, SqlFeature::TrinoRenameMaterializedView) == FeatureStatus::Available)
+          words.push_back("ALTER MATERIALIZED VIEW");
+        if (featureStatus(dialect, options.language, SqlFeature::TrinoExecuteImmediate) == FeatureStatus::Available)
+          words.push_back("EXECUTE IMMEDIATE");
+        if (featureStatus(dialect, options.language, SqlFeature::TrinoSetTimeZone) == FeatureStatus::Available)
+          words.push_back("SET TIME ZONE");
+      }
+      if (dialect == Dialect::Firebird) {
+        words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",
+                 "CREATE TABLE", "CREATE VIEW", "CREATE INDEX", "CREATE SEQUENCE", "ALTER TABLE",
+                 "DROP", "COMMIT", "ROLLBACK", "CREATE FUNCTION", "CREATE PROCEDURE", "EXECUTE BLOCK", "EXECUTE PROCEDURE",
+                 "CREATE TRIGGER", "ALTER TRIGGER", "DROP TRIGGER"};
+        if (routineHeader) {
+          words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",
+                   "MERGE INTO", "BEGIN", "EXIT", "FOR SELECT", "FOR WITH", "WHILE", "IF", "OPEN", "FETCH", "CLOSE",
+                   "EXCEPTION", "WHEN", "IN AUTONOMOUS TRANSACTION DO", "EXECUTE PROCEDURE",
+                   "EXECUTE STATEMENT", "FOR EXECUTE STATEMENT"};
+          if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
+        }
+      }
       if (dialect == Dialect::SQLServer) words.push_back("DENY");
       if (!routineHeader && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB))
         words.push_back("SIGNAL");
@@ -9667,7 +9798,7 @@ class Completer {
         words.push_back("LOCK TABLE");
       if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None)
         words.insert(words.end(), {"CREATE POLICY", "ALTER POLICY", "DROP POLICY"});
-      if (dialect!=Dialect::SQLite && dialect!=Dialect::TiDB)
+      if (dialect!=Dialect::SQLite && dialect!=Dialect::TiDB && dialect!=Dialect::Firebird)
         words.push_back(dialect==Dialect::SQLServer?"EXEC":"CALL");
       if (dialect == Dialect::TiDB)
         words.insert(words.end(), {"ADMIN SHOW DDL", "RECOVER TABLE", "FLASHBACK TABLE", "FLASHBACK DATABASE"});
@@ -9696,9 +9827,15 @@ class Completer {
         words.push_back("VALUES");
       if (dialect == Dialect::SQLServer)
         words.insert(words.end(), {"OPEN", "FETCH", "CLOSE", "DEALLOCATE"});
-      if (dialect==Dialect::SQLServer || routineHeader) words.push_back("DECLARE");
+      if (dialect==Dialect::SQLServer || (routineHeader && dialect!=Dialect::Firebird)) words.push_back("DECLARE");
       if (routineHeader) {
-        for (auto word : {"RETURN", "WHILE"}) words.push_back(word);
+        words.push_back("WHILE");
+        if (dialect != Dialect::Firebird || routine.ast.function) words.push_back("RETURN");
+        if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
+        if (routine.ast.firebirdModule) {
+          words.push_back("EXIT");
+          if (routine.ast.cursors.size() > 1) words.insert(words.end(), {"OPEN", "FETCH", "CLOSE"});
+        }
         if (dialect != Dialect::SQLServer && routineSite.statement)
           ifStatementCompletion();
         else
@@ -9780,6 +9917,15 @@ class Completer {
     if (!caseFrames.empty()) {
       words={"CASE","AND","OR","NOT","NULL","IS NULL","IS NOT NULL","IN","EXISTS","BETWEEN","LIKE","TRUE","FALSE"};
       if (dialect==Dialect::PostgreSQL) words.push_back("ILIKE");
+    }
+    if (expect == Expect::Expression && dialect == Dialect::Firebird && !quotedPrefix && qualifier.empty()) {
+      if (routine.ast.firebirdModule)
+        add("RDB$ERROR", "RDB$ERROR()", "Firebird exception details", CompletionKind::Function, 135, 10);
+      for (const auto &value : firebirdContextVariables)
+        if ((!value.psqlOnly || routine.ast.firebirdModule) && (!value.relationTriggerOnly ||
+            (routine.ast.firebirdModule && routine.ast.firebirdModule->trigger &&
+             !routine.ast.firebirdModule->trigger->databaseEvent)))
+          add(std::string(value.name), std::string(value.name), "Firebird context variable", CompletionKind::Keyword, 134);
     }
     if (expect == Expect::Expression && dialect == Dialect::Db2 && !quotedPrefix && qualifier.empty())
       for (const auto &reg : db2Registers)
@@ -9975,6 +10121,9 @@ class Completer {
                         "SET NOCOUNT ON;\nEND;");
       item("TRIGGER", "TRIGGER object_name ON dbo.table_name AFTER "
                       "INSERT\nAS\nBEGIN\n  SET NOCOUNT ON;\nEND;");
+    } else if (dialect == Dialect::Firebird) {
+      item("FUNCTION", "FUNCTION object_name(p_value INTEGER) RETURNS INTEGER\nAS\nBEGIN\n  RETURN p_value;\nEND");
+      item("PROCEDURE", "PROCEDURE object_name(p_value INTEGER)\nAS\nBEGIN\n  EXIT;\nEND");
     } else if (dialect == Dialect::SQLite)
       item("TRIGGER", "TRIGGER object_name AFTER INSERT ON table_name\nBEGIN\n "
                       " SELECT 1;\nEND;");

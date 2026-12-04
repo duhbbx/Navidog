@@ -12,6 +12,12 @@ std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &synta
     bytes += sizeof(*syntax.sqlServerXml);
     for (const auto &part : syntax.sqlServerXml->collection) bytes += sizeof(part) + part.size();
   }
+  if (syntax.structured) {
+    bytes += sizeof(*syntax.structured);
+    for (const auto &field : syntax.structured->fields) bytes += typeSyntaxBytes(field);
+    for (const auto &name : syntax.structured->names)
+      for (const auto &part : name) bytes += sizeof(part) + part.size();
+  }
   return bytes;
 }
 BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const BasicTypeSpec<QualifiedName> &t) {
@@ -22,12 +28,26 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
   }
   out.arguments=t.arguments;out.modifiers=t.modifiers;out.lengthSemantics=t.lengthSemantics;
   out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.h2ArrayCardinalities=t.h2ArrayCardinalities;out.origin=t.origin;out.anchor=t.anchor;
+  out.firebirdArrayBounds = t.firebirdArrayBounds;
   if (t.sqlServerXml) {
     auto xml = std::make_shared<BasicSqlServerXmlType<std::vector<std::string>>>();
     xml->mode = t.sqlServerXml->mode;
     for (const auto &part : t.sqlServerXml->collection)
       xml->collection.push_back(canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted));
     out.sqlServerXml = std::move(xml);
+  }
+  if (t.structured) {
+    using Structured = BasicTypeSpec<std::vector<std::string>>::Structured;
+    auto structure = std::make_shared<Structured>();
+    structure->kind = t.structured->kind;
+    for (const auto &field : t.structured->fields)
+      structure->fields.push_back(lowerTypeSpec(c, field));
+    for (const auto &name : t.structured->names) {
+      auto &parts = structure->names.emplace_back();
+      for (const auto &part : name)
+        parts.push_back(canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted));
+    }
+    out.structured = std::move(structure);
   }
   return out;
 }
@@ -50,6 +70,12 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   };
   for (const auto &col : d.definitions)
     column(col);
+  if (d.trino) {
+    work.push_back(d.trino->gracePeriod);
+    for (const auto &property : d.trino->properties) work.push_back(property.value);
+    for (const auto &column : d.trino->columnProperties)
+      for (const auto &property : column.second) work.push_back(property.value);
+  }
   for (const auto &k : d.constraints)
     constraint(k);
   for (const auto &a : d.actions) {
@@ -477,6 +503,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.characterSet = in.characterSet;
   out.collation = in.collation;
   out.tablespace = in.tablespace;
+  out.damengAutoIncrementStart = in.damengAutoIncrementStart;
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
   out.postgresEnumLabels = in.postgresEnumLabels;
@@ -579,6 +606,30 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.duckDbMacro = std::move(macro);
   }
   out.tableComment = in.tableComment;
+  if (in.trino) {
+    using TrinoDdl = BasicTrinoDdl<std::string, std::vector<std::string>>;
+    auto native = std::make_shared<TrinoDdl>();
+    native->viewSecurity = in.trino->viewSecurity;
+    native->gracePeriod = id(in.trino->gracePeriod);
+    native->whenStale = in.trino->whenStale;
+    native->withData = in.trino->withData;
+    if (in.trino->authorization) {
+      const auto &authorization = *in.trino->authorization;
+      native->authorization = TrinoDdl::Principal{authorization.kind, name(authorization.name)};
+    }
+    const auto properties = [&](const auto &source, auto &target) {
+      for (const auto &entry : source)
+        target.push_back({name(entry.name), id(entry.value), entry.origin});
+    };
+    properties(in.trino->properties, native->properties);
+    for (const auto &entry : in.trino->columnProperties) {
+      auto &column = native->columnProperties.emplace_back(entry.first, std::vector<BasicTrinoProperty<std::string>>{});
+      properties(entry.second, column.second);
+    }
+    for (const auto &like : in.trino->likes)
+      native->likes.push_back({qualified(like.table), like.beforeColumn, like.including, like.origin});
+    out.trino = std::move(native);
+  }
   out.tabletCount = in.tabletCount;
   out.yugabyteSplitOrigin = in.yugabyteSplitOrigin;
   out.yugabyteIndexNonconcurrently = in.yugabyteIndexNonconcurrently;

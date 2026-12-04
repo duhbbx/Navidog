@@ -250,6 +250,7 @@ QString catalogObjectTypeName(const QString& kind) {
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
     return supportsSourceDesign(driver, kind) ||
+           (isTrinoFamily(driver) && kind == "materializedView") ||
            (tableMetadataSupported(driver) && (kind == "table" || tableChild(kind))) ||
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
@@ -353,6 +354,13 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         if (node.kind == "database" || node.kind == "schema") {
             if (profile.driver != K::SQLite) addRow(details, read(db, definitionSql(profile, node), cancel, 2));
+            return details;
+        }
+        if (isTrinoFamily(profile.driver) && node.kind == "materializedView") {
+            const auto definition = read(db, definitionSql(profile, node), cancel, 1);
+            if (definition.truncated || definition.cellTruncated || definition.rows.size() != 1)
+                fail("未能完整读取物化视图定义");
+            details.sql = definition.rows.front().value(0).toString();
             return details;
         }
         if (usesNativePostgres(profile.driver) && routine(node.kind)) {

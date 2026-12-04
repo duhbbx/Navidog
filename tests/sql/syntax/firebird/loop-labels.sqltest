@@ -1,0 +1,91 @@
+case named-jump-to-an-outer-while routine-valid <<SQL
+EXECUTE BLOCK RETURNS (n INTEGER) AS
+  DECLARE step_no INTEGER = 0;
+BEGIN
+  step_loop: WHILE (step_no < 5) DO
+  BEGIN
+    step_no = step_no + 1;
+    inner_loop: WHILE (TRUE) DO
+    BEGIN
+      IF (step_no = 2) THEN CONTINUE step_loop;
+      IF (step_no = 4) THEN LEAVE step_loop;
+      n = step_no;
+      SUSPEND;
+      BREAK;
+    END
+  END
+END
+SQL
+
+case labelled-for-select-has-the-cursor-in-scope routine-valid <<SQL
+EXECUTE BLOCK RETURNS (n INTEGER) AS
+BEGIN
+  chosen_rows: FOR SELECT 4 AS slot_no FROM RDB$DATABASE AS CURSOR rows_cursor DO
+  BEGIN
+    n = rows_cursor.slot_no;
+    SUSPEND;
+    LEAVE chosen_rows;
+  END
+END
+SQL
+
+case quoted-label-preserves-identifier routine-valid <<SQL
+EXECUTE BLOCK AS BEGIN "main loop": WHILE (TRUE) DO LEAVE "main loop"; END
+SQL
+
+case duplicate-active-loop-label routine-error DuplicateAlias <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  loop_scope: WHILE (FALSE) DO
+    loop_scope: WHILE (FALSE) DO LEAVE loop_scope;
+END
+SQL
+
+case loop-label-cannot-be-used-after-the-loop routine-error InvalidQueryShape <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  loop_scope: WHILE (FALSE) DO BREAK;
+  LEAVE loop_scope;
+END
+SQL
+
+case break-cannot-use-a-label routine-error ExpectedToken <<SQL
+EXECUTE BLOCK AS BEGIN active_loop: WHILE (TRUE) DO BREAK active_loop; END
+SQL
+
+case implicit-cursor-name-can-be-reused-after-a-loop routine-valid <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  FOR SELECT 1 AS source_key FROM RDB$DATABASE AS CURSOR shared_cursor DO
+    LEAVE;
+  FOR SELECT 2 AS source_key FROM RDB$DATABASE AS CURSOR shared_cursor DO
+    LEAVE;
+END
+SQL
+
+case cursor-name-cannot-shadow-an-open-loop-cursor routine-error DuplicateAlias <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  FOR SELECT 1 AS source_key FROM RDB$DATABASE AS CURSOR shared_cursor DO
+    FOR SELECT 2 AS source_key FROM RDB$DATABASE AS CURSOR shared_cursor DO
+      LEAVE;
+END
+SQL
+
+case autonomous-handler-can-see-local-values routine-valid <<SQL
+EXECUTE BLOCK AS
+  DECLARE source_key INTEGER = 42;
+BEGIN
+  EXCEPTION;
+  WHEN ANY DO
+  BEGIN
+    IN AUTONOMOUS TRANSACTION DO
+      INSERT INTO error_log (key_id, message) VALUES (:source_key, RDB$ERROR(MESSAGE));
+    EXCEPTION;
+  END
+END
+SQL
+
+case autonomous-transaction-requires-do routine-error ExpectedToken <<SQL
+EXECUTE BLOCK AS BEGIN IN AUTONOMOUS TRANSACTION EXIT; END
+SQL

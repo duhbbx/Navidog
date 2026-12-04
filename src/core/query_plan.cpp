@@ -116,7 +116,7 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
     }
   }
   const bool valuesOrTable = first == "TABLE" || first == "VALUES";
-  const bool extendedStatement = (k == DatabaseKind::H2 && valuesOrTable) ||
+  const bool extendedStatement = ((k == DatabaseKind::H2 || isTrinoFamily(k)) && valuesOrTable) ||
       (k == DatabaseKind::CockroachDb && (valuesOrTable || first == "UPSERT"));
   if (!extendedStatement && !QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"}.contains(first))
     fail("执行计划仅支持 SELECT / WITH / INSERT / UPDATE / DELETE / MERGE "
@@ -139,9 +139,34 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   // Historical CockroachDB queries require an implicit statement transaction.
   if (k == DatabaseKind::CockroachDb)
     return document(checked(*db, "EXPLAIN (PLAN, VERBOSE) " + statement, limits, cancel, trace, binding));
+  if (k == DatabaseKind::Trino)
+    return document(checked(*db, "EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON) " + statement,
+                            limits, cancel, trace, binding));
+  if (k == DatabaseKind::PrestoSql)
+    return document(checked(*db, "EXPLAIN (TYPE DISTRIBUTED, FORMAT TEXT) " + statement,
+                            limits, cancel, trace, binding));
+  if (k == DatabaseKind::Firebird) {
+    if (trace) {
+      trace->issued = true;
+      trace->genericParameters = binding != nullptr;
+      trace->commands << statement << "Firebird isc_info_sql_explain_plan";
+    }
+    return document(db->readPreparedPlan(statement, limits, cancel));
+  }
   db->setAutoCommit(false);
-  if (k == DatabaseKind::Dameng)
+  if (k == DatabaseKind::Dameng) {
+    // DM JDBC exposes zero bind slots on EXPLAIN. The native text plan can
+    // still describe the original question marks without executing the DML.
+    if (first == "MERGE" || binding) {
+      if (trace) {
+        trace->issued = true;
+        trace->genericParameters = binding != nullptr;
+        trace->commands << "EXPLAIN " + statement;
+      }
+      return document(db->readPreparedPlan(statement, limits, cancel));
+    }
     return document(checked(*db, "EXPLAIN FOR " + statement, limits, cancel, trace, binding));
+  }
   if (k == DatabaseKind::Oracle) {
     const auto id =
         "NAVIDOG_" + QUuid::createUuid().toString(QUuid::Id128).left(16);

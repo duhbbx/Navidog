@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -23,6 +24,8 @@ enum class IntervalUnit {
   YearMonth, DayHour, DayMinute, DaySecond, HourMinute, HourSecond, MinuteSecond,
   DayMicrosecond, HourMicrosecond, MinuteMicrosecond, SecondMicrosecond
 };
+enum class StructuredTypeKind { Map, Row };
+struct StructuredSqlType;
 
 // Missing attributes mean unknown, not a default silently invented by a consumer.
 // Canonical descriptor equality is equality of known facts, not a proof that
@@ -43,15 +46,33 @@ struct SqlType {
   std::vector<std::string> opaqueName, opaqueArguments, opaqueModifiers;
   std::vector<std::string> characterSet, collation;
   std::string flavor;
+  std::shared_ptr<const StructuredSqlType> structured;
   auto identity() const {
     return std::tie(family,nullability,precision,scale,bits,length,unsignedInteger,
                     nationalCharacter,timeZone,lengthUnit,intervalLeading,intervalTrailing,intervalUnit,intervalLeadingPrecision,arrayDimensions,sqliteAffinity,
                     opaqueName,opaqueArguments,opaqueModifiers,characterSet,collation,flavor);
   }
-  bool operator<(const SqlType &other) const { return identity()<other.identity(); }
-  bool operator==(const SqlType &other) const { return identity()==other.identity(); }
+  bool operator<(const SqlType &other) const;
+  bool operator==(const SqlType &other) const;
   bool operator!=(const SqlType &other) const { return !(*this==other); }
 };
+struct StructuredSqlType {
+  StructuredTypeKind kind;
+  std::vector<std::string> names; // Empty names denote anonymous row fields.
+  std::vector<SqlType> fields; // Map key and value, or each row field in order.
+
+  auto identity() const { return std::tie(kind, names, fields); }
+};
+inline bool SqlType::operator<(const SqlType &other) const {
+  if (identity() != other.identity()) return identity() < other.identity();
+  if (!structured || !other.structured) return bool(structured) < bool(other.structured);
+  return structured->identity() < other.structured->identity();
+}
+inline bool SqlType::operator==(const SqlType &other) const {
+  return identity() == other.identity() &&
+      (structured == other.structured ||
+       (structured && other.structured && structured->identity() == other.structured->identity()));
+}
 // Operation-owned arena. IDs survive copies/moves of the owning ModelProgram;
 // they must never be exchanged between independent arenas without re-interning.
 class TypeContext {

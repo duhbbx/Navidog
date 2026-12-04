@@ -1,0 +1,134 @@
+catalog ledger <<SQL
+CREATE TABLE events (id INTEGER NOT NULL PRIMARY KEY, amount DECIMAL(18,2), label VARCHAR(30));
+SQL
+
+case function-block-with-local-and-nested-if routine-valid <<SQL
+CREATE OR ALTER FUNCTION scale_value(factor INTEGER DEFAULT 2)
+RETURNS INTEGER DETERMINISTIC SQL SECURITY INVOKER AS
+DECLARE VARIABLE subtotal INTEGER = 3;
+BEGIN
+  IF (factor > 0) THEN
+    BEGIN subtotal = subtotal * factor; END
+  ELSE subtotal = 0;
+  RETURN subtotal;
+END
+SQL
+
+case anonymous-block-with-bound-input-and-result routine-valid <<SQL
+EXECUTE BLOCK (minimum INTEGER = ?) RETURNS (result INTEGER) AS
+BEGIN
+  result = minimum;
+  WHILE (result < minimum + 3) DO
+  BEGIN
+    SUSPEND;
+    result = result + 1;
+  END
+  EXIT;
+END
+SQL
+
+case procedure-with-select-destinations routine-valid catalog=ledger <<SQL
+RECREATE PROCEDURE get_event(p_id INTEGER) RETURNS (result DECIMAL(18,2)) AS
+DECLARE VARIABLE previous TYPE OF COLUMN events.amount;
+BEGIN
+  SELECT amount FROM events WHERE id = :p_id INTO :previous;
+  :result = previous;
+  SUSPEND;
+END
+SQL
+
+case use-a-quoted-local-variable routine-valid catalog=ledger <<SQL
+ALTER PROCEDURE get_event RETURNS (result INTEGER) AS
+DECLARE VARIABLE "item Id" INTEGER DEFAULT 2;
+BEGIN
+  SELECT id FROM events WHERE events.id = :"item Id" INTO result;
+  SUSPEND;
+END
+SQL
+
+case set-term-with-alternate-quote-and-anonymous-block routine-valid <<SQL
+SET TERM ^;
+EXECUTE BLOCK RETURNS (text_out VARCHAR(50)) AS
+BEGIN
+  text_out = q'{It's a ^ quoted ; value}';
+  SUSPEND;
+END^
+SET TERM ;^
+SQL
+
+case select-and-local-with-same-name-bind-separately routine-valid catalog=ledger <<SQL
+CREATE PROCEDURE p(id INTEGER) RETURNS (result INTEGER) AS
+BEGIN
+  SELECT id FROM events WHERE id = :id INTO result;
+  SUSPEND;
+END
+SQL
+
+case missing-procedure-local-is-diagnosed routine-error UnknownColumn catalog=ledger <<SQL
+CREATE PROCEDURE p RETURNS (result INTEGER) AS
+BEGIN
+  SELECT id FROM events WHERE id = :missing INTO result;
+END
+SQL
+
+case bare-identifiers-inside-select-are-columns routine-error UnknownColumn catalog=ledger <<SQL
+CREATE PROCEDURE p(p_id INTEGER) RETURNS (result INTEGER) AS
+BEGIN
+  SELECT id FROM events WHERE id = p_id INTO result;
+END
+SQL
+
+case invalid-select-destination routine-error UnknownColumn catalog=ledger <<SQL
+CREATE PROCEDURE p AS
+BEGIN
+  SELECT id FROM events INTO missing;
+END
+SQL
+
+case unknown-scalar-variable routine-error UnknownColumn <<SQL
+CREATE FUNCTION f RETURNS INTEGER AS
+BEGIN RETURN missing; END
+SQL
+
+case missing-select-into routine-error ExpectedToken catalog=ledger <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  SELECT id FROM events;
+END
+SQL
+
+case select-into-must-be-last routine-error ExpectedToken catalog=ledger <<SQL
+EXECUTE BLOCK RETURNS (v INT) AS
+BEGIN
+  SELECT id INTO :v FROM events;
+END
+SQL
+
+case duplicates-root-parameter routine-error DuplicateAlias <<SQL
+CREATE PROCEDURE p (input_id INT) AS
+DECLARE VARIABLE input_id INT;
+BEGIN END
+SQL
+
+case branch-needs-parenthesized-predicate routine-error ExpectedToken <<SQL
+EXECUTE BLOCK RETURNS (v INT) AS
+BEGIN IF 1=1 THEN v = 5; SUSPEND; END
+SQL
+
+case use-native-assignment-operator routine-error ExpectedToken <<SQL
+EXECUTE BLOCK RETURNS (v INT) AS
+BEGIN v := 1; SUSPEND; END
+SQL
+
+case suspend-needs-results routine-error InvalidQueryShape <<SQL
+EXECUTE BLOCK AS BEGIN SUSPEND; END
+SQL
+
+case reject-undeclared-marker-in-body routine-error ExpectedToken <<SQL
+EXECUTE BLOCK RETURNS (v INT) AS
+BEGIN v = ?; END
+SQL
+
+case defaults-must-be-literals routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION f (p INT DEFAULT 1+2) RETURNS INT AS BEGIN RETURN p; END
+SQL

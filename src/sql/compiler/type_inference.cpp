@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "db2_registers.hpp"
+#include "firebird_context.hpp"
 #include "local_scope.hpp"
 #include "mariadb_sequences.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
@@ -74,14 +75,16 @@ Nullability combined(const std::vector<SqlType> &types) {
 SqlType common(const std::vector<SqlType> &types) {
   SqlType result;bool initialized=false;
   for(auto type:types) {
-    if(type.family==TypeFamily::Null)continue;
+    if(type.family==TypeFamily::Null && !type.arrayDimensions)continue;
     type.nullability=Nullability::Unknown;
     if(!initialized){result=std::move(type);initialized=true;continue;}
     if(result==type)continue;
     if(result.family!=type.family || result.arrayDimensions!=type.arrayDimensions ||
        result.sqliteAffinity!=type.sqliteAffinity || result.opaqueName!=type.opaqueName ||
        result.opaqueArguments!=type.opaqueArguments || result.opaqueModifiers!=type.opaqueModifiers ||
-       result.flavor!=type.flavor)return {};
+       result.flavor!=type.flavor ||
+       (result.structured != type.structured &&
+        (!result.structured || !type.structured || result.structured->identity() != type.structured->identity())))return {};
     if(result.intervalLeading!=type.intervalLeading || result.intervalTrailing!=type.intervalTrailing || result.intervalUnit!=type.intervalUnit || result.intervalLeadingPrecision!=type.intervalLeadingPrecision) {
       result.intervalLeading=IntervalField::None;result.intervalTrailing=IntervalField::None;result.intervalUnit=IntervalUnit::None;
       result.intervalLeadingPrecision.reset();if(result.family==TypeFamily::Interval)result.precision.reset();
@@ -504,6 +507,7 @@ class Inference {
   };
   std::unordered_map<std::uint32_t, LambdaTypeSource> lambdaTypes;
   std::map<std::pair<QueryId, std::size_t>, SqlType> valuesTypes;
+  std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> trinoUnnestTypes;
   std::map<std::tuple<QueryId,std::size_t,std::size_t>,SqlType> unpivotTypes;
   std::map<std::pair<QueryId,ExprId>, SqlType> arrayCastTypes;
   std::map<std::pair<QueryId,ExprId>,std::vector<std::size_t>> arrayShapes;
@@ -536,6 +540,7 @@ class Inference {
   }
   SqlType commonResult(const std::vector<SqlType> &types,
                        std::optional<SourceRange> conflict = {}) {
+    if (c.dialect == Dialect::Trino) return trinoCommonTypes(types, 0);
     if (c.dialect != Dialect::PostgreSQL) return common(types);
     if (conflict) {
       std::optional<PgTypeCategory> category;
@@ -552,6 +557,37 @@ class Inference {
     }
     return pgCommon(types);
   }
+  SqlType trinoCommonTypes(const std::vector<SqlType> &types, std::size_t depth) {
+    tick(depth);
+    const auto first = std::find_if(types.begin(), types.end(), [](const auto &type) {
+      return type.structured || type.arrayDimensions || type.family != TypeFamily::Null;
+    });
+    if (first == types.end() || !first->structured) return common(types);
+    const auto &shape = *first->structured;
+    auto names = shape.names;
+    for (const auto &type : types) {
+      if (type.family == TypeFamily::Null && !type.arrayDimensions) continue;
+      if (!type.structured || type.arrayDimensions != first->arrayDimensions ||
+          type.structured->kind != shape.kind || type.structured->fields.size() != shape.fields.size())
+        return {};
+      for (std::size_t i = 0; i < names.size(); ++i)
+        if (type.structured->names.size() <= i || asciiUpper(names[i]) != asciiUpper(type.structured->names[i]))
+          names[i].clear();
+    }
+    auto merged = std::make_shared<StructuredSqlType>();
+    merged->kind = shape.kind;
+    merged->names = std::move(names);
+    for (std::size_t i = 0; i < shape.fields.size(); ++i) {
+      std::vector<SqlType> fields;
+      for (const auto &type : types)
+        if (type.structured) fields.push_back(type.structured->fields[i]);
+      merged->fields.push_back(trinoCommonTypes(fields, depth + 1));
+    }
+    auto result = *first;
+    result.nullability = combined(types);
+    result.structured = std::move(merged);
+    return result;
+  }
   SqlType arrayType(QueryId query,ExprId id,const ModelExpression &e,std::vector<SqlType> elements) {
     if (c.options.extension == SqlExtension::DuckDb) {
       const auto type = common(elements);
@@ -560,6 +596,13 @@ class Inference {
       ++list.arrayDimensions;
       list.nullability = Nullability::NotNull;
       return list;
+    }
+    if (c.dialect == Dialect::Trino) {
+      auto type = trinoCommonTypes(elements, 0);
+      if (elements.empty()) type.family = TypeFamily::Null;
+      ++type.arrayDimensions;
+      type.nullability = Nullability::NotNull;
+      return type;
     }
     if (c.dialect == Dialect::H2) {
       int dimensions = 0;
@@ -667,7 +710,7 @@ class Inference {
           });
       for (std::size_t i = 0; i < q.tables.size(); ++i) {
         const auto &table = q.tables[i];
-        if (table.rowVersion) nullable[i] = postgresRowVersionMayBeMissing(q, *table.rowVersion);
+        if (table.rowVersion) nullable[i] = dmlRowVersionMayBeMissing(q, *table.rowVersion);
         else if (losesSource && !table.pseudo && q.targetTable != i) nullable[i] = true;
       }
     }
@@ -924,11 +967,45 @@ class Inference {
     return type;
   }
 
+  const std::optional<std::vector<ColumnDefinition>> &trinoUnnestColumns(const ModelStatement &query,
+      std::size_t table, std::size_t depth) {
+    const auto key = std::make_pair(query.id, table);
+    if (const auto found = trinoUnnestTypes.find(key); found != trinoUnnestTypes.end()) return found->second;
+    const auto &function = *query.tables.at(table).trinoUnnest;
+    std::vector<ColumnDefinition> columns;
+    bool known = true;
+    for (const auto argument : function.syntax.arguments) {
+      tick(depth);
+      const auto type = expression(query.id, argument, depth + 1);
+      auto fields = trinoUnnestFields(type);
+      if (fields.empty()) {
+        known = false;
+        if (type.family != TypeFamily::Unknown || type.structured || !type.opaqueName.empty())
+          c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(argument).origin,
+                   "Trino UNNEST requires ARRAY or MAP arguments");
+      } else if (known) {
+        if (fields.size() > c.options.limits.columnsPerQuery - columns.size())
+          limit("Trino UNNEST output column limit exceeded");
+        columns.insert(columns.end(), std::make_move_iterator(fields.begin()), std::make_move_iterator(fields.end()));
+      }
+    }
+    if (!known) return trinoUnnestTypes.emplace(key, std::nullopt).first->second;
+    if (function.syntax.withOrdinality) {
+      if (columns.size() == c.options.limits.columnsPerQuery) limit("Trino UNNEST output column limit exceeded");
+      columns.push_back({{}, ValueType::Integer, std::make_shared<const SqlType>(trinoOrdinalityType())});
+    }
+    return trinoUnnestTypes.emplace(key, std::move(columns)).first->second;
+  }
+
   SqlType binding(const ColumnBinding &binding,std::size_t depth) {
     if(!binding.scope || binding.scope>c.model.queries.size())return {};
     const auto &q=c.model.queries[binding.scope-1];
     if(binding.table>=q.tables.size())return {};
     const auto &table=q.tables[binding.table];SqlType type;
+    if (table.trinoUnnest) {
+      const auto &columns = trinoUnnestColumns(q, binding.table, depth);
+      if (columns && binding.column < columns->size()) return *columns->at(binding.column).sqlType;
+    }
     if (const auto &function = table.h2RowFunction;
         function && function->kind == H2RowFunctionKind::Unnest && binding.column < function->arguments.size())
       return h2UnnestElement(q.id, function->arguments[binding.column], depth);
@@ -2158,6 +2235,16 @@ class Inference {
       break;
     }
     case ExprKind::Between:type.nullability=combined(operands);break;
+    case ExprKind::Row:
+      if (c.dialect == Dialect::Trino) {
+        auto row = std::make_shared<StructuredSqlType>();
+        row->kind = StructuredTypeKind::Row;
+        row->names.resize(operands.size());
+        row->fields = operands;
+        type.structured = std::move(row);
+        type.nullability = Nullability::NotNull;
+      }
+      break;
     case ExprKind::ArrayConstructor:
       if (e.query) {
         type=commonResult({projected(e.query,0,depth+1)});
@@ -2220,7 +2307,20 @@ class Inference {
           if (axis == char(SubscriptKind::Index) && type.arrayDimensions) --type.arrayDimensions;
         break;
       }
-      if (c.dialect == Dialect::H2) {
+      if (c.dialect == Dialect::Firebird) {
+        if (type.arrayDimensions) {
+          if (static_cast<std::size_t>(type.arrayDimensions) != e.value.size())
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                     "Firebird subscripts must address every array dimension");
+          type.arrayDimensions = 0;
+        } else {
+          if (type.opaqueName.empty() && type.family != TypeFamily::Unknown && type.family != TypeFamily::Null)
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin, "Firebird subscripting requires an array value");
+          type = {};
+        }
+        break;
+      }
+      if (c.dialect == Dialect::H2 || c.dialect == Dialect::Trino) {
         if (type.arrayDimensions) --type.arrayDimensions;
         else type = {};
         break;
@@ -2309,6 +2409,46 @@ class Inference {
       break;
     case ExprKind::Call: {
       if (e.oracleMacroOperand) break;
+      if (c.dialect == Dialect::Trino && e.value == "KEYWORD" && e.name.size() == 1 &&
+          (e.name.front() == "CURRENT_PATH" || e.name.front() == "CURRENT_SCHEMA" || e.name.front() == "CURRENT_CATALOG")) {
+        type.family = TypeFamily::VarCharacter;
+        type.nullability = e.name.front() == "CURRENT_PATH" ? Nullability::NotNull : Nullability::Nullable;
+        break;
+      }
+      if (c.dialect == Dialect::Firebird && e.value == "KEYWORD" && e.name.size() == 2 &&
+          e.name.front() == "RDB$ERROR")
+        if (const auto *field = firebirdErrorField(e.name.back())) {
+          type = firebirdErrorType(*field);
+          break;
+        }
+      if (c.dialect == Dialect::Firebird && e.value == "KEYWORD" && e.name.size() == 1)
+        if (const auto *value = firebirdContextVariable(e.name.front())) {
+          type = firebirdContextType(*value);
+          break;
+        }
+      if (c.dialect == Dialect::Trino && trinoMapConstructor(e)) {
+        if (!operands.empty() && operands.size() != 2) {
+          c.report(DiagnosticCode::RoutineArgumentCount, e.origin,
+                   "Trino MAP accepts no arguments or two arrays");
+          break;
+        }
+        auto map = std::make_shared<StructuredSqlType>();
+        map->kind = StructuredTypeKind::Map;
+        for (auto item : operands) {
+          if (item.arrayDimensions) --item.arrayDimensions;
+          else {
+            if (item.family != TypeFamily::Unknown && item.family != TypeFamily::Null)
+              c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                       "Trino MAP requires arrays of keys and values");
+            item = {};
+          }
+          map->fields.push_back(std::move(item));
+        }
+        map->fields.resize(2);
+        type.structured = std::move(map);
+        type.nullability = Nullability::NotNull;
+        break;
+      }
       if (e.openGaussIncomingValue) {
         type = child(0);
         break;
@@ -3387,6 +3527,7 @@ public:
       // The same constraint can type a parameter in SET and another
       // occurrence inside RETURNING, a CTE or a scalar subquery.
       valuesTypes.clear();
+      trinoUnnestTypes.clear();
       arrayShapes.clear();
       for (auto &queryStates : states) std::fill(queryStates.begin(), queryStates.end(), 0);
       inferExpressions();
@@ -3406,6 +3547,27 @@ public:
         projection.compositeFields = std::make_shared<const TableDefinition>(std::move(fields));
       }
     }
+    if (c.dialect == Dialect::Trino)
+      for (auto &q : c.model.queries)
+        for (std::size_t index = 0; index < q.tables.size(); ++index) {
+          auto &table = q.tables[index];
+          if (!table.trinoUnnest || !table.definition) continue;
+          const auto &columns = trinoUnnestColumns(q, index, 0);
+          if (!columns) continue;
+          if (!table.columnAliases.empty() && columns->size() != table.columnAliases.size()) {
+            if (table.definition->columns.size() == table.columnAliases.size())
+              c.report(DiagnosticCode::InvalidQueryShape, table.trinoUnnest->syntax.origin,
+                       "Trino UNNEST alias count does not match its output");
+            continue;
+          }
+          auto definition = *table.definition;
+          definition.columns = *columns;
+          if (!table.columnAliases.empty())
+            for (std::size_t i = 0; i < definition.columns.size(); ++i)
+              definition.columns[i].name = table.columnAliases[i];
+          definition.complete = definition.arityKnown = true;
+          table.definition = std::make_shared<const TableDefinition>(std::move(definition));
+        }
     if (c.dialect == Dialect::H2)
       for (auto &q : c.model.queries)
         for (auto &table : q.tables) {
@@ -3487,6 +3649,20 @@ public:
 }
 void inferSqlTypes(Compilation &compilation, const std::vector<QueryId> &bindingOrder) {
   Inference(compilation).run(bindingOrder);
+  if (compilation.dialect != Dialect::Trino) return;
+  for (const auto &query : compilation.model.queries) {
+    checkStop(compilation);
+    if (!query.trinoSession || query.trinoSession->action != TrinoSessionAction::SetTimeZone ||
+        !query.trinoSession->value) continue;
+    const auto &value = query.expressions.at(query.trinoSession->value);
+    const auto &type = compilation.model.types.get(value.sqlType);
+    const bool dayTime = type.family == TypeFamily::Interval && type.intervalLeading != IntervalField::Year &&
+                         type.intervalLeading != IntervalField::Month;
+    const bool text = type.family == TypeFamily::VarCharacter || type.family == TypeFamily::String;
+    if (type.family != TypeFamily::Unknown && ((!dayTime && !text) || type.arrayDimensions))
+      compilation.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                         "SET TIME ZONE requires a VARCHAR value or a day-time interval");
+  }
 }
 SqlType postgresCycleMarkType(Compilation &c, const ModelExpression &mark, const ModelExpression &normal) {
   const auto typeOf = [&](const ModelExpression &entry) {

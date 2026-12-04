@@ -5,6 +5,7 @@
 #include "navidog/credentials.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/database.hpp"
+#include "navidog/database_sql.hpp"
 #include "navidog/driver_packages.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/query_context.hpp"
@@ -303,6 +304,115 @@ private slots:
             QCOMPARE(row[2].toByteArray(), QByteArray::fromHex("0001ff"));
             QVERIFY(row[3].isNull());
 
+            const auto sql = "SELECT DISTINCT TOP (1+0) ID, VALUE FROM " + name + " ORDER BY ID";
+            const auto frontend = compilerProfileFor(profile.driver);
+            QVERIFY(frontend);
+            sql::compiler::LanguageOptions language;
+            language.extension = frontend->extension;
+            const auto compiled = sql::compiler::compile(frontend->dialect, sql.toStdString(), language);
+            QVERIFY(compiled->ok());
+            const auto generated = sql::compiler::generateSql(compiled->model, *frontend);
+            QVERIFY(generated.ok());
+            const auto original = db->execute(sql, {}, cancel);
+            const auto replay = db->execute(QString::fromStdString(generated.sql), {}, cancel);
+            QVERIFY2(original.error.isEmpty(), qPrintable(original.error));
+            QVERIFY2(replay.error.isEmpty(), qPrintable(replay.error));
+            QCOMPARE(replay.rows, original.rows);
+
+            const auto identityTable = name + "_IDENTITY";
+            const auto runCompiled = [&](const QString &command) {
+                const auto parsed = sql::compiler::compile(frontend->dialect, command.toStdString(), language);
+                if (!parsed->ok()) throw std::runtime_error(parsed->diagnostics.front().message);
+                const auto emitted = sql::compiler::generateSql(parsed->model, *frontend);
+                if (!emitted.ok()) throw std::runtime_error(emitted.diagnostics.front().message);
+                return db->execute(QString::fromStdString(emitted.sql), {}, cancel);
+            };
+            const auto createIdentity = "CREATE TABLE " + identityTable +
+                " (ID INT IDENTITY(5,3) PRIMARY KEY, AMOUNT INT)";
+            const auto identityCreated = runCompiled(createIdentity);
+            QVERIFY2(identityCreated.error.isEmpty(), qPrintable(identityCreated.error));
+            Drop dropIdentity{*db, identityTable};
+            const auto setIdentity = "SET IDENTITY_INSERT " + identityTable;
+            const auto automatic = runCompiled("INSERT INTO " + identityTable + " VALUES (11)");
+            QVERIFY2(automatic.error.isEmpty(), qPrintable(automatic.error));
+            const auto enabled = runCompiled(setIdentity + " ON WITH REPLACE NULL");
+            QVERIFY2(enabled.error.isEmpty(), qPrintable(enabled.error));
+            const auto replaced = runCompiled("INSERT INTO " + identityTable + " (ID, AMOUNT) VALUES (NULL,12)");
+            QVERIFY2(replaced.error.isEmpty(), qPrintable(replaced.error));
+            const auto explicitId = runCompiled("INSERT INTO " + identityTable + " (ID, AMOUNT) VALUES (41,13)");
+            QVERIFY2(explicitId.error.isEmpty(), qPrintable(explicitId.error));
+            const auto disabled = runCompiled(setIdentity + " OFF");
+            QVERIFY2(disabled.error.isEmpty(), qPrintable(disabled.error));
+            const auto after = runCompiled("INSERT INTO " + identityTable + " (AMOUNT) VALUES (14)");
+            QVERIFY2(after.error.isEmpty(), qPrintable(after.error));
+            const auto identityRows = db->execute("SELECT ID FROM " + identityTable + " ORDER BY AMOUNT", {}, cancel);
+            QVERIFY2(identityRows.error.isEmpty(), qPrintable(identityRows.error));
+            QStringList identities;
+            for (const auto &record : identityRows.rows) identities.push_back(record.at(0).toString());
+            QCOMPARE(identities, (QStringList{"5", "8", "41", "44"}));
+            const auto identityFunctions = runCompiled("SELECT IDENT_SEED('" + identityTable +
+                "'), IDENT_INCR('" + identityTable + "'), IDENT_CURRENT('" + identityTable + "') FROM DUAL");
+            QVERIFY2(identityFunctions.error.isEmpty(), qPrintable(identityFunctions.error));
+            QCOMPARE(identityFunctions.rows.at(0).at(0).toString(), QStringLiteral("5"));
+            QCOMPARE(identityFunctions.rows.at(0).at(1).toString(), QStringLiteral("3"));
+            QCOMPARE(identityFunctions.rows.at(0).at(2).toString(), QStringLiteral("44"));
+            const auto partitionTable = name + "_PARTITIONED";
+            const auto createdPartition = db->execute("CREATE TABLE " + partitionTable +
+                " (AMOUNT INT, ID INT IDENTITY) PARTITION BY RANGE (ID) "
+                "(PARTITION P1 VALUES LESS THAN (100), PARTITION P2 VALUES LESS THAN (MAXVALUE))", {}, cancel);
+            QVERIFY2(createdPartition.error.isEmpty(), qPrintable(createdPartition.error));
+            Drop dropPartition{*db, partitionTable};
+            const auto autoTable = name + "_AUTO";
+            const auto createdAuto = runCompiled("CREATE TABLE " + autoTable +
+                " (ID INT AUTO_INCREMENT PRIMARY KEY, AMOUNT INT) AUTO_INCREMENT=20");
+            QVERIFY2(createdAuto.error.isEmpty(), qPrintable(createdAuto.error));
+            Drop dropAuto{*db, autoTable};
+            const auto autoSeed = runCompiled("INSERT INTO " + autoTable + " (AMOUNT) VALUES (1)");
+            QVERIFY2(autoSeed.error.isEmpty(), qPrintable(autoSeed.error));
+            const auto changedBoundary = runCompiled("ALTER TABLE " + autoTable + " AUTO_INCREMENT 100");
+            QVERIFY2(changedBoundary.error.isEmpty(), qPrintable(changedBoundary.error));
+            const auto autoNull = runCompiled("INSERT INTO " + autoTable + " VALUES (NULL,2)");
+            QVERIFY2(autoNull.error.isEmpty(), qPrintable(autoNull.error));
+            const auto autoRows = db->execute("SELECT ID FROM " + autoTable + " ORDER BY AMOUNT", {}, cancel);
+            QVERIFY2(autoRows.error.isEmpty(), qPrintable(autoRows.error));
+            QCOMPARE(autoRows.rows.at(0).at(0).toString(), QStringLiteral("20"));
+            QCOMPARE(autoRows.rows.at(1).at(0).toString(), QStringLiteral("100"));
+            QVERIFY_EXCEPTION_THROWN(db->execute(
+                "INSERT INTO " + identityTable + " (ID, AMOUNT) VALUES (45,15)", {}, cancel), std::runtime_error);
+
+            const auto wrongDialect = sql::compiler::generateSql(
+                sql::compiler::compile(frontend->dialect, createIdentity.toStdString(), language)->model,
+                sql::compiler::Dialect::SQLServer);
+            QVERIFY(!wrongDialect.ok());
+
+            const auto merge = "MERGE INTO " + name +
+                " D USING (SELECT 1 AS ID) S ON(D.ID=S.ID) WHEN MATCHED THEN UPDATE SET D.NAME='not-executed'";
+            PlanRequestTrace mergeTrace;
+            const auto mergePlan = decodeEstimatedPlan(profile.driver,
+                readQueryPlan(profile, merge, {}, cancel, {}, {}, &mergeTrace));
+            QVERIFY2(mergePlan.complete, qPrintable(mergePlan.warning));
+            QCOMPARE(mergePlan.format, QString("dameng-plan-text"));
+            QVERIFY(mergeTrace.issued && mergeTrace.received);
+            QCOMPARE(mergeTrace.commands.value(0), "EXPLAIN " + merge);
+            QCOMPARE(mergePlan.nodes.front().object, name);
+            const auto boundMerge = "MERGE INTO " + name +
+                " D USING (SELECT CAST(? AS INT) AS ID) S ON(D.ID=S.ID) WHEN MATCHED THEN UPDATE SET D.NAME=?";
+            const auto markers = bindQueryParameters(inspectQueryParameters(profile.driver, boundMerge, {}, {}),
+                                                     {1, QStringLiteral("parameter-value")});
+            QCOMPARE(markers.size(), 1);
+            PlanRequestTrace boundTrace;
+            const auto boundPlan = decodeEstimatedPlan(profile.driver,
+                readQueryPlan(profile, boundMerge, {}, cancel, {}, {}, &boundTrace, &markers.front()));
+            QVERIFY2(boundPlan.complete, qPrintable(boundPlan.warning));
+            QVERIFY(boundTrace.issued && boundTrace.received && boundTrace.genericParameters);
+            QCOMPARE(boundTrace.commands.value(0), "EXPLAIN " + boundMerge);
+            QCOMPARE(boundPlan.nodes.front().object, name);
+            const auto explicitPlan = db->execute("-- textual plan\nEXPLAIN SELECT ID FROM " + name, {}, cancel);
+            QVERIFY2(explicitPlan.error.isEmpty(), qPrintable(explicitPlan.error));
+            QCOMPARE(explicitPlan.columns, QStringList{"PLAN"});
+            QVERIFY(decodeEstimatedPlan(profile.driver, explicitPlan).complete);
+            QCOMPARE(db->execute("SELECT NAME FROM " + name + " WHERE ID=1", {}, cancel).rows[0][0].toString(), QString("武汉"));
+
             QueryLimits clipped;
             clipped.maxRows = 1;
             clipped.maxCellBytes = 2;
@@ -314,6 +424,48 @@ private slots:
             const auto schema = current.rows.at(0).at(0).toString();
             applyQuerySchema(*db, profile, schema, cancel);
             QVERIFY(db->tables().contains(name));
+            const auto designedTable = name + "_DESIGN";
+            navidog::TableDefinition draft;
+            draft.node.kind = "table";
+            draft.node.schema = schema;
+            draft.node.object = designedTable;
+            TableColumn identityField;
+            identityField.name = "ID";
+            identityField.type = "INT";
+            identityField.autoIncrement = true;
+            identityField.primaryKey = 1;
+            identityField.nullable = false;
+            TableColumn amountField;
+            amountField.name = "AMOUNT";
+            amountField.type = "INT";
+            amountField.defaultExpression = "7";
+            amountField.nullable = false;
+            draft.columns = {identityField, amountField};
+            const auto preview = tableChangeSql(profile, {}, draft);
+            QCOMPARE(preview.size(), 1);
+            QVERIFY(preview.front().contains("INT IDENTITY NOT NULL"));
+            QVERIFY(sql::compiler::compile(frontend->dialect, preview.front().toStdString(), language)->ok());
+            Drop dropDesigned{*db, designedTable};
+            const auto createdDesign = applyTableChanges(profile, {}, draft, cancel);
+            QVERIFY2(createdDesign.error.isEmpty(), qPrintable(createdDesign.error));
+            QVERIFY2(createdDesign.refreshError.isEmpty(), qPrintable(createdDesign.refreshError));
+            QVERIFY(createdDesign.definition.detailsLoaded);
+            QVERIFY(createdDesign.definition.columns.at(0).autoIncrement);
+            QCOMPARE(createdDesign.definition.columns.at(0).primaryKey, 1);
+            auto edited = createdDesign.definition;
+            edited.columns[1].name = "QTY";
+            edited.columns[1].type = "BIGINT";
+            edited.columns[1].defaultExpression = "9";
+            const auto altered = applyTableChanges(profile, createdDesign.definition, edited, cancel);
+            QVERIFY2(altered.error.isEmpty(), qPrintable(altered.error));
+            QVERIFY2(altered.refreshError.isEmpty(), qPrintable(altered.refreshError));
+            QCOMPARE(altered.definition.columns.at(1).name, QStringLiteral("QTY"));
+            QCOMPARE(altered.definition.columns.at(1).type, QStringLiteral("BIGINT"));
+            db->execute("INSERT INTO " + designedTable + " (QTY) VALUES (27)", {}, cancel);
+            const auto designRow = db->execute("SELECT ID, QTY FROM " + designedTable, {}, cancel);
+            QCOMPARE(designRow.rows.at(0).at(0).toInt(), 1);
+            QCOMPARE(designRow.rows.at(0).at(1).toInt(), 27);
+
             CatalogNode node;
             node.kind = "connection";
             auto find = [](const CatalogResult& result, const QString& key) {
@@ -362,6 +514,40 @@ private slots:
             const auto snapshot = collectMetadata(*db, profile, schema, cancel);
             QVERIFY(std::any_of(snapshot.objects.cbegin(), snapshot.objects.cend(),
                 [&](const auto& object) { return object.name == name && object.columns.size() == 4; }));
+            const auto verifyIdentity = [&](const MetadataSnapshot &metadata) {
+                using Identity = sql::compiler::IdentityKind;
+                const auto verifyColumn = [&](const QString &table, const QString &expected, Identity kind) {
+                    const auto object = std::find_if(metadata.objects.cbegin(), metadata.objects.cend(),
+                        [&](const auto &entry) { return entry.name == table && entry.kind == "table"; });
+                    QVERIFY(object != metadata.objects.cend());
+                    QCOMPARE(object->damengGeneratedColumn, expected);
+                    QCOMPARE(object->damengGeneratedKind, kind);
+                };
+                verifyColumn(identityTable, "ID", Identity::Identity);
+                verifyColumn(partitionTable, "ID", Identity::Identity);
+                verifyColumn(autoTable, "ID", Identity::AutoIncrement);
+                verifyColumn(name, {}, Identity::None);
+                QCOMPARE(std::count_if(metadata.objects.cbegin(), metadata.objects.cend(),
+                    [&](const auto& object) { return object.kind == "table" && object.name == partitionTable; }), 1);
+            };
+            verifyIdentity(snapshot);
+            QTemporaryDir cacheDirectory;
+            QVERIFY(cacheDirectory.isValid());
+            MetadataStore cache(cacheDirectory.filePath("dameng-catalog.sqlite"));
+            cache.replace(snapshot);
+            const auto cached = cache.load(snapshot.key);
+            QVERIFY(cached);
+            verifyIdentity(*cached);
+            QVERIFY(!cached->verified);
+            const MetadataCatalog live(std::make_shared<const MetadataSnapshot>(snapshot));
+            const sql::compiler::NameResolutionContext scope{profile.database.toStdString(), schema.toStdString(),
+                                                             frontend->dialect};
+            const auto updateIdentity = sql::compiler::compile(frontend->dialect,
+                ("UPDATE " + partitionTable + " SET ID=7 WHERE AMOUNT=4").toStdString(), language, &live, scope);
+            QVERIFY(!updateIdentity->ok());
+            QVERIFY(std::any_of(updateIdentity->diagnostics.cbegin(), updateIdentity->diagnostics.cend(),
+                [](const auto &diagnostic) { return diagnostic.message == "Dameng identity columns cannot be updated"; }));
+
 
             const auto plan = readQueryPlan(profile, "SELECT NAME FROM " + name + " WHERE ID=1",
                                             {}, cancel, {}, schema);
@@ -1135,6 +1321,46 @@ private slots:
         }
     }
 
+    void trinoParametricIntervals() {
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_TRINO_484_JAR");
+        bool configured = false;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TRINO_484_PORT", &configured);
+        if (jar.isEmpty() || !configured) QSKIP("Set an official Trino 484 JDBC jar and a disposable loopback server");
+        QVERIFY(port > 0 && port <= 65535);
+        try {
+            ConnectionProfile profile;
+            profile.driver = DatabaseKind::Trino;
+            profile.host = "127.0.0.1";
+            profile.port = port;
+            profile.user = "navidog";
+            profile.tls = false;
+            profile.jdbcDriverJar = jar;
+            profile.credentialSource = CredentialSource::Passwordless;
+            const auto frontend = compilerProfileFor(profile.driver);
+            QVERIFY(frontend);
+            auto db = connectDatabase(profile);
+            QCOMPARE(db->serverVersion(), QStringLiteral("484"));
+            sql::compiler::LanguageOptions language;
+            language.extension = frontend->extension;
+            language.nativeProductVersion = sql::compiler::parseEngineVersion(db->serverVersion().toStdString());
+            const auto parsed = sql::compiler::compile(frontend->dialect,
+                "SELECT INTERVAL '1.123456789012' SECOND(13,12) AS precise_interval", language);
+            QVERIFY2(parsed->ok(), parsed->diagnostics.empty() ? "" : parsed->diagnostics.front().message.c_str());
+            const auto emitted = sql::compiler::generateSql(parsed->model, *frontend);
+            QVERIFY(emitted.ok());
+            QueryService service;
+            QSignalSpy completed(&service, &QueryService::completed);
+            QVERIFY(service.run(profile, QString::fromStdString(emitted.sql)));
+            QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 10000);
+            const auto outcome = qvariant_cast<QueryOutcome>(completed.first().first());
+            QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+            QCOMPARE(outcome.result.rows.size(), 1);
+            QCOMPARE(outcome.result.rows.front().front().toString(), QStringLiteral("0 00:00:01.123456789012"));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
     void trinoOwnedIntegration_data() {
         QTest::addColumn<QString>("product");
         QTest::newRow("trino") << QString("TRINO");
@@ -1188,6 +1414,249 @@ private slots:
             QVERIFY(preview.truncated);
             QCOMPARE(preview.rows.size(),2);
             applyQuerySchema(*db,profile,"tiny",token);
+            {
+                const auto snapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile, "tiny", token));
+                QVERIFY(snapshot->usable());
+                const auto frontend = compilerProfileFor(profile.driver);
+                QVERIFY(frontend);
+                using sql::compiler::SqlExtension;
+                QCOMPARE(frontend->extension, trino ? SqlExtension::None : SqlExtension::PrestoSql);
+                sql::compiler::LanguageOptions language;
+                language.extension = frontend->extension;
+                const MetadataCatalog sqlCatalog(snapshot);
+                const sql::compiler::NameResolutionContext names{"tpch", "tiny", frontend->dialect};
+                using CatalogObjectKind = sql::compiler::CatalogObjectKind;
+                const auto schemas = sqlCatalog.listObjects(names, CatalogObjectKind::Schema, 200);
+                QVERIFY(std::any_of(schemas.begin(), schemas.end(), [](const auto &entry) { return entry.name == "tiny"; }));
+                const auto catalogs = sqlCatalog.listObjects({"", "", frontend->dialect}, CatalogObjectKind::Database, 200);
+                QVERIFY(std::any_of(catalogs.begin(), catalogs.end(), [](const auto &entry) { return entry.name == "tpch"; }));
+                const auto query = QStringLiteral("SELECT ORDERKEY FROM tpch.tiny.orders ORDER BY orderkey OFFSET 1 LIMIT 2");
+                const auto compiled = sql::compiler::compile(frontend->dialect, query.toStdString(), language, &sqlCatalog, names);
+                QVERIFY(compiled->ok());
+                const auto generated = sql::compiler::generateSql(compiled->model, *frontend);
+                QVERIFY(generated.ok());
+                const auto result = db->execute(query, {}, token);
+                QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+                QueryService replay;
+                QSignalSpy completed(&replay, &QueryService::completed);
+                QVERIFY(replay.run(profile, QString::fromStdString(generated.sql)));
+                QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 10000);
+                const auto outcome = qvariant_cast<QueryOutcome>(completed.first().first());
+                QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+                QCOMPARE(outcome.result.rows, result.rows);
+                const auto validation = sql::compiler::compile(frontend->dialect,
+                    "EXPLAIN (FORMAT JSON, TYPE VALIDATE) SELECT orderkey FROM tpch.tiny.orders",
+                    language, &sqlCatalog, names);
+                QVERIFY(validation->ok());
+                const auto validationSql = sql::compiler::generateSql(validation->model, *frontend);
+                QVERIFY(validationSql.ok());
+                completed.clear();
+                QVERIFY(replay.run(profile, QString::fromStdString(validationSql.sql)));
+                QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 10000);
+                const auto validationResult = qvariant_cast<QueryOutcome>(completed.first().first());
+                QVERIFY2(validationResult.result.error.isEmpty(), qPrintable(validationResult.result.error));
+                QCOMPARE(validationResult.result.rows.size(), 1);
+                QVERIFY(validationResult.result.rows.front().front().toBool());
+                const auto runCompiled = [&](const QString &text) {
+                    const auto compiled = sql::compiler::compile(frontend->dialect, text.toStdString(), language, &sqlCatalog, names);
+                    if (!compiled->ok()) throw std::runtime_error(compiled->diagnostics.front().message);
+                    const auto native = sql::compiler::generateSql(compiled->model, *frontend);
+                    if (!native.ok()) throw std::runtime_error(native.diagnostics.front().message);
+                    const auto dialect = scriptDialect(profile.driver);
+                    const auto spans = sql::splitStatements(native.sql, dialect);
+                    if (spans.size() != 1) throw std::runtime_error("expected one Trino family statement");
+                    const auto command = sql::statementSource(native.sql, spans.front(), dialect);
+                    return db->execute(QString::fromUtf8(command.data(), qsizetype(command.size())), {}, token);
+                };
+                const auto catalogResult = runCompiled("SHOW CATALOGS LIKE 'tp%' ESCAPE '!'");
+                QVERIFY2(catalogResult.error.isEmpty(), qPrintable(catalogResult.error));
+                QVERIFY(std::any_of(catalogResult.rows.cbegin(), catalogResult.rows.cend(), [](const auto &row) {
+                    return row.value(0).toString() == "tpch";
+                }));
+                const auto showColumns = runCompiled("SHOW COLUMNS FROM tpch.tiny.orders LIKE 'orderkey'");
+                QVERIFY2(showColumns.error.isEmpty(), qPrintable(showColumns.error));
+                QCOMPARE(showColumns.rows.size(), 1);
+                QCOMPARE(showColumns.rows.value(0).value(1).toString(), QStringLiteral("bigint"));
+                const auto stats = runCompiled("SHOW STATS FOR (SELECT orderkey FROM tpch.tiny.orders WHERE orderkey <= 10)");
+                QVERIFY2(stats.error.isEmpty(), qPrintable(stats.error));
+                QCOMPARE(stats.rows.size(), 2);
+                const auto use = runCompiled("USE tpch.sf1");
+                QVERIFY2(use.error.isEmpty(), qPrintable(use.error));
+                const auto session = db->execute("SHOW CREATE TABLE orders", {}, token);
+                QVERIFY2(session.error.isEmpty(), qPrintable(session.error));
+                QVERIFY(session.rows.value(0).value(0).toString().contains("tpch.sf1.orders"));
+                const auto currentCatalog = db->jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {}, {}, token);
+                const auto currentSchema = db->jdbcMetadata(JdbcMetadata::CurrentSchema, {}, {}, {}, token);
+                QVERIFY2(currentCatalog.error.isEmpty(), qPrintable(currentCatalog.error));
+                QVERIFY2(currentSchema.error.isEmpty(), qPrintable(currentSchema.error));
+                QCOMPARE(currentCatalog.rows.value(0).value(0).toString(), QStringLiteral("tpch"));
+                QCOMPARE(currentSchema.rows.value(0).value(0).toString(), QStringLiteral("sf1"));
+                const auto restored = runCompiled("USE tiny");
+                QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+                const auto namespaceValues = runCompiled(trino
+                    ? "SELECT CURRENT_PATH, CURRENT_CATALOG, CURRENT_SCHEMA, DATE '2026-01-02' - INTERVAL '1' DAY"
+                    : "SELECT CURRENT_PATH, DATE '2026-01-02' - INTERVAL '1' DAY");
+                QVERIFY2(namespaceValues.error.isEmpty(), qPrintable(namespaceValues.error));
+                QCOMPARE(namespaceValues.rows.size(), 1);
+                QVERIFY(!namespaceValues.rows[0][0].isNull());
+                if (trino) {
+                    QCOMPARE(namespaceValues.rows[0][1].toString(), QStringLiteral("tpch"));
+                    QCOMPARE(namespaceValues.rows[0][2].toString(), QStringLiteral("tiny"));
+                }
+                QCOMPARE(namespaceValues.rows[0].back().toString(), QStringLiteral("2026-01-01"));
+                const auto path = runCompiled("SET PATH tiny, tpch.sf1");
+                QVERIFY2(path.error.isEmpty(), qPrintable(path.error));
+                const auto pathValue = runCompiled("SELECT CURRENT_PATH");
+                QVERIFY2(pathValue.error.isEmpty(), qPrintable(pathValue.error));
+                QVERIFY(pathValue.rows.value(0).value(0).toString().contains("tiny"));
+                QVERIFY(pathValue.rows.value(0).value(0).toString().contains("sf1"));
+                const auto role = runCompiled("SET ROLE ALL");
+                QVERIFY2(role.error.isEmpty(), qPrintable(role.error));
+                if (trino) {
+                    const auto zone = runCompiled("SET TIME ZONE INTERVAL -'08:30' HOUR TO MINUTE");
+                    QVERIFY2(zone.error.isEmpty(), qPrintable(zone.error));
+                    QCOMPARE(runCompiled("SELECT current_timezone()").rows.value(0).value(0).toString(), QStringLiteral("-08:30"));
+                    const auto restoredZone = runCompiled("SET TIME ZONE LOCAL");
+                    QVERIFY2(restoredZone.error.isEmpty(), qPrintable(restoredZone.error));
+                }
+                const auto parameterized = QStringLiteral("SELECT orderkey + CAST(? AS BIGINT) FROM orders WHERE orderkey = 1");
+                const auto inspected = inspectQueryParameters(profile.driver, parameterized, profile.database, "tiny", snapshot);
+                const auto bound = bindQueryParameters(inspected, {41});
+                QCOMPARE(bound.size(), 1);
+                const auto value = db->executeBound(bound.front().sql, bound.front().values, {}, token);
+                QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
+                QCOMPARE(value.rows.value(0).value(0).toInt(), 42);
+                const auto prepared = runCompiled("PREPARE LiveReport FROM SELECT CAST(? AS BIGINT) + 1 AS answer");
+                QVERIFY2(prepared.error.isEmpty(), qPrintable(prepared.error));
+                const auto inputs = runCompiled("DESCRIBE INPUT LiveReport");
+                QVERIFY2(inputs.error.isEmpty(), qPrintable(inputs.error));
+                QCOMPARE(inputs.rows.size(), 1);
+                QCOMPARE(inputs.rows.value(0).value(0).toInt(), 0);
+                const auto outputs = runCompiled("DESCRIBE OUTPUT LiveReport");
+                QVERIFY2(outputs.error.isEmpty(), qPrintable(outputs.error));
+                QCOMPARE(outputs.rows.value(0).value(0).toString(), QStringLiteral("answer"));
+                const auto executed = runCompiled("EXECUTE LiveReport USING abs(-41)");
+                QVERIFY2(executed.error.isEmpty(), qPrintable(executed.error));
+                QCOMPARE(executed.rows.value(0).value(0).toInt(), 42);
+                if (trino) {
+                    const auto immediate = runCompiled("EXECUTE IMMEDIATE 'SELECT CAST(? AS BIGINT) * 2' USING 21");
+                    QVERIFY2(immediate.error.isEmpty(), qPrintable(immediate.error));
+                    QCOMPARE(immediate.rows.value(0).value(0).toInt(), 42);
+                }
+                const auto deallocated = runCompiled("DEALLOCATE PREPARE LiveReport");
+                QVERIFY2(deallocated.error.isEmpty(), qPrintable(deallocated.error));
+                QVERIFY_EXCEPTION_THROWN(db->execute("EXECUTE LiveReport USING 1", {}, token), std::runtime_error);
+                const auto fixture = QStringLiteral("memory.ndg_ddl_") + QUuid::createUuid().toString(QUuid::Id128).left(12);
+                const auto cleanSchema = qScopeGuard([&] {
+                    for (const auto &statement : {QStringLiteral("DROP VIEW IF EXISTS %1.summary"),
+                        QStringLiteral("DROP TABLE IF EXISTS %1.empty_result"),
+                        QStringLiteral("DROP TABLE IF EXISTS %1.composed"),
+                        QStringLiteral("DROP TABLE IF EXISTS %1.base_rows"),
+                        QStringLiteral("DROP SCHEMA IF EXISTS %1")}) {
+                        try { db->execute(statement.arg(fixture), {}, token); } catch (...) {}
+                    }
+                });
+                const auto schemaDdl = runCompiled("CREATE SCHEMA " + fixture);
+                QVERIFY2(schemaDdl.error.isEmpty(), qPrintable(schemaDdl.error));
+                const auto baseDdl = runCompiled(QStringLiteral("CREATE TABLE %1.base_rows "
+                    "(id BIGINT COMMENT 'primary label', amount BIGINT%2) COMMENT 'test source'")
+                    .arg(fixture, trino ? QStringLiteral(" DEFAULT 42") : QString{}));
+                QVERIFY2(baseDdl.error.isEmpty(), qPrintable(baseDdl.error));
+                const auto inserted = runCompiled(trino
+                    ? QStringLiteral("INSERT INTO %1.base_rows (id) VALUES (1)").arg(fixture)
+                    : QStringLiteral("INSERT INTO %1.base_rows VALUES (1, 42)").arg(fixture));
+                QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
+                const auto copied = runCompiled(QStringLiteral("CREATE TABLE %1.composed "
+                    "(lead_column VARCHAR, LIKE %1.base_rows INCLUDING PROPERTIES, trailing_flag BOOLEAN)").arg(fixture));
+                QVERIFY2(copied.error.isEmpty(), qPrintable(copied.error));
+                const auto describe = runCompiled("DESCRIBE " + fixture + ".composed");
+                QCOMPARE(describe.rows.size(), 4);
+                QCOMPARE(describe.rows[0][0].toString(), QStringLiteral("lead_column"));
+                QCOMPARE(describe.rows[1][0].toString(), QStringLiteral("id"));
+                QCOMPARE(describe.rows[3][0].toString(), QStringLiteral("trailing_flag"));
+                const auto ctas = runCompiled(QStringLiteral("CREATE TABLE %1.empty_result (new_name) "
+                    "AS SELECT amount FROM %1.base_rows WITH NO DATA").arg(fixture));
+                QVERIFY2(ctas.error.isEmpty(), qPrintable(ctas.error));
+                const auto view = runCompiled(QStringLiteral("CREATE OR REPLACE VIEW %1.summary "
+                    "COMMENT 'fixture view' SECURITY INVOKER AS SELECT amount FROM %1.base_rows").arg(fixture));
+                QVERIFY2(view.error.isEmpty(), qPrintable(view.error));
+                QCOMPARE(db->execute("SELECT count(*) FROM " + fixture + ".empty_result", {}, token)
+                    .rows.value(0).value(0).toInt(), 0);
+                QCOMPARE(db->execute("SELECT amount FROM " + fixture + ".summary", {}, token)
+                    .rows.value(0).value(0).toInt(), 42);
+
+                const auto iceberg = qEnvironmentVariable("NAVIDOG_TEST_TRINO_ICEBERG_CATALOG");
+                auto warehouse = qEnvironmentVariable("NAVIDOG_TEST_TRINO_ICEBERG_WAREHOUSE");
+                if (trino && !iceberg.isEmpty() && !warehouse.isEmpty()) {
+                    const auto owner = QStringLiteral("ndg_mv_") + QUuid::createUuid().toString(QUuid::Id128).left(12);
+                    const auto schema = quoteIdentifier(iceberg, profile.driver) + '.' + owner;
+                    const auto cleanup = qScopeGuard([&] {
+                        for (const auto &statement : {QStringLiteral("DROP MATERIALIZED VIEW IF EXISTS %1.renamed"),
+                            QStringLiteral("DROP MATERIALIZED VIEW IF EXISTS %1.totals"),
+                            QStringLiteral("DROP TABLE IF EXISTS %1.base_rows"),
+                            QStringLiteral("DROP SCHEMA IF EXISTS %1")}) {
+                            try { db->execute(statement.arg(schema), {}, token); } catch (...) {}
+                        }
+                    });
+                    warehouse.replace('\'', "''");
+                    QVERIFY(runCompiled(QStringLiteral("CREATE SCHEMA %1 WITH (location = '%2/%3')")
+                                        .arg(schema, warehouse, owner)).error.isEmpty());
+                    QVERIFY(runCompiled("CREATE TABLE " + schema + ".base_rows (amount BIGINT)").error.isEmpty());
+                    QVERIFY(runCompiled("INSERT INTO " + schema + ".base_rows VALUES (17), (25)").error.isEmpty());
+                    const auto created = runCompiled(QStringLiteral("CREATE MATERIALIZED VIEW %1.totals "
+                        "GRACE PERIOD INTERVAL '1' DAY WHEN STALE INLINE COMMENT 'fixture totals' "
+                        "AS SELECT SUM(amount) AS total FROM %1.base_rows").arg(schema));
+                    QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+                    QVERIFY(runCompiled("REFRESH MATERIALIZED VIEW " + schema + ".totals").error.isEmpty());
+                    QCOMPARE(runCompiled("SELECT total FROM " + schema + ".totals").rows.value(0).value(0).toInt(), 42);
+                    const auto renamed = runCompiled(QStringLiteral("ALTER MATERIALIZED VIEW IF EXISTS %1.totals "
+                        "RENAME TO %1.renamed").arg(schema));
+                    QVERIFY2(renamed.error.isEmpty(), qPrintable(renamed.error));
+
+                    auto fixtureProfile = profile;
+                    fixtureProfile.database = iceberg;
+                    CatalogNode folder;
+                    folder.kind = "materializedViews";
+                    folder.database = iceberg;
+                    folder.schema = owner;
+                    const auto views = loadCatalog(*db, fixtureProfile, folder, token);
+                    QVERIFY2(views.error.isEmpty(), qPrintable(views.error));
+                    QCOMPARE(views.nodes.size(), 1);
+                    QCOMPARE(views.nodes.front().object, QStringLiteral("renamed"));
+                    const auto definition = db->execute(definitionSql(fixtureProfile, views.nodes.front()), {}, token);
+                    QVERIFY2(definition.error.isEmpty(), qPrintable(definition.error));
+                    QVERIFY(definition.rows.value(0).value(0).toString().contains("GRACE PERIOD"));
+                    folder.kind = "tables";
+                    const auto tables = loadCatalog(*db, fixtureProfile, folder, token);
+                    QVERIFY2(tables.error.isEmpty(), qPrintable(tables.error));
+                    QCOMPARE(tables.nodes.size(), 1);
+                    QCOMPARE(tables.nodes.front().object, QStringLiteral("base_rows"));
+                    const auto typed = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, fixtureProfile, owner, token));
+                    const MetadataCatalog materializations(typed);
+                    const sql::compiler::NameResolutionContext fixtureNames{
+                        iceberg.toStdString(), owner.toStdString(), frontend->dialect};
+                    const auto view = materializations.findTable(fixtureNames, {"renamed"});
+                    QVERIFY(view && view->kindKnown && view->kind == sql::compiler::ObjectKind::MaterializedView);
+                    QVERIFY(sql::compiler::compile(frontend->dialect, "REFRESH MATERIALIZED VIEW renamed",
+                                                    language, &materializations, fixtureNames)->ok());
+                    QVERIFY(!sql::compiler::compile(frontend->dialect, "REFRESH MATERIALIZED VIEW base_rows",
+                                                     language, &materializations, fixtureNames)->ok());
+                }
+
+                const auto missing = sql::compiler::compile(frontend->dialect,
+                    "SELECT nonexisting_field FROM tpch.tiny.orders", language, &sqlCatalog, names);
+                QVERIFY(missing->syntaxValid);
+                QVERIFY(!missing->ok());
+                PlanRequestTrace trace;
+                const auto plan = decodeEstimatedPlan(profile.driver, readQueryPlan(profile,
+                    "SELECT sum(orderkey) FROM orders WHERE orderkey < 200", {}, token, {}, "tiny", &trace));
+                QVERIFY2(plan.complete, qPrintable(plan.warning));
+                QVERIFY(trace.issued);
+                QCOMPARE(plan.format, QString(trino ? "trino-distributed-json" : "prestosql-distributed-text"));
+                QVERIFY(trace.commands.join(' ').contains(trino ? "EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON)" :
+                                                                  "EXPLAIN (TYPE DISTRIBUTED, FORMAT TEXT)"));
+                QVERIFY(plan.roots.size() >= 2);
+            }
             const auto data = db->execute("SELECT CAST(12345678901234567890.12 AS DECIMAL(22,2)), ARRAY[1,2], MAP(ARRAY['n'],ARRAY[7]), X'00FF', CAST(NULL AS VARCHAR)",{},token);
             QVERIFY2(data.error.isEmpty(),qPrintable(data.error));
             QCOMPARE(data.rows.value(0).value(0).toString(),QString("12345678901234567890.12"));

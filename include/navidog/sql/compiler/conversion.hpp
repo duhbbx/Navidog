@@ -67,7 +67,12 @@ enum class ProceduralKind {
   OracleRecordFieldDefault,
   OracleLocalSubprogram,
   OracleParameterDefault,
-  MySqlSetAssignments // One SET statement with ordered local or user assignments.
+  MySqlSetAssignments, // One SET statement with ordered local or user assignments.
+  FirebirdSuspend,
+  FirebirdExit,
+  FirebirdParameterDefault,
+  FirebirdRaise,
+  FirebirdAutonomousTransaction
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -95,6 +100,8 @@ struct ProceduralCursor {
   std::vector<ProceduralCursorParameter> parameters;
   ProceduralSymbolId postgresVariable = 0;
   PgCursorScroll scroll = PgCursorScroll::Default;
+  ProceduralSymbolId firebirdRecord = 0;
+  bool firebirdImplicit = false;
 };
 struct OracleRefCursorType {
   ProceduralScopeId scope = 0;
@@ -172,8 +179,13 @@ struct ProceduralSymbol {
   OracleRecordTypeId oracleRecordType = 0;
   std::vector<std::string> typeSourceFields;
   std::shared_ptr<const MariaDbRowType> mariaDbRowType;
+  bool firebirdNotNull = false;
+  std::optional<std::string> firebirdCollation;
 };
-enum class ExceptionConditionKind { Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException };
+enum class ExceptionConditionKind {
+  Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException,
+  FirebirdSqlCode, FirebirdGdsCode
+};
 enum class MySqlHandlerMode { Continue, Exit };
 struct MySqlDiagnosticTarget {
   std::variant<ProceduralSymbolId,std::string> destination;
@@ -190,6 +202,7 @@ struct ExceptionCondition {
   std::string sqlState;
   SourceRange origin;
   std::uint32_t errorCode = 0;
+  std::int32_t firebirdSqlCode = 0;
 };
 enum class PgDiagnosticArea { Current, Stacked };
 enum class PgDiagnosticField {
@@ -245,6 +258,28 @@ struct PostgresDynamicInto {
   SourceRange origin;
   bool strict = false;
 };
+struct FirebirdReturningInto {
+  std::vector<ProceduralWriteTarget> targets;
+  SourceRange origin;
+  bool procedure = false;
+};
+struct FirebirdForSelect {
+  std::vector<ProceduralWriteTarget> targets;
+  ProceduralCursorId cursor = 0;
+};
+enum class FirebirdDynamicTransaction { Default, Common, Autonomous };
+struct FirebirdDynamicBinding {
+  std::optional<std::string> name;
+  std::uint32_t value = 0;
+  bool excess = false;
+};
+struct FirebirdDynamicSql {
+  std::vector<FirebirdDynamicBinding> bindings;
+  std::vector<ProceduralWriteTarget> targets;
+  FirebirdDynamicTransaction transaction = FirebirdDynamicTransaction::Default;
+  bool callerPrivileges = false;
+  std::uint32_t dataSource = 0, user = 0, password = 0, role = 0;
+};
 
 // Syntax nodes retain source spans; lowering creates owning expression/query
 // IR.
@@ -288,12 +323,16 @@ struct ProceduralAstNode {
   std::optional<std::vector<std::uint32_t>> dynamicSqlArguments;
   std::optional<PostgresDynamicInto> postgresDynamicInto;
   std::optional<OracleDynamicSql> oracleDynamicSql;
+  std::optional<FirebirdReturningInto> firebirdReturningInto;
+  bool firebirdProcedureCall = false;
+  std::optional<FirebirdForSelect> firebirdForSelect;
+  std::optional<FirebirdDynamicSql> firebirdDynamicSql;
   std::optional<ProceduralQueryFor> queryFor;
   std::uint32_t arrayForSource = 0;
   std::optional<PostgresArrayFor> arrayFor;
   ProceduralScopeId loopBodyScope = 0;
 };
-enum class RoutineDefinitionAction { Create, CreateOrReplace, CreateOrAlter, Alter };
+enum class RoutineDefinitionAction { Create, CreateOrReplace, CreateOrAlter, Alter, Recreate };
 enum class PostgresRoutineBody { PlPgSql, SqlString, SqlAtomic, SqlReturn };
 enum class RoutineDataAccess { Unspecified, ContainsSql, NoSql, ReadsSqlData, ModifiesSqlData };
 struct RoutineOutputColumn {
@@ -338,6 +377,27 @@ struct MySqlEvent {
   std::vector<std::string> renameTo;
   bool compoundBody = false, currentRole = false;
 };
+enum class FirebirdDatabaseEvent { Connect, Disconnect, TransactionStart, TransactionCommit, TransactionRollback };
+const char *firebirdDatabaseEventName(FirebirdDatabaseEvent);
+struct FirebirdTrigger {
+  std::string relation;
+  SourceRange relationOrigin;
+  std::optional<bool> active;
+  std::optional<TriggerTiming> timing;
+  std::optional<FirebirdDatabaseEvent> databaseEvent;
+  std::vector<TriggerEvent> events;
+  std::optional<unsigned> position;
+  ProceduralSymbolId oldRow = 0, newRow = 0;
+  bool dropSecurity = false;
+};
+struct FirebirdPsqlModule {
+  std::optional<bool> securityDefiner;
+  std::optional<std::string> resultCollation;
+  std::vector<ProceduralSymbolId> outputs;
+  std::vector<SourceRange> inputMarkers;
+  std::vector<std::uint32_t> inputDefaults;
+  std::optional<FirebirdTrigger> trigger;
+};
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
   bool function = false;
@@ -361,6 +421,7 @@ struct RoutineAst {
   std::optional<OraclePackageBody> oraclePackageBody;
   std::optional<OracleSqlMacro> oracleSqlMacro;
   std::optional<MySqlEvent> mysqlEvent;
+  std::optional<FirebirdPsqlModule> firebirdModule;
   std::vector<ProceduralScope> scopes; // ID 0 reserved.
   std::vector<ProceduralSymbol> symbols;
   std::vector<ProceduralCursor> cursors; // ID 0 reserved, separate from scalar names.
@@ -395,7 +456,9 @@ struct RoutineCompilation {
   std::vector<Diagnostic> diagnostics;
   std::vector<Diagnostic> runtimeDiagnostics;
   bool ok() const {
-    return diagnostics.empty() && (ast.body != 0 || (ast.mysqlEvent && ast.origin.end));
+    const bool headerOnly = ast.mysqlEvent || (ast.firebirdModule && ast.firebirdModule->trigger &&
+        ast.action == RoutineDefinitionAction::Alter);
+    return diagnostics.empty() && (ast.body != 0 || (headerOnly && ast.origin.end));
   }
 };
 RoutineDefinition routineSignature(const RoutineAst &);
@@ -426,6 +489,9 @@ struct ConversionOptions {
   // Omit this for the existing shared version settings. Supplying it selects
   // an independent target version and session grammar for revalidation.
   std::optional<LanguageOptions> targetLanguage;
+  // The model report is optional and has a separate limit from generated SQL.
+  // Set zero when only the converted SQL and change list are needed.
+  std::size_t maxModelBytes = 2 * 1024 * 1024;
 };
 enum class ConversionChangeKind {
   Qualifier, Type, NullOrdering, Pagination, TableShorthand, DerivedValues,
@@ -449,6 +515,7 @@ struct ConversionResult {
   std::vector<std::string> notes;
   std::vector<ConversionChange> changes;
   bool changesTruncated = false;
+  bool modelReportTruncated = false;
   bool targetValidated = false;
   bool ok() const { return targetValidated && diagnostics.empty(); }
 };

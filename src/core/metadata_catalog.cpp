@@ -20,7 +20,8 @@ sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
       versions.db2Aggregates.largeAggregation = snapshot->db2Aggregates.largeAggregation;
     if (!versions.db2Aggregates.decimalMode)
       versions.db2Aggregates.decimalMode = snapshot->db2Aggregates.decimalMode;
-  } else if (kind == DatabaseKind::H2 || kind == DatabaseKind::OpenGauss || isDistributedPostgres(kind)) {
+  } else if (kind == DatabaseKind::H2 || kind == DatabaseKind::Trino || kind == DatabaseKind::OpenGauss ||
+             isDistributedPostgres(kind)) {
     if (kind == DatabaseKind::OpenGauss && !versions.openGaussMode)
       versions.openGaussMode = snapshot->openGaussMode;
     auto &selected = kind == DatabaseKind::OpenGauss ? versions.openGaussVersion : versions.nativeProductVersion;
@@ -79,7 +80,8 @@ void prepareMetadataTypeFacts(MetadataSnapshot &snapshot,const Cancellation &can
   snapshot.lookup.reset();
   snapshot.typeFacts.clear();
   snapshot.compilerVersion.reset();
-  if (snapshot.driver == DatabaseKind::H2 || snapshot.driver == DatabaseKind::OpenGauss || isDistributedPostgres(snapshot.driver))
+  if (snapshot.driver == DatabaseKind::H2 || snapshot.driver == DatabaseKind::Trino ||
+      snapshot.driver == DatabaseKind::OpenGauss || isDistributedPostgres(snapshot.driver))
     snapshot.compilerVersion = MetadataProductVersion{compilerProductVersion(snapshot.driver, snapshot.serverVersion)};
   const auto profile = compilerProfileFor(snapshot.driver);
   if (!profile) return;
@@ -284,7 +286,9 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
     {K::ForeignDataWrapper,"foreignDataWrapper"},{K::ForeignServer,"foreignServer"},{K::EventTrigger,"eventTrigger"},
     {K::TableGroup,"tableGroup"}};
   std::vector<sql::compiler::CatalogObjectDefinition> out;
-  if(!snapshot_ || snapshot_->invalidated || ctx.database!=snapshot_->database.toStdString())return out;
+  if (!snapshot_ || snapshot_->invalidated) return out;
+  const bool trinoCatalogs = isTrinoFamily(snapshot_->driver) && kind == K::Database;
+  if (!trinoCatalogs && ctx.database != snapshot_->database.toStdString()) return out;
   auto found=kinds.find(kind);if(found==kinds.end())return out;
   for(const auto &o:snapshot_->objects) {
     if(out.size()>=limit)break;
@@ -481,6 +485,10 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
                  : object.kind == "materializedView"
                      ? sql::compiler::ObjectKind::MaterializedView
                      : sql::compiler::ObjectKind::Table;
+    table.kindKnown = !isTrinoFamily(snapshot_->driver) || table.kind != sql::compiler::ObjectKind::Table ||
+                      !object.type.isEmpty();
+    if (snapshot_->driver == DatabaseKind::Dameng && !object.damengGeneratedColumn.isEmpty())
+      table.damengGeneratedColumn = {object.damengGeneratedColumn.toStdString(), object.damengGeneratedKind};
     table.complete = snapshot_->columnsComplete;
     table.arityKnown = snapshot_->columnsComplete;
     if (usesNativePostgres(snapshot_->driver) && object.kind == "table" && object.type == "foreign table")
@@ -489,7 +497,8 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
     table.rowSecurityDisabledKnown = object.rowSecurityDisabledKnown && object.kind == "table";
     for (const auto &column : object.columns) {
       sql::compiler::ColumnDefinition definition{column.name.toStdString(),valueType(column.type,snapshot_->driver)};
-      definition.nonNullKnown=column.nonNullKnown && object.kind=="table";
+      definition.nonNullKnown = object.kind == "table" && (column.nonNullKnown ||
+          (table.damengGeneratedColumn && definition.name == table.damengGeneratedColumn->name));
       definition.postgresGenerated = column.postgresGenerated;
       definition.hidden = column.hidden;
       if(auto type=lookup_->types.find(column.type.toStdString());type!=lookup_->types.end())definition.sqlType=type->second;
@@ -590,7 +599,8 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
       routine.packageName = o.packageName.toStdString();
       routine.oracleSqlMacro = o.oracleSqlMacro;
       const auto driver = snapshot_->driver;
-      if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == DatabaseKind::SQLServer) {
+      if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == DatabaseKind::SQLServer ||
+          driver == DatabaseKind::Firebird) {
         auto formals = std::make_shared<std::vector<RoutineFormalParameter>>();
         int defaults = std::max(0, o.maxArgs - o.minArgs - int(o.variadic));
         for (auto column = o.columns.crbegin(); column != o.columns.crend(); ++column) {
@@ -622,8 +632,9 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
             type->second->opaqueName.empty())
           routine.sqlType = type->second;
       }
-      if (!procedure && !o.resultColumns.isEmpty() &&
-          (o.routineKind == RoutineKind::TableFunction || usesNativePostgres(driver))) {
+      const bool firebirdProcedure = procedure && driver == DatabaseKind::Firebird;
+      if (firebirdProcedure || (!procedure && !o.resultColumns.isEmpty() &&
+          (o.routineKind == RoutineKind::TableFunction || usesNativePostgres(driver)))) {
         auto output = std::make_shared<TableDefinition>();
         output->database = routine.database;
         output->schema = routine.schema;
@@ -640,6 +651,14 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
       result.push_back(std::move(routine));
     }
   };
+  if (snapshot_->driver == DatabaseKind::Firebird) {
+    if (name.size() == 1)
+      append(indexKey(procedure ? "procedure" : "function", {}, normalized(name.back())));
+    else if (name.size() == 2)
+      append(packagedRoutineKey(procedure ? "package_procedure" : "package_function", {},
+                               normalized(name.front()), normalized(name.back())));
+    return result;
+  }
   if (snapshot_->routinesComplete)
     for (const auto &schema : resolvedSchemas(ctx, name))
       append(indexKey(procedure ? "procedure" : "function", normalized(schema),
@@ -661,6 +680,9 @@ bool MetadataCatalog::routineLookupComplete(
     scope.database = alternate->database.toStdString();
     return MetadataCatalog(std::move(alternate)).routineLookupComplete(scope, name, procedure);
   }
+  if (snapshot_ && snapshot_->driver == DatabaseKind::Firebird)
+    return snapshot_->usable() && snapshot_->routinesComplete && ctx.database == snapshot_->database.toStdString() &&
+           !name.empty() && name.size() <= 2 && (procedure || name.size() == 2);
   // An unqualified unknown function may be built in, an extension or a synonym.
   return snapshot_ && snapshot_->routinesComplete &&
          (procedure || name.size() > 1) && tableLookupComplete(ctx, name);

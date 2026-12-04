@@ -15,7 +15,7 @@ public final class Bridge {
     private static final int MAX_FRAME = 64 * 1024 * 1024;
     private static final int MAX_COLUMNS = 4096;
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
-    private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8;
+    private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -149,7 +149,8 @@ public final class Bridge {
                                     if (!connection.getAutoCommit()) connection.rollback();
                                 }
                             }
-                            case QUERY -> query(request, connection, data, response);
+                            case QUERY, DAMENG_PLAN_TEXT ->
+                                query(request, connection, data, response, operation == DAMENG_PLAN_TEXT);
                             case AUTO_COMMIT -> connection.setAutoCommit(data.readBoolean());
                             case COMMIT -> connection.commit();
                             case ROLLBACK -> connection.rollback();
@@ -275,13 +276,14 @@ public final class Bridge {
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576)
             throw new IOException("JDBC 元数据结果限制无效");
-        if (kind == 6) {
+        if (kind == 6 || kind == 8) {
             request.checkCancelled();
-            String current = connection.getSchema();
+            boolean catalog = kind == 8;
+            String current = catalog ? connection.getCatalog() : connection.getSchema();
             String name = cap(current, Math.min(maxCell / 2, Math.max(0, (maxBytes - 210) / 2)));
             response.data.writeInt(1);
             response.data.writeInt(1);
-            writeText(response.data, "TABLE_SCHEM");
+            writeText(response.data, catalog ? "TABLE_CAT" : "TABLE_SCHEM");
             writeText(response.data, "VARCHAR");
             response.data.writeInt(name.isEmpty() ? 0 : 1);
             if (!name.isEmpty()) new Cell(name, null, false).write(response.data);
@@ -322,7 +324,7 @@ public final class Bridge {
     }
 
     private static void query(Request request, Connection connection, DataInputStream in,
-                              Bytes response) throws SQLException, IOException {
+                              Bytes response, boolean explainText) throws SQLException, IOException {
         String sql = readText(in);
         int maxRows = in.readInt(), maxBytes = in.readInt(), maxCell = in.readInt();
         int timeout = in.readInt(), parameterCount = in.readInt();
@@ -343,6 +345,11 @@ public final class Bridge {
             } else {
                 request.checkCancelled();
                 hasRows = statement.execute(sql);
+            }
+            if (explainText) {
+                request.checkCancelled();
+                writeDamengPlanText(statement, response, maxBytes, maxCell);
+                return;
             }
             List<Bytes> results = new ArrayList<>();
             int remaining = maxBytes;
@@ -372,6 +379,27 @@ public final class Bridge {
         } finally {
             request.statement = null;
         }
+    }
+
+    private static void writeDamengPlanText(Statement statement, Bytes response, int maxBytes, int maxCell)
+        throws SQLException, IOException {
+        final String plan;
+        try {
+            plan = (String) statement.getClass().getMethod("getExplain").invoke(statement);
+        } catch (ReflectiveOperationException ex) {
+            throw new SQLException("达梦 JDBC 驱动无法读取文本执行计划", ex);
+        }
+        if (plan == null || plan.isBlank())
+            throw new SQLException("达梦 JDBC 驱动未返回文本执行计划");
+        String value = cap(plan, Math.min(maxCell, maxBytes - 112) / 2);
+        response.data.writeInt(1); // Results.
+        response.data.writeInt(1); // Columns.
+        writeText(response.data, "PLAN");
+        writeText(response.data, "VARCHAR");
+        response.data.writeInt(1); // Rows.
+        response.data.writeByte(1);
+        writeText(response.data, value);
+        finish(response, -1, 112 + value.length() * 2L, false, value.length() != plan.length());
     }
 
     private static void bind(PreparedStatement statement, DataInputStream in, int index)

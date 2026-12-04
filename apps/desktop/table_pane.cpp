@@ -35,6 +35,7 @@ public:
         using K=navidog::DatabaseKind;QStringList options;
         if(kind==K::SQLite)options=QStringList{"INTEGER","TEXT","REAL","BLOB","NUMERIC"};
         else if(kind==K::Oracle)options=QStringList{"NUMBER","NUMBER(18,2)","VARCHAR2(255)","DATE","TIMESTAMP","CLOB","BLOB"};
+        else if(kind==K::Dameng)options=QStringList{"INT","BIGINT","DECIMAL(18,2)","VARCHAR(255)","DATE","DATETIME","CLOB","BLOB"};
         else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"};
         else if(navidog::usesNativePostgres(kind))options=QStringList{"integer","bigint","varchar(255)","text","numeric(18,2)","boolean","timestamp","date","jsonb","uuid","bytea"};
         else options=QStringList{"INT","BIGINT","VARCHAR(255)","TEXT","DECIMAL(18,2)","TINYINT","DATETIME","TIMESTAMP","DATE","JSON","BLOB"};
@@ -274,7 +275,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     sections->setUsesScrollButtons(true);
     sections->setIconSize(QSize(16, 16));
     layout->addWidget(sections, 1);
-    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);model=new TableColumnModel(fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite);fields->setColumnHidden(9,p.driver==K::Oracle);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);fieldLayout->addWidget(fields,1);
+    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);model=new TableColumnModel(fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite || p.driver==K::Dameng);fields->setColumnHidden(9,p.driver==K::Oracle);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);fieldLayout->addWidget(fields,1);
     auto* properties=new QWidget;properties->setObjectName("fieldProperties");auto* propertyGrid=new QGridLayout(properties);propertyGrid->setContentsMargins(14,12,14,12);propertyGrid->setHorizontalSpacing(12);propertyGrid->setVerticalSpacing(8);
     auto* defaultEdit=new navidog::ui::TextInput;defaultEdit->setObjectName("columnDefault");auto* collationEdit=new navidog::ui::TextInput;collationEdit->setObjectName("columnCollation");auto* generatedEdit = new ReferenceSelect(ReferenceSelect::Expression, p.driver, properties);
     generatedEdit->setObjectName("columnExpression");auto* identity=new navidog::ui::CheckBox("自增 / 标识");identity->setObjectName("columnIdentity");auto* generation=new navidog::ui::Select;generation->setObjectName("columnGenerationMode");generation->addItems({"","VIRTUAL","STORED","ALWAYS","BY DEFAULT"});
@@ -282,7 +283,15 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     installSqlTextAppearance(*generatedEdit->lineEdit());
     propertyGrid->addWidget(new QLabel("默认值表达式"),0,0);propertyGrid->addWidget(defaultEdit,0,1);propertyGrid->addWidget(new QLabel("排序规则"),0,2);propertyGrid->addWidget(collationEdit,0,3);propertyGrid->addWidget(identity,0,4);propertyGrid->addWidget(new QLabel("生成表达式"),1,0);propertyGrid->addWidget(generatedEdit,1,1,1,3);propertyGrid->addWidget(generation,1,4);propertyGrid->setColumnStretch(1,1);propertyGrid->setColumnStretch(3,1);fieldLayout->addWidget(properties);sections->addTab(fieldPage_,"字段");
     sections->setTabIcon(sections->indexOf(fieldPage_), quickActionIcon(Icon::Columns, false));
-    for(int c=0;c<model->columnCount();++c)fields->setColumnHidden(c,!QVector<int>{0,1,2,3,6,11,12}.contains(c));fields->setColumnHidden(6,p.driver==K::SQLite);auto order=QVector<int>{0,1,11,12,2,3,6};for(int pos=0;pos<order.size();++pos)fields->horizontalHeader()->moveSection(fields->horizontalHeader()->visualIndex(order[pos]),pos);fields->setColumnWidth(0,180);fields->setColumnWidth(1,170);fields->setColumnWidth(11,90);fields->setColumnWidth(12,70);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(6,250);fields->horizontalHeader()->setStretchLastSection(false);
+    if (p.driver == K::Dameng) {
+        identity->setText("自增（IDENTITY）");
+        propertyGrid->itemAtPosition(0, 2)->widget()->hide();
+        propertyGrid->itemAtPosition(1, 0)->widget()->hide();
+        collationEdit->hide();
+        generatedEdit->hide();
+        generation->hide();
+    }
+    for(int c=0;c<model->columnCount();++c)fields->setColumnHidden(c,!QVector<int>{0,1,2,3,6,11,12}.contains(c));fields->setColumnHidden(6,p.driver==K::SQLite || p.driver==K::Dameng);auto order=QVector<int>{0,1,11,12,2,3,6};for(int pos=0;pos<order.size();++pos)fields->horizontalHeader()->moveSection(fields->horizontalHeader()->visualIndex(order[pos]),pos);fields->setColumnWidth(0,180);fields->setColumnWidth(1,170);fields->setColumnWidth(11,90);fields->setColumnWidth(12,70);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(6,250);fields->horizontalHeader()->setStretchLastSection(false);
     auto sync=[this,properties,defaultEdit,collationEdit,generatedEdit,identity,generation]{int r=fields->currentIndex().row();bool valid=r>=0 && r<model->columns.size();properties->setEnabled(valid);if(!valid)return;auto c=model->columns[r];QSignalBlocker b1(defaultEdit),b2(collationEdit),b3(generatedEdit),b4(identity),b5(generation);defaultEdit->setText(c.defaultExpression);collationEdit->setText(c.collation);generatedEdit->setValue(c.generatedExpression);identity->setChecked(c.autoIncrement);generation->setCurrentText(c.generation);bool editable=c.protectedReason.isEmpty();defaultEdit->setEnabled(editable);collationEdit->setEnabled(editable);generatedEdit->setEnabled(editable);identity->setEnabled(editable);generation->setEnabled(editable);};
     connect(fields->selectionModel(),&QItemSelectionModel::currentRowChanged,this,sync);connect(model,&QAbstractItemModel::dataChanged,this,sync);connect(model,&QAbstractItemModel::modelReset,this,sync);
     auto editProperty=[this](int column,const QVariant& value,int role=Qt::EditRole){auto r=fields->currentIndex().row();if(r>=0)model->setData(model->index(r,column),value,role);};connect(defaultEdit,&QLineEdit::editingFinished,this,[=]{editProperty(4,defaultEdit->text());});connect(collationEdit,&QLineEdit::editingFinished,this,[=]{editProperty(9,collationEdit->text());});connect(generatedEdit->lineEdit(), &QLineEdit::editingFinished, this, [=] {
@@ -390,7 +399,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         }
         const auto icon = type == O::Index ? Icon::Key : type == O::ForeignKey ? Icon::Link
                           : type == O::Trigger ? Icon::Automation : Icon::Protection;
-        sections->addTab(page, quickActionIcon(icon, false), navidog::tableObjectKindName(type));
+        const auto tab = sections->addTab(page, quickActionIcon(icon, false), navidog::tableObjectKindName(type));
+        if (p.driver == K::Dameng) sections->setTabVisible(tab, false);
         connect(view,&QWidget::customContextMenuRequested,this,[this,view](QPoint at){navidog::ui::ContextMenu menu;navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Add, add->text(),this,[this]{addItem();});navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Remove, remove->text(),this,[this]{removeItem();})->setEnabled(view->currentIndex().isValid());menu.execAt(view->viewport()->mapToGlobal(at),view);});
     }
     auto* settings = new QWidget;
@@ -442,7 +452,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     comment = new navidog::ui::MultiLineInput(this);
     comment->setObjectName("tableComment");
     comment->setPlaceholderText("表注释");
-    if (p.driver != K::SQLite) {
+    if (p.driver != K::SQLite && p.driver != K::Dameng) {
         auto* commentPage = new QWidget;
         auto* commentLayout = new QVBoxLayout(commentPage);
         commentLayout->setContentsMargins(18, 18, 18, 18);

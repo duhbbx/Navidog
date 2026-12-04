@@ -2,6 +2,7 @@
 #include "jdbc_catalog.hpp"
 #include <QHash>
 #include <QSet>
+#include <algorithm>
 
 namespace navidog {
 namespace {
@@ -206,6 +207,136 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
         out.columns << std::move(field);
     }
     out.detailsLoaded = true;
+    return out;
+}
+
+QueryResult readTrinoMaterializedViews(Database& db, const QString& catalog, const QString& schema,
+                                       QueryLimits limits, const Cancellation& cancel) {
+    const auto literal = [](QString value) { return "'" + value.replace('\'', "''") + "'"; };
+    try {
+        return db.execute("SELECT schema_name, name, comment FROM system.metadata.materialized_views "
+                          "WHERE catalog_name = " + literal(catalog) +
+                          (schema.isEmpty() ? QString{} : " AND schema_name = " + literal(schema)) +
+                          " ORDER BY schema_name, name", limits, cancel);
+    } catch (const std::exception& error) {
+        QueryResult result;
+        result.cancelled = cancel->load();
+        if (!result.cancelled) result.error = QString::fromUtf8(error.what());
+        return result;
+    }
+}
+
+MetadataSnapshot collectTrinoMetadata(Database& db, const ConnectionProfile& profile, const QString& schema,
+                                     const Cancellation& cancel, bool allSchemas) {
+    MetadataSnapshot out;
+    out.profileId = profile.id;
+    out.identity = metadataIdentity(profile);
+    out.database = profile.database;
+    out.schema = schema;
+    out.driver = profile.driver;
+    out.key = metadataKey(profile, profile.database, schema);
+    out.serverVersion = db.serverVersion();
+    out.caseSensitive = false;
+
+    const auto execute = [&](const QString& statement, int rows) {
+        auto result = db.execute(statement, {rows, 8 * 1024 * 1024, 8192}, cancel);
+        if (result.cancelled || cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+        if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+        return result;
+    };
+    const auto sessionNamespace = [&](JdbcMetadata kind) {
+        const auto result = db.jdbcMetadata(kind, {}, {}, {1, 2048, 512}, cancel);
+        if (result.cancelled || cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+        if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+        if (result.truncated || result.cellTruncated) throw std::runtime_error("Trino session namespace was truncated");
+        return result.rows.value(0).value(0).toString();
+    };
+    const auto actualCatalog = profile.database.isEmpty() ? sessionNamespace(JdbcMetadata::CurrentCatalog) : profile.database;
+    const auto active = schema.isEmpty() ? sessionNamespace(JdbcMetadata::CurrentSchema) : schema;
+    if (actualCatalog.isEmpty() || (!allSchemas && active.isEmpty())) return out;
+    if (!active.isEmpty()) out.searchPath << active;
+
+    auto schemaLiteral = active;
+    schemaLiteral.replace('\'', "''");
+    const auto scopeFilter = allSchemas ? QString{} : " WHERE table_schema = '" + schemaLiteral + "'";
+    const auto prefix = quoteIdentifier(actualCatalog, profile.driver) + ".information_schema.";
+    const auto addNamespace = [&](const QString &kind, const QString &catalog, const QString &owner, const QString &name) {
+        if (name.isEmpty()) return;
+        MetadataObject entry;
+        entry.kind = kind;
+        entry.database = catalog;
+        entry.schema = owner;
+        entry.name = name;
+        entry.key = kind + ':' + name;
+        out.objects.push_back(std::move(entry));
+    };
+    const auto catalogs = db.execute("SHOW CATALOGS", {2000, 256 * 1024, 8192}, cancel);
+    const auto schemas = db.execute("SELECT schema_name FROM " + prefix + "schemata ORDER BY schema_name",
+                                    {2000, 256 * 1024, 8192}, cancel);
+    if (cancel->load() || catalogs.cancelled || schemas.cancelled)
+        throw std::runtime_error("Trino metadata refresh cancelled");
+    QSet<QString> catalogNames{actualCatalog}, schemaNames;
+    if (!active.isEmpty()) schemaNames.insert(active);
+    if (catalogs.error.isEmpty())
+        for (const auto &row : catalogs.rows) catalogNames.insert(row.value(0).toString());
+    if (schemas.error.isEmpty())
+        for (const auto &row : schemas.rows) schemaNames.insert(row.value(0).toString());
+    const auto tables = execute("SELECT table_schema, table_name, table_type FROM " + prefix + "tables" +
+                                 scopeFilter + " ORDER BY table_schema, table_name", 20000);
+    const auto columns = execute("SELECT table_schema, table_name, column_name, data_type, ordinal_position FROM " +
+                                 prefix + "columns" + scopeFilter + " ORDER BY table_schema, table_name, ordinal_position", 50000);
+    QHash<QPair<QString,QString>, QString> viewComments;
+    bool materializationsComplete = false;
+    if (profile.driver == DatabaseKind::Trino) {
+        const auto views = readTrinoMaterializedViews(db, actualCatalog, allSchemas ? QString{} : active,
+                                                     {20000, 8 * 1024 * 1024, 8192}, cancel);
+        if (views.cancelled || cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+        if (views.error.isEmpty()) {
+            materializationsComplete = !views.truncated && !views.cellTruncated;
+            for (const auto &row : views.rows)
+                viewComments.insert({row.value(0).toString(), row.value(1).toString()}, row.value(2).toString());
+        }
+    }
+    QHash<QPair<QString,QString>, int> relations;
+    for (const auto &row : tables.rows) {
+        if (cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+        MetadataObject object;
+        object.database = actualCatalog;
+        object.schema = row.value(0).toString();
+        schemaNames.insert(object.schema);
+        object.name = row.value(1).toString();
+        object.kind = tableType(row.value(2).toString());
+        const auto materialized = viewComments.constFind({object.schema, object.name});
+        if (materialized != viewComments.cend()) {
+            object.kind = "materializedView";
+            object.type = "MATERIALIZED VIEW";
+            object.comments = materialized.value();
+        } else if (object.kind == "view" || materializationsComplete) {
+            object.type = row.value(2).toString();
+        }
+        object.key = object.kind + ':' + object.schema + ':' + object.name;
+        relations.insert({object.schema, object.name}, out.objects.size());
+        out.objects << std::move(object);
+    }
+    for (const auto &row : columns.rows) {
+        if (cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+        const auto found = relations.constFind({row.value(0).toString(), row.value(1).toString()});
+        if (found != relations.cend())
+            out.objects[*found].columns << MetadataColumn{row.value(2).toString(), row.value(3).toString(),
+                                                          {}, row.value(4).toInt()};
+    }
+    auto sortedCatalogs = catalogNames.values(), sortedSchemas = schemaNames.values();
+    std::sort(sortedCatalogs.begin(), sortedCatalogs.end());
+    std::sort(sortedSchemas.begin(), sortedSchemas.end());
+    for (const auto &name : sortedCatalogs) addNamespace("database", name, {}, name);
+    for (const auto &name : sortedSchemas) addNamespace("schema", actualCatalog, name, name);
+    const bool customSession = profile.http.enabled || !profile.advanced.initialSql.trimmed().isEmpty();
+    out.tablesComplete = !customSession && !tables.truncated && !tables.cellTruncated;
+    out.columnsComplete = !customSession && !columns.truncated && !columns.cellTruncated;
+    prepareMetadataTypeFacts(out, cancel);
+    if (cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+    out.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    out.verified = true;
     return out;
 }
 

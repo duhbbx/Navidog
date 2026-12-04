@@ -33,6 +33,7 @@ class RoutineEmitter {
   bool pg() const { return target == Dialect::PostgreSQL; }
   bool oracle() const { return target == Dialect::Oracle; }
   bool mssql() const { return target == Dialect::SQLServer; }
+  bool firebird() const { return target == Dialect::Firebird; }
   [[noreturn]] void fail(SourceRange range, const std::string &message,
                          DiagnosticCode code = DiagnosticCode::UnsupportedSyntax) {
     throw EmitFailure{{code, range, message}};
@@ -132,6 +133,11 @@ class RoutineEmitter {
                    const std::vector<std::string> &sourceFields = {}) {
     if (mssql() && t.name == std::vector<std::string>{"CURSOR"}) return "CURSOR";
     if (t.anchor != TypeAnchor::None) {
+      if (firebird() && ast().firebirdModule) {
+        if (t.anchor != TypeAnchor::Type || t.name.size() != 2 || source)
+          fail(t.origin, "invalid Firebird anchored type");
+        return "TYPE OF COLUMN " + qualified(t.name);
+      }
       if (ast().dialect == Dialect::MariaDB || target == Dialect::MariaDB) {
         if (ast().dialect != target)
           fail(t.origin, "MariaDB anchored types require their native lookup scope and row shape");
@@ -260,6 +266,15 @@ class RoutineEmitter {
     q.selectInto->mode = pg() ? SelectIntoMode::ExactlyOne : SelectIntoMode::SingleRowOrUnchanged;
   }
   void validateAndLower() {
+    if (ast().firebirdModule || firebird()) {
+      if (!ast().firebirdModule || !firebird() || !options.qualifiers.empty())
+        fail(ast().origin, "Firebird PSQL requires its own procedural and deployment semantics");
+      names = options.generation;
+      names.compactExpressions = true;
+      names.localNames.assign(ast().symbols.size(), {});
+      for (const auto &symbol : ast().symbols) names.localNames.at(symbol.id).name = symbol.name;
+      return;
+    }
     if (ast().mysqlEvent && (target != ast().dialect || !options.qualifiers.empty()))
       fail(ast().origin, "scheduled events require an explicit target scheduling and schema policy");
     if (target == Dialect::TiDB)
@@ -733,7 +748,7 @@ class RoutineEmitter {
     switch (item.kind) {
     case Kind::Named:
       if (item.name.empty()) fail(item.origin, "exception condition name is missing");
-      return qualified(item.name);
+      return (firebird() ? "EXCEPTION " : "") + qualified(item.name);
     case Kind::SqlState:
       if (item.sqlState.size() != 5 ||
           item.sqlState.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos)
@@ -741,7 +756,13 @@ class RoutineEmitter {
       return "SQLSTATE '" + item.sqlState + "'";
     case Kind::Others:
       if (mysql()) fail(item.origin, "OTHERS is not a MySQL handler condition");
-      return "OTHERS";
+      return firebird() ? "ANY" : "OTHERS";
+    case Kind::FirebirdSqlCode:
+      if (!firebird()) fail(item.origin, "SQLCODE condition requires Firebird");
+      return "SQLCODE " + std::to_string(item.firebirdSqlCode);
+    case Kind::FirebirdGdsCode:
+      if (!firebird() || item.name.size() != 1) fail(item.origin, "invalid Firebird GDSCODE condition");
+      return "GDSCODE " + quote(item.name.front());
     case Kind::MySqlErrorCode:
       if (!mysql() || !item.errorCode) fail(item.origin, "invalid MySQL handler error code");
       return std::to_string(item.errorCode);
@@ -892,6 +913,285 @@ class RoutineEmitter {
     if (returning) into();
     return sql;
   }
+  std::string firebirdDynamicCommand(const ProceduralModelNode &node) {
+    const auto &command = *node.syntax.firebirdDynamicSql;
+    auto sql = std::string("EXECUTE STATEMENT ");
+    auto expression = scalar(node);
+    if (command.bindings.empty()) {
+      sql += expression;
+    } else {
+      sql += "(" + expression + ") (";
+      const char *separator = "";
+      for (const auto &binding : command.bindings) {
+        sql += separator;
+        if (binding.excess) sql += "EXCESS ";
+        if (binding.name) sql += *binding.name + " := ";
+        sql += scalar(model.nodes.at(binding.value));
+        separator = ", ";
+      }
+      sql += ')';
+    }
+    if (command.dataSource) sql += " ON EXTERNAL DATA SOURCE " + scalar(model.nodes.at(command.dataSource));
+    if (command.transaction == FirebirdDynamicTransaction::Common) sql += " WITH COMMON TRANSACTION";
+    if (command.transaction == FirebirdDynamicTransaction::Autonomous) sql += " WITH AUTONOMOUS TRANSACTION";
+    if (command.callerPrivileges) sql += " WITH CALLER PRIVILEGES";
+    if (command.user) sql += " AS USER " + scalar(model.nodes.at(command.user));
+    if (command.password) sql += " PASSWORD " + scalar(model.nodes.at(command.password));
+    if (command.role) sql += " ROLE " + scalar(model.nodes.at(command.role));
+    const char *separator = " INTO ";
+    for (const auto &target : command.targets) {
+      sql += separator + dynamicTarget(target);
+      separator = ", ";
+    }
+    return sql;
+  }
+  std::string firebirdForSource(const ProceduralModelNode &source) {
+    if (source.syntax.firebirdDynamicSql) return firebirdDynamicCommand(source);
+    const auto &loop = *source.syntax.firebirdForSelect;
+    auto query = generateSql(source.code, targetProfile(), names);
+    if (!query.ok()) throw EmitFailure{query.diagnostics.front()};
+    if (!query.sql.empty() && query.sql.back() == ';') query.sql.pop_back();
+    const char *separator = " INTO ";
+    for (const auto &destination : loop.targets) {
+      query.sql += separator + dynamicTarget(destination);
+      separator = ", ";
+    }
+    if (loop.cursor) query.sql += " AS CURSOR " + quote(ast().cursors.at(loop.cursor).name);
+    return query.sql;
+  }
+  std::string firebirdSymbol(const ProceduralSymbol &symbol) {
+    auto rendered = variable(symbol.id, false) + " " + declarationType(symbol);
+    if (symbol.firebirdNotNull) rendered += " NOT NULL";
+    if (symbol.firebirdCollation) rendered += " COLLATE " + quote(*symbol.firebirdCollation);
+    return rendered;
+  }
+  void firebirdNode(const ProceduralModelNode &node) {
+    const auto &statement = node.syntax;
+    const auto label = [&](std::string_view prefix, std::string_view suffix) {
+      return statement.loopLabel.empty() ? std::string{} : std::string(prefix) + quote(statement.loopLabel) + std::string(suffix);
+    };
+    switch (statement.kind) {
+    case ProceduralKind::Block: {
+      const auto declaration = [&](std::uint32_t id) {
+        const auto kind = model.nodes.at(id).syntax.kind;
+        return kind == ProceduralKind::Declare || kind == ProceduralKind::CursorDeclare;
+      };
+      for (const auto id : statement.children)
+        if (declaration(id)) emit(id);
+      line("BEGIN");
+      ++indent;
+      for (const auto id : statement.children)
+        if (!declaration(id)) emit(id);
+      children(statement.handlers);
+      --indent;
+      line("END");
+      break;
+    }
+    case ProceduralKind::Declare: {
+      auto sql = "DECLARE VARIABLE " + firebirdSymbol(ast().symbols.at(statement.target));
+      if (!node.code.empty()) sql += " = " + scalar(node);
+      line(sql + ";");
+      break;
+    }
+    case ProceduralKind::Assign:
+      line(assignmentDestination(statement) + " = " + scalar(node) + ";");
+      break;
+    case ProceduralKind::If:
+      line("IF (" + scalar(node) + ") THEN");
+      ++indent;
+      children(statement.children);
+      --indent;
+      if (!statement.otherwise.empty()) {
+        line("ELSE");
+        ++indent;
+        children(statement.otherwise);
+        --indent;
+      }
+      break;
+    case ProceduralKind::While:
+      line(label("", ": ") + "WHILE (" + scalar(node) + ") DO");
+      ++indent;
+      children(statement.children);
+      --indent;
+      break;
+    case ProceduralKind::QueryFor: {
+      const auto &source = model.nodes.at(statement.queryFor->source);
+      line(label("", ": ") + "FOR " + firebirdForSource(source) + " DO");
+      ++indent;
+      children(statement.children);
+      --indent;
+      break;
+    }
+    case ProceduralKind::ExecuteDynamic:
+      line(firebirdDynamicCommand(node) + ";");
+      break;
+    case ProceduralKind::FirebirdAutonomousTransaction:
+      line("IN AUTONOMOUS TRANSACTION DO");
+      ++indent;
+      children(statement.children);
+      --indent;
+      break;
+    case ProceduralKind::ExceptionHandler: {
+      std::string heading = "WHEN ";
+      const char *separator = "";
+      for (const auto &condition : statement.conditions) {
+        heading += separator + exceptionCondition(condition);
+        separator = ", ";
+      }
+      line(heading + " DO");
+      ++indent;
+      children(statement.children);
+      --indent;
+      break;
+    }
+    case ProceduralKind::FirebirdRaise: {
+      auto sql = "EXCEPTION " + quote(statement.conditionName);
+      if (!statement.children.empty()) {
+        sql += " USING (";
+        const char *separator = "";
+        for (const auto id : statement.children) {
+          sql += separator + scalar(model.nodes.at(id));
+          separator = ", ";
+        }
+        sql += ")";
+      } else if (!node.code.empty()) {
+        sql += " " + scalar(node);
+      }
+      line(sql + ";");
+      break;
+    }
+    case ProceduralKind::Rethrow:
+      line("EXCEPTION;");
+      break;
+    case ProceduralKind::Return:
+      line("RETURN " + scalar(node) + ";");
+      break;
+    case ProceduralKind::CursorDeclare: {
+      const auto &cursor = ast().cursors.at(statement.cursor->cursor);
+      auto query = generateSql(node.code, targetProfile(), names);
+      if (!query.ok()) throw EmitFailure{query.diagnostics.front()};
+      if (!query.sql.empty() && query.sql.back() == ';') query.sql.pop_back();
+      const auto scrolling = cursor.scroll == PgCursorScroll::Yes ? " SCROLL" :
+          cursor.scroll == PgCursorScroll::No ? " NO SCROLL" : "";
+      line("DECLARE " + quote(cursor.name) + scrolling + " CURSOR FOR (" + query.sql + ");");
+      break;
+    }
+    case ProceduralKind::CursorOpen:
+    case ProceduralKind::CursorClose:
+    case ProceduralKind::CursorFetch: {
+      const auto &use = *statement.cursor;
+      const auto cursor = quote(ast().cursors.at(use.cursor).name);
+      if (statement.kind != ProceduralKind::CursorFetch) {
+        line(std::string(statement.kind == ProceduralKind::CursorOpen ? "OPEN " : "CLOSE ") + cursor + ";");
+        break;
+      }
+      std::string sql = "FETCH ";
+      if (use.movement) {
+        sql += pgCursorDirectionName(use.movement->direction);
+        if (use.movement->count) sql += " " + scalar(model.nodes.at(use.movement->count));
+        sql += " FROM ";
+      }
+      sql += cursor;
+      const char *separator = " INTO ";
+      for (const auto &destination : use.destinations) {
+        sql += separator + dynamicTarget(destination);
+        separator = ", ";
+      }
+      line(sql + ";");
+      break;
+    }
+    case ProceduralKind::Exit:
+      line("LEAVE" + label(" ", "") + ";");
+      break;
+    case ProceduralKind::Continue:
+      line("CONTINUE" + label(" ", "") + ";");
+      break;
+    case ProceduralKind::FirebirdExit:
+      line("EXIT;");
+      break;
+    case ProceduralKind::FirebirdSuspend:
+      line("SUSPEND;");
+      break;
+    case ProceduralKind::Sql: {
+      auto sql = generateSql(node.code, targetProfile(), names);
+      if (!sql.ok()) throw EmitFailure{sql.diagnostics.front()};
+      if (const auto &into = statement.firebirdReturningInto) {
+        if (!sql.sql.empty() && sql.sql.back() == ';') sql.sql.pop_back();
+        const char *separator = into->procedure ? " RETURNING_VALUES (" : " INTO ";
+        for (const auto &destination : into->targets) {
+          sql.sql += separator + dynamicTarget(destination);
+          separator = ", ";
+        }
+        if (into->procedure) sql.sql += ')';
+        sql.sql += ';';
+      }
+      line(sql.sql);
+      break;
+    }
+    default:
+      fail(statement.origin, "Firebird PSQL statement has no verified native emitter");
+    }
+  }
+  void firebirdRoutine() {
+    const auto &module = *ast().firebirdModule;
+    auto heading = ast().anonymousBlock ? std::string{"EXECUTE BLOCK"} : std::string{};
+    if (!ast().anonymousBlock) {
+      switch (ast().action) {
+      case RoutineDefinitionAction::Create: heading = "CREATE "; break;
+      case RoutineDefinitionAction::CreateOrAlter: heading = "CREATE OR ALTER "; break;
+      case RoutineDefinitionAction::Recreate: heading = "RECREATE "; break;
+      case RoutineDefinitionAction::Alter: heading = "ALTER "; break;
+      case RoutineDefinitionAction::CreateOrReplace:
+        fail(ast().origin, "Firebird uses CREATE OR ALTER");
+      }
+      heading += module.trigger ? "TRIGGER " : ast().function ? "FUNCTION " : "PROCEDURE ";
+      heading += qualified(ast().name);
+    }
+    if (const auto &trigger = module.trigger) {
+      if (!trigger->relation.empty()) heading += " FOR " + quote(trigger->relation);
+      if (trigger->active) heading += *trigger->active ? " ACTIVE" : " INACTIVE";
+      if (trigger->timing) {
+        heading += " ";
+        heading += triggerTimingName(*trigger->timing);
+        const char *separator = " ";
+        for (const auto event : trigger->events) {
+          heading += separator;
+          heading += triggerEventName(event);
+          separator = " OR ";
+        }
+      }
+      if (trigger->databaseEvent) heading += " ON " + std::string(firebirdDatabaseEventName(*trigger->databaseEvent));
+      if (trigger->position) heading += " POSITION " + std::to_string(*trigger->position);
+      if (trigger->dropSecurity) heading += " DROP SQL SECURITY";
+    }
+    const auto parameters = [&](const auto &ids, bool input) {
+      heading += " (";
+      for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (i) heading += ", ";
+        heading += firebirdSymbol(ast().symbols.at(ids[i]));
+        if (!input) continue;
+        if (ast().anonymousBlock) heading += " = ?";
+        else if (const auto initializer = module.inputDefaults.at(i))
+          heading += " DEFAULT " + scalar(model.nodes.at(initializer));
+      }
+      heading += ')';
+    };
+    if (!ast().parameters.empty()) parameters(ast().parameters, true);
+    if (ast().function) {
+      heading += " RETURNS " + type(ast().result);
+      if (module.resultCollation) heading += " COLLATE " + quote(*module.resultCollation);
+      if (ast().deterministic) heading += " DETERMINISTIC";
+    } else if (!module.outputs.empty()) {
+      heading += " RETURNS";
+      parameters(module.outputs, false);
+    }
+    if (module.securityDefiner)
+      heading += *module.securityDefiner ? " SQL SECURITY DEFINER" : " SQL SECURITY INVOKER";
+    if (ast().body) {
+      line(heading + " AS");
+      emit(ast().body);
+    } else line(heading);
+  }
   void emit(std::uint32_t id) {
     if (++emissionVisits > options.generation.maxVisits ||
         emissionDepth >=
@@ -911,6 +1211,10 @@ class RoutineEmitter {
     } leave{emissionDepth, emitting, id};
     const auto &node = model.nodes.at(id);
     const auto &n = node.syntax;
+    if (firebird()) {
+      firebirdNode(node);
+      return;
+    }
     switch (n.kind) {
     case ProceduralKind::Block:
       block(id);
@@ -1672,6 +1976,11 @@ public:
     GeneratedSql result;
     try {
       validateAndLower();
+      if (firebird()) {
+        firebirdRoutine();
+        result.sql = std::move(output);
+        return result;
+      }
       if (ast().mysqlEvent) {
         mysqlEvent();
         result.sql = std::move(output);
@@ -1692,6 +2001,8 @@ public:
       switch (ast().action) {
       case RoutineDefinitionAction::Create:
         break;
+      case RoutineDefinitionAction::Recreate:
+        fail(ast().origin, "RECREATE needs Firebird's native dependency policy");
       case RoutineDefinitionAction::CreateOrReplace:
         if (mssql() || mysql())
           fail(ast().origin, "target OR REPLACE routine behavior requires an explicit dependency policy");

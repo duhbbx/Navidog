@@ -7,6 +7,7 @@
 #include "mysql_file_transfer.hpp"
 #include "mysql_variables.hpp"
 #include "db2_registers.hpp"
+#include "firebird_context.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
@@ -53,6 +54,9 @@ class Printer {
   bool pg() const { return dialect == Dialect::PostgreSQL; }
   bool h2() const { return dialect == Dialect::H2; }
   bool db2() const { return dialect == Dialect::Db2; }
+  bool firebird() const { return dialect == Dialect::Firebird; }
+  bool dameng() const { return targetExtension == SqlExtension::Dameng; }
+  bool trino() const { return dialect == Dialect::Trino; }
   bool oracle() const { return dialect == Dialect::Oracle; }
   bool mssql() const { return dialect == Dialect::SQLServer; }
   bool sqlite() const { return dialect == Dialect::SQLite; }
@@ -335,7 +339,7 @@ class Printer {
     if (postgresRegexMatchOperator(op) || postgresSimilarMatchOperator(op))
       return pg() && program.sourceProfile().extension == SqlExtension::None &&
              program.sourceDialect == dialect;
-    if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql();
+    if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql() || firebird() || trino();
     return operators.count(op);
   }
   static int portableBinaryPriority(std::string_view op) {
@@ -606,6 +610,7 @@ class Printer {
           put("@");
           put(local.name);
         } else {
+          if (firebird() && q.context.firebirdPsql && e.kind == ExprKind::Parameter) put(":");
           if (!local.scope.empty()) {
             identifier(local.scope);
             put(".");
@@ -739,7 +744,7 @@ class Printer {
           put(e.value);
           break;
         }
-        if (sqlite() && program.sourceDialect == dialect && e.value.size() % 2 == 0 &&
+        if ((sqlite() || trino()) && program.sourceDialect == dialect && e.value.size() % 2 == 0 &&
             e.value.find_first_not_of("0123456789ABCDEFabcdef") == std::string::npos) {
           put("X'");
           put(e.value);
@@ -753,10 +758,14 @@ class Printer {
         put(e.value);
         break;
       case ExprKind::Interval: {
-        if(!e.interval || (!mysql() && !oracle() && !h2() && dialect!=Dialect::PostgreSQL))
+        if (!e.interval || ((program.sourceDialect == Dialect::Trino || trino()) && program.sourceDialect != dialect) ||
+            (!mysql() && !oracle() && !h2() && !trino() && dialect != Dialect::PostgreSQL))
           fail("invalid interval expression",DiagnosticCode::InvalidQueryShape);
         const auto &s=*e.interval;
         if(const auto error=validateIntervalSpec(s,dialect);!error.empty())fail(error,DiagnosticCode::InvalidQueryShape);
+        if (trino() && (s.leadingPrecision || s.fractionalPrecision) &&
+            !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoIntervalPrecision))
+          fail("Trino interval precision requires release 484 or newer", DiagnosticCode::UnsupportedVersion);
         put("INTERVAL ");
         if(mysql()) {
           if(e.operands.size()!=1 || s.mysqlUnit==IntervalUnit::None || !*intervalUnitName(s.mysqlUnit))fail("invalid MySQL interval shape");
@@ -767,13 +776,13 @@ class Printer {
           literal(e.value,false);
           if(s.leading!=IntervalField::None) {
             put(std::string(" ")+intervalFieldName(s.leading));
-            if((oracle() || h2()) && s.leadingPrecision) {
+            if((oracle() || h2() || trino()) && s.leadingPrecision) {
               put("("+std::to_string(*s.leadingPrecision));
               if(s.leading==IntervalField::Second && s.fractionalPrecision)put(","+std::to_string(*s.fractionalPrecision));
               put(")");
             }
             if(s.trailing!=IntervalField::None)put(std::string(" TO ")+intervalFieldName(s.trailing));
-            if(s.fractionalPrecision && !s.prefixPrecision && (!(oracle() || h2()) || s.leading!=IntervalField::Second))
+            if(s.fractionalPrecision && !s.prefixPrecision && (!(oracle() || h2() || trino()) || s.leading!=IntervalField::Second))
               put("("+std::to_string(*s.fractionalPrecision)+")");
           }
         }
@@ -985,6 +994,7 @@ class Printer {
             const auto portable = portableBinaryPriority(value);
             return portable >= 4 ? portable + 1 : portable;
           }
+          if (firebird() && value == "CONCAT") return 6;
           if (mysqlListBound && (value == "DIV" || value == "MOD"))
             return portableBinaryPriority("*");
           return portableBinaryPriority(value);
@@ -1391,17 +1401,41 @@ class Printer {
               "CURRENT_USER",      "SESSION_USER",   "SYSTEM_USER",
               "LOCALTIME",         "LOCALTIMESTAMP", "SYSDATE",
               "SYSTIMESTAMP",      "CURRENT_CATALOG", "CURRENT_ROLE",
-              "CURRENT_SCHEMA",    "USER",           "SESSIONTIMEZONE", "DBTIMEZONE"};
+              "CURRENT_SCHEMA",    "USER",           "SESSIONTIMEZONE", "DBTIMEZONE", "CURRENT_PATH"};
           auto keyword = e.name[0];
           for (auto &ch : keyword)
             if (ch >= 'a' && ch <= 'z')
               ch -= 32;
+          if (program.sourceDialect == Dialect::Firebird && keyword == "RDB$ERROR") {
+            if (!firebird() || !q.context.firebirdPsql || e.name.size() != 2 ||
+                !firebirdErrorField(e.name.back()) || !e.operands.empty())
+              fail("RDB$ERROR requires a valid Firebird PSQL context field");
+            put("RDB$ERROR(" + e.name.back() + ")");
+            break;
+          }
+          if (program.sourceDialect == Dialect::Firebird)
+            if (const auto *value = firebirdContextVariable(keyword)) {
+              if (e.name.size() != 1 || !e.operands.empty() || (value->psqlOnly && !q.context.firebirdPsql) ||
+                  (value->relationTriggerOnly && !q.context.firebirdDmlTrigger) ||
+                  (!firebird() && keyword != "CURRENT_DATE"))
+                fail("Firebird context variable requires its native session or procedural semantics");
+              if (firebird()) {
+                put(keyword);
+                break;
+              }
+            }
           if (e.name.size() != 1 || !e.operands.empty() ||
               !keywords.count(keyword))
             fail("invalid SQL value keyword",
                  DiagnosticCode::InvalidQueryShape);
-          if (!pg() && (keyword=="CURRENT_CATALOG" || keyword=="CURRENT_ROLE" ||
-                        keyword=="CURRENT_SCHEMA" || (keyword=="USER" && !mssql())))
+          const bool namespaceKeyword = keyword == "CURRENT_CATALOG" || keyword == "CURRENT_SCHEMA";
+          if ((program.sourceDialect == Dialect::Trino && (namespaceKeyword || keyword == "CURRENT_PATH")) ||
+              (trino() && namespaceKeyword)) {
+            if (!trino() || program.sourceDialect != Dialect::Trino)
+              fail("Trino session namespace values require their native SQL representation");
+            if (namespaceKeyword && !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoCurrentNamespace))
+              fail("current catalog and schema values require Trino 357 or newer", DiagnosticCode::UnsupportedVersion);
+          } else if (!pg() && (namespaceKeyword || keyword == "CURRENT_ROLE" || (keyword == "USER" && !mssql())))
             fail("PostgreSQL session value keyword requires an explicit target mapping");
           if ((keyword == "SESSIONTIMEZONE" || keyword == "DBTIMEZONE") && !oracle())
             fail("Oracle time-zone value keyword requires an explicit target mapping");
@@ -1740,7 +1774,7 @@ class Printer {
       }
       case ExprKind::Row:
         if (e.value=="ROW") {
-          const bool nativeRow = (dialect == Dialect::H2 || dialect == Dialect::MariaDB) &&
+          const bool nativeRow = (dialect == Dialect::H2 || dialect == Dialect::MariaDB || trino()) &&
                                  program.sourceDialect == dialect;
           if (!pg() && !nativeRow)
             fail("explicit row constructor requires compatible target row semantics");
@@ -1763,7 +1797,7 @@ class Printer {
         break;
       }
       case ExprKind::ArrayConstructor:
-        if (!pg() && (dialect != Dialect::H2 || program.sourceDialect != dialect))
+        if (!pg() && ((dialect != Dialect::H2 && !trino()) || program.sourceDialect != dialect))
           fail("array constructors require a target array-type mapping");
         if (e.query) {
           put("ARRAY(");
@@ -1776,7 +1810,10 @@ class Printer {
         }
         break;
       case ExprKind::Subscript: {
-        if (!pg() && (dialect != Dialect::H2 || program.sourceDialect != dialect))
+        const bool firebird = dialect == Dialect::Firebird;
+        if ((firebird || program.sourceDialect == Dialect::Firebird) && program.sourceDialect != dialect)
+          fail("Firebird subscripting requires the source array bounds and dimensionality");
+        if (!pg() && !firebird && ((dialect != Dialect::H2 && !trino()) || program.sourceDialect != dialect))
           fail("subscripting requires a target array or document mapping");
         if (e.operands.empty() || e.value.empty())
           fail("invalid subscript expression",DiagnosticCode::InvalidQueryShape);
@@ -1792,8 +1829,13 @@ class Printer {
             fail("missing subscript bound",DiagnosticCode::InvalidQueryShape);
           sequence.push_back({e.operands[part++],{}});
         };
+        if (firebird) sequence.push_back({0, "["});
         for (const auto syntax:e.value) {
-          sequence.push_back({0,"["});
+          if (!firebird) sequence.push_back({0, "["});
+          if (firebird && part > 1) sequence.push_back({0, ", "});
+          if (firebird && syntax != static_cast<char>(SubscriptKind::Index))
+            fail("Firebird subscripts address individual elements");
+
           switch (static_cast<SubscriptKind>(syntax)) {
           case SubscriptKind::Index: bound(); break;
           case SubscriptKind::Range: bound(); sequence.push_back({0,":"}); bound(); break;
@@ -1802,8 +1844,9 @@ class Printer {
           case SubscriptKind::Full: sequence.push_back({0,":"}); break;
           default: fail("invalid subscript dimension",DiagnosticCode::InvalidQueryShape);
           }
-          sequence.push_back({0,"]"});
+          if (!firebird) sequence.push_back({0, "]"});
         }
+        if (firebird) sequence.push_back({0, "]"});
         if (part!=e.operands.size())
           fail("extra subscript bound",DiagnosticCode::InvalidQueryShape);
         work.insert(work.end(),sequence.rbegin(),sequence.rend());
@@ -2057,7 +2100,7 @@ class Printer {
     }
   }
   void prepared(const ModelStatement &q) {
-    if (!q.prepared || (!mysql() && !pg()) || program.sourceDialect != dialect)
+    if (!q.prepared || (!mysql() && !pg() && !trino()) || program.sourceDialect != dialect)
       fail("prepared statement controls require the original dialect");
     const auto &command = *q.prepared;
     switch (command.action) {
@@ -2076,7 +2119,13 @@ class Printer {
         statement(q.source);
       } else {
         put(" FROM ");
-        expr(q, command.source);
+        if (trino()) {
+          if (!q.source || command.source || command.all || !command.parameterTypes.empty())
+            fail("Trino PREPARE requires an inline statement body");
+          statement(q.source);
+        } else {
+          expr(q, command.source);
+        }
       }
       break;
     case PreparedAction::Execute:
@@ -2088,10 +2137,27 @@ class Printer {
         if (pg()) put(")");
       }
       break;
+    case PreparedAction::ExecuteImmediate:
+      if (!trino() || !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoExecuteImmediate) ||
+          !command.source || expression(q, command.source).kind != ExprKind::String)
+        fail("EXECUTE IMMEDIATE requires a Trino SQL string literal");
+      put("EXECUTE IMMEDIATE ");
+      expr(q, command.source);
+      if (!command.arguments.empty()) {
+        put(" USING ");
+        separated(command.arguments, [&](auto argument) { expr(q, argument); });
+      }
+      break;
     case PreparedAction::Deallocate:
       put("DEALLOCATE PREPARE ");
       if (pg() && command.all) put("ALL");
       else identifier(command.name);
+      break;
+    case PreparedAction::DescribeInput:
+    case PreparedAction::DescribeOutput:
+      if (!trino() || command.all) fail("prepared input and output inspection requires Trino");
+      put(command.action == PreparedAction::DescribeInput ? "DESCRIBE INPUT " : "DESCRIBE OUTPUT ");
+      identifier(command.name);
       break;
     }
   }
@@ -2564,6 +2630,42 @@ class Printer {
       postgresUnpivot(q,t);
       return;
     }
+    if (t.firebirdProcedure) {
+      if (!firebird() || program.sourceDialect != Dialect::Firebird)
+        fail("Firebird selectable procedures require native row-source semantics");
+      name(t.name);
+      if (!t.firebirdProcedure->arguments.empty()) {
+        put("(");
+        separated(t.firebirdProcedure->arguments, [&](auto id) { expr(q, id, ExpressionRoot::Delimited); });
+        put(")");
+      }
+      if (!t.alias.empty()) {
+        put(" AS ");
+        identifier(t.alias);
+      }
+      return;
+    }
+    if (t.trinoUnnest) {
+      const auto &unnest = t.trinoUnnest->syntax;
+      if (!trino() || program.sourceDialect != Dialect::Trino)
+        fail("Trino UNNEST requires native row-source semantics");
+      if (unnest.arguments.empty() || (t.alias.empty() && !t.columnAliases.empty()))
+        fail("invalid Trino UNNEST row source", DiagnosticCode::InvalidQueryShape);
+      put("UNNEST(");
+      separated(unnest.arguments, [&](auto argument) { expr(q, argument, ExpressionRoot::Delimited); });
+      put(")");
+      if (unnest.withOrdinality) put(" WITH ORDINALITY");
+      if (!t.alias.empty()) {
+        put(" AS ");
+        identifier(t.alias);
+        if (!t.columnAliases.empty()) {
+          put("(");
+          separated(t.columnAliases, [&](const auto &column) { identifier(column); });
+          put(")");
+        }
+      }
+      return;
+    }
     if (t.h2RowFunction) {
       if (dialect != Dialect::H2 || program.sourceDialect != dialect)
         fail("H2 row functions require native row-source semantics");
@@ -2839,7 +2941,7 @@ class Printer {
     std::string inputAlias=t.alias;
     if (t.pivot) inputAlias=t.pivot->inputAlias.value_or(std::string{});
     if (t.unpivot) inputAlias=t.unpivot->inputAlias.value_or(std::string{});
-    if (t.name.empty() && t.query && inputAlias.empty() && !sqlite() && !oracle() && !pg())
+    if (t.name.empty() && t.query && inputAlias.empty() && !sqlite() && !oracle() && !pg() && !trino())
       fail("target requires an explicit derived table alias");
     if (!inputAlias.empty()) {
       put(oracle() ? " " : " AS ");
@@ -3255,7 +3357,8 @@ class Printer {
       }
       if (!r.right)
         fail("join missing right operand", DiagnosticCode::InvalidQueryShape);
-      const bool nativeComma=pg() && program.sourceDialect==Dialect::PostgreSQL && r.comma;
+      const bool nativeTrino = trino() && program.sourceDialect == Dialect::Trino;
+      const bool nativeComma = r.comma && (nativeTrino || (pg() && program.sourceDialect == Dialect::PostgreSQL));
       const bool sqliteSource = program.sourceDialect == Dialect::SQLite;
       const bool sqliteComma = sqlite() && sqliteSource && r.comma;
       if (sqliteSource && !sqlite() && ((r.comma && (r.condition || !r.usingColumns.empty())) ||
@@ -3277,7 +3380,7 @@ class Printer {
         if (!mysql() || (r.lateral && !r.implicitLateral) || r.join != JoinKind::Inner || r.natural)
           fail("fixed join order requires a native STRAIGHT_JOIN");
         join = "STRAIGHT_JOIN";
-      } else if (r.lateral && !r.implicitLateral) {
+      } else if (r.lateral && !r.implicitLateral && !nativeTrino) {
         const bool postgresPredicate = pg() && program.sourceDialect == Dialect::PostgreSQL;
         if ((!mssql() && !oracle() && !pg()) ||
             (r.join != JoinKind::Cross && r.join != JoinKind::Left &&
@@ -3420,7 +3523,7 @@ class Printer {
   void where(const ModelStatement &q) {
     if (q.currentOf) {
       const auto &cursor = *q.currentOf;
-      if (q.where || program.sourceDialect != dialect || (!pg() && !oracle() && !mssql()) ||
+      if (q.where || program.sourceDialect != dialect || (!pg() && !oracle() && !mssql() && !firebird()) ||
           (cursor.kind != CursorReferenceKind::Named && !mssql()))
         fail("positioned writes require the source cursor semantics");
       put(" WHERE CURRENT OF ");
@@ -3573,6 +3676,8 @@ class Printer {
       fail("MariaDB RETURNING requires the original write and result-set semantics");
     if (q.postgresReturning && (!pg() || dialect != program.sourceDialect))
       fail("PostgreSQL RETURNING requires the source row-version output semantics");
+    if (q.firebirdReturning && (!firebird() || program.sourceDialect != dialect))
+      fail("Firebird RETURNING requires native row-version output semantics");
     put(mssql() ? " OUTPUT " : " RETURNING ");
     if (q.postgresReturning && !q.postgresReturning->aliases.empty()) {
       const auto &aliases = q.postgresReturning->aliases;
@@ -3676,7 +3781,14 @@ class Printer {
     }
   }
   void top(const ModelStatement &q) {
-    if (mssql() && q.limit && !q.offset) {
+    if (dameng() && q.kind == StatementKind::Select && q.limitSyntax == LimitSyntax::Top) {
+      put("TOP (");
+      expr(q, q.limit, ExpressionRoot::Delimited);
+      put(")");
+      if (q.limitUnit == RowLimitUnit::Percent) put(" PERCENT");
+      if (q.limitWithTies) put(" WITH TIES");
+      put(" ");
+    } else if (mssql() && q.limit && !q.offset) {
       put("TOP (");
       expr(q, q.limit);
       put(q.limitWithTies ? ") WITH TIES " : ") ");
@@ -3690,14 +3802,15 @@ class Printer {
     if (set.recursive && (q.limit || q.offset) && dialect != program.sourceDialect &&
         hasFeatureGrammar(program.sourceProfile(), SqlFeature::BoundedRecursiveUnion))
       fail("recursive CTE LIMIT needs the source engine's bounded recursion semantics");
-    const DialectProfile target{dialect, program.sourceDialect == dialect ? program.sourceExtension : SqlExtension::None};
+    const DialectProfile target{dialect, targetExtension};
     if (set.all && !supportsSetAll(target, set.kind))
       fail("target does not support ALL for this set operator");
     auto operand = [&](QueryId id, bool right) {
       const auto &child = query(id);
+      const bool prefixLimit = firebird() && child.limitSyntax == LimitSyntax::FirebirdFirstSkip;
       bool grouped = !child.ctes.empty() || !child.orderBy.empty() ||
-                     child.offset || (child.limit && !mssql()) || !child.rowLocks.empty() ||
-                     child.sqlServerOutput.has_value();
+                     child.rowNumberRange || (!prefixLimit && (child.offset || (child.limit && !mssql()))) ||
+                     !child.rowLocks.empty() || child.damengReadOnly || child.sqlServerOutput.has_value();
       if (child.setOperation) {
         const auto priority = setPriority(child.setOperation->kind),
                    parent = setPriority(set.kind);
@@ -3715,7 +3828,7 @@ class Printer {
     operand(set.left, false);
     put(set.kind == SetKind::Union       ? " UNION "
         : set.kind == SetKind::Intersect ? " INTERSECT "
-        : (oracle() || dialect == Dialect::OceanBase) ? " MINUS "
+        : ((oracle() && !dameng()) || dialect == Dialect::OceanBase) ? " MINUS "
                                          : " EXCEPT ");
     if (set.all)
       put("ALL ");
@@ -3803,6 +3916,33 @@ class Printer {
     orderBy([&](std::size_t index) { qualifiedColumn(orderName(index)); });
     pagination(q);
   }
+  void selectAssignment(const ModelStatement &q) {
+    if (!q.selectInto) return;
+    const auto &assignment = *q.selectInto;
+    put(pg() && assignment.mode == SelectIntoMode::ExactlyOne ? " INTO STRICT " : " INTO ");
+    auto field = assignment.fields.begin();
+    std::size_t index = 0;
+    separated(assignment.targets, [&](auto id) {
+      if (!id || id >= options.localNames.size() || options.localNames[id].name.empty())
+        fail("unbound SELECT INTO target in routine generation", DiagnosticCode::InvalidQueryShape);
+      identifier(options.localNames[id].name);
+      if (field != assignment.fields.end() && field->target == index) {
+        const bool mariaDbField = dialect == Dialect::MariaDB && program.sourceDialect == dialect &&
+                                  field->path.size() == 1;
+        const bool firebirdField = firebird() && q.context.firebirdDmlTrigger && field->path.size() == 1;
+        if ((!oracle() && !pg() && !mariaDbField && !firebirdField) || field->path.empty())
+          fail("invalid SELECT INTO record field for target", DiagnosticCode::InvalidQueryShape);
+        for (const auto &member : field->path) {
+          put(".");
+          identifier(member);
+        }
+        ++field;
+      }
+      ++index;
+    });
+    if (field != assignment.fields.end())
+      fail("invalid SELECT INTO field target position", DiagnosticCode::InvalidQueryShape);
+  }
   void select(const ModelStatement &q) {
     if (q.distinctSelection) {
       rankedDistinctSelection(q);
@@ -3822,7 +3962,7 @@ class Printer {
     }
     if (q.valuesQuery) {
       if (q.rows.empty() || (q.sqlServerValueConstructor && (!mssql() || q.limit || q.offset || !q.orderBy.empty())) ||
-          (!q.sqlServerValueConstructor && dialect != Dialect::MySQL && !pg() && !sqlite() && !h2() && !db2()))
+          (!q.sqlServerValueConstructor && dialect != Dialect::MySQL && !pg() && !sqlite() && !h2() && !db2() && !trino()))
         fail("invalid VALUES query or dialect");
       put("VALUES ");
       separated(q.rows, [&](const auto &row) {
@@ -3839,7 +3979,7 @@ class Printer {
     }
     if (q.tableQuery != TableQuerySyntax::None) {
       if (q.tables.size() != 1 || q.tables.front().name.empty() ||
-          (dialect != Dialect::MySQL && !pg() && !h2()) ||
+          (dialect != Dialect::MySQL && !pg() && !h2() && !trino()) ||
           (!pg() && q.tableQuery != TableQuerySyntax::Table))
         fail("invalid TABLE-query relation or dialect");
       put(q.tableQuery == TableQuerySyntax::Only ? "TABLE ONLY " : "TABLE ");
@@ -3853,6 +3993,7 @@ class Printer {
       return;
     }
     put("SELECT ");
+    firebirdSelectPrefix(q);
     if (q.distinct) {
       put("DISTINCT ");
       if (!q.distinctOn.empty()) {
@@ -3871,31 +4012,7 @@ class Printer {
     if (!q.projections.empty() || !pg() || q.distinct)
       projections(q, q.projections);
     mySqlFileOutput(q, MySqlFileOutputPlacement::Projection);
-    if (q.selectInto) {
-      const auto &assignment = *q.selectInto;
-      put(pg() && assignment.mode == SelectIntoMode::ExactlyOne ? " INTO STRICT " : " INTO ");
-      auto field = assignment.fields.begin();
-      std::size_t index = 0;
-      separated(assignment.targets, [&](auto id) {
-        if (!id || id >= options.localNames.size() || options.localNames[id].name.empty())
-          fail("unbound SELECT INTO target in routine generation", DiagnosticCode::InvalidQueryShape);
-        identifier(options.localNames[id].name);
-        if (field != assignment.fields.end() && field->target == index) {
-          const bool mariaDbField = dialect == Dialect::MariaDB && program.sourceDialect == dialect &&
-                                    field->path.size() == 1;
-          if ((!oracle() && !pg() && !mariaDbField) || field->path.empty())
-            fail("invalid SELECT INTO record field for target", DiagnosticCode::InvalidQueryShape);
-          for (const auto &member : field->path) {
-            put(".");
-            identifier(member);
-          }
-          ++field;
-        }
-        ++index;
-      });
-      if (field != assignment.fields.end())
-        fail("invalid SELECT INTO field target position", DiagnosticCode::InvalidQueryShape);
-    }
+    if (!firebird()) selectAssignment(q);
     if (q.from) {
       put(" FROM ");
       relation(q, q.from);
@@ -3963,6 +4080,7 @@ class Printer {
     mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
     sqlServerOutput(q);
     db2ReadOptions(q);
+    if (firebird()) selectAssignment(q);
   }
   void db2ReadOptions(const ModelStatement &q) {
     if (!q.db2Read) return;
@@ -4027,6 +4145,12 @@ class Printer {
     }
   }
   void lockingRead(const ModelStatement &q) {
+    if (q.damengReadOnly) {
+      if (targetExtension != SqlExtension::Dameng || program.sourceExtension != targetExtension ||
+          q.kind != StatementKind::Select || !q.rowLocks.empty())
+        fail("FOR READ ONLY requires Dameng cursor semantics");
+      put(" FOR READ ONLY");
+    }
     for (const auto &lock : q.rowLocks) {
       tick();
       const bool extended = lock.wait == RowLockWait::Forever || lock.explicitWait;
@@ -4066,7 +4190,70 @@ class Printer {
       }
     }
   }
+  void firebirdSelectPrefix(const ModelStatement &q) {
+    if (!firebird() || q.limitSyntax != LimitSyntax::FirebirdFirstSkip) return;
+    const auto bound = [&](std::string_view keyword, ExprId id) {
+      if (!id) return;
+      const auto &value = q.expressions.at(id);
+      const bool parenthesize = value.kind != ExprKind::Parameter &&
+          (value.kind != ExprKind::Number || value.value.find_first_not_of("0123456789") != std::string::npos);
+      put(keyword);
+      if (parenthesize) put("(");
+      expr(q, id, ExpressionRoot::Delimited);
+      if (parenthesize) put(")");
+      put(" ");
+    };
+    bound("FIRST ", q.limit);
+    bound("SKIP ", q.offset);
+  }
   void pagination(const ModelStatement &q) {
+    if (q.rowNumberRange) {
+      if (!firebird()) fail("inclusive ROWS TO bounds require Firebird row-number semantics");
+      put(" ROWS ");
+      expr(q, q.rowNumberRange->first, ExpressionRoot::Delimited);
+      put(" TO ");
+      expr(q, q.rowNumberRange->last, ExpressionRoot::Delimited);
+      return;
+    }
+    if (dameng() && q.limitSyntax == LimitSyntax::Top) return;
+    if (dameng() && (q.limitSyntax == LimitSyntax::LimitOffset || q.limitSyntax == LimitSyntax::CommaLimit)) {
+      const auto bound = [&](ExprId id) {
+        const auto kind = q.expressions.at(id).kind;
+        const bool enclosed = kind != ExprKind::Number && kind != ExprKind::Parameter;
+        if (enclosed) put("(");
+        expr(q, id, ExpressionRoot::Delimited);
+        if (enclosed) put(")");
+      };
+      put(" LIMIT ");
+      bound(q.limit);
+      if (q.offset) {
+        put(" OFFSET ");
+        bound(q.offset);
+      }
+      return;
+    }
+    if (firebird() && q.limitSyntax == LimitSyntax::FirebirdFirstSkip) return;
+    if (firebird() && q.limitSyntax == LimitSyntax::FirebirdRows) {
+      if (!q.limit || q.offset) fail("invalid Firebird ROWS count", DiagnosticCode::InvalidQueryShape);
+      put(" ROWS ");
+      expr(q, q.limit, ExpressionRoot::Delimited);
+      return;
+    }
+    if (trino()) {
+      if (q.offset) {
+        put(" OFFSET ");
+        expr(q, q.offset);
+      }
+      if (q.limitWithTies) {
+        put(" FETCH FIRST ");
+        expr(q, q.limit);
+        put(" ROWS WITH TIES");
+      } else if (q.limit) {
+        put(" LIMIT ");
+        expr(q, q.limit);
+      }
+      return;
+    }
     if (q.limitWithTies && (pg() || oracle() || h2())) {
       if (q.offset) {
         put(" OFFSET ");
@@ -4088,27 +4275,32 @@ class Printer {
         put(" OFFSET ");
         expr(q, q.offset);
       }
-    } else if (oracle() || mssql() || db2()) {
+    } else if (oracle() || mssql() || db2() || firebird()) {
       if (q.offset) {
         put(" OFFSET ");
         expr(q, q.offset);
         put(" ROWS");
       }
-      if (q.limit && (oracle() || db2() || q.offset)) {
-        put(db2() && !q.offset ? " FETCH FIRST " : " FETCH NEXT ");
+      if (q.limit && (oracle() || db2() || firebird() || q.offset)) {
+        put((db2() || firebird()) && !q.offset ? " FETCH FIRST " : " FETCH NEXT ");
         expr(q, q.limit);
         put(q.limitUnit == RowLimitUnit::Percent ? " PERCENT ROWS ONLY" : " ROWS ONLY");
       }
     }
   }
   void insert(const ModelStatement &q) {
+    if (q.firebirdUpsert && (!firebird() || program.sourceDialect != dialect ||
+        q.insertSource != InsertSource::Values || q.rows.size() != 1 || !q.conflicts.empty() ||
+        q.replaceExisting || q.cockroachUpsert))
+      fail("UPDATE OR INSERT requires Firebird matching and write semantics");
     if (q.replaceExisting && (!mysql() || !q.conflicts.empty()))
       fail("REPLACE requires native delete/insert and unique-key semantics");
     if (q.cockroachUpsert && (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachUpsert) ||
         program.sourceExtension != targetExtension || q.replaceExisting || !q.conflicts.empty() ||
         q.identityOverride != IdentityOverride::None))
       fail("UPSERT requires native CockroachDB primary-key conflict semantics");
-    put(q.cockroachUpsert ? "UPSERT " : q.replaceExisting ? "REPLACE " : "INSERT ");
+    put(q.firebirdUpsert ? "UPDATE OR INSERT " :
+        q.cockroachUpsert ? "UPSERT " : q.replaceExisting ? "REPLACE " : "INSERT ");
     if (q.mySqlDelayed) {
       if (dialect != Dialect::MySQL || program.sourceDialect != dialect)
         fail("DELAYED requires its original MySQL insert semantics");
@@ -4151,6 +4343,15 @@ class Printer {
       break;
     default:
       fail("INSERT source missing", DiagnosticCode::InvalidQueryShape);
+    }
+    if (q.firebirdUpsert) {
+      if (!q.firebirdUpsert->matching.empty()) {
+        put(" MATCHING (");
+        separated(q.firebirdUpsert->matching, [&](const auto &column) { identifier(column); });
+        put(")");
+      }
+      order(q);
+      pagination(q);
     }
     if ((!sqlite() && q.conflicts.size() > 1) || (sqlite() && !q.conflicts.empty() &&
         (program.sourceDialect != Dialect::SQLite || q.insertSource == InsertSource::DefaultValues)))
@@ -4253,8 +4454,8 @@ class Printer {
   }
   void identityOverride(IdentityOverride mode, bool defaults) {
     if (mode == IdentityOverride::None) return;
-    if (!pg() || program.sourceDialect != dialect || defaults)
-      fail("OVERRIDING requires native PostgreSQL VALUES or a source query");
+    if ((!pg() && !firebird()) || program.sourceDialect != dialect || defaults)
+      fail("OVERRIDING requires native PostgreSQL or Firebird VALUES or a source query");
     if (mode == IdentityOverride::System) put(" OVERRIDING SYSTEM VALUE");
     else if (mode == IdentityOverride::User) put(" OVERRIDING USER VALUE");
     else fail("unknown identity override mode", DiagnosticCode::InvalidQueryShape);
@@ -4282,7 +4483,10 @@ class Printer {
       relation(q, q.sourceFrom);
     }
     where(q);
-    if (mysql()) {
+    if (firebird()) {
+      order(q);
+      pagination(q);
+    } else if (mysql()) {
       order(q);
       if (q.limit) {
         put(" LIMIT ");
@@ -4333,7 +4537,10 @@ class Printer {
       }
     }
     where(q);
-    if (mysql()) {
+    if (firebird()) {
+      order(q);
+      pagination(q);
+    } else if (mysql()) {
       order(q);
       if (q.limit) {
         put(" LIMIT ");
@@ -4540,6 +4747,9 @@ public:
     const auto &q = query(id);
     const auto oldOrigin = origin;
     origin = q.origin;
+    if (targetExtension == SqlExtension::PrestoSql && (q.kind == StatementKind::Update ||
+        q.kind == StatementKind::Merge || q.kind == StatementKind::Truncate))
+      fail("this statement is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
     if (active.empty() && targetExtension != SqlExtension::None) {
       const DialectProfile target{dialect, targetExtension};
       const bool tableGroup = q.ddl && q.ddl->object == ObjectKind::TableGroup &&
@@ -4564,9 +4774,21 @@ public:
       const bool yugabyteStatement = targetExtension == SqlExtension::YugabyteDb &&
           (q.postgresExplain || q.kind == StatementKind::Select || q.kind == StatementKind::Transaction ||
            (q.ddl && q.ddl->object == ObjectKind::Type));
-      if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
-           !cockroachStatement && !yugabyteStatement))
+      const bool damengStatement = dameng() &&
+          (q.kind == StatementKind::Select || q.kind == StatementKind::Insert ||
+           q.kind == StatementKind::Update || q.kind == StatementKind::Delete ||
+           q.kind == StatementKind::Transaction || q.kind == StatementKind::Call || q.damengIdentityInsert ||
+           (q.ddl && (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
+                      q.ddl->object == ObjectKind::Index || q.ddl->object == ObjectKind::Sequence)));
+      const bool prestoStatement = targetExtension == SqlExtension::PrestoSql && program.sourceDialect == Dialect::Trino &&
+          (q.kind == StatementKind::Select || q.kind == StatementKind::Insert || q.kind == StatementKind::Delete ||
+           q.kind == StatementKind::Call || q.kind == StatementKind::Transaction || q.trinoSession ||
+           q.inspection || q.trinoExplain || q.prepared || (q.ddl &&
+               (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
+                q.ddl->object == ObjectKind::Schema || q.ddl->object == ObjectKind::MaterializedView)));
+      if (!prestoStatement && (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
+          (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
+           !cockroachStatement && !yugabyteStatement)))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
     if (q.prewhere || (q.qualify && (!h2() || program.sourceDialect != dialect)) ||
@@ -4622,15 +4844,17 @@ public:
                                                                : q.selectInto->targets.size() != q.projections.size()) ||
         (pg() && q.selectInto->mode == SelectIntoMode::SingleRowOrUnchanged) ||
         (oracle() && q.selectInto->mode != SelectIntoMode::ExactlyOne) ||
-        (mysql() && q.selectInto->mode != SelectIntoMode::SingleRowOrUnchanged) ||
-        (!pg() && !oracle() && !mysql())))
+        ((mysql() || firebird()) && q.selectInto->mode != SelectIntoMode::SingleRowOrUnchanged) ||
+        (firebird() && !q.context.firebirdPsql) ||
+        (!pg() && !oracle() && !mysql() && !firebird())))
       fail("invalid SELECT INTO assignment for target dialect", DiagnosticCode::InvalidQueryShape);
     if (q.limitUnit == RowLimitUnit::Percent &&
         (!oracle() || program.sourceDialect != Dialect::Oracle || q.kind != StatementKind::Select ||
-         !q.limit || q.limitSyntax != LimitSyntax::Fetch))
-      fail("percentage pagination requires native Oracle FETCH semantics");
+         !q.limit || (q.limitSyntax != LimitSyntax::Fetch &&
+          !(dameng() && q.limitSyntax == LimitSyntax::Top))))
+      fail("percentage pagination requires native row-limit semantics");
     if (q.limitWithTies && (q.kind != StatementKind::Select || !q.limit ||
-        (q.orderBy.empty() && !oracle()) || (!pg() && !oracle() && !h2() &&
+        (q.orderBy.empty() && !oracle()) || (!pg() && !oracle() && !h2() && !trino() &&
          (!mssql() || q.offset || q.setOperation))))
       fail("target cannot express this WITH TIES row limit");
     if (!q.ctes.empty()) {
@@ -4748,6 +4972,67 @@ public:
       break;
     }
     case StatementKind::Explain: {
+      if (q.trinoExplain) {
+        if (!trino() || program.sourceDialect != Dialect::Trino || !q.source)
+          fail("Trino EXPLAIN requires the native planner and a source statement");
+        const auto &explain = *q.trinoExplain;
+        if (const auto error = trinoExplainError(explain, targetExtension); !error.empty())
+          fail(std::string(error), DiagnosticCode::InvalidQueryShape);
+        put(explain.analyze ? "EXPLAIN ANALYZE " : "EXPLAIN ");
+        if (explain.verbose) put("VERBOSE ");
+        if (!explain.options.empty()) {
+          put("(");
+          separated(explain.options, [&](const TrinoExplainOption &option) {
+            const auto name = trinoExplainOptionName(option.value);
+            if (name.empty()) fail("invalid Trino EXPLAIN option", DiagnosticCode::InvalidQueryShape);
+            put(std::holds_alternative<TrinoExplainType>(option.value) ? "TYPE " : "FORMAT ");
+            put(name);
+          });
+          put(") ");
+        }
+        statement(q.source);
+        break;
+      }
+      if (q.damengExplain) {
+        const auto &command = *q.damengExplain;
+        if (targetExtension != SqlExtension::Dameng || program.sourceExtension != targetExtension || !q.source ||
+            (command.planName && !command.structured) ||
+            (command.structured && query(q.source).kind == StatementKind::Merge))
+          fail("Dameng EXPLAIN requires its native execution-plan form");
+        put("EXPLAIN ");
+        if (command.planName) {
+          put("AS ");
+          identifier(*command.planName);
+          put(" ");
+        }
+        if (command.structured) put("FOR ");
+        statement(q.source);
+        break;
+      }
+      if (q.oceanBaseExplain) {
+        if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
+            !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OceanBaseExplainNative) || !q.source)
+          fail("OceanBase EXPLAIN requires the source tenant mode");
+        const auto &command = *q.oceanBaseExplain;
+        put("EXPLAIN ");
+        if (!command.into.empty()) {
+          if (command.into.size() > 2) fail("invalid OceanBase EXPLAIN destination");
+          put("INTO ");
+          name(command.into);
+          put(" ");
+        }
+        if (command.statementId) {
+          put("SET STATEMENT_ID = ");
+          literal(*command.statementId);
+          put(" ");
+        }
+        const auto mode = oceanBaseExplainModeName(command.mode);
+        if (!mode.empty()) { put(mode); put(" "); }
+        const auto pretty = oceanBaseExplainPrettyName(command.pretty);
+        if (!pretty.empty()) { put(pretty); put(" "); }
+        statement(q.source);
+        break;
+      }
       if (q.cockroachExplain) {
         if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachExplain) ||
             program.sourceExtension != targetExtension || !q.source)
@@ -5242,6 +5527,57 @@ public:
       case Db2SchemaValueKind::Authorization:
         if (!db2SchemaAuthorization(setting.value)) fail("invalid Db2 schema authorization register");
         put(setting.value);
+        break;
+      }
+      break;
+    }
+    case StatementKind::DamengIdentityInsert: {
+      if (!dameng() || program.sourceExtension != SqlExtension::Dameng || !q.damengIdentityInsert)
+        fail("SET IDENTITY_INSERT requires Dameng session semantics");
+      const auto &command = *q.damengIdentityInsert;
+      put("SET IDENTITY_INSERT ");
+      name(command.table);
+      put(command.enabled ? " ON" : " OFF");
+      if (command.replaceNull) put(" WITH REPLACE NULL");
+      break;
+    }
+    case StatementKind::TrinoSession: {
+      if (!trino() || program.sourceDialect != dialect || !q.trinoSession)
+        fail("Trino session statements require the native catalog and session semantics");
+      const auto &command = *q.trinoSession;
+      using Action = TrinoSessionAction;
+      put(trinoSessionActionName(command.action));
+      put(" ");
+      switch (command.action) {
+      case Action::Use:
+      case Action::ResetProperty:
+        name(command.name);
+        break;
+      case Action::SetProperty:
+        name(command.name);
+        put(" = ");
+        expr(q, command.value);
+        break;
+      case Action::SetPath:
+        if (command.path.empty()) fail("SET PATH requires at least one entry", DiagnosticCode::InvalidQueryShape);
+        separated(command.path, [&](const auto &entry) { name(entry); });
+        break;
+      case Action::SetRole:
+        if (program.sourceExtension != targetExtension)
+          fail("Trino and legacy PrestoSQL use different implicit role scopes");
+        if (command.role == TrinoRoleSelection::All) put("ALL");
+        else if (command.role == TrinoRoleSelection::None) put("NONE");
+        else name(command.name);
+        if (!command.roleCatalog.empty()) {
+          put(" IN ");
+          name(command.roleCatalog);
+        }
+        break;
+      case Action::SetTimeZone:
+        if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoSetTimeZone))
+          fail("SET TIME ZONE requires Trino 359 or newer", DiagnosticCode::UnsupportedVersion);
+        if (command.value) expr(q, command.value);
+        else put("LOCAL");
         break;
       }
       break;
@@ -5967,9 +6303,38 @@ public:
       break;
     }
     case StatementKind::Inspect: {
-      if (!mysql() || program.sourceDialect != dialect || !q.inspection)
-        fail("inspection statements require the original MySQL-family dialect");
+      if ((!mysql() && !trino()) || program.sourceDialect != dialect || !q.inspection)
+        fail("inspection statements require the source database's metadata semantics");
       const auto &inspection = *q.inspection;
+      if (trino()) {
+        if (targetExtension == SqlExtension::PrestoSql &&
+            ((inspection.kind == InspectionKind::Functions && !inspection.target.empty()) ||
+             (inspection.kind == InspectionKind::CreateDefinition && inspection.object == InspectionObject::Function) ||
+             (inspection.kind == InspectionKind::Grants && inspection.object == InspectionObject::Schema)))
+          fail("PrestoSQL 350 lacks this form of metadata inspection", DiagnosticCode::UnsupportedVersion);
+        if (inspection.kind == InspectionKind::Describe) {
+          put("DESCRIBE "); name(inspection.target);
+          break;
+        }
+        put("SHOW ");
+        put(inspectionKindName(inspection.kind));
+        if (inspection.kind == InspectionKind::CreateDefinition) {
+          put(" "); put(inspectionObjectName(inspection.object));
+          put(" "); name(inspection.target);
+        } else if (inspection.kind == InspectionKind::TableStatistics) {
+          put(" FOR ");
+          if (q.source) { put("("); statement(q.source); put(")"); }
+          else name(inspection.target);
+        } else if (inspection.kind == InspectionKind::Grants && !inspection.target.empty()) {
+          put(" ON "); put(inspectionObjectName(inspection.object));
+          put(" "); name(inspection.target);
+        } else if (!inspection.target.empty()) {
+          put(" FROM "); name(inspection.target);
+        }
+        if (inspection.pattern) { put(" LIKE "); expr(q, inspection.pattern); }
+        if (inspection.escape) { put(" ESCAPE "); expr(q, inspection.escape); }
+        break;
+      }
       if (inspection.kind == InspectionKind::DdlStatus ||
           inspection.kind == InspectionKind::DdlJobs) {
         if (dialect != Dialect::TiDB) fail("ADMIN SHOW DDL requires TiDB");
@@ -6035,7 +6400,19 @@ public:
       merge(q);
       break;
     case StatementKind::Call:
-      if (q.sqlServerExecute) {
+      if (program.sourceDialect == Dialect::Firebird || firebird()) {
+        if (!firebird() || program.sourceDialect != Dialect::Firebird)
+          fail("Firebird EXECUTE PROCEDURE requires a matching output parameter policy");
+        if (q.routine.empty() || q.routine.size() > 2)
+          fail("invalid Firebird procedure name", DiagnosticCode::InvalidQueryShape);
+        put("EXECUTE PROCEDURE ");
+        name(q.routine);
+        if (!q.arguments.empty()) {
+          put("(");
+          separated(q.arguments, [&](auto id) { expr(q, id); });
+          put(")");
+        }
+      } else if (q.sqlServerExecute) {
         if (!mssql() || program.sourceDialect != dialect)
           fail("EXECUTE requires SQL Server module and return-value semantics");
         const auto &execute = *q.sqlServerExecute;
@@ -6107,6 +6484,12 @@ public:
       writeIsolation(q);
       break;
     case StatementKind::RefreshMaterializedView: {
+      if (trino() && program.sourceDialect == Dialect::Trino && q.ddl && !q.ddl->postgresRefresh &&
+          q.ddl->object == ObjectKind::MaterializedView) {
+        put("REFRESH MATERIALIZED VIEW ");
+        name(q.ddl->name);
+        break;
+      }
       if (!pg() || program.sourceDialect != Dialect::PostgreSQL || program.sourceExtension != SqlExtension::None ||
           !q.ddl || !q.ddl->postgresRefresh || q.ddl->object != ObjectKind::MaterializedView)
         fail("REFRESH MATERIALIZED VIEW requires native PostgreSQL materialization semantics");
@@ -6175,7 +6558,9 @@ public:
     try {
       poll();
       origin = query(queryId).origin;
-      expr(query(queryId), value);
+      const auto &statement = query(queryId);
+      expr(statement, value, firebird() && statement.context.firebirdPsql
+          ? ExpressionRoot::Delimited : ExpressionRoot::Default);
       result.sql = std::move(sql);
     } catch (const PrintFailure &e) {
       result.diagnostics.push_back({e.code, origin, e.message});
@@ -6227,7 +6612,7 @@ public:
     return result;
   }
   void postgresIndexOptions(const std::vector<ConflictTarget<std::vector<std::string>>::Option> &, bool storage);
-  void type(const BasicTypeSpec<std::vector<std::string>> &);
+  void type(const BasicTypeSpec<std::vector<std::string>> &, std::size_t depth = 0);
   void duckDbMacro(const ModelStatement &, const ModelDdl &);
   void column(const ModelStatement &,
               const BasicColumnSpec<std::string, std::vector<std::string>> &,
@@ -6242,6 +6627,7 @@ public:
   void partitionDefinitions(const ModelStatement &, const std::vector<PartitionDefinition<std::string>> &,
                             PartitionMethod, std::size_t width, bool allowSubpartitions);
   void tableOptions(const ModelStatement &, const ModelDdl &);
+  void trinoDdl(const ModelStatement &, const ModelDdl &);
   void tiDbTtlOptions(const ModelStatement &, const BasicTiDbTtl<std::string> &);
 };
 void Printer::postgresIndexOptions(
@@ -6268,11 +6654,42 @@ void Printer::postgresIndexOptions(
   });
   put(")");
 }
-void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t) {
+void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t depth) {
+  if (t.arrayDimensions < 0 || t.arrayDimensions > 128)
+    fail("invalid array dimensions", DiagnosticCode::ResourceLimit);
+  if ((!t.firebirdArrayBounds.empty() && dialect != Dialect::Firebird) ||
+      (t.arrayDimensions && dialect == Dialect::Firebird && t.firebirdArrayBounds.empty()))
+    fail("Firebird array declarations require native lower and upper bounds");
+  if (trino())
+    for (int i = 0; i < t.arrayDimensions; ++i) put("ARRAY(");
   if (t.name.empty()) {
     if (sqlite())
       return;
     fail("column type is missing", DiagnosticCode::InvalidQueryShape);
+  }
+  if (t.structured) {
+    if (!trino() || program.sourceDialect != Dialect::Trino)
+      fail("structured MAP and ROW types require Trino emission");
+    if (depth >= std::min<std::size_t>(32, options.maxNesting))
+      fail("structured type generation nesting limit exceeded", DiagnosticCode::ResourceLimit);
+    const auto &shape = *t.structured;
+    const bool map = shape.kind == StructuredTypeKind::Map;
+    if ((map && (shape.fields.size() != 2 || !shape.names.empty())) ||
+        (!map && (shape.fields.empty() || shape.fields.size() != shape.names.size())))
+      fail("invalid Trino structured type", DiagnosticCode::InvalidQueryShape);
+    put(map ? "MAP(" : "ROW(");
+    for (std::size_t index = 0; index < shape.fields.size(); ++index) {
+      tick();
+      if (index) put(", ");
+      if (!map && !shape.names[index].empty()) {
+        identifier(shape.names[index].front());
+        put(" ");
+      }
+      type(shape.fields[index], depth + 1);
+    }
+    put(")");
+    for (int i = 0; i < t.arrayDimensions; ++i) put(")");
+    return;
   }
   static const std::unordered_set<std::string> builtins = {"INT",
                                                            "INTEGER",
@@ -6365,11 +6782,16 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t) {
     const auto &s=*t.intervalType;
     if(upper(t.name.back())!="INTERVAL" || t.name.size()!=1 || (!t.nameQuoted.empty() && t.nameQuoted[0]) || !t.arguments.empty())fail("invalid structured interval type");
     if(const auto error=validateIntervalSpec(s,dialect);!error.empty())fail(error,DiagnosticCode::InvalidQueryShape);
+    if ((trino() || program.sourceDialect == Dialect::Trino) && program.sourceDialect != dialect)
+      fail("Trino interval types require native field range and precision semantics");
+    if (trino() && (s.leadingPrecision || s.fractionalPrecision) &&
+        !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoIntervalPrecision))
+      fail("Trino interval precision requires release 484 or newer", DiagnosticCode::UnsupportedVersion);
     if(oracle() && !((s.leading==IntervalField::Year && s.trailing==IntervalField::Month) || (s.leading==IntervalField::Day && s.trailing==IntervalField::Second)))fail("invalid Oracle interval type range");
     if(s.prefixPrecision)put("("+std::to_string(*s.fractionalPrecision)+")");
     if(s.leading!=IntervalField::None) {
       put(std::string(" ")+intervalFieldName(s.leading));
-      const bool combined = h2() && s.leading == IntervalField::Second && s.leadingPrecision && s.fractionalPrecision;
+      const bool combined = (h2() || trino()) && s.leading == IntervalField::Second && s.leadingPrecision && s.fractionalPrecision;
       if(s.leadingPrecision) {
         put("("+std::to_string(*s.leadingPrecision));
         if(combined)put(","+std::to_string(*s.fractionalPrecision));
@@ -6417,12 +6839,22 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t) {
       put(" ");
       put(modifier);
     }
-  if (t.arrayDimensions < 0 || t.arrayDimensions > 128)
-    fail("invalid array dimensions", DiagnosticCode::ResourceLimit);
   if (!t.h2ArrayCardinalities.empty() && dialect != Dialect::H2)
     fail("H2 array declarations require native cardinality and element semantics");
+  if (!t.firebirdArrayBounds.empty()) {
+    const char *separator = "[";
+    for (const auto &bounds : t.firebirdArrayBounds) {
+      put(separator);
+      put(std::to_string(bounds.first) + ":" + std::to_string(bounds.second));
+      separator = ", ";
+    }
+    put("]");
+    return;
+  }
   for (int i = 0; i < t.arrayDimensions; ++i) {
-    if (dialect == Dialect::H2) {
+    if (trino()) {
+      put(")");
+    } else if (dialect == Dialect::H2) {
       put(" ARRAY");
       if (std::size_t(i) < t.h2ArrayCardinalities.size() && t.h2ArrayCardinalities[i]) {
         put("[" + std::to_string(*t.h2ArrayCardinalities[i]) + "]");
@@ -6603,11 +7035,14 @@ void Printer::column(
       put(")");
     }
   }
-  if (col.identity == IdentityKind::AutoIncrement)
+  if (col.identity == IdentityKind::AutoIncrement) {
+    if (dameng() != (program.sourceExtension == SqlExtension::Dameng))
+      fail("the target cannot preserve source AUTO_INCREMENT semantics");
     put(" AUTO_INCREMENT");
-  else if (col.identity == IdentityKind::Identity) {
-    if (!mssql())
-      fail("IDENTITY is SQL Server-specific");
+  } else if (col.identity == IdentityKind::Identity) {
+    const bool sourceDameng = program.sourceExtension == SqlExtension::Dameng;
+    if ((!dameng() && !mssql()) || sourceDameng != dameng())
+      fail("the target cannot preserve source IDENTITY semantics");
     put(" IDENTITY");
     if (col.identityStart || col.identityIncrement) {
       if (!col.identityStart || !col.identityIncrement)
@@ -6810,6 +7245,11 @@ void Printer::tableOptions(const ModelStatement &q, const ModelDdl &d) {
   if (d.tiDbTtl) tiDbTtlOptions(q, *d.tiDbTtl);
   if (d.partition) tablePartition(q, *d.partition);
   if (d.oraclePartition) oraclePartition(q, *d.oraclePartition);
+  if (d.damengAutoIncrementStart) {
+    if (!dameng() || program.sourceExtension != SqlExtension::Dameng)
+      fail("the target cannot preserve the Dameng AUTO_INCREMENT boundary");
+    put(" AUTO_INCREMENT=" + std::to_string(*d.damengAutoIncrementStart));
+  }
 }
 void Printer::oraclePartitionValues(const ModelStatement &q, const std::vector<std::vector<OraclePartitionBound>> &bounds,
                                     bool grouped) {
@@ -8192,7 +8632,144 @@ void Printer::duckDbMacro(const ModelStatement &q, const ModelDdl &d) {
   duckDbMacroParameterCount = 0;
 }
 
+void Printer::trinoDdl(const ModelStatement &q, const ModelDdl &ddl) {
+  if (!trino() || program.sourceDialect != Dialect::Trino)
+    fail("connector properties and Trino object options require their native SQL representation");
+  const bool materialized = ddl.object == ObjectKind::MaterializedView;
+  if (materialized && q.kind == StatementKind::Drop) {
+    put(ddl.ifExists ? "DROP MATERIALIZED VIEW IF EXISTS " : "DROP MATERIALIZED VIEW ");
+    name(ddl.name);
+    return;
+  }
+  if (materialized && q.kind == StatementKind::Alter && ddl.renames.size() == 1) {
+    if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoRenameMaterializedView))
+      fail("materialized view RENAME requires Trino 364 or newer", DiagnosticCode::UnsupportedVersion);
+    put(ddl.ifExists ? "ALTER MATERIALIZED VIEW IF EXISTS " : "ALTER MATERIALIZED VIEW ");
+    name(ddl.name);
+    put(" RENAME TO ");
+    name(ddl.renames.front().second);
+    return;
+  }
+  if (!ddl.trino) fail("Trino object options are missing", DiagnosticCode::InvalidQueryShape);
+  const auto &native = *ddl.trino;
+  const auto properties = [&](const auto &values) {
+    separated(values, [&](const auto &property) {
+      identifier(property.name);
+      put(" = ");
+      if (property.value) expr(q, property.value, ExpressionRoot::Delimited);
+      else put("DEFAULT");
+    });
+  };
+  if (q.kind == StatementKind::Alter) {
+    const auto feature = materialized ? SqlFeature::TrinoMaterializedViewProperties : SqlFeature::TrinoSetTableProperties;
+    if (!hasFeatureGrammar({dialect, targetExtension}, feature))
+      fail("ALTER SET PROPERTIES is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
+    put(materialized ? "ALTER MATERIALIZED VIEW " : "ALTER TABLE ");
+    name(ddl.name);
+    put(" SET PROPERTIES ");
+    properties(native.properties);
+    return;
+  }
+  if (q.kind != StatementKind::Create ||
+      (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::View && ddl.object != ObjectKind::Schema &&
+       !materialized))
+    fail("invalid native Trino object definition", DiagnosticCode::InvalidQueryShape);
+  if (targetExtension == SqlExtension::PrestoSql && ddl.object == ObjectKind::Table && ddl.orReplace)
+    fail("CREATE OR REPLACE TABLE is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
+  if (targetExtension == SqlExtension::PrestoSql && ddl.object == ObjectKind::View && ddl.ifNotExists)
+    fail("CREATE VIEW IF NOT EXISTS is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
+  put(ddl.orReplace ? "CREATE OR REPLACE " : "CREATE ");
+  put(objectKindName(ddl.object));
+  put(ddl.ifNotExists ? " IF NOT EXISTS " : " ");
+  name(ddl.name);
+  if (ddl.object == ObjectKind::Table && !q.source) {
+    put(" (");
+    std::size_t likeIndex = 0, columnOptions = 0;
+    bool comma = false;
+    const auto separate = [&] {
+      if (comma) put(", ");
+      comma = true;
+    };
+    for (std::size_t i = 0; i <= ddl.definitions.size(); ++i) {
+      while (likeIndex < native.likes.size() && native.likes[likeIndex].beforeColumn == i) {
+        const auto &like = native.likes[likeIndex++];
+        separate();
+        put("LIKE ");
+        name(like.table);
+        if (like.including) put(*like.including ? " INCLUDING PROPERTIES" : " EXCLUDING PROPERTIES");
+      }
+      if (i == ddl.definitions.size()) break;
+      const auto &column = ddl.definitions[i];
+      separate();
+      identifier(column.name);
+      put(" ");
+      type(column.type);
+      if (column.defaultValue) {
+        if (targetExtension == SqlExtension::PrestoSql)
+          fail("column DEFAULT is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
+        put(" DEFAULT ");
+        expr(q, column.defaultValue, ExpressionRoot::Delimited);
+      }
+      if (column.nullable && !*column.nullable) put(" NOT NULL");
+      if (column.comment) {
+        put(" COMMENT ");
+        literal(*column.comment);
+      }
+      if (columnOptions < native.columnProperties.size() && native.columnProperties[columnOptions].first == i) {
+        put(" WITH (");
+        properties(native.columnProperties[columnOptions++].second);
+        put(")");
+      }
+    }
+    if (!comma || likeIndex != native.likes.size() || columnOptions != native.columnProperties.size())
+      fail("invalid Trino table definition order", DiagnosticCode::InvalidQueryShape);
+    put(")");
+  } else if (!ddl.columns.empty()) {
+    put(" (");
+    separated(ddl.columns, [&](const auto &column) { identifier(column); });
+    put(")");
+  }
+  if (native.gracePeriod) {
+    if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoMaterializedViewGracePeriod))
+      fail("GRACE PERIOD requires Trino 411 or newer", DiagnosticCode::UnsupportedVersion);
+    put(" GRACE PERIOD ");
+    expr(q, native.gracePeriod);
+  }
+  if (native.whenStale) {
+    if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoMaterializedViewStaleness))
+      fail("WHEN STALE requires Trino 479 or newer", DiagnosticCode::UnsupportedVersion);
+    put(*native.whenStale == TrinoStaleViewAction::Inline ? " WHEN STALE INLINE" : " WHEN STALE FAIL");
+  }
+  if (ddl.tableComment) {
+    put(" COMMENT ");
+    literal(*ddl.tableComment);
+  }
+  if (native.authorization) {
+    put(" AUTHORIZATION ");
+    if (native.authorization->kind == TrinoPrincipalKind::Role) put("ROLE ");
+    if (native.authorization->kind == TrinoPrincipalKind::User) put("USER ");
+    identifier(native.authorization->name);
+  }
+  if (native.viewSecurity)
+    put(*native.viewSecurity == TrinoViewSecurity::Invoker ? " SECURITY INVOKER" : " SECURITY DEFINER");
+  if (!native.properties.empty()) {
+    put(" WITH (");
+    properties(native.properties);
+    put(")");
+  }
+  if (q.source) {
+    put(" AS ");
+    statement(q.source);
+    if (native.withData) put(*native.withData ? " WITH DATA" : " WITH NO DATA");
+  }
+}
+
 void Printer::ddl(const ModelStatement &q) {
+  if (q.ddl && (q.ddl->trino ||
+      (program.sourceDialect == Dialect::Trino && q.ddl->object == ObjectKind::MaterializedView))) {
+    trinoDdl(q, *q.ddl);
+    return;
+  }
   if (q.ddl && q.ddl->duckDbMacro) {
     duckDbMacro(q, *q.ddl);
     return;
@@ -8495,8 +9072,11 @@ void Printer::ddl(const ModelStatement &q) {
         fail("server-chosen index names require native PostgreSQL creation");
     } else {
       put(" ");
-      if (d.ifNotExists)
+      if (d.ifNotExists) {
+        if (trino() && d.object == ObjectKind::View && targetExtension == SqlExtension::PrestoSql)
+          fail("CREATE VIEW IF NOT EXISTS is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
         put("IF NOT EXISTS ");
+      }
       name(d.name);
     }
     switch (d.object) {
@@ -8828,6 +9408,12 @@ void Printer::ddl(const ModelStatement &q) {
       fail("ALTER TABLE inheritance scope requires native PostgreSQL");
     if (d.postgresAlterScope == PgAlterTableScope::Only) put("ONLY ");
     name(d.name);
+    if (d.damengAutoIncrementStart) {
+      if (!dameng() || program.sourceExtension != SqlExtension::Dameng)
+        fail("the target cannot preserve the Dameng AUTO_INCREMENT boundary");
+      put(" AUTO_INCREMENT=" + std::to_string(*d.damengAutoIncrementStart));
+      return;
+    }
     if (d.postgresTypeAlter) {
       put(" ");
       std::visit([&](const auto &change) {

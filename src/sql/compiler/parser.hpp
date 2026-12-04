@@ -98,13 +98,16 @@ void inferSqlTypes(Compilation &, const std::vector<QueryId> &);
 BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &,const BasicTypeSpec<QualifiedName> &);
 void validateGroupingSemantics(Compilation &);
 void inferModelTypes(ModelSelect &, DialectProfile);
+bool trinoMapConstructor(const ModelExpression &);
+SqlType trinoOrdinalityType();
+std::vector<ColumnDefinition> trinoUnnestFields(const SqlType &);
 std::optional<TypeResolution> resolveDuckDbNumericType(const BasicTypeSpec<std::vector<std::string>> &);
 SqlType inferDuckDbDivision(const ModelStatement &, const ModelExpression &, SqlType, SqlType,
                             std::optional<bool> integerDivision);
 void validateYugabyteTableLayout(Compilation &, const ModelStatement &);
 SqlType postgresCycleMarkType(Compilation &, const ModelExpression &, const ModelExpression &);
 SqlType sqlServerSerializedType(const SqlServerOutput &);
-bool postgresRowVersionMayBeMissing(const ModelStatement &, DmlRowVersion);
+bool dmlRowVersionMayBeMissing(const ModelStatement &, DmlRowVersion);
 TableDefinition inspectionOutput(const ModelInspection &, const NameResolutionContext &, const LanguageOptions &);
 struct ParseFailure {};
 struct CompilationAborted {};
@@ -113,7 +116,7 @@ std::optional<std::size_t> postgresParameterOrdinal(std::string_view);
 
 enum class NameCompletionKind {
   None, Relation, RowSource, RowFunction, TableQuery, Table, View, MaterializedView, Procedure,
-  Schema, Sequence,
+  Schema, Sequence, Database,
   TableColumn, TriggerFunction, FunctionObject, ProcedureObject, RoutineObject, QualifiedRelationColumn,
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
@@ -174,6 +177,7 @@ struct NameCompletionProbe {
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
   bool expression = false;
+  std::vector<std::string> expressionKeywords = {};
   bool trimDirection = false, trimFrom = false, trimOperand = false;
   bool columnVisibility = false;
   std::vector<std::string> duckDbMacroParameters = {};
@@ -370,6 +374,7 @@ protected:
   ExprId typedLiteral();
   bool intervalAhead() const;
   ExprId intervalExpression();
+  IntervalSpec trinoIntervalQualifier();
   IntervalUnit mySqlIntervalUnit();
   ExprId extractExpression();
   void intervalTypeTail(BasicTypeSpec<QualifiedName> &);
@@ -428,6 +433,7 @@ protected:
          sqlite = false, tidb = false, oceanbase = false, h2 = false;
   };
   virtual DdlGrammar ddlGrammar() const = 0;
+  virtual void validateDialectStatement(const Statement &) {}
   virtual Statement inspectionStatement();
   Statement tableLockStatement();
   Statement mysqlSessionLocks();
@@ -443,6 +449,8 @@ protected:
   void mysqlSelectFileOutput(SelectStatement &, MySqlFileOutputPlacement);
   Statement mysqlSignalStatement();
   Statement mysqlExplain();
+  bool oceanBaseExplainAhead() const;
+  Statement oceanBaseExplain();
   Statement tiDbExplain();
   bool tiDbExplainAhead() const;
   Statement tiDbIndexAdvisor();
@@ -454,6 +462,8 @@ protected:
   virtual Statement dialectExplain();
   Statement tiDbRecovery();
   Statement postgresPrepared();
+  virtual bool dialectPreparedAhead() const { return false; }
+  virtual Statement dialectPrepared();
   Statement postgresCursor();
   bool sqlServerCursorAhead() const;
   Statement sqlServerCursor();
@@ -517,13 +527,16 @@ protected:
   Statement statement(bool nested = false);
   void ifNotExists(DdlSyntax &);
   std::uint64_t ddlUnsignedInteger();
+  bool damengAutoIncrementOption(DdlSyntax &);
   virtual ExprId specializedValue() { return 0; }
   virtual ExprId postfix(ExprId base);
+  virtual void selectBeforeQuantifier(SelectStatement &) {}
   virtual void selectPrefix(SelectStatement &statement);
   virtual bool historicalReadAhead() const { return false; }
   virtual void historicalReadClause(SelectStatement &) {}
   void distinctOnClause(SelectStatement &);
   virtual void hierarchyClause(SelectStatement &) {}
+  virtual void beforeSelectOrder(SelectStatement &) {}
   virtual void pagination(SelectStatement &statement);
   virtual void lockingRead(SelectStatement &) {}
   RowLockStrength postgresRowLockStrength();
@@ -531,6 +544,14 @@ protected:
   virtual bool tableAliasWithAS() const { return true; }
   virtual bool dialectRowSourceAhead() const { return false; }
   virtual TableSource dialectRowSource();
+  virtual Statement update();
+  void columnList(std::vector<NamePart> &);
+  void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
+  void returning(Statement &);
+  IdentityOverride identityOverrideClause();
+  Statement select(bool nested = false, bool embedded = false,
+                   bool setOperand = false);
+  QueryId storeQuery(Statement);
   bool queryAhead(std::size_t ahead = 0) const;
   std::optional<NamePart> alias(bool table);
   virtual bool fullJoin() const { return true; }
@@ -540,10 +561,12 @@ protected:
   virtual int precedence(std::string_view op) const;
   void limitOffset(SelectStatement &statement, bool comma, bool all);
   void offsetFetch(SelectStatement &statement, bool requireOrder);
+  void orderBy(Statement &);
   virtual ExprId limitValue();
 
 private:
-  Statement callStatement();
+  virtual bool callAhead() const { return at("CALL"); }
+  virtual Statement callStatement();
   Statement sqlServerExecuteStatement();
   Statement sqlServerUpdateStatistics();
   Statement sqlServerCreateStatistics();
@@ -557,6 +580,7 @@ private:
   virtual bool privilegeStatementAhead() const { return false; }
   virtual Statement privilegeStatement();
   virtual Statement sessionStatement();
+  virtual void beforeWriteReturning(Statement &) {}
   virtual void writeStatementTail(Statement &) {}
   void oracleTransactionOptions(TransactionSyntax &);
   Statement oracleSessionStatement();
@@ -590,8 +614,6 @@ private:
   bool duckDbColumnLambdaBody_ = false;
   std::size_t duckDbLambdaVisibleFrom_ = 0;
   QueryId nestedCteBody();
-  Statement select(bool nested = false, bool embedded = false,
-                   bool setOperand = false);
   bool derivedTableAhead();
   bool tableQueryAhead(std::size_t ahead = 0) const;
   bool valuesQueryAhead(std::size_t ahead = 0) const;
@@ -610,7 +632,6 @@ private:
   constraintSpec(std::optional<NamePart> column = {});
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
   bool constraintStart() const;
-  void columnList(std::vector<NamePart> &);
   void postgresKeyColumns(std::vector<NamePart> &, std::optional<SourceRange> &temporal, bool foreign);
   void oracleDomainIndex(DdlSyntax &);
   void oracleIndexDdl(DdlSyntax &, OracleIndexOperation);
@@ -635,9 +656,11 @@ private:
   std::optional<BasicMySqlSpecialIndex<NamePart>> mysqlSpecialIndex();
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
   void createDdl(Statement &, DdlSyntax &);
+  virtual bool createDialectDdl(Statement &, DdlSyntax &) { return false; }
+  virtual bool alterDialectDdl(Statement &, DdlSyntax &) { return false; }
   void alterDdl(Statement &, DdlSyntax &);
   void postgresPartitionSpec(DdlSyntax &);
-  Statement postgresRefreshMaterializedView();
+  virtual Statement refreshMaterializedView();
   Statement postgresExtensionStatement();
   void postgresPartitionLink(DdlSyntax &, bool creating);
   PgPartitionBounds postgresPartitionBounds();
@@ -687,15 +710,12 @@ private:
   bool h2MergeUsingAhead() const;
   Statement h2MergeInto();
   bool mysqlInsertRowQueryAhead() const;
-  void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
   enum class InsertVerb { Insert, Replace, CockroachUpsert };
   Statement insert(InsertVerb verb = InsertVerb::Insert);
-  Statement update();
   Statement deleteStatement();
   void assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target = nullptr,
                    bool allowSqlServerCapture = false);
   ExprId assignmentValue();
-  void returning(Statement &);
   void conflict(Statement &);
   struct OpenGaussConflictScope {
     const TableSource &target;
@@ -703,13 +723,11 @@ private:
   };
   OpenGaussConflictScope *openGaussConflict_ = nullptr;
   void conflictArm(ConflictClause &);
-  IdentityOverride identityOverrideClause();
   void dmlTop(Statement &);
   void dmlTail(Statement &, bool allowLimit);
   OrderItem orderItem();
   void clickHouseOrderFill(OrderItem &);
   void clickHouseInterpolate(Statement &);
-  void orderBy(Statement &);
   void projections(std::vector<Projection> &, bool selectList = false);
   void duckDbWildcardModifiers(Projection &, bool nested = false);
   ExprId duckDbColumnSelector();
@@ -718,7 +736,6 @@ private:
   bool sqliteJoinOperator(JoinKind &, bool &natural, bool &comma);
   RelationId tableFactor(Statement &, RelationId preceding = 0);
   RelationId relation(Statement &, Relation);
-  QueryId storeQuery(Statement);
   void endStatement(bool nested = false);
 
   TableSource table(JoinKind kind, bool updateTarget=false, bool allowDeleteWildcard=false,

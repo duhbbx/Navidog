@@ -441,6 +441,8 @@ public:
     const auto &q = query(id);
     if (q.cockroachUpsert)
       context.fail(*q.cockroachUpsert, "CockroachDB UPSERT needs native primary-key conflict detection");
+    if (q.firebirdUpsert)
+      context.fail(q.firebirdUpsert->origin, "Firebird UPDATE OR INSERT uses native null-safe matching and writes");
     if (q.groupQuantifier && !q.groupingSetMultiplicityResolved)
       context.fail(q.groupQuantifier->origin, "GROUP BY DISTINCT needs server-resolved grouping expression identities");
     for (const auto &arm : q.conflicts) {
@@ -508,9 +510,14 @@ public:
           return bool(table.oracleFlashback);
         }))
       context.fail(q.origin, "Oracle flashback must be evaluated by the database at the requested snapshot");
-    for (const auto &table : q.tables)
+    for (const auto &table : q.tables) {
       if (table.oracleRowSource)
         context.fail(table.oracleRowSource->syntax.origin, "Oracle table functions and collections require native evaluation");
+      if (table.trinoUnnest)
+        context.fail(table.trinoUnnest->syntax.origin, "Trino collection expansion requires native evaluation");
+      if (table.firebirdProcedure)
+        context.fail(table.firebirdProcedure->origin, "Firebird selectable procedures require native execution");
+    }
     for (const auto &expression : q.expressions)
       if (expression.oracleMacroExpansion)
         context.fail(expression.origin, "Oracle SQL macro expansion requires native parsing and privilege resolution");

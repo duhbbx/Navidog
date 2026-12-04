@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <set>
 namespace navidog::sql::compiler {
-bool postgresRowVersionMayBeMissing(const ModelStatement &query, DmlRowVersion version) {
+bool dmlRowVersionMayBeMissing(const ModelStatement &query, DmlRowVersion version) {
   if (query.kind == StatementKind::Insert) return version == DmlRowVersion::Old;
   if (query.kind == StatementKind::Delete) return version == DmlRowVersion::New;
   const auto absentOn = version == DmlRowVersion::Old ? MergeAction::Insert : MergeAction::Delete;

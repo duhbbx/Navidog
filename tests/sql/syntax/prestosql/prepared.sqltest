@@ -1,0 +1,31 @@
+case prepare-select-with-inputs valid <<SQL
+PREPARE report FROM SELECT (CAST(? AS BIGINT) + 1) AS total WHERE 2 = ?;
+SQL
+
+case input-output-and-execute valid <<SQL
+DESCRIBE INPUT report;
+DESCRIBE OUTPUT report;
+EXECUTE report USING 4, abs(-2);
+DEALLOCATE PREPARE report;
+SQL
+
+case explain-named-prepared-query valid <<SQL
+EXPLAIN (TYPE DISTRIBUTED, FORMAT TEXT) EXECUTE report USING 2;
+SQL
+
+case prepare-can-include-other-native-statements valid <<SQL
+PREPARE metadata_query FROM SHOW COLUMNS FROM warehouse.daily.timeline;
+SQL
+
+case prepare-still-rejects-new-trino-body syntax-error UnsupportedVersion <<SQL
+PREPARE modified FROM UPDATE warehouse.daily.timeline SET value = true;
+SQL
+
+case immediate-rejected-by-prestosql syntax-error UnsupportedVersion <<SQL
+EXECUTE IMMEDIATE 'SELECT 1';
+SQL
+
+case immediate-can-be-an-unquoted-handle valid <<SQL
+PREPARE immediate FROM SELECT 1;
+EXECUTE immediate;
+SQL

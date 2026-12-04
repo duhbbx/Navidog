@@ -33,4 +33,116 @@ Statement OceanBaseParser::inspectionStatement() {
   }
   return statement;
 }
+
+std::string_view oceanBaseExplainModeName(OceanBaseExplainMode mode) {
+  using Mode = OceanBaseExplainMode;
+  switch (mode) {
+  case Mode::Default: return "";
+  case Mode::Basic: return "BASIC";
+  case Mode::Extended: return "EXTENDED";
+  case Mode::ExtendedNoAddress: return "EXTENDED_NOADDR";
+  case Mode::Outline: return "OUTLINE";
+  case Mode::Partitions: return "PARTITIONS";
+  case Mode::Traditional: return "FORMAT = TRADITIONAL";
+  case Mode::Json: return "FORMAT = JSON";
+  }
+  return {};
+}
+
+std::string_view oceanBaseExplainPrettyName(OceanBaseExplainPretty pretty) {
+  using Style = OceanBaseExplainPretty;
+  switch (pretty) {
+  case Style::Default: return "";
+  case Style::Pretty: return "PRETTY";
+  case Style::Color: return "PRETTY_COLOR";
+  }
+  return {};
+}
+
+bool OceanBaseParser::dialectExplainAhead() const { return oceanBaseExplainAhead(); }
+bool OceanBaseOracleParser::dialectExplainAhead() const { return oceanBaseExplainAhead(); }
+
+bool Parser::oceanBaseExplainAhead() const {
+  if (!at("EXPLAIN") && !at("DESCRIBE") && !at("DESC")) return false;
+  if (context_.options.extension == SqlExtension::OceanBaseOracle && at("EXPLAIN")) return true;
+  for (const auto *word : {"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "(",
+                           "INTO", "SET", "BASIC", "EXTENDED", "EXTENDED_NOADDR", "OUTLINE",
+                           "PARTITIONS", "FORMAT", "PRETTY", "PRETTY_COLOR"})
+    if (at(word, 1)) return true;
+  return cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::End;
+}
+
+Parser::DmlGrammar OceanBaseOracleParser::dmlGrammar() const {
+  auto grammar = OracleParser::dmlGrammar();
+  grammar.updateFrom = false;
+  return grammar;
+}
+
+Statement Parser::oceanBaseExplain() {
+  const bool explainKeyword = eat("EXPLAIN");
+  if (!explainKeyword && !eat("DESC")) expect("DESCRIBE");
+  Statement result;
+  result.kind = StatementKind::Explain;
+  auto &command = result.oceanBaseExplain.emplace();
+  const auto oracleMode = context_.options.extension == SqlExtension::OceanBaseOracle;
+  command.origin.begin = previous().range.begin;
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+
+  offer({"BASIC", "EXTENDED", "EXTENDED_NOADDR", "OUTLINE", "PARTITIONS", "FORMAT", "PRETTY",
+         "PRETTY_COLOR", "SELECT", "WITH", "INSERT INTO", "UPDATE", "DELETE FROM"});
+  if (explainKeyword && completionNameAhead()) {
+    auto &words = nameCompletionProbe_->keywords;
+    words.insert(words.begin(), {"INTO", "SET STATEMENT_ID"});
+  }
+  if (explainKeyword && eat("INTO")) {
+    command.into = referencedName(NameCompletionKind::Relation);
+    if (command.into.size() > 2) fail("OceanBase EXPLAIN INTO expects a table in the session database");
+  }
+  if (explainKeyword && eat("SET")) {
+    offer({"STATEMENT_ID"});
+    expect("STATEMENT_ID");
+    expect("=");
+    if (current().kind != TokenKind::String) fail("EXPLAIN STATEMENT_ID requires a string literal");
+    command.statementId = take().value;
+  }
+  using Mode = OceanBaseExplainMode;
+  if (eat("FORMAT")) {
+    expect("=");
+    offer({"TRADITIONAL", "JSON"});
+    if (eat("TRADITIONAL")) command.mode = Mode::Traditional;
+    else {
+      expect("JSON");
+      command.mode = Mode::Json;
+    }
+  } else {
+    for (const auto mode : {Mode::Basic, Mode::Extended, Mode::ExtendedNoAddress, Mode::Outline, Mode::Partitions})
+      if (eat(oceanBaseExplainModeName(mode))) {
+        command.mode = mode;
+        break;
+      }
+  }
+  if (eat("PRETTY")) command.pretty = OceanBaseExplainPretty::Pretty;
+  else if (eat("PRETTY_COLOR")) command.pretty = OceanBaseExplainPretty::Color;
+  command.origin.end = previous().range.end;
+
+  if (completionNameAhead()) {
+    auto &words = nameCompletionProbe_->keywords;
+    words.insert(words.end(), {"SELECT", "WITH", "INSERT INTO", "UPDATE", "DELETE FROM"});
+    words.emplace_back(oracleMode ? "MERGE INTO" : "REPLACE INTO");
+  }
+  const bool replacement = !oracleMode && at("REPLACE");
+  if (!queryAhead() && !at("INSERT") && !at("UPDATE") && !at("DELETE") &&
+      !(oracleMode && at("MERGE")) && !replacement)
+    fail("OceanBase EXPLAIN expects a query or DML supported by the selected tenant mode");
+  auto source = statement();
+  if (source.kind != StatementKind::Select && source.kind != StatementKind::Insert &&
+      source.kind != StatementKind::Update && source.kind != StatementKind::Delete &&
+      !(oracleMode && source.kind == StatementKind::Merge))
+    fail("OceanBase EXPLAIN cannot plan this statement");
+  result.source = storeQuery(std::move(source));
+  return result;
+}
+
 } // namespace navidog::sql::compiler

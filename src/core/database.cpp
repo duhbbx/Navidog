@@ -813,6 +813,9 @@ public:
             return database_->executeWithPreview(sql, &values, limits, cancel, preview_);
         return database_->executeBound(sql, values, limits, cancel);
     }
+    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+        return database_->readPreparedPlan(sql, limits, cancel);
+    }
     TransactionState transactionState()const override{return database_->transactionState();}
     bool healthy()const override{return database_->healthy();}
     void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
@@ -860,6 +863,9 @@ public:
         if (preview_)
             return database_->executeWithPreview(sql, &values, limits, cancel, preview_);
         return database_->executeBound(sql, values, limits, cancel);
+    }
+    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+        return database_->readPreparedPlan(sql, limits, cancel);
     }
     TransactionState transactionState()const override{return database_->transactionState();}
     bool healthy()const override{return database_->healthy();}

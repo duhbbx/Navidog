@@ -322,6 +322,35 @@ public:
     value(t.lengthSemantics);
     key("arrayDimensions");
     out << t.arrayDimensions;
+    if (t.structured) {
+      key("structured");
+      out << "{\"kind\":";
+      value(std::string(t.structured->kind == StructuredTypeKind::Map ? "map" : "row"));
+      key("names");
+      out << '[';
+      for (std::size_t i = 0; i < t.structured->names.size(); ++i) {
+        if (i) out << ',';
+        list(t.structured->names[i]);
+      }
+      out << ']';
+      key("fields");
+      out << '[';
+      for (std::size_t i = 0; i < t.structured->fields.size(); ++i) {
+        if (i) out << ',';
+        type(t.structured->fields[i]);
+      }
+      out << "]}";
+    }
+    if (!t.firebirdArrayBounds.empty()) {
+      key("firebirdArrayBounds");
+      out << '[';
+      for (std::size_t i = 0; i < t.firebirdArrayBounds.size(); ++i) {
+        if (i) out << ',';
+        const auto &bounds = t.firebirdArrayBounds[i];
+        out << '[' << bounds.first << ',' << bounds.second << ']';
+      }
+      out << ']';
+    }
     if (!t.h2ArrayCardinalities.empty()) {
       key("h2ArrayCardinalities");
       out << '[';
@@ -1299,6 +1328,88 @@ public:
     }
     key("tableComment");
     value(d.tableComment);
+    if (d.damengAutoIncrementStart) {
+      key("damengAutoIncrementStart");
+      out << *d.damengAutoIncrementStart;
+    }
+    if (d.trino) {
+      const auto &native = *d.trino;
+      key("trino");
+      out << '{';
+      out << "\"properties\":";
+      const auto properties = [&](const auto &entries) {
+        out << '[';
+        bool comma = false;
+        for (const auto &entry : entries) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"name\":";
+          value(entry.name);
+          key("value");
+          out << entry.value;
+          key("origin");
+          range(entry.origin);
+          out << '}';
+        }
+        out << ']';
+      };
+      properties(native.properties);
+      key("columnProperties");
+      out << '[';
+      bool comma = false;
+      for (const auto &entry : native.columnProperties) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"columnIndex\":" << entry.first;
+        key("properties");
+        properties(entry.second);
+        out << '}';
+      }
+      out << ']';
+      key("likes");
+      out << '[';
+      comma = false;
+      for (const auto &like : native.likes) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"table\":";
+        list(like.table);
+        key("beforeColumn");
+        out << like.beforeColumn;
+        if (like.including) {
+          key("includingProperties");
+          value(*like.including);
+        }
+        key("origin");
+        range(like.origin);
+        out << '}';
+      }
+      out << ']';
+      if (native.withData) {
+        key("withData");
+        value(*native.withData);
+      }
+      if (native.authorization) {
+        key("authorization");
+        out << "{\"kind\":" << int(native.authorization->kind);
+        key("name");
+        value(native.authorization->name);
+        out << '}';
+      }
+      if (native.viewSecurity) {
+        key("viewSecurity");
+        value(std::string(*native.viewSecurity == TrinoViewSecurity::Invoker ? "INVOKER" : "DEFINER"));
+      }
+      if (native.gracePeriod) {
+        key("gracePeriod");
+        out << native.gracePeriod;
+      }
+      if (native.whenStale) {
+        key("whenStale");
+        value(std::string(*native.whenStale == TrinoStaleViewAction::Inline ? "INLINE" : "FAIL"));
+      }
+      out << '}';
+    }
     if (d.tabletCount) {
       key("tabletCount");
       out << *d.tabletCount;

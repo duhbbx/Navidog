@@ -512,7 +512,19 @@ void sqlTypeJson(std::ostream &out,const SqlType &type) {
   boolean("unsigned",type.unsignedInteger);boolean("nationalCharacter",type.nationalCharacter);
   out<<",\"characterSet\":";strings(out,type.characterSet);out<<",\"collation\":";strings(out,type.collation);
   out<<",\"opaqueName\":";strings(out,type.opaqueName);out<<",\"opaqueArguments\":";strings(out,type.opaqueArguments);
-  out<<",\"opaqueModifiers\":";strings(out,type.opaqueModifiers);out<<",\"flavor\":"<<json(type.flavor)<<'}';
+  out<<",\"opaqueModifiers\":";strings(out,type.opaqueModifiers);out<<",\"flavor\":"<<json(type.flavor);
+  if (type.structured) {
+    out << ",\"structured\":{\"kind\":" << json(type.structured->kind == StructuredTypeKind::Map ? "map" : "row")
+        << ",\"names\":";
+    strings(out, type.structured->names);
+    out << ",\"fields\":[";
+    for (std::size_t i = 0; i < type.structured->fields.size(); ++i) {
+      if (i) out << ',';
+      sqlTypeJson(out, type.structured->fields[i]);
+    }
+    out << "]}";
+  }
+  out << '}';
 }
 void namePartJson(std::ostream &out, const Compilation &c, const NamePart &part) {
   out << "{\"text\":" << json(c.ast.identifier(part.identifier))
@@ -690,6 +702,26 @@ void oracleRowSourceJson(std::ostream &out, const OracleRowSource &row) {
       << ",\"value\":" << row.value << ",\"origin\":";
   range(out, row.origin);
   out << '}';
+}
+void trinoUnnestJson(std::ostream &out, const TrinoUnnest &unnest) {
+  out << ",\"trinoUnnest\":{\"withOrdinality\":" << (unnest.withOrdinality ? "true" : "false")
+      << ",\"range\":[" << unnest.origin.begin << ',' << unnest.origin.end << "],\"arguments\":[";
+  for (std::size_t i = 0; i < unnest.arguments.size(); ++i) {
+    if (i) out << ',';
+    out << unnest.arguments[i];
+  }
+  out << "]}";
+}
+
+void firebirdProcedureSourceJson(std::ostream &out, const FirebirdProcedureSource &procedure) {
+  out << ",\"firebirdProcedure\":{\"origin\":";
+  range(out, procedure.origin);
+  out << ",\"arguments\":[";
+  for (std::size_t i = 0; i < procedure.arguments.size(); ++i) {
+    if (i) out << ',';
+    out << procedure.arguments[i];
+  }
+  out << "]}";
 }
 
 void sqliteJsonWalkJson(std::ostream &out, const std::optional<SqliteJsonWalk> &walk) {
@@ -887,7 +919,7 @@ void preparedJson(std::ostream &out, const Compilation &c, const std::optional<S
     return;
   }
   out << "{\"action\":" << int(prepared->action) << ",\"name\":";
-  if (prepared->all) out << "null";
+  if (prepared->all || prepared->action == PreparedAction::ExecuteImmediate) out << "null";
   else writeName(prepared->name);
   out << ",\"source\":" << prepared->source << ",\"arguments\":";
   numbers(out, prepared->arguments);
@@ -2438,6 +2470,45 @@ void oracleRoutineAlterJson(std::ostream &out, const std::optional<BasicOracleRo
   oracleSettingsJson(out, alter->settings);
   out << '}';
 }
+template<class QName, class WriteName>
+void damengIdentityInsertJson(std::ostream &out, const std::optional<BasicDamengIdentityInsert<QName>> &spec,
+                              WriteName writeName) {
+  if (!spec) return;
+  out << ",\"damengIdentityInsert\":{\"table\":";
+  writeName(spec->table);
+  out << ",\"enabled\":" << (spec->enabled ? "true" : "false")
+      << ",\"replaceNull\":" << (spec->replaceNull ? "true" : "false")
+      << ",\"range\":";
+  range(out, spec->origin);
+  out << "}";
+}
+
+template<class QName, class WriteName>
+void trinoSessionJson(std::ostream &out, const std::optional<BasicTrinoSession<QName>> &spec, WriteName writeName) {
+  if (!spec) return;
+  out << ",\"trinoSession\":{\"action\":" << json(trinoSessionActionName(spec->action)) << ",\"name\":";
+  writeName(spec->name);
+  if (spec->value) out << ",\"value\":" << spec->value;
+  if (!spec->path.empty()) {
+    out << ",\"path\":[";
+    for (std::size_t index = 0; index < spec->path.size(); ++index) {
+      if (index) out << ',';
+      writeName(spec->path[index]);
+    }
+    out << ']';
+  }
+  if (spec->action == TrinoSessionAction::SetRole) {
+    out << ",\"role\":" << json(spec->role == TrinoRoleSelection::All ? "ALL" :
+        spec->role == TrinoRoleSelection::None ? "NONE" : "NAMED");
+    if (!spec->roleCatalog.empty()) {
+      out << ",\"roleCatalog\":";
+      writeName(spec->roleCatalog);
+    }
+  }
+  out << ",\"origin\":";
+  range(out, spec->origin);
+  out << '}';
+}
 template<class Spec, class WriteName, class WriteTarget>
 void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
                     WriteName writeName, WriteTarget writeTarget) {
@@ -2457,6 +2528,7 @@ void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
   if (value.database) writeName(*value.database); else out << "null";
   out << ",\"column\":";
   if (value.column) writeName(*value.column); else out << "null";
+  if (value.escape) out << ",\"escape\":" << value.escape;
   if (value.jobCount) out << ",\"jobCount\":" << *value.jobCount;
   if (const auto &diagnostics = value.diagnosticOptions) {
     out << ",\"diagnosticOptions\":{\"countOnly\":" << (diagnostics->countOnly ? "true" : "false");
@@ -2696,6 +2768,17 @@ void sqlServerExecuteJson(std::ostream &out, const std::optional<SqlServerExecut
   out << '}';
 }
 void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
+  if (s.firebirdUpsert) {
+    out << ",\"firebirdUpsert\":{\"matching\":";
+    names(out, c, s.firebirdUpsert->matching);
+    out << ",\"range\":";
+    range(out, s.firebirdUpsert->origin);
+    out << '}';
+  }
+  if (s.firebirdReturning) {
+    out << ",\"firebirdReturning\":";
+    range(out, *s.firebirdReturning);
+  }
   if (s.h2MergeKeys) {
     out << ",\"h2MergeKeys\":";
     names(out, c, *s.h2MergeKeys);
@@ -2812,6 +2895,17 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   out << ']';
 }
 void modelDml(std::ostream &out, const ModelStatement &m) {
+  if (m.firebirdUpsert) {
+    out << ",\"firebirdUpsert\":{\"matching\":";
+    strings(out, m.firebirdUpsert->matching);
+    out << ",\"range\":";
+    range(out, m.firebirdUpsert->origin);
+    out << '}';
+  }
+  if (m.firebirdReturning) {
+    out << ",\"firebirdReturning\":";
+    range(out, *m.firebirdReturning);
+  }
   if (m.h2MergeKeys) {
     out << ",\"h2MergeKeys\":";
     strings(out, *m.h2MergeKeys);
@@ -3018,6 +3112,53 @@ void postgresCursorJson(std::ostream &out, const std::shared_ptr<const BasicPgCu
       << ",\"binary\":" << (cursor->binary ? "true" : "false")
       << ",\"all\":" << (cursor->all ? "true" : "false") << '}';
 }
+template <class Name, class Destination>
+void oceanBaseExplainJson(std::ostream &out, const std::optional<BasicOceanBaseExplain<Name>> &explain,
+                          QueryId query, Destination destination) {
+  if (!explain) return;
+  out << ",\"oceanBaseExplain\":{\"mode\":" << json(oceanBaseExplainModeName(explain->mode))
+      << ",\"pretty\":" << json(oceanBaseExplainPrettyName(explain->pretty)) << ",\"query\":" << query;
+  if (!explain->into.empty()) {
+    out << ",\"into\":";
+    destination(explain->into);
+  }
+  if (explain->statementId) out << ",\"statementId\":" << json(*explain->statementId);
+  out << '}';
+}
+
+template <class Name, class NameWriter>
+void damengExplainJson(std::ostream &out, const std::optional<BasicDamengExplain<Name>> &explain,
+                       QueryId source, NameWriter printName) {
+  if (!explain) return;
+  out << ",\"damengExplain\":{\"structured\":" << (explain->structured ? "true" : "false")
+      << ",\"query\":" << source << ",\"range\":";
+  range(out, explain->origin);
+  if (explain->planName) {
+    out << ",\"planName\":";
+    printName(*explain->planName);
+  }
+  out << '}';
+}
+
+void trinoExplainJson(std::ostream &out, const std::optional<TrinoExplain> &explain, QueryId query) {
+  if (!explain) return;
+  out << ",\"trinoExplain\":{\"query\":" << query
+      << ",\"analyze\":" << (explain->analyze ? "true" : "false")
+      << ",\"verbose\":" << (explain->verbose ? "true" : "false") << ",\"options\":[";
+  bool comma = false;
+  for (const auto &option : explain->options) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << json(std::holds_alternative<TrinoExplainType>(option.value) ? "TYPE" : "FORMAT")
+        << ",\"value\":" << json(trinoExplainOptionName(option.value)) << ",\"range\":";
+    range(out, option.origin);
+    out << '}';
+  }
+  out << "],\"range\":";
+  range(out, explain->origin);
+  out << '}';
+}
+
 void cockroachExplainJson(std::ostream &out, const std::optional<CockroachExplain> &explain, QueryId query) {
   if (!explain) return;
   const auto mode = cockroachExplainModeName(explain->mode);
@@ -3179,6 +3320,13 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   h2ExplainJson(out, s.h2Explain, s.source);
   mySqlExplainJson(out, s.mysqlExplain, s.source);
   tiDbExplainJson(out, s.tiDbExplain, s.source);
+  oceanBaseExplainJson(out, s.oceanBaseExplain, s.source, [&](const auto &name) { names(out, c, name); });
+  trinoExplainJson(out, s.trinoExplain, s.source);
+  damengExplainJson(out, s.damengExplain, s.source, [&](const auto &name) { namePartJson(out, c, name); });
+  if (s.damengReadOnly) {
+    out << ",\"damengReadOnly\":";
+    range(out, *s.damengReadOnly);
+  }
   cockroachExplainJson(out, s.cockroachExplain, s.source);
   tiDbAdvisorJson(out, s.tiDbIndexAdvisor);
   if (s.h2TableCall) out << ",\"h2TableCall\":true";
@@ -3193,6 +3341,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
+  trinoSessionJson(out, s.trinoSession, [&](const auto &q) { names(out, c, q); });
+  damengIdentityInsertJson(out, s.damengIdentityInsert, [&](const auto &q) { names(out, c, q); });
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
@@ -3364,6 +3514,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     h2RowFunctionJson(out, c, t.h2RowFunction, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
     sqliteJsonWalkJson(out, t.sqliteJsonWalk);
     if (t.oracleRowSource) oracleRowSourceJson(out, *t.oracleRowSource);
+    if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
+    if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
     oracleFlashbackJson(out, t.oracleFlashback);
     tiDbSnapshotJson(out, t.tiDbSnapshot);
     postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
@@ -3395,8 +3547,11 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   out << ",\"limit\":{\"syntax\":" << int(s.limit.syntax)
       << ",\"count\":" << s.limit.count << ",\"offset\":" << s.limit.offset
       << ",\"withTies\":" << (s.limit.withTies ? "true" : "false")
-      << ",\"unit\":" << json(s.limit.unit == RowLimitUnit::Percent ? "percent" : "rows")
-      << "},\"namedWindows\":[";
+      << ",\"unit\":" << json(s.limit.unit == RowLimitUnit::Percent ? "percent" : "rows");
+  if (s.limit.rowNumberRange)
+    out << ",\"rowNumberRange\":{\"first\":" << s.limit.rowNumberRange->first
+        << ",\"last\":" << s.limit.rowNumberRange->last << '}';
+  out << "},\"namedWindows\":[";
   bool windowComma = false;
   for (const auto &w : s.namedWindows) {
     if (windowComma)
@@ -3509,6 +3664,13 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     h2ExplainJson(out, m.h2Explain, m.source);
     mySqlExplainJson(out, m.mysqlExplain, m.source);
     tiDbExplainJson(out, m.tiDbExplain, m.source);
+    oceanBaseExplainJson(out, m.oceanBaseExplain, m.source, [&](const auto &name) { strings(out, name); });
+    trinoExplainJson(out, m.trinoExplain, m.source);
+    damengExplainJson(out, m.damengExplain, m.source, [&](const auto &name) { out << json(name); });
+    if (m.damengReadOnly) {
+      out << ",\"damengReadOnly\":";
+      range(out, *m.damengReadOnly);
+    }
     cockroachExplainJson(out, m.cockroachExplain, m.source);
     tiDbAdvisorJson(out, m.tiDbIndexAdvisor);
     if (m.h2TableCall) out << ",\"h2TableCall\":true";
@@ -3525,6 +3687,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
+    trinoSessionJson(out, m.trinoSession, [&](const auto &q) { strings(out, q); });
+    damengIdentityInsertJson(out, m.damengIdentityInsert, [&](const auto &q) { strings(out, q); });
     postgresSearchPathJson(out, m.postgresSearchPath.get());
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });
@@ -3811,6 +3975,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       h2RowFunctionJson(out, c, t.h2RowFunction, [](const std::string &name) { return name; });
       sqliteJsonWalkJson(out, t.sqliteJsonWalk);
       if (t.oracleRowSource) oracleRowSourceJson(out, t.oracleRowSource->syntax);
+      if (t.trinoUnnest) trinoUnnestJson(out, t.trinoUnnest->syntax);
+      if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
       oracleFlashbackJson(out, t.oracleFlashback);
       tiDbSnapshotJson(out, t.tiDbSnapshot);
       postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { out << json(n); });
@@ -3860,6 +4026,14 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << ",\"db2RoutinePath\":";
       strings(out, *m.context.db2RoutinePath);
     }
+    if (m.context.trinoRoutinePath) {
+      out << ",\"trinoRoutinePath\":[";
+      for (std::size_t i = 0; i < m.context.trinoRoutinePath->size(); ++i) {
+        if (i) out << ',';
+        strings(out, m.context.trinoRoutinePath->at(i));
+      }
+      out << ']';
+    }
     sqlServerOutputJson(out, m.sqlServerOutput);
     hierarchyJson(out, m.hierarchy);
     if (!m.distinctOn.empty()) {
@@ -3886,6 +4060,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     out << "],\"limit\":" << m.limit << ",\"offset\":" << m.offset
         << ",\"limitWithTies\":" << (m.limitWithTies ? "true" : "false")
         << ",\"limitUnit\":" << json(m.limitUnit == RowLimitUnit::Percent ? "percent" : "rows");
+    if (m.rowNumberRange)
+      out << ",\"rowNumberRange\":{\"first\":" << m.rowNumberRange->first
+          << ",\"last\":" << m.rowNumberRange->last << '}';
     if (m.selectInto) {
       out << ",\"selectInto\":{\"mode\":" << int(m.selectInto->mode) << ",\"targets\":";
       numbers(out, m.selectInto->targets);

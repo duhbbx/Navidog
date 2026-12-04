@@ -1,0 +1,102 @@
+case singleton-with-positional-binds routine-valid <<SQL
+EXECUTE BLOCK RETURNS (result_id INT) AS
+  DECLARE input_id INT = 9;
+BEGIN
+  EXECUTE STATEMENT ('SELECT CAST(? AS INTEGER) FROM RDB$DATABASE') (:input_id)
+    WITH COMMON TRANSACTION INTO :result_id;
+  SUSPEND;
+END
+SQL
+
+case named-binds-and-loop-label routine-valid <<SQL
+CREATE PROCEDURE find_items (minimum_id INTEGER) RETURNS (result_id INTEGER) AS
+  DECLARE statement_text VARCHAR(500) = 'SELECT CAST(:min_id AS INTEGER) FROM RDB$DATABASE';
+BEGIN
+  item_rows: FOR EXECUTE STATEMENT (:statement_text)
+      (min_id := :minimum_id, EXCESS optional_id := :minimum_id + 1)
+      INTO :result_id DO
+    BEGIN
+      SUSPEND;
+      LEAVE item_rows;
+    END
+END
+SQL
+
+case dynamic-connection-options-use-scope routine-valid <<SQL
+EXECUTE BLOCK AS
+  DECLARE connection_url VARCHAR(100) = 'example.fdb';
+  DECLARE login_name VARCHAR(100) = CURRENT_USER;
+  DECLARE login_role VARCHAR(100) = CURRENT_ROLE;
+  DECLARE login_secret VARCHAR(100);
+BEGIN
+  EXECUTE STATEMENT 'UPDATE available_items SET archived = 1'
+    ON EXTERNAL DATA SOURCE :connection_url
+    WITH AUTONOMOUS TRANSACTION AS USER :login_name PASSWORD :login_secret ROLE :login_role;
+  EXECUTE STATEMENT ('UPDATE available_items SET archived = 0') WITH CALLER PRIVILEGES;
+END
+SQL
+
+case mixed-bindings-rejected routine-error InvalidQueryShape <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  EXECUTE STATEMENT ('SELECT CAST(:a AS INTEGER), CAST(? AS INTEGER) FROM RDB$DATABASE') (a := 2, 3);
+END
+SQL
+
+case duplicate-named-bindings-rejected routine-error InvalidQueryShape <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  EXECUTE STATEMENT ('SELECT CAST(:a AS INTEGER) FROM RDB$DATABASE') (a := 2, A := 3);
+END
+SQL
+
+case missing-into-target-rejected routine-error UnknownColumn <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  EXECUTE STATEMENT 'SELECT 1 FROM RDB$DATABASE' INTO :missing_result;
+END
+SQL
+
+case missing-bind-variable-rejected routine-error UnknownColumn <<SQL
+EXECUTE BLOCK RETURNS (result_id INT) AS
+BEGIN
+  EXECUTE STATEMENT ('SELECT CAST(? AS INTEGER) FROM RDB$DATABASE') (:missing_input) INTO :result_id;
+  SUSPEND;
+END
+SQL
+
+case for-execute-requires-into routine-error ExpectedToken <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  FOR EXECUTE STATEMENT 'SELECT 1 FROM RDB$DATABASE' DO EXIT;
+END
+SQL
+
+case literal-placeholder-arity-checked routine-error InvalidQueryShape <<SQL
+EXECUTE BLOCK RETURNS (result_id INT) AS
+BEGIN
+  EXECUTE STATEMENT ('SELECT CAST(? AS INTEGER) + CAST(? AS INTEGER) FROM RDB$DATABASE')
+    (1) INTO :result_id;
+  SUSPEND;
+END
+SQL
+
+case missing-named-placeholder-checked routine-error InvalidQueryShape <<SQL
+EXECUTE BLOCK RETURNS (result_id INT) AS
+BEGIN
+  EXECUTE STATEMENT ('SELECT CAST(:present AS INTEGER) + CAST(:absent AS INTEGER) FROM RDB$DATABASE')
+    (present := 1) INTO :result_id;
+  SUSPEND;
+END
+SQL
+
+case quotes-comments-repeated-bind-and-excess-ignored routine-valid <<SQL
+EXECUTE BLOCK RETURNS (result_id INT) AS
+BEGIN
+  EXECUTE STATEMENT (
+    'SELECT CAST(:item_id AS INTEGER) + CAST(:item_id AS INTEGER) FROM RDB$DATABASE
+     WHERE ''?'' = ''?'' /* :optional_id ? */')
+    (item_id := 8, EXCESS optional_id := 9) INTO :result_id;
+  SUSPEND;
+END
+SQL

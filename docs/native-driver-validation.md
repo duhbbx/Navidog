@@ -18,7 +18,7 @@
 | InterSystems IRIS 2026.3.0.212 Community | 官方 JDBC 3.11.0 和 Java 25 | 自建实例验证 Namespace、Schema、表、字段与主键、限定名称预览、19 位有效数字、二进制、Unicode、绑定、回滚和只读账号。最小权限账号可读取获授权对象，删除被服务器拒绝。直连 TLS 待验收。 [InterSystems JDBC](https://docs.intersystems.com/components/csp/docbook/DocBook.UI.Page.cls?KEY=GDRIVE_iris) |
 | InterSystems Caché | 独立连接配置，匹配服务器的 `cachejdbc.jar` 与可选 Java 17 | 已验证 IRIS JAR 不可用于该配置。真实 Caché 的旧驱动、协议、Namespace 与编码仍需对应服务器验证。 [Caché JDBC](https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=BGJD_connecting) |
 | Neo4j 5.26.34 Community | Neo4j 官方 JDBC Full Bundle 6.9.1，经 Bolt | 自建实例验证认证、Cypher、数据库、节点标签、关系类型、路径、精确整数、有界结果和只读路由拒绝写入。表格保留原始图结构，图页显示节点和关系。TLS 与企业集群路由待验收。 [Neo4j JDBC](https://neo4j.com/docs/jdbc-manual/current/) |
-| OceanBase CE 4.3.5.5 MySQL 模式 | libmysqlclient；官方 Connector/C 单独验证租户识别 | 自建实例用 `root@test` 通过查询、表与列目录、表组和本地索引验证，Oracle 模式识别后明确拒绝 MySQL 租户。Oracle 模式实际租户认证、目录和长字段仍需要企业实例。 |
+| OceanBase CE 4.3.5.5 MySQL 模式 | libmysqlclient；官方 Connector/C 单独验证租户识别 | 自建实例用 `root@test` 通过查询、表与列目录、表组和本地索引验证。多行 JSON 执行计划可显示多节点计划树，REPLACE 估算不写入数据。Oracle 模式识别后明确拒绝 MySQL 租户。Oracle 模式实际租户认证、目录和长字段仍需要企业实例。 |
 | Apache IoTDB 2.0.11 | 官方 C++ Session SDK 2.0.11 | 自建 IoTDB 独立会话验证树模型数据库、设备、带空格的路径、测点，以及表模型初始数据库、字段类别、DDL 和 BLOB。两种模型验证时间窗、精确 INT64 和行上限。时间戳保留服务端整数刻度。RPC 仍在等待时的主动取消与直连 TLS 待验收。 [IoTDB C++ Session](https://iotdb.apache.org/UserGuide/latest-Table/API/Programming-Cpp-Native-API_apache.html) |
 | Apache Cassandra 4.1.9 | Apache Cassandra C/C++ 2.17.1 | 自建实例验证 CQL、Keyspace、表、分区键/聚簇键、绑定、DECIMAL、VARINT、BLOB、一致性级别和两页结果。独立 TLS 实例验证 CA、IP 身份、账号鉴权以及错误 CA 和密码拒绝。客户端停止等待可以取消，服务端已接收的 CQL 仍可能执行。 [Apache Cassandra C/C++](https://github.com/apache/cassandra-cpp-driver) |
 | Apache Hive 4.0.1 | 官方 HiveServer2 JDBC standalone 4.0.1 | 自建 binary 和 HTTP 服务分别验证独立会话、Schema、表、视图、字段、真实分区、参数、精确 DECIMAL、二进制及单元格上限。独立 KDC 验证 Java 17 客户端票据、服务主体、真实登录用户名和错主体拒绝。Java 25 继续用于非 Kerberos 连接。 [HiveServer2 JDBC](https://hive.apache.org/docs/latest/user/hiveserver2-clients/) |
@@ -29,19 +29,20 @@
 | SQLite SSH Worker | C++ Worker、libssh2 与 SQLite C API | macOS arm64 Worker 与临时 SSH 服务验证主机密钥、远端路径和目录限制、参数与 BLOB、只读、写锁竞争、取消、会话继续使用和断线事务回滚。 |
 | CnosDB 2.4.3.4、2.5.0 | C++ HTTP SQL API | 两个独立实例验证数据库和列目录、时序表、纳秒时间戳、精确 BIGINT 和错误响应。流式分段、引号和结果上限使用本地协议夹具覆盖。经本机 HTTPS 反向代理验证自定义 CA 和主机名拒绝。服务端取消待验收。 [CnosDB REST API](https://docs.cnosdb.com/en/docs/reference/rest_api/) |
 | Microsoft Access | UCanAccess 5.2.0 与 Java 25 | 在自建 Access 2000 MDB 和 Access 2010 ACCDB 上验证表和字段、货币、日期、参数和只读约束。回归校验执行后文件字节一致。Windows ACE ODBC、Access 锁竞争和副本写入仍待验收。 [UCanAccess](https://github.com/spannm/ucanaccess) |
-| Trino 480 | 官方 JDBC 480 与 Java 25 | 独立服务验证 Catalog、Schema、列、DECIMAL、数组、Map、VARBINARY、NULL、有界预览和查询取消。 [Trino JDBC](https://trino.io/docs/current/client/jdbc.html) |
-| PrestoSQL 350 | 官方旧版 JDBC 350 与 Java 25 | 独立 350 服务重复验证目录、结果类型和取消，采用该版本专用的 JDBC 类和 URL。 [迁移说明](https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino) |
+| Trino 480 | 官方 JDBC 480 与 Java 25 | 独立 480 服务验证 Catalog、Schema、复杂类型、有界查询、取消和分布式执行计划。Iceberg 测试库覆盖物化视图的创建、刷新、重命名、目录分类和定义读取。 [Trino JDBC](https://trino.io/docs/current/client/jdbc.html) |
+| Trino 484 | 官方 JDBC 484 与 Java 25 | 区间类型带字段精度与最多 12 位小数秒。旧 JDBC 协议返回毫秒，托管驱动使用 484 以保留小数位。 [Trino 484 变更](https://trino.io/docs/current/release/release-484.html) |
+| PrestoSQL 350 | 官方旧版 JDBC 350 与 Java 25 | 独立 350 服务使用专用 JDBC 类和 URL，验证目录、结果类型、取消、命名预编译语句、会话路径和分布式文本计划。 [迁移说明](https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino) |
 | Databend v1.2.925-patch-15 | C++ HTTP Query API | 验证独立实例的版本、会话数据库、表和视图目录、分页、结果上限、精确数值与取消。Warehouse 和 HTTPS 配置仍待真实环境验收。 [HTTP API](https://docs.databend.com/developer/apis/http) |
 | etcd 3.6.5 | C++ HTTP(S) v3 gRPC Gateway | 独立服务验证自定义 CA、用户名密码登录及权限隔离、二进制键值、前缀、历史 revision 和 watch 取消。 [etcd Gateway](https://etcd.io/docs/v3.6/dev-guide/api_grpc_gateway/) |
 | etcd 2.3.8 | C++ HTTP v2 API | 使用旧版独立实例验证层级键、键值读取和 watch 取消。 [etcd v2 API](https://etcd.io/docs/v2.3/api/) |
 | Apache Kafka 4.1.1 | librdkafka 2.12.1 | 验证 TCP 下的 Broker、Topic、Partition、消费组、积压、有界预览，预览前后现有消费组位点一致。TLS 和 SASL 组合待另行验收。 [librdkafka](https://github.com/confluentinc/librdkafka) |
 | Apache ZooKeeper 3.9.4 | 官方 C 客户端 3.9.4 | 验证 TCP 节点树、Digest ACL、权限拒绝、二进制值、有界读取、watch 事件和取消后重读。首批支持普通 TCP 和复用 SSH 隧道。 [ZooKeeper C API](https://zookeeper.apache.org/doc/r3.9.4/zookeeperProgrammers.html) |
-| Firebird 5 | 官方 fbclient，TCP + WireCrypt | Linux 端服务与 macOS arm64 客户端。使用服务端数据库别名或路径，支持查询、UTF-8、精确数值、BLOB、事务、表、视图、字段、约束和序列。 |
+| Firebird 5 | 官方 fbclient，TCP + WireCrypt | Linux 端服务与 macOS arm64 客户端。使用服务端数据库别名或路径，支持 UTF-8、精确数值、BLOB、事务和对象目录。Firebird 5.0.4 环回实例覆盖 PSQL、滚动游标、匿名块、触发器、可查询存储过程、单行返回的 EXECUTE PROCEDURE、动态 SQL 的位置和命名绑定，以及原生估算计划。 |
 | DuckDB 1.5.4 | 官方 C API | 本地只读文件、运行时库版本、结果上限、单值上限、取消和取消后复用。扩展的自动安装与加载关闭，显式安装和加载仍可用。 |
 | H2 | 官方 JDBC | 2.3.232 本地 MVStore、TCP 模式、目录和参数。1.4.200 的自建测试库通过 SQL 导出和导入迁移到 2.3.232 的新文件。 |
 | RabbitMQ 4.2.9 | C++ Management HTTP API | macOS arm64 客户端连接独立实例。验证 HTTP、HTTPS 自定义 CA、主机名和凭据错误、虚拟主机、队列、交换机、绑定、就绪消息数量、分页和取消。 [RabbitMQ HTTP API](https://www.rabbitmq.com/docs/http-api-reference) |
 | Oracle 23.26.3 | ODPI-C 与 Oracle Instant Client Basic Light 23.26.3 arm64 | 验证服务名、SID、TNS 别名、参数、事务、类型元数据和 OCI 取消。 [Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client/macos-arm64-downloads.html) |
-| 达梦 DM8 8.1.3.162 | 官方 JDBC 8.1.3.140 与 Java 25 | 验证 schema、表和字段注释、序列、BLOB、事务、大查询取消及独立会话。双向 TLS 的测试组合在 JDBC 8.1.3.140 和 8.1.5.45 上均返回握手错误 20002，待后续验收。 [达梦 JDBC](https://eco.dameng.com/document/dm/zh-cn/pm/jdbc-rogramming-guide.html) |
+| 达梦 DM8 8.1.3.162 | 官方 JDBC 8.1.3.140 与 Java 25 | 验证 Schema、注释、序列、BLOB、事务、取消、IDENTITY 和 AUTO_INCREMENT，以及 MERGE 的服务端估算计划。普通账号通过权限过滤的目录区分普通表和分区表的自增类型。双向 TLS 的测试组合在 JDBC 8.1.3.140 和 8.1.5.45 上均返回握手错误 20002，待后续验收。 [达梦 JDBC](https://eco.dameng.com/document/dm/zh-cn/pm/jdbc-rogramming-guide.html) |
 | Vastbase 2.2.15 | 候选 pgwire | 测试镜像中的许可已过期，服务未能启动。服务兼容性待验收。 |
 | MongoDB Legacy | 现有 libmongoc 2.2.3 | 厂商矩阵覆盖 MongoDB 4.2 至 8.0。4.2.25 在本机自建实例中验证了线协议 8、SCRAM-SHA-1、SCRAM-SHA-256 和基本读写。重新用强制认证的独立 4.2.25 实例验证正常凭据、同进程错误密码拒绝及读写。4.2.25 可沿用当前 MongoDB 入口，低于 4.2 的版本仍待验收。 [MongoDB C 驱动兼容矩阵](https://www.mongodb.com/docs/drivers/compatibility/?driver-language=c) |
 
@@ -49,7 +50,7 @@
 
 - 将官方客户端 SDK 路径传给 CMake，例如 `-DNAVIDOG_FIREBIRD_ROOT=/path/to/Firebird.framework`。在 macOS 上也可以展开官方安装包并使用 `Firebird.pkg/Payload`。兼容的 CPU 架构由所选 SDK 决定。 [Firebird 5.0.4 官方发布](https://github.com/FirebirdSQL/firebird/releases/tag/v5.0.4)
 - 连接页填写主机、端口、服务端别名或路径及凭据。默认端口为 3050。服务端需提供支持 WireCrypt 的认证与加密插件。 [Firebird 配置参考](https://firebirdsql.org/file/documentation/html/en/refdocs/fbconf/firebird-configuration-reference.html)
-- macOS 打包只携带远程客户端、SRP 和 ChaCha 插件及相关许可。首批范围为 Firebird 5 远程查询，过程定义、数组结果和二进制参数绑定尚待实现。
+- macOS 打包只携带远程客户端、SRP 和 ChaCha 插件及相关许可。通过远程连接验证了过程定义、字符和整数参数、输出参数及返回行。Firebird ARRAY 支持带边界和多维下标的 SQL。结果预览验证了整数、精确 DECIMAL、布尔、NULL 和截断状态。字符数组、较新的元素类型以及超过原生客户端描述范围的数组仍可在 SQL 中按下标读取。
 
 ## RabbitMQ 使用
 

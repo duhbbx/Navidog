@@ -160,10 +160,15 @@ inline bool routineSymbolVisible(const ProceduralSymbol &symbol, std::size_t pos
   return symbol.kind != SymbolKind::Variable || symbol.origin.end <= position;
 }
 std::size_t statementEndIndex(Dialect, const std::vector<Token> &, std::size_t);
+struct FirebirdClientToken {
+  SourceRange range;
+  bool directive;
+};
 std::string normalizeConversionScript(Dialect, const std::string &,
                                       LanguageOptions,
                                       std::vector<Diagnostic> &,
-                                      std::vector<std::size_t> *clientSeparators = nullptr);
+                                      std::vector<std::size_t> *clientSeparators = nullptr,
+                                      std::vector<FirebirdClientToken> *firebirdTokens = nullptr);
 RoutineCompilation compileRoutinePrefix(Dialect, std::string, LanguageOptions,
                                         const CatalogSnapshot *, NameResolutionContext = {});
 inline bool oracleRefcursor(const ProceduralSymbol &symbol) {
@@ -215,6 +220,7 @@ struct RoutineCompletionSite {
   bool preparedSqlLiteral = false;
   bool dynamicSqlLiteral = false;
   bool declarationType = false;
+  bool firebirdTriggerRelation = false;
   bool oracleRefCursorReturn = false;
   bool anchorCanBeColumn = true;
   bool anchorSuffix = false;

@@ -33,6 +33,153 @@ public:
   bool routineLookupComplete(const NameResolutionContext &,
       const std::vector<std::string> &,bool) const override { return true; }
 };
+void firebirdRoutineEmission() {
+  constexpr auto firebird = Dialect::Firebird;
+  const std::string input = "SET TERM ^;\n"
+      "CREATE OR ALTER FUNCTION compute(total INT DEFAULT 3) RETURNS INT DETERMINISTIC AS\n"
+      "DECLARE VARIABLE current_value TYPE OF COLUMN events.amount;\n"
+      "BEGIN\n  SELECT e.amount FROM events e WHERE e.id = :total INTO current_value;\n"
+      "  IF (current_value < 0) THEN current_value = 0;\n  RETURN current_value;\nEND^\nSET TERM ;^";
+  const auto replay = good(firebird, firebird, input);
+  require(replay.sql.find("SET TERM ^;") == 0, "Firebird routine script has no client terminator");
+  require(replay.sql.find("TYPE OF COLUMN \"EVENTS\".\"AMOUNT\"") != std::string::npos,
+          "Firebird anchored column type changed");
+  require(replay.sql.find("DEFAULT 3") != std::string::npos &&
+          replay.sql.find("= :\"TOTAL\" INTO \"CURRENT_VALUE\"") != std::string::npos,
+          "Firebird function defaults or variables changed");
+  require(compileRoutine(firebird, replay.sql).ok(), "generated Firebird function did not reparse");
+  const auto block = good(firebird, firebird,
+      "EXECUTE BLOCK (p INT = ?) RETURNS (n INT, banner VARCHAR(20)) AS BEGIN "
+      "n = p; WHILE (n < 3) DO BEGIN n = n + 1; END banner = 'A^B'; SUSPEND; EXIT; END");
+  require(block.sql.find("SET TERM ^nvd0^;") == 0 && block.sql.find(" = ?") != std::string::npos,
+          "Firebird block changed the quoting or input marker");
+  require(compileRoutine(firebird, block.sql).ok(), "generated Firebird anonymous block did not reparse");
+  const std::string script = "-- report\nset term ^;\nexecute block (p int = ?) returns (v int) as "
+      "declare probe int = 1; begin "
+      "for select 5 as x from rdb$database into :v do begin "
+      "if (p > 0) then v = v + probe; else v = 0; suspend; end "
+      "end^\nset term ;^\nselect q'{set term ^; -- text}' from rdb$database;";
+  const auto formatted = formatSql(firebird, script);
+  require(formatted.sql != script && formatted.ok() && formatted.syntaxSupported,
+          "Firebird formatter did not accept SET TERM and PSQL");
+  require(formatted.sql.find("set term ^;") != std::string::npos &&
+          formatted.sql.find("q'{set term ^; -- text}'") != std::string::npos &&
+          formatted.sql.find(":v") != std::string::npos && formatted.sql.find("-- report") != std::string::npos,
+          "Firebird formatter changed a directive, comment, quoted text, or local binding");
+  require(checkSqlScript(firebird, formatted.sql).ok() && formatSql(firebird, formatted.sql).sql == formatted.sql,
+          "formatted Firebird script is invalid or unstable");
+  const std::string handled = "EXECUTE BLOCK RETURNS (msg VARCHAR(1024)) AS BEGIN "
+      "EXCEPTION test_problem USING ('a', 2); WHEN EXCEPTION test_problem, SQLCODE -802 DO "
+      "BEGIN msg = RDB$ERROR(MESSAGE); SUSPEND; END WHEN ANY DO EXCEPTION; END";
+  const auto handledNative = good(firebird, firebird, handled);
+  require(handledNative.sql.find("SQLCODE -802 DO") != std::string::npos &&
+          handledNative.sql.find("RDB$ERROR(MESSAGE)") != std::string::npos &&
+          compileRoutine(firebird, handledNative.sql).ok(),
+          "Firebird exception conditions and contextual expressions must round trip");
+  const auto handledFormat = formatSql(firebird, handled);
+  require(handledFormat.ok() && handledFormat.sql.find("\n  WHEN ANY DO\n") != std::string::npos &&
+          checkSqlScript(firebird, handledFormat.sql).ok() &&
+          formatSql(firebird, handledFormat.sql).sql == handledFormat.sql,
+          "Firebird exception formatting is invalid or unstable");
+  const auto autonomous = good(firebird, firebird,
+      "EXECUTE BLOCK AS BEGIN pass_by: WHILE (FALSE) DO BEGIN "
+      "IN AUTONOMOUS TRANSACTION DO INSERT INTO error_log VALUES (1); LEAVE pass_by; END END");
+  require(autonomous.sql.find("IN AUTONOMOUS TRANSACTION DO") != std::string::npos &&
+          autonomous.sql.find("LEAVE \"PASS_BY\"") != std::string::npos &&
+          checkSqlScript(firebird, autonomous.sql).ok(), "Firebird loop label or autonomous transaction changed");
+  const std::string dynamic =
+      "EXECUTE BLOCK RETURNS (result_id INTEGER) AS DECLARE input_id INT = 5; BEGIN "
+      "FOR EXECUTE STATEMENT ('SELECT CAST(:item_id AS INTEGER) FROM RDB$DATABASE') "
+      "(item_id := :input_id, EXCESS optional_id := 9) WITH COMMON TRANSACTION INTO :result_id "
+      "DO SUSPEND; END";
+  const auto dynamicNative = good(firebird, firebird, dynamic);
+  require(dynamicNative.sql.find("FOR EXECUTE STATEMENT (") != std::string::npos &&
+          dynamicNative.sql.find("EXCESS OPTIONAL_ID := 9") != std::string::npos &&
+          dynamicNative.sql.find("WITH COMMON TRANSACTION") != std::string::npos &&
+          compileRoutine(firebird, dynamicNative.sql).ok(), "Firebird dynamic loop must round trip");
+  const auto dynamicFormat = formatSql(firebird, dynamic);
+  require(dynamicFormat.ok() && dynamicFormat.syntaxSupported &&
+          checkSqlScript(firebird, dynamicFormat.sql).ok() &&
+          formatSql(firebird, dynamicFormat.sql).sql == dynamicFormat.sql,
+          "Firebird dynamic SQL formatting is invalid or unstable");
+  bad(firebird, Dialect::PostgreSQL, input);
+  bad(firebird, Dialect::PostgreSQL, dynamic);
+  const std::string arrayDefinition =
+      "CREATE TABLE shipment (id INT, bins INT[-2:0,3:5], amounts DECIMAL(18,3)[4]);";
+  const auto generatedArray = good(firebird, firebird, arrayDefinition);
+  require(generatedArray.sql.find("[-2:0, 3:5]") != std::string::npos &&
+          generatedArray.sql.find("[1:4]") != std::string::npos &&
+          checkSqlScript(firebird, generatedArray.sql).ok(),
+          "Firebird array declarations must preserve explicit and implicit bounds");
+  const std::string arrayElement = "SELECT s.bins[-2,3] FROM shipment s;";
+  const auto generatedElement = good(firebird, firebird, arrayElement);
+  require(generatedElement.sql.find(", 3]") != std::string::npos &&
+          checkSqlScript(firebird, generatedElement.sql).ok(),
+          "Firebird multidimensional subscripts must share one bracket pair");
+  bad(firebird, Dialect::PostgreSQL, arrayDefinition);
+  bad(firebird, Dialect::PostgreSQL, arrayElement);
+  bad(Dialect::PostgreSQL, firebird, "SELECT bins[2][3] FROM shipment;");
+}
+void trinoPreparedEmission() {
+  constexpr auto trino = Dialect::Trino;
+  const auto immediate = good(trino, trino,
+      "EXECUTE IMMEDIATE 'SELECT CAST(? AS BIGINT), ''quoted''' USING 42;");
+  require(immediate.sql.find("EXECUTE IMMEDIATE '") == 0 &&
+          checkSqlScript(trino, immediate.sql).ok(), "Trino dynamic SQL literal must round trip");
+  const auto erroneous = checkSqlScript(trino, "EXECUTE IMMEDIATE 'SELECT 1;';");
+  require(!erroneous.ok() && !erroneous.diagnostics.empty() &&
+          erroneous.diagnostics.front().range.begin == 27,
+          "Trino dynamic syntax errors must point inside the literal");
+  const std::string session = "PREPARE Report FROM SELECT CAST(? AS BIGINT) AS value; "
+      "PREPARE report FROM SELECT 99; DESCRIBE INPUT Report; DESCRIBE OUTPUT Report; "
+      "EXECUTE Report USING abs(-17); EXECUTE report; "
+      "EXPLAIN (TYPE VALIDATE) EXECUTE Report USING 1; DEALLOCATE PREPARE Report;";
+  for (auto extension : {SqlExtension::None, SqlExtension::PrestoSql}) {
+    ConversionOptions options;
+    options.language.extension = extension;
+    options.targetLanguage = options.language;
+    const auto converted = convertSql(trino, trino, session, options);
+    require(converted.ok() && converted.sql.find("PREPARE \"Report\" FROM SELECT") != std::string::npos &&
+            converted.sql.find("DESCRIBE INPUT \"Report\"") != std::string::npos &&
+            checkSqlScript(trino, converted.sql, options.language).ok(),
+            "Trino-family prepared statements lost their handles or inline statements");
+    const auto formatted = formatSql(trino, session, {}, {options.language});
+    require(formatted.ok() && formatted.sql.find("FROM\n  SELECT") != std::string::npos &&
+            checkSqlScript(trino, formatted.sql, options.language).ok(), "unable to format a Trino-family PREPARE body");
+    require(!checkSqlScript(trino,
+        "PREPARE report FROM SELECT ?; EXECUTE report;", options.language).ok(), "missed prepared arity error");
+    require(!checkSqlScript(trino,
+        "PREPARE report FROM SELECT 1; PREPARE report FROM SELECT ?; EXECUTE report;",
+        options.language).ok(), "PREPARE did not replace the handle");
+    require(!checkSqlScript(trino, "PREPARE report FROM SELECT 1; DEALLOCATE PREPARE report; "
+        "DESCRIBE OUTPUT report;", options.language).ok(), "DESCRIBE referenced a deallocated prepared handle");
+  }
+}
+void trinoDdlEmission() {
+  constexpr auto trino = Dialect::Trino;
+  const std::string source = "CREATE TABLE base (id BIGINT); "
+      "CREATE TABLE composed (preface VARCHAR, LIKE base INCLUDING PROPERTIES, tail BOOLEAN COMMENT 'done') "
+      "COMMENT 'snapshot' WITH (format = 'ORC'); "
+      "CREATE TABLE empty_result (row_key) AS SELECT id FROM composed WITH NO DATA; "
+      "CREATE OR REPLACE VIEW report COMMENT 'Summary' SECURITY INVOKER AS SELECT row_key FROM empty_result;";
+  for (auto extension : {SqlExtension::None, SqlExtension::PrestoSql}) {
+    ConversionOptions options;
+    options.language.extension = extension;
+    options.targetLanguage = options.language;
+    const auto emitted = convertSql(trino, trino, source, options);
+    require(emitted.ok(), "native Trino-family DDL did not convert");
+    require(emitted.sql.find("LIKE \"base\" INCLUDING PROPERTIES") != std::string::npos &&
+            emitted.sql.find("\"row_key\") AS SELECT") != std::string::npos &&
+            emitted.sql.find("WITH NO DATA") != std::string::npos &&
+            emitted.sql.find("COMMENT 'Summary' SECURITY INVOKER") != std::string::npos &&
+            checkSqlScript(trino, emitted.sql, options.language).ok(),
+            "Trino-family DDL lost table attributes or inherited columns");
+    require(!checkSqlScript(trino, "CREATE TABLE base (id BIGINT); "
+            "CREATE TABLE collision (id INT, LIKE base);", options.language).ok(),
+            "Trino LIKE failed to validate duplicate copied columns");
+  }
+  bad(trino, Dialect::PostgreSQL, "CREATE TABLE t (n BIGINT) WITH (format = 'ORC');");
+}
 void duckDbMacroEmission() {
   constexpr auto pg = Dialect::PostgreSQL;
   LanguageOptions language;
@@ -373,6 +520,25 @@ void portableSequences() {
 
 int main() {
   try {
+    firebirdRoutineEmission();
+    {
+      constexpr auto fb = Dialect::Firebird;
+      constexpr auto pg = Dialect::PostgreSQL;
+      const auto window = good(fb, pg, "SELECT id FROM ledger ORDER BY id NULLS FIRST ROWS 2 TO 4");
+      require(window.sql.find("LIMIT 3 OFFSET 1") != std::string::npos,
+              "inclusive Firebird ROWS translated to incorrect PostgreSQL bounds");
+      const auto first = good(fb, pg, "SELECT id FROM ledger ORDER BY id ROWS 1 TO 1");
+      require(first.sql.find("LIMIT 1 OFFSET 0") != std::string::npos,
+              "a one-row Firebird range was translated incorrectly");
+      require(std::count_if(window.changes.begin(), window.changes.end(), [](const auto &change) {
+                return change.kind == ConversionChangeKind::Pagination;
+              }) == 1, "the conversion report must record the inclusive bounds transformation once");
+      bad(fb, pg, "SELECT id FROM ledger ORDER BY id ROWS ? TO 4");
+      bad(fb, pg, "SELECT id FROM ledger ROWS 2 TO 4");
+      bad(fb, pg, "DELETE FROM ledger ORDER BY id ROWS 2 TO 4");
+    }
+    trinoPreparedEmission();
+    trinoDdlEmission();
     duckDbMacroEmission();
     standardTrimConversion();
     nativeNullSafeComparisons();
@@ -4698,8 +4864,21 @@ END;
     cancelled.language.shouldStop = [] { return true; };
     bad(my, pg, fn, cancelled);
     ConversionOptions limited;
-    limited.generation.maxBytes = 20;
+    limited.generation.maxBytes = 19;
     bad(my, pg, "SELECT 1; SELECT 2;", limited);
+    ConversionOptions smallReport;
+    smallReport.maxModelBytes = 128;
+    const auto withoutReport = good(my, pg, "SELECT 1; SELECT 2;", smallReport);
+    require(withoutReport.modelReportTruncated && withoutReport.modelJson.empty() &&
+            checkSqlScript(pg, withoutReport.sql).ok(),
+            "a model byte limit must not discard validated SQL");
+    const auto routineWithoutReport = good(my, pg, fn, smallReport);
+    require(routineWithoutReport.modelReportTruncated && !routineWithoutReport.sql.empty(),
+            "a routine model byte limit must not discard validated SQL");
+    smallReport.maxModelBytes = 0;
+    const auto skipReport = good(my, pg, "SELECT 1;", smallReport);
+    require(!skipReport.modelReportTruncated && skipReport.modelJson.empty(),
+            "conversion without a model must skip serialization");
     auto async =
         std::async(std::launch::async, [&] { return good(my, pg, fn).sql; });
     require(async.get() == converted.sql,

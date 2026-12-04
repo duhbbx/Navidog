@@ -16,3 +16,5 @@
 快照维护和导入预检需要支持 `EVAL_RO` 和 `PEXPIRETIME` 的 Redis 7 或兼容版本。单次维护和数据交换最多 200 个键和 8 MiB 的 Redis 序列化数据。RDB 恢复还需要本机 `redis-server`，macOS 会查找 PATH 及 Homebrew 标准目录。Cluster 使用 db0，跨槽命令遵循 Redis 自身的限制。
 
 [Redis 工作台路线图](redis-roadmap.md)
+
+[0.56.92 数据库预览版更新说明](release-0.56.92-database-preview.md)

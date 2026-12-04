@@ -88,6 +88,42 @@ struct Decoder {
       stack << add(std::move(node), stack.isEmpty() ? -1 : stack.back(), depth);
     }
   }
+  void damengText(const QString &text) {
+    static const QRegularExpression linePattern(
+        QStringLiteral(R"(^\s*(\d+)( +)#\s*([^:\r\n]+?)\s*:\s*\[\s*([0-9.eE+-]+)\s*,\s*([0-9.eE+-]+)\s*,\s*([0-9.eE+-]+)\s*\]\s*;?\s*(.*)$)"));
+    static const QRegularExpression tablePattern(
+        QStringLiteral(R"(^table\(([^()]+)\)(?:[,;]|$))"), QRegularExpression::CaseInsensitiveOption);
+    QVector<int> stack;
+    int rootIndent = -1;
+    int expectedLine = 1;
+    for (const auto &line : text.split('\n')) {
+      const auto input = line.trimmed();
+      if (input.isEmpty()) continue;
+      if (input.startsWith("Predicate Information", Qt::CaseInsensitive) && !stack.isEmpty()) break;
+      const auto fields = linePattern.match(line);
+      if (!fields.hasMatch() || fields.captured(1).toInt() != expectedLine++)
+        throw std::runtime_error("达梦文本计划行格式无效");
+      const auto indent = int(fields.capturedEnd(2)); // Position of the native # marker.
+      if (rootIndent < 0) rootIndent = indent;
+      const auto relative = indent - rootIndent;
+      if (relative < 0 || relative % 2 || relative / 2 > stack.size())
+        throw std::runtime_error("达梦文本计划层级无效");
+      const auto depth = relative / 2;
+      stack.resize(depth);
+      EstimatedPlanNode node;
+      node.operation = fields.captured(3).trimmed();
+      node.totalCost = number(fields.captured(4));
+      node.rows = number(fields.captured(5));
+      node.rowBytes = number(fields.captured(6));
+      auto details = fields.captured(7).trimmed();
+      if (!details.isEmpty()) {
+        const auto table = tablePattern.match(details);
+        if (table.hasMatch()) node.object = table.captured(1).trimmed();
+        node.properties.insert("Details", details.left(2048));
+      }
+      stack << add(std::move(node), stack.isEmpty() ? -1 : stack.back(), depth);
+    }
+  }
   void postgres(const QJsonObject &object, int parent, int depth) {
     EstimatedPlanNode node;
     node.operation = object["Node Type"].toString();
@@ -111,6 +147,118 @@ struct Decoder {
         throw std::runtime_error("PostgreSQL Plans 格式不正确");
       postgres(child.toObject(), id, depth + 1);
     }
+  }
+  void firebird(const QString &planText) {
+    static const QRegularExpression objectPattern(QStringLiteral(
+        R"PLAN(^(Table|Index) "((?:[^"]|"")*)"(?: as "((?:[^"]|"")*)")?)PLAN"));
+    QVector<int> ancestors;
+    for (const auto &line : planText.split('\n')) {
+      const auto trimmed = line.trimmed();
+      if (trimmed.isEmpty()) continue;
+      const int indent = int(line.indexOf(trimmed));
+      if (indent < 0 || indent % 4 || (indent && !trimmed.startsWith("-> ")))
+        throw std::runtime_error("Firebird 执行计划缩进无效");
+      const int depth = indent / 4;
+      if (depth > ancestors.size()) throw std::runtime_error("Firebird 执行计划缺少父节点");
+      ancestors.resize(depth);
+      const auto label = depth ? trimmed.mid(3) : trimmed;
+      EstimatedPlanNode node;
+      node.operation = label.left(2048);
+      const auto match = objectPattern.match(label);
+      if (match.hasMatch()) {
+        const auto decoded = [&](int group) {
+          return match.captured(group).replace(QString(2, QChar('"')), QString(QChar('"')));
+        };
+        if (match.captured(1) == "Table") {
+          node.object = decoded(2);
+          node.alias = decoded(3);
+        } else {
+          node.index = decoded(2);
+        }
+      }
+      ancestors << add(std::move(node), ancestors.isEmpty() ? -1 : ancestors.back(), depth);
+    }
+  }
+  void trino(const QJsonObject &object, int parent, int depth, const QString &fragment) {
+    EstimatedPlanNode node;
+    node.operation = object.value("name").toString().trimmed().left(256);
+    if (node.operation.isEmpty() || !object.value("children").isArray())
+      throw std::runtime_error("Trino 计划缺少算子或子节点");
+    node.properties.insert("fragment", fragment.left(64));
+    node.properties.insert("id", shortValue(object.value("id")));
+    const auto descriptor = object.value("descriptor").toObject();
+    node.object = descriptor.value("table").toString().left(2048);
+    for (auto item = descriptor.begin(); item != descriptor.end(); ++item)
+      node.properties.insert(item.key().left(256), shortValue(item.value()));
+    const auto costs = object.value("estimates").toArray();
+    if (!costs.isEmpty()) {
+      // Multiple estimates describe distinct parts of fused operators. The
+      // last estimate describes the final output and its row/byte counts.
+      const auto estimate = costs.last().toObject();
+      node.rows = number(estimate.value("outputRowCount"));
+      const auto bytes = number(estimate.value("outputSizeInBytes"));
+      if (bytes && node.rows && *node.rows > 0) node.rowBytes = number(QJsonValue(*bytes / *node.rows));
+      node.properties.insert("estimates", shortValue(costs));
+    }
+    if (object.value("details").isArray())
+      node.properties.insert("details", shortValue(object.value("details")));
+    const int id = add(std::move(node), parent, depth);
+    for (const auto &element : object.value("children").toArray()) {
+      if (!element.isObject()) throw std::runtime_error("Trino 计划包含无效子节点");
+      trino(element.toObject(), id, depth + 1, fragment);
+    }
+  }
+  void presto(const QString &text) {
+    static const QRegularExpression header(QStringLiteral(R"(^Fragment ([0-9]+) \[(.*)\]$)"));
+    static const QRegularExpression child(QStringLiteral(R"(^ {4}((?:[│ ] {2})*)[├└]─ (\S.*)$)"));
+    static const QRegularExpression relation(QStringLiteral(R"(\btable\s*=\s*([^,\]]+))"));
+    static const QRegularExpression estimates(QStringLiteral(R"(\brows:\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|\?)\s*\()"));
+    QVector<int> ancestors;
+    QString fragment, partition;
+    for (const auto &line : text.split(u'\n')) {
+      if (const auto section = header.match(line.trimmed()); section.hasMatch()) {
+        if (!fragment.isEmpty() && ancestors.isEmpty()) throw std::runtime_error("PrestoSQL 计划分片缺少根算子");
+        fragment = section.captured(1);
+        partition = section.captured(2);
+        ancestors.clear();
+        continue;
+      }
+      if (fragment.isEmpty() || !line.startsWith(QLatin1String("    "))) continue;
+      const auto branch = child.match(line);
+      const auto content = line.mid(4);
+      QString description;
+      int depth = 0;
+      if (branch.hasMatch()) {
+        depth = 1 + int(branch.capturedLength(1) / 3);
+        description = branch.captured(2);
+      } else if (ancestors.isEmpty() && !content.isEmpty() && content[0].isUpper() &&
+                 !content.startsWith("Output layout:") && !content.startsWith("Output partitioning:") &&
+                 !content.startsWith("Stage Execution Strategy:")) {
+        description = content;
+      } else if (!ancestors.isEmpty()) {
+        auto details = content.trimmed();
+        if (details.startsWith(u'│')) details = details.mid(1).trimmed();
+        if (!details.startsWith("Estimates:")) continue;
+        auto &node = plan.nodes[ancestors.back()];
+        node.properties.insert("estimates", details.left(2048));
+        for (auto matches = estimates.globalMatch(details); matches.hasNext();)
+          node.rows = number(matches.next().captured(1));
+        continue;
+      }
+      if (description.isEmpty()) continue;
+      if (depth > ancestors.size()) throw std::runtime_error("PrestoSQL 计划缺少父算子");
+      ancestors.resize(depth);
+      EstimatedPlanNode node;
+      const auto attributes = description.indexOf(u'[');
+      node.operation = description.left(attributes < 0 ? description.size() : attributes).trimmed().left(256);
+      if (node.operation.isEmpty()) throw std::runtime_error("PrestoSQL 计划缺少算子名称");
+      node.properties.insert("fragment", fragment.left(64));
+      node.properties.insert("partitioning", partition.left(256));
+      if (attributes >= 0) node.properties.insert("attributes", description.mid(attributes).left(2048));
+      if (const auto table = relation.match(description); table.hasMatch()) node.object = table.captured(1).trimmed().left(2048);
+      ancestors << add(std::move(node), ancestors.isEmpty() ? -1 : ancestors.back(), depth);
+    }
+    if (!fragment.isEmpty() && ancestors.isEmpty()) throw std::runtime_error("PrestoSQL 计划分片缺少根算子");
   }
   void duck(const QJsonObject &object, int parent, int depth) {
     EstimatedPlanNode node;
@@ -572,13 +720,18 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
   plan.format=isOceanBase(kind)?"oceanbase-json":kind==DatabaseKind::Oracle?"oracle-plan-table":kind==DatabaseKind::SQLite?"sqlite-plan-rows":
     kind==DatabaseKind::SQLServer?"sqlserver-showplan-xml":usesNativePostgres(kind)?"postgresql-json":
     kind==DatabaseKind::TiDB?"tidb-plan-rows":kind==DatabaseKind::Dameng?"dameng-plan-rows":isMySqlFamily(kind)?"mysql-json":QString{};
-  const bool textPlan = kind == DatabaseKind::CockroachDb || isAnalyticalMySql(kind);
+  const bool damengText = kind == DatabaseKind::Dameng && result.columns == QStringList{"PLAN"};
+  const bool textPlan = kind == DatabaseKind::CockroachDb || isAnalyticalMySql(kind) || damengText;
   const bool postgresJson = usesNativePostgres(kind) || kind == DatabaseKind::ClickHouse ||
                             kind == DatabaseKind::OpenGauss;
   if (kind == DatabaseKind::CockroachDb) plan.format = "cockroach-text";
+  if (damengText) plan.format = "dameng-plan-text";
   if (isAnalyticalMySql(kind)) plan.format = databaseKindKey(kind) + "-fragments";
   if (kind == DatabaseKind::H2) plan.format = "h2-text";
   if (kind == DatabaseKind::DuckDb) plan.format = "duckdb-json";
+  if (kind == DatabaseKind::Trino) plan.format = "trino-distributed-json";
+  if (kind == DatabaseKind::PrestoSql) plan.format = "prestosql-distributed-text";
+  if (kind == DatabaseKind::Firebird) plan.format = "firebird-native-tree";
   if (kind == DatabaseKind::ClickHouse) plan.format = "clickhouse-json";
   if (kind == DatabaseKind::OpenGauss) plan.format = "opengauss-json";
   if (kind == DatabaseKind::MongoDb) plan.format = "mongodb-json";
@@ -590,8 +743,14 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
       throw std::runtime_error("未取得执行计划");
     // Preserve a bounded original response even when decoding later fails.
     // A truncated response is inspectable, but never marked as a complete plan.
-    if (textPlan) {
+    const bool oceanbase = isOceanBase(kind);
+    if (textPlan || oceanbase) {
+      if (oceanbase && result.columns.size() != 1)
+        throw std::runtime_error("OceanBase 执行计划应包含一列 JSON 文本");
+      // OceanBase CE emits the JSON document as one row per line.
       for (const auto &row : result.rows) {
+        if (oceanbase && (row.size() != 1 || row.front().isNull()))
+          throw std::runtime_error("OceanBase 执行计划包含无效 JSON 行");
         const auto encoded = row.value(0).toString().toUtf8();
         if (encoded.size() + plan.raw.size() + 1 > limits.maxBytes)
           throw std::runtime_error("执行计划原始文本超过限额");
@@ -647,6 +806,22 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
       decoder.cockroach(result);
     } else if (isAnalyticalMySql(kind)) {
       decoder.analyticalFragments(result);
+    } else if (kind == DatabaseKind::Firebird) {
+      if (result.rows.size() != 1 || plan.raw.isEmpty()) throw std::runtime_error("Firebird 执行计划内容无效");
+      decoder.firebird(QString::fromUtf8(plan.raw));
+    } else if (kind == DatabaseKind::PrestoSql) {
+      if (result.rows.size() != 1 || plan.raw.isEmpty()) throw std::runtime_error("PrestoSQL 执行计划内容无效");
+      decoder.presto(QString::fromUtf8(plan.raw));
+    } else if (kind == DatabaseKind::Trino) {
+      QJsonParseError error;
+      const auto json = QJsonDocument::fromJson(plan.raw, &error);
+      if (error.error != QJsonParseError::NoError || !json.isObject() || json.object().isEmpty())
+        throw std::runtime_error("Trino 执行计划需要非空的 JSON 分片对象");
+      const auto fragments = json.object();
+      for (auto item = fragments.begin(); item != fragments.end(); ++item) {
+        if (!item.value().isObject()) throw std::runtime_error("Trino 计划分片无效");
+        decoder.trino(item.value().toObject(), -1, 0, item.key());
+      }
     } else if (kind == DatabaseKind::DuckDb || kind == DatabaseKind::MongoDb) {
       QJsonParseError error;
       const auto document = QJsonDocument::fromJson(plan.raw, &error);
@@ -656,10 +831,19 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
       else
         decoder.mongo(document.object());
     } else if (kind == DatabaseKind::Dameng) {
-      decoder.dameng(result);
+      if (damengText)
+        decoder.damengText(QString::fromUtf8(plan.raw));
+      else
+        decoder.dameng(result);
     } else if (kind == DatabaseKind::TiDB) {
       decoder.tidb(result);
-    } else if (postgresJson || isMySqlFamily(kind) || isOceanBase(kind) ||
+    } else if (oceanbase) {
+      QJsonParseError error;
+      const auto document = QJsonDocument::fromJson(plan.raw, &error);
+      if (error.error != QJsonParseError::NoError || !document.isObject())
+        throw std::runtime_error("OceanBase 执行计划应包含一个 JSON 对象");
+      decoder.oceanbase(document.object(), -1, 0);
+    } else if (postgresJson || isMySqlFamily(kind) ||
                kind == DatabaseKind::SQLServer) {
       if (result.rows.size() != 1 || result.rows[0].isEmpty())
         throw std::runtime_error("执行计划不符合单个 JSON / XML 文档格式");
@@ -681,15 +865,10 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
           decoder.postgres(document.array()[0].toObject()["Plan"].toObject(),
                            -1, 0);
         } else {
-          plan.format = "mysql-json";
           if (!document.isObject())
             throw std::runtime_error("MySQL 计划不是 JSON 对象");
-          if(isOceanBase(kind)) {
-            plan.format="oceanbase-json";decoder.oceanbase(document.object(),-1,0);
-          } else {
-            plan.format=kind==DatabaseKind::MariaDB?"mariadb-json":"mysql-json";
-            decoder.mysql(document.object(), -1, 0, {});
-          }
+          plan.format = kind == DatabaseKind::MariaDB ? "mariadb-json" : "mysql-json";
+          decoder.mysql(document.object(), -1, 0, {});
         }
       }
     } else if (kind == DatabaseKind::SQLite || kind==DatabaseKind::Oracle) {
@@ -722,6 +901,7 @@ QByteArray estimatedPlanJson(const EstimatedPlan &plan, int maxBytes) {
        "server estimates; not actual rows/timing; COST is database-specific"}};
   const auto &request=plan.request;
   root.insert("request",QJsonObject{{"issued",request.issued},{"received",request.received},{"isolatedSession",request.isolated},
+    {"genericParameters",request.genericParameters},
     {"connection",request.connectionName},{"database",request.database},{"schema",request.schema},{"serverVersion",request.serverVersion},
     {"requestedAtUtc",request.requestedAtUtc},{"elapsedMs",double(request.elapsedMs)},{"commands",QJsonArray::fromStringList(request.commands)}});
   QJsonArray nodes, roots;

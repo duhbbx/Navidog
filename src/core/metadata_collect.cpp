@@ -120,6 +120,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
   if (usesExtendedCatalog(p.driver))
     return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
+  if (isTrinoFamily(p.driver))
+    return collectTrinoMetadata(db, p, schema, cancel, searchOnly);
   if (usesJdbcCatalog(p.driver))
     return collectJdbcMetadata(db, p, schema, cancel, searchOnly);
   MetadataSnapshot out;
@@ -301,7 +303,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     out.searchPath = QStringList{schema.isEmpty() ? current.rows.value(0).value(0).toString() : schema};
     sch = literal(out.searchPath.front(), p);
     const auto scope = searchOnly ? QString{} : " AND owner=" + sch;
-    tables = "SELECT owner,object_name,LOWER(object_type),TO_CHAR(object_id) FROM all_objects "
+    tables = "SELECT DISTINCT owner,object_name,LOWER(object_type),object_name FROM all_objects "
              "WHERE object_type IN('TABLE','VIEW')" + scope + " ORDER BY owner,object_name";
     columns = "SELECT owner,table_name,column_id,column_name,data_type FROM all_tab_columns "
               "WHERE 1=1" + scope + " ORDER BY owner,table_name,column_id";
@@ -1100,6 +1102,41 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         if (out.objectWarning.isEmpty()) out.objectWarning = "复合类型和枚举目录未完成";
       }
     }
+  if (p.driver == DatabaseKind::Dameng && !searchOnly && !cancel->load() && elapsed.elapsed() < 12000) {
+    // VSYSOBJTABLES.INFO6 distinguishes IDENTITY from AUTO_INCREMENT.
+    // The partition root stores the generated column ordinal. The VSYS views
+    // limit both joins to objects visible to the current account.
+    try {
+      const auto identities = query(
+          "SELECT DISTINCT owner,object_name,field_name,"
+          "CASE WHEN ordinary_kind IN ('0100','0200') THEN ordinary_kind "
+          "ELSE SUBSTR(partition_identity,1,4) END FROM ("
+          "SELECT o.owner,o.object_name,c.name field_name,BITAND(c.info2,1) identity_bit,"
+          "SUBSTR(RAWTOHEX(s.info6),49,4) ordinary_kind,"
+          "SUBSTR(RAWTOHEX(s.info6),81,8) partition_identity,"
+          "RAWTOHEX(CAST(c.colid AS BINARY(2))) column_hex "
+          "FROM all_objects o JOIN sys.vsysobjtables s ON s.id=o.object_id "
+          "JOIN sys.vsyscolumns c ON c.id=s.id WHERE o.object_type='TABLE' AND o.owner=" + sch + ") dm_fields "
+          "WHERE (ordinary_kind IN ('0100','0200') AND identity_bit=1) OR "
+          "(SUBSTR(partition_identity,1,4) IN ('0100','0200') AND "
+          "SUBSTR(partition_identity,5,4)=SUBSTR(column_hex,3,2)||SUBSTR(column_hex,1,2))",
+          20000);
+      if (!identities.truncated && !identities.cellTruncated)
+        for (const auto &row : identities.rows) {
+          const auto found = relations.constFind({row.value(0).toString(), row.value(1).toString()});
+          if (found == relations.cend() || out.objects[*found].kind != "table") continue;
+          auto &object = out.objects[*found];
+          const auto kind = row.value(3).toString();
+          using Identity = sql::compiler::IdentityKind;
+          if (kind == "0100" || kind == "0200") {
+            object.damengGeneratedColumn = row.value(2).toString();
+            object.damengGeneratedKind = kind == "0100" ? Identity::Identity : Identity::AutoIncrement;
+          }
+        }
+    } catch (const std::exception &) {
+      if (cancel->load()) throw;
+    }
+  }
   if(cancel->load())throw std::runtime_error("metadata refresh cancelled");
   prepareMetadataTypeFacts(out,cancel);
   if(cancel->load())throw std::runtime_error("metadata type enrichment cancelled");

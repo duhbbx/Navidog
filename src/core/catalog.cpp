@@ -109,14 +109,32 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   if (cancel->load()) { out.cancelled = true; return out; }
   const bool databend = p.driver == DatabaseKind::Databend;
   const bool cnos = p.driver == DatabaseKind::CnosDb;
+  const bool trino = p.driver == DatabaseKind::Trino;
   if (parent.kind == "schema" || ((databend || cnos) && parent.kind == "database")) {
     out.nodes << child(parent,"tables","表");
     if (!cnos) out.nodes << child(parent,"views","视图");
+    if (trino) out.nodes << child(parent, "materializedViews", "物化视图");
     return out;
   }
-  if (parent.kind == "table" || parent.kind == "view") {
+  if (parent.kind == "table" || parent.kind == "view" || parent.kind == "materializedView") {
     out.nodes << child(parent,"columns","字段");
     return out;
+  }
+  QSet<QString> materialized;
+  if (trino && (parent.kind == "tables" || parent.kind == "materializedViews")) {
+    const auto views = readTrinoMaterializedViews(db, parent.database, parent.schema, {2000, 8 * 1024 * 1024, 8192}, cancel);
+    if (parent.kind == "materializedViews") {
+      out.cancelled = views.cancelled;
+      out.error = views.error;
+      out.truncated = views.truncated || views.cellTruncated;
+      if (!out.cancelled && out.error.isEmpty())
+        for (const auto &row : views.rows)
+          out.nodes << child(parent, "materializedView", row.value(1).toString(), true, row.value(2).toString());
+      return out;
+    }
+    if (views.cancelled) { out.cancelled = true; return out; }
+    if (views.error.isEmpty())
+      for (const auto &row : views.rows) materialized.insert(row.value(1).toString());
   }
   QString sql, kind;
   if (parent.kind == "connection") {
@@ -150,7 +168,7 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   out.truncated = result.truncated || result.cellTruncated;
   if (!out.error.isEmpty() || out.cancelled) return out;
   for (const auto &row : result.rows)
-    if (!row.value(0).toString().isEmpty())
+    if (!row.value(0).toString().isEmpty() && !materialized.contains(row.value(0).toString()))
       out.nodes << child(parent,kind,row.value(0).toString(),kind != "column",row.value(1).toString());
   return out;
 }
@@ -821,6 +839,8 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SELECT column_name, type, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name=" +
            sqlLiteral(n.schema,p) + " AND table_name=" + sqlLiteral(n.object,p);
   if (isHiveThrift(p.driver)) return "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver);
+  if (isTrinoFamily(p.driver) && n.kind == "materializedView")
+    return "SHOW CREATE MATERIALIZED VIEW " + analyticalObjectName(n, p.driver);
   if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
     return QString(n.kind == "view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);

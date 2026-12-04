@@ -8,9 +8,13 @@ namespace navidog {
 void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
+    if (kind == DatabaseKind::Firebird)
+        return sql::Dialect::Firebird;
+    if (isTrinoFamily(kind))
+        return sql::Dialect::Trino;
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j || kind == DatabaseKind::Spanner || kind == DatabaseKind::BigQuery || isHiveThrift(kind))
         return sql::Dialect::MySQL;
-    if (usesPostgresCompatibleSql(kind) || isStreamingSql(kind) || kind == DatabaseKind::SpannerPostgres || isTrinoFamily(kind) || isCqlFamily(kind) || kind == DatabaseKind::CnosDb || kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 || kind == DatabaseKind::DuckDb)
+    if (usesPostgresCompatibleSql(kind) || isStreamingSql(kind) || kind == DatabaseKind::SpannerPostgres || isCqlFamily(kind) || kind == DatabaseKind::CnosDb || kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;
     if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::Db2)
         return sql::Dialect::Oracle;
@@ -148,7 +152,7 @@ inline std::optional<sql::compiler::EngineVersion> compilerDistributedMySqlVersi
     return sql::compiler::EngineVersion{major, {}, {}, {}};
 }
 inline std::optional<sql::compiler::EngineVersion> compilerProductVersion(DatabaseKind kind, const QString &raw) {
-    if (kind == DatabaseKind::H2)
+    if (kind == DatabaseKind::H2 || kind == DatabaseKind::Trino)
         return sql::compiler::parseEngineVersion(raw.trimmed().section(' ', 0, 0).toStdString());
     if (kind == DatabaseKind::OpenGauss)
         return sql::compiler::parseEngineVersion(openGaussVersionNumber(raw).toStdString());
@@ -199,6 +203,8 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
         if (exact && (automatic || exact->major == family)) result.nativeProductVersion = exact;
         else if (family) result.nativeProductVersion = sql::compiler::EngineVersion{family, {}, {}, {}};
     }
+    if (kind == DatabaseKind::Trino)
+        result.nativeProductVersion = compilerProductVersion(kind, raw);
     if (kind == DatabaseKind::YugabyteDb) {
         using V = DatabaseVersion;
         const auto exact = compilerProductVersion(kind, raw);

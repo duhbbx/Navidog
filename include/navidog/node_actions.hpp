@@ -203,9 +203,13 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(driver==DatabaseKind::Dameng) {
         if(kind=="schema")
             return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,
-                    A::Separator,A::NewQuery,A::DatabaseConsole,
+                    A::Separator,A::NewQuery,A::NewTable,A::DatabaseConsole,
                     A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
-        if(kind=="table" || kind=="view")
+        if(kind=="tables")
+            return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
+        if(kind=="table")
+            return {A::Preview,A::AlterTable,A::Definition,A::Separator,A::Refresh,A::CopyName};
+        if(kind=="view")
             return {A::Preview,A::Definition,A::Separator,A::Refresh,A::CopyName};
         if(kind=="sequence") return {A::Definition,A::CopyName};
         if(kind=="function" || kind=="procedure")

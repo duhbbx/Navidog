@@ -131,10 +131,28 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
         const auto &element = ast.query(id);
         if (auto *entry = child(excerpt(shifted(element.range, shift)), element.range)) query(*entry, id);
       }
-    for (const auto &field : ddl.definitions)
-      if (auto *column = child(withName("COLUMN", ast.identifier(field.name.identifier)), field.origin))
+    std::size_t propertyColumn = 0;
+    for (std::size_t i = 0; i < ddl.definitions.size(); ++i) {
+      const auto &field = ddl.definitions[i];
+      auto *column = child(withName("COLUMN", ast.identifier(field.name.identifier)), field.origin);
+      if (column)
         for (const auto &key : field.constraints)
           add(column->children, constraintLabel(key.kind), shifted(key.origin, shift), depth + 1);
+      if (ddl.trino && propertyColumn < ddl.trino->columnProperties.size() &&
+          ddl.trino->columnProperties[propertyColumn].first == i) {
+        const auto &properties = ddl.trino->columnProperties[propertyColumn++].second;
+        if (column)
+          for (const auto &entry : properties)
+            add(column->children, withName("PROPERTY", ast.identifier(entry.name.identifier)),
+                shifted(entry.origin, shift), depth + 1);
+      }
+    }
+    if (ddl.trino) {
+      for (const auto &like : ddl.trino->likes)
+        child(withName("LIKE", nameOf(ast, like.table)), like.origin);
+      for (const auto &entry : ddl.trino->properties)
+        child(withName("PROPERTY", ast.identifier(entry.name.identifier)), entry.origin);
+    }
     for (const auto &key : ddl.constraints)
       child(withName(constraintLabel(key.kind), key.name ? ast.identifier(key.name->identifier) : ""),
             key.origin);
@@ -403,8 +421,12 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
     if (cursor.action == PgCursorAction::Close && cursor.all) return "CLOSE ALL";
     return withName(verb, parsed.ast.identifier(cursor.name.identifier));
   }
-  if (stmt.prepared && !stmt.prepared->all)
-    return withName(verb, parsed.ast.identifier(stmt.prepared->name.identifier));
+  if (stmt.prepared && !stmt.prepared->all) {
+    if (stmt.prepared->action == PreparedAction::ExecuteImmediate) return "EXECUTE IMMEDIATE";
+    const auto label = stmt.prepared->action == PreparedAction::DescribeInput ? "DESCRIBE INPUT" :
+        stmt.prepared->action == PreparedAction::DescribeOutput ? "DESCRIBE OUTPUT" : verb;
+    return withName(label, parsed.ast.identifier(stmt.prepared->name.identifier));
+  }
   if (stmt.target)
     return withName(stmt.cockroachUpsert ? "UPSERT" : statementKindName(stmt.kind), nameOf(parsed.ast, stmt.target->name));
   if (!stmt.routine.empty()) return withName(verb, nameOf(parsed.ast, stmt.routine));
@@ -426,6 +448,7 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
   switch (entry.kind) {
   case Kind::Block: label = "BEGIN … END"; break;
   case Kind::TsqlTryCatch: label = "TRY … CATCH"; break;
+  case Kind::FirebirdAutonomousTransaction: label = "IN AUTONOMOUS TRANSACTION DO"; break;
   case Kind::OracleLocalSubprogram:
     label = out.excerpt(shifted(ast.oracleSubprograms.at(entry.oracleSubprogram).declaration.header, offset));
     break;
@@ -511,16 +534,20 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
 bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
                 const std::string &normalized, const std::vector<Token> &tokens,
                 std::size_t tokenIndex) {
-  if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent) ||
+  const bool firebirdTrigger = ast.firebirdModule && ast.firebirdModule->trigger;
+  if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent && !firebirdTrigger) ||
       (!ast.anonymousBlock && ast.name.empty()) || !ast.origin.end)
     return false;
-  const auto verb = ast.action == RoutineDefinitionAction::Alter ? "ALTER" : "CREATE";
+  const auto verb = ast.action == RoutineDefinitionAction::Alter ? "ALTER" :
+      ast.action == RoutineDefinitionAction::Recreate ? "RECREATE" :
+      ast.firebirdModule && ast.action == RoutineDefinitionAction::CreateOrAlter ? "CREATE OR ALTER" : "CREATE";
   auto range = shifted(ast.origin, offset);
   if (range.end > normalized.size() || range.end <= range.begin) return false;
   if (normalized[range.end - 1] == ';' && out.source[range.end - 1] != ';') --range.end;
-  const auto anonymous = ast.dialect == Dialect::PostgreSQL ? "DO" : "PL/SQL block";
+  const auto anonymous = ast.firebirdModule ? "EXECUTE BLOCK" :
+      ast.dialect == Dialect::PostgreSQL ? "DO" : "PL/SQL block";
   auto *root = out.add(out.result.roots, ast.anonymousBlock ? anonymous : withName(std::string(verb) +
-      (ast.mysqlEvent ? " EVENT" : ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
+      (ast.mysqlEvent ? " EVENT" : firebirdTrigger ? " TRIGGER" : ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
   if (!root || !ast.body) return true;
   const auto &body = ast.nodes.at(ast.body);
   auto headerEnd = offset + body.origin.begin;
@@ -531,11 +558,17 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
         break;
       }
   }
-  if (auto *header = out.add(root->children, "HEADER", {offset, headerEnd}, 1))
+  if (auto *header = out.add(root->children, "HEADER", {offset, headerEnd}, 1)) {
     for (auto id : ast.parameters) {
       const auto &param = ast.symbols.at(id);
       out.add(header->children, withName("PARAM", param.name), shifted(param.origin, offset), 2);
     }
+    if (ast.firebirdModule)
+      for (const auto id : ast.firebirdModule->outputs) {
+        const auto &param = ast.symbols.at(id);
+        out.add(header->children, withName("OUTPUT", param.name), shifted(param.origin, offset), 2);
+      }
+  }
   routineNodes(out, root->children, ast, ast.body, offset, 1, true);
   return true;
 }

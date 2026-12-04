@@ -2,6 +2,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "sqlserver_syntax.hpp"
 #include "tidb_index.hpp"
+#include <limits>
 #include <algorithm>
 #include <charconv>
 #include <unordered_set>
@@ -41,7 +42,8 @@ ObjectKind Parser::objectKind() {
     return ObjectKind::View;
   if (eat("MATERIALIZED")) {
     expect("VIEW");
-    if(!ddlGrammar().postgres && !ddlGrammar().oracle)
+    if (!ddlGrammar().postgres && !ddlGrammar().oracle &&
+        !hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews))
       fail("materialized views are unavailable in this dialect",DiagnosticCode::UnsupportedSyntax);
     return ObjectKind::MaterializedView;
   }
@@ -154,7 +156,8 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       if (type.name.size()>=4) fail("at most four type name components are supported",DiagnosticCode::UnsupportedSyntax);
       type.name.push_back(namePart(true));
     }
-  } else if (at("TIME") || (ddlGrammar().mysql && at("SET")) || (ddlGrammar().sqlserver && at("DOUBLE"))) {
+  } else if (at("TIME") || (ddlGrammar().mysql && at("SET")) || (ddlGrammar().sqlserver && at("DOUBLE")) ||
+             (context_.dialect == Dialect::Trino && at("ROW") && at("(", 1))) {
     auto token = take();
     type.name.push_back({context_.ast.intern(token.value), false, token.range});
   } else
@@ -219,7 +222,9 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
        (ddlGrammar().oracle && (base=="TIME" || modifier=="WITHOUT")))
       fail("time zone type modifier is invalid in this dialect");
     type.modifiers.push_back(modifier + " TIME ZONE");
-    if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2)
+    if (context_.dialect == Dialect::Trino && modifier != "WITH")
+      fail("Trino time zone types use WITH TIME ZONE");
+    if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2 && context_.dialect != Dialect::Trino)
       fail("time zone type modifier is unavailable in this dialect",
            DiagnosticCode::UnsupportedSyntax);
   }
@@ -231,6 +236,28 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
         fail("MySQL numeric type modifier in another dialect");
       type.modifiers.push_back(word);
     }
+  if (context_.dialect == Dialect::Firebird && eat("[")) {
+    const auto bound = [&]() -> std::int32_t {
+      const bool negative = eat("-");
+      if (!negative) eat("+");
+      const auto magnitude = ddlUnsignedInteger();
+      if (magnitude > (negative ? 2147483648ULL : 2147483647ULL))
+        fail("Firebird array bound exceeds the signed 32-bit range", DiagnosticCode::InvalidQueryShape);
+      return static_cast<std::int32_t>(negative ? -std::int64_t(magnitude) : std::int64_t(magnitude));
+    };
+    do {
+      if (type.firebirdArrayBounds.size() == 16)
+        fail("Firebird arrays support at most 16 dimensions", DiagnosticCode::InvalidQueryShape);
+      const auto first = bound();
+      const bool explicitRange = eat(":");
+      const auto lower = explicitRange ? first : std::min(first, std::int32_t{1});
+      const auto upper = explicitRange ? bound() : std::max(first, std::int32_t{1});
+      type.firebirdArrayBounds.emplace_back(lower, upper);
+    } while (eat(","));
+    expect("]");
+    type.arrayDimensions = static_cast<int>(type.firebirdArrayBounds.size());
+    if (at("[")) fail("Firebird array dimensions use one comma-separated bracket list");
+  }
   while (eat("[")) {
     if (!ddlGrammar().postgres)
       fail("array types are PostgreSQL-specific in this frontend");
@@ -667,10 +694,12 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     context_.report(DiagnosticCode::ExpectedToken,col.type.origin,"MySQL VARCHAR columns require a length");
     throw ParseFailure{};
   }
-  auto identityOptions = [&] {
+  const bool damengIdentity = featureStatus(context_.dialect, context_.options,
+      SqlFeature::DamengIdentity) == FeatureStatus::Available;
+  auto identityOptions = [&](bool positional) {
     if (!eat("("))
       return;
-    if (ddlGrammar().sqlserver) {
+    if (positional) {
       col.identityStart = expression();
       expect(",");
       col.identityIncrement = expression();
@@ -688,6 +717,10 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
   };
   while (true) {
     noteVisibility();
+    if (damengIdentity && !col.generated && col.identity == IdentityKind::None && completionNameAhead()) {
+      nameCompletionProbe_->keywords.push_back("IDENTITY");
+      nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");
+    }
     if (visibilityAhead()) {
       if (col.visibility)
         fail("duplicate column visibility");
@@ -728,16 +761,18 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       }
       random.origin.end = previous().range.end;
     } else if (eat("AUTO_INCREMENT")) {
-      if (!ddlGrammar().mysql && !ddlGrammar().h2)
-        fail("AUTO_INCREMENT requires MySQL-compatible or H2 syntax");
+      if (!ddlGrammar().mysql && !ddlGrammar().h2 && !damengIdentity)
+        fail("AUTO_INCREMENT requires a dialect with automatic increment support");
+      if (damengIdentity && (col.identity != IdentityKind::None || col.generated))
+        fail("duplicate generated column or identity clause");
       col.identity = IdentityKind::AutoIncrement;
     } else if (eat("IDENTITY")) {
-      if (!ddlGrammar().sqlserver)
-        fail("IDENTITY keyword requires SQL Server syntax");
-      if (col.identity!=IdentityKind::None)
-        fail("duplicate IDENTITY clause");
+      if (!ddlGrammar().sqlserver && !damengIdentity)
+        fail("IDENTITY keyword requires a dialect that supports positional identity");
+      if (col.identity != IdentityKind::None || (damengIdentity && col.generated))
+        fail("duplicate generated column or identity clause");
       col.identity = IdentityKind::Identity;
-      identityOptions();
+      identityOptions(true);
     } else if (at("GENERATED") || (ddlGrammar().mysql && at("AS"))) {
       if (ddlGrammar().mysql && col.visibility)
         fail("MySQL places column visibility after the generated column clause");
@@ -770,10 +805,12 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       else
         offer({"IDENTITY"});
       if (eat("IDENTITY")) {
+        if (damengIdentity)
+          fail("Dameng identity columns use IDENTITY or IDENTITY(seed, increment)");
         if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2)
           fail("generated identity is unavailable in this dialect");
         col.identity = mode;
-        identityOptions();
+        identityOptions(false);
       } else {
         if (postgres && mode != IdentityKind::GeneratedAlways)
           fail("PostgreSQL generated expressions require GENERATED ALWAYS");
@@ -1114,6 +1151,19 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
   return false;
 }
 
+bool Parser::damengAutoIncrementOption(DdlSyntax &ddl) {
+  if (!eat("AUTO_INCREMENT")) return false;
+  if (completionNameAhead()) {
+    nameCompletionProbe_->keywords = {"="};
+    nameCompletionProbe_->keywordPunctuation = true;
+  }
+  eat("=");
+  const auto boundary = ddlUnsignedInteger();
+  if (boundary > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+    fail("Dameng AUTO_INCREMENT boundary exceeds the signed BIGINT range");
+  ddl.damengAutoIncrementStart = boundary;
+  return true;
+}
 void Parser::tableOptions(DdlSyntax &d) {
   const auto g = ddlGrammar();
   bool afterComma = false;
@@ -1586,6 +1636,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   if (g.sqlserver && d.object==ObjectKind::View &&
       context_.ast.identifier(d.name.back().identifier).find('#')==0)
     fail("SQL Server views cannot have temporary names");
+  if (createDialectDdl(s, d)) return;
   if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite && !g.oracle) ||
                         (d.object == ObjectKind::Index && g.mysql &&
                          context_.dialect != Dialect::MariaDB) ||
@@ -1651,6 +1702,12 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     if (context_.dialect == Dialect::Oracle && definitionList) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARTITION BY"};
       if (at("PARTITION")) oraclePartitionSpec(d);
+      if (context_.options.extension == SqlExtension::Dameng) {
+        if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");
+        damengAutoIncrementOption(d);
+        if (d.damengAutoIncrementStart && at("PARTITION"))
+          fail("Dameng AUTO_INCREMENT follows the partition layout");
+      }
     }
     if ((context_.dialect == Dialect::MySQL || g.tidb || g.oceanbase) && at("PARTITION")) {
       if (d.definitions.empty())
@@ -1873,6 +1930,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
        context_.dialect != Dialect::MariaDB))
     fail("object kind is unavailable for DROP in this dialect");
   if (d.ifExists && !g.postgres && !g.oracle &&
+      !(context_.dialect == Dialect::Trino && d.object == ObjectKind::MaterializedView) &&
       !(maria && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)))
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
   if (context_.dialect == Dialect::PostgreSQL &&
@@ -1893,6 +1951,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   const bool nativeOracleIndex = g.oracle && d.object == ObjectKind::Index &&
       context_.options.extension == SqlExtension::None;
   d.name = referencedName(nativeOracleIndex ? NameCompletionKind::OracleIndexName : ddlNameCompletionKind(d.object));
+  if (alterDialectDdl(s, d)) return;
   if (d.object == ObjectKind::Type) {
     postgresAlterType(d);
     return;
@@ -2357,6 +2416,14 @@ void Parser::dropDdl(DdlSyntax &d) {
   }
   d.object = objectKind();
   ifExists(d);
+  if (context_.dialect == Dialect::Trino && d.object == ObjectKind::MaterializedView) {
+    d.name = referencedName(NameCompletionKind::MaterializedView);
+    if (d.temporary || d.name.size() > 3)
+      fail("Trino DROP MATERIALIZED VIEW requires a single catalog.schema.view name");
+    if (at("CASCADE") || at("RESTRICT")) fail("Trino DROP MATERIALIZED VIEW has no drop behavior clause");
+    d.names = {d.name};
+    return;
+  }
   if (context_.dialect == Dialect::PostgreSQL && d.object == ObjectKind::Database &&
       (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::OpenGauss)) {
     postgresDropDatabase(d);

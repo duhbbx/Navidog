@@ -16,7 +16,7 @@ constexpr unsigned mask(Dialect d) {
 constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  SS=mask(Dialect::SQLServer), SQ=mask(Dialect::SQLite),
  TI=mask(Dialect::TiDB), OB=mask(Dialect::OceanBase),
- H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2;
+ H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), FB=mask(Dialect::Firebird), TR=mask(Dialect::Trino), MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
   SqlType type;
@@ -108,7 +108,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     };
     const auto agg=RoutineKind::Aggregate, scalar=RoutineKind::Scalar, win=RoutineKind::Window;
     add("GROUPING",scalar,PG|ORA|SS|MY,1,64,ValueType::Integer,false,false,false);
-    add("COUNT",agg,ALL|DB2,1,1,ValueType::Integer);
+    add("COUNT",agg,ALL|DB2|FB|TR,1,1,ValueType::Integer);
     add("COUNT_BIG",agg,SS|DB2,1,1,ValueType::Integer);
     add("TIDB_VERSION",scalar,TI,0,0,ValueType::String,false,false,false);
     add("H2VERSION",scalar,H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
@@ -117,8 +117,8 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("OB_VERSION",scalar,OB,0,0,ValueType::String,false,false,false);
     for (auto name : {"DATABASE", "SCHEMA"})
       add(name, scalar, MY, 0, 0, ValueType::String, false, false, false, FunctionVolatility::Stable);
-    for(auto name:{"SUM","MIN","MAX"})add(name,agg,ALL|DB2,1,1,ValueType::Unknown,true);
-    add("AVG",agg,ALL|DB2,1,1,ValueType::Decimal);
+    for(auto name:{"SUM","MIN","MAX"})add(name,agg,ALL|DB2|FB|TR,1,1,ValueType::Unknown,true);
+    add("AVG",agg,ALL|DB2|FB|TR,1,1,ValueType::Decimal);
     add("TOTAL",agg,SQ,1,1,ValueType::Decimal);
     for(auto name:{"STDDEV","STDDEV_POP","STDDEV_SAMP","VARIANCE","VAR_POP","VAR_SAMP"})
       add(name,agg,PG|ORA|MY,1,1,ValueType::Decimal);
@@ -130,6 +130,10 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("STRING_AGG",agg,PG|SS,2,2,ValueType::String);
     add("GROUP_CONCAT",agg,MY|SQ,1,many,ValueType::String);
     add("LISTAGG",agg,ORA,1,2,ValueType::String);
+    add("LIST",agg,FB,1,2);
+    add("GEN_ID",scalar,FB,2,2,ValueType::Integer,false,false,false,FunctionVolatility::Volatile);
+    add("RDB$GET_CONTEXT",scalar,FB,2,2,ValueType::String,false,false,false,FunctionVolatility::Stable);
+    add("IIF",scalar,FB,3,3);
     for (auto name : {"ARRAY_AGG", "JSON_AGG", "JSONB_AGG", "XMLAGG"})
       add(name, agg, PG, 1, 1);
     for (auto name : {"JSON_OBJECT_AGG", "JSONB_OBJECT_AGG"})
@@ -158,29 +162,40 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("GENERATE_SERIES",RoutineKind::TableFunction,PG,2,4,ValueType::Unknown,
         false,false,true,FunctionVolatility::Stable);
     for(auto name:{"BOOL_AND","BOOL_OR"})add(name,agg,PG,1,1,ValueType::Boolean);
-    for(auto name:{"ROW_NUMBER","RANK","DENSE_RANK"})add(name,win,ALL|DB2,0,0,ValueType::Integer);
-    for(auto name:{"PERCENT_RANK","CUME_DIST"})add(name,win,ALL,0,0,ValueType::Decimal);
-    add("NTILE",win,ALL,1,1,ValueType::Integer);
-    for(auto name:{"LAG","LEAD"})add(name,win,ALL,1,3,ValueType::Unknown,true);
-    for(auto name:{"FIRST_VALUE","LAST_VALUE"})add(name,win,ALL,1,1,ValueType::Unknown,true);
-    add("NTH_VALUE",win,PG|ORA|MY|SQ,2,2,ValueType::Unknown,true);
-    add("ABS",scalar,ALL|DB2,1,1,ValueType::Unknown,true);
-    add("ROUND",scalar,ALL,1,3,ValueType::Unknown,true);
-    add("COALESCE",scalar,ALL|DB2,1,many,ValueType::Unknown,false,true,false);
-    add("NULLIF",scalar,ALL|DB2,2,2,ValueType::Unknown,true,false,false);
-    for(auto name:{"LOWER","UPPER"})add(name,scalar,ALL|DB2,1,1,ValueType::String);
+    add("ARRAY_AGG",agg,TR,1,1);
+    add("MAP",scalar,TR,0,2);
+    add("CARDINALITY",scalar,TR,1,1,ValueType::Integer);
+    add("ELEMENT_AT",scalar,TR,2,2);
+    add("COUNT_IF",agg,TR,1,1,ValueType::Integer);
+    add("APPROX_DISTINCT",agg,TR,1,2,ValueType::Integer);
+    add("DATE_ADD",scalar,TR,3,3);
+    add("DATE_DIFF",scalar,TR,3,3,ValueType::Integer);
+    add("LENGTH",scalar,TR,1,1,ValueType::Integer);
+    for(auto name:{"ROW_NUMBER","RANK","DENSE_RANK"})add(name,win,ALL|DB2|FB|TR,0,0,ValueType::Integer);
+    for(auto name:{"PERCENT_RANK","CUME_DIST"})add(name,win,ALL|FB|TR,0,0,ValueType::Decimal);
+    add("NTILE",win,ALL|FB|TR,1,1,ValueType::Integer);
+    for(auto name:{"LAG","LEAD"})add(name,win,ALL|FB|TR,1,3,ValueType::Unknown,true);
+    for(auto name:{"FIRST_VALUE","LAST_VALUE"})add(name,win,ALL|FB|TR,1,1,ValueType::Unknown,true);
+    add("NTH_VALUE",win,PG|ORA|MY|SQ|FB|TR,2,2,ValueType::Unknown,true);
+    add("ABS",scalar,ALL|DB2|FB|TR,1,1,ValueType::Unknown,true);
+    add("ROUND",scalar,ALL|FB,1,3,ValueType::Unknown,true);
+    add("COALESCE",scalar,ALL|DB2|FB|TR,1,many,ValueType::Unknown,false,true,false);
+    add("NULLIF",scalar,ALL|DB2|FB|TR,2,2,ValueType::Unknown,true,false,false);
+    for(auto name:{"LOWER","UPPER"})add(name,scalar,ALL|DB2|FB|TR,1,1,ValueType::String);
     for(auto name:{"TRIM","LTRIM","RTRIM"})add(name,scalar,ALL,1,2,ValueType::String);
-    add("REPLACE",scalar,ALL,3,3,ValueType::String);
+    add("REPLACE",scalar,ALL|FB,3,3,ValueType::String);
     add("INSERT",scalar,MY,4,4,ValueType::String);
     for(auto name:{"CONCAT","CONCAT_WS"})add(name,scalar,PG|MY|SS,1,many,ValueType::String);
     add("SUBSTRING",scalar,PG|MY|SS|SQ,2,3,ValueType::String);
     add("LENGTH",scalar,PG|ORA|MY|SQ,1,1,ValueType::Integer);
-    add("CHAR_LENGTH",scalar,PG|MY,1,1,ValueType::Integer);
-    add("OCTET_LENGTH",scalar,PG|MY|SQ,1,1,ValueType::Integer);
+    add("CHAR_LENGTH",scalar,PG|MY|FB,1,1,ValueType::Integer);
+    add("CHARACTER_LENGTH",scalar,FB,1,1,ValueType::Integer);
+    add("BIT_LENGTH",scalar,FB,1,1,ValueType::Integer);
+    add("OCTET_LENGTH",scalar,PG|MY|SQ|FB,1,1,ValueType::Integer);
     add("LEN",scalar,SS,1,1,ValueType::Integer);
     add("INSTR",scalar,ORA|MY|SQ,2,4,ValueType::Integer);
     add("SUBSTR",scalar,PG|ORA|MY|SQ,2,3,ValueType::String);
-    for(auto name:{"LEFT","RIGHT"})add(name,scalar,PG|MY|SS,2,2,ValueType::String);
+    for(auto name:{"LEFT","RIGHT"})add(name,scalar,PG|MY|SS|FB,2,2,ValueType::String);
     add("IFNULL",scalar,MY|SQ,2,2,ValueType::Unknown,false,true);
     add("IF",scalar,MY,3,3,ValueType::Unknown,false,true);
     add("NVL",scalar,ORA,2,2,ValueType::Unknown,false,true);
@@ -310,6 +325,15 @@ const std::unordered_map<std::string, Entries> &registry() {
     addProfile(openGauss, "WORKING_VERSION_NUM", scalar, 0, 0, volatileCall, int32, true);
     addProfile(openGauss, "INSTR", scalar, 2, 4, FunctionVolatility::Immutable, int32, true,
                {*text, *text, *int32, *int32});
+
+    constexpr DialectProfile dameng{Dialect::Oracle, SqlExtension::Dameng};
+    auto nullableInteger = *integer;
+    nullableInteger.nullability = Nullability::Nullable;
+    const auto identityValue = std::make_shared<const SqlType>(std::move(nullableInteger));
+    for (const auto name : {"IDENT_CURRENT", "IDENT_SEED", "IDENT_INCR"})
+      addProfile(dameng, name, scalar, 1, 1, volatileCall, identityValue, false, {*text});
+    for (const auto name : {"SCOPE_IDENTITY", "GLOBAL_IDENTITY"})
+      addProfile(dameng, name, scalar, 0, 0, volatileCall, identityValue, false);
 
     constexpr DialectProfile yugabyte{Dialect::PostgreSQL, SqlExtension::YugabyteDb};
     constexpr auto stable = FunctionVolatility::Stable;
@@ -505,6 +529,19 @@ TypeResolution resolveAggregateType(Dialect dialect, std::string_view function, 
   if(name!="SUM" && name!="AVG")return out;
   if(dialect==Dialect::SQLite) {if(name=="AVG")floating(64);else type.family=TypeFamily::Numeric;return out;}
   const bool pg=dialect==Dialect::PostgreSQL,ms=dialect==Dialect::SQLServer;
+  if (dialect == Dialect::Trino && !input.arrayDimensions) {
+    if (input.family == TypeFamily::Integer) {
+      if (name == "SUM") integer(64);
+      else floating(64);
+    } else if (input.family == TypeFamily::Decimal) {
+      decimal();
+      type.precision = name == "SUM" ? std::optional<int>{38} : input.precision;
+      type.scale = input.scale;
+    } else if (input.family == TypeFamily::Floating && input.bits) {
+      floating(*input.bits);
+    }
+    return out;
+  }
   const bool numeric=input.family==TypeFamily::Integer || input.family==TypeFamily::Decimal || input.family==TypeFamily::Floating || input.family==TypeFamily::Numeric;
   if((pg || ms) && input.family!=TypeFamily::Unknown && input.family!=TypeFamily::Null &&
       ((!numeric && !(pg && input.family==TypeFamily::Interval)) || input.arrayDimensions || input.sqliteAffinity ||
@@ -566,7 +603,8 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
     out.volatility = FunctionVolatility::Volatile;
   if(out.name=="CURRENT_DATE")out.maxArguments=0;
   if(out.name=="GROUPING")out.maxArguments=(dialect==Dialect::Oracle || dialect==Dialect::SQLServer)?1:dialect==Dialect::PostgreSQL?31:64;
-  if (dialect == Dialect::Db2 && out.name == "COALESCE") out.minArguments = 2;
+  if ((dialect == Dialect::Db2 || dialect == Dialect::Firebird) && out.name == "COALESCE") out.minArguments = 2;
+  if (dialect == Dialect::Trino && out.name == "MAP" && arguments != 0) out.minArguments = 2;
   if (dialect == Dialect::Db2 && qualified && out.kind == RoutineKind::Window) return {};
   if(dialect==Dialect::Oracle && out.name=="REPLACE")out.minArguments=2;
   if(out.name=="ROUND") {out.maxArguments=dialect==Dialect::SQLServer?3:2;if(dialect==Dialect::SQLServer)out.minArguments=2;}

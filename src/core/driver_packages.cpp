@@ -225,7 +225,11 @@ QString managedJdbcJar(DatabaseKind kind) {
 }
 
 QString jdbcJarPath(DatabaseKind kind, const QString& selected) {
-    return selected.isEmpty() ? managedJdbcJar(kind) : selected;
+    if (!selected.isEmpty()) return selected;
+    const auto managed = managedJdbcJar(kind);
+    if (!managed.isEmpty() || kind != DatabaseKind::Trino) return managed;
+    const QFileInfo previous(QDir(driverPackageDirectory(DriverPackage::Trino)).filePath("trino-jdbc-480.jar"));
+    return previous.isFile() && previous.isReadable() ? previous.absoluteFilePath() : QString{};
 }
 
 DriverDownload driverDownload(DriverPackage package) {
@@ -252,8 +256,8 @@ DriverDownload driverDownload(DriverPackage package) {
         return jar("org/opengauss/opengauss-jdbc/7.0.0-og/opengauss-jdbc-7.0.0-og.jar",
                    "976a3eb98a9ca537a667be672d9bd8f6bc6415fcc6f4a782217a5bd7be30dc4f");
     case DriverPackage::Trino:
-        return jar("io/trino/trino-jdbc/480/trino-jdbc-480.jar",
-                   "de9db939ec42a2322e6140e4fd54f1f8475495682f7097db7397790a63569e3a");
+        return jar("io/trino/trino-jdbc/484/trino-jdbc-484.jar",
+                   "46476af2968e6f3234e8b22d7e29c26e6d7213ce88ab546a29c4c318c921cd34");
     case DriverPackage::Spanner: {
         auto download = jar("com/google/cloud/google-cloud-spanner-jdbc/2.50.0/google-cloud-spanner-jdbc-2.50.0-single-jar-with-dependencies.jar",
                             "2ac13fcfac356f480c8b6b48131446693926c3c4fee20912f28b21654422a245");

@@ -13,10 +13,20 @@ std::string upper(std::string value) {
   for(auto &c:value)if(c>='a' && c<='z')c-=32;
   return value;
 }
-std::size_t typeBytes(const SqlType &type) {
+std::size_t typeBytes(const SqlType &type, std::size_t depth = 0) {
+  constexpr std::size_t byteLimit = 65536;
+  if (depth > 32) throw std::length_error("SQL structured type nesting limit exceeded");
   std::size_t bytes=sizeof(type)+type.flavor.size();
   for(const auto *parts:{&type.opaqueName,&type.opaqueArguments,&type.opaqueModifiers,&type.characterSet,&type.collation})
     for(const auto &part:*parts)bytes+=sizeof(part)+part.size();
+  if (type.structured) {
+    bytes += sizeof(*type.structured);
+    for (const auto &name : type.structured->names) bytes += sizeof(name) + name.size();
+    for (const auto &field : type.structured->fields) {
+      bytes += typeBytes(field, depth + 1);
+      if (bytes > byteLimit) break;
+    }
+  }
   return bytes;
 }
 bool mysql(Dialect d) { return isMySqlDialect(d); }
@@ -74,17 +84,18 @@ TypeId TypeContext::intern(SqlType type,std::size_t limit) {
      static_cast<unsigned>(type.intervalLeading)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(type.intervalTrailing)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(type.intervalUnit)>static_cast<unsigned>(IntervalUnit::SecondMicrosecond) ||
-     (type.intervalLeadingPrecision && (*type.intervalLeadingPrecision<0 || *type.intervalLeadingPrecision>9)) ||
+     (type.intervalLeadingPrecision && (*type.intervalLeadingPrecision<0 || *type.intervalLeadingPrecision>18)) ||
      (type.bits && (*type.bits<1 || *type.bits>128)))throw std::invalid_argument("invalid SQL type descriptor");
-  if(typeBytes(type)>65536)throw std::length_error("SQL type descriptor payload limit exceeded");
+  const auto bytes = typeBytes(type);
+  if(bytes>65536)throw std::length_error("SQL type descriptor payload limit exceeded");
   if(auto found=ids_.find(type);found!=ids_.end())return found->second;
   if(types_.size()>=std::min<std::size_t>(65536,std::max<std::size_t>(1,limit)))
     throw std::length_error("SQL type context limit exceeded");
-  if(type.arrayDimensions<0 || type.arrayDimensions>32 || typeBytes(type)>65536)
+  if(type.arrayDimensions<0 || type.arrayDimensions>32)
     throw std::length_error("SQL type descriptor payload limit exceeded");
   if(type.precision && (*type.precision < -1000000 || *type.precision > 1000000))throw std::invalid_argument("invalid type precision");
   if(type.scale && (*type.scale < -1000000 || *type.scale > 1000000))throw std::invalid_argument("invalid type scale");
-  const auto charge=2*(typeBytes(type)+sizeof(TypeId)+64);
+  const auto charge=2*(bytes+sizeof(TypeId)+64);
   if(charge>8*1024*1024-bytes_)throw std::length_error("SQL type context byte limit exceeded");
   const auto id=TypeId(types_.size());
   // Store both copies before exposing the ID; a failed allocation leaves no dangling handle.
@@ -137,7 +148,7 @@ SqlType categoryType(ValueType value,Nullability nullable) {
   return type;
 }
 ValueType valueCategory(const SqlType &type) {
-  if(type.arrayDimensions)return ValueType::Unknown;
+  if(type.arrayDimensions || type.structured)return ValueType::Unknown;
   switch(type.family) {
   case TypeFamily::Null:return ValueType::Null;
   case TypeFamily::Boolean:return ValueType::Boolean;
@@ -153,6 +164,38 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   TypeResolution result;auto &type=result.type;
   type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
   if(syntax.name.empty())return result;
+  if (dialect == Dialect::Firebird && !syntax.firebirdArrayBounds.empty()) {
+    if (syntax.name.size() == 1 && (syntax.nameQuoted.empty() || !syntax.nameQuoted.front()) &&
+        upper(syntax.name.front()) == "BLOB") {
+      result.error = "Firebird arrays cannot contain BLOB elements";
+      return result;
+    }
+    for (const auto &bounds : syntax.firebirdArrayBounds)
+      if (bounds.first >= bounds.second) {
+        result.error = "Firebird array lower bound must be smaller than the upper bound";
+        return result;
+      }
+  }
+  if (syntax.structured) {
+    const auto &input = *syntax.structured;
+    const bool map = input.kind == StructuredTypeKind::Map;
+    if (dialect != Dialect::Trino || (map && (input.fields.size() != 2 || !input.names.empty())) ||
+        (!map && (input.fields.empty() || input.fields.size() != input.names.size()))) {
+      result.error = "invalid Trino MAP or ROW type";
+      return result;
+    }
+    auto fields = std::make_shared<StructuredSqlType>();
+    fields->kind = input.kind;
+    for (const auto &item : input.fields) {
+      auto field = resolveDeclaredType(item, dialect, use);
+      if (!field.error.empty()) return field;
+      fields->fields.push_back(std::move(field.type));
+    }
+    for (const auto &name : input.names)
+      fields->names.push_back(name.empty() ? std::string{} : name.front());
+    type.structured = std::move(fields);
+    return result;
+  }
   if (syntax.sqlServerXml && (dialect != Dialect::SQLServer ||
       sqlServerMethodOwner(syntax.name) != SqlServerMethodOwner::Xml)) {
     result.error = "XML schema collection facets require the SQL Server XML type";
@@ -303,7 +346,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if((postgresType && dialect!=Dialect::PostgreSQL) ||
      ((name=="VARCHAR2" || name=="NVARCHAR2" || name=="NUMBER" || name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && dialect!=Dialect::Oracle) ||
      ((name=="DATETIME2" || name=="DATETIMEOFFSET") && dialect!=Dialect::SQLServer) ||
-     (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2) ||
+     (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2 && dialect!=Dialect::Trino) ||
      (name=="MEDIUMINT" && !mysql(dialect))) {opaque();return result;}
   if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) {opaque();return result;}
   auto has=[&](const char *modifier){return std::find(syntax.modifiers.begin(),syntax.modifiers.end(),modifier)!=syntax.modifiers.end();};
@@ -452,6 +495,36 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
                                    DialectProfile profile, TypeUse use) {
   if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::DuckDb)
     if (auto native = resolveDuckDbNumericType(syntax)) return *native;
+  if (profile.extension == SqlExtension::Dameng && syntax.name.size() == 1 &&
+      (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
+    const auto name = upper(syntax.name.front());
+    const auto width = [&]() -> int {
+      if (name == "BIT" || name == "BOOLEAN") return 1;
+      if (name == "BYTE" || name == "TINYINT") return 8;
+      if (name == "SMALLINT") return 16;
+      if (name == "INT" || name == "INTEGER" || name == "PLS_INTEGER") return 32;
+      if (name == "BIGINT") return 64;
+      return 0;
+    }();
+    if (width) {
+      TypeResolution result;
+      result.type.family = TypeFamily::Integer;
+      result.type.bits = width;
+      result.type.unsignedInteger = width == 1;
+      if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
+        result.error = "Dameng integer types do not accept length or precision modifiers";
+      return result;
+    }
+    if (name == "NUMBER" || name == "NUMERIC" || name == "DECIMAL" || name == "DEC") {
+      auto result = resolveDeclaredType(syntax, profile.dialect, TypeUse::Declaration);
+      if (syntax.arguments.empty()) {
+        result.type.precision = 38;
+        // An unconstrained numeric declaration retains the input scale.
+        result.type.scale.reset();
+      }
+      return result;
+    }
+  }
   return resolveDeclaredType(syntax, profile.dialect, use);
 }
 std::optional<SqlType> catalogTypeFromText(Dialect dialect, std::string text) {

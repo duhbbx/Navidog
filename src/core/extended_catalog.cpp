@@ -20,12 +20,15 @@ QString scopeName(const ConnectionProfile& profile, const CatalogNode& node) {
     return (usesPostgresCompatibleSql(profile.driver) || profile.driver == DatabaseKind::DuckDb) ?
         node.schema : (node.database.isEmpty() ? profile.database : node.database);
 }
-QString tableListSql(DatabaseKind kind, const QString& scope, bool includeComments = false) {
+QString tableListSql(DatabaseKind kind, const QString& scope, bool includeComments = false,
+                     bool includeSystem = false) {
     const auto match = literal(scope, kind);
     if (kind == DatabaseKind::Firebird)
-        return QString("SELECT TRIM(RDB$RELATION_NAME), CASE WHEN RDB$VIEW_BLR IS NULL THEN 'TABLE' ELSE 'VIEW' END") +
+        return QString("SELECT TRIM(TRAILING FROM RDB$RELATION_NAME), "
+                       "CASE WHEN RDB$VIEW_BLR IS NULL THEN 'TABLE' ELSE 'VIEW' END") +
                (includeComments ? ", NULL, CAST(SUBSTRING(RDB$DESCRIPTION FROM 1 FOR 2000) AS VARCHAR(2000))" : "") +
-               " FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY 1";
+               " FROM RDB$RELATIONS" + (includeSystem ? "" : " WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0") +
+               " ORDER BY 1";
     if (kind == DatabaseKind::ClickHouse)
         return QString("SELECT name, if(positionCaseInsensitive(engine,'view') > 0, 'VIEW', 'TABLE'), engine") +
                (includeComments ? ", comment" : "") +
@@ -44,16 +47,32 @@ QString tableListSql(DatabaseKind kind, const QString& scope, bool includeCommen
     return "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = " +
         match + catalogFilter + " ORDER BY table_name";
 }
+QString firebirdFieldTypeSql() {
+    return "CASE WHEN COALESCE(f.RDB$DIMENSIONS,0)>0 THEN 'ARRAY' "
+           "WHEN f.RDB$FIELD_TYPE IN (7,8,16,26) AND f.RDB$FIELD_SUB_TYPE IN (1,2) "
+           "AND f.RDB$FIELD_PRECISION IS NOT NULL THEN "
+           "CASE WHEN f.RDB$FIELD_SUB_TYPE=1 THEN 'NUMERIC(' ELSE 'DECIMAL(' END || "
+           "f.RDB$FIELD_PRECISION || ',' || (-f.RDB$FIELD_SCALE) || ')' "
+           "WHEN f.RDB$FIELD_TYPE=7 THEN 'SMALLINT' WHEN f.RDB$FIELD_TYPE=8 THEN 'INTEGER' "
+           "WHEN f.RDB$FIELD_TYPE=16 THEN 'BIGINT' WHEN f.RDB$FIELD_TYPE=26 THEN 'INT128' "
+           "WHEN f.RDB$FIELD_TYPE=14 THEN 'CHAR(' || COALESCE(f.RDB$CHARACTER_LENGTH,f.RDB$FIELD_LENGTH) || ')' "
+           "WHEN f.RDB$FIELD_TYPE=37 THEN 'VARCHAR(' || COALESCE(f.RDB$CHARACTER_LENGTH,f.RDB$FIELD_LENGTH) || ')' "
+           "WHEN f.RDB$FIELD_TYPE=24 THEN 'DECFLOAT(16)' WHEN f.RDB$FIELD_TYPE=25 THEN 'DECFLOAT(34)' "
+           "WHEN f.RDB$FIELD_TYPE=28 THEN 'TIME WITH TIME ZONE' "
+           "WHEN f.RDB$FIELD_TYPE=29 THEN 'TIMESTAMP WITH TIME ZONE' "
+           "WHEN f.RDB$FIELD_TYPE=27 THEN 'DOUBLE PRECISION' ELSE TRIM(t.RDB$TYPE_NAME) END";
+}
 QString columnsSql(DatabaseKind kind, const QString& scope, const QString& object = {},
-                   bool includeComments = false) {
+                   bool includeComments = false, bool includeSystem = false) {
     const auto name = literal(scope, kind);
     if (kind == DatabaseKind::Firebird)
-        return QString("SELECT TRIM(r.RDB$RELATION_NAME), TRIM(r.RDB$FIELD_NAME), "
-                       "TRIM(t.RDB$TYPE_NAME), r.RDB$FIELD_POSITION+1") +
+        return "SELECT TRIM(TRAILING FROM r.RDB$RELATION_NAME), TRIM(TRAILING FROM r.RDB$FIELD_NAME), " +
+               firebirdFieldTypeSql() + ", r.RDB$FIELD_POSITION+1, COALESCE(r.RDB$NULL_FLAG,f.RDB$NULL_FLAG,0)" +
                (includeComments ? ", CAST(SUBSTRING(r.RDB$DESCRIPTION FROM 1 FOR 2000) AS VARCHAR(2000))" : "") +
                " FROM RDB$RELATION_FIELDS r JOIN RDB$RELATIONS a ON a.RDB$RELATION_NAME=r.RDB$RELATION_NAME "
                "JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME=r.RDB$FIELD_SOURCE LEFT JOIN RDB$TYPES t "
-               "ON t.RDB$TYPE=f.RDB$FIELD_TYPE AND t.RDB$FIELD_NAME='RDB$FIELD_TYPE' WHERE COALESCE(a.RDB$SYSTEM_FLAG,0)=0" +
+               "ON t.RDB$TYPE=f.RDB$FIELD_TYPE AND t.RDB$FIELD_NAME='RDB$FIELD_TYPE' WHERE 1=1" +
+               QString(includeSystem ? "" : " AND COALESCE(a.RDB$SYSTEM_FLAG,0)=0") +
                (object.isEmpty() ? QString{} : " AND r.RDB$RELATION_NAME=" + literal(object, kind)) + " ORDER BY 1,4";
     if (kind == DatabaseKind::ClickHouse)
         return QString("SELECT table, name, type, position") + (includeComments ? ", comment" : "") +
@@ -119,6 +138,88 @@ QueryResult checked(Database& db, const QString& sql, int rows, const Cancellati
     if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
     return result;
 }
+QString firebirdRoutinesSql(bool procedure, bool includePackages) {
+    const QString source = procedure ? "PROCEDURE" : "FUNCTION";
+    return "SELECT TRIM(RDB$" + source + "_NAME), TRIM(RDB$PACKAGE_NAME), " +
+           QString(procedure ? "RDB$PROCEDURE_TYPE" : "NULL") + " FROM RDB$" + source +
+           "S WHERE RDB$SYSTEM_FLAG=0 AND COALESCE(RDB$PRIVATE_FLAG,0)=0" +
+           (includePackages ? QString{} : " AND RDB$PACKAGE_NAME IS NULL") + " ORDER BY 2,1";
+}
+QString firebirdRoutineParametersSql(bool procedure, const QString &name = {}) {
+    const auto object = procedure ? "PROCEDURE" : "FUNCTION";
+    const auto arguments = procedure ? "PROCEDURE_PARAMETERS" : "FUNCTION_ARGUMENTS";
+    const auto member = procedure ? "RDB$PARAMETER_NAME" : "RDB$ARGUMENT_NAME";
+    const auto ordinal = procedure ? "RDB$PARAMETER_NUMBER" : "RDB$ARGUMENT_POSITION";
+    const auto direction = procedure ? "r.RDB$PARAMETER_TYPE"
+        : "CASE WHEN r.RDB$ARGUMENT_POSITION=p.RDB$RETURN_ARGUMENT THEN 1 ELSE 0 END";
+    const auto id = QStringLiteral("RDB$%1_NAME").arg(object);
+    return "SELECT TRIM(r." + id + "), TRIM(r.RDB$PACKAGE_NAME), TRIM(r." + member + "), " +
+           firebirdFieldTypeSql() + ", r." + ordinal + ", " + direction +
+           ", CASE WHEN r.RDB$DEFAULT_SOURCE IS NOT NULL THEN 1 ELSE 0 END "
+           "FROM RDB$" + QString(arguments) + " r JOIN RDB$" + object + "S p ON r." + id + "=p." + id +
+           " AND r.RDB$PACKAGE_NAME IS NOT DISTINCT FROM p.RDB$PACKAGE_NAME "
+           "LEFT JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME=r.RDB$FIELD_SOURCE LEFT JOIN RDB$TYPES t "
+           "ON t.RDB$TYPE=f.RDB$FIELD_TYPE AND t.RDB$FIELD_NAME='RDB$FIELD_TYPE' "
+           "WHERE p.RDB$SYSTEM_FLAG=0 AND COALESCE(p.RDB$PRIVATE_FLAG,0)=0" +
+           (name.isEmpty() ? QString{} : " AND r.RDB$PACKAGE_NAME IS NULL AND r." + id + "=" +
+            literal(name, DatabaseKind::Firebird)) + " ORDER BY 2,1,6,5";
+}
+void appendFirebirdRoutines(MetadataSnapshot &snapshot, Database &db, const Cancellation &cancel) {
+    using RoutineKind = sql::compiler::RoutineKind;
+    QVector<MetadataObject> definitions;
+    for (const bool procedure : {true, false}) {
+        if (cancel->load()) return;
+        const auto routines = checked(db, firebirdRoutinesSql(procedure, true), 10000, cancel);
+        const auto arguments = checked(db, firebirdRoutineParametersSql(procedure), 50000, cancel);
+        if (routines.truncated || routines.cellTruncated || routines.cancelled ||
+            arguments.truncated || arguments.cellTruncated || arguments.cancelled) {
+            snapshot.objectWarning = "Firebird 例程签名读取不完整";
+            return;
+        }
+        QHash<QPair<QString, QString>, qsizetype> indexes;
+        for (const auto &row : routines.rows) {
+            MetadataObject object;
+            object.database = snapshot.database;
+            object.packageName = row.value(1).toString();
+            object.kind = procedure ? "procedure" : "function";
+            if (!object.packageName.isEmpty()) object.kind.prepend("package_");
+            object.name = row.value(0).toString();
+            object.key = QStringLiteral("%1:%2:%3:%4").arg(object.kind,
+                QString::number(object.packageName.size()), object.packageName, object.name);
+            if (procedure) {
+                const auto kind = row.value(2).toInt();
+                object.routineKind = kind == 1 ? RoutineKind::TableFunction :
+                                     kind == 2 ? RoutineKind::Procedure : RoutineKind::Unknown;
+            } else {
+                object.routineKind = RoutineKind::Scalar;
+            }
+            indexes.insert({object.packageName, object.name}, definitions.size());
+            definitions.push_back(std::move(object));
+        }
+        for (const auto &row : arguments.rows) {
+            if (cancel->load()) return;
+            const auto found = indexes.constFind({row.value(1).toString(), row.value(0).toString()});
+            if (found == indexes.cend()) continue;
+            auto &routine = definitions[found.value()];
+            const bool input = row.value(5).toInt() == 0;
+            const bool hasDefault = row.value(6).toInt() != 0;
+            MetadataColumn column{row.value(2).toString(), row.value(3).toString(),
+                                  input ? QStringLiteral("IN") : QStringLiteral("OUT"), row.value(4).toInt(),
+                                  input, hasDefault};
+            if (input) {
+                ++routine.maxArgs;
+                if (!hasDefault) ++routine.minArgs;
+                routine.columns.push_back(std::move(column));
+            } else if (procedure) {
+                routine.resultColumns.push_back(std::move(column));
+            } else {
+                routine.type = std::move(column.type);
+            }
+        }
+    }
+    snapshot.objects += std::move(definitions);
+    snapshot.routinesComplete = true;
+}
 QString qualified(const ConnectionProfile& profile, const CatalogNode& node) {
     const auto quote = [&](const QString& name) { return quoteIdentifier(name, profile.driver); };
     const auto scope = profile.driver == DatabaseKind::Firebird ? QString{} : scopeName(profile, node);
@@ -140,7 +241,8 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         node.expandable = expandable;
         if (type == "database") { node.database = name; node.schema.clear(); }
         else if (type == "schema") { node.schema = name; if (node.database.isEmpty()) node.database = profile.database; }
-        else if (type == "table" || type == "view" || type == "mongoCollection") node.object = name;
+        else if (type == "table" || type == "view" || type == "mongoCollection" ||
+                 (kind == DatabaseKind::Firebird && (type == "function" || type == "procedure"))) node.object = name;
         result.nodes << std::move(node);
     };
     auto rows = [&](const QString& sql, const QString& fallback = {}) {
@@ -163,6 +265,24 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             add("tables", "表");
             add("views", "视图");
             add("sequences", "序列");
+            add("functions", "函数");
+            add("procedures", "存储过程");
+        } else if (node == "functions" || node == "procedures") {
+            const bool procedure = node == "procedures";
+            for (const auto &row : rows(firebirdRoutinesSql(procedure, false)))
+                add(procedure ? "procedure" : "function", row.value(0).toString());
+        } else if (node == "function" || node == "procedure") {
+            add("parameters", "参数", node);
+        } else if (node == "parameters") {
+            const auto parameters = [&](bool procedure) {
+                for (const auto &row : rows(firebirdRoutineParametersSql(procedure, parent.object))) {
+                    const bool output = row.value(5).toInt() != 0;
+                    const auto label = row.value(2).toString();
+                    add("parameter", output && !procedure && label.isEmpty() ? QStringLiteral("RETURN") : label,
+                        (output ? QStringLiteral("OUT ") : QStringLiteral("IN ")) + row.value(3).toString(), false);
+                }
+            };
+            parameters(parent.detail == "procedure");
         } else if (node == "tables" || node == "views") {
             for (const auto &row : rows(tableListSql(kind, {}, true), tableListSql(kind, {}))) {
                 const bool view = row.value(1).toString() == "VIEW";
@@ -174,7 +294,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             if (node == "table") add("constraints", "约束");
         } else if (node == "columns") {
             for (const auto &row : rows(columnsSql(kind, {}, parent.object, true), columnsSql(kind, {}, parent.object)))
-                add("column", row.value(1).toString(), row.value(2).toString(), false, row.value(4).toString());
+                add("column", row.value(1).toString(), row.value(2).toString(), false, row.value(5).toString());
         } else if (node == "constraints") {
             for (const auto &row : rows("SELECT TRIM(RDB$CONSTRAINT_NAME), TRIM(RDB$CONSTRAINT_TYPE) "
                     "FROM RDB$RELATION_CONSTRAINTS WHERE RDB$RELATION_NAME=" + object + " ORDER BY 1"))
@@ -265,6 +385,11 @@ QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) 
         const auto name = literal(node.name, p.driver);
         if (node.kind == "view")
             return "SELECT RDB$VIEW_SOURCE AS definition FROM RDB$RELATIONS WHERE RDB$RELATION_NAME=" + object;
+        if (node.kind == "function" || node.kind == "procedure") {
+            const auto component = node.kind.toUpper();
+            return "SELECT RDB$" + component + "_SOURCE AS definition FROM RDB$" + component +
+                   "S WHERE RDB$PACKAGE_NAME IS NULL AND RDB$" + component + "_NAME=" + name;
+        }
         if (node.kind == "sequence")
             return "SELECT TRIM(RDB$GENERATOR_NAME) AS name, RDB$INITIAL_VALUE AS initial_value, "
                    "RDB$GENERATOR_INCREMENT AS increment_by FROM RDB$GENERATORS WHERE RDB$GENERATOR_NAME=" + name;
@@ -322,9 +447,10 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
         scope = query.rows.value(0).value(0).toString();
     }
     if (scope.isEmpty() || cancel->load()) return out;
-    out.searchPath = QStringList{scope};
+    const bool firebird = kind == DatabaseKind::Firebird;
+    out.searchPath = QStringList{firebird ? QString{} : scope};
     out.caseSensitive = kind != DatabaseKind::DuckDb;
-    const auto tables = checked(db,tableListSql(kind,scope),15000,cancel);
+    const auto tables = checked(db,tableListSql(kind,scope,false,firebird && !searchOnly),15000,cancel);
     const auto columns = checked(db, kind == DatabaseKind::YugabyteDb ?
         QStringLiteral("SELECT c.relname,a.attname,") + metadata_detail::postgresAttributeTypeSql + ",a.attnum "
         "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid "
@@ -332,7 +458,7 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
         "WHERE a.attnum>0 AND NOT a.attisdropped AND c.relkind IN('r','p','v','m','f') "
         "AND pg_catalog.has_column_privilege(c.oid,a.attnum,'SELECT,INSERT,UPDATE,REFERENCES') "
         "AND n.nspname=" + literal(scope,kind) + " ORDER BY c.relname,a.attnum" :
-        columnsSql(kind,scope), 50000, cancel);
+        columnsSql(kind,scope,{},false,firebird && !searchOnly), 50000, cancel);
     QHash<QString,int> indexes;
     for (const auto& row : tables.rows) {
         MetadataObject object;
@@ -347,11 +473,39 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
     }
     for (const auto& row : columns.rows) {
         const auto it = indexes.constFind(row.value(0).toString());
-        if (it != indexes.cend())
-            out.objects[*it].columns << MetadataColumn{row.value(1).toString(),row.value(2).toString(),{},row.value(3).toInt()};
+        if (it != indexes.cend()) {
+            MetadataColumn column{row.value(1).toString(),row.value(2).toString(),{},row.value(3).toInt()};
+            if (firebird) column.nonNullKnown = row.value(4).toInt() == 1;
+            out.objects[*it].columns << std::move(column);
+        }
     }
     out.tablesComplete = !tables.truncated && !tables.cellTruncated && !tables.cancelled;
     out.columnsComplete = !columns.truncated && !columns.cellTruncated && !columns.cancelled;
+    if (firebird && !searchOnly && out.columnsComplete && !cancel->load() && elapsed.elapsed() < 12000) {
+        try {
+            const auto keys = checked(db,
+                "SELECT TRIM(c.RDB$RELATION_NAME), TRIM(s.RDB$FIELD_NAME) "
+                "FROM RDB$RELATION_CONSTRAINTS c JOIN RDB$INDEX_SEGMENTS s "
+                "ON s.RDB$INDEX_NAME=c.RDB$INDEX_NAME WHERE c.RDB$CONSTRAINT_TYPE='PRIMARY KEY' "
+                "ORDER BY c.RDB$RELATION_NAME, s.RDB$FIELD_POSITION", 50000, cancel);
+            if (!keys.truncated && !keys.cellTruncated && !keys.cancelled)
+                for (const auto &row : keys.rows) {
+                    const auto index = indexes.constFind(row.value(0).toString());
+                    if (index != indexes.cend()) out.objects[*index].primaryKey << row.value(1).toString();
+                }
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            out.objectWarning = "主键目录未完成";
+        }
+    }
+    if (firebird && !cancel->load() && elapsed.elapsed() < 12000) {
+        try {
+            appendFirebirdRoutines(out, db, cancel);
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            out.objectWarning = "Firebird 例程目录未完成";
+        }
+    }
     if (kind == DatabaseKind::YugabyteDb && !searchOnly && !cancel->load()) {
         if (elapsed.elapsed() < 12000) {
             try {
@@ -362,6 +516,8 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
                 out.objectWarning = "复合类型和枚举目录未完成";
             }
         }
+    }
+    if (!searchOnly && (kind == DatabaseKind::YugabyteDb || firebird)) {
         prepareMetadataTypeFacts(out,cancel);
         if (cancel->load()) throw std::runtime_error("metadata refresh cancelled");
         out.refreshedMs = QDateTime::currentMSecsSinceEpoch();

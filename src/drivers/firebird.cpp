@@ -3,7 +3,11 @@
 #include "cancel_watch.hpp"
 #include <ibase.h>
 #include <QScopeGuard>
+#include <array>
+#include <cmath>
 #include <cstring>
+#include <limits>
+#include <map>
 #include <vector>
 
 namespace navidog {
@@ -46,6 +50,33 @@ qint64 affectedRows(isc_stmt_handle &statement) {
     return rows;
 }
 
+bool executesProcedure(const QByteArray &text) {
+    constexpr std::string_view execute = "EXECUTE";
+    constexpr std::string_view procedure = "PROCEDURE";
+    const auto equalWord = [](std::string_view text, std::string_view uppercase) {
+        return text.size() == uppercase.size() &&
+            std::equal(text.begin(), text.end(), uppercase.begin(), [](char ch, char keyword) {
+                return (ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch) == keyword;
+            });
+    };
+    auto view = std::string_view(text.constData(), std::size_t(text.size()));
+    if (view.substr(0, 3) == "\xef\xbb\xbf") view.remove_prefix(3);
+    view.remove_prefix(std::min(view.find_first_not_of(" \t\n\r\f\v"), view.size()));
+    if (view.substr(0, 2) != "/*" && view.substr(0, 2) != "--" &&
+        !equalWord(view.substr(0, execute.size()), execute)) return false;
+    const auto tokens = sql::lex(view, sql::Dialect::Firebird).tokens;
+    bool first = true;
+    for (const auto &token : tokens) {
+        if (token.kind == sql::TokenKind::Comment) continue;
+        if (token.kind != sql::TokenKind::Word) return false;
+        const auto spelling = view.substr(token.begin, token.end - token.begin);
+        if (!first) return equalWord(spelling, procedure);
+        if (!equalWord(spelling, execute)) return false;
+        first = false;
+    }
+    return false;
+}
+
 struct SqlDescriptor {
     std::vector<char> storage;
     XSQLDA *resize(int count) {
@@ -61,6 +92,83 @@ struct Field {
     QByteArray bytes;
     short indicator = 0;
 };
+
+struct ArrayPreview {
+    ISC_ARRAY_DESC slice{};
+    int elements = 0;
+    bool partial = false;
+};
+
+int arrayElementWidth(unsigned char type) {
+    switch (type) {
+    case blr_short: return sizeof(ISC_SHORT);
+    case blr_long: return sizeof(ISC_LONG);
+    case blr_int64: return sizeof(ISC_INT64);
+    case blr_float: return sizeof(float);
+    case blr_double: return sizeof(double);
+    case blr_bool: return 1;
+    default: return 0;
+    }
+}
+
+template<class T>
+T readArrayElement(const char *position) {
+    T value{};
+    std::memcpy(&value, position, sizeof(value));
+    return value;
+}
+
+QByteArray arrayDecimal(ISC_INT64 value, int scale) {
+    auto digits = QByteArray::number(qlonglong(value));
+    const int sign = value < 0 ? 1 : 0;
+    if (scale < 0) {
+        const auto places = -scale;
+        const auto zeros = std::max(0, places + 1 - (int(digits.size()) - sign));
+        digits.insert(sign, QByteArray(zeros, '0'));
+        digits.insert(int(digits.size()) - places, '.');
+    } else if (scale > 0 && value) {
+        digits.append(QByteArray(scale, '0'));
+    }
+    return digits;
+}
+
+template<class T>
+QByteArray arrayFloating(const char *position) {
+    const auto value = readArrayElement<T>(position);
+    if (std::isfinite(value))
+        return QByteArray::number(double(value), 'g', std::numeric_limits<T>::max_digits10);
+    if (std::isnan(value)) return R"("NaN")";
+    return value < 0 ? R"("-Infinity")" : R"("Infinity")";
+}
+
+QByteArray formatArrayElement(const ISC_ARRAY_DESC &type, const char *position) {
+    switch (type.array_desc_dtype) {
+    case blr_short: return arrayDecimal(readArrayElement<ISC_SHORT>(position), type.array_desc_scale);
+    case blr_long: return arrayDecimal(readArrayElement<ISC_LONG>(position), type.array_desc_scale);
+    case blr_int64: return arrayDecimal(readArrayElement<ISC_INT64>(position), type.array_desc_scale);
+    case blr_float: return arrayFloating<float>(position);
+    case blr_double: return arrayFloating<double>(position);
+    case blr_bool: return *position ? "true" : "false";
+    default: return {};
+    }
+}
+
+void appendArrayDimension(QByteArray &text, const ISC_ARRAY_DESC &slice,
+                          int dimension, const char *&position) {
+    const auto &bounds = slice.array_desc_bounds[dimension];
+    text += '[';
+    const auto count = int(bounds.array_bound_upper) - bounds.array_bound_lower + 1;
+    for (int index = 0; index < count; ++index) {
+        if (index) text += ',';
+        if (dimension + 1 < slice.array_desc_dimensions) {
+            appendArrayDimension(text, slice, dimension + 1, position);
+        } else {
+            text += formatArrayElement(slice, position);
+            position += slice.array_desc_length;
+        }
+    }
+    text += ']';
+}
 
 class FirebirdDatabase final : public Database {
     isc_db_handle database_ = 0;
@@ -78,6 +186,95 @@ class FirebirdDatabase final : public Database {
         ISC_STATUS_ARRAY status{};
         if (commit) check(isc_commit_transaction(status, &transaction_), status);
         else check(isc_rollback_transaction(status, &transaction_), status);
+    }
+    bool arrayBoundsFitDescriptor(const QByteArray &relation, const QByteArray &field) {
+        // Firebird stores 32-bit bounds in the catalog but the legacy client
+        // descriptor presents signed 16-bit bounds. Detect lossy descriptors.
+        const auto literal = [](QByteArray value) {
+            return "'" + value.replace("'", "''") + "'";
+        };
+        const auto sql = "SELECT MIN(d.RDB$LOWER_BOUND), MAX(d.RDB$UPPER_BOUND) "
+            "FROM RDB$FIELD_DIMENSIONS d JOIN RDB$RELATION_FIELDS f ON f.RDB$FIELD_SOURCE=d.RDB$FIELD_NAME "
+            "WHERE f.RDB$RELATION_NAME=" + literal(relation) + " AND f.RDB$FIELD_NAME=" + literal(field);
+        SqlDescriptor descriptor;
+        auto *output = descriptor.resize(2);
+        output->sqld = 2;
+        std::array<ISC_LONG, 2> bounds{};
+        std::array<short, 2> nulls{};
+        for (std::size_t index = 0; index < bounds.size(); ++index) {
+            auto &column = output->sqlvar[index];
+            column.sqltype = SQL_LONG | 1;
+            column.sqllen = sizeof(bounds[index]);
+            column.sqldata = reinterpret_cast<char *>(&bounds[index]);
+            column.sqlind = &nulls[index];
+        }
+        ISC_STATUS_ARRAY status{};
+        return isc_dsql_exec_immed2(status, &database_, &transaction_, 0, sql.constData(),
+                                   SQL_DIALECT_V6, nullptr, output) == 0 &&
+            nulls.front() == 0 && nulls.back() == 0 &&
+            bounds.front() >= std::numeric_limits<ISC_SHORT>::min() &&
+            bounds.back() <= std::numeric_limits<ISC_SHORT>::max();
+    }
+    ArrayPreview describeArray(const XSQLVAR &column, int limit) {
+        ArrayPreview preview;
+        if (column.relname_length < 1 || column.relname_length > int(sizeof(column.relname)) ||
+            column.sqlname_length < 1 || column.sqlname_length > int(sizeof(column.sqlname)))
+            return preview;
+        const QByteArray relation(column.relname, column.relname_length);
+        const QByteArray name(column.sqlname, column.sqlname_length);
+        ISC_STATUS_ARRAY status{};
+        auto &slice = preview.slice;
+        if (isc_array_lookup_bounds(status, &database_, &transaction_, relation.constData(),
+                                    name.constData(), &slice) != 0)
+            return preview;
+        const auto width = arrayElementWidth(slice.array_desc_dtype);
+        const auto dimensions = slice.array_desc_dimensions;
+        if (!width || width != slice.array_desc_length || dimensions < 1 ||
+            dimensions > int(sizeof(slice.array_desc_bounds) / sizeof(slice.array_desc_bounds[0])) ||
+            slice.array_desc_scale < -38 || slice.array_desc_scale > 38 ||
+            !arrayBoundsFitDescriptor(relation, name))
+            return preview;
+        // Restrict the wire request before allocating any result storage. Keep
+        // the contiguous leading rectangle, reducing outer axes after inner ones.
+        auto budget = qBound(1, limit / qMax(width, 2), 4096);
+        auto elements = 1;
+        for (int dimension = dimensions - 1; dimension >= 0; --dimension) {
+            auto &bounds = slice.array_desc_bounds[dimension];
+            const auto length = int(bounds.array_bound_upper) - bounds.array_bound_lower + 1;
+            if (length < 1) return {};
+            const auto take = qMin(length, budget);
+            preview.partial |= take != length;
+            bounds.array_bound_upper = ISC_SHORT(bounds.array_bound_lower + take - 1);
+            elements *= take;
+            budget /= take;
+        }
+        preview.elements = elements;
+        return preview;
+    }
+    QVariant array(const ISC_QUAD &id, const ArrayPreview &preview, int limit,
+                   QueryResult &out, const Cancellation &cancel) {
+        const auto omitted = [&] {
+            out.cellTruncated = true;
+            const auto message = QStringLiteral("ARRAY（预览不可用）");
+            return QVariant(message.toUtf8().size() <= limit ? message : QStringLiteral("ARRAY").left(limit));
+        };
+        if (!preview.elements || cancel->load()) return omitted();
+        const auto &slice = preview.slice;
+        const auto size = preview.elements * slice.array_desc_length;
+        QByteArray bytes(size, '\0');
+        ISC_STATUS_ARRAY status{};
+        auto key = id;
+        ISC_LONG fetched = size;
+        if (isc_array_get_slice(status, &database_, &transaction_, &key, &slice, bytes.data(), &fetched) != 0 ||
+            fetched != size || cancel->load())
+            return omitted();
+        const char *position = bytes.constData();
+        QByteArray text;
+        text.reserve(qMin(limit, 4 * preview.elements));
+        appendArrayDimension(text, slice, 0, position);
+        out.cellTruncated |= preview.partial || text.size() > limit;
+        if (text.size() > limit) return omitted();
+        return QString::fromUtf8(text);
     }
     QVariant blob(const ISC_QUAD &id, bool text, int limit, QueryResult &out, const Cancellation &cancel) {
         ISC_STATUS_ARRAY status{};
@@ -143,12 +340,67 @@ public:
         } else if (transaction_) finish(action == TransactionAction::Commit);
         return out;
     }
+    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+        native::validate(sql, sql::Dialect::Firebird);
+        native::Collector collector(limits);
+        auto &result = collector.result;
+        if (cancel->load()) { result.cancelled = true; return result; }
+        const bool isolatedTransaction = !transaction_;
+        try {
+            if (isolatedTransaction) begin();
+            {
+                auto attachment = database_;
+                native::CancelWatch watch(cancel, [attachment]() mutable {
+                    ISC_STATUS_ARRAY status{};
+                    fb_cancel_operation(status, &attachment, fb_cancel_raise);
+                });
+                ISC_STATUS_ARRAY status{};
+                isc_stmt_handle statement = 0;
+                check(isc_dsql_allocate_statement(status, &database_, &statement), status);
+                const auto drop = qScopeGuard([&] {
+                    ISC_STATUS_ARRAY ignored{};
+                    isc_dsql_free_statement(ignored, &statement, DSQL_drop);
+                });
+                const auto text = sql.toUtf8();
+                if (text.size() > 65535) native::fail("Firebird 单条 SQL 超过 64 KiB");
+                check(isc_dsql_prepare(status, &transaction_, &statement, static_cast<unsigned short>(text.size()),
+                                       text.constData(), SQL_DIALECT_V6, nullptr), status);
+                if (!cancel->load()) {
+                    const char items[]{isc_info_sql_explain_plan, isc_info_end};
+                    const auto capacity = qBound(8, limits.maxCellBytes + 4, 32767);
+                    QByteArray buffer(capacity, '\0');
+                    check(isc_dsql_sql_info(status, &statement, short(sizeof(items)), items,
+                                           short(buffer.size()), buffer.data()), status);
+                    if (buffer[0] == isc_info_sql_explain_plan) {
+                        const auto size = isc_vax_integer(buffer.constData() + 1, 2);
+                        if (size < 1 || size > buffer.size() - 4) native::fail("Firebird 执行计划返回长度无效");
+                        result.cellTruncated = buffer[3 + size] == isc_info_truncated;
+                        result.columns << "PLAN";
+                        collector.add({QString::fromUtf8(buffer.constData() + 3, size)});
+                    } else if (buffer[0] == isc_info_truncated) {
+                        result.cellTruncated = true;
+                    } else {
+                        native::fail("Firebird 未返回详细执行计划");
+                    }
+                }
+            }
+            result.cancelled = cancel->load();
+            if (isolatedTransaction) finish(false);
+        } catch (const std::exception &error) {
+            result.cancelled = cancel->load();
+            if (!result.cancelled) result.error = QString::fromUtf8(error.what());
+            if (isolatedTransaction && transaction_) {
+                try { finish(false); } catch (...) { usable_ = false; }
+            }
+        }
+        return result;
+    }
     QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
         return executeBound(sql, {}, limits, cancel);
     }
     QueryResult executeBound(const QString &sql, const QVector<QVariant> &parameters,
                              QueryLimits limits, const Cancellation &cancel) override {
-        native::validate(sql, sql::Dialect::SQLite);
+        native::validate(sql, sql::Dialect::Firebird, definitionMode_);
         native::Collector collector(limits);
         auto &out = collector.result;
         if (cancel->load()) { out.cancelled = true; return out; }
@@ -195,13 +447,14 @@ public:
                     v.sqldata = field.bytes.data();
                     v.sqlind = &field.indicator;
                 }
+                std::map<int, ArrayPreview> arrays;
                 for (int i = 0; i < output->sqld; ++i) {
                     auto &v = output->sqlvar[i];
                     auto &field = fields[i];
                     out.columns << QString::fromUtf8(v.aliasname, v.aliasname_length);
                     const auto type = v.sqltype & ~1;
-                    if (type == SQL_ARRAY) native::fail("Firebird 数组结果请在 SQL 中展开后读取");
-                    if (type == SQL_BLOB) field.bytes.resize(sizeof(ISC_QUAD));
+                    out.columnTypes << (type == SQL_ARRAY ? QStringLiteral("ARRAY") : QString{});
+                    if (type == SQL_BLOB || type == SQL_ARRAY) field.bytes.resize(sizeof(ISC_QUAD));
                     else if (type == SQL_NULL) field.bytes.resize(1);
                     else {
                         const auto capacity = type == SQL_TEXT || type == SQL_VARYING ? qMax<short>(1, v.sqllen) : 256;
@@ -212,11 +465,18 @@ public:
                     v.sqldata = field.bytes.data();
                     v.sqlind = &field.indicator;
                 }
-                check(isc_dsql_execute(status, &transaction_, &statement, SQL_DIALECT_V6, input->sqld ? input : nullptr), status);
+                const bool procedureRow = output->sqld && executesProcedure(text);
+                const auto executeInput = input->sqld ? input : nullptr;
+                if (procedureRow)
+                    check(isc_dsql_execute2(status, &transaction_, &statement, SQL_DIALECT_V6, executeInput, output), status);
+                else
+                    check(isc_dsql_execute(status, &transaction_, &statement, SQL_DIALECT_V6, executeInput), status);
                 while (output->sqld && !cancel->load()) {
-                    const auto state = isc_dsql_fetch(status, &statement, SQL_DIALECT_V6, output);
-                    if (state == 100) break;
-                    check(state, status);
+                    if (!procedureRow) {
+                        const auto state = isc_dsql_fetch(status, &statement, SQL_DIALECT_V6, output);
+                        if (state == 100) break;
+                        check(state, status);
+                    }
                     if (out.rows.size() >= limits.maxRows) { out.truncated = true; break; }
                     QVector<QVariant> row;
                     row.reserve(output->sqld);
@@ -224,10 +484,17 @@ public:
                         const auto &field = fields[i];
                         const auto &metadata = output->sqlvar[i];
                         if (field.indicator < 0 || (metadata.sqltype & ~1) == SQL_NULL) { row << QVariant{}; continue; }
-                        if ((metadata.sqltype & ~1) == SQL_BLOB) {
+                        const auto type = metadata.sqltype & ~1;
+                        if (type == SQL_ARRAY || type == SQL_BLOB) {
                             ISC_QUAD id;
                             std::memcpy(&id, field.bytes.constData(), sizeof(id));
-                            row << blob(id, metadata.sqlsubtype == 1, limits.maxCellBytes, out, cancel);
+                            if (type == SQL_ARRAY) {
+                                auto [preview, inserted] = arrays.try_emplace(i);
+                                if (inserted) preview->second = describeArray(metadata, limits.maxCellBytes);
+                                row << array(id, preview->second, limits.maxCellBytes, out, cancel);
+                            } else {
+                                row << blob(id, metadata.sqlsubtype == 1, limits.maxCellBytes, out, cancel);
+                            }
                         } else {
                             unsigned short length;
                             std::memcpy(&length, field.bytes.constData(), sizeof(length));
@@ -238,6 +505,7 @@ public:
                     }
                     if (!collector.add(std::move(row))) break;
                     if (preview_) preview_(out);
+                    if (procedureRow) break;
                 }
                 if (!cancel->load() && out.columns.isEmpty()) out.affectedRows = affectedRows(statement);
             }

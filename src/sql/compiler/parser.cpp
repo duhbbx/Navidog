@@ -720,9 +720,11 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           }
         }
         const bool sqlite = context_.dialect == Dialect::SQLite;
+        const bool portableComparison = context_.dialect == Dialect::Firebird ||
+                                        context_.dialect == Dialect::Trino;
         if (sqlServer && at("DISTINCT") && distinctStatus != FeatureStatus::Available)
           fail("IS [NOT] DISTINCT FROM requires SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
-        const bool distinctForm = (sqlite || context_.dialect == Dialect::PostgreSQL || sqlServer) && eat("DISTINCT");
+        const bool distinctForm = (sqlite || portableComparison || context_.dialect == Dialect::PostgreSQL || sqlServer) && eat("DISTINCT");
         if (sqlite || distinctForm) {
           if (distinctForm) {
             if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM"};
@@ -739,7 +741,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           }
           continue;
         }
-        if ((context_.dialect == Dialect::PostgreSQL || dmlGrammar().mysql) &&
+        if ((context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Firebird || dmlGrammar().mysql) &&
             (at("TRUE") || at("FALSE") || at("UNKNOWN"))) {
           const auto test = asciiUpper(take().value);
           left = node({ExprKind::TruthTest, {begin, previous().range.end},
@@ -1150,10 +1152,15 @@ ExprId Parser::primary() {
   if (context_.dialect == Dialect::SQLServer && at("(", 1) &&
       (at("CONTAINSTABLE") || at("FREETEXTTABLE")))
     fail("SQL Server ranked full-text functions require a FROM source");
-  if (context_.dialect == Dialect::SQLite && token.kind == TokenKind::BinaryLiteral) {
-    const auto bytes = token.value.substr(2, token.value.size() - 3);
+  if ((context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Trino) &&
+      token.kind == TokenKind::BinaryLiteral) {
+    auto bytes = token.value.substr(2, token.value.size() - 3);
+    if (context_.dialect == Dialect::Trino)
+      bytes.erase(std::remove_if(bytes.begin(), bytes.end(), [](char ch) {
+        return ch == ' ' || ch == '\r' || ch == '\n' || ch == '\t';
+      }), bytes.end());
     if (bytes.size() % 2 || bytes.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
-      fail("SQLite blob literals require pairs of hexadecimal digits");
+      fail("binary literals require pairs of hexadecimal digits");
     take();
     return node({ExprKind::BinaryLiteral, token.range, asciiUpper(bytes), {}, {}});
   }
@@ -1199,8 +1206,10 @@ ExprId Parser::primary() {
     return node({ExprKind::MergeAction,{token.range.begin,previous().range.end},"MERGE_ACTION",{}, {}});
   }
   const bool nativeArray = context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2;
-  if (nativeArray && at("ARRAY") && at("[",1))
+  const bool trino = context_.dialect == Dialect::Trino;
+  if ((nativeArray || trino) && at("ARRAY") && at("[",1))
     return arrayConstructor(true);
+  if (trino && at("[")) return arrayConstructor(false);
   if (nativeArray && at("ARRAY") && at("(",1)) {
     take();
     expect("(");
@@ -1212,7 +1221,7 @@ ExprId Parser::primary() {
     return node(std::move(value));
   }
   const bool mariaDb = context_.dialect == Dialect::MariaDB;
-  if ((nativeArray || mariaDb) && at("ROW") && at("(",1)) {
+  if ((nativeArray || trino || mariaDb) && at("ROW") && at("(",1)) {
     take();
     expect("(");
     std::vector<ExprId> fields;
@@ -1288,6 +1297,15 @@ ExprId Parser::primary() {
   }
   if (eat("*"))
     return node({ExprKind::Star, token.range, "", {}, {}});
+  if (context_.dialect == Dialect::Firebird && context_.names.firebirdPsql && eat(":")) {
+    auto name = qualifiedName();
+    if (name.size() > 2) fail("Firebird PSQL variable needs a name or one cursor field");
+    const SourceRange range{token.range.begin, name.back().range.end};
+    return node({ExprKind::Parameter, range, std::string(context_.source.slice(range)), std::move(name), {}});
+  }
+  if (context_.dialect == Dialect::Firebird && context_.names.firebirdPsql &&
+      token.kind == TokenKind::Parameter)
+    fail("use a named PSQL variable in the Firebird module body");
   if (token.kind == TokenKind::Number || token.kind == TokenKind::String ||
       token.kind == TokenKind::Parameter || token.kind == TokenKind::Variable) {
     take();
@@ -1920,7 +1938,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     const bool aliasAfterTransform=context_.dialect==Dialect::Oracle ||
         (context_.dialect==Dialect::PostgreSQL && context_.options.calciteExtensions);
     if (!source.alias && context_.dialect != Dialect::SQLite && context_.dialect != Dialect::Oracle &&
-        context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::H2 &&
+        context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::H2 && context_.dialect != Dialect::Trino &&
         !(aliasAfterTransform && (pivotAhead() || unpivotAhead())))
       fail("derived tables require an alias in this supported subset");
     if (at("(")) {
@@ -2052,7 +2070,7 @@ void Parser::valueRows(Statement &s) {
   do {
     if (context_.dialect == Dialect::MySQL) expect("ROW");
     const bool enclosed = eat("(");
-    if (!enclosed && context_.dialect != Dialect::Db2)
+    if (!enclosed && context_.dialect != Dialect::Db2 && context_.dialect != Dialect::Trino)
       fail("expected '('");
     std::vector<ExprId> row;
     do {
@@ -2137,7 +2155,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
       s.projections.push_back({node({ExprKind::Star, fromRange, {}, {}, {}}), {}});
     } else {
       expect("SELECT");
-      s.distinct = eat("DISTINCT");
+      selectBeforeQuantifier(s);
+      s.distinct = eat("DISTINCT") || (context_.options.extension == SqlExtension::Dameng && eat("UNIQUE"));
       if (!s.distinct) eat("ALL");
       s.fixedJoinOrder = dmlGrammar().mysql && eat("STRAIGHT_JOIN");
       selectPrefix(s);
@@ -2203,6 +2222,9 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
   s.range.begin = begin;
   s.range.end = previous().range.end;
   const bool compound = !setOperand && setPrecedence() != 0;
+  if (context_.dialect == Dialect::Firebird && (setOperand || compound) &&
+      s.limit.syntax == LimitSyntax::FirebirdRows)
+    fail("Firebird UNION operands require FIRST/SKIP or OFFSET/FETCH; ROWS applies to the whole UNION");
   if ((setOperand || compound) && s.limit.withTies && s.orderBy.empty() &&
       context_.dialect == Dialect::SQLServer)
     fail("TOP WITH TIES in a set operand requires its own ORDER BY");
@@ -2223,13 +2245,24 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
     return s;
   }
   if (parenthesized && !compound &&
-      (!s.orderBy.empty() || s.limit.count || s.limit.offset ||
+      (!s.orderBy.empty() || s.limit.count || s.limit.offset || s.limit.rowNumberRange ||
        (context_.dialect == Dialect::MySQL && !s.rowLocks.empty())) &&
-      (at("ORDER") || at("LIMIT") || at("OFFSET") || at("FETCH")))
+      (at("ORDER") || at("LIMIT") || at("OFFSET") || at("FETCH") ||
+       (context_.dialect == Dialect::Firebird && at("ROWS"))))
     fail("outer clauses on an already limited parenthesized query require a "
          "wrapper",
          DiagnosticCode::UnsupportedSyntax);
+  beforeSelectOrder(s);
   orderBy(s);
+  if (context_.dialect == Dialect::Firebird && s.setOperation)
+    for (const auto &order : s.orderBy) {
+      const auto &value = context_.ast.expression(order.expression);
+      if (value.kind == ExprKind::Number && value.value.find_first_not_of("0123456789") == std::string::npos)
+        continue;
+      context_.report(DiagnosticCode::InvalidQueryShape, value.range,
+                      "Firebird UNION ORDER BY requires a column position");
+      throw ParseFailure{};
+    }
   if (context_.dialect == Dialect::MySQL && parenthesized && !s.rowLocks.empty() &&
       (at("FOR") || at("LOCK")))
     fail("outer locking on an already locked query requires a separate query block");

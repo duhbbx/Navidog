@@ -1,0 +1,88 @@
+case ordered-like-and-connector-properties valid <<SQL
+CREATE TABLE IF NOT EXISTS lakehouse.sales.summary (
+  sample_id BIGINT COMMENT 'Generated display key' WITH (display_format = 'decimal'),
+  LIKE lakehouse.sales.source EXCLUDING PROPERTIES,
+  LIKE lakehouse.sales.metrics INCLUDING PROPERTIES,
+  processed BOOLEAN DEFAULT false NOT NULL
+)
+COMMENT 'Daily summary'
+WITH (format = 'PARQUET', partitioning = ARRAY['date_key'], write_timeout = DEFAULT);
+SQL
+
+case ctas-preserves-output-aliases-and-population valid <<SQL
+CREATE TABLE lakehouse.sales.summary (id, amount)
+COMMENT 'Empty summary'
+WITH (format = 'ORC')
+AS SELECT 1, 42
+WITH NO DATA;
+SQL
+
+case ctas-output-alias-width semantic-error InvalidQueryShape <<SQL
+CREATE TABLE reports.rollup (one_name) AS SELECT 12 AS a, 13 AS b;
+SQL
+
+case schema-authorization-and-location valid <<SQL
+CREATE SCHEMA IF NOT EXISTS lakehouse.sales
+AUTHORIZATION ROLE report_readers
+WITH (location = 's3://fixture/warehouse/');
+SQL
+
+case view-security-comment-and-definition valid <<SQL
+CREATE OR REPLACE VIEW lakehouse.sales.current_view
+COMMENT 'Current figures' SECURITY INVOKER AS SELECT 3 AS active_records;
+SQL
+
+case trino-view-does-not-accept-an-alias-list syntax-error ExpectedToken <<SQL
+CREATE VIEW lakehouse.sales.v (active_records) AS SELECT 3;
+SQL
+
+case alter-table-properties-with-default-valid valid <<SQL
+ALTER TABLE lakehouse.sales.summary SET PROPERTIES retention = DEFAULT, partitioning = ARRAY['dt'];
+SQL
+
+case duplicate-property-names syntax-error DuplicateAlias <<SQL
+CREATE TABLE structural (id BIGINT) WITH (format = 'ORC', "Format" = 'PARQUET');
+SQL
+
+case property-bans-column-expression semantic-error InvalidQueryShape <<SQL
+CREATE TABLE structural (id BIGINT) WITH (partitioning = id);
+SQL
+
+case including-properties-at-most-once syntax-error InvalidQueryShape <<SQL
+CREATE TABLE bad (
+  LIKE a INCLUDING PROPERTIES,
+  LIKE b INCLUDING PROPERTIES
+);
+SQL
+
+case old-trino-column-default-is-versioned syntax-error UnsupportedVersion version=476 <<SQL
+CREATE TABLE t (value BIGINT DEFAULT 1);
+SQL
+
+case release-477-column-default valid version=477 <<SQL
+CREATE TABLE t (value BIGINT DEFAULT 1 NOT NULL);
+SQL
+
+case incompatible-guards syntax-error ExpectedToken <<SQL
+CREATE OR REPLACE TABLE IF NOT EXISTS t (id BIGINT);
+SQL
+
+case setting-properties-began-in-364 syntax-error UnsupportedVersion version=363 <<SQL
+ALTER TABLE structural SET PROPERTIES retention = DEFAULT;
+SQL
+
+case replacing-tables-began-in-431 syntax-error UnsupportedVersion version=430 <<SQL
+CREATE OR REPLACE TABLE structural (id BIGINT);
+SQL
+
+case replacement-table-valid-from-431 valid version=431 <<SQL
+CREATE OR REPLACE TABLE structural (id BIGINT);
+SQL
+
+case view-guard-requires-484 syntax-error UnsupportedVersion version=480 <<SQL
+CREATE VIEW IF NOT EXISTS structural_view AS SELECT 1;
+SQL
+
+case view-guard-is-available-from-484 valid version=484 <<SQL
+CREATE VIEW IF NOT EXISTS structural_view AS SELECT 1;
+SQL

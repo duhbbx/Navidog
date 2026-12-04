@@ -98,6 +98,7 @@ struct ScriptContext::Impl {
   enum class OracleTransaction { Current, Active, ReadOnly };
   OracleTransaction oracleTransaction = OracleTransaction::Current;
   std::optional<std::string> oracleSessionSchema;
+  std::optional<std::string> trinoCatalog, trinoSchema;
   std::optional<bool> oracleGroupByPosition;
   struct OracleTablespace {
     OracleStorageKind kind;
@@ -700,6 +701,10 @@ void ScriptContext::invalidate() {
   d->names.sqlServerScalarsComplete = false;
   d->oracleTransaction = Impl::OracleTransaction::Current;
   d->oracleSessionSchema.reset();
+  d->trinoCatalog.reset();
+  d->trinoSchema.reset();
+  d->names.trinoRoutinePath.reset();
+  d->names.damengIdentityInsert.reset();
   d->oracleGroupByPosition.reset();
   d->oracleTablespaces.clear();
   d->names.tiDbReadContext = TiDbReadContext::Current;
@@ -731,6 +736,10 @@ std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, st
 }
 NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
+  if (d->trinoCatalog) result.database = *d->trinoCatalog;
+  if (d->trinoSchema) result.schema = *d->trinoSchema;
+  if (d->dialect == Dialect::Trino) result.trinoRoutinePath = d->names.trinoRoutinePath;
+  if (d->names.damengIdentityInsert) result.damengIdentityInsert = d->names.damengIdentityInsert;
   if (d->oracleGroupByPosition) result.oracleGroupByPositionEnabled = *d->oracleGroupByPosition;
   if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
   if (d->dialect == Dialect::PostgreSQL) {
@@ -2077,7 +2086,7 @@ ScriptContext::declareRoutine(const std::vector<std::string> &name,
 }
 std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routine) {
   const auto &ast = routine.ast;
-  if (ast.oraclePackageBody || ast.mysqlEvent) {
+  if (ast.oraclePackageBody || ast.mysqlEvent || (ast.firebirdModule && ast.firebirdModule->trigger)) {
     if (ast.oraclePackageBody) d->oracleTransaction = Impl::OracleTransaction::Current;
     return {};
   }
@@ -2089,7 +2098,7 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
   }
   // An anonymous block executes now. A routine definition only declares a name.
   for (const auto &node : routine.model.nodes) {
-    if (node.syntax.dynamicSqlArguments || node.syntax.oracleDynamicSql ||
+    if (node.syntax.dynamicSqlArguments || node.syntax.oracleDynamicSql || node.syntax.firebirdDynamicSql ||
         std::any_of(node.code.queries.begin(), node.code.queries.end(),
                     [](const auto &query) { return query.kind == StatementKind::Call; })) {
       invalidate();
@@ -2099,7 +2108,7 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
   return {};
 }
 namespace {
-std::optional<Diagnostic> checkPostgresPreparedCall(const ModelStatement &statement, bool allocated,
+std::optional<Diagnostic> checkPreparedCall(const ModelStatement &statement, bool allocated,
                                                     bool known, std::optional<std::size_t> parameters) {
   const auto &command = *statement.prepared;
   if (known && !allocated)
@@ -2173,7 +2182,31 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
     return {};
   }
+  if (q.damengIdentityInsert) {
+    auto setting = *q.damengIdentityInsert;
+    if (!setting.enabled) setting.table.clear();
+    else if (setting.table.size() == 1) {
+      const auto known = findTable(q.context, setting.table);
+      const auto &schema = known && !known->schema.empty() ? known->schema : q.context.schema;
+      if (!schema.empty()) setting.table.insert(setting.table.begin(), schema);
+    }
+    d->names.damengIdentityInsert =
+        std::make_shared<const BasicDamengIdentityInsert<std::vector<std::string>>>(std::move(setting));
+    return {};
+  }
   if (q.db2SetPath) return observeDb2Path(d->names, *q.db2SetPath);
+  if (q.trinoSession) {
+    const auto &setting = *q.trinoSession;
+    if (setting.action == TrinoSessionAction::Use && !setting.name.empty()) {
+      if (setting.name.size() == 2) d->trinoCatalog = setting.name.front();
+      d->trinoSchema = setting.name.back();
+    } else if (setting.action == TrinoSessionAction::SetPath) {
+      d->names.trinoRoutinePath = std::make_shared<const std::vector<std::vector<std::string>>>(setting.path);
+    } else if (setting.action == TrinoSessionAction::SetRole) {
+      d->inherited = false;
+    }
+    return {};
+  }
   if (q.db2SetIsolation) {
     d->names.db2SessionIsolation = q.db2SetIsolation->level;
     return {};
@@ -2247,13 +2280,27 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (q.cockroachExplain->analyze && q.source) return observe(program, q.source);
     return {};
   }
+  if (q.trinoExplain) {
+    if (q.source && q.source <= program.queries.size()) {
+      const auto &inner = program.queries[q.source - 1];
+      if (inner.prepared && q.trinoExplain->analyze &&
+          (inner.prepared->action == PreparedAction::Execute || inner.prepared->action == PreparedAction::ExecuteImmediate))
+        return observe(program, q.source);
+      if (inner.prepared && inner.prepared->action == PreparedAction::Execute) {
+        const auto known = d->prepared.find(inner.prepared->name);
+        return checkPreparedCall(inner, known != d->prepared.end() && known->second.allocated,
+            known != d->prepared.end(), known != d->prepared.end() ? known->second.parameters : std::nullopt);
+      }
+    }
+    return {};
+  }
   if (q.postgresExplain) {
     if (q.source && q.source <= program.queries.size()) {
       const auto &statement = program.queries[q.source - 1];
       if (statement.prepared && statement.prepared->action == PreparedAction::Execute) {
         if (!q.postgresExplain->analyze()) {
           const auto known = d->prepared.find(statement.prepared->name);
-          return checkPostgresPreparedCall(statement, known != d->prepared.end() && known->second.allocated,
+          return checkPreparedCall(statement, known != d->prepared.end() && known->second.allocated,
               known != d->prepared.end() || d->preparedNamespaceComplete,
               known != d->prepared.end() ? known->second.parameters : std::nullopt);
         }
@@ -2397,13 +2444,18 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   if (q.prepared) {
     const auto &command = *q.prepared;
+    if (command.action == PreparedAction::ExecuteImmediate) {
+      if (!command.preservesHandles) invalidate();
+      return {};
+    }
     const bool postgres = d->dialect == Dialect::PostgreSQL;
     if (postgres && command.action == PreparedAction::Deallocate && command.all) {
       d->prepared.clear();
       d->preparedNamespaceComplete = true;
       return {};
     }
-    const auto name = postgres ? command.name : fold(command.name);
+    const bool caseSensitive = postgres || d->dialect == Dialect::Trino;
+    const auto name = caseSensitive ? command.name : fold(command.name);
     const auto known = d->prepared.find(name);
     if (name.empty() || name.size() > 4096 ||
         (known == d->prepared.end() && d->prepared.size() >= 1024))
@@ -2413,8 +2465,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "prepared statement already exists: " + name};
       d->prepared[name] = {true, command.parameterCount, command.preservesHandles};
     } else {
-      if (postgres)
-        if (auto error = checkPostgresPreparedCall(q, known != d->prepared.end() && known->second.allocated,
+      if (caseSensitive)
+        if (auto error = checkPreparedCall(q, known != d->prepared.end() && known->second.allocated,
                 known != d->prepared.end() || d->preparedNamespaceComplete,
                 known != d->prepared.end() ? known->second.parameters : std::nullopt))
           return error;
@@ -2422,14 +2474,14 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "prepared statement has been deallocated: " + command.name};
       if (command.action == PreparedAction::Deallocate) {
         d->prepared[name] = {false, {}};
-      } else {
+      } else if (command.action == PreparedAction::Execute) {
         if (known != d->prepared.end() && known->second.parameters &&
             *known->second.parameters != command.arguments.size())
           return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                             "EXECUTE USING argument count does not match the prepared statement"};
         // A runtime statement may execute DDL or invoke a procedure that
         // alters the session's prepared statements.
-        if (postgres || (known != d->prepared.end() && known->second.preservesHandles))
+        if (caseSensitive || (known != d->prepared.end() && known->second.preservesHandles))
           d->clearDeclarations();
         else
           invalidate();
@@ -2926,6 +2978,12 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         handler.open = false;
     }
   }
+  if (program.sourceExtension == SqlExtension::Dameng && ddl.object == ObjectKind::Table &&
+      (q.kind == StatementKind::Drop || q.kind == StatementKind::Rename ||
+       std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+         return action.kind == AlterKind::RenameTable;
+       })))
+    d->names.damengIdentityInsert.reset();
   if (ddl.definitions.size() > 8192 || ddl.columns.size() > 8192 ||
       ddl.actions.size() > 8192)
     return Diagnostic{DiagnosticCode::ResourceLimit, q.origin,
@@ -3171,8 +3229,15 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (!ddl.definitions.empty()) {
       table.columns.clear();
       table.complete = table.arityKnown = true;
-      for (const auto &col : ddl.definitions)
+      if (program.sourceExtension == SqlExtension::Dameng && ddl.object == ObjectKind::Table)
+        table.damengGeneratedColumn.emplace();
+      for (const auto &col : ddl.definitions) {
         table.columns.push_back(declaredColumn(col,d->dialect));
+        if (table.damengGeneratedColumn && col.identity != IdentityKind::None) {
+          *table.damengGeneratedColumn = {col.name, col.identity};
+          table.columns.back().nonNullKnown = true;
+        }
+      }
     } else if (!ddl.columns.empty()) {
       std::vector<ColumnDefinition> columns;
       for (std::size_t i = 0; i < ddl.columns.size(); ++i)
@@ -3180,6 +3245,38 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                            i<table.columns.size()?table.columns[i].sqlType:std::shared_ptr<const SqlType>{}});
       table.columns = std::move(columns);
       table.complete = table.arityKnown = true;
+    }
+    if (ddl.trino && !ddl.trino->likes.empty()) {
+      std::vector<ColumnDefinition> expanded;
+      std::unordered_set<std::string> columnNames;
+      std::size_t totalBytes = 0;
+      const auto add = [&](ColumnDefinition column, SourceRange origin) -> std::optional<Diagnostic> {
+        totalBytes += sizeof(ColumnDefinition) + column.name.size();
+        if (totalBytes > 8 * 1024 * 1024)
+          return Diagnostic{DiagnosticCode::ResourceLimit, origin, "Trino LIKE columns exceed the script context limit"};
+        if (!columnNames.insert(fold(column.name)).second)
+          return Diagnostic{DiagnosticCode::DuplicateAlias, origin, "duplicate Trino column: " + column.name};
+        expanded.push_back(std::move(column));
+        return {};
+      };
+      table.complete = table.arityKnown = true;
+      std::size_t nextLike = 0;
+      for (std::size_t i = 0; i <= table.columns.size(); ++i) {
+        while (nextLike < ddl.trino->likes.size() && ddl.trino->likes[nextLike].beforeColumn == i) {
+          const auto &like = ddl.trino->likes[nextLike++];
+          const auto existing = findTable(q.context, like.table);
+          if (!existing && tableLookupComplete(q.context, like.table))
+            return Diagnostic{DiagnosticCode::UnknownTable, like.origin, "table used by Trino LIKE does not exist"};
+          table.complete &= existing && existing->complete;
+          table.arityKnown &= existing && existing->arityKnown;
+          if (existing)
+            for (const auto &column : existing->columns)
+              if (auto diagnostic = add(column, like.origin)) return diagnostic;
+        }
+        if (i < table.columns.size())
+          if (auto diagnostic = add(std::move(table.columns[i]), ddl.definitions[i].origin)) return diagnostic;
+      }
+      table.columns = std::move(expanded);
     }
     if (nativeOracleView && ddl.orReplace) {
       const auto existing = findTable(q.context, ddl.name);
@@ -3386,6 +3483,22 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
+    if (d->dialect == Dialect::Trino && ddl.object == ObjectKind::MaterializedView) {
+      if (ddl.renames.empty()) return {};
+      const auto &target = ddl.renames.front().second;
+      auto newKey = d->key(q.context, target);
+      if (newKey.database != key.database)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "Trino cannot rename a materialized view across catalogs"};
+      if (!(key < newKey) && !(newKey < key)) return {};
+      if (findTable(q.context, target))
+        return Diagnostic{DiagnosticCode::DuplicateAlias, q.origin, "materialized view rename target already exists"};
+      table.database = newKey.database;
+      table.schema = newKey.schema;
+      table.name = target.back();
+      return putTable(std::move(newKey), std::move(table), false,
+                      Impl::RelationChange{std::move(key), {State::Absent, {}}});
+    }
     if (ddl.postgresForeignTable && !table.postgresForeignServer)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "ALTER FOREIGN TABLE targets a local relation"};
     if (const auto &partition = ddl.oraclePartitionOperation; partition && !partition->subpartition) {
@@ -3417,6 +3530,34 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (auto error = applyTableAlterations(table, ddl, d->dialect,
           [this](auto left, auto right) { return columnNameEquals(left, right); }))
       return error;
+    if (program.sourceExtension == SqlExtension::Dameng) {
+      auto &generated = table.damengGeneratedColumn;
+      const auto touchesGenerated = [&](const auto &name) {
+        return generated && generated->kind != IdentityKind::None && name &&
+            columnNameEquals(*name, generated->name);
+      };
+      for (const auto &action : ddl.actions) {
+        if (action.column && action.column->identity != IdentityKind::None) {
+          if (generated && generated->kind != IdentityKind::None)
+            return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                              "Dameng table already has an auto-generated column"};
+          if (action.kind == AlterKind::AddColumn || action.kind == AlterKind::ModifyColumn)
+            generated = {action.column->name, action.column->identity};
+        } else if (action.kind == AlterKind::RenameColumn && action.newName && touchesGenerated(action.name)) {
+          generated->name = *action.newName;
+        } else if (action.kind == AlterKind::DropColumn && touchesGenerated(action.name)) {
+          generated.emplace();
+          d->names.damengIdentityInsert.reset();
+        } else if (action.kind == AlterKind::ModifyColumn && action.column &&
+                   touchesGenerated(std::optional<std::string_view>{action.column->name})) {
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                            "Dameng cannot modify the definition of an auto-generated column"};
+        }
+      }
+      if (generated && generated->kind != IdentityKind::None)
+        for (auto &column : table.columns)
+          if (columnNameEquals(column.name, generated->name)) column.nonNullKnown = true;
+    }
     auto newKey = key;
     if (table.name != found->name) newKey.name = d->canonical(table.name);
     if (newKey.name != key.name)

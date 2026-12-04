@@ -197,11 +197,46 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
     return possible;
 }
 
+struct DynamicSafetyFinding {
+    sc::SourceRange source;
+    QuerySafetyFinding finding;
+};
+
+template <class Parse>
+std::optional<DynamicSafetyFinding> inspectTrinoImmediateWrite(
+        const sc::Compilation& owner, const sc::Statement& outer, sql::Dialect dialect, const Parse& parse) {
+    if (!outer.prepared || outer.prepared->action != sc::PreparedAction::ExecuteImmediate)
+        return {};
+    const auto& literal = owner.ast.expression(outer.prepared->source);
+    const auto head = mutationHead(literal.value, dialect);
+    if (head.operation.isEmpty()) return {};
+    DynamicSafetyFinding result;
+    result.source = literal.range;
+    auto& finding = result.finding;
+    finding.operation = head.operation;
+    finding.risk = head.operation == "DROP" || head.operation == "TRUNCATE"
+        ? QueryRisk::Destructive : QueryRisk::Unverified;
+    finding.impact = {ImpactStatus::Unavailable, 0, -1, false,
+        "EXECUTE IMMEDIATE 中的写入使用当前会话上下文，影响范围待确认"};
+    const auto body = parse(literal.value);
+    if (!body->syntaxValid || body->statements.size() != 1) return result;
+    const auto& write = body->statements.front();
+    if (write.kind == sc::StatementKind::Update || write.kind == sc::StatementKind::Delete)
+        finding.risk = !write.where ? QueryRisk::NoFilter :
+            constantTruth(body->ast, write.where, DatabaseKind::Trino) == true
+                ? QueryRisk::AlwaysTrue : QueryRisk::None;
+    const auto* names = write.target ? &write.target->name : write.ddl ? &write.ddl->name : nullptr;
+    if (names && !names->empty())
+        finding.target = fromSql(std::string_view(literal.value).substr(
+            names->front().range.begin, names->back().range.end - names->front().range.begin)).left(240);
+    return result;
+}
+
 void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
                          const sc::Compilation& parsed, const sc::Statement& stmt) {
     if (!stmt.target || stmt.target->name.empty() || stmt.target->query ||
         !stmt.ctes.empty() || !stmt.deleteTargets.empty() || stmt.limit.offset ||
-        stmt.limit.withTies || stmt.outputInto ||
+        stmt.limit.withTies || stmt.limit.rowNumberRange || stmt.outputInto ||
         (stmt.targetInTables ? stmt.tables.size() != 1 : !stmt.tables.empty())) return;
     const auto& target = *stmt.target;
     if (target.oracleDatabaseLink) {
@@ -367,7 +402,7 @@ QString limitedSelect(DatabaseKind kind, const QByteArray& table, const QByteArr
     else if (usesOracleSql(kind) || kind == DatabaseKind::Dameng)
         read = select + from + (where.isEmpty() ? " WHERE " : where + " AND ") +
             QString("ROWNUM <= %1").arg(cap);
-    else if (kind == DatabaseKind::Db2)
+    else if (kind == DatabaseKind::Db2 || kind == DatabaseKind::Firebird)
         read = select + from + where + QString(" FETCH FIRST %1 ROWS ONLY").arg(cap);
     else
         read = select + from + where + QString(" LIMIT %1").arg(cap);
@@ -453,20 +488,21 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         const sc::Statement* explainedWrite = nullptr;
         if (explainStart && (kind == DatabaseKind::MySQL || kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::H2 ||
                              kind == DatabaseKind::TiDB || kind == DatabaseKind::CockroachDb ||
-                             kind == DatabaseKind::YugabyteDb) &&
+                             kind == DatabaseKind::YugabyteDb || kind == DatabaseKind::Trino) &&
             original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
                 parsedExplain = parse(original);
                 if (parsedExplain->syntaxValid && parsedExplain->statements.size() == 1) {
                     const auto& explain = parsedExplain->statements.front();
                     if ((explain.postgresExplain || explain.h2Explain || explain.mysqlExplain ||
-                         explain.tiDbExplain || explain.cockroachExplain) &&
+                         explain.tiDbExplain || explain.cockroachExplain || explain.trinoExplain) &&
                         explain.source) {
                         const bool analyze = (explain.postgresExplain && explain.postgresExplain->analyze()) ||
                             explain.h2Explain == sc::H2ExplainMode::Analyze ||
                             (explain.mysqlExplain && explain.mysqlExplain->analyze) ||
                             (explain.tiDbExplain && explain.tiDbExplain->analyze) ||
-                            (explain.cockroachExplain && explain.cockroachExplain->analyze);
+                            (explain.cockroachExplain && explain.cockroachExplain->analyze) ||
+                            (explain.trinoExplain && explain.trinoExplain->analyze);
                         if (!analyze) continue;
                         explainedWrite = &parsedExplain->ast.query(explain.source);
                         const auto start = explainedWrite->range.begin;
@@ -477,6 +513,31 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                 }
             } catch (const std::exception&) {
                 // Retain the lexical finding if the wrapper could not be compiled.
+            }
+        }
+        if (head.operation.isEmpty() && kind == DatabaseKind::Trino &&
+            original.size() <= 1024 * 1024 && Clock::now() < deadline) {
+            static const QRegularExpression dynamicCommand(R"(\bEXECUTE\b)",
+                QRegularExpression::CaseInsensitiveOption);
+            if (dynamicCommand.match(fromSql(original)).hasMatch()) {
+                try {
+                    const auto syntax = parsedExplain ? nullptr : parse(original);
+                    const auto* owner = parsedExplain ? parsedExplain.get() : syntax.get();
+                    if (owner->syntaxValid && owner->statements.size() == 1) {
+                        const auto& outer = explainedWrite ? *explainedWrite : owner->statements.front();
+                        if (auto dynamic = inspectTrinoImmediateWrite(*owner, outer, dialect, parse)) {
+                            advance(span.begin + dynamic->source.begin);
+                            dynamic->finding.index = int(i);
+                            dynamic->finding.line = line;
+                            dynamic->finding.begin = position;
+                            advance(span.begin + dynamic->source.end);
+                            dynamic->finding.end = position;
+                            out << std::move(dynamic->finding);
+                        }
+                    }
+                } catch (const std::exception&) {
+                    // The compiler diagnostics still cover malformed literal SQL.
+                }
             }
         }
         if (head.operation.isEmpty()) continue;

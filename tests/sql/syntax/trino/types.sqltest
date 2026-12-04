@@ -1,0 +1,19 @@
+case structured-map-type valid <<SQL
+SELECT CAST(NULL AS MAP(VARCHAR, BIGINT));
+SQL
+
+case typed-nested-map-and-row valid <<SQL
+SELECT CAST(NULL AS ARRAY(ROW(uid BIGINT, attrs MAP(VARCHAR, ARRAY(DOUBLE)), "Detail Name" VARCHAR)));
+SQL
+
+case anonymous-row-type valid <<SQL
+SELECT CAST(ROW(15, 'active', NULL) AS ROW(BIGINT, VARCHAR, TIMESTAMP(3) WITH TIME ZONE));
+SQL
+
+case malformed-map-type syntax-error <<SQL
+SELECT CAST(NULL AS MAP(VARCHAR));
+SQL
+
+case missing-row-field-type syntax-error <<SQL
+SELECT CAST(NULL AS ROW(name BIGINT,));
+SQL

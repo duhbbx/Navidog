@@ -26,7 +26,9 @@ enum class Dialect {
   OceanBase,
   TiDB,
   H2,
-  Db2
+  Db2,
+  Firebird,
+  Trino
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
@@ -89,7 +91,7 @@ struct Limits {
 };
 enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
-  OpenGauss, Count
+  OpenGauss, Dameng, PrestoSql, Count
 };
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -705,6 +707,15 @@ struct OracleRowSource {
   ExprId value = 0;
   SourceRange origin;
 };
+struct TrinoUnnest {
+  std::vector<ExprId> arguments;
+  bool withOrdinality = false;
+  SourceRange origin;
+};
+struct FirebirdProcedureSource {
+  std::vector<ExprId> arguments;
+  SourceRange origin;
+};
 struct TableSource {
   QualifiedName name;
   bool sqlServerTableVariable = false;
@@ -742,6 +753,8 @@ struct TableSource {
   std::vector<BasicSqlServerTableHint<NamePart>> sqlServerHints;
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::optional<OracleRowSource> oracleRowSource = {};
+  std::optional<TrinoUnnest> trinoUnnest = {};
+  std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ClickHouseOrderFill {
   ExprId from = 0, to = 0, step = 0, staleness = 0;
@@ -768,13 +781,18 @@ struct GroupedRowLimit {
   std::vector<ExprId> keys;
   bool all = false;
 };
-enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top };
+enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows };
+struct RowNumberRange {
+  ExprId first = 0, last = 0;
+  SourceRange origin;
+};
 enum class RowLimitUnit { Rows, Percent };
 struct RowLimit {
   ExprId count = 0, offset = 0;
   LimitSyntax syntax = LimitSyntax::None;
   bool withTies = false;
   RowLimitUnit unit = RowLimitUnit::Rows;
+  std::optional<RowNumberRange> rowNumberRange;
 };
 enum class RowLockStrength { Update, Share, NoKeyUpdate, KeyShare };
 std::string_view rowLockStrengthName(RowLockStrength);
@@ -934,7 +952,7 @@ enum class StatementKind {
   SqlServerAssignScalar,
   PostgresRole,
   OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription,
-  OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger
+  OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger, TrinoSession, DamengIdentityInsert
 };
 
 enum class SqlServerSetOption {
@@ -1308,6 +1326,37 @@ struct TiDbIndexAdvisor {
   ExprId queryText = 0;
   std::vector<TiDbAdvisorOption> options;
 };
+enum class OceanBaseExplainMode { Default, Basic, Extended, ExtendedNoAddress, Outline, Partitions, Traditional, Json };
+enum class OceanBaseExplainPretty { Default, Pretty, Color };
+std::string_view oceanBaseExplainModeName(OceanBaseExplainMode);
+std::string_view oceanBaseExplainPrettyName(OceanBaseExplainPretty);
+template <class Name> struct BasicOceanBaseExplain {
+  OceanBaseExplainMode mode = OceanBaseExplainMode::Default;
+  OceanBaseExplainPretty pretty = OceanBaseExplainPretty::Default;
+  Name into;
+  std::optional<std::string> statementId;
+  SourceRange origin;
+};
+template <class Name> struct BasicDamengExplain {
+  bool structured = false;
+  std::optional<Name> planName;
+  SourceRange origin;
+};
+enum class TrinoExplainType { Logical, Distributed, Validate, Io };
+enum class TrinoExplainFormat { Text, Graphviz, Json };
+using TrinoExplainOptionValue = std::variant<TrinoExplainType, TrinoExplainFormat>;
+struct TrinoExplainOption {
+  TrinoExplainOptionValue value;
+  SourceRange origin;
+};
+struct TrinoExplain {
+  bool analyze = false;
+  bool verbose = false;
+  std::vector<TrinoExplainOption> options;
+  SourceRange origin;
+};
+std::string_view trinoExplainOptionName(TrinoExplainOptionValue);
+std::string_view trinoExplainError(const TrinoExplain &, SqlExtension = SqlExtension::None);
 enum class CockroachExplainMode { Default, Plan, DistSql, Optimizer, Vectorized, Debug, Ddl, Gist, Fingerprint };
 enum class CockroachExplainFlag : std::uint16_t {
   Verbose = 1, Types = 2, Environment = 4, Catalog = 8, Json = 16,
@@ -1358,7 +1407,7 @@ template<class Name> struct BasicTransaction {
 };
 using TransactionSyntax = BasicTransaction<NamePart>;
 using ModelTransaction = BasicTransaction<std::string>;
-enum class PreparedAction { Prepare, Execute, Deallocate };
+enum class PreparedAction { Prepare, Execute, Deallocate, DescribeInput, DescribeOutput, ExecuteImmediate };
 template<class Name> struct BasicPreparedStatement {
   PreparedAction action = PreparedAction::Prepare;
   Name name;
@@ -1488,8 +1537,11 @@ template <class Name, class Qualified> struct BasicMySqlPrivilegeChange {
 enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
                             Variables, Status, ProcessList, CreateDefinition, Describe,
                             TableGroups, DdlStatus, DdlJobs, ReplicaStatus, Replicas,
-                            BinaryLogStatus, BinaryLogs, Warnings, Errors };
-enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup, Sequence };
+                            BinaryLogStatus, BinaryLogs, Warnings, Errors,
+                            Catalogs, Schemas, Functions, SessionProperties, TableStatistics,
+                            Roles, CurrentRoles, RoleGrants, Grants };
+enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup, Sequence,
+                              Schema, MaterializedView };
 enum class InspectionScope { Default, Session, Global };
 struct DiagnosticInspectionOptions {
   bool countOnly = false;
@@ -1504,7 +1556,7 @@ template<class Name, class QName> struct BasicInspection {
   InspectionScope scope = InspectionScope::Default;
   QName target;
   std::optional<Name> database, column;
-  ExprId pattern = 0;
+  ExprId pattern = 0, escape = 0;
   std::optional<std::uint64_t> jobCount;
   std::optional<DiagnosticInspectionOptions> diagnosticOptions = {};
   bool full = false, extended = false, ifNotExists = false;
@@ -1513,6 +1565,25 @@ template<class Name, class QName> struct BasicInspection {
 };
 using InspectionSyntax = BasicInspection<NamePart, QualifiedName>;
 using ModelInspection = BasicInspection<std::string, std::vector<std::string>>;
+
+template<class QName> struct BasicDamengIdentityInsert {
+  QName table;
+  bool enabled = false, replaceNull = false;
+  SourceRange origin;
+};
+
+enum class TrinoSessionAction { Use, SetProperty, ResetProperty, SetPath, SetRole, SetTimeZone };
+enum class TrinoRoleSelection { Named, All, None };
+std::string_view trinoSessionActionName(TrinoSessionAction);
+template<class QName> struct BasicTrinoSession {
+  TrinoSessionAction action = TrinoSessionAction::Use;
+  QName name;
+  ExprId value = 0;
+  SourceRange origin;
+  std::vector<QName> path;
+  QName roleCatalog;
+  TrinoRoleSelection role = TrinoRoleSelection::Named;
+};
 
 // SQLite's optional PRAGMA argument is a signed number or a name/string.
 // Argument spelling alone does not establish whether the command is read-only.
@@ -1654,6 +1725,10 @@ struct Assignment {
 enum class MergeMatch { Matched, NotMatchedTarget, NotMatchedSource };
 enum class MergeAction { Update, Delete, Insert, Nothing };
 enum class IdentityOverride { None, System, User };
+template <class Name> struct BasicFirebirdUpsert {
+  std::vector<Name> matching;
+  SourceRange origin, matchingOrigin;
+};
 template<class Name>struct BasicMergeClause {
   MergeMatch match=MergeMatch::Matched;
   MergeAction action=MergeAction::Nothing;
@@ -1956,9 +2031,16 @@ template <class Qualified> struct BasicTypeSpec {
   std::shared_ptr<const IntervalSpec> intervalType = {};
   int arrayDimensions = 0;
   std::vector<std::optional<std::uint64_t>> h2ArrayCardinalities = {};
+  std::vector<std::pair<std::int32_t, std::int32_t>> firebirdArrayBounds = {};
   SourceRange origin;
   TypeAnchor anchor = TypeAnchor::None;
   std::shared_ptr<const BasicSqlServerXmlType<Qualified>> sqlServerXml = {};
+  struct Structured {
+    StructuredTypeKind kind;
+    std::vector<Qualified> names;
+    std::vector<BasicTypeSpec<Qualified>> fields;
+  };
+  std::shared_ptr<const Structured> structured = {};
 };
 struct SqlServerLocalScalar {
   SqlServerScalarName variable;
@@ -2891,6 +2973,34 @@ template<class Name> struct PgTypeSetSchema { Name schema; };
 template<class Name, class Qualified>
 using BasicPgTypeAlter = std::variant<PgTypeRename<Name>, PgTypeSetSchema<Name>,
     BasicPgRoleReference<Name>, std::vector<BasicPgTypeAttributeAlter<Name, Qualified>>, PgEnumAlter>;
+enum class TrinoPrincipalKind { Unspecified, User, Role };
+enum class TrinoViewSecurity { Definer, Invoker };
+enum class TrinoStaleViewAction { Inline, Fail };
+template<class Name> struct BasicTrinoProperty {
+  Name name;
+  ExprId value = 0; // DEFAULT when no expression is written.
+  SourceRange origin;
+};
+template<class Qualified> struct BasicTrinoTableLike {
+  Qualified table;
+  std::size_t beforeColumn = 0;
+  std::optional<bool> including;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicTrinoDdl {
+  struct Principal {
+    TrinoPrincipalKind kind = TrinoPrincipalKind::Unspecified;
+    Name name;
+  };
+  std::optional<Principal> authorization;
+  std::optional<TrinoViewSecurity> viewSecurity;
+  ExprId gracePeriod = 0;
+  std::optional<TrinoStaleViewAction> whenStale;
+  std::optional<bool> withData;
+  std::vector<BasicTrinoProperty<Name>> properties;
+  std::vector<std::pair<std::size_t, std::vector<BasicTrinoProperty<Name>>>> columnProperties;
+  std::vector<BasicTrinoTableLike<Qualified>> likes;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -2937,6 +3047,8 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;
   std::shared_ptr<const BasicDuckDbMacro<Name, Qualified>> duckDbMacro;
   std::optional<std::string> tableComment;
+  std::optional<std::uint64_t> damengAutoIncrementStart = {};
+  std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::optional<BasicOlapLayout<Name>> olap;
   std::optional<std::uint32_t> tabletCount;
   std::vector<YugabyteSplitPoint> yugabyteSplitPoints;
@@ -3058,6 +3170,10 @@ struct Statement {
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
+  std::optional<BasicOceanBaseExplain<QualifiedName>> oceanBaseExplain;
+  std::optional<BasicDamengExplain<NamePart>> damengExplain;
+  std::optional<TrinoExplain> trinoExplain;
+  std::optional<SourceRange> damengReadOnly;
   std::optional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;
@@ -3072,6 +3188,8 @@ struct Statement {
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::optional<BasicTrinoSession<QualifiedName>> trinoSession;
+  std::optional<BasicDamengIdentityInsert<QualifiedName>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
@@ -3116,6 +3234,7 @@ struct Statement {
   InsertSource insertSource = InsertSource::None;
   IdentityOverride identityOverride = IdentityOverride::None;
   bool replaceExisting = false; // MySQL REPLACE applies delete/insert semantics.
+  std::optional<BasicFirebirdUpsert<NamePart>> firebirdUpsert = {};
   std::optional<SourceRange> mySqlDelayed = {};
   std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
   std::vector<std::vector<ExprId>> rows;
@@ -3124,6 +3243,7 @@ struct Statement {
   std::vector<Projection> returning;
   std::vector<ExprId> returningInto;
   std::optional<PostgresReturning<NamePart>> postgresReturning;
+  std::optional<SourceRange> firebirdReturning;
   std::optional<BasicOutputInto<QualifiedName,NamePart,Projection>> outputInto;
   std::vector<QualifiedName> deleteTargets;
   std::vector<std::string> modifiers;
@@ -3214,6 +3334,10 @@ struct PostgresTemporalKeyDefinition {
   std::vector<std::string> columns;
   bool primary = false, deferrable = false;
 };
+struct DamengGeneratedColumn {
+  std::string name;
+  IdentityKind kind = IdentityKind::None;
+};
 struct TableDefinition {
   std::string database, schema, name;
   std::vector<ColumnDefinition> columns;
@@ -3247,6 +3371,10 @@ struct TableDefinition {
   std::optional<bool> postgresUnlogged, postgresPartitionChild;
   // An empty value identifies a foreign table whose server name is unknown.
   std::optional<std::string> postgresForeignServer;
+  // Some servers report materialized views as base tables in the generic catalog.
+  bool kindKnown = true;
+  // A disengaged value denotes unknown metadata. Kind None proves absence.
+  std::optional<DamengGeneratedColumn> damengGeneratedColumn = {};
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -3341,6 +3469,11 @@ struct NameResolutionContext {
   std::optional<bool> sqlServerQuotedIdentifier;
   // Immutable bindings shared by statements in the same lexical scope.
   std::shared_ptr<const LocalBindingScope> localScope = {};
+  bool firebirdPsql = false;
+  bool firebirdDmlTrigger = false;
+  std::shared_ptr<const std::vector<std::vector<std::string>>> trinoRoutinePath = {};
+  // A null pointer means the session setting is unknown.
+  std::shared_ptr<const BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert = {};
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
 };
@@ -3589,6 +3722,10 @@ struct ModelOracleRowSource {
   OracleRowSource syntax;
   std::vector<std::size_t> argumentTables;
 };
+struct ModelTrinoUnnest {
+  TrinoUnnest syntax;
+  std::vector<std::size_t> argumentTables;
+};
 struct ModelTable {
   std::vector<std::string> name;
   std::string alias;
@@ -3634,6 +3771,8 @@ struct ModelTable {
   OracleSynonymResolution oracleSynonym = OracleSynonymResolution::None;
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::shared_ptr<const ModelOracleRowSource> oracleRowSource = {};
+  std::shared_ptr<const ModelTrinoUnnest> trinoUnnest = {};
+  std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ScopeSymbol {
   std::string name;
@@ -3688,6 +3827,10 @@ struct ModelStatement {
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
+  std::optional<BasicOceanBaseExplain<std::vector<std::string>>> oceanBaseExplain;
+  std::optional<BasicDamengExplain<std::string>> damengExplain;
+  std::optional<TrinoExplain> trinoExplain;
+  std::optional<SourceRange> damengReadOnly;
   std::optional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;
@@ -3702,6 +3845,8 @@ struct ModelStatement {
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::optional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
+  std::optional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};
@@ -3749,6 +3894,7 @@ struct ModelStatement {
   InsertSource insertSource = InsertSource::None;
   IdentityOverride identityOverride = IdentityOverride::None;
   bool replaceExisting = false;
+  std::optional<BasicFirebirdUpsert<std::string>> firebirdUpsert = {};
   std::optional<SourceRange> mySqlDelayed = {};
   std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
   std::vector<std::vector<ExprId>> rows;
@@ -3757,6 +3903,7 @@ struct ModelStatement {
   std::vector<ModelProjection> returning;
   std::vector<ExprId> returningInto;
   std::optional<PostgresReturning<std::string>> postgresReturning;
+  std::optional<SourceRange> firebirdReturning;
   std::optional<BasicOutputInto<std::vector<std::string>,std::string,ModelProjection>> outputInto;
   std::vector<std::vector<std::string>> deleteTargets;
   std::vector<ModelConflict> conflicts;
@@ -3788,6 +3935,7 @@ struct ModelStatement {
   LimitSyntax limitSyntax = LimitSyntax::None;
   bool limitWithTies = false;
   RowLimitUnit limitUnit = RowLimitUnit::Rows;
+  std::optional<RowNumberRange> rowNumberRange;
   std::vector<ModelRowLock> rowLocks;
   std::optional<Db2ReadOptions> db2Read;
   std::optional<Db2IsolationSetting> db2WriteIsolation;

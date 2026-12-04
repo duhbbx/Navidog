@@ -90,7 +90,7 @@ constexpr auto featureTable = [] {
   using E = SqlExtension;
   using FeatureSet = std::array<VersionRequirement, index(F::Count)>;
   using CompatibilityModes = std::array<FeatureSet, index(E::Count)>;
-  std::array<CompatibilityModes, index(D::Db2) + 1> table{};
+  std::array<CompatibilityModes, index(D::Trino) + 1> table{};
   const auto registerFeatures = [&](DialectProfile profile, std::initializer_list<FeatureRequirement> features) {
     auto &profileFeatures = table[index(profile.dialect)][index(profile.extension)];
     for (const auto &feature : features) {
@@ -156,7 +156,7 @@ constexpr auto featureTable = [] {
     {F::MySqlAlterIndex},
     {F::MySqlExpressionIndex},
     {F::MySqlIndexVisibility},
-    {F::OceanBaseShowTableGroups},
+    {F::OceanBaseShowTableGroups}, {F::OceanBaseExplainNative},
   });
   registerFeatures({D::PostgreSQL, E::None}, {
     {F::AtTimeZone}, {F::AtLocalTimeZone, postgresVersion<17>},
@@ -217,7 +217,9 @@ constexpr auto featureTable = [] {
     {F::SqlServerJsonAggregate, sqlServerVersion<17>},
     {F::SqlServerJsonReturning, sqlServerVersion<17>},
   });
-  registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}});
+  registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}, {F::OceanBaseExplainNative}});
+  registerFeatures({D::Oracle, E::Dameng}, {{F::RoutineSqlBody}, {F::StandardTrim}, {F::DamengIdentity}});
+  registerFeatures({D::Firebird, E::None}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {
     {F::AtTimeZone},
     {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},
@@ -235,6 +237,21 @@ constexpr auto featureTable = [] {
     {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>},
     {F::OpenGaussDuplicateKey}, {F::OpenGaussOnConflict, openGaussVersion<7>}
   });
+  registerFeatures({D::Trino, E::None}, {{F::TrinoExecuteImmediate, nativeProductVersion<418, 0>},
+                                       {F::TrinoColumnDefault, nativeProductVersion<477, 0>},
+                                       {F::TrinoSetTableProperties, nativeProductVersion<364, 0>},
+                                       {F::TrinoReplaceTable, nativeProductVersion<431, 0>},
+                                       {F::TrinoViewExistenceGuard, nativeProductVersion<484, 0>},
+                                       {F::TrinoMaterializedViews},
+                                       {F::TrinoRenameMaterializedView, nativeProductVersion<364, 0>},
+                                       {F::TrinoMaterializedViewProperties, nativeProductVersion<369, 0>},
+                                       {F::TrinoMaterializedViewGracePeriod, nativeProductVersion<411, 0>},
+                                       {F::TrinoMaterializedViewStaleness, nativeProductVersion<479, 0>},
+                                       {F::TrinoCurrentNamespace, nativeProductVersion<357, 0>},
+                                       {F::TrinoSetTimeZone, nativeProductVersion<359, 0>},
+                                       {F::TrinoRoleCatalog, nativeProductVersion<362, 0>},
+                                       {F::TrinoIntervalPrecision, nativeProductVersion<484, 0>}});
+  registerFeatures({D::Trino, E::PrestoSql}, {{F::TrinoMaterializedViews}});
   registerFeatures({D::H2, E::None}, {{F::AtTimeZone, nativeProductVersion<1, 4, 200>},
                                      {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {
@@ -260,7 +277,8 @@ RowLockGrammar rowLockGrammar(Dialect dialect, const LanguageOptions &options) {
   using Targets = RowLockTargets;
   using Wait = RowLockWaitGrammar;
   if (dialect == Dialect::Oracle &&
-      (options.extension == SqlExtension::None || options.extension == SqlExtension::OceanBaseOracle))
+      (options.extension == SqlExtension::None || options.extension == SqlExtension::OceanBaseOracle ||
+       options.extension == SqlExtension::Dameng))
     return {Targets::Columns, Wait::Integer};
   if (dialect == Dialect::PostgreSQL) {
     if (options.extension == SqlExtension::OpenGauss)
@@ -294,7 +312,9 @@ bool intersectBindsTighter(Dialect dialect) {
 bool supportsSetAll(DialectProfile profile, SetKind kind) {
   if (kind == SetKind::Union) return true;
   switch (profile.dialect) {
-  case Dialect::Oracle: return hasFeatureGrammar(profile, SqlFeature::OracleModernSetOperators);
+  case Dialect::Oracle:
+    return profile.extension == SqlExtension::Dameng ||
+           hasFeatureGrammar(profile, SqlFeature::OracleModernSetOperators);
   case Dialect::SQLServer: case Dialect::SQLite: case Dialect::H2:
   case Dialect::TiDB: case Dialect::OceanBase: return false;
   default: return true;
@@ -303,7 +323,8 @@ bool supportsSetAll(DialectProfile profile, SetKind kind) {
 
 bool supportsExplicitSetDistinct(DialectProfile profile, SetKind kind) {
   if (profile.dialect == Dialect::Oracle)
-    return hasFeatureGrammar(profile, SqlFeature::OracleModernSetOperators);
+    return profile.extension == SqlExtension::Dameng ||
+           hasFeatureGrammar(profile, SqlFeature::OracleModernSetOperators);
   if (profile.dialect == Dialect::SQLServer) return false;
   if (profile.dialect == Dialect::H2 || profile.dialect == Dialect::OceanBase)
     return kind == SetKind::Union;

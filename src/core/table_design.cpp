@@ -17,7 +17,7 @@ QString literal(QString s,K kind) {
     s.replace("'","''"); return (kind==K::PostgreSQL ? "E'" : kind==K::SQLServer ? "N'" : "'")+s+"'";
 }
 sql::Dialect dialect(K k) {
-    return mysql(k) ? sql::Dialect::MySQL : usesNativePostgres(k) ? sql::Dialect::PostgreSQL : k==K::Oracle ? sql::Dialect::Oracle : k==K::SQLServer ? sql::Dialect::SQLServer : sql::Dialect::SQLite;
+    return mysql(k) ? sql::Dialect::MySQL : usesNativePostgres(k) ? sql::Dialect::PostgreSQL : (k==K::Oracle || k==K::Dameng) ? sql::Dialect::Oracle : k==K::SQLServer ? sql::Dialect::SQLServer : sql::Dialect::SQLite;
 }
 void validate(const TableColumn& c,K k) {
     if(c.name.trimmed().isEmpty() || c.name.contains(QChar::Null))fail("字段名不能为空或包含空字符");
@@ -27,6 +27,8 @@ void validate(const TableColumn& c,K k) {
     if(typeDepth)fail("类型括号不匹配");
     if(!c.generatedExpression.isEmpty()){design::expression(c.generatedExpression,k);if(!c.defaultExpression.isEmpty() || c.autoIncrement)fail("生成字段不能同时设置默认值或自增");}
     if(c.autoIncrement && !c.defaultExpression.isEmpty())fail("自增 / 标识字段不能同时设置默认值");
+    if(k==K::Dameng && (!c.generatedExpression.isEmpty() || !c.collation.isEmpty()))
+        fail("达梦生成表达式和字段排序规则请通过 SQL 修改");
     if(c.defaultExpression.trimmed().isEmpty())return;
     auto bytes=c.defaultExpression.toUtf8();auto lexed=sql::lex(std::string_view(bytes.constData(),bytes.size()),dialect(k));int depth=0;
     if(!lexed.diagnostics.empty())fail("默认值表达式未闭合");
@@ -50,10 +52,16 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
         else if(k==K::Oracle)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
         else out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") "+(c.generation=="VIRTUAL" && k!=K::PostgreSQL?"VIRTUAL":"STORED");
     }else {
-        if(c.autoIncrement && k!=K::SQLite){if(mysql(k))out+=" AUTO_INCREMENT";else if(k==K::SQLServer)out+=" IDENTITY(1,1)";else out+=" GENERATED "+QString(c.generation=="ALWAYS"?"ALWAYS":"BY DEFAULT")+" AS IDENTITY";}
+        if(c.autoIncrement && k!=K::SQLite) {
+            if(mysql(k)) out+=" AUTO_INCREMENT";
+            else if(k==K::SQLServer) out+=" IDENTITY(1,1)";
+            else if(k==K::Dameng) out+=" IDENTITY";
+            else out+=" GENERATED "+QString(c.generation=="ALWAYS"?"ALWAYS":"BY DEFAULT")+" AS IDENTITY";
+        }
         if(!c.defaultExpression.trimmed().isEmpty())out+=" DEFAULT "+c.defaultExpression.trimmed();
     }
-    if(!c.nullable || c.primaryKey)out+=" NOT NULL";else if(k!=K::SQLite && c.generatedExpression.isEmpty())out+=" NULL";
+    if(!c.nullable || c.primaryKey || (k==K::Dameng && c.autoIncrement))out+=" NOT NULL";
+    else if(k!=K::SQLite && c.generatedExpression.isEmpty())out+=" NULL";
     if(attributes && !c.attributes.isEmpty())out+=" "+c.attributes;
     if(mysql(k) && !c.comment.isEmpty())out+=" COMMENT "+design::ddlLiteral(c.comment,k);
     return out;
@@ -91,7 +99,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
-    if(usesJdbcCatalog(p.driver))return readJdbcTable(db,node,cancel);
+    if(usesJdbcCatalog(p.driver) || p.driver==K::Dameng)return readJdbcTable(db,node,cancel);
     TableDefinition out;out.node=node;out.exists=true;const auto k=p.driver;
     auto lit=[&](QString x){return literal(x,k);};
     auto filter=" WHERE table_schema="+lit(node.schema)+" AND table_name="+lit(node.object);
@@ -141,7 +149,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     return out;
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
-    int autoCount=0,keyCount=0;for(const auto& c:after.columns){autoCount+=c.autoIncrement;keyCount+=c.primaryKey>0;}if(autoCount>1 && (mysql(p.driver) || p.driver==K::SQLite || p.driver==K::SQLServer))fail("此引擎一张表最多一个自增 / 标识字段");if(p.driver==K::SQLite && autoCount && after.withoutRowid)fail("WITHOUT ROWID 表不能使用 AUTOINCREMENT");if(p.driver==K::SQLite && autoCount && keyCount!=1)fail("SQLite 自增字段必须是唯一的 INTEGER 主键");
+    int autoCount=0,keyCount=0;for(const auto& c:after.columns){autoCount+=c.autoIncrement;keyCount+=c.primaryKey>0;}if(autoCount>1 && (mysql(p.driver) || p.driver==K::SQLite || p.driver==K::SQLServer || p.driver==K::Dameng))fail("此引擎一张表最多一个自增 / 标识字段");if(p.driver==K::SQLite && autoCount && after.withoutRowid)fail("WITHOUT ROWID 表不能使用 AUTOINCREMENT");if(p.driver==K::SQLite && autoCount && keyCount!=1)fail("SQLite 自增字段必须是唯一的 INTEGER 主键");
     QStringList cols;bool inlineKey=false;for(const auto& c:after.columns){cols<<columnSql(c,p.driver);inlineKey|=p.driver==K::SQLite && c.autoIncrement;}
     auto keys=primary(after);for(auto& key:keys)key=quoteIdentifier(key,p.driver);
     if(!keys.isEmpty() && !inlineKey)cols<<(after.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(after.primaryKeyName,p.driver)+" ")+"PRIMARY KEY ("+keys.join(", ")+")";
@@ -166,8 +174,15 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         if(!c.originalName.isEmpty() && old==before.columns.end())fail("字段来源不在原始表结构中，请重新读取");
         if(old==before.columns.end() || old->name!=c.name || !sameProperties(*old,c))validate(c,k);
     }
-    if(usesJdbcCatalog(k) && (before.objects!=after.objects || before.comment!=after.comment))
+    if((usesJdbcCatalog(k) || k==K::Dameng) && (before.objects!=after.objects || before.comment!=after.comment))
         fail("此 JDBC 驱动的表设计支持字段和主键。其他表对象请用 SQL 修改。");
+    if(k==K::Dameng)
+        for(const auto& field:after.columns) {
+            const auto old=std::find_if(before.columns.begin(),before.columns.end(),
+                [&](const auto& item){return item.name==field.originalName;});
+            if(field.comment!=(old==before.columns.end()?QString{}:old->comment))
+                fail("请通过 SQL 修改字段注释");
+        }
     if(!before.exists){TableDefinition empty;return QStringList{createTableSql(p,after)}+tableObjectCreates(p,empty,after)+tablePropertySql(p,empty,after);}
     if(k==K::SQLite && requiresSqliteRebuild(before,after))return sqliteRebuildSql(p,before,after);
     statements=tableObjectDrops(p,before,after);
@@ -178,6 +193,8 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         for(auto old:before.columns)if(old.name.compare(c.name,Qt::CaseInsensitive)==0)fail("重命名的目标字段名已存在，请分次修改");
     // Existing primary keys, identity, generated fields and dependencies need richer editors.
     const bool keyChanged=primary(before)!=primary(after,true);
+    if(k==K::Dameng && keyChanged)
+        fail("请通过 SQL 修改达梦现有表的主键");
     if(keyChanged && !primary(before).isEmpty()){
         if(mysql(k))statements<<"ALTER TABLE "+table+" DROP PRIMARY KEY";
         else {if(before.primaryKeyName.isEmpty())fail("请重新读取主键约束名称");statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(before.primaryKeyName,k);}
@@ -224,12 +241,15 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                     (now->defaultExpression.isEmpty() ? " DROP DEFAULT" : " SET DEFAULT "+now->defaultExpression);
             if(old.nullable!=now->nullable)
                 statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->nullable ? " DROP NOT NULL" : " SET NOT NULL");
-        } else if(k==K::Oracle) {
+        } else if(k==K::Oracle || k==K::Dameng) {
+            if(k==K::Dameng && old.autoIncrement!=now->autoIncrement)
+                fail("请通过 SQL 修改达梦已有字段的自增方式");
             QStringList changes;
             if(old.type!=now->type)changes<<now->type;
             if(old.defaultExpression!=now->defaultExpression)changes<<"DEFAULT "+(now->defaultExpression.isEmpty()?QString("NULL"):now->defaultExpression);
             if(old.nullable!=now->nullable)changes<<(now->nullable?"NULL":"NOT NULL");
-            statements<<"ALTER TABLE "+table+" MODIFY ("+column+" "+changes.join(' ')+")";
+            if(k!=K::Dameng || !changes.isEmpty())
+                statements<<"ALTER TABLE "+table+" MODIFY ("+column+" "+changes.join(' ')+")";
         } else if(k==K::SQLServer) {
             if(old.defaultExpression!=now->defaultExpression){
                 if(!old.defaultConstraint.isEmpty())statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(old.defaultConstraint,k);

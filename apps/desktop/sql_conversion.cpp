@@ -313,12 +313,13 @@ class ConversionDialog final : public navidog::ui::Dialog {
             return;
           }
           output->setSourceSql(QString::fromStdString(result.sql));
-          auto json = QJsonDocument::fromJson(
-              QByteArray::fromStdString(result.modelJson));
-          model->setPlainText(
-              json.isNull()
-                  ? QString::fromStdString(result.modelJson)
-                  : QString::fromUtf8(json.toJson(QJsonDocument::Indented)));
+          if (result.modelReportTruncated) {
+            model->setPlainText("统一模型超过显示上限。转换后的 SQL 已生成并通过语法校验。");
+          } else {
+            auto json = QJsonDocument::fromJson(QByteArray::fromStdString(result.modelJson));
+            model->setPlainText(json.isNull() ? QString::fromStdString(result.modelJson)
+                                             : QString::fromUtf8(json.toJson(QJsonDocument::Indented)));
+          }
           copy->setEnabled(true);
           save->setEnabled(true);
           status->setText("目标语法验证通过；未执行。执行前仍须核对目标版本、字"
@@ -367,7 +368,7 @@ public:
     using Kind = navidog::DatabaseKind;
     for (auto engine : {Kind::MySQL, Kind::PostgreSQL, Kind::Oracle, Kind::SQLServer,
                         Kind::SQLite, Kind::MariaDB, Kind::OceanBase, Kind::OceanBaseOracle,
-                        Kind::TiDB, Kind::H2, Kind::Db2}) {
+                        Kind::TiDB, Kind::H2, Kind::Db2, Kind::Firebird, Kind::Dameng, Kind::Trino, Kind::PrestoSql}) {
       const auto d = navidog::compilerDialectFor(engine);
       if (!d) continue;
       const auto label = navidog::databaseKindName(engine);

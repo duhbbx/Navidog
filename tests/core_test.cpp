@@ -218,6 +218,28 @@ private slots:
         QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
         QCOMPARE(findings.front().target, QString("archive.t"));
         QCOMPARE(findings.front().impact.status, ImpactStatus::Unavailable);
+        QVERIFY(inspectQuerySafety(K::Trino,
+            "EXPLAIN (TYPE IO, FORMAT JSON) DELETE FROM t", policy).isEmpty());
+        findings = inspectQuerySafety(K::Trino,
+            "EXPLAIN ANALYZE VERBOSE /* executes */ DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().operation, QString("DELETE"));
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("t"));
+        findings = inspectQuerySafety(K::Trino,
+            "SELECT 1; EXECUTE /* note */ IMMEDIATE 'DELETE FROM live_table';", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().index, 1);
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("live_table"));
+        QCOMPARE(findings.front().impact.status, ImpactStatus::Unavailable);
+        QVERIFY(requiresQueryConfirmation(findings.front(), policy));
+        QVERIFY(inspectQuerySafety(K::Trino,
+            "EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'DROP TABLE live_table'", policy).isEmpty());
+        findings = inspectQuerySafety(K::Trino,
+            "EXPLAIN ANALYZE EXECUTE IMMEDIATE 'UPDATE live_table SET amount = 0 WHERE 1 = 1'", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().risk, QueryRisk::AlwaysTrue);
         QVERIFY(inspectQuerySafety(K::H2, "EXPLAIN PLAN FOR DELETE FROM t", policy).isEmpty());
         findings = inspectQuerySafety(K::H2, "EXPLAIN ANALYZE /* execute */ DELETE FROM t", policy);
         QCOMPARE(findings.size(), 1);
@@ -570,6 +592,13 @@ private slots:
         prepareMetadataTypeFacts(*snapshot);
         QVERIFY(compilerVersionsWithMetadata({}, h2, "app", snapshot).nativeProductVersion ==
                 sc::parseEngineVersion("2.3.232"));
+        constexpr auto trino = DatabaseKind::Trino;
+        snapshot->driver = trino;
+        snapshot->serverVersion = "417";
+        prepareMetadataTypeFacts(*snapshot);
+        QVERIFY(compilerVersionsWithMetadata({}, trino, "app", snapshot).nativeProductVersion ==
+                sc::parseEngineVersion("417"));
+
     }
 
     void cockroachNativePlanDoesNotExecuteSql() {
@@ -2743,6 +2772,50 @@ private slots:
         const std::string procedure="CREATE PROC p @p INTEGER AS BEGIN SELECT @p; SELECT @p+1; END;\nGO\nSELECT 1;";
         auto batches=sql::splitStatements(procedure,sql::Dialect::SQLServer);QCOMPARE(batches.size(),std::size_t(2));QVERIFY(batches[0].compound);
     }
+    void firebirdScriptTerminatorsPreserveCompoundStatements() {
+        using namespace navidog;
+        constexpr auto firebird = sql::Dialect::Firebird;
+        QCOMPARE(scriptDialect(DatabaseKind::Firebird), firebird);
+        const std::string source = "SET TERM ^;\n"
+            "EXECUTE BLOCK RETURNS (V VARCHAR(80)) AS\n"
+            "BEGIN\n V = q'{It's a ^ quoted ; value}'; SUSPEND;\nEND^\n"
+            "SET TERM ; ^\nSELECT 1 /* comment with /* and ; */ FROM RDB$DATABASE;";
+        const auto batches = sql::splitStatements(source, firebird);
+        QCOMPARE(batches.size(), std::size_t(2));
+        QVERIFY(batches[0].compound);
+        const auto block = sql::statementSource(source, batches[0], firebird);
+        QVERIFY(block.find("It's a ^ quoted ; value") != std::string_view::npos);
+        QVERIFY(block.find("SET TERM") == std::string_view::npos);
+        QVERIFY(block.back() != '^');
+        QVERIFY(!batches[1].compound);
+        QCOMPARE(sql::statementSource(source, batches[1], firebird),
+                 std::string_view("\nSELECT 1 /* comment with /* and ; */ FROM RDB$DATABASE"));
+        QVERIFY_EXCEPTION_THROWN(sql::splitStatements("SET TERM without_current_terminator", firebird), std::runtime_error);
+        const std::string ordinary = "EXECUTE BLOCK AS DECLARE n INT = 2; BEGIN "
+            "IF (n > 1) THEN BEGIN n = CASE n WHEN 2 THEN 1 ELSE 0 END; END END; "
+            "UPDATE logs SET term = 'new';";
+        const auto raw = sql::splitStatements(ordinary, firebird);
+        QCOMPARE(raw.size(), std::size_t(2));
+        QVERIFY(raw[0].compound && !raw[1].compound);
+        QCOMPARE(sql::statementSource(ordinary, raw[1], firebird), std::string_view(" UPDATE logs SET term = 'new'"));
+    }
+    void firebirdBlockBindsOnlyHeaderParameters() {
+        using namespace navidog;
+        const auto statement = QStringLiteral("EXECUTE BLOCK (base_value INTEGER = ?, caption VARCHAR(40) = ?) "
+            "RETURNS (result INTEGER, label VARCHAR(40)) AS BEGIN result = :base_value + 1; "
+            "label = caption || '?'; SUSPEND; END;");
+        const auto plan = inspectQueryParameters(DatabaseKind::Firebird, statement, {}, {});
+        QCOMPARE(plan.parameters.size(), 2);
+        QCOMPARE(plan.parameters[0].name, QString("BASE_VALUE"));
+        QCOMPARE(plan.parameters[0].type, QueryParameterType::Integer);
+        QCOMPARE(plan.parameters[1].name, QString("CAPTION"));
+        QCOMPARE(plan.parameters[1].type, QueryParameterType::Text);
+        QCOMPARE(plan.statements.size(), 1);
+        QCOMPARE(plan.statements.front().markers.size(), 2);
+        QVERIFY(plan.statements.front().sql.contains("label = caption || '?'"));
+        const auto values = bindQueryParameters(plan, {7, QString("sample")});
+        QCOMPARE(values.front().values.size(), 2);
+    }
     void queryScriptAnalysisCarriesHypotheticalDeclarationsForward(){
         using namespace navidog;auto p=profile_;p.driver=DatabaseKind::PostgreSQL;
         const std::string source="CREATE TABLE analysis_owned(id INTEGER); SELECT missing FROM analysis_owned;";
@@ -3525,6 +3598,24 @@ private slots:
                     QVERIFY(!result.rows.isEmpty());
                     run("ALTER TABLE dialect_probe SET TABLEGROUP=''");
                     run("DROP TABLEGROUP navidog_probe_group");
+                    run("INSERT INTO dialect_probe VALUES (1,5), (2,10)");
+                    const auto basic = run("EXPLAIN BASIC REPLACE INTO dialect_probe VALUES (1,9)");
+                    QCOMPARE(basic.columns, QStringList{"Query Plan"});
+                    QStringList planLines;
+                    for (const auto &row : basic.rows) planLines.append(row.value(0).toString());
+                    const auto basicPlan = planLines.join(u'\n');
+                    QVERIFY2(basicPlan.contains("REPLACE", Qt::CaseInsensitive), qPrintable(basicPlan));
+                    QCOMPARE(run("SELECT item_count FROM dialect_probe WHERE id=1").rows.front().front().toInt(), 5);
+                    PlanRequestTrace trace;
+                    const auto nativePlan = decodeEstimatedPlan(kind, readQueryPlan(profile,
+                        "SELECT a.id FROM dialect_probe a JOIN dialect_probe b ON a.item_count=b.item_count",
+                        {}, cancel, {}, {}, &trace));
+                    QVERIFY2(nativePlan.complete, qPrintable(nativePlan.warning));
+                    QCOMPARE(nativePlan.format, QStringLiteral("oceanbase-json"));
+                    QVERIFY(trace.issued && trace.received);
+                    QVERIFY(trace.commands.front().startsWith("EXPLAIN FORMAT=JSON "));
+                    QVERIFY(nativePlan.nodes.size() >= 3);
+                    QCOMPARE(nativePlan.roots.size(), 1);
                 }
                 auto snapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile, profile.database, cancel));
                 const MetadataCatalog catalog(snapshot);

@@ -1,0 +1,18 @@
+case original-materialized-view-commands valid <<SQL
+CREATE MATERIALIZED VIEW metrics.public.daily_totals
+COMMENT 'Numbers per day' WITH (format = 'ORC') AS SELECT 1 AS day_no;
+REFRESH MATERIALIZED VIEW metrics.public.daily_totals;
+DROP MATERIALIZED VIEW IF EXISTS metrics.public.daily_totals;
+SQL
+
+case old-presto-does-not-have-grace-period syntax-error UnsupportedVersion <<SQL
+CREATE MATERIALIZED VIEW daily_totals GRACE PERIOD INTERVAL '1' DAY AS SELECT 1 AS n;
+SQL
+
+case old-presto-does-not-rename-materialized-view syntax-error UnsupportedVersion <<SQL
+ALTER MATERIALIZED VIEW daily_totals RENAME TO new_daily_totals;
+SQL
+
+case legacy-current-path-and-interval valid <<SQL
+SELECT CURRENT_PATH, CURRENT_DATE + INTERVAL '2' DAY;
+SQL

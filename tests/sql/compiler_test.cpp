@@ -9190,6 +9190,42 @@ void formattingConfiguration() {
     bool threw=false;try{parseFormatStyle(bad);}catch(const std::exception&){threw=true;}CHECK(threw);
   }
 }
+void formattingTypeModifiers() {
+  const std::string alter =
+      "ALTER TABLE `ai_video_saas`.`测试` CHANGE COLUMN `column_10` `column_te` datetime NULL, "
+      "CHANGE COLUMN `column_12` `column_234` varchar (\n256\n) COLLATE `utf8mb4_unicode_ci` NULL, "
+      "MODIFY COLUMN long_decimal_column_name decimal(18,4) NOT NULL;";
+  for (const auto preset : {"Readable", "Compact", "Expanded"}) {
+    auto style = formatPreset(preset);
+    style.columnLimit = 40;
+    style.functionArguments = ListLayout::Vertical;
+    const auto formatted = formatSql(Dialect::MySQL, alter, style);
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    CHECK(formatted.sql.find("varchar(256) COLLATE") != std::string::npos);
+    CHECK(formatted.sql.find("decimal(18, 4)") != std::string::npos);
+    CHECK(formatted.sql.find("datetime NULL,\n") != std::string::npos);
+    CHECK(checkSqlScript(Dialect::MySQL, formatted.sql).ok());
+    CHECK(formatSql(Dialect::MySQL, formatted.sql, style).sql == formatted.sql);
+  }
+
+  const auto pg = formatSql(Dialect::PostgreSQL,
+      "ALTER TABLE t ALTER COLUMN label TYPE varchar(256);");
+  CHECK(pg.ok() && pg.syntaxSupported && pg.sql.find("varchar(256)") != std::string::npos);
+  const auto sqlServer = formatSql(Dialect::SQLServer,
+      "ALTER TABLE t ALTER COLUMN label varchar(MAX) NOT NULL;");
+  CHECK(sqlServer.ok() && sqlServer.syntaxSupported && sqlServer.sql.find("varchar(MAX)") != std::string::npos);
+  const auto oracle = formatSql(Dialect::Oracle,
+      "ALTER TABLE t MODIFY (label varchar2(256 CHAR), amount number(18,-2));");
+  CHECK(oracle.ok() && oracle.syntaxSupported && oracle.sql.find("varchar2(256 CHAR)") != std::string::npos);
+
+  const auto create = formatSql(Dialect::MySQL,
+      "CREATE TABLE t (label varchar(256), amount decimal(18,4));");
+  CHECK(create.ok() && create.sql.find("varchar(256),\n") != std::string::npos);
+  auto style = FormatStyle{};
+  style.functionArguments = ListLayout::Vertical;
+  const auto query = formatSql(Dialect::MySQL, "SELECT ROUND(amount, 2) FROM t;", style);
+  CHECK(query.ok() && query.sql.find("ROUND(\n") != std::string::npos);
+}
 } // namespace
 void mysqlVersionedRowLocks() {
   const auto dialect = Dialect::MySQL;
@@ -9455,6 +9491,7 @@ int main() {
       {"DuckDB list lambdas bind case-sensitive lexical parameters", duckDbListLambdas},
       {"DuckDB wildcard modifiers preserve expansion and binding order",duckDbWildcardModifiers},
       {"formatting configuration",formattingConfiguration},
+      {"formatting keeps column length and precision with their type", formattingTypeModifiers},
       {"SQL outline and original source ranges",sourceOutlineNavigatesNestedSql},
       {"SQLite JSON row sources bind visible and hidden fields", sqliteJsonRowSources},
       {"malformed inputs", malformedInputs}};

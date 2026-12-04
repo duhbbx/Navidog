@@ -1,0 +1,69 @@
+catalog warehouse <<SQL
+CREATE TABLE orders (id BIGINT);
+SQL
+
+case path-and-role-context valid version=480 <<SQL
+SET PATH analytics, warehouse.reporting, "analytics archive".reports;
+SELECT CURRENT_PATH;
+SET ROLE "report_reader" IN warehouse;
+SET ROLE ALL;
+SET ROLE NONE;
+SQL
+
+case roles-across-release-boundary syntax-error UnsupportedVersion version=361 <<SQL
+SET ROLE NONE IN warehouse;
+SQL
+
+case set-path-limits-qualification syntax-error ExpectedToken <<SQL
+SET PATH warehouse.schema.routine;
+SQL
+
+case path-needs-at-least-one-element syntax-error ExpectedToken <<SQL
+SET PATH;
+SQL
+
+case native-time-zone-actions valid version=359 <<SQL
+SET TIME ZONE concat('Asia/', 'Shanghai');
+SET TIME ZONE INTERVAL -'08:30' HOUR TO MINUTE;
+SET TIME ZONE 'UTC';
+SET TIME ZONE LOCAL;
+SQL
+
+case time-zone-release-boundary syntax-error UnsupportedVersion version=358 <<SQL
+SET TIME ZONE LOCAL;
+SQL
+
+case time-zone-requires-text-or-interval semantic-error InvalidQueryShape <<SQL
+SET TIME ZONE 42;
+SQL
+
+case time-zone-rejects-year-month-interval semantic-error InvalidQueryShape <<SQL
+SET TIME ZONE INTERVAL '1' MONTH;
+SQL
+
+case time-zone-needs-constant-context semantic-error InvalidQueryShape <<SQL
+SET TIME ZONE (SELECT 'Asia/Shanghai');
+SQL
+
+case path-does-not-change-relation-schema valid catalog=warehouse <<SQL
+SET PATH system.builtin;
+SELECT id FROM orders;
+SQL
+
+case pre-parametric-interval-type valid version=480 <<SQL
+SELECT CAST(INTERVAL '1' DAY AS INTERVAL DAY TO SECOND);
+SQL
+
+case older-trino-rejects-interval-precision syntax-error UnsupportedVersion version=480 <<SQL
+SELECT INTERVAL '8:30' HOUR(2) TO MINUTE;
+SQL
+
+case parametric-interval-types-and-values valid version=484 <<SQL
+SELECT INTERVAL '8:30' HOUR(2) TO MINUTE,
+       INTERVAL '1.123456789012' SECOND(13,12),
+       CAST(INTERVAL '720' DAY(3) AS INTERVAL DAY(9) TO SECOND(12));
+SQL
+
+case too-many-fractional-digits-in-qualifier syntax-error ExpectedToken version=484 <<SQL
+SELECT INTERVAL '1.0' SECOND(4,13);
+SQL

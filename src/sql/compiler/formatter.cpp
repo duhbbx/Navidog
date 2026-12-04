@@ -66,10 +66,11 @@ struct FToken {
   TokenKind kind = TokenKind::Symbol;
   SourceRange range;
   std::string raw, up;
-  int opaque = 0; // 1 = DELIMITER directive, 2 = custom statement separator, 3 = module argument
+  int opaque = 0; // 1 = client directive, 2 = custom statement separator, 3 = module argument
   bool identifier = false, changedBody = false, contextualKeyword = false, tableHint = false, wildcardModifier = false;
   bool clickHouseFillBound = false, clickHouseInterpolation = false;
   bool adjacentStringIntroducer = false;
+  bool inlineTypeModifier = false;
   bool is(std::string_view value) const {
     return opaque == 0 && !identifier && kind == TokenKind::Word && up == value;
   }
@@ -101,6 +102,21 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
       throw Failure{error.code, error.message, error.range};
   std::vector<FToken> opaque;
   std::string masked = source;
+  if (d == Dialect::Firebird) {
+    std::vector<FirebirdClientToken> clientTokens;
+    std::vector<Diagnostic> diagnostics;
+    masked = normalizeConversionScript(d, source, options.language, diagnostics, nullptr, &clientTokens);
+    if (!diagnostics.empty()) {
+      const auto &error = diagnostics.front();
+      throw Failure{error.code, error.message, error.range};
+    }
+    for (const auto &token : clientTokens) {
+      const auto [begin, end] = token.range;
+      opaque.push_back({token.directive ? TokenKind::Word : TokenKind::Symbol, token.range,
+                        source.substr(begin, end - begin), {}, token.directive ? 1 : 2});
+      if (!token.directive) masked[begin] = ' ';
+    }
+  }
   auto protectedAt = [&](std::size_t pos) {
     auto it = std::upper_bound(first.tokens.begin(), first.tokens.end(), pos,
                                [](auto offset, const Token &token) {
@@ -376,6 +392,7 @@ enum class Clause {
 enum class ParenKind {
   Expression,
   Arguments,
+  TypeModifier,
   Ddl,
   InsertColumns,
   RoutineParameters,
@@ -427,7 +444,7 @@ class Layout {
   std::size_t visits = 0;
   bool routine = false, routineHeader = false, routinePackage = false,
        statementStart = true, branch = false, beginTail = false,
-       endTail = false;
+       endTail = false, firebirdCompoundHeader = false, trinoPrepareHeader = false;
   unsigned routineBase = 0;
   bool supported;
   void tick() {
@@ -602,6 +619,8 @@ class Layout {
          token.up == "MILLISECONDS" || token.up == "MICROSECONDS") &&
         featureStatus(dialect, options.language, SqlFeature::OracleExtendedRowLockWait) == FeatureStatus::Available;
     const bool identityOverrideKeyword = dialect == Dialect::PostgreSQL && token.up == "OVERRIDING";
+    const bool damengAutoIncrementKeyword = options.language.extension == SqlExtension::Dameng &&
+        token.up == "AUTO_INCREMENT";
     const bool postgresStatisticsKeyword = dialect == Dialect::PostgreSQL && token.up == "STATISTICS";
     const bool windowNullKeyword = token.up == "RESPECT" &&
         featureStatus(dialect, options.language, SqlFeature::WindowNullTreatment) == FeatureStatus::Available;
@@ -617,7 +636,7 @@ class Layout {
         sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
-         !identityOverrideKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword &&
+         !identityOverrideKeyword && !damengAutoIncrementKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword &&
          !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
       return token.raw;
@@ -658,10 +677,12 @@ class Layout {
       return false;
     if (dialect==Dialect::PostgreSQL && (a.symbol(":") || b.symbol(":")))
       return false;
+    if (dialect == Dialect::Firebird && a.symbol(":")) return false;
     if (a.symbol(","))
       return style.spaceAfterComma;
     if (b.wildcardModifier || a.clickHouseInterpolation) return true;
     if (b.symbol("(")) {
+      if (b.inlineTypeModifier) return false;
       if (a.wildcardModifier || a.is("EXPLAIN")) return true;
       if ((a.is("ANALYZE") || a.is("ANALYSE")) && is(previousCodeToken(i - 1), "EXPLAIN"))
         return true;
@@ -780,7 +801,10 @@ class Layout {
     ParenKind kind = ParenKind::Expression;
     ListLayout layout = style.functionArguments;
     const bool query = next(i, "SELECT") || next(i, "WITH");
-    if (query)
+    if (tokens[i].inlineTypeModifier) {
+      kind = ParenKind::TypeModifier;
+      layout = ListLayout::Inline;
+    } else if (query)
       kind = ParenKind::Query;
     else if (routineHeader && state.ddl != "TABLE" && state.ddl != "INDEX") {
       kind = ParenKind::RoutineParameters;
@@ -1035,8 +1059,9 @@ public:
         continue;
       }
       if (t.symbol(";")) {
+        trinoPrepareHeader = false;
         emit(i);
-        if (!blocks.empty() || !declarations.empty()) {
+        if (!blocks.empty() || !declarations.empty() || (dialect == Dialect::Firebird && routineHeader)) {
           newLine(blockIndent());
           state = {};
           state.base = indent;
@@ -1109,7 +1134,7 @@ public:
           state = {};
           state.base = indent;
         }
-        statementStart = false;
+        statementStart = dialect == Dialect::Firebird && routine && !expressionCase;
         continue;
       }
       if (t.is("BEGIN") && (routine || nesting || dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
@@ -1120,6 +1145,7 @@ public:
                           : !declarations.empty() && blocks.empty() ? declarations.back().base : indent;
         newLine(base);
         emit(i);
+        if (dialect == Dialect::Firebird) routineHeader = false;
         blocks.push_back({"BEGIN", base, !declarations.empty()});
         if (next(i, "TRY") || next(i, "CATCH"))
           beginTail = true;
@@ -1143,7 +1169,7 @@ public:
         statementStart = true;
         continue;
       }
-      if (t.is("EXCEPTION") && !blocks.empty()) {
+      if (t.is("EXCEPTION") && !blocks.empty() && dialect != Dialect::Firebird) {
         newLine(blocks.back().base);
         emit(i);
         blocks.back().handler = true;
@@ -1161,6 +1187,37 @@ public:
         if (!procedure && style.indentCaseBranches)
           newLine(indent + style.indentWidth);
         statementStart = false;
+        continue;
+      }
+      if (dialect == Dialect::Firebird && routine && !blocks.empty() &&
+          blocks.back().kind == "BEGIN" && t.is("WHEN") && statementStart) {
+        newLine(blockIndent());
+        emit(i);
+        firebirdCompoundHeader = true;
+        statementStart = false;
+        continue;
+      }
+      if (dialect == Dialect::Firebird && routine && statementStart && t.is("IN") && next(i, "AUTONOMOUS")) {
+        newLine(blockIndent());
+        emit(i);
+        firebirdCompoundHeader = true;
+        statementStart = false;
+        continue;
+      }
+      if (dialect == Dialect::Firebird && routine && t.symbol(":") && (next(i, "FOR") || next(i, "WHILE"))) {
+        emit(i);
+        out.space();
+        statementStart = true;
+        continue;
+      }
+      if (firebirdCompoundHeader && t.is("DO")) {
+        emit(i);
+        newLine(blockIndent() + style.indentWidth);
+        state = {};
+        state.base = indent;
+        state.depth = parens.size();
+        firebirdCompoundHeader = false;
+        statementStart = true;
         continue;
       }
       if ((t.is("ELSE") || (t.is("WHEN") && !loopJumpCondition(i))) && !blocks.empty() &&
@@ -1199,6 +1256,15 @@ public:
       if (t.is("THEN") && (blocks.empty() || blocks.back().kind != "CASE" ||
                            blocks.back().proceduralCase)) {
         emit(i);
+        if (dialect == Dialect::Firebird && routine && state.kind != Kind::Merge) {
+          if (!next(i, "BEGIN")) {
+            state = {};
+            state.base = indent;
+            state.depth = parens.size();
+            statementStart = true;
+          }
+          continue;
+        }
         if (!blocks.empty() && blocks.back().proceduralCase) {
           newLine(blockIndent());
         } else if (!blocks.empty() && blocks.back().handler) {
@@ -1221,7 +1287,7 @@ public:
         statementStart = true;
         continue;
       }
-      if (t.is("LOOP") || (t.is("DO") && !statementStart && !blocks.empty()) ||
+      if (t.is("LOOP") || (t.is("DO") && dialect != Dialect::Firebird && !statementStart && !blocks.empty()) ||
           (t.is("REPEAT") && statementStart)) {
         emit(i);
         blocks.push_back({t.up, indent});
@@ -1237,7 +1303,15 @@ public:
         emit(i);
         continue;
       }
+      if (trinoPrepareHeader && t.is("FROM")) {
+        emit(i);
+        newLine(state.base + style.indentWidth);
+        trinoPrepareHeader = false;
+        statementStart = true;
+        continue;
+      }
       if (statementStart) {
+        if (dialect == Dialect::Trino && t.is("PREPARE")) trinoPrepareHeader = true;
         indent = std::max(indent, blockIndent());
         state.base = indent;
         state.depth = parens.size();
@@ -1251,7 +1325,7 @@ public:
           state.kind = Kind::Update;
         else if (t.is("DELETE"))
           state.kind = Kind::Delete;
-        else if (t.is("CREATE"))
+        else if (t.is("CREATE") || (dialect == Dialect::Firebird && t.is("RECREATE")))
           state.kind = Kind::Create;
         else if (t.is("ALTER"))
           state.kind = Kind::Alter;
@@ -1259,8 +1333,14 @@ public:
           state.kind = Kind::Merge;
         else
           state.kind = Kind::Other;
+        if (dialect == Dialect::Firebird && t.is("EXECUTE") && next(i, "BLOCK")) {
+          routine = routineHeader = true;
+          routineBase = indent;
+        }
         statementStart = false;
       }
+      if (dialect == Dialect::Firebird && routineHeader && t.is("DECLARE") && blocks.empty() && top())
+        newLine(routineBase);
       if ((state.kind == Kind::Create || state.kind == Kind::Alter) &&
           (t.is("TABLE") || t.is("INDEX") || t.is("VIEW") || t.is("FUNCTION") ||
            t.is("PROCEDURE") || t.is("PROC") || t.is("PACKAGE") ||
@@ -1343,11 +1423,15 @@ public:
            (t.is("GROUP") && next(i, "BY")) ||
            (t.is("ORDER") && next(i, "BY")) || t.is("HAVING") || t.is("WINDOW") ||
            t.is("LIMIT") || t.is("OFFSET") || t.is("FETCH") ||
+           (dialect == Dialect::Firebird && t.is("ROWS") &&
+            (state.kind == Kind::Select || state.kind == Kind::Update || state.kind == Kind::Delete) &&
+            (state.clause == Clause::From || state.clause == Clause::Where || state.clause == Clause::Order ||
+             state.clause == Clause::Group || state.clause == Clause::Having || state.clause == Clause::Set)) ||
            ((state.kind == Kind::Select || (dialect == Dialect::Db2 &&
              (state.kind == Kind::Update || state.kind == Kind::Delete || state.kind == Kind::Insert))) &&
              queryTailStart(i)) ||
            ((state.kind == Kind::Insert || state.kind == Kind::Select) && conflictStart(i)) ||
-           t.is("RETURNING") || t.is("OUTPUT") ||
+           t.is("RETURNING") || (dialect == Dialect::SQLServer && t.is("OUTPUT")) ||
            (t.is("VALUES") && (state.kind == Kind::Insert ||
                                (dialect == Dialect::H2 && state.kind == Kind::Merge))) ||
            (t.is("SET") && state.kind == Kind::Update) || t.is("UNION") ||
@@ -1387,6 +1471,7 @@ public:
         newLine(top() ? state.base + style.continuationIndentWidth
                       : currentBodyIndent());
       if (style.columnLimit &&
+          (parens.empty() || parens.back().kind != ParenKind::TypeModifier) &&
           out.column + width(t.raw, style.tabWidth) + 1 > style.columnLimit &&
           i && (tokens[i - 1].symbol(",") || t.is("AND") || t.is("OR")))
         newLine(state.base + style.continuationIndentWidth);
@@ -1444,9 +1529,9 @@ FormatResult runFormat(Dialect dialect, std::string source,
         for (const auto &member : package->declarations)
           if (member.oracleSqlMacro) markMacro(member.oracleSqlMacro->origin);
     const bool routineHeader = !depth && !result.syntaxSupported &&
-        std::any_of(tokens.begin(), tokens.end(), [](const auto &token) {
+        std::any_of(tokens.begin(), tokens.end(), [dialect](const auto &token) {
           return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
-                 token.is("PACKAGE") || token.is("EVENT");
+                 token.is("PACKAGE") || token.is("EVENT") || (dialect == Dialect::Firebird && token.is("BLOCK"));
         });
     if (routineHeader) {
       const auto script = checkSqlScript(dialect, source, language);
@@ -1458,6 +1543,30 @@ FormatResult runFormat(Dialect dialect, std::string source,
           error.code == DiagnosticCode::Stopped)
         throw Failure{error.code, error.message, error.range};
     const bool moduleArguments = dialect == Dialect::SQLite && preserveModuleArguments(tokens, *ast);
+    const auto markTypeModifier = [&](const BasicTypeSpec<QualifiedName> &type) {
+      // Length and precision stay with their type, even in a vertical DDL list.
+      // String-valued lists such as ENUM and SET can still use ordinary wrapping.
+      if (type.arguments.empty() || type.arguments.size() > 2 ||
+          std::any_of(type.arguments.begin(), type.arguments.end(),
+                      [](const TypeArgument &argument) { return argument.kind == TokenKind::String; }))
+        return;
+      auto token = std::lower_bound(tokens.begin(), tokens.end(), type.origin.begin,
+          [](const auto &entry, std::size_t offset) { return entry.range.begin < offset; });
+      for (; token != tokens.end() && token->range.begin < type.origin.end; ++token) {
+        if (token->symbol("(")) {
+          token->inlineTypeModifier = true;
+          break;
+        }
+      }
+    };
+    for (const auto &statement : ast->statements) {
+      if (!statement.ddl) continue;
+      for (const auto &column : statement.ddl->definitions) markTypeModifier(column.type);
+      for (const auto &action : statement.ddl->actions) {
+        if (action.column) markTypeModifier(action.column->type);
+        if (action.type) markTypeModifier(*action.type);
+      }
+    }
     std::unordered_set<std::size_t> names;
     for (auto range : ast->identifierRanges)
       names.insert(range.begin);
@@ -1720,6 +1829,10 @@ FormatResult runFormat(Dialect dialect, std::string source,
         };
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
         if (statement.db2SetPath) markTraversal(statement.range);
+        if (const auto &setting = statement.damengIdentityInsert; setting && !setting->table.empty()) {
+          markTraversal({setting->origin.begin, setting->table.front().range.begin});
+          markTraversal({setting->table.back().range.end, setting->origin.end});
+        }
         if (statement.postgresRole && statement.postgresRole->action != PgRoleAction::Configure)
           markTraversal(statement.postgresRole->origin);
         if (statement.oracleSynonym) markTraversal(statement.range);

@@ -3,9 +3,14 @@
 #include "navidog/query_context.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/database.hpp"
+#include "navidog/database_sql.hpp"
+#include "navidog/metadata_cache.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_service.hpp"
+#include "navidog/query_plan.hpp"
 #include "navidog/redis_commands.hpp"
+#include "navidog/sql/compiler/completion.hpp"
+#include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/ssh_session.hpp"
 #include <QtTest>
@@ -21,8 +26,74 @@
 #ifdef NAVIDOG_TEST_HAS_DUCKDB
 #include <duckdb.h>
 #endif
+#ifdef NAVIDOG_TEST_HAS_FIREBIRD
+#include <ibase.h>
+#include <array>
+#endif
 
 using namespace navidog;
+#ifdef NAVIDOG_TEST_HAS_FIREBIRD
+namespace {
+void writeFirebirdArrayFixture(const ConnectionProfile &profile, const QByteArray &table) {
+    ISC_STATUS_ARRAY status{};
+    isc_db_handle database = 0;
+    isc_tr_handle transaction = 0;
+    const auto check = [&](ISC_STATUS code) {
+        if (!code) return;
+        const ISC_STATUS *cursor = status;
+        char error[512]{};
+        fb_interpret(error, sizeof(error), &cursor);
+        throw std::runtime_error(error);
+    };
+    const auto detach = qScopeGuard([&] {
+        if (transaction) isc_rollback_transaction(status, &transaction);
+        if (database) isc_detach_database(status, &database);
+    });
+    QByteArray parameters(1, char(isc_dpb_version1));
+    const auto add = [&](char tag, const QByteArray &value) {
+        if (value.size() > 255) throw std::runtime_error("Firebird test connection option is too long");
+        parameters += tag;
+        parameters += char(value.size());
+        parameters += value;
+    };
+    add(isc_dpb_user_name, profile.user.toUtf8());
+    add(isc_dpb_password, profile.password.toUtf8());
+    add(isc_dpb_lc_ctype, "UTF8");
+    const auto address = QString("inet://127.0.0.1:%1/%2").arg(profile.port).arg(profile.database).toUtf8();
+    const auto connected = isc_attach_database(status, short(address.size()), address.constData(),
+                                               &database, short(parameters.size()), parameters.constData());
+    parameters.fill('\0');
+    check(connected);
+    check(isc_start_transaction(status, &transaction, 1, &database, 0, nullptr));
+    std::array<ISC_QUAD, 3> ids{};
+    const auto write = [&](std::size_t index, const char *column, auto &elements) {
+        ISC_ARRAY_DESC shape{};
+        check(isc_array_lookup_bounds(status, &database, &transaction, table.constData(), column, &shape));
+        ISC_LONG size = sizeof(elements);
+        check(isc_array_put_slice(status, &database, &transaction, &ids[index], &shape, elements.data(), &size));
+    };
+    std::array<ISC_LONG, 9> items{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    std::array<ISC_INT64, 4> prices{123456789012345678LL, -125, 0, -123456789012345678LL};
+    std::array<unsigned char, 3> flags{1, 0, 1};
+    write(0, "ITEMS", items);
+    write(1, "PRICES", prices);
+    write(2, "FLAGS", flags);
+    alignas(XSQLDA) char storage[XSQLDA_LENGTH(3)]{};
+    auto *input = reinterpret_cast<XSQLDA *>(storage);
+    input->version = SQLDA_VERSION1;
+    input->sqln = input->sqld = 3;
+    for (int i = 0; i < input->sqld; ++i) {
+        auto &field = input->sqlvar[i];
+        field.sqltype = SQL_ARRAY;
+        field.sqllen = sizeof(ISC_QUAD);
+        field.sqldata = reinterpret_cast<char *>(&ids[i]);
+    }
+    const auto sql = "INSERT INTO " + table + " (id, items, prices, flags) VALUES (1, ?, ?, ?)";
+    check(isc_dsql_execute_immediate(status, &database, &transaction, 0, sql.constData(), SQL_DIALECT_V6, input));
+    check(isc_commit_transaction(status, &transaction));
+}
+}
+#endif
 class NativeDriverTest final : public QObject {
     Q_OBJECT
 private slots:
@@ -2515,6 +2586,50 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(invalid));
     }
 
+    void firebirdArraysRespectResultLimits() {
+#ifndef NAVIDOG_TEST_HAS_FIREBIRD
+        QSKIP("Firebird C client required");
+#else
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
+        const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
+        if (!port || database.isEmpty()) QSKIP("Set a disposable Firebird localhost fixture");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Firebird;
+        profile.host = QStringLiteral("127.0.0.1");
+        profile.port = port;
+        profile.database = database;
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER", "SYSDBA");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        profile.tls = false;
+        const auto table = "NDG_ARY_" + QUuid::createUuid().toString(QUuid::Id128).left(12).toUpper();
+        const auto token = cancellation();
+        const auto db = connectDatabase(profile);
+        const auto created = db->execute("CREATE TABLE " + table +
+            " (id INT, items INT[-2:0,3:5], prices DECIMAL(18,3)[4], flags BOOLEAN[3])", {}, token);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        const auto drop = qScopeGuard([&] { db->execute("DROP TABLE " + table, {}, token); });
+        try {
+            writeFirebirdArrayFixture(profile, table.toUtf8());
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+        const auto inserted = db->execute("INSERT INTO " + table + " (id) VALUES (2)", {}, token);
+        QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
+        const auto rows = db->execute("SELECT id, items AS sample, prices, flags FROM " + table + " ORDER BY id", {}, token);
+        QVERIFY2(rows.error.isEmpty(), qPrintable(rows.error));
+        QCOMPARE(rows.rows.size(), 2);
+        QCOMPARE(rows.columnTypes.value(1), QStringLiteral("ARRAY"));
+        QCOMPARE(rows.rows[0][1].toString(), QStringLiteral("[[1,2,3],[4,5,6],[7,8,9]]"));
+        QCOMPARE(rows.rows[0][2].toString(), QStringLiteral("[123456789012345.678,-0.125,0.000,-123456789012345.678]"));
+        QCOMPARE(rows.rows[0][3].toString(), QStringLiteral("[true,false,true]"));
+        QVERIFY(rows.rows[1][1].isNull());
+        QVERIFY(!rows.cellTruncated);
+        const auto partial = db->execute("SELECT items FROM " + table + " WHERE id=1", {1, 4096, 12}, token);
+        QVERIFY2(partial.error.isEmpty(), qPrintable(partial.error));
+        QCOMPARE(partial.rows.value(0).value(0).toString(), QStringLiteral("[[1,2,3]]"));
+        QVERIFY(partial.cellTruncated);
+#endif
+    }
     void firebirdRemoteCatalogAndTransactions() {
         bool set = false;
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT", &set);
@@ -2553,6 +2668,173 @@ private slots:
         const auto unicode = db->executeBound("SELECT CAST(? AS VARCHAR(28)) FROM RDB$DATABASE", {QString("测试")}, {}, token);
         QVERIFY2(unicode.error.isEmpty(), qPrintable(unicode.error));
         QCOMPARE(unicode.rows.value(0).value(0).toString(), QString("测试"));
+        const std::string script = "SET TERM ^;\nEXECUTE BLOCK RETURNS (V VARCHAR(80)) AS "
+            "BEGIN V=q'{It's a ^ quoted ; value}'; SUSPEND; END^\n"
+            "SET TERM ;^\nSELECT 17 /* comment with /* and ; */ FROM RDB$DATABASE;";
+        const auto dialect = scriptDialect(profile.driver);
+        const auto spans = sql::splitStatements(script, dialect);
+        QCOMPARE(spans.size(), std::size_t(2));
+        QVERIFY(spans.front().compound);
+        const auto block = sql::statementSource(script, spans.front(), dialect);
+        const auto executedBlock = db->executeDefinition(QString::fromUtf8(block.data(), int(block.size())), {}, token);
+        QVERIFY2(executedBlock.error.isEmpty(), qPrintable(executedBlock.error));
+        QCOMPARE(executedBlock.rows.value(0).value(0).toString(), QString("It's a ^ quoted ; value"));
+        const auto next = sql::statementSource(script, spans.back(), dialect);
+        QCOMPARE(execute(QString::fromUtf8(next.data(), int(next.size()))).rows.value(0).value(0).toInt(), 17);
+        {
+            const auto boundBlock = QStringLiteral("EXECUTE BLOCK (v INTEGER = ?) RETURNS (out_value INTEGER) AS "
+                "DECLARE VARIABLE local_value INTEGER = 1; BEGIN "
+                "IF (v > 0) THEN BEGIN out_value = :v + local_value; END ELSE out_value = 0; SUSPEND; END;");
+            const auto parameterPlan = inspectQueryParameters(profile.driver, boundBlock, profile.database, {});
+            QCOMPARE(parameterPlan.parameters.size(), 1);
+            QCOMPARE(parameterPlan.parameters.front().type, QueryParameterType::Integer);
+            QueryExecutionOptions options;
+            options.bindings = bindQueryParameters(parameterPlan, {41});
+            QueryService service;
+            QSignalSpy finished(&service, &QueryService::completed);
+            QVERIFY(service.run(profile, boundBlock, {}, options));
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+            const auto outcome = qvariant_cast<QueryOutcome>(finished.first().first());
+            QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+            QCOMPARE(outcome.result.rows.value(0).value(0).toInt(), 42);
+            const auto nativeDialect = sql::compiler::Dialect::Firebird;
+            const auto generated = sql::compiler::convertSql(nativeDialect, nativeDialect, boundBlock.toStdString());
+            QVERIFY2(generated.ok(), generated.diagnostics.empty() ? "Firebird block conversion failed" :
+                generated.diagnostics.front().message.c_str());
+            const auto replay = QString::fromStdString(generated.sql);
+            options.bindings = bindQueryParameters(inspectQueryParameters(profile.driver, replay, profile.database, {}), {41});
+            finished.clear();
+            QVERIFY(service.run(profile, replay, {}, options));
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+            const auto emittedOutcome = qvariant_cast<QueryOutcome>(finished.front().front());
+            QVERIFY2(emittedOutcome.result.error.isEmpty(), qPrintable(emittedOutcome.result.error));
+            QCOMPARE(emittedOutcome.result.rows, outcome.result.rows);
+            QCOMPARE(outcome.analysis.statements.value(0).state, SqlAnalysisState::Parsed);
+        }
+        const auto cursorBlock = QStringLiteral("EXECUTE BLOCK RETURNS (v INTEGER) AS "
+            "DECLARE result_rows SCROLL CURSOR FOR (SELECT 4 AS item FROM RDB$DATABASE "
+            "UNION ALL SELECT 8 FROM RDB$DATABASE ORDER BY 1); "
+            "BEGIN OPEN result_rows; FETCH LAST FROM result_rows; v = result_rows.item; SUSPEND; "
+            "FETCH PRIOR FROM result_rows INTO :v; SUSPEND; CLOSE result_rows; END");
+        const auto language = sql::compiler::Dialect::Firebird;
+        const auto executeRoutine = [&](const QString &routine) {
+            const auto compiled = sql::compiler::convertSql(language, language, routine.toStdString());
+            if (!compiled.ok()) throw std::runtime_error(compiled.diagnostics.empty() ?
+                "Firebird routine conversion failed" : compiled.diagnostics.front().message);
+            const auto source = std::string_view(compiled.sql);
+            const auto spans = sql::splitStatements(source, dialect);
+            if (spans.size() != 1) throw std::runtime_error("expected one Firebird routine statement");
+            const auto sql = sql::statementSource(source, spans.front(), dialect);
+            return db->executeDefinition(QString::fromUtf8(sql.data(), int(sql.size())), {}, token);
+        };
+        const auto cursorResult = executeRoutine(cursorBlock);
+        QVERIFY2(cursorResult.error.isEmpty(), qPrintable(cursorResult.error));
+        QCOMPARE(cursorResult.rows.size(), 2);
+        QCOMPARE(cursorResult.rows[0][0].toInt(), 8);
+        QCOMPARE(cursorResult.rows[1][0].toInt(), 4);
+        {
+            QVERIFY(db->transaction(TransactionAction::Begin, token).error.isEmpty());
+            const auto rollback = qScopeGuard([&] { db->transaction(TransactionAction::Rollback, token); });
+            const auto positionedBlock = QStringLiteral("EXECUTE BLOCK RETURNS (v INTEGER) AS "
+                "DECLARE rows_by_id CURSOR FOR (SELECT ID FROM %1 WHERE ID = 1); "
+                "BEGIN OPEN rows_by_id; FETCH rows_by_id; UPDATE %1 SET PAYLOAD = 'changed' "
+                "WHERE CURRENT OF rows_by_id RETURNING OLD.ID INTO :v; SUSPEND; CLOSE rows_by_id; END").arg(name);
+            const auto result = executeRoutine(positionedBlock);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            QCOMPARE(result.rows.value(0).value(0).toInt(), 1);
+            QCOMPARE(execute("SELECT PAYLOAD FROM " + name + " WHERE ID = 1").rows.value(0).value(0).toString(),
+                     QStringLiteral("changed"));
+        }
+        const auto forResult = executeRoutine(QStringLiteral("EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN "
+            "FOR WITH numbers AS (SELECT 9 AS item FROM RDB$DATABASE) SELECT item FROM numbers INTO v DO SUSPEND; "
+            "FOR SELECT 11 AS item FROM RDB$DATABASE AS CURSOR result_rows DO "
+            "BEGIN v = result_rows.item; SUSPEND; END END"));
+        QVERIFY2(forResult.error.isEmpty(), qPrintable(forResult.error));
+        QCOMPARE(forResult.rows.size(), 2);
+        QCOMPARE(forResult.rows[0][0].toInt(), 9);
+        QCOMPARE(forResult.rows[1][0].toInt(), 11);
+        const auto triggerName = name + "_BEFORE";
+        const auto trigger = executeRoutine(QStringLiteral("CREATE OR ALTER TRIGGER %1 ACTIVE BEFORE INSERT ON %2 "
+            "POSITION 5 SQL SECURITY INVOKER AS BEGIN IF (INSERTING AND NEW.ID = 7) THEN "
+            "SELECT 57 FROM RDB$DATABASE INTO :NEW.AMOUNT; END").arg(triggerName, name));
+        QVERIFY2(trigger.error.isEmpty(), qPrintable(trigger.error));
+        {
+            QVERIFY(db->transaction(TransactionAction::Begin, token).error.isEmpty());
+            const auto rollback = qScopeGuard([&] { db->transaction(TransactionAction::Rollback, token); });
+            execute("INSERT INTO " + name + " (ID, AMOUNT) VALUES (7, 1)");
+            QCOMPARE(execute("SELECT AMOUNT FROM " + name + " WHERE ID = 7").rows.value(0).value(0).toString(),
+                     QStringLiteral("57.00"));
+        }
+        const auto disabledTrigger = executeRoutine(QStringLiteral("ALTER TRIGGER %1 INACTIVE").arg(triggerName));
+        QVERIFY2(disabledTrigger.error.isEmpty(), qPrintable(disabledTrigger.error));
+        execute("DROP TRIGGER " + triggerName);
+        const auto exceptionName = name + "_PROBLEM";
+        execute("CREATE EXCEPTION " + exceptionName + " 'failed @1 with amount @2'");
+        const auto dropException = qScopeGuard([&] {
+            db->execute("DROP EXCEPTION " + exceptionName, {}, token);
+        });
+        const auto handled = executeRoutine(QStringLiteral("EXECUTE BLOCK RETURNS (msg VARCHAR(1024), code INTEGER) AS "
+            "BEGIN EXCEPTION %1 USING ('test', 42); WHEN EXCEPTION %1, GDSCODE arith_except DO "
+            "BEGIN msg = RDB$ERROR(MESSAGE); code = RDB$ERROR(GDSCODE); SUSPEND; END END").arg(exceptionName));
+        QVERIFY2(handled.error.isEmpty(), qPrintable(handled.error));
+        QVERIFY(handled.rows.value(0).value(0).toString().contains("failed test with amount 42"));
+        QVERIFY(handled.rows.value(0).value(1).toInt() != 0);
+        const auto labelled = executeRoutine("EXECUTE BLOCK RETURNS (n INTEGER) AS DECLARE i INTEGER = 0; "
+            "BEGIN loop_pass: WHILE (i < 5) DO BEGIN i = i + 1; WHILE (TRUE) DO BEGIN "
+            "IF (i = 2) THEN CONTINUE loop_pass; IF (i = 4) THEN LEAVE loop_pass; n = i; SUSPEND; BREAK; END END END");
+        QVERIFY2(labelled.error.isEmpty(), qPrintable(labelled.error));
+        QCOMPARE(labelled.rows.size(), 2);
+        QCOMPARE(labelled.rows[0][0].toInt(), 1);
+        QCOMPARE(labelled.rows[1][0].toInt(), 3);
+        const auto logTable = name + "_LOG";
+        execute("CREATE TABLE " + logTable + " (marker INTEGER)");
+        const auto dropLog = qScopeGuard([&] { db->execute("DROP TABLE " + logTable, {}, token); });
+        const auto autonomous = executeRoutine(QStringLiteral("EXECUTE BLOCK AS BEGIN "
+            "IN AUTONOMOUS TRANSACTION DO INSERT INTO %1 VALUES (11); "
+            "INSERT INTO %1 VALUES (22); EXCEPTION %2; END").arg(logTable, exceptionName));
+        QVERIFY(!autonomous.error.isEmpty());
+        QVERIFY2(autonomous.error.contains(exceptionName), qPrintable(autonomous.error));
+        const auto logRows = execute("SELECT marker FROM " + logTable + " ORDER BY marker");
+        QCOMPARE(logRows.rows.size(), 1);
+        QCOMPARE(logRows.rows[0][0].toInt(), 11);
+
+        const auto dynamicRows = executeRoutine(
+            "EXECUTE BLOCK RETURNS (result_id INTEGER) AS DECLARE input_id INTEGER = 9; BEGIN "
+            "EXECUTE STATEMENT ('SELECT CAST(? AS INTEGER) FROM RDB$DATABASE') (:input_id) "
+            "WITH COMMON TRANSACTION INTO :result_id; SUSPEND; "
+            "item_rows: FOR EXECUTE STATEMENT "
+            "('SELECT CAST(:min_id AS INTEGER) FROM RDB$DATABASE UNION ALL SELECT 19 FROM RDB$DATABASE') "
+            "(min_id := :input_id, EXCESS optional_id := :input_id + 1) INTO :result_id DO "
+            "BEGIN SUSPEND; IF (result_id = 19) THEN LEAVE item_rows; END END");
+        QVERIFY2(dynamicRows.error.isEmpty(), qPrintable(dynamicRows.error));
+        QCOMPARE(dynamicRows.rows.size(), 3);
+        QCOMPARE(dynamicRows.rows[0][0].toInt(), 9);
+        QCOMPARE(dynamicRows.rows[1][0].toInt(), 9);
+        QCOMPARE(dynamicRows.rows[2][0].toInt(), 19);
+
+        const auto procedureName = name + "_ANSWER";
+        const auto procedure = executeRoutine(QStringLiteral(
+            "CREATE OR ALTER PROCEDURE %1 (seed_no INTEGER DEFAULT 41) "
+            "RETURNS (answer INTEGER, note_text VARCHAR(40)) AS "
+            "BEGIN answer = seed_no + 1; note_text = NULL; END").arg(procedureName));
+        QVERIFY2(procedure.error.isEmpty(), qPrintable(procedure.error));
+        const auto dropProcedure = qScopeGuard([&] {
+            db->execute("DROP PROCEDURE " + procedureName, {}, token);
+        });
+        const auto output = execute("EXECUTE PROCEDURE " + procedureName);
+        QCOMPARE(output.rows.size(), 1);
+        QCOMPARE(output.rows[0][0].toInt(), 42);
+        QVERIFY(output.rows[0][1].isNull());
+        const auto outputBound = db->executeBound("execute /* note */ procedure " + procedureName + " (?)",
+                                                  {59}, {}, token);
+        QVERIFY2(outputBound.error.isEmpty(), qPrintable(outputBound.error));
+        QCOMPARE(outputBound.rows.value(0).value(0).toInt(), 60);
+        const auto outputInBlock = executeRoutine(QStringLiteral(
+            "EXECUTE BLOCK RETURNS (n INTEGER, msg VARCHAR(40)) AS BEGIN "
+            "EXECUTE PROCEDURE %1(14) RETURNING_VALUES (:n, :msg); SUSPEND; END").arg(procedureName));
+        QVERIFY2(outputInBlock.error.isEmpty(), qPrintable(outputInBlock.error));
+        QCOMPARE(outputInBlock.rows.value(0).value(0).toInt(), 15);
+
         CatalogNode scope;
         scope.kind = "tables";
         scope.database = profile.database;
@@ -2565,6 +2847,129 @@ private slots:
         scope.object = name;
         const auto constraints = loadCatalog(*db, profile, scope, token);
         QVERIFY(std::any_of(constraints.nodes.cbegin(), constraints.nodes.cend(), [](const auto &n) { return n.detail == "PRIMARY KEY"; }));
+        scope.kind = "procedures";
+        scope.object.clear();
+        const auto procedures = loadCatalog(*db, profile, scope, token);
+        const auto listed = std::find_if(procedures.nodes.cbegin(), procedures.nodes.cend(), [&](const auto &node) {
+            return node.name == procedureName;
+        });
+        QVERIFY(listed != procedures.nodes.cend());
+        const auto children = loadCatalog(*db, profile, *listed, token);
+        QCOMPARE(children.nodes.size(), 1);
+        const auto parameters = loadCatalog(*db, profile, children.nodes[0], token);
+        QCOMPARE(parameters.nodes.size(), 3);
+        QCOMPARE(parameters.nodes[0].name, QStringLiteral("SEED_NO"));
+        QVERIFY(parameters.nodes[0].detail.startsWith("IN "));
+        QVERIFY(parameters.nodes[1].detail.startsWith("OUT "));
+        const auto snapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile, {}, token));
+        QVERIFY(snapshot->usable());
+        QVERIFY2(snapshot->routinesComplete, qPrintable(snapshot->objectWarning));
+        const MetadataCatalog catalog(snapshot);
+        const auto frontend = compilerProfileFor(profile.driver);
+        QVERIFY(frontend);
+        const sql::compiler::NameResolutionContext names{profile.database.toStdString(), {}, frontend->dialect};
+        const auto compile = [&](const QString &source) {
+            return sql::compiler::compile(frontend->dialect, source.toStdString(), {}, &catalog, names);
+        };
+        const auto signature = catalog.findRoutines(names, {procedureName.toStdString()}, true);
+        QCOMPARE(signature.size(), 1);
+        QCOMPARE(signature[0].minArguments, 0);
+        QCOMPARE(signature[0].maxArguments, 1);
+        QVERIFY(signature[0].tableResult && signature[0].tableResult->columns.size() == 2);
+        QVERIFY(compile("EXECUTE PROCEDURE " + procedureName)->ok());
+        QVERIFY(!compile("EXECUTE PROCEDURE " + procedureName + "(1, 2)")->ok());
+        QVERIFY(!compile("EXECUTE PROCEDURE " + procedureName + "_MISSING")->ok());
+        const auto wrongOutputWidth = sql::compiler::compileRoutine(language, QStringLiteral(
+            "EXECUTE BLOCK AS DECLARE n INTEGER; BEGIN "
+            "EXECUTE PROCEDURE %1 RETURNING_VALUES (:n); END").arg(procedureName).toStdString(), {}, &catalog, names);
+        QVERIFY(!wrongOutputWidth.ok());
+        const auto selectableName = name + "_REPORT";
+        const auto selectable = executeRoutine(QStringLiteral(
+            "CREATE OR ALTER PROCEDURE %1 (start_no INTEGER DEFAULT 5) RETURNS (n INTEGER) AS "
+            "BEGIN n = start_no; SUSPEND; n = start_no + 2; SUSPEND; END").arg(selectableName));
+        QVERIFY2(selectable.error.isEmpty(), qPrintable(selectable.error));
+        const auto dropSelectable = qScopeGuard([&] {
+            db->execute("DROP PROCEDURE " + selectableName, {}, token);
+        });
+        const auto selectableSnapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile, {}, token));
+        const MetadataCatalog selectableCatalog(selectableSnapshot);
+        const auto compileSelect = [&](const QString &text) {
+            return sql::compiler::compile(language, text.toStdString(), {}, &selectableCatalog, names);
+        };
+        const auto defaultInputs = compileSelect("SELECT r.n FROM " + selectableName + " r ORDER BY r.n");
+        QVERIFY(defaultInputs->ok());
+        const auto defaultQuery = sql::compiler::generateSql(defaultInputs->model, language);
+        QVERIFY(defaultQuery.ok());
+        const auto reports = execute(QString::fromStdString(defaultQuery.sql));
+        QCOMPARE(reports.rows.size(), 2);
+        QCOMPARE(reports.rows[0][0].toInt(), 5);
+        QCOMPARE(reports.rows[1][0].toInt(), 7);
+        const auto correlated = compileSelect("SELECT r.n FROM " + name + " t CROSS JOIN " + selectableName +
+                                              "(t.id) r WHERE t.id = 1 ORDER BY r.n");
+        QVERIFY(correlated->ok());
+        const auto correlatedQuery = sql::compiler::generateSql(correlated->model, language);
+        QVERIFY(correlatedQuery.ok());
+        const auto correlatedRows = execute(QString::fromStdString(correlatedQuery.sql));
+        QCOMPARE(correlatedRows.rows.size(), 2);
+        QCOMPARE(correlatedRows.rows[0][0].toInt(), 1);
+        QCOMPARE(correlatedRows.rows[1][0].toInt(), 3);
+        QVERIFY(!compileSelect("SELECT missing_column FROM " + selectableName + "(7)")->ok());
+        QVERIFY(!compileSelect("SELECT n FROM " + selectableName + "(1, 2)")->ok());
+        QVERIFY(!compileSelect("SELECT answer FROM " + procedureName)->ok());
+        QVERIFY(!sql::compiler::generateSql(defaultInputs->model, sql::compiler::Dialect::PostgreSQL).ok());
+        const auto suggestionText = "SELECT * FROM " + selectableName.left(selectableName.size() - 2).toStdString();
+        const auto suggestions = sql::compiler::completeSql(language, suggestionText, suggestionText.size(), &selectableCatalog, names);
+        QVERIFY(std::any_of(suggestions.items.cbegin(), suggestions.items.cend(), [&](const auto &item) {
+            return item.label == selectableName.toStdString() && item.insertText.find('(') == std::string::npos;
+        }));
+        const auto paged = "SELECT FIRST 1 DISTINCT ID, AMOUNT FROM " + name + " ORDER BY ID";
+        const auto compiled = compile(paged);
+        QVERIFY(compiled->ok());
+        const auto rendered = sql::compiler::generateSql(compiled->model, frontend->dialect);
+        QVERIFY(rendered.ok());
+        QCOMPARE(execute(QString::fromStdString(rendered.sql)).rows, execute(paged).rows);
+        const auto missing = compile("SELECT missing_column FROM " + name);
+        QVERIFY(missing->syntaxValid);
+        QVERIFY(!missing->ok());
+        const auto range = compile("SELECT ID FROM " + name + " ORDER BY ID ROWS 1 TO 2");
+        QVERIFY(range->ok());
+        const auto rangeSql = sql::compiler::generateSql(range->model, frontend->dialect);
+        QVERIFY(rangeSql.ok());
+        QCOMPARE(execute(QString::fromStdString(rangeSql.sql)).rows,
+                 execute("SELECT ID FROM " + name + " ORDER BY ID ROWS 1 TO 2").rows);
+        const auto type = catalog.findTable(names, {name.toStdString()});
+        QVERIFY(type && type->columns.size() == 3);
+        QVERIFY(type->primaryKeyKnown);
+        QVERIFY(type->primaryKey == std::vector<std::string>{"ID"});
+        QVERIFY(type->columns[1].sqlType && type->columns[1].sqlType->precision == 18 &&
+                type->columns[1].sqlType->scale == 2);
+        PlanRequestTrace trace;
+        const auto planInput = "UPDATE " + name + " SET PAYLOAD='never-executed' WHERE ID=1";
+        const auto plan = decodeEstimatedPlan(profile.driver, readQueryPlan(profile, planInput, {}, token, {}, {}, &trace));
+        QVERIFY2(plan.complete, qPrintable(plan.warning));
+        QCOMPARE(plan.format, QStringLiteral("firebird-native-tree"));
+        QVERIFY(trace.issued && trace.received);
+        QVERIFY(std::any_of(plan.nodes.cbegin(), plan.nodes.cend(), [&](const auto &node) { return node.object == name; }));
+        QCOMPARE(execute("SELECT PAYLOAD FROM " + name).rows.value(0).value(0).toString(), QStringLiteral("abcde"));
+        execute("INSERT INTO " + name + " VALUES (2, NULL, 'left')");
+        execute("INSERT INTO " + name + " VALUES (3, NULL, 'right')");
+        {
+            QVERIFY(db->transaction(TransactionAction::Begin, token).error.isEmpty());
+            const auto rollback = qScopeGuard([&] { db->transaction(TransactionAction::Rollback, token); });
+            const auto upsert = compile("UPDATE OR INSERT INTO " + name +
+                " (AMOUNT, PAYLOAD) VALUES (NULL, 'matched') MATCHING (AMOUNT) ORDER BY ID "
+                "RETURNING OLD.ID, OLD.PAYLOAD, NEW.PAYLOAD");
+            QVERIFY(upsert->ok());
+            const auto generated = sql::compiler::generateSql(upsert->model, frontend->dialect);
+            QVERIFY(generated.ok());
+            const auto changed = execute(QString::fromStdString(generated.sql));
+            QCOMPARE(changed.rows.size(), 2);
+            QCOMPARE(changed.rows[0][0].toInt(), 2);
+            QCOMPARE(changed.rows[1][0].toInt(), 3);
+            QCOMPARE(changed.rows[0][1].toString(), QString("left"));
+            QCOMPARE(changed.rows[1][2].toString(), QString("matched"));
+        }
+        execute("DELETE FROM " + name + " WHERE ID IN (2,3)");
         const auto stop = cancellation();
         auto interrupt = std::async(std::launch::async, [stop] {
             std::this_thread::sleep_for(std::chrono::milliseconds(90));

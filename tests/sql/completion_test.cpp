@@ -62,6 +62,142 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto firebird = Dialect::Firebird;
+      const std::string function = "CREATE FUNCTION f(customer_id INTEGER) RETURNS INTEGER AS "
+          "DECLARE VARIABLE total_value INTEGER DEFAULT 0; BEGIN RETURN total_v|; END";
+      expect(complete(firebird, function), "TOTAL_VALUE", CompletionKind::Variable);
+      const std::string block = "SET TERM ^;\nEXECUTE BLOCK (customer_id INTEGER = ?) RETURNS (v INTEGER) AS\n"
+          "BEGIN SELECT 1 FROM RDB$DATABASE WHERE 1 = :customer_i| INTO :v; SUSPEND; END^\nSET TERM ;^";
+      const auto explicitLocal = complete(firebird, block);
+      expect(explicitLocal, "CUSTOMER_ID", CompletionKind::Variable);
+      check(find(explicitLocal, "CUSTOMER_ID", CompletionKind::Variable)->insertText == "CUSTOMER_ID",
+            "Firebird completion repeated the existing colon");
+      const auto conditional = complete(firebird,
+          "EXECUTE BLOCK RETURNS (v INTEGER) AS\nBEGIN\n  I|\nEND");
+      expect(conditional, "IF", CompletionKind::Snippet);
+      check(find(conditional, "IF", CompletionKind::Snippet)->insertText.find("IF (condition) THEN") == 0,
+            "Firebird completion must use PSQL control syntax");
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN SUS| END"),
+             "SUSPEND", CompletionKind::Keyword);
+      const std::string cursor = "EXECUTE BLOCK RETURNS (v INTEGER) AS "
+          "DECLARE event_rows SCROLL CURSOR FOR (SELECT 12 AS row_value FROM RDB$DATABASE); "
+          "BEGIN OPEN event_rows; FETCH FIRST FROM event_rows; v = event_rows.row_v|; SUSPEND; END";
+      expect(complete(firebird, cursor), "ROW_VALUE", CompletionKind::Column);
+      expect(complete(firebird, "EXECUTE BLOCK AS DECLARE event_rows CURSOR FOR "
+          "(SELECT 1 FROM RDB$DATABASE); BEGIN OPEN event_r|; END"), "EVENT_ROWS", CompletionKind::Cursor);
+      expect(complete(firebird, "EXECUTE BLOCK AS DECLARE event_rows CURSOR FOR "
+          "(SELECT 1 FROM RDB$DATABASE); BEGIN DELETE FROM events WHERE CURRENT OF event_r|; END"),
+          "EVENT_ROWS", CompletionKind::Cursor);
+      const std::string forSelect = "EXECUTE BLOCK RETURNS (v INT) AS BEGIN "
+          "FOR SELECT 12 AS row_value FROM RDB$DATABASE AS CURSOR event_rows DO ";
+      expect(complete(firebird, forSelect + "BEGIN v = event_rows.row_v|; SUSPEND; END END"),
+          "ROW_VALUE", CompletionKind::Column);
+      expect(complete(firebird, forSelect + "DELETE FROM events WHERE CURRENT OF event_r|; END"),
+          "EVENT_ROWS", CompletionKind::Cursor);
+      MemoryCatalog triggers;
+      triggers.tables.push_back({"app", "public", "EVENTS", {{"AMOUNT", ValueType::Decimal}}, true, true});
+      expect(complete(firebird, "SELECT AM| FROM EVENTS", &triggers), "AMOUNT", CompletionKind::Column);
+      expect(complete(firebird, "EXECUTE BLOCK AS BEGIN EXECUTE STA| END"),
+             "STATEMENT", CompletionKind::Keyword);
+      expect(complete(firebird, "EXECUTE BLOCK AS BEGIN FOR EXE| END"),
+             "EXECUTE STATEMENT", CompletionKind::Keyword);
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (result_val INT) AS DECLARE input_val INT = 1; "
+             "BEGIN EXECUTE STATEMENT ('SELECT CAST(? AS INTEGER) FROM RDB$DATABASE') "
+             "(:input_v|) INTO :result_val; SUSPEND; END"),
+             "INPUT_VAL", CompletionKind::Variable);
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (result_val INT) AS BEGIN "
+             "EXECUTE STATEMENT 'SELECT AM| FROM EVENTS' INTO :result_val; SUSPEND; END", &triggers),
+             "AMOUNT", CompletionKind::Column);
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (result_val INT) AS BEGIN "
+             "EXECUTE STATEMENT q'{SELECT AM| FROM EVENTS}' INTO :result_val; SUSPEND; END", &triggers),
+             "AMOUNT", CompletionKind::Column);
+      expect(complete(firebird, "SELECT FIR| FROM EVENTS", &triggers), "FIRST", CompletionKind::Keyword);
+      expect(complete(firebird, "CREATE TRIGGER ev BEFORE INSERT ON ev| AS BEGIN END", &triggers),
+             "EVENTS", CompletionKind::Table);
+      expect(complete(firebird, "CREATE TRIGGER ev BEFORE UPDATE ON EVENTS AS BEGIN NEW.amount = OLD.am|; END", &triggers),
+             "AMOUNT", CompletionKind::Column);
+      expect(complete(firebird, "CREATE TRIGGER ev BEFORE INSERT ON EVENTS AS BEGIN IF (INSER|) THEN EXIT; END", &triggers),
+             "INSERTING", CompletionKind::Keyword);
+      expect(complete(firebird, "EXECUTE BLOCK AS BEGIN EXCEPTION; WHEN SQLS| DO EXIT; END"),
+             "SQLSTATE", CompletionKind::Keyword);
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (msg VARCHAR(1024)) AS BEGIN "
+             "EXCEPTION; WHEN ANY DO msg = RDB$ERROR(MESS|); END"),
+             "MESSAGE", CompletionKind::Keyword);
+      expect(complete(firebird, "EXECUTE BLOCK AS BEGIN loop_rows: WHILE (TRUE) DO LEAVE loo|; END"),
+             "LOOP_ROWS", CompletionKind::Label);
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN v = ROW_C|; END"),
+             "ROW_COUNT", CompletionKind::Keyword);
+    }
+    {
+      constexpr auto dameng = Dialect::Oracle;
+      CompletionOptions options;
+      options.language.extension = SqlExtension::Dameng;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "DEMO", "LEDGER", {{"ID", ValueType::Integer}}, true, true});
+      const auto suggest = [&](std::string sql) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        return completeSql(dameng, std::move(sql), cursor, &catalog, {"app", "DEMO", dameng}, options);
+      };
+      expect(suggest("SET IDEN|"), "IDENTITY_INSERT", CompletionKind::Keyword);
+      expect(suggest("SET IDENTITY_INSERT LED|"), "LEDGER", CompletionKind::Table);
+      expect(suggest("SET IDENTITY_INSERT LEDGER OF|"), "OFF", CompletionKind::Keyword);
+      expect(suggest("SET IDENTITY_INSERT LEDGER ON WITH REPL|"), "REPLACE NULL", CompletionKind::Keyword);
+      expect(suggest("CREATE TABLE LEDGER (ID INT IDEN|)"), "IDENTITY", CompletionKind::Keyword);
+      expect(suggest("CREATE TABLE LEDGER (ID INT AUTO_|)"), "AUTO_INCREMENT", CompletionKind::Keyword);
+      expect(suggest("ALTER TABLE LEDGER AUTO_|"), "AUTO_INCREMENT", CompletionKind::Keyword);
+      expect(suggest("SELECT IDENT_SE| FROM DUAL"), "IDENT_SEED", CompletionKind::Function);
+      expect(suggest("SELECT I| FROM LEDGER"), "ID", CompletionKind::Column);
+      expect(suggest("SELECT TO| FROM LEDGER"), "TOP", CompletionKind::Keyword);
+    }
+    {
+      constexpr auto trino = Dialect::Trino;
+      expect(complete(trino, "EXPLAIN ANA|"), "ANALYZE", CompletionKind::Keyword);
+      expect(complete(trino, "PREPARE report FR|"), "FROM", CompletionKind::Keyword);
+      expect(complete(trino, "PREPARE report FROM SEL|"), "SELECT", CompletionKind::Keyword);
+      expect(complete(trino, "PREPARE report FROM SELECT ?; EXECUTE rep|"),
+             "report", CompletionKind::PreparedStatement);
+      expect(complete(trino, "PREPARE report FROM SELECT ?; DESCRIBE INPUT rep|"),
+             "report", CompletionKind::PreparedStatement);
+      expect(complete(trino, "PREPARE report FROM SELECT ?; DEALLOCATE PREPARE rep|"),
+             "report", CompletionKind::PreparedStatement);
+      expect(complete(trino, "EXECUTE IMM|"), "IMMEDIATE", CompletionKind::Keyword);
+      expect(complete(trino, "EXECUTE IMMEDIATE 'SEL|'"), "SELECT", CompletionKind::Keyword);
+
+
+      expect(complete(trino, "EXPLAIN ANALYZE VER|"), "VERBOSE", CompletionKind::Keyword);
+      expect(complete(trino, "EXPLAIN (TY|"), "TYPE", CompletionKind::Keyword);
+      expect(complete(trino, "EXPLAIN (TYPE DI|"), "DISTRIBUTED", CompletionKind::Keyword);
+      expect(complete(trino, "EXPLAIN (TYPE VALIDATE, FORMAT GR|"), "GRAPHVIZ", CompletionKind::Keyword);
+      auto warehouse = fixture();
+      warehouse.objects.push_back({CatalogObjectKind::Database, "warehouse", {}, "warehouse", {}, {}});
+      warehouse.objects.push_back({CatalogObjectKind::Schema, "warehouse", "tiny", "tiny", {}, {}});
+      warehouse.tables.push_back({"warehouse", "tiny", "orders", {{"orderkey", ValueType::Integer}}, true, true});
+      expect(complete(trino, "SHOW CAT|"), "CATALOGS", CompletionKind::Keyword);
+      expect(complete(trino, "SHOW SCHEMAS FROM ware|", &warehouse), "warehouse", CompletionKind::Database);
+      expect(complete(trino, "SHOW TABLES FROM warehouse.ti|", &warehouse), "tiny", CompletionKind::Schema);
+      expect(complete(trino, "SHOW COLUMNS FROM warehouse.tiny.ord|", &warehouse), "orders", CompletionKind::Table);
+      expect(complete(trino, "USE warehouse.ti|", &warehouse), "tiny", CompletionKind::Schema);
+      expect(complete(trino, "CREATE TABLE warehouse.tiny.copy (LIKE ord|)", &warehouse),
+             "orders", CompletionKind::Table);
+      expect(complete(trino, "CREATE VIEW summary SECURITY INV| AS SELECT 1"), "INVOKER", CompletionKind::Keyword);
+      expect(complete(trino, "ALTER TABLE orders SET PROPERTIES retention = DEF|"), "DEFAULT", CompletionKind::Keyword);
+
+      expect(complete(trino, "USE warehouse.tiny; SELECT orderk| FROM orders", &warehouse), "orderkey", CompletionKind::Column);
+      const auto source = complete(trino, "SELECT * FROM UNN|");
+      const auto *unnest = find(source, "UNNEST", CompletionKind::Function);
+      check(unnest && unnest->insertText == "UNNEST()", "Trino FROM omitted the UNNEST row source");
+      expect(complete(trino, "SELECT u.sc| FROM UNNEST(ARRAY[1]) AS u(score)"),
+             "score", CompletionKind::Column);
+      const auto argument = complete(trino,
+          "SELECT * FROM (VALUES ARRAY[1]) AS v(existing_scores) CROSS JOIN UNNEST(v.ex|) AS u(expanded_score)");
+      expect(argument, "existing_scores", CompletionKind::Column);
+      check(!find(argument, "expanded_score", CompletionKind::Column), "Trino UNNEST exposed its own outputs in its arguments");
+      expect(complete(trino, "SELECT * FROM UNNEST(ARRAY[1]) WI|"),
+             "WITH ORDINALITY", CompletionKind::Keyword);
+    }
+    {
       constexpr auto tsql = Dialect::SQLServer;
       auto root = complete(tsql, "SELECT sys.hierarchyid::Ge|");
       expect(root, "GetRoot", CompletionKind::Function);
