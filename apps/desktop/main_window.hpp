@@ -35,6 +35,7 @@ class TablePane;
 class DataPane;
 class WorkspacePane;
 class SourcePane;
+class SqlEditor;
 class ObjectsPane;
 class StartupTiming;
 class ErPane;
@@ -171,6 +172,7 @@ class MainWindow final : public QMainWindow {
     void editFocused(int operation);
     void updateNodeActions();
     void updateWorkspaceActions();
+    SqlEditor *snippetActionEditor() const;
     void updateServerInfo(const QString &, const QString &,
                           navidog::DatabaseVersion);
     void closeDatabase(QTreeWidgetItem *);

@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QPointer>
 class NavigationPane;
+class EditorSqlTools;
 class QueryPane;
 class SqlEditor;
 class SqlEditorArea;
@@ -25,6 +26,8 @@ public:
     QString tabTitle() const;
     bool dirty() const;
     SqlEditor *sqlEditor() const { return editor_; }
+    void setSqlTools(const EditorSqlTools &);
+    void openSqlTool(EditorSqlTool) override;
     const navidog::QuerySnippet &baseline() const { return baseline_; }
     navidog::QuerySnippet draft() const;
     void updateGroups(const navidog::QuerySnippetLibrary &);
@@ -36,6 +39,7 @@ signals:
     void changed();
     void saveRequested();
     void newGroupRequested();
+    void formatRequested();
 protected:
     void resizeEvent(QResizeEvent *) override;
 private:
@@ -44,6 +48,7 @@ private:
     navidog::ui::ContextSelect *groups_;
     SqlEditor *editor_;
     SqlEditorArea *editorArea_;
+    const EditorSqlTools *sqlTools_ = nullptr;
     QBoxLayout *metadata_;
     QLabel *feedback_;
 };
@@ -69,6 +74,8 @@ private:
     QVector<QPointer<QueryPane>> panes_;
     void reload();
     void refreshCompletions();
+    void updateCompletions(const WorkspacePane &, SqlEditor &);
+    void bindEditor(WorkspacePane &, SqlEditor &);
     void openPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft, bool outlineOpen = true);
     void save(QuerySnippetPane &);
     void edit(const QString &profile, const QString &database, const QString &group = {},

@@ -2,6 +2,7 @@
 #include "navigation_pane.hpp"
 #include "query_pane.hpp"
 #include "components.hpp"
+#include "editor_sql_tools.hpp"
 #include "export_paths.hpp"
 #include "sql_outline.hpp"
 #include "navidog/node_actions.hpp"
@@ -58,27 +59,36 @@ void QuerySnippetController::reload() {
 }
 void QuerySnippetController::refreshCompletions() {
     panes_.erase(std::remove_if(panes_.begin(),panes_.end(),[](const auto &p){return !p;}),panes_.end());
-    for (const auto &pane : panes_) {
-        QVector<QPair<QString,QString>> candidates;
-        for (const auto &s : library_.snippets)
-            if (!s.archived && s.profileId == pane->profileId && s.database == pane->database)
-                candidates << qMakePair(s.name,s.description);
-        pane->editor->setSnippetCompletions(std::move(candidates));
-    }
+    for (const auto &pane : panes_) updateCompletions(*pane, *pane->editor);
+    for (auto *pane : owner_->findChildren<QuerySnippetPane *>()) updateCompletions(*pane, *pane->sqlEditor());
+}
+void QuerySnippetController::updateCompletions(const WorkspacePane &pane, SqlEditor &editor) {
+    QVector<QPair<QString,QString>> candidates;
+    for (const auto &snippet : library_.snippets)
+        if (!snippet.archived && snippet.profileId == pane.profileId && snippet.database == pane.database)
+            candidates << qMakePair(snippet.name, snippet.description);
+    editor.setSnippetCompletions(std::move(candidates));
 }
 void QuerySnippetController::bind(QueryPane &pane) {
     panes_ << &pane;
-    pane.editor->setProperty("querySnippetActions",true);
-    connect(pane.editor,&SqlEditor::saveSnippetRequested,this,[this,&pane] {
-        if (!navidog::isMySqlFamily(pane.editor->databaseKind())) {
+    bindEditor(pane, *pane.editor);
+    connect(&pane,&QueryPane::contextChangeRequested,this,[this]{QTimer::singleShot(0,this,[this]{refreshCompletions();});});
+    updateCompletions(pane, *pane.editor);
+}
+void QuerySnippetController::bindEditor(WorkspacePane &pane, SqlEditor &editor) {
+    editor.setProperty("querySnippetActions", true);
+    connect(&editor,&SqlEditor::saveSnippetRequested,this,[this,&pane,&editor] {
+        if (!navidog::isMySqlFamily(editor.databaseKind())) {
             emit errorOccurred("无法保存片段","请切换到 MySQL 系列数据库的查询标签。"); return;
         }
-        const auto cursor = pane.editor->textCursor();
-        if (!cursor.hasSelection() || !pane.editor->hasBoundedSqlSelection()) return;
-        edit(pane.profileId,pane.database,{},pane.editor->selectedSqlOrAll());
+        if (!editor.hasBoundedSqlSelection()) return;
+        edit(pane.profileId,pane.database,{},editor.selectedSqlOrAll());
     });
-    connect(pane.editor,&SqlEditor::insertSnippetRequested,this,[this,&pane] {
+    connect(&editor,&SqlEditor::insertSnippetRequested,this,[this,&pane,&editor] {
         refreshCompletions();
+        const QPointer<SqlEditor> target(&editor);
+        const auto profile = pane.profileId;
+        const auto database = pane.database;
         navidog::ui::Dialog dialog(owner_);
         dialog.setObjectName("insertSnippetDialog"); dialog.setWindowTitle("插入片段引用"); dialog.resize(540,420);
         auto *layout = new QVBoxLayout(&dialog);
@@ -87,7 +97,7 @@ void QuerySnippetController::bind(QueryPane &pane) {
         auto *list = new QListWidget; layout->addWidget(list);
         const auto fill = [&] {
             list->clear();
-            for (const auto &s : library_.snippets) if (!s.archived && s.profileId == pane.profileId && s.database == pane.database &&
+            for (const auto &s : library_.snippets) if (!s.archived && s.profileId == profile && s.database == database &&
                 (s.name.contains(filter->text(),Qt::CaseInsensitive) || s.description.contains(filter->text(),Qt::CaseInsensitive))) {
                 auto *item = new QListWidgetItem(s.name,list); item->setData(Qt::UserRole,s.name); item->setToolTip(s.description);
             }
@@ -100,11 +110,9 @@ void QuerySnippetController::bind(QueryPane &pane) {
         connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
         connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         connect(list,&QListWidget::itemDoubleClicked,&dialog,[&]{dialog.accept();});
-        if (dialog.exec() == QDialog::Accepted && list->currentItem())
-            pane.editor->insertPlainText("{{snippet: " + list->currentItem()->data(Qt::UserRole).toString() + "}}");
+        if (dialog.exec() == QDialog::Accepted && target && list->currentItem())
+            target->insertPlainText("{{snippet: " + list->currentItem()->data(Qt::UserRole).toString() + "}}");
     });
-    connect(&pane,&QueryPane::contextChangeRequested,this,[this]{QTimer::singleShot(0,this,[this]{refreshCompletions();});});
-    refreshCompletions();
 }
 QString QuerySnippetController::expand(const QString &profile, const QString &database, const QString &sql) const {
     // Read at execution time, so every query sees the latest persisted edit.
@@ -220,8 +228,14 @@ QuerySnippetPane::QuerySnippetPane(navidog::QuerySnippet baseline, const navidog
     tools->setSpacing(6);
     auto *outlineToggle = new navidog::ui::Button("结构导航", "toggleSnippetOutline", Icon::Outline);
     auto *find = new navidog::ui::Button("查找", "findSnippetSql", Icon::Search);
-    tools->addWidget(outlineToggle);
-    tools->addWidget(find);
+    auto *format = new navidog::ui::Button("格式化 SQL", "formatSnippetSql", Icon::Format);
+    auto *convert = new navidog::ui::Button("转换 SQL…", "convertSnippetSql", Icon::Compare);
+    auto *optimize = new navidog::ui::Button("本地优化…", "optimizeSnippetSql", Icon::Settings);
+    for (auto *button : {outlineToggle, find, format, convert, optimize})
+        tools->addWidget(button);
+    connect(format, &QToolButton::clicked, this, &QuerySnippetPane::formatRequested);
+    connect(convert, &QToolButton::clicked, this, [this] { openSqlTool(EditorSqlTool::Convert); });
+    connect(optimize, &QToolButton::clicked, this, [this] { openSqlTool(EditorSqlTool::Optimize); });
     tools->addStretch();
     auto *save = new navidog::ui::PushButton("保存片段", this);
     save->setObjectName("saveSnippetPane");
@@ -326,6 +340,18 @@ void QuerySnippetPane::focusEditor() {
     else name_->setFocus();
 }
 
+void QuerySnippetPane::setSqlTools(const EditorSqlTools &tools) {
+    sqlTools_ = &tools;
+    editor_->setSqlToolsEnabled(true, true);
+    connect(editor_, &SqlEditor::conversionRequested, this, [this] { openSqlTool(EditorSqlTool::Convert); });
+    connect(editor_, &SqlEditor::optimizationRequested, this, [this] { openSqlTool(EditorSqlTool::Optimize); });
+}
+
+void QuerySnippetPane::openSqlTool(EditorSqlTool tool) {
+    if (sqlTools_ && !property("closingWorkspace").toBool())
+        sqlTools_->open(*this, *editor_, tool, profileId, database, {});
+}
+
 void QuerySnippetController::openPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft,
                                        bool outlineOpen) {
     for (auto *pane : owner_->findChildren<QuerySnippetPane *>())
@@ -334,6 +360,8 @@ void QuerySnippetController::openPane(navidog::QuerySnippet baseline, const navi
             return;
         }
     auto *pane = new QuerySnippetPane(std::move(baseline), draft, library_, outlineOpen);
+    bindEditor(*pane, *pane->sqlEditor());
+    updateCompletions(*pane, *pane->sqlEditor());
     connect(pane, &QuerySnippetPane::saveRequested, this, [this, pane] { save(*pane); });
     connect(pane, &QuerySnippetPane::newGroupRequested, this, [this, pane] {
         const QPointer<QuerySnippetPane> guarded(pane);

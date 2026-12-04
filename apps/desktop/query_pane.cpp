@@ -239,15 +239,18 @@ void QueryPane::setConnectionCapabilities(navidog::DatabaseKind driver,
 }
 
 void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
-    const auto dialect = kind == navidog::WorkspaceTabKind::Query ? profile.driver : navidog::DatabaseKind::Unknown;
     if (scriptReady()) {
         const auto kind = profile.driver;
         editor->setPlaceholderText(kind == navidog::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") :
             kind == navidog::DatabaseKind::NebulaGraph ? QString("输入 nGQL 查询") :
             (navidog::isHttpMetadataService(kind) || kind==navidog::DatabaseKind::Mqtt) ? QString(R"({"operation":"info"})") : QString{});
     }
-    editor->setDiagnosticContext(dialect, navidog::metadataDatabase(profile, database), schema, false,
-        navidog::compilerServerVersions(dialect, profile.version, profile.detectedVersion, profile.serverVersion));
+    if (kind == navidog::WorkspaceTabKind::Query)
+        editor->setDatabaseContext(profile, database, schema);
+    else
+        editor->setDiagnosticContext(navidog::DatabaseKind::Unknown, navidog::metadataDatabase(profile, database),
+            schema, false, navidog::compilerServerVersions(navidog::DatabaseKind::Unknown, profile.version,
+                                                           profile.detectedVersion, profile.serverVersion));
 }
 
 bool QueryPane::canRun(bool exclusiveOperation) const {

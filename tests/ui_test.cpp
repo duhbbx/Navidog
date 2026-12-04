@@ -158,7 +158,10 @@ private slots:
         ConnectionProfile profile; profile.id="snippet-ui";profile.name="片段测试";
         profile.driver=DatabaseKind::MySQL; profile.host="127.0.0.1";profile.port=9;profile.database="demo";
         ProfileStore(path).save({profile});
-        ApplicationSettings settings; settings.autoMetadata=false; saveApplicationSettings(path,settings);
+        ApplicationSettings settings;
+        settings.autoMetadata = false;
+        settings.formatting.keywordCase = sql::compiler::KeywordCase::Lower;
+        saveApplicationSettings(path, settings);
         MetadataSnapshot snapshot;
         snapshot.profileId = profile.id;
         snapshot.identity = metadataIdentity(profile);
@@ -358,6 +361,39 @@ private slots:
         QTRY_VERIFY(draftEditor->findChild<QTreeView *>("sqlCompletionPopup")->isVisible());
         QTest::keyClick(draftEditor, Qt::Key_Tab);
         QCOMPARE(draftEditor->toPlainText(), QString("select * FROM available_accounts"));
+        draftReady.clear();
+        draftEditor->setPlainText("{{snippet: active");
+        draftEditor->moveCursor(QTextCursor::End);
+        draftEditor->showCompletion();
+        QTRY_VERIFY(!draftReady.isEmpty());
+        const auto references = qvariant_cast<EditorCompletionResult>(draftReady.last().at(0)).items;
+        QCOMPARE(references.size(), 1);
+        QCOMPARE(references.front().label, QString("active_filter"));
+        QTest::keyClick(draftEditor, Qt::Key_Escape);
+
+        const QString unformatted = "select id from available_accounts where id=1;";
+        const auto querySql = pane->editor->toPlainText();
+        draftEditor->setPlainText(unformatted);
+        auto *format = draft->findChild<QToolButton *>("formatSnippetSql");
+        QVERIFY(format && !format->icon().isNull());
+        format->click();
+        QTRY_VERIFY(draftEditor->toPlainText().contains('\n'));
+        QVERIFY(draftEditor->toPlainText().startsWith("select "));
+        QCOMPARE(pane->editor->toPlainText(), querySql);
+        draftEditor->undo();
+        QCOMPARE(draftEditor->toPlainText(), unformatted);
+        auto *convert = draft->findChild<QToolButton *>("convertSnippetSql");
+        QVERIFY(convert);
+        bool openedConverter = false;
+        QTimer::singleShot(30, &window, [&] {
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+                auto *source = dialog->findChild<SqlEditor *>("conversionSource");
+                openedConverter = source && source->toPlainText() == unformatted;
+                dialog->reject();
+            }
+        });
+        convert->click();
+        QVERIFY(openedConverter);
         QCOMPARE(service->sessionCount(), 0);
         auto *outline = draft->findChild<QToolButton *>("toggleSnippetOutline");
         auto *outlineTree = draft->findChild<QTreeWidget *>("sqlOutlineTree");

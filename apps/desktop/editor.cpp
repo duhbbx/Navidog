@@ -817,6 +817,13 @@ void SqlEditor::setHighlightDialect(navidog::sql::compiler::Dialect dialect) {
     viewport()->update();
   emit highlightDialectChanged();
 }
+void SqlEditor::setDatabaseContext(const navidog::ConnectionProfile &profile,
+                                   const QString &database, const QString &schema) {
+  setDiagnosticContext(profile.driver, navidog::metadataDatabase(profile, database), schema, false,
+      navidog::compilerServerVersions(profile.driver, profile.version, profile.detectedVersion,
+                                      profile.serverVersion));
+}
+
 void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,
                                      const QString &database,
                                      const QString &schema,

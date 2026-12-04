@@ -222,14 +222,12 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         if (tabs_->indexOf(pane) < 0) {
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                 [pane](const auto &profile) { return profile.id == pane->profileId; });
-            if (profile != profiles_.cend() && navidog::isMySqlFamily(profile->driver)) {
-                const auto driver = profile->driver;
-                pane->sqlEditor()->setDiagnosticContext(driver, navidog::metadataDatabase(*profile, pane->database),
-                    {}, false, navidog::compilerServerVersions(driver, profile->version, profile->detectedVersion,
-                                                              profile->serverVersion));
-            }
+            if (profile != profiles_.cend() && navidog::isMySqlFamily(profile->driver))
+                pane->sqlEditor()->setDatabaseContext(*profile, pane->database);
+            pane->setSqlTools(*editorSqlTools_);
             addWorkspaceTab(pane, pane->tabTitle(), navidog::ui::objectIcon("querySnippet"));
             metadata_->updateContext(*pane);
+            connect(pane, &QuerySnippetPane::formatRequested, this, &MainWindow::formatCurrent);
             connect(pane, &QuerySnippetPane::changed, this, [this, pane] {
                 const auto index = tabs_->indexOf(pane);
                 if (index >= 0) tabs_->setTabText(index, pane->tabTitle());
@@ -1474,12 +1472,13 @@ void MainWindow::removeConnection() {
 void MainWindow::formatCurrent() {
     auto *query = currentPane();
     auto *source = dynamic_cast<SourcePane *>(tabs_->currentWidget());
+    auto *snippet = qobject_cast<QuerySnippetPane *>(tabs_->currentWidget());
     auto *workspace = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
     if (!workspace || workspace->property("closingWorkspace").toBool() ||
-        (!source &&
+        (!source && !snippet &&
          (!query || query->kind != navidog::WorkspaceTabKind::Query)))
         return;
-    auto *editor = source ? source->editor : query->editor;
+    auto *editor = snippet ? snippet->sqlEditor() : source ? source->editor : query->editor;
     if (query && !query->allowSqlAction())
         return;
     if (source && (source->loading || source->saving || !source->loaded))
@@ -1487,13 +1486,14 @@ void MainWindow::formatCurrent() {
     const auto id = workspace->profileId;
     auto p = std::find_if(profiles_.begin(), profiles_.end(),
                           [&](const auto &p) { return p.id == id; });
-    const auto dialect =
-        navidog::compilerDialectFor(p == profiles_.end() ? navidog::DatabaseKind::SQLite : p->driver)
+    const auto driver = snippet ? editor->databaseKind()
+        : p == profiles_.end() ? navidog::DatabaseKind::SQLite : p->driver;
+    const auto dialect = navidog::compilerDialectFor(driver)
             .value_or(navidog::sql::compiler::Dialect::SQLite);
     if (p != profiles_.end() && navidog::isCommandDatabase(p->driver))
         return;
     const auto db = query ? query->sessionDatabase : workspace->database,
-               schema = query ? query->schema : source->node.schema;
+               schema = query ? query->schema : source ? source->node.schema : QString{};
     QPointer<MainWindow> self(this);
     QPointer<WorkspacePane> guarded(workspace);
     formatEditorAsync(
@@ -1504,6 +1504,8 @@ void MainWindow::formatCurrent() {
                 return false;
             if (auto *q = dynamic_cast<QueryPane *>(guarded.data()))
                 return q->sessionDatabase == db && q->schema == schema;
+            if (auto *snippet = qobject_cast<QuerySnippetPane *>(guarded.data()))
+                return snippet->database == db;
             auto *s = dynamic_cast<SourcePane *>(guarded.data());
             return s && s->database == db && s->node.schema == schema &&
                    !s->loading && !s->saving;
@@ -1678,28 +1680,39 @@ void MainWindow::updateWorkspaceActions() {
         !query->property("closingWorkspace").toBool();
     const bool canRun = query && query->canRun(service_.operationBusy());
     const bool source = dynamic_cast<SourcePane *>(active) != nullptr;
+    const bool snippet = qobject_cast<QuerySnippetPane *>(active) != nullptr;
     if (runAction_)
         runAction_->setEnabled(canRun);
     if (formatAction_)
-        formatAction_->setEnabled(editableQuery || source);
+        formatAction_->setEnabled(editableQuery || source || snippet);
     if (exportAction_)
         exportAction_->setEnabled(query || dynamic_cast<DataPane *>(active));
     if (auto *action = findChild<QAction *>("menuSaveSqlAs"))
         action->setEnabled(editableQuery);
     if (auto *action = findChild<QAction *>("menuSaveDocument"))
         action->setEnabled(
-            editableQuery || dynamic_cast<ErPane *>(active) || qobject_cast<QuerySnippetPane *>(active) ||
+            editableQuery || dynamic_cast<ErPane *>(active) || snippet ||
             (!service_.busy() && (dynamic_cast<TablePane *>(active) || source)));
-    const bool snippets = editableQuery && navidog::isMySqlFamily(query->editor->databaseKind()) && !query->database.isEmpty();
+    auto *snippetEditor = snippetActionEditor();
     if (auto *action = findChild<QAction *>("menuSaveQuerySnippet"))
-        action->setEnabled(snippets && query->editor->textCursor().hasSelection() && query->editor->hasBoundedSqlSelection());
+        action->setEnabled(snippetEditor && snippetEditor->hasBoundedSqlSelection());
     if (auto *action = findChild<QAction *>("menuInsertQuerySnippet"))
-        action->setEnabled(snippets);
+        action->setEnabled(snippetEditor);
     if (auto *action = findChild<QAction *>("menuExplainSql"))
         action->setEnabled(editableQuery && canRun);
     if (auto *action = findChild<QAction *>("menuStopCurrentQuery"))
         action->setEnabled(query && query->executing);
 
+}
+SqlEditor *MainWindow::snippetActionEditor() const {
+    auto *workspace = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
+    if (!workspace || workspace->database.isEmpty() || workspace->property("closingWorkspace").toBool())
+        return nullptr;
+    auto *query = qobject_cast<QueryPane *>(workspace);
+    auto *snippet = qobject_cast<QuerySnippetPane *>(workspace);
+    auto *editor = snippet ? snippet->sqlEditor()
+        : query && query->kind == navidog::WorkspaceTabKind::Query ? query->editor : nullptr;
+    return editor && navidog::isMySqlFamily(editor->databaseKind()) && !editor->isReadOnly() ? editor : nullptr;
 }
 void MainWindow::updateServerInfo(const QString &id, const QString &raw,
                                   navidog::DatabaseVersion detected) {
@@ -1719,10 +1732,18 @@ void MainWindow::updateServerInfo(const QString &id, const QString &raw,
                 } catch (const std::exception &e) {
                     status_->setText(QString::fromUtf8(e.what()));
                 }
-                if (languageChanged)
-                    for (int i = 0; i < tabs_->count(); ++i)
-                        if (auto *pane = qobject_cast<QueryPane *>(tabs_->widget(i)); pane && pane->profileId == id)
+                if (languageChanged) {
+                    for (int i = 0; i < tabs_->count(); ++i) {
+                        auto *workspace = dynamic_cast<WorkspacePane *>(tabs_->widget(i));
+                        if (!workspace || workspace->profileId != id)
+                            continue;
+                        if (auto *pane = qobject_cast<QueryPane *>(workspace))
                             pane->updateEditorContext(p);
+                        else if (auto *snippet = qobject_cast<QuerySnippetPane *>(workspace);
+                                 snippet && navidog::isMySqlFamily(p.driver))
+                            snippet->sqlEditor()->setDatabaseContext(p, snippet->database);
+                    }
+                }
             }
             navigation_->updateConnectionTooltip(p);
             break;
@@ -1956,10 +1977,10 @@ void MainWindow::setupMenus() {
                     [this] { saveQueryInLibrary(currentPane()); })
         ->setObjectName("menuSaveQueryInLibrary");
     addIconAction(*query, Icon::SaveAs, "将选中 SQL 另存为片段…",this,[this] {
-        if (auto *pane = currentPane()) emit pane->editor->saveSnippetRequested();
+        if (auto *editor = snippetActionEditor()) emit editor->saveSnippetRequested();
     })->setObjectName("menuSaveQuerySnippet");
     addIconAction(*query, Icon::Link, "插入片段引用…",this,[this] {
-        if (auto *pane = currentPane()) emit pane->editor->insertSnippetRequested();
+        if (auto *editor = snippetActionEditor()) emit editor->insertSnippetRequested();
     })->setObjectName("menuInsertQuerySnippet");
     addIconAction(*query, Icon::Bi, "解释当前语句", this, [this] {
         if (auto *pane = currentPane())
