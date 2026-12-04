@@ -166,7 +166,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         }
         return result;
     }
-    if (kind == DatabaseKind::MongoDb) {
+    if (isMongoFamily(kind)) {
         QString command;
         if (node == "connection") command = "listDatabases";
         else if (node == "database") command = "listCollections";
@@ -230,11 +230,11 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
     return result;
 }
 QString extendedPreview(const ConnectionProfile& p, const CatalogNode& node) {
-    if (p.driver == DatabaseKind::MongoDb) return mongoCatalogCommand("find", node.object);
+    if (isMongoFamily(p.driver)) return mongoCatalogCommand("find", node.object);
     return "SELECT * FROM " + qualified(p,node) + (p.driver == DatabaseKind::Firebird ? " ROWS 100" : " LIMIT 100");
 }
 QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) {
-    if (p.driver == DatabaseKind::MongoDb)
+    if (isMongoFamily(p.driver))
         return mongoCatalogCommand(node.kind == "index" ? "listIndexes" : "collectionInfo", node.object);
     if (p.driver == DatabaseKind::Firebird) {
         const auto object = literal(node.object, p.driver);

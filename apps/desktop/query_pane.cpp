@@ -243,7 +243,7 @@ void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
         const auto kind = profile.driver;
         editor->setPlaceholderText(kind == navidog::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") :
             kind == navidog::DatabaseKind::NebulaGraph ? QString("输入 nGQL 查询") :
-            (navidog::isHttpMetadataService(kind) || kind==navidog::DatabaseKind::Mqtt) ? QString(R"({"operation":"info"})") : QString{});
+            (navidog::isHttpMetadataService(kind) || kind==navidog::DatabaseKind::Mqtt || kind==navidog::DatabaseKind::Nats) ? QString(R"({"operation":"info"})") : QString{});
     }
     if (kind == navidog::WorkspaceTabKind::Query)
         editor->setDatabaseContext(profile, database, schema);
@@ -281,11 +281,11 @@ void QueryPane::updateSqlActions() {
     run->setEnabled(interactive && sourceAvailable);
     runStatement->setEnabled(interactive && !editor->largeDocument());
     const bool command = navidog::isCommandDatabase(statementDriver_);
-    const bool cql = statementDriver_ == navidog::DatabaseKind::Cassandra;
+    const bool cql = navidog::isCqlFamily(statementDriver_);
     const bool hasCompiler = !command && !cql && statementDriver_ != navidog::DatabaseKind::Dameng;
     parseAst->setEnabled(interactive && sourceAvailable && hasCompiler);
     explain->setEnabled(interactive && sourceAvailable &&
-                        (!command || statementDriver_ == navidog::DatabaseKind::MongoDb) && !cql);
+                        (!command || navidog::isMongoFamily(statementDriver_)) && !cql);
     format->setEnabled(sourceAvailable && hasCompiler);
     conversion->setEnabled(sourceAvailable && hasCompiler);
     optimize->setEnabled(sourceAvailable && !command && !cql);
@@ -325,13 +325,13 @@ void QueryPane::updateScriptPolicy(const QString &progress) {
 
 QString QueryPane::statementAtCursor(int *documentStart) const {
     if (documentStart) *documentStart = 0;
-    if (navidog::isCommandDatabase(statementDriver_) && statementDriver_ != navidog::DatabaseKind::Redis) {
+    if (navidog::isCommandDatabase(statementDriver_) && !navidog::isRedisFamily(statementDriver_)) {
         if (documentStart) *documentStart = editor->textCursor().selectionStart();
         return editor->selectedSqlOrAll();
     }
     if (!scriptReady() || editor->largeDocument())
         return {};
-    if (statementDriver_ == navidog::DatabaseKind::Redis) {
+    if (navidog::isRedisFamily(statementDriver_)) {
         auto cursor = editor->textCursor();
         cursor.select(QTextCursor::LineUnderCursor);
         if (documentStart) *documentStart = cursor.selectionStart();

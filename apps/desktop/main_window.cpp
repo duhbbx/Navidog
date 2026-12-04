@@ -359,7 +359,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (profile == profiles_.cend()) return;
                 if (navidog::usesExtendedCatalog(profile->driver) ||
                     profile->driver == navidog::DatabaseKind::OpenGauss ||
-                    profile->driver == navidog::DatabaseKind::MongoDb) {
+                    navidog::isMongoFamily(profile->driver)) {
                     if (node.kind != "column") openObject(item, true);
                 } else {
                     editTableChild(item);
@@ -713,8 +713,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Kafka ? R"({"operation":"topics"})" :
         profile != profiles_.end() && navidog::isEtcd(profile->driver) ? R"({"operation":"prefix"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::RabbitMq ? R"({"resource":"overview"})" :
-        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Redis ? "PING" :
-        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::MongoDb ? "{\"ping\":1}" :
+        profile != profiles_.end() && navidog::isRedisFamily(profile->driver) ? "PING" :
+        profile != profiles_.end() && navidog::isMongoFamily(profile->driver) ? "{\"ping\":1}" :
         profile != profiles_.end() && (navidog::usesOracleSql(profile->driver) || profile->driver==navidog::DatabaseKind::Dameng)
             ? "SELECT 1 FROM dual" : "SELECT 1;";
     pane->editor->setPlainText(sql.isEmpty() ? defaultSql : sql);
@@ -831,7 +831,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                      id, node.database,
                      definition ? navidog::WorkspaceTabKind::Definition
                                 : navidog::WorkspaceTabKind::Preview);
-            if (p.driver == navidog::DatabaseKind::Redis)
+            if (navidog::isRedisFamily(p.driver))
                 currentPane()->setProperty("redisPreviewKey", node.key);
             tabs_->setTabText(tabs_->currentIndex(),
                               node.name + (navidog::isHttpMetadataService(p.driver) ? " · 连接" : p.driver == navidog::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
@@ -995,6 +995,9 @@ void MainWindow::editTableChild(QTreeWidgetItem *item, int operation) {
         pane->focusObject(child.kind, child.name, operation);
 }
 void MainWindow::addConnection() {
+    for (int i = 0; i < tabs_->count(); ++i)
+        if (returnFromDriverManager(dynamic_cast<WorkspacePane*>(tabs_->widget(i))))
+            return;
     connectionController_->create(navigation_->selectedConnectionGroup());
 }
 void MainWindow::editConnection() {
@@ -2026,15 +2029,6 @@ void MainWindow::setupMenus() {
     auto *help = menuBar()->addMenu("帮助");
     applicationHelp_ =
         new ApplicationHelp(help, this, dataDirectory_, startupTiming_);
-    help->addSeparator();
-    addIconAction(*help, Icon::Help, "关于 Navidog", this, [this] {
-        QMessageBox::about(
-            this, "Navidog",
-            QString(
-                "Navidog %1\nC++20 · Qt 原生桌面数据库工作台\n原生连接 · SSL · "
-                "SSH · HTTP · 表设计")
-                .arg(QCoreApplication::applicationVersion()));
-    });
 }
 void MainWindow::scheduleUpdateCheck() {
     if (!preferences_.automaticUpdateCheck)

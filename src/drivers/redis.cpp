@@ -139,9 +139,20 @@ public:
         if (!profile.database.isEmpty() && profile.database.toInt() != 0)
             checked({"SELECT", profile.database.toUtf8()});
         auto info = command({"INFO", "SERVER"});
+        QString valkeyVersion;
+        QByteArray mode;
         if (info->type == REDIS_REPLY_STRING) {
-            for (const auto& line : replyBytes(*info).split('\n'))
+            for (const auto& line : replyBytes(*info).split('\n')) {
                 if (line.startsWith("redis_version:")) version_ = QString::fromLatin1(line.mid(14).trimmed());
+                else if (line.startsWith("valkey_version:")) valkeyVersion = QString::fromLatin1(line.mid(15).trimmed());
+                else if (line.startsWith("redis_mode:")) mode = line.mid(11).trimmed();
+                else if (line.startsWith("server_mode:")) mode = line.mid(12).trimmed();
+            }
+        }
+        if (profile.driver == DatabaseKind::Valkey) {
+            if (valkeyVersion.isEmpty()) fail("未识别到 Valkey，请确认服务类型及 INFO SERVER 权限");
+            if (mode != "standalone") fail("此 Valkey 适配器支持单节点服务");
+            version_ = valkeyVersion;
         }
     }
 

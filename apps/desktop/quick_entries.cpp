@@ -534,7 +534,7 @@ ServerAccountsPane *MainWindow::openServerAccounts(const QString &id, const QStr
     }
     navidog::CatalogNode context;
     if (!navidog::usesOracleSql(profile->driver) && !navidog::isFileDatabase(profile->driver) &&
-        profile->driver!=DatabaseKind::Redis)
+        !navidog::isRedisFamily(profile->driver))
         context.database=requested;
     const auto database=navidog::scopeDatabase(*profile,context).database;
     for (int i=0;i<tabs_->count();++i) {

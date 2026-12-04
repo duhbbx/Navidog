@@ -1,6 +1,7 @@
 #include "main_window.hpp"
 #include "workspace_pane.hpp"
 #include "components.hpp"
+#include "connection_form.hpp"
 #include "navidog/database.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/driver_packages.hpp"
@@ -94,6 +95,11 @@ Family driverFamily(DatabaseKind kind) {
         return Family::Analytics;
     case DatabaseKind::RabbitMq:
     case DatabaseKind::Pulsar:
+    case DatabaseKind::Artemis:
+    case DatabaseKind::Sqs:
+    case DatabaseKind::ServiceBus:
+    case DatabaseKind::PubSub:
+    case DatabaseKind::Nats:
     case DatabaseKind::Mqtt:
     case DatabaseKind::Kafka:
     case DatabaseKind::RocketMq:
@@ -101,6 +107,7 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::ZooKeeper:
     case DatabaseKind::Etcd:
     case DatabaseKind::EtcdV2:
+    case DatabaseKind::Valkey:
     case DatabaseKind::Redis:
     case DatabaseKind::Qdrant:
     case DatabaseKind::Weaviate:
@@ -109,6 +116,8 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::Meilisearch:
     case DatabaseKind::Neo4j:
     case DatabaseKind::NebulaGraph:
+    case DatabaseKind::ScyllaDb:
+    case DatabaseKind::DocumentDb:
     case DatabaseKind::Cassandra:
     case DatabaseKind::MongoDb:
         return Family::Document;
@@ -275,6 +284,7 @@ QVector<DriverEntry> driverEntries() {
         case DatabaseKind::UxDb:
             entry.vendorUrl = QUrl("https://license.uxsino.com/download");
             break;
+        case DatabaseKind::Valkey:
         case DatabaseKind::Redis:
             if (navidog::managedRedisSupported()) {
                 entry.package = DriverPackage::Redis;
@@ -948,6 +958,9 @@ public:
         footer->addWidget(progress_);
         returnToConnection_ = new PushButton("返回连接设置", this);
         returnToConnection_->setObjectName("returnToDriverConnection");
+        returnToConnection_->setAutoDefault(false);
+        returnToConnection_->setMinimumHeight(34);
+        connectionForm::buttonIcon(returnToConnection_, "arrow-left");
         returnToConnection_->hide();
         footer->addWidget(returnToConnection_);
         shell->addLayout(footer);
@@ -964,6 +977,14 @@ public:
             QLabel#driverMuted { color:#52677d; }
             QFrame#driverPanel { background:#f1f5f9; border:1px solid #d5dfe9; border-radius:6px; }
             QTableView#driverTable { border:1px solid #d5dfe9; }
+            QPushButton#returnToDriverConnection {
+                padding:4px 12px; border:1px solid #bdd2e4; border-radius:6px;
+                background:#edf5fc; color:#164e79;
+            }
+            QPushButton#returnToDriverConnection:hover { background:#e1effa; border-color:#9bbcd5; }
+            QPushButton#returnToDriverConnection:focus { border-color:#2277ad; }
+            QPushButton#returnToDriverConnection:pressed { background:#d4e6f6; }
+            QPushButton#returnToDriverConnection:disabled { background:#f1f5f9; color:#8395a6; }
         )");
         navigation_->setStyleSheet(R"(
             QListWidget#driverSections { background:#edf2f7; border:1px solid #d5dfe9; border-radius:6px; padding:6px; }

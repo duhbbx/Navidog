@@ -51,6 +51,7 @@ public:
   void checkForUpdates(bool manual);
 
 private:
+  void showAbout();
   void showTimingLog(bool operations);
   void showUpdateResult(const ReleaseCheckResult &result);
 

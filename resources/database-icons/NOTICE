@@ -17,3 +17,14 @@ https://www.yugabyte.com/yugabyte-brand-logos/
 Original path: Logo Assets 2/Logomark/RGB/Color/SVG/Yugabyte-Logomark-RGB.svg
 The app uses Yugabyte's matching PNG, scaled and centered on a transparent canvas.
 The YugabyteDB name and logomark identify the corresponding connection type.
+
+Valkey mark from the Valkey project assets revision e42e526f8b24312b43e19bc42c55a08d20e06ffb.
+https://github.com/valkey-io/assets/blob/e42e526f8b24312b43e19bc42c55a08d20e06ffb/slides/icons/valkey-mark-color.svg
+
+OpenSearch, NATS and Couchbase silhouettes from Simple Icons 16.39.0 (CC0-1.0).
+https://github.com/simple-icons/simple-icons/blob/16.39.0/LICENSE.md
+The respective marks are used to identify the connection types.
+
+Firebase (Cloud Firestore) and ScyllaDB artwork are also from Simple Icons 16.39.0.
+The other candidate connection pictograms are tinted Lucide 1.67.0 glyphs: files, orbit, feather, timer, waves, layers, network, list-ordered, route, share-2.
+See ../navigation-icons/LICENSE and https://github.com/lucide-icons/lucide/tree/1.67.0.

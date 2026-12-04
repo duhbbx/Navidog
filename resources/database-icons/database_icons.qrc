@@ -1,5 +1,21 @@
 <RCC>
     <qresource prefix="/database-icons">
+        <file alias="artemis.png">png/artemis.png</file>
+        <file alias="cosmosdb.png">png/cosmosdb.png</file>
+        <file alias="documentdb.png">png/documentdb.png</file>
+        <file alias="firestore.png">png/firestore.png</file>
+        <file alias="materialize.png">png/materialize.png</file>
+        <file alias="pubsub.png">png/pubsub.png</file>
+        <file alias="ravendb.png">png/ravendb.png</file>
+        <file alias="risingwave.png">png/risingwave.png</file>
+        <file alias="scylladb.png">png/scylladb.png</file>
+        <file alias="service-bus.png">png/service-bus.png</file>
+        <file alias="sqs.png">png/sqs.png</file>
+        <file alias="timescaledb.png">png/timescaledb.png</file>
+        <file alias="couchbase.png">png/couchbase.png</file>
+        <file alias="nats.png">png/nats.png</file>
+        <file alias="opensearch.png">png/opensearch.png</file>
+        <file alias="valkey.png">png/valkey.png</file>
         <file alias="access.png">png/access.png</file>
         <file alias="apache-ignite.png">png/apache-ignite.png</file>
         <file alias="apache-kylin.png">png/apache-kylin.png</file>

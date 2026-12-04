@@ -1,6 +1,8 @@
 #include "http_json.hpp"
 #include "collector.hpp"
 #include <QEventLoop>
+#include <QFile>
+#include <QSslKey>
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QTimer>
@@ -31,6 +33,19 @@ HttpJsonTransport::HttpJsonTransport(const ConnectionProfile &profile) {
         tls_ = QSslConfiguration::defaultConfiguration();
         tls_.setPeerVerifyMode(QSslSocket::VerifyPeer);
         tls_.setProtocol(QSsl::TlsV1_2OrLater);
+        if (!profile.ssl.certificateFile.isEmpty()) {
+            const auto certificates = QSslCertificate::fromPath(profile.ssl.certificateFile, QSsl::Pem);
+            QFile input(profile.ssl.keyFile);
+            if (certificates.isEmpty() || !input.open(QIODevice::ReadOnly) || input.size() > 1024 * 1024)
+                fail("无法读取客户端证书或私钥");
+            auto bytes = input.readAll();
+            QSslKey key(bytes, QSsl::Rsa, QSsl::Pem);
+            if (key.isNull()) key = QSslKey(bytes, QSsl::Ec, QSsl::Pem);
+            bytes.fill('\0');
+            if (key.isNull()) fail("请选择 PEM 格式的 RSA 或 EC 客户端私钥");
+            tls_.setLocalCertificateChain(certificates);
+            tls_.setPrivateKey(key);
+        }
         if (!profile.ssl.caFile.isEmpty()) {
             const auto certificates = QSslCertificate::fromPath(profile.ssl.caFile, QSsl::Pem);
             if (certificates.isEmpty()) fail("无法读取 CA 证书");

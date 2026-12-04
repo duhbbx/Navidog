@@ -44,6 +44,7 @@ class MongoDatabase final : public Database {
     Client client_{nullptr, &mongoc_client_destroy};
     QByteArray current_;
     QString version_;
+    bool documentDb_ = false;
 
     static Client connect(const ConnectionProfile& p) {
         static MongoRuntime runtime;
@@ -68,6 +69,8 @@ class MongoDatabase final : public Database {
         mongoc_uri_set_option_as_int32(uri.get(), MONGOC_URI_SERVERSELECTIONTIMEOUTMS, p.advanced.connectTimeout * 1000);
         mongoc_uri_set_option_as_int32(uri.get(), MONGOC_URI_SOCKETTIMEOUTMS, qBound(1, p.advanced.readTimeout ? p.advanced.readTimeout : 10, 60) * 1000);
         mongoc_uri_set_option_as_bool(uri.get(), MONGOC_URI_TLS, p.tls);
+        if (p.driver == DatabaseKind::DocumentDb)
+            mongoc_uri_set_option_as_bool(uri.get(), MONGOC_URI_RETRYWRITES, false);
         Client client(mongoc_client_new_from_uri(uri.get()), &mongoc_client_destroy);
         if (!client) native::fail("无法初始化 MongoDB 客户端");
         mongoc_client_set_appname(client.get(), "Navidog");
@@ -82,7 +85,8 @@ class MongoDatabase final : public Database {
 
 public:
     explicit MongoDatabase(const ConnectionProfile& p)
-        : client_(connect(p)), current_(p.database.isEmpty() ? QByteArray("admin") : p.database.toUtf8()) {
+        : client_(connect(p)), current_(p.database.isEmpty() ? QByteArray("admin") : p.database.toUtf8()),
+          documentDb_(p.driver == DatabaseKind::DocumentDb) {
         const auto ping = execute("{\"ping\":1}", {}, cancellation());
         if (!ping.error.isEmpty()) native::fail(ping.error);
         const auto info = execute("{\"buildInfo\":1}", {}, cancellation());
@@ -96,6 +100,11 @@ public:
         const auto parsed = parseDocumentCommand(source);
         if (!parsed.error.isEmpty()) { result.error = parsed.error; return result; }
         if (parsed.name.isEmpty()) return result;
+        if (documentDb_ && !QStringList{"ping","buildInfo","find","count","distinct","listDatabases",
+                                         "listCollections","listIndexes"}.contains(parsed.name)) {
+            result.error = "DocumentDB 当前支持目录和只读文档查询";
+            return result;
+        }
         if (parsed.options.contains("$db") || parsed.options.contains("lsid")) {
             result.error = "请用查询页的数据库选择器和连接会话执行命令";
             return result;

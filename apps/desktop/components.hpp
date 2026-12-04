@@ -184,11 +184,15 @@ public:
         const auto state = item.state & QStyle::State_Open ? QIcon::On : QIcon::Off;
         painter->save();
         painter->setClipRect(clip, Qt::IntersectClip);
-        artwork.paint(painter, decoration.adjusted(-2, -2, 2, 2), Qt::AlignCenter, mode, state);
+        artwork.paint(painter, artworkRect(decoration), Qt::AlignCenter, mode, state);
         painter->restore();
     }
 
 protected:
+    virtual QRect artworkRect(const QRect& decoration) const {
+        return decoration.adjusted(-2, -2, 2, 2);
+    }
+
     virtual QIcon artworkForPainting(const QStyleOptionViewItem& item, const QModelIndex&) const {
         return item.icon;
     }
@@ -434,8 +438,10 @@ public:
 };
 class Select : public QComboBox {
 public:
-    using QComboBox::QComboBox;
+    explicit Select(QWidget* parent = nullptr);
+    void showPopup() override;
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void paintEvent(QPaintEvent* event)override{
         QComboBox::paintEvent(event);QStyleOptionComboBox option;initStyleOption(&option);
         const auto rect=style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,this);

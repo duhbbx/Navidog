@@ -8,6 +8,8 @@
 #include <QTabWidget>
 #include <QMap>
 
+class ConnectionStatusLabel;
+
 // A draft wizard: testing creates an isolated connection; saving never connects.
 class ConnectionDialog final : public navidog::ui::Dialog {
 public:
@@ -23,7 +25,8 @@ private:
     QVector<navidog::ConnectionGroup> groups_;
     navidog::QueryService& service_;
     QString testId_;
-    bool testing_=false,editing_=false;
+    std::optional<navidog::ConnectionProfile> testedProfile_;
+    bool testing_=false,editing_=false,driverReady_=false;
     navidog::DatabaseKind kind_=navidog::DatabaseKind::Unknown;
     navidog::DatabaseKind pendingKind_=navidog::DatabaseKind::Unknown;
     QMap<int,navidog::ConnectionProfile> drafts_;
@@ -31,16 +34,16 @@ private:
     navidog::ui::Select *version_,*group_,*oceanBaseMode_,*h2Mode_;
     navidog::ui::NumberInput* port_;
     navidog::ui::CheckBox *tls_,*readOnly_,*passwordless_;
-    navidog::ui::PushButton *browse_,*test_,*back_,*next_=nullptr;
-    navidog::ui::FormButtons* buttons_;
-    QLabel *title_,*driverNote_,*databaseLabel_,*result_;
-    QWidget *generalPage_,*advancedPage_,*databasePage_,*sslPage_,*path_;
+    navidog::ui::PushButton *browse_,*test_,*back_,*save_,*drivers_,*next_=nullptr;
+    QLabel *badge_,*title_,*driverNote_,*databaseLabel_;
+    ConnectionStatusLabel* result_;
+    QWidget *generalPage_,*advancedPage_,*databasePage_,*sslPage_,*path_,*endpoint_;
     ConnectionOptionsEditor* extra_;
     QWidget* oracleIdentity_;
     QStackedWidget* pages_;
     QWidget *picker_=nullptr,*settings_=nullptr;
     QTabWidget* tabs_;
-    QFormLayout* general_;
+    QFormLayout *general_, *credentials_;
     void buildPicker();
     void buildSettings();
     void chooseDriver(navidog::DatabaseKind);
@@ -49,4 +52,5 @@ private:
     void showPicker();
     bool validate(bool requireName=true);
     void setTesting(bool);
+    void setResult(const QString&, const QString& color = {});
 };

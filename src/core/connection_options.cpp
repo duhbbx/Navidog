@@ -194,21 +194,25 @@ void validateConnectionOptions(const ConnectionProfile& p){
         if (!QFileInfo(p.database).isFile()) fail("请选择已存在的 DuckDB 文件");
         if (p.ssh.enabled || p.tls) fail("DuckDB 本地文件不使用 SSH 或 TLS");
     }
-    if (p.driver==DatabaseKind::ClickHouse || p.driver==DatabaseKind::MongoDb) {
+    if (p.driver == DatabaseKind::DocumentDb && !p.tls && !p.ssh.enabled &&
+        !QHostAddress(p.host).isLoopback() && p.host.compare("localhost", Qt::CaseInsensitive) != 0)
+        fail("Amazon DocumentDB 远程连接需要 TLS");
+    if (p.driver==DatabaseKind::ClickHouse || isMongoFamily(p.driver)) {
         if (p.host.isEmpty() || p.port<1 || p.port>65535) fail("请填写有效的主机和端口");
         if (p.readOnly) fail("请使用服务端授权的只读账号");
         if (p.tls && (p.ssh.enabled || !p.ssl.serverName.isEmpty() || !p.ssl.certificateFile.isEmpty() ||
                       !p.ssl.keyFile.isEmpty() || !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
             fail("此驱动的 TLS 使用直连主机和系统或自选 CA，暂不支持以上自定义参数");
     }
-    if(p.driver==DatabaseKind::Redis) {
+    if(isRedisFamily(p.driver)) {
         bool numeric=false;
         const auto index=p.database.toInt(&numeric);
-        if(p.host.isEmpty() || p.port<1 || p.port>65535)fail("Redis 主机或端口无效");
-        if(!p.database.isEmpty() && (!numeric || index<0))fail("Redis 数据库编号须为非负整数");
-        if(p.tls)fail("当前 Redis 驱动使用直连 TCP 或 SSH 隧道");
-        if(p.readOnly)fail("请使用 Redis ACL 授予只读权限");
-        if(!p.advanced.socketFile.isEmpty())fail("当前 Redis 驱动使用 TCP 主机与端口");
+        const auto name = databaseKindName(p.driver);
+        if(p.host.isEmpty() || p.port<1 || p.port>65535)fail(name + " 主机或端口无效");
+        if(!p.database.isEmpty() && (!numeric || index<0))fail(name + " 数据库编号须为非负整数");
+        if(p.tls)fail(name + " 当前支持直连 TCP 或 SSH 隧道");
+        if(p.readOnly)fail("请使用 " + name + " ACL 授予只读权限");
+        if(!p.advanced.socketFile.isEmpty())fail(name + " 使用 TCP 主机与端口");
     }
     if (nativeWireProfile(p.driver)) {
         if (p.host.isEmpty() || p.port < 1 || p.port > 65535 || p.user.isEmpty())
@@ -230,6 +234,16 @@ void validateConnectionOptions(const ConnectionProfile& p){
         if (p.readOnly) fail("请使用服务端授权的只读账号");
     }
     if (isHttpMetadataService(p.driver)) validateHttpService(p);
+    if (p.driver == DatabaseKind::Nats) {
+        if (p.host.isEmpty() || p.port < 1 || p.port > 65535) fail("请填写 NATS 服务地址与端口");
+        if (p.user.contains(QChar(0)) || p.password.contains(QChar(0))) fail("NATS 凭据格式无效");
+        if ((!p.user.isEmpty() || !p.password.isEmpty()) && !p.tls && !p.ssh.enabled &&
+            !QHostAddress(p.host).isLoopback() && p.host.compare("localhost", Qt::CaseInsensitive) != 0)
+            fail("远程 NATS 凭据需要 TLS 或 SSH 隧道");
+        if (p.tls && (!p.ssl.certificateFile.isEmpty() || !p.ssl.keyFile.isEmpty() ||
+                      !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
+            fail("NATS TLS 使用 CA 证书与主机名验证");
+    }
     if (p.driver == DatabaseKind::Mqtt) {
         if (p.host.isEmpty() || p.port < 1 || p.port > 65535) fail("请填写 MQTT Broker 服务地址与端口");
         if (p.user.toUtf8().size() > 4096 || p.password.toUtf8().size() > 4096 ||
@@ -267,7 +281,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
         if (p.readOnly) fail("请使用 IoTDB 服务端授权的只读账号");
         if (p.database.size() > 512 || p.database.contains(QChar(0))) fail("IoTDB 数据库名称无效");
     }
-    if (p.driver == DatabaseKind::Cassandra) {
+    if (isCqlFamily(p.driver)) {
         auto host = p.host;
         if (host.startsWith('[') && host.endsWith(']')) host = host.mid(1,host.size()-2);
         static const QRegularExpression dns("^[A-Za-z0-9_.-]+$");

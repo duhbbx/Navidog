@@ -129,7 +129,7 @@ class NavigationTree final : public navidog::ui::ObjectTree {
     void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override {
         ObjectTree::drawBranches(painter, rect, index);
         if (index.data(CatalogRole).value<navidog::CatalogNode>().kind != "column") return;
-        const int side = qMin(indentation() - 2, rect.height() - 2);
+        const int side = qMin(indentation() - 4, rect.height() - 2);
         if (side <= 0) return;
         // Column rows already have an unused branch slot. Keep the label aligned.
         const int inset = (indentation() - side) / 2;
@@ -377,6 +377,8 @@ class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegat
     using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
 
   protected:
+    QRect artworkRect(const QRect& decoration) const override { return decoration; }
+
     QIcon artworkForPainting(const QStyleOptionViewItem &option,
                              const QModelIndex &index) const override {
         if (!index.data(DatabaseArtworkRole).toBool())
@@ -625,7 +627,10 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     if (node.kind == "querySnippets" || node.kind == "snippetGroup") { item->setExpanded(!item->isExpanded()); return; }
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
         QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "kafkaBrokers", "kafkaGroup",
-                    "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup"}.contains(node.kind))
+                    "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup", "searchIndex", "searchAlias",
+                    "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "natsConsumer",
+                    "timescaleAggregate", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",
+                    "serviceBusSubscription"}.contains(node.kind))
         emit previewRequested(item);
     else if (node.kind=="trigger" && std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==item->data(0,ProfileRole).toString() && navidog::supportsSourceDesign(p.driver,"trigger");}))
         emit sourceRequested(item);
