@@ -867,6 +867,32 @@ class PackageTest : public QObject {
             readPackageDefinition(db, profile(), node(), cancellation()),
             std::runtime_error);
     }
+    void boundedCatalogKeepsUsableNamesAndReportsTruncation() {
+        Fixture db;
+        db.reader = [](const QString &) {
+            auto r = rows({"OBJECT_NAME", "STATUS"}, {{"API", "VALID"}});
+            r.truncated = true;
+            return r;
+        };
+        auto folder = node();
+        folder.kind = "packages";
+        const auto list =
+            loadPackageCatalog(db, profile(), folder, cancellation());
+        QVERIFY(list.truncated);
+        QCOMPARE(list.nodes.size(), 1);
+        QCOMPARE(list.nodes[0].object, QString("API"));
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, profile(), node(), cancellation()),
+            std::runtime_error);
+        db.reader = [](const QString &) {
+            auto r = rows({"OBJECT_NAME", "STATUS"}, {{"API", "VALID"}});
+            r.cellTruncated = true;
+            return r;
+        };
+        QVERIFY_EXCEPTION_THROWN(
+            loadPackageCatalog(db, profile(), folder, cancellation()),
+            std::runtime_error);
+    }
     void absentBodyAndPermissionErrors() {
         Fixture db;
         db.reader = [](const QString &) { return QueryResult{}; };

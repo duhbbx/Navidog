@@ -58,7 +58,8 @@ void identity(const ConnectionProfile &p, const CatalogNode &n) {
         fail("请重新选择带有数据库 / Schema 的程序包");
 }
 QueryResult read(Database &db, const QString &sql, const Cancellation &cancel,
-                 QueryLimits limits = {50000, 8 * 1024 * 1024, 1024 * 1024}) {
+                 QueryLimits limits = {50000, 8 * 1024 * 1024, 1024 * 1024},
+                 bool allowCatalogPrefix = false) {
     if (cancel->load())
         fail("操作已停止");
     limits.rejectInvalidTextEncoding = true;
@@ -67,7 +68,7 @@ QueryResult read(Database &db, const QString &sql, const Cancellation &cancel,
         fail("操作已停止");
     if (!r.error.isEmpty())
         fail(r.error);
-    if (r.truncated || r.cellTruncated)
+    if ((!allowCatalogPrefix && r.truncated) || r.cellTruncated)
         fail("包定义或目录超过完整读取上限，请缩小范围");
     return r;
 }
@@ -678,7 +679,8 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                                               : "pg_catalog.pg_namespace") +
               " n ON n.oid=p.pkgnamespace WHERE n.nspname=" +
               lit(n.schema, p.driver) + " ORDER BY p.pkgname";
-    const auto r = read(db, sql, cancel, {1000, 4 * 1024 * 1024, 65536});
+    const auto r = read(db, sql, cancel, {1000, 4 * 1024 * 1024, 65536}, true);
+    out.truncated = r.truncated;
     for (const auto &row : r.rows) {
         auto node = n;
         node.kind = "package";
