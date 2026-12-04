@@ -125,6 +125,8 @@ constexpr auto featureTable = [] {
     {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
     {F::MariaDbRowAndAnchoredTypes, mariaDbVersion<10, 3>},
     {F::MariaDbRowAndAnchoredResults, mariaDbVersion<11, 7>},
+    {F::MariaDbTriggerUpdateColumns, mariaDbVersion<11, 8>},
+    {F::MariaDbTriggerEvents, mariaDbVersion<12, 0>},
     {F::InvisibleColumns, mariaDbVersion<10, 3>},
     {F::StandardTrim},
     {F::RoutineSqlBody},

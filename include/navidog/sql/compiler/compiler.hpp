@@ -299,7 +299,8 @@ enum class ExprKind {
   OracleExceptionStatus, // SQLCODE or SQLERRM bound to the implicit STANDARD package.
   OracleRecordField, // One record operand and the selected member name.
   OracleNestedCollectionElement, // A collection-valued expression and one parenthesized index.
-  OracleReturningColumn // One SQL column with an explicit OLD or NEW row version.
+  OracleReturningColumn, // One SQL column with an explicit OLD or NEW row version.
+  MariaDbTriggerPredicate // Native INSERTING, UPDATING or DELETING in a trigger body.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -1743,6 +1744,7 @@ using TableLockSyntax = BasicTableLock<NamePart, QualifiedName>;
 using ModelTableLock = BasicTableLock<std::string, std::vector<std::string>>;
 
 enum class TriggerEvent { Insert, Update, Delete, Truncate };
+constexpr unsigned triggerEventBit(TriggerEvent event) { return 1u << static_cast<unsigned>(event); }
 enum class TriggerTiming { Default, Before, After, InsteadOf };
 enum class TriggerOrder { None, Follows, Precedes };
 struct TriggerDefiner {
@@ -1750,6 +1752,7 @@ struct TriggerDefiner {
   std::string user, host;
 };
 const char *triggerEventName(TriggerEvent);
+std::string_view mariaDbTriggerPredicateName(TriggerEvent);
 const char *triggerTimingName(TriggerTiming);
 template<class Name, class QName> struct BasicPostgresTrigger {
   struct Transition {
@@ -1778,6 +1781,13 @@ template<class Name, class QName> struct BasicTrigger {
   ExprId when = 0;
   std::vector<QueryId> body;
   std::shared_ptr<const BasicPostgresTrigger<Name, QName>> postgres;
+  std::vector<TriggerEvent> additionalEvents; // MariaDB's additional event arms, in source order.
+
+  unsigned eventMask() const {
+    auto mask = triggerEventBit(event);
+    for (const auto additional : additionalEvents) mask |= triggerEventBit(additional);
+    return mask;
+  }
 };
 using TriggerSyntax = BasicTrigger<NamePart, QualifiedName>;
 using ModelTrigger = BasicTrigger<std::string, std::vector<std::string>>;
@@ -3594,6 +3604,7 @@ enum class DamengTriggerContext { None, Body, Condition };
 struct MySqlTriggerRows {
   std::uint32_t oldSymbol = 0, newSymbol = 0;
   std::shared_ptr<const TableDefinition> definition;
+  unsigned events = 0;
 };
 struct NameResolutionContext {
   struct LocalTable {

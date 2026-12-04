@@ -411,6 +411,15 @@ const char *copyHeaderName(CopyHeader header) {
   }
   return "";
 }
+std::string_view mariaDbTriggerPredicateName(TriggerEvent event) {
+  switch (event) {
+  case TriggerEvent::Insert: return "INSERTING";
+  case TriggerEvent::Update: return "UPDATING";
+  case TriggerEvent::Delete: return "DELETING";
+  case TriggerEvent::Truncate: return {};
+  }
+  return {};
+}
 const char *triggerEventName(TriggerEvent event) {
   switch (event) {
   case TriggerEvent::Insert: return "INSERT";

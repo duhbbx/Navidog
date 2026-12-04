@@ -938,6 +938,18 @@ class Printer {
         }
         child(e.operands.front());
         break;
+      case ExprKind::MariaDbTriggerPredicate: {
+        bool matched = false;
+        if (dialect == Dialect::MariaDB && program.sourceDialect == Dialect::MariaDB &&
+            q.context.mySqlTriggerRows && e.operands.empty()) {
+          const auto events = q.context.mySqlTriggerRows->events;
+          for (const auto event : {TriggerEvent::Insert, TriggerEvent::Update, TriggerEvent::Delete})
+            matched |= (events & triggerEventBit(event)) && e.value == mariaDbTriggerPredicateName(event);
+        }
+        if (!matched) fail("trigger event predicates require their native MariaDB trigger context");
+        put(e.value);
+        break;
+      }
       case ExprKind::OracleExceptionStatus:
         if (!oracle() || program.sourceDialect != dialect || targetExtension != SqlExtension::None ||
             q.context.environment == SemanticEnvironment::Sql ||

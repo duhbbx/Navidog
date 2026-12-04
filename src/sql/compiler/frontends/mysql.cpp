@@ -392,14 +392,43 @@ TriggerSyntax Parser::mySqlTriggerHeader(bool drop) {
     expect("AFTER");
     trigger.timing = TriggerTiming::After;
   }
-  if (completionNameAhead()) nameCompletionProbe_->keywords = {"INSERT", "UPDATE", "DELETE"};
-  if (eat("INSERT")) trigger.event = TriggerEvent::Insert;
-  else if (eat("UPDATE")) trigger.event = TriggerEvent::Update;
-  else {
+  const auto event = [&] {
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"INSERT", "UPDATE", "DELETE"};
+    if (eat("INSERT")) return TriggerEvent::Insert;
+    if (eat("UPDATE")) return TriggerEvent::Update;
     expect("DELETE");
-    trigger.event = TriggerEvent::Delete;
+    return TriggerEvent::Delete;
+  };
+  trigger.event = event();
+  const bool maria = context_.dialect == Dialect::MariaDB;
+  const bool multiple = featureStatus(context_.dialect, context_.options, SqlFeature::MariaDbTriggerEvents) ==
+      FeatureStatus::Available;
+  const bool updateColumns = featureStatus(context_.dialect, context_.options, SqlFeature::MariaDbTriggerUpdateColumns) ==
+      FeatureStatus::Available;
+  while (maria && at("OR")) {
+    if (!multiple) fail("multiple trigger events require MariaDB 12.0", DiagnosticCode::UnsupportedVersion);
+    if (trigger.additionalEvents.size() >= context_.options.limits.columnsPerQuery)
+      fail("trigger event count exceeds budget", DiagnosticCode::ResourceLimit);
+    take();
+    trigger.additionalEvents.push_back(event());
   }
-  if (completionNameAhead()) nameCompletionProbe_->keywords = {"ON"};
+  const bool updates = trigger.eventMask() & triggerEventBit(TriggerEvent::Update);
+  if (completionNameAhead()) {
+    nameCompletionProbe_->keywords = {"ON"};
+    if (multiple) nameCompletionProbe_->keywords.emplace_back("OR");
+    if (updates && updateColumns) nameCompletionProbe_->keywords.emplace_back("OF");
+  }
+  if (maria && updates && at("OF")) {
+    if (!updateColumns) fail("trigger update columns require MariaDB 11.8", DiagnosticCode::UnsupportedVersion);
+    take();
+    do {
+      if (trigger.updateColumns.size() >= context_.options.limits.columnsPerQuery)
+        fail("trigger update column count exceeds budget", DiagnosticCode::ResourceLimit);
+      if (completionNameAhead()) nameCompletionProbe_->mariaDbTriggerUpdateColumn = true;
+      trigger.updateColumns.push_back(namePart());
+    } while (eat(","));
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"ON"};
+  }
   expect("ON");
   trigger.target = referencedName(NameCompletionKind::Table);
   if (trigger.target.size() > 2) fail("MySQL trigger targets allow only a database qualifier");
@@ -426,6 +455,8 @@ Statement MySQLParser::triggerStatement() {
   }
   auto trigger = std::make_shared<TriggerSyntax>(mySqlTriggerHeader(drop));
   trigger->definer = std::move(definer);
+  if (!trigger->additionalEvents.empty() || !trigger->updateColumns.empty())
+    fail("MariaDB event lists and update column filters require procedural compilation", DiagnosticCode::UnsupportedSyntax);
   if (!drop) {
     trigger->compound=eat("BEGIN");
     do {

@@ -1,0 +1,131 @@
+catalog trigger_events <<DDL
+CREATE TABLE stock (id INT PRIMARY KEY, quantity INT NOT NULL, comment_text VARCHAR(100));
+CREATE TABLE audit_log (prior_qty INT, current_qty INT, event_name VARCHAR(100));
+DDL
+
+case mariadb-update-column-filter-first-version routine-valid version=11.8 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_quantity AFTER UPDATE OF quantity, comment_text ON stock FOR EACH ROW
+INSERT INTO audit_log VALUES (OLD.quantity, NEW.quantity, 'changed');
+SQL
+
+case mariadb-update-columns-before-support routine-error UnsupportedVersion version=11.7 <<SQL
+CREATE TRIGGER observe_quantity AFTER UPDATE OF quantity ON stock FOR EACH ROW
+DO NEW.quantity;
+SQL
+
+case mariadb-update-columns-duplicate-and-unknown-native routine-valid version=11.8 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_quantity AFTER UPDATE OF quantity, quantity, future_column ON stock FOR EACH ROW
+DO NEW.quantity;
+SQL
+
+case mariadb-multiple-trigger-events-first-version routine-valid version=12.0 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_stock AFTER INSERT OR UPDATE OR DELETE ON stock FOR EACH ROW
+BEGIN
+  IF INSERTING THEN
+    INSERT INTO audit_log VALUES (OLD.quantity, NEW.quantity, 'insert');
+  ELSEIF UPDATING THEN
+    INSERT INTO audit_log VALUES (OLD.quantity, NEW.quantity, 'update');
+  ELSEIF DELETING THEN
+    INSERT INTO audit_log VALUES (OLD.quantity, NEW.quantity, 'delete');
+  END IF;
+END;
+SQL
+
+case mariadb-multiple-trigger-events-before-support routine-error UnsupportedVersion version=11.8 <<SQL
+CREATE TRIGGER observe_stock AFTER INSERT OR UPDATE ON stock FOR EACH ROW
+DO NEW.quantity;
+SQL
+
+case mariadb-multiple-trigger-events-repeat-native routine-valid version=12.0 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_stock AFTER INSERT OR INSERT ON stock FOR EACH ROW
+DO NEW.quantity;
+SQL
+
+case mariadb-multiple-events-filter-at-end routine-valid version=12.0 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_stock AFTER INSERT OR UPDATE OF quantity ON stock FOR EACH ROW
+DO NEW.quantity;
+SQL
+
+case mariadb-multiple-events-filter-after-final-nonupdate routine-valid version=12.3 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_stock AFTER UPDATE OR INSERT OF quantity ON stock FOR EACH ROW
+DO NEW.quantity;
+SQL
+
+case mariadb-multiple-events-reject-following-filtered-arm routine-error ExpectedToken version=12.3 <<SQL
+CREATE TRIGGER observe_stock AFTER UPDATE OF quantity OR INSERT ON stock FOR EACH ROW
+DO NEW.quantity;
+SQL
+
+case mariadb-filter-without-update-event routine-error ExpectedToken version=12.3 <<SQL
+CREATE TRIGGER observe_stock AFTER INSERT OR DELETE OF quantity ON stock FOR EACH ROW
+DO NEW.quantity;
+SQL
+
+case mariadb-multiple-events-before-writable-new routine-valid version=12.0 catalog=trigger_events <<SQL
+CREATE TRIGGER normalize_stock BEFORE INSERT OR UPDATE ON stock FOR EACH ROW
+SET NEW.quantity = IFNULL(OLD.quantity, 0) + NEW.quantity;
+SQL
+
+case mariadb-delete-arm-disallows-new-write routine-error InvalidQueryShape version=12.0 catalog=trigger_events <<SQL
+CREATE TRIGGER normalize_stock BEFORE UPDATE OR DELETE ON stock FOR EACH ROW
+BEGIN
+  IF NOT DELETING THEN
+    SET NEW.quantity = 3;
+  END IF;
+END;
+SQL
+
+case mariadb-after-multiple-events-disallows-new-write routine-error InvalidQueryShape version=12.0 catalog=trigger_events <<SQL
+CREATE TRIGGER normalize_stock AFTER INSERT OR UPDATE ON stock FOR EACH ROW
+SET NEW.quantity = 3;
+SQL
+
+case mariadb-without-insert-or-update-no-new-read routine-error InvalidQueryShape version=12.0 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_stock AFTER DELETE OR DELETE ON stock FOR EACH ROW
+DO NEW.quantity;
+SQL
+
+case mariadb-without-update-or-delete-no-old-read routine-error InvalidQueryShape version=12.0 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_stock AFTER INSERT OR INSERT ON stock FOR EACH ROW
+DO OLD.quantity;
+SQL
+
+case mariadb-trigger-event-predicate-absent-event routine-error InvalidQueryShape version=12.0 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_stock AFTER INSERT OR UPDATE ON stock FOR EACH ROW
+SET @current_event = DELETING;
+SQL
+
+case mariadb-trigger-event-predicate-in-embedded-dml routine-valid version=12.0 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_stock AFTER INSERT OR UPDATE ON stock FOR EACH ROW
+INSERT INTO audit_log VALUES (OLD.quantity, NEW.quantity, CONCAT(INSERTING, UPDATING));
+SQL
+
+case mariadb-trigger-event-predicate-local-shadow routine-valid version=12.3 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_stock AFTER INSERT OR UPDATE ON stock FOR EACH ROW
+BEGIN
+  DECLARE deleting INT DEFAULT 7;
+  SET @current_event = deleting;
+END;
+SQL
+
+case mariadb-trigger-single-event-predicate routine-valid version=12.0 catalog=trigger_events <<SQL
+CREATE TRIGGER observe_stock AFTER INSERT ON stock FOR EACH ROW
+BEGIN
+  IF INSERTING THEN
+    DO NEW.quantity;
+  END IF;
+END;
+SQL
+
+case mariadb-multiple-events-sql-client-delimiter script-valid version=12.0 <<SQL
+CREATE TABLE stock (id INT PRIMARY KEY, quantity INT NOT NULL);
+DELIMITER $$
+CREATE TRIGGER normalize_stock BEFORE INSERT OR UPDATE ON stock FOR EACH ROW
+BEGIN
+  IF INSERTING THEN SET NEW.quantity = NEW.quantity + 1;
+  ELSEIF UPDATING THEN SET NEW.quantity = NEW.quantity + 2;
+  END IF;
+END$$
+DELIMITER ;
+INSERT INTO stock VALUES (1,10);
+SQL

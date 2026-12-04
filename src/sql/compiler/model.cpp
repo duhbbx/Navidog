@@ -1308,6 +1308,22 @@ public:
                    out.localRecord ? "field not found in trigger row: " + out.name.back()
                                    : "unavailable trigger row: " + out.name.front());
       }
+      if (out.kind == ExprKind::Name && !out.localSymbol && out.name.size() == 1 && m.context.mySqlTriggerRows &&
+          featureStatus(c.dialect, c.options, SqlFeature::MariaDbTriggerEvents) == FeatureStatus::Available) {
+        const auto predicate = asciiUpper(out.name.front());
+        for (const auto event : {TriggerEvent::Insert, TriggerEvent::Update, TriggerEvent::Delete}) {
+          if (predicate != mariaDbTriggerPredicateName(event)) continue;
+          if (!(m.context.mySqlTriggerRows->events & triggerEventBit(event)))
+            c.report(DiagnosticCode::InvalidQueryShape, out.origin,
+                     predicate + " requires a corresponding event in this trigger definition");
+          out.kind = ExprKind::MariaDbTriggerPredicate;
+          out.value = predicate;
+          out.name.clear();
+          out.nameQuoted.clear();
+          out.type = ValueType::Boolean;
+          break;
+        }
+      }
       if (c.dialect == Dialect::SQLServer && out.kind == ExprKind::Parameter && !out.localSymbol &&
           !out.value.empty() && out.value.front() == '@')
         out.sqlServerScalar = resolveSqlServerScalar(out.value, out.origin);

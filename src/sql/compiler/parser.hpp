@@ -187,6 +187,7 @@ struct NameCompletionProbe {
   bool oracleDatabaseLinkDdl = false, postgresForeignData = false, postgresEventTrigger = false;
   bool mySqlAccountManagement = false;
   bool mySqlReplication = false;
+  bool mariaDbTriggerUpdateColumn = false;
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
   bool expression = false;

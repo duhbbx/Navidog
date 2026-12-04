@@ -261,6 +261,7 @@ struct RoutineCompletionSite {
   bool dynamicSqlLiteral = false;
   bool declarationType = false;
   bool triggerRelation = false;
+  std::vector<std::string> mariaDbTriggerUpdateColumnTable;
   bool damengTriggerCondition = false;
   bool oracleRefCursorReturn = false;
   bool anchorCanBeColumn = true;

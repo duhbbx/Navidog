@@ -1144,6 +1144,45 @@ int main() {
       bad(maria, Dialect::MySQL, sql);
     }
     {
+      constexpr auto maria = Dialect::MariaDB;
+      ConversionOptions options;
+      options.language.mariaDbVersion = std::pair{12, 0};
+      const std::string definition = "CREATE TRIGGER observe_stock BEFORE INSERT OR UPDATE OR DELETE OF quantity "
+          "ON stock FOR EACH ROW BEGIN IF INSERTING THEN SET @original = OLD.quantity; "
+          "ELSEIF DELETING THEN SET @changed = NEW.quantity; END IF; END;";
+      const auto compiled = compileRoutine(maria, definition, options.language);
+      require(compiled.ok() && compiled.ast.mySqlTrigger && compiled.ast.mySqlTrigger->oldRow &&
+                  compiled.ast.mySqlTrigger->newRow &&
+                  compiled.ast.mySqlTrigger->header.additionalEvents ==
+                      std::vector<TriggerEvent>{TriggerEvent::Update, TriggerEvent::Delete},
+              "MariaDB did not retain the additional event arms and transition rows");
+      bool predicate = false, nullableOld = false, nullableNew = false;
+      for (const auto &step : compiled.model.nodes)
+        for (const auto &query : step.code.queries)
+          for (std::size_t id = 1; id < query.expressions.size(); ++id) {
+            const auto &value = query.expressions.at(id);
+            const auto type = step.code.types.get(value.sqlType);
+            predicate |= value.kind == ExprKind::MariaDbTriggerPredicate && value.value == "INSERTING" &&
+                type.family == TypeFamily::Boolean && type.nullability == Nullability::NotNull;
+            nullableOld |= value.localSymbol == compiled.ast.mySqlTrigger->oldRow &&
+                value.localRecordMember && type.nullability == Nullability::Nullable;
+            nullableNew |= value.localSymbol == compiled.ast.mySqlTrigger->newRow &&
+                value.localRecordMember && type.nullability == Nullability::Nullable;
+          }
+      require(predicate && nullableOld && nullableNew,
+              "MariaDB trigger event predicates and absent row versions lost their model types");
+      const auto result = good(maria, maria, definition, options);
+      require(result.sql.find("INSERT OR UPDATE OR DELETE OF") != std::string::npos &&
+                  result.sql.find("IF INSERTING THEN") != std::string::npos,
+              "MariaDB generation changed the event order, column filter or condition");
+      options.targetLanguage.emplace().mariaDbVersion = std::pair{11, 8};
+      bad(maria, maria, definition, options);
+      bad(maria, maria, "CREATE TRIGGER tr BEFORE INSERT ON stock FOR EACH ROW SET @x = INSERTING;", options);
+      good(maria, maria, "CREATE TRIGGER tr BEFORE UPDATE OF quantity ON stock FOR EACH ROW DO OLD.quantity;", options);
+      options.targetLanguage->mariaDbVersion = std::pair{11, 4};
+      bad(maria, maria, "CREATE TRIGGER tr BEFORE UPDATE OF quantity ON stock FOR EACH ROW DO OLD.quantity;", options);
+    }
+    {
       constexpr auto server = Dialect::SQLServer;
       const std::string constructors = "SELECT 1; SELECT JSON_ARRAY(42 NULL ON NULL RETURNING JSON);";
       ConversionOptions versions;

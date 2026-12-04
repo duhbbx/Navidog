@@ -149,6 +149,29 @@ int main() {
       expect(inTrigger("AFTER", "DO OLD.qu|; END;"), "quantity", CompletionKind::Column);
       check(!find(inTrigger("AFTER", "SET NEW.qu| = 3; END;"), "quantity", CompletionKind::Column),
             "MariaDB AFTER trigger offered a writable NEW field");
+
+      CompletionOptions options;
+      const auto at = [&](std::string sql, int major = 12, int minor = 0) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        options.language.mariaDbVersion = std::pair{major, minor};
+        return completeSql(maria, sql, cursor, &catalog, {"app", "app", maria}, options);
+      };
+      expect(at("CREATE TRIGGER tr AFTER UPDATE O|"), "OF", CompletionKind::Keyword);
+      expect(at("CREATE TRIGGER tr AFTER UPDATE O|"), "OR", CompletionKind::Keyword);
+      check(!find(at("CREATE TRIGGER tr AFTER UPDATE O|", 11, 8), "OR", CompletionKind::Keyword),
+            "MariaDB 11.8 offered a second trigger event");
+      expect(at("CREATE TRIGGER tr AFTER UPDATE OR DE|"), "DELETE", CompletionKind::Keyword);
+      expect(at("CREATE TRIGGER tr AFTER UPDATE OF qu| ON stock FOR EACH ROW DO NEW.quantity;", 11, 8),
+             "quantity", CompletionKind::Column);
+      const std::string multi = "CREATE TRIGGER tr BEFORE INSERT OR UPDATE ON stock FOR EACH ROW BEGIN ";
+      expect(at(multi + "IF UPD| THEN SET @q=1; END IF; END;"), "UPDATING", CompletionKind::Keyword);
+      check(!find(at(multi + "IF DEL| THEN SET @q=1; END IF; END;"), "DELETING", CompletionKind::Keyword),
+            "MariaDB offered a trigger predicate for an absent event");
+      expect(at(multi + "SET NEW.quantity = OLD.qu|; END;"), "quantity", CompletionKind::Column);
+      check(!find(at("CREATE TRIGGER tr BEFORE UPDATE OR DELETE ON stock FOR EACH ROW SET NEW.qu|"),
+                  "quantity", CompletionKind::Column), "MariaDB DELETE arm offered a writable NEW field");
     }
     {
       constexpr auto oracle = Dialect::Oracle;

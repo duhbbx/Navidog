@@ -313,6 +313,18 @@ class RoutineEmitter {
           !options.targetLanguage.value_or(options.language).mySqlAtLeast(8, 0, 29))
         fail(ast().origin, "target CREATE TRIGGER IF NOT EXISTS requires MySQL 8.0.29",
              DiagnosticCode::UnsupportedVersion);
+      const auto language = options.targetLanguage.value_or(options.language);
+      if (!trigger->header.additionalEvents.empty() && !language.mariaDbAtLeast(12))
+        fail(ast().origin, "target trigger event lists require MariaDB 12.0", DiagnosticCode::UnsupportedVersion);
+      if (!trigger->header.updateColumns.empty() && !language.mariaDbAtLeast(11, 8))
+        fail(ast().origin, "target trigger update columns require MariaDB 11.8", DiagnosticCode::UnsupportedVersion);
+      if (target == Dialect::MariaDB && !language.mariaDbAtLeast(12))
+        for (const auto &step : model.nodes)
+          for (const auto &query : step.code.queries)
+            for (std::size_t id = 1; id < query.expressions.size(); ++id)
+              if (const auto &expression = query.expressions.at(id);
+                  expression.kind == ExprKind::MariaDbTriggerPredicate)
+                fail(step.syntax.origin, "target trigger event predicates require MariaDB 12.0", DiagnosticCode::UnsupportedVersion);
     }
     if (target == Dialect::TiDB)
       fail(ast().origin, "TiDB does not support stored procedures or stored functions");
@@ -2121,8 +2133,11 @@ class RoutineEmitter {
     header += definition.currentRole ? "DEFINER = CURRENT_ROLE " : mySqlDefiner();
     header += "TRIGGER ";
     if (trigger.ifGuard) header += "IF NOT EXISTS ";
-    header += qualified(trigger.name) + " " + triggerTimingName(trigger.timing) + " " +
-        triggerEventName(trigger.event) + " ON " + qualified(trigger.target) + " FOR EACH ROW";
+    header += qualified(trigger.name) + " " + triggerTimingName(trigger.timing) + " " + triggerEventName(trigger.event);
+    for (const auto event : trigger.additionalEvents) header += " OR " + std::string(triggerEventName(event));
+    for (std::size_t i = 0; i < trigger.updateColumns.size(); ++i)
+      header += std::string(i ? ", " : " OF ") + quote(trigger.updateColumns[i]);
+    header += " ON " + qualified(trigger.target) + " FOR EACH ROW";
     if (trigger.relativeTrigger)
       header += (trigger.order == TriggerOrder::Follows ? " FOLLOWS " : " PRECEDES ") +
           quote(*trigger.relativeTrigger);

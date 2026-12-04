@@ -90,6 +90,8 @@ enum class SqlFeature {
   MariaDbTypedSequences,
   MariaDbRowAndAnchoredTypes,
   MariaDbRowAndAnchoredResults,
+  MariaDbTriggerUpdateColumns,
+  MariaDbTriggerEvents,
   AtTimeZone,
   AtLocalTimeZone,
   MySqlUtcCast,

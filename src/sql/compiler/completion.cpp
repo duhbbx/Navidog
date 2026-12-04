@@ -8249,6 +8249,11 @@ class Completer {
       expect=Expect::ScalarVariable;
       return;
     }
+    if (!routineSite.mariaDbTriggerUpdateColumnTable.empty()) {
+      expect = Expect::WriteColumn;
+      columnListTarget = std::move(routineSite.mariaDbTriggerUpdateColumnTable);
+      return;
+    }
     if (routineSite.triggerRelation) {
       expect = Expect::Relation;
       nameSite.kind = NameCompletionKind::Relation;
@@ -9246,6 +9251,16 @@ class Completer {
           detail += " · SET";
         }
         add(std::move(label), text, std::move(detail), CompletionKind::Variable, 140);
+      }
+    }
+    if (scope && !cursorOnly && routine.ast.mySqlTrigger && expect == Expect::Expression &&
+        qualifier.empty() && !quotedPrefix && !parameterPrefix &&
+        featureStatus(dialect, options.language, SqlFeature::MariaDbTriggerEvents) == FeatureStatus::Available) {
+      const auto events = routine.ast.mySqlTrigger->header.eventMask();
+      for (const auto event : {TriggerEvent::Insert, TriggerEvent::Update, TriggerEvent::Delete}) {
+        const std::string word(mariaDbTriggerPredicateName(event));
+        if ((events & triggerEventBit(event)) && !shadowed.count(key(word)))
+          add(word, word, "trigger event predicate", CompletionKind::Keyword, 153);
       }
     }
   }

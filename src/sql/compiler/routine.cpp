@@ -4998,8 +4998,12 @@ class RoutineParser {
     auto &header = trigger.header;
     for (const auto &name : syntax.name) header.name.push_back(part(name));
     for (const auto &name : syntax.target) header.target.push_back(part(name));
+    for (const auto &name : syntax.updateColumns) header.updateColumns.push_back(part(name));
+    if (completionSite && probe.mariaDbTriggerUpdateColumn)
+      completionSite->mariaDbTriggerUpdateColumnTable = header.target;
     header.targetOrigin = syntax.targetOrigin;
     header.event = syntax.event;
+    header.additionalEvents = std::move(syntax.additionalEvents);
     header.timing = syntax.timing;
     header.explicitRow = syntax.explicitRow;
     header.ifGuard = syntax.ifGuard;
@@ -5007,10 +5011,12 @@ class RoutineParser {
     if (syntax.relativeTrigger) header.relativeTrigger = part(*syntax.relativeTrigger);
     out.ast.name = header.name;
     enter();
-    if (header.event != TriggerEvent::Insert)
+    const auto events = header.eventMask();
+    if (events & (triggerEventBit(TriggerEvent::Update) | triggerEventBit(TriggerEvent::Delete)))
       trigger.oldRow = declareImplicit("old", "record", 0, true);
-    if (header.event != TriggerEvent::Delete)
-      trigger.newRow = declareImplicit("new", "record", 0, header.timing != TriggerTiming::Before);
+    if (events & (triggerEventBit(TriggerEvent::Insert) | triggerEventBit(TriggerEvent::Update)))
+      trigger.newRow = declareImplicit("new", "record", 0, header.timing != TriggerTiming::Before ||
+          (events & triggerEventBit(TriggerEvent::Delete)));
     header.compound = is("BEGIN") || mysqlBlockLabelAhead();
     if (header.compound) {
       out.ast.body = block();
@@ -5532,7 +5538,8 @@ void lower(RoutineCompilation &out, const std::string &source,
     }
   }
   const auto mySqlTriggerRows = mySqlTrigger ? std::make_shared<const MySqlTriggerRows>(
-      MySqlTriggerRows{mySqlTrigger->oldRow, mySqlTrigger->newRow, triggerRows}) : nullptr;
+      MySqlTriggerRows{mySqlTrigger->oldRow, mySqlTrigger->newRow, triggerRows,
+                      mySqlTrigger->header.eventMask()}) : nullptr;
   std::vector<RoutineDefinition> recordSignatures(out.ast.oracleRecordTypes.size());
   for (OracleRecordTypeId id = 1; id < out.ast.oracleRecordTypes.size(); ++id) {
     if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
@@ -8337,6 +8344,23 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     const auto &header = trigger->header;
     out << ",\"mySqlTrigger\":{\"event\":";
     quoted(triggerEventName(header.event));
+    if (!header.additionalEvents.empty()) {
+      out << ",\"events\":[";
+      quoted(triggerEventName(header.event));
+      for (const auto event : header.additionalEvents) {
+        out << ',';
+        quoted(triggerEventName(event));
+      }
+      out << ']';
+    }
+    if (!header.updateColumns.empty()) {
+      out << ",\"updateColumns\":[";
+      for (std::size_t i = 0; i < header.updateColumns.size(); ++i) {
+        if (i) out << ',';
+        quoted(header.updateColumns[i]);
+      }
+      out << ']';
+    }
     out << ",\"timing\":";
     quoted(triggerTimingName(header.timing));
     if (trigger->currentRole) out << ",\"currentRole\":true";

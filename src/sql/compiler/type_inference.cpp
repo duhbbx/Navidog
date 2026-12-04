@@ -1706,6 +1706,12 @@ class Inference {
             type.nullability = Nullability::Unknown;
             break;
           }
+      if (c.dialect == Dialect::MariaDB && q.context.mySqlTriggerRows && e.localSymbol) {
+        const auto &rows = *q.context.mySqlTriggerRows;
+        if ((e.localSymbol == rows.oldSymbol && (rows.events & triggerEventBit(TriggerEvent::Insert))) ||
+            (e.localSymbol == rows.newSymbol && (rows.events & triggerEventBit(TriggerEvent::Delete))))
+          type.nullability = Nullability::Nullable;
+      }
     }
     else if (e.duckDbLambdaSymbol) {
       const auto binding = lambdaTypes.find(e.duckDbLambdaSymbol);
@@ -1755,6 +1761,9 @@ class Inference {
       type=common(columns);type.nullability=Nullability::Unknown;
     } else switch(e.kind) {
     case ExprKind::Null:type=categoryType(ValueType::Null);break;
+    case ExprKind::MariaDbTriggerPredicate:
+      type = categoryType(ValueType::Boolean, Nullability::NotNull);
+      break;
     case ExprKind::OracleRecordField:
     case ExprKind::OracleNestedCollectionElement:
       break;
