@@ -12,6 +12,7 @@
 #include "scheduled_jobs_dialog.hpp"
 #include "navidog/database_tools.hpp"
 
+#include <QClipboard>
 #include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
@@ -19,13 +20,19 @@
 #include <QInputDialog>
 #include <QHash>
 #include <QJsonValue>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPersistentModelIndex>
 #include "message_dialog.hpp"
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScrollBar>
+#include <QShortcut>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -55,6 +62,7 @@ QString askQueryName(QWidget* parent, const QString& initial = {}) {
 
 class QueryLibrary final : public WorkspacePane {
 public:
+    static constexpr int previewColumn = 4;
     enum class EntryKind { All, File, Snippet };
     struct Selection {
         QString key;
@@ -126,9 +134,11 @@ public:
             item->setData(static_cast<int>(entry.kind), Qt::UserRole + 1);
             item->setData(group, Qt::UserRole + 2);
             item->setToolTip(Qt::convertFromPlainText(detail));
+            auto* preview = new QStandardItem(navidog::ui::quickActionIcon(Icon::Views, false), "预览");
+            preview->setAccessibleText(QString("预览 %1 的 SQL").arg(name));
             model->appendRow({item, new QStandardItem(snippet ? "查询片段" : "SQL 文件"),
                               new QStandardItem(group.isEmpty() ? QString("未分组") : library.groupPath(group)),
-                              new QStandardItem(modified)});
+                              new QStandardItem(modified), preview});
         };
         if (type != EntryKind::Snippet) {
             QHash<QString, QString> fileGroups;
@@ -168,9 +178,12 @@ public:
     }
     QModelIndex selectedIndex() const { return grid->currentIndex().siblingAtColumn(0); }
     Selection selection() const {
-        const auto index = selectedIndex();
+        return entryAt(selectedIndex());
+    }
+    Selection entryAt(const QModelIndex& index) const {
         if (!index.isValid()) return {};
-        return {index.data(Qt::UserRole).toString(), static_cast<EntryKind>(index.data(Qt::UserRole + 1).toInt())};
+        const auto item = index.siblingAtColumn(0);
+        return {item.data(Qt::UserRole).toString(), static_cast<EntryKind>(item.data(Qt::UserRole + 1).toInt())};
     }
 
     QString schema;
@@ -183,6 +196,226 @@ public:
     navidog::ui::Select* types = nullptr;
     navidog::ui::ContextSelect* groups = nullptr;
     QLabel* hint = nullptr;
+};
+
+class QuerySqlPreview final : public QFrame {
+public:
+    QuerySqlPreview(QueryLibrary& library, DatabaseKind driver)
+        : QFrame(&library), library_(library) {
+        setObjectName("querySqlPreview");
+        setStyleSheet(R"(
+            QFrame#querySqlPreview { background:#fff; border:1px solid #bacddd; border-radius:8px; }
+            QLabel#querySqlPreviewTitle { font-weight:600; }
+            QPlainTextEdit#querySqlPreviewEditor { border:1px solid #dbe5ed; border-radius:4px; }
+        )");
+        auto* layout = new QVBoxLayout(this);
+        layout->setContentsMargins(10, 8, 10, 10);
+        layout->setSpacing(6);
+        auto* header = new QHBoxLayout;
+        title_ = new QLabel(this);
+        title_->setObjectName("querySqlPreviewTitle");
+        title_->setTextFormat(Qt::PlainText);
+        title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        header->addWidget(title_, 1);
+        copy_ = new navidog::ui::Button("复制 SQL", "copyQueryPreview", Icon::Copy, this);
+        copy_->setFocusPolicy(Qt::StrongFocus);
+        header->addWidget(copy_);
+        layout->addLayout(header);
+        editor_ = new SqlReadOnlyView(this);
+        editor_->setObjectName("querySqlPreviewEditor");
+        editor_->setAccessibleName("SQL 预览");
+        editor_->setDatabaseKind(driver);
+        editor_->setFormattingEnabled(false);
+        editor_->setContextMenuPolicy(Qt::NoContextMenu);
+        layout->addWidget(editor_, 1);
+        status_ = new QLabel(this);
+        status_->setObjectName("muted");
+        status_->setTextFormat(Qt::PlainText);
+        status_->setWordWrap(true);
+        layout->addWidget(status_);
+
+        openDelay_.setSingleShot(true);
+        openDelay_.setInterval(280);
+        closeDelay_.setSingleShot(true);
+        closeDelay_.setInterval(260);
+        connect(&openDelay_, &QTimer::timeout, this, [this] { present(pending_); });
+        connect(&closeDelay_, &QTimer::timeout, this, [this] {
+            if (!underMouse()) dismiss();
+        });
+        connect(copy_, &QToolButton::clicked, this, [this] {
+            QApplication::clipboard()->setText(sql_);
+            copy_->setText("已复制");
+        });
+        auto* escape = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+        escape->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(escape, &QShortcut::activated, this, [this] {
+            dismiss();
+            library_.grid->setFocus();
+        });
+
+        auto* grid = library_.grid;
+        viewport_ = grid->viewport();
+        viewport_->setMouseTracking(true);
+        grid->installEventFilter(this);
+        viewport_->installEventFilter(this);
+        library_.installEventFilter(this);
+        installEventFilter(this);
+        connect(grid, &QTableView::clicked, this, [this](const QModelIndex& index) { present(index); });
+        connect(grid, &QTableView::activated, this, [this](const QModelIndex& index) {
+            if (!isTrigger(index)) return;
+            present(index);
+            if (isVisible()) editor_->setFocus(Qt::OtherFocusReason);
+        });
+        connect(grid->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { dismiss(); });
+        connect(grid->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this] { dismiss(); });
+        connect(library_.model, &QAbstractItemModel::rowsAboutToBeRemoved, this, [this] { dismiss(); });
+        hide();
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == viewport_ && event->type() == QEvent::MouseMove) {
+            const auto index = library_.grid->indexAt(static_cast<QMouseEvent*>(event)->pos());
+            const bool preview = isTrigger(index);
+            if (preview) {
+                viewport_->setCursor(Qt::PointingHandCursor);
+                closeDelay_.stop();
+                if (index == current_) cancelPending();
+                else if (index != pending_) {
+                    pending_ = index;
+                    openDelay_.start();
+                }
+            } else {
+                viewport_->unsetCursor();
+                leaveTrigger();
+            }
+        } else if (event->type() == QEvent::Leave && (watched == viewport_ || watched == this)) {
+            if (watched == viewport_) viewport_->unsetCursor();
+            leaveTrigger();
+        } else if (watched == this && event->type() == QEvent::Enter) {
+            cancelPending();
+            closeDelay_.stop();
+        } else if (watched == &library_ && (event->type() == QEvent::Hide || event->type() == QEvent::Resize)) {
+            dismiss();
+        } else if (watched == library_.grid && event->type() == QEvent::KeyPress && isVisible() &&
+                   static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+            dismiss();
+            return true;
+        }
+        return false;
+    }
+
+private:
+    static bool isTrigger(const QModelIndex& index) {
+        return index.isValid() && index.column() == QueryLibrary::previewColumn;
+    }
+
+    void cancelPending() {
+        pending_ = QPersistentModelIndex{};
+        openDelay_.stop();
+    }
+
+    void leaveTrigger() {
+        cancelPending();
+        if (isVisible() && !closeDelay_.isActive()) closeDelay_.start();
+    }
+
+    void dismiss() {
+        cancelPending();
+        closeDelay_.stop();
+        current_ = QPersistentModelIndex{};
+        sql_.clear();
+        ++request_;
+        hide();
+    }
+
+    void present(const QModelIndex index) {
+        if (!isTrigger(index) || !library_.isVisible()) return;
+        cancelPending();
+        closeDelay_.stop();
+        if (isVisible() && current_ == index) return;
+
+        const auto cell = library_.grid->visualRect(index).intersected(library_.grid->viewport()->rect());
+        if (cell.isEmpty()) return;
+        const QRect anchor(library_.grid->viewport()->mapTo(&library_, cell.topLeft()), cell.size());
+        const auto area = library_.rect().adjusted(8, 8, -8, -8);
+        const int below = area.bottom() - anchor.bottom(), above = anchor.top() - area.top();
+        const bool useBelow = below >= 296 || below >= above;
+        const int width = qMin(560, area.width()), height = qMin(296, (useBelow ? below : above) - 4);
+        if (width < 180 || height < 104) return;
+        setGeometry(qBound(area.left(), anchor.right() - width + 1, area.right() - width + 1),
+                    useBelow ? anchor.bottom() + 4 : anchor.top() - height - 4, width, height);
+        const auto name = index.siblingAtColumn(0).data().toString();
+        title_->setText(title_->fontMetrics().elidedText(name, Qt::ElideRight, width - 132));
+        title_->setToolTip(name);
+        current_ = index;
+        sql_.clear();
+        copy_->setText("复制 SQL");
+        copy_->setEnabled(false);
+        editor_->setSourceSql({});
+        status_->setText("正在读取 SQL…");
+        status_->show();
+        raise();
+        show();
+
+        const auto entry = library_.entryAt(index);
+        const auto request = ++request_;
+        if (entry.kind == QueryLibrary::EntryKind::Snippet) {
+            const auto& snippets = library_.controller.library().snippets;
+            const auto snippet = std::find_if(snippets.cbegin(), snippets.cend(),
+                [&](const auto& candidate) { return candidate.id == entry.key; });
+            if (snippet != snippets.cend()) showSql(snippet->sql);
+            else showSql({}, "查询片段已不可用");
+            return;
+        }
+
+        const auto path = library_.folder.filePath(entry.key);
+        QThreadPool::globalInstance()->start([guard = QPointer<QuerySqlPreview>(this), request, path] {
+            QString sql, notice;
+            bool copyable = true;
+            try {
+                const QFileInfo file(path);
+                if (!file.isFile() || file.isSymLink()) throw std::runtime_error("查询文件已不可用");
+                if (file.size() > navidog::defaultScriptBytes) {
+                    sql = navidog::readScriptPrefix(path);
+                    notice = "文件超过 4 MiB，仅预览开头。打开 SQL 文件可查看全文。";
+                    copyable = false;
+                } else {
+                    sql = navidog::readScriptDocument(path).text;
+                }
+            } catch (const std::exception& error) {
+                notice = QString::fromUtf8(error.what());
+            }
+            QMetaObject::invokeMethod(qApp, [guard, request, sql, notice, copyable] {
+                if (guard && guard->request_ == request) guard->showSql(sql, notice, copyable);
+            }, Qt::QueuedConnection);
+        });
+    }
+
+    void showSql(const QString& sql, QString notice = {}, bool copyable = true) {
+        constexpr int previewLimit = 16000;
+        auto visibleSql = sql.left(previewLimit);
+        if (sql.size() > previewLimit) {
+            if (visibleSql.at(visibleSql.size() - 1).isHighSurrogate()) visibleSql.chop(1);
+            if (notice.isEmpty()) notice = "仅显示 SQL 开头，复制可获取全文。";
+        }
+        if (sql.isEmpty() && notice.isEmpty()) notice = "此查询没有 SQL 内容。";
+        sql_ = copyable ? sql : QString{};
+        copy_->setEnabled(!sql_.isEmpty());
+        editor_->setSourceSql(visibleSql);
+        status_->setText(notice);
+        status_->setVisible(!notice.isEmpty());
+    }
+
+    QueryLibrary& library_;
+    QPointer<QWidget> viewport_;
+    QLabel *title_, *status_;
+    QToolButton* copy_;
+    SqlReadOnlyView* editor_;
+    QTimer openDelay_, closeDelay_;
+    QPersistentModelIndex pending_, current_;
+    QString sql_;
+    quint64 request_ = 0;
 };
 
 QString selectedGroup(QWidget& parent, const QueryLibrary& library) {
@@ -477,13 +710,15 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     pane->grid->setSelectionMode(QAbstractItemView::SingleSelection);
     pane->grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
     pane->model = new QStandardItemModel(pane->grid);
-    pane->model->setHorizontalHeaderLabels({"名称", "类型", "分组", "修改时间"});
+    pane->model->setHorizontalHeaderLabels({"名称", "类型", "分组", "修改时间", "SQL"});
     pane->grid->setModel(pane->model);
     pane->grid->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     pane->grid->setColumnWidth(1, 98);
     pane->grid->setColumnWidth(2, 158);
     pane->grid->setColumnWidth(3, 156);
+    pane->grid->setColumnWidth(QueryLibrary::previewColumn, 92);
     layout->addWidget(pane->grid);
+    new QuerySqlPreview(*pane, profile == profiles_.cend() ? DatabaseKind::PostgreSQL : profile->driver);
     pane->hint = new QLabel;
     pane->hint->setObjectName("muted");
     layout->addWidget(pane->hint);
@@ -533,6 +768,7 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     connect(pane->grid->selectionModel(), &QItemSelectionModel::currentChanged, pane, updateActions);
     connect(open, &QToolButton::clicked, pane, openSelected);
     connect(pane->grid, &QTableView::doubleClicked, pane, [pane, openSelected](const QModelIndex& index) {
+        if (index.column() == QueryLibrary::previewColumn) return;
         pane->grid->afterDoubleClick(index, [openSelected](const QModelIndex&) { openSelected(); });
     });
     connect(create, &QToolButton::clicked, pane, [this, pane, storePath] {
