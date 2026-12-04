@@ -151,7 +151,7 @@ class EtcdDatabase final : public Database {
                 }
                 return !cancel->load();
             };
-            out.columns = {"事件","键","值","Revision"};
+            out.columns = QStringList{"事件","键","值","Revision"};
             const auto response = call("POST","/v3/watch",{{"create_request",args}},cancel,timeoutMs_,consume);
             if (!response.cancelled) verifyStatus(response);
             return;
@@ -162,7 +162,7 @@ class EtcdDatabase final : public Database {
         args["sort_target"] = "KEY";
         if (!request.revision.isEmpty()) args["revision"] = request.revision;
         const auto response = call("POST","/v3/kv/range",args,cancel,timeoutMs_);
-        out.columns = {"键","值","修改 Revision","创建 Revision","租约"};
+        out.columns = QStringList{"键","值","修改 Revision","创建 Revision","租约"};
         if (response.cancelled) return;
         verifyStatus(response);
         const auto body = decodeObject(response.body);
@@ -188,7 +188,7 @@ class EtcdDatabase final : public Database {
         if (!params.isEmpty()) path += '?' + params.toString(QUrl::FullyEncoded).toLatin1();
         auto response = call("GET",path,{},cancel,timeoutMs_);
         auto &out = collector.result;
-        out.columns = {"键","值","目录","修改 Revision","创建 Revision","事件"};
+        out.columns = QStringList{"键","值","目录","修改 Revision","创建 Revision","事件"};
         if (response.cancelled) return;
         const auto body = decodeObject(response.body);
         if (response.status == 404 && body.value("errorCode").toInt() == 100 && !watch) return;
@@ -254,7 +254,7 @@ public:
         try {
             const auto request = parseRequest(text,prefix_,legacy_);
             if (request.operation == "status") {
-                collector.result.columns = {"服务版本","集群版本","API"};
+                collector.result.columns = QStringList{"服务版本","集群版本","API"};
                 collector.add({version_,clusterVersion_,legacy_ ? "v2" : "v3"});
             } else if (!cancel->load()) {
                 if (legacy_) readV2(request,collector,cancel);

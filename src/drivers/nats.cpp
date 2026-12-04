@@ -101,7 +101,7 @@ public:
             const auto op = command.value("operation").toString();
             if (op == "info") {
                 const auto info = request("$JS.API.INFO");
-                out.result.columns = {"服务", "Streams", "Consumers"};
+                out.result.columns = QStringList{"服务", "Streams", "Consumers"};
                 out.add({"NATS JetStream", number(info.value("streams")), number(info.value("consumers"))});
             } else if (op == "streams" || op == "consumers") {
                 const bool consumers = op == "consumers";
@@ -110,7 +110,7 @@ public:
                 const auto offset = command.value("offset").toInt();
                 if (offset < 0) fail("分页偏移量不可为负值");
                 const auto list = request(subject, QJsonObject{{"offset", offset}});
-                out.result.columns = {consumers ? "Consumer" : "Stream", consumers ? "待消费" : "消息数", consumers ? "待确认" : "字节"};
+                out.result.columns = QStringList{consumers ? "Consumer" : "Stream", consumers ? "待消费" : "消息数", consumers ? "待确认" : "字节"};
                 const auto entries = list.value(consumers ? "consumers" : "streams").toArray();
                 for (const auto &item : entries) {
                     if (cancel->load()) break;
@@ -133,7 +133,7 @@ public:
                 check(status);
                 const auto size = natsMsg_GetDataLength(message);
                 out.result.cellTruncated = size > limits.maxCellBytes;
-                out.result.columns = {"Stream 序号", "主题", "消息体"};
+                out.result.columns = QStringList{"Stream 序号", "主题", "消息体"};
                 out.add({QString::number(seq), QString::fromUtf8(natsMsg_GetSubject(message)),
                          QByteArray(natsMsg_GetData(message), qMin(size, limits.maxCellBytes))});
             } else fail("支持 info、streams、consumers 和 preview");

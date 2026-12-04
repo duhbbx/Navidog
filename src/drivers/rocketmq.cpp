@@ -290,7 +290,7 @@ class RocketMqDatabase final : public Database {
     }
 
     void topicQueues(const QString &topic, Collector &out, const QDeadlineTimer &deadline, const Cancellation &cancel) const {
-        out.result.columns = {"Broker","读队列","写队列","权限"};
+        out.result.columns = QStringList{"Broker","读队列","写队列","权限"};
         const auto route = admin(Request::Route,{{"topic",topic}},deadline,cancel);
         for (const auto &entry : route.value("queueDatas").toArray()) {
             const auto data = entry.toObject();
@@ -366,7 +366,7 @@ public:
             if ((!topic.isEmpty() && !resourceName(topic)) || (!group.isEmpty() && !resourceName(group)))
                 fail("RocketMQ Topic 或消费组名称无效");
             if (op == "topics") {
-                out.result.columns = {"Topic"};
+                out.result.columns = QStringList{"Topic"};
                 const auto topics = admin(Request::Topics,{},deadline,cancel);
                 for (const auto &name : topics.value("topicList").toArray())
                     if (cancel->load() || !out.add({boundText(name.toString(),out)})) break;
@@ -379,7 +379,7 @@ public:
                 const auto brokers = topicBrokers(topic,deadline,cancel);
                 const QJsonObject fields{{"topic",topic},{"key",key},{"maxNum",QString::number(qMin(64,limits.maxRows+1))},
                                          {"beginTimestamp","0"},{"endTimestamp",QString::number(QDateTime::currentMSecsSinceEpoch())}};
-                out.result.columns = {"消息 ID","Topic","队列","位点","存储时间 (ms)","标签","编码","消息体"};
+                out.result.columns = QStringList{"消息 ID","Topic","队列","位点","存储时间 (ms)","标签","编码","消息体"};
                 for (const auto &broker : brokers) {
                     if (out.result.truncated || cancel->load()) break;
                     const auto frame = request(brokerEndpoint(broker.address),Request::Messages,fields,deadline,cancel);
@@ -388,10 +388,10 @@ public:
             } else if (op == "status" || op == "groups" || (op == "offsets" && (!topic.isEmpty() || !group.isEmpty()))) {
                 const auto brokers = op == "offsets" && !topic.isEmpty() ? topicBrokers(topic,deadline,cancel) :
                     brokerList(admin(Request::Brokers,{},deadline,cancel));
-                if (op == "status") out.result.columns = {"Broker","集群","地址"};
-                else if (op == "groups") out.result.columns = {"消费组","Broker","可消费","重试队列"};
-                else if (group.isEmpty()) out.result.columns = {"Broker","Topic","队列","最早位点","最新位点"};
-                else out.result.columns = {"Broker","Topic","队列","已提交位点","最新位点","积压"};
+                if (op == "status") out.result.columns = QStringList{"Broker","集群","地址"};
+                else if (op == "groups") out.result.columns = QStringList{"消费组","Broker","可消费","重试队列"};
+                else if (group.isEmpty()) out.result.columns = QStringList{"Broker","Topic","队列","最早位点","最新位点"};
+                else out.result.columns = QStringList{"Broker","Topic","队列","已提交位点","最新位点","积压"};
                 for (const auto &broker : brokers) {
                     if (cancel->load() || out.result.truncated) break;
                     if (op == "status") {

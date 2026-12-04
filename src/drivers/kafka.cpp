@@ -116,7 +116,7 @@ class KafkaDatabase final : public Database {
         const auto metadata = clusterMetadata(cancel);
         if (!metadata) return;
         if (operation == "status") {
-            c.result.columns = {"Broker","主机","端口"};
+            c.result.columns = QStringList{"Broker","主机","端口"};
             for (int i=0; i<metadata->broker_cnt && !cancel->load(); ++i) {
                 const auto &broker = metadata->brokers[i];
                 if (!c.add({broker.id,QString::fromUtf8(broker.host),broker.port})) break;
@@ -155,7 +155,7 @@ class KafkaDatabase final : public Database {
         const auto listings = rd_kafka_ListConsumerGroups_result_valid(result,&count);
         const auto errorsList = rd_kafka_ListConsumerGroups_result_errors(result,&errors);
         if (errors && !count) fail(QString::fromUtf8(rd_kafka_error_string(errorsList[0])));
-        c.result.columns = {"消费组","状态"};
+        c.result.columns = QStringList{"消费组","状态"};
         for (size_t i=0; i<count && !cancel->load(); ++i)
             if (!c.add({QString::fromUtf8(rd_kafka_ConsumerGroupListing_group_id(listings[i])),
                         QString::fromUtf8(rd_kafka_consumer_group_state_name(rd_kafka_ConsumerGroupListing_state(listings[i])))})) break;
@@ -179,7 +179,7 @@ class KafkaDatabase final : public Database {
         if (const auto *err=rd_kafka_group_result_error(groupResults[0]); err && rd_kafka_error_code(err))
             fail(QString::fromUtf8(rd_kafka_error_string(err)));
         const auto *parts = rd_kafka_group_result_partitions(groupResults[0]);
-        c.result.columns = {"Topic","Partition","已提交位点","最新位点","积压"};
+        c.result.columns = QStringList{"Topic","Partition","已提交位点","最新位点","积压"};
         if (!parts) return;
         for (int i=0; i<parts->cnt && !cancel->load(); ++i) {
             if (c.result.rows.size() >= c.limits.maxRows) { c.result.truncated=true; break; }
@@ -200,7 +200,7 @@ class KafkaDatabase final : public Database {
         const auto name = topic.toUtf8();
         int64_t low=0, high=0;
         check(rd_kafka_query_watermark_offsets(consumer.get(),name.constData(),partition,&low,&high,timeoutMs_));
-        c.result.columns = {"Partition","Offset","时间戳（毫秒）","键","值"};
+        c.result.columns = QStringList{"Partition","Offset","时间戳（毫秒）","键","值"};
         if (offset < low || offset > high) fail("Kafka 位点超出当前分区保留范围");
         if (offset == high || cancel->load()) return;
         TopicPartitions selection(rd_kafka_topic_partition_list_new(1),&rd_kafka_topic_partition_list_destroy);
