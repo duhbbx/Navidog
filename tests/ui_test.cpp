@@ -4784,11 +4784,45 @@ a
                                                          "{{query: Shared}} {{snippet: Shared}}");
         QVERIFY(expanded.contains("SELECT 42"));
         QVERIFY(expanded.contains("WHERE active = 1"));
+
+        const QString longSql = "SELECT 42 AS answer\nFROM example\nWHERE active = 1;\n" +
+            QString("-- Preview sample\n").repeated(1000);
+        writeScriptDocument(readScriptDocument(file), file, longSql);
+        auto* card = pane->findChild<QFrame*>("querySqlPreview");
+        QVERIFY(card);
+        auto* sql = card->findChild<SqlReadOnlyView*>("querySqlPreviewEditor");
+        auto* copy = card->findChild<QToolButton*>("copyQueryPreview");
+        QVERIFY(sql && copy);
+        const auto previewColumn = grid->model()->columnCount() - 1;
+        const auto cell = grid->visualRect(grid->model()->index(0, previewColumn));
+        QVERIFY(grid->viewport()->rect().contains(cell.center()));
+        QTest::mouseMove(grid->viewport(), cell.center());
+        QTRY_VERIFY(card->isVisible());
+        QTRY_VERIFY(sql->toPlainText().startsWith("SELECT 42 AS answer"));
+        QVERIFY(sql->toPlainText().size() < longSql.size());
+        QVERIFY(!sql->document()->firstBlock().layout()->formats().isEmpty());
+        QVERIFY(sql->isReadOnly());
+        QTest::mouseMove(sql->viewport(), sql->viewport()->rect().center());
+        QTest::qWait(320);
+        QVERIFY(card->isVisible());
+        QVERIFY(copy->isEnabled());
+        QTest::mouseClick(copy, Qt::LeftButton);
+        QCOMPARE(QApplication::clipboard()->text(), longSql);
         const auto preview = qEnvironmentVariable("NAVIDOG_QUERY_LIBRARY_PREVIEW_PATH");
         if (!preview.isEmpty()) {
             QCoreApplication::processEvents();
             QVERIFY(window.grab().save(preview));
         }
+        search->setText("Active users");
+        QVERIFY(!card->isVisible());
+        const auto snippetCell = grid->visualRect(grid->model()->index(0, previewColumn));
+        QTest::mouseMove(grid->viewport(), QPoint(8, snippetCell.center().y()));
+        QTest::mouseMove(grid->viewport(), snippetCell.center());
+        QTRY_VERIFY(card->isVisible());
+        QCOMPARE(sql->toPlainText(), QString("WHERE active = 1"));
+        QTest::mouseClick(copy, Qt::LeftButton);
+        QCOMPARE(QApplication::clipboard()->text(), QString("WHERE active = 1"));
+        QCOMPARE(tabs->count(), tabCount);
         QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
     }
 
