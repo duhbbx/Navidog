@@ -99,6 +99,7 @@ class MainWindow final : public QMainWindow {
     void editDatabaseProperties(const QString &, const navidog::CatalogNode &);
     void chooseMySqlDebugCopy(SourcePane *);
     void openDatabaseConsole(const QString &, const navidog::CatalogNode &);
+    void applyDatabaseConsoleSettings();
     bool databaseConsoleHasTransaction(QWidget *) const;
     void openDriverManager(navidog::DatabaseKind selected = navidog::DatabaseKind::Unknown,
                            std::function<void(QString)> resume = {}, int savedSection = -1);

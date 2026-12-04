@@ -457,7 +457,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   const std::pair<const char*, Icon> sections[] = {
       {"常规", Icon::Settings}, {"SQL 编辑器", Icon::Query}, {"查询与结果", Icon::Tables},
       {"SQL 格式化", Icon::Format}, {"元数据", Icon::Database}, {"SQL 分析与优化", Icon::Bi},
-      {"SQL 执行安全", Icon::Protection}, {"SSH", Icon::Terminal}};
+      {"SQL 执行安全", Icon::Protection}, {"SSH", Icon::Terminal}, {"数据库命令行", Icon::Terminal}};
   for (const auto& [title, icon] : sections)
     categories->addItem(new QListWidgetItem(navidog::ui::quickActionIcon(icon, false), title));
   side->addWidget(categories);
@@ -787,6 +787,35 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   sshBlink->setObjectName("settingsSshCursorBlink");
   sshBlink->setChecked(settings.sshCursorBlink);
   ssh->addRow(sshBlink);
+
+  auto *console = formPage();
+  using Console = DatabaseConsoleSettings;
+  const auto consoleNumber = [&](const QString &label, const char *name, int value,
+                                 int minimum, int maximum, const QString &suffix) {
+    auto *input = new navidog::ui::NumberInput;
+    input->setObjectName(name);
+    input->setRange(minimum, maximum);
+    input->setValue(value);
+    input->setSuffix(suffix);
+    console->addRow(label, input);
+    return input;
+  };
+  const auto &consoleSettings = settings.databaseConsole;
+  console->section("输入");
+  auto *consoleInputFont = consoleNumber("输入字号", "settingsConsoleInputFontSize", consoleSettings.inputFontSize,
+                                        Console::minFontSize, Console::maxFontSize, " pt");
+  auto *consoleInputLines = consoleNumber("单条命令最多行数", "settingsConsoleInputLines", consoleSettings.inputLines,
+                                         1, Console::maxInputLines, " 行");
+  console->section("输出");
+  auto *consoleOutputFont = consoleNumber("输出字号", "settingsConsoleOutputFontSize", consoleSettings.outputFontSize,
+                                         Console::minFontSize, Console::maxFontSize, " pt");
+  auto *consoleResultRows = consoleNumber("每个查询结果最多显示行数", "settingsConsoleResultRows", consoleSettings.resultRows,
+                                         1, Console::maxResultRows, " 行");
+  auto *consoleRetainedLines = consoleNumber("保留的输出行数", "settingsConsoleRetainedLines", consoleSettings.retainedLines,
+                                             1, Console::maxRetainedLines, " 行");
+  auto *consoleNote = new QLabel("输出包含执行过的命令、结果和错误。达到保留上限后，最早的输出会被清除。");
+  consoleNote->setWordWrap(true);
+  console->addNote(consoleNote);
 
   auto *split = new navidog::ui::PreferencePreviewSplit;
   auto *formatOptions = new QWidget;
@@ -1148,6 +1177,9 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};
       settings.sshCursorStyle = SshCursorStyle(sshCursor->currentData().toInt());
       settings.sshCursorBlink = sshBlink->isChecked();
+      settings.databaseConsole = {consoleInputFont->value(), consoleOutputFont->value(),
+                                  consoleInputLines->value(), consoleResultRows->value(),
+                                  consoleRetainedLines->value()};
       settings.querySafety = {safetyEnabled->isChecked(), safetyConfirm->isChecked(),
           safetyWarnings->isChecked(), safetyBeforeRun->isChecked(), safetyWhileEditing->isChecked(),
           safetyUnmeasured->isChecked(), safetyRows->value(), safetyPercent->value(), safetyTimeout->value()};

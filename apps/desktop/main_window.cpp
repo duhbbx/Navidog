@@ -1821,6 +1821,7 @@ void MainWindow::applyEditorSettings() {
             preferences_.editorWordWrap, preferences_.editorCompletion,
             preferences_.completionMinPrefix);
     }
+    applyDatabaseConsoleSettings();
     querySessions_->refreshLiveSafety();
 }
 void MainWindow::showSettings(int category) {

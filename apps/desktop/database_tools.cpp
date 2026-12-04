@@ -2,6 +2,7 @@
 #include "connection_controller.hpp"
 #include "components.hpp"
 #include "editor.hpp"
+#include "metadata_controller.hpp"
 #include "navigation_pane.hpp"
 #include "query_pane.hpp"
 #include "query_session_controller.hpp"
@@ -9,6 +10,7 @@
 #include "database_action_form.hpp"
 #include "dictionary_wizard.hpp"
 #include "workspace_pane.hpp"
+#include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/local_store.hpp"
 
@@ -17,10 +19,15 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFontMetricsF>
 #include <QHeaderView>
 #include <QMimeData>
+#include <QScrollBar>
+#include <QSplitter>
 #include "message_dialog.hpp"
 #include <QStandardItemModel>
+#include <QTextEdit>
+#include <QTextLayout>
 #include <QUuid>
 #include <algorithm>
 #include <limits>
@@ -50,17 +57,27 @@ QString searchObjectKind(const QString& kind) {
     return labels.value(kind, kind);
 }
 
-class ConsoleInput final : public QPlainTextEdit {
+class ConsoleInput final : public SqlEditor {
 public:
+    using SqlEditor::SqlEditor;
     static constexpr int limit = 1024 * 1024;
     std::function<void()> submit;
     std::function<void(int)> browseHistory;
+    std::function<void(const QString&)> inputRejected;
+    int maxLines = DatabaseConsoleSettings{}.inputLines;
+
+    bool withinLineLimit() const { return document()->blockCount() <= maxLines; }
 
 protected:
     void keyPressEvent(QKeyEvent* event) override {
+        if (handleCompletionKey(event)) return;
         const int key = event->key();
-        if ((key == Qt::Key_Return || key == Qt::Key_Enter) && !event->modifiers().testFlag(Qt::ShiftModifier)) {
-            if (submit) submit();
+        if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+            if (event->modifiers().testFlag(Qt::ShiftModifier)) {
+                if (allowInsertion("\n")) insertPlainText("\n");
+            } else if (submit) {
+                submit();
+            }
             return;
         }
         if (event->modifiers() == Qt::NoModifier && browseHistory) {
@@ -71,20 +88,108 @@ protected:
                 return;
             }
         }
-        QPlainTextEdit::keyPressEvent(event);
+        SqlEditor::keyPressEvent(event);
     }
 
     void insertFromMimeData(const QMimeData* source) override {
+        if (!source->hasText()) return;
+        auto text = source->text();
+        text.replace(QChar::LineSeparator, QChar('\n'));
+        if (allowInsertion(text)) insertPlainText(text);
+    }
+
+private:
+    bool allowInsertion(const QString &text) const {
         const auto cursor = textCursor();
         const auto length = document()->characterCount() - 1 - (cursor.selectionEnd() - cursor.selectionStart());
-        if (source->hasText() && source->text().size() <= limit - length)
-            insertPlainText(source->text());
+        if (text.size() > limit - length) {
+            if (inputRejected) inputRejected("命令过长，请分段输入。");
+            return false;
+        }
+        const auto breaks = text.count('\n') + text.count('\r') - text.count("\r\n") +
+            text.count(QChar::ParagraphSeparator);
+        if (!breaks) return true;
+        const int replaced = document()->findBlock(cursor.selectionEnd()).blockNumber() -
+            document()->findBlock(cursor.selectionStart()).blockNumber();
+        const int lines = document()->blockCount();
+        if (lines + breaks - replaced <= qMax(lines, maxLines)) return true;
+        if (inputRejected) inputRejected(QString("单条命令最多 %1 行。").arg(maxLines));
+        return false;
     }
 };
 
-class ConsoleOutput final : public QPlainTextEdit {
+class ConsoleOutput final : public QTextEdit {
 public:
     std::function<void()> copied;
+
+    void appendResult(const QueryResult &result, int rowLimit) {
+        constexpr int tableBudget = 256 * 1024;
+        constexpr int columnLimit = 256;
+        constexpr int cellLimit = 300;
+        const QString separator = "\t|\t";
+        const int columns = qMin(int(result.columns.size()), columnLimit);
+        bool truncated = result.truncated || result.cellTruncated || result.columns.size() > columns;
+        const auto displayText = [&](QString value) {
+            if (value.size() > cellLimit) {
+                int length = cellLimit;
+                if (value.at(length - 1).isHighSurrogate()) --length;
+                value = value.left(length) + QChar(0x2026);
+                truncated = true;
+            }
+            value.replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t")
+                .replace(QChar::LineSeparator, "\\n").replace(QChar::ParagraphSeparator, "\\n");
+            return value;
+        };
+        QStringList header;
+        for (int column = 0; column < columns; ++column) header << displayText(result.columns.at(column));
+        QStringList lines{header.join(separator)};
+        int size = int(lines.first().size());
+        int shown = 0;
+        for (const auto &row : result.rows) {
+            if (shown >= rowLimit) break;
+            QStringList fields;
+            for (int column = 0; column < columns; ++column) {
+                const auto field = row.value(column);
+                fields << displayText(field.isNull() ? QString("NULL") : field.toString());
+            }
+            auto line = fields.join(separator);
+            if (size + line.size() + 1 > tableBudget) break;
+            size += int(line.size()) + 1;
+            lines << std::move(line);
+            ++shown;
+        }
+        appendColoredLogText(*this, QString("结果 · %1 行").arg(shown), QColor("#285c87"));
+        const bool follow = verticalScrollBar()->value() == verticalScrollBar()->maximum();
+        appendPlainLogText(*this, lines.join('\n'));
+        if (columns > 1) {
+            auto block = document()->findBlockByNumber(qMax(0, document()->blockCount() - int(lines.size())));
+            const auto group = std::make_shared<const QStringList>(header);
+            const auto first = block;
+            for (; block.isValid(); block = block.next()) block.setUserData(new TableRow(group));
+            layoutTable(first, block, *group);
+        }
+        if (truncated || shown < result.rows.size())
+            appendColoredLogText(*this, "结果预览已截断。", QColor("#8a571d"));
+        trimLog();
+        if (follow) verticalScrollBar()->setValue(verticalScrollBar()->maximum());
+    }
+
+    void updateTableLayout() {
+        for (auto block = document()->begin(); block.isValid();) {
+            const auto *row = dynamic_cast<const TableRow*>(block.userData());
+            if (!row) {
+                block = block.next();
+                continue;
+            }
+            const auto first = block;
+            const auto group = row->header;
+            do {
+                block = block.next();
+                row = block.isValid() ? dynamic_cast<const TableRow*>(block.userData()) : nullptr;
+            } while (row && row->header == group);
+            layoutTable(first, block, *group);
+        }
+    }
 
     void trimLog() {
         constexpr int budget = 1024 * 1024;
@@ -114,6 +219,49 @@ protected:
         }
         menu->exec(event->globalPos());
     }
+
+private:
+    struct TableRow : QTextBlockUserData {
+        explicit TableRow(std::shared_ptr<const QStringList> value) : header(std::move(value)) {}
+        std::shared_ptr<const QStringList> header;
+    };
+
+    void layoutTable(const QTextBlock &first, const QTextBlock &end, const QStringList &header) {
+        if (!first.isValid()) return;
+        const QFontMetricsF metrics(font());
+        const auto width = [&](const QString &text) {
+            // Query results can mix scripts whose fallback glyphs have different widths.
+            return qMax(metrics.horizontalAdvance(text), metrics.boundingRect(text).right());
+        };
+        const int columns = int(header.size());
+        QVector<qreal> widths;
+        widths.reserve(columns);
+        for (const auto &field : header) widths << width(field);
+        for (auto block = first; block.isValid() && block != end; block = block.next()) {
+            const auto fields = block.text().split("\t|\t");
+            for (int i = 0; i < columns && i < fields.size(); ++i)
+                widths[i] = qMax(widths.at(i), width(fields.at(i)));
+        }
+        const auto padding = qMax(qreal(4), metrics.horizontalAdvance(QChar(' ')));
+        QList<QTextOption::Tab> tabs;
+        qreal position = 0;
+        for (int column = 0; column + 1 < columns; ++column) {
+            position += widths.at(column) + padding;
+            tabs << QTextOption::Tab(position, QTextOption::LeftTab);
+            position += width(QStringLiteral("|")) + padding;
+            tabs << QTextOption::Tab(position, QTextOption::LeftTab);
+        }
+        QTextCursor cursor(document());
+        cursor.beginEditBlock();
+        for (auto block = first; block.isValid() && block != end; block = block.next()) {
+            auto format = block.blockFormat();
+            format.setTabPositions(tabs);
+            format.setLayoutDirection(Qt::LeftToRight);
+            cursor.setPosition(block.position());
+            cursor.setBlockFormat(format);
+        }
+        cursor.endEditBlock();
+    }
 };
 
 class DatabaseConsole final : public WorkspacePane {
@@ -125,21 +273,27 @@ public:
     std::function<void(const QString&)> execute;
     std::function<void()> stop;
 
-    DatabaseConsole(const ConnectionProfile& profile, const CatalogNode& node) : driver_(profile.driver) {
+    DatabaseConsole(const ConnectionProfile& profile, const CatalogNode& node)
+        : driver_(profile.driver), versions_(compilerServerVersions(profile.driver, profile.version,
+              profile.detectedVersion, profile.serverVersion)) {
         profileId = profile.id;
         database = node.database;
         if (node.kind == "schema") schema = node.schema;
+        if (profile.driver == DatabaseKind::SQLite && schema.isEmpty()) schema = "main";
+        initialDatabase_ = metadataDatabase(profile, database);
         setObjectName("databaseConsole");
         setStyleSheet(R"(
             QWidget#databaseConsole { background:#f1f6fa; }
             QFrame#databaseConsoleTranscript, QFrame#databaseConsoleCommand {
                 background:#ffffff; border:1px solid #d5e2ed; border-radius:8px;
             }
-            QPlainTextEdit#databaseConsoleOutput, QPlainTextEdit#databaseConsoleInput {
+            QTextEdit#databaseConsoleOutput, QPlainTextEdit#databaseConsoleInput {
                 background:#ffffff; border:0; padding:2px;
             }
-            QLabel#databaseConsolePrompt { color:#225880; font-weight:600; }
+            QLabel#databaseConsoleContext { color:#225880; font-weight:600; }
             QLabel#databaseConsoleHint { color:#5d7285; }
+            QSplitter#databaseConsoleSplit::handle:vertical { background:#dce7f0; border-radius:3px; }
+            QSplitter#databaseConsoleSplit::handle:vertical:hover { background:#a9c4dc; }
         )");
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(12, 8, 12, 10);
@@ -147,7 +301,7 @@ public:
         auto *tools = new QHBoxLayout;
         const auto scope = siteName(profile, node);
         const auto context = scope.isEmpty() || scope == profile.name ? profile.name : profile.name + " · " + scope;
-        tools->addWidget(ui::connectionForm::iconHeading("terminal", context, "databaseConsolePrompt"));
+        tools->addWidget(ui::connectionForm::iconHeading("terminal", context, "databaseConsoleContext"));
         tools->addStretch();
         copySql_ = new ui::Button("复制 SQL", "copyDatabaseConsoleSql", ui::QuickActionIcon::Copy);
         copyError_ = new ui::Button("复制错误", "copyDatabaseConsoleError", ui::QuickActionIcon::Copy);
@@ -163,6 +317,10 @@ public:
         tools->addWidget(clear);
         tools->addWidget(stop_);
         layout->addLayout(tools);
+        auto *split = new QSplitter(Qt::Vertical, this);
+        split->setObjectName("databaseConsoleSplit");
+        split->setChildrenCollapsible(false);
+        split->setHandleWidth(8);
         auto *transcript = new QFrame;
         transcript->setObjectName("databaseConsoleTranscript");
         auto *transcriptLayout = new QVBoxLayout(transcript);
@@ -173,33 +331,30 @@ public:
         output_->setPlaceholderText("执行的命令、查询结果和错误会显示在这里。");
         installSqlTextAppearance(*output_);
         output_->setReadOnly(true);
-        output_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-        output_->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-        output_->setMaximumBlockCount(500);
+        output_->setAcceptRichText(false);
+        output_->setLineWrapMode(QTextEdit::NoWrap);
         output_->setMinimumHeight(160);
         transcriptLayout->addWidget(output_);
-        layout->addWidget(transcript, 1);
+        split->addWidget(transcript);
         auto *command = new QFrame;
         command->setObjectName("databaseConsoleCommand");
         auto *inputRow = new QHBoxLayout(command);
         inputRow->setContentsMargins(9, 5, 9, 5);
-        prompt_ = profile.driver == K::SQLite ? "sqlite> " :
-                  isMySqlFamily(profile.driver) ? "mysql> " : "sql> ";
-        auto *prompt = new QLabel(prompt_);
-        prompt->setObjectName("databaseConsolePrompt");
-        inputRow->addWidget(prompt, 0, Qt::AlignTop);
-        input_ = new ConsoleInput;
+        input_ = new ConsoleInput(command, this);
         input_->setObjectName("databaseConsoleInput");
         input_->setAccessibleName("命令输入");
-        installSqlTextAppearance(*input_);
-        installSqlHighlighting(*input_, driver_);
+        input_->setDatabaseContext(profile, database, schema);
         input_->setPlaceholderText("输入命令");
-        input_->setTabChangesFocus(true);
-        input_->setFixedHeight(64);
+        input_->setMinimumHeight(48);
+        input_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         inputRow->addWidget(input_, 1);
-        layout->addWidget(command);
+        split->addWidget(command);
+        split->setStretchFactor(0, 1);
+        split->setStretchFactor(1, 0);
+        split->setSizes({500, 74});
+        layout->addWidget(split, 1);
         auto *footer = new QHBoxLayout;
-        auto *hint = new QLabel("回车执行 · Shift+回车换行 · ↑↓浏览历史");
+        auto *hint = new QLabel("回车执行 · Shift+回车换行 · Ctrl+空格补全 · ↑↓浏览历史");
         hint->setObjectName("databaseConsoleHint");
         footer->addWidget(hint, 1);
         status_ = new QLabel("就绪");
@@ -223,11 +378,16 @@ public:
             copyError_->setEnabled(false);
         });
         connect(stop_, &QToolButton::clicked, this, [this] { if (stop) stop(); });
+        input_->inputRejected = [this](const QString &message) { status_->setText(message); };
         input_->submit = [this] {
             const auto sql = input_->toPlainText().trimmed();
             if (sql.isEmpty() || !execute) return;
             if (sql.size() > ConsoleInput::limit) {
-                showError("命令过长，请分段执行。");
+                status_->setText("命令过长，请分段执行。");
+                return;
+            }
+            if (!input_->withinLineLimit()) {
+                status_->setText(QString("单条命令最多 %1 行。").arg(input_->maxLines));
                 return;
             }
             input_->setEnabled(false);
@@ -246,6 +406,21 @@ public:
         };
     }
 
+    void applySettings(const ApplicationSettings &settings) {
+        const auto &console = settings.databaseConsole;
+        input_->maxLines = console.inputLines;
+        resultRows_ = console.resultRows;
+        input_->applyPreferences(console.inputFontSize, settings.editorIndentWidth, settings.editorWordWrap,
+                                 settings.editorCompletion, settings.completionMinPrefix);
+        setSqlTextAppearance(*input_, settings.editorFontFamily, console.inputFontSize, settings.editorIndentWidth);
+        const auto oldOutputFont = output_->font();
+        setSqlTextAppearance(*output_, settings.editorFontFamily, console.outputFontSize, settings.editorIndentWidth);
+        output_->document()->setMaximumBlockCount(console.retainedLines);
+        if (oldOutputFont != output_->font()) output_->updateTableLayout();
+    }
+
+    int resultRowLimit() const { return resultRows_; }
+
     void submitted(const QString& sql) {
         history_.push_back(std::make_shared<const QString>(sql));
         historyCharacters_ += int(sql.size());
@@ -253,7 +428,7 @@ public:
             historyCharacters_ -= int(history_.front()->size());
             history_.removeFirst();
         }
-        appendSqlToLog(*output_, queryTraceText(sql), driver_, prompt_, history_.last());
+        appendSqlToLog(*output_, queryTraceText(sql), driver_, history_.last());
         output_->trimLog();
         copySql_->setEnabled(true);
         historyIndex_ = history_.size();
@@ -287,26 +462,22 @@ public:
 
     void accept(const QueryOutcome& outcome) {
         transactionState = outcome.transactionState;
-        sessionContextChanged |= outcome.sessionContextChanged;
-        for (const auto& result : outcome.results) {
-            if (result.columns.isEmpty()) continue;
-            appendColoredLogText(*output_, QString("结果 · %1 行\n").arg(result.rows.size()) +
-                result.columns.join(" | "), QColor("#285c87"));
-            QStringList lines;
-            for (const auto& row : result.rows) {
-                QStringList fields;
-                for (const auto& field : row) {
-                    auto text = field.isNull() ? QString("NULL") : field.toString().left(300);
-                    fields << text.replace('\n', "\\n").replace('\r', "\\r");
-                }
-                lines << fields.join(" | ");
+        if (outcome.sessionClosed) {
+            completionDatabase_.clear();
+            completionSessionLocal_ = false;
+            sessionContextChanged = false;
+            input_->setDiagnosticContext(driver_, initialDatabase_, schema, false, versions_);
+        } else {
+            sessionContextChanged |= outcome.sessionContextChanged;
+            if (!outcome.sessionDatabase.isEmpty()) {
+                completionDatabase_ = outcome.sessionDatabase;
+                input_->setDiagnosticContext(driver_, completionDatabase_, {}, false, versions_);
+            } else if (outcome.sessionContextChanged) {
+                completionSessionLocal_ = true;
             }
-            const auto table = lines.join('\n');
-            if (!table.isEmpty()) output_->appendPlainText(table.left(256 * 1024));
-            if (result.truncated || table.size() > 256 * 1024)
-                appendColoredLogText(*output_, "结果预览已截断。", QColor("#8a571d"));
-            output_->trimLog();
         }
+        for (const auto &result : outcome.results)
+            if (!result.columns.isEmpty()) output_->appendResult(result, resultRows_);
         if (!outcome.result.cancelled && !outcome.result.error.isEmpty()) {
             showError(outcome.result.error);
             return;
@@ -322,9 +493,19 @@ public:
         return {{"kind","databaseConsole"},{"profileId",profileId},{"database",database},{"schema",schema}};
     }
 
+    MetadataEditor metadataEditor() const override {
+        const bool transactionLocal = transactionState == TransactionState::Active ||
+            transactionState == TransactionState::Failed || transactionState == TransactionState::Unknown;
+        return {input_, completionDatabase_.isEmpty() ? schema : QString{},
+                completionSessionLocal_ || transactionLocal, completionDatabase_};
+    }
+
 private:
     DatabaseKind driver_;
-    QString prompt_;
+    navidog::sql::compiler::ServerVersionOptions versions_;
+    QString initialDatabase_, completionDatabase_;
+    bool completionSessionLocal_ = false;
+    int resultRows_ = DatabaseConsoleSettings{}.resultRows;
     QList<std::shared_ptr<const QString>> history_, errors_;
     QString historyDraft_;
     int historyCharacters_ = 0;
@@ -580,9 +761,11 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == id; });
     if (profile == profiles_.cend()) return;
     auto *pane = new DatabaseConsole(*profile, node);
+    pane->applySettings(preferences_);
     addWorkspaceTab(pane, siteName(*profile, node) + " · 命令列");
     tabs_->setCurrentWidget(pane);
     pane->ready();
+    metadata_->updateContext(*pane);
     auto scoped = navidog::scopeDatabase(*profile, node);
     const auto database = scoped.database;
     const auto session = pane->session;
@@ -593,11 +776,13 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
         if (!target) { guard->ready("未执行"); return; }
         navidog::QueryExecutionOptions options;
         options.sessionId = session;
+        options.trackSessionDatabase = !target->http.enabled &&
+            (isMySqlFamily(target->driver) || target->driver == K::SQLServer);
         if (node.kind == "schema" && !target->http.enabled &&
             (target->driver == K::PostgreSQL || usesSchemaAtConnection(target->driver)))
             options.schema = node.schema;
         navidog::QueryLimits limit;
-        limit.maxRows = 100;
+        limit.maxRows = guard->resultRowLimit();
         limit.maxBytes = 2 * 1024 * 1024;
         const auto policy = preferences_.querySafety;
         const auto token = *pending = navidog::cancellation();
@@ -632,8 +817,12 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
             service_.cancelQuery(id, database, session);
         }
     };
-    connect(&service_, &navidog::QueryService::completed, pane, [pane, session](const auto& result) {
-        if (result.sessionId == session) pane->accept(result);
+    connect(&service_, &navidog::QueryService::completed, pane, [this, pane, session](const auto& result) {
+        if (result.sessionId != session) return;
+        pane->accept(result);
+        const auto completion = pane->metadataEditor();
+        if (result.catalogChanged && !completion.database.isEmpty() && completion.database != result.database)
+            service_.invalidateMetadata(pane->profileId, completion.database);
     });
     connect(pane, &QObject::destroyed, &service_, [this, id, database, session, pending] {
         if (*pending) (*pending)->store(true);
@@ -851,6 +1040,12 @@ void MainWindow::editDatabaseProperties(const QString& id, const navidog::Catalo
                 });
             });
     });
+}
+
+void MainWindow::applyDatabaseConsoleSettings() {
+    for (int i = 0; i < tabs_->count(); ++i)
+        if (auto *pane = dynamic_cast<DatabaseConsole*>(tabs_->widget(i)))
+            pane->applySettings(preferences_);
 }
 
 bool MainWindow::databaseConsoleHasTransaction(QWidget* widget) const {

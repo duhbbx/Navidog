@@ -6,6 +6,13 @@
 #include <QString>
 class QWidget;
 enum class SshCursorStyle { Remote, Block, Bar, Underline };
+struct DatabaseConsoleSettings {
+  static constexpr int minFontSize = 8, maxFontSize = 24;
+  static constexpr int maxInputLines = 10000, maxResultRows = 5000, maxRetainedLines = 20000;
+  int inputFontSize = 12, outputFontSize = 12;
+  int inputLines = 1000, resultRows = 100, retainedLines = 500;
+};
+
 struct ApplicationSettings {
   QString editorFontFamily; // Empty uses the default SQL font.
   QString exportDirectory; // Empty follows the operating system download directory.
@@ -16,6 +23,7 @@ struct ApplicationSettings {
   int completionMinPrefix = 1;
   int editorFontSize = 12, editorIndentWidth = 4, queryRowLimit = 1000;
   navidog::QuerySafetyPolicy querySafety;
+  DatabaseConsoleSettings databaseConsole;
   navidog::SshSessionOptions sshDefaults;
   SshCursorStyle sshCursorStyle = SshCursorStyle::Remote;
   bool sshCursorBlink = true;
