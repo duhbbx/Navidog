@@ -1275,12 +1275,14 @@ class Inference {
     struct RangeOverload {
       const char *type;
       TypeFamily family;
-      int bits = 0;
-      TimeZoneKind zone = TimeZoneKind::Unknown;
+      int bits;
+      TimeZoneKind zone;
     };
     static constexpr RangeOverload overloads[] = {
-        {"integer", TypeFamily::Integer, 32}, {"bigint", TypeFamily::Integer, 64},
-        {"numeric", TypeFamily::Decimal}, {"date", TypeFamily::Date},
+        {"integer", TypeFamily::Integer, 32, TimeZoneKind::Unknown},
+        {"bigint", TypeFamily::Integer, 64, TimeZoneKind::Unknown},
+        {"numeric", TypeFamily::Decimal, 0, TimeZoneKind::Unknown},
+        {"date", TypeFamily::Date, 0, TimeZoneKind::Unknown},
         {"timestamp", TypeFamily::Timestamp, 0, TimeZoneKind::Without},
         {"timestamptz", TypeFamily::Timestamp, 0, TimeZoneKind::With}};
     const auto score = [](const SqlType &arg, const RangeOverload &candidate) {

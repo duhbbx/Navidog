@@ -1,5 +1,6 @@
 #include "frontends.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include <algorithm>
 namespace navidog::sql::compiler {
 ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
   auto syntax = std::make_shared<OracleListAgg>();
