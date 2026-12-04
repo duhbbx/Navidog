@@ -2133,11 +2133,20 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.mySqlQueryGroup) {
       if (source != target || targetLanguage.extension != SqlExtension::None)
-        issue(errors, q.mySqlQueryGroup->origin, "parenthesized query tails require an exact target ordering and limit policy");
-      else if (featureStatus(target, targetLanguage, SqlFeature::MySqlLayeredQueryTail) != FeatureStatus::Available)
+        issue(errors, q.mySqlQueryGroup->origin, q.mySqlQueryGroup->layeredTail
+            ? "parenthesized query tails require an exact target ordering and limit policy"
+            : "nested MySQL WITH clauses require a target scope mapping");
+      else if (q.mySqlQueryGroup->layeredTail &&
+               featureStatus(target, targetLanguage, SqlFeature::MySqlLayeredQueryTail) != FeatureStatus::Available)
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.mySqlQueryGroup->origin,
                           "defined semantics for layered query tails require MySQL 8.0.31"});
+      else if (!q.mySqlQueryGroup->layeredTail && !targetLanguage.mySqlAtLeast(8, 0, 22))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.mySqlQueryGroup->origin,
+                          "nested WITH on a parenthesized query requires MySQL 8.0.22"});
     }
+    if (q.setOperation && q.setOperation->mySqlSharedCtes &&
+        (source != target || targetLanguage.extension != SqlExtension::None))
+      issue(errors, q.setOperation->origin, "shared MySQL WITH bindings between set operands require a target scope mapping");
     if (q.setOperation && q.setOperation->kind != SetKind::Union) {
       const auto &set = *q.setOperation;
       if (target == Dialect::MySQL &&

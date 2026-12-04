@@ -2312,7 +2312,8 @@ QueryId Parser::nestedCteBody() {
          DiagnosticCode::UnsupportedSyntax);
   return storeQuery(std::move(body));
 }
-SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool mysqlParenthesizedResult) {
+SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool mysqlParenthesizedResult,
+                               std::size_t mySqlCteBase, std::optional<SelectWith> prefix) {
   if (depth_ >= context_.options.limits.nesting)
     fail("query nesting limit exceeded", DiagnosticCode::ResourceLimit);
   DepthGuard guard(depth_);
@@ -2321,29 +2322,32 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     decltype(windowScopes_) &scopes;
     ~LeaveScope() { scopes.pop_back(); }
   } leave{windowScopes_};
-  const auto begin = current().range.begin;
+  const auto begin = prefix ? prefix->begin : current().range.begin;
   const bool nativeMysql = context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None;
   const bool mysqlOuterResult = (!nested && !embedded) || mysqlParenthesizedResult;
   SelectStatement s;
-  bool recursive = false;
-  CompletionCteScope completionCtes(completionCtes_);
-  auto outerCtes = withClause(recursive);
+  bool recursive = prefix && prefix->recursive;
+  CompletionCteScope completionCtes(completionCtes_, mySqlCteBase != std::string::npos);
+  if (nativeMysql && mySqlCteBase == std::string::npos) mySqlCteBase = completionCtes.size;
+  auto outerCtes = prefix ? std::move(prefix->ctes) : withClause(recursive, mySqlCteBase);
   const bool supportsLayeredTail = nativeMysql &&
       featureStatus(context_.dialect, context_.options, SqlFeature::MySqlLayeredQueryTail) == FeatureStatus::Available;
   const bool parenthesized = eat("(");
   if (parenthesized) {
     const auto open = previous().range.begin;
-    s = select(true, false, false, mysqlOuterResult);
+    s = select(true, false, false, mysqlOuterResult, mySqlCteBase);
     expect(")");
-    const bool layeredTail = (at("ORDER") && (!s.orderBy.empty() || s.limit.count || s.limit.offset || s.mySqlQueryGroup)) ||
-        (at("LIMIT") && (s.limit.count || s.limit.offset || !s.rowLocks.empty() || s.mySqlQueryGroup));
+    const bool innerTailBoundary = s.mySqlQueryGroup && s.mySqlQueryGroup->layeredTail;
+    const bool layeredTail = (at("ORDER") && (!s.orderBy.empty() || s.limit.count || s.limit.offset || innerTailBoundary)) ||
+        (at("LIMIT") && (s.limit.count || s.limit.offset || !s.rowLocks.empty() || innerTailBoundary));
     const bool outsideLock = at("FOR") || at("LOCK");
-    if (nativeMysql && (layeredTail || outsideLock || (supportsLayeredTail && mySqlSelectIntoAhead()))) {
-      if (!outerCtes.empty() && !s.ctes.empty())
-        fail("nested WITH clauses on one MySQL query expression require a verified scope mapping",
-             DiagnosticCode::UnsupportedSyntax);
-      if (!supportsLayeredTail)
+    const bool withBoundary = !outerCtes.empty() && !s.ctes.empty();
+    const bool tailBoundary = layeredTail || outsideLock || (supportsLayeredTail && mySqlSelectIntoAhead());
+    if (nativeMysql && (withBoundary || tailBoundary)) {
+      if (tailBoundary && !supportsLayeredTail)
         fail("defined semantics for layered query tails require MySQL 8.0.31", DiagnosticCode::UnsupportedVersion);
+      if (withBoundary && !context_.options.mySqlAtLeast(8, 0, 22))
+        fail("nested WITH on a parenthesized query requires MySQL 8.0.22", DiagnosticCode::UnsupportedVersion);
       const auto into = s.mysqlSelectInto;
       const auto file = s.mysqlFileOutput;
       if ((into && into->placement != MySqlIntoPlacement::Projection) ||
@@ -2351,15 +2355,15 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         fail("a trailing INTO must follow the outermost query tail");
       s.mysqlFileOutput.reset();
       s.mysqlSelectInto.reset();
-      auto queryCtes = std::move(s.ctes);
-      const bool queryRecursive = std::exchange(s.recursiveWith, false);
+      auto queryCtes = withBoundary ? std::vector<CommonTableExpression>{} : std::move(s.ctes);
+      const bool queryRecursive = !withBoundary && std::exchange(s.recursiveWith, false);
       const SourceRange group{open, previous().range.end};
       TableSource input;
       input.query = storeQuery(std::move(s));
       input.range = group;
       input.alias = NamePart{context_.ast.intern("__navidog_query_result"), false, {}};
       s = {};
-      s.mySqlQueryGroup = MySqlQueryGroup{group};
+      s.mySqlQueryGroup = MySqlQueryGroup{group, 0, tailBoundary};
       s.mysqlSelectInto = into;
       s.mysqlFileOutput = file;
       s.ctes = std::move(queryCtes);
@@ -2490,7 +2494,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     fail("TOP WITH TIES in a set operand requires its own ORDER BY");
   if (compound) {
     resolveWindows(s);
-    s = setTail(std::move(s), 0, mysqlOuterResult);
+    s = setTail(std::move(s), 0, mysqlOuterResult, mySqlCteBase);
   }
   if (!outerCtes.empty()) {
     if (!s.ctes.empty())

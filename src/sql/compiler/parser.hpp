@@ -357,8 +357,10 @@ protected:
   struct CompletionCteScope {
     std::vector<std::string> &names;
     const std::size_t size;
-    explicit CompletionCteScope(std::vector<std::string> &names) : names(names), size(names.size()) {}
-    ~CompletionCteScope() { names.resize(size); }
+    const bool shared;
+    explicit CompletionCteScope(std::vector<std::string> &names, bool shared = false)
+        : names(names), size(names.size()), shared(shared) {}
+    ~CompletionCteScope() { if (!shared) names.resize(size); }
   };
   std::vector<std::string> completionCtes_;
   bool completionNameAhead() const;
@@ -610,8 +612,14 @@ protected:
   void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
   void returning(Statement &);
   IdentityOverride identityOverrideClause();
+  struct SelectWith {
+    std::size_t begin;
+    bool recursive;
+    std::vector<CommonTableExpression> ctes;
+  };
   Statement select(bool nested = false, bool embedded = false,
-                   bool setOperand = false, bool mysqlParenthesizedResult = false);
+                   bool setOperand = false, bool mysqlParenthesizedResult = false,
+                   std::size_t mySqlCteBase = std::string::npos, std::optional<SelectWith> prefix = {});
   QueryId storeQuery(Statement);
   bool queryAhead(std::size_t ahead = 0) const;
   bool mysqlParenthesizedScalarQueryAhead();
@@ -665,7 +673,7 @@ private:
   bool sqlServerLegacyHintAhead(std::size_t = 0) const;
   void sqlServerTableHints(TableSource &, SqlServerHintSite);
   std::vector<BasicJsonTableColumn<NamePart, QualifiedName>> jsonTableColumns(std::size_t &count);
-  std::vector<CommonTableExpression> withClause(bool &recursive);
+  std::vector<CommonTableExpression> withClause(bool &recursive, std::size_t mySqlCteBase = std::string::npos);
   void postgresCteTraversal(CommonTableExpression &);
   ExprId arrayConstructor(bool named);
   bool duckDbLambdaAhead() const;
@@ -683,7 +691,7 @@ private:
   bool valuesQueryAhead(std::size_t ahead = 0) const;
   void valueRows(Statement &);
   int setPrecedence() const;
-  Statement setTail(Statement, int, bool mysqlOuterResult);
+  Statement setTail(Statement, int, bool mysqlOuterResult, std::size_t mySqlCteBase);
   Statement ddl();
   void duckDbCreateMacro(Statement &, DdlSyntax &);
   void duckDbDropMacro(DdlSyntax &);

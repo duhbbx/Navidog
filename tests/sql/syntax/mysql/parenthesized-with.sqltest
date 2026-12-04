@@ -1,0 +1,103 @@
+catalog without_ctes <<SQL
+CREATE TABLE unrelated (n INT);
+SQL
+
+catalog physical_fallback <<SQL
+CREATE TABLE scope_rows (physical_id INT);
+SQL
+
+case inner-with-replaces-current-query-expression valid version=8.4.11 catalog=without_ctes <<SQL
+WITH scope_rows (outer_id) AS (SELECT 1)
+  (WITH scope_rows (inner_id) AS (SELECT 2) SELECT inner_id FROM scope_rows);
+SQL
+
+case replaced-with-name-is-not-visible semantic-error UnknownTable version=8.4.11 catalog=without_ctes <<SQL
+WITH older_rows (id) AS (SELECT 1)
+  (WITH newer_rows (id) AS (SELECT 2) SELECT id FROM older_rows);
+SQL
+
+case replaced-with-not-visible-in-inner-body semantic-error UnknownTable version=8.4.11 catalog=without_ctes <<SQL
+WITH scope_rows (outer_id) AS (SELECT 1)
+  (WITH scope_rows (inner_id) AS (SELECT outer_id FROM scope_rows) SELECT inner_id FROM scope_rows);
+SQL
+
+case inner-cte-body-can-fall-back-to-physical-table valid version=8.4.11 catalog=physical_fallback <<SQL
+WITH scope_rows (outer_id) AS (SELECT 1)
+  (WITH scope_rows (inner_id) AS (SELECT physical_id FROM scope_rows) SELECT inner_id FROM scope_rows);
+SQL
+
+case true-enclosing-query-cte-remains-visible valid version=8.0.36 catalog=without_ctes <<SQL
+WITH enclosing_rows (id) AS (SELECT 9)
+SELECT d.id FROM (
+  WITH older_rows (id) AS (SELECT 1)
+    (WITH newer_rows AS (SELECT id FROM enclosing_rows) SELECT id FROM newer_rows)
+) AS d;
+SQL
+
+case scalar-query-starts-own-unit valid version=8.4.11 catalog=without_ctes <<SQL
+WITH enclosing_rows (id) AS (SELECT 9)
+SELECT (
+  WITH older_rows (id) AS (SELECT 1)
+    (WITH newer_rows AS (SELECT id FROM enclosing_rows) SELECT id FROM newer_rows)
+) AS chosen;
+SQL
+
+case three-active-with-lists valid version=8.0.30 catalog=without_ctes <<SQL
+WITH scope_rows (first_id) AS (SELECT 1)
+  (WITH scope_rows (second_id) AS (SELECT 2)
+    (WITH scope_rows (last_id) AS (SELECT 3) SELECT last_id FROM scope_rows));
+SQL
+
+case nested-with-before-supported-grammar syntax-error UnsupportedVersion version=8.0.21 <<SQL
+WITH scope_rows (first_id) AS (SELECT 1)
+  (WITH scope_rows (last_id) AS (SELECT 3) SELECT last_id FROM scope_rows);
+SQL
+
+case two-adjacent-with-clauses syntax-error ExpectedToken version=8.4.11 <<SQL
+WITH older_rows AS (SELECT 1) WITH newer_rows AS (SELECT 2) SELECT * FROM newer_rows;
+SQL
+
+case left-with-binds-right-union-operand valid version=8.4.11 catalog=without_ctes <<SQL
+(WITH scope_rows AS (SELECT 1 AS id) SELECT id FROM scope_rows)
+UNION ALL SELECT id FROM scope_rows;
+SQL
+
+case with-replaced-between-union-operands valid version=8.4.11 catalog=without_ctes <<SQL
+WITH scope_rows (old_id) AS (SELECT 1)
+SELECT old_id FROM scope_rows
+UNION ALL (WITH scope_rows (new_id) AS (SELECT 2) SELECT new_id FROM scope_rows LIMIT 1)
+UNION ALL SELECT new_id FROM scope_rows;
+SQL
+
+case replaced-operand-column-is-no-longer-visible semantic-error UnknownColumn version=8.4.11 catalog=without_ctes <<SQL
+WITH scope_rows (old_id) AS (SELECT 1)
+SELECT old_id FROM scope_rows
+UNION ALL (WITH scope_rows (new_id) AS (SELECT 2) SELECT new_id FROM scope_rows)
+UNION ALL SELECT old_id FROM scope_rows;
+SQL
+
+case operand-derived-with-stays-local valid version=8.4.11 catalog=without_ctes <<SQL
+WITH outer_rows (id) AS (SELECT 1)
+SELECT id FROM outer_rows
+UNION ALL SELECT id FROM (WITH inner_rows AS (SELECT id FROM outer_rows) SELECT id FROM inner_rows) AS d
+UNION ALL SELECT id FROM outer_rows;
+SQL
+
+case recursive-inner-with-keeps-recursive-identity valid version=8.4.11 catalog=without_ctes <<SQL
+WITH unused_rows AS (SELECT 99)
+  (WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 3)
+   SELECT n FROM seq ORDER BY n);
+SQL
+
+case preserved-layered-order-and-limits valid version=8.0.31 catalog=without_ctes <<SQL
+WITH scope_rows (id) AS (SELECT 1)
+  (WITH scope_rows (id) AS (SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4)
+   SELECT id FROM scope_rows ORDER BY id DESC LIMIT 2)
+ORDER BY id LIMIT 1;
+SQL
+
+case embedded-with-in-insert-source valid version=8.4.11 catalog=without_ctes <<SQL
+INSERT INTO unrelated (n)
+WITH scope_rows (id) AS (SELECT 1)
+  (WITH scope_rows (id) AS (SELECT 2) SELECT id FROM scope_rows);
+SQL

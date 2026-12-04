@@ -9490,8 +9490,11 @@ class Completer {
     const bool physicalRelation = privilegeRelation || kind == NameCompletionKind::LockRelation ||
                                   kind == NameCompletionKind::SqlServerAlterIndexRelation;
     if (qualifier.empty() && !onlyFunctions && kind != NameCompletionKind::Relation && !physicalRelation) {
-      for (const auto &cte : ctes)
-        add(cte, spelling(cte, quotedPrefix), "CTE", CompletionKind::Table, 130);
+      const bool nativeMySqlWith = dialect == Dialect::MySQL && options.language.extension == SqlExtension::None &&
+          kind != NameCompletionKind::None;
+      if (!nativeMySqlWith)
+        for (const auto &cte : ctes)
+          add(cte, spelling(cte, quotedPrefix), "CTE", CompletionKind::Table, 130);
       for (const auto &cte : nameSite.ctes)
         add(cte, spelling(cte, quotedPrefix), "CTE", CompletionKind::Table, 130);
     }

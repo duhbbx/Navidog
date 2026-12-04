@@ -1516,6 +1516,29 @@ int main() {
             "H2 typed table was offered as a schema-qualified function");
     }
     {
+      constexpr auto mysql = Dialect::MySQL;
+      const auto nested = complete(mysql, "WITH scope_old AS (SELECT 1) "
+          "(WITH scope_new AS (SELECT 2) SELECT * FROM scope_|);");
+      expect(nested, "scope_new", CompletionKind::Table);
+      check(!find(nested, "scope_old", CompletionKind::Table),
+            "MySQL completion offered a WITH clause replaced in the same query expression");
+      const auto set = complete(mysql, "WITH scope_old AS (SELECT 1) SELECT * FROM scope_old "
+          "UNION ALL (WITH scope_new AS (SELECT 2) SELECT * FROM scope_new) "
+          "UNION ALL SELECT * FROM scope_|;");
+      expect(set, "scope_new", CompletionKind::Table);
+      check(!find(set, "scope_old", CompletionKind::Table),
+            "MySQL completion offered the CTE list from a previous set operand");
+      const auto scoped = complete(mysql, "WITH scope_global AS (SELECT 1) SELECT * FROM "
+          "(WITH scope_old AS (SELECT 2) (WITH scope_new AS (SELECT 3) SELECT * FROM scope_|)) AS d;");
+      expect(scoped, "scope_global", CompletionKind::Table);
+      expect(scoped, "scope_new", CompletionKind::Table);
+      check(!find(scoped, "scope_old", CompletionKind::Table),
+            "MySQL completion kept a replaced name while leaving a real outer scope");
+      expect(complete(mysql, "WITH scope_rows AS (SELECT 1 AS old_id) "
+          "(WITH scope_rows AS (SELECT 2 AS new_id) SELECT r.new_| FROM scope_rows r);"),
+          "new_id", CompletionKind::Column);
+    }
+    {
       const auto json = [&](std::string sql, const std::string &version = "8.4.11") {
         lastCompletionInput = sql;
         const auto at = sql.find('|');

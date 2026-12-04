@@ -572,10 +572,12 @@ struct SetOperation {
   // INTO, but bind against the final operand's relations. Count the suffix of
   // that operand's rowLocks owned by this set expression.
   std::size_t mySqlTrailingRowLocks = 0;
+  bool mySqlSharedCtes = false;
 };
 struct MySqlQueryGroup {
   SourceRange origin;
   std::size_t trailingRowLocks = 0;
+  bool layeredTail = true;
 };
 template<class Query> QueryId mySqlRowLockInput(const Query &query) {
   if (query.setOperation) return query.setOperation->right;

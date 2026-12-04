@@ -916,6 +916,38 @@ int main() {
     }
     {
       constexpr auto mysql = Dialect::MySQL;
+      const std::string sql = "WITH scope_rows (old_id) AS (SELECT 1) "
+          "SELECT old_id FROM scope_rows UNION ALL "
+          "(WITH scope_rows (new_id) AS (SELECT 2) SELECT new_id FROM scope_rows) "
+          "UNION ALL SELECT new_id FROM scope_rows;";
+      const auto native = good(mysql, mysql, sql);
+      const auto reparsed = compile(mysql, native.sql);
+      require(reparsed->ok() && reparsed->model.front().setOperation &&
+                  reparsed->model.front().setOperation->mySqlSharedCtes,
+              "the IR lost WITH replacement across successive MySQL operands");
+      const auto &right = reparsed->model.at(reparsed->model.front().setOperation->right - 1);
+      const auto &left = reparsed->model.at(reparsed->model.front().setOperation->left - 1);
+      const auto &middle = reparsed->model.at(left.setOperation->right - 1);
+      require(right.tables.front().query == middle.ctes.front().query &&
+                  right.tables.front().definition->columns.front().name == "new_id",
+              "the final operand rebound to the earlier CTE after generation");
+      bad(mysql, Dialect::PostgreSQL, sql);
+      const std::string wrapped = "WITH scope_rows AS (SELECT 1 AS hidden) "
+          "(WITH scope_rows AS (SELECT 2 AS visible) SELECT visible FROM scope_rows) ORDER BY visible;";
+      const auto result = good(mysql, mysql, wrapped);
+      const auto parsed = compile(mysql, result.sql);
+      require(parsed->ok() && parsed->model.front().mySqlQueryGroup &&
+                  !parsed->model.front().mySqlQueryGroup->layeredTail &&
+                  parsed->model.front().tables.front().definition->columns.front().name == "visible" &&
+                  parsed->model.at(parsed->model.front().tables.front().query - 1).ctes.size() == 1,
+              "the nested WITH scope or its output disappeared during generation");
+      ConversionOptions old;
+      old.targetLanguage.emplace().mySqlVersion = MySqlVersion{8, 0, 21};
+      require(!convertSql(mysql, mysql, wrapped, old).ok(), "nested WITH was emitted for a legacy MySQL target");
+      bad(mysql, Dialect::PostgreSQL, wrapped);
+    }
+    {
+      constexpr auto mysql = Dialect::MySQL;
       const std::string sql = "(SELECT i.id, w.qty FROM inventory i JOIN warehouse w ON i.id=w.id "
           "ORDER BY i.id LIMIT 3 FOR UPDATE OF i) ORDER BY qty LIMIT 1 INTO @chosen, @quantity FOR SHARE OF w NOWAIT;";
       const auto replay = good(mysql, mysql, sql);

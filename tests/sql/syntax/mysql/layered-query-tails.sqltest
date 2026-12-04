@@ -83,10 +83,10 @@ WITH v2 AS (SELECT id FROM sample ORDER BY id LIMIT 3)
 (SELECT id FROM v2 LIMIT 2) ORDER BY (SELECT MIN(id) FROM v2), id DESC LIMIT 1;
 SQL
 
-case layered-nested-cte-namespace-requires-mapping unsupported version=8.4 catalog=ordered_sample <<SQL
+case layered-order-sees-replacement-cte-list valid version=8.4 catalog=ordered_sample <<SQL
 WITH v2 AS (SELECT 7 AS id)
 (WITH v2 AS (SELECT id FROM sample ORDER BY id LIMIT 3) SELECT id FROM v2 LIMIT 2)
-ORDER BY (SELECT id FROM v2), id DESC LIMIT 1;
+ORDER BY (SELECT MIN(id) FROM v2), id DESC LIMIT 1;
 SQL
 
 case layered-scalar-query valid version=8.4 catalog=ordered_sample <<SQL

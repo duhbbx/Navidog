@@ -54,6 +54,7 @@ void setJson(std::ostream &out, const std::optional<SetOperation> &set) {
       << ",\"recursive\":" << (set->recursive ? "true" : "false")
       << ",\"left\":" << set->left << ",\"right\":" << set->right;
   if (set->mySqlTrailingRowLocks) out << ",\"mySqlTrailingRowLocks\":" << set->mySqlTrailingRowLocks;
+  if (set->mySqlSharedCtes) out << ",\"mySqlSharedCtes\":true";
   out << '}';
 }
 void windowJson(std::ostream &out, const std::optional<WindowSpec> &spec) {

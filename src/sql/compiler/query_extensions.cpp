@@ -964,7 +964,7 @@ int Parser::setPrecedence() const {
     return 10;
   return 0;
 }
-Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult) {
+Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, std::size_t mySqlCteBase) {
   while (setPrecedence() && setPrecedence() >= minimum) {
     const auto precedence = setPrecedence();
     const auto token = take();
@@ -1033,7 +1033,7 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult) {
         fail("SQLite set operands require a SELECT/derived-query wrapper, not "
              "direct parentheses",
              DiagnosticCode::UnsupportedSyntax);
-      right = select(true, false, false, mysqlOuterResult);
+      right = select(true, false, false, mysqlOuterResult, mySqlCteBase);
       if ((right.mysqlSelectInto && right.mysqlSelectInto->placement != MySqlIntoPlacement::Projection) ||
           (right.mysqlFileOutput && right.mysqlFileOutput->placement != MySqlIntoPlacement::Projection)) {
         const auto origin = right.mysqlSelectInto ? right.mysqlSelectInto->origin : right.mysqlFileOutput->origin;
@@ -1045,12 +1045,12 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult) {
     } else {
       if (!at("SELECT") && !tableQueryAhead() && !valuesQueryAhead())
         fail("expected query operand after set operator");
-      right = select(false, true, true);
+      right = select(false, true, true, false, mySqlCteBase);
     }
     if ((right.mysqlFileOutput || right.mysqlSelectInto) && setPrecedence())
       fail("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (setPrecedence() > precedence)
-      right = setTail(std::move(right), precedence + 1, mysqlOuterResult);
+      right = setTail(std::move(right), precedence + 1, mysqlOuterResult, mySqlCteBase);
     Statement parent;
     parent.kind = StatementKind::Select;
     parent.range = {left.range.begin, right.range.end};

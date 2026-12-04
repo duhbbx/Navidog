@@ -23,10 +23,12 @@ void Parser::endStatement(bool nested) {
          current().kind == TokenKind::Number || current().kind == TokenKind::String
              ? DiagnosticCode::ExpectedToken : DiagnosticCode::UnsupportedSyntax);
 }
-std::vector<CommonTableExpression> Parser::withClause(bool &recursive) {
+std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size_t mySqlCteBase) {
   std::vector<CommonTableExpression> result;
   if (!eat("WITH"))
     return result;
+  if (mySqlCteBase != std::string::npos)
+    completionCtes_.resize(mySqlCteBase);
   recursive = eat("RECURSIVE");
   if (recursive && context_.dialect != Dialect::PostgreSQL &&
       context_.dialect != Dialect::SQLite && context_.dialect != Dialect::MySQL &&
@@ -72,9 +74,14 @@ Statement Parser::statement(bool nested) {
   CompletionCteScope completionCtes(completionCtes_);
   auto ctes = withClause(recursive);
   Statement s;
-  if (queryAhead())
-    s = select(nested);
-  else {
+  if (queryAhead()) {
+    if (!ctes.empty() && context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None) {
+      s = select(nested, false, false, false, completionCtes.size,
+                 SelectWith{begin, std::exchange(recursive, false), std::exchange(ctes, {})});
+    } else {
+      s = select(nested);
+    }
+  } else {
     if (!ctes.empty() && !dmlGrammar().leadingWith) {
       if (context_.dialect == Dialect::H2)
         fail("H2 accepts WITH before a query, including a source query after the write target");

@@ -326,6 +326,7 @@ struct CteBinding {
 struct Ctes {
   const Ctes *parent = nullptr;
   std::unordered_map<std::string, CteBinding> local;
+  std::size_t mySqlWithClauses = 0;
 
   const Ctes *visibleScope() const { return local.empty() ? parent : this; }
   const CteBinding *find(const std::string &key) const {
@@ -371,7 +372,7 @@ public:
         bindingOrder(bindingOrder) {}
   QueryId run(const SelectStatement &s, const Ctes &parentCtes = {}, Frames outer = {},
               const CommonTableExpression *recursiveCte = nullptr, bool commandBody = false,
-              bool oracleSequenceProjection = false) {
+              bool oracleSequenceProjection = false, Ctes *mySqlQueryCtes = nullptr) {
     checkStop(c);
     if (++loweringDepth > c.options.limits.nesting)
       limit("query lowering depth limit exceeded");
@@ -385,9 +386,18 @@ public:
       ~RestoreHistoricalRead() { active = enclosing; }
     } restoreHistoricalRead{names.cockroachHistoricalRead, names.cockroachHistoricalRead};
     names.cockroachHistoricalRead |= s.systemTime != 0;
-    // Recursive calls see their ancestors, while declarations in child
-    // queries remain local. Sibling queries share the same ancestor bindings.
-    Ctes ctes{parentCtes.visibleScope(), {}};
+    // A real subquery starts a new scope. Native MySQL visits parenthesized
+    // query expressions and set operands in one unit, replacing its active
+    // WITH list whenever it encounters another clause.
+    Ctes ownCtes{parentCtes.visibleScope(), {}};
+    auto &ctes = mySqlQueryCtes ? *mySqlQueryCtes : ownCtes;
+    if (c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None) {
+      mySqlQueryCtes = &ctes;
+      if (!s.ctes.empty()) {
+        ctes.local.clear();
+        ++ctes.mySqlWithClauses;
+      }
+    }
     if (c.model.queries.size() >= c.options.limits.queries)
       limit("query count limit exceeded");
     ModelSelect m;
@@ -1549,7 +1559,9 @@ public:
     if (s.setOperation) {
       auto set = *s.setOperation;
       const auto leftBegin = c.model.queries.size();
-      set.left = run(c.ast.query(set.left), ctes, outer);
+      const auto beforeOperands = ctes.mySqlWithClauses;
+      set.left = run(c.ast.query(set.left), ctes, outer, nullptr, false, false, mySqlQueryCtes);
+      set.mySqlSharedCtes = ctes.mySqlWithClauses != beforeOperands;
       auto definition = output(c.model.queries.at(set.left - 1));
       const bool recursiveCandidate = recursiveCte && s.ctes.empty() && set.kind == SetKind::Union;
       if (recursiveCandidate) {
@@ -1578,7 +1590,9 @@ public:
         const auto member = static_cast<QueryId>(c.model.queries.size() + 1);
         ctes.local[cteKey(name)] = {set.left, std::make_shared<const TableDefinition>(std::move(working)), m.id, member};
       }
-      set.right = run(c.ast.query(set.right), ctes, outer);
+      set.right = run(c.ast.query(set.right), ctes, outer, nullptr, false, false, mySqlQueryCtes);
+      set.mySqlSharedCtes |= ctes.mySqlWithClauses != beforeOperands &&
+          (!s.orderBy.empty() || s.limit.count || s.limit.offset);
       const auto &member = c.model.queries.at(set.right - 1);
       if (c.dialect == Dialect::MySQL && member.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit)
         m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
@@ -2096,7 +2110,8 @@ public:
           auto shape = shapeForTables(m, visible);
           frames.push_back({&m, std::move(visible), std::move(shape)});
         }
-        out.query = run(c.ast.query(t.query), ctes, std::move(frames));
+        out.query = run(c.ast.query(t.query), ctes, std::move(frames), nullptr, false, false,
+                        s.mySqlQueryGroup ? mySqlQueryCtes : nullptr);
         auto definition = output(c.model.queries[out.query - 1]);
         if (out.ordinalityColumn) {
           chargeColumns(1);

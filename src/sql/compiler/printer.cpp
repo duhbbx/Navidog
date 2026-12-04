@@ -4105,6 +4105,8 @@ class Printer {
   void setQuery(const ModelStatement &q, std::size_t outerLocks) {
     const auto &set = *q.setOperation;
     const auto tailLocks = set.mySqlTrailingRowLocks;
+    if (set.mySqlSharedCtes && (dialect != Dialect::MySQL || targetExtension != SqlExtension::None))
+      fail("shared MySQL WITH bindings between set operands require native output semantics");
     if (set.recursive && (q.limit || q.offset) && dialect != program.sourceDialect &&
         hasFeatureGrammar(program.sourceProfile(), SqlFeature::BoundedRecursiveUnion))
       fail("recursive CTE LIMIT needs the source engine's bounded recursion semantics");
@@ -4282,7 +4284,7 @@ class Printer {
     }
     if (q.mySqlQueryGroup) {
       if (dialect != Dialect::MySQL || program.sourceDialect != dialect || targetExtension != SqlExtension::None)
-        fail("layered query tails require native MySQL output semantics");
+        fail("grouped query tails and WITH scopes require native MySQL output semantics");
       if (q.tables.size() != 1 || !q.tables.front().query || !q.rowLocks.empty())
         fail("invalid parenthesized query input or locking placement", DiagnosticCode::InvalidQueryShape);
       put("(");
