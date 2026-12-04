@@ -101,6 +101,7 @@ constexpr auto featureTable = [] {
   };
 
   registerFeatures({D::MySQL, E::None}, {
+    {F::MySqlDo},
     {F::MySqlUtcCast, mysqlVersion<8, 0, 22>},
     {F::StandardTrim},
     {F::InvisibleColumns, mysqlVersion<8, 0, 23>},
@@ -119,6 +120,7 @@ constexpr auto featureTable = [] {
     {F::WindowValuePosition, mysqlVersion<8, 0>},
   });
   registerFeatures({D::MariaDB, E::None}, {
+    {F::MySqlDo},
     {F::MariaDbSequences, mariaDbVersion<10, 3>},
     {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
     {F::MariaDbRowAndAnchoredTypes, mariaDbVersion<10, 3>},
@@ -133,6 +135,7 @@ constexpr auto featureTable = [] {
     {F::MySqlIndexVisibility, mariaDbVersion<10, 6>},
   });
   registerFeatures({D::TiDB, E::None}, {
+    {F::MySqlDo},
     {F::MySqlOnlineDdl, tiDbVersion<3>},
     {F::MySqlAlterIndex},
     {F::MySqlExpressionIndex},

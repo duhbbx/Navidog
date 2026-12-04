@@ -6,6 +6,7 @@ namespace navidog::sql::compiler {
 
 enum class SqlFeature {
   Qualify,
+  MySqlDo,
   MySqlValuesRow,
   MySqlSpecialIndex,
   MySqlFullTextSearch,

@@ -572,10 +572,33 @@ void postgresRoutineCompilationDirectives() {
   require(checkSqlScript(pg, sessionPolicy.sql).ok(), "regeneration lost the current PL/pgSQL session policy");
 }
 
+void mysqlDoEmission() {
+  constexpr auto mysql = Dialect::MySQL;
+  const auto standalone = good(mysql, mysql, "do ABS(-1) as absolute, (select 2), count(*);");
+  require(standalone.sql.find("DO ABS(") == 0 && standalone.sql.find(" AS `absolute`") != std::string::npos,
+          "DO emission lost MySQL's expression list or alias");
+  const auto parsed = compile(mysql, standalone.sql);
+  require(parsed->ok() && parsed->model.front().kind == StatementKind::MySqlDo &&
+          parsed->model.front().projections.size() == 3, "DO was modeled as a returned result set");
+  const auto procedure = good(mysql, mysql,
+      "CREATE FUNCTION measure(seed_value INT) RETURNS INT DETERMINISTIC "
+      "BEGIN DO ABS(seed_value), (SELECT 2); RETURN seed_value + 1; END;");
+  require(procedure.sql.find("DO ABS(") != std::string::npos && compileRoutine(mysql, procedure.sql).ok(),
+          "stored DO expression lost routine scope during regeneration");
+  const auto format = formatSql(mysql, "do abs(-1) as absolute,(select 2);");
+  require(format.ok() && format.syntaxSupported && format.sql.find("DO ") == 0 && compile(mysql, format.sql)->ok(),
+          "DO expression list did not format and reparse");
+  bad(mysql, Dialect::PostgreSQL, "DO ABS(-1);");
+  bad(mysql, Dialect::PostgreSQL,
+      "CREATE FUNCTION measure(seed_value INT) RETURNS INT DETERMINISTIC "
+      "BEGIN DO ABS(seed_value); RETURN seed_value + 1; END;");
+}
+
 int main() {
   try {
     firebirdRoutineEmission();
     postgresRoutineCompilationDirectives();
+    mysqlDoEmission();
     {
       constexpr auto fb = Dialect::Firebird;
       constexpr auto pg = Dialect::PostgreSQL;

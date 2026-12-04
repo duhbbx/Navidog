@@ -420,9 +420,10 @@ Statement MySQLParser::triggerStatement() {
           step.assignments.push_back({{target},value});
         } while(eat(","));
         step.range={begin,previous().range.end};
-      } else if(at("INSERT") || at("UPDATE") || at("DELETE")) {
+      } else if(at("INSERT") || at("UPDATE") || at("DELETE") ||
+                (at("DO") && hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::MySqlDo))) {
         step=statement();
-      } else fail("MySQL trigger step requires SET, INSERT, UPDATE or DELETE in this frontend",
+      } else fail("unsupported statement in a MySQL trigger body",
                   DiagnosticCode::UnsupportedSyntax);
       if(trigger->compound)expect(";");
       trigger->body.push_back(context_.ast.addQuery(std::move(step)));

@@ -97,6 +97,23 @@ Statement Parser::statement(bool nested) {
     } else if (transactionAhead()) {
       if (!ctes.empty()) fail("WITH cannot precede a transaction statement");
       s = transactionStatement();
+    } else if (at("DO") &&
+               hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::MySqlDo)) {
+      if (!ctes.empty() || nested) fail("DO requires a standalone statement");
+      expect("DO");
+      s.kind = StatementKind::MySqlDo;
+      if (context_.dialect == Dialect::MySQL) {
+        // MySQL's DO uses the select item list, including aliases.
+        projections(s.projections, true);
+      } else {
+        do {
+          const auto value = expression();
+          requireScalar(value);
+          s.projections.push_back({value, {}});
+        } while (eat(","));
+      }
+      if (!at(";") && current().kind != TokenKind::End)
+        fail("DO accepts an expression list without query clauses");
     } else if (dmlGrammar().mysql && (at("PREPARE") || at("EXECUTE") || at("DEALLOCATE") ||
                                      (at("DROP") && at("PREPARE", 1)))) {
       if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");

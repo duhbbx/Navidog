@@ -62,6 +62,14 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto mysql = Dialect::MySQL;
+      const std::string header = "CREATE FUNCTION audit_change(seed_value INT) RETURNS INT "
+          "DETERMINISTIC BEGIN ";
+      expect(complete(mysql, header + "D|; RETURN 1; END;"), "DO", CompletionKind::Keyword);
+      expect(complete(mysql, header + "DO ABS(seed_v|); RETURN 1; END;"),
+             "seed_value", CompletionKind::Variable);
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string header = "CREATE PROCEDURE audit_change() LANGUAGE plpgsql AS $$\n";
       expect(complete(pg, header + "#VAR|\nBEGIN NULL; END $$;"),

@@ -280,6 +280,8 @@ const char *statementKindName(StatementKind k) {
     return "REFRESH MATERIALIZED VIEW";
   case StatementKind::MySqlSignal:
     return "SIGNAL";
+  case StatementKind::MySqlDo:
+    return "DO";
   case StatementKind::MySqlSetVariables:
   case StatementKind::SqlServerSet:
   case StatementKind::SqlServerAssignScalar:

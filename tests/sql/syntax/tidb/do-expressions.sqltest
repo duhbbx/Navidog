@@ -1,0 +1,7 @@
+case do-expression-list valid version=7.5 <<SQL
+DO 1 + 2, ABS(-4), (SELECT 4);
+SQL
+
+case do-scalar-expression-only syntax-error ExpectedToken version=8.5 <<SQL
+DO amount FROM stock;
+SQL

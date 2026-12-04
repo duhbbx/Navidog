@@ -5338,6 +5338,13 @@ public:
       });
       break;
     }
+    case StatementKind::MySqlDo:
+      if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
+          !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlDo))
+        fail("DO requires native expression execution without a result set");
+      put("DO ");
+      projections(q, q.projections);
+      break;
     case StatementKind::MySqlSignal: {
       if ((dialect != Dialect::MySQL && dialect != Dialect::MariaDB) || program.sourceDialect != dialect ||
           !q.mysqlSignal || q.mysqlSignal->resignal || q.mysqlSignal->conditionName ||
@@ -5854,7 +5861,8 @@ public:
         const auto &body = program.queries.at(step - 1);
         const bool modification = body.kind == StatementKind::Insert || body.kind == StatementKind::Update ||
                                   body.kind == StatementKind::Delete;
-        if (!modification && body.kind != (sqlite()?StatementKind::Select:StatementKind::TriggerSet))
+        if (!modification && body.kind != (sqlite()?StatementKind::Select:StatementKind::TriggerSet) &&
+            !(mysql() && body.kind == StatementKind::MySqlDo))
           fail("invalid trigger step kind",DiagnosticCode::InvalidQueryShape);
         if(sqlite() && (!body.ctes.empty() || !body.returning.empty() ||
            body.insertSource == InsertSource::DefaultValues ||

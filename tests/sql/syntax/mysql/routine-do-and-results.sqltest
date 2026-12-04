@@ -1,0 +1,161 @@
+catalog do_stock <<DDL
+CREATE TABLE stock (amount integer);
+DDL
+
+case do-expression-list valid <<SQL
+DO 1 + 2, ABS(-4), CONCAT('x', 'y');
+SQL
+
+case do-projection-aliases valid <<SQL
+DO ABS(1) AS absolute, 2 two, 3 AS 'three items';
+SQL
+
+case do-aggregate-without-from valid <<SQL
+DO COUNT(*), SUM(3);
+SQL
+
+case do-user-variable-read valid <<SQL
+DO ABS(@read_value);
+SQL
+
+case do-scalar-select valid catalog=do_stock <<SQL
+DO (SELECT SUM(amount) FROM stock);
+SQL
+
+case do-no-top-level-from syntax-error ExpectedToken <<SQL
+DO amount FROM stock;
+SQL
+
+case do-requires-expression syntax-error ExpectedToken <<SQL
+DO;
+SQL
+
+case do-rejects-trailing-comma syntax-error ExpectedToken <<SQL
+DO ABS(3),;
+SQL
+
+case do-where-not-permitted syntax-error ExpectedToken <<SQL
+DO 1 WHERE 1=1;
+SQL
+
+case do-subquery-unknown-column semantic-error UnknownColumn catalog=do_stock <<SQL
+DO (SELECT missing_amount FROM stock);
+SQL
+
+case function-do-uses-local-variable routine-valid catalog=do_stock <<SQL
+CREATE FUNCTION check_amount(seed INT) RETURNS INT DETERMINISTIC
+BEGIN
+  DECLARE amount INT DEFAULT seed + 1;
+  DO ABS(amount), COALESCE((SELECT s.amount FROM stock AS s LIMIT 1), 0);
+  RETURN amount;
+END;
+SQL
+
+case procedure-do-and-result-set routine-valid catalog=do_stock <<SQL
+CREATE PROCEDURE inspect_stock(seed INT)
+BEGIN
+  DO ABS(seed);
+  SHOW TABLES;
+  EXPLAIN SELECT amount FROM stock;
+  SELECT amount FROM stock;
+END;
+SQL
+
+case event-body-do-expression routine-valid <<SQL
+CREATE EVENT sync_counters ON SCHEDULE EVERY 1 DAY DO DO ABS(1), ABS(2);
+SQL
+
+case mysql-trigger-do-bound-row valid catalog=do_stock <<SQL
+CREATE TRIGGER review_amount BEFORE INSERT ON stock
+FOR EACH ROW DO ABS(NEW.amount);
+SQL
+
+case mysql-trigger-do-unknown-column semantic-error UnknownColumn catalog=do_stock <<SQL
+CREATE TRIGGER review_amount BEFORE INSERT ON stock
+FOR EACH ROW DO ABS(NEW.missing_amount);
+SQL
+
+case function-bare-result-set-rejected routine-error InvalidQueryShape catalog=do_stock <<SQL
+CREATE FUNCTION check_amount() RETURNS INT DETERMINISTIC
+BEGIN
+  SELECT amount FROM stock;
+  RETURN 1;
+END;
+SQL
+
+case function-cte-result-set-rejected routine-error InvalidQueryShape catalog=do_stock <<SQL
+CREATE FUNCTION check_amount() RETURNS INT DETERMINISTIC
+BEGIN
+  WITH amounts AS (SELECT amount FROM stock) SELECT amount FROM amounts;
+  RETURN 1;
+END;
+SQL
+
+case function-scalar-select-into-permitted routine-valid catalog=do_stock <<SQL
+CREATE FUNCTION check_amount() RETURNS INT DETERMINISTIC
+BEGIN
+  DECLARE chosen INT;
+  SELECT SUM(amount) INTO chosen FROM stock;
+  RETURN chosen;
+END;
+SQL
+
+case function-select-into-file-does-not-return-rows routine-valid <<SQL
+CREATE FUNCTION write_amount() RETURNS INT DETERMINISTIC
+BEGIN
+  SELECT 1 INTO OUTFILE '/var/lib/mysql-files/navidog_example.txt';
+  RETURN 1;
+END;
+SQL
+
+case function-show-result-set-rejected routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION check_amount() RETURNS INT DETERMINISTIC
+BEGIN
+  SHOW TABLES;
+  RETURN 1;
+END;
+SQL
+
+case function-explain-result-set-rejected routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION check_amount() RETURNS INT DETERMINISTIC
+BEGIN
+  EXPLAIN SELECT 1;
+  RETURN 1;
+END;
+SQL
+
+case function-truncate-rejected routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION clear_amounts() RETURNS INT DETERMINISTIC
+BEGIN
+  TRUNCATE TABLE stock;
+  RETURN 1;
+END;
+SQL
+
+case function-flush-rejected routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION clear_amounts() RETURNS INT DETERMINISTIC
+BEGIN
+  FLUSH PRIVILEGES;
+  RETURN 1;
+END;
+SQL
+
+case procedure-truncate-permitted routine-valid catalog=do_stock <<SQL
+CREATE PROCEDURE clear_amounts() BEGIN TRUNCATE TABLE stock; END;
+SQL
+
+case procedure-use-rejected routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE change_namespace() BEGIN USE other_db; END;
+SQL
+
+case procedure-alter-view-rejected routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE change_view() BEGIN ALTER VIEW stock_view AS SELECT 1; END;
+SQL
+
+case procedure-load-data-rejected routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE load_stock() BEGIN LOAD DATA INFILE '/tmp/stock.csv' INTO TABLE stock; END;
+SQL
+
+case procedure-load-xml-rejected routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE load_stock() BEGIN LOAD XML INFILE '/tmp/stock.xml' INTO TABLE stock; END;
+SQL

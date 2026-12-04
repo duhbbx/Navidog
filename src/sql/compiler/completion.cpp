@@ -9847,6 +9847,8 @@ class Completer {
       if (!routineHeader && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB))
         words.push_back("SIGNAL");
       if (!routineHeader && dialect == Dialect::MySQL) words.push_back("LOAD DATA");
+      if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlDo))
+        words.push_back("DO");
       if (mysql(dialect) || dialect == Dialect::SQLite) words.push_back("REPLACE INTO");
       if (hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::CockroachUpsert))
         words.push_back("UPSERT INTO");

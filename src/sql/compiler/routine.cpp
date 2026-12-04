@@ -3135,6 +3135,15 @@ class RoutineParser {
     if (my && (is("LOCK") || is("UNLOCK")) && (is("TABLES", 1) || is("TABLE", 1)))
       fail("LOCK TABLES and UNLOCK TABLES are unavailable in MySQL-family stored programs",
            DiagnosticCode::InvalidQueryShape);
+    const bool nativeMySql = lexed.dialect == Dialect::MySQL || lexed.dialect == Dialect::MariaDB;
+    if (nativeMySql && (is("USE") || (is("ALTER") && is("VIEW", 1)) ||
+                        (is("LOAD") && (is("DATA", 1) || is("XML", 1)))))
+      fail(token().value + " is unavailable in MySQL-family stored programs", DiagnosticCode::InvalidQueryShape);
+    if (nativeMySql && out.ast.function && (is("TRUNCATE") || is("FLUSH")))
+      fail(token().value + " is unavailable inside a MySQL-family stored function", DiagnosticCode::InvalidQueryShape);
+    const bool mysqlInspection = nativeMySql && (is("SHOW") || is("DESCRIBE") || is("DESC") || is("EXPLAIN"));
+    const bool mysqlDo = is("DO") &&
+        hasFeatureGrammar({lexed.dialect, lexed.options.extension}, SqlFeature::MySqlDo);
     const bool transaction=my && ((is("START") && is("TRANSACTION",1)) || is("COMMIT") || is("ROLLBACK"));
     if (transaction && out.ast.function)
       fail("transaction control is unavailable in stored functions",DiagnosticCode::InvalidQueryShape);
@@ -3338,10 +3347,11 @@ class RoutineParser {
       }
       if (!functionContext() && value)
         fail("procedure RETURN values are dialect-specific", DiagnosticCode::UnsupportedSyntax);
-    } else if (eat("DO")) {
+    } else if (my && is("DO") && is("0", 1) && (is(";", 2) || (eventBody && token(2).kind == TokenKind::End))) {
       n.kind = ProceduralKind::Null;
+      need("DO");
       need("0");
-      need(";");
+      if (!eventBody || token().kind != TokenKind::End) need(";");
     } else if (eat("NULL")) {
       n.kind = ProceduralKind::Null;
       need(";");
@@ -3353,7 +3363,7 @@ class RoutineParser {
       statementEnd();
     } else if (is("SELECT") || is("INSERT") || is("UPDATE") || is("DELETE") ||
                (mysql(lexed.dialect) && is("REPLACE")) ||
-               (out.ast.mysqlEvent && is("TRUNCATE")) ||
+               ((out.ast.mysqlEvent || nativeMySql) && is("TRUNCATE")) || mysqlDo || mysqlInspection ||
                is("WITH") || is("CALL") || is("MERGE") || firebirdExecuteProcedure ||
                (lexed.dialect == Dialect::PostgreSQL &&
                 ((is("WAIT") && is("FOR", 1)) ||
@@ -6036,6 +6046,18 @@ void lower(RoutineCompilation &out, const std::string &source,
             for (auto symbol : related->second)
               out.records[symbol] = c->queryOutput;
         }
+      }
+      if (!completionAt && out.ast.function && node.kind == ProceduralKind::Sql &&
+          (out.ast.dialect == Dialect::MySQL || out.ast.dialect == Dialect::MariaDB)) {
+        const auto &root = c->model.at(c->model.roots.front() - 1);
+        const bool hasFileDestination = std::any_of(c->model.queries.begin(), c->model.queries.end(),
+            [](const auto &query) { return bool(query.mysqlFileOutput); });
+        const bool producesRows = (root.kind == StatementKind::Select && !root.target && !node.selectInto &&
+                                   !hasFileDestination) || root.kind == StatementKind::Inspect ||
+            root.kind == StatementKind::Explain || !root.returning.empty();
+        if (producesRows)
+          report({DiagnosticCode::InvalidQueryShape, node.expression,
+                  "a MySQL-family stored function cannot return a result set directly"});
       }
       if (!completionAt && node.firebirdDynamicSql && c->ok() && c->model.roots.size() == 1) {
         const auto &query = c->model.at(c->model.roots.front() - 1);
