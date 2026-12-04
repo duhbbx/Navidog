@@ -579,7 +579,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             verifyPackageWriteScope(*db,profile,node,cancel);
             read(*db,"SET ENVIRONMENT SQLMODE 'ORACLE'",cancel);
         }
-        if(isPackageObject(node.kind) && profile.driver==K::Vastbase && change==Change::Compile){
+        if(isPackageObject(node.kind) && (profile.driver==K::Vastbase || profile.driver==K::OpenTenBase) && change==Change::Compile){
             readPackageDefinition(*db,profile,node,cancel);
             read(*db,sql,cancel);result.applied=true;
             return result;

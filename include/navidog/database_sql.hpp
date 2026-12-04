@@ -29,7 +29,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
 inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind) {
     if (kind == DatabaseKind::PolarDbX)
         return sql::compiler::parseDialectProfile("mysql");
-    if (kind == DatabaseKind::Doltgres)
+    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase)
         return sql::compiler::parseDialectProfile("postgresql");
     return sql::compiler::parseDialectProfile(databaseKindKey(kind).toStdString());
 }

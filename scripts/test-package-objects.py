@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s", "uxdb", "yashandb", "xugudb", "oscar"], default=["mariadb", "firebird", "opengauss", "oracle"])
+    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s", "uxdb", "yashandb", "xugudb", "oscar", "opentenbase"], default=["mariadb", "firebird", "opengauss", "oracle"])
+    parser.add_argument("--opentenbase-image", default="navidog-package-owned-opentenbase:source", help="Image built with scripts/fixtures/opentenbase-packages.Dockerfile")
     parser.add_argument("--dameng-jar", type=Path)
     parser.add_argument("--gbase8s-jar", type=Path)
     parser.add_argument("--uxdb-jar", type=Path)
@@ -58,10 +59,18 @@ def main():
             "yashandb": ("yasdb/yashandb:23.4.7.100", 1688),
             "xugudb": (args.xugudb_image, 5138),
             "oscar": ("shentongdata/shentongdb:7.0.8", 2003),
+            "opentenbase": (args.opentenbase_image, 5432),
         }[engine]
         env = dict(os.environ, NAVIDOG_PACKAGE_TEST_OWNED="1", NAVIDOG_PACKAGE_TEST_KIND="firebird" if engine == "firebird3" else engine,
                    NAVIDOG_PACKAGE_TEST_PASSWORD=password)
-        if engine == "mariadb":
+        if engine == "opentenbase":
+            startup = '''IFS= read -r navidog_fixture_password
+printf '%s\\n' "$navidog_fixture_password" | initdb -D /home/ndg/data --nodename=owned_pkg --nodetype=datanode -U ndg --auth-local=trust --auth-host=md5 --pwfile=/dev/stdin -E UTF8 --locale=C >/tmp/ndg-init.log 2>&1 || exit 1
+printf '%s\\n' "listen_addresses='*'" "is_centralized_mode=on" "allow_dml_on_datanode=on" >> /home/ndg/data/postgresql.conf
+printf '%s\\n' 'host all all 0.0.0.0/0 md5' >> /home/ndg/data/pg_hba.conf
+exec postgres --datanode -D /home/ndg/data'''
+            env.update(NAVIDOG_PACKAGE_TEST_USER="ndg", NAVIDOG_PACKAGE_TEST_DATABASE="navidog_packages")
+        elif engine == "mariadb":
             startup = 'IFS= read -r MARIADB_ROOT_PASSWORD; export MARIADB_ROOT_PASSWORD; export MARIADB_DATABASE=navidog_packages; exec docker-entrypoint.sh mariadbd'
             env.update(NAVIDOG_PACKAGE_TEST_USER="root", NAVIDOG_PACKAGE_TEST_DATABASE="navidog_packages")
         elif engine.startswith("firebird"):
@@ -117,7 +126,9 @@ def main():
             return subprocess.run(["docker", *arguments], text=True, capture_output=True, timeout=timeout)
 
         def service_sql(statement="SELECT 1", database=None):
-            if engine == "mariadb":
+            if engine == "opentenbase":
+                command = 'exec psql -X -U ndg -d ' + shlex.quote(database or "postgres") + ' -v ON_ERROR_STOP=1 -c ' + shlex.quote(statement)
+            elif engine == "mariadb":
                 command = 'IFS= read -r MYSQL_PWD; export MYSQL_PWD; exec mariadb -uroot -h127.0.0.1 --batch -e ' + shlex.quote(statement)
             elif engine.startswith("firebird"):
                 command = 'IFS= read -r ISC_PASSWORD; export ISC_PASSWORD; exec isql -b -q -user SYSDBA /var/lib/firebird/data/navidog_packages.fdb'
@@ -200,6 +211,10 @@ def main():
             port_result = docker("port", name, f"{private_port}/tcp")
             port_result.check_returncode()
             env["NAVIDOG_PACKAGE_TEST_PORT"] = port_result.stdout.strip().rsplit(":", 1)[1]
+            if engine == "opentenbase":
+                result=service_sql("CREATE DATABASE navidog_packages TEMPLATE template0_ora")
+                if result.returncode:
+                    raise RuntimeError("Owned OpenTenBase database setup failed: "+(result.stdout+result.stderr).replace(password,"[redacted]"))
             if engine == "yashandb":
                 result = service_sql('CREATE USER NAVIDOG_PACKAGE_OWNER IDENTIFIED BY "'+password+'";\nGRANT DBA TO NAVIDOG_PACKAGE_OWNER')
                 if result.returncode or any(marker in result.stdout+result.stderr for marker in ("YAS-", "YASQL-")):

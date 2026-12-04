@@ -27,12 +27,13 @@ bool gauss(K k) {
            k == K::GBase8c;
 }
 bool postgresPackages(K k) {
-    return gauss(k) || k == K::Kingbase || k == K::UxDb;
+    return gauss(k) || k == K::Kingbase || k == K::UxDb || k == K::OpenTenBase;
 }
 QString postgresPackageTable(K k) {
-    return k == K::Kingbase ? "sys_catalog.sys_package"
-           : k == K::UxDb   ? "ux_catalog.ux_pkg"
-                            : "pg_catalog.gs_package";
+    return k == K::Kingbase      ? "sys_catalog.sys_package"
+           : k == K::UxDb        ? "ux_catalog.ux_pkg"
+           : k == K::OpenTenBase ? "pg_catalog.pg_package"
+                                 : "pg_catalog.gs_package";
 }
 QString postgresNamespaceTable(K k) {
     return k == K::Kingbase ? "sys_catalog.sys_namespace"
@@ -115,9 +116,10 @@ QString value(const QueryResult &r, const QVector<QVariant> &row,
     return row.value(column(r, key)).toString();
 }
 sql::Dialect dialect(K k) {
-    return k == K::MariaDB    ? sql::Dialect::MySQL
-           : k == K::Firebird ? sql::Dialect::Firebird
-                              : sql::Dialect::Oracle;
+    return k == K::MariaDB       ? sql::Dialect::MySQL
+           : k == K::Firebird    ? sql::Dialect::Firebird
+           : k == K::OpenTenBase ? sql::Dialect::PostgreSQL
+                                 : sql::Dialect::Oracle;
 }
 struct Header {
     QByteArray bytes;
@@ -160,6 +162,17 @@ QString xuguCatalog(const CatalogNode &n) {
 bool truth(const QString &v) {
     return v.compare("t", Qt::CaseInsensitive) == 0 ||
            v.compare("true", Qt::CaseInsensitive) == 0 || v == "1";
+}
+void verifyOpenTenBaseMode(Database &db, const ConnectionProfile &p,
+                           const Cancellation &cancel) {
+    if (p.driver != K::OpenTenBase)
+        return;
+    const auto mode = read(db, "SHOW sql_mode", cancel, {1, 8192, 4096});
+    if (mode.rows.size() != 1 ||
+        mode.rows[0].value(0).toString().compare("opentenbase_ora",
+                                                 Qt::CaseInsensitive) != 0)
+        fail("OpenTenBase 包管理需要 Oracle 模式数据库，请选择使用 "
+             "template0_ora / template1_ora 创建的数据库");
 }
 void verifyPackageDatabase(Database &db, K kind, const CatalogNode &n,
                            const Cancellation &cancel) {
@@ -325,6 +338,28 @@ QString normalized(const QString &source, const ConnectionProfile &p,
                    ? raw(i).toUpper()
                    : QString{};
     };
+    if (p.driver == K::OpenTenBase) {
+        for (int i = h.afterName; i + 1 < h.tokens.size(); ++i) {
+            if (word(i) != "AS" && word(i) != "IS")
+                continue;
+            if (h.tokens[i + 1].kind != sql::TokenKind::String ||
+                !raw(i + 1).startsWith('$'))
+                break;
+            int tail = i + 2, end = h.bytes.size();
+            if (tail < h.tokens.size() && raw(tail) == ";")
+                ++tail;
+            if (tail < h.tokens.size() && raw(tail) == "/") {
+                end = h.tokens[tail].begin;
+                ++tail;
+            }
+            if (tail != h.tokens.size())
+                fail("包定义结束后包含其他 SQL，请移除后保存");
+            h.bytes.truncate(end);
+            h.bytes.replace(h.nameBegin, h.nameEnd - h.nameBegin,
+                            qualified(p, n).toUtf8());
+            return QString::fromUtf8(h.bytes).trimmed();
+        }
+    }
     // Find the outer END without treating strings, comments, nested routines or
     // END IF/LOOP/CASE as the end of this package. Only one definition is sent.
     QVector<QString> blocks;
@@ -553,6 +588,85 @@ QString postgresPackageSource(const QueryResult &r, const ConnectionProfile &p,
            qualified(p, n) + security + " AS\n" + text + "\nEND " +
            quoteIdentifier(n.object, p.driver) + ";";
 }
+void openTenBasePackageSource(const QueryResult &r, const ConnectionProfile &p,
+                              SourceDefinition &d) {
+    if (r.rows.size() != 1)
+        fail("未能唯一定位 OpenTenBase 程序包");
+    const auto &row = r.rows[0];
+    const auto sourceColumn =
+        column(r, d.node.kind == "packageBody" ? "pkgbodysrc" : "pkgheadersrc");
+    if (sourceColumn < 0 || row.value(sourceColumn).isNull())
+        fail("包头 / 包体不存在或源码不可见");
+    const auto config = value(r, row, "pkgconfig").trimmed();
+    if ((!config.isEmpty() && config != "{}") ||
+        !value(r, row, "pkgcollation").isEmpty() ||
+        value(r, row, "pkgaccesstype").toInt() != 0 ||
+        value(r, row, "pkgaccessobject").toLongLong() != 0 ||
+        truth(value(r, row, "pkgseriallyreuseable")) ||
+        value(r, row, "pkgcost").toDouble() != -1 ||
+        value(r, row, "pkgrows").toDouble() != -1)
+        fail("此 OpenTenBase 包带有尚不能完整还原的创建属性，请使用原始 SQL "
+             "维护，避免丢失权限或运行设置");
+    for (const auto *field :
+         {"oid", "pkgowner", "pkgsecdef", "pkgeditionable", "pkgissystem"}) {
+        const auto index = column(r, field);
+        if (index < 0 || row.value(index).isNull())
+            fail("OpenTenBase 包目录缺少完整权限上下文");
+        d.creationContext[field] = row[index].toString();
+    }
+    d.creationContext["packageSecurityDefiner"] =
+        truth(value(r, row, "pkgsecdef"));
+    d.creationContext["readOnlyDefinition"] =
+        truth(value(r, row, "pkgissystem"));
+    auto payload = row[sourceColumn].toString().toUtf8();
+    if (payload.contains('\0'))
+        fail("服务器返回了无效的包源码编码");
+    const auto lexed =
+        sql::lex(std::string_view(payload.constData(), payload.size()),
+                 sql::Dialect::PostgreSQL);
+    if (!lexed.diagnostics.empty())
+        fail("OpenTenBase 包源码无法完整读取");
+    const auto last = std::find_if(
+        lexed.tokens.crbegin(), lexed.tokens.crend(), [](const auto &token) {
+            return token.kind != sql::TokenKind::Comment;
+        });
+    if (last != lexed.tokens.crend()) {
+        const auto first = std::find_if(
+            lexed.tokens.cbegin(), lexed.tokens.cend(), [](const auto &token) {
+                return token.kind != sql::TokenKind::Comment;
+            });
+        if (QString::fromUtf8(
+                payload.mid(first->begin, first->end - first->begin))
+                .compare("WRAPPED", Qt::CaseInsensitive) == 0)
+            fail("此 OpenTenBase 包使用未知包装格式，请使用完整原始定义维护");
+        if (payload.mid(last->begin, last->end - last->begin) != ";")
+            payload.insert(last->end, ";");
+    }
+    if (d.node.kind == "packageBody") {
+        const auto init = value(r, row, "pkginitsrc").trimmed();
+        if (!init.isEmpty() && !row[sourceColumn].toString().contains(init))
+            fail("OpenTenBase 包初始化代码与实现不一致，请刷新后重试");
+    }
+    QString delimiter;
+    for (const auto *candidate :
+         {"$navidog$", "$ndg_package$", "$ndg_package_source$"})
+        if (!payload.contains(candidate)) {
+            delimiter = candidate;
+            break;
+        }
+    if (delimiter.isEmpty())
+        fail("无法为包定义选择完整源码结束符");
+    d.sql =
+        "CREATE OR REPLACE " +
+        QString(truth(value(r, row, "pkgeditionable")) ? "EDITIONABLE "
+                                                       : "NONEDITIONABLE ") +
+        packageKeyword(d.node.kind) + " " + qualified(p, d.node) +
+        (d.node.kind == "packageBody"        ? QString{}
+         : truth(value(r, row, "pkgsecdef")) ? " AUTHID DEFINER"
+                                             : " AUTHID CURRENT_USER") +
+        " AS " + delimiter + "\n" + QString::fromUtf8(payload) + "\n" +
+        delimiter + ";";
+}
 QString uxAccessor(Database &db, const ConnectionProfile &p,
                    const QString &entry, const Cancellation &cancel) {
     static const QHash<QChar, QString> types{{'f', "FUNCTION"},
@@ -741,15 +855,19 @@ void oscarPackageContext(Database &db, const ConnectionProfile &p,
 
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
-    return oracle(k) || k == K::XuguDb || k == K::Vastbase;
+    return oracle(k) || k == K::XuguDb || k == K::Vastbase ||
+           k == K::OpenTenBase;
 }
 bool supportsPackageBodyDrop(K k) {
-    return supportsPackages(k) && k != K::XuguDb && k != K::GBase8c;
+    // OpenTenBase 5.21's DROP PACKAGE BODY corrupts package collation metadata.
+    // Retain safe whole-package deletion until that server behavior is fixed.
+    return supportsPackages(k) && k != K::XuguDb && k != K::GBase8c &&
+           k != K::OpenTenBase;
 }
 bool supportsPackages(K k) {
     return oracle(k) || k == K::MariaDB || k == K::Firebird || gauss(k) ||
            k == K::Kingbase || k == K::XuguDb || k == K::GBase8s ||
-           k == K::UxDb;
+           k == K::UxDb || k == K::OpenTenBase;
 }
 bool packageFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
     return supportsPackages(p.driver) &&
@@ -760,6 +878,7 @@ bool packageFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
 void verifyPackageWriteScope(Database &db, const ConnectionProfile &p,
                              const CatalogNode &n, const Cancellation &cancel) {
     identity(p, n);
+    verifyOpenTenBaseMode(db, p, cancel);
     if (p.driver == K::XuguDb || p.driver == K::GBase8s)
         verifyPackageDatabase(db, p.driver, n, cancel);
     if (p.driver == K::GBase8s) {
@@ -828,6 +947,19 @@ QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
                " AND name=" + lit(n.object, p.driver) +
                " AND type=" + lit(body ? "PACKAGEBODY" : "PACKAGE", p.driver) +
                " ORDER BY line";
+    if (p.driver == K::OpenTenBase)
+        return "SELECT "
+               "p.oid,p.pkgowner,p.pkgsecdef,p.pkgeditionable,p."
+               "pkgseriallyreuseable,"
+               "p.pkgcollation,p.pkgaccesstype,p.pkgaccessobject,p.pkgissystem,"
+               "p.pkgconfig,"
+               "p.pkgcost,p.pkgrows,p.pkgheadersrc,p.pkgbodysrc,p.pkginitsrc "
+               "FROM "
+               "pg_catalog.pg_package p JOIN pg_catalog.pg_namespace n ON "
+               "n.oid=p.pkgnamespace "
+               "WHERE n.nspname=" +
+               lit(n.schema, p.driver) +
+               " AND p.pkgname=" + lit(n.object, p.driver);
     if (postgresPackages(p.driver))
         return QString(p.driver == K::Vastbase ? "SELECT p.oid,p.* FROM "
                        : p.driver == K::UxDb
@@ -855,11 +987,12 @@ QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
     if (p.driver == K::XuguDb)
         return "ALTER PACKAGE " + qualified(p, n) + " RECOMPILE";
-    if (p.driver == K::Vastbase)
+    if (p.driver == K::Vastbase || p.driver == K::OpenTenBase)
         return "ALTER PACKAGE " + qualified(p, n) + " COMPILE " +
                (n.kind == "packageBody"   ? "BODY"
                 : n.kind == "packageSpec" ? "SPECIFICATION"
-                                          : "PACKAGE");
+                                          : "PACKAGE") +
+               (p.driver == K::OpenTenBase ? " REUSE SETTINGS" : "");
     if (!oracle(p.driver))
         fail("此数据库通过保存定义编译包，不提供独立编译命令");
     return "ALTER PACKAGE " + qualified(p, n) + " COMPILE" +
@@ -925,6 +1058,7 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                                  const CatalogNode &n,
                                  const Cancellation &cancel) {
     CatalogResult out;
+    verifyOpenTenBaseMode(db, p, cancel);
     if ((p.driver == K::XuguDb || p.driver == K::GBase8s) &&
         (n.kind == "packages" || isPackageObject(n.kind)))
         verifyPackageDatabase(db, p.driver, n, cancel);
@@ -965,13 +1099,16 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                   xuguCatalog(n) +
                   " AND p.PACK_NAME=" + lit(n.object, p.driver);
         else if (postgresPackages(p.driver)) {
-            const auto bodyColumn =
-                p.driver == K::Kingbase || p.driver == K::UxDb
-                    ? QString("pkgbodysrc")
-                    : QString("pkgbodydeclsrc");
+            const auto bodyColumn = p.driver == K::Kingbase ||
+                                            p.driver == K::UxDb ||
+                                            p.driver == K::OpenTenBase
+                                        ? QString("pkgbodysrc")
+                                        : QString("pkgbodydeclsrc");
             auto predicate =
-                "LENGTH(TRIM(COALESCE(p." + bodyColumn + ",'')))>0";
-            if (p.driver != K::UxDb)
+                p.driver == K::OpenTenBase
+                    ? QString("p.pkgbodysrc IS NOT NULL")
+                    : "LENGTH(TRIM(COALESCE(p." + bodyColumn + ",'')))>0";
+            if (p.driver != K::UxDb && p.driver != K::OpenTenBase)
                 predicate +=
                     " OR LENGTH(TRIM(COALESCE(p." +
                     QString(p.driver == K::Kingbase ? "pkginitsrc"
@@ -1048,6 +1185,7 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
                                        const CatalogNode &n,
                                        const Cancellation &cancel) {
     identity(p, n);
+    verifyOpenTenBaseMode(db, p, cancel);
     if (p.driver == K::XuguDb || p.driver == K::GBase8s)
         verifyPackageDatabase(db, p.driver, n, cancel);
     SourceDefinition d;
@@ -1056,7 +1194,9 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
     if (r.rows.isEmpty())
         fail("包头 / 包体不存在，或当前账号无权读取完整定义");
     const bool body = n.kind == "packageBody";
-    if (p.driver == K::Oscar) {
+    if (p.driver == K::OpenTenBase) {
+        openTenBasePackageSource(r, p, d);
+    } else if (p.driver == K::Oscar) {
         int line = 1;
         QString source;
         for (const auto &row : r.rows) {
@@ -1346,9 +1486,11 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                 readPackageDefinition(db, p, before.node, cancel);
             if (fresh.sql != before.sql || fresh.sqlMode != before.sqlMode ||
                 ((p.driver == K::MariaDB || p.driver == K::UxDb ||
-                  p.driver == K::Oscar) &&
+                  p.driver == K::Oscar || p.driver == K::OpenTenBase) &&
                  fresh.creationContext != before.creationContext))
                 fail("包已被其他会话修改，请重新读取后核对");
+            if (fresh.creationContext["readOnlyDefinition"].toBool())
+                fail("系统程序包仅支持查看定义");
         }
         if (before.exists && !remove && n.kind != "packageBody") {
             auto root = n;

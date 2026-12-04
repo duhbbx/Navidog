@@ -969,10 +969,13 @@ bool addPgQuotedBody(OutlineBuilder &out, const std::vector<Token> &tokens,
     const auto delimiterLength = delimiterEnd + 1 - quoted.begin;
     if (quoted.end < delimiterEnd + 1 + delimiterLength) continue;
     const auto body = SourceRange{delimiterEnd + 1, quoted.end - delimiterLength};
-    std::string name = tokens[type + 1].value;
-    for (auto j = type + 2; j + 1 < i && tokens[j].value == "."; j += 2)
+    const bool packageBody=keyword(tokens,type,"PACKAGE") && keyword(tokens,type+1,"BODY");
+    const auto nameStart=type+(packageBody?2:1);
+    if(nameStart>=i)continue;
+    std::string name = tokens[nameStart].value;
+    for (auto j = nameStart + 1; j + 1 < i && tokens[j].value == "."; j += 2)
       name += "." + tokens[j + 1].value;
-    auto *root = out.add(out.result.roots, withName("CREATE " + asciiUpper(tokens[type].value), name),
+    auto *root = out.add(out.result.roots, withName("CREATE " + asciiUpper(tokens[type].value)+(packageBody?" BODY":""), name),
                          range, 0, true);
     if (!root) return true;
     out.add(root->children, "HEADER", {tokens[begin].range.begin, quoted.begin}, 1);
@@ -1060,7 +1063,7 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       if (separator(tokens[last]) && source[tokens[last].range.begin] != ';')
         nodeRange.end = last > start ? tokens[last - 1].range.end : begin;
 
-      if (routineDefinition && dialect == Dialect::PostgreSQL &&
+      if ((routineDefinition || package) && dialect == Dialect::PostgreSQL &&
           addPgQuotedBody(builder, tokens, start, type, last + 1, nodeRange)) {
         i = last + 1;
         continue;
