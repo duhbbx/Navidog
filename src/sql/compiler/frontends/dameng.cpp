@@ -2,6 +2,40 @@
 
 namespace navidog::sql::compiler {
 
+bool DamengParser::sessionStatementAhead() const {
+  return at("SET") && at("IDENTITY_INSERT", 1);
+}
+
+Statement DamengParser::sessionStatement() {
+  const auto begin = current().range.begin;
+  expect("SET");
+  expect("IDENTITY_INSERT");
+  Statement statement;
+  statement.kind = StatementKind::DamengIdentityInsert;
+  auto &setting = statement.damengIdentityInsert.emplace();
+  setting.table = referencedName(NameCompletionKind::Table);
+  if (setting.table.size() > 2)
+    fail("Dameng IDENTITY_INSERT expects [schema.]table");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"ON", "OFF"};
+  setting.enabled = eat("ON");
+  if (!setting.enabled) {
+    expect("OFF");
+    if (at("WITH")) fail("WITH REPLACE NULL requires IDENTITY_INSERT ON");
+  }
+  if (setting.enabled) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"WITH REPLACE NULL"};
+    if (eat("WITH")) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"REPLACE NULL"};
+      expect("REPLACE");
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"NULL"};
+      expect("NULL");
+      setting.replaceNull = true;
+    }
+  }
+  setting.origin = {begin, previous().range.end};
+  return statement;
+}
+
 Parser::DmlGrammar DamengParser::dmlGrammar() const {
   auto grammar = OracleParser::dmlGrammar();
   grammar.multiValues = true;

@@ -487,6 +487,8 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
                      : sql::compiler::ObjectKind::Table;
     table.kindKnown = !isTrinoFamily(snapshot_->driver) || table.kind != sql::compiler::ObjectKind::Table ||
                       !object.type.isEmpty();
+    if (snapshot_->driver == DatabaseKind::Dameng && !object.damengIdentityColumn.isEmpty())
+      table.damengIdentityColumn = object.damengIdentityColumn.toStdString();
     table.complete = snapshot_->columnsComplete;
     table.arityKnown = snapshot_->columnsComplete;
     if (usesNativePostgres(snapshot_->driver) && object.kind == "table" && object.type == "foreign table")
@@ -495,7 +497,8 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
     table.rowSecurityDisabledKnown = object.rowSecurityDisabledKnown && object.kind == "table";
     for (const auto &column : object.columns) {
       sql::compiler::ColumnDefinition definition{column.name.toStdString(),valueType(column.type,snapshot_->driver)};
-      definition.nonNullKnown=column.nonNullKnown && object.kind=="table";
+      definition.nonNullKnown = object.kind == "table" && (column.nonNullKnown ||
+          (table.damengIdentityColumn && definition.name == *table.damengIdentityColumn));
       definition.postgresGenerated = column.postgresGenerated;
       definition.hidden = column.hidden;
       if(auto type=lookup_->types.find(column.type.toStdString());type!=lookup_->types.end())definition.sqlType=type->second;

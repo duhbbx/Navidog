@@ -300,7 +300,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     out.searchPath = QStringList{schema.isEmpty() ? current.rows.value(0).value(0).toString() : schema};
     sch = literal(out.searchPath.front(), p);
     const auto scope = searchOnly ? QString{} : " AND owner=" + sch;
-    tables = "SELECT owner,object_name,LOWER(object_type),TO_CHAR(object_id) FROM all_objects "
+    tables = "SELECT DISTINCT owner,object_name,LOWER(object_type),object_name FROM all_objects "
              "WHERE object_type IN('TABLE','VIEW')" + scope + " ORDER BY owner,object_name";
     columns = "SELECT owner,table_name,column_id,column_name,data_type FROM all_tab_columns "
               "WHERE 1=1" + scope + " ORDER BY owner,table_name,column_id";
@@ -1099,6 +1099,31 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         if (out.objectWarning.isEmpty()) out.objectWarning = "复合类型和枚举目录未完成";
       }
     }
+  if (p.driver == DatabaseKind::Dameng && !searchOnly && !cancel->load() && elapsed.elapsed() < 12000) {
+    // SYSOBJECTS.INFO6 encodes IDENTITY and AUTO_INCREMENT separately.
+    // A partition's root stores its identity column ordinal directly.
+    try {
+      const auto identities = query(
+          "SELECT DISTINCT owner,object_name,field_name FROM ("
+          "SELECT o.owner,o.object_name,c.name field_name,BITAND(c.info2,1) identity_bit,"
+          "SUBSTR(RAWTOHEX(s.info6),49,4) ordinary_kind,"
+          "SUBSTR(RAWTOHEX(s.info6),81,8) partition_identity,"
+          "RAWTOHEX(CAST(c.colid AS BINARY(2))) column_hex "
+          "FROM all_objects o JOIN sys.sysobjects s ON s.id=o.object_id "
+          "JOIN sys.syscolumns c ON c.id=s.id WHERE o.object_type='TABLE' AND o.owner=" + sch + ") dm_fields "
+          "WHERE (ordinary_kind='0100' AND identity_bit=1) OR "
+          "partition_identity='0100'||SUBSTR(column_hex,3,2)||SUBSTR(column_hex,1,2)",
+          20000);
+      if (!identities.truncated && !identities.cellTruncated)
+        for (const auto &row : identities.rows) {
+          const auto found = relations.constFind({row.value(0).toString(), row.value(1).toString()});
+          if (found != relations.cend() && out.objects[*found].kind == "table")
+            out.objects[*found].damengIdentityColumn = row.value(2).toString();
+        }
+    } catch (const std::exception &) {
+      if (cancel->load()) throw;
+    }
+  }
   if(cancel->load())throw std::runtime_error("metadata refresh cancelled");
   prepareMetadataTypeFacts(out,cancel);
   if(cancel->load())throw std::runtime_error("metadata type enrichment cancelled");

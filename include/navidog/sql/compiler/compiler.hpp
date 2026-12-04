@@ -952,7 +952,7 @@ enum class StatementKind {
   SqlServerAssignScalar,
   PostgresRole,
   OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription,
-  OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger, TrinoSession
+  OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger, TrinoSession, DamengIdentityInsert
 };
 
 enum class SqlServerSetOption {
@@ -1565,6 +1565,12 @@ template<class Name, class QName> struct BasicInspection {
 };
 using InspectionSyntax = BasicInspection<NamePart, QualifiedName>;
 using ModelInspection = BasicInspection<std::string, std::vector<std::string>>;
+
+template<class QName> struct BasicDamengIdentityInsert {
+  QName table;
+  bool enabled = false, replaceNull = false;
+  SourceRange origin;
+};
 
 enum class TrinoSessionAction { Use, SetProperty, ResetProperty, SetPath, SetRole, SetTimeZone };
 enum class TrinoRoleSelection { Named, All, None };
@@ -3181,6 +3187,7 @@ struct Statement {
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::optional<BasicTrinoSession<QualifiedName>> trinoSession;
+  std::optional<BasicDamengIdentityInsert<QualifiedName>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
@@ -3360,6 +3367,8 @@ struct TableDefinition {
   std::optional<std::string> postgresForeignServer;
   // Some servers report materialized views as base tables in the generic catalog.
   bool kindKnown = true;
+  // A disengaged value denotes unknown identity metadata. An empty name proves absence.
+  std::optional<std::string> damengIdentityColumn = {};
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -3457,6 +3466,8 @@ struct NameResolutionContext {
   bool firebirdPsql = false;
   bool firebirdDmlTrigger = false;
   std::shared_ptr<const std::vector<std::vector<std::string>>> trinoRoutinePath = {};
+  // A null pointer means the session setting is unknown.
+  std::shared_ptr<const BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert = {};
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
 };
@@ -3829,6 +3840,7 @@ struct ModelStatement {
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::optional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
+  std::optional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};

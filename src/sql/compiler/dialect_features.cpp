@@ -218,7 +218,7 @@ constexpr auto featureTable = [] {
     {F::SqlServerJsonReturning, sqlServerVersion<17>},
   });
   registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}, {F::OceanBaseExplainNative}});
-  registerFeatures({D::Oracle, E::Dameng}, {{F::RoutineSqlBody}, {F::StandardTrim}});
+  registerFeatures({D::Oracle, E::Dameng}, {{F::RoutineSqlBody}, {F::StandardTrim}, {F::DamengIdentity}});
   registerFeatures({D::Firebird, E::None}, {{F::RoutineSqlBody}});
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {
     {F::AtTimeZone},

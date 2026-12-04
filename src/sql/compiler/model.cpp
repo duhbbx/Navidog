@@ -392,6 +392,19 @@ public:
         c.report(DiagnosticCode::InvalidQueryShape, m.trinoExplain->origin, std::string(error));
     }
     m.damengReadOnly = s.damengReadOnly;
+    if (s.damengIdentityInsert) {
+      const auto &command = *s.damengIdentityInsert;
+      const auto table = qualified(c, command.table);
+      const auto found = catalog ? catalog->findTable(names, table) : std::nullopt;
+      if (found && (found->kind != ObjectKind::Table ||
+                    found->damengIdentityColumn == std::string{}))
+        c.report(DiagnosticCode::InvalidQueryShape, command.origin,
+                 "SET IDENTITY_INSERT requires a table with an identity column");
+      if (!found && catalog && catalog->tableLookupComplete(names, table))
+        c.report(DiagnosticCode::UnknownTable, command.origin, "IDENTITY_INSERT target is not in the catalog");
+      m.damengIdentityInsert = BasicDamengIdentityInsert<std::vector<std::string>>{
+          table, command.enabled, command.replaceNull, command.origin};
+    }
     if (s.damengExplain) {
       const auto &command = *s.damengExplain;
       auto &lowered = m.damengExplain.emplace();
@@ -3958,6 +3971,8 @@ public:
     }
     if (c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None)
       validatePostgresGeneratedWrites(c, m, insertSourceWidth);
+    if (c.options.extension == SqlExtension::Dameng)
+      validateDamengIdentityWrites(m, s);
     auto id = m.id;
     if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
       validateOracleSequenceUse(m, loweringDepth == 1 || oracleSequenceProjection);
@@ -6211,12 +6226,72 @@ private:
       }
     }
   }
+  void validateDamengIdentityWrites(const ModelSelect &m, const Statement &syntax) {
+    if (!m.target || !m.target->definition || !m.target->definition->damengIdentityColumn ||
+        m.target->definition->damengIdentityColumn->empty())
+      return;
+    const auto &definition = *m.target->definition;
+    const auto &identity = *definition.damengIdentityColumn;
+    const auto validateUpdate = [&](const std::vector<Assignment> &assignments) {
+      for (const auto &assignment : assignments)
+        for (const auto id : assignment.targets) {
+          const auto &target = m.expressions.at(id);
+          if (!target.name.empty() && columnEquals(target.name.back(), identity))
+            c.report(DiagnosticCode::InvalidQueryShape, target.origin,
+                     "Dameng identity columns cannot be updated");
+        }
+    };
+    const auto &state = m.context.damengIdentityInsert;
+    const auto validateInsert = [&](const std::vector<std::string> &columns, SourceRange origin) {
+      const auto match = std::find_if(columns.begin(), columns.end(), [&](const auto &column) {
+        return columnEquals(column, identity);
+      });
+      if (match == columns.end()) return columns.size();
+      const bool tableMatches = state && state->enabled && !state->table.empty() &&
+          relationEquals(state->table.back(), definition.name) &&
+          (state->table.size() < 2 || definition.schema.empty() ||
+           relationEquals(state->table.front(), definition.schema));
+      if (state && !tableMatches)
+        c.report(DiagnosticCode::InvalidQueryShape, origin,
+                 "explicit identity values require SET IDENTITY_INSERT ON for this table");
+      return static_cast<std::size_t>(match - columns.begin());
+    };
+    const auto validateValue = [&](ExprId id) {
+      const auto &value = m.expressions.at(id);
+      if (value.kind == ExprKind::Default || (value.kind == ExprKind::Null && state &&
+                                            state->enabled && !state->replaceNull))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 value.kind == ExprKind::Default ? "Dameng identity values cannot use DEFAULT" :
+                     "NULL identity values require WITH REPLACE NULL");
+    };
+    if (m.kind == StatementKind::Update) validateUpdate(m.assignments);
+    if (m.kind == StatementKind::Insert) {
+      if (m.columns.empty()) return;
+      const auto found = std::find_if(m.columns.begin(), m.columns.end(), [&](const auto &column) {
+        return columnEquals(column, identity);
+      });
+      if (found == m.columns.end()) return;
+      const auto index = static_cast<std::size_t>(found - m.columns.begin());
+      validateInsert(m.columns, syntax.columns[index].range);
+      for (const auto &row : m.rows)
+        if (index < row.size()) validateValue(row[index]);
+    }
+    for (const auto &arm : m.mergeClauses) {
+      validateUpdate(arm.assignments);
+      const auto index = validateInsert(arm.columns, arm.origin);
+      if (index < arm.columns.size() && index < arm.values.size()) validateValue(arm.values[index]);
+    }
+  }
   void validateImplicitInsertWidth(const ModelSelect &m, std::size_t supplied,
                                    SourceRange origin) {
     if (m.target && m.target->definition && m.target->definition->complete &&
         m.target->definition->arityKnown &&
         supplied > static_cast<std::size_t>(std::count_if(m.target->definition->columns.begin(),
-            m.target->definition->columns.end(), [](const auto &column) { return !column.hidden; })))
+            m.target->definition->columns.end(), [&](const auto &column) {
+              const auto &identity = m.target->definition->damengIdentityColumn;
+              return !column.hidden && (c.options.extension != SqlExtension::Dameng || !identity ||
+                                       !columnEquals(*identity, column.name));
+            })))
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "INSERT supplies more values than the target has columns");
   }

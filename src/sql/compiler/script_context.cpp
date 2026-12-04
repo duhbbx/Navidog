@@ -704,6 +704,7 @@ void ScriptContext::invalidate() {
   d->trinoCatalog.reset();
   d->trinoSchema.reset();
   d->names.trinoRoutinePath.reset();
+  d->names.damengIdentityInsert.reset();
   d->oracleGroupByPosition.reset();
   d->oracleTablespaces.clear();
   d->names.tiDbReadContext = TiDbReadContext::Current;
@@ -738,6 +739,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->trinoCatalog) result.database = *d->trinoCatalog;
   if (d->trinoSchema) result.schema = *d->trinoSchema;
   if (d->dialect == Dialect::Trino) result.trinoRoutinePath = d->names.trinoRoutinePath;
+  if (d->names.damengIdentityInsert) result.damengIdentityInsert = d->names.damengIdentityInsert;
   if (d->oracleGroupByPosition) result.oracleGroupByPositionEnabled = *d->oracleGroupByPosition;
   if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
   if (d->dialect == Dialect::PostgreSQL) {
@@ -2180,6 +2182,18 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
     return {};
   }
+  if (q.damengIdentityInsert) {
+    auto setting = *q.damengIdentityInsert;
+    if (!setting.enabled) setting.table.clear();
+    else if (setting.table.size() == 1) {
+      const auto known = findTable(q.context, setting.table);
+      const auto &schema = known && !known->schema.empty() ? known->schema : q.context.schema;
+      if (!schema.empty()) setting.table.insert(setting.table.begin(), schema);
+    }
+    d->names.damengIdentityInsert =
+        std::make_shared<const BasicDamengIdentityInsert<std::vector<std::string>>>(std::move(setting));
+    return {};
+  }
   if (q.db2SetPath) return observeDb2Path(d->names, *q.db2SetPath);
   if (q.trinoSession) {
     const auto &setting = *q.trinoSession;
@@ -2964,6 +2978,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         handler.open = false;
     }
   }
+  if (program.sourceExtension == SqlExtension::Dameng && ddl.object == ObjectKind::Table &&
+      (q.kind == StatementKind::Alter || q.kind == StatementKind::Drop || q.kind == StatementKind::Rename))
+    d->names.damengIdentityInsert.reset();
   if (ddl.definitions.size() > 8192 || ddl.columns.size() > 8192 ||
       ddl.actions.size() > 8192)
     return Diagnostic{DiagnosticCode::ResourceLimit, q.origin,
@@ -3209,8 +3226,15 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (!ddl.definitions.empty()) {
       table.columns.clear();
       table.complete = table.arityKnown = true;
-      for (const auto &col : ddl.definitions)
+      if (program.sourceExtension == SqlExtension::Dameng && ddl.object == ObjectKind::Table)
+        table.damengIdentityColumn.emplace();
+      for (const auto &col : ddl.definitions) {
         table.columns.push_back(declaredColumn(col,d->dialect));
+        if (table.damengIdentityColumn && col.identity == IdentityKind::Identity) {
+          *table.damengIdentityColumn = col.name;
+          table.columns.back().nonNullKnown = true;
+        }
+      }
     } else if (!ddl.columns.empty()) {
       std::vector<ColumnDefinition> columns;
       for (std::size_t i = 0; i < ddl.columns.size(); ++i)
@@ -3456,6 +3480,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
+    if (program.sourceExtension == SqlExtension::Dameng)
+      table.damengIdentityColumn.reset();
     if (d->dialect == Dialect::Trino && ddl.object == ObjectKind::MaterializedView) {
       if (ddl.renames.empty()) return {};
       const auto &target = ddl.renames.front().second;

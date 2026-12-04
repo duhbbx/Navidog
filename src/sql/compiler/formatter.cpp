@@ -1796,6 +1796,10 @@ FormatResult runFormat(Dialect dialect, std::string source,
         };
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
         if (statement.db2SetPath) markTraversal(statement.range);
+        if (const auto &setting = statement.damengIdentityInsert; setting && !setting->table.empty()) {
+          markTraversal({setting->origin.begin, setting->table.front().range.begin});
+          markTraversal({setting->table.back().range.end, setting->origin.end});
+        }
         if (statement.postgresRole && statement.postgresRole->action != PgRoleAction::Configure)
           markTraversal(statement.postgresRole->origin);
         if (statement.oracleSynonym) markTraversal(statement.range);

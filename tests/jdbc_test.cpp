@@ -318,6 +318,56 @@ private slots:
             QVERIFY2(replay.error.isEmpty(), qPrintable(replay.error));
             QCOMPARE(replay.rows, original.rows);
 
+            const auto identityTable = name + "_IDENTITY";
+            const auto runCompiled = [&](const QString &command) {
+                const auto parsed = sql::compiler::compile(frontend->dialect, command.toStdString(), language);
+                if (!parsed->ok()) throw std::runtime_error(parsed->diagnostics.front().message);
+                const auto emitted = sql::compiler::generateSql(parsed->model, *frontend);
+                if (!emitted.ok()) throw std::runtime_error(emitted.diagnostics.front().message);
+                return db->execute(QString::fromStdString(emitted.sql), {}, cancel);
+            };
+            const auto createIdentity = "CREATE TABLE " + identityTable +
+                " (ID INT IDENTITY(5,3) PRIMARY KEY, AMOUNT INT)";
+            const auto identityCreated = runCompiled(createIdentity);
+            QVERIFY2(identityCreated.error.isEmpty(), qPrintable(identityCreated.error));
+            Drop dropIdentity{*db, identityTable};
+            const auto setIdentity = "SET IDENTITY_INSERT " + identityTable;
+            const auto automatic = runCompiled("INSERT INTO " + identityTable + " VALUES (11)");
+            QVERIFY2(automatic.error.isEmpty(), qPrintable(automatic.error));
+            const auto enabled = runCompiled(setIdentity + " ON WITH REPLACE NULL");
+            QVERIFY2(enabled.error.isEmpty(), qPrintable(enabled.error));
+            const auto replaced = runCompiled("INSERT INTO " + identityTable + " (ID, AMOUNT) VALUES (NULL,12)");
+            QVERIFY2(replaced.error.isEmpty(), qPrintable(replaced.error));
+            const auto explicitId = runCompiled("INSERT INTO " + identityTable + " (ID, AMOUNT) VALUES (41,13)");
+            QVERIFY2(explicitId.error.isEmpty(), qPrintable(explicitId.error));
+            const auto disabled = runCompiled(setIdentity + " OFF");
+            QVERIFY2(disabled.error.isEmpty(), qPrintable(disabled.error));
+            const auto after = runCompiled("INSERT INTO " + identityTable + " (AMOUNT) VALUES (14)");
+            QVERIFY2(after.error.isEmpty(), qPrintable(after.error));
+            const auto identityRows = db->execute("SELECT ID FROM " + identityTable + " ORDER BY AMOUNT", {}, cancel);
+            QVERIFY2(identityRows.error.isEmpty(), qPrintable(identityRows.error));
+            QStringList identities;
+            for (const auto &record : identityRows.rows) identities.push_back(record.at(0).toString());
+            QCOMPARE(identities, (QStringList{"5", "8", "41", "44"}));
+            const auto partitionTable = name + "_PARTITIONED";
+            const auto createdPartition = db->execute("CREATE TABLE " + partitionTable +
+                " (AMOUNT INT, ID INT IDENTITY) PARTITION BY RANGE (ID) "
+                "(PARTITION P1 VALUES LESS THAN (100), PARTITION P2 VALUES LESS THAN (MAXVALUE))", {}, cancel);
+            QVERIFY2(createdPartition.error.isEmpty(), qPrintable(createdPartition.error));
+            Drop dropPartition{*db, partitionTable};
+            const auto autoTable = name + "_AUTO";
+            const auto createdAuto = db->execute("CREATE TABLE " + autoTable +
+                " (ID INT AUTO_INCREMENT PRIMARY KEY, AMOUNT INT)", {}, cancel);
+            QVERIFY2(createdAuto.error.isEmpty(), qPrintable(createdAuto.error));
+            Drop dropAuto{*db, autoTable};
+            const auto invalid = db->execute("INSERT INTO " + identityTable + " (ID, AMOUNT) VALUES (45,15)", {}, cancel);
+            QVERIFY(!invalid.error.isEmpty());
+
+            const auto wrongDialect = sql::compiler::generateSql(
+                sql::compiler::compile(frontend->dialect, createIdentity.toStdString(), language)->model,
+                sql::compiler::Dialect::SQLServer);
+            QVERIFY(!wrongDialect.ok());
+
             const auto merge = "MERGE INTO " + name +
                 " D USING (SELECT 1 AS ID) S ON(D.ID=S.ID) WHEN MATCHED THEN UPDATE SET D.NAME='not-executed'";
             PlanRequestTrace mergeTrace;
@@ -405,6 +455,38 @@ private slots:
             const auto snapshot = collectMetadata(*db, profile, schema, cancel);
             QVERIFY(std::any_of(snapshot.objects.cbegin(), snapshot.objects.cend(),
                 [&](const auto& object) { return object.name == name && object.columns.size() == 4; }));
+            const auto verifyIdentity = [&](const MetadataSnapshot &metadata) {
+                const auto forTable = [&](const QString &table) {
+                    const auto object = std::find_if(metadata.objects.cbegin(), metadata.objects.cend(),
+                        [&](const auto &entry) { return entry.name == table && entry.kind == "table"; });
+                    return object == metadata.objects.cend() ? QStringLiteral("<missing table>") :
+                        object->damengIdentityColumn;
+                };
+                QCOMPARE(forTable(identityTable), QString("ID"));
+                QCOMPARE(forTable(partitionTable), QString("ID"));
+                QCOMPARE(forTable(autoTable), QString{});
+                QCOMPARE(forTable(name), QString{});
+                QCOMPARE(std::count_if(metadata.objects.cbegin(), metadata.objects.cend(),
+                    [&](const auto& object) { return object.kind == "table" && object.name == partitionTable; }), 1);
+            };
+            verifyIdentity(snapshot);
+            QTemporaryDir cacheDirectory;
+            QVERIFY(cacheDirectory.isValid());
+            MetadataStore cache(cacheDirectory.filePath("dameng-catalog.sqlite"));
+            cache.replace(snapshot);
+            const auto cached = cache.load(snapshot.key);
+            QVERIFY(cached);
+            verifyIdentity(*cached);
+            QVERIFY(!cached->verified);
+            const MetadataCatalog live(std::make_shared<const MetadataSnapshot>(snapshot));
+            const sql::compiler::NameResolutionContext scope{profile.database.toStdString(), schema.toStdString(),
+                                                             frontend->dialect};
+            const auto updateIdentity = sql::compiler::compile(frontend->dialect,
+                ("UPDATE " + partitionTable + " SET ID=7 WHERE AMOUNT=4").toStdString(), language, &live, scope);
+            QVERIFY(!updateIdentity->ok());
+            QVERIFY(std::any_of(updateIdentity->diagnostics.cbegin(), updateIdentity->diagnostics.cend(),
+                [](const auto &diagnostic) { return diagnostic.message == "Dameng identity columns cannot be updated"; }));
+
 
             const auto plan = readQueryPlan(profile, "SELECT NAME FROM " + name + " WHERE ID=1",
                                             {}, cancel, {}, schema);

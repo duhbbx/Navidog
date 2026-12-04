@@ -4768,7 +4768,7 @@ public:
       const bool damengStatement = dameng() &&
           (q.kind == StatementKind::Select || q.kind == StatementKind::Insert ||
            q.kind == StatementKind::Update || q.kind == StatementKind::Delete ||
-           q.kind == StatementKind::Transaction || q.kind == StatementKind::Call ||
+           q.kind == StatementKind::Transaction || q.kind == StatementKind::Call || q.damengIdentityInsert ||
            (q.ddl && (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
                       q.ddl->object == ObjectKind::Index || q.ddl->object == ObjectKind::Sequence)));
       const bool prestoStatement = targetExtension == SqlExtension::PrestoSql && program.sourceDialect == Dialect::Trino &&
@@ -5520,6 +5520,16 @@ public:
         put(setting.value);
         break;
       }
+      break;
+    }
+    case StatementKind::DamengIdentityInsert: {
+      if (!dameng() || program.sourceExtension != SqlExtension::Dameng || !q.damengIdentityInsert)
+        fail("SET IDENTITY_INSERT requires Dameng session semantics");
+      const auto &command = *q.damengIdentityInsert;
+      put("SET IDENTITY_INSERT ");
+      name(command.table);
+      put(command.enabled ? " ON" : " OFF");
+      if (command.replaceNull) put(" WITH REPLACE NULL");
       break;
     }
     case StatementKind::TrinoSession: {
@@ -7006,8 +7016,9 @@ void Printer::column(
   if (col.identity == IdentityKind::AutoIncrement)
     put(" AUTO_INCREMENT");
   else if (col.identity == IdentityKind::Identity) {
-    if (!mssql())
-      fail("IDENTITY is SQL Server-specific");
+    const bool sourceDameng = program.sourceExtension == SqlExtension::Dameng;
+    if ((!dameng() && !mssql()) || sourceDameng != dameng())
+      fail("the target cannot preserve source IDENTITY semantics");
     put(" IDENTITY");
     if (col.identityStart || col.identityIncrement) {
       if (!col.identityStart || !col.identityIncrement)

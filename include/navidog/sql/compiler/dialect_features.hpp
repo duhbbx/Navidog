@@ -33,6 +33,7 @@ enum class SqlFeature {
   PostgresWalWait,
   WindowNullTreatment,
   WindowValuePosition,
+  DamengIdentity,
   OracleExistenceGuard,
   OracleGroupingAliases,
   OracleGroupingPositions,

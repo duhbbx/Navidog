@@ -671,10 +671,12 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     context_.report(DiagnosticCode::ExpectedToken,col.type.origin,"MySQL VARCHAR columns require a length");
     throw ParseFailure{};
   }
-  auto identityOptions = [&] {
+  const bool damengIdentity = featureStatus(context_.dialect, context_.options,
+      SqlFeature::DamengIdentity) == FeatureStatus::Available;
+  auto identityOptions = [&](bool positional) {
     if (!eat("("))
       return;
-    if (ddlGrammar().sqlserver) {
+    if (positional) {
       col.identityStart = expression();
       expect(",");
       col.identityIncrement = expression();
@@ -692,6 +694,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
   };
   while (true) {
     noteVisibility();
+    if (damengIdentity && !col.generated && col.identity == IdentityKind::None && completionNameAhead())
+      nameCompletionProbe_->keywords.push_back("IDENTITY");
     if (visibilityAhead()) {
       if (col.visibility)
         fail("duplicate column visibility");
@@ -736,12 +740,12 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         fail("AUTO_INCREMENT requires MySQL-compatible or H2 syntax");
       col.identity = IdentityKind::AutoIncrement;
     } else if (eat("IDENTITY")) {
-      if (!ddlGrammar().sqlserver)
-        fail("IDENTITY keyword requires SQL Server syntax");
-      if (col.identity!=IdentityKind::None)
-        fail("duplicate IDENTITY clause");
+      if (!ddlGrammar().sqlserver && !damengIdentity)
+        fail("IDENTITY keyword requires a dialect that supports positional identity");
+      if (col.identity != IdentityKind::None || (damengIdentity && col.generated))
+        fail("duplicate generated column or identity clause");
       col.identity = IdentityKind::Identity;
-      identityOptions();
+      identityOptions(true);
     } else if (at("GENERATED") || (ddlGrammar().mysql && at("AS"))) {
       if (ddlGrammar().mysql && col.visibility)
         fail("MySQL places column visibility after the generated column clause");
@@ -774,10 +778,12 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       else
         offer({"IDENTITY"});
       if (eat("IDENTITY")) {
+        if (damengIdentity)
+          fail("Dameng identity columns use IDENTITY or IDENTITY(seed, increment)");
         if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2)
           fail("generated identity is unavailable in this dialect");
         col.identity = mode;
-        identityOptions();
+        identityOptions(false);
       } else {
         if (postgres && mode != IdentityKind::GeneratedAlways)
           fail("PostgreSQL generated expressions require GENERATED ALWAYS");

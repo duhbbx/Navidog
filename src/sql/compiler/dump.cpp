@@ -2471,6 +2471,19 @@ void oracleRoutineAlterJson(std::ostream &out, const std::optional<BasicOracleRo
   out << '}';
 }
 template<class QName, class WriteName>
+void damengIdentityInsertJson(std::ostream &out, const std::optional<BasicDamengIdentityInsert<QName>> &spec,
+                              WriteName writeName) {
+  if (!spec) return;
+  out << ",\"damengIdentityInsert\":{\"table\":";
+  writeName(spec->table);
+  out << ",\"enabled\":" << (spec->enabled ? "true" : "false")
+      << ",\"replaceNull\":" << (spec->replaceNull ? "true" : "false")
+      << ",\"range\":";
+  range(out, spec->origin);
+  out << "}";
+}
+
+template<class QName, class WriteName>
 void trinoSessionJson(std::ostream &out, const std::optional<BasicTrinoSession<QName>> &spec, WriteName writeName) {
   if (!spec) return;
   out << ",\"trinoSession\":{\"action\":" << json(trinoSessionActionName(spec->action)) << ",\"name\":";
@@ -3329,6 +3342,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
   trinoSessionJson(out, s.trinoSession, [&](const auto &q) { names(out, c, q); });
+  damengIdentityInsertJson(out, s.damengIdentityInsert, [&](const auto &q) { names(out, c, q); });
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
@@ -3674,6 +3688,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
     trinoSessionJson(out, m.trinoSession, [&](const auto &q) { strings(out, q); });
+    damengIdentityInsertJson(out, m.damengIdentityInsert, [&](const auto &q) { strings(out, q); });
     postgresSearchPathJson(out, m.postgresSearchPath.get());
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });
