@@ -107,7 +107,8 @@ class PackageTest : public QObject {
             QSKIP("This build does not include the selected package driver");
         const bool fb = p.driver == DatabaseKind::Firebird,
                    maria = p.driver == DatabaseKind::MariaDB,
-                   gbase = p.driver == DatabaseKind::GBase8s;
+                   gbase = p.driver == DatabaseKind::GBase8s,
+                   ux = p.driver == DatabaseKind::UxDb;
         const auto longUnicode =
             QString("程序包跨片段中文 空格保留 ").repeated(30);
         if (gbase) {
@@ -134,6 +135,7 @@ class PackageTest : public QObject {
         n.database = p.database;
         n.schema = fb                             ? QString{}
                    : maria                        ? p.database
+                   : ux                           ? QString("PUBLIC")
                    : gbase                        ? p.user
                    : usesOraclePackages(p.driver) ? p.user.toUpper()
                                                   : QString("public");
@@ -150,7 +152,7 @@ class PackageTest : public QObject {
                                   "FUNCTION literal_match RETURN INT; FUNCTION "
                                   "unicode_text RETURN VARCHAR(32); ")
                             : QString{}) +
-                     (gbase
+                     ((gbase || ux)
                           ? QString(
                                 "FUNCTION unicode_text RETURN VARCHAR(4000); ")
                           : QString{}) +
@@ -169,10 +171,11 @@ class PackageTest : public QObject {
                                 "END; FUNCTION unicode_text RETURN VARCHAR(32) "
                                 "AS BEGIN RETURN '包体中文'; END; ")
                           : QString{}) +
-                     (gbase ? QString("FUNCTION unicode_text RETURN "
-                                      "VARCHAR(4000) AS BEGIN RETURN '") +
-                                  longUnicode + "'; END; "
-                            : QString{}) +
+                     ((gbase || ux)
+                          ? QString("FUNCTION unicode_text RETURN "
+                                    "VARCHAR(4000) AS BEGIN RETURN '") +
+                                longUnicode + "'; END; "
+                          : QString{}) +
                      "END;";
         auto result =
             applySourceChanges(p, {}, n, specSql, false, cancellation());
@@ -221,7 +224,7 @@ class PackageTest : public QObject {
                                         hit.node.object == n.object;
                              }),
                  qPrintable(found.warnings.join("\n")));
-        if (gbase) {
+        if (gbase || ux) {
             search.scope = DatabaseSearchScope::ObjectDefinitions;
             search.text = "程序包跨片段中文 空格保留 程序包跨片段中文";
             const auto code = searchDatabaseObjects(
@@ -234,16 +237,17 @@ class PackageTest : public QObject {
                                  }),
                      qPrintable(code.warnings.join('\n')));
         }
-        auto call = "SELECT " + name + "." +
-                    quoteIdentifier(fb                             ? "SCORE"
-                                    : maria                        ? "score"
-                                    : usesOraclePackages(p.driver) ? "SCORE"
-                                                                   : "score",
-                                    p.driver) +
-                    "(7)" +
-                    (fb ? " FROM RDB$DATABASE"
-                     : gbase || usesOraclePackages(p.driver) ? " FROM dual"
-                                                             : "");
+        auto call =
+            "SELECT " + name + "." +
+            quoteIdentifier(fb                                   ? "SCORE"
+                            : maria                              ? "score"
+                            : ux || usesOraclePackages(p.driver) ? "SCORE"
+                                                                 : "score",
+                            p.driver) +
+            "(7)" +
+            (fb ? " FROM RDB$DATABASE"
+             : gbase || ux || usesOraclePackages(p.driver) ? " FROM dual"
+                                                           : "");
         auto value = db->execute(call, {}, cancellation());
         QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
         QCOMPARE(value.rows.value(0).value(0).toInt(), 8);
@@ -413,9 +417,11 @@ class PackageTest : public QObject {
                          .toString(),
                      originalCollation);
         }
-        if (gbase) {
+        if (gbase || ux) {
             const auto unicode =
-                db->execute("SELECT " + name + ".\"unicode_text\"() FROM dual",
+                db->execute("SELECT " + name +
+                                (ux ? ".\"UNICODE_TEXT\"() FROM dual"
+                                    : ".\"unicode_text\"() FROM dual"),
                             {}, cancellation());
             QVERIFY2(unicode.error.isEmpty(), qPrintable(unicode.error));
             QCOMPARE(unicode.rows.value(0).value(0).toString(), longUnicode);
@@ -463,6 +469,116 @@ class PackageTest : public QObject {
         }
         db.reset();
         db = connectDatabase(p);
+        if (ux) {
+            const QString parameter = "程序包 ' ; -- 绑定参数";
+            const auto bound =
+                db->executeBound("SELECT CAST(? AS VARCHAR(128)) FROM dual",
+                                 {parameter}, {}, cancellation());
+            QVERIFY2(bound.error.isEmpty(), qPrintable(bound.error));
+            QCOMPARE(bound.rows.value(0).value(0).toString(), parameter);
+            auto restricted = n;
+            restricted.object = restricted.name = n.object + "_ACL";
+            const auto target = quoteIdentifier(n.schema, p.driver) + "." +
+                                quoteIdentifier(restricted.object, p.driver);
+            auto helper = n;
+            helper.object = helper.name = n.object + " Helper";
+            const auto helperTarget = quoteIdentifier(n.schema, p.driver) +
+                                      "." +
+                                      quoteIdentifier(helper.object, p.driver);
+            const auto helperCreated =
+                applySourceChanges(p, {}, helper,
+                                   "CREATE PACKAGE " + helperTarget +
+                                       " AS PROCEDURE run(p INT); END;",
+                                   false, cancellation());
+            QVERIFY2(
+                helperCreated.applied && helperCreated.refreshError.isEmpty(),
+                qPrintable(helperCreated.error + helperCreated.refreshError));
+            const auto restrictedSql =
+                "CREATE PACKAGE " + target + " ACCESSIBLE BY (PACKAGE " + name +
+                ", PROCEDURE \"PUBLIC\".\"Future Caller\") AUTHID "
+                "DEFINER AS PROCEDURE run(p INT); END;";
+            auto created = applySourceChanges(p, {}, restricted, restrictedSql,
+                                              false, cancellation());
+            QVERIFY2(created.applied, qPrintable(created.error));
+            // UXDB's catalog omits quoting around future accessor names.
+            QVERIFY(!created.refreshError.isEmpty());
+            auto deleted = changeCatalogObject(
+                p, restricted, CatalogObjectChange::Drop, cancellation());
+            QVERIFY2(deleted.applied, qPrintable(deleted.error));
+            const auto simple =
+                QString(restrictedSql)
+                    .replace("PROCEDURE \"PUBLIC\".\"Future Caller\"",
+                             "PROCEDURE \"PUBLIC\".\"FUTURE_CALLER\", FUNCTION "
+                             "\"PUBLIC\".\"FUTURE_FUNCTION\", TRIGGER "
+                             "\"PUBLIC\".\"FUTURE_TRIGGER\", TYPE "
+                             "\"PUBLIC\".\"FUTURE_TYPE\", PACKAGE " +
+                                 helperTarget);
+            created = applySourceChanges(p, {}, restricted, simple, false,
+                                         cancellation());
+            QVERIFY2(created.applied, qPrintable(created.error));
+            QVERIFY2(created.refreshError.isEmpty(),
+                     qPrintable(created.refreshError));
+            const auto original = created.definition;
+            QVERIFY(original.sql.contains("AUTHID DEFINER"));
+            QVERIFY(original.sql.contains(
+                "PROCEDURE \"PUBLIC\".\"FUTURE_CALLER\""));
+            QVERIFY(original.sql.contains("PACKAGE " + name));
+            QVERIFY(original.sql.contains("PACKAGE " + helperTarget));
+            for (const auto &type : {"FUNCTION", "TRIGGER", "TYPE"})
+                QVERIFY(original.sql.contains(QString(type) + " \"PUBLIC\"."));
+            const auto edited = applySourceChanges(
+                p, original, restricted, original.sql + "\n-- retain accessors",
+                false, cancellation());
+            QVERIFY2(edited.applied, qPrintable(edited.error));
+            QVERIFY2(edited.refreshError.isEmpty(),
+                     qPrintable(edited.refreshError));
+            QCOMPARE(edited.definition.creationContext,
+                     original.creationContext);
+            const auto restrictedExport =
+                packageScript(*db, p, restricted, cancellation());
+            QVERIFY(restrictedExport.contains("AUTHID DEFINER"));
+            QVERIFY(restrictedExport.contains("ACCESSIBLE BY"));
+            deleted = changeCatalogObject(
+                p, restricted, CatalogObjectChange::Drop, cancellation());
+            QVERIFY2(deleted.applied, qPrintable(deleted.error));
+            const auto raw = restrictedExport.toUtf8();
+            const auto spans = sql::splitStatements(
+                restrictedExport.toStdString(), scriptDialect(p.driver));
+            QCOMPARE(spans.size(), size_t(1));
+            const auto statement = sql::statementSource(
+                std::string_view(raw.constData(), raw.size()), spans[0],
+                scriptDialect(p.driver));
+            const auto replay = db->executeDefinition(
+                QString::fromUtf8(statement.data(), int(statement.size())), {},
+                cancellation());
+            QVERIFY2(replay.error.isEmpty(), qPrintable(replay.error));
+            const auto reconstructed =
+                readPackageDefinition(*db, p, restricted, cancellation());
+            QCOMPARE(reconstructed.creationContext["packageAccessors"],
+                     original.creationContext["packageAccessors"]);
+            QVERIFY(reconstructed.creationContext["packageSecurityDefiner"]
+                        .toBool());
+            const auto invoker = applySourceChanges(
+                p, reconstructed, restricted,
+                QString(reconstructed.sql)
+                    .replace("AUTHID DEFINER", "AUTHID CURRENT_USER"),
+                false, cancellation());
+            QVERIFY2(invoker.applied && invoker.refreshError.isEmpty(),
+                     qPrintable(invoker.error + invoker.refreshError));
+            QVERIFY(
+                !invoker.definition.creationContext["packageSecurityDefiner"]
+                     .toBool());
+            const auto stale =
+                applySourceChanges(p, reconstructed, restricted,
+                                   reconstructed.sql, false, cancellation());
+            QVERIFY(!stale.applied && stale.rolledBack);
+            QVERIFY(stale.error.contains("其他会话"));
+            for (const auto &object : {restricted, helper}) {
+                const auto removed = changeCatalogObject(
+                    p, object, CatalogObjectChange::Drop, cancellation());
+                QVERIFY2(removed.applied, qPrintable(removed.error));
+            }
+        }
         const auto replayBaseline =
             readSourceDefinition(*db, p, n, cancellation());
         const auto replayHeader =
@@ -543,13 +659,14 @@ class PackageTest : public QObject {
             std::runtime_error);
     }
     void capabilityAndMenus() {
-        for (auto k : {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle,
-                       DatabaseKind::Dameng, DatabaseKind::YashanDb,
-                       DatabaseKind::MariaDB, DatabaseKind::Firebird,
-                       DatabaseKind::Kingbase, DatabaseKind::GaussDb,
-                       DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-                       DatabaseKind::XuguDb, DatabaseKind::Vastbase,
-                       DatabaseKind::SunDb, DatabaseKind::GBase8s}) {
+        for (auto k :
+             {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle,
+              DatabaseKind::Dameng, DatabaseKind::YashanDb,
+              DatabaseKind::MariaDB, DatabaseKind::Firebird,
+              DatabaseKind::Kingbase, DatabaseKind::GaussDb,
+              DatabaseKind::OpenGauss, DatabaseKind::HighGo,
+              DatabaseKind::XuguDb, DatabaseKind::Vastbase, DatabaseKind::SunDb,
+              DatabaseKind::GBase8s, DatabaseKind::UxDb}) {
             QVERIFY(supportsPackages(k));
             const auto definition =
                 packageTemplate(profile(k), node("packageBody"));
@@ -586,13 +703,14 @@ class PackageTest : public QObject {
     void folderPlacement() {
         Fixture db;
         db.reader = [](const QString &) { return QueryResult{}; };
-        for (auto k : {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle,
-                       DatabaseKind::Dameng, DatabaseKind::YashanDb,
-                       DatabaseKind::MariaDB, DatabaseKind::Firebird,
-                       DatabaseKind::Kingbase, DatabaseKind::GaussDb,
-                       DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-                       DatabaseKind::XuguDb, DatabaseKind::Vastbase,
-                       DatabaseKind::SunDb, DatabaseKind::GBase8s}) {
+        for (auto k :
+             {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle,
+              DatabaseKind::Dameng, DatabaseKind::YashanDb,
+              DatabaseKind::MariaDB, DatabaseKind::Firebird,
+              DatabaseKind::Kingbase, DatabaseKind::GaussDb,
+              DatabaseKind::OpenGauss, DatabaseKind::HighGo,
+              DatabaseKind::XuguDb, DatabaseKind::Vastbase, DatabaseKind::SunDb,
+              DatabaseKind::GBase8s, DatabaseKind::UxDb}) {
             auto p = profile(k);
             auto parent = node();
             parent.kind =
@@ -1151,6 +1269,109 @@ class PackageTest : public QObject {
             readPackageDefinition(db, profile(), node(), cancellation()),
             std::runtime_error);
     }
+    void uxPackageSourcesUseNamespaceAndPreserveHeaderClauses() {
+        auto p = profile(DatabaseKind::UxDb);
+        auto n = node("packageSpec");
+        n.schema = "REAL_SCHEMA";
+        Fixture db;
+        QString head = "AS PROCEDURE run(p INT); END API;";
+        QString implementation =
+            "AS PROCEDURE run(p INT) AS BEGIN NULL; END; BEGIN NULL; END API;";
+        QString config, accessors;
+        QStringList accessorEntries{"p OTHER RUN"};
+        bool resolveComplex = true;
+        bool securityDefiner = false;
+        db.reader = [&](const QString &query) {
+            if (query.startsWith("SELECT DISTINCT n.nspname"))
+                return resolveComplex
+                           ? rows({"schema", "name"},
+                                  {{"Other Schema", "Trusted Package"}})
+                           : QueryResult{};
+            if (query.startsWith("SELECT 0 AS navidog_position")) {
+                auto result = rows({"position", "entry"}, {{0, accessors}});
+                for (int i = 0; i < accessorEntries.size(); ++i)
+                    result.rows << QVector<QVariant>{i + 1, accessorEntries[i]};
+                return result;
+            }
+            if (query.contains("ux_catalog.ux_class"))
+                return rows({"oid"}, {{19}});
+            if (query.startsWith("SELECT accessors"))
+                return accessors.isEmpty() ? QueryResult{}
+                                           : rows({"accessors"}, {{accessors}});
+            return rows(
+                {"oid", "pkgspecsrc", "pkgbodysrc", "pkgsecdef", "pkgconfig"},
+                {{17, head, implementation, securityDefiner, config}});
+        };
+        auto definition = readPackageDefinition(db, p, n, cancellation());
+        QVERIFY(definition.sql.contains(
+            "\"REAL_SCHEMA\".\"API\" AUTHID CURRENT_USER AS PROCEDURE"));
+        QVERIFY(!definition.sql.contains("AS\nAS"));
+        QVERIFY(definition.sql.endsWith("END \"API\";"));
+        QVERIFY(!preparePackageSql(definition.sql, p, n, true).isEmpty());
+        QVERIFY(db.queries.join('\n').contains("n.nspname=E'REAL_SCHEMA'"));
+        auto b = n;
+        b.kind = "packageBody";
+        const auto bodyDefinition =
+            readPackageDefinition(db, p, b, cancellation());
+        QVERIFY(bodyDefinition.sql.contains("BEGIN NULL; END \"API\";"));
+        QVERIFY(!preparePackageSql(bodyDefinition.sql, p, b, true).isEmpty());
+        QVERIFY(!supportsPackageCompile(p.driver));
+        QVERIFY(supportsPackageBodyDrop(p.driver));
+        head = "CREATE PACKAGE API ACCESSIBLE BY (PROCEDURE \"OTHER\".\"RUN\") "
+               "AUTHID CURRENT_USER SET search_path='safe' AS PROCEDURE run(p "
+               "INT); END API;";
+        config = "{search_path=safe}";
+        accessors = "{\"1 OTHER RUN\"}";
+        securityDefiner = false;
+        definition = readPackageDefinition(db, p, n, cancellation());
+        QVERIFY(definition.sql.contains(
+            "ACCESSIBLE BY (PROCEDURE \"OTHER\".\"RUN\") AUTHID CURRENT_USER "
+            "SET search_path='safe'"));
+        QCOMPARE(definition.creationContext["packageAccessors"].toString(),
+                 accessors);
+        accessors = "{\"1 ANOTHER RUN\"}";
+        const auto conflict = applyPackageChanges(
+            db, p, definition, n, definition.sql + "\n-- local edit", false,
+            cancellation());
+        QVERIFY(conflict.error.contains("其他会话"));
+        QVERIFY(db.definitions.isEmpty());
+        QVERIFY(conflict.rolledBack);
+        head = "AS PROCEDURE run(p INT); END;";
+        securityDefiner = false;
+        accessors.clear();
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, p, n, cancellation()),
+            std::runtime_error);
+        config.clear();
+        accessors = "{\"p OTHER RUN\"}";
+        auto reconstructed = readPackageDefinition(db, p, n, cancellation());
+        QVERIFY(reconstructed.sql.contains(
+            "ACCESSIBLE BY (PROCEDURE \"OTHER\".\"RUN\") AUTHID CURRENT_USER"));
+        accessorEntries = {"f OTHER F", "p OTHER P", "k OTHER K",
+                           "r OTHER R", "t OTHER T", "1 OTHER LEGACY"};
+        accessors = "{\"" + accessorEntries.join("\",\"") + "\"}";
+        reconstructed = readPackageDefinition(db, p, n, cancellation());
+        for (const auto &type :
+             {"FUNCTION", "PROCEDURE", "PACKAGE", "TRIGGER", "TYPE"})
+            QVERIFY(reconstructed.sql.contains(QString(type) + " \"OTHER\"."));
+        accessorEntries = {"k Other Schema Trusted Package"};
+        accessors = "{\"k Other Schema Trusted Package\"}";
+        reconstructed = readPackageDefinition(db, p, n, cancellation());
+        QVERIFY(reconstructed.sql.contains(
+            "PACKAGE \"Other Schema\".\"Trusted Package\""));
+        resolveComplex = false;
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, p, n, cancellation()),
+            std::runtime_error);
+        accessors = "{}";
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, p, n, cancellation()),
+            std::runtime_error);
+        accessors.clear();
+        securityDefiner = true;
+        QVERIFY(readPackageDefinition(db, p, n, cancellation())
+                    .sql.contains("AUTHID DEFINER"));
+    }
     void oracleWrappedDefinitionsKeepTheirOpaquePayload() {
         const auto text =
             QString("CREATE PACKAGE BODY \"APP\".\"API\" "
@@ -1205,6 +1426,10 @@ class PackageTest : public QObject {
         QVERIFY_EXCEPTION_THROWN(
             preparePackageSql(spec() + " CREATE PACKAGE API2 AS END;", p, n,
                               true),
+            std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(
+            preparePackageSql("CREATE PACKAGE API; DROP TABLE demo; AS END;", p,
+                              n, true),
             std::runtime_error);
         QVERIFY_EXCEPTION_THROWN(preparePackageSql(body(), p, n, true),
                                  std::runtime_error);

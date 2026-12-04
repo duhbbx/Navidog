@@ -80,6 +80,10 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     spec.scriptDialect = scriptDialect(p.driver);
     spec.connectTimeout = p.advanced.connectTimeout;
     spec.readTimeout = p.advanced.readTimeout;
+    // UXDB's extended-query JDBC parser splits package members at semicolons.
+    // Let its server parse complete PL/SQL definitions as the vendor CLI does.
+    if (p.driver == DatabaseKind::UxDb)
+        spec.properties.insert("preferQueryMode", "simple");
 
     if (isSpanner(p.driver)) {
         spec.isolatedProcess = true;

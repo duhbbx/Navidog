@@ -39,6 +39,7 @@ Oracle 的现代 `WRAPPED` 定义可以完整读取、保存、编译和导出�
 | 海量 Vastbase G100 Oracle 兼容模式 | `GS_PACKAGE`；按包 OID 优先读取 `PG_VASTBASE_SOURCE` 的完整原始定义 | 使用 `COMPILE PACKAGE / SPECIFICATION / BODY`，按 V3.0.8 文档适配 |
 | 科蓝 SUNDB | `DICTIONARY_SCHEMA.ALL_OBJECTS`、`DICTIONARY_SCHEMA.ALL_SOURCE`；按 `SCHEMA_NAME` 定位，区分对象拥有者 | 可编译整个包、包头或包体，不使用 `REUSE SETTINGS` |
 | 南大通用 GBase 8s V8.8 | `SYSPROCEDURES` 的包类型与 `SYSPROCBODY` 的有序源码片段 | 保存定义时编译 |
+| 优炫 UXDB 2.1 兼容模式 | `UX_CATALOG.UX_PKG` 的包头、包体；保留权限模式和 `UX_ACCESSIBLE` 访问白名单 | 保存定义时编译 |
 
 MariaDB 新建包使用专用会话的 Oracle 模式；修改已有包时恢复该对象记录的 SQL 模式、字符集和连接排序规则。不会更改查询标签的会话设置。
 
@@ -51,6 +52,8 @@ openGauss / GaussDB 的 `PACKAGE DECLARE` 和 `INSTANTIATION` 是系统目录内
 openGauss 替换包头也会移除原包体，保存后请核对自动恢复的包体草稿，再重新保存包体。
 
 GBase 8s 包 DDL 不能带 Schema 前缀，只能以所属用户创建、修改和删除；Navidog 在写入前核对服务器当前用户及实际数据库。手工 JDBC URL 需启用 `DELIMIDENT=y`，建议同时设置 `sqlmode=oracle`。保存使用专用会话的 Oracle SQL 模式。源码逐片段去除存储填充，保留中文、空格和换行；替换包头后也会恢复被删除的包体草稿。导出脚本注明所属用户，并将执行会话切换为 Oracle SQL 模式。
+
+UXDB 使用兼容模式的包目录，并通过 JDBC 简单查询协议提交完整 PL/SQL，避免驱动按包内分号拆分语句。包头的 `AUTHID DEFINER / CURRENT_USER` 及五种 `ACCESSIBLE BY` 成员从目录重建，保存和导出均保留。白名单名称含空格时，仅在现有目录能唯一定位其 Schema 与对象名时还原；无法确定的未来对象名称、未知目录格式或无法完整还原的运行设置会停止编辑与导出。修改前还会核对包 OID、拥有者和权限上下文。包体及带引号、分号和中文的绑定参数另经实机验证。
 
 Vastbase 的包头可能带有独立运行设置。优先读取完整原始语句以保留这些设置；完整语句不可读且目录记录了非空设置时，停止生成定义，避免在保存或导出时丢失设置。不会采用可能包含失败创建记录的 `DBE_PLDEVELOPER.gs_source` 代替当前有效对象。此次本地 Vastbase 镜像的试用许可已过期，未执行服务器生命周期验证，适配采用厂商目录、命令及源码格式回归测试。
 
@@ -77,6 +80,8 @@ python3 scripts/test-package-objects.py mariadb firebird firebird3 opengauss ora
   --opengauss-jar /path/to/official-opengauss-jdbc.jar
 python3 scripts/test-package-objects.py dameng --dameng-jar /path/to/DmJdbcDriver18.jar
 python3 scripts/test-package-objects.py gbase8s --gbase8s-jar /path/to/gbasedbtjdbc.jar
+python3 scripts/test-package-objects.py uxdb --uxdb-jar /path/to/uxdbjdbc.jar \
+  --uxdb-root /path/to/vendor-linux-runtime
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:10.6
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:13.0
 python3 scripts/test-package-objects.py mariadb --ui
@@ -85,7 +90,9 @@ python3 scripts/test-package-objects.py opengauss --ui --opengauss-jar /path/to/
 
 集成脚本仅新建带测试标签的临时容器。凭据在内存中生成，不读取现有连接配置或现有数据库，结束时删除自己的容器。
 
-已在本地临时实例完成 Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 / 5 和 GBase 8s V8.8 3.6.3_3x2_1 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证中文文本与排序规则，GBase 8s 使用 3.6.2_2 JDBC 驱动验证源码跨片段的中文及空格，并覆盖包头替换后的包体恢复。OceanBase Oracle、KingbaseES、YashanDB、瀚高、虚谷和 Vastbase 的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。瀚高和 Vastbase 的搜索当前补充包目录，其余对象的完整元数据收集仍有提示。
+UXDB 验证使用厂商公开的 2.1.2.5B ARM64 软件包，在临时容器中初始化全新兼容模式集群；使用该集群自带的 `UXDB` 数据库和厂商 JDBC 驱动。此夹具为兼容旧版 JRE6 驱动使用 MD5 认证，另验证 JRE8 驱动；不会修改已有服务器的认证配置或许可。覆盖完整生命周期、中文源码搜索、长文本回放、绑定参数、两种权限模式、五种访问白名单以及含空格的现有包名称。
+
+已在本地临时实例完成 Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 / 5、UXDB 2.1.2.5B 和 GBase 8s V8.8 3.6.3_3x2_1 ARM64 / 3.6.3_3x4_2 x86_64 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证中文文本与排序规则，GBase 8s 使用 3.6.2_2 JDBC 驱动验证源码跨片段的中文及空格，并覆盖包头替换后的包体恢复。OceanBase Oracle、KingbaseES、YashanDB、瀚高、虚谷和 Vastbase 的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。瀚高和 Vastbase 的搜索当前补充包目录，其余对象的完整元数据收集仍有提示。
 
 Vastbase 厂商参考：[包目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/464754e597774067a7e779ae6b451259)、[原始源码目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/db497a798a6f4773a8b4994460c438a3)、[创建包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/a56185989b9845f383b57f8525a31a6d)、[编译包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/7c7a47b2ab334d038f6e7ed6df26abc2)。
 
@@ -96,5 +103,7 @@ SUNDB 需要安装数据库随附的字典模式视图，Navidog 不自动创建
 瀚高厂商参考：[包及包体 DDL](https://www.highgo.com/document/v9/zh-cn/compatibility/compOracle11.html)、[Oracle 兼容目录](https://www.highgo.com/document/v9/zh-cn/compatibility/compOracle2.html)。
 
 GBase 8s 厂商参考：[包的创建、引用和删除](https://www.gbase.cn/news/3714)。目录类型、源码分片、当前用户限制和包头替换行为另经上述独立临时实例核实。
+
+UXDB 软件与驱动来源：[厂商下载中心](https://www.uxdb.net.cn/download)。目录、包语法和白名单编码另经上述全新临时实例及厂商客户端核实。
 
 相关厂商参考：[Oracle 编译设置](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/COMPILE-clause.html)、[达梦包语法](https://eco.dameng.com/document/dm/zh-cn/pm/package.html)、[MariaDB 程序包](https://mariadb.com/docs/server/reference/sql-statements/data-definition/create/create-package)、[Firebird 包目录](https://www.firebirdsql.org/file/documentation/chunk/en/refdocs/fblangref50/fblangref-appx04-packages.html)、[openGauss 包目录](https://docs.opengauss.org/en/docs/latest/database_reference/gs_package.html)、[KingbaseES 包目录](https://docs.kingbase.com.cn/cn/KES-V9R4C16/reference/database/系统视图/kes_views/metadata_views/sys_package/)、[YashanDB 编译](https://doc.yashandb.com/yashandb/23.5/zh/All-Manuals/Development-Guide/SQL-Reference-Manual/SQL-Statements/ALTER-PACKAGE.html)。

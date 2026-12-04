@@ -1,5 +1,6 @@
 #include "navidog/package_design.hpp"
 #include "navidog/sql.hpp"
+#include <QHash>
 #include <QRegularExpression>
 #include <algorithm>
 #include <stdexcept>
@@ -23,6 +24,19 @@ QString oracleSources(K k) {
 QString oracleScope(K k) { return k == K::SunDb ? "schema_name" : "owner"; }
 bool gauss(K k) {
     return k == K::OpenGauss || k == K::GaussDb || k == K::Vastbase;
+}
+bool postgresPackages(K k) {
+    return gauss(k) || k == K::Kingbase || k == K::UxDb;
+}
+QString postgresPackageTable(K k) {
+    return k == K::Kingbase ? "sys_catalog.sys_package"
+           : k == K::UxDb   ? "ux_catalog.ux_pkg"
+                            : "pg_catalog.gs_package";
+}
+QString postgresNamespaceTable(K k) {
+    return k == K::Kingbase ? "sys_catalog.sys_namespace"
+           : k == K::UxDb   ? "ux_catalog.ux_namespace"
+                            : "pg_catalog.pg_namespace";
 }
 bool postgres(K k) { return usesPostgresCompatibleSql(k) || gauss(k); }
 QString lit(QString s, K k) {
@@ -318,6 +332,9 @@ QString normalized(const QString &source, const ConnectionProfile &p,
     for (int i = h.afterName; i < h.tokens.size(); ++i) {
         const auto w = word(i);
         if (!started) {
+            if (raw(i) == ";" || w == "CREATE" || w == "ALTER" || w == "DROP" ||
+                w == "GRANT" || w == "REVOKE")
+                fail("包头声明前包含其他 SQL，请仅保留一个完整包定义");
             if (w == "AS" || w == "IS")
                 started = true;
             continue;
@@ -434,6 +451,14 @@ QString sourceText(const QString &text, const ConnectionProfile &p,
         source.insert(first->begin, "CREATE OR REPLACE ");
         return QString::fromUtf8(source);
     }
+    if (word == "AS" || word == "IS") {
+        auto source = bytes;
+        source.insert(first->begin,
+                      ("CREATE OR REPLACE " + packageKeyword(n.kind) + " " +
+                       qualified(p, n) + " ")
+                          .toUtf8());
+        return QString::fromUtf8(source);
+    }
     return "CREATE OR REPLACE " + packageKeyword(n.kind) + " " +
            qualified(p, n) + " AS\n" + text;
 }
@@ -463,10 +488,11 @@ QString postgresPackageSource(const QueryResult &r, const ConnectionProfile &p,
                               const CatalogNode &n) {
     const auto &row = r.rows[0];
     const bool body = n.kind == "packageBody";
-    QString text =
-        value(r, row,
-              body ? (p.driver == K::Kingbase ? "pkgbodysrc" : "pkgbodydeclsrc")
-                   : "pkgspecsrc");
+    QString text = value(r, row,
+                         body ? (p.driver == K::Kingbase || p.driver == K::UxDb
+                                     ? "pkgbodysrc"
+                                     : "pkgbodydeclsrc")
+                              : "pkgspecsrc");
     const auto init =
         body ? value(r, row,
                      p.driver == K::Kingbase ? "pkginitsrc" : "pkgbodyinitsrc")
@@ -476,6 +502,8 @@ QString postgresPackageSource(const QueryResult &r, const ConnectionProfile &p,
     const QRegularExpression wrapper("^\\s*PACKAGE\\s+DECLARE\\b",
                                      QRegularExpression::CaseInsensitiveOption);
     const auto match = wrapper.match(text);
+    if (p.driver == K::UxDb && match.hasMatch())
+        fail("服务器返回了尚未识别的优炫包内部格式，未生成可能丢失源码的定义");
     if (!match.hasMatch()) {
         // Some versions retain the complete original CREATE statement.
         if (!init.trimmed().isEmpty())
@@ -488,7 +516,8 @@ QString postgresPackageSource(const QueryResult &r, const ConnectionProfile &p,
                 const auto word = tokenText(h, i).toUpper();
                 if (word == "AS" || word == "IS")
                     break;
-                hasAuthid |= word == "AUTHID";
+                hasAuthid |= word == "AUTHID" ||
+                             (p.driver == K::UxDb && word == "SECURITY");
             }
             if (!hasAuthid) {
                 h.bytes.insert(h.nameEnd, truth(value(r, row, "pkgsecdef"))
@@ -520,6 +549,144 @@ QString postgresPackageSource(const QueryResult &r, const ConnectionProfile &p,
            qualified(p, n) + security + " AS\n" + text + "\nEND " +
            quoteIdentifier(n.object, p.driver) + ";";
 }
+QString uxAccessor(Database &db, const ConnectionProfile &p,
+                   const QString &entry, const Cancellation &cancel) {
+    static const QHash<QChar, QString> types{{'f', "FUNCTION"},
+                                             {'p', "PROCEDURE"},
+                                             {'k', "PACKAGE"},
+                                             {'r', "TRIGGER"},
+                                             {'t', "TYPE"}};
+    if (entry.size() < 3 || entry[1] != ' ')
+        fail("无法识别优炫包访问白名单成员类型");
+    auto kind = entry[0];
+    if (kind >= '0' && kind <= '4')
+        kind = QString("fpkrt")[kind.unicode() - '0'];
+    if (!types.contains(kind))
+        fail("无法识别优炫包访问白名单成员类型");
+    const auto fields = entry.mid(2).split(' ');
+    QString schema, name;
+    if (fields.size() == 2 && !fields[0].isEmpty() && !fields[1].isEmpty()) {
+        schema = fields[0];
+        name = fields[1];
+    } else {
+        // The catalog stores a space-separated triple without quoting. Resolve
+        // ambiguous boundaries only when an existing object identifies them
+        // uniquely; never guess how spaces divide a future unit's name.
+        QString from, field, filter;
+        if (kind == 'f' || kind == 'p') {
+            from = "ux_catalog.ux_proc v JOIN ux_catalog.ux_namespace n ON "
+                   "n.oid=v.pronamespace";
+            field = "v.proname";
+            filter = " AND v.prokind='" + QString(kind) + "'";
+        } else if (kind == 'k') {
+            from = "ux_catalog.ux_pkg v JOIN ux_catalog.ux_namespace n ON "
+                   "n.oid=v.pkgnamespace";
+            field = "v.pkgname";
+        } else if (kind == 'r') {
+            from = "ux_catalog.ux_trigger v JOIN ux_catalog.ux_class c ON "
+                   "c.oid=v.tgrelid JOIN ux_catalog.ux_namespace n ON "
+                   "n.oid=c.relnamespace";
+            field = "v.tgname";
+        } else {
+            from = "ux_catalog.ux_type v JOIN ux_catalog.ux_namespace n ON "
+                   "n.oid=v.typnamespace";
+            field = "v.typname";
+        }
+        const auto candidates =
+            read(db,
+                 "SELECT DISTINCT n.nspname," + field + " FROM " + from +
+                     " WHERE (" + lit(QString(entry[0]) + " ", p.driver) +
+                     " || n.nspname::text || ' ' || " + field +
+                     "::text)=" + lit(entry, p.driver) + filter,
+                 cancel, {2, 8192, 1024});
+        if (candidates.rows.size() != 1)
+            fail("访问白名单名称含空格，且无法唯一还原所属 Schema "
+                 "和名称；请保留原始创建语句，未生成可能改变白名单的定义");
+        schema = candidates.rows[0].value(0).toString();
+        name = candidates.rows[0].value(1).toString();
+    }
+    if (schema.isEmpty() || name.isEmpty() || schema.contains(QChar(0)) ||
+        name.contains(QChar(0)))
+        fail("包访问白名单名称不完整");
+    return types.value(kind) + " " + quoteIdentifier(schema, p.driver) + "." +
+           quoteIdentifier(name, p.driver);
+}
+void uxPackageContext(Database &db, const QueryResult &r,
+                      const ConnectionProfile &p, SourceDefinition &d,
+                      const Cancellation &cancel) {
+    d.sql = rewritePackageTarget(d.sql, p, d.node);
+    d.creationContext["packageOid"] = value(r, r.rows[0], "oid");
+    d.creationContext["packageOwner"] = value(r, r.rows[0], "pkgowner");
+    d.creationContext["packageSecurityDefiner"] =
+        truth(value(r, r.rows[0], "pkgsecdef"));
+    if (d.node.kind == "packageBody")
+        return;
+    const auto config = value(r, r.rows[0], "pkgconfig").trimmed();
+    d.creationContext["packageConfig"] = config;
+    const auto h = header(d.sql, p.driver);
+    bool hasSettings = false, hasAccessors = false;
+    for (int i = h.afterName; i < h.tokens.size(); ++i) {
+        const auto w = tokenText(h, i).toUpper();
+        if (w == "AS" || w == "IS")
+            break;
+        hasSettings |= w == "SET";
+        hasAccessors |=
+            w == "ACCESSIBLE" &&
+            tokenText(h, i + 1).compare("BY", Qt::CaseInsensitive) == 0;
+    }
+    if (!config.isEmpty() && config != "{}" && !hasSettings)
+        fail("此包带有独立运行设置，但源码未保留设置声明，已停止编辑与导出");
+    const auto oid = value(r, r.rows[0], "oid");
+    if (!QRegularExpression("^[0-9]+$").match(oid).hasMatch())
+        fail("无法确认优炫包目录 OID");
+    const auto table = read(
+        db,
+        "SELECT c.oid FROM ux_catalog.ux_class c JOIN ux_catalog.ux_namespace "
+        "n ON n.oid=c.relnamespace WHERE LOWER(n.nspname)='ux_catalog' AND "
+        "LOWER(c.relname)='ux_accessible'",
+        cancel, {1, 8192, 1024});
+    if (table.rows.isEmpty())
+        return;
+    const auto access =
+        read(db,
+             "SELECT accessors::text FROM ux_catalog.ux_accessible WHERE "
+             "unit_kind='k' AND unit_oid=" +
+                 oid,
+             cancel, {2, 1024 * 1024, 1024 * 1024});
+    if (access.rows.size() > 1)
+        fail("包访问白名单目录不唯一，已停止读取");
+    const auto whitelist = access.rows.value(0).value(0).toString().trimmed();
+    d.creationContext["packageAccessors"] = whitelist;
+    if (!access.rows.isEmpty() && (whitelist.isEmpty() || whitelist == "{}"))
+        fail("包访问白名单为空且无法生成等价声明，已停止编辑与导出");
+    if (!whitelist.isEmpty() && whitelist != "{}" && !hasAccessors) {
+        const auto entries = read(
+            db,
+            "SELECT 0 AS navidog_position,accessors::text AS navidog_value "
+            "FROM ux_catalog.ux_accessible WHERE unit_kind='k' AND unit_oid=" +
+                oid +
+                " UNION ALL SELECT u.ordinality,u.member FROM "
+                "ux_catalog.ux_accessible a,unnest(a.accessors) WITH "
+                "ORDINALITY AS u(member,ordinality) WHERE a.unit_kind='k' AND "
+                "a.unit_oid=" +
+                oid + " ORDER BY navidog_position",
+            cancel, {5001, 2 * 1024 * 1024, 1024 * 1024});
+        if (entries.rows.size() < 2 || entries.rows[0].value(0).toInt() != 0 ||
+            entries.rows[0].value(1).toString().trimmed() != whitelist)
+            fail("包访问白名单在读取过程中发生变化，请刷新后重试");
+        QStringList clauses;
+        for (int i = 1; i < entries.rows.size(); ++i) {
+            if (entries.rows[i].value(0).toInt() != i)
+                fail("包访问白名单条目不完整，请刷新后重试");
+            clauses << uxAccessor(db, p, entries.rows[i].value(1).toString(),
+                                  cancel);
+        }
+        auto bytes = h.bytes;
+        bytes.insert(h.nameEnd,
+                     (" ACCESSIBLE BY (" + clauses.join(", ") + ")").toUtf8());
+        d.sql = QString::fromUtf8(bytes);
+    }
+}
 
 } // namespace
 
@@ -532,7 +699,8 @@ bool supportsPackageBodyDrop(K k) {
 }
 bool supportsPackages(K k) {
     return oracle(k) || k == K::MariaDB || k == K::Firebird || gauss(k) ||
-           k == K::Kingbase || k == K::XuguDb || k == K::GBase8s;
+           k == K::Kingbase || k == K::XuguDb || k == K::GBase8s ||
+           k == K::UxDb;
 }
 bool packageFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
     return supportsPackages(p.driver) &&
@@ -568,9 +736,10 @@ QString packageTemplate(const ConnectionProfile &p, const CatalogNode &n) {
                     ? QString("PROCEDURE run AS\n    BEGIN\n    END")
                     : QString("PROCEDURE run;")) +
                "\nEND";
-    const auto type = p.driver == K::MariaDB || p.driver == K::GBase8s
-                          ? QString("INT")
-                          : QString("NUMBER");
+    const auto type =
+        p.driver == K::MariaDB || p.driver == K::GBase8s || p.driver == K::UxDb
+            ? QString("INT")
+            : QString("NUMBER");
     const auto finish = "END" +
                         ((gauss(p.driver) || p.driver == K::Kingbase)
                              ? " " + quoteIdentifier(n.object, p.driver)
@@ -604,14 +773,14 @@ QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
         return "SELECT TO_CHAR(p.SPEC) AS SPEC,TO_CHAR(p.BODY) AS "
                "BODY,p.VALID,p.ALL_OK,p.CREATE_TIME,p.COMMENTS" +
                xuguCatalog(n) + " AND p.PACK_NAME=" + lit(n.object, p.driver);
-    if (gauss(p.driver) || p.driver == K::Kingbase)
+    if (postgresPackages(p.driver))
         return QString(p.driver == K::Vastbase ? "SELECT p.oid,p.* FROM "
-                                               : "SELECT p.* FROM ") +
-               QString(p.driver == K::Kingbase ? "sys_catalog.sys_package"
-                                               : "pg_catalog.gs_package") +
-               " p JOIN " +
-               QString(p.driver == K::Kingbase ? "sys_catalog.sys_namespace"
-                                               : "pg_catalog.pg_namespace") +
+                       : p.driver == K::UxDb
+                           ? "SELECT p.oid,p.pkgowner,p.pkgsecdef,p.pkgconfig,"
+                             "p.pkgflag,p.pkgspecsrc,p.pkgbodysrc FROM "
+                           : "SELECT p.* FROM ") +
+               postgresPackageTable(p.driver) + " p JOIN " +
+               postgresNamespaceTable(p.driver) +
                " n ON n.oid=p.pkgnamespace WHERE n.nspname=" +
                lit(n.schema, p.driver) +
                " AND p.pkgname=" + lit(n.object, p.driver);
@@ -665,7 +834,11 @@ QString rewritePackageTarget(const QString &sql, const ConnectionProfile &p,
         closeBegin = last - 2;
     if (closeBegin > 0 &&
         raw(closeBegin - 1).compare("END", Qt::CaseInsensitive) == 0) {
-        if (identifierAt(h, last, p.driver) == h.name &&
+        const auto closing = identifierAt(h, last, p.driver);
+        if ((closing == h.name ||
+             (p.driver == K::UxDb &&
+              h.tokens[last].kind == sql::TokenKind::Word &&
+              closing.compare(h.name, Qt::CaseInsensitive) == 0)) &&
             (closeBegin == last || h.schema.isEmpty() ||
              identifierAt(h, closeBegin, p.driver) == h.schema))
             h.bytes.replace(h.tokens[closeBegin].begin,
@@ -728,7 +901,7 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                 !r.rows[0].value(column(r, "RDB$PACKAGE_BODY_SOURCE")).isNull();
         if (exists && p.driver == K::XuguDb)
             exists = !value(r, r.rows[0], "BODY").trimmed().isEmpty();
-        if (exists && (gauss(p.driver) || p.driver == K::Kingbase)) {
+        if (exists && postgresPackages(p.driver)) {
             exists = false;
             for (const auto &c : r.columns)
                 if (c.startsWith("pkgbody", Qt::CaseInsensitive) &&
@@ -763,12 +936,8 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
               lit(n.schema, p.driver) +
               " AND isproc='p' AND type=1 ORDER BY procname";
     else
-        sql = "SELECT p.pkgname,p.oid FROM " +
-              QString(p.driver == K::Kingbase ? "sys_catalog.sys_package"
-                                              : "pg_catalog.gs_package") +
-              " p JOIN " +
-              QString(p.driver == K::Kingbase ? "sys_catalog.sys_namespace"
-                                              : "pg_catalog.pg_namespace") +
+        sql = "SELECT p.pkgname,p.oid FROM " + postgresPackageTable(p.driver) +
+              " p JOIN " + postgresNamespaceTable(p.driver) +
               " n ON n.oid=p.pkgnamespace WHERE n.nspname=" +
               lit(n.schema, p.driver) + " ORDER BY p.pkgname";
     const auto r = read(db, sql, cancel, {1000, 4 * 1024 * 1024, 65536}, true);
@@ -889,6 +1058,8 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
         d.creationContext["created"] = value(r, r.rows[0], "CREATE_TIME");
         d.creationContext["comments"] = value(r, r.rows[0], "COMMENTS");
     } else {
+        if (r.rows.size() != 1)
+            fail("程序包目录不唯一，请刷新后重试");
         auto source = r;
         if (p.driver == K::Vastbase) {
             // dbe_pldeveloper.gs_source also retains failed CREATE attempts.
@@ -943,6 +1114,8 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
             }
         }
         d.sql = postgresPackageSource(source, p, n);
+        if (p.driver == K::UxDb)
+            uxPackageContext(db, r, p, d, cancel);
     }
     if (d.sql.trimmed().isEmpty())
         fail("服务器未返回完整的包定义");
@@ -1063,8 +1236,7 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
         const auto statement =
             remove ? packageDropSql(p, n)
                    : preparePackageSql(source, p, n, before.exists);
-        if (p.driver == K::Firebird || gauss(p.driver) ||
-            p.driver == K::Kingbase) {
+        if (p.driver == K::Firebird || postgresPackages(p.driver)) {
             transactionAction(db, TransactionAction::Begin, cancel);
             transaction = true;
         }
@@ -1072,7 +1244,7 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
             const auto fresh =
                 readPackageDefinition(db, p, before.node, cancel);
             if (fresh.sql != before.sql || fresh.sqlMode != before.sqlMode ||
-                (p.driver == K::MariaDB &&
+                ((p.driver == K::MariaDB || p.driver == K::UxDb) &&
                  fresh.creationContext != before.creationContext))
                 fail("包已被其他会话修改，请重新读取后核对");
         }

@@ -18,9 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s"], default=["mariadb", "firebird", "opengauss", "oracle"])
+    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s", "uxdb"], default=["mariadb", "firebird", "opengauss", "oracle"])
     parser.add_argument("--dameng-jar", type=Path)
     parser.add_argument("--gbase8s-jar", type=Path)
+    parser.add_argument("--uxdb-jar", type=Path)
+    parser.add_argument("--uxdb-root", type=Path, help="Vendor Linux runtime directory containing bin, lib and share")
     parser.add_argument("--gbase8s-image", default="liaosnet/gbase8s:"+("v8.8_3633x21_csdk_arm64" if platform.machine().lower() in ("arm64","aarch64") else "v8.8_3633x42_csdk_x64"))
     parser.add_argument("--mariadb-image", default="mariadb:11.4",
                         help="MariaDB image to provision for version-specific package checks")
@@ -48,6 +50,7 @@ def main():
             "opengauss": ("enmotech/opengauss-lite:latest", 5432),
             "dameng": ("dm8_single:dm8_20240715_rev232765_x86_rh6_64", 5236),
             "gbase8s": (args.gbase8s_image, 9088),
+            "uxdb": ("postgres:18", 52025),
         }[engine]
         env = dict(os.environ, NAVIDOG_PACKAGE_TEST_OWNED="1", NAVIDOG_PACKAGE_TEST_KIND="firebird" if engine == "firebird3" else engine,
                    NAVIDOG_PACKAGE_TEST_PASSWORD=password)
@@ -72,6 +75,12 @@ def main():
             startup = "IFS= read -r USERPASS; export USERPASS MEMS=1024 CPUS=1; /usr/local/bin/docker_entrypoint.sh 2>&1 | sed -u '/Use password : /d'"
             env.update(NAVIDOG_PACKAGE_TEST_USER="gbasedbt", NAVIDOG_PACKAGE_TEST_DATABASE="navidog_packages",
                        NAVIDOG_PACKAGE_TEST_JAR=str(args.gbase8s_jar.resolve()), NAVIDOG_PACKAGE_TEST_CLASS="com.gbasedbt.jdbc.Driver")
+        elif engine == "uxdb":
+            if not args.uxdb_jar or not args.uxdb_jar.is_file() or not args.uxdb_root or not (args.uxdb_root / "bin/uxdb").is_file():
+                parser.error("Pass --uxdb-jar and --uxdb-root with the vendor Linux runtime and its dependencies")
+            startup = 'export LD_LIBRARY_PATH=/opt/navidog-ux-runtime/lib; export PATH=/opt/navidog-ux-runtime/bin:$PATH; initdb -D /tmp/navidog_ux_packages -U navidog_package_owner -r compatible --locale=C.UTF-8 -E UTF8 --auth-host=md5 --auth-local=trust --pwfile=/dev/stdin && exec uxdb -D /tmp/navidog_ux_packages -h 0.0.0.0 -p 52025 -c shared_buffers=32MB -c max_connections=30 -c max_wal_senders=0 -c logging_collector=off'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="NAVIDOG_PACKAGE_OWNER", NAVIDOG_PACKAGE_TEST_DATABASE="UXDB",
+                       NAVIDOG_PACKAGE_TEST_JAR=str(args.uxdb_jar.resolve()))
         else:
             if not args.opengauss_jar.is_file():
                 parser.error("Pass --opengauss-jar with an official openGauss JDBC JAR")
@@ -96,16 +105,21 @@ def main():
             elif engine == "gbase8s":
                 command = 'exec dbaccess - -'
                 statement = "DATABASE navidog_packages; SELECT 1 FROM systables WHERE tabid=1;\n" if statement == "SELECT 1" else statement
+            elif engine == "uxdb":
+                command = 'export LD_LIBRARY_PATH=/opt/navidog-ux-runtime/lib; exec /opt/navidog-ux-runtime/bin/uxsql -h /tmp -p 52025 -U NAVIDOG_PACKAGE_OWNER -d UXDB -X -v ON_ERROR_STOP=1'
+                statement = statement + ';\n'
             else:
                 command = 'IFS= read -r PGPASSWORD; export PGPASSWORD; exec gsql -h /tmp -X -v ON_ERROR_STOP=1 -d ' + shlex.quote(database or "postgres") + ' -c ' + shlex.quote(statement)
             command_args = ["su", "-", "omm", "-c", command] if engine == "opengauss" else ["su", "-", "gbasedbt", "-c", command] if engine == "gbase8s" else ["/bin/bash", "-c", command]
-            payload = statement if engine in ("oracle", "dameng", "gbase8s") else password + "\n" + (statement if engine.startswith("firebird") else "")
+            payload = statement if engine in ("oracle", "dameng", "gbase8s", "uxdb") else password + "\n" + (statement if engine.startswith("firebird") else "")
             return subprocess.run(["docker", "exec", "-i", name, *command_args], input=payload, text=True, capture_output=True, timeout=30)
 
         print(f"Provisioning disposable {engine} package fixture", flush=True)
         try:
+            runtime_args = ["--user", "postgres", "--volume", str(args.uxdb_root.resolve()) + ":/opt/navidog-ux-runtime:ro"] if engine == "uxdb" else []
             server = subprocess.Popen(["docker", "run", "--rm", "-i", "--name", name, "--label", "app.navidog.test=package-objects",
                                        "--memory=4g", "--cpus=2", "--shm-size=512m", "--publish", f"127.0.0.1::{private_port}",
+                                       *runtime_args,
                                        "--entrypoint", "/bin/bash", image, "-c", startup],
                                       stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             server.stdin.write((password + "\n").encode())
