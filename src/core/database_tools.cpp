@@ -454,7 +454,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (cancel->load()) break;
             const bool relation = object.kind == "table" || object.kind == "view" || object.kind == "materializedView";
             const bool routine = object.kind == "function" || object.kind == "procedure";
-            if (request.scope == DatabaseSearchScope::Data && !relation) continue;
+            if (request.scope == DatabaseSearchScopes{DatabaseSearchScope::Data} && !relation) continue;
             if (!request.objectKinds.isEmpty() && !request.objectKinds.contains(object.kind)) continue;
             if (object.kind == "database" && object.name != scope.first) continue;
             const auto owner = object.kind == "schema" ? object.name : object.schema;
