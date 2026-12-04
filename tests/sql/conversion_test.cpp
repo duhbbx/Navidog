@@ -1171,6 +1171,23 @@ int main() {
     }
     oracleReverseWindowPosition();
     {
+      constexpr auto oracle = Dialect::Oracle;
+      const std::string sql = "<<named_block>> DECLARE CURSOR choose_id(value NUMBER) IS SELECT value AS id FROM DUAL; "
+          "BEGIN FOR item IN named_block.choose_id(3) WHEN item.id > 1, "
+          "(SELECT item.id + 1 AS id FROM DUAL) WHILE item.id < 5 LOOP "
+          "DBMS_OUTPUT.PUT_LINE(item.id); END LOOP; END;";
+      const auto result = good(oracle, oracle, sql);
+      require(result.sql.find(".\"CHOOSE_ID\"(3) WHEN") != std::string::npos &&
+                  result.sql.find(" WHILE ") != std::string::npos,
+              "Oracle cursor control lost its block qualifier or predicate on generation");
+      const auto compiled = compileRoutine(oracle, result.sql);
+      require(compiled.ok() && compiled.queryLoopRecords.size() == 1,
+              "cursor controls lost their shared implicit result record during round-trip");
+      ConversionOptions older;
+      older.targetLanguage.emplace().oracleMajor = 19;
+      bad(oracle, oracle, sql, older);
+    }
+    {
       constexpr auto maria = Dialect::MariaDB;
       const std::string sql = "CREATE OR REPLACE DEFINER=CURRENT_ROLE TRIGGER normalize_stock "
           "BEFORE UPDATE ON stock FOR EACH ROW FOLLOWS annotate_source "

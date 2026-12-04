@@ -885,6 +885,8 @@ class RoutineEmitter {
   std::string cursorCall(const CursorUse &site) {
     std::string query = site.variable ? variable(site.variable)
                                              : quote(ast().cursors.at(site.cursor).name);
+    if (!site.oracleQualifier.empty())
+      query = quote(blockLabel(ast().cursors.at(site.cursor).scope)) + "." + query;
     std::string separator = "(";
     for (const auto &argument : site.arguments) {
       query += separator;
@@ -894,6 +896,17 @@ class RoutineEmitter {
     }
     if (!site.arguments.empty()) query += ")";
     return query;
+  }
+  std::string queryForSource(const ProceduralModelNode &source) {
+    if (source.syntax.dynamicSqlArguments) return postgresDynamicCommand(source);
+    if (source.syntax.cursor) return cursorCall(*source.syntax.cursor);
+    auto generated = generateSql(source.code, targetProfile(), names);
+    if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
+    const auto end = generated.sql.find_last_not_of(" \t\r\n");
+    if (end == std::string::npos || generated.sql[end] != ';')
+      fail(source.syntax.origin, "missing query in FOR loop");
+    generated.sql.erase(end);
+    return oracle() ? "(" + generated.sql + ")" : std::move(generated.sql);
   }
   void oracleFetch(const ProceduralAstNode &node, const std::string &cursor) {
     const auto &use = *node.cursor;
@@ -1871,21 +1884,7 @@ class RoutineEmitter {
         fail(n.origin, "query FOR requires the source dialect's row-iteration semantics");
       const auto &loop = *n.queryFor;
       const auto &source = model.nodes.at(loop.source);
-      std::string query;
-      if (source.syntax.dynamicSqlArguments) {
-        query = postgresDynamicCommand(source);
-      } else if (source.syntax.cursor) {
-        query = cursorCall(*source.syntax.cursor);
-      } else {
-        auto generated = generateSql(source.code, targetProfile(), names);
-        if (!generated.ok()) throw EmitFailure{generated.diagnostics.front()};
-        const auto end = generated.sql.find_last_not_of(" \t\r\n");
-        if (end == std::string::npos || generated.sql[end] != ';')
-          fail(n.origin, "missing query in FOR loop");
-        generated.sql.erase(end);
-        query = std::move(generated.sql);
-        if (oracle()) query = "(" + query + ")";
-      }
+      const auto query = queryForSource(source);
       std::string header = loopPrefix(n.loop) + "FOR ";
       std::string separator;
       for (const auto &destination : loop.targets) {
@@ -1929,7 +1928,7 @@ class RoutineEmitter {
         header += variable(id, false);
         if (symbol.oracleIterandMutable)
           header += *symbol.oracleIterandMutable ? " MUTABLE" : " IMMUTABLE";
-        if (explicitType) header += " " + type(symbol.type, symbol.typeSource);
+        if (explicitType) header += " " + type(symbol.type, symbol.typeSource, symbol.typeSourceFields);
       };
       iterand(n.target, n.explicitIterandType);
       if (n.secondaryIterand) {
@@ -1949,7 +1948,8 @@ class RoutineEmitter {
           header += clause;
           header += " ";
         }
-        header += scalar(model.nodes.at(control.first));
+        const auto &source = model.nodes.at(control.first);
+        header += source.syntax.oracleCursorIteration ? queryForSource(source) : scalar(source);
         if (control.kind == ForIterationKind::Range)
           header += " .. " + scalar(model.nodes.at(control.upper));
         if (control.step) header += " BY " + scalar(model.nodes.at(control.step));

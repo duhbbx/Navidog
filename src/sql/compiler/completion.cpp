@@ -7831,6 +7831,7 @@ class Completer {
       }
       expect = Expect::Expression;
       if (!reversed) {
+        if (!routineSite.oracleCursorForStart) cursorNames(false);
         add("REPEAT", "REPEAT", "re-evaluate an iteration expression", CompletionKind::Keyword, 150);
         add("REVERSE", "REVERSE", "reverse an iteration range or collection", CompletionKind::Keyword, 150);
       }

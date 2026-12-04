@@ -182,6 +182,7 @@ struct CursorUse {
   PgCursorScroll openScroll = PgCursorScroll::Default;
   std::optional<ProceduralCursorMovement> movement = {};
   std::optional<OracleBulkFetch> oracleBulkFetch = {};
+  std::string oracleQualifier = {};
 };
 struct MariaDbRowField {
   std::string name;
@@ -317,7 +318,7 @@ struct FirebirdDynamicSql {
   std::uint32_t dataSource = 0, user = 0, password = 0, role = 0;
 };
 
-enum class ForIterationKind { Range, Expression, RepeatExpression, Values, Indices, Pairs };
+enum class ForIterationKind { Range, Expression, RepeatExpression, Values, Indices, Pairs, Cursor };
 inline std::string_view forCollectionClause(ForIterationKind kind) {
   switch (kind) {
   case ForIterationKind::Values: return "VALUES OF";
@@ -331,6 +332,10 @@ struct ForIterationControl {
   std::uint32_t first = 0, upper = 0, step = 0;
   std::uint32_t stoppingPredicate = 0, skippingPredicate = 0;
   bool reverse = false;
+};
+struct OracleCursorIterationSource {
+  bool firstControl = false;
+  bool explicitRecordType = false;
 };
 struct SecondaryIterand {
   ProceduralSymbolId symbol = 0;
@@ -365,6 +370,7 @@ struct ProceduralAstNode {
   std::optional<SecondaryIterand> secondaryIterand;
   std::optional<OracleForall> oracleForall;
   std::optional<SourceRange> oracleExtendedIterator;
+  std::optional<OracleCursorIterationSource> oracleCursorIteration;
   bool explicitIterandType = false;
   std::vector<std::uint32_t> handlers;
   std::vector<ExceptionCondition> conditions;

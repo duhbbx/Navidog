@@ -569,6 +569,7 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
     };
     if (control.kind == ForIterationKind::Expression) addControl("VALUE", control.first);
     if (control.kind == ForIterationKind::RepeatExpression) addControl("REPEAT", control.first);
+    if (control.kind == ForIterationKind::Cursor) addControl("CURSOR SOURCE", control.first);
     if (const auto clause = forCollectionClause(control.kind); !clause.empty())
       addControl(clause, control.first);
     addControl("BY", control.step);

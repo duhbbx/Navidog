@@ -179,6 +179,19 @@ int main() {
     }
     {
       constexpr auto oracle = Dialect::Oracle;
+      const std::string loop = "BEGIN FOR item IN (SELECT 1 AS order_id, 'open' AS order_status FROM DUAL) ";
+      expect(complete(oracle, loop + "WHILE item.order_s| = 'open' LOOP NULL; END LOOP; END;"),
+             "ORDER_STATUS", CompletionKind::Column);
+      expect(complete(oracle, loop + "WHILE item.order_id<3 WHEN item.order_s| = 'open' LOOP NULL; END LOOP; END;"),
+             "ORDER_STATUS", CompletionKind::Column);
+      expect(complete(oracle, "BEGIN FOR item IN VALUES OF (SEL| FROM DUAL) LOOP NULL; END LOOP; END;"),
+             "SELECT", CompletionKind::Keyword);
+      expect(complete(oracle, "DECLARE CURSOR current_items IS SELECT 1 AS id FROM DUAL; "
+                              "BEGIN FOR item IN (SELECT 2 AS id FROM DUAL), current_i| LOOP NULL; END LOOP; END;"),
+             "CURRENT_ITEMS", CompletionKind::Cursor);
+    }
+    {
+      constexpr auto oracle = Dialect::Oracle;
       const std::string heading = "DECLARE TYPE nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER; "
           "TYPE collected_t IS RECORD (values_out nums, scalar_out NUMBER); "
           "acc_values nums; acc_scalar NUMBER; acc_record collected_t; BEGIN ";
