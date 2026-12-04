@@ -70,7 +70,8 @@ enum class ProceduralKind {
   MySqlSetAssignments, // One SET statement with ordered local or user assignments.
   FirebirdSuspend,
   FirebirdExit,
-  FirebirdParameterDefault
+  FirebirdParameterDefault,
+  FirebirdRaise
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -180,7 +181,10 @@ struct ProceduralSymbol {
   bool firebirdNotNull = false;
   std::optional<std::string> firebirdCollation;
 };
-enum class ExceptionConditionKind { Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException };
+enum class ExceptionConditionKind {
+  Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException,
+  FirebirdSqlCode, FirebirdGdsCode
+};
 enum class MySqlHandlerMode { Continue, Exit };
 struct MySqlDiagnosticTarget {
   std::variant<ProceduralSymbolId,std::string> destination;
@@ -197,6 +201,7 @@ struct ExceptionCondition {
   std::string sqlState;
   SourceRange origin;
   std::uint32_t errorCode = 0;
+  std::int32_t firebirdSqlCode = 0;
 };
 enum class PgDiagnosticArea { Current, Stacked };
 enum class PgDiagnosticField {

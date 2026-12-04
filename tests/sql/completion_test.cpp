@@ -102,6 +102,11 @@ int main() {
              "AMOUNT", CompletionKind::Column);
       expect(complete(firebird, "CREATE TRIGGER ev BEFORE INSERT ON EVENTS AS BEGIN IF (INSER|) THEN EXIT; END", &triggers),
              "INSERTING", CompletionKind::Keyword);
+      expect(complete(firebird, "EXECUTE BLOCK AS BEGIN EXCEPTION; WHEN SQLS| DO EXIT; END"),
+             "SQLSTATE", CompletionKind::Keyword);
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (msg VARCHAR(1024)) AS BEGIN "
+             "EXCEPTION; WHEN ANY DO msg = RDB$ERROR(MESS|); END"),
+             "MESSAGE", CompletionKind::Keyword);
       expect(complete(firebird, "EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN v = ROW_C|; END"),
              "ROW_COUNT", CompletionKind::Keyword);
     }

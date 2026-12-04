@@ -442,7 +442,7 @@ class Layout {
   std::size_t visits = 0;
   bool routine = false, routineHeader = false, routinePackage = false,
        statementStart = true, branch = false, beginTail = false,
-       endTail = false;
+       endTail = false, firebirdHandlerHeader = false;
   unsigned routineBase = 0;
   bool supported;
   void tick() {
@@ -1125,7 +1125,7 @@ public:
           state = {};
           state.base = indent;
         }
-        statementStart = false;
+        statementStart = dialect == Dialect::Firebird && routine && !expressionCase;
         continue;
       }
       if (t.is("BEGIN") && (routine || nesting || dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
@@ -1160,7 +1160,7 @@ public:
         statementStart = true;
         continue;
       }
-      if (t.is("EXCEPTION") && !blocks.empty()) {
+      if (t.is("EXCEPTION") && !blocks.empty() && dialect != Dialect::Firebird) {
         newLine(blocks.back().base);
         emit(i);
         blocks.back().handler = true;
@@ -1178,6 +1178,24 @@ public:
         if (!procedure && style.indentCaseBranches)
           newLine(indent + style.indentWidth);
         statementStart = false;
+        continue;
+      }
+      if (dialect == Dialect::Firebird && routine && !blocks.empty() &&
+          blocks.back().kind == "BEGIN" && t.is("WHEN") && statementStart) {
+        newLine(blockIndent());
+        emit(i);
+        firebirdHandlerHeader = true;
+        statementStart = false;
+        continue;
+      }
+      if (firebirdHandlerHeader && t.is("DO")) {
+        emit(i);
+        newLine(blockIndent() + style.indentWidth);
+        state = {};
+        state.base = indent;
+        state.depth = parens.size();
+        firebirdHandlerHeader = false;
+        statementStart = true;
         continue;
       }
       if ((t.is("ELSE") || (t.is("WHEN") && !loopJumpCondition(i))) && !blocks.empty() &&

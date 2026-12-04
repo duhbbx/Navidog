@@ -9867,12 +9867,15 @@ class Completer {
       words={"CASE","AND","OR","NOT","NULL","IS NULL","IS NOT NULL","IN","EXISTS","BETWEEN","LIKE","TRUE","FALSE"};
       if (dialect==Dialect::PostgreSQL) words.push_back("ILIKE");
     }
-    if (expect == Expect::Expression && dialect == Dialect::Firebird && !quotedPrefix && qualifier.empty())
+    if (expect == Expect::Expression && dialect == Dialect::Firebird && !quotedPrefix && qualifier.empty()) {
+      if (routine.ast.firebirdModule)
+        add("RDB$ERROR", "RDB$ERROR()", "Firebird exception details", CompletionKind::Function, 135, 10);
       for (const auto &value : firebirdContextVariables)
         if ((!value.psqlOnly || routine.ast.firebirdModule) && (!value.relationTriggerOnly ||
             (routine.ast.firebirdModule && routine.ast.firebirdModule->trigger &&
              !routine.ast.firebirdModule->trigger->databaseEvent)))
           add(std::string(value.name), std::string(value.name), "Firebird context variable", CompletionKind::Keyword, 134);
+    }
     if (expect == Expect::Expression && dialect == Dialect::Db2 && !quotedPrefix && qualifier.empty())
       for (const auto &reg : db2Registers)
         add(std::string(reg.name), std::string(reg.name), "Db2 special register", CompletionKind::Keyword, 130);

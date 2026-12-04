@@ -4,8 +4,25 @@
 namespace navidog::sql::compiler {
 
 ExprId FirebirdParser::specializedValue() {
-  if (current().kind != TokenKind::Word || at(".", 1) || at("(", 1)) return 0;
+  if (current().kind != TokenKind::Word || at(".", 1)) return 0;
   const auto spelling = asciiUpper(current().value);
+  if (spelling == "RDB$ERROR" && at("(", 1)) {
+    if (!context_.names.firebirdPsql)
+      fail("RDB$ERROR is only available in Firebird PSQL", DiagnosticCode::UnsupportedSyntax);
+    const auto function = take();
+    expect("(");
+    if (completionNameAhead())
+      nameCompletionProbe_->keywords = {"GDSCODE", "SQLCODE", "SQLSTATE", "EXCEPTION", "MESSAGE"};
+    const auto field = firebirdErrorField(asciiUpper(current().value));
+    if (!field || current().kind != TokenKind::Word)
+      fail("expected a Firebird RDB$ERROR context field");
+    const auto fieldToken = take();
+    expect(")");
+    return node({ExprKind::Call, {function.range.begin, previous().range.end}, "KEYWORD",
+                 {{context_.ast.intern(spelling), false, function.range},
+                  {context_.ast.intern(std::string(field->name)), false, fieldToken.range}}, {}});
+  }
+  if (at("(", 1)) return 0;
   const auto *value = firebirdContextVariable(spelling);
   if (!value || (value->psqlOnly && !context_.names.firebirdPsql) ||
       (value->relationTriggerOnly && !context_.names.firebirdDmlTrigger)) return 0;

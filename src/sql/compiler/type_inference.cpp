@@ -2396,6 +2396,12 @@ class Inference {
       break;
     case ExprKind::Call: {
       if (e.oracleMacroOperand) break;
+      if (c.dialect == Dialect::Firebird && e.value == "KEYWORD" && e.name.size() == 2 &&
+          e.name.front() == "RDB$ERROR")
+        if (const auto *field = firebirdErrorField(e.name.back())) {
+          type = firebirdErrorType(*field);
+          break;
+        }
       if (c.dialect == Dialect::Firebird && e.value == "KEYWORD" && e.name.size() == 1)
         if (const auto *value = firebirdContextVariable(e.name.front())) {
           type = firebirdContextType(*value);

@@ -2028,6 +2028,18 @@ private slots:
         const auto disabledTrigger = executeRoutine(QStringLiteral("ALTER TRIGGER %1 INACTIVE").arg(triggerName));
         QVERIFY2(disabledTrigger.error.isEmpty(), qPrintable(disabledTrigger.error));
         execute("DROP TRIGGER " + triggerName);
+        const auto exceptionName = name + "_PROBLEM";
+        execute("CREATE EXCEPTION " + exceptionName + " 'failed @1 with amount @2'");
+        const auto dropException = qScopeGuard([&] {
+            db->execute("DROP EXCEPTION " + exceptionName, {}, token);
+        });
+        const auto handled = executeRoutine(QStringLiteral("EXECUTE BLOCK RETURNS (msg VARCHAR(1024), code INTEGER) AS "
+            "BEGIN EXCEPTION %1 USING ('test', 42); WHEN EXCEPTION %1, GDSCODE arith_except DO "
+            "BEGIN msg = RDB$ERROR(MESSAGE); code = RDB$ERROR(GDSCODE); SUSPEND; END END").arg(exceptionName));
+        QVERIFY2(handled.error.isEmpty(), qPrintable(handled.error));
+        QVERIFY(handled.rows.value(0).value(0).toString().contains("failed test with amount 42"));
+        QVERIFY(handled.rows.value(0).value(1).toInt() != 0);
+
         CatalogNode scope;
         scope.kind = "tables";
         scope.database = profile.database;

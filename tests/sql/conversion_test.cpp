@@ -68,6 +68,19 @@ void firebirdRoutineEmission() {
           "Firebird formatter changed a directive, comment, quoted text, or local binding");
   require(checkSqlScript(firebird, formatted.sql).ok() && formatSql(firebird, formatted.sql).sql == formatted.sql,
           "formatted Firebird script is invalid or unstable");
+  const std::string handled = "EXECUTE BLOCK RETURNS (msg VARCHAR(1024)) AS BEGIN "
+      "EXCEPTION test_problem USING ('a', 2); WHEN EXCEPTION test_problem, SQLCODE -802 DO "
+      "BEGIN msg = RDB$ERROR(MESSAGE); SUSPEND; END WHEN ANY DO EXCEPTION; END";
+  const auto handledNative = good(firebird, firebird, handled);
+  require(handledNative.sql.find("SQLCODE -802 DO") != std::string::npos &&
+          handledNative.sql.find("RDB$ERROR(MESSAGE)") != std::string::npos &&
+          compileRoutine(firebird, handledNative.sql).ok(),
+          "Firebird exception conditions and contextual expressions must round trip");
+  const auto handledFormat = formatSql(firebird, handled);
+  require(handledFormat.ok() && handledFormat.sql.find("\n  WHEN ANY DO\n") != std::string::npos &&
+          checkSqlScript(firebird, handledFormat.sql).ok() &&
+          formatSql(firebird, handledFormat.sql).sql == handledFormat.sql,
+          "Firebird exception formatting is invalid or unstable");
   bad(firebird, Dialect::PostgreSQL, input);
 }
 void duckDbMacroEmission() {

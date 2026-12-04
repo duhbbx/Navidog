@@ -1402,6 +1402,13 @@ class Printer {
           for (auto &ch : keyword)
             if (ch >= 'a' && ch <= 'z')
               ch -= 32;
+          if (program.sourceDialect == Dialect::Firebird && keyword == "RDB$ERROR") {
+            if (!firebird() || !q.context.firebirdPsql || e.name.size() != 2 ||
+                !firebirdErrorField(e.name.back()) || !e.operands.empty())
+              fail("RDB$ERROR requires a valid Firebird PSQL context field");
+            put("RDB$ERROR(" + e.name.back() + ")");
+            break;
+          }
           if (program.sourceDialect == Dialect::Firebird)
             if (const auto *value = firebirdContextVariable(keyword)) {
               if (e.name.size() != 1 || !e.operands.empty() || (value->psqlOnly && !q.context.firebirdPsql) ||

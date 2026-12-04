@@ -39,6 +39,20 @@ inline const FirebirdContextVariable *firebirdContextVariable(std::string_view n
   return nullptr;
 }
 
+inline constexpr FirebirdContextVariable firebirdErrorFields[] = {
+    {"GDSCODE", TypeFamily::Integer, true, 32},
+    {"SQLCODE", TypeFamily::Integer, true, 32},
+    {"SQLSTATE", TypeFamily::Character, true, 5},
+    {"EXCEPTION", TypeFamily::VarCharacter, true, 63},
+    {"MESSAGE", TypeFamily::VarCharacter, true, 1024},
+};
+
+inline const FirebirdContextVariable *firebirdErrorField(std::string_view name) {
+  for (const auto &field : firebirdErrorFields)
+    if (field.name == name) return &field;
+  return nullptr;
+}
+
 inline SqlType firebirdContextType(const FirebirdContextVariable &value) {
   SqlType type;
   type.family = value.type;
@@ -52,6 +66,15 @@ inline SqlType firebirdContextType(const FirebirdContextVariable &value) {
   } else if (value.type == TypeFamily::Time || value.type == TypeFamily::Timestamp) {
     type.precision = value.size;
     type.timeZone = value.timeZone;
+  }
+  return type;
+}
+
+inline SqlType firebirdErrorType(const FirebirdContextVariable &field) {
+  auto type = firebirdContextType(field);
+  if (field.type != TypeFamily::Integer) {
+    type.characterSet = {field.name == "SQLSTATE" ? "ascii" : "utf8"};
+    if (field.name != "SQLSTATE") type.nullability = Nullability::Nullable;
   }
   return type;
 }

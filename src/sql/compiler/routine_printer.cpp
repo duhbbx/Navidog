@@ -748,7 +748,7 @@ class RoutineEmitter {
     switch (item.kind) {
     case Kind::Named:
       if (item.name.empty()) fail(item.origin, "exception condition name is missing");
-      return qualified(item.name);
+      return (firebird() ? "EXCEPTION " : "") + qualified(item.name);
     case Kind::SqlState:
       if (item.sqlState.size() != 5 ||
           item.sqlState.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos)
@@ -756,7 +756,13 @@ class RoutineEmitter {
       return "SQLSTATE '" + item.sqlState + "'";
     case Kind::Others:
       if (mysql()) fail(item.origin, "OTHERS is not a MySQL handler condition");
-      return "OTHERS";
+      return firebird() ? "ANY" : "OTHERS";
+    case Kind::FirebirdSqlCode:
+      if (!firebird()) fail(item.origin, "SQLCODE condition requires Firebird");
+      return "SQLCODE " + std::to_string(item.firebirdSqlCode);
+    case Kind::FirebirdGdsCode:
+      if (!firebird() || item.name.size() != 1) fail(item.origin, "invalid Firebird GDSCODE condition");
+      return "GDSCODE " + quote(item.name.front());
     case Kind::MySqlErrorCode:
       if (!mysql() || !item.errorCode) fail(item.origin, "invalid MySQL handler error code");
       return std::to_string(item.errorCode);
@@ -927,6 +933,7 @@ class RoutineEmitter {
       ++indent;
       for (const auto id : statement.children)
         if (!declaration(id)) emit(id);
+      children(statement.handlers);
       --indent;
       line("END");
       break;
@@ -976,6 +983,38 @@ class RoutineEmitter {
       --indent;
       break;
     }
+    case ProceduralKind::ExceptionHandler: {
+      std::string heading = "WHEN ";
+      const char *separator = "";
+      for (const auto &condition : statement.conditions) {
+        heading += separator + exceptionCondition(condition);
+        separator = ", ";
+      }
+      line(heading + " DO");
+      ++indent;
+      children(statement.children);
+      --indent;
+      break;
+    }
+    case ProceduralKind::FirebirdRaise: {
+      auto sql = "EXCEPTION " + quote(statement.conditionName);
+      if (!statement.children.empty()) {
+        sql += " USING (";
+        const char *separator = "";
+        for (const auto id : statement.children) {
+          sql += separator + scalar(model.nodes.at(id));
+          separator = ", ";
+        }
+        sql += ")";
+      } else if (!node.code.empty()) {
+        sql += " " + scalar(node);
+      }
+      line(sql + ";");
+      break;
+    }
+    case ProceduralKind::Rethrow:
+      line("EXCEPTION;");
+      break;
     case ProceduralKind::Return:
       line("RETURN " + scalar(node) + ";");
       break;

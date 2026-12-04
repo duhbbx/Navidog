@@ -1112,6 +1112,88 @@ class RoutineParser {
     }
     return result;
   }
+  void firebirdExceptionHandlers(ProceduralAstNode &block, bool hasStatements) {
+    while (is("WHEN")) {
+      if (!hasStatements) fail("Firebird WHEN requires an executable statement before the handler");
+      ProceduralAstNode handler;
+      handler.kind = ProceduralKind::ExceptionHandler;
+      handler.origin.begin = take().range.begin;
+      completionKeywords({"ANY", "EXCEPTION", "SQLSTATE", "SQLCODE", "GDSCODE"});
+      if (eat("ANY")) {
+        ExceptionCondition condition;
+        condition.kind = ExceptionConditionKind::Others;
+        condition.origin = tokens[at - 1].range;
+        handler.conditions.push_back(std::move(condition));
+      } else {
+        do {
+          if (handler.conditions.size() >= lexed.options.limits.columnsPerQuery)
+            fail("Firebird exception condition count exceeds the list limit", DiagnosticCode::ResourceLimit);
+          completionKeywords({"EXCEPTION", "SQLSTATE", "SQLCODE", "GDSCODE"});
+          ExceptionCondition condition;
+          condition.origin.begin = token().range.begin;
+          if (eat("EXCEPTION")) {
+            condition.name = {name(false)};
+          } else if (eat("SQLSTATE")) {
+            condition.kind = ExceptionConditionKind::SqlState;
+            condition.sqlState = sqlStateCode();
+          } else if (eat("SQLCODE")) {
+            condition.kind = ExceptionConditionKind::FirebirdSqlCode;
+            const bool negative = eat("-");
+            const auto &number = token();
+            if (number.kind != TokenKind::Number) fail("Firebird SQLCODE requires a signed integer");
+            unsigned magnitude = 0;
+            const auto end = number.value.data() + number.value.size();
+            const auto parsed = std::from_chars(number.value.data(), end, magnitude);
+            if (parsed.ec != std::errc() || parsed.ptr != end || magnitude > (negative ? 32768u : 32767u))
+              fail("Firebird SQLCODE is outside the signed 16-bit range", DiagnosticCode::InvalidQueryShape);
+            condition.firebirdSqlCode = negative ? -static_cast<int>(magnitude) : static_cast<int>(magnitude);
+            take();
+          } else {
+            need("GDSCODE");
+            condition.kind = ExceptionConditionKind::FirebirdGdsCode;
+            condition.name = {name(false)};
+          }
+          condition.origin.end = tokens[at - 1].range.end;
+          handler.conditions.push_back(std::move(condition));
+        } while (eat(","));
+      }
+      completionKeywords({"DO"});
+      need("DO");
+      handler.scope = enter();
+      ++handlerDepth;
+      handler.children.push_back(statement());
+      --handlerDepth;
+      leave();
+      handler.origin.end = tokens[at - 1].range.end;
+      block.handlers.push_back(node(std::move(handler)));
+    }
+  }
+  void firebirdRaise(ProceduralAstNode &n) {
+    if (eat(";")) {
+      // Firebird permits the bare form outside a handler, where it has no effect.
+      n.kind = ProceduralKind::Rethrow;
+      return;
+    }
+    n.kind = ProceduralKind::FirebirdRaise;
+    n.conditionName = name(false);
+    completionKeywords({"USING"});
+    if (eat("USING")) {
+      need("(");
+      do {
+        if (n.children.size() >= 9)
+          fail("Firebird EXCEPTION accepts at most nine substitution values", DiagnosticCode::InvalidQueryShape);
+        ProceduralAstNode value;
+        value.kind = ProceduralKind::DynamicSqlArgument;
+        value.scope = scope;
+        value.origin = value.expression = expressionUntil({",", ")"});
+        n.children.push_back(node(std::move(value)));
+      } while (eat(","));
+      need(")");
+    } else if (!is(";")) {
+      n.expression = expressionUntil({";"});
+    }
+    need(";");
+  }
   void exceptionHandlers(ProceduralAstNode &block) {
     const bool pg = lexed.dialect == Dialect::PostgreSQL;
     if (!pg && lexed.dialect != Dialect::Oracle)
@@ -1131,7 +1213,7 @@ class RoutineParser {
           othersSeen = true;
         } else if (pg && eat("SQLSTATE")) {
           condition.kind = ExceptionConditionKind::SqlState;
-          condition.sqlState = postgresSqlState();
+          condition.sqlState = sqlStateCode();
         } else {
           condition.name = qualified();
           if (pg && condition.name.size() != 1) fail("PL/pgSQL exception condition must be unqualified");
@@ -1350,11 +1432,16 @@ class RoutineParser {
     }
     n.children = std::move(pendingDeclarations);
     pendingDeclarations = std::move(old);
-    auto body = firebird() ? list({"END"}) : list({"END", "EXCEPTION"});
+    auto body = firebird() ? list({"END", "WHEN"}) : list({"END", "EXCEPTION"});
     if (body.empty() && lexed.dialect == Dialect::Oracle)
       fail("PL/SQL BEGIN requires an executable statement");
     n.children.insert(n.children.end(), body.begin(), body.end());
-    if (eat("EXCEPTION")) exceptionHandlers(n);
+    if (firebird()) {
+      if (!body.empty()) completionKeywords({"WHEN", "END"});
+      firebirdExceptionHandlers(n, !body.empty());
+    } else if (eat("EXCEPTION")) {
+      exceptionHandlers(n);
+    }
     need("END");
     if (my) {
       if (token().kind==TokenKind::Word || token().kind==TokenKind::Identifier) {
@@ -1609,7 +1696,7 @@ class RoutineParser {
     return lexed.dialect == Dialect::PostgreSQL && is(word) &&
            !is(":=", 1) && !is("=", 1) && !is(".", 1) && !is("[", 1);
   }
-  std::string postgresSqlState() {
+  std::string sqlStateCode() {
     if (token().kind != TokenKind::String || token().value.size() != 5 ||
         token().value.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos)
       fail("SQLSTATE must be a five-character uppercase code");
@@ -1659,7 +1746,7 @@ class RoutineParser {
       condition.origin.begin = token().range.begin;
       if (eat("SQLSTATE")) {
         condition.kind = ExceptionConditionKind::SqlState;
-        condition.sqlState = postgresSqlState();
+        condition.sqlState = sqlStateCode();
       } else {
         condition.name.push_back(name(false));
       }
@@ -2718,6 +2805,11 @@ class RoutineParser {
     n.origin.begin = begin;
     if (firebird()) {
       if (is("BEGIN")) return block();
+      if (eat("EXCEPTION")) {
+        firebirdRaise(n);
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
       if (eat("DECLARE")) fail("Firebird declarations belong before the module BEGIN");
       if (eat("FOR")) {
         firebirdQueryFor(n);
@@ -6729,6 +6821,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         out << "{\"kind\":" << int(condition.kind) << ",\"errorCode\":" << condition.errorCode
             << ",\"sqlState\":";
         quoted(condition.sqlState);
+        if (condition.kind == ExceptionConditionKind::FirebirdSqlCode)
+          out << ",\"firebirdSqlCode\":" << condition.firebirdSqlCode;
         out << ",\"name\":[";
         for (std::size_t k = 0; k < condition.name.size(); ++k) {
           if (k) out << ',';
