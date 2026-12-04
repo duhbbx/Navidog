@@ -9,6 +9,7 @@ namespace navidog::sql::compiler {
 // after whitespace containing a newline. The source may include line comments.
 std::optional<std::size_t> postgresStringContinuation(std::string_view source,
                                                       std::size_t afterClosingQuote);
+std::optional<std::size_t> firebirdStringContinuation(std::string_view source, std::size_t afterClosingQuote);
 struct PostgresStringEscape {
   std::size_t encodedWidth = 0, decodedWidth = 0;
   std::array<char, 4> bytes{};

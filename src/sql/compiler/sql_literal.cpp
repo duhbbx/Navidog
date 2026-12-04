@@ -1,5 +1,6 @@
 #include "sql_literal.hpp"
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 
 namespace navidog::sql::compiler {
@@ -59,6 +60,25 @@ std::optional<std::size_t> postgresStringContinuation(std::string_view text, std
   return {};
 }
 
+std::optional<std::size_t> firebirdStringContinuation(std::string_view text, std::size_t afterQuote) {
+  auto at = afterQuote;
+  while (at < text.size()) {
+    at = text.find_first_not_of(" \t\r\n\f\v", at);
+    if (at == text.npos) return {};
+    if (text.substr(at, 2) == "--") {
+      at = text.find_first_of("\r\n", at + 2);
+      if (at == text.npos) return {};
+    } else if (text.substr(at, 2) == "/*") {
+      const auto end = text.find("*/", at + 2);
+      if (end == text.npos) return {};
+      at = end + 2;
+    } else {
+      return at > afterQuote && text[at] == '\'' ? std::optional<std::size_t>{at} : std::nullopt;
+    }
+  }
+  return {};
+}
+
 std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view text) {
   if (text.size() < 2 || text.front() != '\\') return {};
   const auto ch = text[1];
@@ -108,6 +128,9 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
   if (literal.begin >= literal.end || literal.end > source.size()) return {};
   const auto text = source.substr(literal.begin, literal.end - literal.begin);
   const bool mysql = isMySqlDialect(dialect);
+  const bool postgresString = dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.extension);
+  const bool firebirdString = dialect == Dialect::Firebird &&
+      featureStatus(dialect, options, SqlFeature::FirebirdSegmentedStrings) == FeatureStatus::Available;
   SqlLiteralMap map;
   map.size = decodedSize;
   std::size_t opening = 1, closing = 1;
@@ -162,8 +185,10 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
       if (pos + 1 >= map.payload.end) return {};
       const auto escaped = source[pos + 1];
       if (ch == map.quote && escaped != ch) {
-        if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.extension)) return {};
-        const auto next = postgresStringContinuation(source.substr(0, map.payload.end), pos + 1);
+        if (!postgresString && !firebirdString) return {};
+        const auto text = source.substr(0, map.payload.end);
+        const auto next = postgresString ? postgresStringContinuation(text, pos + 1)
+                                         : firebirdStringContinuation(text, pos + 1);
         if (!next) return {};
         map.escapes.push_back({pos, decoded, *next - pos + 1, 0});
         pos = *next + 1;

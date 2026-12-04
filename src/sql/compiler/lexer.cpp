@@ -181,6 +181,11 @@ public:
           continue;
         }
       }
+      if (c.dialect == Dialect::Firebird && (s[i] == 'x' || s[i] == 'X') &&
+          i + 1 < s.size() && s[i + 1] == '\'') {
+        firebirdBinaryString(start);
+        continue;
+      }
       if (s[i] == '\'') {
         quoted(start, '\'', TokenKind::String,
                mysql && !c.options.mysqlNoBackslashEscapes);
@@ -608,10 +613,58 @@ private:
   void error(std::size_t start, const char *message) {
     c.report(DiagnosticCode::LexicalError, {start, i}, message);
   }
+  void firebirdBinaryString(std::size_t start) {
+    const bool segmented = featureStatus(c.dialect, c.options, SqlFeature::FirebirdSegmentedStrings) ==
+        FeatureStatus::Available;
+    ++i; // X prefix
+    std::string digits;
+    for (;;) {
+      const auto quote = i++;
+      const auto previousSize = digits.size();
+      while (i < s.size() && s[i] != '\'') {
+        if ((i & 4095u) == 0) checkStop(c);
+        const auto ch = s[i++];
+        if (ch == ' ') {
+          if (segmented) continue;
+          c.report(DiagnosticCode::UnsupportedVersion, {i - 1, i},
+                   "spaces in Firebird binary literals require Firebird 5 or later");
+          return;
+        }
+        if (std::string_view("0123456789ABCDEFabcdef").find(ch) == std::string_view::npos) {
+          error(i - 1, "expected a hexadecimal digit in the Firebird binary literal");
+          return;
+        }
+        digits += ch;
+      }
+      if (i == s.size()) {
+        error(quote, "unterminated Firebird binary literal");
+        return;
+      }
+      ++i;
+      if ((digits.size() - previousSize) % 2) {
+        error(quote, "each Firebird binary string segment requires an even number of hexadecimal digits");
+        return;
+      }
+      if (digits.size() / 2 > 32765) {
+        c.report(DiagnosticCode::ResourceLimit, {start, i}, "Firebird binary literal exceeds 32765 bytes");
+        return;
+      }
+      const auto next = firebirdStringContinuation(s, i);
+      if (!next) break;
+      if (!segmented) {
+        c.report(DiagnosticCode::UnsupportedVersion, {*next, *next + 1},
+                 "Firebird binary string continuations require Firebird 5 or later");
+        return;
+      }
+      i = *next;
+    }
+    emit(TokenKind::BinaryLiteral, start, asciiUpper(digits));
+  }
   void quoted(std::size_t start, char close, TokenKind kind, bool escapes) {
     ++i;
     const bool postgresString = pg && usesCoreSqlGrammar(c.options.extension) && close == '\'' &&
         kind == TokenKind::String;
+    const bool firebirdString = c.dialect == Dialect::Firebird && close == '\'' && kind == TokenKind::String;
     std::string value;
     while (i < s.size()) {
       char ch = s[i++];
@@ -635,6 +688,17 @@ private:
               }
               decoded.remove_prefix(bytes);
             }
+          }
+        }
+        if (firebirdString) {
+          if (const auto next = firebirdStringContinuation(s, i)) {
+            if (featureStatus(c.dialect, c.options, SqlFeature::FirebirdSegmentedStrings) != FeatureStatus::Available) {
+              c.report(DiagnosticCode::UnsupportedVersion, {*next, *next + 1},
+                       "Firebird string continuations require Firebird 5 or later");
+              return;
+            }
+            i = *next + 1;
+            continue;
           }
         }
         if (kind == TokenKind::Variable) {

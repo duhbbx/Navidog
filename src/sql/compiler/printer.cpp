@@ -763,7 +763,7 @@ class Printer {
           put(e.value);
           break;
         }
-        if ((sqlite() || trino()) && program.sourceDialect == dialect && e.value.size() % 2 == 0 &&
+        if ((sqlite() || trino() || firebird()) && program.sourceDialect == dialect && e.value.size() % 2 == 0 &&
             e.value.find_first_not_of("0123456789ABCDEFabcdef") == std::string::npos) {
           put("X'");
           put(e.value);

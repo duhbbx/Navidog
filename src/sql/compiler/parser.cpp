@@ -1178,6 +1178,10 @@ ExprId Parser::primary() {
     take();
     return node({ExprKind::BinaryLiteral, token.range, asciiUpper(bytes), {}, {}});
   }
+  if (context_.dialect == Dialect::Firebird && token.kind == TokenKind::BinaryLiteral) {
+    auto bytes = take();
+    return node({ExprKind::BinaryLiteral, bytes.range, std::move(bytes.value), {}, {}});
+  }
   if (context_.dialect == Dialect::Oracle && !at(".", 1) &&
       (at("LEVEL") || (!at("(", 1) && (at("CONNECT_BY_ISLEAF") || at("CONNECT_BY_ISCYCLE"))))) {
     take();

@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
+#include "navidog/sql/compiler/formatter.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include <future>
 #include <iostream>
@@ -197,6 +198,36 @@ void firebirdTemporalLiterals() {
         !convertSql(fb, fb, "SELECT DATE 'TODAY' FROM RDB$DATABASE", legacySource).ok() &&
         convertSql(fb, fb, "SELECT DATE '2026-12-04' FROM RDB$DATABASE", legacySource).ok(),
         "Firebird upgrade changed a legacy date or clock literal");
+}
+void firebirdStringLiterals() {
+  constexpr auto fb = Dialect::Firebird;
+  const std::string sql = "SELECT X'55 54' /* bytes */ '43' AS octets, "
+      "'a''b' /* text */ 'c' AS text_value, X'' AS empty FROM RDB$DATABASE";
+  const auto source = parse(fb, sql);
+  const auto &query = source->model.front();
+  const auto &bytes = query.expressions.at(query.projections[0].expression);
+  const auto &text = query.expressions.at(query.projections[1].expression);
+  check(bytes.kind == ExprKind::BinaryLiteral && bytes.value == "555443" &&
+        text.kind == ExprKind::String && text.value == "a'bc",
+        "Firebird segmented literals did not produce one typed value");
+  check(projected(*source).family == TypeFamily::Binary && projected(*source).length == 3 &&
+        projected(*source).characterSet == std::vector<std::string>{"OCTETS"} &&
+        projected(*source, 2).length == 0,
+        "Firebird binary literals lost their fixed byte width or charset");
+  const auto formatted = formatSql(fb, sql);
+  check(formatted.ok() && formatted.sql.find("/* bytes */") != std::string::npos &&
+        formatted.sql.find("/* text */") != std::string::npos && parse(fb, formatted.sql)->ok(),
+        "Firebird formatter changed a segmented literal or lost its comments");
+  ConversionOptions oldTarget;
+  oldTarget.targetLanguage.emplace().nativeProductVersion = parseEngineVersion("3.0.13");
+  const auto compact = convertSql(fb, fb, sql, oldTarget);
+  check(compact.ok() && compact.sql.find("X'555443'") != std::string::npos &&
+        compact.sql.find("'a''bc'") != std::string::npos,
+        "Firebird IR emission did not produce a single literal for the older grammar");
+  const auto broken = compile(fb, "SELECT TIME '12:00:00' /* input */ '+14:01' FROM RDB$DATABASE");
+  check(broken->syntaxValid && !broken->ok() &&
+        broken->source.slice(broken->diagnostics.front().range) == "+14:01",
+        "Firebird diagnostic did not map a logical zone back across literal segments");
 }
 void duckDbNumericDomains() {
   constexpr auto pg = Dialect::PostgreSQL;
@@ -989,6 +1020,7 @@ int main(){try{
   firebirdDecimalSessionContext();
   firebirdTimeZoneExpressions();
   firebirdTemporalLiterals();
+  firebirdStringLiterals();
   duckDbNumericDomains();
   damengNumericDomains();
   trinoStructuredTypes();

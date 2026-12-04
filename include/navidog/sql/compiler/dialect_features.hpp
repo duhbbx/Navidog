@@ -111,6 +111,7 @@ enum class SqlFeature {
   FirebirdWideHexLiteral,
   FirebirdSessionManagement,
   PolarDbSkipPartitionConstraintValidation,
+  FirebirdSegmentedStrings,
   Count
 };
 

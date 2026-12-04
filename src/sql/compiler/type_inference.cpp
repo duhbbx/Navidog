@@ -7,6 +7,7 @@
 #include "mariadb_sequences.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
+#include "sql_literal.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "trino_types.hpp"
@@ -1953,10 +1954,12 @@ class Inference {
           const bool hasValueToken =
               token != c.tokens.end() && token->kind == TokenKind::String && token->range.end == e.origin.end;
           auto valueOrigin = hasValueToken ? token->range : e.origin;
-          if (!literal.zone.empty() && hasValueToken) {
-            // The temporal prefix is ASCII and contains no escaped quotes.
-            valueOrigin.begin += 1 + static_cast<std::size_t>(literal.zone.data() - e.value.data());
-            --valueOrigin.end;
+          if (!literal.error.empty() && !literal.zone.empty() && hasValueToken) {
+            if (const auto map = SqlLiteralMap::create(c.dialect, c.options, c.source.text(), token->range,
+                                                      e.value.size(), [&] { checkStop(c); })) {
+              const auto begin = static_cast<std::size_t>(literal.zone.data() - e.value.data());
+              valueOrigin = map->sourceRange({begin, begin + literal.zone.size()}).value_or(valueOrigin);
+            }
           }
           if (!literal.error.empty() && !modern &&
               !inspectFirebirdTemporalLiteral(type.family, e.value, false).zone.empty()) {
@@ -2519,6 +2522,10 @@ class Inference {
         type.length = (e.value.size() + 1) / 2;
       }
       type.lengthUnit = LengthUnit::Bytes;
+      if (c.dialect == Dialect::Firebird) {
+        type.family = TypeFamily::Binary;
+        type.characterSet = {"OCTETS"};
+      }
       if (isMySqlDialect(c.dialect)) {
         const auto charset = mySqlLiteralCharset(e);
         if ((c.dialect == Dialect::MySQL || c.dialect == Dialect::MariaDB) &&
