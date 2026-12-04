@@ -609,6 +609,7 @@ class Printer {
           put("@");
           put(local.name);
         } else {
+          if (firebird() && q.context.firebirdPsql && e.kind == ExprKind::Parameter) put(":");
           if (!local.scope.empty()) {
             identifier(local.scope);
             put(".");
@@ -3839,6 +3840,32 @@ class Printer {
     orderBy([&](std::size_t index) { qualifiedColumn(orderName(index)); });
     pagination(q);
   }
+  void selectAssignment(const ModelStatement &q) {
+    if (!q.selectInto) return;
+    const auto &assignment = *q.selectInto;
+    put(pg() && assignment.mode == SelectIntoMode::ExactlyOne ? " INTO STRICT " : " INTO ");
+    auto field = assignment.fields.begin();
+    std::size_t index = 0;
+    separated(assignment.targets, [&](auto id) {
+      if (!id || id >= options.localNames.size() || options.localNames[id].name.empty())
+        fail("unbound SELECT INTO target in routine generation", DiagnosticCode::InvalidQueryShape);
+      identifier(options.localNames[id].name);
+      if (field != assignment.fields.end() && field->target == index) {
+        const bool mariaDbField = dialect == Dialect::MariaDB && program.sourceDialect == dialect &&
+                                  field->path.size() == 1;
+        if ((!oracle() && !pg() && !mariaDbField) || field->path.empty())
+          fail("invalid SELECT INTO record field for target", DiagnosticCode::InvalidQueryShape);
+        for (const auto &member : field->path) {
+          put(".");
+          identifier(member);
+        }
+        ++field;
+      }
+      ++index;
+    });
+    if (field != assignment.fields.end())
+      fail("invalid SELECT INTO field target position", DiagnosticCode::InvalidQueryShape);
+  }
   void select(const ModelStatement &q) {
     if (q.distinctSelection) {
       rankedDistinctSelection(q);
@@ -3908,31 +3935,7 @@ class Printer {
     if (!q.projections.empty() || !pg() || q.distinct)
       projections(q, q.projections);
     mySqlFileOutput(q, MySqlFileOutputPlacement::Projection);
-    if (q.selectInto) {
-      const auto &assignment = *q.selectInto;
-      put(pg() && assignment.mode == SelectIntoMode::ExactlyOne ? " INTO STRICT " : " INTO ");
-      auto field = assignment.fields.begin();
-      std::size_t index = 0;
-      separated(assignment.targets, [&](auto id) {
-        if (!id || id >= options.localNames.size() || options.localNames[id].name.empty())
-          fail("unbound SELECT INTO target in routine generation", DiagnosticCode::InvalidQueryShape);
-        identifier(options.localNames[id].name);
-        if (field != assignment.fields.end() && field->target == index) {
-          const bool mariaDbField = dialect == Dialect::MariaDB && program.sourceDialect == dialect &&
-                                    field->path.size() == 1;
-          if ((!oracle() && !pg() && !mariaDbField) || field->path.empty())
-            fail("invalid SELECT INTO record field for target", DiagnosticCode::InvalidQueryShape);
-          for (const auto &member : field->path) {
-            put(".");
-            identifier(member);
-          }
-          ++field;
-        }
-        ++index;
-      });
-      if (field != assignment.fields.end())
-        fail("invalid SELECT INTO field target position", DiagnosticCode::InvalidQueryShape);
-    }
+    if (!firebird()) selectAssignment(q);
     if (q.from) {
       put(" FROM ");
       relation(q, q.from);
@@ -4000,6 +4003,7 @@ class Printer {
     mySqlFileOutput(q, MySqlFileOutputPlacement::Trailing);
     sqlServerOutput(q);
     db2ReadOptions(q);
+    if (firebird()) selectAssignment(q);
   }
   void db2ReadOptions(const ModelStatement &q) {
     if (!q.db2Read) return;
@@ -4754,8 +4758,9 @@ public:
                                                                : q.selectInto->targets.size() != q.projections.size()) ||
         (pg() && q.selectInto->mode == SelectIntoMode::SingleRowOrUnchanged) ||
         (oracle() && q.selectInto->mode != SelectIntoMode::ExactlyOne) ||
-        (mysql() && q.selectInto->mode != SelectIntoMode::SingleRowOrUnchanged) ||
-        (!pg() && !oracle() && !mysql())))
+        ((mysql() || firebird()) && q.selectInto->mode != SelectIntoMode::SingleRowOrUnchanged) ||
+        (firebird() && (!q.context.firebirdPsql || !q.selectInto->fields.empty())) ||
+        (!pg() && !oracle() && !mysql() && !firebird())))
       fail("invalid SELECT INTO assignment for target dialect", DiagnosticCode::InvalidQueryShape);
     if (q.limitUnit == RowLimitUnit::Percent &&
         (!oracle() || program.sourceDialect != Dialect::Oracle || q.kind != StatementKind::Select ||
@@ -6369,7 +6374,9 @@ public:
     try {
       poll();
       origin = query(queryId).origin;
-      expr(query(queryId), value);
+      const auto &statement = query(queryId);
+      expr(statement, value, firebird() && statement.context.firebirdPsql
+          ? ExpressionRoot::Delimited : ExpressionRoot::Default);
       result.sql = std::move(sql);
     } catch (const PrintFailure &e) {
       result.diagnostics.push_back({e.code, origin, e.message});

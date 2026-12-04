@@ -559,6 +559,14 @@ std::string mysqlClientDefinition(std::string sql) {
   return "DELIMITER "+delimiter+"\n"+sql+delimiter+"\nDELIMITER ;";
 }
 
+std::string firebirdClientDefinition(std::string sql) {
+  while (!sql.empty() && std::isspace(static_cast<unsigned char>(sql.back()))) sql.pop_back();
+  std::string delimiter = "^";
+  for (std::size_t serial = 0; sql.find(delimiter) != std::string::npos; ++serial)
+    delimiter = "^nvd" + std::to_string(serial) + "^";
+  return "SET TERM " + delimiter + ";\n" + sql + delimiter + "\nSET TERM ;" + delimiter;
+}
+
 std::string normalizeFirebirdScript(Compilation &c, const std::string &source,
                                     std::vector<Diagnostic> &errors,
                                     std::vector<std::size_t> *separators) {
@@ -3536,6 +3544,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         if (mysqlFamily(target)) {
           sql = mysqlClientDefinition(std::move(sql));
+        } else if (target == Dialect::Firebird) {
+          sql = firebirdClientDefinition(std::move(sql));
         } else if (target == Dialect::SQLServer) {
           sql += "\nGO";
           needsSqlServerBatch=true;

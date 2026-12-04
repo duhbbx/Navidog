@@ -69,7 +69,8 @@ enum class ProceduralKind {
   OracleParameterDefault,
   MySqlSetAssignments, // One SET statement with ordered local or user assignments.
   FirebirdSuspend,
-  FirebirdExit
+  FirebirdExit,
+  FirebirdParameterDefault
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -347,6 +348,7 @@ struct FirebirdPsqlModule {
   std::optional<std::string> resultCollation;
   std::vector<ProceduralSymbolId> outputs;
   std::vector<SourceRange> inputMarkers;
+  std::vector<std::uint32_t> inputDefaults;
 };
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;

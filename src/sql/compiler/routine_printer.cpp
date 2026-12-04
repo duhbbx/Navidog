@@ -33,6 +33,7 @@ class RoutineEmitter {
   bool pg() const { return target == Dialect::PostgreSQL; }
   bool oracle() const { return target == Dialect::Oracle; }
   bool mssql() const { return target == Dialect::SQLServer; }
+  bool firebird() const { return target == Dialect::Firebird; }
   [[noreturn]] void fail(SourceRange range, const std::string &message,
                          DiagnosticCode code = DiagnosticCode::UnsupportedSyntax) {
     throw EmitFailure{{code, range, message}};
@@ -132,6 +133,11 @@ class RoutineEmitter {
                    const std::vector<std::string> &sourceFields = {}) {
     if (mssql() && t.name == std::vector<std::string>{"CURSOR"}) return "CURSOR";
     if (t.anchor != TypeAnchor::None) {
+      if (firebird() && ast().firebirdModule) {
+        if (t.anchor != TypeAnchor::Type || t.name.size() != 2 || source)
+          fail(t.origin, "invalid Firebird anchored type");
+        return "TYPE OF COLUMN " + qualified(t.name);
+      }
       if (ast().dialect == Dialect::MariaDB || target == Dialect::MariaDB) {
         if (ast().dialect != target)
           fail(t.origin, "MariaDB anchored types require their native lookup scope and row shape");
@@ -260,8 +266,15 @@ class RoutineEmitter {
     q.selectInto->mode = pg() ? SelectIntoMode::ExactlyOne : SelectIntoMode::SingleRowOrUnchanged;
   }
   void validateAndLower() {
-    if (ast().firebirdModule || target == Dialect::Firebird)
-      fail(ast().origin, "Firebird PSQL needs a native procedural emitter and deployment policy");
+    if (ast().firebirdModule || firebird()) {
+      if (!ast().firebirdModule || !firebird() || !options.qualifiers.empty())
+        fail(ast().origin, "Firebird PSQL requires its own procedural and deployment semantics");
+      names = options.generation;
+      names.compactExpressions = true;
+      names.localNames.assign(ast().symbols.size(), {});
+      for (const auto &symbol : ast().symbols) names.localNames.at(symbol.id).name = symbol.name;
+      return;
+    }
     if (ast().mysqlEvent && (target != ast().dialect || !options.qualifiers.empty()))
       fail(ast().origin, "scheduled events require an explicit target scheduling and schema policy");
     if (target == Dialect::TiDB)
@@ -894,6 +907,112 @@ class RoutineEmitter {
     if (returning) into();
     return sql;
   }
+  std::string firebirdSymbol(const ProceduralSymbol &symbol) {
+    auto rendered = variable(symbol.id, false) + " " + declarationType(symbol);
+    if (symbol.firebirdNotNull) rendered += " NOT NULL";
+    if (symbol.firebirdCollation) rendered += " COLLATE " + quote(*symbol.firebirdCollation);
+    return rendered;
+  }
+  void firebirdNode(const ProceduralModelNode &node) {
+    const auto &statement = node.syntax;
+    switch (statement.kind) {
+    case ProceduralKind::Block:
+      for (const auto id : statement.children)
+        if (model.nodes.at(id).syntax.kind == ProceduralKind::Declare) emit(id);
+      line("BEGIN");
+      ++indent;
+      for (const auto id : statement.children)
+        if (model.nodes.at(id).syntax.kind != ProceduralKind::Declare) emit(id);
+      --indent;
+      line("END");
+      break;
+    case ProceduralKind::Declare: {
+      auto sql = "DECLARE VARIABLE " + firebirdSymbol(ast().symbols.at(statement.target));
+      if (!node.code.empty()) sql += " = " + scalar(node);
+      line(sql + ";");
+      break;
+    }
+    case ProceduralKind::Assign:
+      line(assignmentDestination(statement) + " = " + scalar(node) + ";");
+      break;
+    case ProceduralKind::If:
+      line("IF (" + scalar(node) + ") THEN");
+      ++indent;
+      children(statement.children);
+      --indent;
+      if (!statement.otherwise.empty()) {
+        line("ELSE");
+        ++indent;
+        children(statement.otherwise);
+        --indent;
+      }
+      break;
+    case ProceduralKind::While:
+      line("WHILE (" + scalar(node) + ") DO");
+      ++indent;
+      children(statement.children);
+      --indent;
+      break;
+    case ProceduralKind::Return:
+      line("RETURN " + scalar(node) + ";");
+      break;
+    case ProceduralKind::FirebirdExit:
+      line("EXIT;");
+      break;
+    case ProceduralKind::FirebirdSuspend:
+      line("SUSPEND;");
+      break;
+    case ProceduralKind::Sql: {
+      auto sql = generateSql(node.code, targetProfile(), names);
+      if (!sql.ok()) throw EmitFailure{sql.diagnostics.front()};
+      line(sql.sql);
+      break;
+    }
+    default:
+      fail(statement.origin, "Firebird PSQL statement has no verified native emitter");
+    }
+  }
+  void firebirdRoutine() {
+    const auto &module = *ast().firebirdModule;
+    auto heading = ast().anonymousBlock ? std::string{"EXECUTE BLOCK"} : std::string{};
+    if (!ast().anonymousBlock) {
+      switch (ast().action) {
+      case RoutineDefinitionAction::Create: heading = "CREATE "; break;
+      case RoutineDefinitionAction::CreateOrAlter: heading = "CREATE OR ALTER "; break;
+      case RoutineDefinitionAction::Recreate: heading = "RECREATE "; break;
+      case RoutineDefinitionAction::Alter: heading = "ALTER "; break;
+      case RoutineDefinitionAction::CreateOrReplace:
+        fail(ast().origin, "Firebird uses CREATE OR ALTER");
+      }
+      heading += ast().function ? "FUNCTION " : "PROCEDURE ";
+      heading += qualified(ast().name);
+    }
+    const auto parameters = [&](const auto &ids, bool input) {
+      heading += " (";
+      for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (i) heading += ", ";
+        heading += firebirdSymbol(ast().symbols.at(ids[i]));
+        if (!input) continue;
+        if (ast().anonymousBlock) heading += " = ?";
+        else if (const auto initializer = module.inputDefaults.at(i))
+          heading += " DEFAULT " + scalar(model.nodes.at(initializer));
+      }
+      heading += ')';
+    };
+    if (!ast().parameters.empty()) parameters(ast().parameters, true);
+    if (ast().function) {
+      heading += " RETURNS " + type(ast().result);
+      if (module.resultCollation) heading += " COLLATE " + quote(*module.resultCollation);
+      if (ast().deterministic) heading += " DETERMINISTIC";
+    } else if (!module.outputs.empty()) {
+      heading += " RETURNS";
+      parameters(module.outputs, false);
+    }
+    if (module.securityDefiner)
+      heading += *module.securityDefiner ? " SQL SECURITY DEFINER" : " SQL SECURITY INVOKER";
+    line(heading + " AS");
+    emit(ast().body);
+  }
   void emit(std::uint32_t id) {
     if (++emissionVisits > options.generation.maxVisits ||
         emissionDepth >=
@@ -913,6 +1032,10 @@ class RoutineEmitter {
     } leave{emissionDepth, emitting, id};
     const auto &node = model.nodes.at(id);
     const auto &n = node.syntax;
+    if (firebird()) {
+      firebirdNode(node);
+      return;
+    }
     switch (n.kind) {
     case ProceduralKind::Block:
       block(id);
@@ -1674,6 +1797,11 @@ public:
     GeneratedSql result;
     try {
       validateAndLower();
+      if (firebird()) {
+        firebirdRoutine();
+        result.sql = std::move(output);
+        return result;
+      }
       if (ast().mysqlEvent) {
         mysqlEvent();
         result.sql = std::move(output);

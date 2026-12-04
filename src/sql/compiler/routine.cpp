@@ -3704,6 +3704,20 @@ class RoutineParser {
       }
       parameter.origin.end = token().range.begin;
       parameters.push_back(declare(std::move(parameter)));
+      if (!output) {
+        const auto &input = out.ast.symbols[parameters.back()];
+        std::uint32_t initializer = 0;
+        if (input.initializer.end > input.initializer.begin) {
+          ProceduralAstNode declaration;
+          declaration.kind = ProceduralKind::FirebirdParameterDefault;
+          declaration.scope = scope;
+          declaration.target = input.id;
+          declaration.origin = input.origin;
+          declaration.expression = input.initializer;
+          initializer = node(std::move(declaration));
+        }
+        out.ast.firebirdModule->inputDefaults.push_back(initializer);
+      }
     } while (eat(","));
     need(")");
   }

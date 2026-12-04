@@ -33,6 +33,29 @@ public:
   bool routineLookupComplete(const NameResolutionContext &,
       const std::vector<std::string> &,bool) const override { return true; }
 };
+void firebirdRoutineEmission() {
+  constexpr auto firebird = Dialect::Firebird;
+  const std::string input = "SET TERM ^;\n"
+      "CREATE OR ALTER FUNCTION compute(total INT DEFAULT 3) RETURNS INT DETERMINISTIC AS\n"
+      "DECLARE VARIABLE current_value TYPE OF COLUMN events.amount;\n"
+      "BEGIN\n  SELECT e.amount FROM events e WHERE e.id = :total INTO current_value;\n"
+      "  IF (current_value < 0) THEN current_value = 0;\n  RETURN current_value;\nEND^\nSET TERM ;^";
+  const auto replay = good(firebird, firebird, input);
+  require(replay.sql.find("SET TERM ^;") == 0, "Firebird routine script has no client terminator");
+  require(replay.sql.find("TYPE OF COLUMN \"EVENTS\".\"AMOUNT\"") != std::string::npos,
+          "Firebird anchored column type changed");
+  require(replay.sql.find("DEFAULT 3") != std::string::npos &&
+          replay.sql.find("= :\"TOTAL\" INTO \"CURRENT_VALUE\"") != std::string::npos,
+          "Firebird function defaults or variables changed");
+  require(compileRoutine(firebird, replay.sql).ok(), "generated Firebird function did not reparse");
+  const auto block = good(firebird, firebird,
+      "EXECUTE BLOCK (p INT = ?) RETURNS (n INT, banner VARCHAR(20)) AS BEGIN "
+      "n = p; WHILE (n < 3) DO BEGIN n = n + 1; END banner = 'A^B'; SUSPEND; EXIT; END");
+  require(block.sql.find("SET TERM ^nvd0^;") == 0 && block.sql.find(" = ?") != std::string::npos,
+          "Firebird block changed the quoting or input marker");
+  require(compileRoutine(firebird, block.sql).ok(), "generated Firebird anonymous block did not reparse");
+  bad(firebird, Dialect::PostgreSQL, input);
+}
 void duckDbMacroEmission() {
   constexpr auto pg = Dialect::PostgreSQL;
   LanguageOptions language;
@@ -373,6 +396,7 @@ void portableSequences() {
 
 int main() {
   try {
+    firebirdRoutineEmission();
     duckDbMacroEmission();
     standardTrimConversion();
     nativeNullSafeComparisons();

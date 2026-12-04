@@ -8,6 +8,7 @@
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_service.hpp"
 #include "navidog/query_plan.hpp"
+#include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include <QtTest>
@@ -1834,22 +1835,36 @@ private slots:
         QCOMPARE(executedBlock.rows.value(0).value(0).toString(), QString("It's a ^ quoted ; value"));
         const auto next = sql::statementSource(script, spans.back(), dialect);
         QCOMPARE(execute(QString::fromUtf8(next.data(), int(next.size()))).rows.value(0).value(0).toInt(), 17);
-        const auto boundBlock = QStringLiteral("EXECUTE BLOCK (v INTEGER = ?) RETURNS (out_value INTEGER) AS "
-            "DECLARE VARIABLE local_value INTEGER = 1; BEGIN "
-            "IF (v > 0) THEN BEGIN out_value = :v + local_value; END ELSE out_value = 0; SUSPEND; END;");
-        const auto parameterPlan = inspectQueryParameters(profile.driver, boundBlock, profile.database, {});
-        QCOMPARE(parameterPlan.parameters.size(), 1);
-        QCOMPARE(parameterPlan.parameters.front().type, QueryParameterType::Integer);
-        QueryExecutionOptions options;
-        options.bindings = bindQueryParameters(parameterPlan, {41});
-        QueryService service;
-        QSignalSpy finished(&service, &QueryService::completed);
-        QVERIFY(service.run(profile, boundBlock, {}, options));
-        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
-        const auto outcome = qvariant_cast<QueryOutcome>(finished.first().first());
-        QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
-        QCOMPARE(outcome.result.rows.value(0).value(0).toInt(), 42);
-        QCOMPARE(outcome.analysis.statements.value(0).state, SqlAnalysisState::Parsed);
+        {
+            const auto boundBlock = QStringLiteral("EXECUTE BLOCK (v INTEGER = ?) RETURNS (out_value INTEGER) AS "
+                "DECLARE VARIABLE local_value INTEGER = 1; BEGIN "
+                "IF (v > 0) THEN BEGIN out_value = :v + local_value; END ELSE out_value = 0; SUSPEND; END;");
+            const auto parameterPlan = inspectQueryParameters(profile.driver, boundBlock, profile.database, {});
+            QCOMPARE(parameterPlan.parameters.size(), 1);
+            QCOMPARE(parameterPlan.parameters.front().type, QueryParameterType::Integer);
+            QueryExecutionOptions options;
+            options.bindings = bindQueryParameters(parameterPlan, {41});
+            QueryService service;
+            QSignalSpy finished(&service, &QueryService::completed);
+            QVERIFY(service.run(profile, boundBlock, {}, options));
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+            const auto outcome = qvariant_cast<QueryOutcome>(finished.first().first());
+            QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+            QCOMPARE(outcome.result.rows.value(0).value(0).toInt(), 42);
+            const auto nativeDialect = sql::compiler::Dialect::Firebird;
+            const auto generated = sql::compiler::convertSql(nativeDialect, nativeDialect, boundBlock.toStdString());
+            QVERIFY2(generated.ok(), generated.diagnostics.empty() ? "Firebird block conversion failed" :
+                generated.diagnostics.front().message.c_str());
+            const auto replay = QString::fromStdString(generated.sql);
+            options.bindings = bindQueryParameters(inspectQueryParameters(profile.driver, replay, profile.database, {}), {41});
+            finished.clear();
+            QVERIFY(service.run(profile, replay, {}, options));
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+            const auto emittedOutcome = qvariant_cast<QueryOutcome>(finished.front().front());
+            QVERIFY2(emittedOutcome.result.error.isEmpty(), qPrintable(emittedOutcome.result.error));
+            QCOMPARE(emittedOutcome.result.rows, outcome.result.rows);
+            QCOMPARE(outcome.analysis.statements.value(0).state, SqlAnalysisState::Parsed);
+        }
         CatalogNode scope;
         scope.kind = "tables";
         scope.database = profile.database;
