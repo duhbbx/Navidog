@@ -3956,7 +3956,7 @@ private slots:
                     if (!passed) qWarning("Settings check failed: %s", detail);
                     saw &= passed;
                 };
-                check(dialog->windowTitle() == "设置" && categories->count() == 7 && pages->count() == 7 &&
+                check(dialog->windowTitle() == "设置" && categories->count() == 8 && pages->count() == 8 &&
                       tabs->count() == 4 && categories->currentRow() == 3 &&
                       !categories->item(3)->icon().pixmap(16, 16).isNull(), "initial format page and category icons");
                 dialog->resize(1120, 700);
@@ -3995,10 +3995,22 @@ private slots:
                 dialog->findChild<QSpinBox*>("settingsOptimizerAssumedRows")->setValue(33333);
                 dialog->findChild<QSpinBox*>("settingsOptimizerTimeMs")->setValue(1500);
                 dialog->findChild<QCheckBox*>("settingsOptimizerHep")->setChecked(false);
+                search->setText("保活间隔");
+                check(searchResults->count() == 1, "find SSH keepalive setting");
+                QTest::keyClick(search, Qt::Key_Return);
+                check(categories->currentItem()->text() == "SSH" && pages->currentIndex() == 7,
+                      "jump to SSH preferences");
+                dialog->findChild<QSpinBox*>("settingsSshKeepAlive")->setValue(55);
+                auto *cursor = dialog->findChild<QComboBox*>("settingsSshCursorStyle");
+                cursor->setCurrentIndex(cursor->findData(int(SshCursorStyle::Bar)));
+                dialog->findChild<QCheckBox*>("settingsSshCursorBlink")->setChecked(false);
             }
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
         });
         QVERIFY(editApplicationSettings(nullptr,path,navidog::sql::compiler::Dialect::PostgreSQL,"select a,b from t;",3));QVERIFY(saw);auto saved=loadApplicationSettings(path);QCOMPARE(saved.formatting.indentWidth,4u);QCOMPARE(saved.editorFontSize,16);QCOMPARE(saved.editorIndentWidth,2);QVERIFY(saved.editorWordWrap);QVERIFY(!saved.editorCompletion);QCOMPARE(saved.completionMinPrefix,3);QCOMPARE(saved.optimizerAssumedRows,33333);QVERIFY(!saved.optimizerHep);QVERIFY(!optimizationOptions(saved).heuristic.enabled);QCOMPARE(optimizationOptions(saved).maxTimeMs,std::size_t(1500));
+        QCOMPARE(saved.sshDefaults.keepAliveSeconds,55);
+        QCOMPARE(saved.sshCursorStyle,SshCursorStyle::Bar);
+        QVERIFY(!saved.sshCursorBlink);
         QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();file.close();
         QTimer::singleShot(0,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;dialog->findChild<QSpinBox*>("formatIndentWidth")->setValue(7);dialog->reject();});
         QVERIFY(!editApplicationSettings(nullptr,path,navidog::sql::compiler::Dialect::PostgreSQL,"select 1;"));QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),bytes);file.close();
