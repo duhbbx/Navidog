@@ -283,7 +283,8 @@ void MainWindow::showQuickBackup() {
     connection->setObjectName("backupConnection");
     for (const auto& p : profiles_)
         if (p.driver == DatabaseKind::SQLite || p.driver == DatabaseKind::MySQL || p.driver == DatabaseKind::PostgreSQL)
-            connection->addItem(p.name + " · " + navidog::databaseKindName(p.driver), p.id);
+            connection->addItem(navidog::ui::connectionListIcon(p.driver),
+                                p.name + " · " + navidog::databaseKindName(p.driver), p.id);
     connection->setCurrentIndex(connection->findData(id));
     auto* database = new navidog::ui::TextInput;
     database->setObjectName("backupDatabase");
@@ -508,7 +509,7 @@ void MainWindow::showQuickAutomation() {
     connection->setObjectName("automationConnection");
     for (const auto& p : profiles_)
         if (p.driver == DatabaseKind::SQLite) {
-            connection->addItem(p.name, p.id);
+            connection->addItem(navidog::ui::connectionListIcon(p.driver), p.name, p.id);
             connection->setItemData(connection->count() - 1, p.database, Qt::UserRole + 1);
         }
     if (const auto index = connection->findData(quickBackupSchedule_["connection"].toString()); index >= 0)

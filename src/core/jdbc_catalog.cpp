@@ -78,7 +78,9 @@ QString columnType(const Rows& rows, const QVector<QVariant>& row) {
     return type;
 }
 QString activeSchema(Database& db, DatabaseKind kind, const Cancellation& cancel) {
-    auto result = db.execute(kind == DatabaseKind::Db2 ? "VALUES CURRENT SCHEMA" : "SELECT CURRENT_SCHEMA", {}, cancel);
+    auto result = isInterSystems(kind) || isSpanner(kind)
+        ? db.jdbcMetadata(JdbcMetadata::CurrentSchema,{}, {},{1,2048,256},cancel)
+        : db.execute(kind == DatabaseKind::Db2 ? "VALUES CURRENT SCHEMA" : "SELECT CURRENT_SCHEMA", {}, cancel);
     if (result.cancelled)
         return {};
     if (!result.error.isEmpty())
@@ -116,19 +118,33 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         out.cancelled |= rows.result.cancelled;
         return rows;
     };
-    if (parent.kind == "connection") {
+    if (parent.kind == "connection" && profile.driver == DatabaseKind::Access) {
+        add("tables","表");
+        add("views","视图");
+    } else if (parent.kind == "connection") {
         const auto rows = load(JdbcMetadata::Schemas);
-        for (const auto& row : rows.result.rows)
-            add("schema", rows.get(row, "TABLE_SCHEM").toString());
+        for (const auto& row : rows.result.rows) {
+            const auto name = rows.get(row, "TABLE_SCHEM").toString();
+            if (isSpanner(profile.driver) && name.isEmpty()) {
+                add("schema","默认 Schema");
+                out.nodes.last().schema.clear();
+            } else {
+                add("schema",name);
+            }
+        }
     } else if (parent.kind == "schema") {
         add("tables", "表");
         add("views", "视图");
-        add("functions", "函数");
-        add("procedures", "存储过程");
+        if (!isSpanner(profile.driver)) {
+            add("functions", "函数");
+            add("procedures", "存储过程");
+        }
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
     } else if (parent.kind == "tables" || parent.kind == "views") {
         const auto rows = load(JdbcMetadata::Tables);
         for (const auto& row : rows.result.rows) {
+            if (isSpanner(profile.driver) && parent.schema.isEmpty() && !rows.get(row,"TABLE_SCHEM").toString().isEmpty())
+                continue;
             const auto nativeType = rows.get(row, "TABLE_TYPE").toString();
             const auto type = tableType(nativeType);
             if ((type == "table" && parent.kind == "tables") || (type == "view" && parent.kind == "views"))
@@ -200,9 +216,9 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     out.key = metadataKey(p, p.database, schema);
     out.serverVersion = db.serverVersion();
     const auto current = schema.isEmpty() ? activeSchema(db, p.driver, cancel) : schema;
-    if (current.isEmpty() || cancel->load())
+    if ((current.isEmpty() && !isSpanner(p.driver)) || cancel->load())
         return out;
-    out.searchPath = QStringList{current};
+    if (!current.isEmpty()) out.searchPath = QStringList{current};
     out.caseSensitive = p.driver == DatabaseKind::Db2;
     if (p.driver == DatabaseKind::OpenGauss) {
         try {
@@ -251,7 +267,9 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
         MetadataObject object;
         object.database = p.database;
         object.schema = tables.get(row, "TABLE_SCHEM").toString();
-        if (allSchemas && systemSchema(object.schema.toUpper()) && object.schema != current)
+        const auto upperSchema = object.schema.toUpper();
+        if (allSchemas && (systemSchema(upperSchema) || (isInterSystems(p.driver) && upperSchema.startsWith('%'))) &&
+            upperSchema != current.toUpper())
             continue;
         object.name = tables.get(row, "TABLE_NAME").toString();
         object.kind = tableType(tables.get(row, "TABLE_TYPE").toString());

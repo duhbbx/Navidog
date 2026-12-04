@@ -20,6 +20,7 @@
 #include <QStackedWidget>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
+#include <iterator>
 namespace {
 constexpr int nodeRole=Qt::UserRole+3;
 QString number(const std::optional<double> &value) {
@@ -85,27 +86,43 @@ public:
   }
 };
 EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
+  using Icon = navidog::ui::QuickActionIcon;
   setObjectName("estimatedPlanView");
   auto *layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);
   auto *bar=new QHBoxLayout;
   status_=new QLabel;status_->setWordWrap(true);status_->setTextFormat(Qt::PlainText);status_->setObjectName("estimatedPlanStatus");bar->addWidget(status_,1);
-  copy_=new navidog::ui::Button("复制计划 JSON","copyEstimatedPlan");
-  save_=new navidog::ui::Button("导出计划…","exportEstimatedPlan");
-  raw_=new navidog::ui::Button("导出原始文档…","exportRawEstimatedPlan");
+  copy_=new navidog::ui::Button("复制计划 JSON","copyEstimatedPlan",Icon::Copy);
+  save_=new navidog::ui::Button("导出计划…","exportEstimatedPlan",Icon::Export);
+  raw_=new navidog::ui::Button("导出原始文档…","exportRawEstimatedPlan",Icon::Export);
   bar->addWidget(copy_);bar->addWidget(save_);bar->addWidget(raw_);layout->addLayout(bar);
   source_=new QLabel;source_->setWordWrap(true);source_->setTextFormat(Qt::PlainText);source_->setObjectName("estimatedPlanSource");source_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(source_);
   auto *tools=new QHBoxLayout;auto *modes=new QButtonGroup(this);modes->setExclusive(true);
-  const QStringList names={"树形","表形","原文","计划请求"},ids={"planTreeMode","planTableMode","planRawMode","planRequestMode"};
-  for(int i=0;i<names.size();++i) {
-    auto *button=new navidog::ui::Button(names[i],ids[i]);button->setCheckable(true);button->setChecked(i==0);modes->addButton(button,i);tools->addWidget(button);
+  const struct {
+    const char* title;
+    const char* name;
+    Icon icon;
+  } views[] = {
+    {"树形", "planTreeMode", Icon::Model},
+    {"表形", "planTableMode", Icon::Tables},
+    {"原文", "planRawMode", Icon::Document},
+    {"计划请求", "planRequestMode", Icon::Query},
+  };
+  for (int i = 0; i < static_cast<int>(std::size(views)); ++i) {
+    const auto& view = views[i];
+    auto *button = new navidog::ui::Button(view.title, view.name, view.icon);
+    button->setCheckable(true);
+    button->setChecked(i == 0);
+    modes->addButton(button, i);
+    tools->addWidget(button);
     connect(button,&QToolButton::clicked,this,[this,i]{
       pages_->setCurrentIndex(i);details_->setVisible(i<2 && detailsToggle_->isChecked());detailsToggle_->setEnabled(i<2);search_->setEnabled(i<2);expand_->setEnabled(i==0);collapse_->setEnabled(i==0);
       if(i<2)showNode(selected_);
     });
   }
   search_=new navidog::ui::TextInput;search_->setObjectName("estimatedPlanSearch");search_->setAccessibleName("搜索执行计划");search_->setPlaceholderText("搜索算子、对象、索引或条件…");search_->setClearButtonEnabled(true);tools->addWidget(search_,1);
-  expand_=new navidog::ui::Button("展开","expandEstimatedPlan");collapse_=new navidog::ui::Button("收起","collapseEstimatedPlan");tools->addWidget(expand_);tools->addWidget(collapse_);
-  detailsToggle_=new navidog::ui::Button("详情","estimatedPlanToggleDetails");detailsToggle_->setCheckable(true);detailsToggle_->setToolTip("显示所选算子的详细属性");tools->addWidget(detailsToggle_);
+  search_->addAction(navidog::ui::quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
+  expand_=new navidog::ui::Button("展开","expandEstimatedPlan",Icon::Unfold);collapse_=new navidog::ui::Button("收起","collapseEstimatedPlan",Icon::Fold);tools->addWidget(expand_);tools->addWidget(collapse_);
+  detailsToggle_=new navidog::ui::Button("详情","estimatedPlanToggleDetails",Icon::Info);detailsToggle_->setCheckable(true);detailsToggle_->setToolTip("显示所选算子的详细属性");tools->addWidget(detailsToggle_);
   connect(detailsToggle_,&QToolButton::toggled,this,[this](bool show){details_->setVisible(show && pages_->currentIndex()<2);});
   layout->addLayout(tools);
   split_=new QSplitter;pages_=new QStackedWidget;pages_->setObjectName("estimatedPlanModes");

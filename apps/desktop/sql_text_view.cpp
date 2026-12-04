@@ -1,3 +1,4 @@
+#include "components.hpp"
 #include "sql_text_view.hpp"
 #include "navidog/sql/compiler/outline.hpp"
 #include <QAbstractTextDocumentLayout>
@@ -405,16 +406,18 @@ void SqlTextView::addFoldActions(QMenu &menu, const QContextMenuEvent &event) {
     const auto block = event.reason() == QContextMenuEvent::Mouse ? blockAtY(event.pos().y()) : textCursor().block();
     const auto line = block.isValid() ? foldAtLine(block.blockNumber()) : -1;
     const bool collapsed = collapsedEnds_.contains(line);
-    menu.addAction(collapsed ? "展开当前代码块" : "折叠当前代码块", this,
+    using Icon = navidog::ui::QuickActionIcon;
+    navidog::ui::addIconAction(menu, collapsed ? Icon::Unfold : Icon::Fold,
+                   collapsed ? "展开当前代码块" : "折叠当前代码块", this,
                    [this, line] { if (line >= 0) toggleFold(line); })->setEnabled(line >= 0);
-    menu.addAction("折叠全部代码块", this, [this] {
+    navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Fold, "折叠全部代码块", this, [this] {
         collapsed_.clear();
         for (auto fold = folds_.cbegin(); fold != folds_.cend(); ++fold)
             collapsed_.append({document()->findBlockByNumber(fold.key()),
                                document()->findBlockByNumber(fold.value())});
         applyFolds();
     })->setEnabled(!folds_.isEmpty());
-    menu.addAction("展开全部代码块", this, [this] { expandAll(); })->setEnabled(!collapsed_.isEmpty());
+    navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Unfold, "展开全部代码块", this, [this] { expandAll(); })->setEnabled(!collapsed_.isEmpty());
 }
 
 int SqlTextView::gutterWidth() const {

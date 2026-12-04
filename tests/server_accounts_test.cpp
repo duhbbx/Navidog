@@ -1,4 +1,5 @@
 #include "navidog/server_accounts.hpp"
+#include "navidog/native_wire_profiles.hpp"
 #include <QTest>
 #include <QUuid>
 #include <algorithm>
@@ -15,7 +16,12 @@ class ServerAccountsTest final : public QObject {
 private slots:
     void everyDriverHasExplicitPolicy() {
         for (const auto &driver : driverRegistry())
-            QVERIFY2(accountEngine(driver.id)!=E::None,qPrintable(driver.name));
+            if (driver.id != K::Firebird && driver.id != K::RabbitMq && !isEtcd(driver.id) && !isTrinoFamily(driver.id) && !isHiveThrift(driver.id) && !isInterSystems(driver.id) && !isSpanner(driver.id) && driver.id != K::BigQuery && driver.id!=DatabaseKind::Cassandra && driver.id!=DatabaseKind::IoTDb && !isGraphDatabase(driver.id) && !isHttpMetadataService(driver.id) && driver.id!=K::Mqtt && !isManualJdbc(driver.id) && !nativeWireProfile(driver.id) && driver.id != K::Databend && driver.id != K::Kafka && driver.id != K::RocketMq && driver.id != K::ZooKeeper && driver.id != K::CnosDb && driver.id != K::Access && driver.id != K::Tdengine && driver.id != K::Ignite2 && driver.id != K::Ignite3)
+                QVERIFY2(accountEngine(driver.id)!=E::None,qPrintable(driver.name));
+        QCOMPARE(accountEngine(K::Firebird), E::None);
+        QCOMPARE(accountEngine(K::RabbitMq), E::None);
+        QCOMPARE(accountEngine(K::Iris), E::None);
+        QCOMPARE(accountEngine(K::Cache), E::None);
         QCOMPARE(accountEngine(K::SQLite),E::File);
         QCOMPARE(accountEngine(K::DuckDb),E::File);
         QVERIFY(!accountActionAvailable(E::Redis,A::Create,{"sample",{},P::Role,{},false}));

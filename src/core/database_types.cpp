@@ -1,10 +1,35 @@
 #include "navidog/database_types.hpp"
+#include "navidog/http_services.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
+#include "navidog/native_wire_profiles.hpp"
 #include <QRegularExpression>
 #include <array>
 namespace navidog {
 namespace {
 using K=DatabaseKind; using V=DatabaseVersion;
 constexpr VersionInfo versions[]{
+    {V::NebulaGraph3_8,K::NebulaGraph,"nebula-3-8","NebulaGraph 3.8"},
+    {V::RocketMq5,K::RocketMq,"rocketmq5","Apache RocketMQ 5.x"},
+    {V::Iris2026,K::Iris,"iris2026","InterSystems IRIS 2026"},
+    {V::Cache2018,K::Cache,"cache2018","InterSystems Caché 2018.1"},
+    {V::Neo4j5,K::Neo4j,"neo4j5","Neo4j 5.x"},
+    {V::IoTDb2,K::IoTDb,"iotdb2","Apache IoTDB 2.x"},
+    {V::Cassandra4,K::Cassandra,"cassandra4","Apache Cassandra 4.x"},
+    {V::Hive4,K::Hive,"hive4","Apache Hive 4.x"},
+    {V::Spark3_5,K::SparkSql,"spark3-5","Apache Spark SQL 3.5"},
+    {V::Ignite3_1,K::Ignite3,"ignite3-1","Apache Ignite 3.1"},
+    {V::Ignite2_17,K::Ignite2,"ignite2-17","Apache Ignite 2.17"},
+    {V::Tdengine3,K::Tdengine,"tdengine3","TDengine 3.x"},
+    {V::AccessMdb,K::Access,"access-mdb","Access MDB"},
+    {V::AccessAccdb,K::Access,"access-accdb","Access ACCDB"},
+    {V::CnosDb2,K::CnosDb,"cnosdb2","CnosDB 2.x"},
+    {V::Databend1,K::Databend,"databend1","Databend 1.x"},
+    {V::TrinoModern,K::Trino,"trino-modern","Trino 351+"},
+    {V::PrestoSql350,K::PrestoSql,"prestosql350","PrestoSQL 350"},
+    {V::Etcd3,K::Etcd,"etcd3","etcd 3.x"},
+    {V::Etcd2,K::EtcdV2,"etcd2","etcd 2.x"},
+    {V::RabbitMq4,K::RabbitMq,"rabbitmq4","RabbitMQ 4.x"},
+    {V::Firebird5,K::Firebird,"firebird5","Firebird 5.x"},
     {V::DuckDb1,K::DuckDb,"duckdb1","DuckDB 1.x"},
     {V::DuckDb2,K::DuckDb,"duckdb2","DuckDB 2.x"},
     {V::ClickHouse25,K::ClickHouse,"clickhouse25","ClickHouse 25.x"},
@@ -64,10 +89,42 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch,K::Mqtt};
 }
 QString databaseKindKey(K kind) {
+    if (const auto service=httpServiceInfo(kind)) return QString::fromLatin1(service->key);
+    if (const auto preset=nativeWireProfile(kind)) return QString::fromLatin1(preset->key);
+    if (const auto preset=manualJdbcProfile(kind)) return QString::fromLatin1(preset->key);
     switch(kind) {
+    case K::Rqlite: case K::Qdrant: case K::Weaviate: case K::ChromaDb: case K::CouchDb: case K::Meilisearch:
+        return QString::fromLatin1(httpServiceInfo(kind)->key);
+    case K::Mqtt:return "mqtt";
+    case K::Databend:return "databend";
+    case K::CnosDb:return "cnosdb";
+    case K::Access:return "access";
+    case K::Tdengine:return "tdengine";
+    case K::Iris:return "iris";
+    case K::Cache:return "intersystems-cache";
+    case K::Neo4j:return "neo4j";
+    case K::IoTDb:return "iotdb";
+    case K::Cassandra:return "cassandra";
+    case K::Hive:return "hive";
+    case K::SparkSql:return "sparksql";
+    case K::Ignite2:return "ignite2";
+    case K::Ignite3:return "ignite3";
+    case K::NebulaGraph:return "nebula-graph";
+    case K::BigQuery:return "bigquery";
+    case K::Spanner:return "spanner";
+    case K::SpannerPostgres:return "spanner-postgresql";
+    case K::RocketMq:return "rocketmq";
+    case K::Kafka:return "kafka";
+    case K::ZooKeeper:return "zookeeper";
+    case K::Trino:return "trino";
+    case K::PrestoSql:return "prestosql";
+    case K::Etcd:return "etcd";
+    case K::EtcdV2:return "etcd-v2";
+    case K::RabbitMq:return "rabbitmq";
+    case K::Firebird:return "firebird";
     case K::DuckDb:return "duckdb";
     case K::ClickHouse:return "clickhouse";
     case K::OpenGauss:return "opengauss";
@@ -87,11 +144,44 @@ QString databaseKindKey(K kind) {
     case K::SQLite:return "sqlite"; case K::MySQL:return "mysql"; case K::PostgreSQL:return "postgres";
     case K::Oracle:return "oracle"; case K::OceanBase:return "oceanbase"; case K::OceanBaseOracle:return "oceanbase-oracle"; case K::SQLServer:return "sqlserver";
     case K::Dameng:return "dameng"; case K::MariaDB:return "mariadb";case K::TiDB:return "tidb";case K::Unknown:return "unknown";
+    default: break;
     }
     return "unknown";
 }
 QString databaseKindName(K kind) {
+    if (const auto service=httpServiceInfo(kind)) return QString::fromLatin1(service->name);
+    if (const auto preset=nativeWireProfile(kind)) return QString::fromUtf8(preset->name);
+    if (const auto preset=manualJdbcProfile(kind)) return QString::fromUtf8(preset->name);
     switch(kind) {
+    case K::Etcd:return "etcd";
+    case K::EtcdV2:return "etcd（v2 API）";
+    case K::Rqlite: case K::Qdrant: case K::Weaviate: case K::ChromaDb: case K::CouchDb: case K::Meilisearch:
+        return QString::fromLatin1(httpServiceInfo(kind)->name);
+    case K::Mqtt:return "MQTT";
+    case K::Databend:return "Databend";
+    case K::CnosDb:return "CnosDB";
+    case K::Access:return "Microsoft Access";
+    case K::Tdengine:return "TDengine";
+    case K::Iris:return "InterSystems IRIS";
+    case K::Cache:return "InterSystems Caché";
+    case K::Neo4j:return "Neo4j";
+    case K::IoTDb:return "Apache IoTDB";
+    case K::Cassandra:return "Apache Cassandra";
+    case K::Hive:return "Apache Hive";
+    case K::SparkSql:return "Apache Spark SQL";
+    case K::Ignite2:return "Apache Ignite 2";
+    case K::Ignite3:return "Apache Ignite 3";
+    case K::NebulaGraph:return "NebulaGraph";
+    case K::BigQuery:return "Google BigQuery";
+    case K::Spanner:return "Google Cloud Spanner（GoogleSQL）";
+    case K::SpannerPostgres:return "Google Cloud Spanner（PostgreSQL）";
+    case K::RocketMq:return "Apache RocketMQ";
+    case K::Kafka:return "Apache Kafka";
+    case K::ZooKeeper:return "Apache ZooKeeper";
+    case K::Trino:return "Trino";
+    case K::PrestoSql:return "PrestoSQL";
+    case K::RabbitMq:return "RabbitMQ";
+    case K::Firebird:return "Firebird";
     case K::DuckDb:return "DuckDB";
     case K::ClickHouse:return "ClickHouse";
     case K::OpenGauss:return "openGauss";
@@ -111,10 +201,15 @@ QString databaseKindName(K kind) {
     case K::SQLite:return "SQLite"; case K::MySQL:return "MySQL"; case K::PostgreSQL:return "PostgreSQL";
     case K::Oracle:return "Oracle"; case K::OceanBase:return "OceanBase"; case K::OceanBaseOracle:return "OceanBase（Oracle 模式）"; case K::SQLServer:return "SQL Server";
     case K::Dameng:return "达梦 DM8"; case K::MariaDB:return "MariaDB";case K::TiDB:return "TiDB";case K::Unknown:return "未知数据库";
+    default: break;
     }
     return "未知数据库";
 }
-K databaseKindFromKey(const QString& key) { for(auto k:kinds) if(databaseKindKey(k)==key) return k; return K::Unknown; }
+K databaseKindFromKey(const QString& key) { for(auto k:kinds) if(databaseKindKey(k)==key) return k;
+    for(const auto &service:httpServiceInfos()) if(key==QString::fromLatin1(service.key)) return service.kind;
+    for(const auto &preset:nativeWireProfiles()) if(key==QString::fromLatin1(preset.key)) return preset.kind;
+    for(const auto &preset:manualJdbcProfiles()) if(key==QString::fromLatin1(preset.key)) return preset.kind;
+    return K::Unknown; }
 QString versionKey(V version) { for(const auto& v:versions) if(v.version==version) return v.key; return version==V::Auto ? "auto" : "unknown"; }
 QString versionName(V version) { for(const auto& v:versions) if(v.version==version) return v.name; return version==V::Auto ? "自动检测" : "未知版本"; }
 V versionFromKey(const QString& key) { for(const auto& v:versions) if(key==v.key) return v.version; return key=="auto" || key.isEmpty() ? V::Auto : V::Unknown; }
@@ -192,6 +287,12 @@ QString yugabyteVersionNumber(const QString &raw) {
     return product.hasMatch() ? product.captured(1) : bare.match(raw.trimmed()).captured(1);
 }
 V detectVersion(K kind,const QString& raw) {
+    if (kind == K::Access) {
+        if (raw.startsWith("V2007") || raw.startsWith("V201")) return V::AccessAccdb;
+        if (raw.startsWith("V199") || raw.startsWith("V2000") || raw.startsWith("V2003") || raw.startsWith("GENERIC_JET"))
+            return V::AccessMdb;
+        return V::Unknown;
+    }
     auto source = raw;
     if (kind == K::MariaDB) {
         const auto version = mariaDbVersionNumbers(raw);
@@ -220,9 +321,33 @@ V detectVersion(K kind,const QString& raw) {
         return V::Unknown;
     if (kind == K::OpenGauss) source = openGaussVersionNumber(raw);
     auto match=QRegularExpression("(?:^|[^0-9])(\\d+)\\.(\\d+)(?:\\.|$|[^0-9])").match(source);
+    if(isTrinoFamily(kind)) {
+        const auto release = QRegularExpression(R"(^\s*(\d{3,})(?:[^0-9]|$))").match(raw);
+        const auto version = release.captured(1).toInt();
+        if (kind == K::Trino) return version >= 351 ? V::TrinoModern : V::Unknown;
+        return version == 350 ? V::PrestoSql350 : V::Unknown;
+    }
     if(!match.hasMatch()) return V::Unknown;
     int major=match.captured(1).toInt(), minor=match.captured(2).toInt();
     switch(kind) {
+    case K::Ignite3:return major==3 && minor==1 ? V::Ignite3_1 : V::Unknown;
+    case K::RocketMq:return major==5 ? V::RocketMq5 : V::Unknown;
+    case K::Iris:return major==2026 ? V::Iris2026 : V::Unknown;
+    case K::Cache:return major==2018 && minor==1 ? V::Cache2018 : V::Unknown;
+    case K::NebulaGraph:return major==3 && minor==8 ? V::NebulaGraph3_8 : V::Unknown;
+    case K::Neo4j:return major==5 ? V::Neo4j5 : V::Unknown;
+    case K::IoTDb:return major==2 ? V::IoTDb2 : V::Unknown;
+    case K::Cassandra:return major==4 ? V::Cassandra4 : V::Unknown;
+    case K::Hive:return major==4 ? V::Hive4 : V::Unknown;
+    case K::SparkSql:return major==3 && minor==5 ? V::Spark3_5 : V::Unknown;
+    case K::Ignite2:return major==2 && minor==17 ? V::Ignite2_17 : V::Unknown;
+    case K::Tdengine:return major==3 ? V::Tdengine3 : V::Unknown;
+    case K::CnosDb:return major==2 ? V::CnosDb2 : V::Unknown;
+    case K::Databend:return major==1 ? V::Databend1 : V::Unknown;
+    case K::Etcd:return major==3 ? V::Etcd3 : V::Unknown;
+    case K::EtcdV2:return major==2 ? V::Etcd2 : V::Unknown;
+    case K::RabbitMq:return major==4 ? V::RabbitMq4 : V::Unknown;
+    case K::Firebird:return major==5 ? V::Firebird5 : V::Unknown;
     case K::DuckDb:return major==1 ? V::DuckDb1 : major==2 ? V::DuckDb2 : V::Unknown;
     case K::ClickHouse:return major==25 ? V::ClickHouse25 : major==26 ? V::ClickHouse26 : V::Unknown;
     case K::OpenGauss:return major==5 ? V::OpenGauss5 : major==6 ? V::OpenGauss6 : major==7 ? V::OpenGauss7 : V::Unknown;

@@ -17,6 +17,7 @@ public:
     navidog::ui::Select *oracleAddress,*oracleRole;
     QRadioButton *serviceName,*sid;
     QString hostKey;
+    bool sshEnabled() const;
     std::function<void()> changed;
     std::function<navidog::ui::ExportContext()> outputContext;
     void setProfile(const navidog::ConnectionProfile&);

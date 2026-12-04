@@ -1,4 +1,5 @@
 #include "task_center.hpp"
+#include "components.hpp"
 #include "debug_pane.hpp"
 #include "debug_controller.hpp"
 #include "mysql_accounts_pane.hpp"
@@ -122,6 +123,34 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void packagedDatabaseArtwork() {
+        using K = navidog::DatabaseKind;
+        QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),100);
+        QVERIFY(QFile::exists(":/database-icons/LICENSE"));
+        QVERIFY(QFile::exists(":/database-icons/NOTICE"));
+        const auto verify = [](K kind,const QString &resource) {
+            const auto expected = QIcon(resource).pixmap(48,48).toImage();
+            QVERIFY(!expected.isNull());
+            QCOMPARE(navidog::ui::databaseIcon(kind).pixmap(48,48).toImage(),expected);
+        };
+        verify(K::MySQL,":/database-icons/mysql.png");
+        verify(K::GBase8c,":/database-icons/gbase.png");
+        verify(K::NebulaGraph,":/database-icons/nebula.png");
+        verify(K::DynamoDb,":/database-icons/dynamodb.png");
+        verify(K::Mqtt,":/database-icons/mqtt.png");
+        verify(K::YugabyteDb,":/database-icons/yugabytedb.png");
+        const auto opaqueArea = [](const QIcon& icon) {
+            const auto image = icon.pixmap(16, 16).toImage();
+            int area = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    area += qAlpha(image.pixel(x, y));
+            return area;
+        };
+        QVERIFY(opaqueArea(navidog::ui::connectionListIcon(K::MySQL)) >
+                opaqueArea(navidog::ui::databaseIcon(K::MySQL)));
+    }
+
     void querySnippetsSaveGroupOpenArchiveAndRestoreWithoutConnecting() {
         using namespace navidog;
         QTemporaryDir directory;
@@ -129,9 +158,28 @@ private slots:
         ConnectionProfile profile; profile.id="snippet-ui";profile.name="片段测试";
         profile.driver=DatabaseKind::MySQL; profile.host="127.0.0.1";profile.port=9;profile.database="demo";
         ProfileStore(path).save({profile});
-        ApplicationSettings settings; settings.autoMetadata=false; saveApplicationSettings(path,settings);
+        ApplicationSettings settings;
+        settings.autoMetadata = false;
+        settings.formatting.keywordCase = sql::compiler::KeywordCase::Lower;
+        saveApplicationSettings(path, settings);
+        MetadataSnapshot snapshot;
+        snapshot.profileId = profile.id;
+        snapshot.identity = metadataIdentity(profile);
+        snapshot.database = profile.database;
+        snapshot.driver = profile.driver;
+        snapshot.key = metadataKey(profile, profile.database, {});
+        snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        for (const auto &[name, kind] : {std::pair{"available_accounts", "table"},
+                                        std::pair{"available_users", "view"}}) {
+            MetadataObject object;
+            object.key = object.name = QString::fromLatin1(name);
+            object.kind = QString::fromLatin1(kind);
+            object.database = profile.database;
+            snapshot.objects.append(object);
+        }
+        { MetadataStore cache(path); cache.replace(snapshot); }
         updateQuerySnippets(path,[](auto &l){
-            l.groups={{"g1","snippet-ui","demo",{},"业务分析"},{"g2","snippet-ui","demo","g1","用户"},{"g3","snippet-ui","demo","g2","活跃用户"}};
+            l.groups={{"g3","snippet-ui","demo","g2","活跃用户"},{"g1","snippet-ui","demo",{},"业务分析"},{"g2","snippet-ui","demo","g1","用户"}};
             l.snippets << QuerySnippet{"filter","snippet-ui","demo","g3","active_filter","仅保留活跃用户","WHERE active = {{active}}",false};
             l.snippets << QuerySnippet{"archived","snippet-ui","demo",{},"old_filter",{},"WHERE active=0",true};
         });
@@ -186,19 +234,64 @@ private slots:
         auto *save = snippet->findChild<QPushButton *>("saveSnippetPane");
         auto *feedback = snippet->findChild<QLabel *>("snippetSaveError");
         QVERIFY(name && groups && save && feedback);
+        groups->showPopup();
+        auto *groupTree = groups->findChild<QTreeView *>("contextPickerTree");
+        auto *groupSearch = groups->findChild<QLineEdit *>("contextPickerSearch");
+        QVERIFY(groupTree && groupTree->isVisible() && groupSearch);
+        auto *model = groupTree->model();
+        QCOMPARE(model->rowCount(), 2);
+        const auto root = model->index(1, 0);
+        const auto child = model->index(0, 0, root);
+        const auto leaf = model->index(0, 0, child);
+        QCOMPARE(root.data().toString(), QString("业务分析"));
+        QCOMPARE(child.data().toString(), QString("用户"));
+        QCOMPARE(leaf.data().toString(), QString("活跃用户"));
+        groupTree->collapse(root);
+        QVERIFY(!groupTree->isExpanded(root));
+        groupSearch->setText("活跃");
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(groupTree->currentIndex().data().toString(), QString("活跃用户"));
+        QVERIFY(groupTree->isExpanded(groupTree->currentIndex().parent()));
+        QTest::keyClick(groupSearch, Qt::Key_Return);
+        QCOMPARE(groups->currentData().toString(), QString("g3"));
+        QVERIFY(!groupTree->isVisible());
         name->setText("active_filter");
         save->click();
         QVERIFY(feedback->text().contains("唯一"));
         QCOMPARE(tabs->currentWidget(), snippet);
         name->setText("team_join");
-        groups->setCurrentIndex(groups->findData("g3"));
+        auto *newGroup = snippet->findChild<QToolButton *>("newSnippetPaneGroup");
+        QVERIFY(newGroup && !newGroup->icon().isNull());
+        bool choseParent = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto *input = dialog->findChild<QLineEdit *>("newSnippetGroupName");
+            auto *parents = dialog->findChild<QComboBox *>("newSnippetGroupParent");
+            auto *buttons = dialog->findChild<QDialogButtonBox *>();
+            if (!input || !parents || !buttons) {
+                dialog->reject();
+                return;
+            }
+            choseParent = parents->findData("g2") >= 0 && parents->findData("g3") < 0;
+            parents->setCurrentIndex(parents->findData("g2"));
+            input->setText("团队查询");
+            buttons->button(QDialogButtonBox::Ok)->click();
+            if (dialog->isVisible()) dialog->reject();
+        });
+        newGroup->click();
+        QVERIFY(choseParent);
+        const auto teamGroup = groups->currentData().toString();
+        QCOMPARE(groups->currentText(), QString("业务分析 / 用户 / 团队查询"));
+        QVERIFY(find("snippetGroup", teamGroup));
+        QCOMPARE(snippet->draft().sql, selectedSql);
         save->click();
         QVERIFY(!snippet->dirty());
         QCOMPARE(tabs->tabText(tabs->indexOf(snippet)), QString("team_join · 查询片段"));
         tabs->setCurrentWidget(pane);
         auto library=loadQuerySnippets(path);QCOMPARE(library.snippets.size(),3);
         const auto created=std::find_if(library.snippets.cbegin(),library.snippets.cend(),[](const auto &s){return s.name=="team_join";});
-        QVERIFY(created!=library.snippets.cend());QCOMPARE(created->groupId,QString("g3"));
+        QVERIFY(created!=library.snippets.cend());QCOMPARE(created->groupId,teamGroup);
         QCOMPARE(created->sql, selectedSql);
         CatalogNode createdNode;
         createdNode.kind = "querySnippet";
@@ -249,10 +342,77 @@ private slots:
         QCOMPARE(draft->draft().groupId, QString("g3"));
         QVERIFY(draft->draft().sql.isEmpty());
         draft->findChild<QLineEdit *>("snippetName")->setText("unfinished_filter");
-        draft->findChild<SqlEditor *>("snippetSql")->setPlainText("WHERE active = 1");
+        auto *draftEditor = draft->findChild<SqlEditor *>("snippetSql");
+        QVERIFY(draftEditor);
+        window.activateWindow();
+        draftEditor->setFocus();
+        QTRY_VERIFY(draftEditor->hasFocus());
+        auto *draftCompletion = draftEditor->findChild<SqlCompletionController *>();
+        QVERIFY(draftCompletion);
+        QSignalSpy draftReady(draftCompletion, &SqlCompletionController::ready);
+        draftEditor->setPlainText("select * FROM ");
+        draftEditor->moveCursor(QTextCursor::End);
+        QTest::keyClicks(draftEditor, "ava");
+        QTRY_VERIFY(!draftReady.isEmpty());
+        QStringList draftCandidates;
+        for (const auto &item : qvariant_cast<EditorCompletionResult>(draftReady.last().at(0)).items)
+            draftCandidates << item.label;
+        QCOMPARE(draftCandidates, QStringList({"available_accounts", "available_users"}));
+        QTRY_VERIFY(draftEditor->findChild<QTreeView *>("sqlCompletionPopup")->isVisible());
+        QTest::keyClick(draftEditor, Qt::Key_Tab);
+        QCOMPARE(draftEditor->toPlainText(), QString("select * FROM available_accounts"));
+        draftReady.clear();
+        draftEditor->setPlainText("{{snippet: active");
+        draftEditor->moveCursor(QTextCursor::End);
+        draftEditor->showCompletion();
+        QTRY_VERIFY(!draftReady.isEmpty());
+        const auto references = qvariant_cast<EditorCompletionResult>(draftReady.last().at(0)).items;
+        QCOMPARE(references.size(), 1);
+        QCOMPARE(references.front().label, QString("active_filter"));
+        QTest::keyClick(draftEditor, Qt::Key_Escape);
+
+        const QString unformatted = "select id from available_accounts where id=1;";
+        const auto querySql = pane->editor->toPlainText();
+        draftEditor->setPlainText(unformatted);
+        auto *format = draft->findChild<QToolButton *>("formatSnippetSql");
+        QVERIFY(format && !format->icon().isNull());
+        format->click();
+        QTRY_VERIFY(draftEditor->toPlainText().contains('\n'));
+        QVERIFY(draftEditor->toPlainText().startsWith("select "));
+        QCOMPARE(pane->editor->toPlainText(), querySql);
+        draftEditor->undo();
+        QCOMPARE(draftEditor->toPlainText(), unformatted);
+        auto *convert = draft->findChild<QToolButton *>("convertSnippetSql");
+        QVERIFY(convert);
+        bool openedConverter = false;
+        QTimer::singleShot(30, &window, [&] {
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+                auto *source = dialog->findChild<SqlEditor *>("conversionSource");
+                openedConverter = source && source->toPlainText() == unformatted;
+                dialog->reject();
+            }
+        });
+        convert->click();
+        QVERIFY(openedConverter);
+        QCOMPARE(service->sessionCount(), 0);
+        auto *outline = draft->findChild<QToolButton *>("toggleSnippetOutline");
+        auto *outlineTree = draft->findChild<QTreeWidget *>("sqlOutlineTree");
+        QVERIFY(outline && outlineTree && outline->isChecked() && !outline->icon().isNull());
+        draftEditor->setPlainText("-- 示例 CTE\nWITH active AS (SELECT 1 AS id)\nSELECT id FROM active;");
+        QTRY_VERIFY_WITH_TIMEOUT(outlineTree->isEnabled() && outlineTree->topLevelItemCount() == 1, 4500);
+        outlineTree->expandAll();
+        QTreeWidgetItemIterator outlineNode(outlineTree);
+        while (*outlineNode && !(*outlineNode)->text(0).contains("active", Qt::CaseInsensitive)) ++outlineNode;
+        QVERIFY(*outlineNode);
+        QMetaObject::invokeMethod(outlineTree, "itemActivated", Qt::DirectConnection,
+                                  Q_ARG(QTreeWidgetItem *, *outlineNode), Q_ARG(int, 0));
+        QVERIFY(draftEditor->textCursor().selectedText().contains("active"));
         QVERIFY(draft->dirty());
         if (const auto screenshot = qEnvironmentVariable("NAVIDOG_SNIPPET_PANE_SCREENSHOT"); !screenshot.isEmpty())
-            window.grab().save(screenshot);
+            QVERIFY(window.grab().save(screenshot));
+        outline->click();
+        QVERIFY(!outlineTree->isVisible());
+        draftEditor->setPlainText("WHERE active = 1");
         QVERIFY(window.close());
         MainWindow restored(directory.path());
         auto *restoredTabs = restored.findChild<QTabWidget *>("queryTabs");
@@ -261,6 +421,7 @@ private slots:
         QCOMPARE(restoredDraft->draft().name, QString("unfinished_filter"));
         QCOMPARE(restoredDraft->draft().sql, QString("WHERE active = 1"));
         QCOMPARE(restoredDraft->draft().groupId, QString("g3"));
+        QVERIFY(!restoredDraft->findChild<QToolButton *>("toggleSnippetOutline")->isChecked());
     }
 
     void driverManagerFiltersAndFocusesConnectionDriver() {
@@ -287,6 +448,20 @@ private slots:
         auto* path = pane->findChild<QLineEdit*>("driverStoragePath");
         auto* back = pane->findChild<QPushButton*>("returnToDriverConnection");
         QVERIFY(navigation && grid && search && family && path && back);
+        QVERIFY(grid->columnWidth(1) > grid->fontMetrics().horizontalAdvance("RocketMQ Remoting"));
+        navigation->setCurrentRow(1);
+        auto* runtime = pane->findChild<QComboBox *>("javaRuntimeSource");
+        auto* javaPath = pane->findChild<QLineEdit *>("javaRuntimePath");
+        auto* saveRuntime = pane->findChild<QPushButton *>("saveJavaRuntime");
+        QVERIFY(runtime && runtime->isVisible() && javaPath && saveRuntime && saveRuntime->isVisible());
+        QCOMPARE(runtime->count(), 3);
+        if (runtime->isEnabled()) {
+            runtime->setCurrentText("自定义路径");
+            QVERIFY(javaPath->isVisible());
+            runtime->setCurrentText("系统 Java");
+            QVERIFY(!javaPath->isVisible());
+        }
+        navigation->setCurrentRow(0);
         family->setCurrentText("嵌入式数据库");
         search->setText("SQLite");
         QCOMPARE(grid->model()->rowCount(), 1);
@@ -544,8 +719,26 @@ private slots:
     void queryToolbarOverflowKeepsHiddenCommandsReachable() {
         navidog::ui::OverflowStrip strip;QList<QToolButton*> buttons;int clicks=0;
         for(int i=0;i<8;++i){auto* b=new navidog::ui::Button(QString("操作 %1").arg(i));strip.row()->addWidget(b);buttons.push_back(b);connect(b,&QToolButton::clicked,this,[&]{++clicks;});}
+        buttons.back()->setCheckable(true);
+        buttons.back()->setChecked(true);
+        navidog::ui::setButtonIcon(buttons.back(), navidog::ui::QuickActionIcon::LayoutBeside);
         strip.complete(buttons);strip.resize(200,45);strip.show();auto* more=strip.findChild<QToolButton*>("queryToolbarMore");QTRY_VERIFY(more->isVisible());QVERIFY(buttons.back()->isHidden());
-        more->menu()->popup(strip.mapToGlobal(QPoint(0,40)));QTRY_VERIFY(!more->menu()->actions().isEmpty());auto* action=more->menu()->actions().back();QCOMPARE(action->text(),QString("操作 7"));action->trigger();more->menu()->hide();QCOMPARE(clicks,1);
+        QCOMPARE(more->text(), QString("更多"));
+        QCOMPARE(more->menu()->objectName(), QString("toolbarPopup"));
+        more->menu()->popup(strip.mapToGlobal(QPoint(0,40)));
+        QTRY_VERIFY(!more->menu()->actions().isEmpty());
+        auto* action=more->menu()->actions().back();
+        QCOMPARE(action->text(),QString("操作 7"));
+        QVERIFY(!action->icon().pixmap(16,16).isNull());
+        QVERIFY(action->isCheckable() && action->isChecked());
+        QCOMPARE(action->icon().pixmap(16, 16).toImage(),
+                 navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Check, false).pixmap(16, 16).toImage());
+        const auto rightEdge = more->mapToGlobal(QPoint(more->width(), 0)).x();
+        QCOMPARE(more->menu()->geometry().right() + 1, rightEdge);
+        action->trigger();
+        more->menu()->hide();
+        QCOMPARE(clicks,1);
+        QVERIFY(!buttons.back()->isChecked());
         strip.resize(2400,45);QTRY_VERIFY(!more->isVisible());for(auto* b:buttons)QVERIFY(!b->isHidden());
     }
     void scriptDdlDeclarationsParticipateInEditorChecks() {
@@ -1422,7 +1615,7 @@ private slots:
         auto *connection = navigation->connectionItem("harbor-demo");
         QVERIFY(connection);
 
-        const auto paintIcon = [&](QTreeWidgetItem *item) {
+        const auto paintRow = [&](QTreeWidgetItem *item, QAbstractItemDelegate* delegate) {
             QStyleOptionViewItem option;
             option.initFrom(tree);
             option.widget = tree;
@@ -1433,9 +1626,12 @@ private slots:
             row.fill(Qt::white);
             {
                 QPainter painter(&row);
-                tree->itemDelegate()->paint(&painter, option, navigation->indexFor(item));
+                delegate->paint(&painter, option, navigation->indexFor(item));
             }
-            return row.copy(0, 0, 20, row.height());
+            return row;
+        };
+        const auto paintIcon = [&](QTreeWidgetItem *item) {
+            return paintRow(item, tree->itemDelegate()).copy(0, 0, 24, 28);
         };
         const auto contrast = [](const QImage &icon) {
             int darkness = 0;
@@ -1445,6 +1641,8 @@ private slots:
             return darkness;
         };
 
+        const auto sqliteIcon = QIcon(":/database-icons/sqlite.png").pixmap(16, 16).toImage();
+        QCOMPARE(connection->icon(0).pixmap(16, 16).toImage(), sqliteIcon);
         const auto connectionIcon = connection->icon(0).cacheKey();
         const auto closedConnection = paintIcon(connection);
         navigation->openConnection(connection);
@@ -1454,13 +1652,31 @@ private slots:
         const auto openConnection = paintIcon(connection);
         QVERIFY(contrast(closedConnection) > 0);
         QVERIFY(contrast(closedConnection) < contrast(openConnection));
+        navidog::ui::EnlargedItemIconDelegate standardDelegate;
+        const auto standard = paintRow(connection, &standardDelegate);
+        const auto enlarged = paintRow(connection, tree->itemDelegate());
+        QCOMPARE(enlarged.copy(24, 0, 176, 28), standard.copy(24, 0, 176, 28));
+        const auto previousContrast = contrast(standard.copy(0, 0, 24, 28));
+        QVERIFY(contrast(openConnection) > 1.3 * previousContrast);
+        QStyleOptionViewItem geometry;
+        geometry.widget = tree;
+        geometry.decorationSize = QSize(16, 16);
+        const auto index = navigation->indexFor(connection);
+        QCOMPARE(tree->itemDelegate()->sizeHint(geometry, index),
+                 standardDelegate.sizeHint(geometry, index));
 
         auto *database = connection->child(0);
+        const QIcon databaseGlyph(":/navigation-icons/database.png");
+        QVERIFY(!databaseGlyph.pixmap(16, 16).isNull());
+        QCOMPARE(database->icon(0).pixmap(16, 16).toImage(), databaseGlyph.pixmap(16, 16).toImage());
         const auto databaseIcon = database->icon(0).cacheKey();
         const auto closedDatabase = paintIcon(database);
         navigation->openDatabase(database);
         QTRY_VERIFY(navigation->namespaceOpen(database));
         QCOMPARE(database->icon(0).cacheKey(), databaseIcon);
+        const QIcon tableGlyph(":/navigation-icons/table.png");
+        QVERIFY(!tableGlyph.pixmap(16, 16).isNull());
+        QCOMPARE(database->child(0)->icon(0).pixmap(16, 16).toImage(), tableGlyph.pixmap(16, 16).toImage());
         const auto openDatabase = paintIcon(database);
         QVERIFY(contrast(closedDatabase) > 0);
         QVERIFY(contrast(closedDatabase) < contrast(openDatabase));
@@ -1519,7 +1735,12 @@ private slots:
         auto *objects = dynamic_cast<ObjectsPane *>(tabs->currentWidget());
         QVERIFY(objects);
         QCOMPARE(objects->folder.kind, QString("tables"));
-        QTRY_COMPARE(objects->findChild<QTableView *>("objectList")->model()->rowCount(), 2);
+        auto* list = objects->findChild<QTableView *>("objectList");
+        QTRY_COMPARE(list->model()->rowCount(), 2);
+        list->selectRow(0);
+        objects->findChild<QTabWidget *>("objectInspectorTabs")->setCurrentIndex(1);
+        auto* definition = objects->findChild<SqlReadOnlyView *>("objectDefinitionPreview");
+        QTRY_VERIFY_WITH_TIMEOUT(definition->toPlainText().contains("CREATE TABLE", Qt::CaseInsensitive), 5000);
 
         tabs->setCurrentWidget(initialTab);
         doubleClickFolder();
@@ -1529,6 +1750,74 @@ private slots:
         doubleClickFolder();
         QTRY_VERIFY(folder->isExpanded());
         QCOMPARE(tabs->currentWidget(), static_cast<QWidget *>(objects));
+    }
+
+    void objectBrowserSortsStatisticsAndIgnoresStaleDefinitions() {
+        using namespace navidog;
+        ObjectsPane pane;
+        navidog::ui::applyTheme(&pane);
+        pane.resize(1450, 480);
+        ConnectionProfile profile;
+        profile.id = "owned";
+        profile.name = "测试连接";
+        profile.driver = DatabaseKind::MySQL;
+        CatalogNode folder;
+        folder.database = "owned";
+        folder.kind = "tables";
+        folder.name = "表";
+        pane.setContext(profile, folder);
+        auto table = folder;
+        table.kind = "table";
+        table.name = table.object = "delivery_slots";
+        table.tableProperties = {{"TABLE_ROWS", 2}, {"DATA_LENGTH", 16384},
+                                 {"ENGINE", "InnoDB"}, {"TABLE_COMMENT", "预约时段"},
+                                 {"CREATE_TIME", "2026-10-08 13:59:23"}, {"TABLE_COLLATION", "utf8mb4_0900_ai_ci"},
+                                 {"ROW_FORMAT", "Dynamic"}, {"INDEX_LENGTH", 32768}};
+        auto large = table;
+        large.name = large.object = "orders";
+        large.tableProperties["TABLE_ROWS"] = 100;
+        large.tableProperties["DATA_LENGTH"] = 98304;
+        large.tableProperties["TABLE_COMMENT"] = "订单归档";
+        pane.setNodes({large, table}, true);
+        pane.show();
+        auto *list = pane.findChild<QTableView *>("objectList");
+        auto *filter = pane.findChild<QLineEdit *>("objectListFilter");
+        auto *inspector = pane.findChild<QTabWidget *>("objectInspectorTabs");
+        auto *definition = pane.findChild<SqlReadOnlyView *>("objectDefinitionPreview");
+        list->sortByColumn(1, Qt::AscendingOrder);
+        QCOMPARE(list->model()->index(0, 0).data().toString(), table.name);
+        list->sortByColumn(2, Qt::AscendingOrder);
+        QCOMPARE(list->model()->index(0, 0).data().toString(), table.name);
+        filter->setText("订单归档");
+        QCOMPARE(list->model()->rowCount(), 1);
+        QCOMPARE(list->model()->index(0, 0).data().toString(), large.name);
+        filter->clear();
+
+        QSignalSpy requests(&pane, &ObjectsPane::detailsRequested);
+        list->selectRow(0);
+        QCOMPARE(pane.findChild<QLabel *>("objectInspectorName")->text(), table.name);
+        const auto statisticsVisible = [&pane] {
+            const auto labels = pane.findChildren<QLabel *>("objectPropertyValue");
+            return std::any_of(labels.cbegin(), labels.cend(), [](QLabel *label) {
+                return label->isVisible() && label->text() == "Dynamic";
+            });
+        };
+        QTRY_VERIFY(statisticsVisible());
+        const auto image = qEnvironmentVariable("NAVIDOG_TEST_OBJECT_BROWSER_SCREENSHOT");
+        if (!image.isEmpty()) QVERIFY(pane.grab().save(image));
+        QCOMPARE(requests.count(), 0);
+        inspector->setCurrentIndex(1);
+        QTRY_COMPARE(requests.count(), 1);
+        list->selectRow(1);
+        CatalogObjectDetails reply;
+        reply.sql = "CREATE TABLE delivery_slots (id INT);";
+        pane.showDetails(requests.at(0).at(1).toString(), reply);
+        QVERIFY(definition->toPlainText().isEmpty());
+        QTRY_COMPARE(requests.count(), 2);
+        reply.sql = "CREATE TABLE orders (id INT);";
+        pane.showDetails(requests.at(1).at(1).toString(), reply);
+        QCOMPARE(definition->toPlainText(), reply.sql);
+        QCOMPARE(pane.findChild<QLabel *>("objectInspectorName")->text(), large.name);
     }
 
     void navigationSearchRevealsLoadedObjectsAndRestoresExpansion() {
@@ -2039,6 +2328,16 @@ private slots:
             connect(&poll,&QTimer::timeout,[&]{
                 if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())){
                     auto* action=menu->findChild<QAction*>(command);if(!action){failure="missing editor command";menu->close();return;}
+                    const auto entries = menu->actions();
+                    const auto copy = std::find_if(entries.cbegin(), entries.cend(), [](const QAction* entry) {
+                        return entry->objectName() == "edit-copy";
+                    });
+                    if (action->icon().pixmap(16, 16).isNull() || copy == entries.cend() ||
+                        (*copy)->icon().pixmap(16, 16).isNull()) {
+                        failure = "missing editor menu icon";
+                        menu->close();
+                        return;
+                    }
                     if(!selected){selected=true;action->trigger();menu->close();}
                 }
                 if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
@@ -2775,6 +3074,7 @@ private slots:
         auto *format = panel->findChild<QToolButton *>("formatSqlPreview");
         auto *copy = panel->findChild<QToolButton *>("copySqlPreview");
         QVERIFY(format && copy);
+        QVERIFY(!format->icon().isNull() && !copy->icon().isNull());
         QVERIFY(preview->isReadOnly());
         QCOMPARE(preview->fontMetrics().horizontalAdvance('i'),
                  preview->fontMetrics().horizontalAdvance('W'));
@@ -2827,7 +3127,64 @@ private slots:
     void unifiedSettingsCategoriesTabsAndAtomicSave() {
         QTemporaryDir dir;const auto path=dir.filePath("settings.json");QFile legacy(dir.filePath("sql-format.yaml"));QVERIFY(legacy.open(QIODevice::WriteOnly));legacy.write("IndentWidth: 3\n");legacy.close();QCOMPARE(loadApplicationSettings(path).formatting.indentWidth,3u);
         bool saw=false;
-        QTimer::singleShot(0,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;auto* categories=dialog->findChild<QListWidget*>("settingsCategories");auto* pages=dialog->findChild<QStackedWidget*>("settingsPages");auto* tabs=dialog->findChild<QTabWidget*>("formatCategoryTabs");auto* spin=dialog->findChild<QSpinBox*>("formatIndentWidth");if(categories && pages && tabs && spin){saw=dialog->windowTitle()=="设置" && categories->count()==7 && pages->count()==7 && tabs->count()==4 && categories->currentRow()==3;categories->setCurrentRow(1);saw=saw && pages->currentIndex()==1;dialog->findChild<QSpinBox*>("settingsEditorFontSize")->setValue(16);dialog->findChild<QSpinBox*>("settingsEditorIndentWidth")->setValue(2);dialog->findChild<QCheckBox*>("settingsEditorWordWrap")->setChecked(true);spin->setValue(4);dialog->findChild<QCheckBox*>("settingsEditorCompletion")->setChecked(false);dialog->findChild<QSpinBox*>("settingsCompletionMinPrefix")->setValue(3);dialog->findChild<QSpinBox*>("settingsOptimizerAssumedRows")->setValue(33333);dialog->findChild<QSpinBox*>("settingsOptimizerTimeMs")->setValue(1500);dialog->findChild<QCheckBox*>("settingsOptimizerHep")->setChecked(false);}dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();});
+        QTimer::singleShot(0, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* categories = dialog->findChild<QListWidget*>("settingsCategories");
+            auto* pages = dialog->findChild<QStackedWidget*>("settingsPages");
+            auto* tabs = dialog->findChild<QTabWidget*>("formatCategoryTabs");
+            auto* spin = dialog->findChild<QSpinBox*>("formatIndentWidth");
+            auto* search = dialog->findChild<QLineEdit*>("settingsSearch");
+            auto* searchResults = dialog->findChild<QListWidget*>("settingsSearchResults");
+            auto* split = dialog->findChild<QSplitter*>("preferencePreviewSplit");
+            if (categories && pages && tabs && spin && search && searchResults && split) {
+                saw = true;
+                const auto check = [&](bool passed, const char* detail) {
+                    if (!passed) qWarning("Settings check failed: %s", detail);
+                    saw &= passed;
+                };
+                check(dialog->windowTitle() == "设置" && categories->count() == 7 && pages->count() == 7 &&
+                      tabs->count() == 4 && categories->currentRow() == 3 &&
+                      !categories->item(3)->icon().pixmap(16, 16).isNull(), "initial format page and category icons");
+                dialog->resize(1120, 700);
+                QCoreApplication::processEvents();
+                check(split->orientation() == Qt::Horizontal, "wide preview alignment");
+                const auto screenshot = qEnvironmentVariable("NAVIDOG_SETTINGS_SCREENSHOT");
+                if (!screenshot.isEmpty()) {
+                    QTest::qWait(350);
+                    check(dialog->grab().save(screenshot), "save preview screenshot");
+                }
+                dialog->resize(800, 650);
+                QCoreApplication::processEvents();
+                check(split->orientation() == Qt::Vertical, "narrow preview alignment");
+                search->setFocus();
+                search->setText("函数 / 过程参数");
+                check(searchResults->isVisible() && searchResults->count() == 1, "find format parameter setting");
+                QTest::keyClick(search, Qt::Key_Return);
+                check(pages->currentIndex() == 3 && tabs->currentIndex() == 3, "jump to format subcategory");
+                QCoreApplication::processEvents();
+                search->setFocus();
+                search->setText("自动补全的最短前缀");
+                check(searchResults->count() == 1, "find editor field from formatting");
+                check(searchResults->currentItem() &&
+                      searchResults->currentItem()->text().startsWith("自动补全的最短前缀"),
+                      "select the matching editor field");
+                QTest::keyClick(search, Qt::Key_Return);
+                check(pages->currentIndex() == 1 && search->text().isEmpty(), "jump from formatting to editor field");
+                dialog->findChild<QSpinBox*>("settingsEditorFontSize")->setValue(16);
+                dialog->findChild<QSpinBox*>("settingsEditorIndentWidth")->setValue(2);
+                auto* wrap = dialog->findChild<QCheckBox*>("settingsEditorWordWrap");
+                QTest::mouseClick(wrap, Qt::LeftButton);
+                check(wrap->isChecked(), "toggle changes the setting");
+                spin->setValue(4);
+                dialog->findChild<QCheckBox*>("settingsEditorCompletion")->setChecked(false);
+                dialog->findChild<QSpinBox*>("settingsCompletionMinPrefix")->setValue(3);
+                dialog->findChild<QSpinBox*>("settingsOptimizerAssumedRows")->setValue(33333);
+                dialog->findChild<QSpinBox*>("settingsOptimizerTimeMs")->setValue(1500);
+                dialog->findChild<QCheckBox*>("settingsOptimizerHep")->setChecked(false);
+            }
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+        });
         QVERIFY(editApplicationSettings(nullptr,path,navidog::sql::compiler::Dialect::PostgreSQL,"select a,b from t;",3));QVERIFY(saw);auto saved=loadApplicationSettings(path);QCOMPARE(saved.formatting.indentWidth,4u);QCOMPARE(saved.editorFontSize,16);QCOMPARE(saved.editorIndentWidth,2);QVERIFY(saved.editorWordWrap);QVERIFY(!saved.editorCompletion);QCOMPARE(saved.completionMinPrefix,3);QCOMPARE(saved.optimizerAssumedRows,33333);QVERIFY(!saved.optimizerHep);QVERIFY(!optimizationOptions(saved).heuristic.enabled);QCOMPARE(optimizationOptions(saved).maxTimeMs,std::size_t(1500));
         QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();file.close();
         QTimer::singleShot(0,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;dialog->findChild<QSpinBox*>("formatIndentWidth")->setValue(7);dialog->reject();});
@@ -2996,6 +3353,35 @@ private slots:
         QVERIFY2(cleanup.error.isEmpty(), qPrintable(cleanup.error));
     }
 
+    void restoredMysqlEventListShowsCommandIconsWithoutConnecting() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        const auto path = localStorePath(directory.path());
+        ConnectionProfile profile;
+        profile.id = "owned-event-toolbar";
+        profile.name = "Owned event toolbar";
+        profile.driver = DatabaseKind::MySQL;
+        profile.host = "127.0.0.1";
+        profile.port = 9;
+        profile.database = "owned";
+        ProfileStore(path).save({profile});
+        const QJsonObject tab{{"kind", "mysqlEventList"}, {"profileId", profile.id}, {"database", profile.database}};
+        LocalStore(path).putDocument("workspace-session",
+            QJsonDocument(QJsonObject{{"queries", QJsonArray{tab}}, {"active", 0}}).toJson());
+
+        MainWindow window(directory.path());
+        const auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* pane = qobject_cast<QueryPane*>(tabs->currentWidget());
+        QVERIFY(pane && pane->property("mysqlEventList").toBool());
+        QCOMPARE(pane->run->icon().cacheKey(),
+                 navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Refresh, false, Qt::white).cacheKey());
+        for (const auto* name : {"newServerEvent", "viewServerEventDefinition", "editServerEvent",
+                                  "eventENABLE", "eventDISABLE", "eventDROP"}) {
+            const auto* button = pane->findChild<QToolButton*>(name);
+            QVERIFY2(button && !button->icon().isNull(), name);
+        }
+        QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
+    }
     void mysqlEventFormValidatesAndPreviewsSql() {
         using namespace navidog;
         ConnectionProfile profile;
@@ -3281,6 +3667,14 @@ private slots:
             pane->connection->setCurrentIndex(pane->connection->findData(mysql.id));
             QVERIFY(pane->databaseContext->isEditable());
         }
+        auto* picker = pane->connection->findChild<QLineEdit*>("contextPickerSearch");
+        QVERIFY(picker);
+        QTest::mouseClick(pane->connection, Qt::LeftButton, {},
+                          QPoint(pane->connection->width() - 10, pane->connection->height() / 2));
+        QTRY_VERIFY(picker->isVisible());
+        QTest::keyClick(picker, Qt::Key_Escape);
+        QVERIFY(!picker->isVisible());
+        QCOMPARE(pane->profileId, mysql.id);
         navidog::ui::Select select;navidog::ui::applyTheme(&select);select.addItems({"First","Second"});select.resize(180,32);select.show();QTest::mouseClick(&select,Qt::LeftButton,{},QPoint(select.width()-10,select.height()/2));QTRY_VERIFY(select.view()->isVisible());select.hidePopup();
     }
     void namespaceDropDialogRequiresTheExactName() {
@@ -3481,7 +3875,10 @@ a
         pane->parseAst->click();QVERIFY(pane->executing);QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QCOMPARE(pane->model->index(0,0).data().toInt(),17);QCOMPARE(pane->resultTabs->currentWidget(),pane->astView);QVERIFY(pane->generatedSql->isReadOnly());pane->resultTabs->setCurrentWidget(pane->generatedSql->parentWidget());QVERIFY(pane->generatedSql->toPlainText().contains("INSERT INTO"));
         auto* tree=pane->findChild<QTreeView*>("queryAstTree");QVERIFY(tree);QCOMPARE(tree->model()->rowCount(),3);QVERIFY(tree->model()->index(0,0).data().toString().contains("INSERT"));
         QCOMPARE(pane->transactionState,TransactionState::Idle);pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("仅解析 · 未执行"));
-        pane->findChild<QToolButton*>("copyUnifiedAst")->click();auto json=QJsonDocument::fromJson(QApplication::clipboard()->text().toUtf8()).array();QCOMPARE(json.size(),3);QVERIFY(!json[0].toObject()["unifiedAst"].toObject()["queries"].toArray().isEmpty());
+        auto* copy = pane->findChild<QToolButton*>("copyUnifiedAst");
+        const auto* collapse = pane->findChild<QToolButton*>("collapseUnifiedAst");
+        QVERIFY(copy && collapse && !copy->icon().isNull() && !collapse->icon().isNull());
+        copy->click();auto json=QJsonDocument::fromJson(QApplication::clipboard()->text().toUtf8()).array();QCOMPARE(json.size(),3);QVERIFY(!json[0].toObject()["unifiedAst"].toObject()["queries"].toArray().isEmpty());
         pane->editor->setPlainText("SELECT FROM");pane->parseAst->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QCOMPARE(tree->model()->rowCount(),1);QCOMPARE(pane->model->index(0,0).data().toInt(),17);pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("本地未能解析"));
     }
     void astSelectionCanResetAndCloseWithAccessibilityActive(){
@@ -3552,6 +3949,7 @@ a
         navidog::ui::applyTheme(&window);
         auto *combo = new navidog::ui::ContextSelect(&window);
         combo->setEditable(true);
+        combo->setNamesCopyable(true);
         combo->setMinimumWidth(130);
         combo->setMaximumWidth(300);
         layout->addWidget(combo);
@@ -3565,14 +3963,17 @@ a
         int requests = 0;
         combo->opening = [&requests] { ++requests; };
         combo->showPopup();
-        auto *list = combo->view();
+        auto *list = combo->findChild<QListView*>("contextPickerList");
+        auto *search = combo->findChild<QLineEdit*>("contextPickerSearch");
+        QVERIFY(list && search);
         QTRY_VERIFY(list->isVisible());
+        QVERIFY(search->hasFocus());
         const int cachedHeight = list->viewport()->height();
         const QString longName = "customer_billing_archive_for_reporting_2026";
         {
             const QSignalBlocker block(combo);
             for (int i = 0; i < 30; ++i)
-                combo->addItem(longName + QString::number(i));
+                combo->addItem(longName + QString::number(i), longName + QString::number(i));
         }
         combo->refreshDisplay();
         QTRY_VERIFY(list->viewport()->height() > cachedHeight);
@@ -3585,7 +3986,31 @@ a
         combo->showPopup();
         QTRY_COMPARE(list->viewport()->height(), loadedHeight);
         QCOMPARE(requests, 2);
-        combo->hidePopup();
+        QSignalSpy activated(combo, QOverload<int>::of(&QComboBox::activated));
+        QTest::keyClicks(search, longName.toUpper() + "23");
+        QCOMPARE(list->model()->rowCount(), 1);
+        QCOMPARE(combo->currentText(), QString("information_schema"));
+        const auto copyRow = list->visualRect(list->model()->index(0, 0));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          QPoint(copyRow.right() - 12, copyRow.center().y()));
+        QCOMPARE(QApplication::clipboard()->text(), longName + "23");
+        QCOMPARE(activated.count(), 0);
+        QVERIFY(list->isVisible());
+        QTest::keyClick(search, Qt::Key_Return);
+        QVERIFY(!list->isVisible());
+        QCOMPARE(combo->currentText(), longName + "23");
+        QCOMPARE(activated.count(), 1);
+
+        combo->showPopup();
+        QCOMPARE(search->text(), QString());
+        search->setText("no_matching_database");
+        QCOMPARE(list->model()->rowCount(), 0);
+        QTest::keyClick(search, Qt::Key_Return);
+        QVERIFY(search->isVisible());
+        QTest::keyClick(search, Qt::Key_Escape);
+        QVERIFY(!search->isVisible());
+        QCOMPARE(combo->currentText(), longName + "23");
+        QCOMPARE(activated.count(), 1);
     }
     void typedContextAndItemsWithoutDataKeepTheirDatabaseNames(){
         using namespace navidog;QTemporaryDir dir;ConnectionProfile pg;pg.id="owned-typed-context";pg.name="Owned context";pg.driver=DatabaseKind::PostgreSQL;pg.database="initial";pg.credentialSource=CredentialSource::Passwordless;ProfileStore(QDir(dir.path()).filePath("navidog.sqlite")).save({pg});
@@ -3638,6 +4063,14 @@ a
         auto* newPane=dynamic_cast<QueryPane*>(tabs->currentWidget());
         QVERIFY(newPane);QCOMPARE(newPane->profileId,pg.id);QCOMPARE(newPane->database,QString("owned_db"));
         QCOMPARE(newPane->schema,QString("Odd Schema"));QVERIFY(newPane->schemaContext->isEnabled());
+        auto *connections = newPane->connection;
+        QCOMPARE(connections->currentData().toString(), pg.id);
+        QCOMPARE(connections->itemIcon(connections->currentIndex()).pixmap(16, 16).toImage(),
+                 navidog::ui::connectionListIcon(DatabaseKind::PostgreSQL).pixmap(16, 16).toImage());
+        const auto demoIndex = connections->findData("harbor-demo");
+        QVERIFY(demoIndex >= 0);
+        QCOMPARE(connections->itemIcon(demoIndex).pixmap(16, 16).toImage(),
+                 navidog::ui::connectionListIcon(DatabaseKind::SQLite).pixmap(16, 16).toImage());
         QTest::mouseClick(window.findChild<QToolButton*>("browse_queries"),Qt::LeftButton);
         QCOMPARE(tabs->count(),initialCount+2);
         auto* library=dynamic_cast<WorkspacePane*>(tabs->currentWidget());QVERIFY(library);
@@ -3670,11 +4103,76 @@ a
         window.findChild<QToolButton*>("browse_queries")->click();
         auto* library = tabs->currentWidget();
         QCOMPARE(library->objectName(), QString("queryLibrary"));
+        for (const auto* name : {"openSavedQuery", "newLibraryQuery", "importSavedQuery",
+                                  "renameSavedQuery", "removeSavedQuery"}) {
+            const auto* button = library->findChild<QToolButton*>(name);
+            QVERIFY2(button && !button->icon().isNull(), name);
+        }
         auto* grid = library->findChild<QTableView*>("savedQueriesGrid");
         QCOMPARE(grid->model()->rowCount(), 1);
         grid->setCurrentIndex(grid->model()->index(0, 0));
         library->findChild<QToolButton*>("openSavedQuery")->click();
         QCOMPARE(tabs->currentWidget(), query);
+        tabs->setCurrentWidget(library);
+        auto* create = library->findChild<QToolButton*>("newLibraryQuery");
+        const auto workspaceCount = tabs->count();
+        const QString newName = "Z New library statement";
+        const auto savedPath = QFileInfo(query->script.path).absoluteDir().filePath(newName + ".sql");
+        const QString newSql = "SELECT 7 AS n;\nSELECT 8 AS m;";
+        bool cancelled = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = library->findChild<QDialog*>("newLibraryQueryDialog");
+            if (!dialog) {
+                if (auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) modal->reject();
+                return;
+            }
+            dialog->findChild<QLineEdit*>("newLibraryQueryName")->setText(newName);
+            dialog->findChild<SqlEditor*>("newLibraryQuerySql")->setPlainText(newSql);
+            cancelled = true;
+            dialog->reject();
+        });
+        create->click();
+        QVERIFY(cancelled);
+        QCOMPARE(tabs->count(), workspaceCount);
+        QCOMPARE(grid->model()->rowCount(), 1);
+        QVERIFY(!QFileInfo::exists(savedPath));
+
+        library->findChild<QLineEdit*>()->setText("Owned saved query");
+        bool keptDraft = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = library->findChild<QDialog*>("newLibraryQueryDialog");
+            if (!dialog) {
+                if (auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) modal->reject();
+                return;
+            }
+            auto* name = dialog->findChild<QLineEdit*>("newLibraryQueryName");
+            auto* editor = dialog->findChild<SqlEditor*>("newLibraryQuerySql");
+            auto* save = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save);
+            name->setText("Owned saved query");
+            editor->setPlainText(newSql);
+            save->click();
+            keptDraft = dialog->isVisible() && editor->toPlainText() == newSql &&
+                dialog->findChild<QLabel*>("newLibraryQueryError")->text().contains("同名");
+            if (keptDraft) {
+                name->setText(newName + ".sql");
+                save->click();
+            }
+            if (dialog->isVisible()) dialog->reject();
+        });
+        create->click();
+        QVERIFY(keptDraft);
+        QCOMPARE(tabs->currentWidget(), library);
+        QCOMPARE(tabs->count(), workspaceCount);
+        QCOMPARE(grid->model()->rowCount(), 2);
+        QCOMPARE(grid->currentIndex().siblingAtColumn(0).data().toString(), newName);
+        QCOMPARE(navidog::readScriptDocument(savedPath).text, newSql);
+        QCOMPARE(navidog::readScriptDocument(query->script.path).text, sql);
+        library->findChild<QToolButton*>("openSavedQuery")->click();
+        QCOMPARE(tabs->count(), workspaceCount + 1);
+        auto* opened = qobject_cast<QueryPane*>(tabs->currentWidget());
+        QVERIFY(opened);
+        QTRY_COMPARE(opened->editor->toPlainText(), newSql);
+        QCOMPARE(opened->profileId, query->profileId);
         QCOMPARE(window.findChild<navidog::QueryService*>()->sessionCount(), 0);
     }
     void automationWritesAnIndependentSQLiteCopy() {
@@ -3739,6 +4237,12 @@ a
                 window.findChild<QAction*>("menuOpenErModel"),
                 window.findChild<QAction*>("menuReverseErModel")};
             QCOMPARE(modelButton->menu()->actions(), modelActions);
+            QCOMPARE(modelButton->menu()->objectName(), QString("toolbarPopup"));
+            QVERIFY(!modelButton->icon().pixmap(24, 24).isNull());
+            for (auto* action : modelActions)
+                QVERIFY(action->isIconVisibleInMenu() && !action->icon().pixmap(16, 16).isNull());
+            const auto* fileAction = window.findChild<QAction*>("menuOpenSql");
+            QVERIFY(fileAction && fileAction->isIconVisibleInMenu() && !fileAction->icon().pixmap(16, 16).isNull());
             auto* tree = window.findChild<QTreeWidget*>("connectionTree");
             auto* tabs = window.findChild<QTabWidget*>("queryTabs");
             auto* root = tree->topLevelItem(0);
@@ -4146,6 +4650,34 @@ a
         QCOMPARE(QFileInfo(path).size(), qint64(navidog::editableScriptBytes) + 1);
     }
 
+    void graphResultsAppearOnlyForGraphColumns_data() {
+        QTest::addColumn<navidog::DatabaseKind>("driver");
+        QTest::newRow("Cypher") << navidog::DatabaseKind::Neo4j;
+        QTest::newRow("nGQL") << navidog::DatabaseKind::NebulaGraph;
+    }
+
+    void graphResultsAppearOnlyForGraphColumns() {
+        QFETCH(navidog::DatabaseKind,driver);
+        QueryPane pane({},navidog::WorkspaceTabKind::Query);
+        pane.setConnectionCapabilities(driver,false);
+        navidog::QueryResult rows;
+        rows.columns={"path"};
+        rows.columnTypes={"PATH"};
+        rows.rows={{QString(R"({"kind":"path","nodes":[{"kind":"node","id":"a","labels":["House"]},{"kind":"node","id":"b","labels":["House"]}],"relationships":[{"kind":"relationship","id":"r","source":"a","target":"b","type":"NEXT"}]})")}};
+        navidog::QueryOutcome outcome;
+        outcome.results << rows;
+        pane.applyOutcome(outcome,{},nullptr);
+        auto *view=pane.findChild<QGraphicsView*>("neo4jGraphView");
+        QVERIFY(view && view->scene());
+        QVERIFY(view->scene()->items().size()>=6);
+        rows.columns={"number"};
+        rows.columnTypes={"INTEGER"};
+        rows.rows={{42}};
+        outcome.results={rows};
+        pane.applyOutcome(outcome,{},nullptr);
+        QVERIFY(!pane.findChild<QGraphicsView*>("neo4jGraphView"));
+    }
+
     void informationalDiagnosticsUseDistinctHighContrastMarking() {
       SqlEditor editor;editor.resize(900,400);editor.setDiagnosticContext(navidog::DatabaseKind::MySQL);editor.setPlainText("SHOW ENGINE INNODB STATUS");editor.show();
       QTRY_VERIFY_WITH_TIMEOUT(!editor.diagnostics().isEmpty(),4000);QVERIFY(!editor.diagnostics()[0].error);QVERIFY(!editor.diagnostics()[0].metadata);
@@ -4159,6 +4691,12 @@ a
       auto plan=navidog::decodeEstimatedPlan(navidog::DatabaseKind::PostgreSQL,raw);QVERIFY(plan.complete);
       plan.request.issued=plan.request.received=true;plan.request.connectionName="owned server";plan.request.database="owned";plan.request.serverVersion="PostgreSQL 15";plan.request.commands={"EXPLAIN (FORMAT JSON, ANALYZE FALSE) SELECT * FROM a"};
       EstimatedPlanView view;view.resize(1200,600);view.setPlan(plan);view.show();
+      for (const auto* name : {"copyEstimatedPlan", "exportEstimatedPlan", "exportRawEstimatedPlan",
+                                "planTreeMode", "planTableMode", "planRawMode", "planRequestMode",
+                                "expandEstimatedPlan", "collapseEstimatedPlan", "estimatedPlanToggleDetails"}) {
+        const auto* button = view.findChild<QToolButton*>(name);
+        QVERIFY2(button && !button->icon().isNull(), name);
+      }
       auto *source=view.findChild<QLabel*>("estimatedPlanSource");QVERIFY(source->text().contains("已收到响应"));QVERIFY(source->text().contains("owned server"));QCOMPARE(source->textFormat(),Qt::PlainText);
       view.findChild<QToolButton*>("planTableMode")->click();auto *table=view.findChild<QTableView*>("estimatedPlanTable");QVERIFY(table && table->isVisible());QCOMPARE(table->model()->rowCount(),3);const auto image=qEnvironmentVariable("NAVIDOG_TEST_PLAN_SCREENSHOT");if(!image.isEmpty())QVERIFY(view.grab().save(image));
       QCOMPARE(table->model()->headerData(0,Qt::Horizontal).toString(),QString("算子"));
@@ -4914,7 +5452,9 @@ a
         generation.close();
         QVERIFY(!generation.isVisible());
         QCOMPARE(tasks.info(generationId)->state, TaskState::Queued);
-        window.findChild<QPushButton*>("taskCenterButton")->click();
+        auto* taskCenter = window.findChild<QPushButton*>("taskCenterButton");
+        QVERIFY(taskCenter && !taskCenter->icon().isNull());
+        taskCenter->click();
         auto* list = window.findChild<QTableView*>("backgroundTaskList");
         QVERIFY(list->isVisible());
         list->selectRow(0);
@@ -5469,20 +6009,37 @@ a
         QTemporaryDir directory;MainWindow window(directory.path());window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* connection=tree->topLevelItem(0);connection->setExpanded(true);
         QTRY_COMPARE_WITH_TIMEOUT(connection->childCount(),1,3000);auto* database=connection->child(0);
-        bool openOffered=false;
+        bool openOffered=false, openHasIcon=false;
         QTimer::singleShot(20,&window,[&] {
             auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
             QStringList labels;for(auto* a:menu->actions())labels<<a->text();
             QVERIFY(!labels.contains("新建连接…"));QVERIFY(!labels.contains("删除连接…"));
-            for(auto* a:menu->actions())if(a->text()=="打开数据库"){a->trigger();openOffered=true;break;}
+            for(auto* a:menu->actions())if(a->text()=="打开数据库"){
+                openHasIcon = a->isIconVisibleInMenu() && !a->icon().pixmap(16, 16).isNull();
+                a->trigger();openOffered=true;break;
+            }
             menu->close();
         });
         QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(database).center()));
-        QVERIFY(openOffered);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),4,3000);QVERIFY(database->isExpanded());
+        QVERIFY(openOffered);QVERIFY(openHasIcon);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),4,3000);QVERIFY(database->isExpanded());
         auto* tables=database->child(0);tables->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(tables->childCount(),2,3000);
-        auto* table=tables->child(0);tree->scrollToItem(table);bool checked=false;
-        QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<<a->text();QVERIFY(!labels.contains("新建连接…"));QVERIFY(!labels.contains("删除连接…"));QVERIFY(labels.contains("打开表"));checked=true;menu->close();});
-        QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(table).center()));QVERIFY(checked);
+        auto* table=tables->child(0);tree->scrollToItem(table);bool checked=false, submenuHasIcon=false;
+        QTimer::singleShot(20,&window,[&]{
+            auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
+            QStringList labels;
+            for (auto* action : menu->actions()) {
+                labels << action->text();
+                if (action->text() != "生成 SQL" || !action->menu()) continue;
+                const auto children = action->menu()->actions();
+                submenuHasIcon = !action->icon().pixmap(16, 16).isNull() &&
+                    !children.isEmpty() && std::all_of(children.cbegin(), children.cend(), [](QAction* child) {
+                        return !child->icon().pixmap(16, 16).isNull();
+                    });
+            }
+            checked = labels.contains("打开表") && !labels.contains("新建连接…") && !labels.contains("删除连接…");
+            menu->close();
+        });
+        QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(table).center()));QVERIFY(checked);QVERIFY(submenuHasIcon);
         QVERIFY(window.findChild<QToolButton*>("addConnection")->isEnabled());QVERIFY(!window.findChild<QToolButton*>("removeConnection")->isEnabled());
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");QVERIFY(!tabs->tabBar()->expanding());QVERIFY(tabs->tabBar()->height()<=36);
         QVERIFY(!tabs->cornerWidget(Qt::TopRightCorner));QVERIFY(tabs->tabBar()->tabButton(0,QTabBar::RightSide));
@@ -5494,7 +6051,9 @@ a
     void queryTabsRestoreWithoutExecutingSql() {
         QTemporaryDir directory;
         {MainWindow window(directory.path());window.show();auto* editor=window.findChild<SqlEditor*>();editor->setPlainText("SELECT 'saved work';");QVERIFY(window.close());}
-        MainWindow restored(directory.path());QVERIFY(restored.restoredSession());auto* editor=restored.findChild<QTabWidget*>("queryTabs")->currentWidget()->findChild<SqlEditor*>();QCOMPARE(editor->toPlainText(),QString("SELECT 'saved work';"));
+        MainWindow restored(directory.path());QVERIFY(restored.restoredSession());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* editor=tabs->currentWidget()->findChild<SqlEditor*>();QCOMPARE(editor->toPlainText(),QString("SELECT 'saved work';"));
+        QVERIFY(!tabs->tabIcon(tabs->currentIndex()).isNull());
+        QVERIFY(!tabs->currentWidget()->findChild<QToolButton*>("runQuery")->icon().isNull());
         auto* table=restored.findChild<QTableView*>("resultTable");QCOMPARE(table->model()->rowCount(),0);
     }
     void tableDesignerCreatesChangesAndRestoresDrafts() {
@@ -5817,6 +6376,41 @@ a
         QVERIFY(!dialog.findChild<QTabWidget*>("connectionSettingsTabs"));
         auto* cardScroll = dialog.findChild<QScrollArea*>("connectionCardScroll");
         QVERIFY(cardScroll);
+        const auto drivers = navidog::driverRegistry();
+        const auto cards = cardScroll->widget()->findChildren<QToolButton *>();
+        // OceanBase's two driver modes share one card.
+        QCOMPARE(cards.size(), drivers.size() - 1);
+        for (const auto &driver : drivers) {
+            if (driver.id == navidog::DatabaseKind::OceanBaseOracle)
+                continue;
+            const auto cardId = "choose_" + navidog::databaseKindKey(driver.id);
+            QVERIFY2(cardScroll->widget()->findChild<QToolButton *>(cardId),
+                     qPrintable(cardId));
+        }
+        auto* typeCount = dialog.findChild<QLabel *>("connectionTypeCount");
+        QVERIFY(typeCount);
+        const auto totalLabel = QString("%1 个连接类型").arg(cards.size());
+        QCOMPARE(typeCount->text(), totalLabel);
+        auto* categories = dialog.findChild<QListWidget *>("connectionCategories");
+        QVERIFY(categories);
+        QCOMPARE(categories->currentRow(), 0);
+        QCOMPARE(categories->item(0)->text(), QString("全部"));
+        QSet<QString> categorized;
+        for (int row = 1; row < categories->count(); ++row) {
+            categories->setCurrentRow(row);
+            bool hasCards = false;
+            for (auto* card : cards) {
+                if (!card->isVisible())
+                    continue;
+                hasCards = true;
+                QVERIFY2(!categorized.contains(card->objectName()), qPrintable(card->objectName()));
+                categorized.insert(card->objectName());
+            }
+            QVERIFY2(hasCards, qPrintable(categories->item(row)->text()));
+        }
+        QCOMPARE(categorized.size(), cards.size());
+        categories->setCurrentRow(0);
+        QCOMPARE(typeCount->text(), totalLabel);
         auto* scrollbar = cardScroll->verticalScrollBar();
         QVERIFY(scrollbar->isVisible());
         QVERIFY(scrollbar->isEnabled());
@@ -5829,7 +6423,30 @@ a
         scrollbar->setValue(scrollbar->minimum());
         auto* next=dialog.findChild<QPushButton*>("connectionNext");QVERIFY(!next->isEnabled());QTest::keyClick(&dialog,Qt::Key_Return);QVERIFY(dialog.isVisible());QCOMPARE(dialog.result(),0);
         if(!qEnvironmentVariableIsEmpty("NAVIDOG_WIZARD_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_WIZARD_SCREENSHOT")));}
-        auto* search=dialog.findChild<QLineEdit*>("connectionTypeSearch");search->setText("postgres");
+        auto* search=dialog.findChild<QLineEdit*>("connectionTypeSearch");
+        const auto domestic = categories->findItems("国产数据库", Qt::MatchExactly);
+        QCOMPARE(domestic.size(), 1);
+        categories->setCurrentItem(domestic.front());
+        auto* domesticChoice = dialog.findChild<QToolButton *>("choose_opentenbase");
+        QVERIFY(domesticChoice && domesticChoice->isVisible());
+        QVERIFY(!dialog.findChild<QToolButton *>("choose_mysql")->isVisible());
+        domesticChoice->setChecked(true);
+        QVERIFY(next->isEnabled());
+        search->setText("Snowflake");
+        QCOMPARE(typeCount->text(), QString("显示 0 / %1 个连接类型").arg(cards.size()));
+        QVERIFY(!next->isEnabled());
+        categories->setCurrentRow(0);
+        QVERIFY(dialog.findChild<QToolButton *>("choose_snowflake")->isVisible());
+        QCOMPARE(typeCount->text(), QString("显示 1 / %1 个连接类型").arg(cards.size()));
+        const auto longName = navidog::databaseKindName(navidog::DatabaseKind::SpannerPostgres);
+        search->setText(longName);
+        auto* spanner = dialog.findChild<QToolButton *>("choose_spanner-postgresql");
+        QVERIFY(spanner->isVisible());
+        QCOMPARE(spanner->text(), longName);
+        QCOMPARE(spanner->toolTip(), longName);
+        search->clear();
+        QCOMPARE(typeCount->text(), totalLabel);
+        search->setText("postgres");
         QTRY_COMPARE(scrollbar->maximum(), 0);
         QVERIFY(!scrollbar->isEnabled());
         QVERIFY(scrollbar->isVisible());

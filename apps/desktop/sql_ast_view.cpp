@@ -78,9 +78,9 @@ SqlAstView::SqlAstView(QWidget *parent) : QWidget(parent) {
   bar->setContentsMargins(8, 3, 8, 3);
   status_ = new QLabel("点击“解析 AST”，无需执行 SQL。");
   bar->addWidget(status_, 1);
-  auto *copy = new navidog::ui::Button("复制 JSON", "copyUnifiedAst");
+  auto *copy = new navidog::ui::Button("复制 JSON", "copyUnifiedAst", navidog::ui::QuickActionIcon::Copy);
   bar->addWidget(copy);
-  auto *collapse = new navidog::ui::Button("收起", "collapseUnifiedAst");
+  auto *collapse = new navidog::ui::Button("收起", "collapseUnifiedAst", navidog::ui::QuickActionIcon::Fold);
   bar->addWidget(collapse);
   layout->addLayout(bar);
   tree_ = new QTreeView;

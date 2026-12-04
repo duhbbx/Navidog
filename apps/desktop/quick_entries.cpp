@@ -5,6 +5,7 @@
 #include "export_paths.hpp"
 #include "navigation_pane.hpp"
 #include "data_pane.hpp"
+#include "metadata_controller.hpp"
 #include "query_pane.hpp"
 #include "mysql_event_dialog.hpp"
 #include "scheduled_jobs_dialog.hpp"
@@ -14,18 +15,22 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSignalBlocker>
 #include <QStandardItemModel>
+#include <QTemporaryDir>
 #include <cmath>
 #include <functional>
 
 namespace {
 using navidog::DatabaseKind;
+using Icon = navidog::ui::QuickActionIcon;
 
 QDir queryDirectory(const QString& workspace, const QString& id, const QString& database, const QString& schema) {
     const auto scope = QJsonDocument(QJsonArray{id, database, schema}).toJson(QJsonDocument::Compact);
@@ -33,17 +38,23 @@ QDir queryDirectory(const QString& workspace, const QString& id, const QString& 
     return QDir(QDir(workspace).filePath("queries/" + QString::fromLatin1(key)));
 }
 
-QString askQueryName(QWidget* parent, const QString& initial = {}) {
-    bool accepted = false;
-    auto name = QInputDialog::getText(parent, "查询名称", "名称", QLineEdit::Normal, initial, &accepted).trimmed();
-    if (!accepted || name.isEmpty()) return {};
+QString queryFileName(QString name) {
+    name = name.trimmed();
     if (name.endsWith(".sql", Qt::CaseInsensitive)) name.chop(4);
     if (name.isEmpty() || name.startsWith('.') || name.size() > 140 ||
-        name.contains(QRegularExpression("[\\\\/:*?\"<>|\\x00-\\x1f]"))) {
-        QMessageBox::warning(parent, "查询名称无效", "请输入不包含路径或保留字符的名称。");
+        name.contains(QRegularExpression("[\\\\/:*?\"<>|\\x00-\\x1f]")))
         return {};
-    }
     return name + ".sql";
+}
+
+QString askQueryName(QWidget* parent, const QString& initial = {}) {
+    bool accepted = false;
+    const auto name = QInputDialog::getText(parent, "查询名称", "名称", QLineEdit::Normal, initial, &accepted);
+    if (!accepted || name.trimmed().isEmpty()) return {};
+    const auto file = queryFileName(name);
+    if (file.isEmpty())
+        QMessageBox::warning(parent, "查询名称无效", "请输入不包含路径或保留字符的名称。");
+    return file;
 }
 
 class QueryLibrary final : public WorkspacePane {
@@ -57,17 +68,22 @@ public:
     QJsonObject sessionState() const override {
         return {{"kind", "queryLibrary"}, {"profileId", profileId}, {"database", database}, {"schema", schema}};
     }
-    void refresh() {
+    void refresh(const QString& preferred = {}) {
         model->removeRows(0, model->rowCount());
+        int selected = 0;
         for (const auto& file : folder.entryInfoList({"*.sql"}, QDir::Files | QDir::NoSymLinks, QDir::Name | QDir::IgnoreCase)) {
             if (!file.fileName().contains(filter->text().trimmed(), Qt::CaseInsensitive)) continue;
+            if (file.fileName() == preferred) selected = model->rowCount();
             auto* name = new QStandardItem(file.completeBaseName());
             name->setData(file.fileName(), Qt::UserRole);
             model->appendRow({name, new QStandardItem(file.lastModified().toString("yyyy-MM-dd HH:mm"))});
         }
-        if (model->rowCount()) grid->selectRow(0);
+        if (model->rowCount()) {
+            grid->selectRow(selected);
+            if (!preferred.isEmpty()) grid->scrollTo(model->index(selected, 0));
+        }
         hint->setText(model->rowCount() ? QString("%1 条查询").arg(model->rowCount())
-                                       : "没有匹配的查询。可以从编辑器保存 SQL，或导入 SQL 文件。");
+                                       : "没有匹配的查询。可以新建查询语句或导入 SQL 文件。");
     }
     QString selectedName() const { return grid->currentIndex().siblingAtColumn(0).data(Qt::UserRole).toString(); }
     QString schema;
@@ -77,6 +93,85 @@ public:
     navidog::ui::TextInput* filter = nullptr;
     QLabel* hint = nullptr;
 };
+
+void createLibraryQuery(QueryLibrary& library, const ApplicationSettings& settings,
+                        const navidog::ConnectionProfile* profile, navidog::MetadataSnapshotPtr metadata) {
+    navidog::ui::Dialog dialog(&library);
+    dialog.setObjectName("newLibraryQueryDialog");
+    dialog.setWindowTitle("新建查询语句");
+    dialog.resize(720, 470);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* fields = new QFormLayout;
+    auto* name = new navidog::ui::TextInput;
+    name->setObjectName("newLibraryQueryName");
+    fields->addRow("名称", name);
+    layout->addLayout(fields);
+
+    auto* editor = new SqlEditor(&dialog);
+    editor->setObjectName("newLibraryQuerySql");
+    editor->setAccessibleName("SQL 语句");
+    editor->setPlaceholderText("输入 SQL…");
+    if (profile) editor->setDatabaseContext(*profile, library.database, library.schema);
+    editor->setMetadataSnapshot(std::move(metadata));
+    editor->setQuerySafetyPolicy(settings.querySafety);
+    editor->applyPreferences(settings.editorFontSize, settings.editorIndentWidth, settings.editorWordWrap,
+                             settings.editorCompletion, settings.completionMinPrefix);
+    layout->addWidget(editor, 1);
+
+    auto* error = new QLabel;
+    error->setObjectName("newLibraryQueryError");
+    error->setTextFormat(Qt::PlainText);
+    error->setWordWrap(true);
+    error->hide();
+    layout->addWidget(error);
+    auto* buttons = new navidog::ui::FormButtons(&dialog);
+    auto* save = buttons->button(QDialogButtonBox::Save);
+    save->setEnabled(false);
+    layout->addWidget(buttons);
+    const auto edited = [=] {
+        error->hide();
+        save->setEnabled(!name->text().trimmed().isEmpty() && !editor->document()->isEmpty());
+    };
+    QObject::connect(name, &QLineEdit::textChanged, &dialog, edited);
+    QObject::connect(editor, &QPlainTextEdit::textChanged, &dialog, edited);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    QString savedName;
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        const auto filename = queryFileName(name->text());
+        try {
+            if (filename.isEmpty()) throw std::runtime_error("请输入不含路径或保留字符的名称（最多 140 个字符）。");
+            if (editor->document()->characterCount() - 1 > navidog::defaultScriptBytes)
+                throw std::runtime_error("SQL 文本超过 4 MiB");
+            const auto sql = editor->toPlainText();
+            if (sql.trimmed().isEmpty()) throw std::runtime_error("请输入 SQL 语句。");
+            if (!library.folder.mkpath(".")) throw std::runtime_error("无法创建查询库目录");
+            // Publish a complete file without replacing a name created elsewhere during the save.
+            QTemporaryDir staging(library.folder.filePath(".new-query-XXXXXX"));
+            if (!staging.isValid()) throw std::runtime_error(staging.errorString().toStdString());
+            QFile file(staging.filePath("statement.sql"));
+            navidog::writeScriptDocument({}, file.fileName(), sql);
+            const auto target = library.folder.filePath(filename);
+            if (!file.rename(target)) {
+                const QFileInfo info(target);
+                if (info.exists() || info.isSymLink()) throw std::runtime_error("查询库中已有同名文件");
+                throw std::runtime_error(file.errorString().toStdString());
+            }
+            savedName = filename;
+            dialog.accept();
+        } catch (const std::exception& e) {
+            error->setText(QString::fromUtf8(e.what()));
+            error->show();
+        }
+    });
+    name->setFocus();
+    if (dialog.exec() != QDialog::Accepted) return;
+    if (!savedName.contains(library.filter->text().trimmed(), Qt::CaseInsensitive)) {
+        const QSignalBlocker blocker(library.filter);
+        library.filter->clear();
+    }
+    library.refresh(savedName);
+}
 
 class ResultChart final : public QWidget {
 public:
@@ -186,15 +281,16 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     auto* pane = new QueryLibrary(id, db, schema, queryDirectory(dataDirectory_, id, db, schema));
     auto* layout = new QVBoxLayout(pane);
     auto* tools = new QHBoxLayout;
-    auto* open = new navidog::ui::Button("打开", "openSavedQuery");
-    auto* import = new navidog::ui::Button("导入 SQL…", "importSavedQuery");
-    auto* rename = new navidog::ui::Button("重命名…", "renameSavedQuery");
-    auto* remove = new navidog::ui::Button("移到废纸篓", "removeSavedQuery");
-    auto* create = new navidog::ui::Button("新建查询", "newLibraryQuery");
+    auto* open = new navidog::ui::Button("打开", "openSavedQuery", Icon::Open);
+    auto* import = new navidog::ui::Button("导入 SQL…", "importSavedQuery", Icon::Import);
+    auto* rename = new navidog::ui::Button("重命名…", "renameSavedQuery", Icon::Edit);
+    auto* remove = new navidog::ui::Button("移到废纸篓", "removeSavedQuery", Icon::Remove);
+    auto* create = new navidog::ui::Button("新建查询语句…", "newLibraryQuery", Icon::NewQuery);
     for (auto* button : {open, create, import, rename, remove}) tools->addWidget(button);
     tools->addStretch();
     pane->filter = new navidog::ui::TextInput;
     pane->filter->setPlaceholderText("搜索查询名称");
+    pane->filter->addAction(navidog::ui::quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
     tools->addWidget(pane->filter);
     layout->addLayout(tools);
     pane->grid = new navidog::ui::ObjectGrid;
@@ -240,8 +336,13 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     connect(pane->grid, &QTableView::doubleClicked, pane, [pane, openSelected](const QModelIndex& index) {
         pane->grid->afterDoubleClick(index, [openSelected](const QModelIndex&) { openSelected(); });
     });
-    connect(create, &QToolButton::clicked, pane, [this, id, db, schema] {
-        newQuery({}, id, db, navidog::WorkspaceTabKind::Query, schema);
+    connect(create, &QToolButton::clicked, pane, [this, pane] {
+        const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+            [pane](const auto& item) { return item.id == pane->profileId; });
+        auto metadata = profile == profiles_.cend() ? navidog::MetadataSnapshotPtr{}
+            : metadata_->snapshot(*profile, pane->database, pane->schema);
+        createLibraryQuery(*pane, preferences_, profile == profiles_.cend() ? nullptr : &*profile,
+                           std::move(metadata));
     });
     connect(pane->filter, &QLineEdit::textChanged, pane, [pane] { pane->refresh(); });
     connect(import, &QToolButton::clicked, pane, [this, pane] {
@@ -281,7 +382,8 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     QStringList scope{connection_->itemText(connection_->findData(id))};
     if (!db.isEmpty()) scope << db;
     if (!schema.isEmpty() && schema != db) scope << schema;
-    tabs_->setCurrentIndex(addWorkspaceTab(pane, "查询库 · " + scope.join(" / ")));
+    tabs_->setCurrentIndex(addWorkspaceTab(pane, "查询库 · " + scope.join(" / "),
+                                          navidog::ui::objectIcon("querySnippets")));
 }
 
 void MainWindow::saveQueryInLibrary(QueryPane* query) {
@@ -326,8 +428,8 @@ MySqlAccountsPane *MainWindow::openMySqlAccounts(const QString &id, bool readNow
     auto *pane = new MySqlAccountsPane(*profile, [this, id] {
         return databaseToolProfile(id, navidog::CatalogNode{});
     });
-    const auto index = addWorkspaceTab(pane, profile->name + " · 用户与权限");
-    tabs_->setTabIcon(index, navidog::ui::objectIcon("users"));
+    const auto index = addWorkspaceTab(pane, profile->name + " · 用户与权限",
+                                       navidog::ui::objectIcon("users"));
     tabs_->setCurrentIndex(index);
     if (readNow)
         pane->refresh();
@@ -336,7 +438,7 @@ MySqlAccountsPane *MainWindow::openMySqlAccounts(const QString &id, bool readNow
 
 void MainWindow::attachEventEditor(EventEditorPane *pane, const QString &title, WorkspacePane *list,
                                    std::function<void()> refresh) {
-    tabs_->setCurrentIndex(addWorkspaceTab(pane, title));
+    tabs_->setCurrentIndex(addWorkspaceTab(pane, title, navidog::ui::objectIcon("events")));
     pane->closeRequested = [this, pane] { requestCloseWorkspaceTab(pane); };
     pane->saved = [this, pane, list = QPointer<WorkspacePane>(list), refresh = std::move(refresh)] {
         const bool active = tabs_->currentWidget() == pane;
@@ -367,7 +469,8 @@ ScheduledJobsPane *MainWindow::openScheduledJobs(const QString &id, const navido
     auto *list = new ScheduledJobsPane(profile, service_, [this, id, scope] { return databaseToolProfile(id, scope); });
     list->setProperty("eventSchema", scope.schema);
     list->editRequested = [this, id, scope, list](const auto &job) { openScheduledJobEditor(id, scope, job, list); };
-    tabs_->setCurrentIndex(addWorkspaceTab(list, navidog::scheduledJobsName(profile.driver) + " · 事件"));
+    tabs_->setCurrentIndex(addWorkspaceTab(list, navidog::scheduledJobsName(profile.driver) + " · 事件",
+                                          navidog::ui::objectIcon("events")));
     if (readNow) list->refresh();
     return list;
 }
@@ -445,8 +548,7 @@ ServerAccountsPane *MainWindow::openServerAccounts(const QString &id, const QStr
         return databaseToolProfile(id,context);
     });
     const auto index=addWorkspaceTab(pane,profile->name+
-        (database.isEmpty() ? "" : " / "+database)+" · 用户与权限");
-    tabs_->setTabIcon(index,navidog::ui::objectIcon("users"));
+        (database.isEmpty() ? "" : " / "+database)+" · 用户与权限", navidog::ui::objectIcon("users"));
     tabs_->setCurrentIndex(index);
     if (readNow) pane->refresh();
     return pane;
@@ -493,13 +595,15 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
     const auto kind = profile->driver;
     const auto attachActions = [this, id, context, kind, sql](QueryPane* list) {
         if (list->findChild<QWidget*>("serverObjectActions")) return;
+        list->run->setText("刷新列表");
+        navidog::ui::setButtonIcon(list->run, Icon::Refresh, Qt::white);
         auto* actions = new QWidget(list);
         actions->setObjectName("serverObjectActions");
         auto* tools = new QHBoxLayout(actions);
         tools->setContentsMargins(8, 3, 8, 3);
-        const auto add = [actions, tools](const QString& title, const QString& name,
+        const auto add = [actions, tools](const QString& title, const QString& name, Icon icon,
                                           std::function<void()> handler) {
-            auto* button = new navidog::ui::Button(title, name);
+            auto* button = new navidog::ui::Button(title, name, icon);
             tools->addWidget(button);
             QObject::connect(button, &QToolButton::clicked, actions, std::move(handler));
         };
@@ -578,9 +682,9 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
                         openMysqlEventEditor(id, context, result.definition, guard, sql);
                     });
             };
-            add("新建事件…", "newServerEvent", [openDesigner, context] { openDesigner({}, context.schema); });
+            add("新建事件…", "newServerEvent", Icon::Add, [openDesigner, context] { openDesigner({}, context.schema); });
             const auto usesFormForDefinition = navidog::usesGaussEvents(kind) || kind == DatabaseKind::OceanBase;
-            if (!usesFormForDefinition) add("查看定义", "viewServerEventDefinition", [this, id, context, qualifiedEvent] {
+            if (!usesFormForDefinition) add("查看定义", "viewServerEventDefinition", Icon::Document, [this, id, context, qualifiedEvent] {
                 const auto name = qualifiedEvent();
                 if (name.isEmpty())
                     return;
@@ -589,24 +693,33 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
                 tabs_->setTabText(tabs_->currentIndex(), "事件定义");
                 querySessions_->run(*currentPane(), statement);
             });
-            add(usesFormForDefinition ? "查看 / 编辑事件…" : "编辑事件…", "editServerEvent",
+            add(usesFormForDefinition ? "查看 / 编辑事件…" : "编辑事件…", "editServerEvent", Icon::Edit,
                 [openDesigner, selectedEvent, selectedSchema] {
                 const auto name = selectedEvent();
                 if (!name.isEmpty())
                     openDesigner(name, selectedSchema());
             });
-            for (const auto& operation : {std::pair<QString, QString>{"启用", "ENABLE"}, {"停用", "DISABLE"}, {"删除", "DROP"}}) {
-                if ((kind == DatabaseKind::OceanBase || navidog::usesGaussEvents(kind)) && operation.second != "DROP")
+            const struct {
+                QString title;
+                QString command;
+                Icon icon;
+            } operations[] = {
+                {"启用", "ENABLE", Icon::Check},
+                {"停用", "DISABLE", Icon::Pause},
+                {"删除", "DROP", Icon::Remove},
+            };
+            for (const auto& operation : operations) {
+                if ((kind == DatabaseKind::OceanBase || navidog::usesGaussEvents(kind)) && operation.command != "DROP")
                     continue;
-                add(operation.first, "event" + operation.second, [this, qualifiedEvent, runChange, operation] {
+                add(operation.title, "event" + operation.command, operation.icon, [this, qualifiedEvent, runChange, operation] {
                     const auto name = qualifiedEvent();
                     if (name.isEmpty()) return;
-                    const auto note = operation.second == "ENABLE" ? "。启用后将按已有计划运行。" : "？";
-                    if (QMessageBox::question(this, operation.first + "事件",
-                            operation.first + "事件 " + name + note,
+                    const auto note = operation.command == "ENABLE" ? "。启用后将按已有计划运行。" : "？";
+                    if (QMessageBox::question(this, operation.title + "事件",
+                            operation.title + "事件 " + name + note,
                             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
-                    runChange(operation.second == "DROP" ? "DROP EVENT " + name :
-                              "ALTER EVENT " + name + " " + operation.second);
+                    runChange(operation.command == "DROP" ? "DROP EVENT " + name :
+                              "ALTER EVENT " + name + " " + operation.command);
                 });
             }
         }
@@ -622,7 +735,6 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
             tabs_->setCurrentIndex(i);
             query->editor->setReadOnly(true);
             query->setProperty("mysqlEventList", true);
-            query->run->setText("刷新列表");
             attachActions(query);
             if (readNow) querySessions_->run(*query, sql);
             return;
@@ -633,7 +745,6 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
     if (!query) return;
     query->editor->setReadOnly(true);
     query->setProperty("mysqlEventList", true);
-    query->run->setText("刷新列表");
     query->setProperty("queryBaseTitle", title);
     attachActions(query);
     tabs_->setTabText(tabs_->currentIndex(), title);

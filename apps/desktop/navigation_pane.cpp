@@ -40,8 +40,44 @@ enum ItemRole {
     ConnectedRole,
     PreFilterExpansionRole,
     MutedIconRole,
-    NavigationOrderRole
+    NavigationOrderRole,
+    DatabaseArtworkRole
 };
+
+QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
+    static const auto icons = [] {
+        QHash<QString, QIcon> result;
+        const auto add = [&result](const QString& asset, std::initializer_list<const char*> kinds) {
+            const QIcon icon(":/navigation-icons/" + asset + ".png");
+            for (const auto* value : kinds) result.insert(QString::fromLatin1(value), icon);
+        };
+        add("database", {"database"});
+        add("database-inactive", {"inactiveDatabase"});
+        add("schema", {"schema"});
+        add("folder", {"connectionGroup", "tableGroup", "querySnippets", "snippetGroup", "etcdDirectory"});
+        add("table", {"table", "tables", "mongoCollection", "mongoCollections", "tdChildren", "tdStables"});
+        add("view", {"view", "views"});
+        add("materialized-view", {"materializedView", "materializedViews"});
+        add("procedure", {"procedure", "procedures"});
+        add("function", {"function", "functions"});
+        add("trigger", {"trigger", "triggers"});
+        add("event", {"event", "events", "job", "jobs"});
+        add("users", {"user", "users", "kafkaGroup", "kafkaGroups", "rocketGroup", "rocketGroups"});
+        add("column", {"column", "parameter", "parameters"});
+        add("columns", {"columns"});
+        add("key", {"index", "indexes", "keys", "primaryKey", "uniqueKey", "constraints", "check", "checks",
+                    "redisKey", "redisKeys"});
+        add("link", {"foreignKey", "foreignKeys", "synonym", "synonyms", "nebulaEdge", "nebulaEdges",
+                     "neoType", "neoTypes", "rabbitBindings"});
+        add("sequence", {"sequence", "sequences", "rocketQueues", "rocketOffsets"});
+        add("network", {"neoLabel", "neoLabels", "nebulaSpace", "nebulaTag", "nebulaTags",
+                        "kafkaBrokers", "rocketBrokers", "zooNode", "iotdbDevice", "iotdbDevices"});
+        add("query", {"querySnippet"});
+        return result;
+    }();
+    const auto icon = icons.constFind(kind);
+    return icon != icons.cend() ? *icon : navidog::ui::objectIcon(kind, expandable);
+}
 
 // Local snippets stay after catalog rows, including rows added by a refresh.
 int catalogInsertionRow(const QTreeWidgetItem *parent) {
@@ -51,22 +87,6 @@ int catalogInsertionRow(const QTreeWidgetItem *parent) {
     return count;
 }
 
-QIcon locateIcon(const QColor &color) {
-    QPixmap pixmap(32, 32);
-    pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(color, 2.5, Qt::SolidLine, Qt::RoundCap));
-    painter.drawEllipse(QPointF(16, 16), 9, 9);
-    painter.drawLine(16, 3, 16, 9);
-    painter.drawLine(16, 23, 16, 29);
-    painter.drawLine(3, 16, 9, 16);
-    painter.drawLine(23, 16, 29, 16);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(color);
-    painter.drawEllipse(QPointF(16, 16), 2.5, 2.5);
-    return QIcon(pixmap);
-}
 
 bool isConnectionRow(const QTreeWidgetItem *item) {
     return item && !item->data(0, ProfileRole).toString().isEmpty() &&
@@ -106,6 +126,19 @@ class NavigationTree final : public navidog::ui::ObjectTree {
     }
 
   protected:
+    void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override {
+        ObjectTree::drawBranches(painter, rect, index);
+        if (index.data(CatalogRole).value<navidog::CatalogNode>().kind != "column") return;
+        const int side = qMin(indentation() - 2, rect.height() - 2);
+        if (side <= 0) return;
+        // Column rows already have an unused branch slot. Keep the label aligned.
+        const int inset = (indentation() - side) / 2;
+        const int x = layoutDirection() == Qt::RightToLeft ? rect.left() + inset
+                                                          : rect.right() + 1 - inset - side;
+        static const QIcon icon = navigationObjectIcon("column");
+        icon.paint(painter, QRect(x, rect.y() + (rect.height() - side) / 2, side, side));
+    }
+
     void selectionChanged(const QItemSelection& selected, const QItemSelection& deselected) override {
         ObjectTree::selectionChanged(selected,deselected);
         if (adjustingSelection_ || !selectionModel()) return;
@@ -339,16 +372,49 @@ class NavigationTree final : public navidog::ui::ObjectTree {
     }
 };
 
-class NavigationIconDelegate final : public QStyledItemDelegate {
+class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegate {
   public:
-    using QStyledItemDelegate::QStyledItemDelegate;
+    using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
 
   protected:
+    QIcon artworkForPainting(const QStyleOptionViewItem &option,
+                             const QModelIndex &index) const override {
+        if (!index.data(DatabaseArtworkRole).toBool())
+            return option.icon;
+
+        const auto key = option.icon.cacheKey();
+        if (const auto *cropped = databaseArtwork_.object(key))
+            return *cropped;
+
+        // Logos may have transparent margins in both the original and the
+        // bundled canvas. Trim them only when painting a database node.
+        const auto source = option.icon.pixmap(QSize(128, 128));
+        const auto pixels = source.toImage().convertToFormat(QImage::Format_ARGB32);
+        QRect bounds;
+        for (int y = 0; y < pixels.height(); ++y) {
+            const auto *row = reinterpret_cast<const QRgb *>(pixels.constScanLine(y));
+            for (int x = 0; x < pixels.width(); ++x)
+                if (qAlpha(row[x]) > 8)
+                    bounds |= QRect(x, y, 1, 1);
+        }
+        if (bounds.isEmpty())
+            return option.icon;
+        const auto crop = bounds.adjusted(-1, -1, 1, 1).intersected(pixels.rect());
+        const QIcon cropped(source.copy(crop));
+        databaseArtwork_.insert(key, new QIcon(cropped));
+        return cropped;
+    }
+
     void initStyleOption(QStyleOptionViewItem *option,
                          const QModelIndex &index) const override {
         QStyledItemDelegate::initStyleOption(option, index);
         if (!index.data(MutedIconRole).toBool() || option->icon.isNull())
             return;
+
+        if (index.data(CatalogRole).value<navidog::CatalogNode>().kind == "database") {
+            option->icon = navigationObjectIcon("inactiveDatabase");
+            return;
+        }
 
         const auto key = option->icon.cacheKey();
         if (const auto *muted = mutedIcons_.object(key)) {
@@ -376,6 +442,7 @@ class NavigationIconDelegate final : public QStyledItemDelegate {
 
   private:
     mutable QCache<qint64, QIcon> mutedIcons_;
+    mutable QCache<qint64, QIcon> databaseArtwork_;
 };
 
 template <class Entry>
@@ -453,6 +520,7 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     cachedTree_->setHeaderHidden(true);
     cachedTree_->setUniformRowHeights(true);
     cachedTree_->setIndentation(17);
+    cachedTree_->setItemDelegate(new NavigationIconDelegate(cachedTree_));
     cachedTree_->setExpandsOnDoubleClick(false);
     cachedLayout->addWidget(cachedTree_, 1);
     layout->addWidget(cachedResults_, 1);
@@ -492,15 +560,17 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     search_->setPlaceholderText("搜索连接或对象…");
     search_->setToolTip("搜索导航树和未打开连接的本地元数据缓存");
     search_->setClearButtonEnabled(true);
+    search_->addAction(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Search, false),
+                       QLineEdit::LeadingPosition);
     auto *searchRow = new QHBoxLayout;
     searchRow->setSpacing(2);
     searchRow->addWidget(search_, 1);
-    locate_->setIcon(locateIcon(palette().color(QPalette::ButtonText)));
+    locate_->setIcon(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Locate, false));
     locate_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     locate_->setToolTip("清除筛选并在完整导航树中定位所选节点");
     locate_->setEnabled(false);
     searchRow->addWidget(locate_);
-    auto *collapse = new navidog::ui::Button("收起", "collapseNavigation");
+    auto *collapse = new navidog::ui::Button("收起", "collapseNavigation", navidog::ui::QuickActionIcon::Fold);
     collapse->setToolTip("折叠全部导航节点");
     searchRow->addWidget(collapse);
     layout->addLayout(searchRow);
@@ -553,7 +623,9 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     const auto node = data.value<navidog::CatalogNode>();
     if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
     if (node.kind == "querySnippets" || node.kind == "snippetGroup") { item->setExpanded(!item->isExpanded()); return; }
-    if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection")
+    if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
+        QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "kafkaBrokers", "kafkaGroup",
+                    "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup"}.contains(node.kind))
         emit previewRequested(item);
     else if (node.kind=="trigger" && std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==item->data(0,ProfileRole).toString() && navidog::supportsSourceDesign(p.driver,"trigger");}))
         emit sourceRequested(item);
@@ -610,6 +682,9 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
                                        QTreeWidgetItem *item) {
     const bool enabled = !service_.busy() && !dialogOpen_;
     using A = navidog::NodeAction;
+    using Icon = navidog::ui::QuickActionIcon;
+    using navidog::ui::addIconAction;
+    using navidog::ui::addIconMenu;
     if (action == A::NewGroup) {
         menu.addAction("新建分组…", this, &NavigationPane::addConnectionGroup)
             ->setEnabled(enabled);
@@ -640,10 +715,10 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
             return;
         auto *manage = menu.addMenu("管理组");
         manage->setEnabled(enabled);
-        manage->addAction("新建组…", this, &NavigationPane::addConnectionGroup);
-        auto *move = manage->addMenu("移动到分组");
+        addIconAction(*manage, Icon::NewFolder, "新建组…", this, &NavigationPane::addConnectionGroup);
+        auto *move = addIconMenu(*manage, Icon::Folder, "移动到分组");
         for (const auto &group : groups_) {
-            auto *target = move->addAction(group.name, this,
+            auto *target = addIconAction(*move, Icon::Folder, group.name, this,
                                            [this, id, targetId = group.id] {
                                                moveConnection(id, targetId);
                                            });
@@ -651,8 +726,7 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
             target->setChecked(group.id == profile->groupId);
         }
         move->setEnabled(!groups_.isEmpty());
-        manage
-            ->addAction("从组中排除", this,
+        addIconAction(*manage, Icon::Close, "从组中排除", this,
                         [this, id] { moveConnection(id, {}); })
             ->setEnabled(!profile->groupId.isEmpty());
         break;
@@ -660,22 +734,21 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
     case A::ManageTableGroup: {
         auto *manage = menu.addMenu("管理组");
         manage->setEnabled(enabled);
-        manage->addAction("新建组…", this, [this, id, node] {
+        addIconAction(*manage, Icon::NewFolder, "新建组…", this, [this, id, node] {
             manageTableGroup(id, node, TableGroupAction::Create);
         });
-        auto *move = manage->addMenu("添加到组");
+        auto *move = addIconMenu(*manage, Icon::Folder, "添加到组");
         const auto settings =
             tableSettings_.value(tableSettingsKey(id, node)).toObject();
         const auto names = settings["groups"].toArray();
         for (auto name : names) {
             auto label = name.toString();
-            move->addAction(label, this, [this, id, node, label] {
+            addIconAction(*move, Icon::Folder, label, this, [this, id, node, label] {
                 manageTableGroup(id, node, TableGroupAction::Assign, label);
             });
         }
         move->setEnabled(node.kind == "table" && !names.isEmpty());
-        manage
-            ->addAction("从组中排除", this,
+        addIconAction(*manage, Icon::Close, "从组中排除", this,
                         [this, id, node] {
                             manageTableGroup(id, node,
                                              TableGroupAction::Remove);
@@ -1038,7 +1111,7 @@ NavigationPane::namespaces(const QString &id) const {
         const auto *child = connection->child(i);
         const auto node =
             child->data(0, CatalogRole).value<navidog::CatalogNode>();
-        if (node.kind == "schema") {
+        if (node.kind == "schema" || node.kind == "nebulaSpace") {
             result << node;
         } else if (node.kind == "database") {
             result << node;
@@ -1140,7 +1213,7 @@ void NavigationPane::rebuild() {
     for (const auto &group : groups_) {
         auto *item = new NavigationOrderItem(tree_, {group.name});
         item->setData(0, GroupRole, group.id);
-        item->setIcon(0, style()->standardIcon(QStyle::SP_DirIcon));
+        item->setIcon(0, navigationObjectIcon("connectionGroup"));
         item->setExpanded(expandedGroups.value(group.id, true));
         groupItems[group.id] = item;
     }
@@ -1159,6 +1232,7 @@ void NavigationPane::rebuild() {
         } else
             item = addCatalogItem(parent, profile.id, node);
         item->setIcon(0, navidog::ui::databaseIcon(profile.driver));
+        item->setData(0, DatabaseArtworkRole, true);
     }
     qDeleteAll(items);
     if (!selectedId.isEmpty() &&
@@ -1255,18 +1329,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
         item->setData(0, MutedIconRole, true);
     if (node.kind == "column")
         return item;
-    if (QStringList{"connection", "database",  "schema",     "table",
-                    "tables",     "view",      "views", "materializedView", "materializedViews", "redisKeys", "redisKey", "mongoCollection",
-                    "index",      "indexes",   "foreignKey", "foreignKeys",
-                    "check",      "checks",    "trigger",    "triggers",
-                    "primaryKey", "functions", "function",   "procedures",
-                    "procedure"}
-            .contains(node.kind))
-        item->setIcon(0, navidog::ui::objectIcon(node.kind));
-    else
-        item->setIcon(0, style()->standardIcon(node.expandable
-                                                   ? QStyle::SP_DirIcon
-                                                   : QStyle::SP_FileIcon));
+    item->setIcon(0, navigationObjectIcon(node.kind, node.expandable));
     if (node.kind == "querySnippets" || node.kind == "snippetGroup") {
         item->setData(0,LoadedRole,true);
         renderSnippetChildren(item,node.kind == "snippetGroup" ? node.key : QString{});
@@ -1440,7 +1503,8 @@ void NavigationPane::queueRefresh(const QString &profileId) {
         profile->driver == navidog::DatabaseKind::MongoDb;
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
-        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "mongoCollection"};
+        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "mongoCollection",
+        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "hivePartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "neoLabels", "neoTypes", "nebulaSpace", "nebulaTags", "nebulaEdges"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
         if (item->data(0, ProfileRole).toString() != profileId ||
@@ -1962,6 +2026,7 @@ void NavigationPane::searchCachedObjects() {
             const auto node = connection->data(0, CatalogRole).value<navidog::CatalogNode>();
             auto *group = new QTreeWidgetItem(cachedTree_, {connection->text(0)});
             group->setIcon(0, connection->icon(0));
+            group->setData(0, DatabaseArtworkRole, true);
             for (const auto &match : entry.second) {
                 if (count == displayLimit)
                     break;
@@ -1976,8 +2041,10 @@ void NavigationPane::searchCachedObjects() {
                     context << match.parent;
                 auto *item = new QTreeWidgetItem(group, {context.isEmpty() ? match.name :
                     match.name + "  ·  " + context.join('.')});
-                if (match.kind != "column")
-                    item->setIcon(0, navidog::ui::objectIcon(match.kind));
+                if (match.kind == "database")
+                    item->setIcon(0, navigationObjectIcon("inactiveDatabase"));
+                else if (match.kind != "column")
+                    item->setIcon(0, navigationObjectIcon(match.kind));
                 item->setData(0, ProfileRole, entry.first);
                 item->setToolTip(0, (context << match.name).join('.') +
                                     "\n来自本地缓存，双击定位到所属连接");

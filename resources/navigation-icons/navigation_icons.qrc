@@ -1,0 +1,25 @@
+<RCC>
+    <qresource prefix="/navigation-icons">
+        <file alias="column.png">png/column.png</file>
+        <file alias="columns.png">png/columns.png</file>
+        <file alias="database.png">png/database.png</file>
+        <file alias="database-inactive.png">png/database-inactive.png</file>
+        <file alias="event.png">png/event.png</file>
+        <file alias="folder.png">png/folder.png</file>
+        <file alias="function.png">png/function.png</file>
+        <file alias="key.png">png/key.png</file>
+        <file alias="link.png">png/link.png</file>
+        <file alias="materialized-view.png">png/materialized-view.png</file>
+        <file alias="network.png">png/network.png</file>
+        <file alias="procedure.png">png/procedure.png</file>
+        <file alias="query.png">png/query.png</file>
+        <file alias="schema.png">png/schema.png</file>
+        <file alias="sequence.png">png/sequence.png</file>
+        <file alias="table.png">png/table.png</file>
+        <file alias="trigger.png">png/trigger.png</file>
+        <file alias="users.png">png/users.png</file>
+        <file alias="view.png">png/view.png</file>
+        <file>LICENSE</file>
+        <file>NOTICE</file>
+    </qresource>
+</RCC>

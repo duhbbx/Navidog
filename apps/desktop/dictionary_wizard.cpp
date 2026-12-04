@@ -310,6 +310,7 @@ private:
         tree->setExpandsOnDoubleClick(true);
         tree->setIndentation(17);
         tree->setIconSize({18,18});
+        tree->setItemDelegate(new EnlargedItemIconDelegate(tree));
         layout->addWidget(tree,1);
         auto* bar = new QHBoxLayout;
         if (!reorder) {

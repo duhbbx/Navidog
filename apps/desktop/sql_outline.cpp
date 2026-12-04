@@ -297,11 +297,11 @@ void SqlEditorArea::nodeMenu(const QPoint &position) {
     tree_->setCurrentItem(item);
     const QPersistentModelIndex index(tree_->indexFromItem(item));
     navidog::ui::ContextMenu menu(this);
-    auto *jump = menu.addAction("定位到开头", this, [this, index] { if (index.isValid()) locate(tree_->itemFromIndex(index), false); });
+    auto *jump = navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Locate, "定位到开头", this, [this, index] { if (index.isValid()) locate(tree_->itemFromIndex(index), false); });
     jump->setObjectName("sqlOutlineLocate");
-    auto *select = menu.addAction("选中 SQL", this, [this, index] { if (index.isValid()) locate(tree_->itemFromIndex(index), true); });
+    auto *select = navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::SelectAll, "选中 SQL", this, [this, index] { if (index.isValid()) locate(tree_->itemFromIndex(index), true); });
     select->setObjectName("sqlOutlineSelect");
-    auto *copyAction = menu.addAction("复制 SQL", this, [this, index] { if (index.isValid()) copy(tree_->itemFromIndex(index)); });
+    auto *copyAction = navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Copy, "复制 SQL", this, [this, index] { if (index.isValid()) copy(tree_->itemFromIndex(index)); });
     copyAction->setObjectName("sqlOutlineCopy");
     menu.execAt(tree_->viewport()->mapToGlobal(position), tree_);
 }

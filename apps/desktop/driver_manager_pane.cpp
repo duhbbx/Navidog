@@ -2,6 +2,7 @@
 #include "workspace_pane.hpp"
 #include "components.hpp"
 #include "navidog/database.hpp"
+#include "navidog/http_services.hpp"
 #include "navidog/driver_packages.hpp"
 #include <QCryptographicHash>
 #include <QDesktopServices>
@@ -37,16 +38,28 @@ namespace {
 using navidog::DriverDownload;
 using navidog::DriverPackage;
 using navidog::DatabaseKind;
+using navidog::JavaRuntimePreference;
+using navidog::JavaRuntimeSource;
 
 
 using namespace navidog::ui;
 
 enum class Page { Catalog, Jdbc, Storage };
-enum class Family { All, Relational, Domestic, Embedded, Analytics, Document };
+enum class Family { All, Relational, Domestic, Embedded, Analytics, Document, Messaging };
 enum class State { All, Available, Setup, Unavailable };
 
 constexpr std::pair<DatabaseKind, DriverPackage> jdbcPackages[] = {
     {DatabaseKind::H2, DriverPackage::H2},
+    {DatabaseKind::Access, DriverPackage::Access},
+    {DatabaseKind::Ignite2, DriverPackage::Ignite2},
+    {DatabaseKind::Neo4j, DriverPackage::Neo4j},
+    {DatabaseKind::Iris, DriverPackage::Iris},
+    {DatabaseKind::Spanner, DriverPackage::Spanner},
+    {DatabaseKind::SpannerPostgres, DriverPackage::Spanner},
+    {DatabaseKind::Hive, DriverPackage::Hive},
+    {DatabaseKind::SparkSql, DriverPackage::Hive},
+    {DatabaseKind::Trino, DriverPackage::Trino},
+    {DatabaseKind::PrestoSql, DriverPackage::PrestoSql},
     {DatabaseKind::Dameng, DriverPackage::Dameng},
     {DatabaseKind::Db2, DriverPackage::Db2},
     {DatabaseKind::Kingbase, DriverPackage::Kingbase},
@@ -56,15 +69,47 @@ constexpr std::pair<DatabaseKind, DriverPackage> jdbcPackages[] = {
 
 Family driverFamily(DatabaseKind kind) {
     switch (kind) {
+    case DatabaseKind::Rqlite:
     case DatabaseKind::SQLite:
     case DatabaseKind::H2:
+    case DatabaseKind::Access:
     case DatabaseKind::DuckDb:
         return Family::Embedded;
+    case DatabaseKind::BigQuery:
+    case DatabaseKind::Spanner:
+    case DatabaseKind::SpannerPostgres:
+    case DatabaseKind::Databend:
+    case DatabaseKind::CnosDb:
+    case DatabaseKind::IoTDb:
+    case DatabaseKind::Tdengine:
+    case DatabaseKind::Hive:
+    case DatabaseKind::SparkSql:
+    case DatabaseKind::Ignite3:
+    case DatabaseKind::Ignite2:
+    case DatabaseKind::Trino:
+    case DatabaseKind::PrestoSql:
     case DatabaseKind::ClickHouse:
     case DatabaseKind::Doris:
     case DatabaseKind::StarRocks:
         return Family::Analytics;
+    case DatabaseKind::RabbitMq:
+    case DatabaseKind::Pulsar:
+    case DatabaseKind::Mqtt:
+    case DatabaseKind::Kafka:
+    case DatabaseKind::RocketMq:
+        return Family::Messaging;
+    case DatabaseKind::ZooKeeper:
+    case DatabaseKind::Etcd:
+    case DatabaseKind::EtcdV2:
     case DatabaseKind::Redis:
+    case DatabaseKind::Qdrant:
+    case DatabaseKind::Weaviate:
+    case DatabaseKind::ChromaDb:
+    case DatabaseKind::CouchDb:
+    case DatabaseKind::Meilisearch:
+    case DatabaseKind::Neo4j:
+    case DatabaseKind::NebulaGraph:
+    case DatabaseKind::Cassandra:
     case DatabaseKind::MongoDb:
         return Family::Document;
     case DatabaseKind::Dameng:
@@ -132,7 +177,63 @@ QVector<DriverEntry> driverEntries() {
                         : "可安装托管 JAR，也可以在连接的高级设置中选择厂商 JAR。";
             }
         }
+        if (const auto service=navidog::httpServiceInfo(info.id)) {
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl(QString::fromLatin1(service->documentation));
+        }
         switch (info.id) {
+        case DatabaseKind::Mqtt:
+            entry.transport = "MQTT";
+            entry.vendorUrl = QUrl("https://mqtt.org/mqtt-specification/");
+            break;
+        case DatabaseKind::ZooKeeper:
+            entry.transport = "ZooKeeper";
+            entry.vendorUrl = QUrl("https://zookeeper.apache.org/doc/current/zookeeperProgrammers.html");
+            break;
+        case DatabaseKind::RocketMq:
+            entry.transport = "RocketMQ Remoting";
+            entry.vendorUrl = QUrl("https://rocketmq.apache.org/docs/cli-admin-tool/");
+            break;
+        case DatabaseKind::Kafka:
+            entry.transport = "Kafka";
+            entry.vendorUrl = QUrl("https://kafka.apache.org/");
+            break;
+        case DatabaseKind::Ignite3:
+            entry.transport = "Ignite Thin";
+            entry.vendorUrl = QUrl("https://ignite.apache.org/download/");
+            break;
+        case DatabaseKind::Tdengine:
+            entry.transport = "WebSocket";
+            entry.vendorUrl = QUrl("https://tdengine.com/downloads/");
+            if (info.ready) entry.state = State::Setup;
+            break;
+        case DatabaseKind::CnosDb:
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl("https://docs.cnosdb.com/en/docs/reference/rest_api/");
+            break;
+        case DatabaseKind::Databend:
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl("https://docs.databend.com/developer/apis/http");
+            break;
+        case DatabaseKind::Trino:
+            entry.vendorUrl = QUrl("https://trino.io/docs/current/client/jdbc.html");
+            break;
+        case DatabaseKind::PrestoSql:
+            entry.vendorUrl = QUrl("https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino");
+            break;
+        case DatabaseKind::Etcd:
+        case DatabaseKind::EtcdV2:
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl(info.id == DatabaseKind::Etcd ?
+                "https://etcd.io/docs/v3.6/dev-guide/api_grpc_gateway/" : "https://etcd.io/docs/v2.3/api/");
+            break;
+        case DatabaseKind::RabbitMq:
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl("https://www.rabbitmq.com/docs/http-api-reference");
+            break;
+        case DatabaseKind::Firebird:
+            entry.vendorUrl = QUrl("https://www.firebirdsql.org/en/server-packages/");
+            break;
         case DatabaseKind::Oracle:
             entry.transport = "OCI";
             entry.vendorUrl = QUrl("https://www.oracle.com/database/technologies/instant-client/downloads.html");
@@ -142,6 +243,34 @@ QVector<DriverEntry> driverEntries() {
             entry.transport = "ODBC";
             entry.vendorUrl = QUrl("https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server");
             if (!info.ready && info.status.startsWith("未安装")) entry.state = State::Setup;
+            break;
+        case DatabaseKind::Rqlite:
+        case DatabaseKind::Qdrant:
+        case DatabaseKind::Weaviate:
+        case DatabaseKind::ChromaDb:
+        case DatabaseKind::CouchDb:
+        case DatabaseKind::Meilisearch:
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl(QString::fromLatin1(navidog::httpServiceInfo(info.id)->documentation));
+            break;
+        case DatabaseKind::NebulaGraph:
+            entry.transport = "nGQL";
+            entry.vendorUrl = QUrl("https://docs.nebula-graph.io/3.8.0/");
+            break;
+        case DatabaseKind::BigQuery:
+            entry.transport = "HTTP(S)";
+            entry.vendorUrl = QUrl("https://cloud.google.com/bigquery/docs/reference/rest/v2/jobs");
+            break;
+        case DatabaseKind::Spanner:
+        case DatabaseKind::SpannerPostgres:
+            entry.vendorUrl = QUrl("https://docs.cloud.google.com/spanner/docs/use-oss-jdbc");
+            break;
+        case DatabaseKind::Iris:
+            entry.vendorUrl = QUrl("https://docs.intersystems.com/components/csp/docbook/DocBook.UI.Page.cls?KEY=GDRIVE_iris");
+            break;
+        case DatabaseKind::Cache:
+            entry.vendorUrl = QUrl("https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=BGJD_connecting");
+            if (info.ready) entry.info.status = "请在连接的高级设置中选择与服务版本匹配的 cachejdbc.jar";
             break;
         case DatabaseKind::UxDb:
             entry.vendorUrl = QUrl("https://license.uxsino.com/download");
@@ -173,9 +302,9 @@ QVector<DriverEntry> driverEntries() {
     return entries;
 }
 
-class CurrentDriverRowDelegate final : public QStyledItemDelegate {
+class CurrentDriverRowDelegate final : public EnlargedItemIconDelegate {
 public:
-    explicit CurrentDriverRowDelegate(QTableView& view) : QStyledItemDelegate(&view), view_(view) {}
+    explicit CurrentDriverRowDelegate(QTableView& view) : EnlargedItemIconDelegate(&view), view_(view) {}
 
 protected:
     void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override {
@@ -195,6 +324,7 @@ class DriverManagerPane final : public WorkspacePane {
     std::unique_ptr<QSaveFile> downloadFile_;
     QCryptographicHash hash_{QCryptographicHash::Sha256};
     DriverPackage package_ = DriverPackage::Java;
+    std::optional<DriverPackage> jdbcAfterJava_;
     DriverDownload download_;
     CategoryList* navigation_ = nullptr;
     QStackedWidget* pages_ = nullptr;
@@ -202,7 +332,11 @@ class DriverManagerPane final : public WorkspacePane {
     QWidget* storage_ = nullptr;
     QFrame* javaPanel_ = nullptr;
     QLabel* heading_ = nullptr;
+    Select* javaSource_ = nullptr;
+    QWidget* javaPathRow_ = nullptr;
+    TextInput* javaPath_ = nullptr;
     QLabel* javaStatus_ = nullptr;
+    PushButton* javaSave_ = nullptr;
     PushButton* javaInstall_ = nullptr;
     TextInput* search_ = nullptr;
     Select* family_ = nullptr;
@@ -235,6 +369,7 @@ class DriverManagerPane final : public WorkspacePane {
     void reset(const QString& message) {
         stage_.reset();
         downloadFile_.reset();
+        jdbcAfterJava_.reset();
         progress_->hide();
         installing_ = false;
         returnToConnection_->setEnabled(true);
@@ -266,7 +401,9 @@ class DriverManagerPane final : public WorkspacePane {
             reply_ = nullptr;
             reply->deleteLater();
             if (reply->error() != QNetworkReply::NoError) {
-                reset("无法读取此版本的 GitHub Release。请检查网络或稍后重试。");
+                reset(reply->error() == QNetworkReply::ContentNotFoundError
+                    ? "此版本的托管组件尚未发布。可以选择系统 Java 或自定义路径。"
+                    : "无法读取此版本的 GitHub Release。请检查网络或稍后重试。");
                 return;
             }
             auto asset = navidog::githubDriverAsset(download_, *metadata);
@@ -341,6 +478,15 @@ class DriverManagerPane final : public WorkspacePane {
 
     void install(DriverPackage package) {
         if (installing_) return;
+        const bool jdbcPackage = package != DriverPackage::Java && package != DriverPackage::Redis;
+        const auto java = navidog::javaRuntimePreference().value_or(JavaRuntimePreference{});
+        if (jdbcPackage && java.source == JavaRuntimeSource::Managed &&
+            std::none_of(entries_.cbegin(), entries_.cend(), [](const auto& entry) {
+                return navidog::usesJdbcDriver(entry.info.id) && entry.info.ready;
+            }) && !navidog::driverDownload(DriverPackage::Java).asset.isEmpty()) {
+            jdbcAfterJava_ = package;
+            package = DriverPackage::Java;
+        }
         package_ = package;
         download_ = navidog::driverDownload(package);
         if (download_.asset.isEmpty()) return;
@@ -420,7 +566,7 @@ class DriverManagerPane final : public WorkspacePane {
                 cell->setToolTip(entry.info.provider + "\n" + entry.info.status);
                 cells.append(cell);
             }
-            cells.front()->setIcon(objectIcon("database"));
+            cells.front()->setIcon(databaseIcon(entry.info.id));
             cells.front()->setData(static_cast<int>(entry.info.id), Qt::UserRole);
             if (entry.state == State::Available) cells[2]->setForeground(QColor("#24624f"));
             if (entry.state == State::Setup) cells[2]->setForeground(QColor("#875918"));
@@ -433,27 +579,50 @@ class DriverManagerPane final : public WorkspacePane {
         updateDetails();
     }
 
+    JavaRuntimePreference pendingJava() const {
+        return {static_cast<JavaRuntimeSource>(javaSource_->currentData().toInt()),
+                javaPath_->text().trimmed()};
+    }
+
     void updateJava() {
-        const auto executable = QFileInfo(navidog::javaPackageExecutable());
-        const bool installed = executable.isFile() && executable.isExecutable();
+        const auto preference = pendingJava();
+        const auto executable = navidog::javaRuntimeExecutable(preference);
+        const bool managed = preference.source == JavaRuntimeSource::Managed;
         const bool jdbc = navidog::jdbcBridgeSupported();
-        const bool detected = std::any_of(entries_.cbegin(), entries_.cend(), [](const auto& entry) {
-            return navidog::usesJdbcDriver(entry.info.id) && entry.info.ready;
-        });
-        QString statusText = "安装托管 Java 25 后，可在连接中使用 JDBC 驱动。";
-        if (!jdbc) statusText = "此构建未包含 JDBC 连接组件。";
-        else if (detected && installed) statusText = "已检测到托管 Java 25。";
-        else if (detected) statusText = "已检测到外部或随附的 Java。";
-        else if (installed) statusText = "已安装托管 Java 25，当前构建未检测到可用 JDBC 桥接。";
+        const bool downloadable = !navidog::driverDownload(DriverPackage::Java).asset.isEmpty();
+        QString statusText;
+        if (!jdbc)
+            statusText = "此构建未包含 JDBC 连接组件。";
+        else if (managed)
+            statusText = executable.isEmpty()
+                ? (downloadable ? "JRE 25 未安装。首次安装托管 JDBC 驱动时会自动下载。"
+                                : "当前平台暂无托管 JRE，请选择系统 Java 或自定义路径。")
+                : "JRE 25 已安装";
+        else if (!executable.isEmpty())
+            statusText = QString("Java %1  ·  %2")
+                             .arg(navidog::javaRuntimeVersion(executable), executable);
+        else
+            statusText = preference.source == JavaRuntimeSource::System
+                ? "未找到系统 Java 17 或更新版本。"
+                : "请选择 Java 17 或更新版本的可执行文件或安装目录。";
         javaStatus_->setText(statusText);
-        javaStatus_->setToolTip(installed ? executable.absoluteFilePath() : QString{});
-        javaInstall_->setVisible(jdbc && !installed && !navidog::driverDownload(DriverPackage::Java).asset.isEmpty());
+        javaStatus_->setToolTip(executable);
+        javaPathRow_->setVisible(preference.source == JavaRuntimeSource::Custom);
+        javaSource_->setEnabled(jdbc && !installing_);
+        javaPathRow_->setEnabled(jdbc && !installing_);
+        javaSave_->setEnabled(jdbc && !installing_);
+        javaInstall_->setVisible(jdbc && managed && executable.isEmpty() && downloadable);
         javaInstall_->setEnabled(!installing_);
     }
 
     void refreshCatalog() {
         const auto current = currentKind();
         entries_ = driverEntries();
+        int transportWidth = grid_->columnWidth(1);
+        const auto metrics = grid_->fontMetrics();
+        for (const auto& entry : entries_)
+            transportWidth = qMax(transportWidth, metrics.horizontalAdvance(entry.transport) + 24);
+        grid_->setColumnWidth(1, transportWidth);
         updateJava();
         filterCatalog(current == DatabaseKind::Unknown ? selected_ : current);
     }
@@ -510,17 +679,73 @@ class DriverManagerPane final : public WorkspacePane {
 
         javaPanel_ = new QFrame(catalog_);
         javaPanel_->setObjectName("driverPanel");
-        auto* java = new QHBoxLayout(javaPanel_);
-        auto* javaText = new QVBoxLayout;
-        javaText->addWidget(label(javaPanel_, "Java 运行时", "driverSection"));
+        auto* java = new QVBoxLayout(javaPanel_);
+        auto* javaHeader = new QHBoxLayout;
+        javaHeader->addWidget(label(javaPanel_, "Java 运行时", "driverSection"));
+        javaSource_ = new Select(javaPanel_);
+        javaSource_->setObjectName("javaRuntimeSource");
+        javaSource_->setAccessibleName("Java 运行时来源");
+        javaSource_->addItem("Navidog 托管 JRE", int(JavaRuntimeSource::Managed));
+        javaSource_->addItem("系统 Java", int(JavaRuntimeSource::System));
+        javaSource_->addItem("自定义路径", int(JavaRuntimeSource::Custom));
+        javaHeader->addWidget(javaSource_);
+        javaHeader->addStretch();
+        javaSave_ = new PushButton("保存", javaPanel_);
+        javaSave_->setObjectName("saveJavaRuntime");
+        javaSave_->setAutoDefault(false);
+        javaSave_->setProperty("primary", true);
+        javaHeader->addWidget(javaSave_);
+        java->addLayout(javaHeader);
+
+        javaPathRow_ = new QWidget(javaPanel_);
+        auto* location = new QHBoxLayout(javaPathRow_);
+        location->setContentsMargins(0, 0, 0, 0);
+        javaPath_ = new TextInput(javaPathRow_);
+        javaPath_->setObjectName("javaRuntimePath");
+        javaPath_->setAccessibleName("Java 安装路径");
+        javaPath_->setPlaceholderText("Java 可执行文件或安装目录");
+        location->addWidget(javaPath_, 1);
+        auto* browse = new PushButton("浏览…", javaPathRow_);
+        browse->setAutoDefault(false);
+        location->addWidget(browse);
+        java->addWidget(javaPathRow_);
+        const auto saved = navidog::javaRuntimePreference().value_or(JavaRuntimePreference{});
+        javaSource_->setCurrentIndex(javaSource_->findData(int(saved.source)));
+        javaPath_->setText(saved.path);
+
+        auto* runtime = new QHBoxLayout;
         javaStatus_ = label(javaPanel_, {}, "driverMuted");
+        javaStatus_->setAccessibleName("Java 运行时状态");
         javaStatus_->setWordWrap(true);
-        javaText->addWidget(javaStatus_);
-        java->addLayout(javaText, 1);
-        javaInstall_ = new PushButton("安装 Java 25", javaPanel_);
+        javaStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        runtime->addWidget(javaStatus_, 1);
+        javaInstall_ = new PushButton("安装", javaPanel_);
+        javaInstall_->setObjectName("installManagedJava");
+        javaInstall_->setAccessibleName("安装托管 Java 25");
         javaInstall_->setAutoDefault(false);
         javaInstall_->setProperty("primary", true);
-        java->addWidget(javaInstall_);
+        runtime->addWidget(javaInstall_);
+        java->addLayout(runtime);
+        connect(javaSource_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateJava(); });
+        connect(javaPath_, &QLineEdit::textChanged, this, [this] { updateJava(); });
+        connect(browse, &QPushButton::clicked, this, [this] {
+            const auto path = QFileDialog::getOpenFileName(this, "选择 Java 可执行文件", javaPath_->text());
+            if (!path.isEmpty()) javaPath_->setText(path);
+        });
+        connect(javaSave_, &QPushButton::clicked, this, [this] {
+            const auto preference = pendingJava();
+            if (preference.source != JavaRuntimeSource::Managed &&
+                navidog::javaRuntimeExecutable(preference).isEmpty()) {
+                status_->setText("请选择可用的 Java 17 或更新版本后再保存。");
+                return;
+            }
+            if (!navidog::saveJavaRuntimePreference(preference)) {
+                status_->setText("无法保存 Java 运行时设置。");
+                return;
+            }
+            refreshCatalog();
+            status_->setText("Java 运行时设置已保存。新建 JDBC 连接将使用此设置。");
+        });
         connect(javaInstall_, &QPushButton::clicked, this, [this] { install(DriverPackage::Java); });
         layout->addWidget(javaPanel_);
 
@@ -540,6 +765,7 @@ class DriverManagerPane final : public WorkspacePane {
         family_->addItem("嵌入式数据库", int(Family::Embedded));
         family_->addItem("数仓与分析", int(Family::Analytics));
         family_->addItem("文档与缓存", int(Family::Document));
+        family_->addItem("消息系统", int(Family::Messaging));
         controls->addWidget(family_);
         filter_ = new Select(catalog_);
         filter_->setObjectName("driverState");
@@ -564,13 +790,15 @@ class DriverManagerPane final : public WorkspacePane {
         grid_->setItemDelegate(new CurrentDriverRowDelegate(*grid_));
         grid_->setAlternatingRowColors(true);
         grid_->setShowGrid(false);
+        grid_->setWordWrap(false);
         grid_->setIconSize(QSize(24, 24));
         grid_->verticalHeader()->hide();
         grid_->verticalHeader()->setDefaultSectionSize(36);
         grid_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         grid_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
         grid_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-        grid_->setColumnWidth(1, 67);
+        grid_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
+        grid_->setColumnWidth(1, 126);
         grid_->setColumnWidth(2, 125);
         grid_->setColumnWidth(3, 96);
         results_->addWidget(grid_);
@@ -763,7 +991,9 @@ public:
                 return;
             }
             if (!QDir().rename(root.absolutePath(), target)) { reset("无法安装组件，请检查目录权限。"); return; }
+            const auto next = jdbcAfterJava_;
             reset(java ? "Java 运行时已安装。" : "Redis 原生驱动已安装。");
+            if (java && next) install(*next);
         });
         navigation_->setCurrentRow(int(Page::Catalog));
         refreshCatalog();

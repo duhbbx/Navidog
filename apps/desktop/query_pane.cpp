@@ -1,6 +1,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "query_pane.hpp"
+#include "neo4j_graph_view.hpp"
 #include "workspace_session_store.hpp"
 #include "editor_sql_tools.hpp"
 #include "navidog/operation_timing.hpp"
@@ -197,12 +198,17 @@ void QueryPane::setContextEditable(bool databaseEditable, bool schemaEditable) {
     schemaContext->setEditable(schemaEditable);
     schemaContext->setInsertPolicy(QComboBox::NoInsert);
     // setEditable can replace the line edit when a connection changes dialect.
-    if (auto *edit = databaseContext->lineEdit())
-        connect(edit, &QLineEdit::editingFinished, this,
-                &QueryPane::requestDatabaseChange, Qt::UniqueConnection);
-    if (auto *edit = schemaContext->lineEdit())
-        connect(edit, &QLineEdit::editingFinished, this,
-                &QueryPane::requestSchemaChange, Qt::UniqueConnection);
+    const auto configureEditor = [this](QComboBox* combo, const QString& kind, auto requestChange) {
+        if (auto* edit = combo->lineEdit()) {
+            if (!edit->findChild<QAction*>("queryContextIcon")) {
+                auto* icon = edit->addAction(navidog::ui::objectIcon(kind), QLineEdit::LeadingPosition);
+                icon->setObjectName("queryContextIcon");
+            }
+            connect(edit, &QLineEdit::editingFinished, this, requestChange, Qt::UniqueConnection);
+        }
+    };
+    configureEditor(databaseContext, "database", &QueryPane::requestDatabaseChange);
+    configureEditor(schemaContext, "schema", &QueryPane::requestSchemaChange);
 }
 
 void QueryPane::toggleAutoCommit(bool enabled) {
@@ -233,9 +239,18 @@ void QueryPane::setConnectionCapabilities(navidog::DatabaseKind driver,
 }
 
 void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
-    const auto dialect = kind == navidog::WorkspaceTabKind::Query ? profile.driver : navidog::DatabaseKind::Unknown;
-    editor->setDiagnosticContext(dialect, navidog::metadataDatabase(profile, database), schema, false,
-        navidog::compilerServerVersions(dialect, profile.version, profile.detectedVersion, profile.serverVersion));
+    if (scriptReady()) {
+        const auto kind = profile.driver;
+        editor->setPlaceholderText(kind == navidog::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") :
+            kind == navidog::DatabaseKind::NebulaGraph ? QString("输入 nGQL 查询") :
+            (navidog::isHttpMetadataService(kind) || kind==navidog::DatabaseKind::Mqtt) ? QString(R"({"operation":"info"})") : QString{});
+    }
+    if (kind == navidog::WorkspaceTabKind::Query)
+        editor->setDatabaseContext(profile, database, schema);
+    else
+        editor->setDiagnosticContext(navidog::DatabaseKind::Unknown, navidog::metadataDatabase(profile, database),
+            schema, false, navidog::compilerServerVersions(navidog::DatabaseKind::Unknown, profile.version,
+                                                           profile.detectedVersion, profile.serverVersion));
 }
 
 bool QueryPane::canRun(bool exclusiveOperation) const {
@@ -266,13 +281,14 @@ void QueryPane::updateSqlActions() {
     run->setEnabled(interactive && sourceAvailable);
     runStatement->setEnabled(interactive && !editor->largeDocument());
     const bool command = navidog::isCommandDatabase(statementDriver_);
-    const bool hasCompiler = !command && statementDriver_ != navidog::DatabaseKind::Dameng;
+    const bool cql = statementDriver_ == navidog::DatabaseKind::Cassandra;
+    const bool hasCompiler = !command && !cql && statementDriver_ != navidog::DatabaseKind::Dameng;
     parseAst->setEnabled(interactive && sourceAvailable && hasCompiler);
     explain->setEnabled(interactive && sourceAvailable &&
-                        (!command || statementDriver_ == navidog::DatabaseKind::MongoDb));
+                        (!command || statementDriver_ == navidog::DatabaseKind::MongoDb) && !cql);
     format->setEnabled(sourceAvailable && hasCompiler);
     conversion->setEnabled(sourceAvailable && hasCompiler);
-    optimize->setEnabled(sourceAvailable && !command);
+    optimize->setEnabled(sourceAvailable && !command && !cql);
     if (auto *save = findChild<QToolButton *>("saveSqlFile"))
         save->setEnabled(scriptReady());
     if (auto *library = findChild<QToolButton *>("saveSqlToLibrary"))
@@ -309,7 +325,7 @@ void QueryPane::updateScriptPolicy(const QString &progress) {
 
 QString QueryPane::statementAtCursor(int *documentStart) const {
     if (documentStart) *documentStart = 0;
-    if (statementDriver_ == navidog::DatabaseKind::MongoDb) {
+    if (navidog::isCommandDatabase(statementDriver_) && statementDriver_ != navidog::DatabaseKind::Redis) {
         if (documentStart) *documentStart = editor->textCursor().selectionStart();
         return editor->selectedSqlOrAll();
     }
@@ -472,6 +488,10 @@ void QueryPane::showResults(const navidog::QueryOutcome &outcome) {
             pendingResultGrids_.insert(grid, result);
             resultTabs->insertTab(resultTabs->indexOf(messages), grid, QString("结果 %1").arg(count + 1));
         }
+        if (navidog::isGraphDatabase(statementDriver_)) {
+            if (auto *graph = neo4jGraphView(result,resultTabs))
+                resultTabs->insertTab(resultTabs->indexOf(messages),graph,"图结果");
+        }
         ++count;
     }
     if (count == 0) {
@@ -518,6 +538,12 @@ qint64 QueryPane::cachedResultBytes() const {
 
 void QueryPane::discardCachedResults() {
     model->setResult({});
+    for (int i = resultTabs->count() - 1; i >= 0; --i) {
+        auto *page = resultTabs->widget(i);
+        if (page->objectName() != "neo4jGraphResults") continue;
+        resultTabs->removeTab(i);
+        delete page;
+    }
     for (int i = 0; i < resultTabs->count(); ++i)
         if (auto *grid = qobject_cast<QTableView *>(resultTabs->widget(i)); grid && grid != table)
             if (auto *secondary = dynamic_cast<ResultModel *>(grid->model()))

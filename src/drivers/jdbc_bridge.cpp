@@ -4,6 +4,7 @@
 #include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QThread>
@@ -26,8 +27,10 @@ enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, 
 }
 struct Bundle {
     QString java, bridge, compilerJar;
+    QStringList vmOptions;
+    bool ignoreSpannerEmulator = false;
 };
-Bundle jdbcBundle() {
+Bundle jdbcBundle(const QString &customJava = {}) {
     const auto base = QCoreApplication::applicationDirPath();
 #if defined(Q_OS_MACOS)
     const auto installed = base + "/../Resources/jdbc";
@@ -36,8 +39,8 @@ Bundle jdbcBundle() {
 #else
     const auto installed = base + "/../lib/navidog/jdbc";
 #endif
-    const auto managedJava = javaPackageExecutable();
-    const auto externalJava = qEnvironmentVariable("NAVIDOG_JAVA");
+    const auto preference = javaRuntimePreference();
+    Bundle unavailable;
     for (const auto& path : {installed, base + "/jdbc", base + "/../jdbc"}) {
         const QDir root(path);
 #ifdef Q_OS_WIN
@@ -47,11 +50,24 @@ Bundle jdbcBundle() {
 #endif
         const auto bridge = root.filePath("navidog-jdbc-bridge.jar");
         if (!QFileInfo(bridge).isFile()) continue;
-        for (const auto& java : {managedJava, externalJava, bundledJava})
-            if (QFileInfo(java).isAbsolute() && QFileInfo(java).isFile() && QFileInfo(java).isExecutable())
-                return {QFileInfo(java).absoluteFilePath(), QFileInfo(bridge).absoluteFilePath()};
+        unavailable.bridge = QFileInfo(bridge).absoluteFilePath();
+        const QFileInfo overrideJava(customJava);
+        const auto java = customJava.isEmpty()
+            ? javaRuntimeExecutable(preference, bundledJava)
+            : (overrideJava.isAbsolute() && overrideJava.isFile() && overrideJava.isExecutable()
+                ? overrideJava.absoluteFilePath() : QString{});
+        if (!java.isEmpty()) return {java, unavailable.bridge};
     }
-    return {};
+    return unavailable;
+}
+Bundle requiredJdbcBundle(const QString& customJava = {}) {
+    auto bundle = jdbcBundle(customJava);
+    if (bundle.bridge.isEmpty())
+        fail("此构建未包含 JDBC 连接组件");
+    if (bundle.java.isEmpty())
+        fail(customJava.isEmpty() ? "请在「工具 → 驱动与运行时」选择并保存可用的 Java 运行时"
+                                  : "此连接选择的 Java 运行时不可用");
+    return bundle;
 }
 void configure(QDataStream& stream) {
     stream.setVersion(QDataStream::Qt_5_15);
@@ -77,7 +93,7 @@ public:
     bool healthy() const { return !stopping_ && !failed_; }
 
     JdbcReply request(Operation operation, qint32 session, const QByteArray& data,
-                      int timeout, const Cancellation& token = {}) {
+                      int timeout, const Cancellation& token, int cancelGraceMs) {
         std::unique_lock lock(mutex_);
         if (!healthy())
             fail(error_.isEmpty() ? QString("JDBC 辅助进程已断开") : error_);
@@ -98,7 +114,7 @@ public:
                 cancelledAt = now;
                 enqueue(id, Operation::Cancel, session, {});
             }
-            if ((cancelledAt >= 0 && now - cancelledAt > 3000) ||
+            if ((cancelledAt >= 0 && now - cancelledAt > cancelGraceMs) ||
                 (cancelledAt < 0 && timeout > 0 && now > timeout)) {
                 disconnectLocked(cancelledAt >= 0 ? "JDBC 查询取消超时，辅助进程已断开"
                                                     : "JDBC 操作超时，辅助进程已断开");
@@ -131,9 +147,14 @@ private:
     void run() override {
         QProcess process;
         process.setProgram(bundle_.java);
-        process.setArguments({"-Xmx384m", "-Djava.awt.headless=true", "-cp",
+        process.setArguments(QStringList{"-Xmx384m", "-Djava.awt.headless=true"} + bundle_.vmOptions + QStringList{"-cp",
             bundle_.compilerJar.isEmpty()?bundle_.bridge:bundle_.bridge+QDir::listSeparator()+bundle_.compilerJar,
             "app.navidog.jdbc.Bridge"});
+        if (bundle_.ignoreSpannerEmulator) {
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.remove("SPANNER_EMULATOR_HOST");
+            process.setProcessEnvironment(environment);
+        }
         process.setProcessChannelMode(QProcess::SeparateChannels);
         process.start();
         if (!process.waitForStarted(4000)) {
@@ -210,12 +231,14 @@ private:
 std::shared_ptr<Bridge> sharedBridge() {
     static std::mutex mutex;
     static std::weak_ptr<Bridge> cached;
+    static QString cachedJava;
+    static QString cachedJar;
     std::lock_guard lock(mutex);
+    auto bundle = requiredJdbcBundle();
     auto active = cached.lock();
-    if (!active || !active->healthy()) {
-        auto bundle = jdbcBundle();
-        if (bundle.java.isEmpty())
-            fail("请在「工具 → 驱动与运行时」安装 Java 25 运行时");
+    if (!active || !active->healthy() || bundle.java != cachedJava || bundle.bridge != cachedJar) {
+        cachedJava = bundle.java;
+        cachedJar = bundle.bridge;
         active = std::make_shared<Bridge>(std::move(bundle));
         cached = active;
     }
@@ -226,20 +249,43 @@ std::shared_ptr<Bridge> sharedBridge() {
 // Keep each H2 version in its own helper JVM, with that jar on both the Java
 // compiler and runtime classpaths; other vendors retain their isolated loaders.
 std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
+    if (!spec.javaExecutable.isEmpty()) {
+        auto bundle = requiredJdbcBundle(spec.javaExecutable);
+        const auto java = QFileInfo(spec.javaExecutable).canonicalFilePath();
+        QFile release(QDir(QFileInfo(java).absolutePath()).absoluteFilePath("../release"));
+        if (java.isEmpty() || !release.open(QIODevice::ReadOnly) || release.size() > 65536)
+            fail("自选 JDBC 运行时需要完整的 Java 17 JRE");
+        const auto properties = release.readAll().split('\n');
+        const auto java17 = std::any_of(properties.cbegin(),properties.cend(),[](const QByteArray &property) {
+            return property.startsWith("JAVA_VERSION=\"17.") || property == "JAVA_VERSION=\"17\"";
+        });
+        if (!java17) fail("自选 JDBC 运行时需要 Java 17");
+        bundle.vmOptions = spec.vmOptions;
+        return std::make_shared<Bridge>(std::move(bundle));
+    }
+    if (spec.driverClass == "org.apache.ignite.IgniteJdbcThinDriver") {
+        auto bundle=requiredJdbcBundle();
+        bundle.vmOptions={"--add-opens=java.base/java.nio=ALL-UNNAMED"};
+        return std::make_shared<Bridge>(std::move(bundle));
+    }
+    if (spec.driverClass == "com.google.cloud.spanner.jdbc.JdbcDriver") {
+        auto bundle = requiredJdbcBundle();
+        bundle.ignoreSpannerEmulator = true;
+        return std::make_shared<Bridge>(std::move(bundle));
+    }
     if (spec.driverClass != "org.h2.Driver")
-        return spec.isolatedProcess ? std::make_shared<Bridge>(jdbcBundle()) : sharedBridge();
-    auto bundle = jdbcBundle();
-    if (bundle.java.isEmpty()) fail("请安装 Java 25 运行时");
+        return spec.isolatedProcess ? std::make_shared<Bridge>(requiredJdbcBundle()) : sharedBridge();
+    auto bundle = requiredJdbcBundle();
     bundle.compilerJar = QFileInfo(spec.driverJar).canonicalFilePath();
     if (bundle.compilerJar.isEmpty() || bundle.compilerJar.contains(QDir::listSeparator()))
         fail("H2 驱动路径无效或含 Java 类路径分隔符");
     if (spec.isolatedProcess) return std::make_shared<Bridge>(std::move(bundle));
     static std::mutex mutex;
-    static std::map<QString,std::weak_ptr<Bridge>> helpers;
+    static std::map<std::pair<QString, QString>,std::weak_ptr<Bridge>> helpers;
     std::lock_guard lock(mutex);
     for (auto it=helpers.begin();it!=helpers.end();)
         if(it->second.expired())it=helpers.erase(it);else ++it;
-    auto& cached=helpers[bundle.compilerJar];
+    auto& cached=helpers[{bundle.java, bundle.compilerJar}];
     auto active=cached.lock();
     if(!active || !active->healthy()){
         if(helpers.size()>16)fail("已达到 H2 驱动版本数量上限");
@@ -251,14 +297,17 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
 class JdbcDatabase final : public Database {
 public:
     explicit JdbcDatabase(const JdbcConnectionSpec& spec)
-        : bridge_(bridgeForConnection(spec)), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout) {
+        : bridge_(bridgeForConnection(spec)), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout),
+          accessReadOnly_(spec.verification==JdbcTransportVerification::AccessReadOnly),
+          supportsTransactions_(spec.supportsTransactions && !accessReadOnly_),
+          cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"), cancelGraceMs_(spec.cancelGraceMs) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
         out << spec.driverJar << spec.driverClass << spec.url << quint32(spec.properties.size());
         for (auto it = spec.properties.cbegin(); it != spec.properties.cend(); ++it)
             out << it.key() << it.value();
-        out << quint8(spec.verification);
+        out << quint8(spec.verification) << spec.expectedProduct;
         exchange(Operation::Open, data, (spec.connectTimeout + 5) * 1000, {}, [&](QDataStream& in) {
             in >> session_ >> version_;
             if (session_ <= 0 || version_.isEmpty())
@@ -274,12 +323,13 @@ public:
     bool healthy() const override { return !broken_ && bridge_->healthy(); }
     QString serverVersion() override { return version_; }
     TransactionState transactionState() const override {
+        if (!supportsTransactions_) return TransactionState::Unavailable;
         if (!healthy())
             return TransactionState::Unknown;
         return active_ ? TransactionState::Active : TransactionState::Idle;
     }
     void setAutoCommit(bool enabled) override {
-        if (enabled == autoCommit_ || (enabled && active_))
+        if (!supportsTransactions_ || enabled == autoCommit_ || (enabled && active_))
             return;
         setDriverAutoCommit(enabled);
     }
@@ -287,6 +337,10 @@ public:
         QueryResult result;
         if (token && token->load()) {
             result.cancelled = true;
+            return result;
+        }
+        if (!supportsTransactions_) {
+            result.error = accessReadOnly_ ? "Access 连接使用只读浏览" : "此 JDBC 连接不支持交互式事务";
             return result;
         }
         if (action == TransactionAction::Begin) {
@@ -314,9 +368,21 @@ public:
         const auto bytes = query.toUtf8();
         const std::string_view source(bytes.constData(), size_t(bytes.size()));
         std::string error;
-        if (!(definitionMode_ && sql::isCompoundDefinition(source, dialect_)) &&
+        if (!cypher_ && !(definitionMode_ && sql::isCompoundDefinition(source, dialect_)) &&
             !sql::isSingleStatement(source, dialect_, error))
             fail(QString::fromStdString(error));
+        if (accessReadOnly_) {
+            bool select = false;
+            for (const auto &token : sql::lex(source,dialect_).tokens) {
+                if (token.kind == sql::TokenKind::Comment) continue;
+                const auto word = bytes.mid(token.begin,token.end-token.begin).toUpper();
+                if (!select && (token.kind != sql::TokenKind::Word || word != "SELECT"))
+                    fail("Access 连接只支持只读 SELECT");
+                if (token.kind == sql::TokenKind::Word && word == "INTO")
+                    fail("Access 只读连接不支持 SELECT INTO");
+                select = true;
+            }
+        }
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -399,7 +465,7 @@ private:
     bool exchange(Operation operation, const QByteArray& data, int timeout, const Cancellation& token, Decode decode) {
         if (!healthy())
             fail("JDBC 会话已断开");
-        auto reply = bridge_->request(operation, session_, data, timeout, token);
+        auto reply = bridge_->request(operation, session_, data, timeout, token, cancelGraceMs_);
         if (reply.cancelled)
             return false;
         QDataStream in(reply.payload);
@@ -480,6 +546,8 @@ private:
     int readTimeout_;
     qint32 session_ = 0;
     QString version_;
+    const bool accessReadOnly_, supportsTransactions_, cypher_;
+    const int cancelGraceMs_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };
 }

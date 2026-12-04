@@ -21,6 +21,8 @@ std::unique_ptr<Database> connectDameng(const ConnectionProfile& profile) {
     JdbcConnectionSpec spec;
     spec.driverJar = QFileInfo(jdbcJarPath(profile.driver, profile.jdbcDriverJar)).absoluteFilePath();
     spec.driverClass = "dm.jdbc.driver.DmDriver";
+    // A timed-out vendor cancellation may require terminating the JDBC helper.
+    spec.isolatedProcess = true;
     spec.url = QString("jdbc:dm://%1:%2").arg(host).arg(port);
     spec.properties = {{"user", profile.user}, {"password", profile.password},
                        {"connectTimeout", QString::number(profile.advanced.connectTimeout * 1000)},

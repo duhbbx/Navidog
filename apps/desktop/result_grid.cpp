@@ -75,7 +75,7 @@ void configureResultGrid(ObjectGrid* grid){
     });
     grid->setContextMenuPolicy(Qt::CustomContextMenu);QObject::connect(grid,&QWidget::customContextMenuRequested,grid,[grid](QPoint point){
         auto index=grid->indexAt(point);if(!index.isValid())return;if(!grid->selectionModel()->isSelected(index))grid->setCurrentIndex(index);
-        ContextMenu menu(grid);menu.addAction("查看单元格",grid,[grid,index]{inspectCell(grid,index);})->setShortcut(QKeySequence(Qt::Key_F2));menu.addSeparator();menu.addAction("复制",grid,[grid]{copySelection(grid,false);})->setShortcut(QKeySequence::Copy);menu.addAction("复制并包含列名",grid,[grid]{copySelection(grid,true);});menu.addSeparator();menu.addAction("全选",grid,&QTableView::selectAll);menu.execAt(grid->viewport()->mapToGlobal(point),grid);
+        ContextMenu menu(grid);navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Views, "查看单元格",grid,[grid,index]{inspectCell(grid,index);})->setShortcut(QKeySequence(Qt::Key_F2));menu.addSeparator();navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Copy, "复制",grid,[grid]{copySelection(grid,false);})->setShortcut(QKeySequence::Copy);navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Copy, "复制并包含列名",grid,[grid]{copySelection(grid,true);});menu.addSeparator();navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::SelectAll, "全选",grid,&QTableView::selectAll);menu.execAt(grid->viewport()->mapToGlobal(point),grid);
     });
 }
 }

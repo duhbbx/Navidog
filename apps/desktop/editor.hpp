@@ -90,6 +90,8 @@ public:
     void goToLine();
     void setHighlightDialect(navidog::sql::compiler::Dialect);
     navidog::sql::compiler::Dialect highlightDialect() const { return highlightDialect_; }
+    void setDatabaseContext(const navidog::ConnectionProfile&, const QString& database,
+                            const QString& schema = {});
     void setDiagnosticContext(navidog::DatabaseKind, const QString& database={}, const QString& schema={},
                               bool calciteExtensions=false, navidog::sql::compiler::ServerVersionOptions versions = {});
     void setMetadataSyncState(const QString&);

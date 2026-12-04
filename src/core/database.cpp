@@ -1,6 +1,10 @@
 #include "navidog/driver_packages.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/database.hpp"
+#include "navidog/http_services.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
+#include "navidog/native_wire_profiles.hpp"
+#include "navidog/catalog.hpp"
 #include "navidog/credentials.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include "navidog/http_tunnel.hpp"
@@ -62,7 +66,7 @@ void configureSqliteCompiler(sql::compiler::LanguageOptions &options) {
 
 #ifdef NAVIDOG_HAS_SQLSERVER
 std::unique_ptr<Database> connectSqlServer(const ConnectionProfile&);
-QString microsoftOdbcDriver();
+QString microsoftOdbcDriver(SqlServerOdbcDriver);
 #endif
 #ifdef NAVIDOG_HAS_ORACLE
 std::unique_ptr<Database> connectOracle(const ConnectionProfile&);
@@ -461,6 +465,7 @@ std::unique_ptr<Database> connectRedis(const ConnectionProfile&);
 bool redisDriverAvailable();
 #endif
 #ifdef NAVIDOG_HAS_DUCKDB
+QString duckDbClientVersion();
 std::unique_ptr<Database> connectDuckDb(const ConnectionProfile&);
 #endif
 #ifdef NAVIDOG_HAS_CLICKHOUSE
@@ -469,8 +474,67 @@ std::unique_ptr<Database> connectClickHouse(const ConnectionProfile&);
 #ifdef NAVIDOG_HAS_MONGODB
 std::unique_ptr<Database> connectMongoDb(const ConnectionProfile&);
 #endif
+#ifdef NAVIDOG_HAS_FIREBIRD
+std::unique_ptr<Database> connectFirebird(const ConnectionProfile&);
+#endif
+std::unique_ptr<Database> connectRabbitMq(const ConnectionProfile&);
+std::unique_ptr<Database> connectEtcd(const ConnectionProfile&);
+std::unique_ptr<Database> connectDatabend(const ConnectionProfile&);
+std::unique_ptr<Database> connectSqliteSsh(const ConnectionProfile&);
+std::unique_ptr<Database> connectCnosDb(const ConnectionProfile&);
+std::unique_ptr<Database> connectBigQuery(const ConnectionProfile&);
+std::unique_ptr<Database> connectNebula(const ConnectionProfile&);
+bool nebulaWorkerAvailable();
+#ifdef NAVIDOG_HAS_IOTDB
+std::unique_ptr<Database> connectIoTDb(const ConnectionProfile&);
+#endif
+#ifdef NAVIDOG_HAS_CASSANDRA
+std::unique_ptr<Database> connectCassandra(const ConnectionProfile&);
+#endif
+#ifdef NAVIDOG_HAS_IGNITE3
+std::unique_ptr<Database> connectIgnite3(const ConnectionProfile&);
+#endif
+#ifdef NAVIDOG_HAS_TDENGINE
+std::unique_ptr<Database> connectTdengine(const ConnectionProfile&);
+#endif
+#ifdef NAVIDOG_HAS_ROCKETMQ
+std::unique_ptr<Database> connectRocketMq(const ConnectionProfile&);
+#endif
+#ifdef NAVIDOG_HAS_KAFKA
+std::unique_ptr<Database> connectKafka(const ConnectionProfile&);
+QString kafkaClientVersion();
+#endif
+#ifdef NAVIDOG_HAS_ZOOKEEPER
+std::unique_ptr<Database> connectZooKeeper(const ConnectionProfile&);
+#endif
 QVector<DatabaseKind> availableDrivers() {
-    QVector<DatabaseKind> out{DatabaseKind::SQLite};
+    QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend, DatabaseKind::CnosDb, DatabaseKind::BigQuery, DatabaseKind::Mqtt};
+    if (nebulaWorkerAvailable()) out << DatabaseKind::NebulaGraph;
+    for (const auto &service : httpServiceInfos()) out << service.kind;
+#ifdef NAVIDOG_HAS_ROCKETMQ
+    out << DatabaseKind::RocketMq;
+#endif
+#ifdef NAVIDOG_HAS_KAFKA
+    out << DatabaseKind::Kafka;
+#endif
+#ifdef NAVIDOG_HAS_ZOOKEEPER
+    out << DatabaseKind::ZooKeeper;
+#endif
+#ifdef NAVIDOG_HAS_IOTDB
+    out << DatabaseKind::IoTDb;
+#endif
+#ifdef NAVIDOG_HAS_CASSANDRA
+    out << DatabaseKind::Cassandra;
+#endif
+#ifdef NAVIDOG_HAS_IGNITE3
+    out << DatabaseKind::Ignite3;
+#endif
+#ifdef NAVIDOG_HAS_TDENGINE
+    out << DatabaseKind::Tdengine;
+#endif
+#ifdef NAVIDOG_HAS_FIREBIRD
+    out << DatabaseKind::Firebird;
+#endif
 #ifdef NAVIDOG_HAS_DUCKDB
     out << DatabaseKind::DuckDb;
 #endif
@@ -499,15 +563,48 @@ QVector<DatabaseKind> availableDrivers() {
     if (oceanBaseOracleClientAvailable()) out << DatabaseKind::OceanBaseOracle;
 #endif
 #ifdef NAVIDOG_HAS_JDBC
-    if (bundledJdbcAvailable())
+    if (bundledJdbcAvailable()) {
+        for (const auto &profile:manualJdbcProfiles()) out << profile.kind;
         out << DatabaseKind::Dameng << DatabaseKind::H2 << DatabaseKind::Kingbase
-            << DatabaseKind::UxDb << DatabaseKind::GaussDb << DatabaseKind::Db2 << DatabaseKind::OpenGauss;
+            << DatabaseKind::UxDb << DatabaseKind::GaussDb << DatabaseKind::Db2 << DatabaseKind::OpenGauss
+            << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access << DatabaseKind::Ignite2
+            << DatabaseKind::Hive << DatabaseKind::SparkSql << DatabaseKind::Neo4j
+            << DatabaseKind::Iris << DatabaseKind::Cache << DatabaseKind::Spanner << DatabaseKind::SpannerPostgres;
+    }
 #endif
+    for (const auto &profile:nativeWireProfiles()) if (out.contains(profile.protocol)) out << profile.kind;
     return out;
 }
 QVector<DriverInfo> driverRegistry() {
     auto compiled = availableDrivers();
     QVector<DriverInfo> drivers{
+        {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
+        {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting · 只读", {}, false, 9876},
+        {DatabaseKind::Mqtt, "MQTT", "MQTT 3.1.1 TCP / TLS", {}, false, 1883},
+        {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
+        {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 C++ 客户端", {}, false, 10800},
+        {DatabaseKind::BigQuery, "Google BigQuery", "Google BigQuery Jobs REST API · OAuth", {}, false, 443},
+        {DatabaseKind::Spanner, "Google Cloud Spanner（GoogleSQL）", "Google Cloud Spanner JDBC · 应用默认凭据", {}, false, 443},
+        {DatabaseKind::SpannerPostgres, "Google Cloud Spanner（PostgreSQL）", "Google Cloud Spanner JDBC · 应用默认凭据", {}, false, 443},
+        {DatabaseKind::Iris, "InterSystems IRIS", "InterSystems IRIS Type 4 JDBC", {}, false, 1972},
+        {DatabaseKind::Cache, "InterSystems Caché", "InterSystems Caché JDBC · 自选版本", {}, false, 1972},
+        {DatabaseKind::NebulaGraph, "NebulaGraph", "NebulaGraph 官方 Go 客户端 · nGQL", {}, false, 9669},
+        {DatabaseKind::Neo4j, "Neo4j", "Neo4j 官方 JDBC · Bolt 与 Cypher", {}, false, 7687},
+        {DatabaseKind::IoTDb, "Apache IoTDB", "Apache IoTDB C++ Session · 树模型 / 表模型", {}, false, 6667},
+        {DatabaseKind::Cassandra, "Apache Cassandra", "Apache Cassandra C/C++ · CQL", {}, false, 9042},
+        {DatabaseKind::Hive, "Apache Hive", "HiveServer2 官方 JDBC", {}, false, 10000},
+        {DatabaseKind::SparkSql, "Apache Spark SQL", "Spark Thrift Server · HiveServer2 JDBC", {}, false, 10000},
+        {DatabaseKind::Ignite2, "Apache Ignite 2", "Ignite 2 JDBC Thin", {}, false, 10800},
+        {DatabaseKind::Tdengine, "TDengine", "官方 WebSocket C 客户端", {}, false, 6041},
+        {DatabaseKind::Access, "Microsoft Access", "UCanAccess JDBC · 只读", {}, false, 0},
+        {DatabaseKind::CnosDb, "CnosDB", "CnosDB HTTP SQL API", {}, false, 8902},
+        {DatabaseKind::Databend, "Databend", "Databend HTTP Query API", {}, false, 8000},
+        {DatabaseKind::Trino, "Trino", "Trino 官方 JDBC", {}, false, 8080},
+        {DatabaseKind::PrestoSql, "PrestoSQL", "PrestoSQL 350 官方 JDBC", {}, false, 8080},
+        {DatabaseKind::Etcd, "etcd", "etcd v3 gRPC Gateway · 只读", {}, false, 2379},
+        {DatabaseKind::EtcdV2, "etcd（v2 API）", "etcd v2 HTTP API · 只读", {}, false, 2379},
+        {DatabaseKind::RabbitMq, "RabbitMQ", "RabbitMQ Management HTTP API · 只读", {}, false, 15672},
+        {DatabaseKind::Firebird, "Firebird", "Firebird 官方 fbclient · WireCrypt", {}, false, 3050},
         {DatabaseKind::DuckDb, "DuckDB", "DuckDB 官方 C API", {}, false, 0},
         {DatabaseKind::ClickHouse, "ClickHouse", "ClickHouse 官方 C++", {}, false, 9000},
         {DatabaseKind::OpenGauss, "openGauss", "openGauss 官方 JDBC", {}, false, 5432},
@@ -534,19 +631,37 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Db2, "IBM Db2", "IBM JCC Type 4 JDBC", {}, false, 50000},
         {DatabaseKind::PolarDbMySql, "PolarDB MySQL", "Oracle MySQL 官方 libmysqlclient", {}, false, 3306},
         {DatabaseKind::PolarDbPostgres, "PolarDB PostgreSQL", "PostgreSQL 官方 libpq", {}, false, 5432}};
+    for (const auto &service : httpServiceInfos())
+        drivers << DriverInfo{service.kind,QString::fromLatin1(service.name),"原生 HTTP(S) · 服务信息",{},false,service.port};
+    for (const auto &preset:nativeWireProfiles()) {
+        const auto provider = preset.protocol == DatabaseKind::MySQL ? "libmysqlclient · MySQL 协议" : "libpq · PostgreSQL 协议";
+        drivers << DriverInfo{preset.kind,QString::fromUtf8(preset.name),provider,{},false,preset.port};
+    }
+    for (const auto &preset:manualJdbcProfiles())
+        drivers << DriverInfo{preset.kind,QString::fromUtf8(preset.name),"JDBC · 自选厂商驱动",{},false,preset.port};
     for (auto& driver : drivers) {
         driver.ready = compiled.contains(driver.id);
         driver.status = driver.ready ? "适配器已编译" : "此构建未包含适配器";
+        if (driver.id == DatabaseKind::NebulaGraph)
+            driver.status = driver.ready ? "NebulaGraph 3.8 客户端已就绪" : "当前安装未包含 NebulaGraph 客户端";
+        if (driver.id == DatabaseKind::Tdengine && driver.ready) driver.status="请在连接中选择 libtaosws 客户端";
         if (usesJdbcDriver(driver.id))
             driver.status = driver.ready
                 ? (managedJdbcJar(driver.id).isEmpty() ? "可下载安装或选择官方 JDBC JAR" : "托管 JDBC 已安装，可自选覆盖")
-                : (jdbcBridgeSupported() ? "请在驱动与运行时安装 Java 25" : "此构建未包含 JDBC 连接组件");
+                : (jdbcBridgeSupported() ? "请在驱动与运行时配置 Java 运行时" : "此构建未包含 JDBC 连接组件");
+        if (isManualJdbc(driver.id) && driver.ready) driver.status = "请选择官方 JDBC JAR 并填写 JDBC URL";
         if (driver.id == DatabaseKind::Redis && managedRedisSupported())
             driver.status = driver.ready ? "原生驱动已就绪" : "通过驱动与运行时下载安装";
+#ifdef NAVIDOG_HAS_DUCKDB
+        if (driver.id == DatabaseKind::DuckDb) driver.status = "原生库 " + duckDbClientVersion();
+#endif
+#ifdef NAVIDOG_HAS_KAFKA
+        if (driver.id == DatabaseKind::Kafka) driver.status = "librdkafka " + kafkaClientVersion();
+#endif
         if (driver.id == DatabaseKind::Oracle && driver.ready) driver.status = "需要 Oracle Instant Client（运行时检查）";
 #ifdef NAVIDOG_HAS_SQLSERVER
         if (driver.id == DatabaseKind::SQLServer && driver.ready) {
-            auto installed = microsoftOdbcDriver(); driver.ready = !installed.isEmpty();
+            auto installed = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic); driver.ready = !installed.isEmpty();
             driver.status = driver.ready ? installed : "未安装 Microsoft ODBC Driver 18 / 17";
         }
 #endif
@@ -555,7 +670,42 @@ QVector<DriverInfo> driverRegistry() {
 }
 namespace {
 std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolatedProcess=false) {
-    if (p.driver == DatabaseKind::SQLite) return std::make_unique<SQLiteDatabase>(p);
+    if (p.driver == DatabaseKind::SQLite) {
+        if (p.ssh.enabled) return connectSqliteSsh(p);
+        return std::make_unique<SQLiteDatabase>(p);
+    }
+    if (p.driver == DatabaseKind::RabbitMq) return connectRabbitMq(p);
+    if (isEtcd(p.driver)) return connectEtcd(p);
+    if (p.driver == DatabaseKind::Databend) return connectDatabend(p);
+    if (p.driver == DatabaseKind::CnosDb) return connectCnosDb(p);
+    if (p.driver == DatabaseKind::BigQuery) return connectBigQuery(p);
+    if (p.driver == DatabaseKind::NebulaGraph) return connectNebula(p);
+    if (isHttpMetadataService(p.driver)) return connectHttpService(p);
+    if (p.driver==DatabaseKind::Mqtt) return connectMqtt(p);
+#ifdef NAVIDOG_HAS_IOTDB
+    if (p.driver == DatabaseKind::IoTDb) return connectIoTDb(p);
+#endif
+#ifdef NAVIDOG_HAS_CASSANDRA
+    if (p.driver == DatabaseKind::Cassandra) return connectCassandra(p);
+#endif
+#ifdef NAVIDOG_HAS_IGNITE3
+    if (p.driver == DatabaseKind::Ignite3) return connectIgnite3(p);
+#endif
+#ifdef NAVIDOG_HAS_TDENGINE
+    if (p.driver == DatabaseKind::Tdengine) return connectTdengine(p);
+#endif
+#ifdef NAVIDOG_HAS_ROCKETMQ
+    if (p.driver == DatabaseKind::RocketMq) return connectRocketMq(p);
+#endif
+#ifdef NAVIDOG_HAS_KAFKA
+    if (p.driver == DatabaseKind::Kafka) return connectKafka(p);
+#endif
+#ifdef NAVIDOG_HAS_ZOOKEEPER
+    if (p.driver == DatabaseKind::ZooKeeper) return connectZooKeeper(p);
+#endif
+#ifdef NAVIDOG_HAS_FIREBIRD
+    if (p.driver == DatabaseKind::Firebird) return connectFirebird(p);
+#endif
 #ifdef NAVIDOG_HAS_DUCKDB
     if (p.driver == DatabaseKind::DuckDb) return connectDuckDb(p);
 #endif
@@ -567,9 +717,13 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
 #endif
 #ifdef NAVIDOG_HAS_POSTGRES
     if (usesNativePostgres(p.driver)) return std::make_unique<PostgresDatabase>(p);
+    if (const auto alias=nativeWireProfile(p.driver); alias && alias->protocol==DatabaseKind::PostgreSQL)
+        return std::make_unique<PostgresDatabase>(p);
 #endif
 #ifdef NAVIDOG_HAS_MYSQL
     if (navidog::isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver)) return std::make_unique<MySqlDatabase>(p);
+    if (const auto alias=nativeWireProfile(p.driver); alias && alias->protocol==DatabaseKind::MySQL)
+        return std::make_unique<MySqlDatabase>(p);
 #endif
 #ifdef NAVIDOG_HAS_SQLSERVER
     if (p.driver == navidog::DatabaseKind::SQLServer) return connectSqlServer(p);
@@ -636,7 +790,11 @@ public:
     TransactionState transactionState()const override{return database_->transactionState();}
     bool healthy()const override{return database_->healthy();}
     void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
+    void setQuerySchema(const QString& schema,const Cancellation& token)override{database_->setQuerySchema(schema,token);}
     QueryResult transaction(TransactionAction action,const Cancellation& cancel)override{return database_->transaction(action,cancel);}
+    CatalogResult nativeCatalog(const CatalogNode &node,const Cancellation &cancel) override {
+        return database_->nativeCatalog(node,cancel);
+    }
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
     }
@@ -672,7 +830,11 @@ public:
     TransactionState transactionState()const override{return database_->transactionState();}
     bool healthy()const override{return database_->healthy();}
     void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
+    void setQuerySchema(const QString& schema,const Cancellation& token)override{database_->setQuerySchema(schema,token);}
     QueryResult transaction(TransactionAction action,const Cancellation& cancel)override{return database_->transaction(action,cancel);}
+    CatalogResult nativeCatalog(const CatalogNode &node,const Cancellation &cancel) override {
+        return database_->nativeCatalog(node,cancel);
+    }
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
     }
@@ -690,11 +852,11 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
     if(!versionBelongsTo(original.version,original.driver))fail("数据库版本与类型不匹配");auto p=resolveCredentials(original);validateConnectionOptions(p);
     auto lease=std::make_unique<SessionLease>(p);
     if(p.http.enabled){if(!p.advanced.initialSql.trimmed().isEmpty())fail("HTTP 隧道不支持跨请求保存初始会话设置");return std::make_unique<LeasedDatabase>(std::move(lease),connectHttpTunnel(p)); }
-    std::unique_ptr<SshTunnel> tunnel;if(p.ssh.enabled){tunnel=openSshTunnel(p);p.transportHost="127.0.0.1";p.transportPort=tunnel->port();}
+    std::unique_ptr<SshTunnel> tunnel;if(p.ssh.enabled && p.driver!=DatabaseKind::SQLite){tunnel=openSshTunnel(p);p.transportHost="127.0.0.1";p.transportPort=tunnel->port();}
     auto database=connectDirect(p,isolatedProcess);
-    if(p.driver==DatabaseKind::MongoDb && !p.advanced.initialSql.trimmed().isEmpty()){
+    if(isCommandDatabase(p.driver) && p.driver!=DatabaseKind::Redis && !p.advanced.initialSql.trimmed().isEmpty()){
         const auto result=database->execute(p.advanced.initialSql,{},cancellation());
-        if(!result.error.isEmpty())fail("MongoDB 初始命令失败："+result.error);
+        if(!result.error.isEmpty())fail(databaseKindName(p.driver) + " 初始命令失败：" + result.error);
     }else if(p.driver==DatabaseKind::Redis){
         for(const auto& line:p.advanced.initialSql.split('\n')){
             const auto result=database->execute(line,{},cancellation());

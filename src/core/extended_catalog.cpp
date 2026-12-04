@@ -22,6 +22,9 @@ QString scopeName(const ConnectionProfile& profile, const CatalogNode& node) {
 }
 QString tableListSql(DatabaseKind kind, const QString& scope) {
     const auto match = literal(scope, kind);
+    if (kind == DatabaseKind::Firebird)
+        return "SELECT TRIM(RDB$RELATION_NAME), CASE WHEN RDB$VIEW_BLR IS NULL THEN 'TABLE' ELSE 'VIEW' END "
+               "FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY 1";
     if (kind == DatabaseKind::ClickHouse)
         return "SELECT name, if(positionCaseInsensitive(engine,'view') > 0, 'VIEW', 'TABLE'), engine "
                "FROM system.tables WHERE database = " + match + " ORDER BY name";
@@ -31,6 +34,12 @@ QString tableListSql(DatabaseKind kind, const QString& scope) {
 }
 QString columnsSql(DatabaseKind kind, const QString& scope, const QString& object = {}) {
     const auto name = literal(scope, kind);
+    if (kind == DatabaseKind::Firebird)
+        return "SELECT TRIM(r.RDB$RELATION_NAME), TRIM(r.RDB$FIELD_NAME), TRIM(t.RDB$TYPE_NAME), r.RDB$FIELD_POSITION+1 "
+               "FROM RDB$RELATION_FIELDS r JOIN RDB$RELATIONS a ON a.RDB$RELATION_NAME=r.RDB$RELATION_NAME "
+               "JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME=r.RDB$FIELD_SOURCE LEFT JOIN RDB$TYPES t "
+               "ON t.RDB$TYPE=f.RDB$FIELD_TYPE AND t.RDB$FIELD_NAME='RDB$FIELD_TYPE' WHERE COALESCE(a.RDB$SYSTEM_FLAG,0)=0" +
+               (object.isEmpty() ? QString{} : " AND r.RDB$RELATION_NAME=" + literal(object, kind)) + " ORDER BY 1,4";
     if (kind == DatabaseKind::ClickHouse)
         return "SELECT table, name, type, position FROM system.columns WHERE database = " + name +
             (object.isEmpty() ? QString{} : " AND table = " + literal(object, kind)) + " ORDER BY table, position";
@@ -85,7 +94,7 @@ QueryResult checked(Database& db, const QString& sql, int rows, const Cancellati
 }
 QString qualified(const ConnectionProfile& profile, const CatalogNode& node) {
     const auto quote = [&](const QString& name) { return quoteIdentifier(name, profile.driver); };
-    const auto scope = scopeName(profile, node);
+    const auto scope = profile.driver == DatabaseKind::Firebird ? QString{} : scopeName(profile, node);
     return (scope.isEmpty() ? QString{} : quote(scope) + '.') + quote(node.object);
 }
 }
@@ -112,6 +121,35 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         return query.rows;
     };
     const auto& node = parent.kind;
+    if (kind == DatabaseKind::Firebird) {
+        const auto object = literal(parent.object, kind);
+        if (node == "connection") add("database", profile.database);
+        else if (node == "database") {
+            add("tables", "表");
+            add("views", "视图");
+            add("sequences", "序列");
+        } else if (node == "tables" || node == "views") {
+            for (const auto &row : rows(tableListSql(kind, {}))) {
+                const bool view = row.value(1).toString() == "VIEW";
+                if (view == (node == "views")) add(view ? "view" : "table", row.value(0).toString());
+            }
+        } else if (node == "table" || node == "view") {
+            add("columns", "字段");
+            if (node == "table") add("constraints", "约束");
+        } else if (node == "columns") {
+            for (const auto &row : rows(columnsSql(kind, {}, parent.object)))
+                add("column", row.value(1).toString(), row.value(2).toString(), false);
+        } else if (node == "constraints") {
+            for (const auto &row : rows("SELECT TRIM(RDB$CONSTRAINT_NAME), TRIM(RDB$CONSTRAINT_TYPE) "
+                    "FROM RDB$RELATION_CONSTRAINTS WHERE RDB$RELATION_NAME=" + object + " ORDER BY 1"))
+                add("constraint", row.value(0).toString(), row.value(1).toString(), false);
+        } else if (node == "sequences") {
+            for (const auto &row : rows("SELECT TRIM(RDB$GENERATOR_NAME) FROM RDB$GENERATORS "
+                    "WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY 1"))
+                add("sequence", row.value(0).toString(), {}, false);
+        }
+        return result;
+    }
     if (kind == DatabaseKind::MongoDb) {
         QString command;
         if (node == "connection") command = "listDatabases";
@@ -177,11 +215,25 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
 }
 QString extendedPreview(const ConnectionProfile& p, const CatalogNode& node) {
     if (p.driver == DatabaseKind::MongoDb) return mongoCatalogCommand("find", node.object);
-    return "SELECT * FROM " + qualified(p,node) + " LIMIT 100";
+    return "SELECT * FROM " + qualified(p,node) + (p.driver == DatabaseKind::Firebird ? " ROWS 100" : " LIMIT 100");
 }
 QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) {
     if (p.driver == DatabaseKind::MongoDb)
         return mongoCatalogCommand(node.kind == "index" ? "listIndexes" : "collectionInfo", node.object);
+    if (p.driver == DatabaseKind::Firebird) {
+        const auto object = literal(node.object, p.driver);
+        const auto name = literal(node.name, p.driver);
+        if (node.kind == "view")
+            return "SELECT RDB$VIEW_SOURCE AS definition FROM RDB$RELATIONS WHERE RDB$RELATION_NAME=" + object;
+        if (node.kind == "sequence")
+            return "SELECT TRIM(RDB$GENERATOR_NAME) AS name, RDB$INITIAL_VALUE AS initial_value, "
+                   "RDB$GENERATOR_INCREMENT AS increment_by FROM RDB$GENERATORS WHERE RDB$GENERATOR_NAME=" + name;
+        if (node.kind == "constraint")
+            return "SELECT TRIM(RDB$CONSTRAINT_TYPE) AS constraint_type, TRIM(RDB$INDEX_NAME) AS index_name "
+                   "FROM RDB$RELATION_CONSTRAINTS WHERE RDB$RELATION_NAME=" + object + " AND RDB$CONSTRAINT_NAME=" + name;
+        return "SELECT TRIM(RDB$FIELD_NAME) AS column_name, RDB$DESCRIPTION AS description FROM RDB$RELATION_FIELDS "
+               "WHERE RDB$RELATION_NAME=" + object + " ORDER BY RDB$FIELD_POSITION";
+    }
     if (node.kind == "index") return indexSql(p,node,true);
     if (node.kind == "constraint") return constraintSql(p,node,true);
     const auto scope = literal(scopeName(p,node),p.driver);

@@ -192,7 +192,7 @@ public:
         connection_ = new ui::Select;
         connection_->setObjectName("databaseSearchConnection");
         for (const auto& profile : profiles) {
-            connection_->addItem(profile.name, profile.id);
+            connection_->addItem(ui::connectionListIcon(profile.driver), profile.name, profile.id);
             drivers_.insert(profile.id, profile.driver);
         }
         connection_->setCurrentIndex(connection_->findData(id));
@@ -529,7 +529,8 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             runCurrent();
         }
     };
-    addWorkspaceTab(pane, "在数据库或 Schema 中查找");
+    addWorkspaceTab(pane, "在数据库或 Schema 中查找",
+                    navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Search, false));
     tabs_->setCurrentWidget(pane);
 }
 

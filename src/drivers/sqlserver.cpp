@@ -11,7 +11,7 @@
 #include <array>
 #include <vector>
 namespace navidog {
-QString microsoftOdbcDriver();
+QString microsoftOdbcDriver(SqlServerOdbcDriver);
 namespace {
 QString diagnostic(SQLSMALLINT type, SQLHANDLE handle) {
     QStringList messages; SQLWCHAR state[6], message[2048]; SQLINTEGER code; SQLSMALLINT len;
@@ -36,8 +36,13 @@ class SqlServerDatabase final : public Database {
     int queryTimeout_=0;
 public:
     explicit SqlServerDatabase(const ConnectionProfile& p):queryTimeout_(p.advanced.readTimeout) {
-        auto driver = microsoftOdbcDriver();
-        if (driver.isEmpty()) native::fail("未检测到 Microsoft ODBC Driver 18 / 17 for SQL Server。请安装微软官方驱动后重试。");
+        const auto selected = p.advanced.sqlServerOdbcDriver;
+        const auto driver = microsoftOdbcDriver(selected);
+        if (driver.isEmpty()) {
+            const auto version = selected == SqlServerOdbcDriver::Driver18 ? QString("18") :
+                                 selected == SqlServerOdbcDriver::Driver17 ? QString("17") : QString("18 / 17");
+            native::fail("未安装 Microsoft ODBC Driver " + version + " for SQL Server");
+        }
         if (!SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, handles_.env, &handles_.dbc))) native::fail("无法分配 ODBC 连接");
         SQLSetConnectAttr(handles_.dbc,SQL_LOGIN_TIMEOUT,reinterpret_cast<SQLPOINTER>(qintptr(p.advanced.connectTimeout)),0);
         // ReadOnly is enforced with server transactions, not merely ODBC's advisory access mode.
@@ -203,12 +208,12 @@ public:
     }
 };
 }
-QString microsoftOdbcDriver() {
+QString microsoftOdbcDriver(SqlServerOdbcDriver preferred) {
     Handles handles; SQLWCHAR name[1024],attrs[2048]; SQLSMALLINT n,a; SQLUSMALLINT direction=SQL_FETCH_FIRST; QString fallback;
     while (SQL_SUCCEEDED(SQLDriversW(handles.env,direction,name,1024,&n,attrs,2048,&a))) {
         direction=SQL_FETCH_NEXT; auto driver=QString::fromUtf16(reinterpret_cast<char16_t*>(name),std::min<int>(n,1023));
-        if (driver=="ODBC Driver 18 for SQL Server") return driver;
-        if (driver=="ODBC Driver 17 for SQL Server") fallback=driver;
+        if (driver=="ODBC Driver 18 for SQL Server" && preferred!=SqlServerOdbcDriver::Driver17) return driver;
+        if (driver=="ODBC Driver 17 for SQL Server" && preferred!=SqlServerOdbcDriver::Driver18) fallback=driver;
     }
     return fallback;
 }

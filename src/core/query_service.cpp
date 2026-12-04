@@ -59,10 +59,11 @@ public:
             : options.explain ? TimedOperation::Explain : TimedOperation::QueryExecute);
         QElapsedTimer timer;timer.start();QueryOutcome outcome;outcome.profileId=profile.id;outcome.database=profile.database;outcome.sessionId=options.sessionId;outcome.transactionAction=options.transaction;const auto key=profile.id+QChar(0x1f)+profile.database+(options.sessionId.isEmpty()?QString{}:QChar(0x1f)+options.sessionId);
         auto cancelledBeforeExecution=[&]{outcome.result.cancelled=true;outcome.result.elapsedMs=timer.elapsed();auto existing=sessions.find(key);if(existing!=sessions.end() && existing->second.db)outcome.transactionState=existing->second.db->transactionState();return outcome;};
-        if(profile.driver==DatabaseKind::MongoDb) {
+        if(isCommandDatabase(profile.driver) && profile.driver!=DatabaseKind::Redis) {
+            const bool mongo = profile.driver == DatabaseKind::MongoDb;
             outcome.transactionState=TransactionState::Unavailable;
             try {
-                if (options.explain) {
+                if (options.explain && mongo) {
                     outcome.explained = true;
                     outcome.estimatedPlan.driver = profile.driver;
                     outcome.result = readQueryPlan(profile, script, limits, cancel, connected, {},
@@ -74,8 +75,8 @@ public:
                     outcome.result.elapsedMs = timer.elapsed();
                     return outcome;
                 }
-                if(options.analyzeOnly || options.transaction!=TransactionAction::None)
-                    throw std::runtime_error("MongoDB 查询页使用 JSON 命令");
+                if(options.explain || options.analyzeOnly || options.transaction!=TransactionAction::None)
+                    throw std::runtime_error((databaseKindName(profile.driver) + " 查询页不支持此操作").toStdString());
                 if(cancel->load()) return cancelledBeforeExecution();
                 auto& active=session(profile,options.sessionId);
                 if(connected)connected();
@@ -84,12 +85,15 @@ public:
                 outcome.attemptedStatements=1;
                 if (options.traceStatements && !cancel->load())
                     outcome.statementTrace << QueryStatementTrace{0, 0, int(script.size()), queryTraceText(script)};
-                outcome.result=active.db->execute(script,limits,cancel);
+                outcome.result=preview ? active.db->executeWithPreview(script,nullptr,limits,cancel,preview)
+                                       : active.db->execute(script,limits,cancel);
                 outcome.results << outcome.result;
                 outcome.executedStatements=1;
-                const auto command=parseDocumentCommand(script).name;
-                outcome.catalogChanged=outcome.result.error.isEmpty() && !outcome.result.cancelled &&
+                const auto command = mongo ? parseDocumentCommand(script).name : QString{};
+                const bool mongoCatalog = mongo &&
                     QStringList{"create","drop","dropDatabase","renameCollection","createIndexes","dropIndexes"}.contains(command);
+                const bool neo4jCatalog = profile.driver == DatabaseKind::Neo4j && outcome.result.affectedRows > 0;
+                outcome.catalogChanged = (mongoCatalog || neo4jCatalog) && outcome.result.error.isEmpty() && !outcome.result.cancelled;
                 if(outcome.catalogChanged && structureChanged)structureChanged();
             } catch(const std::exception& error) {
                 outcome.result.error=QString::fromUtf8(error.what());
@@ -190,7 +194,8 @@ public:
             if(cancel->load())return cancelledBeforeExecution();
             auto& active=session(profile,options.sessionId);
             if(active.schema!=options.schema){
-                if(active.db->transactionState()!=TransactionState::Idle)throw std::runtime_error("请先提交或回滚当前事务，再切换 Schema");
+                const auto transactionState=active.db->transactionState();
+                if(transactionState!=TransactionState::Idle && transactionState!=TransactionState::Unavailable)throw std::runtime_error("请先提交或回滚当前事务，再切换 Schema");
                 if(options.schema.isEmpty()){active.db.reset();active.db=connectDatabase(profile);active.schema.clear();}
                 else{try{applyQuerySchema(*active.db,profile,options.schema,cancel);active.schema=options.schema;}catch(...){active.db.reset();throw;}}
             }
@@ -796,11 +801,24 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
                 outcome.serverVersion=db->serverVersion();outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);
                 QueryLimits limits;limits.maxRows=1;limits.maxBytes=1024;
                 QString probe = "SELECT 1";
-                if (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::Dameng) probe = "SELECT 1 FROM dual";
+                if (profile.driver == DatabaseKind::QuestDb) probe = "SELECT build()";
+                else if (profile.driver == DatabaseKind::ManticoreSearch) probe = "SHOW STATUS LIKE 'version'";
+                else if (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::Dameng) probe = "SELECT 1 FROM dual";
                 else if (profile.driver == DatabaseKind::Db2) probe = "VALUES 1";
                 else if (profile.driver == DatabaseKind::Redis) probe = "PING";
+                else if (isHttpMetadataService(profile.driver) || profile.driver==DatabaseKind::Mqtt) probe = R"({"operation":"info"})";
+                else if (profile.driver == DatabaseKind::Neo4j) probe = "RETURN 1";
+                else if (profile.driver == DatabaseKind::NebulaGraph) probe = "YIELD 1";
                 else if (profile.driver == DatabaseKind::MongoDb) probe = R"({"ping":1})";
-                outcome.result=db->execute(probe,limits,token);
+                else if (profile.driver == DatabaseKind::RabbitMq) probe = R"({"resource":"overview"})";
+                else if (isEtcd(profile.driver) || profile.driver == DatabaseKind::Kafka)
+                    probe = R"({"operation":"status"})";
+                else if (profile.driver == DatabaseKind::RocketMq) probe = R"({"op":"status"})";
+                else if (profile.driver == DatabaseKind::ZooKeeper)
+                    probe = R"({"operation":"stat"})";
+                if (!isManualJdbc(profile.driver)) outcome.result=db->execute(probe,limits,token);
+                if (profile.driver == DatabaseKind::QuestDb && outcome.result.error.isEmpty() && !outcome.result.rows.isEmpty())
+                    outcome.serverVersion=outcome.result.rows.first().value(0).toString();
             }
         }catch(const SshHostKeyError& e){outcome.result.error=QString::fromUtf8(e.what());outcome.sshHostKey=e.publicKey;outcome.sshFingerprint=e.fingerprint;outcome.sshHostKeyMismatch=e.mismatch;}catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());}
         outcome.result.cancelled=outcome.result.cancelled || token->load();outcome.result.elapsedMs=timer.elapsed();
