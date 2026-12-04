@@ -442,7 +442,7 @@ class Layout {
   std::size_t visits = 0;
   bool routine = false, routineHeader = false, routinePackage = false,
        statementStart = true, branch = false, beginTail = false,
-       endTail = false, firebirdHandlerHeader = false;
+       endTail = false, firebirdHandlerHeader = false, trinoPrepareHeader = false;
   unsigned routineBase = 0;
   bool supported;
   void tick() {
@@ -1051,6 +1051,7 @@ public:
         continue;
       }
       if (t.symbol(";")) {
+        trinoPrepareHeader = false;
         emit(i);
         if (!blocks.empty() || !declarations.empty() || (dialect == Dialect::Firebird && routineHeader)) {
           newLine(blockIndent());
@@ -1281,7 +1282,15 @@ public:
         emit(i);
         continue;
       }
+      if (trinoPrepareHeader && t.is("FROM")) {
+        emit(i);
+        newLine(state.base + style.indentWidth);
+        trinoPrepareHeader = false;
+        statementStart = true;
+        continue;
+      }
       if (statementStart) {
+        if (dialect == Dialect::Trino && t.is("PREPARE")) trinoPrepareHeader = true;
         indent = std::max(indent, blockIndent());
         state.base = indent;
         state.depth = parens.size();
@@ -1401,7 +1410,7 @@ public:
              (state.kind == Kind::Update || state.kind == Kind::Delete || state.kind == Kind::Insert))) &&
              queryTailStart(i)) ||
            ((state.kind == Kind::Insert || state.kind == Kind::Select) && conflictStart(i)) ||
-           t.is("RETURNING") || t.is("OUTPUT") ||
+           t.is("RETURNING") || (dialect == Dialect::SQLServer && t.is("OUTPUT")) ||
            (t.is("VALUES") && (state.kind == Kind::Insert ||
                                (dialect == Dialect::H2 && state.kind == Kind::Merge))) ||
            (t.is("SET") && state.kind == Kind::Update) || t.is("UNION") ||

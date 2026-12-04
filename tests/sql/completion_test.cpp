@@ -113,6 +113,15 @@ int main() {
     {
       constexpr auto trino = Dialect::Trino;
       expect(complete(trino, "EXPLAIN ANA|"), "ANALYZE", CompletionKind::Keyword);
+      expect(complete(trino, "PREPARE report FR|"), "FROM", CompletionKind::Keyword);
+      expect(complete(trino, "PREPARE report FROM SEL|"), "SELECT", CompletionKind::Keyword);
+      expect(complete(trino, "PREPARE report FROM SELECT ?; EXECUTE rep|"),
+             "report", CompletionKind::PreparedStatement);
+      expect(complete(trino, "PREPARE report FROM SELECT ?; DESCRIBE INPUT rep|"),
+             "report", CompletionKind::PreparedStatement);
+      expect(complete(trino, "PREPARE report FROM SELECT ?; DEALLOCATE PREPARE rep|"),
+             "report", CompletionKind::PreparedStatement);
+
       expect(complete(trino, "EXPLAIN ANALYZE VER|"), "VERBOSE", CompletionKind::Keyword);
       expect(complete(trino, "EXPLAIN (TY|"), "TYPE", CompletionKind::Keyword);
       expect(complete(trino, "EXPLAIN (TYPE DI|"), "DISTRIBUTED", CompletionKind::Keyword);

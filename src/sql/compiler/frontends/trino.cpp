@@ -79,6 +79,7 @@ Statement TrinoParser::inspectionStatement() {
     if (eat("ESCAPE")) command.escape = readLiteral();
   };
   if (eat("DESCRIBE") || eat("DESC")) {
+    if (asciiUpper(previous().value) == "DESCRIBE") offer({"INPUT", "OUTPUT"});
     command.kind = Kind::Describe;
     readTarget(Completion::Relation, 3);
     return s;
@@ -189,6 +190,83 @@ void PrestoSqlParser::validateDialectStatement(const Statement &s) {
   default:
     break;
   }
+}
+
+bool TrinoParser::dialectPreparedAhead() const {
+  return at("PREPARE") || at("EXECUTE") || at("DEALLOCATE") ||
+      (at("DESCRIBE") && (at("INPUT", 1) || at("OUTPUT", 1)) &&
+       (tokens_.at(std::min(cursor_ + 2, tokens_.size() - 1)).kind != TokenKind::End &&
+        !at(";", 2) && !at(".", 2)));
+}
+
+Statement TrinoParser::dialectPrepared() {
+  Statement result;
+  result.kind = StatementKind::Prepared;
+  auto &command = result.prepared.emplace();
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+  const auto handle = [&] {
+    if (completionNameAhead()) nameCompletionProbe_->preparedName = true;
+    return namePart();
+  };
+  if (eat("PREPARE")) {
+    if (preparing_) fail("Trino cannot prepare another PREPARE", DiagnosticCode::InvalidQueryShape);
+    command.action = PreparedAction::Prepare;
+    command.name = namePart();
+    offer({"FROM"});
+    expect("FROM");
+    offer({"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "DELETE FROM", "CREATE TABLE", "CREATE VIEW",
+           "EXPLAIN", "SHOW"});
+    if (completionNameAhead() && context_.options.extension != SqlExtension::PrestoSql)
+      nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), {"UPDATE", "MERGE INTO"});
+    const auto first = cursor_;
+    struct PrepareBody {
+      bool &active;
+      explicit PrepareBody(bool &setting) : active(setting) { active = true; }
+      ~PrepareBody() { active = false; }
+    } guard(preparing_);
+    auto body = statement();
+    if (body.trinoSession && body.trinoSession->action == TrinoSessionAction::Use)
+      fail("Trino USE is unavailable as a prepared statement body", DiagnosticCode::InvalidQueryShape);
+    std::size_t count = 0;
+    for (auto index = first; index < cursor_; ++index) {
+      checkStop(context_);
+      const auto &token = tokens_[index];
+      count += token.kind == TokenKind::Parameter && token.value == "?";
+    }
+    command.parameterCount = count;
+    result.source = storeQuery(std::move(body));
+  } else if (eat("EXECUTE")) {
+    if (preparing_) fail("Trino cannot prepare EXECUTE", DiagnosticCode::InvalidQueryShape);
+    command.action = PreparedAction::Execute;
+    command.name = handle();
+    offer({"USING"});
+    if (eat("USING")) {
+      do {
+        if (command.arguments.size() >= context_.options.limits.columnsPerQuery)
+          fail("EXECUTE argument count exceeds the list limit", DiagnosticCode::ResourceLimit);
+        const auto argument = expression();
+        requireScalar(argument);
+        command.arguments.push_back(argument);
+      } while (eat(","));
+    }
+  } else if (eat("DEALLOCATE")) {
+    if (preparing_) fail("Trino cannot prepare DEALLOCATE", DiagnosticCode::InvalidQueryShape);
+    command.action = PreparedAction::Deallocate;
+    offer({"PREPARE"});
+    expect("PREPARE");
+    command.name = handle();
+  } else {
+    expect("DESCRIBE");
+    if (eat("INPUT")) command.action = PreparedAction::DescribeInput;
+    else {
+      expect("OUTPUT");
+      command.action = PreparedAction::DescribeOutput;
+    }
+    command.name = handle();
+  }
+  return result;
 }
 
 bool TrinoParser::sessionStatementAhead() const {
@@ -384,7 +462,8 @@ bool TrinoParser::dialectRowSourceAhead() const {
 }
 
 bool TrinoParser::nameToken() const {
-  return !at("UNNEST") && Parser::nameToken();
+  // Trino keeps these descriptor keywords available as ordinary identifiers.
+  return at("INPUT") || at("OUTPUT") || at("VALUE") || (!at("UNNEST") && Parser::nameToken());
 }
 
 TableSource TrinoParser::dialectRowSource() {

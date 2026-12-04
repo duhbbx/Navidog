@@ -2081,7 +2081,7 @@ class Printer {
     }
   }
   void prepared(const ModelStatement &q) {
-    if (!q.prepared || (!mysql() && !pg()) || program.sourceDialect != dialect)
+    if (!q.prepared || (!mysql() && !pg() && !trino()) || program.sourceDialect != dialect)
       fail("prepared statement controls require the original dialect");
     const auto &command = *q.prepared;
     switch (command.action) {
@@ -2100,7 +2100,13 @@ class Printer {
         statement(q.source);
       } else {
         put(" FROM ");
-        expr(q, command.source);
+        if (trino()) {
+          if (!q.source || command.source || command.all || !command.parameterTypes.empty())
+            fail("Trino PREPARE requires an inline statement body");
+          statement(q.source);
+        } else {
+          expr(q, command.source);
+        }
       }
       break;
     case PreparedAction::Execute:
@@ -2116,6 +2122,12 @@ class Printer {
       put("DEALLOCATE PREPARE ");
       if (pg() && command.all) put("ALL");
       else identifier(command.name);
+      break;
+    case PreparedAction::DescribeInput:
+    case PreparedAction::DescribeOutput:
+      if (!trino() || command.all) fail("prepared input and output inspection requires Trino");
+      put(command.action == PreparedAction::DescribeInput ? "DESCRIBE INPUT " : "DESCRIBE OUTPUT ");
+      identifier(command.name);
       break;
     }
   }
@@ -4690,6 +4702,9 @@ public:
     const auto &q = query(id);
     const auto oldOrigin = origin;
     origin = q.origin;
+    if (targetExtension == SqlExtension::PrestoSql && (q.kind == StatementKind::Update ||
+        q.kind == StatementKind::Merge || q.kind == StatementKind::Truncate))
+      fail("this statement is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
     if (active.empty() && targetExtension != SqlExtension::None) {
       const DialectProfile target{dialect, targetExtension};
       const bool tableGroup = q.ddl && q.ddl->object == ObjectKind::TableGroup &&
@@ -4723,7 +4738,7 @@ public:
       const bool prestoStatement = targetExtension == SqlExtension::PrestoSql && program.sourceDialect == Dialect::Trino &&
           (q.kind == StatementKind::Select || q.kind == StatementKind::Insert || q.kind == StatementKind::Delete ||
            q.kind == StatementKind::Call || q.kind == StatementKind::Transaction || q.trinoSession ||
-           q.inspection || q.trinoExplain);
+           q.inspection || q.trinoExplain || q.prepared);
       if (!prestoStatement && (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
           (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
            !cockroachStatement && !yugabyteStatement)))

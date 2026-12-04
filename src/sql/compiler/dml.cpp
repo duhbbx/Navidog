@@ -101,6 +101,9 @@ Statement Parser::statement(bool nested) {
                                      (at("DROP") && at("PREPARE", 1)))) {
       if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
       s = preparedStatement();
+    } else if (dialectPreparedAhead()) {
+      if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
+      s = dialectPrepared();
     } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
                (at("PREPARE") || at("EXECUTE") || at("DEALLOCATE"))) {
       if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
@@ -320,6 +323,9 @@ Statement Parser::statement(bool nested) {
   validateDialectStatement(s);
   endStatement(nested);
   return s;
+}
+Statement Parser::dialectPrepared() {
+  fail("prepared statement control is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
 }
 Statement Parser::sessionStatement() {
   fail("this dialect does not support the requested session setting", DiagnosticCode::UnsupportedSyntax);

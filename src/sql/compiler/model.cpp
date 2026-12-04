@@ -1530,11 +1530,25 @@ public:
       for (const auto &type : s.prepared->parameterTypes)
         prepared.parameterTypes.push_back(lowerTypeSpec(c, type));
       prepared.source = ids.at(s.prepared->source);
-      if (c.dialect == Dialect::PostgreSQL) prepared.preservesHandles = true;
+      if (c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Trino) prepared.preservesHandles = true;
       if (prepared.source)
         inspectPreparedSource(c, m.expressions.at(prepared.source), prepared);
-      for (auto argument : s.prepared->arguments)
+      for (auto argument : s.prepared->arguments) {
         prepared.arguments.push_back(ids.at(argument));
+        if (c.dialect != Dialect::Trino) continue;
+        auto pending = std::vector<ExprId>{argument};
+        while (!pending.empty()) {
+          checkStop(c);
+          const auto &node = c.ast.expression(pending.back());
+          pending.pop_back();
+          if (node.kind == ExprKind::Name || node.kind == ExprKind::Star || node.query) {
+            c.report(DiagnosticCode::InvalidQueryShape, node.range,
+                     "Trino EXECUTE USING requires expressions without column references or subqueries");
+            break;
+          }
+          pending.insert(pending.end(), node.operands.begin(), node.operands.end());
+        }
+      }
       if (prepared.action == PreparedAction::Execute)
         m.transactionEffect = TransactionEffect::Dynamic;
     }
@@ -2985,7 +2999,7 @@ public:
         m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
                        s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain ||
                            s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || s.trinoExplain ||
-                           createAs || prepared, oracleSequenceSource);
+                           createAs || prepared || (c.dialect == Dialect::Trino && m.prepared), oracleSequenceSource);
       }
       if (oracleViewSource) {
         names.schema = originalSchema;

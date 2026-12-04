@@ -9719,7 +9719,8 @@ class Completer {
         words.insert(words.end(), {"GRANT", "REVOKE"});
       if (dialect == Dialect::Trino) {
         words = {"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "DELETE FROM", "CREATE TABLE", "CREATE VIEW",
-                 "ALTER TABLE", "DROP", "EXPLAIN", "SHOW", "DESCRIBE", "USE", "SET SESSION", "RESET SESSION"};
+                 "ALTER TABLE", "DROP", "EXPLAIN", "SHOW", "DESCRIBE", "USE", "SET SESSION", "RESET SESSION",
+                 "PREPARE", "EXECUTE", "DEALLOCATE PREPARE"};
         if (options.language.extension != SqlExtension::PrestoSql) words.insert(words.end(), {"UPDATE", "MERGE INTO"});
       }
       if (dialect == Dialect::Firebird) {
@@ -9729,7 +9730,8 @@ class Completer {
                  "CREATE TRIGGER", "ALTER TRIGGER", "DROP TRIGGER"};
         if (routineHeader) {
           words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",
-                   "MERGE INTO", "BEGIN", "EXIT", "FOR SELECT", "FOR WITH", "WHILE", "IF", "OPEN", "FETCH", "CLOSE"};
+                   "MERGE INTO", "BEGIN", "EXIT", "FOR SELECT", "FOR WITH", "WHILE", "IF", "OPEN", "FETCH", "CLOSE",
+                   "EXCEPTION", "WHEN"};
           if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
         }
       }

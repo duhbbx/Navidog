@@ -2104,7 +2104,7 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
   return {};
 }
 namespace {
-std::optional<Diagnostic> checkPostgresPreparedCall(const ModelStatement &statement, bool allocated,
+std::optional<Diagnostic> checkPreparedCall(const ModelStatement &statement, bool allocated,
                                                     bool known, std::optional<std::size_t> parameters) {
   const auto &command = *statement.prepared;
   if (known && !allocated)
@@ -2260,13 +2260,25 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (q.cockroachExplain->analyze && q.source) return observe(program, q.source);
     return {};
   }
+  if (q.trinoExplain) {
+    if (q.source && q.source <= program.queries.size()) {
+      const auto &inner = program.queries[q.source - 1];
+      if (inner.prepared && inner.prepared->action == PreparedAction::Execute) {
+        if (q.trinoExplain->analyze) return observe(program, q.source);
+        const auto known = d->prepared.find(inner.prepared->name);
+        return checkPreparedCall(inner, known != d->prepared.end() && known->second.allocated,
+            known != d->prepared.end(), known != d->prepared.end() ? known->second.parameters : std::nullopt);
+      }
+    }
+    return {};
+  }
   if (q.postgresExplain) {
     if (q.source && q.source <= program.queries.size()) {
       const auto &statement = program.queries[q.source - 1];
       if (statement.prepared && statement.prepared->action == PreparedAction::Execute) {
         if (!q.postgresExplain->analyze()) {
           const auto known = d->prepared.find(statement.prepared->name);
-          return checkPostgresPreparedCall(statement, known != d->prepared.end() && known->second.allocated,
+          return checkPreparedCall(statement, known != d->prepared.end() && known->second.allocated,
               known != d->prepared.end() || d->preparedNamespaceComplete,
               known != d->prepared.end() ? known->second.parameters : std::nullopt);
         }
@@ -2416,7 +2428,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       d->preparedNamespaceComplete = true;
       return {};
     }
-    const auto name = postgres ? command.name : fold(command.name);
+    const bool caseSensitive = postgres || d->dialect == Dialect::Trino;
+    const auto name = caseSensitive ? command.name : fold(command.name);
     const auto known = d->prepared.find(name);
     if (name.empty() || name.size() > 4096 ||
         (known == d->prepared.end() && d->prepared.size() >= 1024))
@@ -2426,8 +2439,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "prepared statement already exists: " + name};
       d->prepared[name] = {true, command.parameterCount, command.preservesHandles};
     } else {
-      if (postgres)
-        if (auto error = checkPostgresPreparedCall(q, known != d->prepared.end() && known->second.allocated,
+      if (caseSensitive)
+        if (auto error = checkPreparedCall(q, known != d->prepared.end() && known->second.allocated,
                 known != d->prepared.end() || d->preparedNamespaceComplete,
                 known != d->prepared.end() ? known->second.parameters : std::nullopt))
           return error;
@@ -2435,14 +2448,14 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "prepared statement has been deallocated: " + command.name};
       if (command.action == PreparedAction::Deallocate) {
         d->prepared[name] = {false, {}};
-      } else {
+      } else if (command.action == PreparedAction::Execute) {
         if (known != d->prepared.end() && known->second.parameters &&
             *known->second.parameters != command.arguments.size())
           return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                             "EXECUTE USING argument count does not match the prepared statement"};
         // A runtime statement may execute DDL or invoke a procedure that
         // alters the session's prepared statements.
-        if (postgres || (known != d->prepared.end() && known->second.preservesHandles))
+        if (caseSensitive || (known != d->prepared.end() && known->second.preservesHandles))
           d->clearDeclarations();
         else
           invalidate();

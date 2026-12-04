@@ -83,6 +83,33 @@ void firebirdRoutineEmission() {
           "Firebird exception formatting is invalid or unstable");
   bad(firebird, Dialect::PostgreSQL, input);
 }
+void trinoPreparedEmission() {
+  constexpr auto trino = Dialect::Trino;
+  const std::string session = "PREPARE Report FROM SELECT CAST(? AS BIGINT) AS value; "
+      "PREPARE report FROM SELECT 99; DESCRIBE INPUT Report; DESCRIBE OUTPUT Report; "
+      "EXECUTE Report USING abs(-17); EXECUTE report; "
+      "EXPLAIN (TYPE VALIDATE) EXECUTE Report USING 1; DEALLOCATE PREPARE Report;";
+  for (auto extension : {SqlExtension::None, SqlExtension::PrestoSql}) {
+    ConversionOptions options;
+    options.language.extension = extension;
+    options.targetLanguage = options.language;
+    const auto converted = convertSql(trino, trino, session, options);
+    require(converted.ok() && converted.sql.find("PREPARE \"Report\" FROM SELECT") != std::string::npos &&
+            converted.sql.find("DESCRIBE INPUT \"Report\"") != std::string::npos &&
+            checkSqlScript(trino, converted.sql, options.language).ok(),
+            "Trino-family prepared statements lost their handles or inline statements");
+    const auto formatted = formatSql(trino, session, {}, {options.language});
+    require(formatted.ok() && formatted.sql.find("FROM\n  SELECT") != std::string::npos &&
+            checkSqlScript(trino, formatted.sql, options.language).ok(), "unable to format a Trino-family PREPARE body");
+    require(!checkSqlScript(trino,
+        "PREPARE report FROM SELECT ?; EXECUTE report;", options.language).ok(), "missed prepared arity error");
+    require(!checkSqlScript(trino,
+        "PREPARE report FROM SELECT 1; PREPARE report FROM SELECT ?; EXECUTE report;",
+        options.language).ok(), "PREPARE did not replace the handle");
+    require(!checkSqlScript(trino, "PREPARE report FROM SELECT 1; DEALLOCATE PREPARE report; "
+        "DESCRIBE OUTPUT report;", options.language).ok(), "DESCRIBE referenced a deallocated prepared handle");
+  }
+}
 void duckDbMacroEmission() {
   constexpr auto pg = Dialect::PostgreSQL;
   LanguageOptions language;
@@ -424,6 +451,7 @@ void portableSequences() {
 int main() {
   try {
     firebirdRoutineEmission();
+    trinoPreparedEmission();
     duckDbMacroEmission();
     standardTrimConversion();
     nativeNullSafeComparisons();

@@ -460,6 +460,8 @@ protected:
   virtual Statement dialectExplain();
   Statement tiDbRecovery();
   Statement postgresPrepared();
+  virtual bool dialectPreparedAhead() const { return false; }
+  virtual Statement dialectPrepared();
   Statement postgresCursor();
   bool sqlServerCursorAhead() const;
   Statement sqlServerCursor();

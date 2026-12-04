@@ -403,8 +403,11 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
     if (cursor.action == PgCursorAction::Close && cursor.all) return "CLOSE ALL";
     return withName(verb, parsed.ast.identifier(cursor.name.identifier));
   }
-  if (stmt.prepared && !stmt.prepared->all)
-    return withName(verb, parsed.ast.identifier(stmt.prepared->name.identifier));
+  if (stmt.prepared && !stmt.prepared->all) {
+    const auto label = stmt.prepared->action == PreparedAction::DescribeInput ? "DESCRIBE INPUT" :
+        stmt.prepared->action == PreparedAction::DescribeOutput ? "DESCRIBE OUTPUT" : verb;
+    return withName(label, parsed.ast.identifier(stmt.prepared->name.identifier));
+  }
   if (stmt.target)
     return withName(stmt.cockroachUpsert ? "UPSERT" : statementKindName(stmt.kind), nameOf(parsed.ast, stmt.target->name));
   if (!stmt.routine.empty()) return withName(verb, nameOf(parsed.ast, stmt.routine));

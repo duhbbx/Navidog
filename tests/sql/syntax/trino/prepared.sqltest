@@ -1,0 +1,52 @@
+case prepare-nested-window-with-input-markers valid <<SQL
+PREPARE RevenueReport FROM
+WITH totals AS (SELECT CAST(? AS BIGINT) AS revenue)
+SELECT row_number() OVER (ORDER BY revenue), revenue + ? FROM totals;
+SQL
+
+case prepare-a-show-command valid <<SQL
+PREPARE inventory FROM SHOW TABLES FROM warehouse.reports LIKE 'daily%';
+SQL
+
+case prepare-a-create-view valid <<SQL
+PREPARE new_view FROM CREATE VIEW warehouse.reports.unit_view AS SELECT 1 AS key_id;
+SQL
+
+case describe-inputs-and-outputs valid <<SQL
+DESCRIBE INPUT "Revenue report";
+DESCRIBE OUTPUT "Revenue report";
+SQL
+
+case describe-input-can-be-a-relation valid <<SQL
+DESCRIBE input;
+DESC output;
+DESCRIBE input.inventory;
+SQL
+
+case execute-with-typed-scalar-arguments valid <<SQL
+EXECUTE RevenueReport USING CAST('2026-12-04' AS DATE), abs(-7);
+SQL
+
+case execute-can-be-explained valid <<SQL
+EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON) EXECUTE RevenueReport USING 3;
+SQL
+
+case deallocate-requires-prepare-keyword syntax-error ExpectedToken <<SQL
+DEALLOCATE RevenueReport;
+SQL
+
+case prepare-nested-definition-disallowed syntax-error InvalidQueryShape <<SQL
+PREPARE outer_stmt FROM PREPARE inner_stmt FROM SELECT 1;
+SQL
+
+case prepare-execute-disallowed syntax-error InvalidQueryShape <<SQL
+PREPARE outer_stmt FROM EXECUTE inner_stmt;
+SQL
+
+case execute-using-column-rejected semantic-error InvalidQueryShape <<SQL
+EXECUTE RevenueReport USING local_column + 1;
+SQL
+
+case execute-using-subquery-rejected semantic-error InvalidQueryShape <<SQL
+EXECUTE RevenueReport USING (SELECT 1);
+SQL

@@ -134,6 +134,9 @@ public:
 
 private:
   Statement inspectionStatement() override;
+  bool dialectPreparedAhead() const override;
+  Statement dialectPrepared() override;
+  bool preparing_ = false;
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
   DmlGrammar dmlGrammar() const override;

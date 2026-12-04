@@ -1285,6 +1285,22 @@ private slots:
                 const auto value = db->executeBound(bound.front().sql, bound.front().values, {}, token);
                 QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
                 QCOMPARE(value.rows.value(0).value(0).toInt(), 42);
+                const auto prepared = runCompiled("PREPARE LiveReport FROM SELECT CAST(? AS BIGINT) + 1 AS answer");
+                QVERIFY2(prepared.error.isEmpty(), qPrintable(prepared.error));
+                const auto inputs = runCompiled("DESCRIBE INPUT LiveReport");
+                QVERIFY2(inputs.error.isEmpty(), qPrintable(inputs.error));
+                QCOMPARE(inputs.rows.size(), 1);
+                QCOMPARE(inputs.rows.value(0).value(0).toInt(), 0);
+                const auto outputs = runCompiled("DESCRIBE OUTPUT LiveReport");
+                QVERIFY2(outputs.error.isEmpty(), qPrintable(outputs.error));
+                QCOMPARE(outputs.rows.value(0).value(0).toString(), QStringLiteral("answer"));
+                const auto executed = runCompiled("EXECUTE LiveReport USING abs(-41)");
+                QVERIFY2(executed.error.isEmpty(), qPrintable(executed.error));
+                QCOMPARE(executed.rows.value(0).value(0).toInt(), 42);
+                const auto deallocated = runCompiled("DEALLOCATE PREPARE LiveReport");
+                QVERIFY2(deallocated.error.isEmpty(), qPrintable(deallocated.error));
+                const auto missingHandle = db->execute("EXECUTE LiveReport USING 1", {}, token);
+                QVERIFY(!missingHandle.error.isEmpty());
                 const auto missing = sql::compiler::compile(frontend->dialect,
                     "SELECT nonexisting_field FROM tpch.tiny.orders", language, &sqlCatalog, names);
                 QVERIFY(missing->syntaxValid);
