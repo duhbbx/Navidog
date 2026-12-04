@@ -69,6 +69,11 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   };
   for (const auto &col : d.definitions)
     column(col);
+  if (d.trino) {
+    for (const auto &property : d.trino->properties) work.push_back(property.value);
+    for (const auto &column : d.trino->columnProperties)
+      for (const auto &property : column.second) work.push_back(property.value);
+  }
   for (const auto &k : d.constraints)
     constraint(k);
   for (const auto &a : d.actions) {
@@ -598,6 +603,28 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.duckDbMacro = std::move(macro);
   }
   out.tableComment = in.tableComment;
+  if (in.trino) {
+    using TrinoDdl = BasicTrinoDdl<std::string, std::vector<std::string>>;
+    auto native = std::make_shared<TrinoDdl>();
+    native->viewSecurity = in.trino->viewSecurity;
+    native->withData = in.trino->withData;
+    if (in.trino->authorization) {
+      const auto &authorization = *in.trino->authorization;
+      native->authorization = TrinoDdl::Principal{authorization.kind, name(authorization.name)};
+    }
+    const auto properties = [&](const auto &source, auto &target) {
+      for (const auto &entry : source)
+        target.push_back({name(entry.name), id(entry.value), entry.origin});
+    };
+    properties(in.trino->properties, native->properties);
+    for (const auto &entry : in.trino->columnProperties) {
+      auto &column = native->columnProperties.emplace_back(entry.first, std::vector<BasicTrinoProperty<std::string>>{});
+      properties(entry.second, column.second);
+    }
+    for (const auto &like : in.trino->likes)
+      native->likes.push_back({qualified(like.table), like.beforeColumn, like.including, like.origin});
+    out.trino = std::move(native);
+  }
   out.tabletCount = in.tabletCount;
   out.yugabyteSplitOrigin = in.yugabyteSplitOrigin;
   out.yugabyteIndexNonconcurrently = in.yugabyteIndexNonconcurrently;

@@ -4749,7 +4749,9 @@ public:
       const bool prestoStatement = targetExtension == SqlExtension::PrestoSql && program.sourceDialect == Dialect::Trino &&
           (q.kind == StatementKind::Select || q.kind == StatementKind::Insert || q.kind == StatementKind::Delete ||
            q.kind == StatementKind::Call || q.kind == StatementKind::Transaction || q.trinoSession ||
-           q.inspection || q.trinoExplain || q.prepared);
+           q.inspection || q.trinoExplain || q.prepared || (q.ddl &&
+               (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
+                q.ddl->object == ObjectKind::Schema)));
       if (!prestoStatement && (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
           (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
            !cockroachStatement && !yugabyteStatement)))
@@ -6536,6 +6538,7 @@ public:
   void partitionDefinitions(const ModelStatement &, const std::vector<PartitionDefinition<std::string>> &,
                             PartitionMethod, std::size_t width, bool allowSubpartitions);
   void tableOptions(const ModelStatement &, const ModelDdl &);
+  void trinoDdl(const ModelStatement &, const ModelDdl &);
   void tiDbTtlOptions(const ModelStatement &, const BasicTiDbTtl<std::string> &);
 };
 void Printer::postgresIndexOptions(
@@ -8514,7 +8517,114 @@ void Printer::duckDbMacro(const ModelStatement &q, const ModelDdl &d) {
   duckDbMacroParameterCount = 0;
 }
 
+void Printer::trinoDdl(const ModelStatement &q, const ModelDdl &ddl) {
+  if (!trino() || program.sourceDialect != Dialect::Trino)
+    fail("connector properties and Trino object options require their native SQL representation");
+  const auto &native = *ddl.trino;
+  const auto properties = [&](const auto &values) {
+    separated(values, [&](const auto &property) {
+      identifier(property.name);
+      put(" = ");
+      if (property.value) expr(q, property.value, ExpressionRoot::Delimited);
+      else put("DEFAULT");
+    });
+  };
+  if (q.kind == StatementKind::Alter) {
+    if (targetExtension == SqlExtension::PrestoSql)
+      fail("ALTER TABLE SET PROPERTIES is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
+    put("ALTER TABLE ");
+    name(ddl.name);
+    put(" SET PROPERTIES ");
+    properties(native.properties);
+    return;
+  }
+  if (q.kind != StatementKind::Create ||
+      (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::View && ddl.object != ObjectKind::Schema))
+    fail("invalid native Trino object definition", DiagnosticCode::InvalidQueryShape);
+  if (targetExtension == SqlExtension::PrestoSql && ddl.object == ObjectKind::Table && ddl.orReplace)
+    fail("CREATE OR REPLACE TABLE is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
+  if (targetExtension == SqlExtension::PrestoSql && ddl.object == ObjectKind::View && ddl.ifNotExists)
+    fail("CREATE VIEW IF NOT EXISTS is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
+  put(ddl.orReplace ? "CREATE OR REPLACE " : "CREATE ");
+  put(objectKindName(ddl.object));
+  put(ddl.ifNotExists ? " IF NOT EXISTS " : " ");
+  name(ddl.name);
+  if (ddl.object == ObjectKind::Table && !q.source) {
+    put(" (");
+    std::size_t likeIndex = 0, columnOptions = 0;
+    bool comma = false;
+    const auto separate = [&] {
+      if (comma) put(", ");
+      comma = true;
+    };
+    for (std::size_t i = 0; i <= ddl.definitions.size(); ++i) {
+      while (likeIndex < native.likes.size() && native.likes[likeIndex].beforeColumn == i) {
+        const auto &like = native.likes[likeIndex++];
+        separate();
+        put("LIKE ");
+        name(like.table);
+        if (like.including) put(*like.including ? " INCLUDING PROPERTIES" : " EXCLUDING PROPERTIES");
+      }
+      if (i == ddl.definitions.size()) break;
+      const auto &column = ddl.definitions[i];
+      separate();
+      identifier(column.name);
+      put(" ");
+      type(column.type);
+      if (column.defaultValue) {
+        if (targetExtension == SqlExtension::PrestoSql)
+          fail("column DEFAULT is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
+        put(" DEFAULT ");
+        expr(q, column.defaultValue, ExpressionRoot::Delimited);
+      }
+      if (column.nullable && !*column.nullable) put(" NOT NULL");
+      if (column.comment) {
+        put(" COMMENT ");
+        literal(*column.comment);
+      }
+      if (columnOptions < native.columnProperties.size() && native.columnProperties[columnOptions].first == i) {
+        put(" WITH (");
+        properties(native.columnProperties[columnOptions++].second);
+        put(")");
+      }
+    }
+    if (!comma || likeIndex != native.likes.size() || columnOptions != native.columnProperties.size())
+      fail("invalid Trino table definition order", DiagnosticCode::InvalidQueryShape);
+    put(")");
+  } else if (!ddl.columns.empty()) {
+    put(" (");
+    separated(ddl.columns, [&](const auto &column) { identifier(column); });
+    put(")");
+  }
+  if (ddl.tableComment) {
+    put(" COMMENT ");
+    literal(*ddl.tableComment);
+  }
+  if (native.authorization) {
+    put(" AUTHORIZATION ");
+    if (native.authorization->kind == TrinoPrincipalKind::Role) put("ROLE ");
+    if (native.authorization->kind == TrinoPrincipalKind::User) put("USER ");
+    identifier(native.authorization->name);
+  }
+  if (native.viewSecurity)
+    put(*native.viewSecurity == TrinoViewSecurity::Invoker ? " SECURITY INVOKER" : " SECURITY DEFINER");
+  if (!native.properties.empty()) {
+    put(" WITH (");
+    properties(native.properties);
+    put(")");
+  }
+  if (q.source) {
+    put(" AS ");
+    statement(q.source);
+    if (native.withData) put(*native.withData ? " WITH DATA" : " WITH NO DATA");
+  }
+}
+
 void Printer::ddl(const ModelStatement &q) {
+  if (q.ddl && q.ddl->trino) {
+    trinoDdl(q, *q.ddl);
+    return;
+  }
   if (q.ddl && q.ddl->duckDbMacro) {
     duckDbMacro(q, *q.ddl);
     return;
@@ -8817,8 +8927,11 @@ void Printer::ddl(const ModelStatement &q) {
         fail("server-chosen index names require native PostgreSQL creation");
     } else {
       put(" ");
-      if (d.ifNotExists)
+      if (d.ifNotExists) {
+        if (trino() && d.object == ObjectKind::View && targetExtension == SqlExtension::PrestoSql)
+          fail("CREATE VIEW IF NOT EXISTS is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
         put("IF NOT EXISTS ");
+      }
       name(d.name);
     }
     switch (d.object) {

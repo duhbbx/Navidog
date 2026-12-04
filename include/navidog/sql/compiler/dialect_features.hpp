@@ -91,6 +91,10 @@ enum class SqlFeature {
   AtLocalTimeZone,
   MySqlUtcCast,
   TrinoExecuteImmediate,
+  TrinoColumnDefault,
+  TrinoSetTableProperties,
+  TrinoReplaceTable,
+  TrinoViewExistenceGuard,
   Count
 };
 

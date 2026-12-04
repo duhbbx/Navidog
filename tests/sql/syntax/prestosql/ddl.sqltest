@@ -1,0 +1,30 @@
+case legacy-connector-options valid <<SQL
+CREATE TABLE lakehouse.reporting.daily (
+  parent_id BIGINT COMMENT 'Parent' WITH (encoding = DEFAULT),
+  LIKE lakehouse.reporting.old_daily INCLUDING PROPERTIES,
+  active_flag BOOLEAN NOT NULL
+)
+COMMENT 'Daily rows'
+WITH (format = 'ORC');
+SQL
+
+case schema-and-view-headers-valid valid <<SQL
+CREATE SCHEMA IF NOT EXISTS lakehouse.reporting AUTHORIZATION USER analysis;
+CREATE OR REPLACE VIEW lakehouse.reporting.daily_v COMMENT 'View' SECURITY DEFINER AS SELECT 42 AS answer;
+SQL
+
+case legacy-ctas-no-data valid <<SQL
+CREATE TABLE lakehouse.reporting.empty_rel (one, two) AS VALUES (1, 2) WITH NO DATA;
+SQL
+
+case table-replace-is-trino-only syntax-error UnsupportedVersion <<SQL
+CREATE OR REPLACE TABLE t (id BIGINT);
+SQL
+
+case column-default-is-unavailable syntax-error UnsupportedVersion <<SQL
+CREATE TABLE t (id BIGINT DEFAULT 41);
+SQL
+
+case property-alter-is-trino-only syntax-error UnsupportedVersion <<SQL
+ALTER TABLE t SET PROPERTIES x = DEFAULT;
+SQL

@@ -1305,6 +1305,45 @@ private slots:
                 const auto deallocated = runCompiled("DEALLOCATE PREPARE LiveReport");
                 QVERIFY2(deallocated.error.isEmpty(), qPrintable(deallocated.error));
                 QVERIFY_EXCEPTION_THROWN(db->execute("EXECUTE LiveReport USING 1", {}, token), std::runtime_error);
+                const auto fixture = QStringLiteral("memory.ndg_ddl_") + QUuid::createUuid().toString(QUuid::Id128).left(12);
+                const auto cleanSchema = qScopeGuard([&] {
+                    for (const auto &statement : {QStringLiteral("DROP VIEW IF EXISTS %1.summary"),
+                        QStringLiteral("DROP TABLE IF EXISTS %1.empty_result"),
+                        QStringLiteral("DROP TABLE IF EXISTS %1.composed"),
+                        QStringLiteral("DROP TABLE IF EXISTS %1.base_rows"),
+                        QStringLiteral("DROP SCHEMA IF EXISTS %1")}) {
+                        try { db->execute(statement.arg(fixture), {}, token); } catch (...) {}
+                    }
+                });
+                const auto schemaDdl = runCompiled("CREATE SCHEMA " + fixture);
+                QVERIFY2(schemaDdl.error.isEmpty(), qPrintable(schemaDdl.error));
+                const auto baseDdl = runCompiled(QStringLiteral("CREATE TABLE %1.base_rows "
+                    "(id BIGINT COMMENT 'primary label', amount BIGINT%2) COMMENT 'test source'")
+                    .arg(fixture, trino ? QStringLiteral(" DEFAULT 42") : QString{}));
+                QVERIFY2(baseDdl.error.isEmpty(), qPrintable(baseDdl.error));
+                const auto inserted = runCompiled(trino
+                    ? QStringLiteral("INSERT INTO %1.base_rows (id) VALUES (1)").arg(fixture)
+                    : QStringLiteral("INSERT INTO %1.base_rows VALUES (1, 42)").arg(fixture));
+                QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
+                const auto copied = runCompiled(QStringLiteral("CREATE TABLE %1.composed "
+                    "(lead_column VARCHAR, LIKE %1.base_rows INCLUDING PROPERTIES, trailing_flag BOOLEAN)").arg(fixture));
+                QVERIFY2(copied.error.isEmpty(), qPrintable(copied.error));
+                const auto describe = runCompiled("DESCRIBE " + fixture + ".composed");
+                QCOMPARE(describe.rows.size(), 4);
+                QCOMPARE(describe.rows[0][0].toString(), QStringLiteral("lead_column"));
+                QCOMPARE(describe.rows[1][0].toString(), QStringLiteral("id"));
+                QCOMPARE(describe.rows[3][0].toString(), QStringLiteral("trailing_flag"));
+                const auto ctas = runCompiled(QStringLiteral("CREATE TABLE %1.empty_result (new_name) "
+                    "AS SELECT amount FROM %1.base_rows WITH NO DATA").arg(fixture));
+                QVERIFY2(ctas.error.isEmpty(), qPrintable(ctas.error));
+                const auto view = runCompiled(QStringLiteral("CREATE OR REPLACE VIEW %1.summary "
+                    "COMMENT 'fixture view' SECURITY INVOKER AS SELECT amount FROM %1.base_rows").arg(fixture));
+                QVERIFY2(view.error.isEmpty(), qPrintable(view.error));
+                QCOMPARE(db->execute("SELECT count(*) FROM " + fixture + ".empty_result", {}, token)
+                    .rows.value(0).value(0).toInt(), 0);
+                QCOMPARE(db->execute("SELECT amount FROM " + fixture + ".summary", {}, token)
+                    .rows.value(0).value(0).toInt(), 42);
+
                 const auto missing = sql::compiler::compile(frontend->dialect,
                     "SELECT nonexisting_field FROM tpch.tiny.orders", language, &sqlCatalog, names);
                 QVERIFY(missing->syntaxValid);

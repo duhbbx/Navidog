@@ -2956,6 +2956,31 @@ template<class Name> struct PgTypeSetSchema { Name schema; };
 template<class Name, class Qualified>
 using BasicPgTypeAlter = std::variant<PgTypeRename<Name>, PgTypeSetSchema<Name>,
     BasicPgRoleReference<Name>, std::vector<BasicPgTypeAttributeAlter<Name, Qualified>>, PgEnumAlter>;
+enum class TrinoPrincipalKind { Unspecified, User, Role };
+enum class TrinoViewSecurity { Definer, Invoker };
+template<class Name> struct BasicTrinoProperty {
+  Name name;
+  ExprId value = 0; // DEFAULT when no expression is written.
+  SourceRange origin;
+};
+template<class Qualified> struct BasicTrinoTableLike {
+  Qualified table;
+  std::size_t beforeColumn = 0;
+  std::optional<bool> including;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicTrinoDdl {
+  struct Principal {
+    TrinoPrincipalKind kind = TrinoPrincipalKind::Unspecified;
+    Name name;
+  };
+  std::optional<Principal> authorization;
+  std::optional<TrinoViewSecurity> viewSecurity;
+  std::optional<bool> withData;
+  std::vector<BasicTrinoProperty<Name>> properties;
+  std::vector<std::pair<std::size_t, std::vector<BasicTrinoProperty<Name>>>> columnProperties;
+  std::vector<BasicTrinoTableLike<Qualified>> likes;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -3002,6 +3027,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;
   std::shared_ptr<const BasicDuckDbMacro<Name, Qualified>> duckDbMacro;
   std::optional<std::string> tableComment;
+  std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::optional<BasicOlapLayout<Name>> olap;
   std::optional<std::uint32_t> tabletCount;
   std::vector<YugabyteSplitPoint> yugabyteSplitPoints;

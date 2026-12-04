@@ -258,6 +258,19 @@ ValueType literalType(const ModelExpression &e) {
     return ValueType::Unknown;
   }
 }
+std::optional<SourceRange> trinoColumnOrQuery(Compilation &context, ExprId root) {
+  if (!root) return {};
+  auto pending = std::vector<ExprId>{root};
+  while (!pending.empty()) {
+    checkStop(context);
+    const auto &expression = context.ast.expression(pending.back());
+    pending.pop_back();
+    if (expression.kind == ExprKind::Name || expression.kind == ExprKind::Star || expression.query)
+      return expression.range;
+    pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());
+  }
+  return {};
+}
 void inspectPreparedSource(const Compilation &owner, const ModelExpression &source, ModelPrepared &prepared) {
   if (source.kind != ExprKind::String)
     return;
@@ -1548,18 +1561,9 @@ public:
       for (auto argument : s.prepared->arguments) {
         prepared.arguments.push_back(ids.at(argument));
         if (c.dialect != Dialect::Trino) continue;
-        auto pending = std::vector<ExprId>{argument};
-        while (!pending.empty()) {
-          checkStop(c);
-          const auto &node = c.ast.expression(pending.back());
-          pending.pop_back();
-          if (node.kind == ExprKind::Name || node.kind == ExprKind::Star || node.query) {
-            c.report(DiagnosticCode::InvalidQueryShape, node.range,
-                     "Trino EXECUTE USING requires expressions without column references or subqueries");
-            break;
-          }
-          pending.insert(pending.end(), node.operands.begin(), node.operands.end());
-        }
+        if (const auto range = trinoColumnOrQuery(c, argument))
+          c.report(DiagnosticCode::InvalidQueryShape, *range,
+                   "Trino EXECUTE USING requires expressions without column references or subqueries");
       }
       if (prepared.action == PreparedAction::Execute || immediate)
         m.transactionEffect = TransactionEffect::Dynamic;
@@ -2188,6 +2192,23 @@ public:
       m.orderBy.push_back(lowerOrder(order));
     if (s.ddl) {
       m.ddl = lowerDdl(c, *s.ddl, ids);
+      if (const auto &native = s.ddl->trino) {
+        const auto option = [&](ExprId value) {
+          if (const auto range = trinoColumnOrQuery(c, value))
+            c.report(DiagnosticCode::InvalidQueryShape, *range,
+                     "Trino property values and column defaults cannot reference columns or subqueries");
+        };
+        for (const auto &property : native->properties) option(property.value);
+        for (const auto &column : native->columnProperties)
+          for (const auto &property : column.second) option(property.value);
+        for (const auto &column : s.ddl->definitions) option(column.defaultValue);
+        if (catalog)
+          for (const auto &like : native->likes) {
+            const auto name = qualified(c, like.table);
+            if (!catalog->findTable(names, name) && catalog->tableLookupComplete(names, name))
+              c.report(DiagnosticCode::UnknownTable, like.origin, "table used by Trino LIKE is not in the supplied catalog");
+          }
+      }
       if (s.ddl->postgresNamespace && !s.ddl->postgresNamespace->elements.empty())
         lowerPostgresSchemaElements(*s.ddl->postgresNamespace, *m.ddl);
       const auto &ddl = *m.ddl;
@@ -3012,6 +3033,11 @@ public:
                        s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain ||
                            s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || s.trinoExplain ||
                            createAs || prepared || (c.dialect == Dialect::Trino && m.prepared), oracleSequenceSource);
+      }
+      if (c.dialect == Dialect::Trino && m.ddl && m.ddl->object == ObjectKind::Table && !m.ddl->columns.empty()) {
+        const auto result = output(c.model.queries.at(m.source - 1));
+        if (result.arityKnown && result.columns.size() != m.ddl->columns.size())
+          c.report(DiagnosticCode::InvalidQueryShape, s.range, "Trino CREATE TABLE AS output alias count does not match the query");
       }
       if (oracleViewSource) {
         names.schema = originalSchema;

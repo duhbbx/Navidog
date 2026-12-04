@@ -131,10 +131,28 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
         const auto &element = ast.query(id);
         if (auto *entry = child(excerpt(shifted(element.range, shift)), element.range)) query(*entry, id);
       }
-    for (const auto &field : ddl.definitions)
-      if (auto *column = child(withName("COLUMN", ast.identifier(field.name.identifier)), field.origin))
+    std::size_t propertyColumn = 0;
+    for (std::size_t i = 0; i < ddl.definitions.size(); ++i) {
+      const auto &field = ddl.definitions[i];
+      auto *column = child(withName("COLUMN", ast.identifier(field.name.identifier)), field.origin);
+      if (column)
         for (const auto &key : field.constraints)
           add(column->children, constraintLabel(key.kind), shifted(key.origin, shift), depth + 1);
+      if (ddl.trino && propertyColumn < ddl.trino->columnProperties.size() &&
+          ddl.trino->columnProperties[propertyColumn].first == i) {
+        const auto &properties = ddl.trino->columnProperties[propertyColumn++].second;
+        if (column)
+          for (const auto &entry : properties)
+            add(column->children, withName("PROPERTY", ast.identifier(entry.name.identifier)),
+                shifted(entry.origin, shift), depth + 1);
+      }
+    }
+    if (ddl.trino) {
+      for (const auto &like : ddl.trino->likes)
+        child(withName("LIKE", nameOf(ast, like.table)), like.origin);
+      for (const auto &entry : ddl.trino->properties)
+        child(withName("PROPERTY", ast.identifier(entry.name.identifier)), entry.origin);
+    }
     for (const auto &key : ddl.constraints)
       child(withName(constraintLabel(key.kind), key.name ? ast.identifier(key.name->identifier) : ""),
             key.origin);

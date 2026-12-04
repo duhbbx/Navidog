@@ -140,6 +140,11 @@ int main() {
       expect(complete(trino, "SHOW TABLES FROM warehouse.ti|", &warehouse), "tiny", CompletionKind::Schema);
       expect(complete(trino, "SHOW COLUMNS FROM warehouse.tiny.ord|", &warehouse), "orders", CompletionKind::Table);
       expect(complete(trino, "USE warehouse.ti|", &warehouse), "tiny", CompletionKind::Schema);
+      expect(complete(trino, "CREATE TABLE warehouse.tiny.copy (LIKE ord|)", &warehouse),
+             "orders", CompletionKind::Table);
+      expect(complete(trino, "CREATE VIEW summary SECURITY INV| AS SELECT 1"), "INVOKER", CompletionKind::Keyword);
+      expect(complete(trino, "ALTER TABLE orders SET PROPERTIES retention = DEF|"), "DEFAULT", CompletionKind::Keyword);
+
       expect(complete(trino, "USE warehouse.tiny; SELECT orderk| FROM orders", &warehouse), "orderkey", CompletionKind::Column);
       const auto source = complete(trino, "SELECT * FROM UNN|");
       const auto *unnest = find(source, "UNNEST", CompletionKind::Function);

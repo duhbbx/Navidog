@@ -3213,6 +3213,38 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       table.columns = std::move(columns);
       table.complete = table.arityKnown = true;
     }
+    if (ddl.trino && !ddl.trino->likes.empty()) {
+      std::vector<ColumnDefinition> expanded;
+      std::unordered_set<std::string> columnNames;
+      std::size_t totalBytes = 0;
+      const auto add = [&](ColumnDefinition column, SourceRange origin) -> std::optional<Diagnostic> {
+        totalBytes += sizeof(ColumnDefinition) + column.name.size();
+        if (totalBytes > 8 * 1024 * 1024)
+          return Diagnostic{DiagnosticCode::ResourceLimit, origin, "Trino LIKE columns exceed the script context limit"};
+        if (!columnNames.insert(fold(column.name)).second)
+          return Diagnostic{DiagnosticCode::DuplicateAlias, origin, "duplicate Trino column: " + column.name};
+        expanded.push_back(std::move(column));
+        return {};
+      };
+      table.complete = table.arityKnown = true;
+      std::size_t nextLike = 0;
+      for (std::size_t i = 0; i <= table.columns.size(); ++i) {
+        while (nextLike < ddl.trino->likes.size() && ddl.trino->likes[nextLike].beforeColumn == i) {
+          const auto &like = ddl.trino->likes[nextLike++];
+          const auto existing = findTable(q.context, like.table);
+          if (!existing && tableLookupComplete(q.context, like.table))
+            return Diagnostic{DiagnosticCode::UnknownTable, like.origin, "table used by Trino LIKE does not exist"};
+          table.complete &= existing && existing->complete;
+          table.arityKnown &= existing && existing->arityKnown;
+          if (existing)
+            for (const auto &column : existing->columns)
+              if (auto diagnostic = add(column, like.origin)) return diagnostic;
+        }
+        if (i < table.columns.size())
+          if (auto diagnostic = add(std::move(table.columns[i]), ddl.definitions[i].origin)) return diagnostic;
+      }
+      table.columns = std::move(expanded);
+    }
     if (nativeOracleView && ddl.orReplace) {
       const auto existing = findTable(q.context, ddl.name);
       if (existing && existing->kind != ObjectKind::View)

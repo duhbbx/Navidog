@@ -546,6 +546,8 @@ protected:
   void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
   void returning(Statement &);
   IdentityOverride identityOverrideClause();
+  Statement select(bool nested = false, bool embedded = false,
+                   bool setOperand = false);
   QueryId storeQuery(Statement);
   bool queryAhead(std::size_t ahead = 0) const;
   std::optional<NamePart> alias(bool table);
@@ -608,8 +610,6 @@ private:
   bool duckDbColumnLambdaBody_ = false;
   std::size_t duckDbLambdaVisibleFrom_ = 0;
   QueryId nestedCteBody();
-  Statement select(bool nested = false, bool embedded = false,
-                   bool setOperand = false);
   bool derivedTableAhead();
   bool tableQueryAhead(std::size_t ahead = 0) const;
   bool valuesQueryAhead(std::size_t ahead = 0) const;
@@ -652,6 +652,8 @@ private:
   std::optional<BasicMySqlSpecialIndex<NamePart>> mysqlSpecialIndex();
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
   void createDdl(Statement &, DdlSyntax &);
+  virtual bool createDialectDdl(Statement &, DdlSyntax &) { return false; }
+  virtual bool alterDialectDdl(Statement &, DdlSyntax &) { return false; }
   void alterDdl(Statement &, DdlSyntax &);
   void postgresPartitionSpec(DdlSyntax &);
   Statement postgresRefreshMaterializedView();

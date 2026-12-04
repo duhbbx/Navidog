@@ -3052,6 +3052,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.ddl) {
       auto &d = *q.ddl;
+      if (d.trino && target != Dialect::Trino)
+        issue(errors, q.origin, "Trino table properties, LIKE options, and object security require a native target mapping");
       if (d.object == ObjectKind::Sequence && (source == Dialect::MariaDB || target == Dialect::MariaDB)) {
         if (source != target)
           issue(errors, q.origin, "MariaDB sequence DDL requires native storage and allocation semantics");

@@ -1589,6 +1589,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   if (g.sqlserver && d.object==ObjectKind::View &&
       context_.ast.identifier(d.name.back().identifier).find('#')==0)
     fail("SQL Server views cannot have temporary names");
+  if (createDialectDdl(s, d)) return;
   if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite && !g.oracle) ||
                         (d.object == ObjectKind::Index && g.mysql &&
                          context_.dialect != Dialect::MariaDB) ||
@@ -1896,6 +1897,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   const bool nativeOracleIndex = g.oracle && d.object == ObjectKind::Index &&
       context_.options.extension == SqlExtension::None;
   d.name = referencedName(nativeOracleIndex ? NameCompletionKind::OracleIndexName : ddlNameCompletionKind(d.object));
+  if (alterDialectDdl(s, d)) return;
   if (d.object == ObjectKind::Type) {
     postgresAlterType(d);
     return;

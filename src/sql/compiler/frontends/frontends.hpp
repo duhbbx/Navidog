@@ -133,6 +133,9 @@ public:
   using Parser::Parser;
 
 private:
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  std::vector<BasicTrinoProperty<NamePart>> trinoProperties(bool parenthesized);
   Statement inspectionStatement() override;
   bool dialectPreparedAhead() const override;
   Statement dialectPrepared() override;

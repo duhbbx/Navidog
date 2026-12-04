@@ -1318,6 +1318,76 @@ public:
     }
     key("tableComment");
     value(d.tableComment);
+    if (d.trino) {
+      const auto &native = *d.trino;
+      key("trino");
+      out << '{';
+      out << "\"properties\":";
+      const auto properties = [&](const auto &entries) {
+        out << '[';
+        bool comma = false;
+        for (const auto &entry : entries) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"name\":";
+          value(entry.name);
+          key("value");
+          out << entry.value;
+          key("origin");
+          range(entry.origin);
+          out << '}';
+        }
+        out << ']';
+      };
+      properties(native.properties);
+      key("columnProperties");
+      out << '[';
+      bool comma = false;
+      for (const auto &entry : native.columnProperties) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"columnIndex\":" << entry.first;
+        key("properties");
+        properties(entry.second);
+        out << '}';
+      }
+      out << ']';
+      key("likes");
+      out << '[';
+      comma = false;
+      for (const auto &like : native.likes) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"table\":";
+        list(like.table);
+        key("beforeColumn");
+        out << like.beforeColumn;
+        if (like.including) {
+          key("includingProperties");
+          value(*like.including);
+        }
+        key("origin");
+        range(like.origin);
+        out << '}';
+      }
+      out << ']';
+      if (native.withData) {
+        key("withData");
+        value(*native.withData);
+      }
+      if (native.authorization) {
+        key("authorization");
+        out << "{\"kind\":" << int(native.authorization->kind);
+        key("name");
+        value(native.authorization->name);
+        out << '}';
+      }
+      if (native.viewSecurity) {
+        key("viewSecurity");
+        value(std::string(*native.viewSecurity == TrinoViewSecurity::Invoker ? "INVOKER" : "DEFINER"));
+      }
+      out << '}';
+    }
     if (d.tabletCount) {
       key("tabletCount");
       out << *d.tabletCount;

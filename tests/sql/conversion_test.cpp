@@ -124,6 +124,31 @@ void trinoPreparedEmission() {
         "DESCRIBE OUTPUT report;", options.language).ok(), "DESCRIBE referenced a deallocated prepared handle");
   }
 }
+void trinoDdlEmission() {
+  constexpr auto trino = Dialect::Trino;
+  const std::string source = "CREATE TABLE base (id BIGINT); "
+      "CREATE TABLE composed (preface VARCHAR, LIKE base INCLUDING PROPERTIES, tail BOOLEAN COMMENT 'done') "
+      "COMMENT 'snapshot' WITH (format = 'ORC'); "
+      "CREATE TABLE empty_result (row_key) AS SELECT id FROM composed WITH NO DATA; "
+      "CREATE OR REPLACE VIEW report COMMENT 'Summary' SECURITY INVOKER AS SELECT row_key FROM empty_result;";
+  for (auto extension : {SqlExtension::None, SqlExtension::PrestoSql}) {
+    ConversionOptions options;
+    options.language.extension = extension;
+    options.targetLanguage = options.language;
+    const auto emitted = convertSql(trino, trino, source, options);
+    require(emitted.ok(), "native Trino-family DDL did not convert");
+    require(emitted.sql.find("LIKE \"base\" INCLUDING PROPERTIES") != std::string::npos &&
+            emitted.sql.find("\"row_key\") AS SELECT") != std::string::npos &&
+            emitted.sql.find("WITH NO DATA") != std::string::npos &&
+            emitted.sql.find("COMMENT 'Summary' SECURITY INVOKER") != std::string::npos &&
+            checkSqlScript(trino, emitted.sql, options.language).ok(),
+            "Trino-family DDL lost table attributes or inherited columns");
+    require(!checkSqlScript(trino, "CREATE TABLE base (id BIGINT); "
+            "CREATE TABLE collision (id INT, LIKE base);", options.language).ok(),
+            "Trino LIKE failed to validate duplicate copied columns");
+  }
+  bad(trino, Dialect::PostgreSQL, "CREATE TABLE t (n BIGINT) WITH (format = 'ORC');");
+}
 void duckDbMacroEmission() {
   constexpr auto pg = Dialect::PostgreSQL;
   LanguageOptions language;
@@ -466,6 +491,7 @@ int main() {
   try {
     firebirdRoutineEmission();
     trinoPreparedEmission();
+    trinoDdlEmission();
     duckDbMacroEmission();
     standardTrimConversion();
     nativeNullSafeComparisons();
