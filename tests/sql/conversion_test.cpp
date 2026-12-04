@@ -490,6 +490,22 @@ void portableSequences() {
 int main() {
   try {
     firebirdRoutineEmission();
+    {
+      constexpr auto fb = Dialect::Firebird;
+      constexpr auto pg = Dialect::PostgreSQL;
+      const auto window = good(fb, pg, "SELECT id FROM ledger ORDER BY id NULLS FIRST ROWS 2 TO 4");
+      require(window.sql.find("LIMIT 3 OFFSET 1") != std::string::npos,
+              "inclusive Firebird ROWS translated to incorrect PostgreSQL bounds");
+      const auto first = good(fb, pg, "SELECT id FROM ledger ORDER BY id ROWS 1 TO 1");
+      require(first.sql.find("LIMIT 1 OFFSET 0") != std::string::npos,
+              "a one-row Firebird range was translated incorrectly");
+      require(std::count_if(window.changes.begin(), window.changes.end(), [](const auto &change) {
+                return change.kind == ConversionChangeKind::Pagination;
+              }) == 1, "the conversion report must record the inclusive bounds transformation once");
+      bad(fb, pg, "SELECT id FROM ledger ORDER BY id ROWS ? TO 4");
+      bad(fb, pg, "SELECT id FROM ledger ROWS 2 TO 4");
+      bad(fb, pg, "DELETE FROM ledger ORDER BY id ROWS 2 TO 4");
+    }
     trinoPreparedEmission();
     trinoDdlEmission();
     duckDbMacroEmission();

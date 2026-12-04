@@ -1931,8 +1931,33 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
     }
     if (source != target) {
-      if (q.rowNumberRange)
-        issue(errors, q.rowNumberRange->origin, "inclusive ROWS TO bounds require an explicit target mapping");
+      bool convertedRowsRange = false;
+      if (q.rowNumberRange) {
+        const auto range = *q.rowNumberRange;
+        auto &firstValue = q.expressions.at(range.first);
+        auto &lastValue = q.expressions.at(range.last);
+        const auto first = exactSignedIntegerLiteral(q, range.first, false);
+        const auto last = exactSignedIntegerLiteral(q, range.last, false);
+        if (source == Dialect::Firebird && target == Dialect::PostgreSQL &&
+            targetLanguage.extension == SqlExtension::None && q.kind == StatementKind::Select &&
+            !q.orderBy.empty() && first && last && *first >= 1 && *last >= *first &&
+            firstValue.kind == ExprKind::Number && lastValue.kind == ExprKind::Number) {
+          const auto offset = *first - 1;
+          const auto count = *last - *first + 1;
+          change(Change::Pagination, range.origin, "ROWS " + firstValue.value + " TO " + lastValue.value,
+                 "LIMIT " + std::to_string(count) + " OFFSET " + std::to_string(offset));
+          firstValue.value = std::to_string(offset);
+          lastValue.value = std::to_string(count);
+          q.offset = range.first;
+          q.limit = range.last;
+          q.limitSyntax = LimitSyntax::LimitOffset;
+          q.rowNumberRange.reset();
+          convertedRowsRange = true;
+        } else {
+          issue(errors, range.origin,
+                "inclusive ROWS TO converts to PostgreSQL for an ordered SELECT with positive, ascending integer bounds");
+        }
+      }
       if ((source == Dialect::Firebird || target == Dialect::Firebird) &&
           (q.kind == StatementKind::Update || q.kind == StatementKind::Delete) &&
           (q.limit || q.offset || !q.orderBy.empty()))
@@ -1959,7 +1984,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if (!simple(q.limit) || !simple(q.offset))
           issue(errors,q.origin,"non-literal, NULL or dynamic pagination requires an explicit numeric, null and target grammar mapping");
       }
-      if (q.limit || q.offset) {
+      if (!convertedRowsRange && (q.limit || q.offset)) {
         const auto pagination=[&](Dialect dialect)->std::string {
           if(dialect==Dialect::SQLServer && !q.offset)return q.limitWithTies?"TOP WITH TIES":"TOP";
           if(q.limitWithTies)return "FETCH FIRST … WITH TIES";
