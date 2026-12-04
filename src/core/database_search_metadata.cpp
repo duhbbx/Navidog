@@ -111,6 +111,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgspecsrc,'') || chr(10) || COALESCE(p."+QString(kingbase?"pkgbodysrc":"pkgbodydeclsrc")+",'') || chr(10) || COALESCE(p."+QString(kingbase?"pkginitsrc":"pkgbodyinitsrc")+",''),'','' FROM "+QString(kingbase?"sys_catalog.sys_package":"pg_catalog.gs_package")+" p JOIN "+QString(kingbase?"sys_catalog.sys_namespace":"pg_catalog.pg_namespace")+" n ON n.oid=p.pkgnamespace WHERE n.nspname NOT IN('pg_catalog','information_schema','sys_catalog')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
     } else if(p.driver==K::YashanDb || p.driver==K::HighGo) {
         extraObjects("SELECT owner,object_name,'package','','','' FROM all_objects WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)));
+    } else if(p.driver==K::XuguDb) {
+        extraObjects("SELECT s.SCHEMA_NAME,p.PACK_NAME,'package',COALESCE(TO_CHAR(p.SPEC),'') || CHR(10) || COALESCE(TO_CHAR(p.BODY),''),p.COMMENTS,'' FROM ALL_PACKAGES p JOIN ALL_SCHEMAS s ON s.DB_ID=p.DB_ID AND s.SCHEMA_ID=p.SCHEMA_ID WHERE p.DB_ID=CURRENT_DB_ID"+(schema.isEmpty()?QString{}:" AND s.SCHEMA_NAME="+lit(schema,p.driver)));
     }
     QHash<QPair<QString,QString>, QVector<int>> byName;
     for (int i = 0; i < out.objects.size(); ++i) {

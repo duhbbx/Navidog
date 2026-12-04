@@ -78,6 +78,7 @@ bool isPackageDefinition(std::string_view source,Dialect dialect) {
     std::size_t next=1;
     if(words.size()>3 && words[1]=="OR" && words[2]=="REPLACE")next+=2;
     if(next<words.size() && (words[next]=="EDITIONABLE" || words[next]=="NONEDITIONABLE"))++next;
+    if(next<words.size() && words[next]=="FORCE")++next;
     return words.size()>next+1 && words[next]=="PACKAGE";
 }
 bool isPackageSpecification(std::string_view source,Dialect dialect) {
@@ -87,6 +88,7 @@ bool isPackageSpecification(std::string_view source,Dialect dialect) {
     std::size_t next=1;
     if(words.size()>3 && words[1]=="OR" && words[2]=="REPLACE")next+=2;
     if(next<words.size() && (words[next]=="EDITIONABLE" || words[next]=="NONEDITIONABLE"))++next;
+    if(next<words.size() && words[next]=="FORCE")++next;
     return words.size()>next+1 && words[next]=="PACKAGE" && words[next+1]!="BODY";
 }
 std::string_view statementSource(std::string_view source,StatementSpan span,Dialect dialect){

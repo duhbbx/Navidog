@@ -99,6 +99,56 @@ struct Header {
     QString name, schema;
     bool body = false;
 };
+QString tokenText(const Header &h, int i) {
+    if (i < 0 || i >= h.tokens.size())
+        return {};
+    return QString::fromUtf8(
+        h.bytes.mid(h.tokens[i].begin, h.tokens[i].end - h.tokens[i].begin));
+}
+QString identifierAt(const Header &h, int i, K kind) {
+    if (i < 0 || i >= h.tokens.size())
+        fail("包名不完整");
+    auto s = tokenText(h, i);
+    const auto t = h.tokens[i];
+    if (t.kind == sql::TokenKind::Identifier ||
+        (kind == K::MariaDB && t.kind == sql::TokenKind::String &&
+         s.startsWith('"'))) {
+        const auto q = s.left(1);
+        s = s.mid(1, s.size() - 2);
+        s.replace(q + q, q);
+        return s;
+    }
+    if (t.kind != sql::TokenKind::Word)
+        fail("包名无效");
+    return kind == K::MariaDB                ? s
+           : usesPostgresCompatibleSql(kind) ? s.toLower()
+                                             : s.toUpper();
+}
+QString xuguCatalog(const CatalogNode &n) {
+    return " FROM ALL_PACKAGES p JOIN ALL_SCHEMAS s ON s.DB_ID=p.DB_ID AND "
+           "s.SCHEMA_ID=p.SCHEMA_ID WHERE p.DB_ID=CURRENT_DB_ID AND "
+           "s.SCHEMA_NAME=" +
+           lit(n.schema, K::XuguDb);
+}
+bool truth(const QString &v) {
+    return v.compare("t", Qt::CaseInsensitive) == 0 ||
+           v.compare("true", Qt::CaseInsensitive) == 0 || v == "1";
+}
+void verifyXuguSession(Database &db, const CatalogNode &n,
+                       const Cancellation &cancel) {
+    if (cancel->load())
+        fail("操作已停止");
+    const auto r = db.jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {},
+                                   {1, 8192, 1024}, cancel);
+    if (r.cancelled || cancel->load())
+        fail("操作已停止");
+    if (!r.error.isEmpty())
+        fail(r.error);
+    if (r.truncated || r.cellTruncated || r.rows.size() != 1 ||
+        r.rows[0].value(0).toString().isEmpty() ||
+        (!n.database.isEmpty() && r.rows[0].value(0).toString() != n.database))
+        fail("无法确认程序包所属数据库，请重新打开当前连接的 Schema");
+}
 Header header(const QString &source, K kind) {
     Header h;
     h.bytes = source.toUtf8();
@@ -150,6 +200,8 @@ Header header(const QString &source, K kind) {
     }
     if (word(i) == "EDITIONABLE" || word(i) == "NONEDITIONABLE")
         ++i;
+    if (kind == K::XuguDb && word(i) == "FORCE")
+        ++i;
     // MariaDB SHOW CREATE may include a DEFINER before PACKAGE.
     if (kind == K::MariaDB && word(i) == "DEFINER") {
         while (i < h.tokens.size() && word(i) != "PACKAGE")
@@ -163,32 +215,13 @@ Header header(const QString &source, K kind) {
     }
     if (word(i) == "IF" && word(i + 1) == "NOT" && word(i + 2) == "EXISTS")
         fail("对象设计器不接受 IF NOT EXISTS，请移除此选项");
-    auto identifier = [&](int at) {
-        if (at >= h.tokens.size())
-            fail("包名不完整");
-        auto s = raw(at);
-        const auto t = h.tokens[at];
-        if (t.kind == sql::TokenKind::Identifier ||
-            (kind == K::MariaDB && t.kind == sql::TokenKind::String &&
-             s.startsWith('"'))) {
-            auto q = s.left(1);
-            s = s.mid(1, s.size() - 2);
-            s.replace(q + q, q);
-            return s;
-        }
-        if (t.kind != sql::TokenKind::Word)
-            fail("包名无效");
-        return kind == K::MariaDB                ? s
-               : usesPostgresCompatibleSql(kind) ? s.toLower()
-                                                 : s.toUpper();
-    };
     h.nameBegin = h.tokens.value(i).begin;
-    h.name = identifier(i);
+    h.name = identifierAt(h, i, kind);
     h.nameEnd = h.tokens[i++].end;
     if (raw(i) == ".") {
         ++i;
         h.schema = h.name;
-        h.name = identifier(i);
+        h.name = identifierAt(h, i, kind);
         h.nameEnd = h.tokens[i++].end;
     }
     if (raw(i) == ".")
@@ -271,15 +304,14 @@ QString normalized(const QString &source, const ConnectionProfile &p,
           h.tokens[tail].kind == sql::TokenKind::String &&
           raw(tail).startsWith('"')))) {
         // An optional closing package name must match the opening name.
-        auto endName = raw(tail);
-        if (h.tokens[tail].kind == sql::TokenKind::Identifier ||
-            (p.driver == K::MariaDB && endName.startsWith('"'))) {
-            auto q = endName.left(1);
-            endName = endName.mid(1, endName.size() - 2);
-            endName.replace(q + q, q);
-        } else if (p.driver != K::MariaDB)
-            endName = usesPostgresCompatibleSql(p.driver) ? endName.toLower()
-                                                          : endName.toUpper();
+        auto endName = identifierAt(h, tail, p.driver);
+        if (p.driver == K::XuguDb && tail + 1 < h.tokens.size() &&
+            raw(tail + 1) == ".") {
+            if (endName != scope(p, n))
+                fail("END 后的 Schema 不一致");
+            tail += 2;
+            endName = identifierAt(h, tail, p.driver);
+        }
         if (endName != n.object)
             fail("END 后的包名不一致");
         closingName = true;
@@ -405,9 +437,13 @@ QString postgresPackageSource(const QueryResult &r, const ConnectionProfile &p,
 } // namespace
 
 bool usesOraclePackages(K k) { return oracle(k); }
+bool supportsPackageCompile(K k) { return oracle(k) || k == K::XuguDb; }
+bool supportsPackageBodyDrop(K k) {
+    return supportsPackages(k) && k != K::XuguDb;
+}
 bool supportsPackages(K k) {
     return oracle(k) || k == K::MariaDB || k == K::Firebird || gauss(k) ||
-           k == K::Kingbase;
+           k == K::Kingbase || k == K::XuguDb;
 }
 bool packageFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
     return supportsPackages(p.driver) &&
@@ -452,6 +488,10 @@ QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
                "RDB$PACKAGE_HEADER_SOURCE,RDB$PACKAGE_BODY_SOURCE,RDB$VALID_"
                "BODY_FLAG FROM RDB$PACKAGES WHERE RDB$PACKAGE_NAME=" +
                lit(n.object, p.driver);
+    if (p.driver == K::XuguDb)
+        return "SELECT TO_CHAR(p.SPEC) AS SPEC,TO_CHAR(p.BODY) AS "
+               "BODY,p.VALID,p.ALL_OK,p.CREATE_TIME,p.COMMENTS" +
+               xuguCatalog(n) + " AND p.PACK_NAME=" + lit(n.object, p.driver);
     if (gauss(p.driver) || p.driver == K::Kingbase)
         return "SELECT p.* FROM " +
                QString(p.driver == K::Kingbase ? "sys_catalog.sys_package"
@@ -469,10 +509,14 @@ QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
 }
 QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
+    if (n.kind == "packageBody" && !supportsPackageBodyDrop(p.driver))
+        fail("此数据库仅支持删除整个包，不能单独删除包体");
     return "DROP " + packageKeyword(n.kind) + " " + qualified(p, n);
 }
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
+    if (p.driver == K::XuguDb)
+        return "ALTER PACKAGE " + qualified(p, n) + " RECOMPILE";
     if (!oracle(p.driver))
         fail("此数据库通过保存定义编译包，不提供独立编译命令");
     return "ALTER PACKAGE " + qualified(p, n) + " COMPILE" +
@@ -494,20 +538,21 @@ QString rewritePackageTarget(const QString &sql, const ConnectionProfile &p,
         --last;
     if (last >= 0 && raw(last) == ";")
         --last;
-    if (last > 0 && raw(last - 1).compare("END", Qt::CaseInsensitive) == 0) {
-        auto endName = raw(last);
-        if (h.tokens[last].kind == sql::TokenKind::Identifier ||
-            (p.driver == K::MariaDB && endName.startsWith('"'))) {
-            const auto quote = endName.left(1);
-            endName = endName.mid(1, endName.size() - 2);
-            endName.replace(quote + quote, quote);
-        } else if (p.driver != K::MariaDB)
-            endName = usesPostgresCompatibleSql(p.driver) ? endName.toLower()
-                                                          : endName.toUpper();
-        if (endName == h.name)
-            h.bytes.replace(h.tokens[last].begin,
-                            h.tokens[last].end - h.tokens[last].begin,
-                            quoteIdentifier(n.object, p.driver).toUtf8());
+    int closeBegin = last;
+    if (p.driver == K::XuguDb && last >= 3 && raw(last - 1) == "." &&
+        raw(last - 3).compare("END", Qt::CaseInsensitive) == 0)
+        closeBegin = last - 2;
+    if (closeBegin > 0 &&
+        raw(closeBegin - 1).compare("END", Qt::CaseInsensitive) == 0) {
+        if (identifierAt(h, last, p.driver) == h.name &&
+            (closeBegin == last || h.schema.isEmpty() ||
+             identifierAt(h, closeBegin, p.driver) == h.schema))
+            h.bytes.replace(h.tokens[closeBegin].begin,
+                            h.tokens[last].end - h.tokens[closeBegin].begin,
+                            (closeBegin == last
+                                 ? quoteIdentifier(n.object, p.driver)
+                                 : qualified(p, n))
+                                .toUtf8());
     }
     h.bytes.replace(h.nameBegin, h.nameEnd - h.nameBegin,
                     qualified(p, n).toUtf8());
@@ -530,6 +575,9 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                                  const CatalogNode &n,
                                  const Cancellation &cancel) {
     CatalogResult out;
+    if (p.driver == K::XuguDb &&
+        (n.kind == "packages" || isPackageObject(n.kind)))
+        verifyXuguSession(db, n, cancel);
     if (n.kind == "package") {
         identity(p, n);
         out.nodes << part(n, false);
@@ -551,6 +599,8 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         if (exists && p.driver == K::Firebird)
             exists =
                 !r.rows[0].value(column(r, "RDB$PACKAGE_BODY_SOURCE")).isNull();
+        if (exists && p.driver == K::XuguDb)
+            exists = !value(r, r.rows[0], "BODY").trimmed().isEmpty();
         if (exists && (gauss(p.driver) || p.driver == K::Kingbase)) {
             exists = false;
             for (const auto &c : r.columns)
@@ -576,6 +626,10 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         sql = "SELECT TRIM(RDB$PACKAGE_NAME),RDB$VALID_BODY_FLAG FROM "
               "RDB$PACKAGES WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY "
               "RDB$PACKAGE_NAME";
+    else if (p.driver == K::XuguDb)
+        sql = "SELECT p.PACK_NAME,CASE WHEN p.VALID AND p.ALL_OK THEN 'VALID' "
+              "ELSE 'INVALID' END" +
+              xuguCatalog(n) + " ORDER BY p.PACK_NAME";
     else
         sql = "SELECT p.pkgname,p.oid FROM " +
               QString(p.driver == K::Kingbase ? "sys_catalog.sys_package"
@@ -593,7 +647,9 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
             (p.driver == K::MariaDB ? value(r, row, "Name")
                                     : row.value(0).toString());
         node.key.clear();
-        node.detail = oracle(p.driver) ? row.value(1).toString() : QString{};
+        node.detail = oracle(p.driver) || p.driver == K::XuguDb
+                          ? row.value(1).toString()
+                          : QString{};
         node.expandable = true;
         out.nodes << node;
     }
@@ -603,6 +659,8 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
                                        const CatalogNode &n,
                                        const Cancellation &cancel) {
     identity(p, n);
+    if (p.driver == K::XuguDb)
+        verifyXuguSession(db, n, cancel);
     SourceDefinition d;
     d.node = n;
     const auto r = read(db, packageDefinitionSql(p, n), cancel);
@@ -666,6 +724,14 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
                 text;
         d.creationContext["validBody"] =
             value(r, r.rows[0], "RDB$VALID_BODY_FLAG");
+    } else if (p.driver == K::XuguDb) {
+        if (r.rows.size() != 1)
+            fail("未能唯一定位程序包");
+        d.sql = sourceText(value(r, r.rows[0], body ? "BODY" : "SPEC"), p, n);
+        d.creationContext["valid"] = truth(value(r, r.rows[0], "VALID"));
+        d.creationContext["allOk"] = truth(value(r, r.rows[0], "ALL_OK"));
+        d.creationContext["created"] = value(r, r.rows[0], "CREATE_TIME");
+        d.creationContext["comments"] = value(r, r.rows[0], "COMMENTS");
     } else {
         d.sql = postgresPackageSource(r, p, n);
     }
@@ -751,6 +817,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
     bool attempted = false, transaction = false, commitAttempted = false;
     try {
         identity(p, n);
+        if (p.driver == K::XuguDb)
+            verifyXuguSession(db, n, cancel);
         if (p.readOnly || p.http.enabled)
             fail("保存程序包需要可写的直连或 SSH 连接");
         if (remove && !before.exists)
@@ -844,6 +912,11 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                     (out.warning.isEmpty() ? QString{} : QString("\n")) +
                     "包头已保存；若包体依赖的声明发生变化，请检查并保存 / "
                     "编译包体。";
+            if (p.driver == K::XuguDb && out.refreshError.isEmpty() &&
+                (!out.definition.creationContext["valid"].toBool() ||
+                 !out.definition.creationContext["allOk"].toBool()))
+                out.warning +=
+                    "\n服务器报告包或包内成员无效，请修正定义后重新编译。";
         }
     } catch (const std::exception &e) {
         out.error = QString::fromUtf8(e.what());

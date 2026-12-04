@@ -24,7 +24,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             QVector<A> actions{A::EditSource};
             if(kind=="package")actions<<A::NewPackageBody<<A::NewSource;
             if(supportsObjectCompile(driver,kind))actions<<A::CompileObject;
-            return actions<<A::DropSource<<A::Separator<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
+            if(kind!="packageBody" || supportsPackageBodyDrop(driver))actions<<A::DropSource;
+            return actions<<A::Separator<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
         }
     }
     if (supportsSequences(driver) && kind == "sequences")

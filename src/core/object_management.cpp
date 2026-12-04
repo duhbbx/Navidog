@@ -266,7 +266,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
-    if(isPackageObject(kind))return usesOraclePackages(driver);
+    if(isPackageObject(kind))return supportsPackageCompile(driver);
     if(kind=="trigger" && usesOracleTriggers(driver))return true;
     return driver == K::Oracle && (routine(kind) || kind == "view" || kind == "materializedView" || kind == "trigger");
 }
@@ -281,6 +281,7 @@ bool supportsObjectRename(K driver, const QString& kind) {
         (kind=="view" || kind=="index");
 }
 bool supportsObjectBatchDrop(K driver, const QString& kind) {
+    if(kind=="packageBody" && !supportsPackageBodyDrop(driver))return false;
     return supportsSourceDesign(driver,kind) || (kind=="table" &&
         (tableMetadataSupported(driver) || isAnalyticalMySql(driver) || driver==K::Dameng || driver==K::DuckDb));
 }
@@ -348,6 +349,13 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             const auto d=readPackageDefinition(db,profile,node,cancel);
             details.sql=packageScript(db,profile,node,cancel);
             if(d.creationContext.contains("validBody"))add(props,"包体有效",d.creationContext["validBody"].toString()=="1"?"是":"否");
+            if(profile.driver==K::XuguDb){
+                add(props,"包有效",d.creationContext["valid"].toBool()?"是":"否");
+                add(props,"全部成员有效",d.creationContext["allOk"].toBool()?"是":"否");
+                add(props,"创建时间",d.creationContext["created"].toString());
+                add(props,"注释",d.creationContext["comments"].toString());
+                details.warning="独立编译作用于整个包；此数据库仅支持整包删除。";
+            }
             if(usesOraclePackages(profile.driver)){
                 try {
                     addRow(details,read(db,"SELECT status AS \"状态\", created AS \"创建时间\", last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE"+oraclePredicate(profile,node,"object_name","object_type")+" AND subobject_name IS NULL",cancel,2));
@@ -455,6 +463,16 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         const auto sql = catalogObjectChangeSql(profile, node, change, newName);
         if (cancel->load()) { result.cancelled = true; return result; }
         auto db = connectDatabase(profile);
+        if(isPackageObject(node.kind) && profile.driver==K::XuguDb){
+            readPackageDefinition(*db,profile,node,cancel);
+            if(change==Change::Compile){
+                read(*db,sql,cancel);result.applied=true;
+                const auto after=readPackageDefinition(*db,profile,node,cancel);
+                if(!after.creationContext["valid"].toBool() || !after.creationContext["allOk"].toBool())
+                    result.error="服务器重新编译后包或包内成员仍处于无效状态";
+                return result;
+            }
+        }
         if (node.kind=="sequence") verifySequenceSessionScope(*db,profile,node,cancel);
         if (change != Change::Compile) verifyRoutineIdentity(*db, profile, node, cancel);
         if (change==Change::Rename && profile.driver==K::Oracle && (node.kind=="view" || node.kind=="sequence")) {

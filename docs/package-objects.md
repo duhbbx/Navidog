@@ -27,6 +27,7 @@ Navidog 在支持程序包的连接下提供“包”目录。包头与包体使
 | KingbaseES | `SYS_PACKAGE` 中的包头、包体与初始化代码 | 保存定义时编译 |
 | YashanDB | Oracle 兼容对象及源码目录 | 可编译整个包、包头或包体 |
 | 瀚高 HighGo V9.0.5+ Oracle 模式 | `ALL_OBJECTS`、`ALL_SOURCE` | 可编译整个包、包头或包体，保留编译设置 |
+| 虚谷 XuguDB V11 / V12 | `ALL_PACKAGES` 的完整 `SPEC`、`BODY`，按当前数据库及 Schema 关联 `ALL_SCHEMAS` | `RECOMPILE` 重新编译整个包，检查包与全部成员有效状态 |
 
 MariaDB 新建包使用专用会话的 Oracle 模式；修改已有包时恢复该对象记录的 SQL 模式、字符集和连接排序规则。不会更改查询标签的会话设置。
 
@@ -37,7 +38,7 @@ openGauss / GaussDB 的 `PACKAGE DECLARE` 和 `INSTANTIATION` 是系统目录内
 ## 删除、搜索和导出
 
 - 删除包头或包对象时，服务器同时删除包体及包内子程序。确认窗口会展示此影响及实际 SQL。
-- 删除包体只删除实现，保留包头。存在相关未保存草稿时，删除会被拦截；批量删除也遵循此规则。
+- 支持单独删除包体的数据库中，删除包体只删除实现，保留包头。虚谷仅提供整包删除，包体菜单不显示单独删除。存在相关未保存草稿时，删除会被拦截；批量删除也遵循此规则。
 - 数据库搜索可以查找包名及包头、包体内的代码。搜索结果可定位到包目录。
 - 包的属性窗口提供完整 SQL。包对象的 SQL 包含包头和已有包体；包头或包体节点的 SQL 只包含所选部分。
 - 同一目录多选包后，可以批量生成或导出对象定义。脚本使用各数据库所需的结束符；MariaDB 脚本保存并恢复原来的会话 SQL 模式。
@@ -58,7 +59,9 @@ python3 scripts/test-package-objects.py dameng --dameng-jar /path/to/DmJdbcDrive
 
 集成脚本仅新建带测试标签的临时容器。凭据在内存中生成，不读取现有连接配置或现有数据库，结束时删除自己的容器。
 
-已在本地临时实例完成 Oracle、MariaDB、达梦、openGauss、Firebird 3 和 Firebird 5 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放。OceanBase Oracle、KingbaseES、YashanDB 和瀚高的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。
+已在本地临时实例完成 Oracle、MariaDB、达梦、openGauss、Firebird 3 和 Firebird 5 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放。OceanBase Oracle、KingbaseES、YashanDB、瀚高和虚谷的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。
+
+虚谷厂商参考：[包操作](https://help.xugudb.com/content/reference/object/package)、[包目录及完整源码](https://docs.xugudb.com/content/reference/system-view/all/all_packages)、[Schema 目录](https://help.xugudb.com/content/reference/system-view/all/all_schemas)。源码中的 `FORCE` 和 `END schema.package` 会保留，编辑前会核对 JDBC 当前数据库，防止跨库同名对象误操作。
 
 瀚高厂商参考：[包及包体 DDL](https://www.highgo.com/document/v9/zh-cn/compatibility/compOracle11.html)、[Oracle 兼容目录](https://www.highgo.com/document/v9/zh-cn/compatibility/compOracle2.html)。
 

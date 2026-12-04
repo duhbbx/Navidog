@@ -6,6 +6,8 @@ inline bool isPackageObject(const QString &kind) {
 }
 bool supportsPackages(DatabaseKind);
 bool usesOraclePackages(DatabaseKind);
+bool supportsPackageCompile(DatabaseKind);
+bool supportsPackageBodyDrop(DatabaseKind);
 bool packageFolderParent(const ConnectionProfile &, const CatalogNode &);
 QString packageKeyword(const QString &kind);
 QString packageTemplate(const ConnectionProfile &, const CatalogNode &);
