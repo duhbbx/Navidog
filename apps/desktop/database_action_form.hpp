@@ -4,7 +4,8 @@
 #include "editor.hpp"
 
 namespace navidog::ui::databaseActionForm {
-inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& target = {}) {
+inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& target = {},
+                            const QString& icon = "database") {
     dialog.setStyleSheet(dialog.styleSheet() + R"(
         QDialog[databaseAction="true"] { background: #f1f6fa; }
         QLabel#databaseActionTitle { color: #172d46; font-size: 20px; font-weight: 650; }
@@ -43,10 +44,11 @@ inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& 
         }
         QDialog[databaseAction="true"] QPushButton:hover { background: #e6f0f8; }
         QDialog[databaseAction="true"] QPushButton:focus { border-color: #2277ad; }
-        QPushButton#databasePropertiesSave, QPushButton#executeNamespaceCreate {
+        QPushButton#databasePropertiesSave, QPushButton#executeNamespaceCreate, QPushButton#executeSqlFiles {
             background: #146397; border-color: #146397; color: white;
         }
-        QPushButton#databasePropertiesSave:hover, QPushButton#executeNamespaceCreate:hover { background: #104f7a; }
+        QPushButton#databasePropertiesSave:hover, QPushButton#executeNamespaceCreate:hover,
+        QPushButton#executeSqlFiles:hover { background: #104f7a; }
         QPushButton#executeNamespaceDrop { background: #aa3834; border-color: #aa3834; color: white; }
         QPushButton#executeNamespaceDrop:hover { background: #912c29; }
         QDialog[databaseAction="true"] QPushButton:disabled, QPushButton#executeNamespaceDrop:disabled,
@@ -59,7 +61,7 @@ inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& 
     outer->setSpacing(12);
     auto* header = new QVBoxLayout;
     header->setSpacing(3);
-    header->addWidget(connectionForm::iconHeading("database", title, "databaseActionTitle"));
+    header->addWidget(connectionForm::iconHeading(icon, title, "databaseActionTitle"));
     if (!target.isEmpty()) {
         auto* name = new QLabel(target);
         name->setObjectName("databaseActionTarget");

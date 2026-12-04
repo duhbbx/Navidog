@@ -33,6 +33,7 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/statement_templates.hpp"
 #include "navidog/script_document.hpp"
+#include "navidog/sql_file_task.hpp"
 #include "navidog/query_plan.hpp"
 #include "navidog/table_actions.hpp"
 #include "navidog/query_analysis.hpp"
@@ -3601,6 +3602,43 @@ private slots:
         QCOMPARE(tasks.info(next)->detail, QString("导入完成"));
         tasks.clearFinished();
         QVERIFY(tasks.history().isEmpty());
+    }
+
+    void sqlFileTaskBatchesAndRollsBackOrContinues() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.database = ensureDemoDatabase(directory.path());
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto path = directory.filePath("create.sql");
+        const auto failing = directory.filePath("continue.sql");
+        ScriptDocument utf16;
+        utf16.encoding = ScriptEncoding::Utf16LE;
+        writeScriptDocument(utf16, path, "CREATE TABLE task_owned (value TEXT);\n" +
+            QString("INSERT INTO task_owned VALUES ('批量;插入');\n").repeated(205));
+        writeScriptDocument({}, failing, "INSERT INTO missing_table VALUES (0);\nINSERT INTO task_owned VALUES ('done');\n");
+        SqlFileTask script;
+        script.files = QStringList{path, failing};
+        script.encoding = ScriptEncoding::Utf8; // The first file's BOM takes precedence.
+        script.transaction = true;
+        const auto rolledBack = executeSqlFileTask(profile, script, {token, {}});
+        QVERIFY(rolledBack.error.contains("continue.sql 第 1 行"));
+        QVERIFY(rolledBack.detail.contains("已回滚当前事务"));
+        QCOMPARE(db->execute("SELECT name FROM sqlite_master WHERE name='task_owned'", {}, token).rows.size(), 0);
+
+        script.transaction = false;
+        script.continueOnError = true;
+        TaskProgress progress;
+        const auto continued = executeSqlFileTask(profile, script, {token, [&](const auto& value) { progress = value; }});
+        QVERIFY(continued.error.contains("missing_table"));
+        QCOMPARE(progress.done, progress.total);
+        const auto count = db->execute("SELECT count(*) FROM task_owned", {}, token);
+        QCOMPARE(count.rows.value(0).value(0).toInt(), 206);
+        QVERIFY(nodeActions("connection", false, DatabaseKind::SQLite).contains(NodeAction::RunDatabaseSqlFile));
+        QVERIFY(nodeActions("schema", false, DatabaseKind::PostgreSQL).contains(NodeAction::RunDatabaseSqlFile));
+        QVERIFY(!nodeActions("connection", false, DatabaseKind::Redis).contains(NodeAction::RunDatabaseSqlFile));
     }
 
     void cancelledFileExportKeepsExistingFile() {
