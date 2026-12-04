@@ -29,3 +29,5 @@
 - 使用新建临时实例完成 Oracle、MariaDB 10.6 / 11.4 / 13.0、Firebird 3 / 5、达梦、openGauss、GBase 8s、OpenTenBase、Db2 11.5.9、UXDB、崖山、虚谷和神通的包生命周期验证，包括调用、并发保护、源码搜索、导出与回放。
 - MariaDB、openGauss、Db2 另验证包体恢复界面；Oracle 验证 WRAPPED 回放，MariaDB 验证授权和排序规则，UXDB 验证访问白名单，神通验证权限模式切换及编译失败修复。
 - OceanBase Oracle、GaussDB、KingbaseES、瀚高、Vastbase、GBase 8c、SUNDB、PolarDB Oracle 兼容版、GoldenDB Oracle 租户、Inceptor 和 ArgoDB 本次有目录及命令回归，尚未运行对应服务器生命周期；各版本要求及保守处理边界见功能说明。
+
+- macOS ARM 完整构建、ZIP / PKG 封装及应用更新验证通过；工作区查询与草稿保留，更新后单实例运行，连接保持手动打开。
