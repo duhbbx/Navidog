@@ -1,0 +1,59 @@
+catalog warehouse <<SQL
+CREATE TABLE orders (orderkey BIGINT, totalprice DECIMAL(22,2));
+SQL
+
+case distributed-json valid catalog=warehouse <<SQL
+EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON) SELECT orderkey FROM orders;
+SQL
+
+case logical-graphviz valid catalog=warehouse <<SQL
+EXPLAIN (TYPE LOGICAL, FORMAT GRAPHVIZ) TABLE orders;
+SQL
+
+case object-io valid catalog=warehouse <<SQL
+EXPLAIN (FORMAT TEXT, TYPE IO) DELETE FROM orders WHERE totalprice = 0;
+SQL
+
+case validate-with-format-option valid catalog=warehouse <<SQL
+EXPLAIN (TYPE VALIDATE, FORMAT GRAPHVIZ) INSERT INTO orders VALUES (1, 2);
+SQL
+
+case sql-duplicates-preserved-first-wins valid <<SQL
+EXPLAIN (TYPE DISTRIBUTED, TYPE IO, FORMAT GRAPHVIZ, FORMAT JSON) SELECT 1;
+SQL
+
+case parenthesized-query-is-not-an-option-list valid <<SQL
+EXPLAIN ((VALUES (1), (2)));
+SQL
+
+case nested-explain valid <<SQL
+EXPLAIN (TYPE VALIDATE) EXPLAIN SELECT 1;
+SQL
+
+case explain-analyze-verbose valid catalog=warehouse <<SQL
+EXPLAIN ANALYZE VERBOSE SELECT COUNT(*) FROM orders;
+SQL
+
+case validate-reports-missing-column semantic-error UnknownColumn catalog=warehouse <<SQL
+EXPLAIN (TYPE VALIDATE) SELECT missing FROM orders;
+SQL
+
+case explain-deletes-must-bind-the-target semantic-error UnknownTable catalog=warehouse <<SQL
+EXPLAIN (TYPE IO) DELETE FROM missing;
+SQL
+
+case io-rejects-graphviz semantic-error InvalidQueryShape <<SQL
+EXPLAIN (TYPE IO, TYPE DISTRIBUTED, FORMAT GRAPHVIZ) SELECT 1;
+SQL
+
+case options-reject-unknown-type syntax-error <<SQL
+EXPLAIN (TYPE PHYSICAL) SELECT 1;
+SQL
+
+case analyze-cannot-use-options syntax-error <<SQL
+EXPLAIN ANALYZE (FORMAT JSON) SELECT 1;
+SQL
+
+case empty-option-list syntax-error <<SQL
+EXPLAIN () SELECT 1;
+SQL

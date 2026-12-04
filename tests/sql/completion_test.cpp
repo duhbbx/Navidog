@@ -63,6 +63,11 @@ int main() {
   try {
     {
       constexpr auto trino = Dialect::Trino;
+      expect(complete(trino, "EXPLAIN ANA|"), "ANALYZE", CompletionKind::Keyword);
+      expect(complete(trino, "EXPLAIN ANALYZE VER|"), "VERBOSE", CompletionKind::Keyword);
+      expect(complete(trino, "EXPLAIN (TY|"), "TYPE", CompletionKind::Keyword);
+      expect(complete(trino, "EXPLAIN (TYPE DI|"), "DISTRIBUTED", CompletionKind::Keyword);
+      expect(complete(trino, "EXPLAIN (TYPE VALIDATE, FORMAT GR|"), "GRAPHVIZ", CompletionKind::Keyword);
       const auto source = complete(trino, "SELECT * FROM UNN|");
       const auto *unnest = find(source, "UNNEST", CompletionKind::Function);
       check(unnest && unnest->insertText == "UNNEST()", "Trino FROM omitted the UNNEST row source");

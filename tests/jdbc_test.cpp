@@ -1208,6 +1208,19 @@ private slots:
                 const auto outcome = qvariant_cast<QueryOutcome>(completed.first().first());
                 QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
                 QCOMPARE(outcome.result.rows, result.rows);
+                const auto validation = sql::compiler::compile(frontend->dialect,
+                    "EXPLAIN (FORMAT JSON, TYPE VALIDATE) SELECT orderkey FROM tpch.tiny.orders",
+                    {}, &sqlCatalog, names);
+                QVERIFY(validation->ok());
+                const auto validationSql = sql::compiler::generateSql(validation->model, *frontend);
+                QVERIFY(validationSql.ok());
+                completed.clear();
+                QVERIFY(replay.run(profile, QString::fromStdString(validationSql.sql)));
+                QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 10000);
+                const auto validationResult = qvariant_cast<QueryOutcome>(completed.first().first());
+                QVERIFY2(validationResult.result.error.isEmpty(), qPrintable(validationResult.result.error));
+                QCOMPARE(validationResult.result.rows.size(), 1);
+                QVERIFY(validationResult.result.rows.front().front().toBool());
                 const auto missing = sql::compiler::compile(frontend->dialect,
                     "SELECT nonexisting_field FROM tpch.tiny.orders", {}, &sqlCatalog, names);
                 QVERIFY(missing->syntaxValid);

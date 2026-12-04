@@ -216,6 +216,14 @@ private slots:
         QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
         QCOMPARE(findings.front().target, QString("archive.t"));
         QCOMPARE(findings.front().impact.status, ImpactStatus::Unavailable);
+        QVERIFY(inspectQuerySafety(K::Trino,
+            "EXPLAIN (TYPE IO, FORMAT JSON) DELETE FROM t", policy).isEmpty());
+        findings = inspectQuerySafety(K::Trino,
+            "EXPLAIN ANALYZE VERBOSE /* executes */ DELETE FROM t", policy);
+        QCOMPARE(findings.size(), 1);
+        QCOMPARE(findings.front().operation, QString("DELETE"));
+        QCOMPARE(findings.front().risk, QueryRisk::NoFilter);
+        QCOMPARE(findings.front().target, QString("t"));
         QVERIFY(inspectQuerySafety(K::H2, "EXPLAIN PLAN FOR DELETE FROM t", policy).isEmpty());
         findings = inspectQuerySafety(K::H2, "EXPLAIN ANALYZE /* execute */ DELETE FROM t", policy);
         QCOMPARE(findings.size(), 1);

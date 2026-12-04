@@ -2061,6 +2061,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.oceanBaseExplain && (source != target || model.sourceExtension != targetLanguage.extension))
       issue(errors, q.oceanBaseExplain->origin, "OceanBase EXPLAIN requires matching tenant mode and plan output");
+    if (q.trinoExplain && target != Dialect::Trino)
+      issue(errors, q.trinoExplain->origin, "Trino EXPLAIN requires native distributed, validation and analysis modes");
     if (q.damengExplain && targetLanguage.extension != SqlExtension::Dameng)
       issue(errors, q.damengExplain->origin, "Dameng EXPLAIN requires native plan output and persistence");
     if (q.damengReadOnly && targetLanguage.extension != SqlExtension::Dameng)

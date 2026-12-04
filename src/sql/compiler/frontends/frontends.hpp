@@ -143,6 +143,8 @@ private:
   bool nameToken() const override;
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
+  bool dialectExplainAhead() const override { return at("EXPLAIN"); }
+  Statement dialectExplain() override;
 };
 class FirebirdParser final : public Parser {
 public:

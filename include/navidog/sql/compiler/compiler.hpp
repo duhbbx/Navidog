@@ -1337,6 +1337,21 @@ template <class Name> struct BasicDamengExplain {
   std::optional<Name> planName;
   SourceRange origin;
 };
+enum class TrinoExplainType { Logical, Distributed, Validate, Io };
+enum class TrinoExplainFormat { Text, Graphviz, Json };
+using TrinoExplainOptionValue = std::variant<TrinoExplainType, TrinoExplainFormat>;
+struct TrinoExplainOption {
+  TrinoExplainOptionValue value;
+  SourceRange origin;
+};
+struct TrinoExplain {
+  bool analyze = false;
+  bool verbose = false;
+  std::vector<TrinoExplainOption> options;
+  SourceRange origin;
+};
+std::string_view trinoExplainOptionName(TrinoExplainOptionValue);
+std::string_view trinoExplainError(const TrinoExplain &);
 enum class CockroachExplainMode { Default, Plan, DistSql, Optimizer, Vectorized, Debug, Ddl, Gist, Fingerprint };
 enum class CockroachExplainFlag : std::uint16_t {
   Verbose = 1, Types = 2, Environment = 4, Catalog = 8, Json = 16,
@@ -3099,6 +3114,7 @@ struct Statement {
   std::optional<TiDbExplain> tiDbExplain;
   std::optional<BasicOceanBaseExplain<QualifiedName>> oceanBaseExplain;
   std::optional<BasicDamengExplain<NamePart>> damengExplain;
+  std::optional<TrinoExplain> trinoExplain;
   std::optional<SourceRange> damengReadOnly;
   std::optional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
@@ -3739,6 +3755,7 @@ struct ModelStatement {
   std::optional<TiDbExplain> tiDbExplain;
   std::optional<BasicOceanBaseExplain<std::vector<std::string>>> oceanBaseExplain;
   std::optional<BasicDamengExplain<std::string>> damengExplain;
+  std::optional<TrinoExplain> trinoExplain;
   std::optional<SourceRange> damengReadOnly;
   std::optional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;

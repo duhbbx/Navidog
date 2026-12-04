@@ -3,6 +3,104 @@
 
 namespace navidog::sql::compiler {
 
+namespace {
+constexpr std::pair<std::string_view, TrinoExplainType> explainTypes[] = {
+    {"LOGICAL", TrinoExplainType::Logical}, {"DISTRIBUTED", TrinoExplainType::Distributed},
+    {"VALIDATE", TrinoExplainType::Validate}, {"IO", TrinoExplainType::Io}};
+constexpr std::pair<std::string_view, TrinoExplainFormat> explainFormats[] = {
+    {"TEXT", TrinoExplainFormat::Text}, {"GRAPHVIZ", TrinoExplainFormat::Graphviz},
+    {"JSON", TrinoExplainFormat::Json}};
+
+template <class Enum, std::size_t Size>
+std::string_view explainOptionName(Enum value, const std::pair<std::string_view, Enum> (&entries)[Size]) {
+  for (const auto &[name, item] : entries)
+    if (item == value) return name;
+  return {};
+}
+}
+
+std::string_view trinoExplainOptionName(TrinoExplainOptionValue value) {
+  if (const auto *type = std::get_if<TrinoExplainType>(&value))
+    return explainOptionName(*type, explainTypes);
+  return explainOptionName(std::get<TrinoExplainFormat>(value), explainFormats);
+}
+
+std::string_view trinoExplainError(const TrinoExplain &explain) {
+  if ((explain.analyze && !explain.options.empty()) || (!explain.analyze && explain.verbose))
+    return "Trino VERBOSE requires EXPLAIN ANALYZE, which does not accept TYPE or FORMAT";
+  // The server uses the first option of each kind. Preserve duplicates in the AST and IR.
+  std::optional<TrinoExplainType> type;
+  std::optional<TrinoExplainFormat> format;
+  for (const auto &option : explain.options) {
+    if (const auto *value = std::get_if<TrinoExplainType>(&option.value)) {
+      if (!type) type = *value;
+    } else if (!format) {
+      format = std::get<TrinoExplainFormat>(option.value);
+    }
+  }
+  if (type == TrinoExplainType::Io && format == TrinoExplainFormat::Graphviz)
+    return "Trino TYPE IO does not support FORMAT GRAPHVIZ";
+  return {};
+}
+
+Statement TrinoParser::dialectExplain() {
+  const auto begin = take().range.begin;
+  if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
+    fail("Trino EXPLAIN nesting limit exceeded", DiagnosticCode::ResourceLimit);
+  struct Nesting {
+    std::size_t &depth;
+    explicit Nesting(std::size_t &value) : depth(value) { ++depth; }
+    ~Nesting() { --depth; }
+  } nesting(depth_);
+  Statement result;
+  result.kind = StatementKind::Explain;
+  auto &explain = result.trinoExplain.emplace();
+  explain.origin.begin = begin;
+  const auto offer = [&](std::initializer_list<const char *> keywords) {
+    if (!completionNameAhead()) return;
+    nameCompletionProbe_->keywordPunctuation = true;
+    nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
+  };
+  offer({"ANALYZE", "SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"});
+  explain.analyze = eat("ANALYZE");
+  if (explain.analyze) {
+    offer({"VERBOSE", "SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"});
+    explain.verbose = eat("VERBOSE");
+  } else if (at("(") && !queryAhead()) {
+    take();
+    do {
+      syntaxNode();
+      offer({"TYPE", "FORMAT"});
+      const auto start = current().range.begin;
+      const auto option = [&](const auto &entries) -> TrinoExplainOptionValue {
+        if (completionNameAhead()) {
+          auto &site = *nameCompletionProbe_;
+          site.keywordPunctuation = true;
+          site.keywords.clear();
+          for (const auto &entry : entries) site.keywords.emplace_back(entry.first);
+        }
+        for (const auto &[name, value] : entries)
+          if (eat(name)) return value;
+        fail("invalid Trino EXPLAIN option value");
+      };
+      TrinoExplainOptionValue value;
+      if (eat("TYPE"))
+        value = option(explainTypes);
+      else if (eat("FORMAT"))
+        value = option(explainFormats);
+      else
+        fail("expected TYPE or FORMAT in Trino EXPLAIN");
+      explain.options.push_back({value, {start, previous().range.end}});
+    } while (eat(","));
+    expect(")");
+  }
+  explain.origin.end = previous().range.end;
+  if (explain.verbose || !explain.options.empty())
+    offer({"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"});
+  result.source = storeQuery(statement());
+  return result;
+}
+
 Parser::DmlGrammar TrinoParser::dmlGrammar() const {
   DmlGrammar grammar;
   grammar.defaultValues = false;

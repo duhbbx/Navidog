@@ -4881,6 +4881,27 @@ public:
       break;
     }
     case StatementKind::Explain: {
+      if (q.trinoExplain) {
+        if (!trino() || program.sourceDialect != Dialect::Trino || !q.source)
+          fail("Trino EXPLAIN requires the native planner and a source statement");
+        const auto &explain = *q.trinoExplain;
+        if (const auto error = trinoExplainError(explain); !error.empty())
+          fail(std::string(error), DiagnosticCode::InvalidQueryShape);
+        put(explain.analyze ? "EXPLAIN ANALYZE " : "EXPLAIN ");
+        if (explain.verbose) put("VERBOSE ");
+        if (!explain.options.empty()) {
+          put("(");
+          separated(explain.options, [&](const TrinoExplainOption &option) {
+            const auto name = trinoExplainOptionName(option.value);
+            if (name.empty()) fail("invalid Trino EXPLAIN option", DiagnosticCode::InvalidQueryShape);
+            put(std::holds_alternative<TrinoExplainType>(option.value) ? "TYPE " : "FORMAT ");
+            put(name);
+          });
+          put(") ");
+        }
+        statement(q.source);
+        break;
+      }
       if (q.damengExplain) {
         const auto &command = *q.damengExplain;
         if (targetExtension != SqlExtension::Dameng || program.sourceExtension != targetExtension || !q.source ||

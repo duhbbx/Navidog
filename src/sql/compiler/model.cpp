@@ -372,6 +372,11 @@ public:
     m.h2Explain = s.h2Explain;
     m.mysqlExplain = s.mysqlExplain;
     m.tiDbExplain = s.tiDbExplain;
+    m.trinoExplain = s.trinoExplain;
+    if (m.trinoExplain) {
+      if (const auto error = trinoExplainError(*m.trinoExplain); !error.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, m.trinoExplain->origin, std::string(error));
+    }
     m.damengReadOnly = s.damengReadOnly;
     if (s.damengExplain) {
       const auto &command = *s.damengExplain;
@@ -2958,7 +2963,8 @@ public:
           catalog = nullptr;
         m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
                        s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain ||
-                           s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || createAs || prepared, oracleSequenceSource);
+                           s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || s.trinoExplain ||
+                           createAs || prepared, oracleSequenceSource);
       }
       if (oracleViewSource) {
         names.schema = originalSchema;

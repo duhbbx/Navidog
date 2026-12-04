@@ -3089,6 +3089,25 @@ void damengExplainJson(std::ostream &out, const std::optional<BasicDamengExplain
   out << '}';
 }
 
+void trinoExplainJson(std::ostream &out, const std::optional<TrinoExplain> &explain, QueryId query) {
+  if (!explain) return;
+  out << ",\"trinoExplain\":{\"query\":" << query
+      << ",\"analyze\":" << (explain->analyze ? "true" : "false")
+      << ",\"verbose\":" << (explain->verbose ? "true" : "false") << ",\"options\":[";
+  bool comma = false;
+  for (const auto &option : explain->options) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << json(std::holds_alternative<TrinoExplainType>(option.value) ? "TYPE" : "FORMAT")
+        << ",\"value\":" << json(trinoExplainOptionName(option.value)) << ",\"range\":";
+    range(out, option.origin);
+    out << '}';
+  }
+  out << "],\"range\":";
+  range(out, explain->origin);
+  out << '}';
+}
+
 void cockroachExplainJson(std::ostream &out, const std::optional<CockroachExplain> &explain, QueryId query) {
   if (!explain) return;
   const auto mode = cockroachExplainModeName(explain->mode);
@@ -3251,6 +3270,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   mySqlExplainJson(out, s.mysqlExplain, s.source);
   tiDbExplainJson(out, s.tiDbExplain, s.source);
   oceanBaseExplainJson(out, s.oceanBaseExplain, s.source, [&](const auto &name) { names(out, c, name); });
+  trinoExplainJson(out, s.trinoExplain, s.source);
   damengExplainJson(out, s.damengExplain, s.source, [&](const auto &name) { namePartJson(out, c, name); });
   if (s.damengReadOnly) {
     out << ",\"damengReadOnly\":";
@@ -3591,6 +3611,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     mySqlExplainJson(out, m.mysqlExplain, m.source);
     tiDbExplainJson(out, m.tiDbExplain, m.source);
     oceanBaseExplainJson(out, m.oceanBaseExplain, m.source, [&](const auto &name) { strings(out, name); });
+    trinoExplainJson(out, m.trinoExplain, m.source);
     damengExplainJson(out, m.damengExplain, m.source, [&](const auto &name) { out << json(name); });
     if (m.damengReadOnly) {
       out << ",\"damengReadOnly\":";
