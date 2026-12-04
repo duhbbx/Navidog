@@ -14,6 +14,8 @@ Navidog 在支持程序包的连接下提供“包”目录。包头与包体使
 
 每次修改已有定义前，Navidog 都会重新读取服务器定义。若其他会话已修改该部分，本次保存会停止，避免覆盖其他修改。保存时只提交当前包头或包体的一个完整定义。
 
+替换包头前会完整备份已有包体，并在提交后检查服务器是否仍保留实现。若服务器移除包体，会将备份恢复为包体草稿；已有包体编辑器中的本地修改仍会保留。草稿使用 `CREATE` 重新创建，不会覆盖其他会话已创建的包体；也可通过“重新读取”核对服务器当前定义。
+
 ## 数据库差异
 
 | 数据库 | 目录及完整源码来源 | 独立编译 |
@@ -29,6 +31,7 @@ Navidog 在支持程序包的连接下提供“包”目录。包头与包体使
 | 瀚高 HighGo V9.0.5+ Oracle 模式 | `ALL_OBJECTS`、`ALL_SOURCE` | 可编译整个包、包头或包体，保留编译设置 |
 | 虚谷 XuguDB V11 / V12 | `ALL_PACKAGES` 的完整 `SPEC`、`BODY`，按当前数据库及 Schema 关联 `ALL_SCHEMAS` | `RECOMPILE` 重新编译整个包，检查包与全部成员有效状态 |
 | 海量 Vastbase G100 Oracle 兼容模式 | `GS_PACKAGE`；按包 OID 优先读取 `PG_VASTBASE_SOURCE` 的完整原始定义 | 使用 `COMPILE PACKAGE / SPECIFICATION / BODY`，按 V3.0.8 文档适配 |
+| 科蓝 SUNDB | `DICTIONARY_SCHEMA.ALL_OBJECTS`、`DICTIONARY_SCHEMA.ALL_SOURCE`；按 `SCHEMA_NAME` 定位，区分对象拥有者 | 可编译整个包、包头或包体，不使用 `REUSE SETTINGS` |
 
 MariaDB 新建包使用专用会话的 Oracle 模式；修改已有包时恢复该对象记录的 SQL 模式、字符集和连接排序规则。不会更改查询标签的会话设置。
 
@@ -37,6 +40,8 @@ MariaDB 的 `CREATE OR REPLACE PACKAGE` 会删除已有包体。Navidog 在替�
 Firebird 修改包头使用 `ALTER PACKAGE`，修改包体使用事务中的 `RECREATE PACKAGE BODY`。如果其他连接仍使用包中函数或过程，服务器可能拒绝修改元数据。此时操作会回滚；结束相关调用并断开持有该包的连接后可以重试。
 
 openGauss / GaussDB 的 `PACKAGE DECLARE` 和 `INSTANTIATION` 是系统目录内部格式。编辑器将其还原为可执行的包定义，不将内部标记直接提交给服务器。
+
+openGauss 替换包头也会移除原包体，保存后请核对自动恢复的包体草稿，再重新保存包体。
 
 Vastbase 的包头可能带有独立运行设置。优先读取完整原始语句以保留这些设置；完整语句不可读且目录记录了非空设置时，停止生成定义，避免在保存或导出时丢失设置。不会采用可能包含失败创建记录的 `DBE_PLDEVELOPER.gs_source` 代替当前有效对象。此次本地 Vastbase 镜像的试用许可已过期，未执行服务器生命周期验证，适配采用厂商目录、命令及源码格式回归测试。
 
@@ -63,6 +68,7 @@ python3 scripts/test-package-objects.py dameng --dameng-jar /path/to/DmJdbcDrive
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:10.6
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:13.0
 python3 scripts/test-package-objects.py mariadb --ui
+python3 scripts/test-package-objects.py opengauss --ui --opengauss-jar /path/to/official-opengauss-jdbc.jar
 ```
 
 集成脚本仅新建带测试标签的临时容器。凭据在内存中生成，不读取现有连接配置或现有数据库，结束时删除自己的容器。
@@ -70,6 +76,8 @@ python3 scripts/test-package-objects.py mariadb --ui
 已在本地临时实例完成 Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 和 Firebird 5 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证包头替换后的包体恢复、中文文本与排序规则。OceanBase Oracle、KingbaseES、YashanDB、瀚高、虚谷和 Vastbase 的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。
 
 Vastbase 厂商参考：[包目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/464754e597774067a7e779ae6b451259)、[原始源码目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/db497a798a6f4773a8b4994460c438a3)、[创建包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/a56185989b9845f383b57f8525a31a6d)、[编译包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/7c7a47b2ab334d038f6e7ed6df26abc2)。
+
+SUNDB 需要安装数据库随附的字典模式视图，Navidog 不自动创建或修改这些视图。适配参考 [SUNDB 入门指南的字典模式说明](https://www.sundb.com.cn/docs/01-SUNDB数据库管理系统V5.0-入门指南.pdf)，目录字段与包语法另参考底层厂商 GOLDILOCKS 的[数据库信息](https://manual.sunjesoft.co.kr/goldilocks/22c_1/manual/en/cde56a0de7f1ec68)和 [PSM SQL](https://manual.sunjesoft.co.kr/goldilocks/22c_1/manual/en/866ac7ce70382841)；本次有目录和命令回归，尚未运行 SUNDB 实例。
 
 虚谷厂商参考：[包操作](https://help.xugudb.com/content/reference/object/package)、[包目录及完整源码](https://docs.xugudb.com/content/reference/system-view/all/all_packages)、[Schema 目录](https://help.xugudb.com/content/reference/system-view/all/all_schemas)。源码中的 `FORCE` 和 `END schema.package` 会保留，编辑前会核对 JDBC 当前数据库，防止跨库同名对象误操作。
 

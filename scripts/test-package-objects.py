@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--mariadb-image", default="mariadb:11.4",
                         help="MariaDB image to provision for version-specific package checks")
     parser.add_argument("--ui", action="store_true",
-                        help="Also exercise the package recovery UI on the owned MariaDB fixture")
+                        help="Also exercise package recovery UI on owned MariaDB and openGauss fixtures")
     parser.add_argument("--build", type=Path, default=ROOT / "build")
     parser.add_argument("--opengauss-jar", type=Path, default=Path("/tmp/navidog-opengauss-jdbc.jar"))
     args = parser.parse_args()
@@ -131,7 +131,7 @@ def main():
             print((result.stdout + result.stderr).replace(password, "[redacted]"), flush=True)
             if result.returncode:
                 failures.append(engine)
-            elif args.ui and engine == "mariadb":
+            elif args.ui and engine in ("mariadb", "opengauss"):
                 ui_env = dict(env, QT_QPA_PLATFORM="offscreen")
                 result = subprocess.run([str(ui_binary), "ownedPackageRecoveryUi"],
                                         env=ui_env, capture_output=True, text=True, timeout=180)

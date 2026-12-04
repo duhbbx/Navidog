@@ -179,14 +179,16 @@ private slots:
     void ownedPackageRecoveryUi() {
         using namespace navidog;
         const auto port=qEnvironmentVariableIntValue("NAVIDOG_PACKAGE_TEST_PORT");
+        const auto driver=databaseKindFromKey(qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND"));
         if(port<=0 || port>65535 || qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_OWNED")!="1" ||
-           qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND")!="mariadb")
-            QSKIP("Use scripts/test-package-objects.py mariadb --ui for an owned fixture");
-        ConnectionProfile p;p.id="owned-package-ui";p.name="Owned package UI";p.driver=DatabaseKind::MariaDB;
+           (driver!=DatabaseKind::MariaDB && driver!=DatabaseKind::OpenGauss))
+            QSKIP("Use scripts/test-package-objects.py mariadb opengauss --ui for owned fixtures");
+        ConnectionProfile p;p.id="owned-package-ui";p.name="Owned package UI";p.driver=driver;
         p.host="127.0.0.1";p.port=port;p.user=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_USER");
         p.password=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_PASSWORD");p.database=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_DATABASE");
+        p.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_JAR");
         p.tls=false;p.advanced.connectTimeout=3;p.advanced.readTimeout=10;
-        CatalogNode n;n.kind="packageSpec";n.object=n.name="NDG_UI_"+QUuid::createUuid().toString(QUuid::Id128).left(10);n.database=n.schema=p.database;
+        CatalogNode n;n.kind="packageSpec";n.object=n.name="NDG_UI_"+QUuid::createUuid().toString(QUuid::Id128).left(10);n.database=p.database;n.schema=driver==DatabaseKind::MariaDB?p.database:QString("public");
         const auto name=quoteIdentifier(n.schema,p.driver)+"."+quoteIdentifier(n.object,p.driver);
         const auto head="CREATE PACKAGE "+name+" AS FUNCTION score(p INT) RETURN INT; END;";
         const auto body="CREATE PACKAGE BODY "+name+" AS FUNCTION score(p INT) RETURN INT AS BEGIN RETURN p+1; END; END;";
@@ -233,7 +235,7 @@ private slots:
             bodyPane->editor->setPlainText(local);QVERIFY(bodyPane->save->isEnabled());bodyPane->save->click();
             QTRY_VERIFY_WITH_TIMEOUT(!bodyPane->saving && bodyPane->baseline.exists && !service->busy(),15000);
             QCOMPARE(errors,0);
-            auto db=connectDatabase(p);const auto called=db->execute("SELECT "+name+".`score`(7)",{},cancellation());
+            auto db=connectDatabase(p);const auto called=db->execute("SELECT "+name+"."+quoteIdentifier("score",driver)+"(7)",{},cancellation());
             QVERIFY2(called.error.isEmpty(),qPrintable(called.error));QCOMPARE(called.rows.value(0).value(0).toInt(),8);
             window.close();QVERIFY(!window.isVisible());
         }
@@ -267,6 +269,7 @@ private slots:
         SourcePane pane(p,n,true);pane.acceptDefinition(d);pane.editor->appendPlainText("-- retained local change");
         const auto local=pane.editor->toPlainText();
         pane.recoverPackageDraft(d,true);
+        QVERIFY(pane.reload->isEnabled());
         QCOMPARE(pane.editor->toPlainText(),local);QVERIFY(!pane.baseline.exists);QVERIFY(pane.dirty());QVERIFY(pane.save->isEnabled());QVERIFY(pane.name->isReadOnly());
         QVERIFY(pane.baseline.creationContext["packageRecovery"].toBool());QCOMPARE(pane.baseline.sqlMode,QString("ORACLE"));
         SourcePane restored(p,n,false);restored.restoreState(pane.sessionState());

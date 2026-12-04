@@ -67,12 +67,12 @@ void addRow(CatalogObjectDetails& details, const QueryResult& rows) {
 QString oraclePredicate(const ConnectionProfile& profile, const CatalogNode& node, const QString& nameField,
                         const QString& typeField) {
     const auto name = tableChild(node.kind) ? node.name : node.object;
-    return " owner=" + literal(node.schema, profile.driver) + " AND " + nameField + "=" +
+    return QString(profile.driver==K::SunDb && isPackageObject(node.kind) ? " schema_name=" : " owner=") + literal(node.schema, profile.driver) + " AND " + nameField + "=" +
            literal(name, profile.driver) + " AND " + typeField + "=" + literal(keyword(node.kind), profile.driver);
 }
 QString compileMessages(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                         const Cancellation& cancel) {
-    if(profile.driver==K::Dameng || profile.driver==K::HighGo)return {};
+    if(profile.driver==K::Dameng || profile.driver==K::HighGo || profile.driver==K::SunDb)return {};
     const auto result = read(db, "SELECT attribute,line,position,text FROM all_errors WHERE" +
         oraclePredicate(profile, node, "name", "type") + " ORDER BY sequence", cancel);
     QStringList messages;
@@ -358,7 +358,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             }
             if(usesOraclePackages(profile.driver)){
                 try {
-                    addRow(details,read(db,"SELECT status AS \"状态\", created AS \"创建时间\", last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE"+oraclePredicate(profile,node,"object_name","object_type")+" AND subobject_name IS NULL",cancel,2));
+                    addRow(details,read(db,"SELECT status AS \"状态\", created AS \"创建时间\", last_ddl_time AS \"最近 DDL\" FROM "+QString(profile.driver==K::SunDb?"DICTIONARY_SCHEMA.ALL_OBJECTS":"all_objects")+" WHERE"+oraclePredicate(profile,node,"object_name","object_type")+" AND subobject_name IS NULL",cancel,2));
                     details.warning=compileMessages(db,profile,node,cancel);
                     if(node.kind=="package"){auto body=node;body.kind="packageBody";const auto messages=compileMessages(db,profile,body,cancel);if(!messages.isEmpty())details.warning+='\n'+messages;}
                 }catch(const std::exception& e){if(cancel->load())throw;details.warning=QString::fromUtf8(e.what());}
@@ -497,12 +497,12 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                 result.diagnostics=compileMessages(*db,profile,spec,cancel);
                 const auto bodyMessages=compileMessages(*db,profile,body,cancel);
                 if(!bodyMessages.isEmpty())result.diagnostics+="\n"+bodyMessages;
-                const auto invalid=read(*db,"SELECT object_type FROM all_objects WHERE owner="+literal(node.schema,profile.driver)+" AND object_name="+literal(node.object,profile.driver)+" AND object_type IN('PACKAGE','PACKAGE BODY') AND status<>'VALID'",cancel,2);
+                const auto invalid=read(*db,"SELECT object_type FROM "+QString(profile.driver==K::SunDb?"DICTIONARY_SCHEMA.ALL_OBJECTS WHERE schema_name=":"all_objects WHERE owner=")+literal(node.schema,profile.driver)+" AND object_name="+literal(node.object,profile.driver)+" AND object_type IN('PACKAGE','PACKAGE BODY') AND status<>'VALID'",cancel,2);
                 if(!invalid.rows.isEmpty())result.error="服务器编译后包头或包体仍处于无效状态";
                 return result;
             }
             result.diagnostics = compileMessages(*db, profile, node, cancel);
-            const auto status = read(*db, "SELECT status FROM all_objects WHERE" +
+            const auto status = read(*db, "SELECT status FROM "+QString(profile.driver==K::SunDb && isPackageObject(node.kind)?"DICTIONARY_SCHEMA.ALL_OBJECTS":"all_objects")+" WHERE" +
                 oraclePredicate(profile, node, "object_name", "object_type") + " AND subobject_name IS NULL", cancel, 2);
             if (status.rows.size() != 1 || status.rows[0][0].toString() != "VALID")
                 result.error = "服务器编译后对象仍处于无效状态";

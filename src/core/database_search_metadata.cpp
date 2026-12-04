@@ -109,6 +109,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     } else if(p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase || p.driver==K::Vastbase) {
         const bool kingbase=p.driver==K::Kingbase;
         extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgspecsrc,'') || chr(10) || COALESCE(p."+QString(kingbase?"pkgbodysrc":"pkgbodydeclsrc")+",'') || chr(10) || COALESCE(p."+QString(kingbase?"pkginitsrc":"pkgbodyinitsrc")+",''),'','' FROM "+QString(kingbase?"sys_catalog.sys_package":"pg_catalog.gs_package")+" p JOIN "+QString(kingbase?"sys_catalog.sys_namespace":"pg_catalog.pg_namespace")+" n ON n.oid=p.pkgnamespace WHERE n.nspname NOT IN('pg_catalog','information_schema','sys_catalog')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
+    } else if(p.driver==K::SunDb) {
+        extraObjects("SELECT schema_name,object_name,'package','','','' FROM DICTIONARY_SCHEMA.ALL_OBJECTS WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND schema_name="+lit(schema,p.driver)));
     } else if(p.driver==K::YashanDb || p.driver==K::HighGo) {
         extraObjects("SELECT owner,object_name,'package','','','' FROM all_objects WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)));
     } else if(p.driver==K::XuguDb) {
@@ -221,6 +223,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             enrich("SELECT n.nspname,p.proname,'',pg_get_functiondef(p.oid) FROM pg_proc p "
                 "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter, true, false, {"function","procedure"});
         }
+    } else if (p.driver==K::SunDb) {
+        enrich("SELECT schema_name,name,'package',text FROM DICTIONARY_SCHEMA.ALL_SOURCE WHERE type IN('PACKAGE','PACKAGE BODY')"+(schema.isEmpty()?QString{}:" AND schema_name="+lit(schema,p.driver))+" ORDER BY schema_name,name,type,line",true,true);
     } else if (usesOraclePackages(p.driver)) {
         const auto filter = owner.isEmpty() ? QString{} : " WHERE owner="+lit(owner,p.driver);
         relationComments("SELECT owner,table_name,'',comments FROM all_tab_comments"+filter);

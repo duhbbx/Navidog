@@ -237,6 +237,48 @@ class PackageTest : public QObject {
             const auto duplicate = applySourceChanges(
                 p, recovery, b, recovery.sql, false, cancellation());
             QVERIFY(!duplicate.applied);
+        } else {
+            if (fb)
+                db.reset();
+            if (!db)
+                db = connectDatabase(p);
+            const auto interface =
+                readSourceDefinition(*db, p, n, cancellation());
+            if (fb)
+                db.reset();
+            const auto replaced = applySourceChanges(
+                p, interface, n,
+                interface.sql + "\n-- revised interface documentation", false,
+                cancellation());
+            QVERIFY2(replaced.applied, qPrintable(replaced.error));
+            if (!db)
+                db = connectDatabase(p);
+            const auto afterHeader = loadCatalog(*db, p, root, cancellation());
+            const bool bodyRemains = std::any_of(
+                afterHeader.nodes.cbegin(), afterHeader.nodes.cend(),
+                [](const auto &part) { return part.kind == "packageBody"; });
+            QVERIFY2(bodyRemains || replaced.dependentDrafts.size() == 1,
+                     "Replacing a specification must retain the implementation "
+                     "or return a recoverable body draft");
+            if (bodyRemains)
+                QVERIFY(replaced.dependentDrafts.isEmpty());
+            const auto retained =
+                bodyRemains ? readSourceDefinition(*db, p, b, cancellation())
+                            : replaced.dependentDrafts[0];
+            if (fb)
+                db.reset();
+            const auto rebuilt = applySourceChanges(
+                p, retained, b, retained.sql, false, cancellation());
+            QVERIFY2(rebuilt.applied, qPrintable(rebuilt.error));
+            if (!db)
+                db = connectDatabase(p);
+            const auto called = db->execute(call, {}, cancellation());
+            QVERIFY2(called.error.isEmpty(), qPrintable(called.error));
+            QCOMPARE(called.rows.value(0).value(0).toInt(), 9);
+            if (fb) {
+                db.reset();
+                db = connectDatabase(p);
+            }
         }
         if (usesOraclePackages(p.driver)) {
             const auto compiled = changeCatalogObject(
@@ -411,7 +453,8 @@ class PackageTest : public QObject {
                        DatabaseKind::MariaDB, DatabaseKind::Firebird,
                        DatabaseKind::Kingbase, DatabaseKind::GaussDb,
                        DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-                       DatabaseKind::XuguDb, DatabaseKind::Vastbase}) {
+                       DatabaseKind::XuguDb, DatabaseKind::Vastbase,
+                       DatabaseKind::SunDb}) {
             QVERIFY(supportsPackages(k));
             const auto definition =
                 packageTemplate(profile(k), node("packageBody"));
@@ -453,7 +496,8 @@ class PackageTest : public QObject {
                        DatabaseKind::MariaDB, DatabaseKind::Firebird,
                        DatabaseKind::Kingbase, DatabaseKind::GaussDb,
                        DatabaseKind::OpenGauss, DatabaseKind::HighGo,
-                       DatabaseKind::XuguDb, DatabaseKind::Vastbase}) {
+                       DatabaseKind::XuguDb, DatabaseKind::Vastbase,
+                       DatabaseKind::SunDb}) {
             auto p = profile(k);
             auto parent = node();
             parent.kind =
@@ -665,6 +709,53 @@ class PackageTest : public QObject {
         QVERIFY_EXCEPTION_THROWN(
             readPackageDefinition(db, p, node("packageSpec"), cancellation()),
             std::runtime_error);
+    }
+    void sundbCatalogScopesBySchemaInsteadOfOwner() {
+        auto p = profile(DatabaseKind::SunDb);
+        p.user = "DIFFERENT_OWNER";
+        Fixture db;
+        db.reader = [](const QString &s) {
+            if (s.contains("ALL_SOURCE"))
+                return rows({"TEXT"},
+                            {{s.contains("type='PACKAGE BODY'")
+                                  ? "PACKAGE BODY \"API\" AS PROCEDURE run(p "
+                                    "IN NUMBER) AS BEGIN NULL; END; END;"
+                                  : "PACKAGE \"API\" AS PROCEDURE run(p IN "
+                                    "NUMBER); END;"}});
+            return rows({"OBJECT_NAME", "STATUS"}, {{"API", "VALID"}});
+        };
+        auto folder = node();
+        folder.kind = "packages";
+        const auto list = loadPackageCatalog(db, p, folder, cancellation());
+        QCOMPARE(list.nodes.size(), 1);
+        QCOMPARE(loadPackageCatalog(db, p, node(), cancellation()).nodes.size(),
+                 2);
+        const auto before =
+            readPackageDefinition(db, p, node("packageBody"), cancellation());
+        const auto saved = applyPackageChanges(
+            db, p, before, before.node, before.sql, false, cancellation());
+        QVERIFY2(saved.applied, qPrintable(saved.error));
+        QVERIFY(saved.warning.isEmpty());
+        for (const auto &query : db.queries) {
+            QVERIFY(query.contains("DICTIONARY_SCHEMA."));
+            QVERIFY(query.contains("schema_name='APP'"));
+            QVERIFY(!query.contains("owner='APP'"));
+            QVERIFY(!query.contains("all_errors"));
+        }
+        QCOMPARE(packageCompileSql(p, node("packageBody")),
+                 QString("ALTER PACKAGE \"APP\".\"API\" COMPILE BODY"));
+        QCOMPARE(
+            packageCompileSql(p, node("packageSpec")),
+            QString("ALTER PACKAGE \"APP\".\"API\" COMPILE SPECIFICATION"));
+        const auto script = packageScript(db, p, node(), cancellation());
+        const auto spans =
+            sql::splitStatements(script.toStdString(), scriptDialect(p.driver));
+        QCOMPARE(spans.size(), size_t(2));
+        QVERIFY(spans[0].compound && spans[1].compound);
+        const auto details =
+            readCatalogObjectDetails(db, p, node(), cancellation());
+        QVERIFY(details.error.isEmpty());
+        QVERIFY(details.warning.isEmpty());
     }
     void highGoOracleCatalogAndScriptReplay() {
         auto p = profile(DatabaseKind::HighGo);
@@ -1011,9 +1102,17 @@ class PackageTest : public QObject {
             QString("CREATE PACKAGE BODY `app`.`API` AS PROCEDURE run(p INT) "
                     "AS BEGIN SELECT p; END; END");
         Fixture db;
-        db.reader = [head, implementation](const QString &s) {
+        bool hasBody = true;
+        db.writer = [&](const QString &s) {
+            if (s.startsWith("CREATE OR REPLACE PACKAGE "))
+                hasBody = false;
+            else if (s.startsWith("CREATE PACKAGE BODY"))
+                hasBody = true;
+            return QueryResult{};
+        };
+        db.reader = [head, implementation, &hasBody](const QString &s) {
             if (s.startsWith("SHOW PACKAGE BODY STATUS"))
-                return rows({"Name"}, {{"API"}});
+                return hasBody ? rows({"Name"}, {{"API"}}) : QueryResult{};
             return rows(
                 {"Create Package", "Create Package Body", "sql_mode",
                  "character_set_client", "collation_connection"},

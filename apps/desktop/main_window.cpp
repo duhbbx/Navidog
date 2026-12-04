@@ -687,6 +687,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if(!saved && pane->profile.driver==navidog::DatabaseKind::MariaDB &&
                    navidog::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
                     pane->message->setText(pane->message->text()+"\nMariaDB 替换包头会删除包体。保存前会完整读取并保留包体草稿，保存包头后需要重新保存包体。");
+                else if(!saved && navidog::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
+                    pane->message->setText(pane->message->text()+"\n保存包头前会完整备份包体；若服务器移除包体，将恢复为草稿以便重新创建。");
                 pane->setBusy(false);
                 status_->setText(saved ? "对象已保存" : "定义已读取");
             }

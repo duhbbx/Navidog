@@ -12,8 +12,15 @@ using K = DatabaseKind;
 }
 bool oracle(K k) {
     return usesOracleSql(k) || k == K::Dameng || k == K::YashanDb ||
-           k == K::HighGo;
+           k == K::HighGo || k == K::SunDb;
 }
+QString oracleObjects(K k) {
+    return k == K::SunDb ? "DICTIONARY_SCHEMA.ALL_OBJECTS" : "all_objects";
+}
+QString oracleSources(K k) {
+    return k == K::SunDb ? "DICTIONARY_SCHEMA.ALL_SOURCE" : "all_source";
+}
+QString oracleScope(K k) { return k == K::SunDb ? "schema_name" : "owner"; }
 bool gauss(K k) {
     return k == K::OpenGauss || k == K::GaussDb || k == K::Vastbase;
 }
@@ -524,8 +531,9 @@ QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
                " n ON n.oid=p.pkgnamespace WHERE n.nspname=" +
                lit(n.schema, p.driver) +
                " AND p.pkgname=" + lit(n.object, p.driver);
-    return "SELECT text FROM all_source WHERE owner=" +
-           lit(n.schema, p.driver) + " AND name=" + lit(n.object, p.driver) +
+    return "SELECT text FROM " + oracleSources(p.driver) + " WHERE " +
+           oracleScope(p.driver) + "=" + lit(n.schema, p.driver) +
+           " AND name=" + lit(n.object, p.driver) +
            " AND type=" + lit(body ? "PACKAGE BODY" : "PACKAGE", p.driver) +
            " ORDER BY line";
 }
@@ -551,7 +559,9 @@ QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
             : n.kind == "packageBody" ? " BODY"
             : n.kind == "packageSpec" ? " SPECIFICATION"
                                       : " PACKAGE") +
-           (p.driver == K::Dameng ? QString{} : QString(" REUSE SETTINGS"));
+           (p.driver == K::Dameng || p.driver == K::SunDb
+                ? QString{}
+                : QString(" REUSE SETTINGS"));
 }
 QString rewritePackageTarget(const QString &sql, const ConnectionProfile &p,
                              const CatalogNode &n) {
@@ -611,7 +621,8 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         auto b = part(n, true);
         QString sql;
         if (oracle(p.driver))
-            sql = "SELECT object_name FROM all_objects WHERE owner=" +
+            sql = "SELECT object_name FROM " + oracleObjects(p.driver) +
+                  " WHERE " + oracleScope(p.driver) + "=" +
                   lit(n.schema, p.driver) +
                   " AND object_name=" + lit(n.object, p.driver) +
                   " AND object_type='PACKAGE BODY'";
@@ -644,7 +655,8 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         return out;
     QString sql;
     if (oracle(p.driver))
-        sql = "SELECT object_name,status FROM all_objects WHERE owner=" +
+        sql = "SELECT object_name,status FROM " + oracleObjects(p.driver) +
+              " WHERE " + oracleScope(p.driver) + "=" +
               lit(n.schema, p.driver) +
               " AND object_type='PACKAGE' ORDER BY object_name";
     else if (p.driver == K::MariaDB)
@@ -938,8 +950,7 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                  fresh.creationContext != before.creationContext))
                 fail("包已被其他会话修改，请重新读取后核对");
         }
-        if (p.driver == K::MariaDB && before.exists && !remove &&
-            n.kind != "packageBody") {
+        if (before.exists && !remove && n.kind != "packageBody") {
             auto root = n;
             root.kind = "package";
             const auto children = loadPackageCatalog(db, p, root, cancel);
@@ -979,6 +990,16 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
         }
         attempted = true;
         execute(db, statement, cancel);
+        if (!out.dependentDrafts.isEmpty()) {
+            auto root = n;
+            root.kind = "package";
+            const auto after = loadPackageCatalog(db, p, root, cancel);
+            if (std::any_of(after.nodes.cbegin(), after.nodes.cend(),
+                            [](const auto &part) {
+                                return part.kind == "packageBody";
+                            }))
+                out.dependentDrafts.clear();
+        }
         if (transaction) {
             commitAttempted = true;
             transactionAction(db, TransactionAction::Commit, cancel);
@@ -996,7 +1017,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                 out.definition.sql = statement;
             }
             if (out.refreshError.isEmpty() && oracle(p.driver) &&
-                p.driver != K::Dameng && p.driver != K::HighGo) {
+                p.driver != K::Dameng && p.driver != K::HighGo &&
+                p.driver != K::SunDb) {
                 try {
                     const auto errors =
                         read(db,
@@ -1023,7 +1045,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                     "包头已保存；若包体依赖的声明发生变化，请检查并保存 / "
                     "编译包体。";
             if (!out.dependentDrafts.isEmpty())
-                out.warning += "\nMariaDB "
+                out.warning += "\n" + databaseKindName(p.driver) +
+                               " "
                                "替换包头时已删除原包体。完整源码已保留为包体草"
                                "稿，请核对声明后重新保存包体。";
             if (p.driver == K::XuguDb && out.refreshError.isEmpty() &&
