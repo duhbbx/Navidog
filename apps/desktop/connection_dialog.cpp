@@ -601,6 +601,7 @@ void ConnectionDialog::buildSettings() {
     editSshRoute_->setObjectName("editSshRoute");
     extra_->sshForm->addRow("跳板链路", editSshRoute_);
     connect(editSshRoute_, &QPushButton::clicked, this, &ConnectionDialog::editSshRoute);
+    updateSshRouteLabel();
     for (auto* formPage : {extra_->advancedPage, extra_->sslPage, extra_->sshPage,
                            extra_->httpPage, extra_->notesPage}) formPage->hide();
     advancedPage_ = extra_->advancedPage;
@@ -1055,6 +1056,7 @@ void ConnectionDialog::configureSshRoutes(const QVector<navidog::ConnectionProfi
 }
 
 void ConnectionDialog::updateSshRouteLabel() {
+    if (!editSshRoute_) return;
     QStringList chain{QStringLiteral("本机")};
     for (const auto &id : sshJumpIds_) chain << sshRouteChoices_.value(id, QStringLiteral("连接已移除"));
     chain << QStringLiteral("目标主机");
