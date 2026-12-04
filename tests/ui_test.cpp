@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <QtTest>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QToolButton>
@@ -6752,9 +6753,47 @@ a
         navidog::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
         // Mark the parent loaded before expanding to avoid fixture network access.
         parent->setData(0,Qt::UserRole+3,true);parent->setExpanded(true);
-        inspect(database,{"打开数据库","---","编辑数据库…","新建数据库…","新建 Schema…","删除数据库…","数据库属性","---","新建查询","---","命令列","运行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在数据库中查找…","---","刷新","复制名称"},false);
+        inspect(database,{"打开数据库","---","编辑数据库…","新建数据库…","新建 Schema…","删除数据库…","数据库属性","---","新建查询","---","命令列","运行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在数据库中查找…","---","清空所有表数据…","删除所有表…","---","刷新","复制名称"},false);
         node.kind="schema";node.name=node.schema="draft";database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
-        inspect(database,{"打开 Schema","---","新建数据库…","新建 Schema…","删除 Schema…","级联删除Schema…","Schema 属性","---","新建查询","新建表…","新建对象","---","命令列","运行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在 Schema 中查找…","---","刷新","复制名称"},false);
+        inspect(database,{"打开 Schema","---","新建数据库…","新建 Schema…","删除 Schema…","级联删除Schema…","Schema 属性","---","新建查询","新建表…","新建对象","---","命令列","运行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在 Schema 中查找…","---","清空所有表数据…","删除所有表…","---","刷新","复制名称"},false);
+    }
+    void bulkTableMenusRequireExactConfirmation() {
+        QTemporaryDir directory;
+        MainWindow window(directory.path());
+        window.show();
+        auto* navigation=window.findChild<NavigationPane*>("navigationPane");
+        auto* tree=window.findChild<QTreeWidget*>("connectionTree");
+        auto* root=tree->topLevelItem(0);
+        root->setExpanded(true);
+        QTRY_VERIFY(root->childCount()>0);
+        auto* database=root->child(0);
+        for (const auto& name:{QString("contextClearAllTables"),QString("contextDropAllTables")}) {
+            QMenu menu;
+            navigation->populateContextMenu(&menu,database);
+            auto* action=menu.findChild<QAction*>(name);
+            QVERIFY(action && action->isEnabled());
+            bool checked=false;
+            QTimer respond;
+            connect(&respond,&QTimer::timeout,&window,[&]{
+                auto* dialog=window.findChild<QDialog*>("bulkTableConfirmation");
+                if (!dialog || !dialog->isVisible()) return;
+                const auto close=qScopeGuard([&]{dialog->reject();});
+                auto* input=dialog->findChild<QLineEdit*>("bulkTableConfirmName");
+                auto* execute=dialog->findChild<QPushButton*>("executeBulkTablePlan");
+                auto* method=dialog->findChild<QComboBox*>("bulkTableMethod");
+                QVERIFY(input && execute && method);
+                QVERIFY(!execute->isEnabled());
+                QCOMPARE(method->currentText(),QString("DELETE（默认）"));
+                input->setText("wrong");
+                QVERIFY(!execute->isEnabled());
+                input->setText("main");
+                QVERIFY(execute->isEnabled());
+                checked=true;
+            });
+            respond.start(10);
+            action->trigger();
+            QTRY_VERIFY(checked);
+        }
     }
     void databaseMenuRunsConsoleSearchAndDictionary() {
         QTemporaryDir directory;

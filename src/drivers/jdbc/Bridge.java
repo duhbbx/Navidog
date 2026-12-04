@@ -297,6 +297,7 @@ public final class Bridge {
             case 1 -> metadata.getTables(null, schemaPattern, objectPattern, new String[]{"TABLE", "BASE TABLE", "VIEW", "MATERIALIZED VIEW"});
             case 2 -> metadata.getColumns(null, schemaPattern, objectPattern, null);
             case 3 -> metadata.getPrimaryKeys(null, schema, object);
+            case 7 -> metadata.getExportedKeys(connection.getCatalog(), schema, object);
             case 4 -> metadata.getFunctions(null, schemaPattern, objectPattern);
             case 5 -> metadata.getProcedures(null, schemaPattern, objectPattern);
             default -> throw new SQLException("未知 JDBC 元数据请求");

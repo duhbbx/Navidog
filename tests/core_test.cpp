@@ -1,3 +1,4 @@
+#include "navidog/bulk_tables.hpp"
 #include "navidog/background_tasks.hpp"
 #include <QtTest>
 #include <algorithm>
@@ -961,6 +962,59 @@ private slots:
         } catch (const std::exception& error) {
             QFAIL(error.what());
         }
+    }
+
+    void bulkTablesClearCyclesAndDropOnlyAfterRechecking() {
+        using namespace navidog;
+        QTemporaryDir temp;
+        ConnectionProfile profile;
+        profile.id="owned-bulk-tables";
+        profile.database=temp.filePath("bulk.sqlite");
+        {QFile file(profile.database); QVERIFY(file.open(QIODevice::WriteOnly));}
+        const auto token=cancellation();
+        auto db=connectDatabase(profile);
+        for (const auto& sql:QStringList{
+            "CREATE TABLE alpha(id INTEGER PRIMARY KEY, beta_id INT REFERENCES beta(id) ON DELETE RESTRICT)",
+            "CREATE TABLE beta(id INTEGER PRIMARY KEY, alpha_id INT REFERENCES alpha(id))",
+            "INSERT INTO alpha VALUES(1,NULL)",
+            "INSERT INTO beta VALUES(1,1)",
+            "UPDATE alpha SET beta_id=1",
+            "CREATE VIEW keep_view AS SELECT 1 AS id"})
+            QVERIFY2(db->execute(sql,{},token).error.isEmpty(),qPrintable(sql));
+        CatalogNode scope;
+        scope.kind="database";
+        scope.database=scope.schema="main";
+        const auto before=inspectBulkTables(profile,scope,token);
+        QCOMPARE(before.tables.size(),2);
+        QCOMPARE(before.references.size(),2);
+
+        CatalogNode one=before.tables.front();
+        const auto single=planBulkTables(profile,inspectBulkTables(profile,one,token),BulkTableAction::DeleteRows);
+        QVERIFY(!single.blockers.isEmpty());
+        QVERIFY(single.blockers.join(' ').contains("beta"));
+        const auto clear=planBulkTables(profile,before,BulkTableAction::DeleteRows);
+        QVERIFY2(clear.blockers.isEmpty(),qPrintable(clear.blockers.join('\n')));
+        QVERIFY(clear.statements.contains("PRAGMA defer_foreign_keys=ON"));
+
+        QVERIFY(db->execute("CREATE TABLE changed_target(id INT)",{},token).error.isEmpty());
+        const auto changed=executeBulkTablePlan(profile,scope,clear,{token,{}});
+        QVERIFY(changed.error.contains("已变化"));
+        QCOMPARE(db->execute("SELECT COUNT(*) FROM alpha",{},token).rows[0][0].toInt(),1);
+        QVERIFY(db->execute("DROP TABLE changed_target",{},token).error.isEmpty());
+
+        const auto cleared=executeBulkTablePlan(profile,scope,clear,{token,{}});
+        QVERIFY2(cleared.error.isEmpty(),qPrintable(cleared.error));
+        QCOMPARE(cleared.completed.size(),2);
+        QCOMPARE(db->execute("SELECT COUNT(*) FROM alpha",{},token).rows[0][0].toInt(),0);
+        QCOMPARE(db->execute("SELECT COUNT(*) FROM beta",{},token).rows[0][0].toInt(),0);
+        const auto invalid=db->execute("INSERT INTO alpha VALUES(2,999)",{},token);
+        QVERIFY(!invalid.error.isEmpty());
+        const auto drop=planBulkTables(profile,inspectBulkTables(profile,scope,token),BulkTableAction::Drop);
+        const auto dropped=executeBulkTablePlan(profile,scope,drop,{token,{}});
+        QVERIFY2(dropped.error.isEmpty(),qPrintable(dropped.error));
+        QCOMPARE(dropped.completed.size(),2);
+        QCOMPARE(db->execute("SELECT id FROM keep_view",{},token).rows[0][0].toInt(),1);
+        QVERIFY(inspectBulkTables(profile,scope,token).tables.isEmpty());
     }
 
     void databaseSearchMatchesLiteralTextAndCountsEachRecordOnce() {

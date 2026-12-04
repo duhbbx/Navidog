@@ -61,6 +61,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::DropNamespace:
   case A::DeleteConnection:
   case A::DeleteGroup:
+  case A::DropAllTables:
   case A::DropTable:
   case A::DropSource:
   case A::DropCascade:
@@ -99,6 +100,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::Refresh: return Icon::Refresh;
   case A::Preview: return Icon::Views;
   case A::FastOpen: return Icon::Tables;
+  case A::ClearAllTables:
   case A::DeleteRows:
   case A::TruncateTable: return Icon::Erase;
   case A::MaintainTable: return Icon::Repair;
@@ -647,12 +649,21 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       added = nullptr;
       break;
     case A::DeleteRows:
-      added = menu.addAction("清空表…", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::DeleteRows);
+    case A::ClearAllTables:
+    case A::DropAllTables: {
+      const bool drop=action==A::DropAllTables;
+      const auto title=navidog::isRedisFamily(driver) ? QString("清空当前库的键…")
+          : navidog::isMongoFamily(driver) ? (drop ? QString("删除所有集合…")
+                : kind=="mongoCollection" ? QString("清空集合…") : QString("清空所有集合数据…"))
+          : drop ? QString("删除所有表…") : kind=="table" || kind=="cassandraTable"
+                ? QString("清空表…") : QString("清空所有表数据…");
+      added=menu.addAction(title,this,[this,id,node,drop] {
+          QTimer::singleShot(0,this,[this,id,node,drop] {bulkTableDialog(id,node,drop);});
       });
-      added->setEnabled(idle && !readOnly);
-      added = nullptr;
+      added->setObjectName(drop ? "contextDropAllTables" : "contextClearAllTables");
+      added->setEnabled(idle && !readOnly && !bulkTableBusy_);
       break;
+    }
     case A::TruncateTable:
       added = menu.addAction("截断表…", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::Truncate);

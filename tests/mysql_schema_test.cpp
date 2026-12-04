@@ -1,3 +1,4 @@
+#include "navidog/bulk_tables.hpp"
 #include <chrono>
 #include <thread>
 #include <QtTest>
@@ -63,6 +64,42 @@ private slots:
         for(int i=0;i<100;++i){try{auto db=navidog::connectDatabase(p_);auto r=db->execute("CREATE DATABASE navidog_owned CHARACTER SET utf8mb4",{},navidog::cancellation());if(r.error.isEmpty()){ready=true;break;}}catch(...){}QTest::qWait(100);}
         if(!ready){QFile log(dir_.filePath("server.log"));if(log.open(QIODevice::ReadOnly))qWarning().noquote()<<log.readAll();}QVERIFY(ready);p_.database="navidog_owned";
 #endif
+    }
+    void bulkTablesMysqlScopesCycleAndReportsExternalReference() {
+        using namespace navidog;
+        const auto token=cancellation();
+        auto db=connectDatabase(p_);
+        for (const auto& sql:QStringList{"CREATE DATABASE bulk_owned", "CREATE DATABASE bulk_other",
+            "CREATE TABLE bulk_owned.a(id INT PRIMARY KEY,b_id INT) ENGINE=InnoDB",
+            "CREATE TABLE bulk_owned.b(id INT PRIMARY KEY,a_id INT,CONSTRAINT b_a_fk FOREIGN KEY(a_id) REFERENCES bulk_owned.a(id)) ENGINE=InnoDB",
+            "ALTER TABLE bulk_owned.a ADD CONSTRAINT a_b_fk FOREIGN KEY(b_id) REFERENCES bulk_owned.b(id)",
+            "INSERT INTO bulk_owned.a VALUES(1,NULL)", "INSERT INTO bulk_owned.b VALUES(1,1)",
+            "UPDATE bulk_owned.a SET b_id=1",
+            "CREATE TABLE bulk_other.outside_ref(id INT,CONSTRAINT out_a_fk FOREIGN KEY(id) REFERENCES bulk_owned.a(id)) ENGINE=InnoDB"})
+            QVERIFY2(db->execute(sql,{},token).error.isEmpty(),qPrintable(sql));
+        CatalogNode scope;scope.kind="database";scope.database="bulk_owned";
+        auto catalog=inspectBulkTables(p_,scope,token);
+        QVERIFY(planBulkTables(p_,catalog,BulkTableAction::Drop).blockers.join(' ').contains("outside_ref"));
+        QVERIFY(db->execute("DROP TABLE bulk_other.outside_ref",{},token).error.isEmpty());
+        auto plan=planBulkTables(p_,inspectBulkTables(p_,scope,token),BulkTableAction::DeleteRows);
+        QVERIFY2(plan.blockers.isEmpty(),qPrintable(plan.blockers.join(' ')));
+        QVERIFY(!plan.beforeTransaction.isEmpty());
+        auto result=executeBulkTablePlan(p_,scope,plan,{token,{}});
+        QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+        QCOMPARE(result.completed.size(),2);
+        bool constraintEnforced=false;
+        try { constraintEnforced=!db->execute("INSERT INTO bulk_owned.a VALUES(2,999)",{},token).error.isEmpty(); }
+        catch (const std::exception&) { constraintEnforced=true; }
+        QVERIFY(constraintEnforced);
+        auto truncate=planBulkTables(p_,inspectBulkTables(p_,scope,token),BulkTableAction::Truncate);
+        QVERIFY2(truncate.blockers.isEmpty(),qPrintable(truncate.blockers.join(' ')));
+        result=executeBulkTablePlan(p_,scope,truncate,{token,{}});
+        QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+        QCOMPARE(result.completed.size(),2);
+        plan=planBulkTables(p_,inspectBulkTables(p_,scope,token),BulkTableAction::Drop);
+        result=executeBulkTablePlan(p_,scope,plan,{token,{}});
+        QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+        QCOMPARE(result.completed.size(),2);
     }
     void connectionSearchFindsOtherDatabaseCommentsAndData() {
         using namespace navidog;
