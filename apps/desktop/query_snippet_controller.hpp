@@ -62,7 +62,17 @@ public:
     QString expand(const QString &profileId, const QString &database, const QString &sql) const;
     void open(const QString &id);
     void restorePane(const QJsonObject &);
+    const navidog::QuerySnippetLibrary &library() const { return library_; }
+    void edit(const QString &profile, const QString &database, const QString &group = {},
+              const QString &sql = {}, const QString &id = {});
+    QString createGroup(const QString &profile, const QString &database, const QString &parent);
+    void renameGroup(const QString &id);
+    void removeGroup(const QString &id);
+    void archived(const QString &profile, const QString &database);
+    void archive(const QString &id, bool value);
+    void reload();
 signals:
+    void libraryChanged();
     void paneRequested(QuerySnippetPane *pane);
     void queryRequested(const QString &sql, const QString &profile, const QString &database);
     void errorOccurred(const QString &title, const QString &detail);
@@ -72,17 +82,10 @@ private:
     QWidget *owner_;
     navidog::QuerySnippetLibrary library_;
     QVector<QPointer<QueryPane>> panes_;
-    void reload();
     void refreshCompletions();
     void updateCompletions(const WorkspacePane &, SqlEditor &);
     void bindEditor(WorkspacePane &, SqlEditor &);
     void openPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft, bool outlineOpen = true);
     void save(QuerySnippetPane &);
-    void edit(const QString &profile, const QString &database, const QString &group = {},
-              const QString &sql = {}, const QString &id = {});
-    QString createGroup(const QString &profile, const QString &database, const QString &parent);
-    void renameGroup(const QString &id);
-    void archived(const QString &profile, const QString &database);
-    void archive(const QString &id, bool value);
     void exportSql(const QString &id);
 };

@@ -56,7 +56,7 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("database", {"database"});
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
-        add("folder", {"connectionGroup", "tableGroup", "querySnippets", "snippetGroup", "etcdDirectory"});
+        add("folder", {"connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory"});
         add("table", {"table", "tables", "mongoCollection", "mongoCollections", "tdChildren", "tdStables"});
         add("view", {"view", "views"});
         add("materialized-view", {"materializedView", "materializedViews"});
@@ -84,8 +84,10 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
 // Local snippets stay after catalog rows, including rows added by a refresh.
 int catalogInsertionRow(const QTreeWidgetItem *parent) {
     const int count = parent->childCount();
-    if (count && parent->child(count - 1)->data(0, CatalogRole).value<navidog::CatalogNode>().kind == "querySnippets")
-        return count - 1;
+    if (count) {
+        const auto kind = parent->child(count - 1)->data(0, CatalogRole).value<navidog::CatalogNode>().kind;
+        if (kind == "querySnippets" || kind == "queryLibrary") return count - 1;
+    }
     return count;
 }
 
@@ -674,7 +676,10 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         return;
     }
     if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
-    if (node.kind == "querySnippets" || node.kind == "snippetGroup") { item->setExpanded(!item->isExpanded()); return; }
+    if (node.kind == "querySnippets" || node.kind == "queryLibrary" || node.kind == "snippetGroup") {
+        emit queryLibraryRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);
+        return;
+    }
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
         QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "kafkaBrokers", "kafkaGroup",
                     "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup", "searchIndex", "searchAlias",
@@ -1412,7 +1417,8 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
     if (!item || dialogOpen_ || !item->data(0, GroupRole).toString().isEmpty())
         return;
     auto node = item->data(0, CatalogRole).value<navidog::CatalogNode>();
-    if (node.kind == "querySnippets" || node.kind == "snippetGroup" || node.kind == "querySnippet") return;
+    if (node.kind == "queryLibrary" || node.kind == "querySnippets" ||
+        node.kind == "snippetGroup" || node.kind == "querySnippet") return;
     if (node.kind == "tableGroup") {
         if (refresh)
             expandCatalog(item->parent(), true, isolated);
@@ -1504,10 +1510,14 @@ void NavigationPane::reconcileCatalogChildren(
     const auto parentNode = parent->data(0,CatalogRole).value<navidog::CatalogNode>();
     const auto parentProfile = parent->data(0,ProfileRole).toString();
     const auto profile = std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto &p){return p.id == parentProfile;});
-    if (parentNode.kind == "database" && profile != profiles_.cend() && navidog::isMySqlFamily(profile->driver)) {
+    if ((parentNode.kind == "database" || parentNode.kind == "schema") && profile != profiles_.cend()) {
+        const bool canUseSnippets = parentNode.kind == "database" && navidog::isMySqlFamily(profile->driver);
         navidog::CatalogNode root;
-        root.kind = "querySnippets"; root.name = "查询片段"; root.database = parentNode.database;
-        root.expandable = true;
+        root.kind = canUseSnippets ? "querySnippets" : "queryLibrary";
+        root.name = "查询库";
+        root.database = parentNode.database;
+        root.schema = parentNode.schema;
+        root.expandable = canUseSnippets;
         children.append(root);
     }
     using Identity = decltype(childIdentity(navidog::CatalogNode{}));
@@ -2180,7 +2190,7 @@ void NavigationPane::refreshSnippetNodes() {
             exists = exists || database->child(i)->data(0,CatalogRole).value<navidog::CatalogNode>().kind == "querySnippets";
         if (!exists) {
             navidog::CatalogNode node;
-            node.kind="querySnippets";node.name="查询片段";
+            node.kind="querySnippets";node.name="查询库";
             node.database=database->data(0,CatalogRole).value<navidog::CatalogNode>().database;
             roots << addCatalogItem(database,database->data(0,ProfileRole).toString(),node);
         }

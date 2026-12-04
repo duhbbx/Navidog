@@ -6,14 +6,11 @@
 #include "export_paths.hpp"
 #include "sql_outline.hpp"
 #include "navidog/node_actions.hpp"
-#include <QCryptographicHash>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
 #include <QFormLayout>
 #include <QInputDialog>
-#include <QJsonArray>
-#include <QJsonDocument>
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
@@ -29,9 +26,7 @@ namespace {
 QString savedQuery(const QString &path, const QString &profile, const QString &database, const QString &name) {
     if (name.contains(QRegularExpression("[\\\\/:*?\"<>|\\x00-\\x1f]")) || name.startsWith('.') || name.size() > 140)
         throw std::runtime_error("查询库引用名称无效");
-    const auto scope = QJsonDocument(QJsonArray{profile,database,QString{}}).toJson(QJsonDocument::Compact);
-    const auto key = QCryptographicHash::hash(scope,QCryptographicHash::Sha256).toHex();
-    const QDir folder(QFileInfo(path).absoluteDir().filePath("queries/" + QString::fromLatin1(key)));
+    const QDir folder(navidog::queryLibraryDirectory(QFileInfo(path).absolutePath(), profile, database, {}));
     const QFileInfo info(folder.filePath(name + ".sql"));
     if (info.isSymLink() || !info.isFile() || info.size() > 256 * 1024)
         throw std::runtime_error(("查询库中找不到查询或文件超过 256 KiB：" + name).toStdString());
@@ -56,6 +51,7 @@ void QuerySnippetController::reload() {
     navigation_.setSnippetLibrary(library_);
     for (auto *pane : owner_->findChildren<QuerySnippetPane *>()) pane->updateGroups(library_);
     refreshCompletions();
+    emit libraryChanged();
 }
 void QuerySnippetController::refreshCompletions() {
     panes_.erase(std::remove_if(panes_.begin(),panes_.end(),[](const auto &p){return !p;}),panes_.end());
@@ -445,7 +441,7 @@ QString QuerySnippetController::createGroup(const QString &profile, const QStrin
         reload();
         navidog::ui::Dialog dialog(owner_);
         dialog.setObjectName("newSnippetGroupDialog");
-        dialog.setWindowTitle("新建片段分组");
+        dialog.setWindowTitle("新建查询分组");
         auto *layout = new QVBoxLayout(&dialog);
         auto *fields = new QFormLayout;
         auto *name = new navidog::ui::TextInput;
@@ -510,7 +506,7 @@ void QuerySnippetController::renameGroup(const QString &id) {
                                         [&](const auto &group) { return group.id == id; });
         if (found == library_.groups.cend()) return;
         bool ok = false;
-        const auto name = QInputDialog::getText(owner_, "重命名片段分组", "名称", QLineEdit::Normal,
+        const auto name = QInputDialog::getText(owner_, "重命名查询分组", "名称", QLineEdit::Normal,
                                                 found->name, &ok).trimmed();
         if (!ok) return;
         navidog::updateQuerySnippets(path_, [&](auto &library) {
@@ -520,6 +516,33 @@ void QuerySnippetController::renameGroup(const QString &id) {
         reload();
     } catch (const std::exception &e) {
         emit errorOccurred("分组操作失败", QString::fromUtf8(e.what()));
+    }
+}
+void QuerySnippetController::removeGroup(const QString &id) {
+    if (id.isEmpty()) return;
+    try {
+        navidog::updateQuerySnippets(path_, [&](auto &library) {
+            for (const auto &group : library.groups)
+                if (group.parentId == id) throw std::runtime_error("请先移出下级分组");
+            for (const auto &snippet : library.snippets)
+                if (snippet.groupId == id) throw std::runtime_error("请先移出片段（包括已归档片段）");
+            const auto workspace = QFileInfo(path_).absolutePath();
+            for (const auto &file : library.files) {
+                if (file.groupId != id) continue;
+                const QDir folder(navidog::queryLibraryDirectory(workspace, file.profileId,
+                                                                  file.database, file.schema));
+                const QFileInfo entry(folder.filePath(file.fileName));
+                if (entry.isFile() && !entry.isSymLink())
+                    throw std::runtime_error("请先移出此分组中的查询文件");
+            }
+            library.files.erase(std::remove_if(library.files.begin(), library.files.end(),
+                [&](const auto &file) { return file.groupId == id; }), library.files.end());
+            library.groups.erase(std::remove_if(library.groups.begin(), library.groups.end(),
+                [&](const auto &group) { return group.id == id; }), library.groups.end());
+        });
+        reload();
+    } catch (const std::exception &e) {
+        emit errorOccurred("删除分组失败", QString::fromUtf8(e.what()));
     }
 }
 void QuerySnippetController::archive(const QString &id, bool value) {
@@ -565,13 +588,9 @@ void QuerySnippetController::populate(QMenu &menu, navidog::NodeAction action, c
         try {added->setEnabled(library_.groupDepth(groupId)<3);}catch(...){added->setEnabled(false);} break;
     }
     case A::RenameSnippetGroup:menu.addAction("重命名分组…",this,[this,groupId]{renameGroup(groupId);});break;
-    case A::RemoveSnippetGroup:menu.addAction("删除空分组",this,[this,profile,node,groupId]{
-        try {navidog::updateQuerySnippets(path_,[&](auto &library){
-            for(const auto &g:library.groups)if(g.parentId==node.key)throw std::runtime_error("请先移出子分组");
-            for(const auto &s:library.snippets)if(s.groupId==node.key)throw std::runtime_error("请先移出片段（包括已归档片段）");
-            library.groups.erase(std::remove_if(library.groups.begin(),library.groups.end(),[&](const auto &g){return g.id==node.key;}),library.groups.end());
-        });reload();}catch(const std::exception &e){emit errorOccurred("删除分组失败",QString::fromUtf8(e.what()));}
-    });break;
+    case A::RemoveSnippetGroup:
+        menu.addAction("删除空分组", this, [this, groupId] { removeGroup(groupId); });
+        break;
     case A::EditSnippet:menu.addAction("编辑片段…",this,[this,profile,node,groupId]{edit(profile,node.database,{}, {},node.key);});break;
     case A::OpenSnippet:menu.addAction("新建查询（载入片段 SQL）",this,[this,profile,node,groupId]{open(node.key);});break;
     case A::ReferenceSnippet:menu.addAction("新建查询（引用片段）",this,[this,profile,node,groupId]{emit queryRequested("{{snippet: "+node.name+"}}",profile,node.database);});break;
