@@ -1,0 +1,103 @@
+catalog ledger <<SQL
+CREATE TABLE events (id INTEGER NOT NULL PRIMARY KEY, amount DECIMAL(18,2));
+SQL
+
+case named-cursor-record-and-fetch-destinations routine-valid catalog=ledger <<SQL
+EXECUTE BLOCK (lower_id INTEGER = ?) RETURNS (total DECIMAL(18,2)) AS
+DECLARE event_rows CURSOR FOR (SELECT e.amount AS line_amount FROM events e WHERE e.id > :lower_id);
+BEGIN
+  OPEN event_rows;
+  WHILE (TRUE) DO
+  BEGIN
+    FETCH NEXT FROM event_rows INTO :total;
+    IF (ROW_COUNT = 0) THEN LEAVE;
+    total = event_rows.line_amount;
+    SUSPEND;
+  END
+  CLOSE event_rows;
+END
+SQL
+
+case scroll-direction-uses-typed-expression routine-valid catalog=ledger <<SQL
+CREATE PROCEDURE p RETURNS (v INT) AS
+DECLARE x SCROLL CURSOR FOR (SELECT id FROM events ORDER BY id);
+DECLARE step_size INT = 1;
+BEGIN
+  OPEN x;
+  FETCH ABSOLUTE -step_size FROM x;
+  FETCH RELATIVE 0 FROM x INTO v;
+  FETCH LAST FROM x;
+  v = x.id;
+  SUSPEND;
+  CLOSE x;
+END
+SQL
+
+case explicit-cursor-field-in-embedded-sql routine-valid catalog=ledger <<SQL
+EXECUTE BLOCK RETURNS (v INT) AS
+DECLARE x CURSOR FOR (SELECT e.id AS row_id FROM events e);
+BEGIN
+  OPEN x;
+  FETCH x;
+  SELECT id FROM events WHERE id = :x.row_id INTO v;
+  SUSPEND;
+  CLOSE x;
+END
+SQL
+
+case non-scroll-fetch-prior routine-error InvalidQueryShape catalog=ledger <<SQL
+EXECUTE BLOCK RETURNS (v INT) AS
+DECLARE x NO SCROLL CURSOR FOR (SELECT id FROM events);
+BEGIN
+  OPEN x;
+  FETCH PRIOR FROM x INTO :v;
+  SUSPEND;
+END
+SQL
+
+case fetch-into-width-mismatch routine-error InvalidQueryShape catalog=ledger <<SQL
+EXECUTE BLOCK RETURNS (v INT) AS
+DECLARE x CURSOR FOR (SELECT id, amount FROM events);
+BEGIN
+  OPEN x;
+  FETCH x INTO v;
+END
+SQL
+
+case missing-cursor routine-error InvalidQueryShape <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  OPEN missing;
+END
+SQL
+
+case missing-cursor-field routine-error UnknownColumn catalog=ledger <<SQL
+EXECUTE BLOCK RETURNS (v INT) AS
+DECLARE x CURSOR FOR (SELECT id FROM events);
+BEGIN
+  OPEN x;
+  FETCH x;
+  v = x.missing;
+  SUSPEND;
+END
+SQL
+
+case cursor-row-is-readonly routine-error InvalidQueryShape catalog=ledger <<SQL
+EXECUTE BLOCK AS
+DECLARE x CURSOR FOR (SELECT id FROM events);
+BEGIN
+  OPEN x;
+  FETCH x;
+  x.id = 10;
+END
+SQL
+
+case cursor-name-cannot-reuse-module-variable routine-error DuplicateAlias catalog=ledger <<SQL
+EXECUTE BLOCK (x INT = ?) AS
+DECLARE x CURSOR FOR (SELECT id FROM events);
+BEGIN END
+SQL
+
+case session-context-variables-have-native-types valid <<SQL
+SELECT CURRENT_CONNECTION, CURRENT_TRANSACTION, CURRENT_USER, CURRENT_ROLE, CURRENT_TIME FROM RDB$DATABASE;
+SQL

@@ -79,6 +79,14 @@ int main() {
             "Firebird completion must use PSQL control syntax");
       expect(complete(firebird, "EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN SUS| END"),
              "SUSPEND", CompletionKind::Keyword);
+      const std::string cursor = "EXECUTE BLOCK RETURNS (v INTEGER) AS "
+          "DECLARE event_rows SCROLL CURSOR FOR (SELECT 12 AS row_value FROM RDB$DATABASE); "
+          "BEGIN OPEN event_rows; FETCH FIRST FROM event_rows; v = event_rows.row_v|; SUSPEND; END";
+      expect(complete(firebird, cursor), "ROW_VALUE", CompletionKind::Column);
+      expect(complete(firebird, "EXECUTE BLOCK AS DECLARE event_rows CURSOR FOR "
+          "(SELECT 1 FROM RDB$DATABASE); BEGIN OPEN event_r|; END"), "EVENT_ROWS", CompletionKind::Cursor);
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN v = ROW_C|; END"),
+             "ROW_COUNT", CompletionKind::Keyword);
     }
     {
       constexpr auto trino = Dialect::Trino;

@@ -916,16 +916,21 @@ class RoutineEmitter {
   void firebirdNode(const ProceduralModelNode &node) {
     const auto &statement = node.syntax;
     switch (statement.kind) {
-    case ProceduralKind::Block:
+    case ProceduralKind::Block: {
+      const auto declaration = [&](std::uint32_t id) {
+        const auto kind = model.nodes.at(id).syntax.kind;
+        return kind == ProceduralKind::Declare || kind == ProceduralKind::CursorDeclare;
+      };
       for (const auto id : statement.children)
-        if (model.nodes.at(id).syntax.kind == ProceduralKind::Declare) emit(id);
+        if (declaration(id)) emit(id);
       line("BEGIN");
       ++indent;
       for (const auto id : statement.children)
-        if (model.nodes.at(id).syntax.kind != ProceduralKind::Declare) emit(id);
+        if (!declaration(id)) emit(id);
       --indent;
       line("END");
       break;
+    }
     case ProceduralKind::Declare: {
       auto sql = "DECLARE VARIABLE " + firebirdSymbol(ast().symbols.at(statement.target));
       if (!node.code.empty()) sql += " = " + scalar(node);
@@ -955,6 +960,46 @@ class RoutineEmitter {
       break;
     case ProceduralKind::Return:
       line("RETURN " + scalar(node) + ";");
+      break;
+    case ProceduralKind::CursorDeclare: {
+      const auto &cursor = ast().cursors.at(statement.cursor->cursor);
+      auto query = generateSql(node.code, targetProfile(), names);
+      if (!query.ok()) throw EmitFailure{query.diagnostics.front()};
+      if (!query.sql.empty() && query.sql.back() == ';') query.sql.pop_back();
+      const auto scrolling = cursor.scroll == PgCursorScroll::Yes ? " SCROLL" :
+          cursor.scroll == PgCursorScroll::No ? " NO SCROLL" : "";
+      line("DECLARE " + quote(cursor.name) + scrolling + " CURSOR FOR (" + query.sql + ");");
+      break;
+    }
+    case ProceduralKind::CursorOpen:
+    case ProceduralKind::CursorClose:
+    case ProceduralKind::CursorFetch: {
+      const auto &use = *statement.cursor;
+      const auto cursor = quote(ast().cursors.at(use.cursor).name);
+      if (statement.kind != ProceduralKind::CursorFetch) {
+        line(std::string(statement.kind == ProceduralKind::CursorOpen ? "OPEN " : "CLOSE ") + cursor + ";");
+        break;
+      }
+      std::string sql = "FETCH ";
+      if (use.movement) {
+        sql += pgCursorDirectionName(use.movement->direction);
+        if (use.movement->count) sql += " " + scalar(model.nodes.at(use.movement->count));
+        sql += " FROM ";
+      }
+      sql += cursor;
+      const char *separator = " INTO ";
+      for (const auto &destination : use.destinations) {
+        sql += separator + variable(destination.symbol, false);
+        separator = ", ";
+      }
+      line(sql + ";");
+      break;
+    }
+    case ProceduralKind::Exit:
+      line("LEAVE;");
+      break;
+    case ProceduralKind::Continue:
+      line("CONTINUE;");
       break;
     case ProceduralKind::FirebirdExit:
       line("EXIT;");

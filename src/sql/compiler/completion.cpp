@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "db2_registers.hpp"
+#include "firebird_context.hpp"
 #include "navidog/sql/compiler/completion.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "sqlserver_local_scalar.hpp"
@@ -8031,9 +8032,10 @@ class Completer {
       expect = Expect::CursorName;
       if (dialect == Dialect::PostgreSQL) {
         variables(true);
+      }
+      if (dialect == Dialect::PostgreSQL || dialect == Dialect::Firebird)
         for (const auto &word : routineSite.cursorKeywords)
           add(word, word, "cursor direction", CompletionKind::Keyword, 142);
-      }
       return;
     }
     if (routineSite.oraclePackageName) {
@@ -8919,6 +8921,7 @@ class Completer {
         std::string detail = symbol.kind == SymbolKind::Parameter
                 ? positional && !symbol.name.empty() ? "routine parameter · " + symbol.name : "routine parameter"
                 : symbol.kind == SymbolKind::OutputParameter ? "result column variable"
+                : dialect == Dialect::Firebird && symbol.typeCursor ? "Firebird cursor row"
                 : isPostgresTriggerRow(routine.ast, symbol) ? "trigger row"
                 : symbol.kind == SymbolKind::Implicit ? "PL/pgSQL implicit variable"
                 : symbol.kind == SymbolKind::LoopRecord ? "cursor loop record"
@@ -9741,6 +9744,10 @@ class Completer {
         words.push_back("WHILE");
         if (dialect != Dialect::Firebird || routine.ast.function) words.push_back("RETURN");
         if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
+        if (routine.ast.firebirdModule) {
+          words.push_back("EXIT");
+          if (routine.ast.cursors.size() > 1) words.insert(words.end(), {"OPEN", "FETCH", "CLOSE"});
+        }
         if (dialect != Dialect::SQLServer && routineSite.statement)
           ifStatementCompletion();
         else
@@ -9823,6 +9830,10 @@ class Completer {
       words={"CASE","AND","OR","NOT","NULL","IS NULL","IS NOT NULL","IN","EXISTS","BETWEEN","LIKE","TRUE","FALSE"};
       if (dialect==Dialect::PostgreSQL) words.push_back("ILIKE");
     }
+    if (expect == Expect::Expression && dialect == Dialect::Firebird && !quotedPrefix && qualifier.empty())
+      for (const auto &value : firebirdContextVariables)
+        if (!value.psqlOnly || routine.ast.firebirdModule)
+          add(std::string(value.name), std::string(value.name), "Firebird context variable", CompletionKind::Keyword, 134);
     if (expect == Expect::Expression && dialect == Dialect::Db2 && !quotedPrefix && qualifier.empty())
       for (const auto &reg : db2Registers)
         add(std::string(reg.name), std::string(reg.name), "Db2 special register", CompletionKind::Keyword, 130);

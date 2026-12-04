@@ -1298,9 +1298,10 @@ ExprId Parser::primary() {
   if (eat("*"))
     return node({ExprKind::Star, token.range, "", {}, {}});
   if (context_.dialect == Dialect::Firebird && context_.names.firebirdPsql && eat(":")) {
-    const auto name = namePart();
-    const SourceRange range{token.range.begin, name.range.end};
-    return node({ExprKind::Parameter, range, std::string(context_.source.slice(range)), {name}, {}});
+    auto name = qualifiedName();
+    if (name.size() > 2) fail("Firebird PSQL variable needs a name or one cursor field");
+    const SourceRange range{token.range.begin, name.back().range.end};
+    return node({ExprKind::Parameter, range, std::string(context_.source.slice(range)), std::move(name), {}});
   }
   if (context_.dialect == Dialect::Firebird && context_.names.firebirdPsql &&
       token.kind == TokenKind::Parameter)

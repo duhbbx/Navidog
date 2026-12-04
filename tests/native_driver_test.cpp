@@ -1865,6 +1865,24 @@ private slots:
             QCOMPARE(emittedOutcome.result.rows, outcome.result.rows);
             QCOMPARE(outcome.analysis.statements.value(0).state, SqlAnalysisState::Parsed);
         }
+        const auto cursorBlock = QStringLiteral("EXECUTE BLOCK RETURNS (v INTEGER) AS "
+            "DECLARE result_rows SCROLL CURSOR FOR (SELECT 4 AS item FROM RDB$DATABASE "
+            "UNION ALL SELECT 8 FROM RDB$DATABASE ORDER BY 1); "
+            "BEGIN OPEN result_rows; FETCH LAST FROM result_rows; v = result_rows.item; SUSPEND; "
+            "FETCH PRIOR FROM result_rows INTO :v; SUSPEND; CLOSE result_rows; END");
+        const auto language = sql::compiler::Dialect::Firebird;
+        const auto cursorReplay = sql::compiler::convertSql(language, language, cursorBlock.toStdString());
+        QVERIFY2(cursorReplay.ok(), cursorReplay.diagnostics.empty() ? "Firebird cursor conversion failed" :
+            cursorReplay.diagnostics.front().message.c_str());
+        const auto cursorSql = std::string_view(cursorReplay.sql);
+        const auto cursorSpans = sql::splitStatements(cursorSql, dialect);
+        QCOMPARE(cursorSpans.size(), std::size_t(1));
+        const auto command = sql::statementSource(cursorSql, cursorSpans.front(), dialect);
+        const auto cursorResult = db->executeDefinition(QString::fromUtf8(command.data(), int(command.size())), {}, token);
+        QVERIFY2(cursorResult.error.isEmpty(), qPrintable(cursorResult.error));
+        QCOMPARE(cursorResult.rows.size(), 2);
+        QCOMPARE(cursorResult.rows[0][0].toInt(), 8);
+        QCOMPARE(cursorResult.rows[1][0].toInt(), 4);
         CatalogNode scope;
         scope.kind = "tables";
         scope.database = profile.database;

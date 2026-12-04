@@ -7,6 +7,7 @@
 #include "mysql_file_transfer.hpp"
 #include "mysql_variables.hpp"
 #include "db2_registers.hpp"
+#include "firebird_context.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
@@ -1401,6 +1402,16 @@ class Printer {
           for (auto &ch : keyword)
             if (ch >= 'a' && ch <= 'z')
               ch -= 32;
+          if (program.sourceDialect == Dialect::Firebird)
+            if (const auto *value = firebirdContextVariable(keyword)) {
+              if (e.name.size() != 1 || !e.operands.empty() || (value->psqlOnly && !q.context.firebirdPsql) ||
+                  (!firebird() && keyword != "CURRENT_DATE"))
+                fail("Firebird context variable requires its native session or procedural semantics");
+              if (firebird()) {
+                put(keyword);
+                break;
+              }
+            }
           if (e.name.size() != 1 || !e.operands.empty() ||
               !keywords.count(keyword))
             fail("invalid SQL value keyword",

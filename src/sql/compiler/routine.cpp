@@ -1,5 +1,6 @@
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
+#include "firebird_context.hpp"
 #include "local_scope.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -631,11 +632,7 @@ class RoutineParser {
     if (first + 2 == at && (leading == "DATE" || leading == "TIME" || leading == "TIMESTAMP") &&
         tokens[first + 1].kind == TokenKind::String) return range;
     if (first + 1 == at && (tokens[first].kind == TokenKind::String || leading == "NULL" ||
-        leading == "TRUE" || leading == "FALSE" || leading == "CURRENT_DATE" ||
-        leading == "CURRENT_TIME" || leading == "CURRENT_TIMESTAMP" || leading == "LOCALTIME" ||
-        leading == "LOCALTIMESTAMP" || leading == "CURRENT_USER" || leading == "CURRENT_ROLE" ||
-        leading == "CURRENT_CONNECTION" || leading == "CURRENT_TRANSACTION" || leading == "ROW_COUNT" ||
-        leading == "SQLSTATE" || leading == "SQLCODE" || leading == "GDSCODE")) return range;
+        leading == "TRUE" || leading == "FALSE" || firebirdContextVariable(leading))) return range;
     failAt(range, "Firebird defaults require a literal or a context variable", DiagnosticCode::InvalidQueryShape);
   }
   void firebirdVariable() {
@@ -1283,7 +1280,11 @@ class RoutineParser {
     auto old = std::move(pendingDeclarations);
     pendingDeclarations.clear();
     if (firebird()) {
-      while (oracleHeader && is("DECLARE")) firebirdVariable();
+      while (oracleHeader && is("DECLARE")) {
+        const auto suffix = is("NO", 2) && is("SCROLL", 3) ? 4u : is("SCROLL", 2) ? 3u : 2u;
+        if (is("CURSOR", suffix)) pendingDeclarations.push_back(firebirdCursorDeclaration());
+        else firebirdVariable();
+      }
       if (oracleHeader) completionKeywords({"DECLARE", "BEGIN"});
     } else if (eat("DECLARE") || oracleHeader) {
       bool localSubprogramsStarted = false;
@@ -2346,6 +2347,87 @@ class RoutineParser {
     n.origin.end = tokens[at - 1].range.end;
     return node(std::move(n));
   }
+
+  std::uint32_t firebirdCursorDeclaration() {
+    const auto start = take().range.begin;
+    ProceduralCursor cursor;
+    cursor.origin.begin = token().range.begin;
+    cursor.name = name();
+    if (find(cursor.name))
+      failAt(cursor.origin, "Firebird cursor duplicates a variable or parameter", DiagnosticCode::DuplicateAlias);
+    if (eat("NO")) {
+      need("SCROLL");
+      cursor.scroll = PgCursorScroll::No;
+    } else if (eat("SCROLL")) {
+      cursor.scroll = PgCursorScroll::Yes;
+    }
+    need("CURSOR");
+    need("FOR");
+    need("(");
+    if (!is("SELECT") && !is("WITH") && !is("(")) fail("Firebird cursor requires a SELECT query");
+    ProceduralAstNode declaration;
+    declaration.kind = ProceduralKind::CursorDeclare;
+    declaration.scope = scope;
+    declaration.expression = expressionUntil({")"});
+    need(")");
+    need(";");
+    cursor.origin.end = tokens[at - 1].range.end;
+    const auto id = declareCursor(cursor);
+    ProceduralSymbol record;
+    record.name = cursor.name;
+    record.origin = cursor.origin;
+    record.type.name = {"record"};
+    record.type.origin = cursor.origin;
+    record.typeCursor = id;
+    record.constant = record.record = true;
+    out.ast.cursors.at(id).firebirdRecord = declare(std::move(record));
+    declaration.cursor = CursorUse{id, cursor.origin};
+    declaration.origin = {start, cursor.origin.end};
+    return node(std::move(declaration));
+  }
+
+  void firebirdCursorStatement(ProceduralAstNode &statement) {
+    const auto operation = structuralSpelling(take());
+    statement.kind = operation == "OPEN" ? ProceduralKind::CursorOpen :
+        operation == "CLOSE" ? ProceduralKind::CursorClose : ProceduralKind::CursorFetch;
+    auto &cursor = statement.cursor.emplace();
+    if (operation == "FETCH") {
+      static constexpr std::pair<const char *, PgCursorDirection> directions[] = {
+          {"NEXT", PgCursorDirection::Next}, {"PRIOR", PgCursorDirection::Prior},
+          {"FIRST", PgCursorDirection::First}, {"LAST", PgCursorDirection::Last},
+          {"RELATIVE", PgCursorDirection::Relative}, {"ABSOLUTE", PgCursorDirection::Absolute}};
+      for (const auto &[keyword, direction] : directions) {
+        if (!eat(keyword)) continue;
+        auto &movement = cursor.movement.emplace();
+        movement.direction = direction;
+        if (direction == PgCursorDirection::Relative || direction == PgCursorDirection::Absolute) {
+          ProceduralAstNode count;
+          count.scope = scope;
+          count.kind = ProceduralKind::CursorExpression;
+          count.origin = count.expression = expressionUntil({"FROM", ";"});
+          movement.count = node(std::move(count));
+        }
+        need("FROM");
+        break;
+      }
+      if (atCompletionSite() && !cursor.movement)
+        completionSite->cursorKeywords = {"NEXT FROM", "PRIOR FROM", "FIRST FROM", "LAST FROM", "RELATIVE", "ABSOLUTE"};
+    }
+    cursor.origin = token().range;
+    if (atCompletionSite()) completionSite->cursorName = true;
+    const auto spelling = name();
+    cursor.cursor = findCursor(spelling);
+    if (!cursor.cursor)
+      recordDiagnostic(out, lexed.options.limits.diagnostics,
+          {DiagnosticCode::InvalidQueryShape, cursor.origin, "undeclared Firebird cursor: " + spelling});
+    if (cursor.cursor && cursor.movement && cursor.movement->direction != PgCursorDirection::Next &&
+        out.ast.cursors.at(cursor.cursor).scroll != PgCursorScroll::Yes)
+      failAt(cursor.origin, "this Firebird FETCH direction requires a SCROLL cursor", DiagnosticCode::InvalidQueryShape);
+    if (operation == "FETCH" && eat("INTO"))
+      dynamicDestinationList(cursor.destinations, "FETCH INTO");
+    need(";");
+  }
+
   void cursorStatement(ProceduralAstNode &n) {
     const auto operation = structuralSpelling(take());
     n.kind = operation == "OPEN" ? ProceduralKind::CursorOpen
@@ -2551,6 +2633,20 @@ class RoutineParser {
     if (firebird()) {
       if (is("BEGIN")) return block();
       if (eat("DECLARE")) fail("Firebird declarations belong before the module BEGIN");
+      if (is("OPEN") || is("FETCH") || is("CLOSE")) {
+        firebirdCursorStatement(n);
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
+      if (is("LEAVE") || is("BREAK") || is("CONTINUE")) {
+        const auto jump = structuralSpelling(take());
+        if (jumpTargets.empty()) fail("Firebird loop jump requires an enclosing loop", DiagnosticCode::InvalidQueryShape);
+        n.kind = jump == "CONTINUE" ? ProceduralKind::Continue : ProceduralKind::Exit;
+        n.loop = jumpTargets.back().id;
+        need(";");
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
       if (is("IF") || is("WHILE")) {
         n.kind = eat("IF") ? ProceduralKind::If : ProceduralKind::While;
         if (n.kind == ProceduralKind::While) need("WHILE");
@@ -4694,7 +4790,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (postgresSql)
         context.localPolicy = LocalNamePolicy::PreferColumns;
       else if (!scalar || postgresScalar)
-        context.localPolicy = out.ast.dialect == Dialect::Oracle
+        context.localPolicy = (out.ast.dialect == Dialect::Oracle || out.ast.firebirdModule)
                                   ? LocalNamePolicy::PreferColumns
                               : out.ast.dialect == Dialect::PostgreSQL
                                   ? LocalNamePolicy::ErrorOnConflict
@@ -4774,7 +4870,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       queryOptions.describeSelectArity = cursorQuery || cursorOpenQuery || checkRecordWidth ||
           (postgresScalar && !completionAt);
       queryOptions.describeQueryOutput = (queryLoopSource && !dynamicLoop) || cursorOpenQuery ||
-          (cursorQuery && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL ||
+          (cursorQuery && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL || out.ast.firebirdModule ||
                            (mariaDb && node.cursor && cursorRecords.count(node.cursor->cursor))));
       std::unique_ptr<Compilation> c;
       if (probe && node.expression.begin <= probe->offset && probe->offset < node.expression.end) {
@@ -5355,7 +5451,7 @@ void lower(RoutineCompilation &out, const std::string &source,
 }
 
 void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options) {
-  if (!out.ok() || !mysql(out.ast.dialect) || out.ast.cursors.size() <= 1)
+  if (!out.ok() || (!mysql(out.ast.dialect) && !out.ast.firebirdModule) || out.ast.cursors.size() <= 1)
     return;
   using Kind = ProceduralKind;
   auto warn = [&](SourceRange origin, std::string reason) {
@@ -5366,7 +5462,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
   for (const auto &node : out.model.nodes) {
     if (node.syntax.kind == Kind::CursorDeclare)
       widths.at(node.syntax.cursor->cursor) = node.cursorArity;
-    if (node.syntax.kind == Kind::CursorFetch) {
+    if (node.syntax.kind == Kind::CursorFetch && !out.ast.firebirdModule) {
       const auto &use = *node.syntax.cursor;
       std::optional<std::size_t> targets = use.targets.size();
       const bool row = out.ast.dialect == Dialect::MariaDB && use.targets.size() == 1 &&
@@ -5535,7 +5631,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
         else exit=states;
       }
       return false;
-    case Kind::Return: case Kind::Continue:
+    case Kind::Return: case Kind::Continue: case Kind::FirebirdExit:
       return false;
     default:
       if (affectsSession(id)) states.clear();
@@ -6093,6 +6189,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         << ",\"origin\":[" << cursor.origin.begin << ',' << cursor.origin.end << "],\"name\":";
     quoted(cursor.name);
     if (cursor.postgresVariable) out << ",\"variable\":" << cursor.postgresVariable;
+    if (cursor.firebirdRecord) out << ",\"cursorRecord\":" << cursor.firebirdRecord;
     if (cursor.scroll != PgCursorScroll::Default)
       out << ",\"scroll\":" << static_cast<int>(cursor.scroll);
     if (!cursor.parameters.empty()) {

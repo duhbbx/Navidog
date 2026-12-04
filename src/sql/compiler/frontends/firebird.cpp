@@ -1,6 +1,17 @@
 #include "frontends.hpp"
+#include "../firebird_context.hpp"
 
 namespace navidog::sql::compiler {
+
+ExprId FirebirdParser::specializedValue() {
+  if (current().kind != TokenKind::Word || at(".", 1) || at("(", 1)) return 0;
+  const auto spelling = asciiUpper(current().value);
+  const auto *value = firebirdContextVariable(spelling);
+  if (!value || (value->psqlOnly && !context_.names.firebirdPsql)) return 0;
+  const auto token = take();
+  return node({ExprKind::Call, token.range, "KEYWORD",
+               {{context_.ast.intern(spelling), false, token.range}}, {}});
+}
 
 Parser::DmlGrammar FirebirdParser::dmlGrammar() const {
   DmlGrammar grammar;

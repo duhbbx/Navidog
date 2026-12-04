@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "db2_registers.hpp"
+#include "firebird_context.hpp"
 #include "local_scope.hpp"
 #include "mariadb_sequences.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
@@ -2395,6 +2396,11 @@ class Inference {
       break;
     case ExprKind::Call: {
       if (e.oracleMacroOperand) break;
+      if (c.dialect == Dialect::Firebird && e.value == "KEYWORD" && e.name.size() == 1)
+        if (const auto *value = firebirdContextVariable(e.name.front())) {
+          type = firebirdContextType(*value);
+          break;
+        }
       if (c.dialect == Dialect::Trino && trinoMapConstructor(e)) {
         if (!operands.empty() && operands.size() != 2) {
           c.report(DiagnosticCode::RoutineArgumentCount, e.origin,

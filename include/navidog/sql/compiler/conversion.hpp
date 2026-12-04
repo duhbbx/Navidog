@@ -98,6 +98,7 @@ struct ProceduralCursor {
   std::vector<ProceduralCursorParameter> parameters;
   ProceduralSymbolId postgresVariable = 0;
   PgCursorScroll scroll = PgCursorScroll::Default;
+  ProceduralSymbolId firebirdRecord = 0;
 };
 struct OracleRefCursorType {
   ProceduralScopeId scope = 0;
