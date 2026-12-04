@@ -50,6 +50,12 @@ void PlanTest::damengMergeTextPreservesTreeAndCosts() {
       "3       #HASH2 INNER JOIN: [7, 24, 64]; KEY_NUM(1)\n"
       "4         #CSCN2: [3, 12, 20]; INDEX(LEDGER)\n"
       "5         #CSCN2: [3, 12, 20]; INDEX(INPUT)\n"
+      "6           #A: [1, 1, 1]\n"
+      "7             #B: [1, 1, 1]\n"
+      "8               #C: [1, 1, 1]\n"
+      "9                 #D: [1, 1, 1]\n"
+      "10              #E: [1, 1, 1]\n"
+      "11              #F: [1, 1, 1]\n"
       "\nPredicate Information (identified by operation id):\n3 - access(A.ID=B.ID)")};
   const auto plan = decodeEstimatedPlan(DatabaseKind::Dameng, response);
   QVERIFY2(plan.complete, qPrintable(plan.warning));
@@ -57,6 +63,7 @@ void PlanTest::damengMergeTextPreservesTreeAndCosts() {
   QCOMPARE(plan.roots.size(), 1);
   QCOMPARE(plan.nodes.front().object, QString("LEDGER"));
   QCOMPARE(plan.nodes[2].children.size(), 2);
+  QCOMPARE(plan.nodes[6].children.size(), 3);
   QVERIFY(plan.nodes[2].rows == 24 && plan.nodes[2].totalCost == 7);
   QVERIFY(plan.raw.contains("Predicate Information"));
   response.rows[0][0] = QStringLiteral("1   #UPDATE : [0, 0, 0]\n2       #SSEK2: [1, 1, 1]");
