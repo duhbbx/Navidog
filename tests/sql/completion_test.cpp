@@ -72,6 +72,10 @@ int main() {
              "OFF", CompletionKind::Keyword);
       expect(complete(pg, "DO $$\n#option d|\nBEGIN NULL; END $$;"),
              "DUMP", CompletionKind::Keyword);
+      expect(complete(pg, "SET LOCAL plpgsql.variable_conflict TO USE_V|"),
+             "USE_VARIABLE", CompletionKind::Keyword);
+      expect(complete(pg, "SET \"plpgsql.variable_conflict\" = USE_C|"),
+             "USE_COLUMN", CompletionKind::Keyword);
       auto catalog = fixture();
       expect(complete(pg, "DO $$\n#variable_conflict use_column\nDECLARE total_amount int; "
                           "BEGIN SELECT amount INTO total_a| FROM orders; END $$;", &catalog),

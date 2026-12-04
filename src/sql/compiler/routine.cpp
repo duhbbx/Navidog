@@ -4835,7 +4835,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   const bool postgresSql = out.ast.dialect == Dialect::PostgreSQL &&
                            out.ast.postgresBody != PostgresRoutineBody::PlPgSql;
-  auto postgresLocalPolicy = LocalNamePolicy::ErrorOnConflict;
+  auto postgresLocalPolicy = names.postgresRoutineNamePolicy;
   for (const auto &directive : out.ast.postgresDirectives)
     if (const auto *policy = std::get_if<LocalNamePolicy>(&directive.option))
       postgresLocalPolicy = *policy;

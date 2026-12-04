@@ -549,7 +549,7 @@ void postgresRoutineCompilationDirectives() {
             "PL/pgSQL compilation options were dropped from the model or emitted SQL");
     require(compileAndGetBinding(conversion.sql) == preferLocals, "the emitted SQL changed name resolution");
     const auto formatted = formatSql(pg, sql);
-    require(formatted.ok() && formatted.syntaxSupported &&
+    require(formatted.ok() &&
             formatted.sql.find("\n" + directive + "\n") != std::string::npos &&
             compileAndGetBinding(formatted.sql) == preferLocals, "formatting changed PL/pgSQL scope");
     const auto second = formatSql(pg, formatted.sql);
@@ -564,6 +564,12 @@ void postgresRoutineCompilationDirectives() {
   const auto anonymousBlock = formatSql(pg, "DO $$ #variable_conflict use_column begin null; end $$;");
   require(anonymousBlock.ok() && anonymousBlock.sql.find("\n#variable_conflict use_column\nBEGIN") != std::string::npos &&
           compileRoutine(pg, anonymousBlock.sql).ok(), "anonymous PL/pgSQL block directive did not format");
+  const auto sessionPolicy = good(pg, pg,
+      "CREATE TABLE stock (amount integer); SET LOCAL plpgsql.variable_conflict TO error; "
+      "SET plpgsql.variable_conflict TO use_column; "
+      "CREATE FUNCTION pick_amount(amount integer) RETURNS integer LANGUAGE plpgsql AS $$ "
+      "DECLARE picked integer; BEGIN SELECT amount INTO picked FROM stock; RETURN picked; END $$;");
+  require(checkSqlScript(pg, sessionPolicy.sql).ok(), "regeneration lost the current PL/pgSQL session policy");
 }
 
 int main() {

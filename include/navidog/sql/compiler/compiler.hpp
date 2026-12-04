@@ -1117,6 +1117,7 @@ struct PgSearchPath {
 };
 enum class PgSettingAction { Set, SetLocal, Reset, Show };
 enum class PgSettingForm { Parameter, All, TimeZone };
+enum class LocalNamePolicy { PreferLocals, PreferColumns, ErrorOnConflict };
 enum class PgSettingValueKind { Text, Number, Interval, Default, EmptyList };
 enum class PgSettingIntervalFields { Unspecified, Hour, HourToMinute };
 struct PgSettingValue {
@@ -1127,11 +1128,15 @@ struct PgSettingValue {
   std::optional<int> intervalPrecision = {};
 };
 struct PgRuntimeSetting {
+  struct RoutineNamePolicy {
+    std::optional<LocalNamePolicy> value; // DEFAULT or RESET restores the starting policy.
+  };
   PgSettingAction action = PgSettingAction::Set;
   PgSettingForm form = PgSettingForm::Parameter;
   std::vector<std::string> parameter;
   SourceRange parameterOrigin;
   std::vector<PgSettingValue> values;
+  std::optional<RoutineNamePolicy> routineNamePolicy;
 };
 template <class Name> struct BasicPgNotification {
   std::optional<Name> channel; // Absent for UNLISTEN *.
@@ -3451,7 +3456,6 @@ struct RoutineDefinition {
   std::optional<bool> damengCalculate = {};
 };
 bool oracleLocalRoutineMatches(const RoutineDefinition &, const std::vector<std::string> &);
-enum class LocalNamePolicy { PreferLocals, PreferColumns, ErrorOnConflict };
 enum class SemanticEnvironment { Sql, ProceduralScalar, ProceduralCondition };
 enum class TiDbReadContext { Current, InTransaction, NextSnapshot, HistoricalTransaction };
 constexpr bool tiDbHistoricalRead(TiDbReadContext state) {
@@ -3503,6 +3507,7 @@ struct NameResolutionContext {
   std::shared_ptr<const std::vector<std::vector<std::string>>> trinoRoutinePath = {};
   // A null pointer means the session setting is unknown.
   std::shared_ptr<const BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert = {};
+  LocalNamePolicy postgresRoutineNamePolicy = LocalNamePolicy::ErrorOnConflict;
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
 };

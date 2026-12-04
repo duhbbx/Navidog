@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-04 已验证 `tests/sql/syntax` 下的 **5,482 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-04 已验证 `tests/sql/syntax` 下的 **5,502 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时和 `EXPLAIN` 的计划选项。 | 待 Db2 LUW 实库验证。后续补可更新游标、SQL PL、原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
-| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 数值迭代器和 PostgreSQL PL/pgSQL 过程级编译指令已接入。两者都已验证原文、格式化和 IR 生成。 | 继续 PostgreSQL 的会话级变量冲突设置，以及 MySQL 和 SQL Server 的嵌套作用域或动态 SQL。各项验证解析、名称绑定、补全、格式化及生成。 |
+| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 数值迭代器、PostgreSQL PL/pgSQL 过程级编译指令及会话级变量冲突设置已接入。 | 继续 MySQL 和 SQL Server 的嵌套作用域、结果集规则与动态 SQL。各项验证解析、名称绑定、补全、格式化及生成。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL，以及这些方言的若干同方言 SQL 生成与服务端计划 | 从可执行对照的查询结构逐项扩展。先补类型、分页和空值顺序的版本边界，再补 Trino 与 PrestoSQL 的目录限定名和 `UNNEST` 差异；目标库缺少等价结构时报告原语句位置。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | 目前可与已有兼容前端共享基础语法 | 每次固定一个产品、模式及版本。先编写能区分兼容基线与厂商扩展的用例，再决定是否新增独立 profile 或专属生产式。 |
 
@@ -21,7 +21,7 @@
 | 方言或模式 | `.sqltest` 用例 | 已有代表性覆盖 |
 | --- | ---: | --- |
 | MySQL | 770 | DML、窗口函数、锁定读、JSON、分区、触发器、事件、过程处理器 |
-| PostgreSQL | 1,098 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令、游标与动态执行 |
+| PostgreSQL | 1,118 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标与动态执行 |
 | Oracle | 546 | `MERGE`、层次查询、分区维护、包与包体、记录和游标、21c 数值迭代控制 |
 | SQL Server | 700 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标与存储过程 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
@@ -49,6 +49,8 @@
 2. 涉及 AST、IR、补全或格式化时，补对应的 C++ 回归。需要验证同方言生成时，检查重新解析后的类型、作用域和关键属性；跨方言转换则记录等价条件与拒绝条件。
 3. 跑下面的回归，再更新表中用例数和「下次从这里开始」。有真库结果时记录数据库版本及验证范围；只有本地测试时，实库验收仍保留为待做。
 
+当用例依赖前一条 SQL 的设置、DDL 或事务状态时，在同一个 `<<SQL` 块内放入整段脚本，用 `script-valid` 或 `script-error 诊断代码` 指定结果。块内可直接写普通 SQL 注释，也可包含函数或存储过程。例子见 [PostgreSQL 会话变量绑定用例](../tests/sql/syntax/postgresql/routine-session-policy.sqltest)。
+
 ```sh
 cmake -S . -B build/compiler -DNAVIDOG_COMPILER_ONLY=ON -DNAVIDOG_BUILD_TESTS=ON
 cmake --build build/compiler
@@ -59,6 +61,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 ## 最近完成
 
+- 2026-12-04 · PostgreSQL 的 `plpgsql.variable_conflict` 设置参与后续过程的名称绑定。PostgreSQL 18.7 验证了 `SET`、`SET LOCAL`、提交、回滚、保存点和 `RESET`；过程级指令仍优先。同一个 `.sqltest` 块可检查整段脚本的上下文。 [PostgreSQL SET](https://www.postgresql.org/docs/18/sql-set.html) · [变量绑定](https://www.postgresql.org/docs/18/plpgsql-implementation.html)
 - 2026-12-04 · PostgreSQL 接入 PL/pgSQL 的 `#variable_conflict`、`#print_strict_params` 和 `#option dump`。过程和匿名块保留指令的顺序与范围，按最终设置绑定同名变量与列。PostgreSQL 18.7 上，原文、格式化和 IR 回写均验证了同名绑定及严格查询的参数详情。 [PostgreSQL 变量绑定](https://www.postgresql.org/docs/18/plpgsql-implementation.html) · [严格查询诊断](https://www.postgresql.org/docs/18/plpgsql-statements.html)
 - 2026-12-04 · Oracle 数值 `FOR` 接入 21c 的步长、显式数值类型、可写索引、连续范围及 `WHILE` / `WHEN`。语义分析区分旧版范围中的索引读取规则与 21c 的作用域。Oracle 23.26.1 上，原文、格式化版本和 IR 回写版本均返回 1398。集合和单表达式迭代器待补。 [Oracle PL/SQL 循环文档](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/plsql-control-statements.html)
 - 2026-12-04 · Db2 LUW 的锁超时会话状态跨提交及回滚保留，支持读取寄存器及参数。原生 `EXPLAIN` 支持快照、重优化、查询编号和标签，内部 SQL 经过语义检查。计划表读取和服务端验证待补。 [IBM 锁超时文档](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-set-current-lock-timeout) · [IBM EXPLAIN 文档](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-explain)

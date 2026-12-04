@@ -84,6 +84,12 @@ Statement PostgreSQLParser::sessionStatement() {
     } while (eat("."));
   }
   setting->parameterOrigin.end = previous().range.end;
+  const auto &parameters = setting->parameter;
+  const bool variableConflict = setting->form == PgSettingForm::Parameter &&
+      ((parameters.size() == 2 && parameters[0] == "plpgsql" && parameters[1] == "variable_conflict") ||
+       (parameters.size() == 1 && parameters.front() == "plpgsql.variable_conflict"));
+  if (variableConflict && setting->action != PgSettingAction::Show)
+    setting->routineNamePolicy.emplace();
   if (!set) return statement;
   const bool zone = setting->form == PgSettingForm::TimeZone;
   if (!zone && !namesAlias && !principalAlias && !eat("TO") && !eat("=")) {
@@ -100,6 +106,9 @@ Statement PostgreSQLParser::sessionStatement() {
       if (parameter == "jit" || parameter == "enable_seqscan" || parameter == "standard_conforming_strings")
         nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), {"ON", "OFF"});
     }
+    if (variableConflict)
+      nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(),
+                                            {"ERROR", "USE_VARIABLE", "USE_COLUMN"});
   }
   const bool defaultAllowed = !principalAlias || setting->parameter.front() != "role";
   const bool implicitDefault = namesAlias && (at(";") || current().kind == TokenKind::End);
@@ -126,6 +135,26 @@ Statement PostgreSQLParser::sessionStatement() {
         fail("PostgreSQL setting value count exceeds the local analysis limit", DiagnosticCode::ResourceLimit);
       setting->values.push_back(runtimeSettingValue(zone));
     } while (!zone && eat(","));
+  }
+  if (variableConflict) {
+    const auto reportPolicy = [&](SourceRange where, const char *message) {
+      if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+        analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, where, message});
+    };
+    if (setting->values.size() != 1) {
+      reportPolicy(setting->values.at(1).origin, "plpgsql.variable_conflict accepts one value");
+    } else {
+      const auto &value = setting->values.front();
+      const auto name = asciiUpper(value.value);
+      if (value.kind == PgSettingValueKind::Text && name == "USE_VARIABLE")
+        setting->routineNamePolicy->value = LocalNamePolicy::PreferLocals;
+      else if (value.kind == PgSettingValueKind::Text && name == "USE_COLUMN")
+        setting->routineNamePolicy->value = LocalNamePolicy::PreferColumns;
+      else if (value.kind == PgSettingValueKind::Text && name == "ERROR")
+        setting->routineNamePolicy->value = LocalNamePolicy::ErrorOnConflict;
+      else if (value.kind != PgSettingValueKind::Default)
+        reportPolicy(value.origin, "plpgsql.variable_conflict requires error, use_variable, use_column or DEFAULT");
+    }
   }
   if (context_.options.postgresMajor && context_.options.postgresAtLeast(19) &&
       setting->parameter.size() == 1 && setting->parameter.front() == "standard_conforming_strings" &&

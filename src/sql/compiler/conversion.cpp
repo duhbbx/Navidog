@@ -3554,9 +3554,9 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
                 "the target compatibility profile has no verified routine emitter");
           break;
         }
-        auto routine =
-            compileRoutinePrefix(source, normalized.substr(begin),
-                                 options.language, &context, context.namesAtStatement(options.names));
+        const auto sourceNames = context.namesAtStatement(options.names);
+        auto routine = compileRoutinePrefix(source, normalized.substr(begin),
+                                            options.language, &context, sourceNames);
         if (!routine.ok()) {
           result.diagnostics = routine.diagnostics;
           shift(result.diagnostics, begin);
@@ -3581,7 +3581,10 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
             hasFeatureGrammar({source, options.language.extension}, SqlFeature::PostgresUserTypes);
         const auto *targetCatalog = (sqlBody || routine.ast.oraclePackageBody || samePostgresTypes) &&
             source == target && options.qualifiers.empty() ? &context : nullptr;
-        auto validated = compileRoutine(target, sql, targetLanguage, targetCatalog, options.names);
+        auto targetNames = options.names;
+        if (sameProduct && source == Dialect::PostgreSQL)
+          targetNames.postgresRoutineNamePolicy = sourceNames.postgresRoutineNamePolicy;
+        auto validated = compileRoutine(target, sql, targetLanguage, targetCatalog, std::move(targetNames));
         if (!validated.ok()) {
           result.diagnostics = validated.diagnostics;
           for (auto &d : result.diagnostics) {

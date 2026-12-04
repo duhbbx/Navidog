@@ -82,11 +82,15 @@ struct ScriptContext::Impl {
     bool unknown = false;
   };
   PgPathState pgSessionPath, pgEffectivePath;
+  LocalNamePolicy pgDefaultRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
+  LocalNamePolicy pgSessionRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
+  LocalNamePolicy pgEffectiveRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
   bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
     std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits, duckDbMacroEdits;
     std::size_t routines, bytes, cursorGeneration;
     PgPathState pgSessionPath, pgEffectivePath;
+    LocalNamePolicy pgSessionRoutinePolicy, pgEffectiveRoutinePolicy;
     bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited;
   };
   struct Savepoint {
@@ -147,7 +151,8 @@ struct ScriptContext::Impl {
     return {relationUndo.size(), objectUndo.size(), pgSchemaUndo.size(), pgRoutineSchemaUndo.size(),
             pgForeignImportUndo.size(), duckDbMacroUndo.size(),
             routines.size(), bytes, cursorGeneration,
-            pgSessionPath, pgEffectivePath, pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
+            pgSessionPath, pgEffectivePath, pgSessionRoutinePolicy, pgEffectiveRoutinePolicy,
+            pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
   }
   void begin(bool fromSavepoint = false) {
     if (!transactionStart) {
@@ -171,6 +176,8 @@ struct ScriptContext::Impl {
     bytes = state.bytes;
     pgSessionPath = std::move(state.pgSessionPath);
     pgEffectivePath = std::move(state.pgEffectivePath);
+    pgSessionRoutinePolicy = state.pgSessionRoutinePolicy;
+    pgEffectiveRoutinePolicy = state.pgEffectiveRoutinePolicy;
     pgSessionPrincipalUnknown = state.pgSessionPrincipalUnknown;
     pgEffectivePrincipalUnknown = state.pgEffectivePrincipalUnknown;
     inherited = state.inherited;
@@ -189,6 +196,7 @@ struct ScriptContext::Impl {
   }
   void finish() {
     pgEffectivePath = pgSessionPath;
+    pgEffectiveRoutinePolicy = pgSessionRoutinePolicy;
     pgEffectivePrincipalUnknown = pgSessionPrincipalUnknown;
     transactionStart.reset();
     savepoints.clear();
@@ -675,11 +683,15 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->names = parent->namesAtStatement(std::move(d->names));
   if (dialect == Dialect::PostgreSQL) {
-    if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
+    d->pgDefaultRoutinePolicy = d->names.postgresRoutineNamePolicy;
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base)) {
       d->names.cockroachTransactionTimestamp = parent->namesAtStatement({}).cockroachTransactionTimestamp;
-  }
-  if (dialect == Dialect::PostgreSQL)
+      d->pgDefaultRoutinePolicy = parent->d->pgDefaultRoutinePolicy;
+      d->names.postgresRoutineNamePolicy = parent->d->pgEffectiveRoutinePolicy;
+    }
+    d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy = d->names.postgresRoutineNamePolicy;
     d->pgSessionPath = d->pgEffectivePath = {d->names.postgresSearchPath, d->names.postgresSearchPathUnknown};
+  }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive =
       base ? base->relationNameEquals("A", "a")
@@ -745,6 +757,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
   if (d->dialect == Dialect::PostgreSQL) {
     result.cockroachTransactionTimestamp = d->names.cockroachTransactionTimestamp;
+    result.postgresRoutineNamePolicy = d->pgEffectiveRoutinePolicy;
     result.postgresSearchPath = d->pgEffectivePath.entries;
     result.postgresSearchPathUnknown = d->pgEffectivePath.unknown ||
         (d->pgEffectivePrincipalUnknown && !result.postgresSearchPath);
@@ -2174,8 +2187,14 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (const auto &setting = q.postgresRuntimeSetting) {
     const bool local = setting->action == PgSettingAction::SetLocal;
     if (setting->action == PgSettingAction::Show || (local && !d->transactionStart)) return {};
-    if (setting->action == PgSettingAction::Reset && setting->form == PgSettingForm::All)
+    if (setting->action == PgSettingAction::Reset && setting->form == PgSettingForm::All) {
       d->pgSessionPath = d->pgEffectivePath = Impl::PgPathState{{}, true};
+      d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy = d->pgDefaultRoutinePolicy;
+    }
+    if (const auto &policy = setting->routineNamePolicy) {
+      d->pgEffectiveRoutinePolicy = policy->value.value_or(d->pgDefaultRoutinePolicy);
+      if (!local) d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy;
+    }
     if (setting->parameter.size() == 1) {
       const auto parameter = asciiUpper(setting->parameter.front());
       if (parameter == "ROLE" || parameter == "SESSION_AUTHORIZATION") {
