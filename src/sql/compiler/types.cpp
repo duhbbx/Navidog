@@ -303,7 +303,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if((postgresType && dialect!=Dialect::PostgreSQL) ||
      ((name=="VARCHAR2" || name=="NVARCHAR2" || name=="NUMBER" || name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && dialect!=Dialect::Oracle) ||
      ((name=="DATETIME2" || name=="DATETIMEOFFSET") && dialect!=Dialect::SQLServer) ||
-     (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2) ||
+     (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2 && dialect!=Dialect::Trino) ||
      (name=="MEDIUMINT" && !mysql(dialect))) {opaque();return result;}
   if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) {opaque();return result;}
   auto has=[&](const char *modifier){return std::find(syntax.modifiers.begin(),syntax.modifiers.end(),modifier)!=syntax.modifiers.end();};

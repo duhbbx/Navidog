@@ -1171,6 +1171,35 @@ private slots:
             QVERIFY(preview.truncated);
             QCOMPARE(preview.rows.size(),2);
             applyQuerySchema(*db,profile,"tiny",token);
+            if (trino) {
+                const auto snapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile, "tiny", token));
+                QVERIFY(snapshot->usable());
+                const auto frontend = compilerProfileFor(profile.driver);
+                QVERIFY(frontend);
+                const MetadataCatalog sqlCatalog(snapshot);
+                const sql::compiler::NameResolutionContext names{"tpch", "tiny", frontend->dialect};
+                const auto query = QStringLiteral("SELECT ORDERKEY FROM tpch.tiny.orders ORDER BY orderkey OFFSET 1 LIMIT 2");
+                const auto compiled = sql::compiler::compile(frontend->dialect, query.toStdString(), {}, &sqlCatalog, names);
+                QVERIFY(compiled->ok());
+                const auto generated = sql::compiler::generateSql(compiled->model, *frontend);
+                QVERIFY(generated.ok());
+                const auto result = db->execute(query, {}, token);
+                const auto replay = db->execute(QString::fromStdString(generated.sql), {}, token);
+                QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+                QVERIFY2(replay.error.isEmpty(), qPrintable(replay.error));
+                QCOMPARE(replay.rows, result.rows);
+                const auto missing = sql::compiler::compile(frontend->dialect,
+                    "SELECT nonexisting_field FROM tpch.tiny.orders", {}, &sqlCatalog, names);
+                QVERIFY(missing->syntaxValid);
+                QVERIFY(!missing->ok());
+                PlanRequestTrace trace;
+                const auto plan = decodeEstimatedPlan(profile.driver, readQueryPlan(profile,
+                    "SELECT sum(orderkey) FROM orders WHERE orderkey < 200", {}, token, {}, "tiny", &trace));
+                QVERIFY2(plan.complete, qPrintable(plan.warning));
+                QVERIFY(trace.issued);
+                QVERIFY(trace.commands.join(' ').contains("EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON)"));
+                QVERIFY(plan.roots.size() >= 2);
+            }
             const auto data = db->execute("SELECT CAST(12345678901234567890.12 AS DECIMAL(22,2)), ARRAY[1,2], MAP(ARRAY['n'],ARRAY[7]), X'00FF', CAST(NULL AS VARCHAR)",{},token);
             QVERIFY2(data.error.isEmpty(),qPrintable(data.error));
             QCOMPARE(data.rows.value(0).value(0).toString(),QString("12345678901234567890.12"));

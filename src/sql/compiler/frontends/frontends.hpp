@@ -128,6 +128,19 @@ private:
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
 };
+class TrinoParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nullOrdering() const override { return true; }
+  std::pair<std::string, int> binaryOperator() const override;
+  void pagination(SelectStatement &) override;
+  ExprId postfix(ExprId) override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+};
 class FirebirdParser final : public Parser {
 public:
   using Parser::Parser;

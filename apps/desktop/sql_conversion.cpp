@@ -367,7 +367,7 @@ public:
     using Kind = navidog::DatabaseKind;
     for (auto engine : {Kind::MySQL, Kind::PostgreSQL, Kind::Oracle, Kind::SQLServer,
                         Kind::SQLite, Kind::MariaDB, Kind::OceanBase, Kind::OceanBaseOracle,
-                        Kind::TiDB, Kind::H2, Kind::Db2, Kind::Firebird, Kind::Dameng}) {
+                        Kind::TiDB, Kind::H2, Kind::Db2, Kind::Firebird, Kind::Dameng, Kind::Trino}) {
       const auto d = navidog::compilerDialectFor(engine);
       if (!d) continue;
       const auto label = navidog::databaseKindName(engine);

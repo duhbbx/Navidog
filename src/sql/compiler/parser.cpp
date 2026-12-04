@@ -720,10 +720,11 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           }
         }
         const bool sqlite = context_.dialect == Dialect::SQLite;
-        const bool firebird = context_.dialect == Dialect::Firebird;
+        const bool portableComparison = context_.dialect == Dialect::Firebird ||
+                                        context_.dialect == Dialect::Trino;
         if (sqlServer && at("DISTINCT") && distinctStatus != FeatureStatus::Available)
           fail("IS [NOT] DISTINCT FROM requires SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
-        const bool distinctForm = (sqlite || firebird || context_.dialect == Dialect::PostgreSQL || sqlServer) && eat("DISTINCT");
+        const bool distinctForm = (sqlite || portableComparison || context_.dialect == Dialect::PostgreSQL || sqlServer) && eat("DISTINCT");
         if (sqlite || distinctForm) {
           if (distinctForm) {
             if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM"};
@@ -740,7 +741,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           }
           continue;
         }
-        if ((context_.dialect == Dialect::PostgreSQL || firebird || dmlGrammar().mysql) &&
+        if ((context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Firebird || dmlGrammar().mysql) &&
             (at("TRUE") || at("FALSE") || at("UNKNOWN"))) {
           const auto test = asciiUpper(take().value);
           left = node({ExprKind::TruthTest, {begin, previous().range.end},
@@ -1151,10 +1152,15 @@ ExprId Parser::primary() {
   if (context_.dialect == Dialect::SQLServer && at("(", 1) &&
       (at("CONTAINSTABLE") || at("FREETEXTTABLE")))
     fail("SQL Server ranked full-text functions require a FROM source");
-  if (context_.dialect == Dialect::SQLite && token.kind == TokenKind::BinaryLiteral) {
-    const auto bytes = token.value.substr(2, token.value.size() - 3);
+  if ((context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Trino) &&
+      token.kind == TokenKind::BinaryLiteral) {
+    auto bytes = token.value.substr(2, token.value.size() - 3);
+    if (context_.dialect == Dialect::Trino)
+      bytes.erase(std::remove_if(bytes.begin(), bytes.end(), [](char ch) {
+        return ch == ' ' || ch == '\r' || ch == '\n' || ch == '\t';
+      }), bytes.end());
     if (bytes.size() % 2 || bytes.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
-      fail("SQLite blob literals require pairs of hexadecimal digits");
+      fail("binary literals require pairs of hexadecimal digits");
     take();
     return node({ExprKind::BinaryLiteral, token.range, asciiUpper(bytes), {}, {}});
   }
@@ -1200,8 +1206,10 @@ ExprId Parser::primary() {
     return node({ExprKind::MergeAction,{token.range.begin,previous().range.end},"MERGE_ACTION",{}, {}});
   }
   const bool nativeArray = context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2;
-  if (nativeArray && at("ARRAY") && at("[",1))
+  const bool trino = context_.dialect == Dialect::Trino;
+  if ((nativeArray || trino) && at("ARRAY") && at("[",1))
     return arrayConstructor(true);
+  if (trino && at("[")) return arrayConstructor(false);
   if (nativeArray && at("ARRAY") && at("(",1)) {
     take();
     expect("(");
@@ -1213,7 +1221,7 @@ ExprId Parser::primary() {
     return node(std::move(value));
   }
   const bool mariaDb = context_.dialect == Dialect::MariaDB;
-  if ((nativeArray || mariaDb) && at("ROW") && at("(",1)) {
+  if ((nativeArray || trino || mariaDb) && at("ROW") && at("(",1)) {
     take();
     expect("(");
     std::vector<ExprId> fields;
@@ -1921,7 +1929,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     const bool aliasAfterTransform=context_.dialect==Dialect::Oracle ||
         (context_.dialect==Dialect::PostgreSQL && context_.options.calciteExtensions);
     if (!source.alias && context_.dialect != Dialect::SQLite && context_.dialect != Dialect::Oracle &&
-        context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::H2 &&
+        context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::H2 && context_.dialect != Dialect::Trino &&
         !(aliasAfterTransform && (pivotAhead() || unpivotAhead())))
       fail("derived tables require an alias in this supported subset");
     if (at("(")) {
@@ -2053,7 +2061,7 @@ void Parser::valueRows(Statement &s) {
   do {
     if (context_.dialect == Dialect::MySQL) expect("ROW");
     const bool enclosed = eat("(");
-    if (!enclosed && context_.dialect != Dialect::Db2)
+    if (!enclosed && context_.dialect != Dialect::Db2 && context_.dialect != Dialect::Trino)
       fail("expected '('");
     std::vector<ExprId> row;
     do {

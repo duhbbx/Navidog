@@ -116,7 +116,7 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
     }
   }
   const bool valuesOrTable = first == "TABLE" || first == "VALUES";
-  const bool extendedStatement = (k == DatabaseKind::H2 && valuesOrTable) ||
+  const bool extendedStatement = ((k == DatabaseKind::H2 || k == DatabaseKind::Trino) && valuesOrTable) ||
       (k == DatabaseKind::CockroachDb && (valuesOrTable || first == "UPSERT"));
   if (!extendedStatement && !QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"}.contains(first))
     fail("执行计划仅支持 SELECT / WITH / INSERT / UPDATE / DELETE / MERGE "
@@ -139,6 +139,9 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   // Historical CockroachDB queries require an implicit statement transaction.
   if (k == DatabaseKind::CockroachDb)
     return document(checked(*db, "EXPLAIN (PLAN, VERBOSE) " + statement, limits, cancel, trace, binding));
+  if (k == DatabaseKind::Trino)
+    return document(checked(*db, "EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON) " + statement,
+                            limits, cancel, trace, binding));
   db->setAutoCommit(false);
   if (k == DatabaseKind::Dameng)
     return document(checked(*db, "EXPLAIN FOR " + statement, limits, cancel, trace, binding));

@@ -303,7 +303,8 @@ QueryId Parser::nestedQuery() {
 
 bool Parser::namedWindowsAllowed() const {
   return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
-         context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Firebird || dmlGrammar().mysql ||
+         context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Firebird ||
+         context_.dialect == Dialect::Trino || dmlGrammar().mysql ||
          featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
 }
 void Parser::requireNamedWindows() const {
@@ -917,12 +918,12 @@ bool Parser::queryAhead(std::size_t ahead) const {
 }
 bool Parser::tableQueryAhead(std::size_t ahead) const {
   return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::MySQL ||
-          context_.dialect == Dialect::H2) && at("TABLE", ahead);
+          context_.dialect == Dialect::H2 || context_.dialect == Dialect::Trino) && at("TABLE", ahead);
 }
 bool Parser::valuesQueryAhead(std::size_t ahead) const {
   return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::SQLite ||
           context_.dialect == Dialect::MySQL || context_.dialect == Dialect::H2 ||
-          context_.dialect == Dialect::Db2) && at("VALUES", ahead);
+          context_.dialect == Dialect::Db2 || context_.dialect == Dialect::Trino) && at("VALUES", ahead);
 }
 int Parser::setPrecedence() const {
   if (at("INTERSECT"))
@@ -968,10 +969,10 @@ Statement Parser::setTail(Statement left, int minimum) {
       auto &site = *nameCompletionProbe_;
       site.keywords = {"SELECT"};
       if (dialect != Dialect::SQLite) site.keywords.emplace_back("(");
-      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::H2)
+      if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::H2 || dialect == Dialect::Trino)
         site.keywords.emplace_back("TABLE");
       if (dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite ||
-          dialect == Dialect::H2 || dialect == Dialect::Db2)
+          dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Trino)
         site.keywords.emplace_back("VALUES");
       if (quantifier && allowAll) site.keywords.emplace_back("ALL");
       if (quantifier && allowDistinct) site.keywords.emplace_back("DISTINCT");

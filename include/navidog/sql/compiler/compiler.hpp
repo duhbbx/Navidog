@@ -27,7 +27,8 @@ enum class Dialect {
   TiDB,
   H2,
   Db2,
-  Firebird
+  Firebird,
+  Trino
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||

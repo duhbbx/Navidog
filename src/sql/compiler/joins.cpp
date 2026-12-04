@@ -283,7 +283,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
       fixedOrder = kind == JoinKind::Cross && !comma;
     } else {
       natural = eat("NATURAL");
-      if (natural && !dmlGrammar().naturalUsing)
+      if (natural && (!dmlGrammar().naturalUsing || context_.dialect == Dialect::Trino))
         fail("NATURAL JOIN is unavailable in this dialect",
              DiagnosticCode::UnsupportedSyntax);
       if (eat("STRAIGHT_JOIN")) {

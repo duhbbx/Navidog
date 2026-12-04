@@ -112,6 +112,35 @@ struct Decoder {
       postgres(child.toObject(), id, depth + 1);
     }
   }
+  void trino(const QJsonObject &object, int parent, int depth, const QString &fragment) {
+    EstimatedPlanNode node;
+    node.operation = object.value("name").toString().trimmed().left(256);
+    if (node.operation.isEmpty() || !object.value("children").isArray())
+      throw std::runtime_error("Trino 计划缺少算子或子节点");
+    node.properties.insert("fragment", fragment.left(64));
+    node.properties.insert("id", shortValue(object.value("id")));
+    const auto descriptor = object.value("descriptor").toObject();
+    node.object = descriptor.value("table").toString().left(2048);
+    for (auto item = descriptor.begin(); item != descriptor.end(); ++item)
+      node.properties.insert(item.key().left(256), shortValue(item.value()));
+    const auto costs = object.value("estimates").toArray();
+    if (!costs.isEmpty()) {
+      // Multiple estimates describe distinct parts of fused operators. The
+      // last estimate describes the final output and its row/byte counts.
+      const auto estimate = costs.last().toObject();
+      node.rows = number(estimate.value("outputRowCount"));
+      const auto bytes = number(estimate.value("outputSizeInBytes"));
+      if (bytes && node.rows && *node.rows > 0) node.rowBytes = number(QJsonValue(*bytes / *node.rows));
+      node.properties.insert("estimates", shortValue(costs));
+    }
+    if (object.value("details").isArray())
+      node.properties.insert("details", shortValue(object.value("details")));
+    const int id = add(std::move(node), parent, depth);
+    for (const auto &element : object.value("children").toArray()) {
+      if (!element.isObject()) throw std::runtime_error("Trino 计划包含无效子节点");
+      trino(element.toObject(), id, depth + 1, fragment);
+    }
+  }
   void duck(const QJsonObject &object, int parent, int depth) {
     EstimatedPlanNode node;
     node.operation = object.value("name").toString().trimmed();
@@ -579,6 +608,7 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
   if (isAnalyticalMySql(kind)) plan.format = databaseKindKey(kind) + "-fragments";
   if (kind == DatabaseKind::H2) plan.format = "h2-text";
   if (kind == DatabaseKind::DuckDb) plan.format = "duckdb-json";
+  if (kind == DatabaseKind::Trino) plan.format = "trino-distributed-json";
   if (kind == DatabaseKind::ClickHouse) plan.format = "clickhouse-json";
   if (kind == DatabaseKind::OpenGauss) plan.format = "opengauss-json";
   if (kind == DatabaseKind::MongoDb) plan.format = "mongodb-json";
@@ -647,6 +677,16 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
       decoder.cockroach(result);
     } else if (isAnalyticalMySql(kind)) {
       decoder.analyticalFragments(result);
+    } else if (kind == DatabaseKind::Trino) {
+      QJsonParseError error;
+      const auto json = QJsonDocument::fromJson(plan.raw, &error);
+      if (error.error != QJsonParseError::NoError || !json.isObject() || json.object().isEmpty())
+        throw std::runtime_error("Trino 执行计划需要非空的 JSON 分片对象");
+      const auto fragments = json.object();
+      for (auto item = fragments.begin(); item != fragments.end(); ++item) {
+        if (!item.value().isObject()) throw std::runtime_error("Trino 计划分片无效");
+        decoder.trino(item.value().toObject(), -1, 0, item.key());
+      }
     } else if (kind == DatabaseKind::DuckDb || kind == DatabaseKind::MongoDb) {
       QJsonParseError error;
       const auto document = QJsonDocument::fromJson(plan.raw, &error);

@@ -219,7 +219,9 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
        (ddlGrammar().oracle && (base=="TIME" || modifier=="WITHOUT")))
       fail("time zone type modifier is invalid in this dialect");
     type.modifiers.push_back(modifier + " TIME ZONE");
-    if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2)
+    if (context_.dialect == Dialect::Trino && modifier != "WITH")
+      fail("Trino time zone types use WITH TIME ZONE");
+    if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2 && context_.dialect != Dialect::Trino)
       fail("time zone type modifier is unavailable in this dialect",
            DiagnosticCode::UnsupportedSyntax);
   }

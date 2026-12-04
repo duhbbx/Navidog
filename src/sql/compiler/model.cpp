@@ -5815,7 +5815,8 @@ private:
   }
   bool columnEquals(std::string_view a, std::string_view b) const {
     return a == b || (catalog && catalog->columnNameEquals(a, b)) ||
-           ((mysqlColumnNames() || c.dialect == Dialect::SQLite || c.options.extension == SqlExtension::DuckDb) &&
+           ((mysqlColumnNames() || c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino ||
+             c.options.extension == SqlExtension::DuckDb) &&
             asciiUpper(a) == asciiUpper(b));
   }
   void validateTargetColumns(const std::vector<std::string> &columns,
@@ -5862,7 +5863,7 @@ private:
                "INSERT supplies more values than the target has columns");
   }
   bool relationEquals(std::string_view a, std::string_view b) const {
-    if (c.dialect == Dialect::SQLite || c.options.extension == SqlExtension::DuckDb)
+    if (c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino || c.options.extension == SqlExtension::DuckDb)
       return asciiUpper(a) == asciiUpper(b);
     return catalog ? catalog->relationNameEquals(a, b) : a == b;
   }

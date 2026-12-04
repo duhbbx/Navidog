@@ -1294,9 +1294,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       "LOWER",      "UPPER",       "CHAR_LENGTH", "CHARACTER_LENGTH",
       "ROW_NUMBER", "RANK",        "DENSE_RANK",  "LAG",
       "LEAD",       "FIRST_VALUE", "LAST_VALUE", "GROUPING"};
-  const auto nullFirst = [](Dialect dialect) {
-    return mysqlFamily(dialect) || dialect == Dialect::SQLite ||
-           dialect == Dialect::SQLServer || dialect == Dialect::Firebird;
+  const auto nullFirst = [](Dialect dialect, bool descending) {
+    if (dialect == Dialect::Trino) return false;
+    const bool ascendingFirst = mysqlFamily(dialect) || dialect == Dialect::SQLite ||
+        dialect == Dialect::SQLServer || dialect == Dialect::Firebird;
+    return ascendingFirst != descending;
   };
   auto preserveNullOrdering = [&](const ModelStatement &query, auto &ordering, SourceRange origin) {
     if (family)
@@ -1326,17 +1328,17 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       const auto explicitBefore = !order.nulls.empty();
       const auto desired =
           order.nulls.empty()
-              ? ((nullFirst(source) != order.descending) ? "FIRST" : "LAST")
+              ? (nullFirst(source, order.descending) ? "FIRST" : "LAST")
               : order.nulls;
       const bool explicitNulls = target == Dialect::PostgreSQL ||
                                  target == Dialect::Oracle ||
                                  target == Dialect::SQLite || target == Dialect::Db2 ||
-                                 target == Dialect::Firebird;
+                                 target == Dialect::Firebird || target == Dialect::Trino;
       if (explicitNulls) {
-        if (!order.nulls.empty() || target == Dialect::Db2 || nullFirst(source) != nullFirst(target))
+        if (!order.nulls.empty() || target == Dialect::Db2 || nullFirst(source, order.descending) != nullFirst(target, order.descending))
           order.nulls = desired;
       } else if (desired ==
-                 ((nullFirst(target) != order.descending) ? "FIRST" : "LAST"))
+                 (nullFirst(target, order.descending) ? "FIRST" : "LAST"))
         order.nulls.clear();
       else
         issue(errors, origin,
@@ -1835,6 +1837,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           return cte.materialization != CteMaterialization::Default;
         }))
       issue(errors, q.origin, "CTE materialization and evaluation sharing require matching target semantics");
+    if (source != target && (source == Dialect::Trino || target == Dialect::Trino) &&
+        q.kind != StatementKind::Select)
+      issue(errors, q.origin, "cross-engine Trino writes require connector-specific DDL, DML and transaction mappings");
     if (model.sourceExtension == SqlExtension::Dameng &&
         targetLanguage.extension != SqlExtension::Dameng) {
       if (q.kind != StatementKind::Select || q.hierarchy || !q.rowLocks.empty())
@@ -1881,6 +1886,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         const auto pagination=[&](Dialect dialect)->std::string {
           if(dialect==Dialect::SQLServer && !q.offset)return q.limitWithTies?"TOP WITH TIES":"TOP";
           if(q.limitWithTies)return "FETCH FIRST … WITH TIES";
+          if(dialect==Dialect::Trino)
+            return q.offset ? (q.limit ? "OFFSET … LIMIT" : "OFFSET") : "LIMIT";
           if(dialect==Dialect::Oracle || dialect==Dialect::SQLServer || dialect==Dialect::Firebird)
             return q.limit ? (q.offset ? "OFFSET … ROWS FETCH NEXT" : "FETCH NEXT") : "OFFSET … ROWS";
           return q.offset ? (q.limit?"LIMIT … OFFSET":"OFFSET") : "LIMIT";

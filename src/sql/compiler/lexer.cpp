@@ -254,7 +254,7 @@ public:
         continue;
       }
       if (s[i] == '?' && (mysql || sqlite || c.dialect == Dialect::Firebird ||
-                           c.options.extension == SqlExtension::Dameng)) {
+                           c.dialect == Dialect::Trino || c.options.extension == SqlExtension::Dameng)) {
         ++i;
         if (sqlite)
           while (i < s.size() && digit(s[i]))
@@ -295,11 +295,11 @@ public:
           continue;
         }
       }
-      if (sqlite && (s[i] == 'x' || s[i] == 'X') && i + 1 < s.size() && s[i+1] == '\'') {
+      if ((sqlite || c.dialect == Dialect::Trino) && (s[i] == 'x' || s[i] == 'X') && i + 1 < s.size() && s[i+1] == '\'') {
         const auto end = s.find('\'', i + 2);
         if (end == std::string::npos) {
           i = s.size();
-          error(start, "unterminated SQLite blob literal");
+          error(start, "unterminated hexadecimal binary literal");
         } else {
           i = end + 1;
           emit(TokenKind::BinaryLiteral, start);
@@ -410,7 +410,7 @@ public:
       }
       if (combined)
         continue;
-      if ((oracle && s[i] == '@') || ((pg || c.dialect == Dialect::H2) && (s[i] == '[' || s[i] == ']')) ||
+      if ((oracle && s[i] == '@') || ((pg || c.dialect == Dialect::H2 || c.dialect == Dialect::Trino) && (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
         ++i;

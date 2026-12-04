@@ -14,6 +14,7 @@ private slots:
   void postgresHierarchyAndUnknownValues();
   void mysqlNestedLoopAndCostStrings();
   void tidbTabularPlanPreservesHierarchy();
+  void trinoPlanPreservesFragmentsAndVectorCosts();
   void vendorJsonVariantsAndOceanBaseUnits();
   void requestAndOriginalRowsRemainInspectable();
   void sqlServerXmlPreservesHierarchyAndRejectsEntities();
@@ -38,6 +39,24 @@ void PlanTest::postgresHierarchyAndUnknownValues() {
                                document("[{\"Plan\":{}}]"))
                .complete);
 }
+void PlanTest::trinoPlanPreservesFragmentsAndVectorCosts() {
+  const auto result = document(QStringLiteral(
+      R"PLAN({"0":{"id":"7","name":"Output","descriptor":{},"estimates":[{"outputRowCount":2,"outputSizeInBytes":18,"cpuCost":17,"memoryCost":3,"networkCost":2}],"children":[{"id":"8","name":"RemoteSource","descriptor":{"sourceFragmentIds":"[1]"},"children":[]}]},"1":{"id":"0","name":"TableScan","descriptor":{"table":"tpch:tiny.orders"},"children":[]}})PLAN"));
+  const auto plan = decodeEstimatedPlan(DatabaseKind::Trino, result);
+  QVERIFY2(plan.complete, qPrintable(plan.warning));
+  QCOMPARE(plan.format, QStringLiteral("trino-distributed-json"));
+  QCOMPARE(plan.roots, (QVector<int>{0, 2}));
+  QCOMPARE(plan.nodes.at(0).children, (QVector<int>{1}));
+  QCOMPARE(*plan.nodes.at(0).rows, 2.);
+  QCOMPARE(*plan.nodes.at(0).rowBytes, 9.);
+  QVERIFY(!plan.nodes.at(0).totalCost);
+  QCOMPARE(plan.nodes.at(1).properties.value("sourceFragmentIds"), QStringLiteral("[1]"));
+  QCOMPARE(plan.nodes.at(2).object, QStringLiteral("tpch:tiny.orders"));
+  QVERIFY(!decodeEstimatedPlan(DatabaseKind::Trino, result, {4096, 2, 2}).complete);
+  QVERIFY(!decodeEstimatedPlan(DatabaseKind::Trino,
+      document(QStringLiteral(R"({"0":{"name":"Output","children":[9]}})"))).complete);
+}
+
 void PlanTest::tidbTabularPlanPreservesHierarchy() {
   QueryResult result;
   result.columns = QStringList{"id", "estRows", "task", "access object", "operator info"};

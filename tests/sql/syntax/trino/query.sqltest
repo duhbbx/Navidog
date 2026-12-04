@@ -1,0 +1,71 @@
+catalog warehouse <<SQL
+CREATE TABLE orders (orderkey BIGINT, custkey INTEGER, totalprice DECIMAL(22,2));
+SQL
+
+case projection-and-bounded-offset valid catalog=warehouse <<SQL
+SELECT orderkey FROM orders ORDER BY orderkey OFFSET 2 LIMIT 3;
+SQL
+
+case standard-fetch-with-ties valid catalog=warehouse <<SQL
+SELECT custkey FROM orders ORDER BY totalprice DESC FETCH FIRST ROW WITH TIES;
+SQL
+
+case offset-positional-parameters valid catalog=warehouse <<SQL
+SELECT orderkey FROM orders OFFSET ? ROWS LIMIT ?;
+SQL
+
+case limit-all valid catalog=warehouse <<SQL
+SELECT orderkey FROM orders OFFSET 4 LIMIT ALL;
+SQL
+
+case values-without-row-parentheses valid <<SQL
+SELECT t.n FROM (VALUES 5, 2, 4, 1, 3) t(n) ORDER BY n OFFSET 2 LIMIT 2;
+SQL
+
+case table-query valid catalog=warehouse <<SQL
+TABLE orders;
+SQL
+
+case join-using valid <<SQL
+SELECT l.x FROM (VALUES (1)) l(x) JOIN (VALUES (1)) r(x) USING (x);
+SQL
+
+case array-and-binary-literals valid <<SQL
+SELECT ARRAY[1,2][1], [1,2][2], X'00 ff', CAST(ARRAY[1,2] AS ARRAY(BIGINT));
+SQL
+
+case nested-array-cast valid <<SQL
+SELECT CAST(ARRAY[ARRAY[1], ARRAY[2]] AS ARRAY(ARRAY(BIGINT)))[1][1];
+SQL
+
+case named-window-valid valid catalog=warehouse <<SQL
+SELECT row_number() OVER w FROM orders WINDOW w AS (ORDER BY orderkey);
+SQL
+
+case native-distinct-comparison valid <<SQL
+SELECT true IS DISTINCT FROM false;
+SQL
+
+case invalid-pg-pagination-order syntax-error catalog=warehouse <<SQL
+SELECT orderkey FROM orders LIMIT 3 OFFSET 1;
+SQL
+
+case invalid-top unsupported catalog=warehouse <<SQL
+SELECT TOP 1 orderkey FROM orders;
+SQL
+
+case no-postgres-bool-test syntax-error <<SQL
+SELECT true IS TRUE;
+SQL
+
+case no-postgres-cast-operator unsupported <<SQL
+SELECT 1::integer;
+SQL
+
+case unknown-column semantic-error catalog=warehouse <<SQL
+SELECT o.missing FROM orders AS o;
+SQL
+
+case unknown-table semantic-error catalog=warehouse <<SQL
+SELECT * FROM missing_orders;
+SQL

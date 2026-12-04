@@ -561,7 +561,7 @@ class Inference {
       list.nullability = Nullability::NotNull;
       return list;
     }
-    if (c.dialect == Dialect::H2) {
+    if (c.dialect == Dialect::H2 || c.dialect == Dialect::Trino) {
       int dimensions = 0;
       for (auto &element : elements) {
         dimensions = std::max(dimensions, element.arrayDimensions);
@@ -2220,7 +2220,7 @@ class Inference {
           if (axis == char(SubscriptKind::Index) && type.arrayDimensions) --type.arrayDimensions;
         break;
       }
-      if (c.dialect == Dialect::H2) {
+      if (c.dialect == Dialect::H2 || c.dialect == Dialect::Trino) {
         if (type.arrayDimensions) --type.arrayDimensions;
         else type = {};
         break;

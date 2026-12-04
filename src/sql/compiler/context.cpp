@@ -41,7 +41,7 @@ std::string_view rowLockWaitUnitName(RowLockWaitUnit unit) {
   return {};
 }
 bool allowsDerivedColumnAliases(Dialect dialect) {
-  if (dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Firebird) return true;
+  if (dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Firebird || dialect == Dialect::Trino) return true;
   return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer;
 }
 SourceBuffer::SourceBuffer(std::string text, std::string name)

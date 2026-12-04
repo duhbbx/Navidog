@@ -205,6 +205,67 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
     return out;
 }
 
+MetadataSnapshot collectTrinoMetadata(Database& db, const ConnectionProfile& profile, const QString& schema,
+                                     const Cancellation& cancel, bool allSchemas) {
+    MetadataSnapshot out;
+    out.profileId = profile.id;
+    out.identity = metadataIdentity(profile);
+    out.database = profile.database;
+    out.schema = schema;
+    out.driver = profile.driver;
+    out.key = metadataKey(profile, profile.database, schema);
+    out.serverVersion = db.serverVersion();
+    out.caseSensitive = false;
+
+    const auto execute = [&](const QString& statement, int rows) {
+        auto result = db.execute(statement, {rows, 8 * 1024 * 1024, 8192}, cancel);
+        if (result.cancelled || cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+        if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+        return result;
+    };
+    const auto scope = execute("SELECT CURRENT_CATALOG, CURRENT_SCHEMA", 1);
+    const auto actualCatalog = profile.database.isEmpty() ? scope.rows.value(0).value(0).toString() : profile.database;
+    const auto active = schema.isEmpty() ? scope.rows.value(0).value(1).toString() : schema;
+    if (actualCatalog.isEmpty() || (!allSchemas && active.isEmpty())) return out;
+    if (!active.isEmpty()) out.searchPath << active;
+
+    auto schemaLiteral = active;
+    schemaLiteral.replace('\'', "''");
+    const auto scopeFilter = allSchemas ? QString{} : " WHERE table_schema = '" + schemaLiteral + "'";
+    const auto prefix = quoteIdentifier(actualCatalog, profile.driver) + ".information_schema.";
+    const auto tables = execute("SELECT table_schema, table_name, table_type FROM " + prefix + "tables" +
+                                 scopeFilter + " ORDER BY table_schema, table_name", 20000);
+    const auto columns = execute("SELECT table_schema, table_name, column_name, data_type, ordinal_position FROM " +
+                                 prefix + "columns" + scopeFilter + " ORDER BY table_schema, table_name, ordinal_position", 50000);
+    QHash<QPair<QString,QString>, int> relations;
+    for (const auto &row : tables.rows) {
+        if (cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+        MetadataObject object;
+        object.database = actualCatalog;
+        object.schema = row.value(0).toString();
+        object.name = row.value(1).toString();
+        object.kind = tableType(row.value(2).toString());
+        object.key = object.kind + ':' + object.schema + ':' + object.name;
+        relations.insert({object.schema, object.name}, out.objects.size());
+        out.objects << std::move(object);
+    }
+    for (const auto &row : columns.rows) {
+        if (cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+        const auto found = relations.constFind({row.value(0).toString(), row.value(1).toString()});
+        if (found != relations.cend())
+            out.objects[*found].columns << MetadataColumn{row.value(2).toString(), row.value(3).toString(),
+                                                          {}, row.value(4).toInt()};
+    }
+    const bool customSession = profile.http.enabled || !profile.advanced.initialSql.trimmed().isEmpty();
+    out.tablesComplete = !customSession && !tables.truncated && !tables.cellTruncated;
+    out.columnsComplete = !customSession && !columns.truncated && !columns.cellTruncated;
+    prepareMetadataTypeFacts(out, cancel);
+    if (cancel->load()) throw std::runtime_error("Trino metadata refresh cancelled");
+    out.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    out.verified = true;
+    return out;
+}
+
 MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, const QString& schema,
                                     const Cancellation& cancel, bool allSchemas) {
     MetadataSnapshot out;

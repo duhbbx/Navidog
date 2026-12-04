@@ -55,6 +55,7 @@ class Printer {
   bool db2() const { return dialect == Dialect::Db2; }
   bool firebird() const { return dialect == Dialect::Firebird; }
   bool dameng() const { return targetExtension == SqlExtension::Dameng; }
+  bool trino() const { return dialect == Dialect::Trino; }
   bool oracle() const { return dialect == Dialect::Oracle; }
   bool mssql() const { return dialect == Dialect::SQLServer; }
   bool sqlite() const { return dialect == Dialect::SQLite; }
@@ -337,7 +338,7 @@ class Printer {
     if (postgresRegexMatchOperator(op) || postgresSimilarMatchOperator(op))
       return pg() && program.sourceProfile().extension == SqlExtension::None &&
              program.sourceDialect == dialect;
-    if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql() || firebird();
+    if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql() || firebird() || trino();
     return operators.count(op);
   }
   static int portableBinaryPriority(std::string_view op) {
@@ -741,7 +742,7 @@ class Printer {
           put(e.value);
           break;
         }
-        if (sqlite() && program.sourceDialect == dialect && e.value.size() % 2 == 0 &&
+        if ((sqlite() || trino()) && program.sourceDialect == dialect && e.value.size() % 2 == 0 &&
             e.value.find_first_not_of("0123456789ABCDEFabcdef") == std::string::npos) {
           put("X'");
           put(e.value);
@@ -1744,7 +1745,7 @@ class Printer {
       }
       case ExprKind::Row:
         if (e.value=="ROW") {
-          const bool nativeRow = (dialect == Dialect::H2 || dialect == Dialect::MariaDB) &&
+          const bool nativeRow = (dialect == Dialect::H2 || dialect == Dialect::MariaDB || trino()) &&
                                  program.sourceDialect == dialect;
           if (!pg() && !nativeRow)
             fail("explicit row constructor requires compatible target row semantics");
@@ -1767,7 +1768,7 @@ class Printer {
         break;
       }
       case ExprKind::ArrayConstructor:
-        if (!pg() && (dialect != Dialect::H2 || program.sourceDialect != dialect))
+        if (!pg() && ((dialect != Dialect::H2 && !trino()) || program.sourceDialect != dialect))
           fail("array constructors require a target array-type mapping");
         if (e.query) {
           put("ARRAY(");
@@ -1780,7 +1781,7 @@ class Printer {
         }
         break;
       case ExprKind::Subscript: {
-        if (!pg() && (dialect != Dialect::H2 || program.sourceDialect != dialect))
+        if (!pg() && ((dialect != Dialect::H2 && !trino()) || program.sourceDialect != dialect))
           fail("subscripting requires a target array or document mapping");
         if (e.operands.empty() || e.value.empty())
           fail("invalid subscript expression",DiagnosticCode::InvalidQueryShape);
@@ -2843,7 +2844,7 @@ class Printer {
     std::string inputAlias=t.alias;
     if (t.pivot) inputAlias=t.pivot->inputAlias.value_or(std::string{});
     if (t.unpivot) inputAlias=t.unpivot->inputAlias.value_or(std::string{});
-    if (t.name.empty() && t.query && inputAlias.empty() && !sqlite() && !oracle() && !pg())
+    if (t.name.empty() && t.query && inputAlias.empty() && !sqlite() && !oracle() && !pg() && !trino())
       fail("target requires an explicit derived table alias");
     if (!inputAlias.empty()) {
       put(oracle() ? " " : " AS ");
@@ -3834,7 +3835,7 @@ class Printer {
     }
     if (q.valuesQuery) {
       if (q.rows.empty() || (q.sqlServerValueConstructor && (!mssql() || q.limit || q.offset || !q.orderBy.empty())) ||
-          (!q.sqlServerValueConstructor && dialect != Dialect::MySQL && !pg() && !sqlite() && !h2() && !db2()))
+          (!q.sqlServerValueConstructor && dialect != Dialect::MySQL && !pg() && !sqlite() && !h2() && !db2() && !trino()))
         fail("invalid VALUES query or dialect");
       put("VALUES ");
       separated(q.rows, [&](const auto &row) {
@@ -3851,7 +3852,7 @@ class Printer {
     }
     if (q.tableQuery != TableQuerySyntax::None) {
       if (q.tables.size() != 1 || q.tables.front().name.empty() ||
-          (dialect != Dialect::MySQL && !pg() && !h2()) ||
+          (dialect != Dialect::MySQL && !pg() && !h2() && !trino()) ||
           (!pg() && q.tableQuery != TableQuerySyntax::Table))
         fail("invalid TABLE-query relation or dialect");
       put(q.tableQuery == TableQuerySyntax::Only ? "TABLE ONLY " : "TABLE ");
@@ -4126,6 +4127,21 @@ class Printer {
       if (!q.limit || q.offset) fail("invalid Firebird ROWS count", DiagnosticCode::InvalidQueryShape);
       put(" ROWS ");
       expr(q, q.limit, ExpressionRoot::Delimited);
+      return;
+    }
+    if (trino()) {
+      if (q.offset) {
+        put(" OFFSET ");
+        expr(q, q.offset);
+      }
+      if (q.limitWithTies) {
+        put(" FETCH FIRST ");
+        expr(q, q.limit);
+        put(" ROWS WITH TIES");
+      } else if (q.limit) {
+        put(" LIMIT ");
+        expr(q, q.limit);
+      }
       return;
     }
     if (q.limitWithTies && (pg() || oracle() || h2())) {
@@ -4704,7 +4720,7 @@ public:
           !(dameng() && q.limitSyntax == LimitSyntax::Top))))
       fail("percentage pagination requires native row-limit semantics");
     if (q.limitWithTies && (q.kind != StatementKind::Select || !q.limit ||
-        (q.orderBy.empty() && !oracle()) || (!pg() && !oracle() && !h2() &&
+        (q.orderBy.empty() && !oracle()) || (!pg() && !oracle() && !h2() && !trino() &&
          (!mssql() || q.offset || q.setOperation))))
       fail("target cannot express this WITH TIES row limit");
     if (!q.ctes.empty()) {
@@ -6343,6 +6359,10 @@ void Printer::postgresIndexOptions(
   put(")");
 }
 void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t) {
+  if (t.arrayDimensions < 0 || t.arrayDimensions > 128)
+    fail("invalid array dimensions", DiagnosticCode::ResourceLimit);
+  if (trino())
+    for (int i = 0; i < t.arrayDimensions; ++i) put("ARRAY(");
   if (t.name.empty()) {
     if (sqlite())
       return;
@@ -6491,12 +6511,12 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t) {
       put(" ");
       put(modifier);
     }
-  if (t.arrayDimensions < 0 || t.arrayDimensions > 128)
-    fail("invalid array dimensions", DiagnosticCode::ResourceLimit);
   if (!t.h2ArrayCardinalities.empty() && dialect != Dialect::H2)
     fail("H2 array declarations require native cardinality and element semantics");
   for (int i = 0; i < t.arrayDimensions; ++i) {
-    if (dialect == Dialect::H2) {
+    if (trino()) {
+      put(")");
+    } else if (dialect == Dialect::H2) {
       put(" ARRAY");
       if (std::size_t(i) < t.h2ArrayCardinalities.size() && t.h2ArrayCardinalities[i]) {
         put("[" + std::to_string(*t.h2ArrayCardinalities[i]) + "]");
