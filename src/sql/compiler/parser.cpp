@@ -930,6 +930,56 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
   }
   return left;
 }
+const RoutineDefinition *Parser::oracleAssociativeType(const QualifiedName &type) const {
+  if (context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None ||
+      context_.names.environment == SemanticEnvironment::Sql || type.size() > 2 ||
+      context_.names.routines.empty()) return nullptr;
+  std::vector<std::string> spelling;
+  for (const auto &part : type)
+    spelling.push_back(canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+  const auto &routines = context_.names.routines;
+  for (std::size_t i = 0; i < routines.size(); ++i) {
+    if ((i & 255u) == 0) checkStop(context_);
+    if (oracleLocalRoutineMatches(routines[i], spelling))
+      return routines[i].oracleAssociativeType ? &routines[i] : nullptr;
+  }
+  return nullptr;
+}
+ExprId Parser::oracleAssociativeExpression(QualifiedName type, std::size_t begin, const RoutineDefinition &definition) {
+  if (!context_.options.oracleAtLeast(18))
+    fail("associative-array qualified expressions require Oracle 18 or later", DiagnosticCode::UnsupportedVersion);
+  std::vector<ExprId> choices;
+  bool indexed = false;
+  if (!at(")")) do {
+    if (choices.size() >= context_.options.limits.columnsPerQuery)
+      fail("associative array choice limit exceeded", DiagnosticCode::ResourceLimit);
+    if (at("FOR"))
+      fail("iterator choices require an Oracle qualified-expression iterator", DiagnosticCode::UnsupportedSyntax);
+    const auto first = current().range.begin;
+    auto choice = expression();
+    requireScalar(choice);
+    if (completionNameAhead()) {
+      nameCompletionProbe_->keywords.emplace_back("=>");
+      nameCompletionProbe_->keywordPunctuation = true;
+    }
+    if (eat("=>")) {
+      const auto element = expression();
+      requireScalar(element);
+      choice = node({ExprKind::OracleAssociativeChoice, {first, previous().range.end}, {}, {}, {choice, element}});
+      indexed = true;
+    } else if (indexed || (definition.oracleAssociativeIndex &&
+                           valueCategory(*definition.oracleAssociativeIndex) == ValueType::String)) {
+      const auto message = indexed ? "positional choices cannot follow indexed choices"
+                                   : "a string-indexed associative array requires an explicit index";
+      context_.report(DiagnosticCode::InvalidQueryShape, context_.ast.expression(choice).range, message);
+      throw ParseFailure{};
+    }
+    choices.push_back(choice);
+  } while (eat(","));
+  expect(")");
+  return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(type), std::move(choices)});
+}
+
 ExprId Parser::callArgument(const QualifiedName &routine, std::size_t index,
                             std::unordered_set<std::string> &usedNames, bool procedure) {
   if (index >= context_.options.limits.columnsPerQuery)
@@ -1517,6 +1567,8 @@ ExprId Parser::primary() {
                    asciiUpper(attribute.value), std::move(name), {}});
     }
     if (eat("(")) {
+      if (const auto *type = oracleAssociativeType(name))
+        return oracleAssociativeExpression(std::move(name), token.range.begin, *type);
       if (postgresSpecial) {
         const auto word=asciiUpper(context_.ast.identifier(name.front().identifier));
         static const std::unordered_set<std::string> calls={"COALESCE","NULLIF","GREATEST","LEAST","GROUPING","SUBSTRING","TRIM"};

@@ -8019,6 +8019,12 @@ private:
           merge(routine);
           return result;
         }
+        if (routine.oracleAssociativeType && call) {
+          call->oracleAssociativeConstructor = routine.oracleAssociativeType;
+          call->oracleAssociativeIndex = routine.oracleAssociativeIndex;
+          merge(routine);
+          return result;
+        }
         if (routine.procedure == procedure && accepts(routine)) merge(routine);
       }
       if (matched) return result;
@@ -8677,8 +8683,14 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {
     std::size_t visited = 0;
     for (const auto &query : c.model.queries) {
-      if (query.context.localSymbols().empty()) continue;
+      if (query.context.localSymbols().empty() && query.context.routines.empty()) continue;
       std::optional<std::unordered_map<std::uint32_t, const SqlType *>> collectionKeys;
+      const auto checkIndexType = [&](const SqlType &key, ExprId argument) {
+        const auto &index = query.expressions.at(argument);
+        if (incompatibleOracleCollectionKey(key, c.model.types.get(index.sqlType)))
+          c.report(DiagnosticCode::InvalidQueryShape, index.origin,
+                   "index expression is incompatible with the Oracle collection index type");
+      };
       const auto checkIndex = [&](std::uint32_t receiver, ExprId argument) {
         if (!collectionKeys) {
           auto &keys = collectionKeys.emplace();
@@ -8689,16 +8701,18 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
           }
         }
         const auto key = collectionKeys->find(receiver);
-        const auto &index = query.expressions.at(argument);
-        if (key != collectionKeys->end() &&
-            incompatibleOracleCollectionKey(*key->second, c.model.types.get(index.sqlType)))
-          c.report(DiagnosticCode::InvalidQueryShape, index.origin,
-                   "index expression is incompatible with the Oracle collection index type");
+        if (key != collectionKeys->end()) checkIndexType(*key->second, argument);
       };
       for (const auto &value : query.expressions) {
         if ((++visited & 255u) == 0) checkStop(c);
         if (value.oracleCollectionSubscript || (value.oracleCollectionMethod && !value.operands.empty()))
           checkIndex(value.localSymbol, value.operands.front());
+        if (value.oracleAssociativeIndex)
+          for (const auto choice : value.operands) {
+            const auto &element = query.expressions.at(choice);
+            if (element.kind == ExprKind::OracleAssociativeChoice)
+              checkIndexType(*value.oracleAssociativeIndex, element.operands.front());
+          }
       }
       if (query.oracleCollectionProcedure)
         for (auto argument : query.arguments) checkIndex(query.oracleCollectionProcedure->receiver, argument);

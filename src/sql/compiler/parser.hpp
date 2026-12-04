@@ -373,6 +373,8 @@ protected:
   ExprId functionArgument(const QualifiedName &,std::size_t index);
   ExprId callArgument(const QualifiedName &, std::size_t,
                       std::unordered_set<std::string> &named, bool procedure);
+  const RoutineDefinition *oracleAssociativeType(const QualifiedName &) const;
+  ExprId oracleAssociativeExpression(QualifiedName, std::size_t, const RoutineDefinition &);
   bool typedLiteralAhead() const;
   ExprId typedLiteral();
   bool intervalAhead() const;

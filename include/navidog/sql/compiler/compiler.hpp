@@ -292,7 +292,8 @@ enum class ExprKind {
   SqlServerTypeMethod, // :: includes the type name; . takes a receiver as its first operand.
   SequenceValue,
   AtTimeZone, // Value and written zone, or just value for AT LOCAL.
-  MySqlUserVariableAssignment // Canonical @variable in value and one scalar right-hand operand.
+  MySqlUserVariableAssignment, // Canonical @variable in value and one scalar right-hand operand.
+  OracleAssociativeChoice // Key and value operands in a PL/SQL qualified expression.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -3551,6 +3552,8 @@ struct RoutineDefinition {
   std::string packageName;
   std::uint32_t proceduralScope = 0;
   std::uint32_t oracleRecordType = 0;
+  std::uint32_t oracleAssociativeType = 0;
+  std::shared_ptr<const SqlType> oracleAssociativeIndex = {};
   std::string proceduralLabel = {};
   bool proceduralUnqualified = true;
   std::optional<OracleSqlMacroKind> oracleSqlMacro;
@@ -3771,6 +3774,8 @@ struct ModelExpression {
   std::optional<std::size_t> sqlServerScalar; // Index into the statement's batch scope.
   bool localRecordMember = false;
   std::uint32_t oracleRecordConstructor = 0;
+  std::uint32_t oracleAssociativeConstructor = 0;
+  std::shared_ptr<const SqlType> oracleAssociativeIndex = {};
   bool oracleCollectionSubscript = false;
   std::optional<OracleCollectionMethod> oracleCollectionMethod;
   bool oracleRecordOthers = false;

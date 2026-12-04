@@ -2591,6 +2591,7 @@ class Inference {
       break;
     case ExprKind::OutputArgument:
     case ExprKind::NamedArgument: type = child(0); break;
+    case ExprKind::OracleAssociativeChoice: type = child(1); break;
     case ExprKind::DuckDbLambda:
       type = child(0);
       break;

@@ -4726,6 +4726,11 @@ int main() {
       expect(completeOracle(constant + "n := nums.LIM", 23), "LIMIT", CompletionKind::Function);
       check(!find(completeOracle(constant + "nums.EX", 23), "EXTEND", CompletionKind::Procedure),
             "read-only collection offered a mutating method");
+      const std::string indexedType = "DECLARE TYPE lookup_type IS TABLE OF NUMBER INDEX BY VARCHAR2(10); "
+          "first_key VARCHAR2(10) := 'id'; score NUMBER := 1; entries lookup_type := lookup_type(";
+      expect(completeOracle(indexedType + "first_ke", 23), "FIRST_KEY", CompletionKind::Variable);
+      expect(completeOracle(indexedType + "first_key ", 23), "=>", CompletionKind::Keyword);
+      expect(completeOracle(indexedType + "first_key => sco", 23), "SCORE", CompletionKind::Variable);
       check(!find(completeOracle("BEGIN FOR counter IN 1..9 B", 19), "BY", CompletionKind::Keyword),
             "Oracle 19c offered the 21c range clause");
       check(!find(completeOracle("DECLARE counter INT := 3; BEGIN FOR counter IN 1..cou", 19),

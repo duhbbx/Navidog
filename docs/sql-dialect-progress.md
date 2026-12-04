@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 已验证 `tests/sql/syntax` 下的 **5,908 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 已验证 `tests/sql/syntax` 下的 **5,922 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时、`EXPLAIN` 以及带条件和 `SIGNAL` 的 `MERGE`。 | 待 Db2 LUW 实库验证。后续补时态表的 `MERGE`、可更新游标、SQL PL 和原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
-| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 范围、单表达式、系统和局部集合迭代、下标读写及集合方法，PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO` 和用户变量表达式赋值，SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 后续补 Oracle 索引键构造器和查询迭代源、MySQL 过程触发器和复合查询末尾的锁定子句，以及可静态确定的 T-SQL 动态语句结果形状。 |
+| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 范围、单表达式、系统和局部集合迭代、下标读写、集合方法与关联数组键值构造，PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO` 和用户变量表达式赋值，SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 后续补 Oracle 批量 DML 与查询迭代源、MySQL 过程触发器和复合查询末尾的锁定子句，以及可静态确定的 T-SQL 动态语句结果形状。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 
@@ -23,7 +23,7 @@
 | MySQL | 844 | DML、窗口函数、锁定读、JSON、分区、触发器、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
 | PostgreSQL | 1,136 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM` |
 | PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
-| Oracle | 617 | `MERGE`、层次查询、分区维护、包与包体、记录、游标、局部集合类型、下标和方法、21c 数值范围、单表达式与集合迭代 |
+| Oracle | 631 | `MERGE`、层次查询、分区维护、包与包体、记录、游标、局部集合类型、下标、方法和键值构造、21c 数值范围、单表达式与集合迭代 |
 | SQL Server | 727 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程与 `EXEC … WITH RESULT SETS` |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | MariaDB | 415 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、`DO` 与函数结果集约束 |
@@ -61,6 +61,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · Oracle 18c 起的关联数组限定表达式支持 `key => value`、整数下标数组的前置位置项和带限定名的局部类型。键和值均在声明作用域中绑定，编辑器在键后补全 `=>`。Oracle Free 23.26.1 对照验证原文、格式化和 IR 回写，保留求值顺序及重复键覆盖，空键错误可由原生异常处理器捕获。集合构造中的迭代项待补。 [Oracle 19c 表达式](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/expression.html) · [Oracle 21c 限定表达式](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/qualified-expression.html)
 
 - 2026-12-05 · Oracle PL/SQL 支持十种集合方法。语义分析区分读取结果和修改集合，保留字符索引与整数计数类型，检查索引、参数数量、只读变量和 SQL 内调用，支持跨块限定和 `%TYPE`。补全按集合类别和调用位置列出可用方法。Oracle Free 23.26.1 的原文、格式化及 IR 回写结果一致，覆盖稀疏键、范围删除、数组扩容、裁剪以及外层集合绑定。 [Oracle 集合方法](https://docs.oracle.com/en/database/oracle/oracle-database/26/lnpls/collection-methods.html)
 

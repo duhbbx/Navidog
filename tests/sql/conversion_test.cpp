@@ -4532,6 +4532,26 @@ END;
               formattedMethods.sql.find(".EXISTS(") != std::string::npos &&
               checkSqlScript(ora, formattedMethods.sql, modern.language).ok(),
               "Oracle anonymous collection block formatting lost slice recognition or method syntax");
+      const std::string choices = "<<root_scope>> DECLARE TYPE marks_type IS TABLE OF NUMBER INDEX BY VARCHAR2(10); "
+          "written_key VARCHAR2(10) := 'alpha'; marks marks_type; "
+          "BEGIN marks := root_scope.marks_type(written_key => 3, 'b' || 'eta' => 7, written_key => 5); "
+          "dbms_output.put_line(marks('alpha') || ':' || marks('beta')); END root_scope;";
+      ConversionOptions indexedOracle;
+      indexedOracle.language.oracleMajor = 23;
+      indexedOracle.targetLanguage = indexedOracle.language;
+      const auto indexedChoices = compileRoutine(ora, choices, indexedOracle.language);
+      const auto indexedIr = dumpRoutineModel(indexedChoices);
+      require(indexedChoices.ok() && indexedIr.find("\"oracleAssociativeConstructor\"") != std::string::npos &&
+              indexedIr.find("\"kind\":\"oracleAssociativeChoice\"") != std::string::npos &&
+              indexedIr.find("\"localSymbol\"") != std::string::npos,
+              "Oracle collection choice lost its lexical binding or typed operands");
+      const auto replayChoices = convertSql(ora, ora, choices, indexedOracle);
+      require(replayChoices.ok() && replayChoices.targetValidated &&
+              replayChoices.sql.find("=> 3") < replayChoices.sql.find("=> 5"),
+              "Oracle duplicate index assignment order changed during generation");
+      indexedOracle.targetLanguage->oracleMajor = 12;
+      require(!convertSql(ora, ora, choices, indexedOracle).ok(),
+              "Oracle conversion accepted associative qualified expressions on a pre-18 target");
     }
     require(!compileRoutine(pg,"CREATE FUNCTION f() RETURNS INTEGER LANGUAGE plpgsql AS $$ "
                                "BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; RETURN i; END; $$;").ok(),

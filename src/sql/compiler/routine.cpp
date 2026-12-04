@@ -737,13 +737,14 @@ class RoutineParser {
     if (v.typeSource && v.record) v.typeCursor = out.ast.symbols[v.typeSource].typeCursor;
     if (eat("DEFAULT") || eat(":=") || eat("="))
       v.initializer = statementExpression(true);
-    if (lexed.dialect == Dialect::Oracle && completionSite &&
-        completionSite->offset >= v.initializer.begin && completionSite->offset < v.initializer.end)
-      completionSite->oracleScalarInitializer = true;
+    const bool completingOracleInitializer = lexed.dialect == Dialect::Oracle && completionSite &&
+        completionSite->offset >= v.initializer.begin && completionSite->offset < v.initializer.end;
+    if (completingOracleInitializer) completionSite->oracleScalarInitializer = true;
     if (v.constant && v.initializer.begin == v.initializer.end)
       fail("a PL/SQL constant requires an initializer");
     v.origin.end = token().range.begin;
-    statementEnd(true);
+    if (!completionRecovery || !completingOracleInitializer || token().kind != TokenKind::End)
+      statementEnd(true);
     for (auto &spelling : names) {
       v.name = std::move(spelling);
       ProceduralAstNode n;
@@ -5556,6 +5557,8 @@ void lower(RoutineCompilation &out, const std::string &source,
         report({DiagnosticCode::InvalidQueryShape, syntax.index->origin,
                 "INDEX BY %TYPE must resolve to a supported string type or PL/SQL integer"});
     }
+    if (syntax.index)
+      collectionSignatures.at(id).oracleAssociativeIndex = std::shared_ptr<const SqlType>(owner, &bound.index);
     collectionTypes.at(id) = std::move(owner);
   }
   const auto collectionBinding = [&](const ProceduralSymbol &symbol) -> std::shared_ptr<const OracleCollectionBinding> {
@@ -5567,6 +5570,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   const auto collectionTypeOf = [&](const ModelExpression &value, ProceduralScopeId scope,
                                     std::size_t offset) -> OracleCollectionTypeId {
+    if (value.oracleAssociativeConstructor) return value.oracleAssociativeConstructor;
     if (value.localSymbol && !value.localRecordMember && !value.oracleCollectionSubscript && !value.oracleCollectionMethod)
       return out.ast.symbols.at(value.localSymbol).oracleCollectionType;
     if (value.kind != ExprKind::Call || value.name.empty() || value.name.size() > 2) return 0;
@@ -7227,6 +7231,7 @@ RoutineDefinition oracleCollectionSignature(const RoutineAst &ast, OracleCollect
   signature.kind = RoutineKind::Scalar;
   signature.proceduralScope = definition.scope;
   signature.proceduralLabel = ast.scopes.at(definition.scope).label;
+  if (definition.index) signature.oracleAssociativeType = id;
   signature.variadic = true;
   // The VARRAY bound is enforced when the constructor runs.
   signature.maxArguments = std::numeric_limits<std::size_t>::max();

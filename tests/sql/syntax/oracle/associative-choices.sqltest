@@ -1,0 +1,104 @@
+case implicit-integer-keys-before-explicit-keys routine-valid version=23 <<SQL
+DECLARE
+  TYPE scores_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  scores scores_type := scores_type(2, 4, 8 => 16);
+  total NUMBER;
+BEGIN total := scores(1) + scores(2) + scores(8); END;
+SQL
+
+case ordinary-variable-and-expressions-as-keys routine-valid version=18 <<SQL
+DECLARE
+  TYPE scores_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  first_key PLS_INTEGER := -5;
+  scores scores_type := scores_type(first_key => 7, 1 + 4 => 9, -10 => 2);
+  total NUMBER;
+BEGIN total := scores(-5) + scores(5) + scores(-10); END;
+SQL
+
+case string-keys-and-overwrite-order routine-valid version=19 <<SQL
+DECLARE
+  TYPE scores_type IS TABLE OF NUMBER INDEX BY VARCHAR2(20);
+  first_key VARCHAR2(20) := 'first';
+  scores scores_type := scores_type(first_key => 7, 'A' || 'Z' => 9, first_key => 14);
+  total NUMBER;
+BEGIN total := scores('first') + scores('AZ'); END;
+SQL
+
+case assignment-can-use-constructor-of-same-type routine-valid version=19 <<SQL
+DECLARE
+  TYPE scores_type IS TABLE OF NUMBER INDEX BY VARCHAR2(20);
+  scores scores_type;
+BEGIN scores := scores_type('key' => 1); END;
+SQL
+
+case empty-associative-qualified-expression routine-valid version=19 <<SQL
+DECLARE
+  TYPE scores_type IS TABLE OF NUMBER INDEX BY VARCHAR2(20);
+  scores scores_type := scores_type();
+BEGIN NULL; END;
+SQL
+
+case association-accepts-repeated-literal-key routine-valid version=19 <<SQL
+DECLARE TYPE scores_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ scores scores_type := scores_type(3 => 12, 3 => 24); total NUMBER;
+BEGIN total := scores(3); END;
+SQL
+
+case keys-are-evaluated-in-declaration-scope routine-valid version=19 <<SQL
+<<scope_label>>
+DECLARE
+  TYPE scores_type IS TABLE OF NUMBER INDEX BY VARCHAR2(20);
+  written_key VARCHAR2(20) := 'first';
+  scores scores_type := scores_type(written_key => 7);
+BEGIN
+  DECLARE written_key VARCHAR2(20) := 'second';
+  BEGIN scores := scope_label.scores_type(written_key => 9); END;
+END scope_label;
+SQL
+
+case null-runtime-key-can-be-handled routine-valid version=19 <<SQL
+DECLARE
+  TYPE scores_type IS TABLE OF NUMBER INDEX BY VARCHAR2(20);
+  scores scores_type;
+BEGIN
+  scores := scores_type(NULL => 1);
+EXCEPTION WHEN VALUE_ERROR THEN NULL;
+END;
+SQL
+
+case positional-after-indexed-is-invalid routine-error InvalidQueryShape version=23 <<SQL
+DECLARE TYPE scores_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ scores scores_type := scores_type(8 => 24, 12);
+BEGIN NULL; END;
+SQL
+
+case string-key-cannot-be-generated-positionally routine-error InvalidQueryShape version=23 <<SQL
+DECLARE TYPE scores_type IS TABLE OF NUMBER INDEX BY VARCHAR2(20);
+ scores scores_type := scores_type(12, 'text' => 24);
+BEGIN NULL; END;
+SQL
+
+case integer-index-rejects-a-date routine-error InvalidQueryShape version=23 <<SQL
+DECLARE TYPE scores_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ scores scores_type := scores_type(DATE '2026-12-05' => 1);
+BEGIN NULL; END;
+SQL
+
+case distinct-local-types-remain-incompatible routine-error InvalidQueryShape version=23 <<SQL
+DECLARE TYPE scores_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ TYPE marks_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ scores scores_type;
+BEGIN scores := marks_type(11 => 8); END;
+SQL
+
+case qualified-aggregates-are-versioned routine-error UnsupportedVersion version=12 <<SQL
+DECLARE TYPE scores_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ scores scores_type := scores_type(3 => 12);
+BEGIN NULL; END;
+SQL
+
+case iterator-choices-need-their-own-scope routine-error UnsupportedSyntax version=23 <<SQL
+DECLARE TYPE scores_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ scores scores_type := scores_type(FOR i IN 1..5 => i*2);
+BEGIN NULL; END;
+SQL

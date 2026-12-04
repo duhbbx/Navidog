@@ -344,6 +344,8 @@ const char *kind(ExprKind k) {
     return "call";
   case ExprKind::NamedArgument:
     return "namedArgument";
+  case ExprKind::OracleAssociativeChoice:
+    return "oracleAssociativeChoice";
   case ExprKind::OutputArgument:
     return "outputArgument";
   case ExprKind::BinaryLiteral:
@@ -3943,6 +3945,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << ",\"localSymbol\":" << e.localSymbol;
       if (e.sqlServerScalar) out << ",\"sqlServerScalar\":" << *e.sqlServerScalar;
       if (e.oracleRecordConstructor) out << ",\"oracleRecordConstructor\":" << e.oracleRecordConstructor;
+      if (e.oracleAssociativeConstructor)
+        out << ",\"oracleAssociativeConstructor\":" << e.oracleAssociativeConstructor;
       if (e.oracleCollectionSubscript) out << ",\"oracleCollectionSubscript\":true";
       if (e.oracleCollectionMethod)
         if (const auto *method = oracleCollectionMethodSpec(*e.oracleCollectionMethod))

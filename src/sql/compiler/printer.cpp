@@ -669,6 +669,10 @@ class Printer {
       }
       if (e.oracleMacroExpansion && (!oracle() || program.sourceExtension != targetExtension))
         fail("Oracle SQL macro expansion requires its native dialect");
+      if ((e.oracleAssociativeConstructor || e.kind == ExprKind::OracleAssociativeChoice) &&
+          (!oracle() || program.sourceDialect != Dialect::Oracle ||
+           program.sourceExtension != SqlExtension::None || targetExtension != SqlExtension::None))
+        fail("associative-array qualified expressions require native Oracle PL/SQL");
       switch (e.kind) {
       case ExprKind::Db2SpecialRegister: {
         const auto *reg = db2SpecialRegister(e.value);
@@ -1143,6 +1147,13 @@ class Printer {
         put(" ");
         put(e.value);
         put(" ");
+        child(e.operands.front());
+        break;
+      case ExprKind::OracleAssociativeChoice:
+        if (e.operands.size() != 2)
+          fail("invalid Oracle associative array choice", DiagnosticCode::InvalidQueryShape);
+        child(e.operands.at(1));
+        text(" => ");
         child(e.operands.front());
         break;
       case ExprKind::OutputArgument:
