@@ -153,7 +153,7 @@ inline bool postgresFunctionAllowsBareReturn(const RoutineAst &ast) {
 inline bool routineSymbolWritable(DialectProfile profile, const ProceduralSymbol &symbol) {
   return !symbol.constant && symbol.kind != SymbolKind::ExceptionStatus &&
          !(profile.dialect == Dialect::Oracle &&
-           (symbol.kind == SymbolKind::LoopIndex ||
+           ((symbol.kind == SymbolKind::LoopIndex && !symbol.oracleIterandMutable.value_or(false)) ||
             (profile.extension != SqlExtension::Dameng && symbol.kind == SymbolKind::Parameter &&
              symbol.mode == ParameterMode::In)));
 }
@@ -207,6 +207,7 @@ inline std::string_view routineEndKeyword(RoutineEnd end) {
 }
 
 struct RoutineCompletionSite {
+  ProceduralSymbolId unreadableIterationIndex = 0;
   std::size_t offset = std::string::npos;
   bool statement = false;
   bool oracleProcedureName = false;

@@ -4570,6 +4570,27 @@ int main() {
       check(!find(completeDm(trigger + "BEGIN :OLD.am"), "AMOUNT", CompletionKind::Column),
             "Dameng completion offered a read-only trigger write target");
     }
+    {
+      const auto completeOracle = [](const std::string &text, int major) {
+        CompletionOptions options;
+        options.language.oracleMajor = major;
+        return completeSql(Dialect::Oracle, text, text.size(), nullptr, {}, options);
+      };
+      expect(completeOracle("BEGIN FOR counter MU", 23), "MUTABLE", CompletionKind::Keyword);
+      expect(completeOracle("BEGIN FOR counter IN 1..9 B", 23), "BY", CompletionKind::Keyword);
+      expect(completeOracle("BEGIN FOR counter IN 1..9 BY 2 WHI", 23), "WHILE", CompletionKind::Keyword);
+      expect(completeOracle("BEGIN FOR counter IN 1..9 BY 2 WHILE counter < 7 WHE", 23),
+             "WHEN", CompletionKind::Keyword);
+      expect(completeOracle("BEGIN FOR counter IN 1..9 BY 2 WHILE cou", 23),
+             "COUNTER", CompletionKind::Variable);
+      expect(completeOracle("BEGIN FOR counter IN 1..3, counter+1..cou", 23),
+             "COUNTER", CompletionKind::Variable);
+      check(!find(completeOracle("BEGIN FOR counter IN 1..9 B", 19), "BY", CompletionKind::Keyword),
+            "Oracle 19c offered the 21c range clause");
+      check(!find(completeOracle("DECLARE counter INT := 3; BEGIN FOR counter IN 1..cou", 19),
+                  "COUNTER", CompletionKind::Variable),
+            "Oracle 19c offered its unreadable loop index in the bounds");
+    }
     for(auto dialect:{Dialect::PostgreSQL,Dialect::SQLite}) {
       auto r=complete(dialect,"SELECT COUNT(*) OVER(ROWS UNBOUNDED PRECEDING EXCLUDE |)");
       expect(r,"CURRENT ROW",CompletionKind::Keyword);expect(r,"GROUP",CompletionKind::Keyword);expect(r,"TIES",CompletionKind::Keyword);expect(r,"NO OTHERS",CompletionKind::Keyword);

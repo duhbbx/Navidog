@@ -187,6 +187,7 @@ constexpr auto featureTable = [] {
     {F::StandardTrim},
     {F::OracleTableMacro, oracleTableMacroVersion},
     {F::OracleExplicitMacroKind, oracleVersion<21>},
+    {F::OracleExtendedIterators, oracleVersion<21>},
     {F::InvisibleColumns, oracleVersion<12>},
     {F::RoutineSqlBody},
     {F::WindowNullTreatment},

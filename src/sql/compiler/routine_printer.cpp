@@ -415,6 +415,17 @@ class RoutineEmitter {
       if (syntax.kind == ProceduralKind::NumericFor) {
         if (target != ast().dialect)
           fail(syntax.origin, "numeric FOR needs a target range, step and loop-index mapping");
+        if (oracle() && featureStatus(target, options.targetLanguage.value_or(options.language),
+                                      SqlFeature::OracleExtendedIterators) != FeatureStatus::Available) {
+          if (syntax.oracleExtendedIterator)
+            fail(*syntax.oracleExtendedIterator, "target needs Oracle 21c extended iterator semantics");
+          for (const auto &range : syntax.numericRanges)
+            for (const auto bound : {range.lower, range.upper})
+              for (const auto &query : model.nodes.at(bound).code.queries)
+                if (std::any_of(query.expressions.begin(), query.expressions.end(),
+                      [&](const auto &value) { return value.localSymbol == syntax.target; }))
+                  fail(ast().nodes.at(bound).origin, "target does not expose the iterand in its range bounds");
+        }
         labeledLoops.insert(syntax.loop);
         numericLoopScopes.emplace(syntax.scope, syntax.loop);
       }
@@ -1737,6 +1748,8 @@ class RoutineEmitter {
     case ProceduralKind::CursorExpression:
       fail(n.origin, "cursor argument is emitted by the enclosing cursor operation");
     case ProceduralKind::RangeBound:
+    case ProceduralKind::RangeStep:
+    case ProceduralKind::RangePredicate:
       fail(n.origin, "FOR range bound cannot be emitted as a statement");
       break;
     case ProceduralKind::QueryForSource:
@@ -1796,13 +1809,26 @@ class RoutineEmitter {
       break;
     }
     case ProceduralKind::NumericFor: {
-      if ((!pg() && !oracle()) || n.rangeBounds.size() < 2 || n.rangeBounds.size() > 3)
+      if ((!pg() && !oracle()) || n.numericRanges.empty())
         fail(n.origin, "invalid numeric FOR range");
-      auto header = loopPrefix(n.loop) + "FOR " + variable(n.target, false) + " IN " +
-          (n.reverseFor ? "REVERSE " : "") + scalar(model.nodes.at(n.rangeBounds[0])) + " .. " +
-          scalar(model.nodes.at(n.rangeBounds[1]));
-      if (n.rangeBounds.size() == 3)
-        header += " BY " + scalar(model.nodes.at(n.rangeBounds[2]));
+      auto header = loopPrefix(n.loop) + "FOR " + variable(n.target, false);
+      const auto &index = ast().symbols.at(n.target);
+      if (index.oracleIterandMutable)
+        header += *index.oracleIterandMutable ? " MUTABLE" : " IMMUTABLE";
+      if (n.explicitIterandType) header += " " + type(index.type, index.typeSource);
+      header += " IN ";
+      bool comma = false;
+      for (const auto &range : n.numericRanges) {
+        if (!range.lower || !range.upper)
+          fail(n.origin, "invalid numeric FOR range bounds", DiagnosticCode::InvalidQueryShape);
+        if (comma) header += ", ";
+        comma = true;
+        if (range.reverse) header += "REVERSE ";
+        header += scalar(model.nodes.at(range.lower)) + " .. " + scalar(model.nodes.at(range.upper));
+        if (range.step) header += " BY " + scalar(model.nodes.at(range.step));
+        if (range.stoppingPredicate) header += " WHILE " + scalar(model.nodes.at(range.stoppingPredicate));
+        if (range.skippingPredicate) header += " WHEN " + scalar(model.nodes.at(range.skippingPredicate));
+      }
       line(header + " LOOP");
       ++indent;
       children(n.children);

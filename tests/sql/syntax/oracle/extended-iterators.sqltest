@@ -1,0 +1,126 @@
+case legacy-index-is-hidden-by-label routine-valid version=19.28 <<SQL
+<<outer_block>>
+DECLARE
+  i NUMBER := 2;
+BEGIN
+  FOR i IN outer_block.i..3 LOOP NULL; END LOOP;
+END;
+/
+SQL
+
+case legacy-self-reference-is-rejected routine-error InvalidQueryShape version=19.28 <<SQL
+DECLARE
+  i NUMBER := 2;
+BEGIN
+  FOR i IN i..3 LOOP NULL; END LOOP;
+END;
+/
+SQL
+
+case legacy-step-requires-21c routine-error UnsupportedVersion version=19.28 <<SQL
+BEGIN FOR i IN 1..5 BY 2 LOOP NULL; END LOOP; END;
+/
+SQL
+
+case legacy-mutable-requires-21c routine-error UnsupportedVersion version=19.28 <<SQL
+BEGIN FOR i MUTABLE IN 1..5 LOOP i := i + 1; END LOOP; END;
+/
+SQL
+
+case legacy-multiple-controls-requires-21c routine-error UnsupportedVersion version=19.28 <<SQL
+BEGIN FOR i IN 1..3, 4..6 LOOP NULL; END LOOP; END;
+/
+SQL
+
+case literal-step-in-21c routine-valid version=21 <<SQL
+BEGIN FOR i IN 1..5 BY 2 LOOP NULL; END LOOP; END;
+/
+SQL
+
+case reverse-range-step routine-valid version=23 <<SQL
+BEGIN FOR i IN REVERSE 1..9 BY 2 LOOP NULL; END LOOP; END;
+/
+SQL
+
+case explicit-decimal-iterand routine-valid version=23 <<SQL
+BEGIN FOR n NUMBER(5, 1) IN 1.0..3.0 BY 0.5 LOOP NULL; END LOOP; END;
+/
+SQL
+
+case decimal-step-just-above-rounding-boundary routine-valid version=23 <<SQL
+BEGIN FOR n NUMBER(5, 1) IN 1.0..3.0 BY 5e-2 LOOP NULL; END LOOP; END;
+/
+SQL
+
+case mutable-iterand-is-writable routine-valid version=23 <<SQL
+BEGIN FOR i MUTABLE IN 1..5 BY 1 LOOP i := i + 1; END LOOP; END;
+/
+SQL
+
+case explicit-immutable-iterand-is-readonly routine-error InvalidQueryShape version=23 <<SQL
+BEGIN FOR i IMMUTABLE IN 1..5 LOOP i := i + 1; END LOOP; END;
+/
+SQL
+
+case explicit-iterand-must-be-numeric routine-error InvalidQueryShape version=23 <<SQL
+BEGIN FOR i VARCHAR2(10) IN 'a'..'z' LOOP NULL; END LOOP; END;
+/
+SQL
+
+case stopping-and-skipping-predicates-see-iterand routine-valid version=23 <<SQL
+BEGIN
+  FOR i IN 1..9 BY 2 WHILE i < 7 WHEN MOD(i, 3) <> 0 LOOP
+    NULL;
+  END LOOP;
+END;
+/
+SQL
+
+case predicate-must-be-boolean routine-error InvalidQueryShape version=23 <<SQL
+BEGIN FOR i IN 1..3 WHEN 1 LOOP NULL; END LOOP; END;
+/
+SQL
+
+case multiple-controls-see-last-iterand routine-valid version=23 <<SQL
+BEGIN
+  FOR i NUMBER IN 1..3, REVERSE i+5..i+6 BY 1 LOOP NULL; END LOOP;
+END;
+/
+SQL
+
+case first-control-can-coalesce-initial-value routine-valid version=23 <<SQL
+BEGIN
+  FOR i IN NVL(i, 1)..3 BY 1 LOOP NULL; END LOOP;
+END;
+/
+SQL
+
+case zero-literal-step routine-error InvalidQueryShape version=23 <<SQL
+BEGIN FOR i IN 1..3 BY 0 LOOP NULL; END LOOP; END;
+/
+SQL
+
+case negative-literal-step routine-error InvalidQueryShape version=23 <<SQL
+BEGIN FOR i IN 1..3 BY -0.5 LOOP NULL; END LOOP; END;
+/
+SQL
+
+case default-index-rounds-step-to-zero routine-error InvalidQueryShape version=23 <<SQL
+BEGIN FOR i IN 1..3 BY 0.4 LOOP NULL; END LOOP; END;
+/
+SQL
+
+case decimal-index-rounds-step-to-zero routine-error InvalidQueryShape version=23 <<SQL
+BEGIN FOR n NUMBER(5, 1) IN 1.0..3.0 BY 0.04 LOOP NULL; END LOOP; END;
+/
+SQL
+
+case iterand-does-not-escape-the-loop routine-error UnknownColumn version=23 <<SQL
+DECLARE
+  sink NUMBER;
+BEGIN
+  FOR i IN 1..3 BY 2 LOOP NULL; END LOOP;
+  sink := i;
+END;
+/
+SQL

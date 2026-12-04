@@ -105,6 +105,53 @@ bool supportedEventUnit(IntervalUnit unit) {
   return unit != IntervalUnit::None && unit != IntervalUnit::Microsecond &&
          unit <= IntervalUnit::MinuteSecond;
 }
+bool oracleStepIsNonPositive(const ModelStatement &query, ExprId id, const SqlType *type) {
+  bool negative = false;
+  while (id) {
+    const auto &expression = query.expressions.at(id);
+    if (expression.kind != ExprKind::Unary || expression.operands.size() != 1 ||
+        (expression.value != "+" && expression.value != "-"))
+      break;
+    negative ^= expression.value == "-";
+    id = expression.operands.front();
+  }
+  const auto &literal = query.expressions.at(id);
+  if (literal.kind == ExprKind::Null) return true;
+  if (literal.kind != ExprKind::Number) return false;
+  std::string_view spelling = literal.value;
+  const auto exponentAt = spelling.find_first_of("eE");
+  const auto mantissa = spelling.substr(0, exponentAt);
+  const auto decimalAt = mantissa.find('.');
+  const auto digitsBefore = decimalAt == std::string_view::npos ? mantissa.size() : decimalAt;
+  std::size_t leadingZeros = 0;
+  char firstDigit = 0;
+  for (const char ch : mantissa) {
+    if (ch == '.') continue;
+    if (ch < '0' || ch > '9') return false;
+    if (ch != '0') {
+      firstDigit = ch;
+      break;
+    }
+    ++leadingZeros;
+  }
+  if (negative || !firstDigit) return true;
+  if (!type) return false;
+  int scale;
+  if (type->family == TypeFamily::Integer) scale = 0;
+  else if (type->family == TypeFamily::Decimal && type->precision && type->scale) scale = *type->scale;
+  else return false;
+  int exponent = 0;
+  if (exponentAt != std::string_view::npos) {
+    spelling.remove_prefix(exponentAt + 1);
+    if (!spelling.empty() && spelling.front() == '+') spelling.remove_prefix(1);
+    const auto last = spelling.data() + spelling.size();
+    const auto parsed = std::from_chars(spelling.data(), last, exponent);
+    if (parsed.ec != std::errc{} || parsed.ptr != last) return false;
+  }
+  const auto firstPower = static_cast<std::int64_t>(digitsBefore) - static_cast<std::int64_t>(leadingZeros) - 1 + exponent;
+  const auto halfUnitPower = -static_cast<std::int64_t>(scale) - 1;
+  return firstPower < halfUnitPower || (firstPower == halfUnitPower && firstDigit < '5');
+}
 std::string structuralSpelling(const Token &token) {
   if (token.kind == TokenKind::Word)
     return asciiUpper(token.value);
@@ -299,12 +346,25 @@ class RoutineParser {
     declareImplicit("tg_nargs", "integer");
     declareImplicit("tg_argv", "text", 1);
   }
-  SourceRange expressionUntil(const std::set<std::string> &stops, bool stopAtFirebirdCursor = false) {
+  SourceRange expressionUntil(const std::set<std::string> &stops, bool stopAtFirebirdCursor = false,
+                              std::initializer_list<const char *> tailKeywords = {}) {
     const auto begin = token().range.begin;
     std::size_t end = begin;
     int parens = 0, cases = 0, brackets = 0;
     while (token().kind != TokenKind::End) {
       const auto word = structuralSpelling(token());
+      if (tailKeywords.size() && !parens && !cases && !brackets && end > begin &&
+          end < token().range.begin && atCompletionSite()) {
+        const auto &before = tokens[at - 1];
+        const auto previous = structuralSpelling(before);
+        if (before.kind == TokenKind::Number || before.kind == TokenKind::String ||
+            before.kind == TokenKind::Parameter || before.kind == TokenKind::Identifier ||
+            previous == ")" || previous == "]" ||
+            (before.kind == TokenKind::Word && previous != "AND" && previous != "OR" &&
+             previous != "NOT" && previous != "IS" && previous != "LIKE" && previous != "BETWEEN" &&
+             previous != "IN" && previous != "THEN" && previous != "ELSE"))
+          completionKeywords(tailKeywords);
+      }
       if (!parens && !cases && !brackets &&
           (stops.count(word) || (stopAtFirebirdCursor && word == "AS" && is("CURSOR", 1))))
         break;
@@ -1894,27 +1954,89 @@ class RoutineParser {
     const bool oracle = lexed.dialect == Dialect::Oracle;
     index.type.name = {oracle ? "PLS_INTEGER" : "integer"};
     index.type.origin = index.origin;
-    need("IN");
-    n.reverseFor = eat("REVERSE");
-    const auto bound = [&](const std::set<std::string> &ends) {
-      ProceduralAstNode expression;
-      expression.kind = ProceduralKind::RangeBound;
-      expression.scope = scope;
-      expression.origin = expression.expression = expressionUntil(ends);
-      n.rangeBounds.push_back(node(std::move(expression)));
+    const auto extended = oracle ? featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleExtendedIterators)
+                                 : FeatureStatus::Unavailable;
+    const auto requireExtended = [&](SourceRange origin) {
+      if (extended == FeatureStatus::RequiresNewerVersion)
+        failAt(origin, "extended Oracle FOR iterators require Oracle Database 21c or later",
+               DiagnosticCode::UnsupportedVersion);
+      if (extended != FeatureStatus::Available)
+        failAt(origin, "extended FOR iterators are unavailable in this product profile",
+               DiagnosticCode::UnsupportedSyntax);
+      if (!n.oracleExtendedIterator) n.oracleExtendedIterator = origin;
     };
-    bound({"..", "LOOP"});
-    if (!eat(".."))
-      fail("FOR over a cursor or query requires a row-iteration model", DiagnosticCode::UnsupportedSyntax);
-    bound({"BY", "LOOP"});
-    if (eat("BY")) {
-      if (oracle) fail("Oracle numeric FOR does not support a BY step");
-      bound({"LOOP"});
+    if (oracle) {
+      if (extended == FeatureStatus::Available) completionKeywords({"MUTABLE", "IMMUTABLE", "IN"});
+      if (is("MUTABLE") || is("IMMUTABLE")) {
+        const auto modifier = take();
+        requireExtended(modifier.range);
+        index.oracleIterandMutable = asciiUpper(modifier.value) == "MUTABLE";
+      }
+      if (!is("IN") && token().kind != TokenKind::End) {
+        requireExtended(token().range);
+        index.type = type(index.typeSource, TypeUse::Declaration, nullptr, &index.typeSourceFields);
+        n.explicitIterandType = true;
+      }
+    }
+    need("IN");
+    const auto declareIndex = [&] {
+      n.scope = enter();
+      out.ast.scopes[scope].label = n.loopLabel;
+      n.target = declare(std::move(index));
+    };
+    // Oracle binds the index in its own range. Releases before 21c reject
+    // references there, whereas extended iterators may read the current value.
+    // PostgreSQL range bounds are evaluated in the outer scope.
+    if (oracle && lexed.options.extension == SqlExtension::None) declareIndex();
+    using Words = std::initializer_list<const char *>;
+    const auto expressionNode = [&](ProceduralKind kind, const std::set<std::string> &ends, Words tails = {}) {
+      ProceduralAstNode expression;
+      expression.kind = kind;
+      expression.scope = scope;
+      expression.origin = expression.expression = expressionUntil(ends, false, tails);
+      if (expression.expression.begin == expression.expression.end && !completionRecovery)
+        fail("expected a FOR iteration expression");
+      if (kind == ProceduralKind::RangeStep || kind == ProceduralKind::RangeBound)
+        expression.target = n.target;
+      if (completionSite && kind == ProceduralKind::RangeBound && n.target &&
+          extended == FeatureStatus::RequiresNewerVersion &&
+          completionSite->offset >= expression.expression.begin && completionSite->offset < expression.expression.end)
+        completionSite->unreadableIterationIndex = n.target;
+      return node(std::move(expression));
+    };
+    const std::set<std::string> upperEnd{"BY", "WHILE", "WHEN", ",", "LOOP", ";"};
+    const std::set<std::string> stepEnd{"WHILE", "WHEN", ",", "LOOP", ";"};
+    for (;;) {
+      NumericIterationRange range;
+      range.reverse = eat("REVERSE");
+      range.lower = expressionNode(ProceduralKind::RangeBound, {"..", ",", "LOOP", ";"});
+      if (!eat(".."))
+        fail("FOR iteration source requires a supported numeric range, cursor, or query",
+             DiagnosticCode::UnsupportedSyntax);
+      range.upper = expressionNode(ProceduralKind::RangeBound, upperEnd,
+          extended == FeatureStatus::Available ? Words{"BY", "WHILE", "WHEN", "LOOP"}
+                                                : oracle ? Words{"LOOP"} : Words{"BY", "LOOP"});
+      if (eat("BY")) {
+        if (oracle) requireExtended(tokens[at - 1].range);
+        range.step = expressionNode(ProceduralKind::RangeStep, stepEnd,
+                                    oracle ? Words{"WHILE", "WHEN", "LOOP"} : Words{"LOOP"});
+      }
+      if (oracle && eat("WHILE")) {
+        requireExtended(tokens[at - 1].range);
+        range.stoppingPredicate = expressionNode(ProceduralKind::RangePredicate, {"WHEN", ",", "LOOP", ";"},
+                                                 {"WHEN", "LOOP", "AND", "OR"});
+      }
+      if (oracle && eat("WHEN")) {
+        requireExtended(tokens[at - 1].range);
+        range.skippingPredicate = expressionNode(ProceduralKind::RangePredicate, {",", "LOOP", ";"},
+                                                 {"LOOP", "AND", "OR"});
+      }
+      n.numericRanges.push_back(range);
+      if (!oracle || !eat(",")) break;
+      requireExtended(tokens[at - 1].range);
     }
     need("LOOP");
-    n.scope = enter();
-    out.ast.scopes[scope].label = n.loopLabel;
-    n.target = declare(std::move(index));
+    if (!n.target) declareIndex();
     beginLoop(n);
     n.children = list({"END"}, RoutineEnd::Loop);
     if (oracle && n.children.empty()) fail("Oracle numeric FOR requires a body statement");
@@ -5081,6 +5203,11 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (mariaDb && symbol.record)
       mariaDbAnchoredRows[symbol.id] = syntax.anchor == TypeAnchor::RowType ||
           (symbol.typeSource && mariaDbAnchoredRows[symbol.typeSource]);
+    if (!completionAt && out.ast.dialect == Dialect::Oracle && symbol.kind == SymbolKind::LoopIndex &&
+        (type.arrayDimensions || syntax.anchor == TypeAnchor::RowType || record ||
+         (type.family != TypeFamily::Unknown && valueCategory(type) != ValueType::Integer &&
+          valueCategory(type) != ValueType::Decimal)))
+      report({DiagnosticCode::InvalidQueryShape, syntax.origin, "Oracle range iterand must have a numeric type"});
     symbolTypes[symbol.id] = std::make_shared<const SqlType>(std::move(type));
     if (symbol.record) out.records.emplace(symbol.id, std::move(record));
   };
@@ -5458,7 +5585,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                                                              : DamengTriggerContext::Body
                                            : DamengTriggerContext::None;
       context.environment = !scalar && !node.oracleProcedureInvocation ? SemanticEnvironment::Sql
-                            : (triggerCondition || node.kind == ProceduralKind::If ||
+                            : (triggerCondition || node.kind == ProceduralKind::RangePredicate || node.kind == ProceduralKind::If ||
                                node.kind == ProceduralKind::CaseWhen ||
                                node.kind == ProceduralKind::While ||
                                node.kind == ProceduralKind::Repeat ||
@@ -5650,6 +5777,34 @@ void lower(RoutineCompilation &out, const std::string &source,
             (type != ValueType::Boolean && type != ValueType::Unknown && type != ValueType::Null))
           report({DiagnosticCode::InvalidQueryShape, node.expression,
                   "Dameng trigger WHEN requires one Boolean expression without subqueries"});
+      }
+      if (!completionAt && out.ast.dialect == Dialect::Oracle &&
+          (node.kind == ProceduralKind::RangePredicate || node.kind == ProceduralKind::RangeStep)) {
+        const auto &query = c->model.at(c->model.roots.front() - 1);
+        if (c->model.roots.size() != 1 || query.projections.size() != 1) {
+          report({DiagnosticCode::InvalidQueryShape, node.expression, "expected one Oracle iteration expression"});
+        } else {
+          const auto value = query.projections.front().expression;
+          if (node.kind == ProceduralKind::RangeStep && oracleStepIsNonPositive(query, value, symbolTypes.at(node.target).get()))
+            report({DiagnosticCode::InvalidQueryShape, node.expression,
+                    "Oracle FOR step must be positive after conversion to the iterand type"});
+          if (node.kind == ProceduralKind::RangePredicate) {
+            const auto type = query.expressions.at(value).type;
+            if (type != ValueType::Unknown && type != ValueType::Boolean && type != ValueType::Null)
+              report({DiagnosticCode::InvalidQueryShape, node.expression, "Oracle FOR predicate must be Boolean"});
+          }
+        }
+      }
+      if (!completionAt && node.kind == ProceduralKind::RangeBound && node.target &&
+          featureStatus(out.ast.dialect, opts, SqlFeature::OracleExtendedIterators) == FeatureStatus::RequiresNewerVersion) {
+        for (const auto &query : c->model.queries)
+          for (const auto &value : query.expressions)
+            if (value.localSymbol == node.target) {
+              report({DiagnosticCode::InvalidQueryShape,
+                      {node.expression.begin + (value.origin.begin - prefix.size()),
+                       node.expression.begin + (value.origin.end - prefix.size())},
+                      "Oracle before 21c cannot read a loop index in its bounds; qualify outer variables with their block label"});
+            }
       }
       if (postgresScalar && !completionAt) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
@@ -6996,6 +7151,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << "],\"mode\":" << int(s.mode);
     if (s.record) out << ",\"record\":true";
+    if (s.oracleIterandMutable)
+      out << ",\"mutableIterand\":" << (*s.oracleIterandMutable ? "true" : "false");
     if (s.type.anchor != TypeAnchor::None) {
       const bool scalar = s.type.anchor == TypeAnchor::Type;
       out << ",\"typeAnchor\":\"" << (c.ast.dialect == Dialect::MariaDB ? (scalar ? "TYPE OF" : "ROW TYPE OF") :
@@ -7347,13 +7504,25 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       }
       out << ']';
     }
-    if (!n.syntax.rangeBounds.empty()) {
-      out << ",\"reverseFor\":" << (n.syntax.reverseFor ? "true" : "false") << ",\"rangeBounds\":[";
-      for (std::size_t j = 0; j < n.syntax.rangeBounds.size(); ++j) {
-        if (j) out << ',';
-        out << n.syntax.rangeBounds[j];
+    if (!n.syntax.numericRanges.empty()) {
+      const auto &first = n.syntax.numericRanges.front();
+      out << ",\"reverseFor\":" << (first.reverse ? "true" : "false")
+          << ",\"rangeBounds\":[" << first.lower << ',' << first.upper;
+      if (first.step) out << ',' << first.step;
+      out << "],\"numericRanges\":[";
+      bool comma = false;
+      for (const auto &range : n.syntax.numericRanges) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"lower\":" << range.lower << ",\"upper\":" << range.upper
+            << ",\"reverse\":" << (range.reverse ? "true" : "false");
+        if (range.step) out << ",\"step\":" << range.step;
+        if (range.stoppingPredicate) out << ",\"while\":" << range.stoppingPredicate;
+        if (range.skippingPredicate) out << ",\"when\":" << range.skippingPredicate;
+        out << '}';
       }
       out << ']';
+      if (n.syntax.explicitIterandType) out << ",\"explicitIterandType\":true";
     }
     if (n.syntax.selectInto) {
       const auto &into = *n.syntax.selectInto;

@@ -6479,6 +6479,9 @@ class Completer {
     }
     if (!routineSite.declarationType) return false;
     expect = routineSite.oracleRefCursorReturn ? Expect::FixedKeywords : Expect::Type;
+    if (!quotedPrefix && !parameterPrefix && qualifier.empty())
+      for (const auto &word : routineSite.keywords)
+        add(word, word, "declaration keyword", CompletionKind::Keyword, 150);
     relations();
     if (dialect == Dialect::Oracle && !parameterPrefix) oracleLocalTypeNames();
     if (catalog && !qualifier.empty() && !routineSite.oracleRefCursorReturn) {
@@ -8982,6 +8985,8 @@ class Completer {
         }
         if (!shadowed.insert(key(label)).second)
           continue;
+        if (symbol.id == routineSite.unreadableIterationIndex)
+          continue;
         if (routineSite.oracleRefCursorReturn && !symbol.record)
           continue;
         if (cursorOnly && (dialect == Dialect::PostgreSQL ? !postgresRefcursor(symbol)
@@ -9010,7 +9015,8 @@ class Completer {
                 : damengRow || isPostgresTriggerRow(routine.ast, symbol) ? "trigger row"
                 : symbol.kind == SymbolKind::Implicit ? "PL/pgSQL implicit variable"
                 : symbol.kind == SymbolKind::LoopRecord ? "cursor loop record"
-                : symbol.kind == SymbolKind::LoopIndex ? "numeric FOR index"
+                : symbol.kind == SymbolKind::LoopIndex
+                    ? symbol.oracleIterandMutable.value_or(false) ? "mutable FOR index" : "numeric FOR index"
                 : symbol.kind == SymbolKind::ExceptionStatus ? "PL/pgSQL exception status"
                 : "local variable";
         if (symbol.type.anchor != TypeAnchor::None) {

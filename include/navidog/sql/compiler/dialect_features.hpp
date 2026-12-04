@@ -68,6 +68,7 @@ enum class SqlFeature {
   InvisibleColumns,
   OracleTableMacro,
   OracleExplicitMacroKind,
+  OracleExtendedIterators,
   OpenGaussDatabaseExistenceGuard,
   OpenGaussDuplicateKey,
   OpenGaussOnConflict,

@@ -3968,15 +3968,50 @@ END;
     require(forRoutine.ok(),forRoutine.diagnostics.empty()?"numeric FOR did not parse":forRoutine.diagnostics.front().message.c_str());
     const auto loop=std::find_if(forRoutine.ast.nodes.begin(),forRoutine.ast.nodes.end(),
         [](const auto &node){return node.kind==ProceduralKind::NumericFor;});
-    require(loop!=forRoutine.ast.nodes.end() && loop->rangeBounds.size()==3 && loop->reverseFor &&
+    require(loop!=forRoutine.ast.nodes.end() && loop->numericRanges.size()==1 &&
+            loop->numericRanges.front().step && loop->numericRanges.front().reverse &&
             forRoutine.ast.symbols.at(loop->target).kind==SymbolKind::LoopIndex &&
-            forRoutine.ast.nodes.at(loop->rangeBounds.front()).scope!=loop->scope,
+            forRoutine.ast.nodes.at(loop->numericRanges.front().lower).scope!=loop->scope,
             "loop body and range share the wrong binding scope");
     require(good(pg,pg,pgFor).sql.find(" BY 2 LOOP")!=std::string::npos,"numeric FOR lost step");
     bad(pg,my,pgFor);
     good(ora,ora,"CREATE PROCEDURE p AS BEGIN FOR i IN REVERSE 1..3 LOOP NULL; END LOOP; END;");
     require(!compileRoutine(ora,"CREATE PROCEDURE p AS BEGIN FOR i IN 1..3 LOOP i:=2; END LOOP; END;").ok(),
             "Oracle FOR index accepted assignment");
+    {
+      ConversionOptions modern;
+      modern.language.oracleMajor = 23;
+      modern.targetLanguage = modern.language;
+      const std::string input = "CREATE FUNCTION sum_ranges RETURN NUMBER AS "
+          "total NUMBER := 0; BEGIN FOR i MUTABLE NUMBER(8, 2) IN 1..3 BY 1 "
+          "WHILE i < 4 WHEN MOD(i, 2) = 1, REVERSE i+5..i+6 BY 1 LOOP "
+          "total := total * 10 + i; IF i < 0 THEN i := i+1; END IF; END LOOP; RETURN total; END;";
+      const auto routine = compileRoutine(ora, input, modern.language);
+      require(routine.ok(), routine.diagnostics.empty() ? "Oracle extended iterators did not parse"
+                                                        : routine.diagnostics.front().message.c_str());
+      const auto rangeLoop = std::find_if(routine.ast.nodes.begin(), routine.ast.nodes.end(),
+          [](const auto &node) { return node.kind == ProceduralKind::NumericFor; });
+      require(rangeLoop != routine.ast.nodes.end() && rangeLoop->numericRanges.size() == 2 &&
+                  rangeLoop->numericRanges.front().stoppingPredicate && rangeLoop->numericRanges.front().skippingPredicate &&
+                  routine.ast.symbols.at(rangeLoop->target).oracleIterandMutable == true,
+              "Oracle iterator lost its mutability, controls, or predicates");
+      const auto &range = rangeLoop->numericRanges.back();
+      const auto &bound = routine.model.nodes.at(range.lower).code.front();
+      require(std::any_of(bound.expressions.begin(), bound.expressions.end(),
+                 [&](const auto &expression) { return expression.localSymbol == rangeLoop->target; }),
+              "Oracle chained bounds did not bind the current iterand");
+      require(dumpRoutineModel(routine).find("\"numericRanges\":[") != std::string::npos,
+              "Oracle extended ranges are missing from the IR inspection");
+      const auto generated = convertSql(ora, ora, input, modern);
+      require(generated.ok() && generated.targetValidated && generated.sql.find(" MUTABLE NUMBER(8, 2)") != std::string::npos,
+              "Oracle target generation lost typed iterand syntax");
+      const auto formatted = formatSql(ora, input, {}, {modern.language});
+      require(formatted.ok() && formatted.syntaxSupported && compileRoutine(ora, formatted.sql, modern.language).ok(),
+              "Oracle extended iterators changed meaning after formatting");
+      modern.targetLanguage->oracleMajor = 19;
+      const auto legacy = convertSql(ora, ora, input, modern);
+      require(!legacy.ok(), "Oracle 19c accepted 21c iterator syntax through conversion");
+    }
     require(!compileRoutine(pg,"CREATE FUNCTION f() RETURNS INTEGER LANGUAGE plpgsql AS $$ "
                                "BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; RETURN i; END; $$;").ok(),
             "FOR index escaped its loop scope");

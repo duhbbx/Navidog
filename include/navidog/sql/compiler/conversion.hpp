@@ -73,7 +73,9 @@ enum class ProceduralKind {
   FirebirdParameterDefault,
   FirebirdRaise,
   FirebirdAutonomousTransaction,
-  DamengTriggerCondition
+  DamengTriggerCondition,
+  RangeStep,
+  RangePredicate
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -182,6 +184,7 @@ struct ProceduralSymbol {
   std::shared_ptr<const MariaDbRowType> mariaDbRowType;
   bool firebirdNotNull = false;
   std::optional<std::string> firebirdCollation;
+  std::optional<bool> oracleIterandMutable;
 };
 enum class ExceptionConditionKind {
   Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException,
@@ -282,6 +285,12 @@ struct FirebirdDynamicSql {
   std::uint32_t dataSource = 0, user = 0, password = 0, role = 0;
 };
 
+struct NumericIterationRange {
+  std::uint32_t lower = 0, upper = 0, step = 0;
+  std::uint32_t stoppingPredicate = 0, skippingPredicate = 0;
+  bool reverse = false;
+};
+
 // Syntax nodes retain source spans; lowering creates owning expression/query
 // IR.
 struct ProceduralAstNode {
@@ -298,8 +307,9 @@ struct ProceduralAstNode {
   std::string loopLabel;  // Source label when explicitly declared or referenced.
   ProceduralScopeId blockTarget = 0; // Target of a MySQL LEAVE from BEGIN ... END.
   std::optional<SelectIntoAssignment> selectInto;
-  std::vector<std::uint32_t> rangeBounds;
-  bool reverseFor = false;
+  std::vector<NumericIterationRange> numericRanges;
+  std::optional<SourceRange> oracleExtendedIterator;
+  bool explicitIterandType = false;
   std::vector<std::uint32_t> handlers;
   std::vector<ExceptionCondition> conditions;
   std::optional<MySqlHandlerMode> mysqlHandlerMode;
