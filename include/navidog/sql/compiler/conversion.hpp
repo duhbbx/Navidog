@@ -217,6 +217,7 @@ struct ProceduralSymbol {
   std::optional<std::string> firebirdCollation;
   std::optional<bool> oracleIterandMutable;
   bool oracleCursorIterand = false;
+  bool sqlServerReadOnly = false, sqlServerTableVariable = false;
 };
 enum class ExceptionConditionKind {
   Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException,

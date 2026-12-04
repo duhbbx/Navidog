@@ -279,8 +279,8 @@ class RoutineParser {
       value.erase(0, 1);
     auto key = canonicalIdentifier(lexed.dialect, value,
                                    t.kind == TokenKind::Identifier);
-    if (variable &&
-        (mysql(lexed.dialect) || lexed.dialect == Dialect::SQLServer))
+    if (variable && (mysql(lexed.dialect) || (lexed.dialect == Dialect::SQLServer &&
+         lexed.options.sqlServerCaseSensitiveIdentifiers != true)))
       for (auto &ch : key)
         if (ch >= 'A' && ch <= 'Z')
           ch += 32;
@@ -746,6 +746,7 @@ class RoutineParser {
     v.kind = SymbolKind::Variable;
     v.origin = {begin, token().range.begin};
     v.constant = lexed.dialect == Dialect::Oracle && eat("CONSTANT");
+    if (lexed.dialect == Dialect::SQLServer) eat("AS");
     v.type = type(v.typeSource, TypeUse::Declaration, &v.typeCursor, &v.typeSourceFields, false, &v.mariaDbRowType);
     v.record = v.mariaDbRowType || (v.typeSourceFields.empty() && recordType(v.type, v.typeSource));
     resolveOracleVariableType(v);
@@ -4122,6 +4123,8 @@ class RoutineParser {
           else
             eat("IN");
         }
+        if (lexed.dialect == Dialect::SQLServer && token().kind != TokenKind::Parameter)
+          fail("expected a Transact-SQL parameter beginning with @");
         p.name = name();
         if (lexed.dialect == Dialect::Oracle) {
           if (eat("IN")) {
@@ -4131,12 +4134,39 @@ class RoutineParser {
         }
         if ((out.ast.oraclePackageBody || oracleLocal) && p.mode != ParameterMode::In) p.nocopy = eat("NOCOPY");
         p.type = type(p.typeSource, TypeUse::Signature, nullptr, &p.typeSourceFields, false, &p.mariaDbRowType);
-        if (eat("OUTPUT") || eat("OUT")) p.mode = ParameterMode::InOut;
+        if (lexed.dialect == Dialect::SQLServer) {
+          const auto declared = resolveDeclaredType(p.type, Dialect::SQLServer, TypeUse::Signature);
+          const bool tableTypeCandidate = declared.type.family == TypeFamily::Unknown &&
+              p.type.name.size() <= 2 && p.type.arguments.empty() && p.type.modifiers.empty();
+          if (tableTypeCandidate && atCompletionSite()) completionKeywords({"READONLY", "OUTPUT"});
+          if (eat("READONLY")) {
+            if (!lexed.options.sqlServerAtLeast(10))
+              failAt(tokens[at - 1].range, "table-valued parameters require SQL Server 2008 or later",
+                     DiagnosticCode::UnsupportedVersion);
+            if (!tableTypeCandidate || p.mode != ParameterMode::In)
+              failAt(tokens[at - 1].range, "READONLY requires a named table type and an input parameter",
+                     DiagnosticCode::InvalidQueryShape);
+            p.sqlServerReadOnly = p.sqlServerTableVariable = true;
+            if (is("OUTPUT") || is("OUT"))
+              fail("a table-valued parameter cannot be declared OUTPUT", DiagnosticCode::InvalidQueryShape);
+          }
+        }
+        if (eat("OUTPUT") || eat("OUT")) {
+          p.mode = ParameterMode::InOut;
+          if (lexed.dialect == Dialect::SQLServer && is("READONLY"))
+            fail("a table-valued parameter cannot be declared OUTPUT", DiagnosticCode::InvalidQueryShape);
+        }
       }
       p.record = p.mariaDbRowType || (p.typeSourceFields.empty() && recordType(p.type, p.typeSource));
       resolveOracleVariableType(p);
-      if (eat("DEFAULT") || eat(":=") || eat("="))
-        p.initializer = expressionUntil({",", ")"});
+      if (eat("DEFAULT") || eat(":=") || eat("=")) {
+        if (p.sqlServerReadOnly)
+          fail("a table-valued parameter cannot have a scalar default", DiagnosticCode::InvalidQueryShape);
+        p.initializer = expressionUntil(lexed.dialect == Dialect::SQLServer ?
+            std::set<std::string>{",", ")", "AS", "READONLY"} : std::set<std::string>{",", ")"});
+        if (lexed.dialect == Dialect::SQLServer && is("READONLY"))
+          fail("a table-valued parameter cannot have a scalar default", DiagnosticCode::InvalidQueryShape);
+      }
       p.origin.end = token().range.begin;
       parameters.push_back(declare(p));
       if (!eat(","))
@@ -6566,31 +6596,68 @@ void lower(RoutineCompilation &out, const std::string &source,
     }
   std::vector<std::pair<std::size_t, std::shared_ptr<const NameResolutionContext::LocalTables>>> tableScopes;
   if (out.ast.dialect == Dialect::SQLServer) {
+    names.dialect = Dialect::SQLServer;
     names.sqlServerTables.reset();
     names.sqlServerTablesComplete = true;
     names.sqlServerScalars.reset();
     names.sqlServerScalarsComplete = false; // The routine's own binder handles undeclared variables.
+    names.sqlServerScalarCaseSensitive = opts.sqlServerCaseSensitiveIdentifiers;
+
+    auto locals = names;
+    const auto tableBinding = [&](ProceduralSymbol &symbol, bool parameter) {
+      if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+      const auto &syntax = symbol.type;
+      if (!symbol.sqlServerReadOnly &&
+          resolveDeclaredType(syntax, Dialect::SQLServer).type.family != TypeFamily::Unknown) return;
+      const auto declaration = catalog ? catalog->findSqlServerType(names, syntax.name) : std::nullopt;
+      const auto declaredType = declaration ? declaration->sqlServerTableType : nullptr;
+      if (parameter && !completionAt) {
+        if (declaration && symbol.sqlServerReadOnly && !declaredType)
+          report({DiagnosticCode::InvalidQueryShape, syntax.origin, "READONLY requires a SQL Server table type"});
+        if (declaredType && !symbol.sqlServerReadOnly)
+          report({DiagnosticCode::InvalidQueryShape, syntax.origin, "a table-valued parameter requires READONLY"});
+      }
+      if (!declaredType && !symbol.sqlServerReadOnly) return;
+      if (!parameter && !completionAt && symbol.initializer.end > symbol.initializer.begin)
+        report({DiagnosticCode::InvalidQueryShape, symbol.initializer, "a table variable cannot have a scalar initializer"});
+      symbol.sqlServerTableVariable = true;
+      out.model.syntax.symbols[symbol.id].sqlServerTableVariable = true;
+      std::shared_ptr<const TableDefinition> definition = declaredType;
+      if (!definition) {
+        auto unknown = std::make_shared<TableDefinition>();
+        unknown->complete = unknown->arityKnown = false;
+        definition = std::move(unknown);
+      }
+      if (auto issue = declareSqlServerLocalTable(locals,
+          {std::move(definition), symbol.origin, declaredType, parameter, "@" + symbol.name}))
+        if (!completionAt) report(std::move(*issue));
+    };
+    for (const auto id : out.ast.parameters)
+      tableBinding(out.ast.symbols.at(id), true);
+    if (locals.sqlServerTables) tableScopes.emplace_back(0, locals.sqlServerTables);
     std::vector<const ProceduralAstNode *> declarations;
     for (const auto &node : out.ast.nodes)
-      if (node.kind == ProceduralKind::SqlServerTableDeclaration &&
-          (!completionAt || node.expression.end <= *completionAt))
+      if ((node.kind == ProceduralKind::SqlServerTableDeclaration || node.kind == ProceduralKind::Declare) &&
+          (!completionAt || node.origin.end <= *completionAt))
         declarations.push_back(&node);
     std::sort(declarations.begin(), declarations.end(),
-        [](const auto *a, const auto *b) { return a->expression.begin < b->expression.begin; });
-    auto locals = names;
+        [](const auto *a, const auto *b) { return a->origin.begin < b->origin.begin; });
     for (const auto *node : declarations) {
-      const auto range = node->expression;
-      if (!charge(range.end - range.begin, range)) return;
-      auto table = compile(Dialect::SQLServer, source.substr(range.begin, range.end - range.begin), opts);
-      if (!table->ok() || table->model.roots.empty()) continue;
-      if (auto diagnostic = declareSqlServerLocalTable(locals, table->model.front())) {
-        if (!completionAt) {
-          diagnostic->range = range;
-          report(std::move(*diagnostic));
-        }
+      const auto prior = locals.sqlServerTables;
+      if (node->kind == ProceduralKind::Declare) {
+        tableBinding(out.ast.symbols.at(node->target), false);
       } else {
-        tableScopes.emplace_back(range.end, locals.sqlServerTables);
+        const auto range = node->expression;
+        if (!charge(range.end - range.begin, range)) return;
+        const auto table = compile(Dialect::SQLServer, source.substr(range.begin, range.end - range.begin), opts);
+        if (table->ok() && !table->model.roots.empty())
+          if (auto issue = declareSqlServerLocalTable(locals, table->model.front()))
+            if (!completionAt) {
+              issue->range = range;
+              report(std::move(*issue));
+            }
       }
+      if (prior != locals.sqlServerTables) tableScopes.emplace_back(node->origin.end, locals.sqlServerTables);
     }
     out.sqlServerLocalTables = locals.sqlServerTables;
   }
@@ -8384,7 +8451,8 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
     const auto &parameter = ast.symbols[id];
     if (ast.dialect == Dialect::PostgreSQL && ast.function && parameter.mode == ParameterMode::Out)
       continue;
-    const bool hasDefault = parameter.initializer.end > parameter.initializer.begin;
+    const bool hasDefault = parameter.initializer.end > parameter.initializer.begin ||
+        (parameter.sqlServerReadOnly && result.procedure);
     if (!hasDefault) ++result.minArguments;
     ++result.maxArguments;
     auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, hasDefault, false});
@@ -8762,6 +8830,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << "],\"mode\":" << int(s.mode);
     if (s.record) out << ",\"record\":true";
+    if (s.sqlServerTableVariable) out << ",\"sqlServerTableVariable\":true";
+    if (s.sqlServerReadOnly) out << ",\"sqlServerReadOnly\":true";
     if (s.oracleIterandMutable)
       out << ",\"mutableIterand\":" << (*s.oracleIterandMutable ? "true" : "false");
     if (s.type.anchor != TypeAnchor::None) {

@@ -154,9 +154,11 @@ void loadCatalog(sql::Dialect dialect, const sql::LanguageOptions &options, cons
   if (schema->model.roots.empty()) throw std::runtime_error("empty catalog fixture");
   for (auto root : schema->model.roots) {
     const auto &statement = schema->model.at(root - 1);
+    const bool supportedType = dialect == sql::Dialect::SQLServer && statement.ddl &&
+        statement.ddl->object == sql::ObjectKind::Type;
     if (statement.kind != sql::StatementKind::Create || !statement.ddl ||
-        statement.ddl->object != sql::ObjectKind::Table || statement.ddl->definitions.empty())
-      throw std::runtime_error("catalog fixture expects CREATE TABLE with declared columns");
+        (statement.ddl->object != sql::ObjectKind::Table && !supportedType) || statement.ddl->definitions.empty())
+      throw std::runtime_error("catalog fixture expects CREATE TABLE or a SQL Server table type with declared columns");
     if (const auto error = context.observe(schema->model, root))
       throw std::runtime_error("invalid catalog fixture: " + error->message);
   }

@@ -3927,8 +3927,11 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         const bool sqlBody = routine.ast.postgresBody != PostgresRoutineBody::PlPgSql;
         const auto samePostgresTypes = sameProduct &&
             hasFeatureGrammar({source, options.language.extension}, SqlFeature::PostgresUserTypes);
-        const auto *targetCatalog = (sqlBody || routine.ast.oraclePackageBody || samePostgresTypes) &&
-            source == target && options.qualifiers.empty() ? &context : nullptr;
+        const bool sameSqlServerTableTypes = sameProduct && source == Dialect::SQLServer &&
+            std::any_of(routine.ast.symbols.begin(), routine.ast.symbols.end(),
+                        [](const auto &symbol) { return symbol.sqlServerTableVariable; });
+        const auto *targetCatalog = (sqlBody || routine.ast.oraclePackageBody || samePostgresTypes ||
+            sameSqlServerTableTypes) && source == target && options.qualifiers.empty() ? &context : nullptr;
         auto targetNames = options.names;
         if (sameProduct && source == Dialect::PostgreSQL)
           targetNames.postgresRoutineNamePolicy = sourceNames.postgresRoutineNamePolicy;

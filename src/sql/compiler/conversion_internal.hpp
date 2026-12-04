@@ -144,8 +144,8 @@ inline bool isPostgresTriggerRow(const RoutineAst &ast, const ProceduralSymbol &
          (symbol.name == "new" || symbol.name == "old");
 }
 inline bool sqlRoutineSymbolVisible(const RoutineAst &ast, const ProceduralSymbol &symbol) {
-  return ast.postgresBody == PostgresRoutineBody::PlPgSql ||
-         symbol.kind != SymbolKind::Parameter || symbol.mode != ParameterMode::Out;
+  return !symbol.sqlServerTableVariable && (ast.postgresBody == PostgresRoutineBody::PlPgSql ||
+         symbol.kind != SymbolKind::Parameter || symbol.mode != ParameterMode::Out);
 }
 template<class Visit> void forEachPostgresParameter(const RoutineAst &ast, Visit visit) {
   std::size_t ordinal = 0;
@@ -170,7 +170,7 @@ inline bool postgresFunctionAllowsBareReturn(const RoutineAst &ast) {
           (ast.result.name.size() == 1 || (ast.result.name.size() == 2 && ast.result.name.front() == "pg_catalog")));
 }
 inline bool routineSymbolWritable(DialectProfile profile, const ProceduralSymbol &symbol) {
-  return !symbol.constant && symbol.kind != SymbolKind::ExceptionStatus &&
+  return !symbol.constant && !symbol.sqlServerTableVariable && symbol.kind != SymbolKind::ExceptionStatus &&
          !(profile.dialect == Dialect::Oracle &&
            ((symbol.kind == SymbolKind::LoopIndex && !symbol.oracleCursorIterand && !symbol.oracleIterandMutable.value_or(false)) ||
             (profile.extension != SqlExtension::Dameng && symbol.kind == SymbolKind::Parameter &&

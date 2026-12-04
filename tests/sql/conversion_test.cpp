@@ -1067,6 +1067,19 @@ int main() {
                   !dropped->model.queries.back().sqlServerExecute->embeddedBatch->resultSets.front()->arityKnown,
               "DROP TYPE did not clear the prior row definition");
     }
+    {
+      constexpr auto ms = Dialect::SQLServer;
+      const std::string source = "CREATE TYPE dbo.LineList AS TABLE (id int, amount decimal(12,3));\nGO\n"
+          "CREATE PROCEDURE dbo.list_lines @input dbo.LineList READONLY AS BEGIN "
+          "DECLARE @rows AS dbo.LineList; INSERT INTO @rows (id, amount) SELECT id, amount FROM @input; "
+          "SELECT * FROM @rows; END;\nGO\n"
+          "EXEC dbo.list_lines;\n";
+      const auto replay = good(ms, ms, source);
+      require(replay.sql.find("@input [dbo].[LineList] READONLY") != std::string::npos &&
+                  replay.sql.find("DECLARE @rows [dbo].[LineList]") != std::string::npos,
+              "native procedure replay lost table parameter or local variable type");
+      bad(ms, Dialect::PostgreSQL, source);
+    }
     trinoScalarArrayUnnestConversion();
     db2MergeEmission();
     {

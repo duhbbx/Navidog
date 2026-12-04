@@ -437,6 +437,10 @@ class RoutineEmitter {
       if (symbol.kind == SymbolKind::Implicit || symbol.kind == SymbolKind::LoopIndex ||
           symbol.kind == SymbolKind::LoopRecord ||
           symbol.kind == SymbolKind::ExceptionStatus || symbol.kind == SymbolKind::OutputParameter) continue;
+      if (symbol.sqlServerTableVariable && (!mssql() || !options.qualifiers.empty()))
+        fail(symbol.origin, "table-valued parameters and variables require the native SQL Server type identity");
+      if (symbol.sqlServerReadOnly && options.targetLanguage && !options.targetLanguage->sqlServerAtLeast(10))
+        fail(symbol.origin, "table-valued parameters require SQL Server 2008 or later", DiagnosticCode::UnsupportedVersion);
       lowerRoutineType(symbol.type);
       if (symbol.kind == SymbolKind::Parameter && !ast().oraclePackageBody &&
           !nestedSubprogram[symbol.scope] && symbol.initializer.end > symbol.initializer.begin)
@@ -660,6 +664,8 @@ class RoutineEmitter {
         for (const auto &e : q.expressions)
           for (const auto &part : e.name)
             used.insert(part);
+    for (const auto &symbol : ast().symbols)
+      if (symbol.sqlServerTableVariable) used.insert(symbol.name);
     names = options.generation;
     if (ast().damengTrigger) names.compactExpressions = true;
     names.localNames.resize(ast().symbols.size());
@@ -679,7 +685,7 @@ class RoutineEmitter {
           symbol.scope == ast().oraclePackageBody->scope;
       const bool keepName = symbol.kind == SymbolKind::Parameter || symbol.kind == SymbolKind::OutputParameter ||
                             symbol.kind == SymbolKind::Implicit || symbol.kind == SymbolKind::CursorParameter ||
-                            exceptionStatus || packageGlobal ||
+                            exceptionStatus || packageGlobal || symbol.sqlServerTableVariable ||
                             (pg() && postgresRefcursor(symbol) &&
                              std::any_of(ast().scopes.at(symbol.scope).cursors.begin(),
                                  ast().scopes.at(symbol.scope).cursors.end(),
@@ -2334,6 +2340,8 @@ public:
         else if (named)
           header += ' ';
         header += p.mariaDbRowType ? mariaDbRowType(*p.mariaDbRowType) : type(p.type, p.typeSource);
+        if (mssql() && p.sqlServerReadOnly)
+          header += " READONLY";
         if (mssql() && p.mode != ParameterMode::In)
           header += " OUTPUT";
       }

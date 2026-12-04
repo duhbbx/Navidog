@@ -140,3 +140,119 @@ SQL
 case sql-server-2014-has-no-drop-guard syntax-error UnsupportedVersion version=12 <<SQL
 DROP TYPE IF EXISTS dbo.Lines;
 SQL
+
+catalog routine-table-types <<SQL
+CREATE TYPE dbo.LineList AS TABLE (line_id int NOT NULL PRIMARY KEY, amount decimal(12,3));
+CREATE TYPE dbo.AuditList AS TABLE (line_id int NOT NULL, amount decimal(12,3));
+SQL
+
+case readonly-routine-table-parameter routine-valid catalog=routine-table-types <<SQL
+CREATE PROCEDURE dbo.list_lines @input dbo.LineList READONLY AS
+BEGIN
+  DECLARE @copy AS dbo.LineList;
+  INSERT INTO @copy (line_id, amount) SELECT line_id, amount FROM @input;
+  SELECT c.line_id, c.amount FROM @copy c;
+END;
+SQL
+
+case readonly-unavailable-shape routine-valid <<SQL
+CREATE PROCEDURE dbo.list_lines @input dbo.LineList READONLY AS
+BEGIN
+  SELECT r.line_id, r.amount FROM @input r;
+END;
+SQL
+
+case readonly-table-parameter-function routine-valid catalog=routine-table-types <<SQL
+CREATE FUNCTION dbo.count_lines(@input dbo.LineList READONLY) RETURNS int AS
+BEGIN
+  DECLARE @count int;
+  SELECT @count = COUNT(*) FROM @input;
+  RETURN @count;
+END;
+SQL
+
+case readonly-table-parameter-in-procedure-with-other-parameters routine-valid catalog=routine-table-types <<SQL
+CREATE PROCEDURE dbo.list_lines @target int, @input dbo.LineList READONLY, @out decimal(12,3) OUTPUT AS
+BEGIN
+  SELECT @out = r.amount FROM @input r WHERE r.line_id = @target;
+END;
+SQL
+
+case readonly-table-parameter-unknown-column routine-error UnknownColumn catalog=routine-table-types <<SQL
+CREATE PROCEDURE dbo.list_lines @input dbo.LineList READONLY AS
+BEGIN
+  SELECT r.missing FROM @input r;
+END;
+SQL
+
+case table-variable-scope-before-declaration routine-error UnknownTable catalog=routine-table-types <<SQL
+CREATE PROCEDURE dbo.list_lines AS
+BEGIN
+  SELECT amount FROM @copy;
+  DECLARE @copy dbo.LineList;
+END;
+SQL
+
+case readonly-table-parameter-delete routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.list_lines @input dbo.LineList READONLY AS
+BEGIN
+  DELETE FROM @input;
+END;
+SQL
+
+case readonly-table-parameter-update-alias routine-error InvalidQueryShape catalog=routine-table-types <<SQL
+CREATE PROCEDURE dbo.list_lines @input dbo.LineList READONLY AS
+BEGIN
+  UPDATE r SET amount = 5 FROM @input AS r;
+END;
+SQL
+
+case readonly-parameter-insert-target routine-error InvalidQueryShape catalog=routine-table-types <<SQL
+CREATE PROCEDURE dbo.list_lines @input dbo.LineList READONLY AS
+BEGIN
+  INSERT INTO @input (line_id, amount) VALUES (1, 7.5);
+END;
+SQL
+
+case readonly-parameter-output-target routine-error InvalidQueryShape catalog=routine-table-types <<SQL
+CREATE PROCEDURE dbo.list_lines @input dbo.LineList READONLY AS
+BEGIN
+  DECLARE @copy AS dbo.LineList;
+  DELETE FROM @copy OUTPUT deleted.line_id INTO @input (line_id);
+END;
+SQL
+
+case readonly-table-parameter-cannot-assign-scalar routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.list_lines @input dbo.LineList READONLY AS
+BEGIN
+  SET @input = 1;
+END;
+SQL
+
+case readonly-only-for-table-type routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.list_lines @input int READONLY AS
+BEGIN
+  SELECT @input;
+END;
+SQL
+
+case table-parameter-requires-readonly routine-error InvalidQueryShape catalog=routine-table-types <<SQL
+CREATE PROCEDURE dbo.list_lines @input dbo.LineList AS
+BEGIN
+  SELECT r.line_id FROM @input r;
+END;
+SQL
+
+case readonly-table-no-output routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.list_lines @input dbo.LineList READONLY OUTPUT AS
+BEGIN
+  SELECT r.line_id FROM @input r;
+END;
+SQL
+
+case readonly-table-no-default routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.list_lines @input dbo.LineList = NULL READONLY AS
+BEGIN
+  SELECT r.line_id FROM @input r;
+END;
+SQL

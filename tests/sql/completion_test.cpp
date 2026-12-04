@@ -6043,6 +6043,23 @@ int main() {
              "N'@lines dbo.LineList READONLY';"), "@lines", CompletionKind::Table);
       expect(complete(ms, tableType + "EXEC (N'SELECT 1') WITH RESULT SETS (AS TYPE dbo.LineL|"),
              "LineList", CompletionKind::Type);
+      auto type = std::make_shared<const TableDefinition>(TableDefinition{"app", "dbo", "LineList",
+          {{"line_id", ValueType::Integer}, {"quantity", ValueType::Decimal}}});
+      CatalogObjectDefinition entry{CatalogObjectKind::Type, "app", "dbo", "LineList"};
+      entry.sqlServerTableType = std::move(type);
+      catalog.objects.push_back(std::move(entry));
+      expect(complete(ms, "CREATE PROCEDURE dbo.inspect @lines dbo.LineList READ| AS "
+                          "BEGIN SELECT 1; END;", &catalog),
+             "READONLY", CompletionKind::Keyword);
+      expect(complete(ms, "CREATE PROCEDURE dbo.inspect @lines dbo.LineList READONLY AS "
+                          "BEGIN SELECT r.qua| FROM @lines r; END;", &catalog),
+             "quantity", CompletionKind::Column);
+      expect(complete(ms, "CREATE PROCEDURE dbo.inspect @lines dbo.LineList READONLY AS "
+                          "BEGIN DECLARE @copies AS dbo.LineList; SELECT r.qua| FROM @copies r; END;", &catalog),
+             "quantity", CompletionKind::Column);
+      expect(complete(ms, "CREATE PROCEDURE dbo.inspect @lines dbo.LineList READONLY AS "
+                          "BEGIN SELECT * FROM @li|; END;", &catalog),
+             "@lines", CompletionKind::Table);
       const auto declarations = complete(ms,
           "EXEC sys.sp_executesql @stmt=N'SELECT @nee|', @params=N'@needed DECIMAL(9,2), @output NVARCHAR(20) OUTPUT';",
           &catalog);
