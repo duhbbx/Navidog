@@ -240,6 +240,7 @@ struct RoutineCompletionSite {
   std::optional<bool> oracleIterationControlStart; // True when an index/value pair is declared.
   bool oracleForallBoundStart = false;
   bool oracleForallCollection = false;
+  bool oracleBulkDestination = false;
   bool postgresCursorForStart = false;
   bool cursorOpenQueryStart = false;
   bool oracleCursorOpenStatic = false;

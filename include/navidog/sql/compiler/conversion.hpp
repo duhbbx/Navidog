@@ -265,6 +265,8 @@ struct OracleDynamicBind {
   ParameterMode mode = ParameterMode::In;
   std::variant<std::uint32_t, ProceduralWriteTarget> value;
   SourceRange origin;
+  bool directSubscriptSyntax = false;
+  ProceduralSymbolId bulkIndex = 0; // Set by lowering for a FORALL array input.
 };
 struct OracleDynamicSql {
   OracleDynamicDestination destination = OracleDynamicDestination::None;

@@ -1923,7 +1923,7 @@ class RoutineParser {
     };
     const std::set<std::string> dmlStart{"INSERT", "UPDATE", "DELETE", "MERGE",
                                         "EXECUTE", "SELECT", "WITH", ";"};
-    const Words dmlChoices{"SAVE EXCEPTIONS", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"};
+    const Words dmlChoices{"SAVE EXCEPTIONS", "EXECUTE IMMEDIATE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"};
     if (is("INDICES") || is("VALUES")) {
       bounds.kind = eat("INDICES") ? OracleForallKind::Indices : OracleForallKind::Values;
       if (bounds.kind == OracleForallKind::Values) need("VALUES");
@@ -1933,7 +1933,7 @@ class RoutineParser {
       ends.insert("BETWEEN");
       const bool indices = bounds.kind == OracleForallKind::Indices;
       bounds.collection = expressionNode(ProceduralKind::OracleForallSource, ends, indices
-          ? Words{"BETWEEN", "SAVE EXCEPTIONS", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"}
+          ? Words{"BETWEEN", "SAVE EXCEPTIONS", "EXECUTE IMMEDIATE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"}
           : dmlChoices, true);
       if (indices && eat("BETWEEN")) {
         bounds.lower = expressionNode(ProceduralKind::RangeBound, {"AND", ";"}, {"AND"});
@@ -1949,15 +1949,14 @@ class RoutineParser {
       completionKeywords({"EXCEPTIONS"});
       need("EXCEPTIONS");
       bounds.saveExceptions = true;
-      completionKeywords({"INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"});
+      completionKeywords({"EXECUTE IMMEDIATE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"});
     }
     if (completionSite && completionSite->offset > token().range.begin)
       completionSite->unreadableIterationIndex = 0;
-    if (is("EXECUTE"))
-      fail("dynamic FORALL requires a bulk USING binding model", DiagnosticCode::UnsupportedSyntax);
-    if (!is("INSERT") && !is("UPDATE") && !is("DELETE") && !is("MERGE") && !is("SELECT") && !is("WITH"))
+    if (!is("INSERT") && !is("UPDATE") && !is("DELETE") && !is("MERGE") && !is("SELECT") &&
+        !is("WITH") && !is("EXECUTE"))
       fail("expected a DML statement after FORALL bounds");
-    n.children.push_back(statement(completionRecovery));
+    n.children.push_back(statement(completionRecovery, n.target));
     leave();
   }
   void firebirdQueryFor(ProceduralAstNode &n) {
@@ -3268,7 +3267,7 @@ class RoutineParser {
     n.origin.end = tokens[at - 1].range.end;
     return node(std::move(n));
   }
-  std::uint32_t statement(bool eventBody = false) {
+  std::uint32_t statement(bool eventBody = false, ProceduralSymbolId bulkIndex = 0) {
     if (++depth > lexed.options.limits.nesting)
       fail("procedural statement nesting exceeded",
            DiagnosticCode::ResourceLimit);
@@ -3445,7 +3444,8 @@ class RoutineParser {
       fail("dynamic prepared statements are unavailable in stored functions",DiagnosticCode::InvalidQueryShape);
     const bool pgExecute = lexed.dialect == Dialect::PostgreSQL && is("EXECUTE") &&
                            !is(":=", 1) && !is("=", 1) && !is(".", 1);
-    const bool oracleExecute = lexed.dialect == Dialect::Oracle && is("EXECUTE") && is("IMMEDIATE", 1);
+    const bool oracleExecute = lexed.dialect == Dialect::Oracle && is("EXECUTE") &&
+        (is("IMMEDIATE", 1) || (completionSite && token(1).range.begin == completionSite->offset));
     const bool firebirdExecuteProcedure = firebird() && is("EXECUTE") && is("PROCEDURE", 1);
     if ((!plLoop && is("FOR")) || (!plLoop && (is("EXIT") || is("CONTINUE"))) ||
         (!plLoop && !my && is("LOOP")) || (!my && (is("REPEAT") || is("LEAVE") || is("ITERATE"))) ||
@@ -3585,10 +3585,11 @@ class RoutineParser {
       }
     } else if (oracleExecute) {
       take();
+      completionKeywords({"IMMEDIATE"});
       need("IMMEDIATE");
       n.kind = ProceduralKind::ExecuteDynamic;
-      oracleDynamicCommand(n);
-      need(";");
+      oracleDynamicCommand(n, false, bulkIndex != 0);
+      statementEnd();
     } else if (pgExecute) {
       need("EXECUTE");
       n.kind = ProceduralKind::ExecuteDynamic;
@@ -3876,11 +3877,15 @@ class RoutineParser {
     return {symbol, std::move(target.targetField), origin, target.targetFieldOrigin,
             std::move(target.targetFieldPath)};
   }
-  void dynamicDestinationList(std::vector<ProceduralWriteTarget> &targets, std::string_view action) {
+  void dynamicDestinationList(std::vector<ProceduralWriteTarget> &targets, std::string_view action,
+                              bool oracleBulk = false) {
     do {
       if (targets.size() >= lexed.options.limits.columnsPerQuery)
         fail("dynamic SQL target count exceeds the column limit", DiagnosticCode::ResourceLimit);
       targets.push_back(dynamicDestination(action));
+      const auto range = targets.back().origin;
+      if (oracleBulk && completionSite && range.begin <= completionSite->offset && completionSite->offset < range.end)
+        completionSite->oracleBulkDestination = true;
     } while (eat(","));
     if (targets.size() > 1)
       for (const auto &target : targets)
@@ -3888,9 +3893,10 @@ class RoutineParser {
           failAt(target.origin, "a record must be the sole " + std::string(action) + " target",
                  DiagnosticCode::InvalidQueryShape);
   }
-  SourceRange dynamicCommandExpression(const std::set<std::string> &ends) {
+  SourceRange dynamicCommandExpression(const std::set<std::string> &ends,
+                                       std::initializer_list<const char *> tailKeywords = {}) {
     const auto first = at;
-    const auto expression = expressionUntil(ends);
+    const auto expression = expressionUntil(ends, false, tailKeywords);
     if (first == at) fail("EXECUTE requires a command expression");
     if (completionSite && at == first + 1 && tokens[first].kind == TokenKind::String &&
         completionSite->offset == tokens[first].range.begin)
@@ -3994,17 +4000,37 @@ class RoutineParser {
     if (eat("INTO")) dynamicDestinationList(command.targets, "EXECUTE STATEMENT INTO");
     if (loop && command.targets.empty()) fail("FOR EXECUTE STATEMENT requires INTO targets");
   }
-  void oracleDynamicCommand(ProceduralAstNode &n, bool openCursor = false) {
+  void oracleDynamicCommand(ProceduralAstNode &n, bool openCursor = false, bool bulk = false) {
     using Destination = OracleDynamicDestination;
-    n.expression = dynamicCommandExpression({"INTO", "BULK", "USING", "RETURN", "RETURNING", ";"});
+    using Words = std::initializer_list<const char *>;
+    n.expression = dynamicCommandExpression({"INTO", "BULK", "USING", "RETURN", "RETURNING", ";"},
+        openCursor ? Words{"USING"} : Words{"INTO", "BULK COLLECT INTO", "USING", "RETURNING"});
     auto &command = n.oracleDynamicSql.emplace();
+    const auto directSubscript = [&](std::size_t begin) {
+      // Parentheses around the array input or around its index stop Oracle
+      // from treating it as a native bulk bind.
+      const auto qualifiedNameAt = [&](std::size_t &i) {
+        while (i < at && (tokens[i].kind == TokenKind::Word || tokens[i].kind == TokenKind::Identifier)) {
+          ++i;
+          if (i == at || structuralSpelling(tokens[i]) != ".") return true;
+          ++i;
+        }
+        return false;
+      };
+      return qualifiedNameAt(begin) && begin < at && structuralSpelling(tokens[begin++]) == "(" &&
+          qualifiedNameAt(begin) && begin + 1 == at && structuralSpelling(tokens[begin]) == ")";
+    };
     const auto into = [&](bool returning) {
-      const bool bulk = eat("BULK");
-      if (bulk) need("COLLECT");
+      const bool collect = eat("BULK");
+      if (collect) {
+        completionKeywords({"COLLECT"});
+        need("COLLECT");
+      }
+      completionKeywords({"INTO"});
       need("INTO");
-      command.destination = returning ? (bulk ? Destination::ReturningBulk : Destination::Returning)
-                                      : (bulk ? Destination::SelectBulk : Destination::Select);
-      dynamicDestinationList(command.targets, returning ? "RETURNING INTO" : "EXECUTE IMMEDIATE INTO");
+      command.destination = returning ? (collect ? Destination::ReturningBulk : Destination::Returning)
+                                      : (collect ? Destination::SelectBulk : Destination::Select);
+      dynamicDestinationList(command.targets, returning ? "RETURNING INTO" : "EXECUTE IMMEDIATE INTO", collect);
     };
     if (!openCursor && (is("INTO") || is("BULK"))) into(false);
     if (eat("USING")) {
@@ -4026,10 +4052,13 @@ class RoutineParser {
           ProceduralAstNode value;
           value.kind = ProceduralKind::DynamicSqlArgument;
           value.scope = scope;
-          value.origin = value.expression = expressionUntil({",", "RETURN", "RETURNING", ";"});
+          value.origin = value.expression = expressionUntil({",", "RETURN", "RETURNING", ";"}, false,
+              openCursor ? Words{} : bulk ? Words{"RETURNING BULK COLLECT INTO", "RETURNING INTO"}
+                                          : Words{"RETURNING", "RETURNING BULK COLLECT INTO"});
           if (argument == at) fail("USING requires a bind argument");
           if (at == argument + 1 && structuralSpelling(tokens[argument]) == "NULL")
             failAt(value.origin, "USING NULL requires a typed variable or expression", DiagnosticCode::InvalidQueryShape);
+          if (bulk) bind.directSubscriptSyntax = directSubscript(argument);
           bind.value = node(std::move(value));
         } else {
           bind.value = dynamicDestination("EXECUTE IMMEDIATE USING");
@@ -4039,6 +4068,7 @@ class RoutineParser {
       } while (eat(","));
     }
     if (!openCursor && (eat("RETURN") || eat("RETURNING"))) {
+      completionKeywords({"INTO", "BULK COLLECT INTO"});
       if (command.destination != Destination::None)
         fail("EXECUTE IMMEDIATE cannot combine SELECT INTO and RETURNING INTO", DiagnosticCode::InvalidQueryShape);
       const auto outputBind = std::find_if(command.binds.begin(), command.binds.end(),
@@ -5690,26 +5720,122 @@ void lower(RoutineCompilation &out, const std::string &source,
     }
     return 0;
   };
+  const auto oracleRecordField = [&](OracleRecordTypeId record, auto first, auto last) -> const OracleRecordField * {
+    for (; record && first != last; ++first) {
+      const auto &fields = out.ast.oracleRecordTypes.at(record).fields;
+      const auto field = std::find_if(fields.begin(), fields.end(), [&](const auto &entry) {
+        return entry.name == *first;
+      });
+      if (field == fields.end()) break;
+      if (std::next(first) == last) return &*field;
+      record = field->recordType;
+    }
+    return nullptr;
+  };
   const auto forallCollection = [&](const ModelExpression &value, const SqlType &type)
       -> std::shared_ptr<const OracleCollectionBinding> {
     if (value.kind != ExprKind::Name || !value.localSymbol) return {};
     const auto &symbol = out.ast.symbols.at(value.localSymbol);
     if (value.localRecordMember) {
-      auto record = symbol.oracleRecordType;
-      const auto first = value.name.size() - value.localRecordMembers;
-      for (auto part = first; record && part < value.name.size(); ++part) {
-        const auto &fields = out.ast.oracleRecordTypes.at(record).fields;
-        const auto field = std::find_if(fields.begin(), fields.end(), [&](const auto &entry) {
-          return entry.name == value.name[part];
-        });
-        if (field == fields.end()) break;
-        if (part + 1 == value.name.size() && field->collectionType)
-          return collectionTypes.at(field->collectionType);
-        record = field->recordType;
-      }
+      const auto *field = oracleRecordField(symbol.oracleRecordType,
+          value.name.end() - value.localRecordMembers, value.name.end());
+      if (field && field->collectionType) return collectionTypes.at(field->collectionType);
       return oracleSystemCollection(type.opaqueName);
     }
     return collectionBinding(symbol);
+  };
+  const auto checkBulkTarget = [&](ProceduralScopeId scope, const ProceduralWriteTarget &target) {
+    if (!target.symbol) return;
+    const auto &symbol = out.ast.symbols.at(target.symbol);
+    const auto check = [&](std::shared_ptr<const OracleCollectionBinding> collection, const SqlType *type,
+                           bool nestedRecord = false) {
+      if (!collection && type) collection = oracleSystemCollection(type->opaqueName);
+      if (collection) {
+        if (collection->index.family != TypeFamily::Unknown && collection->index.family != TypeFamily::Integer)
+          report({DiagnosticCode::InvalidQueryShape, target.origin, "bulk SQL requires integer collection indices"});
+      } else if (nestedRecord || (type && type->family != TypeFamily::Unknown)) {
+        report({DiagnosticCode::InvalidQueryShape, target.origin, "BULK COLLECT INTO requires collection destinations"});
+      }
+    };
+    auto collection = target.field ? nullptr : collectionBinding(symbol);
+    const auto *type = target.field ? nullptr : symbolTypes.at(symbol.id).get();
+    auto recordType = target.field ? OracleRecordTypeId{} : symbol.oracleRecordType;
+    std::shared_ptr<const SqlType> fieldType;
+    if (target.field) {
+      std::vector<std::string> path{*target.field};
+      path.insert(path.end(), target.fieldPath.begin(), target.fieldPath.end());
+      if (const auto *field = oracleRecordField(symbol.oracleRecordType, path.begin(), path.end())) {
+        recordType = field->recordType;
+        if (field->collectionType) collection = collectionTypes.at(field->collectionType);
+      }
+      if (!collection && !recordType) {
+        if (const auto record = proceduralRecordType(out, scope, symbol.id)) {
+          const auto field = findProceduralRecordField(record, path.begin(), path.end());
+          if (field.column) fieldType = field.column->sqlType;
+          type = fieldType.get();
+        }
+      }
+    }
+    if (recordType) {
+      // Oracle can distribute output across the collection fields of a record.
+      const auto record = recordShape(recordShape, recordType);
+      const auto &fields = out.ast.oracleRecordTypes.at(recordType).fields;
+      for (std::size_t i = 0; i < fields.size(); ++i)
+        check(collectionTypes.at(fields[i].collectionType), record->columns.at(i).sqlType.get(),
+              fields[i].recordType != 0);
+    } else {
+      check(std::move(collection), type);
+    }
+  };
+  const auto checkBulkInputCollection = [&](const ModelExpression &value) {
+    const auto receiver = collectionBinding(out.ast.symbols.at(value.localSymbol));
+    if (receiver && receiver->index.family != TypeFamily::Unknown && receiver->index.family != TypeFamily::Integer)
+      report({DiagnosticCode::InvalidQueryShape, value.origin, "bulk SQL requires integer collection indices"});
+  };
+  const auto checkDynamicForall = [&](ProceduralModelNode &dml, ProceduralSymbolId index) {
+    auto &command = *dml.syntax.oracleDynamicSql;
+    using Destination = OracleDynamicDestination;
+    if (command.destination == Destination::SelectBulk)
+      report({DiagnosticCode::InvalidQueryShape, dml.syntax.origin,
+              "FORALL SELECT cannot use BULK COLLECT INTO"});
+    bool bulkRead = false, invalidUse = false, unresolvedInput = false;
+    const auto rejectOtherReads = [&](const ModelProgram &program, const ModelExpression *allowed) {
+      for (const auto &query : program.queries)
+        for (const auto &value : query.expressions) {
+          if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+          if (&value == allowed || value.localSymbol != index) continue;
+          invalidUse = true;
+          report({DiagnosticCode::InvalidQueryShape, value.origin,
+                  "dynamic FORALL index requires a simple collection subscript in USING"});
+        }
+    };
+    rejectOtherReads(dml.code, nullptr);
+    for (auto &binding : command.binds) {
+      const auto id = std::get_if<std::uint32_t>(&binding.value);
+      if (!id) continue;
+      const auto &argument = out.model.nodes.at(*id);
+      if (argument.code.roots.empty()) {
+        unresolvedInput = true;
+        continue;
+      }
+      const auto &query = argument.code.front();
+      if (query.projections.size() != 1) continue;
+      const auto &value = query.expressions.at(query.projections.front().expression);
+      const ModelExpression *bound = nullptr;
+      if (binding.directSubscriptSyntax && value.oracleCollectionSubscript) {
+        const auto &subscript = query.expressions.at(value.operands.front());
+        if (subscript.kind == ExprKind::Name && subscript.localSymbol == index) {
+          bulkRead = true;
+          bound = &subscript;
+          binding.bulkIndex = index;
+          checkBulkInputCollection(value);
+        }
+      }
+      rejectOtherReads(argument.code, bound);
+    }
+    if (!bulkRead && !invalidUse && !unresolvedInput)
+      report({DiagnosticCode::InvalidQueryShape, dml.syntax.origin,
+              "dynamic FORALL requires a collection subscript using its index in USING"});
   };
   const auto checkForall = [&](const ProceduralAstNode &statement) {
     const auto &bounds = *statement.oracleForall;
@@ -5754,8 +5880,12 @@ void lower(RoutineCompilation &out, const std::string &source,
                 "FORALL bounds must be convertible to a PL/SQL integer"});
       }
     }
-    const auto &dml = out.model.nodes.at(statement.children.front());
+    auto &dml = out.model.nodes.at(statement.children.front());
     if (dml.code.roots.empty()) return;
+    if (dml.syntax.oracleDynamicSql) {
+      checkDynamicForall(dml, statement.target);
+      return;
+    }
     const auto kind = dml.code.front().kind;
     if (kind != StatementKind::Insert && kind != StatementKind::Update && kind != StatementKind::Delete &&
         kind != StatementKind::Merge && (kind != StatementKind::Select || !dml.syntax.selectInto)) {
@@ -5775,9 +5905,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         if (index.kind != ExprKind::Name || index.localSymbol != statement.target) continue;
         indices.at(id) = true;
         bulkRead = true;
-        const auto receiver = collectionBinding(out.ast.symbols.at(value.localSymbol));
-        if (receiver && receiver->index.family != TypeFamily::Unknown && receiver->index.family != TypeFamily::Integer)
-          report({DiagnosticCode::InvalidQueryShape, value.origin, "bulk SQL requires integer collection indices"});
+        checkBulkInputCollection(value);
       }
       for (ExprId id = 1; id < query.expressions.size(); ++id) {
         const auto &value = query.expressions[id];
@@ -6102,7 +6230,11 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (node.firebirdDynamicSql)
         for (const auto &target : node.firebirdDynamicSql->targets) checkTarget(target);
       if (node.oracleDynamicSql) {
+        using Destination = OracleDynamicDestination;
+        const auto destination = node.oracleDynamicSql->destination;
         for (const auto &target : node.oracleDynamicSql->targets) checkTarget(target);
+        if (destination == Destination::SelectBulk || destination == Destination::ReturningBulk)
+          for (const auto &target : node.oracleDynamicSql->targets) checkBulkTarget(node.scope, target);
         for (const auto &binding : node.oracleDynamicSql->binds)
           if (const auto *destination = std::get_if<ProceduralWriteTarget>(&binding.value))
             checkTarget(*destination);
@@ -8132,6 +8264,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         if (comma) out << ',';
         comma = true;
         out << "{\"mode\":" << int(binding.mode);
+        if (binding.bulkIndex) out << ",\"bulkIndex\":" << binding.bulkIndex;
         if (const auto *target = std::get_if<ProceduralWriteTarget>(&binding.value)) {
           out << ",\"target\":";
           writeTarget(*target);

@@ -4769,6 +4769,22 @@ int main() {
       expect(completeOracle(bulk + "IF SQLCO", 19), "SQLCODE", CompletionKind::Function);
       check(!find(completeOracle("BEGIN SELECT SQLCO", 19), "SQLCODE", CompletionKind::Function),
             "embedded SQL offered the PL/SQL error status");
+      expect(completeOracle(bulk + "FORALL bulk_index IN 1..3 EXEC", 19),
+             "EXECUTE IMMEDIATE", CompletionKind::Keyword);
+      expect(completeOracle(bulk + "FORALL bulk_index IN 1..3 EXECUTE ", 19),
+             "IMMEDIATE", CompletionKind::Keyword);
+      const std::string immediate = "FORALL bulk_index IN 1..3 EXECUTE IMMEDIATE "
+          "'delete from dest where id = :id returning id into :ret'";
+      expect(completeOracle(bulk + immediate + " ", 19), "USING", CompletionKind::Keyword);
+      expect(completeOracle(bulk + immediate + " USING row_ids(bulk_ind", 19),
+             "BULK_INDEX", CompletionKind::Variable);
+      expect(completeOracle(bulk + immediate + " USING row_ids(bulk_index) RETURNING BULK ", 19),
+             "COLLECT", CompletionKind::Keyword);
+      const auto destination = completeOracle(bulk + immediate +
+          " USING row_ids(bulk_index) RETURNING BULK COLLECT INTO sele", 19);
+      expect(destination, "SELECTED_KEYS", CompletionKind::Variable);
+      check(!find(destination, "SELECTED_COUNT", CompletionKind::Variable),
+            "Oracle BULK COLLECT offered a scalar output destination");
       check(!find(completeOracle("BEGIN FOR counter IN 1..9 B", 19), "BY", CompletionKind::Keyword),
             "Oracle 19c offered the 21c range clause");
       check(!find(completeOracle("DECLARE counter INT := 3; BEGIN FOR counter IN 1..cou", 19),

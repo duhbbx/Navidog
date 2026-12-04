@@ -8987,6 +8987,8 @@ class Completer {
         for (const auto &field : record->columns) {
           stop();
           if (++count > options.maxCatalogEntries) { result.truncated = true; break; }
+          if (routineSite.oracleBulkDestination && field.type != ValueType::Unknown)
+            continue;
           add(field.name, spelling(field.name, quotedPrefix), detail, CompletionKind::Column, 150);
         }
         return;
@@ -9078,7 +9080,8 @@ class Completer {
           continue;
         if (symbol.id == routineSite.unreadableIterationIndex)
           continue;
-        if (routineSite.oracleForallCollection && !symbol.oracleCollectionType && !symbol.record &&
+        if ((routineSite.oracleForallCollection || routineSite.oracleBulkDestination) &&
+            !symbol.oracleCollectionType && !symbol.record &&
             typeCategory(symbol.type.name, dialect) != ValueType::Unknown)
           continue;
         if (routineSite.oracleRefCursorReturn && !symbol.record)

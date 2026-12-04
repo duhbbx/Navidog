@@ -4595,6 +4595,25 @@ END;
               "Oracle error status was changed during native SQL generation");
       require(!convertSql(ora, pg, bulkStatus, modern).ok(),
               "Oracle error status was emitted against a different cursor model");
+      const std::string dynamicBulk = "DECLARE ids SYS.ODCINUMBERLIST; returned SYS.ODCINUMBERLIST; BEGIN "
+          "FORALL i IN 1..3 EXECUTE IMMEDIATE 'insert into dest values (:id, :value)' USING ids(i), ids(1)+7; "
+          "FORALL i IN 1..3 EXECUTE IMMEDIATE 'delete from dest where id=:id returning k into :k' "
+          "USING ids(i) RETURNING BULK COLLECT INTO returned; END;";
+      const auto dynamicModel = compileRoutine(ora, dynamicBulk, modern.language);
+      require(dynamicModel.ok(), "dynamic Oracle FORALL did not compile");
+      std::size_t bulkBinds = 0, scalarBinds = 0;
+      for (const auto &node : dynamicModel.model.nodes)
+        if (const auto &command = node.syntax.oracleDynamicSql)
+          for (const auto &binding : command->binds)
+            binding.bulkIndex ? ++bulkBinds : ++scalarBinds;
+      require(bulkBinds == 2 && scalarBinds == 1 &&
+              dumpRoutineModel(dynamicModel).find("\"bulkIndex\":") != std::string::npos,
+              "dynamic FORALL lost the distinction between array and scalar binds");
+      const auto dynamicReplay = convertSql(ora, ora, dynamicBulk, modern);
+      require(dynamicReplay.ok() && dynamicReplay.targetValidated &&
+              dynamicReplay.sql.find("RETURNING BULK COLLECT INTO") != std::string::npos &&
+              dynamicReplay.sql.find("EXECUTE IMMEDIATE 'insert into dest values (:id, :value)'") != std::string::npos,
+              "dynamic FORALL changed its SQL payload or return mode");
     }
     require(!compileRoutine(pg,"CREATE FUNCTION f() RETURNS INTEGER LANGUAGE plpgsql AS $$ "
                                "BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; RETURN i; END; $$;").ok(),

@@ -189,7 +189,7 @@ case reject-standalone-body routine-error ExpectedToken version=19 <<SQL
 BEGIN FORALL n IN 1..2 NULL; END;
 SQL
 
-case reject-dynamic-until-bulk-bind-mode routine-error UnsupportedSyntax version=19 <<SQL
+case native-dynamic-statement-with-bulk-usings routine-valid version=19 <<SQL
 DECLARE ids SYS.ODCINUMBERLIST;
 BEGIN FORALL n IN 1..2 EXECUTE IMMEDIATE 'insert into bulk_target values (:id, 0)' USING ids(n); END;
 SQL
