@@ -293,7 +293,8 @@ enum class ExprKind {
   SequenceValue,
   AtTimeZone, // Value and written zone, or just value for AT LOCAL.
   MySqlUserVariableAssignment, // Canonical @variable in value and one scalar right-hand operand.
-  OracleAssociativeChoice // Key and value operands in a PL/SQL qualified expression.
+  OracleAssociativeChoice, // Key and value operands in a PL/SQL qualified expression.
+  OracleExceptionStatus // SQLCODE or SQLERRM bound to the implicit STANDARD package.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.

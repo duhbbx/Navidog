@@ -255,6 +255,8 @@ class RoutineParser {
     return keywords;
   }
   void statementEnd(bool scalar = false) {
+    if (completionRecovery && lexed.dialect == Dialect::Oracle && token().kind == TokenKind::End)
+      return;
     if (lexed.dialect == Dialect::SQLServer &&
         (is("END") || (scalar && !is(";") && !is("THROW") && sqlServerScalarStops().count(structuralSpelling(token())))))
       return;
@@ -414,6 +416,11 @@ class RoutineParser {
     }
     if (end == begin)
       fail("expected expression in routine");
+    if (completionSite && lexed.dialect == Dialect::Oracle && parens > 0 &&
+        token().kind == TokenKind::End && begin <= completionSite->offset && completionSite->offset < end) {
+      completionSite->oracleOpenExpression = {begin, end};
+      completionSite->oracleMissingParentheses = static_cast<std::size_t>(parens);
+    }
     return {begin, end};
   }
   ProceduralSymbolId qualifiedLocal(const std::string &label, const std::string &spelling) const {
@@ -751,8 +758,7 @@ class RoutineParser {
     if (v.constant && v.initializer.begin == v.initializer.end)
       fail("a PL/SQL constant requires an initializer");
     v.origin.end = token().range.begin;
-    if (!completionRecovery || !completingOracleInitializer || token().kind != TokenKind::End)
-      statementEnd(true);
+    statementEnd(true);
     for (auto &spelling : names) {
       v.name = std::move(spelling);
       ProceduralAstNode n;
@@ -3476,6 +3482,10 @@ class RoutineParser {
       n.kind = ProceduralKind::If;
       n.expression = expressionUntil(
           {lexed.dialect == Dialect::SQLServer ? "BEGIN" : "THEN"});
+      if (completionRecovery && lexed.dialect == Dialect::Oracle && token().kind == TokenKind::End) {
+        n.origin.end = n.expression.end;
+        return node(std::move(n));
+      }
       if (lexed.dialect == Dialect::SQLServer) {
         n.children.push_back(block());
         if (eat("ELSE"))
@@ -5158,7 +5168,7 @@ public:
 void lower(RoutineCompilation &out, const std::string &source,
            LanguageOptions opts, const CatalogSnapshot *catalog,
            NameResolutionContext names, std::optional<std::size_t> completionAt = {},
-           NameCompletionProbe *probe = nullptr) {
+           NameCompletionProbe *probe = nullptr, const RoutineCompletionSite *completion = nullptr) {
   if (!completionAt && !out.ast.origin.end)
     return;
   auto report = [&](Diagnostic diagnostic) {
@@ -6277,12 +6287,17 @@ void lower(RoutineCompilation &out, const std::string &source,
                            (mariaDb && node.cursor && cursorRecords.count(node.cursor->cursor))));
       std::unique_ptr<Compilation> c;
       if (probe && node.expression.begin <= probe->offset && probe->offset < node.expression.end) {
+        if (completion && completion->oracleMissingParentheses &&
+            completion->oracleOpenExpression.begin == node.expression.begin &&
+            completion->oracleOpenExpression.end == node.expression.end)
+          text.append(completion->oracleMissingParentheses, ')');
         NameCompletionProbe expressionProbe{prefix.size() + probe->offset - node.expression.begin};
         c = compileWithNameCompletion(out.ast.dialect, prefix + text + suffix, queryOptions,
                                       queryCatalog, context, expressionProbe);
         if (expressionProbe.kind != NameCompletionKind::None || expressionProbe.expression ||
             expressionProbe.callArgument || expressionProbe.sqlServerExecValue ||
             expressionProbe.sqlServerDynamicLiteral || expressionProbe.oracleCursorForAttribute ||
+            !expressionProbe.oracleBulkAttributeMembers.empty() ||
             expressionProbe.cursorName || expressionProbe.collationName || expressionProbe.collationSuffix ||
             expressionProbe.sqlServerCursorUpdateColumns ||
             expressionProbe.sqlServerTableVariable || expressionProbe.sqlServerOutputIntoColumn ||
@@ -7391,7 +7406,7 @@ RoutineCompilation compileRoutineForCompletion(Dialect dialect, std::string sour
                                               const CatalogSnapshot *catalog, NameResolutionContext names,
                                               std::size_t cursor, RoutineCompletionSite *site, NameCompletionProbe *probe) {
   auto result = parseRoutineForCompletion(dialect, source, options, site);
-  lower(result, source, options, catalog, std::move(names), cursor, probe);
+  lower(result, source, options, catalog, std::move(names), cursor, probe, site);
   return result;
 }
 RoutineDefinition oracleRecordSignature(const RoutineAst &ast, OracleRecordTypeId id) {

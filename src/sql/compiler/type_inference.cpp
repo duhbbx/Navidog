@@ -1751,6 +1751,20 @@ class Inference {
       type=common(columns);type.nullability=Nullability::Unknown;
     } else switch(e.kind) {
     case ExprKind::Null:type=categoryType(ValueType::Null);break;
+    case ExprKind::OracleCursorAttribute:
+    case ExprKind::OracleExceptionStatus: {
+      type = categoryType(e.type);
+      if (e.operands.empty()) break;
+      const auto arg = child(0);
+      if (arg.arrayDimensions || arg.structured || arg.family == TypeFamily::Boolean ||
+          arg.family == TypeFamily::Bytes || arg.family == TypeFamily::Binary || arg.family == TypeFamily::VarBinary ||
+          arg.family == TypeFamily::Date || arg.family == TypeFamily::Time || arg.family == TypeFamily::Timestamp ||
+          arg.family == TypeFamily::Interval)
+        c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                 e.kind == ExprKind::OracleCursorAttribute ? "bulk cursor attribute index must be numeric" :
+                                                            "SQLERRM error code must be numeric");
+      break;
+    }
     case ExprKind::HierarchyValue:
     case ExprKind::OracleSequenceValue:
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.

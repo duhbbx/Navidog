@@ -4753,6 +4753,22 @@ int main() {
       check(!find(completeOracle(bulk + "FORALL bulk_index IN 1..bulk_ind", 19),
                   "BULK_INDEX", CompletionKind::Variable),
             "FORALL index was offered within its own bounds");
+      const auto implicitBulk = completeOracle(bulk + "selected_count := SQL%", 19);
+      expect(implicitBulk, "BULK_ROWCOUNT", CompletionKind::Keyword);
+      expect(implicitBulk, "BULK_EXCEPTIONS", CompletionKind::Keyword);
+      expect(completeOracle(bulk + "selected_count := SQL%BULK_EXCEPTIONS.", 19),
+             "COUNT", CompletionKind::Keyword);
+      const auto detail = completeOracle(bulk + "selected_count := SQL%BULK_EXCEPTIONS(1).ERROR_", 19);
+      expect(detail, "ERROR_CODE", CompletionKind::Keyword);
+      expect(detail, "ERROR_INDEX", CompletionKind::Keyword);
+      expect(completeOracle(bulk + "selected_count := SQL%BULK_ROWCOUNT(selected_c", 19),
+             "SELECTED_COUNT", CompletionKind::Variable);
+      expect(completeOracle(bulk + "selected_count := SQLCO", 19), "SQLCODE", CompletionKind::Function);
+      expect(completeOracle(bulk + "selected_count := STANDARD.SQLER", 19), "SQLERRM", CompletionKind::Function);
+      expect(completeOracle(bulk + "DBMS_OUTPUT.PUT_LINE(SQLCO", 19), "SQLCODE", CompletionKind::Function);
+      expect(completeOracle(bulk + "IF SQLCO", 19), "SQLCODE", CompletionKind::Function);
+      check(!find(completeOracle("BEGIN SELECT SQLCO", 19), "SQLCODE", CompletionKind::Function),
+            "embedded SQL offered the PL/SQL error status");
       check(!find(completeOracle("BEGIN FOR counter IN 1..9 B", 19), "BY", CompletionKind::Keyword),
             "Oracle 19c offered the 21c range clause");
       check(!find(completeOracle("DECLARE counter INT := 3; BEGIN FOR counter IN 1..cou", 19),

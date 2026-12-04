@@ -885,10 +885,14 @@ class Printer {
         child(e.operands.front());
         break;
       }
-      case ExprKind::OracleCursorAttribute:
+      case ExprKind::OracleCursorAttribute: {
+        const bool bulk = oracleBulkCursorAttribute(e.value);
+        const bool indexed = bulk && e.value != "BULK_EXCEPTIONS.COUNT";
         if (!oracle() || program.sourceDialect != dialect ||
             q.context.environment == SemanticEnvironment::Sql ||
-            e.name.size() != 1 || !isOracleCursorAttribute(e.value))
+            e.name.size() != 1 || e.operands.size() != (indexed ? 1u : 0u) ||
+            (bulk ? e.name.front() != "SQL" || targetExtension != SqlExtension::None
+                  : !isOracleCursorAttribute(e.value)))
           fail("cursor attributes require the source Oracle PL/SQL context");
         if (e.localSymbol) {
           if (e.localSymbol >= options.localNames.size())
@@ -897,7 +901,31 @@ class Printer {
           identifier(local.name);
         } else if (e.name.front() == "SQL") put("SQL");
         else name(e.name);
-        put("%" + e.value);
+        if (indexed) {
+          const auto dot = e.value.find('.');
+          put("%" + e.value.substr(0, dot) + "(");
+          text(dot == std::string::npos ? ")" : ")" + e.value.substr(dot));
+          child(e.operands.front());
+        } else {
+          put("%" + e.value);
+        }
+        break;
+      }
+      case ExprKind::OracleExceptionStatus:
+        if (!oracle() || program.sourceDialect != dialect || targetExtension != SqlExtension::None ||
+            q.context.environment == SemanticEnvironment::Sql ||
+            oracleExceptionStatusName(e.name) != e.value || e.value.empty() ||
+            e.operands.size() > (e.value == "SQLCODE" ? 0u : 1u))
+          fail("exception status access requires native Oracle PL/SQL");
+        for (std::size_t i = 0; i < e.name.size(); ++i) {
+          if (i) put(".");
+          put(e.name[i]);
+        }
+        if (!e.operands.empty()) {
+          put("(");
+          text(")");
+          child(e.operands.front());
+        }
         break;
       case ExprKind::HierarchyValue:
         if (!oracle() || program.sourceDialect != dialect || !q.hierarchy ||

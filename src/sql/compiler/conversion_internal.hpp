@@ -231,6 +231,8 @@ struct RoutineCompletionSite {
   bool statement = false;
   bool oracleProcedureName = false;
   bool oracleScalarInitializer = false;
+  SourceRange oracleOpenExpression;
+  std::size_t oracleMissingParentheses = 0;
   bool oraclePackageName = false;
   bool returnQueryStart = false;
   bool queryForStart = false;

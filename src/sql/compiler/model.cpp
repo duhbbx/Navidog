@@ -252,7 +252,7 @@ ValueType literalType(const ModelExpression &e) {
   case ExprKind::OracleSequenceValue:
     return ValueType::Decimal;
   case ExprKind::OracleCursorAttribute:
-    return e.value == "ROWCOUNT" ? ValueType::Integer : ValueType::Boolean;
+    return e.value == "ROWCOUNT" || oracleBulkCursorAttribute(e.value) ? ValueType::Integer : ValueType::Boolean;
   case ExprKind::Number:
     return e.value.find_first_of(".eE") == std::string::npos
                ? ValueType::Integer
@@ -5934,6 +5934,28 @@ private:
     call.type = valueCategory(*call.routineType);
     return true;
   }
+  void bindOracleExceptionStatus(const ModelSelect &query, ModelExpression &expression) {
+    if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None ||
+        names.environment == SemanticEnvironment::Sql || expression.localSymbol ||
+        (expression.kind != ExprKind::Name && expression.kind != ExprKind::Call))
+      return;
+    const auto builtin = oracleExceptionStatusName(expression.name);
+    if (builtin.empty() || std::any_of(names.routines.begin(), names.routines.end(), [&](const auto &routine) {
+          return oracleLocalRoutineMatches(routine, expression.name);
+        }))
+      return;
+    const bool code = builtin == "SQLCODE";
+    expression.kind = ExprKind::OracleExceptionStatus;
+    expression.value = builtin;
+    expression.type = code ? ValueType::Integer : ValueType::String;
+    expression.routineVolatility = FunctionVolatility::Volatile;
+    if (expression.operands.size() > (code ? 0u : 1u))
+      c.report(DiagnosticCode::RoutineArgumentCount, expression.origin,
+               code ? "SQLCODE takes no arguments" : "SQLERRM takes at most one error code");
+    else if (!expression.operands.empty() &&
+             query.expressions.at(expression.operands.front()).kind == ExprKind::NamedArgument)
+      c.report(DiagnosticCode::RoutineArgumentName, expression.origin, "SQLERRM requires a positional error code");
+  }
   const ExternalSymbol *oracleCollectionReceiver(const std::vector<std::string> &name,
                                                   std::vector<std::string> &receiver) {
     if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None ||
@@ -8544,6 +8566,7 @@ private:
       auto &e = m.expressions[id];
       const bool collectionSubscript = e.kind == ExprKind::Call && !e.oracleListAgg &&
           bindOracleCollectionSubscript(m, e);
+      if (!collectionSubscript) bindOracleExceptionStatus(m, e);
       const auto boundReceiver = e.kind == ExprKind::SqlServerTypeMethod && e.value == "column" ? 1 : 0;
       for (auto it = e.operands.begin() + boundReceiver; it != e.operands.end(); ++it)
         work.push_back({*it, proceduralIndex || collectionSubscript});

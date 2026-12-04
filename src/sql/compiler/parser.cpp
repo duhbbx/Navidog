@@ -1560,6 +1560,43 @@ ExprId Parser::primary() {
           context_.ast.identifier(name.front().identifier), name.front().quoted);
       if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
         nameCompletionProbe_->oracleCursorForAttribute = owner;
+      if (at("BULK_ROWCOUNT") || at("BULK_EXCEPTIONS")) {
+        const auto bulk = take();
+        if (owner != "SQL" || context_.options.extension != SqlExtension::None) {
+          context_.report(DiagnosticCode::InvalidQueryShape, bulk.range,
+                          "bulk cursor attributes belong to the native Oracle implicit SQL cursor");
+          throw ParseFailure{};
+        }
+        std::vector<ExprId> operands;
+        const bool exceptions = asciiUpper(bulk.value) == "BULK_EXCEPTIONS";
+        std::string attribute = exceptions ? "BULK_EXCEPTIONS" : "BULK_ROWCOUNT";
+        if (!exceptions || at("(")) {
+          expect("(");
+          operands.push_back(expression());
+          expect(")");
+        }
+        if (exceptions) {
+          expect(".");
+          const bool count = operands.empty();
+          if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
+            auto &members = nameCompletionProbe_->oracleBulkAttributeMembers;
+            if (count) members.emplace_back("COUNT");
+            else members.assign(std::begin(oracleBulkExceptionFields), std::end(oracleBulkExceptionFields));
+          }
+          const bool quoted = current().kind == TokenKind::Identifier;
+          const auto member = canonicalIdentifier(context_.dialect, current().value, quoted);
+          if ((!quoted && current().kind != TokenKind::Word) || (count ? member != "COUNT" :
+              std::find(std::begin(oracleBulkExceptionFields), std::end(oracleBulkExceptionFields), member) ==
+                  std::end(oracleBulkExceptionFields)))
+            fail(count ? "expected COUNT after SQL%BULK_EXCEPTIONS" :
+                         "expected ERROR_INDEX or ERROR_CODE after a bulk exception subscript");
+          take();
+          attribute += "." + member;
+          if (count && eat("(")) expect(")");
+        }
+        return node({ExprKind::OracleCursorAttribute, {token.range.begin, previous().range.end},
+                     std::move(attribute), std::move(name), std::move(operands)});
+      }
       if (current().kind != TokenKind::Word || !isOracleCursorAttribute(asciiUpper(current().value)))
         fail("expected FOUND, ISOPEN, NOTFOUND or ROWCOUNT after the cursor's %");
       const auto attribute = take();

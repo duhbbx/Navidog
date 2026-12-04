@@ -326,6 +326,8 @@ const char *kind(ExprKind k) {
     return "hierarchyValue";
   case ExprKind::OracleCursorAttribute:
     return "oracleCursorAttribute";
+  case ExprKind::OracleExceptionStatus:
+    return "oracleExceptionStatus";
   case ExprKind::OracleSequenceValue:
     return "oracleSequenceValue";
   case ExprKind::SequenceValue:

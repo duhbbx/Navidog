@@ -4571,6 +4571,30 @@ END;
               formattedBulk.sql.find("SAVE EXCEPTIONS\n    MERGE") != std::string::npos &&
               formattedBulk.sql.find("\n  NULL;\nEND;") != std::string::npos,
               "FORALL formatting lost its embedded DML boundary or block indentation");
+      const std::string bulkStatus = "DECLARE n NUMBER; message VARCHAR2(200); BEGIN "
+          "n := SQL%BULK_ROWCOUNT(1) + SQL%BULK_EXCEPTIONS(2).ERROR_INDEX; "
+          "message := STANDARD.SQLERRM(-SQL%BULK_EXCEPTIONS(2).ERROR_CODE); "
+          "DBMS_OUTPUT.PUT_LINE(SQLCODE || message); END;";
+      const auto status = compileRoutine(ora, bulkStatus, modern.language);
+      require(status.ok(), "Oracle bulk diagnostics did not compile");
+      bool integerStatus = false, messageStatus = false;
+      for (const auto &node : status.model.nodes)
+        for (const auto &query : node.code.queries)
+          for (const auto &expression : query.expressions) {
+            if (expression.kind == ExprKind::OracleCursorAttribute &&
+                expression.value == "BULK_ROWCOUNT" && expression.operands.size() == 1)
+              integerStatus = node.code.types.get(expression.sqlType).family == TypeFamily::Integer;
+            if (expression.kind == ExprKind::OracleExceptionStatus && expression.value == "SQLERRM")
+              messageStatus = valueCategory(node.code.types.get(expression.sqlType)) == ValueType::String;
+          }
+      require(integerStatus && messageStatus, "Oracle bulk diagnostics lost typed results");
+      const auto statusReplay = convertSql(ora, ora, bulkStatus, modern);
+      require(statusReplay.ok() && statusReplay.targetValidated &&
+              statusReplay.sql.find("SQL%BULK_EXCEPTIONS(2).ERROR_CODE") != std::string::npos &&
+              statusReplay.sql.find("STANDARD.SQLERRM(") != std::string::npos,
+              "Oracle error status was changed during native SQL generation");
+      require(!convertSql(ora, pg, bulkStatus, modern).ok(),
+              "Oracle error status was emitted against a different cursor model");
     }
     require(!compileRoutine(pg,"CREATE FUNCTION f() RETURNS INTEGER LANGUAGE plpgsql AS $$ "
                                "BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; RETURN i; END; $$;").ok(),

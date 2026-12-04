@@ -7685,6 +7685,12 @@ class Completer {
     }
     if (nameSite.collationSuffix && !parameterPrefix && !quotedPrefix && qualifier.empty())
       add("COLLATE", "COLLATE ", "select a comparison or sorting collation", CompletionKind::Keyword, 108);
+    if (!nameSite.oracleBulkAttributeMembers.empty()) {
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      if (!quotedPrefix) keywordChoices = std::move(nameSite.oracleBulkAttributeMembers);
+      return;
+    }
     if (nameSite.oracleCursorForAttribute) {
       const auto &owner = *nameSite.oracleCursorForAttribute;
       bool visible = owner == "SQL";
@@ -7710,8 +7716,15 @@ class Completer {
         }
       }
       expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
       if (visible)
         for (auto name : oracleCursorAttributes) keywordChoices.emplace_back(name);
+      if (owner == "SQL" && options.language.extension == SqlExtension::None) {
+        add("BULK_ROWCOUNT", "BULK_ROWCOUNT()", "rows affected by one FORALL iteration",
+            CompletionKind::Keyword, 155, std::string_view("BULK_ROWCOUNT(").size());
+        add("BULK_EXCEPTIONS", "BULK_EXCEPTIONS", "errors from the most recent FORALL",
+            CompletionKind::Keyword, 155);
+      }
       return;
     }
     if (caseGrammar() || anchoredDeclarationGrammar()) return;
@@ -9656,6 +9669,25 @@ class Completer {
     const bool oracleProceduralCall = dialect == Dialect::Oracle && routineHeader &&
         (routineSite.oracleProcedureName || routineSite.oracleScalarInitializer ||
          (routineQueryContext && routineQueryContext->environment != SemanticEnvironment::Sql));
+    const bool standardQualifier = (qualifier.size() == 1 && qualifier.front() == "STANDARD") ||
+        (qualifier.size() == 2 && qualifier.front() == "SYS" && qualifier.back() == "STANDARD");
+    if (oracleProceduralCall && options.language.extension == SqlExtension::None &&
+        site == Invocation::Expression && !parameterPrefix && !quotedPrefix && (qualifier.empty() || standardQualifier)) {
+      for (const std::string builtin : {"SQLCODE", "SQLERRM"}) {
+        const auto shadowed = qualifier.empty() && routineQueryContext &&
+            (std::any_of(routineQueryContext->localSymbols().begin(), routineQueryContext->localSymbols().end(),
+                         [&](const auto &symbol) { return symbol.name.size() == 1 && symbol.name.front() == builtin; }) ||
+             std::any_of(routineQueryContext->routines.begin(), routineQueryContext->routines.end(),
+                         [&](const auto &routine) {
+                           return routine.proceduralScope && routine.proceduralUnqualified && routine.name == builtin;
+                         }));
+        if (shadowed) continue;
+        if (builtin == "SQLCODE")
+          add(builtin, builtin, "current PL/SQL error code", CompletionKind::Function, 140);
+        else
+          call(builtin, builtin, "message for a PL/SQL error code", CompletionKind::Function, 140);
+      }
+    }
     if (!eventSchedule && !handlerRead && routineQueryContext)
       for (const auto &r : routineQueryContext->routines)
         if (!r.name.empty() && (!r.proceduralScope || oracleProceduralCall)) emit(r, " · current routine");

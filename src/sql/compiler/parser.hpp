@@ -20,7 +20,19 @@ inline char oracleAlternativeQuoteCloser(char opening) {
   }
 }
 inline constexpr std::string_view oracleCursorAttributes[] = {"FOUND", "ISOPEN", "NOTFOUND", "ROWCOUNT"};
+inline constexpr std::string_view oracleBulkExceptionFields[] = {"ERROR_INDEX", "ERROR_CODE"};
 bool isOracleCursorAttribute(std::string_view);
+inline bool oracleBulkCursorAttribute(std::string_view value) {
+  return value == "BULK_ROWCOUNT" || value == "BULK_EXCEPTIONS.COUNT" ||
+         value == "BULK_EXCEPTIONS.ERROR_INDEX" || value == "BULK_EXCEPTIONS.ERROR_CODE";
+}
+inline std::string_view oracleExceptionStatusName(const std::vector<std::string> &name) {
+  if (name.empty() || name.size() > 3 ||
+      (name.size() >= 2 && name[name.size() - 2] != "STANDARD") ||
+      (name.size() == 3 && name.front() != "SYS"))
+    return {};
+  return name.back() == "SQLCODE" || name.back() == "SQLERRM" ? std::string_view(name.back()) : std::string_view{};
+}
 inline bool isOracleSequenceMember(std::string_view name) {
   return name == "NEXTVAL" || name == "CURRVAL";
 }
@@ -256,6 +268,7 @@ struct NameCompletionProbe {
   std::optional<TiDbRecoveryAction> tiDbHistoricalName = {};
   bool tiDbRecoveryDestination = false;
   std::optional<std::string> oracleCursorForAttribute = {};
+  std::vector<std::string> oracleBulkAttributeMembers = {};
   std::vector<std::string> ctes = {};
   std::optional<CallArgumentSite> callArgument = {};
   std::optional<RoutineIdentityCompletionSite> routineIdentity = {};
