@@ -4251,10 +4251,10 @@ END;
     require(forRoutine.ok(),forRoutine.diagnostics.empty()?"numeric FOR did not parse":forRoutine.diagnostics.front().message.c_str());
     const auto loop=std::find_if(forRoutine.ast.nodes.begin(),forRoutine.ast.nodes.end(),
         [](const auto &node){return node.kind==ProceduralKind::NumericFor;});
-    require(loop!=forRoutine.ast.nodes.end() && loop->numericRanges.size()==1 &&
-            loop->numericRanges.front().step && loop->numericRanges.front().reverse &&
+    require(loop!=forRoutine.ast.nodes.end() && loop->iterationControls.size()==1 &&
+            loop->iterationControls.front().step && loop->iterationControls.front().reverse &&
             forRoutine.ast.symbols.at(loop->target).kind==SymbolKind::LoopIndex &&
-            forRoutine.ast.nodes.at(loop->numericRanges.front().lower).scope!=loop->scope,
+            forRoutine.ast.nodes.at(loop->iterationControls.front().first).scope!=loop->scope,
             "loop body and range share the wrong binding scope");
     require(good(pg,pg,pgFor).sql.find(" BY 2 LOOP")!=std::string::npos,"numeric FOR lost step");
     bad(pg,my,pgFor);
@@ -4274,12 +4274,13 @@ END;
                                                         : routine.diagnostics.front().message.c_str());
       const auto rangeLoop = std::find_if(routine.ast.nodes.begin(), routine.ast.nodes.end(),
           [](const auto &node) { return node.kind == ProceduralKind::NumericFor; });
-      require(rangeLoop != routine.ast.nodes.end() && rangeLoop->numericRanges.size() == 2 &&
-                  rangeLoop->numericRanges.front().stoppingPredicate && rangeLoop->numericRanges.front().skippingPredicate &&
+      require(rangeLoop != routine.ast.nodes.end() && rangeLoop->iterationControls.size() == 2 &&
+                  rangeLoop->iterationControls.front().stoppingPredicate &&
+                  rangeLoop->iterationControls.front().skippingPredicate &&
                   routine.ast.symbols.at(rangeLoop->target).oracleIterandMutable == true,
               "Oracle iterator lost its mutability, controls, or predicates");
-      const auto &range = rangeLoop->numericRanges.back();
-      const auto &bound = routine.model.nodes.at(range.lower).code.front();
+      const auto &range = rangeLoop->iterationControls.back();
+      const auto &bound = routine.model.nodes.at(range.first).code.front();
       require(std::any_of(bound.expressions.begin(), bound.expressions.end(),
                  [&](const auto &expression) { return expression.localSymbol == rangeLoop->target; }),
               "Oracle chained bounds did not bind the current iterand");
@@ -4294,6 +4295,30 @@ END;
       modern.targetLanguage->oracleMajor = 19;
       const auto legacy = convertSql(ora, ora, input, modern);
       require(!legacy.ok(), "Oracle 19c accepted 21c iterator syntax through conversion");
+
+      const std::string scalarIterator = "CREATE FUNCTION repeat_owned RETURN NUMBER AS "
+          "total NUMBER := 0; BEGIN FOR i MUTABLE IN 1, REPEAT i + 1 WHILE i < 8 "
+          "LOOP total := total * 10 + i; i := i + 2; END LOOP; RETURN total; END;";
+      const auto scalarRoutine = compileRoutine(ora, scalarIterator, modern.language);
+      const auto scalarLoop = std::find_if(scalarRoutine.ast.nodes.begin(), scalarRoutine.ast.nodes.end(),
+          [](const auto &node) { return node.kind == ProceduralKind::NumericFor; });
+      require(scalarRoutine.ok() && scalarLoop != scalarRoutine.ast.nodes.end() &&
+                  scalarLoop->iterationControls.size() == 2 &&
+                  scalarLoop->iterationControls.at(0).kind == ForIterationKind::Expression &&
+                  scalarLoop->iterationControls.at(1).kind == ForIterationKind::RepeatExpression,
+              "Oracle single and repeat expressions did not preserve their sequence");
+      const auto &repeatQuery = scalarRoutine.model.nodes.at(scalarLoop->iterationControls.at(1).first).code.front();
+      require(std::any_of(repeatQuery.expressions.begin(), repeatQuery.expressions.end(),
+                  [&](const auto &value) { return value.localSymbol == scalarLoop->target; }),
+              "Oracle repeat iteration did not bind the current mutable iterand");
+      require(dumpRoutineModel(scalarRoutine).find(R"("repeat":true)") != std::string::npos &&
+                  !convertSql(ora, ora, scalarIterator, modern).ok(),
+              "Oracle repeat iteration lost its typed IR or compatibility boundary");
+      modern.targetLanguage = modern.language;
+      const auto scalarGenerated = convertSql(ora, ora, scalarIterator, modern);
+      require(scalarGenerated.ok() && scalarGenerated.targetValidated &&
+                  scalarGenerated.sql.find("REPEAT") != std::string::npos,
+              "Oracle scalar iteration did not round-trip through SQL generation");
     }
     require(!compileRoutine(pg,"CREATE FUNCTION f() RETURNS INTEGER LANGUAGE plpgsql AS $$ "
                                "BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; RETURN i; END; $$;").ok(),

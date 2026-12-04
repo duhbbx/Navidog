@@ -4660,6 +4660,12 @@ int main() {
              "COUNTER", CompletionKind::Variable);
       expect(completeOracle("BEGIN FOR counter IN 1..3, counter+1..cou", 23),
              "COUNTER", CompletionKind::Variable);
+      expect(completeOracle("BEGIN FOR counter IN 1, REP", 23), "REPEAT", CompletionKind::Keyword);
+      expect(completeOracle("BEGIN FOR counter IN 1, REPEAT cou", 23), "COUNTER", CompletionKind::Variable);
+      expect(completeOracle("BEGIN FOR counter IN 1, REPEAT counter + 1 WHI", 23),
+             "WHILE", CompletionKind::Keyword);
+      check(!find(completeOracle("BEGIN FOR counter IN REP", 19), "REPEAT", CompletionKind::Keyword),
+            "Oracle 19c offered a 21c iteration control");
       check(!find(completeOracle("BEGIN FOR counter IN 1..9 B", 19), "BY", CompletionKind::Keyword),
             "Oracle 19c offered the 21c range clause");
       check(!find(completeOracle("DECLARE counter INT := 3; BEGIN FOR counter IN 1..cou", 19),

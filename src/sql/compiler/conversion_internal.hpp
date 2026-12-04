@@ -227,6 +227,7 @@ struct RoutineCompletionSite {
   bool returnQueryStart = false;
   bool queryForStart = false;
   bool oracleCursorForStart = false;
+  bool oracleIterationControlStart = false;
   bool postgresCursorForStart = false;
   bool cursorOpenQueryStart = false;
   bool oracleCursorOpenStatic = false;

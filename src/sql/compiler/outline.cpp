@@ -488,13 +488,15 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
     routineNodes(out, node->children, ast, entry.queryFor->source, offset, depth + 1);
   if (entry.arrayForSource)
     routineNodes(out, node->children, ast, entry.arrayForSource, offset, depth + 1);
-  for (const auto &range : entry.numericRanges) {
+  for (const auto &control : entry.iterationControls) {
     const auto addControl = [&](const char *label, std::uint32_t id) {
       if (id) out.add(node->children, label, shifted(ast.nodes.at(id).origin, offset), depth + 1);
     };
-    addControl("BY", range.step);
-    addControl("WHILE", range.stoppingPredicate);
-    addControl("WHEN", range.skippingPredicate);
+    if (control.kind == ForIterationKind::Expression) addControl("VALUE", control.first);
+    if (control.kind == ForIterationKind::RepeatExpression) addControl("REPEAT", control.first);
+    addControl("BY", control.step);
+    addControl("WHILE", control.stoppingPredicate);
+    addControl("WHEN", control.skippingPredicate);
   }
   if (entry.oracleRecord)
     for (const auto &field : ast.oracleRecordTypes.at(entry.oracleRecord).fields) {

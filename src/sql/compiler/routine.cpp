@@ -1646,8 +1646,23 @@ class RoutineParser {
       if (oracle && look < tokens.size() && structuralSpelling(tokens[look]) != "(") {
         if (completionSite && completionSite->offset == tokens[look].range.begin)
           completionSite->oracleCursorForStart = true;
-        // Simple names and calls can also be numeric range bounds. An
-        // explicit cursor source ends at LOOP, with no top-level '..'.
+        const auto &head = tokens[look];
+        if (head.kind != TokenKind::Word && head.kind != TokenKind::Identifier) return false;
+        const auto name = canonicalIdentifier(lexed.dialect, head.value, head.kind == TokenKind::Identifier);
+        // A declared cursor wins over an ordinary expression. Preserve the
+        // legacy missing-cursor diagnostic only when scalar controls are unavailable.
+        const bool modern = featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleExtendedIterators)
+                            == FeatureStatus::Available;
+        bool declaredCursor = false;
+        for (auto visible = scope; visible; visible = out.ast.scopes[visible].parent) {
+          if (cursors.count({visible, name})) {
+            declaredCursor = true;
+            break;
+          }
+          if (findInScope(visible, name)) break;
+        }
+        if (!declaredCursor && (modern || structuralSpelling(head) == "REPEAT")) return false;
+        // A cursor source ends at LOOP, without a top-level range delimiter.
         std::size_t parens = 0;
         for (; look < tokens.size(); ++look) {
           checkStop(lexed);
@@ -2004,34 +2019,54 @@ class RoutineParser {
         completionSite->unreadableIterationIndex = n.target;
       return node(std::move(expression));
     };
+    const std::set<std::string> lowerEnd{"..", "BY", "WHILE", "WHEN", ",", "LOOP", ";"};
     const std::set<std::string> upperEnd{"BY", "WHILE", "WHEN", ",", "LOOP", ";"};
     const std::set<std::string> stepEnd{"WHILE", "WHEN", ",", "LOOP", ";"};
     for (;;) {
-      NumericIterationRange range;
-      range.reverse = eat("REVERSE");
-      range.lower = expressionNode(ProceduralKind::RangeBound, {"..", ",", "LOOP", ";"});
-      if (!eat(".."))
-        fail("FOR iteration source requires a supported numeric range, cursor, or query",
-             DiagnosticCode::UnsupportedSyntax);
-      range.upper = expressionNode(ProceduralKind::RangeBound, upperEnd,
-          extended == FeatureStatus::Available ? Words{"BY", "WHILE", "WHEN", "LOOP"}
-                                                : oracle ? Words{"LOOP"} : Words{"BY", "LOOP"});
-      if (eat("BY")) {
-        if (oracle) requireExtended(tokens[at - 1].range);
-        range.step = expressionNode(ProceduralKind::RangeStep, stepEnd,
-                                    oracle ? Words{"WHILE", "WHEN", "LOOP"} : Words{"LOOP"});
+      ForIterationControl control;
+      if (extended == FeatureStatus::Available && atCompletionSite())
+        completionSite->oracleIterationControlStart = true;
+      const auto reverse = token().range;
+      control.reverse = eat("REVERSE");
+      const auto repeated = token().range;
+      const bool repeat = oracle && !is("..", 1) && eat("REPEAT");
+      if (repeat) requireExtended(repeated);
+      control.first = expressionNode(ProceduralKind::RangeBound, lowerEnd,
+          extended == FeatureStatus::Available ? Words{"..", "WHILE", "WHEN", "LOOP"} : Words{".."});
+      if (eat("..")) {
+        if (repeat)
+          failAt(repeated, "REPEAT requires a single iteration expression", DiagnosticCode::ExpectedToken);
+        control.upper = expressionNode(ProceduralKind::RangeBound, upperEnd,
+            extended == FeatureStatus::Available ? Words{"BY", "WHILE", "WHEN", "LOOP"}
+                                                  : oracle ? Words{"LOOP"} : Words{"BY", "LOOP"});
+        if (eat("BY")) {
+          if (oracle) requireExtended(tokens[at - 1].range);
+          control.step = expressionNode(ProceduralKind::RangeStep, stepEnd,
+                                        oracle ? Words{"WHILE", "WHEN", "LOOP"} : Words{"LOOP"});
+        }
+      } else {
+        if (!oracle)
+          fail("FOR iteration source requires a supported numeric range, cursor, or query",
+               DiagnosticCode::UnsupportedSyntax);
+        auto &value = out.ast.nodes.at(control.first);
+        requireExtended(repeat ? repeated : value.origin);
+        if (control.reverse)
+          failAt(reverse, "REVERSE requires a range or a reversible collection",
+                 DiagnosticCode::InvalidQueryShape);
+        value.kind = ProceduralKind::IterationValue;
+        control.kind = repeat ? ForIterationKind::RepeatExpression : ForIterationKind::Expression;
       }
       if (oracle && eat("WHILE")) {
         requireExtended(tokens[at - 1].range);
-        range.stoppingPredicate = expressionNode(ProceduralKind::RangePredicate, {"WHEN", ",", "LOOP", ";"},
+        control.stoppingPredicate = expressionNode(ProceduralKind::RangePredicate, {"WHEN", ",", "LOOP", ";"},
                                                  {"WHEN", "LOOP", "AND", "OR"});
       }
       if (oracle && eat("WHEN")) {
         requireExtended(tokens[at - 1].range);
-        range.skippingPredicate = expressionNode(ProceduralKind::RangePredicate, {",", "LOOP", ";"},
+        control.skippingPredicate = expressionNode(ProceduralKind::RangePredicate, {",", "LOOP", ";"},
                                                  {"LOOP", "AND", "OR"});
       }
-      n.numericRanges.push_back(range);
+      n.iterationControls.push_back(control);
       if (!oracle || !eat(",")) break;
       requireExtended(tokens[at - 1].range);
     }
@@ -5227,6 +5262,14 @@ void lower(RoutineCompilation &out, const std::string &source,
     return entry->second;
   };
   std::vector<bool> mariaDbAnchoredRows(mariaDb ? out.ast.symbols.size() : 0);
+  std::vector<bool> rangeIterands;
+  if (!completionAt && out.ast.dialect == Dialect::Oracle) {
+    rangeIterands.resize(out.ast.symbols.size());
+    for (const auto &node : out.ast.nodes)
+      if (node.target && std::any_of(node.iterationControls.begin(), node.iterationControls.end(),
+            [](const auto &control) { return control.kind == ForIterationKind::Range; }))
+        rangeIterands.at(node.target) = true;
+  }
   const auto bindType = [&](ProceduralSymbol &symbol) {
     const auto &syntax = symbol.type;
     std::shared_ptr<const TableDefinition> record;
@@ -5265,7 +5308,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (mariaDb && symbol.record)
       mariaDbAnchoredRows[symbol.id] = syntax.anchor == TypeAnchor::RowType ||
           (symbol.typeSource && mariaDbAnchoredRows[symbol.typeSource]);
-    if (!completionAt && out.ast.dialect == Dialect::Oracle && symbol.kind == SymbolKind::LoopIndex &&
+    if (!rangeIterands.empty() && rangeIterands.at(symbol.id) &&
         (type.arrayDimensions || syntax.anchor == TypeAnchor::RowType || record ||
          (type.family != TypeFamily::Unknown && valueCategory(type) != ValueType::Integer &&
           valueCategory(type) != ValueType::Decimal)))
@@ -5842,7 +5885,8 @@ void lower(RoutineCompilation &out, const std::string &source,
                   "Dameng trigger WHEN requires one Boolean expression without subqueries"});
       }
       if (!completionAt && out.ast.dialect == Dialect::Oracle &&
-          (node.kind == ProceduralKind::RangePredicate || node.kind == ProceduralKind::RangeStep)) {
+          (node.kind == ProceduralKind::RangePredicate || node.kind == ProceduralKind::RangeStep ||
+           node.kind == ProceduralKind::IterationValue)) {
         const auto &query = c->model.at(c->model.roots.front() - 1);
         if (c->model.roots.size() != 1 || query.projections.size() != 1) {
           report({DiagnosticCode::InvalidQueryShape, node.expression, "expected one Oracle iteration expression"});
@@ -7590,21 +7634,30 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       }
       out << ']';
     }
-    if (!n.syntax.numericRanges.empty()) {
-      const auto &first = n.syntax.numericRanges.front();
-      out << ",\"reverseFor\":" << (first.reverse ? "true" : "false")
-          << ",\"rangeBounds\":[" << first.lower << ',' << first.upper;
-      if (first.step) out << ',' << first.step;
-      out << "],\"numericRanges\":[";
+    if (!n.syntax.iterationControls.empty()) {
+      const auto &first = n.syntax.iterationControls.front();
+      const bool onlyRanges = std::all_of(n.syntax.iterationControls.begin(), n.syntax.iterationControls.end(),
+          [](const auto &control) { return control.kind == ForIterationKind::Range; });
+      if (onlyRanges) {
+        out << ",\"reverseFor\":" << (first.reverse ? "true" : "false")
+            << ",\"rangeBounds\":[" << first.first << ',' << first.upper;
+        if (first.step) out << ',' << first.step;
+        out << "],\"numericRanges\":[";
+      } else out << ",\"iterationControls\":[";
       bool comma = false;
-      for (const auto &range : n.syntax.numericRanges) {
+      for (const auto &control : n.syntax.iterationControls) {
         if (comma) out << ',';
         comma = true;
-        out << "{\"lower\":" << range.lower << ",\"upper\":" << range.upper
-            << ",\"reverse\":" << (range.reverse ? "true" : "false");
-        if (range.step) out << ",\"step\":" << range.step;
-        if (range.stoppingPredicate) out << ",\"while\":" << range.stoppingPredicate;
-        if (range.skippingPredicate) out << ",\"when\":" << range.skippingPredicate;
+        if (control.kind == ForIterationKind::Range) {
+          out << "{\"lower\":" << control.first << ",\"upper\":" << control.upper
+              << ",\"reverse\":" << (control.reverse ? "true" : "false");
+          if (control.step) out << ",\"step\":" << control.step;
+        } else {
+          out << "{\"value\":" << control.first;
+          if (control.kind == ForIterationKind::RepeatExpression) out << ",\"repeat\":true";
+        }
+        if (control.stoppingPredicate) out << ",\"while\":" << control.stoppingPredicate;
+        if (control.skippingPredicate) out << ",\"when\":" << control.skippingPredicate;
         out << '}';
       }
       out << ']';

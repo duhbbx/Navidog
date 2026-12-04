@@ -75,7 +75,8 @@ enum class ProceduralKind {
   FirebirdAutonomousTransaction,
   DamengTriggerCondition,
   RangeStep,
-  RangePredicate
+  RangePredicate,
+  IterationValue
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -285,8 +286,10 @@ struct FirebirdDynamicSql {
   std::uint32_t dataSource = 0, user = 0, password = 0, role = 0;
 };
 
-struct NumericIterationRange {
-  std::uint32_t lower = 0, upper = 0, step = 0;
+enum class ForIterationKind { Range, Expression, RepeatExpression };
+struct ForIterationControl {
+  ForIterationKind kind = ForIterationKind::Range;
+  std::uint32_t first = 0, upper = 0, step = 0;
   std::uint32_t stoppingPredicate = 0, skippingPredicate = 0;
   bool reverse = false;
 };
@@ -307,7 +310,7 @@ struct ProceduralAstNode {
   std::string loopLabel;  // Source label when explicitly declared or referenced.
   ProceduralScopeId blockTarget = 0; // Target of a MySQL LEAVE from BEGIN ... END.
   std::optional<SelectIntoAssignment> selectInto;
-  std::vector<NumericIterationRange> numericRanges;
+  std::vector<ForIterationControl> iterationControls;
   std::optional<SourceRange> oracleExtendedIterator;
   bool explicitIterandType = false;
   std::vector<std::uint32_t> handlers;

@@ -432,13 +432,13 @@ class RoutineEmitter {
       }
       if (syntax.kind == ProceduralKind::NumericFor) {
         if (target != ast().dialect)
-          fail(syntax.origin, "numeric FOR needs a target range, step and loop-index mapping");
+          fail(syntax.origin, "FOR needs explicit target iteration and loop-index semantics");
         if (oracle() && featureStatus(target, options.targetLanguage.value_or(options.language),
                                       SqlFeature::OracleExtendedIterators) != FeatureStatus::Available) {
           if (syntax.oracleExtendedIterator)
             fail(*syntax.oracleExtendedIterator, "target needs Oracle 21c extended iterator semantics");
-          for (const auto &range : syntax.numericRanges)
-            for (const auto bound : {range.lower, range.upper})
+          for (const auto &control : syntax.iterationControls)
+            for (const auto bound : {control.first, control.upper})
               for (const auto &query : model.nodes.at(bound).code.queries)
                 if (std::any_of(query.expressions.begin(), query.expressions.end(),
                       [&](const auto &value) { return value.localSymbol == syntax.target; }))
@@ -1769,6 +1769,7 @@ class RoutineEmitter {
     case ProceduralKind::RangeBound:
     case ProceduralKind::RangeStep:
     case ProceduralKind::RangePredicate:
+    case ProceduralKind::IterationValue:
       fail(n.origin, "FOR range bound cannot be emitted as a statement");
       break;
     case ProceduralKind::QueryForSource:
@@ -1828,8 +1829,8 @@ class RoutineEmitter {
       break;
     }
     case ProceduralKind::NumericFor: {
-      if ((!pg() && !oracle()) || n.numericRanges.empty())
-        fail(n.origin, "invalid numeric FOR range");
+      if ((!pg() && !oracle()) || n.iterationControls.empty())
+        fail(n.origin, "invalid FOR iteration controls");
       auto header = loopPrefix(n.loop) + "FOR " + variable(n.target, false);
       const auto &index = ast().symbols.at(n.target);
       if (index.oracleIterandMutable)
@@ -1837,16 +1838,19 @@ class RoutineEmitter {
       if (n.explicitIterandType) header += " " + type(index.type, index.typeSource);
       header += " IN ";
       bool comma = false;
-      for (const auto &range : n.numericRanges) {
-        if (!range.lower || !range.upper)
-          fail(n.origin, "invalid numeric FOR range bounds", DiagnosticCode::InvalidQueryShape);
+      for (const auto &control : n.iterationControls) {
+        if (!control.first || (control.kind == ForIterationKind::Range && !control.upper))
+          fail(n.origin, "missing FOR iteration expression", DiagnosticCode::InvalidQueryShape);
         if (comma) header += ", ";
         comma = true;
-        if (range.reverse) header += "REVERSE ";
-        header += scalar(model.nodes.at(range.lower)) + " .. " + scalar(model.nodes.at(range.upper));
-        if (range.step) header += " BY " + scalar(model.nodes.at(range.step));
-        if (range.stoppingPredicate) header += " WHILE " + scalar(model.nodes.at(range.stoppingPredicate));
-        if (range.skippingPredicate) header += " WHEN " + scalar(model.nodes.at(range.skippingPredicate));
+        if (control.reverse) header += "REVERSE ";
+        if (control.kind == ForIterationKind::RepeatExpression) header += "REPEAT ";
+        header += scalar(model.nodes.at(control.first));
+        if (control.kind == ForIterationKind::Range)
+          header += " .. " + scalar(model.nodes.at(control.upper));
+        if (control.step) header += " BY " + scalar(model.nodes.at(control.step));
+        if (control.stoppingPredicate) header += " WHILE " + scalar(model.nodes.at(control.stoppingPredicate));
+        if (control.skippingPredicate) header += " WHEN " + scalar(model.nodes.at(control.skippingPredicate));
       }
       line(header + " LOOP");
       ++indent;

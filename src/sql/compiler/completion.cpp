@@ -7692,6 +7692,12 @@ class Completer {
     if (caseGrammar() || anchoredDeclarationGrammar()) return;
     if (routineSite.oracleCursorForStart || routineSite.postgresCursorForStart)
       cursorNames();
+    if (routineSite.oracleIterationControlStart && !quotedPrefix && !parameterPrefix && qualifier.empty()) {
+      expect = Expect::Expression;
+      add("REPEAT", "REPEAT", "re-evaluate an iteration expression", CompletionKind::Keyword, 150);
+      add("REVERSE", "REVERSE", "reverse an iteration range", CompletionKind::Keyword, 150);
+      return;
+    }
     if (routineSite.cursorOpenQueryStart) {
       expect = Expect::QueryStart;
       if (dialect == Dialect::PostgreSQL)

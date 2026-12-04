@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-04 已验证 `tests/sql/syntax` 下的 **5,660 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-04 已验证 `tests/sql/syntax` 下的 **5,674 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时和 `EXPLAIN` 的计划选项。 | 待 Db2 LUW 实库验证。后续补可更新游标、SQL PL、原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
-| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 数值迭代器、PostgreSQL PL/pgSQL 过程及会话级名称绑定、MySQL `DO`、存储函数结果集限制与 `SELECT … INTO` 变量赋值、SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 后续补 Oracle 单表达式与集合迭代、MySQL 表达式中的用户变量赋值和过程触发器，以及可静态确定的 T-SQL 动态语句结果形状。 |
+| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 数值范围及单表达式迭代、PostgreSQL PL/pgSQL 过程及会话级名称绑定、MySQL `DO`、存储函数结果集限制与 `SELECT … INTO` 变量赋值、SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 后续补 Oracle 集合迭代、MySQL 表达式中的用户变量赋值和过程触发器，以及可静态确定的 T-SQL 动态语句结果形状。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型和 `DECFLOAT` 会话设置，以及 Trino / PrestoSQL 的一维标量数组 `UNNEST` 到 PostgreSQL。 | 后续补 Firebird 的时区值校验和会话时区。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、复合元素及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 已建立独立 profile，继承 PostgreSQL 基线，并覆盖 `ATTACH PARTITION … NOCHECK_CONSTRAINT` 及其会话开关。其他产品继续使用现有兼容前端。 | 验证 PolarDB 的原生执行。其他产品按各自版本和兼容模式验证语法差异。 |
 
@@ -23,7 +23,7 @@
 | MySQL | 824 | DML、窗口函数、锁定读、JSON、分区、触发器、事件、过程处理器、`DO`、函数结果集约束与 `SELECT … INTO` |
 | PostgreSQL | 1,118 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标与动态执行 |
 | PolarDB PostgreSQL | 22 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关及其版本与转换限制 |
-| Oracle | 546 | `MERGE`、层次查询、分区维护、包与包体、记录和游标、21c 数值迭代控制 |
+| Oracle | 560 | `MERGE`、层次查询、分区维护、包与包体、记录和游标、21c 数值范围与单表达式迭代 |
 | SQL Server | 727 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程与 `EXEC … WITH RESULT SETS` |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | MariaDB | 415 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、`DO` 与函数结果集约束 |
@@ -61,6 +61,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-04 · Oracle 21c 接入单值、`REPEAT`、显式迭代类型，以及与数值范围混用的有序迭代。检查步长和布尔谓词，区分已声明游标与普通表达式，并为迭代值、`REPEAT` 和谓词建立源码导航节点。Oracle 23.26.1 上，原文、格式化与 IR 回写均返回 `147123:redblue`。向 Oracle 19c 转换会在扩展语法处报错。 [Oracle 21c 迭代语法](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/iterator.html)
 
 - 2026-12-04 · MySQL `SELECT … INTO` 支持同一句中的局部变量和用户变量，保留出参的顺序与作用域，检查已知结果列数，并为后续语句提供候选。MySQL 8.0.36 与 8.4.11 验证了 `SELECT`、`TABLE`、`VALUES` 的赋值，8.4.11 对照了锁定读、集合运算、空结果保留变量值、回滚与遮蔽变量。含行锁的集合查询在 `INTO` 紧接于行锁之前时仍有生成限制，会定位到该子句。 [MySQL SELECT INTO](https://dev.mysql.com/doc/refman/8.4/en/select-into.html) · [MySQL TABLE](https://dev.mysql.com/doc/refman/8.0/en/table.html)
 
