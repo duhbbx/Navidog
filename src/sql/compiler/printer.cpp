@@ -6536,7 +6536,39 @@ public:
         if (execute.recompile) put(" WITH RECOMPILE");
         if (execute.resultSets != SqlServerResultSets::Default) {
           put(execute.recompile ? ", RESULT SETS " : " WITH RESULT SETS ");
-          put(execute.resultSets == SqlServerResultSets::None ? "NONE" : "UNDEFINED");
+          if (execute.resultSets == SqlServerResultSets::None) put("NONE");
+          else if (execute.resultSets == SqlServerResultSets::Undefined) put("UNDEFINED");
+          else {
+            if (!execute.resultDefinitions || execute.resultDefinitions->empty())
+              fail("EXECUTE result definitions are missing", DiagnosticCode::InvalidQueryShape);
+            put("(");
+            separated(*execute.resultDefinitions, [&](const auto &definition) {
+              if (const auto *columns = std::get_if<std::vector<SqlServerResultColumn>>(&definition.shape)) {
+                if (columns->empty()) fail("an EXECUTE result set requires at least one column", DiagnosticCode::InvalidQueryShape);
+                put("(");
+                separated(*columns, [&](const SqlServerResultColumn &column) {
+                  identifier(column.name);
+                  put(" ");
+                  type(column.type);
+                  if (column.collation) { put(" COLLATE "); put(collationName({*column.collation})); }
+                  if (column.nullable) put(*column.nullable ? " NULL" : " NOT NULL");
+                });
+                put(")");
+              } else if (const auto *reference = std::get_if<SqlServerResultReference>(&definition.shape)) {
+                put(reference->kind == SqlServerResultReference::Kind::Object ? "AS OBJECT " : "AS TYPE ");
+                const auto &name = reference->name;
+                if (name.empty() || name.front().empty() || name.back().empty())
+                  fail("missing EXECUTE result reference name", DiagnosticCode::InvalidQueryShape);
+                for (std::size_t i = 0; i < name.size(); ++i) {
+                  if (i) put(".");
+                  if (!name[i].empty()) identifier(name[i]);
+                }
+              } else {
+                put("AS FOR XML");
+              }
+            });
+            put(")");
+          }
         }
       } else {
         put("CALL ");

@@ -1480,6 +1480,34 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.db2Explain->origin, "Db2 EXPLAIN requires the native explain tables and planner semantics");
     if (q.sqlServerSet && source != target)
       issue(errors, q.origin, "SQL Server SET options need native session semantics");
+    if (q.sqlServerExecute && q.sqlServerExecute->resultSets != SqlServerResultSets::Default) {
+      auto &execute = *q.sqlServerExecute;
+      if (target != Dialect::SQLServer)
+        issue(errors, execute.resultSetsOrigin, "EXECUTE RESULT SETS requires SQL Server's runtime result contract");
+      else if (!targetLanguage.sqlServerAtLeast(11))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, execute.resultSetsOrigin,
+                          "EXECUTE RESULT SETS requires a SQL Server 2012 or later target"});
+      else if (execute.resultDefinitions && !options.qualifiers.empty()) {
+        auto definitions = *execute.resultDefinitions;
+        for (auto &definition : definitions) {
+          if (auto *reference = std::get_if<SqlServerResultReference>(&definition.shape)) {
+            mappedName(reference->name, reference->origin);
+          } else if (auto *columns = std::get_if<std::vector<SqlServerResultColumn>>(&definition.shape)) {
+            for (auto &column : *columns) {
+              mappedName(column.type.name, column.type.origin);
+              if (column.type.sqlServerXml) {
+                auto xml = *column.type.sqlServerXml;
+                mappedName(xml.collection, column.type.origin);
+                column.type.sqlServerXml =
+                    std::make_shared<const BasicSqlServerXmlType<std::vector<std::string>>>(std::move(xml));
+              }
+            }
+          }
+        }
+        execute.resultDefinitions =
+            std::make_shared<const std::vector<SqlServerResultDefinition>>(std::move(definitions));
+      }
+    }
     if ((q.sqlServerScalarDeclarations || q.sqlServerScalarAssignment) && source != target)
       issue(errors, q.origin, "SQL Server scalar variables require a target batch or procedural scope");
     if (q.sqlServerAssignsFromSelect() && source != target)

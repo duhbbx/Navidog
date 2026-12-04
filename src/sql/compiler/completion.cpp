@@ -8043,6 +8043,10 @@ class Completer {
       punctuationCompletion = true;
       return;
     }
+    if (nameSite.sqlServerExecResultType) {
+      expect = Expect::Type;
+      return;
+    }
     if (routineSite.preparedNameTarget) {
       if (qualifier.empty() && !parameterPrefix)
         for (const auto &name:routineSite.preparedNames)

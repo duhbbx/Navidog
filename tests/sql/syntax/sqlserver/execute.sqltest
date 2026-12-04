@@ -115,7 +115,7 @@ BEGIN
 END;
 SQL
 
-case explicit-result-set-schema unsupported <<SQL
+case explicit-result-set-schema valid version=11 <<SQL
 EXEC dbo.recalculate WITH RESULT SETS ((v int));
 SQL
 

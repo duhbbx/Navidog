@@ -594,11 +594,53 @@ void mysqlDoEmission() {
       "BEGIN DO ABS(seed_value); RETURN seed_value + 1; END;");
 }
 
+void sqlServerExecuteResultDefinitions() {
+  constexpr auto ms = Dialect::SQLServer;
+  const std::string sql = "EXEC dbo.report @year = 2026 WITH RESULT SETS "
+      "(([code name] NVARCHAR(24) COLLATE Latin1_General_CI_AS NOT NULL, qty INT NULL), "
+      "AS OBJECT audit..logs, AS TYPE dbo.ledger, AS FOR XML);";
+  const auto parsed = compile(ms, sql);
+  require(parsed->ok() && parsed->model.front().sqlServerExecute &&
+          parsed->model.front().sqlServerExecute->resultDefinitions, "EXECUTE result schema is absent");
+  const auto &sets = *parsed->model.front().sqlServerExecute->resultDefinitions;
+  require(sets.size() == 4, "EXECUTE result sets lost their declared order");
+  const auto &columns = std::get<std::vector<SqlServerResultColumn>>(sets[0].shape);
+  require(columns.size() == 2 && columns[0].name == "code name" &&
+          columns[0].collation == "Latin1_General_CI_AS" && columns[0].nullable == false &&
+          columns[1].nullable == true && columns[0].type.arguments.size() == 1,
+          "EXECUTE result columns lost type, collation or nullability");
+  require(std::get<SqlServerResultReference>(sets[1].shape).name == std::vector<std::string>{"audit", "", "logs"} &&
+          std::get<SqlServerResultReference>(sets[2].shape).kind == SqlServerResultReference::Kind::TableType &&
+          std::holds_alternative<SqlServerResultXml>(sets[3].shape),
+          "EXECUTE result references lost their kind or qualification");
+  auto conversion = good(ms, ms, sql);
+  require(conversion.modelJson.find("\"resultDefinitions\"") != std::string::npos &&
+          conversion.sql.find("[audit]..[logs]") != std::string::npos && compile(ms, conversion.sql)->ok(),
+          "EXECUTE result schema did not round-trip through IR");
+  ConversionOptions mapped;
+  mapped.qualifiers = {{{"audit"}, {"reports"}}, {{"dbo"}, {"capture"}}};
+  auto replaced = good(ms, ms, sql, mapped);
+  require(replaced.sql.find("[reports]..[logs]") != std::string::npos &&
+          replaced.sql.find("[capture].[ledger]") != std::string::npos,
+          "qualifier mapping skipped an EXECUTE result contract reference");
+  const auto formatted = formatSql(ms, "exec dbo.report with result sets ((a nvarchar(\n24\n) not null));");
+  require(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("RESULT SETS") != std::string::npos &&
+          formatted.sql.find("nvarchar(24)") != std::string::npos && compile(ms, formatted.sql)->ok(),
+          "formatting split or changed the EXECUTE result type");
+  bad(ms, Dialect::PostgreSQL, sql);
+  ConversionOptions legacy;
+  legacy.targetLanguage.emplace().sqlServerMajor = 10;
+  const auto denied = convertSql(ms, ms, sql, legacy);
+  require(!denied.ok() && denied.diagnostics.front().code == DiagnosticCode::UnsupportedVersion,
+          "SQL Server 2008 accepted the result-set contract");
+}
+
 int main() {
   try {
     firebirdRoutineEmission();
     postgresRoutineCompilationDirectives();
     mysqlDoEmission();
+    sqlServerExecuteResultDefinitions();
     {
       constexpr auto fb = Dialect::Firebird;
       constexpr auto pg = Dialect::PostgreSQL;

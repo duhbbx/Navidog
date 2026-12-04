@@ -188,6 +188,7 @@ struct NameCompletionProbe {
   bool tiDbPartialIndexColumn = false;
   std::optional<std::vector<std::string>> tiDbTtlColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
+  bool sqlServerExecResultType = false;
   bool sqlServerSchemaBoundView = false;
   std::optional<SqlServerMethodOwner> sqlServerStaticMethod = {};
   std::optional<SourceRange> sqlServerMethodReceiver = {};
@@ -569,6 +570,7 @@ private:
   virtual bool callAhead() const { return at("CALL"); }
   virtual Statement callStatement();
   Statement sqlServerExecuteStatement();
+  std::vector<SqlServerResultDefinition> sqlServerResultDefinitions();
   Statement sqlServerUpdateStatistics();
   Statement sqlServerCreateStatistics();
   Statement sqlServerDropStatistics();

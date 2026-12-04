@@ -126,6 +126,95 @@ std::vector<SqlServerDynamicParameter> Parser::sqlServerDynamicParameterDeclarat
     fail("trailing tokens in sp_executesql parameter declarations");
   return output;
 }
+std::vector<SqlServerResultDefinition> Parser::sqlServerResultDefinitions() {
+  expect("(");
+  std::vector<SqlServerResultDefinition> definitions;
+  const auto report = [&](SourceRange where, const std::string &message) {
+    if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+      analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, where, message});
+  };
+  do {
+    if (definitions.size() >= context_.options.limits.statements)
+      fail("EXECUTE result set count exceeds the statement limit", DiagnosticCode::ResourceLimit);
+    syntaxNode();
+    SqlServerResultDefinition definition;
+    definition.origin.begin = current().range.begin;
+    if (completionNameAhead())
+      nameCompletionProbe_->sqlServerExecKeywords = {"(", "AS OBJECT", "AS TYPE", "AS FOR XML"};
+    if (eat("(")) {
+      std::vector<SqlServerResultColumn> columns;
+      do {
+        if (columns.size() >= context_.options.limits.columnsPerQuery)
+          fail("EXECUTE result column count exceeds the column limit", DiagnosticCode::ResourceLimit);
+        syntaxNode();
+        SqlServerResultColumn column;
+        const auto name = namePart();
+        column.origin.begin = name.range.begin;
+        column.name = context_.ast.identifier(name.identifier);
+        if (completionNameAhead()) nameCompletionProbe_->sqlServerExecResultType = true;
+        column.type = lowerTypeSpec(context_, typeSpec());
+        const auto resolved = resolveDeclaredType(column.type, Dialect::SQLServer);
+        if (!resolved.error.empty()) report(column.type.origin, resolved.error);
+        if (completionNameAhead())
+          nameCompletionProbe_->sqlServerExecKeywords = {"COLLATE", "NULL", "NOT NULL"};
+        if (eat("COLLATE")) {
+          const auto collation = collationName().front();
+          column.collation = context_.ast.identifier(collation.identifier);
+          const auto category = valueCategory(resolved.type);
+          if (resolved.error.empty() && category != ValueType::String && category != ValueType::Unknown)
+            report(collation.range, "COLLATE requires a character result column type");
+          if (completionNameAhead()) nameCompletionProbe_->sqlServerExecKeywords = {"NULL", "NOT NULL"};
+        }
+        if (eat("NOT")) {
+          if (completionNameAhead()) nameCompletionProbe_->sqlServerExecKeywords = {"NULL"};
+          expect("NULL");
+          column.nullable = false;
+        } else if (eat("NULL")) {
+          column.nullable = true;
+        }
+        column.origin.end = previous().range.end;
+        columns.push_back(std::move(column));
+      } while (eat(","));
+      expect(")");
+      definition.shape = std::move(columns);
+    } else {
+      expect("AS");
+      if (completionNameAhead()) nameCompletionProbe_->sqlServerExecKeywords = {"OBJECT", "TYPE", "FOR XML"};
+      if (eat("FOR")) {
+        if (completionNameAhead()) nameCompletionProbe_->sqlServerExecKeywords = {"XML"};
+        expect("XML");
+        definition.shape = SqlServerResultXml{};
+      } else {
+        SqlServerResultReference reference;
+        const bool tableType = eat("TYPE");
+        if (tableType) reference.kind = SqlServerResultReference::Kind::TableType;
+        else expect("OBJECT");
+        noteReferencedName(tableType ? NameCompletionKind::TypeObject : NameCompletionKind::Relation);
+        reference.origin.begin = current().range.begin;
+        reference.name.push_back(context_.ast.identifier(namePart().identifier));
+        while (eat(".")) {
+          if (!tableType && reference.name.size() == 1 && at(".")) {
+            take();
+            reference.name.emplace_back();
+          }
+          if (reference.name.size() >= (tableType ? 2u : 4u))
+            fail(tableType ? "AS TYPE accepts at most one schema qualifier"
+                           : "too many qualifiers for an AS OBJECT reference");
+          reference.name.push_back(context_.ast.identifier(namePart(true).identifier));
+        }
+        reference.origin.end = previous().range.end;
+        if (!tableType && (reference.name.size() > 3 ||
+                           (!reference.name.back().empty() && reference.name.back().front() == '#')))
+          report(reference.origin, "AS OBJECT requires a persistent object on the local SQL Server");
+        definition.shape = std::move(reference);
+      }
+    }
+    definition.origin.end = previous().range.end;
+    definitions.push_back(std::move(definition));
+  } while (eat(","));
+  expect(")");
+  return definitions;
+}
 Statement Parser::sqlServerExecuteStatement() {
   take(); // EXEC or EXECUTE.
   Statement statement;
@@ -257,23 +346,30 @@ Statement Parser::sqlServerExecuteStatement() {
     do {
       if (completionNameAhead()) {
         if (!execute.recompile) nameCompletionProbe_->sqlServerExecKeywords.push_back("RECOMPILE");
-        if (execute.resultSets == SqlServerResultSets::Default)
+        if (context_.options.sqlServerAtLeast(11) && execute.resultSets == SqlServerResultSets::Default)
           nameCompletionProbe_->sqlServerExecKeywords.push_back("RESULT SETS");
       }
       if (eat("RECOMPILE")) {
         if (execute.recompile) fail("duplicate EXECUTE RECOMPILE option");
         execute.recompile = true;
       } else {
+        if (!context_.options.sqlServerAtLeast(11))
+          fail("EXECUTE RESULT SETS requires SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
+        const auto resultBegin = current().range.begin;
         expect("RESULT");
         if (completionNameAhead()) nameCompletionProbe_->sqlServerExecKeywords = {"SETS"};
         expect("SETS");
-        if (completionNameAhead()) nameCompletionProbe_->sqlServerExecKeywords = {"NONE", "UNDEFINED"};
+        if (completionNameAhead()) nameCompletionProbe_->sqlServerExecKeywords = {"NONE", "UNDEFINED", "("};
         if (execute.resultSets != SqlServerResultSets::Default)
           fail("duplicate EXECUTE RESULT SETS option");
         if (eat("NONE")) execute.resultSets = SqlServerResultSets::None;
         else if (eat("UNDEFINED")) execute.resultSets = SqlServerResultSets::Undefined;
-        else fail("explicit EXECUTE result column descriptors require a dedicated result schema",
-                  DiagnosticCode::UnsupportedSyntax);
+        else {
+          execute.resultSets = SqlServerResultSets::Defined;
+          execute.resultDefinitions =
+              std::make_shared<const std::vector<SqlServerResultDefinition>>(sqlServerResultDefinitions());
+        }
+        execute.resultSetsOrigin = {resultBegin, previous().range.end};
       }
     } while (eat(","));
   }

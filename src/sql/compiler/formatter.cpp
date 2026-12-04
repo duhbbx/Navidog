@@ -692,6 +692,8 @@ class Layout {
           (a.is("STORING") || a.is("COVERING"))) return true;
       if (dialect == Dialect::PostgreSQL && a.is("ON") && is(previousCodeToken(i - 1), "DISTINCT"))
         return true;
+      if (dialect == Dialect::SQLServer && a.is("SETS") && is(previousCodeToken(i - 1), "RESULT"))
+        return true;
       if (a.is("CONFLICT") && is(previousCodeToken(i - 1), "ON")) return true;
       if (dialect == Dialect::PostgreSQL && a.is("WITH") && is(previousCodeToken(i - 1), "RETURNING"))
         return true;
@@ -1580,7 +1582,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
           error.code == DiagnosticCode::Stopped)
         throw Failure{error.code, error.message, error.range};
     const bool moduleArguments = dialect == Dialect::SQLite && preserveModuleArguments(tokens, *ast);
-    const auto markTypeModifier = [&](const BasicTypeSpec<QualifiedName> &type) {
+    const auto markTypeModifier = [&](const auto &type) {
       // Length and precision stay with their type, even in a vertical DDL list.
       // String-valued lists such as ENUM and SET can still use ordinary wrapping.
       if (type.arguments.empty() || type.arguments.size() > 2 ||
@@ -1597,6 +1599,19 @@ FormatResult runFormat(Dialect dialect, std::string source,
       }
     };
     for (const auto &statement : ast->statements) {
+      if (const auto &execute = statement.sqlServerExecute) {
+        const auto range = execute->resultSetsOrigin;
+        auto token = std::lower_bound(tokens.begin(), tokens.end(), range.begin,
+            [](const auto &entry, std::size_t offset) { return entry.range.begin < offset; });
+        for (; token != tokens.end() && token->range.begin < range.end; ++token)
+          token->contextualKeyword = token->is("RESULT") || token->is("SETS") ||
+              token->is("OBJECT") || token->is("TYPE") || token->is("NONE") ||
+              token->is("UNDEFINED") || token->is("XML");
+        if (execute->resultDefinitions)
+          for (const auto &definition : *execute->resultDefinitions)
+            if (const auto *columns = std::get_if<std::vector<SqlServerResultColumn>>(&definition.shape))
+              for (const auto &column : *columns) markTypeModifier(column.type);
+      }
       if (!statement.ddl) continue;
       for (const auto &column : statement.ddl->definitions) markTypeModifier(column.type);
       for (const auto &action : statement.ddl->actions) {

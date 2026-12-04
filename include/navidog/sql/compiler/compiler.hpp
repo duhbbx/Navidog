@@ -3145,7 +3145,25 @@ template<class Name> struct PostgresReturning {
   std::vector<Alias> aliases;
   SourceRange origin;
 };
-enum class SqlServerResultSets { Default, None, Undefined };
+enum class SqlServerResultSets { Default, None, Undefined, Defined };
+struct SqlServerResultColumn {
+  std::string name;
+  BasicTypeSpec<std::vector<std::string>> type;
+  std::optional<std::string> collation;
+  std::optional<bool> nullable;
+  SourceRange origin;
+};
+struct SqlServerResultReference {
+  enum class Kind { Object, TableType };
+  Kind kind = Kind::Object;
+  std::vector<std::string> name;
+  SourceRange origin;
+};
+struct SqlServerResultXml {};
+struct SqlServerResultDefinition {
+  std::variant<std::vector<SqlServerResultColumn>, SqlServerResultReference, SqlServerResultXml> shape;
+  SourceRange origin;
+};
 enum class SqlServerExecutionPrincipal { None, Login, User };
 struct SqlServerDynamicExecute {
   std::vector<ExprId> command;
@@ -3169,6 +3187,8 @@ struct SqlServerExecute {
   std::optional<SqlServerSpExecuteSql> spExecuteSql;
   bool recompile = false;
   SqlServerResultSets resultSets = SqlServerResultSets::Default;
+  std::shared_ptr<const std::vector<SqlServerResultDefinition>> resultDefinitions;
+  SourceRange resultSetsOrigin;
 };
 enum class TiDbRecoveryAction { RecoverTable, RecoverJob, FlashbackTable, FlashbackDatabase };
 const char *tiDbRecoveryName(TiDbRecoveryAction);

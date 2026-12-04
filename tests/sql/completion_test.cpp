@@ -62,6 +62,15 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto ms = Dialect::SQLServer;
+      expect(complete(ms, "EXEC dbo.report WITH RESULT SETS NON|"), "NONE", CompletionKind::Keyword);
+      expect(complete(ms, "EXEC dbo.report WITH RESULT SETS (AS FOR X|"), "XML", CompletionKind::Keyword);
+      expect(complete(ms, "EXEC dbo.report WITH RESULT SETS ((amount DEC|"), "DECIMAL", CompletionKind::Type);
+      auto catalog = fixture();
+      expect(complete(ms, "EXEC dbo.report WITH RESULT SETS (AS OBJECT or|", &catalog),
+             "orders", CompletionKind::Table);
+    }
+    {
       constexpr auto mysql = Dialect::MySQL;
       const std::string header = "CREATE FUNCTION audit_change(seed_value INT) RETURNS INT "
           "DETERMINISTIC BEGIN ";

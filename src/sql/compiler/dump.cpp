@@ -2742,12 +2742,42 @@ void mergeJson(std::ostream &out, ExprId on, RelationId source,
   }
   out << "]}";
 }
-void sqlServerExecuteJson(std::ostream &out, const std::optional<SqlServerExecute> &execute) {
+void sqlServerExecuteJson(std::ostream &out, const Compilation &c,
+                          const std::optional<SqlServerExecute> &execute) {
   if (!execute) return;
   out << ",\"sqlServerExecute\":{\"returnStatus\":" << execute->returnStatus
       << ",\"moduleVariable\":" << execute->moduleVariable
       << ",\"recompile\":" << (execute->recompile ? "true" : "false")
       << ",\"resultSets\":" << static_cast<int>(execute->resultSets);
+  if (const auto &sets = execute->resultDefinitions) {
+    out << ",\"resultDefinitions\":[";
+    for (std::size_t i = 0; i < sets->size(); ++i) {
+      if (i) out << ',';
+      const auto &definition = sets->at(i);
+      out << "{\"range\":";
+      range(out, definition.origin);
+      if (const auto *columns = std::get_if<std::vector<SqlServerResultColumn>>(&definition.shape)) {
+        out << ",\"columns\":[";
+        for (std::size_t j = 0; j < columns->size(); ++j) {
+          if (j) out << ',';
+          const auto &column = columns->at(j);
+          out << "{\"name\":" << json(column.name) << ",\"type\":";
+          dumpTypeSpec(out, c, column.type);
+          if (column.collation) out << ",\"collation\":" << json(*column.collation);
+          if (column.nullable) out << ",\"nullable\":" << (*column.nullable ? "true" : "false");
+          out << '}';
+        }
+        out << ']';
+      } else if (const auto *reference = std::get_if<SqlServerResultReference>(&definition.shape)) {
+        out << (reference->kind == SqlServerResultReference::Kind::Object ? ",\"object\":" : ",\"tableType\":");
+        strings(out, reference->name);
+      } else {
+        out << ",\"xml\":true";
+      }
+      out << '}';
+    }
+    out << ']';
+  }
   if (execute->dynamic) {
     const auto &dynamic = *execute->dynamic;
     out << ",\"dynamic\":{\"command\":";
@@ -2799,7 +2829,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   names(out, c, s.routine);
   out << ",\"arguments\":";
   numbers(out, s.arguments);
-  sqlServerExecuteJson(out, s.sqlServerExecute);
+  sqlServerExecuteJson(out, c, s.sqlServerExecute);
   out << ",\"target\":";
   if (s.target) {
     out << "{\"name\":";
@@ -2904,7 +2934,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   }
   out << ']';
 }
-void modelDml(std::ostream &out, const ModelStatement &m) {
+void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) {
   if (m.firebirdUpsert) {
     out << ",\"firebirdUpsert\":{\"matching\":";
     strings(out, m.firebirdUpsert->matching);
@@ -2927,7 +2957,7 @@ void modelDml(std::ostream &out, const ModelStatement &m) {
   strings(out, m.routine);
   out << ",\"arguments\":";
   numbers(out, m.arguments);
-  sqlServerExecuteJson(out, m.sqlServerExecute);
+  sqlServerExecuteJson(out, c, m.sqlServerExecute);
   out << ",\"target\":";
   if (m.target) {
     out << "{\"name\":";
@@ -3681,7 +3711,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     out << "{\"id\":" << m.id << ",\"kind\":" << json(statementKindName(m.kind))
         << ",\"origin\":";
     range(out, m.origin);
-    modelDml(out, m);
+    modelDml(out, c, m);
     tiDbRecoveryJson(out, m.tiDbRecovery, [&](const auto &n) { strings(out, n); },
                     [&](const auto &n) { out << json(n); });
     currentOfJson(out, m.currentOf, [&](const auto &n) { out << json(n); });

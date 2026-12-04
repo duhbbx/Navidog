@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-04 已验证 `tests/sql/syntax` 下的 **5,536 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-04 已验证 `tests/sql/syntax` 下的 **5,563 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时和 `EXPLAIN` 的计划选项。 | 待 Db2 LUW 实库验证。后续补可更新游标、SQL PL、原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
-| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 数值迭代器、PostgreSQL PL/pgSQL 过程及会话级名称绑定、MySQL 存储函数结果集限制与 `DO` 已接入。 | 继续 SQL Server `EXEC … WITH RESULT SETS`，然后补 MySQL 混合局部及会话变量赋值和过程触发器。各项验证解析、名称绑定、补全、格式化及生成。 |
+| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 数值迭代器、PostgreSQL PL/pgSQL 过程及会话级名称绑定、MySQL 存储函数结果集限制与 `DO`、SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 本阶段回归通过。后续补 MySQL 混合局部及会话变量赋值和过程触发器，以及可静态确定的 T-SQL 动态语句结果形状。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL，以及这些方言的若干同方言 SQL 生成与服务端计划 | 从可执行对照的查询结构逐项扩展。先补类型、分页和空值顺序的版本边界，再补 Trino 与 PrestoSQL 的目录限定名和 `UNNEST` 差异；目标库缺少等价结构时报告原语句位置。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | 目前可与已有兼容前端共享基础语法 | 每次固定一个产品、模式及版本。先编写能区分兼容基线与厂商扩展的用例，再决定是否新增独立 profile 或专属生产式。 |
 
@@ -23,7 +23,7 @@
 | MySQL | 798 | DML、窗口函数、锁定读、JSON、分区、触发器、事件、过程处理器、`DO` 与函数结果集约束 |
 | PostgreSQL | 1,118 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标与动态执行 |
 | Oracle | 546 | `MERGE`、层次查询、分区维护、包与包体、记录和游标、21c 数值迭代控制 |
-| SQL Server | 700 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标与存储过程 |
+| SQL Server | 727 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程与 `EXEC … WITH RESULT SETS` |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | MariaDB | 415 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、`DO` 与函数结果集约束 |
 | TiDB | 453 | MySQL 兼容查询、分布式 DDL、恢复、历史读、递归 CTE 限制、`DO` 及 `EXPLAIN` |
@@ -61,6 +61,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 ## 最近完成
 
+- 2026-12-04 · SQL Server 2012 及更高版本的 `WITH RESULT SETS` 支持多结果集、列名、类型、可空性、排序规则，以及 `AS OBJECT`、`AS TYPE`、`AS FOR XML`。SQL Server 2022 16.0.4325.4 只读验收确认了多结果集列形状、对象引用和 XML，原文、格式化与 IR 回写的结果一致。表类型引用通过本地与 ScriptDOM 语法验证，实库待验证。 [Microsoft EXECUTE](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql?view=sql-server-ver16)
 - 2026-12-04 · MySQL、MariaDB 和 TiDB 接入 `DO` 表达式执行；MySQL、MariaDB 本地校验存储函数直接返回结果集及部分禁用语句。MySQL 8.4.11 在独立实例执行了原文、格式化和 IR 生成的脚本，验证了普通 `DO`、存储函数与触发器各自的副作用。嵌入表达式的用户变量赋值待补。 [MySQL DO](https://dev.mysql.com/doc/refman/8.4/en/do.html) · [存储程序限制](https://dev.mysql.com/doc/refman/8.4/en/stored-program-restrictions.html)
 - 2026-12-04 · PostgreSQL 的 `plpgsql.variable_conflict` 设置参与后续过程的名称绑定。PostgreSQL 18.7 验证了 `SET`、`SET LOCAL`、提交、回滚、保存点和 `RESET`；过程级指令仍优先。同一个 `.sqltest` 块可检查整段脚本的上下文。 [PostgreSQL SET](https://www.postgresql.org/docs/18/sql-set.html) · [变量绑定](https://www.postgresql.org/docs/18/plpgsql-implementation.html)
 - 2026-12-04 · PostgreSQL 接入 PL/pgSQL 的 `#variable_conflict`、`#print_strict_params` 和 `#option dump`。过程和匿名块保留指令的顺序与范围，按最终设置绑定同名变量与列。PostgreSQL 18.7 上，原文、格式化和 IR 回写均验证了同名绑定及严格查询的参数详情。 [PostgreSQL 变量绑定](https://www.postgresql.org/docs/18/plpgsql-implementation.html) · [严格查询诊断](https://www.postgresql.org/docs/18/plpgsql-statements.html)
