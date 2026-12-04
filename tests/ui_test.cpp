@@ -4048,6 +4048,66 @@ a
         grid->setCurrentIndex(grid->model()->index(0, 0));
         library->findChild<QToolButton*>("openSavedQuery")->click();
         QCOMPARE(tabs->currentWidget(), query);
+        tabs->setCurrentWidget(library);
+        auto* create = library->findChild<QToolButton*>("newLibraryQuery");
+        const auto workspaceCount = tabs->count();
+        const QString newName = "Z New library statement";
+        const auto savedPath = QFileInfo(query->script.path).absoluteDir().filePath(newName + ".sql");
+        const QString newSql = "SELECT 7 AS n;\nSELECT 8 AS m;";
+        bool cancelled = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = library->findChild<QDialog*>("newLibraryQueryDialog");
+            if (!dialog) {
+                if (auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) modal->reject();
+                return;
+            }
+            dialog->findChild<QLineEdit*>("newLibraryQueryName")->setText(newName);
+            dialog->findChild<SqlEditor*>("newLibraryQuerySql")->setPlainText(newSql);
+            cancelled = true;
+            dialog->reject();
+        });
+        create->click();
+        QVERIFY(cancelled);
+        QCOMPARE(tabs->count(), workspaceCount);
+        QCOMPARE(grid->model()->rowCount(), 1);
+        QVERIFY(!QFileInfo::exists(savedPath));
+
+        library->findChild<QLineEdit*>()->setText("Owned saved query");
+        bool keptDraft = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = library->findChild<QDialog*>("newLibraryQueryDialog");
+            if (!dialog) {
+                if (auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) modal->reject();
+                return;
+            }
+            auto* name = dialog->findChild<QLineEdit*>("newLibraryQueryName");
+            auto* editor = dialog->findChild<SqlEditor*>("newLibraryQuerySql");
+            auto* save = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save);
+            name->setText("Owned saved query");
+            editor->setPlainText(newSql);
+            save->click();
+            keptDraft = dialog->isVisible() && editor->toPlainText() == newSql &&
+                dialog->findChild<QLabel*>("newLibraryQueryError")->text().contains("同名");
+            if (keptDraft) {
+                name->setText(newName + ".sql");
+                save->click();
+            }
+            if (dialog->isVisible()) dialog->reject();
+        });
+        create->click();
+        QVERIFY(keptDraft);
+        QCOMPARE(tabs->currentWidget(), library);
+        QCOMPARE(tabs->count(), workspaceCount);
+        QCOMPARE(grid->model()->rowCount(), 2);
+        QCOMPARE(grid->currentIndex().siblingAtColumn(0).data().toString(), newName);
+        QCOMPARE(navidog::readScriptDocument(savedPath).text, newSql);
+        QCOMPARE(navidog::readScriptDocument(query->script.path).text, sql);
+        library->findChild<QToolButton*>("openSavedQuery")->click();
+        QCOMPARE(tabs->count(), workspaceCount + 1);
+        auto* opened = qobject_cast<QueryPane*>(tabs->currentWidget());
+        QVERIFY(opened);
+        QTRY_COMPARE(opened->editor->toPlainText(), newSql);
+        QCOMPARE(opened->profileId, query->profileId);
         QCOMPARE(window.findChild<navidog::QueryService*>()->sessionCount(), 0);
     }
     void automationWritesAnIndependentSQLiteCopy() {
