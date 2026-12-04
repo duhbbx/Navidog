@@ -67,7 +67,9 @@ enum class ProceduralKind {
   OracleRecordFieldDefault,
   OracleLocalSubprogram,
   OracleParameterDefault,
-  MySqlSetAssignments // One SET statement with ordered local or user assignments.
+  MySqlSetAssignments, // One SET statement with ordered local or user assignments.
+  FirebirdSuspend,
+  FirebirdExit
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -172,6 +174,8 @@ struct ProceduralSymbol {
   OracleRecordTypeId oracleRecordType = 0;
   std::vector<std::string> typeSourceFields;
   std::shared_ptr<const MariaDbRowType> mariaDbRowType;
+  bool firebirdNotNull = false;
+  std::optional<std::string> firebirdCollation;
 };
 enum class ExceptionConditionKind { Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException };
 enum class MySqlHandlerMode { Continue, Exit };
@@ -293,7 +297,7 @@ struct ProceduralAstNode {
   std::optional<PostgresArrayFor> arrayFor;
   ProceduralScopeId loopBodyScope = 0;
 };
-enum class RoutineDefinitionAction { Create, CreateOrReplace, CreateOrAlter, Alter };
+enum class RoutineDefinitionAction { Create, CreateOrReplace, CreateOrAlter, Alter, Recreate };
 enum class PostgresRoutineBody { PlPgSql, SqlString, SqlAtomic, SqlReturn };
 enum class RoutineDataAccess { Unspecified, ContainsSql, NoSql, ReadsSqlData, ModifiesSqlData };
 struct RoutineOutputColumn {
@@ -338,6 +342,12 @@ struct MySqlEvent {
   std::vector<std::string> renameTo;
   bool compoundBody = false, currentRole = false;
 };
+struct FirebirdPsqlModule {
+  std::optional<bool> securityDefiner;
+  std::optional<std::string> resultCollation;
+  std::vector<ProceduralSymbolId> outputs;
+  std::vector<SourceRange> inputMarkers;
+};
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
   bool function = false;
@@ -361,6 +371,7 @@ struct RoutineAst {
   std::optional<OraclePackageBody> oraclePackageBody;
   std::optional<OracleSqlMacro> oracleSqlMacro;
   std::optional<MySqlEvent> mysqlEvent;
+  std::optional<FirebirdPsqlModule> firebirdModule;
   std::vector<ProceduralScope> scopes; // ID 0 reserved.
   std::vector<ProceduralSymbol> symbols;
   std::vector<ProceduralCursor> cursors; // ID 0 reserved, separate from scalar names.

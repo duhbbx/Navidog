@@ -514,11 +514,14 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
   if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent) ||
       (!ast.anonymousBlock && ast.name.empty()) || !ast.origin.end)
     return false;
-  const auto verb = ast.action == RoutineDefinitionAction::Alter ? "ALTER" : "CREATE";
+  const auto verb = ast.action == RoutineDefinitionAction::Alter ? "ALTER" :
+      ast.action == RoutineDefinitionAction::Recreate ? "RECREATE" :
+      ast.firebirdModule && ast.action == RoutineDefinitionAction::CreateOrAlter ? "CREATE OR ALTER" : "CREATE";
   auto range = shifted(ast.origin, offset);
   if (range.end > normalized.size() || range.end <= range.begin) return false;
   if (normalized[range.end - 1] == ';' && out.source[range.end - 1] != ';') --range.end;
-  const auto anonymous = ast.dialect == Dialect::PostgreSQL ? "DO" : "PL/SQL block";
+  const auto anonymous = ast.firebirdModule ? "EXECUTE BLOCK" :
+      ast.dialect == Dialect::PostgreSQL ? "DO" : "PL/SQL block";
   auto *root = out.add(out.result.roots, ast.anonymousBlock ? anonymous : withName(std::string(verb) +
       (ast.mysqlEvent ? " EVENT" : ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
   if (!root || !ast.body) return true;
@@ -531,11 +534,17 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
         break;
       }
   }
-  if (auto *header = out.add(root->children, "HEADER", {offset, headerEnd}, 1))
+  if (auto *header = out.add(root->children, "HEADER", {offset, headerEnd}, 1)) {
     for (auto id : ast.parameters) {
       const auto &param = ast.symbols.at(id);
       out.add(header->children, withName("PARAM", param.name), shifted(param.origin, offset), 2);
     }
+    if (ast.firebirdModule)
+      for (const auto id : ast.firebirdModule->outputs) {
+        const auto &param = ast.symbols.at(id);
+        out.add(header->children, withName("OUTPUT", param.name), shifted(param.origin, offset), 2);
+      }
+  }
   routineNodes(out, root->children, ast, ast.body, offset, 1, true);
   return true;
 }

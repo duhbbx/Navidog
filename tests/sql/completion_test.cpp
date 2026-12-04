@@ -62,6 +62,25 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto firebird = Dialect::Firebird;
+      const std::string function = "CREATE FUNCTION f(customer_id INTEGER) RETURNS INTEGER AS "
+          "DECLARE VARIABLE total_value INTEGER DEFAULT 0; BEGIN RETURN total_v|; END";
+      expect(complete(firebird, function), "TOTAL_VALUE", CompletionKind::Variable);
+      const std::string block = "SET TERM ^;\nEXECUTE BLOCK (customer_id INTEGER = ?) RETURNS (v INTEGER) AS\n"
+          "BEGIN SELECT 1 FROM RDB$DATABASE WHERE 1 = :customer_i| INTO :v; SUSPEND; END^\nSET TERM ;^";
+      const auto explicitLocal = complete(firebird, block);
+      expect(explicitLocal, "CUSTOMER_ID", CompletionKind::Variable);
+      check(find(explicitLocal, "CUSTOMER_ID", CompletionKind::Variable)->insertText == "CUSTOMER_ID",
+            "Firebird completion repeated the existing colon");
+      const auto conditional = complete(firebird,
+          "EXECUTE BLOCK RETURNS (v INTEGER) AS\nBEGIN\n  I|\nEND");
+      expect(conditional, "IF", CompletionKind::Snippet);
+      check(find(conditional, "IF", CompletionKind::Snippet)->insertText.find("IF (condition) THEN") == 0,
+            "Firebird completion must use PSQL control syntax");
+      expect(complete(firebird, "EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN SUS| END"),
+             "SUSPEND", CompletionKind::Keyword);
+    }
+    {
       constexpr auto trino = Dialect::Trino;
       expect(complete(trino, "EXPLAIN ANA|"), "ANALYZE", CompletionKind::Keyword);
       expect(complete(trino, "EXPLAIN ANALYZE VER|"), "VERBOSE", CompletionKind::Keyword);

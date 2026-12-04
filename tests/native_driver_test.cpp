@@ -1834,6 +1834,22 @@ private slots:
         QCOMPARE(executedBlock.rows.value(0).value(0).toString(), QString("It's a ^ quoted ; value"));
         const auto next = sql::statementSource(script, spans.back(), dialect);
         QCOMPARE(execute(QString::fromUtf8(next.data(), int(next.size()))).rows.value(0).value(0).toInt(), 17);
+        const auto boundBlock = QStringLiteral("EXECUTE BLOCK (v INTEGER = ?) RETURNS (out_value INTEGER) AS "
+            "DECLARE VARIABLE local_value INTEGER = 1; BEGIN "
+            "IF (v > 0) THEN BEGIN out_value = :v + local_value; END ELSE out_value = 0; SUSPEND; END;");
+        const auto parameterPlan = inspectQueryParameters(profile.driver, boundBlock, profile.database, {});
+        QCOMPARE(parameterPlan.parameters.size(), 1);
+        QCOMPARE(parameterPlan.parameters.front().type, QueryParameterType::Integer);
+        QueryExecutionOptions options;
+        options.bindings = bindQueryParameters(parameterPlan, {41});
+        QueryService service;
+        QSignalSpy finished(&service, &QueryService::completed);
+        QVERIFY(service.run(profile, boundBlock, {}, options));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+        const auto outcome = qvariant_cast<QueryOutcome>(finished.first().first());
+        QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+        QCOMPARE(outcome.result.rows.value(0).value(0).toInt(), 42);
+        QCOMPARE(outcome.analysis.statements.value(0).state, SqlAnalysisState::Parsed);
         CatalogNode scope;
         scope.kind = "tables";
         scope.database = profile.database;

@@ -1,5 +1,6 @@
 #include "navidog/query_parameters.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/sql/compiler/conversion.hpp"
 
 #include <QDateTime>
 #include <QHash>
@@ -130,6 +131,21 @@ struct TypeHint {
         } else if (type != candidate) conflict = true;
     }
 };
+
+std::size_t firebirdBlockInputsEnd(std::string_view source, const std::vector<sql::Token> &tokens) {
+    if (tokens.size() < 4 || tokens[1].kind != sql::TokenKind::Word ||
+        fromSql(source.substr(tokens[1].begin, tokens[1].end - tokens[1].begin)).compare("BLOCK", Qt::CaseInsensitive) != 0 ||
+        source[tokens[2].begin] != '(') return 0;
+    int parentheses = 0;
+    for (std::size_t i = 2; i < tokens.size(); ++i) {
+        const auto &token = tokens[i];
+        if (token.kind != sql::TokenKind::Symbol) continue;
+        const auto spelling = source.substr(token.begin, token.end - token.begin);
+        if (spelling == "(") ++parentheses;
+        else if (spelling == ")" && --parentheses == 0) return token.begin;
+    }
+    return 0;
+}
 
 // An unimplemented clause elsewhere in a statement must not lose an explicit cast.
 void inferExplicitCast(Dialect dialect, std::string_view source, const std::vector<sql::Token>& tokens,
@@ -316,8 +332,19 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
             const auto& token = tokens.front();
             first = fromSql(original.substr(token.begin, token.end - token.begin)).toUpper();
         }
+        const bool firebirdBlock = span.compound && kind == DatabaseKind::Firebird && first == "EXECUTE";
+        const auto firebirdInputsEnd = firebirdBlock ? firebirdBlockInputsEnd(original, tokens) : 0;
         // PREPARE declares its own parameters. Routine definitions own their bodies.
-        if (first == "PREPARE" || (span.compound && first != "DECLARE" && first != "BEGIN")) continue;
+        if (first == "PREPARE" || (span.compound && first != "DECLARE" && first != "BEGIN" && !firebirdInputsEnd)) continue;
+        RoutineCompilation block;
+        if (firebirdInputsEnd && original.size() <= 512 * 1024 && std::chrono::steady_clock::now() < deadline) {
+            LanguageOptions options;
+            options.limits.tokens = 24000;
+            options.limits.nodes = 16000;
+            options.limits.diagnostics = 1;
+            options.shouldStop = [deadline] { return std::chrono::steady_clock::now() >= deadline; };
+            block = compileRoutine(parser, std::string(original), options, catalog.get(), names);
+        }
         if ((kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::CockroachDb) && first == "EXPLAIN" &&
             original.size() <= 1024 * 1024 && std::chrono::steady_clock::now() < deadline) {
             LanguageOptions options;
@@ -343,6 +370,7 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
         std::size_t previous = 0;
         for (std::size_t i = 0; i < tokens.size(); ++i) {
             const auto& token = tokens[i];
+            if (firebirdBlock && token.begin >= firebirdInputsEnd) break;
             if (token.begin < previous) continue;
             auto candidate = markerAt(kind, original, token);
             if (!candidate) continue;
@@ -392,9 +420,22 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
             if (parameter < 0) {
                 if (plan.parameters.size() >= maxParameters) fail("单批最多输入 256 个 SQL 参数，请分批运行");
                 parameter = int(plan.parameters.size());
-                const auto display = bare ? QString("?%1").arg(++anonymous) : marker.spelling;
+                auto display = bare ? QString("?%1").arg(++anonymous) : marker.spelling;
+                TypeHint declared;
+                if (block.ast.firebirdModule) {
+                    const auto &ranges = block.ast.firebirdModule->inputMarkers;
+                    const auto found = std::lower_bound(ranges.begin(), ranges.end(), marker.begin,
+                        [](const auto &range, auto offset) { return range.begin < offset; });
+                    const auto ordinal = std::size_t(found - ranges.begin());
+                    if (found != ranges.end() && found->begin == marker.begin && ordinal < block.ast.parameters.size()) {
+                        const auto &input = block.ast.symbols[block.ast.parameters[ordinal]];
+                        display = QString::fromStdString(input.name);
+                        const auto type = resolveDeclaredType(input.type, parser, TypeUse::Signature).type;
+                        declared.add(category(type), "EXECUTE BLOCK 输入参数类型", true);
+                    }
+                }
                 plan.parameters << QueryParameter{display, ParameterType::Unknown, {}, {}};
-                hints << TypeHint{};
+                hints << std::move(declared);
             }
             if (named) namedParameters.insert(key, parameter);
             if (slot) numberedSlots.insert(slot, parameter);
@@ -450,8 +491,9 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
         analysis.append(original.data() + previous, int(original.size() - previous));
         statement.sql = QString::fromUtf8(rewritten);
         plan.statements << std::move(statement);
-        inferParameters(kind, analysis.toStdString(), byOffset, names,
-                        catalog && catalog->current() ? catalog.get() : nullptr, deadline, hints);
+        if (!firebirdBlock)
+            inferParameters(kind, analysis.toStdString(), byOffset, names,
+                            catalog && catalog->current() ? catalog.get() : nullptr, deadline, hints);
     }
     for (int i = 0; i < plan.parameters.size(); ++i) {
         const auto& hint = hints[i];

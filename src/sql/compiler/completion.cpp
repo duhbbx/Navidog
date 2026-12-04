@@ -7948,7 +7948,11 @@ class Completer {
         keywordChoices.insert(keywordChoices.end(), nameSite.keywords.begin(), nameSite.keywords.end());
       return;
     }
-    if (!nameSite.keywords.empty()) {
+    // The synthetic SELECT used to compile a PSQL scalar can suggest query
+    // prefixes such as FIRST and SKIP. The editor is in the scalar itself.
+    const bool firebirdScalar = routine.ast.firebirdModule && routineQueryContext &&
+        routineQueryContext->environment != SemanticEnvironment::Sql && expressionSlot;
+    if (!nameSite.keywords.empty() && !firebirdScalar) {
       if (nameSite.kind == NameCompletionKind::MaterializedView) {
         if (!quotedPrefix && !parameterPrefix && qualifier.empty())
           for (const auto &word : nameSite.keywords)
@@ -8004,6 +8008,11 @@ class Completer {
       if (!quotedPrefix && !parameterPrefix && qualifier.empty())
         keywordChoices=std::move(routineSite.keywords);
       expect=Expect::VariableTarget;
+      return;
+    }
+    if (routine.ast.firebirdModule && !before.empty() && isSymbol(before.back(), ":")) {
+      expect = Expect::ScalarVariable;
+      punctuationCompletion = true;
       return;
     }
     if (((!quotedPrefix && !routineSite.keywords.empty()) || !routineSite.conditionNames.empty()) &&
@@ -8299,8 +8308,12 @@ class Completer {
     const auto newline = begin ? source.rfind('\n', begin - 1) : std::string::npos;
     const auto line = newline == std::string::npos ? 0 : newline + 1;
     const auto indent = source.substr(line, skipHorizontal(line) - line);
-    add("IF", "IF condition THEN\n" + indent + "  \n" + indent + "END IF;",
-        "procedural IF statement", CompletionKind::Snippet, 170, 3, 9);
+    if (dialect == Dialect::Firebird)
+      add("IF", "IF (condition) THEN\n" + indent + "BEGIN\n" + indent + "  \n" + indent + "END",
+          "procedural IF statement", CompletionKind::Snippet, 170, 4, 9);
+    else
+      add("IF", "IF condition THEN\n" + indent + "  \n" + indent + "END IF;",
+          "procedural IF statement", CompletionKind::Snippet, 170, 3, 9);
   }
   std::optional<TableDefinition> definition(const VisibleRelation &relation) {
     if (relation.table.definition)
@@ -8845,7 +8858,7 @@ class Completer {
     std::set<std::string> shadowed;
     std::set<std::string> relationColumns, relationAliases;
     std::size_t inspected = 0;
-    if (routineQueryContext && routineQueryContext->localPolicy != LocalNamePolicy::PreferLocals &&
+    if (dialect != Dialect::Firebird && routineQueryContext && routineQueryContext->localPolicy != LocalNamePolicy::PreferLocals &&
         qualifier.empty() && expect == Expect::Expression)
       for (const auto &relation : visible) {
         stop();
@@ -8895,6 +8908,9 @@ class Completer {
         auto text = dialect == Dialect::SQLServer
                               ? "@" + label
                               : positional ? label : spelling(label, quotedPrefix);
+        if (routine.ast.firebirdModule && routineQueryContext && expect == Expect::Expression &&
+            routineQueryContext->environment == SemanticEnvironment::Sql &&
+            (before.empty() || !isSymbol(before.back(), ":"))) text.insert(text.begin(), ':');
         if (!positional && relationColumns.count(key(label))) {
           const auto &scopeLabel = routineSymbolLabel(routine.ast, symbol);
           if (scopeLabel.empty() || relationAliases.count(key(scopeLabel))) continue;
@@ -9670,10 +9686,13 @@ class Completer {
       if (dialect == Dialect::Trino)
         words = {"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO",
                  "CREATE TABLE", "CREATE VIEW", "ALTER TABLE", "DROP", "EXPLAIN"};
-      if (dialect == Dialect::Firebird)
-        words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "DELETE FROM",
+      if (dialect == Dialect::Firebird) {
+        words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO", "DELETE FROM",
                  "CREATE TABLE", "CREATE VIEW", "CREATE INDEX", "CREATE SEQUENCE", "ALTER TABLE",
-                 "DROP", "COMMIT", "ROLLBACK"};
+                 "DROP", "COMMIT", "ROLLBACK", "CREATE FUNCTION", "CREATE PROCEDURE", "EXECUTE BLOCK"};
+        if (routineHeader) words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "UPDATE OR INSERT INTO",
+                                    "DELETE FROM", "MERGE INTO", "BEGIN", "EXIT"};
+      }
       if (dialect == Dialect::SQLServer) words.push_back("DENY");
       if (!routineHeader && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB))
         words.push_back("SIGNAL");
@@ -9688,7 +9707,7 @@ class Completer {
         words.push_back("LOCK TABLE");
       if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None)
         words.insert(words.end(), {"CREATE POLICY", "ALTER POLICY", "DROP POLICY"});
-      if (dialect!=Dialect::SQLite && dialect!=Dialect::TiDB)
+      if (dialect!=Dialect::SQLite && dialect!=Dialect::TiDB && dialect!=Dialect::Firebird)
         words.push_back(dialect==Dialect::SQLServer?"EXEC":"CALL");
       if (dialect == Dialect::TiDB)
         words.insert(words.end(), {"ADMIN SHOW DDL", "RECOVER TABLE", "FLASHBACK TABLE", "FLASHBACK DATABASE"});
@@ -9717,9 +9736,11 @@ class Completer {
         words.push_back("VALUES");
       if (dialect == Dialect::SQLServer)
         words.insert(words.end(), {"OPEN", "FETCH", "CLOSE", "DEALLOCATE"});
-      if (dialect==Dialect::SQLServer || routineHeader) words.push_back("DECLARE");
+      if (dialect==Dialect::SQLServer || (routineHeader && dialect!=Dialect::Firebird)) words.push_back("DECLARE");
       if (routineHeader) {
-        for (auto word : {"RETURN", "WHILE"}) words.push_back(word);
+        words.push_back("WHILE");
+        if (dialect != Dialect::Firebird || routine.ast.function) words.push_back("RETURN");
+        if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
         if (dialect != Dialect::SQLServer && routineSite.statement)
           ifStatementCompletion();
         else
@@ -9996,6 +10017,9 @@ class Completer {
                         "SET NOCOUNT ON;\nEND;");
       item("TRIGGER", "TRIGGER object_name ON dbo.table_name AFTER "
                       "INSERT\nAS\nBEGIN\n  SET NOCOUNT ON;\nEND;");
+    } else if (dialect == Dialect::Firebird) {
+      item("FUNCTION", "FUNCTION object_name(p_value INTEGER) RETURNS INTEGER\nAS\nBEGIN\n  RETURN p_value;\nEND");
+      item("PROCEDURE", "PROCEDURE object_name(p_value INTEGER)\nAS\nBEGIN\n  EXIT;\nEND");
     } else if (dialect == Dialect::SQLite)
       item("TRIGGER", "TRIGGER object_name AFTER INSERT ON table_name\nBEGIN\n "
                       " SELECT 1;\nEND;");

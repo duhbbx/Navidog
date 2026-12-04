@@ -1,4 +1,5 @@
 #include "navidog/sql.hpp"
+#include "navidog/sql/firebird_terminator.hpp"
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -27,11 +28,6 @@ bool postgresAtomicStart(std::string_view source, const std::vector<Token> &toke
     return eat("FUNCTION") || eat("PROCEDURE");
 }
 bool white(std::string_view text){return std::all_of(text.begin(),text.end(),[](unsigned char c){return std::isspace(c);});}
-std::string_view trim(std::string_view text) {
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
-    return text;
-}
 std::vector<std::string> prefix(std::string_view source,Dialect dialect){auto parsed=lex(source,dialect);std::vector<std::string> words;for(auto token:parsed.tokens){if(token.kind==TokenKind::Comment)continue;words.push_back(upper(source.substr(token.begin,token.end-token.begin)));if(words.size()==12)break;}return words;}
 }
 bool isCompoundDefinition(std::string_view source,Dialect dialect) {
@@ -83,31 +79,29 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
     if(source.size()>4*1024*1024)throw std::runtime_error("SQL 脚本超过 4 MB");auto parsed=lex(source,dialect);if(!parsed.diagnostics.empty())throw std::runtime_error(parsed.diagnostics.front().message);
     std::vector<StatementSpan> result;std::size_t start=0,index=0;std::string delimiter=";";bool leading=true;int triggerDepth=0;bool triggerBody=false,sqliteTrigger=false;
     std::size_t postgresAtomicDepth = 0;
+    bool firebirdAtStatementStart = dialect == Dialect::Firebird;
+    bool firebirdModuleBody = false, firebirdModuleEnded = false, firebirdLocalRoutine = false;
+    std::size_t firebirdBlocks = 0;
     auto content=[&](std::size_t a,std::size_t b){auto part=lex(source.substr(a,b-a),dialect);return std::any_of(part.tokens.begin(),part.tokens.end(),[](auto token){return token.kind!=TokenKind::Comment;});};
     auto append=[&](std::size_t end){if(content(start,end)){if(result.size()>=200)throw std::runtime_error("每次最多运行 200 条 SQL");result.push_back({start,end,isCompoundDefinition(source.substr(start,end-start),dialect)});}triggerDepth=0;triggerBody=false;sqliteTrigger=false;};
     for(std::size_t i=0;i<source.size();){
         bool atLine=leading;if(source[i]=='\n')leading=true;else if(!std::isspace(static_cast<unsigned char>(source[i])))leading=false;
         while(index<parsed.tokens.size() && parsed.tokens[index].end<=i)++index;
-        if(index<parsed.tokens.size() && parsed.tokens[index].begin==i){auto token=parsed.tokens[index];if(token.kind==TokenKind::Comment || token.kind==TokenKind::String || token.kind==TokenKind::Identifier){i=token.end;continue;}}
-        if (dialect == Dialect::Firebird && index + 1 < parsed.tokens.size() && parsed.tokens[index].begin == i) {
+        if(index<parsed.tokens.size() && parsed.tokens[index].begin==i){auto token=parsed.tokens[index];if(token.kind==TokenKind::Comment || token.kind==TokenKind::String || token.kind==TokenKind::Identifier){if(token.kind!=TokenKind::Comment)firebirdAtStatementStart=false;i=token.end;continue;}}
+        if (firebirdAtStatementStart && index + 1 < parsed.tokens.size() && parsed.tokens[index].begin == i) {
             const auto &set = parsed.tokens[index];
             const auto &term = parsed.tokens[index + 1];
             if (set.kind == TokenKind::Word && term.kind == TokenKind::Word &&
                 upper(source.substr(set.begin, set.end - set.begin)) == "SET" &&
                 upper(source.substr(term.begin, term.end - term.begin)) == "TERM") {
-                if (content(start, i)) throw std::runtime_error("SET TERM 前的 Firebird 语句缺少结束符");
-                const auto end = source.find(delimiter, term.end);
-                if (end == std::string_view::npos) throw std::runtime_error("SET TERM 缺少当前结束符");
-                const auto next = trim(source.substr(term.end, end - term.end));
-                if (next.empty() || next.size() > 16 ||
-                    std::any_of(next.begin(), next.end(), [](unsigned char ch) {
-                        return std::isspace(ch) || std::iscntrl(ch) || ch == '\'' || ch == '"';
-                    }) ||
-                    next.find("/*") != std::string_view::npos || next.find("--") != std::string_view::npos)
+                const auto directive = detail::readFirebirdTerminator(source, term.end, delimiter);
+                if (directive.error == detail::FirebirdTerminatorError::MissingCurrent)
+                    throw std::runtime_error("SET TERM 缺少当前结束符");
+                if (directive.error == detail::FirebirdTerminatorError::InvalidNext)
                     throw std::runtime_error("Firebird SET TERM 结束符无效");
-                i = end + delimiter.size();
+                i = directive.end;
                 start = i;
-                delimiter = std::string(next);
+                delimiter = std::string(directive.next);
                 continue;
             }
         }
@@ -129,14 +123,43 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 postgresAtomicDepth = 1;
             }
         }
+        if (dialect == Dialect::Firebird && delimiter == ";" && index < parsed.tokens.size() &&
+            parsed.tokens[index].begin == i && parsed.tokens[index].kind == TokenKind::Word) {
+            const auto &token = parsed.tokens[index];
+            const auto word = upper(source.substr(token.begin, token.end - token.begin));
+            if (!firebirdModuleBody && word == "AS")
+                firebirdModuleBody = isCompoundDefinition(source.substr(start, i - start), dialect);
+            if (firebirdModuleBody && !firebirdModuleEnded) {
+                if (!firebirdBlocks && word == "DECLARE" && index + 1 < parsed.tokens.size() &&
+                    parsed.tokens[index + 1].kind == TokenKind::Word) {
+                    const auto next = parsed.tokens[index + 1];
+                    const auto kind = upper(source.substr(next.begin, next.end - next.begin));
+                    firebirdLocalRoutine = kind == "PROCEDURE" || kind == "FUNCTION";
+                }
+                if (word == "BEGIN" || (firebirdBlocks && word == "CASE")) ++firebirdBlocks;
+                if (word == "END" && firebirdBlocks && --firebirdBlocks == 0 && !firebirdLocalRoutine)
+                    firebirdModuleEnded = true;
+            }
+        }
         if(source.substr(i,delimiter.size())==delimiter){
             if (postgresAtomicDepth) { i += delimiter.size(); continue; }
+            if (firebirdModuleBody && !firebirdModuleEnded) {
+                if (!firebirdBlocks) firebirdLocalRoutine = false;
+                ++i;
+                continue;
+            }
             bool compound=isCompoundDefinition(part,dialect);
             if((dialect==Dialect::Oracle || dialect==Dialect::SQLServer) && compound){i+=delimiter.size();continue;}
             if(sqliteTrigger && triggerDepth>0){i+=delimiter.size();continue;}
             if(dialect==Dialect::MySQL && delimiter==";" && compound){auto prefixWords=lex(part,dialect).tokens;bool begin=false;for(auto token:prefixWords)if(token.kind==TokenKind::Word && upper(part.substr(token.begin,token.end-token.begin))=="BEGIN")begin=true;if(begin)throw std::runtime_error("MySQL 复合定义请使用 DELIMITER，例如 DELIMITER $$ … END$$ 再恢复 DELIMITER ;");}
-            append(i);i+=delimiter.size();start=i;continue;
-        }++i;
+            append(i);i+=delimiter.size();start=i;firebirdAtStatementStart=dialect==Dialect::Firebird;
+            firebirdModuleBody=firebirdModuleEnded=firebirdLocalRoutine=false;
+            firebirdBlocks=0;
+            continue;
+        }
+        if (firebirdAtStatementStart && !std::isspace(static_cast<unsigned char>(source[i])))
+            firebirdAtStatementStart = false;
+        ++i;
     }append(source.size());if(result.empty())throw std::runtime_error("请先输入 SQL");return result;
 }
 }

@@ -260,6 +260,8 @@ class RoutineEmitter {
     q.selectInto->mode = pg() ? SelectIntoMode::ExactlyOne : SelectIntoMode::SingleRowOrUnchanged;
   }
   void validateAndLower() {
+    if (ast().firebirdModule || target == Dialect::Firebird)
+      fail(ast().origin, "Firebird PSQL needs a native procedural emitter and deployment policy");
     if (ast().mysqlEvent && (target != ast().dialect || !options.qualifiers.empty()))
       fail(ast().origin, "scheduled events require an explicit target scheduling and schema policy");
     if (target == Dialect::TiDB)
@@ -1692,6 +1694,8 @@ public:
       switch (ast().action) {
       case RoutineDefinitionAction::Create:
         break;
+      case RoutineDefinitionAction::Recreate:
+        fail(ast().origin, "RECREATE needs Firebird's native dependency policy");
       case RoutineDefinitionAction::CreateOrReplace:
         if (mssql() || mysql())
           fail(ast().origin, "target OR REPLACE routine behavior requires an explicit dependency policy");

@@ -1,5 +1,6 @@
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "navidog/sql/firebird_terminator.hpp"
 #include "mysql_online_ddl.hpp"
 #include "mysql_replication.hpp"
 #include "oracle_grouping.hpp"
@@ -557,6 +558,68 @@ std::string mysqlClientDefinition(std::string sql) {
   while(sql.find(delimiter)!=std::string::npos)delimiter+='$';
   return "DELIMITER "+delimiter+"\n"+sql+delimiter+"\nDELIMITER ;";
 }
+
+std::string normalizeFirebirdScript(Compilation &c, const std::string &source,
+                                    std::vector<Diagnostic> &errors,
+                                    std::vector<std::size_t> *separators) {
+  std::string result = source;
+  std::string_view delimiter = ";";
+  bool boundary = true;
+  std::size_t token = 0, nextPoll = 0;
+  const auto mask = [&](std::size_t begin, std::size_t end) {
+    for (auto i = begin; i < end; ++i)
+      if (result[i] != '\n' && result[i] != '\r') result[i] = ' ';
+  };
+  const auto keyword = [&](std::size_t i, std::string_view word) {
+    return c.tokens[i].kind == TokenKind::Word && asciiUpper(c.tokens[i].value) == word;
+  };
+  for (std::size_t i = 0; i < source.size();) {
+    if (i >= nextPoll) {
+      try {
+        checkStop(c);
+      } catch (const CompilationAborted &) {
+        errors = c.diagnostics;
+        return {};
+      }
+      nextPoll = i + 1024;
+    }
+    while (c.tokens[token].range.end <= i) ++token;
+    const auto &current = c.tokens[token];
+    if (current.range.begin == i) {
+      if (current.kind == TokenKind::Comment || current.kind == TokenKind::Identifier ||
+          current.kind == TokenKind::String) {
+        if (current.kind != TokenKind::Comment) boundary = false;
+        i = current.range.end;
+        continue;
+      }
+      if (boundary && keyword(token, "SET") && keyword(token + 1, "TERM")) {
+        const auto directive = detail::readFirebirdTerminator(source, c.tokens[token + 1].range.end, delimiter);
+        if (directive.error != detail::FirebirdTerminatorError::None) {
+          issue(errors, {i, directive.end ? directive.end : c.tokens[token + 1].range.end},
+                directive.end ? "invalid Firebird SET TERM delimiter" : "Firebird SET TERM requires the current delimiter");
+          return {};
+        }
+        mask(i, directive.end);
+        i = directive.end;
+        delimiter = directive.next;
+        continue;
+      }
+    }
+    if (source.compare(i, delimiter.size(), delimiter) == 0) {
+      if (delimiter != ";") {
+        mask(i, i + delimiter.size());
+        result[i] = ';';
+        if (separators) separators->push_back(i);
+      }
+      i += delimiter.size();
+      boundary = true;
+    } else {
+      if (!std::isspace(static_cast<unsigned char>(source[i]))) boundary = false;
+      ++i;
+    }
+  }
+  return result;
+}
 } // namespace
 std::string normalizeConversionScript(Dialect dialect,
                                       const std::string &source,
@@ -578,6 +641,8 @@ std::string normalizeConversionScript(Dialect dialect,
     errors = c.diagnostics;
     return {};
   }
+  if (dialect == Dialect::Firebird)
+    return normalizeFirebirdScript(c, source, errors, clientSeparators);
   std::vector<SourceRange> opaque;
   for (const auto &t : c.tokens)
     if (t.kind == TokenKind::String || t.kind == TokenKind::Identifier ||

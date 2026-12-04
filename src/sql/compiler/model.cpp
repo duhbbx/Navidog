@@ -1150,11 +1150,14 @@ public:
       out.type = literalType(out);
       if (!out.duckDbLambdaSymbol && (out.kind == ExprKind::Name || out.kind == ExprKind::Parameter ||
           (c.dialect == Dialect::PostgreSQL && out.kind == ExprKind::Star && !out.name.empty()))) {
-        auto spelling = out.kind == ExprKind::Parameter
+        const bool firebirdPsql = c.dialect == Dialect::Firebird && c.names.firebirdPsql;
+        const bool firebirdSqlColumn = firebirdPsql && out.kind == ExprKind::Name &&
+            m.context.environment == SemanticEnvironment::Sql;
+        auto spelling = out.kind == ExprKind::Parameter && !firebirdPsql
                             ? std::vector<std::string>{out.value}
                             : out.name;
         spelling = canonicalLocalName(std::move(spelling), c.model.sourceProfile());
-        if (out.kind != ExprKind::Star)
+        if (!firebirdSqlColumn && out.kind != ExprKind::Star)
           if (const auto *local = localBinding(spelling)) {
             out.localSymbol = local->symbol;
             out.type = local->type;
@@ -1960,6 +1963,14 @@ public:
           }
         } else if (catalog) {
           definition = catalog->findTable(names, out.name);
+        }
+        if (!definition && c.dialect == Dialect::Firebird && out.name.size() == 1 &&
+            out.name.front() == "RDB$DATABASE") {
+          definition.emplace();
+          definition->name = out.name.front();
+          // System column availability varies by server version.
+          definition->complete = false;
+          definition->arityKnown = false;
         }
         if (!definition && c.dialect == Dialect::SQLite) {
           const auto kind = sqliteJsonWalkRelation(out.name);

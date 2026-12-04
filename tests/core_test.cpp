@@ -2594,6 +2594,30 @@ private slots:
         QCOMPARE(sql::statementSource(source, batches[1], firebird),
                  std::string_view("\nSELECT 1 /* comment with /* and ; */ FROM RDB$DATABASE"));
         QVERIFY_EXCEPTION_THROWN(sql::splitStatements("SET TERM without_current_terminator", firebird), std::runtime_error);
+        const std::string ordinary = "EXECUTE BLOCK AS DECLARE n INT = 2; BEGIN "
+            "IF (n > 1) THEN BEGIN n = CASE n WHEN 2 THEN 1 ELSE 0 END; END END; "
+            "UPDATE logs SET term = 'new';";
+        const auto raw = sql::splitStatements(ordinary, firebird);
+        QCOMPARE(raw.size(), std::size_t(2));
+        QVERIFY(raw[0].compound && !raw[1].compound);
+        QCOMPARE(sql::statementSource(ordinary, raw[1], firebird), std::string_view(" UPDATE logs SET term = 'new'"));
+    }
+    void firebirdBlockBindsOnlyHeaderParameters() {
+        using namespace navidog;
+        const auto statement = QStringLiteral("EXECUTE BLOCK (base_value INTEGER = ?, caption VARCHAR(40) = ?) "
+            "RETURNS (result INTEGER, label VARCHAR(40)) AS BEGIN result = :base_value + 1; "
+            "label = caption || '?'; SUSPEND; END;");
+        const auto plan = inspectQueryParameters(DatabaseKind::Firebird, statement, {}, {});
+        QCOMPARE(plan.parameters.size(), 2);
+        QCOMPARE(plan.parameters[0].name, QString("BASE_VALUE"));
+        QCOMPARE(plan.parameters[0].type, QueryParameterType::Integer);
+        QCOMPARE(plan.parameters[1].name, QString("CAPTION"));
+        QCOMPARE(plan.parameters[1].type, QueryParameterType::Text);
+        QCOMPARE(plan.statements.size(), 1);
+        QCOMPARE(plan.statements.front().markers.size(), 2);
+        QVERIFY(plan.statements.front().sql.contains("label = caption || '?'"));
+        const auto values = bindQueryParameters(plan, {7, QString("sample")});
+        QCOMPARE(values.front().values.size(), 2);
     }
     void queryScriptAnalysisCarriesHypotheticalDeclarationsForward(){
         using namespace navidog;auto p=profile_;p.driver=DatabaseKind::PostgreSQL;
