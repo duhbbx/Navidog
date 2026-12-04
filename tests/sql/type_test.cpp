@@ -97,6 +97,21 @@ void declaredDomains() {
   check(projected(*mysqlCast).family==TypeFamily::VarCharacter,"MySQL CHAR cast confused with fixed CHAR column");
   auto sqlite=declared(Dialect::SQLite,"DECIMAL(4,2)");check(sqlite.sqliteAffinity && !sqlite.precision,"SQLite declared precision became enforced precision");
 }
+void damengNumericDomains() {
+  const DialectProfile dm{Dialect::Oracle, SqlExtension::Dameng};
+  const auto integer = catalogTypeFromText(dm, "INTEGER");
+  const auto bigint = catalogTypeFromText(dm, "BIGINT");
+  const auto bit = catalogTypeFromText(dm, "BIT");
+  const auto decimal = catalogTypeFromText(dm, "DECIMAL");
+  check(integer && integer->family == TypeFamily::Integer && integer->bits == 32 &&
+        integer->unsignedInteger == false, "DM8 INTEGER is signed 32-bit");
+  check(bigint && bigint->bits == 64 && bigint->unsignedInteger == false, "DM8 BIGINT is signed 64-bit");
+  check(bit && bit->bits == 1 && bit->unsignedInteger == true, "DM8 BIT stores zero or one");
+  check(decimal && decimal->family == TypeFamily::Decimal && decimal->precision == 38 &&
+        !decimal->scale, "DM8 unconstrained decimal preserves input scale");
+  check(!catalogTypeFromText(dm, "INTEGER(3)"), "DM8 integer does not take precision");
+}
+
 void catalogTypeParsing() {
   auto decimal=catalogTypeFromText(Dialect::SQLServer,"decimal");check(decimal && !decimal->precision && !decimal->scale,"catalog type invented declaration defaults");
   auto varchar=catalogTypeFromText(Dialect::SQLServer,"nvarchar");check(varchar && !varchar->length,"catalog type invented column length");
@@ -765,6 +780,7 @@ void mysqlNumericArithmetic() {
 }
 int main(){try{
   duckDbNumericDomains();
+  damengNumericDomains();
   canonicalArena();declaredDomains();catalogTypeParsing();typedCastsAndOwnership();qualifiedNativeTypes();aggregateResultDomains();db2AggregateDomains();postgresNumericResolution();postgresParameterTypes();sqlServerNumericArithmetic();mysqlNumericArithmetic();castDialectContracts();typedLiterals();intervalAndExtractContexts();intervalDeclarationContexts();storedNullabilityConstraints();nullableScopes();routineTypeContexts();scriptTypesAndLimits();
   std::cout<<"PASS canonical type contexts, declarations, casts, scopes, script updates and budgets\n";return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL SQL types: "<<e.what()<<'\n';return 1;}}

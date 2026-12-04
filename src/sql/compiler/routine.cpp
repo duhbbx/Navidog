@@ -508,7 +508,7 @@ class RoutineParser {
         result.origin.end = tokens[at - 1].range.end;
         return result;
       }
-      const auto resolved = resolveDeclaredType(result, lexed.dialect, use);
+      const auto resolved = resolveDeclaredType(result, lexed.model.sourceProfile(), use);
       if (!resolved.error.empty()) {
         out.diagnostics.push_back({DiagnosticCode::InvalidQueryShape, result.origin, resolved.error});
         throw Failure{};

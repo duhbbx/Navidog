@@ -218,6 +218,7 @@ constexpr auto featureTable = [] {
     {F::SqlServerJsonReturning, sqlServerVersion<17>},
   });
   registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}});
+  registerFeatures({D::Oracle, E::Dameng}, {{F::RoutineSqlBody}, {F::StandardTrim}});
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {
     {F::AtTimeZone},
     {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},
@@ -260,7 +261,8 @@ RowLockGrammar rowLockGrammar(Dialect dialect, const LanguageOptions &options) {
   using Targets = RowLockTargets;
   using Wait = RowLockWaitGrammar;
   if (dialect == Dialect::Oracle &&
-      (options.extension == SqlExtension::None || options.extension == SqlExtension::OceanBaseOracle))
+      (options.extension == SqlExtension::None || options.extension == SqlExtension::OceanBaseOracle ||
+       options.extension == SqlExtension::Dameng))
     return {Targets::Columns, Wait::Integer};
   if (dialect == Dialect::PostgreSQL) {
     if (options.extension == SqlExtension::OpenGauss)
@@ -294,7 +296,9 @@ bool intersectBindsTighter(Dialect dialect) {
 bool supportsSetAll(DialectProfile profile, SetKind kind) {
   if (kind == SetKind::Union) return true;
   switch (profile.dialect) {
-  case Dialect::Oracle: return hasFeatureGrammar(profile, SqlFeature::OracleModernSetOperators);
+  case Dialect::Oracle:
+    return profile.extension == SqlExtension::Dameng ||
+           hasFeatureGrammar(profile, SqlFeature::OracleModernSetOperators);
   case Dialect::SQLServer: case Dialect::SQLite: case Dialect::H2:
   case Dialect::TiDB: case Dialect::OceanBase: return false;
   default: return true;
@@ -303,7 +307,8 @@ bool supportsSetAll(DialectProfile profile, SetKind kind) {
 
 bool supportsExplicitSetDistinct(DialectProfile profile, SetKind kind) {
   if (profile.dialect == Dialect::Oracle)
-    return hasFeatureGrammar(profile, SqlFeature::OracleModernSetOperators);
+    return profile.extension == SqlExtension::Dameng ||
+           hasFeatureGrammar(profile, SqlFeature::OracleModernSetOperators);
   if (profile.dialect == Dialect::SQLServer) return false;
   if (profile.dialect == Dialect::H2 || profile.dialect == Dialect::OceanBase)
     return kind == SetKind::Union;

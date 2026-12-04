@@ -1818,7 +1818,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           featureStatus(target, targetLanguage, SqlFeature::MySqlIntersectExcept) == FeatureStatus::RequiresNewerVersion)
         errors.push_back({DiagnosticCode::UnsupportedVersion, set.origin, "INTERSECT and EXCEPT require MySQL 8.0.31 or later"});
       if (set.all) {
-        if (target == Dialect::Oracle &&
+        if (target == Dialect::Oracle && targetLanguage.extension != SqlExtension::Dameng &&
             featureStatus(target, targetLanguage, SqlFeature::OracleModernSetOperators) != FeatureStatus::Available)
           errors.push_back({DiagnosticCode::UnsupportedVersion, set.origin, "INTERSECT ALL and MINUS ALL require Oracle 21c or later"});
         else if (!supportsSetAll({target, targetLanguage.extension}, set.kind))
@@ -1835,6 +1835,19 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           return cte.materialization != CteMaterialization::Default;
         }))
       issue(errors, q.origin, "CTE materialization and evaluation sharing require matching target semantics");
+    if (model.sourceExtension == SqlExtension::Dameng &&
+        targetLanguage.extension != SqlExtension::Dameng) {
+      if (q.kind != StatementKind::Select || q.hierarchy || !q.rowLocks.empty())
+        issue(errors, q.origin, "Dameng conversion of writes, hierarchy or locking requires native semantic mapping");
+      if (q.limitUnit == RowLimitUnit::Percent || (q.limitWithTies && q.orderBy.empty()))
+        issue(errors, q.origin, "Dameng TOP percent or unordered ties requires native row-selection semantics");
+      for (const auto &expression : q.expressions) {
+        const bool pseudocolumn = expression.kind == ExprKind::Name && expression.name.size() == 1 &&
+            (expression.name.front() == "ROWNUM" || expression.name.front() == "ROWID");
+        if (expression.castType || expression.kind == ExprKind::Call || pseudocolumn)
+          issue(errors, expression.origin, "Dameng casts, routines and pseudocolumns require an explicit type mapping");
+      }
+    }
     if (source != target) {
       if (q.rowNumberRange)
         issue(errors, q.rowNumberRange->origin, "inclusive ROWS TO bounds require an explicit target mapping");
@@ -1874,6 +1887,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         };
         auto written=pagination(source);
         if(q.limitSyntax==LimitSyntax::CommaLimit)written="LIMIT offset, count";
+        else if(q.limitSyntax==LimitSyntax::Top && model.sourceExtension == SqlExtension::Dameng)written="TOP";
         else if(q.limitSyntax==LimitSyntax::FirebirdFirstSkip)
           written=q.limit ? (q.offset ? "FIRST … SKIP" : "FIRST") : "SKIP";
         else if(q.limitSyntax==LimitSyntax::FirebirdRows)written="ROWS";
@@ -2083,7 +2097,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             "mapping");
     if (source!=target && q.outputInto)
       issue(errors,q.outputInto->origin,"OUTPUT INTO requires explicit mapping of its additional write target");
-    if (!family && q.kind == StatementKind::Select && !q.setOperation) {
+    if ((!family || (model.sourceExtension == SqlExtension::Dameng &&
+                     targetLanguage.extension != SqlExtension::Dameng)) &&
+        q.kind == StatementKind::Select && !q.setOperation) {
       if ((target == Dialect::Oracle || target == Dialect::Firebird) && !q.from && q.tables.empty()) {
         ModelTable dual;
         dual.name = target == Dialect::Firebird ? std::vector<std::string>{"RDB$DATABASE"}
@@ -3282,6 +3298,12 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   result.target = target;
   auto targetLanguage = conversionTargetLanguage(options);
   const DialectProfile targetProfile{target, targetLanguage.extension};
+  const bool damengSource = options.language.extension == SqlExtension::Dameng;
+  const bool damengTarget = targetProfile.extension == SqlExtension::Dameng;
+  if (damengTarget && !damengSource) {
+    issue(result.diagnostics, {}, "target Dameng conversion requires verified source type and session mappings");
+    return result;
+  }
   const bool openGaussSource = options.language.extension == SqlExtension::OpenGauss;
   const bool openGaussTarget = targetProfile.extension == SqlExtension::OpenGauss;
   if ((openGaussSource || openGaussTarget) &&
@@ -3290,7 +3312,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     return result;
   }
   if (targetProfile.extension != SqlExtension::None &&
-      !openGaussTarget &&
+      !openGaussTarget && !damengTarget &&
       !(targetProfile.extension == SqlExtension::CockroachDb && options.language.extension == targetProfile.extension) &&
       !(hasFeatureGrammar(targetProfile, SqlFeature::YugabyteExplain) &&
         options.language.extension == targetProfile.extension) &&

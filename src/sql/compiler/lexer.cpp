@@ -253,7 +253,8 @@ public:
           emit(TokenKind::Parameter, start);
         continue;
       }
-      if (s[i] == '?' && (mysql || sqlite || c.dialect == Dialect::Firebird)) {
+      if (s[i] == '?' && (mysql || sqlite || c.dialect == Dialect::Firebird ||
+                           c.options.extension == SqlExtension::Dameng)) {
         ++i;
         if (sqlite)
           while (i < s.size() && digit(s[i]))

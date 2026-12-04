@@ -4,6 +4,7 @@
 #include "navidog/credentials.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/database.hpp"
+#include "navidog/database_sql.hpp"
 #include "navidog/driver_packages.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/query_context.hpp"
@@ -301,6 +302,21 @@ private slots:
             QCOMPARE(row[1].toString(), "12345678901234.5678");
             QCOMPARE(row[2].toByteArray(), QByteArray::fromHex("0001ff"));
             QVERIFY(row[3].isNull());
+
+            const auto sql = "SELECT DISTINCT TOP (1+0) ID, VALUE FROM " + name + " ORDER BY ID";
+            const auto frontend = compilerProfileFor(profile.driver);
+            QVERIFY(frontend);
+            sql::compiler::LanguageOptions language;
+            language.extension = frontend->extension;
+            const auto compiled = sql::compiler::compile(frontend->dialect, sql.toStdString(), language);
+            QVERIFY(compiled->ok());
+            const auto generated = sql::compiler::generateSql(compiled->model, *frontend);
+            QVERIFY(generated.ok());
+            const auto original = db->execute(sql, {}, cancel);
+            const auto replay = db->execute(QString::fromStdString(generated.sql), {}, cancel);
+            QVERIFY2(original.error.isEmpty(), qPrintable(original.error));
+            QVERIFY2(replay.error.isEmpty(), qPrintable(replay.error));
+            QCOMPARE(replay.rows, original.rows);
 
             QueryLimits clipped;
             clipped.maxRows = 1;

@@ -167,7 +167,7 @@ private:
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
 };
-class OracleParser final : public Parser {
+class OracleParser : public Parser {
 public:
   using Parser::Parser;
 
@@ -179,8 +179,10 @@ private:
   TableSource dialectRowSource() override;
   void hierarchyClause(SelectStatement &) override;
   Statement packageStatement() override;
-  DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
+
+protected:
+  DmlGrammar dmlGrammar() const override;
   void pagination(SelectStatement &) override;
   void lockingRead(SelectStatement &) override;
   ExprId paginationExpression();
@@ -190,6 +192,20 @@ private:
   }
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
+};
+class DamengParser final : public OracleParser {
+public:
+  using OracleParser::OracleParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  std::string_view requiredFromMessage() const override { return {}; }
+  bool tableAliasWithAS() const override { return true; }
+  void beforeSelectOrder(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
+  void selectPrefix(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  ExprId limitValue() override;
 };
 class SQLiteParser final : public Parser {
 public:

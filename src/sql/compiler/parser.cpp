@@ -2139,7 +2139,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
     } else {
       expect("SELECT");
       selectBeforeQuantifier(s);
-      s.distinct = eat("DISTINCT");
+      s.distinct = eat("DISTINCT") || (context_.options.extension == SqlExtension::Dameng && eat("UNIQUE"));
       if (!s.distinct) eat("ALL");
       s.fixedJoinOrder = dmlGrammar().mysql && eat("STRAIGHT_JOIN");
       selectPrefix(s);
@@ -2235,6 +2235,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
     fail("outer clauses on an already limited parenthesized query require a "
          "wrapper",
          DiagnosticCode::UnsupportedSyntax);
+  beforeSelectOrder(s);
   orderBy(s);
   if (context_.dialect == Dialect::Firebird && s.setOperation)
     for (const auto &order : s.orderBy) {

@@ -1,0 +1,91 @@
+catalog warehouse <<SQL
+CREATE TABLE ledger (id BIGINT NOT NULL PRIMARY KEY, v INTEGER, amount NUMBER(9,2), available BIT);
+SQL
+
+case no-from valid <<SQL
+SELECT 1;
+SQL
+
+case top-with-distinct valid catalog=warehouse <<SQL
+SELECT DISTINCT TOP (1+1) id FROM ledger ORDER BY id;
+SQL
+
+case unique-quantifier valid catalog=warehouse <<SQL
+SELECT UNIQUE top 2 v FROM ledger;
+SQL
+
+case percent-ties valid catalog=warehouse <<SQL
+SELECT TOP 50 PERCENT WITH TIES id FROM ledger ORDER BY v;
+SQL
+
+case limit-before-order valid catalog=warehouse <<SQL
+SELECT id FROM ledger LIMIT 2 ORDER BY id DESC;
+SQL
+
+case limit-offset-arithmetic valid catalog=warehouse <<SQL
+SELECT id FROM ledger ORDER BY id LIMIT (1 + 1) OFFSET 1;
+SQL
+
+case offset-limit-parameter valid catalog=warehouse <<SQL
+SELECT id FROM ledger ORDER BY id OFFSET ? LIMIT 2;
+SQL
+
+case comma-limit valid catalog=warehouse <<SQL
+SELECT id FROM ledger LIMIT 2, 4;
+SQL
+
+case standard-offset-fetch valid catalog=warehouse <<SQL
+SELECT id FROM ledger ORDER BY id OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY;
+SQL
+
+case lock-after-pagination valid catalog=warehouse <<SQL
+SELECT t.id FROM ledger AS t ORDER BY t.id FETCH FIRST 2 ROWS ONLY FOR UPDATE WAIT 1;
+SQL
+
+case lock-before-pagination valid catalog=warehouse <<SQL
+SELECT id FROM ledger FOR UPDATE LIMIT 2;
+SQL
+
+case multiple-limits syntax-error catalog=warehouse <<SQL
+SELECT TOP 2 id FROM ledger LIMIT 1;
+SQL
+
+case requires-rows-or-limit syntax-error catalog=warehouse <<SQL
+SELECT id FROM ledger OFFSET 1;
+SQL
+
+case invalid-negative-limit syntax-error catalog=warehouse <<SQL
+SELECT id FROM ledger LIMIT -1;
+SQL
+
+case multi-row-insert valid catalog=warehouse <<SQL
+INSERT INTO ledger(id, v) VALUES (1, 5), (2, 6);
+SQL
+
+case insert-returning-without-into syntax-error catalog=warehouse <<SQL
+UPDATE ledger SET v = 2 WHERE id = 1 RETURNING v;
+SQL
+
+case set-all valid catalog=warehouse <<SQL
+SELECT v FROM ledger EXCEPT ALL SELECT v FROM ledger WHERE id=1;
+SQL
+
+case missing-column semantic-error catalog=warehouse <<SQL
+SELECT id FROM ledger WHERE absent_field = 7;
+SQL
+
+case dm-function-local-variables routine-valid <<SQL
+CREATE OR REPLACE FUNCTION ndg_double(p_value INT) RETURN INT AS
+  l_value INT;
+BEGIN
+  l_value := p_value * 2;
+  RETURN l_value;
+END;
+SQL
+
+case dm-function-local-scope routine-error UnknownColumn <<SQL
+CREATE OR REPLACE FUNCTION missing_local(p_value INT) RETURN INT AS
+BEGIN
+  RETURN p_other * 2;
+END;
+SQL

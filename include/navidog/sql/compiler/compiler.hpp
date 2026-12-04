@@ -90,7 +90,7 @@ struct Limits {
 };
 enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
-  OpenGauss, Count
+  OpenGauss, Dameng, Count
 };
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);

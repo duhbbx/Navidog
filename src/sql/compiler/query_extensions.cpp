@@ -949,7 +949,8 @@ Statement Parser::setTail(Statement left, int minimum) {
       indicate("Firebird set queries support UNION only", DiagnosticCode::ExpectedToken);
     if (op == "MINUS" && dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase)
       indicate("MINUS set operator requires Oracle, H2 or OceanBase", DiagnosticCode::UnsupportedSyntax);
-    if (op == "EXCEPT" && dialect == Dialect::Oracle && oracleModern != FeatureStatus::Available)
+    if (op == "EXCEPT" && dialect == Dialect::Oracle && profile.extension != SqlExtension::Dameng &&
+        oracleModern != FeatureStatus::Available)
       indicate("Oracle EXCEPT requires native Oracle 21c or later; use MINUS for distinct results",
                oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
                                                                   : DiagnosticCode::UnsupportedSyntax);
@@ -957,10 +958,11 @@ Statement Parser::setTail(Statement left, int minimum) {
     if (dialect == Dialect::MySQL && kind != SetKind::Union &&
         featureStatus(dialect, context_.options, SqlFeature::MySqlIntersectExcept) == FeatureStatus::RequiresNewerVersion)
       indicate("INTERSECT and EXCEPT require MySQL 8.0.31 or later", DiagnosticCode::UnsupportedVersion);
+    const bool oracleQuantifier = dialect == Dialect::Oracle && profile.extension != SqlExtension::Dameng;
     const auto allowAll = supportsSetAll(profile, kind) &&
-        (dialect != Dialect::Oracle || kind == SetKind::Union || oracleModern == FeatureStatus::Available);
+        (!oracleQuantifier || kind == SetKind::Union || oracleModern == FeatureStatus::Available);
     const auto allowDistinct = supportsExplicitSetDistinct(profile, kind) &&
-        (dialect != Dialect::Oracle || oracleModern == FeatureStatus::Available);
+        (!oracleQuantifier || oracleModern == FeatureStatus::Available);
     const auto offer = [&](bool quantifier) {
       if (!completionNameAhead()) return;
       auto &site = *nameCompletionProbe_;

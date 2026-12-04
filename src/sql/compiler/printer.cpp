@@ -54,6 +54,7 @@ class Printer {
   bool h2() const { return dialect == Dialect::H2; }
   bool db2() const { return dialect == Dialect::Db2; }
   bool firebird() const { return dialect == Dialect::Firebird; }
+  bool dameng() const { return targetExtension == SqlExtension::Dameng; }
   bool oracle() const { return dialect == Dialect::Oracle; }
   bool mssql() const { return dialect == Dialect::SQLServer; }
   bool sqlite() const { return dialect == Dialect::SQLite; }
@@ -3679,7 +3680,14 @@ class Printer {
     }
   }
   void top(const ModelStatement &q) {
-    if (mssql() && q.limit && !q.offset) {
+    if (dameng() && q.kind == StatementKind::Select && q.limitSyntax == LimitSyntax::Top) {
+      put("TOP (");
+      expr(q, q.limit, ExpressionRoot::Delimited);
+      put(")");
+      if (q.limitUnit == RowLimitUnit::Percent) put(" PERCENT");
+      if (q.limitWithTies) put(" WITH TIES");
+      put(" ");
+    } else if (mssql() && q.limit && !q.offset) {
       put("TOP (");
       expr(q, q.limit);
       put(q.limitWithTies ? ") WITH TIES " : ") ");
@@ -3693,7 +3701,7 @@ class Printer {
     if (set.recursive && (q.limit || q.offset) && dialect != program.sourceDialect &&
         hasFeatureGrammar(program.sourceProfile(), SqlFeature::BoundedRecursiveUnion))
       fail("recursive CTE LIMIT needs the source engine's bounded recursion semantics");
-    const DialectProfile target{dialect, program.sourceDialect == dialect ? program.sourceExtension : SqlExtension::None};
+    const DialectProfile target{dialect, targetExtension};
     if (set.all && !supportsSetAll(target, set.kind))
       fail("target does not support ALL for this set operator");
     auto operand = [&](QueryId id, bool right) {
@@ -3719,7 +3727,7 @@ class Printer {
     operand(set.left, false);
     put(set.kind == SetKind::Union       ? " UNION "
         : set.kind == SetKind::Intersect ? " INTERSECT "
-        : (oracle() || dialect == Dialect::OceanBase) ? " MINUS "
+        : ((oracle() && !dameng()) || dialect == Dialect::OceanBase) ? " MINUS "
                                          : " EXCEPT ");
     if (set.all)
       put("ALL ");
@@ -4094,6 +4102,23 @@ class Printer {
       expr(q, q.rowNumberRange->first, ExpressionRoot::Delimited);
       put(" TO ");
       expr(q, q.rowNumberRange->last, ExpressionRoot::Delimited);
+      return;
+    }
+    if (dameng() && q.limitSyntax == LimitSyntax::Top) return;
+    if (dameng() && (q.limitSyntax == LimitSyntax::LimitOffset || q.limitSyntax == LimitSyntax::CommaLimit)) {
+      const auto bound = [&](ExprId id) {
+        const auto kind = q.expressions.at(id).kind;
+        const bool enclosed = kind != ExprKind::Number && kind != ExprKind::Parameter;
+        if (enclosed) put("(");
+        expr(q, id, ExpressionRoot::Delimited);
+        if (enclosed) put(")");
+      };
+      put(" LIMIT ");
+      bound(q.limit);
+      if (q.offset) {
+        put(" OFFSET ");
+        bound(q.offset);
+      }
       return;
     }
     if (firebird() && q.limitSyntax == LimitSyntax::FirebirdFirstSkip) return;
@@ -4606,8 +4631,14 @@ public:
       const bool yugabyteStatement = targetExtension == SqlExtension::YugabyteDb &&
           (q.postgresExplain || q.kind == StatementKind::Select || q.kind == StatementKind::Transaction ||
            (q.ddl && q.ddl->object == ObjectKind::Type));
+      const bool damengStatement = dameng() &&
+          (q.kind == StatementKind::Select || q.kind == StatementKind::Insert ||
+           q.kind == StatementKind::Update || q.kind == StatementKind::Delete ||
+           q.kind == StatementKind::Transaction || q.kind == StatementKind::Call ||
+           (q.ddl && (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
+                      q.ddl->object == ObjectKind::Index || q.ddl->object == ObjectKind::Sequence)));
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
+          (!damengStatement && !tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
            !cockroachStatement && !yugabyteStatement))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
@@ -4669,8 +4700,9 @@ public:
       fail("invalid SELECT INTO assignment for target dialect", DiagnosticCode::InvalidQueryShape);
     if (q.limitUnit == RowLimitUnit::Percent &&
         (!oracle() || program.sourceDialect != Dialect::Oracle || q.kind != StatementKind::Select ||
-         !q.limit || q.limitSyntax != LimitSyntax::Fetch))
-      fail("percentage pagination requires native Oracle FETCH semantics");
+         !q.limit || (q.limitSyntax != LimitSyntax::Fetch &&
+          !(dameng() && q.limitSyntax == LimitSyntax::Top))))
+      fail("percentage pagination requires native row-limit semantics");
     if (q.limitWithTies && (q.kind != StatementKind::Select || !q.limit ||
         (q.orderBy.empty() && !oracle()) || (!pg() && !oracle() && !h2() &&
          (!mssql() || q.offset || q.setOperation))))

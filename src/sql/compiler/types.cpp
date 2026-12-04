@@ -452,6 +452,36 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
                                    DialectProfile profile, TypeUse use) {
   if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::DuckDb)
     if (auto native = resolveDuckDbNumericType(syntax)) return *native;
+  if (profile.extension == SqlExtension::Dameng && syntax.name.size() == 1 &&
+      (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
+    const auto name = upper(syntax.name.front());
+    const auto width = [&]() -> int {
+      if (name == "BIT" || name == "BOOLEAN") return 1;
+      if (name == "BYTE" || name == "TINYINT") return 8;
+      if (name == "SMALLINT") return 16;
+      if (name == "INT" || name == "INTEGER" || name == "PLS_INTEGER") return 32;
+      if (name == "BIGINT") return 64;
+      return 0;
+    }();
+    if (width) {
+      TypeResolution result;
+      result.type.family = TypeFamily::Integer;
+      result.type.bits = width;
+      result.type.unsignedInteger = width == 1;
+      if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
+        result.error = "Dameng integer types do not accept length or precision modifiers";
+      return result;
+    }
+    if (name == "NUMBER" || name == "NUMERIC" || name == "DECIMAL" || name == "DEC") {
+      auto result = resolveDeclaredType(syntax, profile.dialect, TypeUse::Declaration);
+      if (syntax.arguments.empty()) {
+        result.type.precision = 38;
+        // An unconstrained numeric declaration retains the input scale.
+        result.type.scale.reset();
+      }
+      return result;
+    }
+  }
   return resolveDeclaredType(syntax, profile.dialect, use);
 }
 std::optional<SqlType> catalogTypeFromText(Dialect dialect, std::string text) {

@@ -645,7 +645,8 @@ public:
         (s.valuesQuery || (s.setOperation && !isMySqlDialect(c.dialect) && c.dialect != Dialect::H2)))
       c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
                "row locking cannot be applied to a set operation or VALUES");
-    if (!m.rowLocks.empty() && c.dialect == Dialect::Oracle && s.limit.syntax != LimitSyntax::None)
+    if (!m.rowLocks.empty() && c.dialect == Dialect::Oracle &&
+        c.options.extension != SqlExtension::Dameng && s.limit.syntax != LimitSyntax::None)
       c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
                "Oracle FOR UPDATE cannot be combined with OFFSET or FETCH in the 19c baseline");
     m.sqlServerValueConstructor = s.sqlServerValueConstructor;
@@ -693,7 +694,7 @@ public:
       auto declarations = std::make_shared<std::vector<ModelSqlServerScalarDeclaration>>();
       for (const auto &syntax : *s.sqlServerScalarDeclarations) {
         auto type = lowerTypeSpec(c, syntax.type);
-        auto resolved = resolveDeclaredType(type, c.dialect, TypeUse::Declaration);
+        auto resolved = resolveDeclaredType(type, c.model.sourceProfile(), TypeUse::Declaration);
         const auto base = type.name.size() == 1 ? asciiUpper(type.name.front()) : std::string{};
         if (!resolved.error.empty())
           c.report(DiagnosticCode::InvalidQueryShape, type.origin, resolved.error);
@@ -4022,7 +4023,7 @@ private:
     };
     const auto lowerType=[&](const auto &input,TypeUse use) {
       auto type=lowerTypeSpec(c,input);
-      auto resolved=resolveDeclaredType(type,c.dialect,use);
+      auto resolved=resolveDeclaredType(type,c.model.sourceProfile(),use);
       if(!resolved.error.empty())
         c.report(DiagnosticCode::InvalidQueryShape,type.origin,resolved.error);
       if(use==TypeUse::Signature && (!type.arguments.empty() || type.lengthSemantics))
@@ -5261,7 +5262,7 @@ private:
         type.unsignedInteger = false;
       } else {
         column.type = lowerTypeSpec(c, source.type);
-        const auto declared = resolveDeclaredType(column.type, c.dialect, TypeUse::Declaration);
+        const auto declared = resolveDeclaredType(column.type, c.model.sourceProfile(), TypeUse::Declaration);
         if (declared.error.empty()) type = declared.type;
         else c.report(DiagnosticCode::InvalidQueryShape, source.type.origin, declared.error);
       }
@@ -5310,7 +5311,7 @@ private:
           field.nonNullKnown = !complemented;
         } else {
           column.type = lowerTypeSpec(c, source.type);
-          const auto resolved = resolveDeclaredType(column.type, c.dialect, TypeUse::Declaration);
+          const auto resolved = resolveDeclaredType(column.type, c.model.sourceProfile(), TypeUse::Declaration);
           if (!resolved.error.empty())
             c.report(DiagnosticCode::InvalidQueryShape, source.type.origin, resolved.error);
           field.type = typeCategory(column.type.name, c.dialect);
