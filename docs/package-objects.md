@@ -40,10 +40,13 @@ Oracle 的现代 `WRAPPED` 定义可以完整读取、保存、编译和导出�
 | 科蓝 SUNDB | `DICTIONARY_SCHEMA.ALL_OBJECTS`、`DICTIONARY_SCHEMA.ALL_SOURCE`；按 `SCHEMA_NAME` 定位，区分对象拥有者 | 可编译整个包、包头或包体，不使用 `REUSE SETTINGS` |
 | 南大通用 GBase 8s V8.8 | `SYSPROCEDURES` 的包类型与 `SYSPROCBODY` 的有序源码片段 | 保存定义时编译 |
 | 优炫 UXDB 2.1 兼容模式 | `UX_CATALOG.UX_PKG` 的包头、包体；保留权限模式和 `UX_ACCESSIBLE` 访问白名单 | 保存定义时编译 |
+| 神通 OSCAR 7.0.8 | `ALL_OBJECTS`、`ALL_SOURCE`；包体类型为 `PACKAGEBODY`，从公开子程序目录还原权限模式 | 可编译整个包、包头或包体；不使用 `REUSE SETTINGS` |
 
 MariaDB 新建包使用专用会话的 Oracle 模式；修改已有包时恢复该对象记录的 SQL 模式、字符集和连接排序规则。不会更改查询标签的会话设置。
 
 MariaDB 的 `CREATE OR REPLACE PACKAGE` 会删除已有包体。Navidog 在替换包头前完整读取原包体；源码不可读时停止保存。保存包头后自动打开包体恢复草稿，保留已打开包体编辑器中的本地修改。核对新声明后保存包体草稿即可重新创建。恢复草稿保留原 SQL 模式、字符集和排序规则，且使用 `CREATE`，不会覆盖其他会话已经创建的包体。
+
+MariaDB 10.6 / 11.4 / 13.0 另验证包和包体的 `EXECUTE`、`ALTER ROUTINE` 及转授权权限：保存包体、替换包头并恢复包体后，已有授权保持不变。
 
 Firebird 修改包头使用 `ALTER PACKAGE`，修改包体使用事务中的 `RECREATE PACKAGE BODY`。如果其他连接仍使用包中函数或过程，服务器可能拒绝修改元数据。此时操作会回滚；结束相关调用并断开持有该包的连接后可以重试。
 
@@ -56,6 +59,8 @@ GBase 8s 包 DDL 不能带 Schema 前缀，只能以所属用户创建、修改�
 UXDB 使用兼容模式的包目录，并通过 JDBC 简单查询协议提交完整 PL/SQL，避免驱动按包内分号拆分语句。包头的 `AUTHID DEFINER / CURRENT_USER` 及五种 `ACCESSIBLE BY` 成员从目录重建，保存和导出均保留。白名单名称含空格时，仅在现有目录能唯一定位其 Schema 与对象名时还原；无法确定的未来对象名称、未知目录格式或无法完整还原的运行设置会停止编辑与导出。修改前还会核对包 OID、拥有者和权限上下文。包体及带引号、分号和中文的绑定参数另经实机验证。
 
 崖山 23.4 的源码目录保存整份 CLOB，没有 Oracle 的 `LINE` 列；该版本也不提供 `ALL_ERRORS`。Navidog 使用完整源码和对象状态，编译错误显示厂商驱动返回的行列及子程序信息。新版厂商 JDBC 要求连接地址以 `/` 结尾，例如 `jdbc:yasdb://host:1688/`。
+
+神通的源码目录按行保存声明内容，Navidog 保留目录行中的换行并补齐可执行的包头与包体。`AUTHID` 从公开子程序的 `PROSECDEF` 还原，并核对包 OID 和拥有者。此版本没有独立的包体状态和 `ALL_ERRORS` 视图；保存后显式编译，错误显示驱动诊断，不使用包头状态替代包体状态。错误定义可能已经保存，修正源码后可继续保存、编译。没有公开子程序、且原始权限声明未保留的包头，以及公开成员权限不一致的包头，会停止还原与导出，避免猜测权限模式；包体仍按其完整目录源码处理。
 
 Vastbase 的包头可能带有独立运行设置。优先读取完整原始语句以保留这些设置；完整语句不可读且目录记录了非空设置时，停止生成定义，避免在保存或导出时丢失设置。不会采用可能包含失败创建记录的 `DBE_PLDEVELOPER.gs_source` 代替当前有效对象。此次本地 Vastbase 镜像的试用许可已过期，未执行服务器生命周期验证，适配采用厂商目录、命令及源码格式回归测试。
 
@@ -86,6 +91,8 @@ python3 scripts/test-package-objects.py uxdb --uxdb-jar /path/to/uxdbjdbc.jar \
   --uxdb-root /path/to/vendor-linux-runtime
 python3 scripts/test-package-objects.py yashandb --yashandb-jar /path/to/yashandb-jdbc.jar
 python3 scripts/test-package-objects.py xugudb --xugudb-jar /path/to/xugu-jdbc.jar
+# 在环境中提供厂商初始口令，仅用于此脚本新建的神通测试容器，并立即轮换。
+python3 scripts/test-package-objects.py oscar --oscar-jar /path/to/oscarJDBC8.jar
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:10.6
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:13.0
 python3 scripts/test-package-objects.py mariadb --ui
@@ -98,7 +105,9 @@ UXDB 验证使用厂商公开的 2.1.2.5B ARM64 软件包，在临时容器中�
 
 崖山验证使用 `yasdb/yashandb:23.4.7.100` ARM64 镜像和 1.10.7 JDBC 驱动，等待数据库完成打开后创建独立测试账号。虚谷使用 `12.10.13-20260521-aarch64` 镜像和 12.3.9 JDBC，服务器查询版本为 11.0.0；仅在全新测试集群中使用厂商初始账号，并立即将初始口令轮换为内存中的随机值。两者均验证含中文、空格的引用包名及中文长源码的保存和导出回放。
 
-已在本地临时实例完成 Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 / 5、UXDB 2.1.2.5B、崖山 23.4.7.100、虚谷上述镜像和 GBase 8s V8.8 3.6.3_3x2_1 ARM64 / 3.6.3_3x4_2 x86_64 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证中文文本与排序规则，GBase 8s 使用 3.6.2_2 JDBC 驱动验证源码跨片段的中文及空格，并覆盖包头替换后的包体恢复。OceanBase Oracle、GaussDB、KingbaseES、瀚高、Vastbase 和 SUNDB 的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。瀚高和 Vastbase 的搜索当前补充包目录，其余对象的完整元数据收集仍有提示。
+神通验证使用 `shentongdata/shentongdb:7.0.8` ARM64 镜像及随附的 4.1.84 JDBC8 驱动，沿用镜像正常初始化的试用许可。脚本要求通过 `NAVIDOG_PACKAGE_OSCAR_BOOTSTRAP_PASSWORD` 环境变量提供厂商初始口令，仅对新建容器连接并立即轮换；不会读取既有数据库或连接配置。覆盖引用包名、中文长源码、权限模式切换、并发保护、编译错误修复、搜索与脚本回放。
+
+已在本地临时实例完成 Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 / 5、UXDB 2.1.2.5B、崖山 23.4.7.100、虚谷上述镜像、神通 7.0.8 和 GBase 8s V8.8 3.6.3_3x2_1 ARM64 / 3.6.3_3x4_2 x86_64 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证中文文本与排序规则，GBase 8s 使用 3.6.2_2 JDBC 驱动验证源码跨片段的中文及空格，并覆盖包头替换后的包体恢复。OceanBase Oracle、GaussDB、KingbaseES、瀚高、Vastbase 和 SUNDB 的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。瀚高和 Vastbase 的搜索当前补充包目录，其余对象的完整元数据收集仍有提示。
 
 Vastbase 厂商参考：[包目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/464754e597774067a7e779ae6b451259)、[原始源码目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/db497a798a6f4773a8b4994460c438a3)、[创建包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/a56185989b9845f383b57f8525a31a6d)、[编译包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/7c7a47b2ab334d038f6e7ed6df26abc2)。
 
@@ -115,3 +124,5 @@ GBase 8s 厂商参考：[包的创建、引用和删除](https://www.gbase.cn/ne
 UXDB 软件与驱动来源：[厂商下载中心](https://www.uxdb.net.cn/download)。目录、包语法和白名单编码另经上述全新临时实例及厂商客户端核实。
 
 相关厂商参考：[Oracle 编译设置](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/COMPILE-clause.html)、[达梦包语法](https://eco.dameng.com/document/dm/zh-cn/pm/package.html)、[MariaDB 程序包](https://mariadb.com/docs/server/reference/sql-statements/data-definition/create/create-package)、[Firebird 包目录](https://www.firebirdsql.org/file/documentation/chunk/en/refdocs/fblangref50/fblangref-appx04-packages.html)、[openGauss 包目录](https://docs.opengauss.org/en/docs/latest/database_reference/gs_package.html)、[KingbaseES 包目录](https://docs.kingbase.com.cn/cn/KES-V9R4C16/reference/database/系统视图/kes_views/metadata_views/sys_package/)、[YashanDB 编译](https://doc.yashandb.com/yashandb/23.5/zh/All-Manuals/Development-Guide/SQL-Reference-Manual/SQL-Statements/ALTER-PACKAGE.html)。
+
+神通机制参考：[厂商包机制专利](https://patents.google.com/patent/CN102054050A/zh)、[发行镜像](https://hub.docker.com/r/shentongdata/shentongdb)。目录字段、源码行格式和编译行为另由上述全新实例核实。

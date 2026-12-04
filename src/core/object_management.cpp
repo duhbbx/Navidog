@@ -72,7 +72,7 @@ QString oraclePredicate(const ConnectionProfile& profile, const CatalogNode& nod
 }
 QString compileMessages(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                         const Cancellation& cancel) {
-    if(profile.driver==K::Dameng || profile.driver==K::HighGo || profile.driver==K::SunDb || profile.driver==K::YashanDb)return {};
+    if(profile.driver==K::Dameng || profile.driver==K::HighGo || profile.driver==K::SunDb || profile.driver==K::YashanDb || profile.driver==K::Oscar)return {};
     const auto result = read(db, "SELECT attribute,line,position,text FROM all_errors WHERE" +
         oraclePredicate(profile, node, "name", "type") + " ORDER BY sequence", cancel);
     QStringList messages;
@@ -380,13 +380,14 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 add(props,"注释",d.creationContext["comments"].toString());
                 details.warning="独立编译作用于整个包；此数据库仅支持整包删除。";
             }
-            if(usesOraclePackages(profile.driver)){
+            if(usesOraclePackages(profile.driver) && profile.driver!=K::Oscar){
                 try {
                     addRow(details,read(db,"SELECT status AS \"状态\", created AS \"创建时间\", last_ddl_time AS \"最近 DDL\" FROM "+QString(profile.driver==K::SunDb?"DICTIONARY_SCHEMA.ALL_OBJECTS":"all_objects")+" WHERE"+oraclePredicate(profile,node,"object_name","object_type")+" AND subobject_name IS NULL",cancel,2));
                     details.warning=compileMessages(db,profile,node,cancel);
                     if(node.kind=="package"){auto body=node;body.kind="packageBody";const auto messages=compileMessages(db,profile,body,cancel);if(!messages.isEmpty())details.warning+='\n'+messages;}
                 }catch(const std::exception& e){if(cancel->load())throw;details.warning=QString::fromUtf8(e.what());}
             }
+            if(d.creationContext.contains("packageSecurityDefiner"))add(props,"权限模式",d.creationContext["packageSecurityDefiner"].toBool()?"AUTHID DEFINER":"AUTHID CURRENT_USER");
             add(props,"SQL 模式",d.sqlMode);
             return details;
         }
@@ -520,6 +521,9 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }else read(*db, sql, cancel);
         result.applied = true;
         if (change == Change::Compile) {
+            // Oscar's explicit COMPILE reports member errors through JDBC;
+            // ALL_OBJECTS has no independent PACKAGE BODY status row.
+            if (profile.driver==K::Oscar && isPackageObject(node.kind)) return result;
             if(node.kind=="package" || (isPackageObject(node.kind) && profile.driver==K::Dameng)) {
                 auto spec=node;spec.kind="packageSpec";auto body=node;body.kind="packageBody";
                 result.diagnostics=compileMessages(*db,profile,spec,cancel);

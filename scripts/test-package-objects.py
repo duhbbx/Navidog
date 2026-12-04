@@ -18,12 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s", "uxdb", "yashandb", "xugudb"], default=["mariadb", "firebird", "opengauss", "oracle"])
+    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s", "uxdb", "yashandb", "xugudb", "oscar"], default=["mariadb", "firebird", "opengauss", "oracle"])
     parser.add_argument("--dameng-jar", type=Path)
     parser.add_argument("--gbase8s-jar", type=Path)
     parser.add_argument("--uxdb-jar", type=Path)
     parser.add_argument("--yashandb-jar", type=Path)
     parser.add_argument("--xugudb-jar", type=Path)
+    parser.add_argument("--oscar-jar", type=Path)
     parser.add_argument("--xugudb-image", default="pandama0314/xugu-database:12.10.13-20260521-"+("aarch64" if platform.machine().lower() in ("arm64","aarch64") else "x86_64"))
     parser.add_argument("--uxdb-root", type=Path, help="Vendor Linux runtime directory containing bin, lib and share")
     parser.add_argument("--gbase8s-image", default="liaosnet/gbase8s:"+("v8.8_3633x21_csdk_arm64" if platform.machine().lower() in ("arm64","aarch64") else "v8.8_3633x42_csdk_x64"))
@@ -56,6 +57,7 @@ def main():
             "uxdb": ("postgres:18", 52025),
             "yashandb": ("yasdb/yashandb:23.4.7.100", 1688),
             "xugudb": (args.xugudb_image, 5138),
+            "oscar": ("shentongdata/shentongdb:7.0.8", 2003),
         }[engine]
         env = dict(os.environ, NAVIDOG_PACKAGE_TEST_OWNED="1", NAVIDOG_PACKAGE_TEST_KIND="firebird" if engine == "firebird3" else engine,
                    NAVIDOG_PACKAGE_TEST_PASSWORD=password)
@@ -80,6 +82,13 @@ def main():
             startup = "IFS= read -r USERPASS; export USERPASS MEMS=1024 CPUS=1; /usr/local/bin/docker_entrypoint.sh 2>&1 | sed -u '/Use password : /d'"
             env.update(NAVIDOG_PACKAGE_TEST_USER="gbasedbt", NAVIDOG_PACKAGE_TEST_DATABASE="navidog_packages",
                        NAVIDOG_PACKAGE_TEST_JAR=str(args.gbase8s_jar.resolve()), NAVIDOG_PACKAGE_TEST_CLASS="com.gbasedbt.jdbc.Driver")
+        elif engine == "oscar":
+            if not args.oscar_jar or not args.oscar_jar.is_file() or not os.environ.get("NAVIDOG_PACKAGE_OSCAR_BOOTSTRAP_PASSWORD"):
+                parser.error("Pass --oscar-jar and set NAVIDOG_PACKAGE_OSCAR_BOOTSTRAP_PASSWORD to the vendor factory credential for this new fixture")
+            startup = 'IFS= read -r navidog_fixture_discard; exec /scripts/shentong/entrypoint.sh oscar -d osrdb -o normal'
+            env.update(NAVIDOG_PACKAGE_TEST_USER="SYSDBA", NAVIDOG_PACKAGE_TEST_DATABASE="OSRDB",
+                       NAVIDOG_PACKAGE_TEST_JAR=str(args.oscar_jar.resolve()), NAVIDOG_PACKAGE_TEST_CLASS="com.oscar.Driver")
+            env.pop("NAVIDOG_PACKAGE_OSCAR_BOOTSTRAP_PASSWORD", None)
         elif engine == "xugudb":
             if not args.xugudb_jar or not args.xugudb_jar.is_file():
                 parser.error("Pass --xugudb-jar with the vendor JDBC driver")
@@ -137,7 +146,7 @@ def main():
         print(f"Provisioning disposable {engine} package fixture", flush=True)
         try:
             runtime_args = ["--user", "postgres", "--volume", str(args.uxdb_root.resolve()) + ":/opt/navidog-ux-runtime:ro"] if engine == "uxdb" else []
-            if engine in ("yashandb", "xugudb"):
+            if engine in ("yashandb", "xugudb", "oscar"):
                 runtime_args += ["--log-driver", "none"]
             server = subprocess.Popen(["docker", "run", "--rm", "-i", "--name", name, "--label", "app.navidog.test=package-objects",
                                        "--memory=4g", "--cpus=2", "--shm-size=512m", "--publish", f"127.0.0.1::{private_port}",
@@ -151,15 +160,16 @@ def main():
             while time.monotonic() < deadline:
                 if server.poll() is not None:
                     raise RuntimeError("Owned fixture exited during startup")
-                if engine == "xugudb":
-                    mapping = docker("port", name, "5138/tcp")
+                if engine in ("xugudb", "oscar"):
+                    mapping = docker("port", name, f"{private_port}/tcp")
                     if mapping.returncode == 0 and ':' in mapping.stdout:
                         env["NAVIDOG_PACKAGE_TEST_PORT"] = mapping.stdout.strip().rsplit(':',1)[1]
-                        env["NAVIDOG_PACKAGE_TEST_URL"] = "jdbc:xugu://127.0.0.1:" + env["NAVIDOG_PACKAGE_TEST_PORT"] + "/SYSTEM"
+                        env["NAVIDOG_PACKAGE_TEST_URL"] = ("jdbc:xugu://" if engine == "xugudb" else "jdbc:oscar://") + "127.0.0.1:" + env["NAVIDOG_PACKAGE_TEST_PORT"] + "/" + env["NAVIDOG_PACKAGE_TEST_DATABASE"]
                         # The factory credential is used only in RAM on this
                         # new cluster and immediately rotated to a random one.
-                        bootstrap = dict(env, NAVIDOG_PACKAGE_TEST_BOOTSTRAP_PASSWORD=os.environ.get("NAVIDOG_PACKAGE_XUGU_BOOTSTRAP_PASSWORD", env["NAVIDOG_PACKAGE_TEST_USER"]))
-                        result = subprocess.run([str(binary), "ownedXuguBootstrap"], env=bootstrap, capture_output=True, text=True, timeout=20)
+                        initial = os.environ["NAVIDOG_PACKAGE_OSCAR_BOOTSTRAP_PASSWORD"] if engine == "oscar" else os.environ.get("NAVIDOG_PACKAGE_XUGU_BOOTSTRAP_PASSWORD", env["NAVIDOG_PACKAGE_TEST_USER"])
+                        bootstrap = dict(env, NAVIDOG_PACKAGE_TEST_BOOTSTRAP_PASSWORD=initial)
+                        result = subprocess.run([str(binary), "ownedPackageFixtureBootstrap"], env=bootstrap, capture_output=True, text=True, timeout=20)
                         if result.returncode == 0:
                             break
                         bootstrap_error = (result.stdout+result.stderr).replace(password,"[redacted]").replace(bootstrap["NAVIDOG_PACKAGE_TEST_BOOTSTRAP_PASSWORD"],"[redacted]")[-3000:]
@@ -230,7 +240,7 @@ def main():
                     print(line, flush=True)
             failures.append(engine)
         finally:
-            docker("rm", "-f", name)
+            docker("rm", "-f", "-v", name)
             if server is not None:
                 try:
                     server.wait(timeout=20)

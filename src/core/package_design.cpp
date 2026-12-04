@@ -13,7 +13,7 @@ using K = DatabaseKind;
 }
 bool oracle(K k) {
     return usesOracleSql(k) || k == K::Dameng || k == K::YashanDb ||
-           k == K::HighGo || k == K::SunDb;
+           k == K::HighGo || k == K::SunDb || k == K::Oscar;
 }
 QString oracleObjects(K k) {
     return k == K::SunDb ? "DICTIONARY_SCHEMA.ALL_OBJECTS" : "all_objects";
@@ -687,6 +687,51 @@ void uxPackageContext(Database &db, const QueryResult &r,
         d.sql = QString::fromUtf8(bytes);
     }
 }
+void oscarPackageContext(Database &db, const ConnectionProfile &p,
+                         SourceDefinition &d, const Cancellation &cancel) {
+    const bool body = d.node.kind == "packageBody";
+    const auto r = read(
+        db,
+        "SELECT DISTINCT c.oid,c.relowner" +
+            QString(body ? "" : ",s.prosecdef") +
+            " FROM sys_class c JOIN sys_namespace n ON n.oid=c.relnamespace" +
+            (body ? QString{}
+                  : " LEFT JOIN sys_package_subprogram s ON s.objid=c.oid "
+                    "AND s.ispublic") +
+            " WHERE c.relkind='p' AND n.nspname=" +
+            lit(d.node.schema, p.driver) +
+            " AND c.relname=" + lit(d.node.object, p.driver),
+        cancel, {2, 8192, 1024});
+    if (r.rows.size() != 1)
+        fail("神通包的目录或公开成员权限模式不唯一，请刷新后重试");
+    d.creationContext["packageOid"] = r.rows[0].value(0).toString();
+    d.creationContext["packageOwner"] = r.rows[0].value(1).toString();
+    if (body)
+        return;
+    const auto h = header(d.sql, p.driver);
+    bool authid = false;
+    for (int i = h.afterName; i < h.tokens.size(); ++i) {
+        const auto word = tokenText(h, i).toUpper();
+        if (word == "AS" || word == "IS")
+            break;
+        authid |= word == "AUTHID";
+    }
+    if (r.rows[0].value(2).isNull()) {
+        if (!authid)
+            fail("此神通包没有可用于还原 AUTHID 的公开子程序，目录也未保留"
+                 "原始权限声明；请在 SQL 编辑器中使用原始创建语句管理此包，"
+                 "未生成可能改变权限的定义");
+        return;
+    }
+    const auto definer = truth(r.rows[0].value(2).toString());
+    d.creationContext["packageSecurityDefiner"] = definer;
+    if (!authid) {
+        auto bytes = h.bytes;
+        bytes.insert(h.nameEnd,
+                     definer ? " AUTHID DEFINER" : " AUTHID CURRENT_USER");
+        d.sql = QString::fromUtf8(bytes);
+    }
+}
 
 } // namespace
 
@@ -773,6 +818,12 @@ QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
         return "SELECT TO_CHAR(p.SPEC) AS SPEC,TO_CHAR(p.BODY) AS "
                "BODY,p.VALID,p.ALL_OK,p.CREATE_TIME,p.COMMENTS" +
                xuguCatalog(n) + " AND p.PACK_NAME=" + lit(n.object, p.driver);
+    if (p.driver == K::Oscar)
+        return "SELECT line,text FROM all_source WHERE owner=" +
+               lit(n.schema, p.driver) +
+               " AND name=" + lit(n.object, p.driver) +
+               " AND type=" + lit(body ? "PACKAGEBODY" : "PACKAGE", p.driver) +
+               " ORDER BY line";
     if (postgresPackages(p.driver))
         return QString(p.driver == K::Vastbase ? "SELECT p.oid,p.* FROM "
                        : p.driver == K::UxDb
@@ -812,7 +863,8 @@ QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
             : n.kind == "packageBody" ? " BODY"
             : n.kind == "packageSpec" ? " SPECIFICATION"
                                       : " PACKAGE") +
-           (p.driver == K::Dameng || p.driver == K::SunDb
+           (p.driver == K::Dameng || p.driver == K::SunDb ||
+                    p.driver == K::Oscar
                 ? QString{}
                 : QString(" REUSE SETTINGS"));
 }
@@ -878,7 +930,12 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         auto b = part(n, true);
         b.detail.clear();
         QString sql;
-        if (oracle(p.driver))
+        if (p.driver == K::Oscar)
+            sql = "SELECT DISTINCT name FROM all_source WHERE owner=" +
+                  lit(n.schema, p.driver) +
+                  " AND name=" + lit(n.object, p.driver) +
+                  " AND type='PACKAGEBODY'";
+        else if (oracle(p.driver))
             sql = "SELECT object_name,status FROM " + oracleObjects(p.driver) +
                   " WHERE " + oracleScope(p.driver) + "=" +
                   lit(n.schema, p.driver) +
@@ -927,7 +984,7 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
             sql = packageDefinitionSql(p, b);
         const auto r = read(db, sql, cancel, {2, 8 * 1024 * 1024, 1024 * 1024});
         bool exists = !r.rows.isEmpty();
-        if (exists && oracle(p.driver))
+        if (exists && oracle(p.driver) && p.driver != K::Oscar)
             b.detail = value(r, r.rows[0], "status");
         if (exists && p.driver == K::Firebird && !r.rows[0].value(0).isNull())
             b.detail =
@@ -974,9 +1031,10 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
             (p.driver == K::MariaDB ? value(r, row, "Name")
                                     : row.value(0).toString());
         node.key.clear();
-        node.detail = oracle(p.driver) || p.driver == K::XuguDb
-                          ? row.value(1).toString()
-                          : QString{};
+        node.detail =
+            (oracle(p.driver) && p.driver != K::Oscar) || p.driver == K::XuguDb
+                ? row.value(1).toString()
+                : QString{};
         node.expandable = true;
         out.nodes << node;
     }
@@ -994,7 +1052,19 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
     if (r.rows.isEmpty())
         fail("包头 / 包体不存在，或当前账号无权读取完整定义");
     const bool body = n.kind == "packageBody";
-    if (oracle(p.driver)) {
+    if (p.driver == K::Oscar) {
+        int line = 1;
+        QString source;
+        for (const auto &row : r.rows) {
+            if (row.value(0).toInt() != line++ || row.value(1).isNull())
+                fail("神通包源码行不完整，请刷新后重试");
+            // Physical source lines retain their newline in this catalog.
+            // Never insert a separator into a possible storage fragment.
+            source += row.value(1).toString();
+        }
+        d.sql = sourceText(source, p, n);
+        oscarPackageContext(db, p, d, cancel);
+    } else if (oracle(p.driver)) {
         if (p.driver == K::YashanDb && r.rows.size() != 1)
             fail("崖山包源码目录不唯一，请刷新后重试");
         for (const auto &row : r.rows)
@@ -1271,7 +1341,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
             const auto fresh =
                 readPackageDefinition(db, p, before.node, cancel);
             if (fresh.sql != before.sql || fresh.sqlMode != before.sqlMode ||
-                ((p.driver == K::MariaDB || p.driver == K::UxDb) &&
+                ((p.driver == K::MariaDB || p.driver == K::UxDb ||
+                  p.driver == K::Oscar) &&
                  fresh.creationContext != before.creationContext))
                 fail("包已被其他会话修改，请重新读取后核对");
         }
@@ -1345,7 +1416,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
             }
             if (out.refreshError.isEmpty() && oracle(p.driver) &&
                 p.driver != K::Dameng && p.driver != K::HighGo &&
-                p.driver != K::SunDb && p.driver != K::YashanDb) {
+                p.driver != K::SunDb && p.driver != K::YashanDb &&
+                p.driver != K::Oscar) {
                 try {
                     const auto errors =
                         read(db,
@@ -1363,6 +1435,14 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                                                 row.value(2).toString());
                 } catch (const std::exception &e) {
                     out.warning = "定义已保存，编译诊断暂不可读：" +
+                                  QString::fromUtf8(e.what());
+                }
+            }
+            if (p.driver == K::Oscar) {
+                try {
+                    execute(db, packageCompileSql(p, n), cancel);
+                } catch (const std::exception &e) {
+                    out.warning = "定义已保存，编译未完成：" +
                                   QString::fromUtf8(e.what());
                 }
             }

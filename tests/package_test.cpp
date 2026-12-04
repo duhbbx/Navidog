@@ -81,14 +81,16 @@ QString body() {
 class PackageTest : public QObject {
     Q_OBJECT
   private slots:
-    void ownedXuguBootstrap() {
+    void ownedPackageFixtureBootstrap() {
         if (qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_OWNED") != "1" ||
-            qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND") != "xugudb" ||
+            (qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND") != "xugudb" &&
+             qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND") != "oscar") ||
             qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_BOOTSTRAP_PASSWORD")
                 .isEmpty())
             QSKIP("Only used to rotate the factory account in a newly owned "
-                  "Xugu fixture");
-        auto p = profile(DatabaseKind::XuguDb);
+                  "fixture");
+        auto p = profile(databaseKindFromKey(
+            qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND")));
         p.host = "127.0.0.1";
         p.tls = false;
         p.port = qEnvironmentVariableIntValue("NAVIDOG_PACKAGE_TEST_PORT");
@@ -110,9 +112,13 @@ class PackageTest : public QObject {
         };
         try {
             auto db = connectDatabase(p);
+            auto literal = next;
+            literal.replace("'", "''");
             const auto changed = db->executeDefinition(
                 "ALTER USER " + quoteIdentifier(p.user, p.driver) +
-                    " IDENTIFIED BY " + quoteIdentifier(next, p.driver),
+                    (p.driver == DatabaseKind::Oscar
+                         ? " WITH PASSWORD '" + literal + "'"
+                         : " IDENTIFIED BY " + quoteIdentifier(next, p.driver)),
                 {}, cancellation());
             QVERIFY2(changed.error.isEmpty(), qPrintable(safe(changed.error)));
             QVERIFY(!changed.cancelled);
@@ -148,6 +154,7 @@ class PackageTest : public QObject {
                    maria = p.driver == DatabaseKind::MariaDB,
                    gbase = p.driver == DatabaseKind::GBase8s,
                    xugu = p.driver == DatabaseKind::XuguDb,
+                   oscar = p.driver == DatabaseKind::Oscar,
                    ux = p.driver == DatabaseKind::UxDb;
         const auto longUnicode =
             QString("程序包跨片段中文 空格保留 ").repeated(30);
@@ -172,7 +179,7 @@ class PackageTest : public QObject {
         n.object = n.name =
             "NDG_PACKAGE_" +
             QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
-        if (xugu || p.driver == DatabaseKind::YashanDb)
+        if (xugu || oscar || p.driver == DatabaseKind::YashanDb)
             n.object = n.name = n.object + "_中文 包";
         n.database = p.database;
         n.schema = fb                             ? QString{}
@@ -218,7 +225,7 @@ class PackageTest : public QObject {
                                     "VARCHAR(4000) AS BEGIN RETURN '") +
                                 longUnicode + "'; END; "
                           : QString{}) +
-                     ((xugu || p.driver == DatabaseKind::YashanDb)
+                     ((xugu || oscar || p.driver == DatabaseKind::YashanDb)
                           ? "/* " + longUnicode + " */ "
                           : QString{}) +
                      "END;";
@@ -239,14 +246,14 @@ class PackageTest : public QObject {
         QVERIFY2(result.refreshError.isEmpty(),
                  qPrintable(result.refreshError));
         const auto saved = result.definition;
-        if (xugu || p.driver == DatabaseKind::YashanDb)
+        if (xugu || oscar || p.driver == DatabaseKind::YashanDb)
             QVERIFY(saved.sql.contains(longUnicode));
         QVERIFY(saved.sql.contains("p+1") || saved.sql.contains("p + 1"));
         QString grantsQuery, readerRole;
         QVector<QVector<QVariant>> originalGrants;
         if (maria) {
             const auto mode = db->execute("SET SESSION sql_mode='ORACLE'", {},
-                                           cancellation());
+                                          cancellation());
             QVERIFY2(mode.error.isEmpty(), qPrintable(mode.error));
             readerRole = n.object + "_reader";
             const auto role = quoteIdentifier(readerRole, p.driver);
@@ -259,10 +266,12 @@ class PackageTest : public QObject {
                 QVERIFY2(grant.error.isEmpty(), qPrintable(grant.error));
             }
             grantsQuery = "SELECT Routine_type,Proc_priv FROM mysql.procs_priv "
-                          "WHERE Db='" + p.database + "' AND User='" + readerRole +
+                          "WHERE Db='" +
+                          p.database + "' AND User='" + readerRole +
                           "' AND Routine_name='" + n.object +
                           "' ORDER BY Routine_type";
-            const auto privileges = db->execute(grantsQuery, {}, cancellation());
+            const auto privileges =
+                db->execute(grantsQuery, {}, cancellation());
             QVERIFY2(privileges.error.isEmpty(), qPrintable(privileges.error));
             originalGrants = privileges.rows;
             QCOMPARE(originalGrants.size(), 2);
@@ -283,7 +292,8 @@ class PackageTest : public QObject {
         search.text = n.object;
         search.scope = DatabaseSearchScope::ObjectNames;
         search.objectKinds = {"package"};
-        if ((p.driver == DatabaseKind::Dameng || xugu) && p.user == "SYSDBA")
+        if ((p.driver == DatabaseKind::Dameng || xugu || oscar) &&
+            p.user == "SYSDBA")
             search.excludeSystemObjects = false;
         QTemporaryDir cache;
         QVERIFY(cache.isValid());
@@ -296,7 +306,8 @@ class PackageTest : public QObject {
                                         hit.node.object == n.object;
                              }),
                  qPrintable(found.warnings.join("\n")));
-        if (gbase || ux) {
+        if (gbase || ux || xugu || oscar ||
+            p.driver == DatabaseKind::YashanDb) {
             search.scope = DatabaseSearchScope::ObjectDefinitions;
             search.text = "程序包跨片段中文 空格保留 程序包跨片段中文";
             const auto code = searchDatabaseObjects(
@@ -487,7 +498,7 @@ class PackageTest : public QObject {
         }
         const auto replayed = readSourceDefinition(*db, p, b, cancellation());
         QVERIFY(replayed.exists);
-        if (xugu || p.driver == DatabaseKind::YashanDb)
+        if (xugu || oscar || p.driver == DatabaseKind::YashanDb)
             QVERIFY(replayed.sql.contains(longUnicode));
         if (maria) {
             const auto match = db->execute(
@@ -558,6 +569,54 @@ class PackageTest : public QObject {
         }
         db.reset();
         db = connectDatabase(p);
+        if (oscar) {
+            const auto originalHead =
+                readPackageDefinition(*db, p, n, cancellation());
+            QVERIFY(originalHead.creationContext["packageSecurityDefiner"]
+                        .toBool());
+            const auto invoker = applySourceChanges(
+                p, originalHead, n,
+                QString(originalHead.sql)
+                    .replace("AUTHID DEFINER", "AUTHID CURRENT_USER"),
+                false, cancellation());
+            QVERIFY2(invoker.applied && invoker.refreshError.isEmpty(),
+                     qPrintable(invoker.error + invoker.refreshError));
+            QVERIFY(
+                !invoker.definition.creationContext["packageSecurityDefiner"]
+                     .toBool());
+            for (const auto &draft : invoker.dependentDrafts) {
+                const auto restored = applySourceChanges(
+                    p, draft, draft.node, draft.sql, false, cancellation());
+                QVERIFY2(restored.applied, qPrintable(restored.error));
+            }
+            const auto stale = applySourceChanges(
+                p, originalHead, n, originalHead.sql, false, cancellation());
+            QVERIFY(!stale.applied && !stale.partial);
+            QVERIFY(stale.error.contains("其他会话"));
+            const auto baseline =
+                readPackageDefinition(*db, p, b, cancellation());
+            auto invalidSql = baseline.sql;
+            invalidSql.replace("p+1", "missing_owned_symbol")
+                .replace("p + 1", "missing_owned_symbol");
+            QVERIFY(invalidSql != baseline.sql);
+            const auto invalid = applySourceChanges(p, baseline, b, invalidSql,
+                                                    false, cancellation());
+            QVERIFY2(invalid.applied, qPrintable(invalid.error));
+            QVERIFY(invalid.refreshError.isEmpty());
+            QVERIFY(invalid.warning.contains("编译未完成"));
+            const auto compile = changeCatalogObject(
+                p, b, CatalogObjectChange::Compile, cancellation());
+            QVERIFY(!compile.error.isEmpty());
+            const auto repaired = applySourceChanges(
+                p, invalid.definition, b, baseline.sql, false, cancellation());
+            QVERIFY2(repaired.applied && repaired.warning.isEmpty(),
+                     qPrintable(repaired.error + repaired.warning));
+            const auto called = db->execute(call, {}, cancellation());
+            QVERIFY2(called.error.isEmpty(), qPrintable(called.error));
+            QCOMPARE(called.rows.value(0).value(0).toInt(), 8);
+            const auto script = packageScript(*db, p, root, cancellation());
+            QVERIFY(script.contains("AUTHID CURRENT_USER"));
+        }
         if (ux) {
             const QString parameter = "程序包 ' ; -- 绑定参数";
             const auto bound =
@@ -761,7 +820,7 @@ class PackageTest : public QObject {
               DatabaseKind::Kingbase, DatabaseKind::GaussDb,
               DatabaseKind::OpenGauss, DatabaseKind::HighGo,
               DatabaseKind::XuguDb, DatabaseKind::Vastbase, DatabaseKind::SunDb,
-              DatabaseKind::GBase8s, DatabaseKind::UxDb}) {
+              DatabaseKind::GBase8s, DatabaseKind::UxDb, DatabaseKind::Oscar}) {
             QVERIFY(supportsPackages(k));
             const auto definition =
                 packageTemplate(profile(k), node("packageBody"));
@@ -805,7 +864,7 @@ class PackageTest : public QObject {
               DatabaseKind::Kingbase, DatabaseKind::GaussDb,
               DatabaseKind::OpenGauss, DatabaseKind::HighGo,
               DatabaseKind::XuguDb, DatabaseKind::Vastbase, DatabaseKind::SunDb,
-              DatabaseKind::GBase8s, DatabaseKind::UxDb}) {
+              DatabaseKind::GBase8s, DatabaseKind::UxDb, DatabaseKind::Oscar}) {
             auto p = profile(k);
             auto parent = node();
             parent.kind =
@@ -1141,6 +1200,72 @@ class PackageTest : public QObject {
         };
         QVERIFY_EXCEPTION_THROWN(
             readPackageDefinition(db, p, n, cancellation()),
+            std::runtime_error);
+    }
+    void oscarCatalogPreservesLineBreaksAndPublicRoutineSecurity() {
+        const auto p = profile(DatabaseKind::Oscar);
+        Fixture db;
+        bool definer = false, unknown = false, gap = false;
+        int oid = 17;
+        db.reader = [&](const QString &query) {
+            if (query.contains("all_errors"))
+                throw std::runtime_error("Oscar does not expose ALL_ERRORS");
+            if (query.startsWith("SELECT DISTINCT c.oid"))
+                return rows(
+                    {"oid", "relowner", "prosecdef"},
+                    {{oid, 1, unknown ? QVariant{} : QVariant(definer)}});
+            if (query.startsWith("SELECT DISTINCT name"))
+                return rows({"NAME"}, {{"API"}});
+            if (query.startsWith("SELECT line,text"))
+                return query.contains("type='PACKAGEBODY'")
+                           ? rows(
+                                 {"LINE", "TEXT"},
+                                 {{1, "-- retained comment\n"},
+                                  {gap ? 3 : 2, "PROCEDURE run(p IN NUMBER) AS "
+                                                "BEGIN NULL; END;\n"},
+                                  {3, "END;"}})
+                           : rows({"LINE", "TEXT"},
+                                  {{1, "PROCEDURE run(p IN NUMBER);\n"},
+                                   {2, "END;"}});
+            return rows({"OBJECT_NAME", "STATUS"}, {{"API", "VALID"}});
+        };
+        const auto head =
+            readPackageDefinition(db, p, node("packageSpec"), cancellation());
+        QVERIFY(head.sql.contains("AUTHID CURRENT_USER AS"));
+        definer = true;
+        QVERIFY(
+            readPackageDefinition(db, p, node("packageSpec"), cancellation())
+                .sql.contains("AUTHID DEFINER AS"));
+        const auto b = node("packageBody");
+        const auto body = readPackageDefinition(db, p, b, cancellation());
+        QVERIFY(body.sql.contains("-- retained comment\nPROCEDURE"));
+        QVERIFY(!body.sql.contains("AUTHID"));
+        const auto saved = applyPackageChanges(db, p, body, b, body.sql, false,
+                                               cancellation());
+        QVERIFY2(saved.applied, qPrintable(saved.error));
+        QVERIFY(saved.warning.isEmpty());
+        QVERIFY(db.definitions.last().endsWith("COMPILE BODY"));
+        QVERIFY(!packageCompileSql(p, b).contains("REUSE"));
+        auto root = node();
+        root.detail = "VALID";
+        const auto parts = loadPackageCatalog(db, p, root, cancellation());
+        QCOMPARE(parts.nodes.size(), 2);
+        QVERIFY(parts.nodes[1].detail.isEmpty());
+        QVERIFY(db.queries.last().contains("type='PACKAGEBODY'"));
+        db.definitions.clear();
+        oid = 18;
+        const auto conflict = applyPackageChanges(db, p, body, b, body.sql,
+                                                  false, cancellation());
+        QVERIFY(!conflict.applied);
+        QVERIFY(conflict.error.contains("其他会话"));
+        QVERIFY(db.definitions.isEmpty());
+        unknown = true;
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, p, node("packageSpec"), cancellation()),
+            std::runtime_error);
+        gap = true;
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, p, b, cancellation()),
             std::runtime_error);
     }
     void packageExpansionReadsBodyPresenceWithoutCopyingSource() {
