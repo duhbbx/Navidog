@@ -3710,6 +3710,90 @@ private slots:
         QTest::keyClick(pane->messages, Qt::Key_Return);
         QVERIFY(!pane->editor->textCursor().hasSelection());
     }
+    void workspaceTabsFoldByRecencyAndKeepTheirWidgets() {
+        navidog::ui::WorkspaceTabs tabs;
+        navidog::ui::applyTheme(&tabs);
+        QList<QLineEdit*> pages;
+        for (int i = 0; i < 12; ++i) {
+            auto* page = new QLineEdit(QString("draft %1").arg(i));
+            tabs.insertWorkspace(page, {}, QString("query_long_%1.sql").arg(i));
+            tabs.setCurrentWidget(page);
+            pages.append(page);
+        }
+        tabs.resize(580, 320);
+        tabs.show();
+        QTRY_VERIFY(!tabs.isTabVisible(0));
+        QVERIFY(tabs.isTabVisible(11));
+        QCOMPARE(tabs.count(), 12);
+
+        tabs.setPinned(6, true);
+        QTRY_COMPARE(tabs.widget(0), pages[6]);
+        QCOMPARE(tabs.tabText(0), QString("query_long_6.sql"));
+        QVERIFY(tabs.tabBar()->tabText(0).isEmpty());
+        QVERIFY(tabs.isTabVisible(0));
+        QSignalSpy closed(&tabs, &QTabWidget::tabCloseRequested);
+        QTest::mouseClick(tabs.tabBar(), Qt::MiddleButton, Qt::NoModifier, tabs.tabBar()->tabRect(0).center());
+        QVERIFY(closed.isEmpty());
+
+        tabs.showTabPicker();
+        auto* search = tabs.findChild<QLineEdit*>("workspaceTabSearch");
+        auto* choices = tabs.findChild<QTreeWidget*>("workspaceTabChoices");
+        QVERIFY(search && choices);
+        QCOMPARE(choices->topLevelItemCount(), 12);
+        search->setText("qry_3");
+        QCOMPARE(choices->topLevelItemCount(), 1);
+        QTest::keyClick(search, Qt::Key_Return);
+        QCOMPARE(tabs.currentWidget(), pages[3]);
+        QCOMPARE(pages[3]->text(), QString("draft 3"));
+        QVERIFY(tabs.isTabVisible(tabs.currentIndex()));
+        QTest::mouseClick(tabs.tabBar(), Qt::MiddleButton, Qt::NoModifier,
+                          tabs.tabBar()->tabRect(tabs.currentIndex()).center());
+        QCOMPARE(closed.size(), 1);
+        QCOMPARE(closed.front().front().toInt(), tabs.currentIndex());
+
+        WorkspaceTabSettings settings;
+        settings.insertion = WorkspaceTabSettings::Insertion::AfterCurrent;
+        settings.newButtonOnLeft = true;
+        settings.foldInactive = false;
+        tabs.applyPreferences(settings);
+        auto* newPage = new QWidget;
+        const int index = tabs.insertWorkspace(newPage, {}, "Untitled");
+        QCOMPARE(index, tabs.indexOf(pages[3]) + 1);
+        QTRY_VERIFY(tabs.isTabVisible(tabs.indexOf(pages[1])));
+        QVERIFY(tabs.cornerWidget(Qt::TopLeftCorner)->findChild<QToolButton*>("workspaceNewTab"));
+    }
+
+    void workspaceTabsPersistSettingsAndPinnedTitles() {
+        using navidog::ui::WorkspaceTabs;
+        struct DraftPage final : WorkspacePane {
+            QJsonObject sessionState() const override { return {{"kind", "query"}}; }
+        };
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = navidog::localStorePath(directory.path());
+        ApplicationSettings preferences;
+        preferences.workspaceTabs = {WorkspaceTabSettings::Insertion::Start, true, false, false, false, false};
+        saveApplicationSettings(path, preferences);
+        const auto saved = loadApplicationSettings(path).workspaceTabs;
+        QCOMPARE(saved.insertion, WorkspaceTabSettings::Insertion::Start);
+        QVERIFY(saved.newButtonOnLeft && !saved.compact && !saved.foldInactive &&
+                !saved.keepEditedVisible && !saved.hoverClose);
+
+        QMainWindow window;
+        WorkspaceTabs tabs;
+        tabs.addTab(new DraftPage, "Personal draft *");
+        tabs.setPinned(0, true);
+        tabs.setTabText(0, "Renamed draft *");
+        WorkspaceSessionStore store(directory.path());
+        store.save(window, tabs, true);
+        const auto session = store.load();
+        QVERIFY(session && session->tabs && session->tabs->size() == 1);
+        const auto state = session->tabs->first().toObject();
+        QVERIFY(state.value("tabPinned").toBool());
+        QCOMPARE(state.value("title").toString(), QString("Renamed draft *"));
+        QVERIFY(state.value("tabLastUsed").toString().toULongLong() > 0);
+    }
+
     void completionLeavesTreeBranchesAndWorkspaceTabsClickable() {
         QWidget window;
         QHBoxLayout layout(&window);
@@ -9067,8 +9151,18 @@ a
         QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(table).center()));QVERIFY(checked);QVERIFY(submenuHasIcon);
         QVERIFY(window.findChild<QToolButton*>("addConnection")->isEnabled());QVERIFY(!window.findChild<QToolButton*>("removeConnection")->isEnabled());
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");QVERIFY(!tabs->tabBar()->expanding());QVERIFY(tabs->tabBar()->height()<=36);
-        QVERIFY(!tabs->cornerWidget(Qt::TopRightCorner));QVERIFY(tabs->tabBar()->tabButton(0,QTabBar::RightSide));
-        QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);QCOMPARE(tabs->count(),2);auto* close=tabs->tabBar()->tabButton(0,QTabBar::RightSide);QTest::mouseClick(close,Qt::LeftButton);QTRY_COMPARE(tabs->count(),1);
+        auto* tabTools = tabs->cornerWidget(Qt::TopRightCorner);
+        QVERIFY(tabTools && tabTools->findChild<QToolButton*>("workspaceTabPicker"));
+        auto* createTab = tabTools->findChild<QToolButton*>("workspaceNewTab");
+        QVERIFY(createTab);
+        QTest::mouseClick(createTab, Qt::LeftButton);
+        QCOMPARE(tabs->count(), 2);
+        tabs->setCurrentIndex(0);
+        auto* close = tabs->tabBar()->tabButton(0, QTabBar::RightSide);
+        QVERIFY(close);
+        QTRY_VERIFY(close->isVisible());
+        QTest::mouseClick(close, Qt::LeftButton);
+        QTRY_COMPARE(tabs->count(), 1);
         tree->scrollToItem(database);bool closed=false;
         QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="关闭数据库"){a->trigger();closed=true;break;}menu->close();});
         QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(database).center()));QVERIFY(closed);QCOMPARE(database->childCount(),0);

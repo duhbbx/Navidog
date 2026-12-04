@@ -1,5 +1,6 @@
 #include "workspace_session_store.hpp"
 #include "workspace_pane.hpp"
+#include "workspace_tabs.hpp"
 #include "query_pane.hpp"
 #include "navidog/local_store.hpp"
 
@@ -56,6 +57,7 @@ void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &ta
     QHash<QString, QString> newDrafts;
     QSet<QString> retained;
     int active = 0;
+    const auto* workspaceTabs = qobject_cast<const navidog::ui::WorkspaceTabs*>(&tabs);
     for (int i = 0; i < tabs.count(); ++i) {
         const auto *pane = dynamic_cast<const WorkspacePane *>(tabs.widget(i));
         if (!pane)
@@ -72,7 +74,11 @@ void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &ta
         const auto draft = state["draft"].toString();
         if (!draft.isEmpty())
             retained.insert(draft);
-        state["title"] = tabs.tabText(i);
+        state["title"] = workspaceTabs ? workspaceTabs->tabText(i) : tabs.tabText(i);
+        if (workspaceTabs) {
+            state["tabPinned"] = workspaceTabs->isPinned(i);
+            state["tabLastUsed"] = QString::number(workspaceTabs->lastUsed(i));
+        }
         if (i == tabs.currentIndex())
             active = saved.size();
         saved.append(state);

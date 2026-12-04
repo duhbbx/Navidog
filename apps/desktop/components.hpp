@@ -405,59 +405,6 @@ public:
     void complete(QList<QToolButton*> buttons,QWidget* status=nullptr){buttons_=std::move(buttons);status_=status;if(status_)status_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);row_->addWidget(more_);schedule();}
     QSize minimumSizeHint()const override{return {100,QWidget::minimumSizeHint().height()};}
 };
-class WorkspaceTabStyle final : public QProxyStyle {
-    static constexpr int closeTrailingPadding = 6;
-    static QStyle* freshBase() {
-        auto* base=QStyleFactory::create(QApplication::style()->objectName());
-        return base?base:QStyleFactory::create("Fusion");
-    }
-public:
-    WorkspaceTabStyle():QProxyStyle(freshBase()){}
-    int pixelMetric(PixelMetric metric, const QStyleOption* option = nullptr,
-                    const QWidget* widget = nullptr) const override {
-        const int size = QProxyStyle::pixelMetric(metric, option, widget);
-        return metric == PM_TabCloseIndicatorWidth ? size + closeTrailingPadding : size;
-    }
-    int styleHint(StyleHint hint,const QStyleOption* option=nullptr,const QWidget* widget=nullptr,QStyleHintReturn* result=nullptr) const override {
-        if(hint==QStyle::SH_TabBar_CloseButtonPosition)return QTabBar::RightSide;
-        return QProxyStyle::styleHint(hint,option,widget,result);
-    }
-    void drawPrimitive(PrimitiveElement element,const QStyleOption* option,QPainter* painter,const QWidget* widget=nullptr) const override {
-        if(element!=QStyle::PE_IndicatorTabClose || !option || !painter) {
-            QProxyStyle::drawPrimitive(element,option,painter,widget);return;
-        }
-        // The macOS style hides the selected-tab glyph against our light theme.
-        // Keep Qt's native button and hit testing, with a visible themed glyph.
-        painter->save();painter->setRenderHint(QPainter::Antialiasing);
-        // Reserve room after the glyph and hover background inside Qt's close button.
-        auto iconArea = QRectF(option->rect);
-        if (option->direction == Qt::RightToLeft)
-            iconArea.adjust(closeTrailingPadding, 0, 0, 0);
-        else
-            iconArea.adjust(0, 0, -closeTrailingPadding, 0);
-        const auto center = iconArea.center();
-        if(option->state & QStyle::State_MouseOver) {
-            painter->setPen(Qt::NoPen);painter->setBrush(QColor("#dce6ef"));
-            painter->drawRoundedRect(QRectF(center.x()-8,center.y()-8,16,16),3,3);
-        }
-        painter->setPen(QPen(QColor(option->state & QStyle::State_Enabled?"#526579":"#9ca9b6"),1.4,Qt::SolidLine,Qt::RoundCap));
-        painter->drawLine(center+QPointF(-3.5,-3.5),center+QPointF(3.5,3.5));
-        painter->drawLine(center+QPointF(-3.5,3.5),center+QPointF(3.5,-3.5));painter->restore();
-    }
-};
-class WorkspaceTabBar final : public QTabBar {
-public:
-    explicit WorkspaceTabBar(QWidget* parent=nullptr):QTabBar(parent) {
-        auto* closeStyle=new WorkspaceTabStyle;closeStyle->setParent(this);setStyle(closeStyle);
-        setExpanding(false);setMovable(true);
-    }
-};
-class WorkspaceTabs final : public QTabWidget {
-public:
-    explicit WorkspaceTabs(QWidget* parent=nullptr):QTabWidget(parent) {
-        setTabBar(new WorkspaceTabBar(this));setIconSize(QSize(15,15));setTabsClosable(true);setMovable(true);tabBar()->setExpanding(false);
-    }
-};
 class CategoryList : public QListWidget {
 public:
     explicit CategoryList(QWidget* parent=nullptr):QListWidget(parent){
@@ -789,6 +736,9 @@ inline void applyTheme(QWidget* widget) {
         QTabWidget::pane { border:0; background:white; }
         QTabBar::tab { background:#edf2f7; padding:5px 12px; border-right:1px solid #dce4ec; min-width:65px; }
         QTabBar::tab:selected { background:white; color:#245c99; border-top:2px solid #3674b8; padding-top:3px; }
+        QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab { padding:3px 6px; min-width:22px; }
+        QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab:selected { padding-top:1px; }
+        QToolButton#workspaceNewTab, QToolButton#workspaceTabPicker { padding:3px 5px; }
         QPlainTextEdit { background:white; border:0; selection-background-color:#dceafa; padding:10px 4px; }
         QPlainTextEdit[sqlTextViewport="true"] { padding:0; margin:0; }
         QTableView { background:white; alternate-background-color:#f8fafc; border:0; gridline-color:#e5ebf1; selection-background-color:#dceafa; selection-color:#253548; }
