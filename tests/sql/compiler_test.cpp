@@ -1330,8 +1330,11 @@ void cockroachNativeBuiltinProfiles() {
   CHECK(!builtinOperator(pg, {"unique_rowid"}, {}, 0));
   CHECK(!builtinOperator(profile, {"app", "unique_rowid"}, {}, 0));
   CHECK(!builtinOperator(profile, {"UNIQUE_ROWID"}, {true}, 0));
-  CHECK(builtinOperator(pg, {"json_object_agg"}, {}, 2)->kind == RoutineKind::Aggregate);
-  CHECK(builtinOperator(Dialect::MySQL, {"json_object_agg"}, {}, 2)->kind == RoutineKind::Aggregate);
+  const auto pgObjectAggregate = builtinOperator(pg, {"json_object_agg"}, {}, 2);
+  const auto mysqlObjectAggregate = builtinOperator(Dialect::MySQL, {"json_objectagg"}, {}, 2);
+  CHECK(pgObjectAggregate && pgObjectAggregate->kind == RoutineKind::Aggregate);
+  CHECK(mysqlObjectAggregate && mysqlObjectAggregate->kind == RoutineKind::Aggregate);
+  CHECK(!builtinOperator(Dialect::MySQL, {"json_object_agg"}, {}, 2));
   const auto compiled = compile(pg,
       "SELECT pg_catalog.follower_read_timestamp(), cluster_logical_timestamp(), unique_rowid()",
       language, &catalog);
