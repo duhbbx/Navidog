@@ -641,6 +641,8 @@ void connectPrivateRelay(OwnedSocket &client, OwnedSocket &relay) {
     if (::socketpair(AF_UNIX,SOCK_STREAM,0,sockets)) fail("无法创建 SSH 跳板转发");
     client.value=sockets[0];
     relay.value=sockets[1];
+    if (fcntl(client.value,F_SETFD,FD_CLOEXEC)<0 || fcntl(relay.value,F_SETFD,FD_CLOEXEC)<0)
+        fail("无法隔离 SSH 跳板套接字");
 #endif
     if (!selectable(client.value) || !selectable(relay.value)) fail("SSH 跳板连接达到系统上限");
     nonblocking(client.value);
@@ -662,6 +664,7 @@ void JumpRoute::connect(const ConnectionProfile &profile, Socket &socket, LIBSSH
         const bool target=index==jumps.size();
         const auto &options=target?profile.ssh:jumps.at(index);
         if (connecting) connecting(index);
+        check();
         try {
             if (target) startSsh(profile,socket,session,upstream.release());
             else {

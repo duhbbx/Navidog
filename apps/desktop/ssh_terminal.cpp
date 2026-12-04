@@ -4,6 +4,7 @@
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMenu>
@@ -195,7 +196,7 @@ private:
     static QTextDocument *makeDocument(SshTerminal *parent) {
         auto *document = new QTextDocument(parent);
         document->setDocumentLayout(new QPlainTextDocumentLayout(document));
-        document->setDefaultFont(parent->font());
+        document->setDefaultFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
         document->setUndoRedoEnabled(false);
         return document;
     }
@@ -209,7 +210,9 @@ SshTerminal::SshTerminal(QWidget* parent) : QPlainTextEdit(parent), blink_(this)
     setAttribute(Qt::WA_InputMethodEnabled, true);
     setTabChangesFocus(false);
     setLineWrapMode(QPlainTextEdit::NoWrap);
-    setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    const auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    setFont(fixed);
+    setStyleSheet(QString("QPlainTextEdit#sshTerminal { font-family: \"%1\"; }").arg(QFontInfo(fixed).family()));
     setMouseTracking(true);
     setCursorWidth(0);
     blink_.setObjectName("sshCursorBlink");

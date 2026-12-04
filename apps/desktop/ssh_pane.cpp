@@ -240,6 +240,18 @@ private:
     }
 };
 
+class LocalFileModel final : public QFileSystemModel {
+public:
+    using QFileSystemModel::QFileSystemModel;
+    QVariant headerData(int section, Qt::Orientation direction, int role) const override {
+        if (direction == Qt::Horizontal && role == Qt::DisplayRole) {
+            if (section == 0) return QStringLiteral("名称");
+            if (section == 1) return QStringLiteral("大小");
+        }
+        return QFileSystemModel::headerData(section, direction, role);
+    }
+};
+
 class RemoteFilesView final : public QTreeWidget {
 public:
     std::function<bool()> canTransfer;
@@ -554,6 +566,15 @@ private:
         auto* tools = new QHBoxLayout;
         upload_ = button(tools, "上传…", "sftpUpload", Icon::Import, [this]{ upload(); });
         download_ = button(tools, "下载…", "sftpDownload", Icon::Export, [this]{ download(); });
+        const QKeySequence uploadKey("Ctrl+Shift+U"), downloadKey("Ctrl+Shift+D");
+        upload_->setToolTip("上传 · " + uploadKey.toString(QKeySequence::NativeText));
+        download_->setToolTip("下载 · " + downloadKey.toString(QKeySequence::NativeText));
+        auto *uploadShortcut = new QShortcut(uploadKey, page);
+        auto *downloadShortcut = new QShortcut(downloadKey, page);
+        uploadShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        downloadShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        QObject::connect(uploadShortcut, &QShortcut::activated, upload_, &QToolButton::click);
+        QObject::connect(downloadShortcut, &QShortcut::activated, download_, &QToolButton::click);
         mkdir_ = button(tools, "新建目录…", "sftpMkdir", Icon::NewFolder, [this]{
             const auto name = readName(pane_, "新建远程目录");
             if (name.isEmpty()) return;
@@ -572,6 +593,7 @@ private:
         folders_->setAccessibleName("SFTP 远程目录树");
         folders_->setRootIsDecorated(true);
         folders_->setMinimumWidth(140);
+        folders_->setIndentation(12);
         filesTree_ = new RemoteFilesView;
         configureTree(filesTree_, "sftpFiles", {"名称", "大小", "修改时间"});
         filesTree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -616,6 +638,28 @@ private:
             if (item->data(0, Qt::UserRole + 1).toBool() || item->data(0, Qt::UserRole + 2).toBool())
                 list(childPath(directory_, item->data(0, Qt::UserRole).toString()));
         });
+        filesTree_->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(filesTree_, &QWidget::customContextMenuRequested, pane_, [this](const QPoint &point) {
+            auto *item = filesTree_->itemAt(point);
+            if (!item) return;
+            if (!item->isSelected()) filesTree_->setCurrentItem(item);
+            navidog::ui::ContextMenu menu(filesTree_);
+            menu.addAction("下载到本地目录…", download_, &QToolButton::click)->setEnabled(download_->isEnabled());
+            menu.addAction("重命名…", rename_, &QToolButton::click)->setEnabled(rename_->isEnabled());
+            menu.addAction("删除…", remove_, &QToolButton::click)->setEnabled(remove_->isEnabled());
+            menu.execAt(filesTree_->viewport()->mapToGlobal(point), filesTree_);
+        });
+        localFiles_->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(localFiles_, &QWidget::customContextMenuRequested, pane_, [this](const QPoint &point) {
+            const auto index = localFiles_->indexAt(point);
+            if (!index.isValid() || localModel_->isDir(index)) return;
+            auto *selection = localFiles_->selectionModel();
+            if (!selection->isSelected(index))
+                selection->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            navidog::ui::ContextMenu menu(localFiles_);
+            menu.addAction("上传到远程目录…", upload_, &QToolButton::click)->setEnabled(upload_->isEnabled());
+            menu.execAt(localFiles_->viewport()->mapToGlobal(point), localFiles_);
+        });
         tabs_->addTab(page, navidog::ui::quickActionIcon(Icon::Folder, false), "SFTP 文件");
     }
 
@@ -649,7 +693,7 @@ private:
         localFiles_->setAcceptDrops(true);
         localFiles_->setDragDropMode(QAbstractItemView::DragDrop);
         localFiles_->setDefaultDropAction(Qt::CopyAction);
-        localModel_ = new QFileSystemModel(localFiles_);
+        localModel_ = new LocalFileModel(localFiles_);
         localModel_->setReadOnly(true);
         localModel_->setFilter(QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot);
         localFiles_->setModel(localModel_);

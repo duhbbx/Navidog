@@ -2225,7 +2225,8 @@ void MainWindow::setupMenus() {
     });
     quickSsh->setObjectName("quickSshConnection");
     quickSsh->setShortcut(QKeySequence("Ctrl+Shift+K"));
-    addIconAction(*connections, Icon::Import, "导入 OpenSSH 配置…", connectionController_, &ConnectionController::importOpenSshConfig);
+    addIconAction(*connections, Icon::Import, "导入 OpenSSH 配置…", connectionController_,
+                  &ConnectionController::importOpenSshConfig)->setObjectName("importOpenSshConfig");
     connectAction_ = addIconAction(*connections, Icon::Plug, "打开连接", this, [this] {
         navigation_->openConnection(navigation_->currentItem());
     });

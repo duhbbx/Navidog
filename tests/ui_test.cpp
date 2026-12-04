@@ -318,8 +318,19 @@ private slots:
             folders->setCurrentItem(folders->topLevelItem(0));
             QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/"), 6000);
         }
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FILES_SCREENSHOT"))
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FILES_SCREENSHOT")) {
+            QTemporaryDir local;
+            QVERIFY(local.isValid());
+            QFile example(local.filePath("local-notes.txt"));
+            QVERIFY(example.open(QIODevice::WriteOnly));
+            QCOMPARE(example.write("notes\n"), qint64(6));
+            example.close();
+            auto *localPath = pane->findChild<QLineEdit*>("sftpLocalPath");
+            localPath->setText(local.path());
+            QTest::keyClick(localPath, Qt::Key_Return);
+            QTest::qWait(100);
             QVERIFY(pane->grab().save(qEnvironmentVariable("NAVIDOG_SSH_FILES_SCREENSHOT")));
+        }
         auto* disconnect = pane->findChild<QToolButton*>("sshDisconnect");
         QVERIFY(disconnect && disconnect->isEnabled());
         disconnect->click();
@@ -349,6 +360,46 @@ private slots:
         terminal.output("\x1b[?1000h\x1b[?1006h");
         QTest::mouseClick(terminal.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(12,10));
         QVERIFY(input.contains("\x1b[<0;"));
+    }
+
+    void sshConfigImportPreviewsAndKeepsJumpReferences() {
+        using namespace navidog;
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        QFile config(workspace.filePath("config"));
+        QVERIFY(config.open(QIODevice::WriteOnly));
+        config.write("Host edge\n  HostName edge.invalid\n  Port 2222\n  User ops\n"
+                     "Host inside\n  HostName inside.invalid\n  User dev\n  ProxyJump edge\n"
+                     "Host command-only\n  ProxyCommand echo unused\n"
+                     "Host *\n  User fallback\n");
+        config.close();
+        MainWindow window(workspace.path());
+        window.show();
+        auto *action = window.findChild<QAction*>("importOpenSshConfig");
+        QVERIFY(action);
+        bool reviewed = false;
+        QTimer timer;
+        connect(&timer, &QTimer::timeout, &window, [&] {
+            if (auto *picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                picker->selectFile(config.fileName());
+                QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
+            } else if (auto *preview = window.findChild<QDialog*>("openSshImportPreview")) {
+                const auto *list = preview->findChild<QListWidget*>();
+                reviewed = list && list->count() == 3;
+                preview->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            }
+        });
+        timer.start(25);
+        action->trigger();
+        QVERIFY(reviewed);
+        const auto saved = ProfileStore(localStorePath(workspace.path())).load();
+        const auto edge = std::find_if(saved.cbegin(), saved.cend(), [](const auto &p) { return p.name == "edge"; });
+        const auto inside = std::find_if(saved.cbegin(), saved.cend(), [](const auto &p) { return p.name == "inside"; });
+        QVERIFY(edge != saved.cend() && inside != saved.cend());
+        QCOMPARE(edge->ssh.port, 2222);
+        QCOMPARE(edge->ssh.user, QString("ops"));
+        QCOMPARE(inside->ssh.jumpIds, QStringList{edge->id});
+        QVERIFY(std::none_of(saved.cbegin(), saved.cend(), [](const auto &p) { return p.name == "command-only"; }));
     }
 
     void sshP0RoutedWorkspace() {
