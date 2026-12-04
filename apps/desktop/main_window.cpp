@@ -171,8 +171,17 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     setCentralWidget(root);
     status_ = new QLabel("就绪");
     statusBar()->addWidget(status_, 1);
+    auto* connectionsStatus = new QWidget;
+    auto* connectionsLayout = new QHBoxLayout(connectionsStatus);
+    connectionsLayout->setContentsMargins(0, 0, 0, 0);
+    connectionsLayout->setSpacing(5);
+    auto* connectionsIcon = new QLabel;
+    connectionsIcon->setPixmap(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Plug, false)
+                                   .pixmap(QSize(15, 15)));
+    connectionsLayout->addWidget(connectionsIcon);
     connectionCount_ = new QLabel;
-    statusBar()->addPermanentWidget(connectionCount_);
+    connectionsLayout->addWidget(connectionCount_);
+    statusBar()->addPermanentWidget(connectionsStatus);
     tasks_ = new navidog::BackgroundTasks(this);
     taskCenter_ = new navidog::ui::TaskCenter(*tasks_, *statusBar(), *this);
     statusBar()->setSizeGripEnabled(false);
@@ -211,7 +220,14 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connect(snippets_,&QuerySnippetController::errorOccurred,this,&MainWindow::showError);
     connect(snippets_, &QuerySnippetController::paneRequested, this, [this](QuerySnippetPane *pane) {
         if (tabs_->indexOf(pane) < 0) {
-            addWorkspaceTab(pane, pane->tabTitle());
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [pane](const auto &profile) { return profile.id == pane->profileId; });
+            if (profile != profiles_.cend() && navidog::isMySqlFamily(profile->driver))
+                pane->sqlEditor()->setDatabaseContext(*profile, pane->database);
+            pane->setSqlTools(*editorSqlTools_);
+            addWorkspaceTab(pane, pane->tabTitle(), navidog::ui::objectIcon("querySnippet"));
+            metadata_->updateContext(*pane);
+            connect(pane, &QuerySnippetPane::formatRequested, this, &MainWindow::formatCurrent);
             connect(pane, &QuerySnippetPane::changed, this, [this, pane] {
                 const auto index = tabs_->indexOf(pane);
                 if (index >= 0) tabs_->setTabText(index, pane->tabTitle());
@@ -510,10 +526,6 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         startupConnections->deleteLater();
     setupMenus();
     updateWorkspaceActions();
-    using QuickIcon = navidog::ui::QuickActionIcon;
-    newTableAction_->setIcon(navidog::ui::quickActionIcon(QuickIcon::NewTable));
-    alterTableAction_->setIcon(
-        navidog::ui::quickActionIcon(QuickIcon::EditTable));
     connect(
         &service_, &navidog::QueryService::sourceDesignCompleted, this,
         [this](const QString &id, const navidog::SourceDesignResult &result) {
@@ -615,7 +627,7 @@ void MainWindow::paintEvent(QPaintEvent *event) {
 QueryPane *MainWindow::currentPane() const {
     return dynamic_cast<QueryPane *>(tabs_->currentWidget());
 }
-int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title) {
+int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const QIcon &icon) {
     for (auto *editor : pane->findChildren<SqlEditor *>()) {
         editor->setQuerySafetyPolicy(preferences_.querySafety);
         editor->applyPreferences(
@@ -623,7 +635,23 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title) {
             preferences_.editorWordWrap, preferences_.editorCompletion,
             preferences_.completionMinPrefix);
     }
-    const auto index = tabs_->addTab(pane, title);
+    using Icon = navidog::ui::QuickActionIcon;
+    using Kind = navidog::WorkspaceTabKind;
+    const auto defaultIcon = [pane] {
+        switch (pane->kind) {
+        case Kind::Preview:
+        case Kind::TableData: return Icon::Tables;
+        case Kind::Definition: return Icon::Document;
+        case Kind::CreateTable: return Icon::NewTable;
+        case Kind::AlterTable: return Icon::EditTable;
+        case Kind::ErModel: return Icon::Model;
+        case Kind::DriverManager: return Icon::Plug;
+        case Kind::Query: return Icon::Query;
+        }
+        return Icon::Document;
+    };
+    const auto index = tabs_->addTab(pane, icon.isNull() ? navidog::ui::quickActionIcon(defaultIcon(), false) : icon,
+                                     title);
     refreshSqlTextAppearances(*pane);
     if (auto *close = tabs_->tabBar()->tabButton(index, QTabBar::RightSide)) {
         close->setObjectName("closeWorkspaceTab");
@@ -681,6 +709,10 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
     const auto defaultSql =
+        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::ZooKeeper ? R"({"operation":"children"})" :
+        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Kafka ? R"({"operation":"topics"})" :
+        profile != profiles_.end() && navidog::isEtcd(profile->driver) ? R"({"operation":"prefix"})" :
+        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::RabbitMq ? R"({"resource":"overview"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Redis ? "PING" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::MongoDb ? "{\"ping\":1}" :
         profile != profiles_.end() && (navidog::usesOracleSql(profile->driver) || profile->driver==navidog::DatabaseKind::Dameng)
@@ -802,7 +834,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
             if (p.driver == navidog::DatabaseKind::Redis)
                 currentPane()->setProperty("redisPreviewKey", node.key);
             tabs_->setTabText(tabs_->currentIndex(),
-                              node.name + (definition ? " · 定义" : " · 数据"));
+                              node.name + (navidog::isHttpMetadataService(p.driver) ? " · 连接" : p.driver == navidog::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
             tabs_->setTabToolTip(tabs_->currentIndex(),
                                  p.name + " · " + node.database + " · " +
                                      node.schema);
@@ -850,8 +882,9 @@ void MainWindow::syncConnections() {
         if (auto *pane = dynamic_cast<QueryPane *>(tabs_->widget(i))) {
             QSignalBlocker blocker(pane->connection);
             pane->connection->clear();
-            for (auto p : profiles_)
-                pane->connection->addItem(p.name, p.id);
+            for (const auto &profile : profiles_)
+                pane->connection->addItem(navidog::ui::connectionListIcon(profile.driver),
+                                          profile.name, profile.id);
             pane->connection->setCurrentIndex(
                 pane->connection->findData(pane->profileId));
         }
@@ -1439,12 +1472,13 @@ void MainWindow::removeConnection() {
 void MainWindow::formatCurrent() {
     auto *query = currentPane();
     auto *source = dynamic_cast<SourcePane *>(tabs_->currentWidget());
+    auto *snippet = qobject_cast<QuerySnippetPane *>(tabs_->currentWidget());
     auto *workspace = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
     if (!workspace || workspace->property("closingWorkspace").toBool() ||
-        (!source &&
+        (!source && !snippet &&
          (!query || query->kind != navidog::WorkspaceTabKind::Query)))
         return;
-    auto *editor = source ? source->editor : query->editor;
+    auto *editor = snippet ? snippet->sqlEditor() : source ? source->editor : query->editor;
     if (query && !query->allowSqlAction())
         return;
     if (source && (source->loading || source->saving || !source->loaded))
@@ -1452,13 +1486,14 @@ void MainWindow::formatCurrent() {
     const auto id = workspace->profileId;
     auto p = std::find_if(profiles_.begin(), profiles_.end(),
                           [&](const auto &p) { return p.id == id; });
-    const auto dialect =
-        navidog::compilerDialectFor(p == profiles_.end() ? navidog::DatabaseKind::SQLite : p->driver)
+    const auto driver = snippet ? editor->databaseKind()
+        : p == profiles_.end() ? navidog::DatabaseKind::SQLite : p->driver;
+    const auto dialect = navidog::compilerDialectFor(driver)
             .value_or(navidog::sql::compiler::Dialect::SQLite);
     if (p != profiles_.end() && navidog::isCommandDatabase(p->driver))
         return;
     const auto db = query ? query->sessionDatabase : workspace->database,
-               schema = query ? query->schema : source->node.schema;
+               schema = query ? query->schema : source ? source->node.schema : QString{};
     QPointer<MainWindow> self(this);
     QPointer<WorkspacePane> guarded(workspace);
     formatEditorAsync(
@@ -1469,6 +1504,8 @@ void MainWindow::formatCurrent() {
                 return false;
             if (auto *q = dynamic_cast<QueryPane *>(guarded.data()))
                 return q->sessionDatabase == db && q->schema == schema;
+            if (auto *snippet = qobject_cast<QuerySnippetPane *>(guarded.data()))
+                return snippet->database == db;
             auto *s = dynamic_cast<SourcePane *>(guarded.data());
             return s && s->database == db && s->node.schema == schema &&
                    !s->loading && !s->saving;
@@ -1643,28 +1680,39 @@ void MainWindow::updateWorkspaceActions() {
         !query->property("closingWorkspace").toBool();
     const bool canRun = query && query->canRun(service_.operationBusy());
     const bool source = dynamic_cast<SourcePane *>(active) != nullptr;
+    const bool snippet = qobject_cast<QuerySnippetPane *>(active) != nullptr;
     if (runAction_)
         runAction_->setEnabled(canRun);
     if (formatAction_)
-        formatAction_->setEnabled(editableQuery || source);
+        formatAction_->setEnabled(editableQuery || source || snippet);
     if (exportAction_)
         exportAction_->setEnabled(query || dynamic_cast<DataPane *>(active));
     if (auto *action = findChild<QAction *>("menuSaveSqlAs"))
         action->setEnabled(editableQuery);
     if (auto *action = findChild<QAction *>("menuSaveDocument"))
         action->setEnabled(
-            editableQuery || dynamic_cast<ErPane *>(active) || qobject_cast<QuerySnippetPane *>(active) ||
+            editableQuery || dynamic_cast<ErPane *>(active) || snippet ||
             (!service_.busy() && (dynamic_cast<TablePane *>(active) || source)));
-    const bool snippets = editableQuery && navidog::isMySqlFamily(query->editor->databaseKind()) && !query->database.isEmpty();
+    auto *snippetEditor = snippetActionEditor();
     if (auto *action = findChild<QAction *>("menuSaveQuerySnippet"))
-        action->setEnabled(snippets && query->editor->textCursor().hasSelection() && query->editor->hasBoundedSqlSelection());
+        action->setEnabled(snippetEditor && snippetEditor->hasBoundedSqlSelection());
     if (auto *action = findChild<QAction *>("menuInsertQuerySnippet"))
-        action->setEnabled(snippets);
+        action->setEnabled(snippetEditor);
     if (auto *action = findChild<QAction *>("menuExplainSql"))
         action->setEnabled(editableQuery && canRun);
     if (auto *action = findChild<QAction *>("menuStopCurrentQuery"))
         action->setEnabled(query && query->executing);
 
+}
+SqlEditor *MainWindow::snippetActionEditor() const {
+    auto *workspace = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
+    if (!workspace || workspace->database.isEmpty() || workspace->property("closingWorkspace").toBool())
+        return nullptr;
+    auto *query = qobject_cast<QueryPane *>(workspace);
+    auto *snippet = qobject_cast<QuerySnippetPane *>(workspace);
+    auto *editor = snippet ? snippet->sqlEditor()
+        : query && query->kind == navidog::WorkspaceTabKind::Query ? query->editor : nullptr;
+    return editor && navidog::isMySqlFamily(editor->databaseKind()) && !editor->isReadOnly() ? editor : nullptr;
 }
 void MainWindow::updateServerInfo(const QString &id, const QString &raw,
                                   navidog::DatabaseVersion detected) {
@@ -1684,10 +1732,18 @@ void MainWindow::updateServerInfo(const QString &id, const QString &raw,
                 } catch (const std::exception &e) {
                     status_->setText(QString::fromUtf8(e.what()));
                 }
-                if (languageChanged)
-                    for (int i = 0; i < tabs_->count(); ++i)
-                        if (auto *pane = qobject_cast<QueryPane *>(tabs_->widget(i)); pane && pane->profileId == id)
+                if (languageChanged) {
+                    for (int i = 0; i < tabs_->count(); ++i) {
+                        auto *workspace = dynamic_cast<WorkspacePane *>(tabs_->widget(i));
+                        if (!workspace || workspace->profileId != id)
+                            continue;
+                        if (auto *pane = qobject_cast<QueryPane *>(workspace))
                             pane->updateEditorContext(p);
+                        else if (auto *snippet = qobject_cast<QuerySnippetPane *>(workspace);
+                                 snippet && navidog::isMySqlFamily(p.driver))
+                            snippet->sqlEditor()->setDatabaseContext(p, snippet->database);
+                    }
+                }
             }
             navigation_->updateConnectionTooltip(p);
             break;
@@ -1743,72 +1799,74 @@ void MainWindow::editFocused(int operation) {
     }
 }
 void MainWindow::setupMenus() {
+    using Icon = navidog::ui::QuickActionIcon;
+    using navidog::ui::addIconAction;
     auto *file = menuBar()->addMenu("文件");
     newConnectionAction_ =
-        file->addAction("新建连接…", this, &MainWindow::addConnection);
+        addIconAction(*file, Icon::Connection, "新建连接…", this, &MainWindow::addConnection);
     newConnectionAction_->setObjectName("menuNewConnection");
-    file->addAction("新建连接分组…", navigation_,
+    addIconAction(*file, Icon::NewFolder, "新建连接分组…", navigation_,
                     &NavigationPane::addConnectionGroup)
         ->setObjectName("menuNewGroup");
-    file->addAction("导入连接…", connectionController_, &ConnectionController::importConnections)
+    addIconAction(*file, Icon::Import, "导入连接…", connectionController_, &ConnectionController::importConnections)
         ->setObjectName("menuImportConnections");
-    file->addAction("导出连接…", connectionController_, [this] { connectionController_->exportConnections(); })
+    addIconAction(*file, Icon::Export, "导出连接…", connectionController_, [this] { connectionController_->exportConnections(); })
         ->setObjectName("menuExportConnections");
     file->addSeparator();
-    file->addAction("新建查询", this, [this] { newQuery(); });
+    addIconAction(*file, Icon::NewQuery, "新建查询", this, [this] { newQuery(); });
     auto *openSql =
-        file->addAction("打开 SQL 文件…", this, &MainWindow::openSqlFile);
+        addIconAction(*file, Icon::Open, "打开 SQL 文件…", this, &MainWindow::openSqlFile);
     openSql->setObjectName("menuOpenSql");
     openSql->setShortcut(QKeySequence::Open);
     auto *saveSql =
-        file->addAction("保存", this, [this] { saveCurrentDocument(); });
+        addIconAction(*file, Icon::Save, "保存", this, [this] { saveCurrentDocument(); });
     saveSql->setObjectName("menuSaveDocument");
     saveSql->setShortcut(QKeySequence::Save);
-    auto *saveAs = file->addAction("SQL 另存为…", this,
+    auto *saveAs = addIconAction(*file, Icon::SaveAs, "SQL 另存为…", this,
                                    [this] { saveCurrentDocument(true); });
     saveAs->setObjectName("menuSaveSqlAs");
     saveAs->setShortcut(QKeySequence::SaveAs);
     exportAction_ =
-        file->addAction("导出查询结果…", this, &MainWindow::exportCurrent);
+        addIconAction(*file, Icon::Export, "导出查询结果…", this, &MainWindow::exportCurrent);
     file->addSeparator();
-    auto *closeWindow = file->addAction("关闭窗口", this, &QWidget::close);
+    auto *closeWindow = addIconAction(*file, Icon::Close, "关闭窗口", this, &QWidget::close);
     closeWindow->setShortcut(QKeySequence("Ctrl+Shift+W"));
-    auto *closeTab = file->addAction("关闭标签", this, [this] {
+    auto *closeTab = addIconAction(*file, Icon::Close, "关闭标签", this, [this] {
         if (tabs_->currentIndex() >= 0)
             emit tabs_->tabCloseRequested(tabs_->currentIndex());
     });
     closeTab->setObjectName("menuCloseTab");
     closeTab->setShortcut(QKeySequence::Close);
     auto *edit = menuBar()->addMenu("编辑");
-    edit->addAction("撤销", this, [this] { editFocused(0); });
-    edit->addAction("重做", this, [this] { editFocused(1); });
+    addIconAction(*edit, Icon::Undo, "撤销", this, [this] { editFocused(0); });
+    addIconAction(*edit, Icon::Redo, "重做", this, [this] { editFocused(1); });
     edit->addSeparator();
-    edit->addAction("剪切", this, [this] { editFocused(2); });
-    edit->addAction("复制", this, [this] { editFocused(3); });
-    edit->addAction("粘贴", this, [this] { editFocused(4); });
+    addIconAction(*edit, Icon::Cut, "剪切", this, [this] { editFocused(2); });
+    addIconAction(*edit, Icon::Copy, "复制", this, [this] { editFocused(3); });
+    addIconAction(*edit, Icon::Paste, "粘贴", this, [this] { editFocused(4); });
     edit->addSeparator();
     auto searchEditor = [this]() -> SqlEditor * {
         auto *widget = tabs_->currentWidget();
         return widget ? widget->findChild<SqlEditor *>() : nullptr;
     };
-    auto *find = edit->addAction("查找…", this, [searchEditor] {
+    auto *find = addIconAction(*edit, Icon::Search, "查找…", this, [searchEditor] {
         if (auto *editor = searchEditor())
             editor->showFind();
     });
     find->setObjectName("menuFindSql");
     find->setShortcut(QKeySequence::Find);
-    auto *replace = edit->addAction("替换…", this, [searchEditor] {
+    auto *replace = addIconAction(*edit, Icon::Compare, "替换…", this, [searchEditor] {
         if (auto *editor = searchEditor())
             editor->showFind(true);
     });
     replace->setObjectName("menuReplaceSql");
     replace->setShortcut(QKeySequence::Replace);
-    auto *next = edit->addAction("查找下一个", this, [searchEditor] {
+    auto *next = addIconAction(*edit, Icon::Next, "查找下一个", this, [searchEditor] {
         if (auto *editor = searchEditor())
             editor->findNext();
     });
     next->setShortcut(QKeySequence::FindNext);
-    auto *previous = edit->addAction("查找上一个", this, [searchEditor] {
+    auto *previous = addIconAction(*edit, Icon::Previous, "查找上一个", this, [searchEditor] {
         if (auto *editor = searchEditor())
             editor->findNext(true);
     });
@@ -1825,29 +1883,29 @@ void MainWindow::setupMenus() {
     connect(edit, &QMenu::aboutToShow, this, searchActions);
     searchActions();
     edit->addSeparator();
-    auto *indent = edit->addAction("增加缩进", this, [searchEditor] {
+    auto *indent = addIconAction(*edit, Icon::Indent, "增加缩进", this, [searchEditor] {
         if (auto *editor = searchEditor())
             editor->indentLines();
     });
     indent->setObjectName("menuIndentSql");
-    auto *outdent = edit->addAction("减少缩进", this, [searchEditor] {
+    auto *outdent = addIconAction(*edit, Icon::Outdent, "减少缩进", this, [searchEditor] {
         if (auto *editor = searchEditor())
             editor->indentLines(true);
     });
     outdent->setObjectName("menuOutdentSql");
-    auto *comment = edit->addAction("切换行注释", this, [searchEditor] {
+    auto *comment = addIconAction(*edit, Icon::Message, "切换行注释", this, [searchEditor] {
         if (auto *editor = searchEditor())
             editor->toggleLineComment();
     });
     comment->setObjectName("menuCommentSql");
     comment->setShortcut(QKeySequence("Ctrl+/"));
-    auto *goLine = edit->addAction("转到行…", this, [searchEditor] {
+    auto *goLine = addIconAction(*edit, Icon::Locate, "转到行…", this, [searchEditor] {
         if (auto *editor = searchEditor())
             editor->goToLine();
     });
     goLine->setObjectName("menuGoToSqlLine");
     goLine->setShortcut(QKeySequence("Ctrl+Alt+L"));
-    auto *complete = edit->addAction("补全 SQL", this, [searchEditor] {
+    auto *complete = addIconAction(*edit, Icon::Outline, "补全 SQL", this, [searchEditor] {
         if (auto *editor = searchEditor())
             QTimer::singleShot(0, editor,
                                [editor] { editor->showCompletion(); });
@@ -1868,118 +1926,106 @@ void MainWindow::setupMenus() {
     connect(edit, &QMenu::aboutToShow, this, commandActions);
     commandActions();
     auto *view = menuBar()->addMenu("视图");
-    auto *sidebar = view->addAction("连接资源");
+    auto *sidebar = addIconAction(*view, Icon::Sidebar, "连接资源");
     sidebar->setObjectName("menuConnectionResources");
     sidebar->setCheckable(true);
     sidebar->setChecked(true);
     connect(sidebar, &QAction::toggled, navigation_, &QWidget::setVisible);
-    refreshAction_ = view->addAction("刷新选中对象", this, [this] {
+    refreshAction_ = addIconAction(*view, Icon::Refresh, "刷新选中对象", this, [this] {
         navigation_->expandCatalog(navigation_->currentItem(), true);
     });
     refreshAction_->setShortcut(QKeySequence("Ctrl+R"));
     auto *connections = menuBar()->addMenu("连接");
-    connectAction_ = connections->addAction("打开连接", this, [this] {
+    connectAction_ = addIconAction(*connections, Icon::Plug, "打开连接", this, [this] {
         navigation_->openConnection(navigation_->currentItem());
     });
     connectAction_->setObjectName("menuOpenConnection");
     editConnectionAction_ =
-        connections->addAction("编辑连接…", this, &MainWindow::editConnection);
+        addIconAction(*connections, Icon::Edit, "编辑连接…", this, &MainWindow::editConnection);
     editConnectionAction_->setObjectName("menuEditConnection");
-    disconnectAction_ = connections->addAction("关闭连接", this, [this] {
+    disconnectAction_ = addIconAction(*connections, Icon::Disconnect, "关闭连接", this, [this] {
         closeConnection(navigation_->currentItem());
     });
     disconnectAction_->setObjectName("menuCloseConnection");
     connections->addSeparator();
-    renameAction_ = connections->addAction("重命名…", navigation_,
+    renameAction_ = addIconAction(*connections, Icon::Edit, "重命名…", navigation_,
                                            &NavigationPane::renameSelection);
     renameAction_->setObjectName("menuRenameConnection");
     renameAction_->setShortcut(QKeySequence("F2"));
-    removeAction_ = connections->addAction("删除连接…", this,
+    removeAction_ = addIconAction(*connections, Icon::Remove, "删除连接…", this,
                                            &MainWindow::removeConnection);
     removeAction_->setObjectName("menuDeleteConnection");
     auto *table = menuBar()->addMenu("表");
-    newTableAction_ = table->addAction("新建表…", this, [this] {
+    newTableAction_ = addIconAction(*table, Icon::NewTable, "新建表…", this, [this] {
         openTableDesigner(navigation_->currentItem(), false);
     });
     newTableAction_->setObjectName("menuNewTable");
-    alterTableAction_ = table->addAction("修改表…", this, [this] {
+    alterTableAction_ = addIconAction(*table, Icon::EditTable, "修改表…", this, [this] {
         openTableDesigner(navigation_->currentItem(), true);
     });
     alterTableAction_->setObjectName("menuAlterTable");
     auto *query = menuBar()->addMenu("查询");
     connect(query,&QMenu::aboutToShow,this,&MainWindow::updateWorkspaceActions);
-    auto *newSql = query->addAction("新建查询", this, [this] { newQuery(); });
+    auto *newSql = addIconAction(*query, Icon::NewQuery, "新建查询", this, [this] { newQuery(); });
     newSql->setObjectName("menuNewQuery");
     newSql->setShortcut(QKeySequence("Ctrl+Y"));
     query->addSeparator();
-    runAction_ = query->addAction("运行", this, &MainWindow::runCurrent);
-    query->addAction("查询库", this, [this] { openQueryLibrary(); })
+    runAction_ = addIconAction(*query, Icon::Run, "运行", this, &MainWindow::runCurrent);
+    addIconAction(*query, Icon::Folder, "查询库", this, [this] { openQueryLibrary(); })
         ->setObjectName("menuQueryLibrary");
-    query
-        ->addAction("保存到查询库…", this,
+    addIconAction(*query, Icon::Save, "保存到查询库…", this,
                     [this] { saveQueryInLibrary(currentPane()); })
         ->setObjectName("menuSaveQueryInLibrary");
-    query->addAction("将选中 SQL 另存为片段…",this,[this] {
-        if (auto *pane = currentPane()) emit pane->editor->saveSnippetRequested();
+    addIconAction(*query, Icon::SaveAs, "将选中 SQL 另存为片段…",this,[this] {
+        if (auto *editor = snippetActionEditor()) emit editor->saveSnippetRequested();
     })->setObjectName("menuSaveQuerySnippet");
-    query->addAction("插入片段引用…",this,[this] {
-        if (auto *pane = currentPane()) emit pane->editor->insertSnippetRequested();
+    addIconAction(*query, Icon::Link, "插入片段引用…",this,[this] {
+        if (auto *editor = snippetActionEditor()) emit editor->insertSnippetRequested();
     })->setObjectName("menuInsertQuerySnippet");
-    query->addAction("解释当前语句", this, [this] {
+    addIconAction(*query, Icon::Bi, "解释当前语句", this, [this] {
         if (auto *pane = currentPane())
             pane->explainCurrent();
     })
         ->setObjectName("menuExplainSql");
-    query
-        ->addAction("停止当前查询", this,
+    addIconAction(*query, Icon::Stop, "停止当前查询", this,
                     [this] {
                         if (auto *pane = currentPane())
                             querySessions_->cancel(*pane);
                     })
         ->setObjectName("menuStopCurrentQuery");
-    query->addAction("转换 SQL…", this, [this] {
+    addIconAction(*query, Icon::Compare, "转换 SQL…", this, [this] {
         if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->currentWidget()))
             pane->openSqlTool(EditorSqlTool::Convert);
     })->setObjectName("menuConvertSql");
-    query->addAction("本地优化…", this, [this] {
+    addIconAction(*query, Icon::Settings, "本地优化…", this, [this] {
         if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->currentWidget()))
             pane->openSqlTool(EditorSqlTool::Optimize);
     })->setObjectName("menuOptimizeSql");
     formatAction_ =
-        query->addAction("格式化 SQL", this, &MainWindow::formatCurrent);
+        addIconAction(*query, Icon::Format, "格式化 SQL", this, &MainWindow::formatCurrent);
     formatAction_->setShortcut(QKeySequence("Ctrl+Shift+F"));
     auto *tools = menuBar()->addMenu("工具");
     auto *settings =
-        tools->addAction("设置…", this, [this] { showSettings(); });
+        addIconAction(*tools, Icon::Settings, "设置…", this, [this] { showSettings(); });
     settings->setObjectName("applicationSettingsAction");
     settings->setMenuRole(QAction::PreferencesRole);
     settings->setShortcut(QKeySequence("Ctrl+,"));
     tools->addSeparator();
-    tools->addAction("驱动与运行时", this, [this] { openDriverManager(); })
+    addIconAction(*tools, Icon::Plug, "驱动与运行时", this, [this] { openDriverManager(); })
         ->setObjectName("menuDriverStatus");
     updateNodeActions();
     auto *modeling = menuBar()->addMenu("建模");
-    auto *newModel = modeling->addAction("新建 ER 模型…", this, &MainWindow::newErProject);
+    auto *newModel = addIconAction(*modeling, Icon::NewQuery, "新建 ER 模型…", this, &MainWindow::newErProject);
     newModel->setObjectName("menuNewErModel");
-    auto *openModel = modeling->addAction("打开 ER 模型…", this, &MainWindow::openErProject);
+    auto *openModel = addIconAction(*modeling, Icon::Open, "打开 ER 模型…", this, &MainWindow::openErProject);
     openModel->setObjectName("menuOpenErModel");
-    auto *reverseModel = modeling->addAction(
-        "从数据库逆向导入…", this,
+    auto *reverseModel = addIconAction(*modeling, Icon::Import, "从数据库逆向导入…", this,
         [this] { importErProject(navigation_->currentItem()); });
     reverseModel->setObjectName("menuReverseErModel");
     quickEntries_->setModelActions({newModel, openModel, reverseModel});
     auto *help = menuBar()->addMenu("帮助");
     applicationHelp_ =
         new ApplicationHelp(help, this, dataDirectory_, startupTiming_);
-    help->addSeparator();
-    help->addAction("关于 Navidog", this, [this] {
-        QMessageBox::about(
-            this, "Navidog",
-            QString(
-                "Navidog %1\nC++20 · Qt 原生桌面数据库工作台\n原生连接 · SSL · "
-                "SSH · HTTP · 表设计")
-                .arg(QCoreApplication::applicationVersion()));
-    });
 }
 void MainWindow::scheduleUpdateCheck() {
     if (!preferences_.automaticUpdateCheck)

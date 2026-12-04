@@ -1,6 +1,27 @@
 # Navidog 驱动接入路线图
 
-本路线图覆盖 57 项连接或兼容需求。表中的接入方式是实现选型，逐项以厂商文档、可取得的驱动和目标服务版本验证。参考清单记录的组件版本、大小和 JRE 标识属于参考产品。Navidog 的驱动目录从自身适配器、托管包和本机环境读取状态。
+原 P0–P4 清单覆盖 57 项连接或兼容需求。DBX 截图提供另一套按连接入口统计的清单，覆盖 102 个可见入口。表中的接入方式按厂商文档、可取得的驱动和目标服务版本验证。Navidog 的驱动目录从自身适配器、托管包和本机环境读取状态。
+
+## DBX 截图中的连接入口
+
+Navidog 0.56.45 对应截图中的 102 个可见入口。验收范围见[数据库驱动验收](native-driver-validation.md)。多模式产品按截图卡片统计，GBase 的 8a、8s、8c 等分支继续按 P0–P4 单独验收。
+
+DBX 官方仓库的 [配置目录](https://github.com/t8y2/dbx/blob/b465329dbad4a8b39a695902fca12b881db7cd04/plugins/connection-types/profiles/catalog.yaml) 有 111 条配置。0.56.45 已覆盖全部 111 条基础连接配置，包括使用厂商 JAR 和自选 URL 的配置。覆盖按实际连接路径统计。该目录独立列出 MongoDB Legacy、GBase 变体、H2 2.1 Legacy、Ignite 3、etcd v2、InfluxDB 3.x 等配置。截图底部的 Apache 卡片由仓库素材确认为 Apache Phoenix，继续保留在 P2 验收范围内。
+
+| 截图分类 | 已接入基础连接 |
+| --- | ---: |
+| 关系型 | 16 |
+| 数仓分析 | 25 |
+| 国产数据库 | 22 |
+| 轻量数据库 | 7 |
+| 文档、缓存与搜索 | 11 |
+| 图谱与向量 | 6 |
+| 时序数据库 | 6 |
+| 消息队列 | 5 |
+| 注册与配置 | 4 |
+| 合计 | 102 |
+
+第一轮交付各连接的必填配置、凭据处理和连通性测试。目录、执行和编辑能力按产品逐项补齐。底部被裁切的名称按截图可识别的文字与图标记录。
 
 ## 交付顺序
 
@@ -21,14 +42,14 @@
 | 达梦 DM8 | 厂商 JDBC，托管 JAR | 核验服务版本、TLS、schema、注释、序列和事务，覆盖 BLOB 与大结果取消 |
 | 金仓 KingbaseES | 厂商 JDBC，托管 JAR | 拆分已验证的服务版本与兼容模式，覆盖类型、元数据和主键 |
 | 优炫 UXDB | 厂商 JDBC，连接指定 JAR | 验证厂商 JAR 选择、Java 兼容性、模式目录和未安装提示 |
-| OceanBase Oracle Mode | 官方 Connector/C | 回归租户身份、Oracle 对象目录、NUMBER 与长字段，独立验证 MySQL 模式的连接配置 |
+| OceanBase Oracle Mode | 官方 Connector/C；MySQL 模式使用 libmysqlclient，已验证 CE 4.3.5.5 | MySQL 模式连接与目录、Oracle 模式拒绝 MySQL 租户已验证。Oracle 租户身份、对象目录、NUMBER 与长字段待验证 |
 | Oracle | ODPI-C / OCI | 验证服务名、SID、TNS、Instant Client 与平台架构检测。按需求评估 JDBC 连接路径 |
 | H2 | 厂商 JDBC，托管 JAR | 覆盖本地 MVStore 和 TCP。校验文件与 JAR 主版本，并在项目自建副本上测试升级 |
 | IBM Db2 | JCC Type 4 JDBC，托管 JAR | 先支持 LUW 版本矩阵，验证 schema、DECIMAL、LOB、事务与权限错误 |
 | DuckDB | 官方 C API | 核验应用构建包含的库版本、只读文件、扩展依赖、结果上限和查询取消 |
-| MongoDB (Legacy) | 当前使用 libmongoc | 先验证现有库可覆盖的服务器、线协议和鉴权版本，再确定是否需要独立的旧版组件 |
-| SQL Server legacy compatibility component | Microsoft ODBC 18 / 17 | 核对旧服务器、OS、驱动、TLS 和加密默认值的组合。兼容配置显式选择并标注验证范围 |
-| SQLite SSH Worker | 本地 SQLite 和 HTTP 隧道 | 设计远端文件 worker，通过 SSH 启动受控的 worker 并走标准输入输出。验证主机密钥、路径、只读、锁竞争、断线和取消，避免用文件下载模拟在线编辑 |
+| MongoDB (Legacy) | 当前 libmongoc，已验证 4.2.25 | 线协议 8、SCRAM、读写和错误密码拒绝通过。低于 4.2 的服务器待单独验证 |
+| SQL Server legacy compatibility component | 可显式选择 Microsoft ODBC 18 / 17 | 两条路径在 macOS arm64 与 SQL Server 2022 上完成 TLS 回归。旧服务器、OS、驱动与 TLS 组合待验收 |
+| SQLite SSH Worker | C++ Worker、libssh2 与 SQLite C API | 设计远端文件 worker，通过 SSH 启动受控的 worker 并走标准输入输出。验证主机密钥、路径、只读、锁竞争、断线和取消，避免用文件下载模拟在线编辑 |
 
 ## P1 · 关系型与国产数据库
 
@@ -44,17 +65,17 @@
 | 神通 OSCAR | 厂商 JDBC | URL、标识符大小写、LOB 和对象定义 |
 | 崖山 YashanDB | 厂商 JDBC | 服务、schema、NUMBER、LOB 和 Oracle 兼容 SQL |
 | 虚谷 XuguDB | 厂商 JDBC | URL、分页、对象目录和驱动授权 |
-| Firebird | Jaybird（JDBC），后续评估官方客户端库 | 服务端/文件路径、字符集、生成器和事务 |
-| Microsoft Access | 评估 UCanAccess 和 Windows ACE ODBC | MDB/ACCDB 文件、只读浏览、日期/货币字段和锁。写入在副本上单独验收 |
+| Firebird | 官方 fbclient，远程 TCP 与 WireCrypt | 服务端别名或路径、UTF-8、生成器、事务、参数、BLOB 与取消 |
+| Microsoft Access | UCanAccess 只读；后续评估 Windows ACE ODBC | MDB/ACCDB 文件、只读浏览、日期/货币字段和锁。写入在副本上单独验收 |
 | IBM Informix | 厂商 JDBC | 实例名、DB_LOCALE、系统目录、SERIAL 与事务 |
-| InterSystems IRIS | 厂商 JDBC | namespace、SQL schema、行类型和元数据权限 |
-| InterSystems Caché | 对应服务器版本的厂商 JDBC | 单独验证旧 JAR、Java 版本、namespace 和编码 |
+| InterSystems IRIS | 官方 JDBC 3.11.0，已验证 Community 2026.3.0.212 | Namespace、Schema、精确数值、二进制、Unicode、主键和权限已验证 |
+| InterSystems Caché | 独立配置选择匹配服务器的 `cachejdbc.jar`，可选 Java 17 | 旧服务器、JAR、Namespace 与编码待实例验证 |
 
 ## P2 · 数仓与分析
 
 | 项目 | 拟验证的第一条连接路径 | 交付验收 |
 | --- | --- | --- |
-| Databend | 官方 HTTP API 或厂商 JDBC，优先验证 HTTP | session、分页、warehouse、取消和对象目录 |
+| Databend | 官方 HTTP Query API | session、分页、warehouse、取消和对象目录 |
 | Databricks SQL | 官方 JDBC | HTTP path、catalog、schema、OAuth/PAT 和长查询取消 |
 | SAP HANA | SAP JDBC | 数据库租户、TLS、schema、列存对象和系统权限 |
 | Teradata | 官方 JDBC | 登录机制、会话模式、database 与大结果分页 |
@@ -62,13 +83,13 @@
 | Exasol | 官方 JDBC | schema 目录、证书校验、并发与取消 |
 | Snowflake | 官方 JDBC | account、role、warehouse、OAuth/密钥对和结果分页 |
 | Trino | 官方 JDBC，后续评估 HTTP Client Protocol | catalog/schema、身份认证、取消、大结果与复杂类型。[Trino JDBC](https://trino.io/docs/current/client/jdbc.html) |
-| Apache Hive | HiveServer2 JDBC | HTTP/binary 模式、Kerberos、schema 和分区 |
-| Apache Spark | Spark Thrift Server JDBC | 与 HiveServer2 共用传输适配，独立验证 Spark SQL、catalog 与临时视图 |
-| Google BigQuery | 官方 JDBC，评估 Jobs API 作为补充 | 项目、数据集、区域、OAuth、查询取消和扫描预算。[BigQuery JDBC](https://docs.cloud.google.com/bigquery/docs/jdbc-for-bigquery) |
-| Google Cloud Spanner | 官方 JDBC | 实例与数据库、模拟器、GoogleSQL 和 PostgreSQL 方言、事务与权限 |
+| Apache Hive | 官方 HiveServer2 JDBC，已验证 4.0.1 binary 与 HTTP | schema、表、视图、分区、有界结果和独立 KDC 的 Kerberos 已验证 |
+| Apache Spark | Spark Thrift Server JDBC，已验证 3.5.5 binary | 复用 HiveServer2 传输，独立验证 Spark SQL、spark_catalog、临时视图和取消后复用 |
+| Google BigQuery | C++ Jobs REST API | 项目、数据集、区域、分页、作业取消及预算已通过协议测试。真实云端 OAuth 与计费限制待验收。[BigQuery Jobs API](https://cloud.google.com/bigquery/docs/reference/rest/v2/jobs) |
+| Google Cloud Spanner | 官方 JDBC 2.50.0，已验证 Emulator 1.5.59 | 两种方言的数据库资源、目录、类型与事务已验证。真实云端 IAM 待验收 |
 | Apache Kylin | 官方 JDBC / API，按服务版本验证 | project、模型、对象目录与分析查询 |
-| Apache Ignite | 官方 thin JDBC，验证 Ignite 2 | cache 与 SQL schema、节点发现与类型 |
-| Apache Ignite 3 | 官方 Ignite 3 客户端或 JDBC | 独立的驱动与服务器版本，通过表、tuple、事务和 SQL 验收 |
+| Apache Ignite | Ignite 2.17 官方 JDBC Thin | cache 与 SQL schema、节点发现与类型 |
+| Apache Ignite 3 | 官方 C++ 客户端 | 独立的驱动与服务器版本，通过表、tuple、事务和 SQL 验收 |
 | 星环 Argo | 先确认版本、官方驱动和传输协议 | 获取测试实例，完成连接、对象目录和基本查询后确定语法范围 |
 | 星环 Inceptor | 厂商 JDBC，验证实际 SQL 服务协议 | 认证、catalog、分页和方言差异 |
 | PrestoSQL | 为 350 系列验证 PrestoSQL JDBC | 覆盖旧驱动类、URL、认证和分页。Trino 从 351 起更名，将两个范围分别纳入兼容矩阵。[迁移说明](https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino) |
@@ -78,22 +99,22 @@
 
 | 项目 | 拟验证的第一条连接路径 | 交付验收 |
 | --- | --- | --- |
-| Neo4j | 官方 Java 驱动和 Bolt | Cypher 编辑器、节点/关系/路径、表格与图视图、只读路由。[Neo4j Drivers](https://neo4j.com/docs/bolt/current/neo4j-drivers/) |
-| NebulaGraph | 评估官方 C++ 客户端和目标平台构建 | Graph Space、Tag、Edge、nGQL 和图结果映射。[Nebula C++ 客户端](https://github.com/vesoft-inc/nebula-cpp) |
-| Apache Cassandra | Apache Java 驱动及 CQL | keyspace、分区键/聚簇键、分页令牌和一致性级别 |
-| TDengine | 厂商 WebSocket 客户端或 JDBC | 超级表、子表、时间戳精度和时间窗 |
-| Apache IoTDB | 官方 Session 客户端或 JDBC，按服务版本选型 | 树模型和表模型分别验收，覆盖路径、测点和有界查询 |
+| Neo4j | Neo4j 官方 JDBC 和 Bolt，已验证 5.26.34 | Cypher 编辑器、节点/关系/路径、表格与图视图、只读路由。[Neo4j Drivers](https://neo4j.com/docs/bolt/current/neo4j-drivers/) |
+| NebulaGraph | 官方 Go SDK 3.8.0，已验证 Community 3.8.0 | 图空间、标签、边类型、nGQL、图结果映射、TLS 及客户端取消。[Nebula Go 客户端](https://github.com/vesoft-inc/nebula-go/tree/v3.8.0) |
+| Apache Cassandra | Apache Cassandra C/C++ 与 CQL，已验证 4.1.9 | keyspace、分区键与聚簇键、分页令牌、一致性级别、TLS 与鉴权 |
+| TDengine | 官方 WebSocket C 客户端 | 超级表、子表、时间戳精度和时间窗 |
+| Apache IoTDB | 官方 C++ Session，已验证 2.0.11 | 树模型路径与测点、表模型目录与类型、时间窗和有界查询已验证 |
 | CnosDB | 官方 HTTP SQL API | tenant/database、时间列、TLS 和流式数据类型 |
-| etcd | 官方 v3 gRPC KV | 前缀、revision、只读查询和可取消 watch |
+| etcd | 官方 v3 gRPC Gateway，通过 HTTP(S) 访问 | 前缀、revision、只读查询和可取消 watch |
 | etcd 2.x (v2 API) | 旧版 HTTP v2 API，独立配置 | 旧版测试集群、层级 key 和 watch。仅在服务端开启 v2 时可用 |
-| Apache ZooKeeper | 官方客户端 | znode 树、ACL、数据字节和 watch 断开清理 |
+| Apache ZooKeeper | 官方 C 客户端 | znode 树、ACL、数据字节和 watch 断开清理 |
 
 ## P4 · 消息系统
 
 | 项目 | 拟验证的第一条连接路径 | 交付验收 |
 | --- | --- | --- |
-| Apache Kafka | 评估 librdkafka Admin/Consumer | 列出 topic、partition、group 和 lag。用独立预览会话按 offset 读取，关闭业务组 offset 自动提交 |
-| Apache RocketMQ | 官方客户端及相应版本管理接口 | topic、队列、消费组、积压和消息查询，按 Broker/Proxy 模式验证 |
+| Apache Kafka | librdkafka Admin/Consumer | 列出 topic、partition、group 和 lag。用独立预览会话按 offset 读取，关闭业务组 offset 自动提交 |
+| Apache RocketMQ | C++ NameServer / Broker Remoting，已验证 5.3.2 | 已验证 Topic、队列、消费组、积压及按 Key 查询消息。单独验证 Proxy 端口拒绝 NameServer 目录请求。Proxy SDK、ACL 和 TLS 待验收 |
 | RabbitMQ | Management HTTP API 浏览，AMQP 用于发布和消费 | vhost、queue、exchange、binding 和速率。首批交付元数据和指标，读取消息之前单独定义 ack 与 requeue 行为。[RabbitMQ HTTP API](https://www.rabbitmq.com/docs/http-api-reference) |
 
 ## 共用能力与验收

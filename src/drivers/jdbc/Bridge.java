@@ -28,6 +28,9 @@ public final class Bridge {
     private record DriverKey(Path jar, String name) {}
     private record LoadedDriver(Driver driver, URLClassLoader loader) {}
     private record Session(Connection connection, ClassLoader loader) {}
+    private static final class ConnectionIdentityException extends SQLException {
+        ConnectionIdentityException(String message) { super(message); }
+    }
     private static final Map<DriverKey, LoadedDriver> drivers = new HashMap<>();
 
     private static synchronized LoadedDriver loadDriver(DriverKey key) throws Exception {
@@ -169,7 +172,7 @@ public final class Bridge {
                 status = disconnected ? DISCONNECTED : ERROR;
                 try {
                     // Connection errors can quote driver properties. Keep credentials out of diagnostics.
-                    response = errorText(operation == OPEN && !(error instanceof DamengTls.VerificationException)
+                    response = errorText(operation == OPEN && !(error instanceof DamengTls.VerificationException) && !(error instanceof ConnectionIdentityException)
                         ? "无法打开 JDBC 连接（" + error.getClass().getSimpleName() + sqlCode(error) + "）"
                         : error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
                 } catch (IOException impossible) {
@@ -199,7 +202,11 @@ public final class Bridge {
         if (count < 0 || count > 256) throw new IOException("JDBC 连接属性数量无效");
         for (int i = 0; i < count; ++i) properties.setProperty(readText(in), readText(in));
         int verification = in.readUnsignedByte();
-        if (verification != 0 && verification != DamengTls.VERIFY_MODE)
+        String expectedProduct = readText(in);
+        boolean accessReadOnly = verification == 2 && driverClass.equals("net.ucanaccess.jdbc.UcanaccessDriver");
+        boolean neo4jReadOnly = verification == 3 && driverClass.equals("org.neo4j.jdbc.Neo4jDriver");
+        boolean spanner = (verification == 4 || verification == 5) && driverClass.equals("com.google.cloud.spanner.jdbc.JdbcDriver");
+        if (verification != 0 && verification != DamengTls.VERIFY_MODE && !accessReadOnly && !neo4jReadOnly && !spanner)
             throw new IOException("未知 JDBC 传输校验模式");
         LoadedDriver loaded;
         try {
@@ -223,8 +230,22 @@ public final class Bridge {
             }
             if (connection == null) throw new SQLException("JDBC 驱动不支持连接地址");
             if (verification == DamengTls.VERIFY_MODE) DamengTls.verify(connection);
+            if (accessReadOnly || neo4jReadOnly) connection.setReadOnly(true);
             if (!connection.getAutoCommit()) connection.setAutoCommit(true);
-            String version = connection.getMetaData().getDatabaseProductVersion();
+            DatabaseMetaData metadata = connection.getMetaData();
+            String product = metadata.getDatabaseProductName();
+            boolean cache = expectedProduct.equals("Caché") &&
+                ("InterSystems Caché".equalsIgnoreCase(product) || "Cache".equalsIgnoreCase(product));
+            if (!expectedProduct.isEmpty() && !expectedProduct.equalsIgnoreCase(product) && !cache)
+                throw new SQLException("目标服务是 " + cap(product, 128) + "，请核对连接类型");
+            String version = metadata.getDatabaseProductVersion();
+            if (spanner) {
+                Class<?> api = Class.forName("com.google.cloud.spanner.jdbc.CloudSpannerJdbcConnection",true,loaded.loader());
+                String dialect = api.getMethod("getDialect").invoke(connection.unwrap(api)).toString();
+                if (!(verification == 4 ? dialect.equals("GOOGLE_STANDARD_SQL") : dialect.equals("POSTGRESQL")))
+                    throw new ConnectionIdentityException("目标 Spanner 数据库方言与连接配置不符，请检查 GoogleSQL 或 PostgreSQL 连接类型");
+                version = verification == 4 ? "Cloud Spanner GoogleSQL" : "Cloud Spanner PostgreSQL";
+            }
             int id = nextSession.getAndIncrement();
             response.data.writeInt(id);
             writeText(response.data, version);
@@ -254,6 +275,19 @@ public final class Bridge {
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576)
             throw new IOException("JDBC 元数据结果限制无效");
+        if (kind == 6) {
+            request.checkCancelled();
+            String current = connection.getSchema();
+            String name = cap(current, Math.min(maxCell / 2, Math.max(0, (maxBytes - 210) / 2)));
+            response.data.writeInt(1);
+            response.data.writeInt(1);
+            writeText(response.data, "TABLE_SCHEM");
+            writeText(response.data, "VARCHAR");
+            response.data.writeInt(name.isEmpty() ? 0 : 1);
+            if (!name.isEmpty()) new Cell(name, null, false).write(response.data);
+            finish(response, 0, 196 + name.length() * 2, false, current != null && name.length() < current.length());
+            return;
+        }
         var metadata = connection.getMetaData();
         var schemaPattern = exactPattern(metadata, schema);
         var objectPattern = exactPattern(metadata, object);
@@ -296,6 +330,8 @@ public final class Bridge {
             throw new IOException("JDBC 结果限制或参数数量无效");
         try (Statement statement = parameterCount == 0 ? connection.createStatement() : connection.prepareStatement(sql)) {
             request.statement = statement;
+            String statementClass = statement.getClass().getName();
+            boolean singleResult = statementClass.startsWith("org.apache.hive.jdbc.") || statementClass.startsWith("org.neo4j.jdbc.");
             if (timeout > 0) statement.setQueryTimeout(timeout);
             statement.setFetchSize(128);
             boolean hasRows;
@@ -323,7 +359,7 @@ public final class Bridge {
                 }
                 remaining -= result.cachedBytes();
                 results.add(result.bytes());
-                if (!hasRows && statement.getUpdateCount() == -1) break;
+                if (singleResult || (!hasRows && statement.getUpdateCount() == -1)) break;
                 try {
                     hasRows = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
                 } catch (SQLFeatureNotSupportedException unsupported) {
@@ -365,6 +401,12 @@ public final class Bridge {
         ResultSetMetaData metadata = rows.getMetaData();
         int columns = metadata.getColumnCount();
         if (columns < 1 || columns > MAX_COLUMNS) throw new SQLException("JDBC 结果列数超出限制");
+        String driverClass = rows.getClass().getName();
+        boolean hive = driverClass.startsWith("org.apache.hive.jdbc.");
+        boolean interSystems = driverClass.startsWith("com.intersystems.") || driverClass.startsWith("com.intersys.");
+        var neo4j = driverClass.startsWith("org.neo4j.jdbc.") ? new Neo4jGraph(rows.getClass().getClassLoader()) : null;
+        boolean materializedPages = hive || driverClass.startsWith("io.trino.jdbc.") ||
+            driverClass.startsWith("io.prestosql.jdbc.") || driverClass.startsWith("org.apache.ignite.internal.jdbc.thin.");
         int[] types = new int[columns];
         Bytes part = new Bytes();
         part.data.writeInt(columns);
@@ -398,7 +440,7 @@ public final class Bridge {
             int logicalSize = 64 + columns * 48;
             boolean clipped = false;
             for (int column = 1; column <= columns; ++column) {
-                Cell cell = readCell(rows, column, types[column - 1], maxCell);
+                Cell cell = readCell(rows, column, types[column - 1], maxCell, materializedPages, hive, interSystems, neo4j);
                 logicalSize += cell.size();
                 if (cached + logicalSize > maxBytes) break;
                 cell.write(row.data);
@@ -436,10 +478,27 @@ public final class Bridge {
         }
     }
 
-    private static Cell readCell(ResultSet rows, int column, int type, int limit)
+    private static Cell readCell(ResultSet rows, int column, int type, int limit,
+                                 boolean materializedPages, boolean hive, boolean interSystems, Neo4jGraph neo4j)
         throws SQLException, IOException {
+        if (neo4j != null) {
+            var value = rows.getObject(column);
+            if (value == null) return new Cell(null, null, false);
+            if (value instanceof byte[] bytes)
+                return bytes.length <= limit ? new Cell(null,bytes,false) : new Cell(null,Arrays.copyOf(bytes,limit),true);
+            int chars = Math.max(1, limit / 2);
+            if (value instanceof String || value instanceof Number || value instanceof Boolean)
+                return boundedText(value.toString(),chars);
+            var encoded = neo4j.encode(value,chars);
+            return new Cell(encoded.text(),null,encoded.clipped());
+        }
         if (type == Types.BLOB || type == Types.BINARY || type == Types.VARBINARY ||
             type == Types.LONGVARBINARY) {
+            if (materializedPages) {
+                byte[] bytes = hive ? (byte[]) rows.getObject(column) : rows.getBytes(column);
+                if (bytes == null || bytes.length <= limit) return new Cell(null, bytes, false);
+                return new Cell(null, Arrays.copyOf(bytes, limit), true);
+            }
             try (InputStream input = rows.getBinaryStream(column)) {
                 if (input == null) return new Cell(null, null, false);
                 byte[] bytes = input.readNBytes(limit + 1);
@@ -448,9 +507,13 @@ public final class Bridge {
             }
         }
         int characters = Math.max(1, limit / 2);
-        if (type == Types.CLOB || type == Types.NCLOB || type == Types.LONGVARCHAR ||
+        // InterSystems character-stream getters throw on SQL NULL for scalar text.
+        if (interSystems && (type == Types.VARCHAR || type == Types.NVARCHAR || type == Types.CHAR || type == Types.NCHAR))
+            return boundedText(rows.getString(column), characters);
+        // These JDBC drivers expose protocol pages and omit the ResultSet stream getters.
+        if (!materializedPages && (type == Types.CLOB || type == Types.NCLOB || type == Types.LONGVARCHAR ||
             type == Types.LONGNVARCHAR || type == Types.SQLXML ||
-            type == Types.VARCHAR || type == Types.NVARCHAR || type == Types.CHAR || type == Types.NCHAR) {
+            type == Types.VARCHAR || type == Types.NVARCHAR || type == Types.CHAR || type == Types.NCHAR)) {
             try (Reader reader = rows.getCharacterStream(column)) {
                 if (reader == null) return new Cell(null, null, false);
                 StringBuilder text = new StringBuilder(Math.min(4096, characters));

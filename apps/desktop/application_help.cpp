@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFontDatabase>
 #include <QFontInfo>
+#include <QGridLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMessageBox>
@@ -17,8 +18,11 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QStatusBar>
+#include <QSysInfo>
 #include <QVersionNumber>
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <utility>
 
@@ -30,6 +34,38 @@ const auto releasePages = "https://github.com/duhbbx/Navidog/releases/tag/";
 const auto cooldownKey = "github-update-retry-after";
 constexpr int maxReleaseBytes = 512 * 1024;
 constexpr int maxLogBytes = 128 * 1024;
+
+struct DesktopInfoField {
+  const char *label, *clipboardLabel, *id;
+  QString value;
+};
+
+std::array<DesktopInfoField, 4> desktopInfo() {
+  auto version = QCoreApplication::applicationVersion();
+  if (version.isEmpty()) version = QStringLiteral(NAVIDOG_VERSION);
+  if (!version.startsWith('v')) version.prepend('v');
+
+  auto system = QSysInfo::prettyProductName();
+#ifdef Q_OS_MACOS
+  const auto productVersion = QSysInfo::productVersion();
+  if (!productVersion.isEmpty() && productVersion != "unknown")
+    system = "macOS " + productVersion;
+#endif
+  auto architecture = QSysInfo::currentCpuArchitecture();
+  if (architecture == "arm64") architecture = "aarch64";
+
+  return {{{"版本", "Navidog Version", "aboutVersion", version},
+           {"运行环境", "Runtime", "aboutRuntime", "Desktop"},
+           {"操作系统", "Operating System", "aboutOperatingSystem", system},
+           {"架构", "Architecture", "aboutArchitecture", architecture}}};
+}
+
+void copyDesktopInfo(const std::array<DesktopInfoField, 4> &details) {
+  QStringList lines;
+  for (const auto &field : details)
+    lines << QString("%1: %2").arg(QString::fromLatin1(field.clipboardLabel), field.value);
+  QApplication::clipboard()->setText(lines.join('\n'));
+}
 
 QString rateLimitMessage(qint64 retryAt) {
   const auto localTime = QDateTime::fromSecsSinceEpoch(retryAt);
@@ -262,16 +298,121 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner,
       startupTiming_(startupTiming),
       checker_(QCoreApplication::applicationVersion(), QUrl(latestReleaseApi),
                navidog::localStorePath(dataDirectory_)) {
-  checkAction_ = menu->addAction("检查更新…", this, [this] {
+  checkAction_ = navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Refresh, "检查更新…", this, [this] {
     checkForUpdates(true);
   });
   checkAction_->setObjectName("menuCheckForUpdates");
   connect(&checker_, &ReleaseChecker::finished, this,
           &ApplicationHelp::showUpdateResult);
-  menu->addAction("查看启动日志…", this, [this] { showTimingLog(false); })
+  navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Document, "查看启动日志…", this, [this] { showTimingLog(false); })
       ->setObjectName("menuStartupLog");
-  menu->addAction("查看运行耗时日志…", this, [this] { showTimingLog(true); })
+  navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Events, "查看运行耗时日志…", this, [this] { showTimingLog(true); })
       ->setObjectName("menuOperationLog");
+  menu->addSeparator();
+  using Icon = navidog::ui::QuickActionIcon;
+  auto *about = navidog::ui::addIconAction(*menu, Icon::Help, "关于 Navidog", this, &ApplicationHelp::showAbout);
+  about->setObjectName("menuAboutNavidog");
+  about->setMenuRole(QAction::NoRole);
+  auto *copy = navidog::ui::addIconAction(*menu, Icon::Copy, "复制系统信息", this, [this] {
+    copyDesktopInfo(desktopInfo());
+    if (auto *status = owner_->findChild<QStatusBar *>())
+      status->showMessage("已复制系统信息", 2500);
+  });
+  copy->setObjectName("menuCopySystemInfo");
+  copy->setMenuRole(QAction::NoRole);
+}
+
+void ApplicationHelp::showAbout() {
+  using Icon = navidog::ui::QuickActionIcon;
+  const auto details = desktopInfo();
+  navidog::ui::Dialog dialog(owner_);
+  dialog.setObjectName("aboutNavidogDialog");
+  dialog.setWindowTitle("关于 Navidog");
+  dialog.setMinimumWidth(510);
+  dialog.resize(556, 352);
+  dialog.setStyleSheet(R"(
+    QDialog#aboutNavidogDialog { background:#f6f8fc; }
+    QWidget#aboutProduct { background:#0b2048; border-radius:10px; }
+    QLabel#aboutProductName { color:#f9fbff; font-size:30px; font-weight:700; }
+    QLabel#aboutProductSubtitle { color:#bfcee5; font-size:13px; }
+    QFrame#aboutSystemDetails { background:white; border:1px solid #d7e0eb; border-radius:8px; }
+    QFrame#aboutSystemDivider { background:#e3eaf2; border:0; }
+    QLabel[aboutFieldLabel=true], QLabel#aboutCopyStatus { color:#52687e; }
+    QLabel[aboutFieldValue=true] { color:#182c48; font-weight:600; font-size:13px; }
+    QToolButton#copyAboutSystemInfo { background:white; border-color:#d7e0eb; }
+    QToolButton#copyAboutSystemInfo:hover, QToolButton#copyAboutSystemInfo:focus { background:#eaf1fa; border-color:#8bb4d6; }
+  )");
+  auto *layout = new QVBoxLayout(&dialog);
+  layout->setContentsMargins(22, 22, 22, 18);
+  layout->setSpacing(16);
+
+  auto *product = new QWidget;
+  product->setObjectName("aboutProduct");
+  auto *heading = new QHBoxLayout(product);
+  heading->setContentsMargins(16, 12, 20, 12);
+  heading->setSpacing(14);
+  auto *mark = new QLabel;
+  mark->setPixmap(QIcon(":/branding/navidog.png").pixmap(76, 76));
+  heading->addWidget(mark);
+  auto *identity = new QVBoxLayout;
+  identity->setSpacing(2);
+  auto *name = new QLabel("Navidog");
+  name->setObjectName("aboutProductName");
+  auto *subtitle = new QLabel("数据库工作台");
+  subtitle->setObjectName("aboutProductSubtitle");
+  identity->addWidget(name);
+  identity->addWidget(subtitle);
+  heading->addLayout(identity, 1);
+  layout->addWidget(product);
+
+  auto *panel = new QFrame;
+  panel->setObjectName("aboutSystemDetails");
+  auto *fields = new QGridLayout(panel);
+  fields->setContentsMargins(16, 4, 16, 4);
+  fields->setHorizontalSpacing(20);
+  fields->setVerticalSpacing(0);
+  fields->setColumnMinimumWidth(0, 94);
+  fields->setColumnStretch(1, 1);
+  int row = 0;
+  for (const auto &field : details) {
+    if (row > 0) {
+      auto *divider = new QFrame;
+      divider->setObjectName("aboutSystemDivider");
+      divider->setFixedHeight(1);
+      fields->addWidget(divider, row++, 0, 1, 2);
+    }
+    auto *label = new QLabel(QString::fromUtf8(field.label));
+    label->setProperty("aboutFieldLabel", true);
+    label->setMinimumHeight(34);
+    auto *value = new QLabel(field.value);
+    value->setObjectName(QString::fromLatin1(field.id));
+    value->setProperty("aboutFieldValue", true);
+    value->setTextFormat(Qt::PlainText);
+    value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    value->setWordWrap(true);
+    fields->addWidget(label, row, 0);
+    fields->addWidget(value, row++, 1);
+  }
+  layout->addWidget(panel, 1);
+
+  auto *footer = new QHBoxLayout;
+  auto *copy = new navidog::ui::Button("复制系统信息", "copyAboutSystemInfo", Icon::Copy);
+  auto *feedback = new QLabel;
+  feedback->setObjectName("aboutCopyStatus");
+  auto *close = new navidog::ui::PushButton("关闭");
+  close->setObjectName("closeAboutNavidog");
+  close->setProperty("primary", true);
+  close->setDefault(true);
+  footer->addWidget(copy);
+  footer->addWidget(feedback, 1);
+  footer->addWidget(close);
+  layout->addLayout(footer);
+  connect(copy, &QToolButton::clicked, &dialog, [details, feedback] {
+    copyDesktopInfo(details);
+    feedback->setText("已复制");
+  });
+  connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+  dialog.exec();
 }
 
 void ApplicationHelp::checkForUpdates(bool manual) {

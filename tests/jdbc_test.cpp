@@ -4,8 +4,10 @@
 #include "navidog/credentials.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/database.hpp"
+#include "navidog/driver_packages.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/query_context.hpp"
+#include "navidog/query_service.hpp"
 #include "navidog/query_plan.hpp"
 #include "navidog/estimated_plan.hpp"
 #include "navidog/table_design.hpp"
@@ -14,7 +16,16 @@
 #include "navidog/profile_store.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include "navidog/scheduled_jobs.hpp"
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QScopeGuard>
+#include <QSettings>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
@@ -27,6 +38,61 @@ using namespace navidog;
 class JdbcTest final : public QObject {
     Q_OBJECT
 private slots:
+    void savedJavaRuntimeAppliesToNewJdbcSessions() {
+        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for the owned H2 test");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto organization = QCoreApplication::organizationName();
+        const auto format = QSettings::defaultFormat();
+        const auto originalJavaHome = qgetenv("JAVA_HOME");
+        const auto restore = qScopeGuard([&] {
+            QCoreApplication::setOrganizationName(organization);
+            QSettings::setDefaultFormat(format);
+            if (originalJavaHome.isNull()) qunsetenv("JAVA_HOME");
+            else qputenv("JAVA_HOME", originalJavaHome);
+        });
+        QCoreApplication::setOrganizationName("Navidog-JdbcRuntime-Test");
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+
+        QDir root(QCoreApplication::applicationDirPath());
+        auto home = root.filePath("jdbc/runtime");
+        if (!QFileInfo::exists(home)) home = root.absoluteFilePath("../jdbc/runtime");
+        QVERIFY(QFileInfo::exists(QDir(home).filePath("release")));
+        const JavaRuntimePreference custom{JavaRuntimeSource::Custom, home};
+        QVERIFY(saveJavaRuntimePreference(custom));
+        QCOMPARE(javaRuntimePreference()->path, home);
+        const auto java = javaRuntimeExecutable(javaRuntimePreference());
+        QVERIFY(!java.isEmpty());
+        QVERIFY(javaRuntimeVersion(java).startsWith("25"));
+
+        const JdbcConnectionSpec spec{jar, "org.h2.Driver", "jdbc:h2:mem:selected_java",
+            {{"user", "sa"}}, sql::Dialect::SQLite, 5, 5};
+        auto existing = connectJdbc(spec);
+        auto result = existing->execute("SELECT 42", {}, cancellation());
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.rows.at(0).at(0).toInt(), 42);
+
+        {
+            QSettings settings;
+            settings.setValue("jdbc/javaRuntime", QVariantMap{
+                {"source", "custom"}, {"path", directory.filePath("missing-java")}
+            });
+            settings.sync();
+        }
+        QVERIFY(javaRuntimeExecutable(javaRuntimePreference()).isEmpty());
+        QVERIFY_EXCEPTION_THROWN(connectJdbc(spec), std::runtime_error);
+        QCOMPARE(existing->execute("SELECT 43", {}, cancellation()).rows.at(0).at(0).toInt(), 43);
+
+        qputenv("JAVA_HOME", QFile::encodeName(home));
+        QVERIFY(saveJavaRuntimePreference({JavaRuntimeSource::System, {}}));
+        QCOMPARE(javaRuntimePreference()->source, JavaRuntimeSource::System);
+        QCOMPARE(javaRuntimeExecutable(javaRuntimePreference()), java);
+        auto system = connectJdbc(spec);
+        QCOMPARE(system->execute("SELECT 44", {}, cancellation()).rows.at(0).at(0).toInt(), 44);
+    }
+
     void damengProfile() {
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Dameng;
@@ -78,6 +144,7 @@ private slots:
             profile.password = qEnvironmentVariable("NAVIDOG_DM_TEST_PASSWORD");
             profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_DM_TEST_JAR");
             profile.ssl.damengKeystoreDirectory = directory;
+            profile.ssl.damengKeystorePassword = qEnvironmentVariable("NAVIDOG_DM_TEST_TLS_STORE_PASSWORD");
             QVERIFY(profile.port > 0);
             auto tls = connectDatabase(profile);
             QCOMPARE(tls->execute("SELECT 1 FROM DUAL", {}, cancellation()).rows.at(0).at(0).toInt(), 1);
@@ -198,10 +265,12 @@ private slots:
 
             auto db = connectDatabase(profile);
             QCOMPARE(detectVersion(profile.driver, db->serverVersion()), DatabaseVersion::Dameng8);
+            qInfo().noquote() << "DM8 service version" << db->serverVersion();
             auto cancel = cancellation();
             const auto name = "ND_JDBC_" + QUuid::createUuid().toString(QUuid::Id128).left(12).toUpper();
-            db->execute("CREATE TABLE " + name +
+            const auto created = db->execute("CREATE TABLE " + name +
                         " (ID INT PRIMARY KEY, NAME VARCHAR(100), VALUE DECIMAL(18,4), EXTRA BLOB)", {}, cancel);
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
             struct Drop {
                 Database& db;
                 QString name;
@@ -258,6 +327,34 @@ private slots:
             QVERIFY(find(tables, name) != tables.nodes.end());
             node = *find(tables, name);
             QCOMPARE(db->execute(previewSql(profile, node), {}, cancel).rows.size(), 1);
+            const auto tableComment = db->execute("COMMENT ON TABLE " + name + " IS '项目自建表'", {}, cancel);
+            QVERIFY2(tableComment.error.isEmpty(), qPrintable(tableComment.error));
+            const auto fieldComment = db->execute("COMMENT ON COLUMN " + name + ".NAME IS '备注字段'", {}, cancel);
+            QVERIFY2(fieldComment.error.isEmpty(), qPrintable(fieldComment.error));
+            const auto definition = db->execute(definitionSql(profile, node), {}, cancel);
+            QVERIFY2(definition.error.isEmpty(), qPrintable(definition.error));
+            QVERIFY(std::any_of(definition.rows.cbegin(), definition.rows.cend(), [](const auto &row) {
+                return row.value(0).toString() == "NAME" && row.value(4).toString() == "备注字段" &&
+                    row.value(5).toString() == "项目自建表";
+            }));
+            const auto sequence = name + "_SEQ";
+            const auto createSequence = db->execute("CREATE SEQUENCE " + sequence + " START WITH 7 INCREMENT BY 3", {}, cancel);
+            QVERIFY2(createSequence.error.isEmpty(), qPrintable(createSequence.error));
+            const auto dropSequence = qScopeGuard([&] {
+                try { db->execute("DROP SEQUENCE " + sequence, {}, cancellation()); } catch (...) {}
+            });
+            CatalogNode sequenceFolder;
+            sequenceFolder.kind = "sequences";
+            sequenceFolder.schema = schema;
+            const auto sequences = loadCatalog(*db, profile, sequenceFolder, cancel);
+            const auto sequenceNode = find(sequences, sequence);
+            QVERIFY(sequenceNode != sequences.nodes.end());
+            const auto properties = db->execute(definitionSql(profile, *sequenceNode), {}, cancel);
+            QVERIFY2(properties.error.isEmpty(), qPrintable(properties.error));
+            QCOMPARE(properties.rows.value(0).value(3).toInt(), 3);
+            const auto next = db->execute("SELECT " + sequence + ".NEXTVAL FROM dual", {}, cancel);
+            QVERIFY2(next.error.isEmpty(), qPrintable(next.error));
+            QCOMPARE(next.rows.value(0).value(0).toInt(), 7);
             node.kind = "columns";
             const auto columns = loadCatalog(*db, profile, node, cancel);
             QVERIFY(find(columns, "VALUE") != columns.nodes.end());
@@ -271,10 +368,23 @@ private slots:
             QVERIFY2(tree.complete, qPrintable(tree.warning));
             QVERIFY(!tree.roots.isEmpty());
 
+            auto independent = connectDatabase(profile);
             auto stopped = cancellation();
-            stopped->store(true);
-            QVERIFY(db->execute("SELECT 1 FROM DUAL", {}, stopped).cancelled);
-            QCOMPARE(db->execute("SELECT 1 FROM DUAL", {}, cancel).rows.size(), 1);
+            auto interrupt = std::async(std::launch::async, [stopped] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(180));
+                stopped->store(true);
+            });
+            const auto longQuery = db->execute(
+                "WITH sample AS (SELECT LEVEL n FROM DUAL CONNECT BY LEVEL <= 800) "
+                "SELECT SUM(SIN(a.n+b.n+c.n)) FROM sample a CROSS JOIN sample b CROSS JOIN sample c", {}, stopped);
+            interrupt.get();
+            QVERIFY2(longQuery.cancelled, qPrintable(longQuery.error));
+            QVERIFY(independent->healthy());
+            QCOMPARE(independent->execute("SELECT 1 FROM DUAL", {}, cancel).rows.size(), 1);
+            if (!db->healthy()) {
+                auto reconnected = connectDatabase(profile);
+                QCOMPARE(reconnected->execute("SELECT 1 FROM DUAL", {}, cancel).rows.size(), 1);
+            }
         } catch (const std::exception& error) {
             QFAIL(error.what());
         }
@@ -426,6 +536,735 @@ private slots:
             QVERIFY(values.rows.front().front().toString().startsWith("VALUES"));
 
         } catch (const std::exception& error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void h2TcpConnection() {
+        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto password = QUuid::createUuid().toString(QUuid::Id128);
+        const auto token = cancellation();
+        const JdbcConnectionSpec setup{jar, "org.h2.Driver", "jdbc:h2:file:" + directory.filePath("owned"),
+            {{"user", "sa"}, {"password", password}}, sql::Dialect::SQLite, 5, 5};
+        const auto initialized = connectJdbc(setup)->execute("CREATE TABLE NDG_TCP (ID BIGINT PRIMARY KEY)", {}, token);
+        QVERIFY2(initialized.error.isEmpty(), qPrintable(initialized.error));
+
+        QProcess server;
+        server.setProcessChannelMode(QProcess::MergedChannels);
+        server.start(qEnvironmentVariable("NAVIDOG_JAVA", "java"),
+            {"-Dh2.bindAddress=127.0.0.1", "-cp", jar, "org.h2.tools.Server",
+             "-tcp", "-tcpPort", "0", "-ifExists", "-baseDir", directory.path()});
+        QVERIFY2(server.waitForStarted(5000), qPrintable(server.errorString()));
+        const auto stop = qScopeGuard([&] {
+            server.terminate();
+            if (!server.waitForFinished(3000)) {
+                server.kill();
+                server.waitForFinished();
+            }
+        });
+        const QRegularExpression address(R"(tcp://(?:localhost|127[.]0[.]0[.]1):([0-9]+))");
+        QByteArray startup;
+        QRegularExpressionMatch listening;
+        QElapsedTimer deadline;
+        deadline.start();
+        while (deadline.elapsed() < 5000 && server.state() != QProcess::NotRunning) {
+            server.waitForReadyRead(250);
+            startup += server.readAll();
+            listening = address.match(QString::fromUtf8(startup));
+            if (listening.hasMatch()) break;
+        }
+        QVERIFY2(listening.hasMatch(), startup.constData());
+
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::H2;
+        profile.host = "127.0.0.1";
+        profile.port = listening.captured(1).toInt();
+        profile.database = "./owned";
+        profile.jdbcDriverJar = jar;
+        profile.tls = false;
+        profile.user = "sa";
+        profile.password = password;
+        auto db = connectDatabase(profile);
+        const auto inserted = db->execute("INSERT INTO PUBLIC.NDG_TCP VALUES (42)", {}, token);
+        QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
+        const auto read = db->execute("SELECT ID FROM PUBLIC.NDG_TCP", {}, token);
+        QVERIFY2(read.error.isEmpty(), qPrintable(read.error));
+        QCOMPARE(read.rows.value(0).value(0).toInt(), 42);
+        const auto catalog = loadCatalog(*db, profile, {"tables", "表", profile.database, "PUBLIC"}, token);
+        QCOMPARE(catalog.nodes.value(0).name, QString("NDG_TCP"));
+    }
+
+    void ignite2OwnedFixture() {
+        const auto jar=qEnvironmentVariable("NAVIDOG_TEST_IGNITE2_JAR");
+        const auto port=qEnvironmentVariableIntValue("NAVIDOG_TEST_IGNITE2_PORT");
+        if (!port || jar.isEmpty()) QSKIP("需要独立 Ignite 2 服务和 JDBC Thin");
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Ignite2;
+        profile.host="127.0.0.1";
+        profile.port=port;
+        profile.database="PUBLIC";
+        profile.jdbcDriverJar=jar;
+        profile.tls=false;
+        const auto token=cancellation();
+        try {
+            const auto db=connectDatabase(profile);
+            QCOMPARE(detectVersion(profile.driver,db->serverVersion()),DatabaseVersion::Ignite2_17);
+            const auto check=[&](const QString &sql) {
+                const auto result=db->execute(sql,{},token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            check("CREATE TABLE IF NOT EXISTS NAVIDOG_OWNED (ID INT PRIMARY KEY, PAYLOAD BINARY, AMOUNT DECIMAL(20,2), DESCRIPTION VARCHAR)");
+            const auto inserted=db->executeBound("MERGE INTO NAVIDOG_OWNED (ID, PAYLOAD, AMOUNT, DESCRIPTION) VALUES (?,?,12.34,?)",
+                {42,QByteArray::fromHex("00ff"),QString("自建数据")},{},token);
+            QVERIFY2(inserted.error.isEmpty(),qPrintable(inserted.error));
+            const auto catalog=loadCatalog(*db,profile,{},token);
+            const auto publicSchema=std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),
+                [](const auto &node){return node.name=="PUBLIC";});
+            QVERIFY(publicSchema!=catalog.nodes.cend());
+            auto folder=*publicSchema;
+            folder.kind="tables";
+            const auto tables=loadCatalog(*db,profile,folder,token);
+            const auto table=std::find_if(tables.nodes.cbegin(),tables.nodes.cend(),
+                [](const auto &node){return node.name=="NAVIDOG_OWNED";});
+            QVERIFY(table!=tables.nodes.cend());
+            const auto data=check(previewSql(profile,*table));
+            QCOMPARE(data.rows.value(0).value(0).toInt(),42);
+            QCOMPARE(data.rows.value(0).value(1).toByteArray(),QByteArray::fromHex("00ff"));
+            QCOMPARE(data.rows.value(0).value(2).toString(),QString("12.34"));
+            QCOMPARE(data.rows.value(0).value(3).toString(),QString("自建数据"));
+            auto columns=*table;
+            columns.kind="columns";
+            const auto fields=loadCatalog(*db,profile,columns,token);
+            QCOMPARE(fields.nodes.size(),4);
+            const auto keys=db->jdbcMetadata(JdbcMetadata::PrimaryKeys,"PUBLIC","NAVIDOG_OWNED",{},token);
+            QVERIFY2(keys.error.isEmpty(),qPrintable(keys.error));
+            QCOMPARE(keys.rows.value(0).value(keys.columns.indexOf("COLUMN_NAME")).toString(),QString("ID"));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void accessOwnedFiles_data() {
+        QTest::addColumn<QString>("format");
+        QTest::newRow("MDB") << QString("MDB");
+        QTest::newRow("ACCDB") << QString("ACCDB");
+    }
+
+    void accessOwnedFiles() {
+        QFETCH(QString,format);
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_ACCESS_JAR");
+        const auto file = qEnvironmentVariable(QString("NAVIDOG_TEST_ACCESS_%1").arg(format).toLatin1());
+        if (jar.isEmpty() || file.isEmpty()) QSKIP("需要 UCanAccess 和自建 Access 文件");
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Access;
+        profile.jdbcDriverJar=jar;
+        profile.database=file;
+        profile.readOnly=true;
+        profile.tls=false;
+        const auto token=cancellation();
+        QFile databaseFile(file);
+        QVERIFY(databaseFile.open(QIODevice::ReadOnly));
+        const auto original=databaseFile.readAll();
+        databaseFile.close();
+        try {
+            const auto db=connectDatabase(profile);
+            QCOMPARE(detectVersion(profile.driver,db->serverVersion()),
+                     format=="MDB" ? DatabaseVersion::AccessMdb : DatabaseVersion::AccessAccdb);
+            QCOMPARE(db->transactionState(),TransactionState::Unavailable);
+            const auto root=loadCatalog(*db,profile,{},token);
+            QCOMPARE(root.nodes.size(),2);
+            const auto tables=loadCatalog(*db,profile,root.nodes.value(0),token);
+            QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+            const auto table=std::find_if(tables.nodes.cbegin(),tables.nodes.cend(),
+                [](const auto &node){ return node.name.compare("OwnedOrders",Qt::CaseInsensitive)==0; });
+            QVERIFY(table!=tables.nodes.cend());
+            const auto orders=db->execute(previewSql(profile,*table),{},token);
+            QVERIFY2(orders.error.isEmpty(),qPrintable(orders.error));
+            QCOMPARE(orders.rows.size(),1);
+            QCOMPARE(orders.rows.first().value(0).toInt(),42);
+            QCOMPARE(orders.rows.first().value(1).toString(),QString("12345.6789"));
+            QVERIFY(orders.rows.first().value(2).toString().startsWith("2026-01-03"));
+            const auto bound=db->executeBound("SELECT id FROM OwnedOrders WHERE id=?", {42}, {}, token);
+            QVERIFY2(bound.error.isEmpty(),qPrintable(bound.error));
+            QCOMPARE(bound.rows.first().value(0).toInt(),42);
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,db->execute("UPDATE OwnedOrders SET amount=0",{},token));
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,db->execute("SELECT id INTO copied FROM OwnedOrders",{},token));
+            auto columns=*table;
+            columns.kind="columns";
+            const auto fields = loadCatalog(*db,profile,columns,token);
+            QVERIFY2(fields.error.isEmpty(),qPrintable(fields.error));
+            QCOMPARE(fields.nodes.size(),3);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+        QVERIFY(databaseFile.open(QIODevice::ReadOnly));
+        QCOMPARE(databaseFile.readAll(),original);
+    }
+
+    void spannerOwnedDialects_data() {
+        QTest::addColumn<bool>("postgres");
+        QTest::newRow("GoogleSQL") << false;
+        QTest::newRow("PostgreSQL") << true;
+    }
+
+    void spannerOwnedDialects() {
+        QFETCH(bool,postgres);
+        const auto port = qEnvironmentVariableIntValue(postgres ? "NAVIDOG_TEST_SPANNER_PG_PORT" : "NAVIDOG_TEST_SPANNER_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_SPANNER_JAR");
+        if (!port || jar.isEmpty()) QSKIP("需要对应方言的自建 Spanner 模拟器和官方 JDBC JAR");
+        ConnectionProfile p;
+        p.id = postgres ? "spanner-pg-owned" : "spanner-google-owned";
+        p.driver = postgres ? DatabaseKind::SpannerPostgres : DatabaseKind::Spanner;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = QString("projects/navidog-owned/instances/owned-instance/databases/owned-%1").arg(postgres ? "postgres" : "google");
+        p.tls = false;
+        p.jdbcDriverJar = jar;
+        p.credentialSource = CredentialSource::Passwordless;
+        p.advanced.connectTimeout = 12;
+        const auto token = cancellation();
+        try {
+            auto db = connectDatabase(p);
+            QCOMPARE(db->serverVersion(),postgres ? QString("Cloud Spanner PostgreSQL") : QString("Cloud Spanner GoogleSQL"));
+            const auto run = [&](const QString &sql, const QVector<QVariant> &args = {}, QueryLimits limits = {}) {
+                const auto result = args.isEmpty() ? db->execute(sql,limits,token) : db->executeBound(sql,args,limits,token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            const auto name = "navowned" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            const QString spec = postgres
+                ? " (id bigint PRIMARY KEY, amount numeric, payload bytea, note varchar(80))"
+                : " (id INT64 NOT NULL, amount NUMERIC, payload BYTES(MAX), note STRING(80)) PRIMARY KEY(id)";
+            run("CREATE TABLE " + name + spec);
+            QScopeGuard cleanup([&] { try { db->execute("DROP TABLE " + name,{},cancellation()); } catch (...) {} });
+            const auto insert = "INSERT INTO " + name + " (id,amount,payload,note) VALUES (?,CAST(? AS NUMERIC),?,?)";
+            const auto payload = QByteArray::fromHex("0080ff1142");
+            run(insert,{1,"12345678901234567890.123456789",payload,"自建测试"});
+            const auto namespaces = loadCatalog(*db,p,{"connection","Spanner",p.database},token);
+            const auto current = std::find_if(namespaces.nodes.cbegin(),namespaces.nodes.cend(),[&](const auto &node) {
+                return node.schema == (postgres ? QString("public") : QString{});
+            });
+            QVERIFY(current!=namespaces.nodes.cend());
+            auto folder = *current;
+            folder.kind = "tables";
+            const auto tables = loadCatalog(*db,p,folder,token);
+            const auto table = std::find_if(tables.nodes.cbegin(),tables.nodes.cend(),[&](const auto &node) {
+                return node.object == name;
+            });
+            QVERIFY(table!=tables.nodes.cend());
+            const auto result = run(previewSql(p,*table));
+            QCOMPARE(result.rows.size(),1);
+            QCOMPARE(result.rows[0][1].toString(),QString("12345678901234567890.123456789"));
+            QCOMPARE(result.rows[0][2].toByteArray(),payload);
+            QCOMPARE(result.rows[0][3].toString(),QString("自建测试"));
+            const auto columns = readTableDefinition(*db,p,*table,token);
+            QCOMPARE(columns.columns.size(),4);
+            QCOMPARE(columns.columns[0].primaryKey,1);
+            QVERIFY(db->transaction(TransactionAction::Begin,token).error.isEmpty());
+            run(insert,{2,"2.456",payload,"rollback"});
+            QVERIFY(db->transaction(TransactionAction::Rollback,token).error.isEmpty());
+            QCOMPARE(run("SELECT count(*) FROM " + name).rows[0][0].toInt(),1);
+            const auto clipped = run("SELECT note FROM " + name,{}, {1,4096,2});
+            QVERIFY(clipped.cellTruncated);
+            auto wrong = p;
+            wrong.driver = postgres ? DatabaseKind::Spanner : DatabaseKind::SpannerPostgres;
+            QString mismatch;
+            try { connectDatabase(wrong); }
+            catch (const std::runtime_error &error) { mismatch = QString::fromUtf8(error.what()); }
+            QVERIFY2(mismatch.contains("数据库方言"),qPrintable(mismatch));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void irisOwnedNamespace() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_IRIS_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_IRIS_JAR");
+        QFile secret(qEnvironmentVariable("NAVIDOG_TEST_IRIS_PASSWORD_FILE"));
+        if (!port || jar.isEmpty() || !secret.open(QIODevice::ReadOnly))
+            QSKIP("需要自建 IRIS 服务、官方 JDBC JAR 和临时凭据文件");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Iris;
+        p.id = "iris-owned";
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = "USER";
+        p.user = "_SYSTEM";
+        p.password = QString::fromUtf8(secret.readAll()).trimmed();
+        p.jdbcDriverJar = jar;
+        p.tls = false;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(p);
+            QCOMPARE(detectVersion(p.driver,db->serverVersion()),DatabaseVersion::Iris2026);
+            const auto checked = [&](const QString &sql, const QVector<QVariant>& args = {}) {
+                const auto result = args.isEmpty() ? db->execute(sql,{},token) : db->executeBound(sql,args,{},token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            QCOMPARE(checked("SELECT $NAMESPACE").rows.value(0).value(0).toString(),p.database);
+            const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10);
+            const auto tableName = "NavOwnedRows" + suffix;
+            const auto table = "SQLUser." + tableName;
+            const auto restricted = "NavRead" + suffix;
+            const auto readerPassword = "Nv0" + QUuid::createUuid().toString(QUuid::Id128).left(22);
+            QScopeGuard cleanup([&] {
+                try { db->execute("DROP USER " + restricted,{},cancellation()); } catch (...) {}
+                try { db->execute("DROP TABLE " + table,{},cancellation()); } catch (...) {}
+            });
+            checked("CREATE TABLE " + table +
+                    " (itemId INTEGER PRIMARY KEY, amount DECIMAL(20,4), rawBits LONGVARBINARY, note VARCHAR(100))");
+            const auto insert = "INSERT INTO " + table + " (itemId,amount,rawBits,note) VALUES (?,CAST(? AS DECIMAL(20,4)),?,?)";
+            const auto bytes = QByteArray::fromHex("0000ff8011");
+            checked(insert,{1,"123456789012345.1234",bytes,"Navidog 中文"});
+            const CatalogNode ns{"connection","IRIS",p.database};
+            const auto list = loadCatalog(*db,p,ns,token);
+            const auto schema = std::find_if(list.nodes.cbegin(),list.nodes.cend(),[](const auto &n) {
+                return n.schema.compare("SQLUser",Qt::CaseInsensitive)==0;
+            });
+            QVERIFY(schema!=list.nodes.cend());
+            auto folder = *schema;
+            folder.kind = "tables";
+            const auto objects = loadCatalog(*db,p,folder,token);
+            const auto match = std::find_if(objects.nodes.cbegin(),objects.nodes.cend(),[&](const auto &n) {
+                return n.object.compare(tableName,Qt::CaseInsensitive)==0;
+            });
+            QVERIFY(match!=objects.nodes.cend());
+            auto preview = checked(previewSql(p,*match));
+            QCOMPARE(preview.rows.size(),1);
+            QCOMPARE(preview.rows[0][1].toString(),QString("123456789012345.1234"));
+            QCOMPARE(preview.rows[0][2].toByteArray(),bytes);
+            QCOMPARE(preview.rows[0][3].toString(),QString("Navidog 中文"));
+            const auto fields = readTableDefinition(*db,p,*match,token);
+            QVERIFY(fields.detailsLoaded);
+            QCOMPARE(fields.columns.size(),4);
+            QCOMPARE(fields.columns.first().primaryKey,1);
+            const auto metadata = collectMetadata(*db,p,{},token);
+            QVERIFY(metadata.searchPath.contains("SQLUSER",Qt::CaseInsensitive));
+            QVERIFY(db->transaction(TransactionAction::Begin,token).error.isEmpty());
+            checked(insert,{2,"1.1250",bytes,"rollback"});
+            QVERIFY(db->transaction(TransactionAction::Rollback,token).error.isEmpty());
+            QCOMPARE(checked("SELECT COUNT(*) FROM " + table).rows[0][0].toInt(),1);
+            checked("CREATE USER " + restricted + " IDENTIFIED BY '" + readerPassword + "'");
+            checked("GRANT SELECT ON " + table + " TO " + restricted);
+            auto reader = p;
+            reader.user = restricted;
+            reader.password = readerPassword;
+            auto ro = connectDatabase(reader);
+            QCOMPARE(ro->execute(previewSql(p,*match),{},token).rows.size(),1);
+            const auto permitted = loadCatalog(*ro,reader,folder,token);
+            QVERIFY(std::any_of(permitted.nodes.cbegin(),permitted.nodes.cend(),[&](const auto &n) {
+                return n.object.compare(tableName,Qt::CaseInsensitive)==0;
+            }));
+            QString denied;
+            try {
+                denied = ro->execute("DELETE FROM " + table,{},token).error;
+            } catch (const std::runtime_error &error) {
+                denied = QString::fromUtf8(error.what());
+            }
+            QVERIFY2(denied.contains("Privilege violation",Qt::CaseInsensitive),qPrintable(denied));
+            reader.database = "NAV_OWNED_NONEXISTENT";
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(reader),std::runtime_error);
+            p.driver = DatabaseKind::Cache;
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(p),std::runtime_error);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void neo4jOwnedFixture() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_NEO4J_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_NEO4J_JAR");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_NEO4J_PASSWORD");
+        if (!port || jar.isEmpty() || password.isEmpty()) QSKIP("需要项目自建 Neo4j Bolt 服务和官方 JDBC Bundle");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Neo4j;
+        p.id = "neo4j-owned-fixture";
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = "neo4j";
+        p.user = "neo4j";
+        p.password = password;
+        p.jdbcDriverJar = jar;
+        p.tls = false;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(p);
+            QCOMPARE(detectVersion(p.driver,db->serverVersion()),DatabaseVersion::Neo4j5);
+            const auto label = "NavidogOwned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            const auto checked = [&](const QString &cypher, QueryLimits limits={}) {
+                const auto result = db->execute(cypher,limits,token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            checked("CREATE (a:" + label + " {name:'自建节点', precise:9007199254740993})-[:NAVIDOG_LINK {score:3}]->(:" + label + ")");
+            QScopeGuard cleanup([&] {
+                try { db->execute("MATCH (n:" + label + ") DETACH DELETE n",{},cancellation()); }
+                catch (...) {}
+            });
+            auto rows = checked("MATCH p=(a:" + label + ")-[r:NAVIDOG_LINK]->(b) RETURN a, r, p, a.precise, [1, 2] AS items");
+            QCOMPARE(rows.rows.size(),1);
+            QCOMPARE(rows.columnTypes.mid(0,3),QStringList({"NODE","RELATIONSHIP","PATH"}));
+            const auto node = QJsonDocument::fromJson(rows.rows[0][0].toString().toUtf8()).object();
+            const auto relationship = QJsonDocument::fromJson(rows.rows[0][1].toString().toUtf8()).object();
+            const auto path = QJsonDocument::fromJson(rows.rows[0][2].toString().toUtf8()).object();
+            QVERIFY(!node["id"].toString().isEmpty());
+            QCOMPARE(node["properties"].toObject()["name"].toString(),QString("自建节点"));
+            QCOMPARE(relationship["source"].toString(),node["id"].toString());
+            QCOMPARE(relationship["type"].toString(),QString("NAVIDOG_LINK"));
+            QCOMPARE(path["nodes"].toArray().size(),2);
+            QCOMPARE(path["relationships"].toArray().size(),1);
+            QCOMPARE(rows.rows[0][3].toString(),QString("9007199254740993"));
+            QCOMPARE(rows.rows[0][4].toString(),QString("[1,2]"));
+            const auto capped = checked("UNWIND range(1,200) AS number RETURN number",{128,64*1024,1024});
+            QCOMPARE(capped.rows.size(),128);
+            QVERIFY(capped.truncated);
+            QVERIFY(checked("RETURN '" + QString(300,QChar(0x957f)) + "' AS value",{2,2048,32}).cellTruncated);
+            const auto catalogs = loadCatalog(*db,p,{},token);
+            QVERIFY2(catalogs.error.isEmpty(),qPrintable(catalogs.error));
+            const auto catalog = std::find_if(catalogs.nodes.cbegin(),catalogs.nodes.cend(),[](const auto &n) { return n.database=="neo4j"; });
+            QVERIFY(catalog!=catalogs.nodes.cend());
+            const auto folders = loadCatalog(*db,p,*catalog,token);
+            QCOMPARE(folders.nodes.size(),2);
+            const auto labels = loadCatalog(*db,p,folders.nodes.first(),token);
+            QVERIFY2(labels.error.isEmpty(),qPrintable(labels.error));
+            const auto object = std::find_if(labels.nodes.cbegin(),labels.nodes.cend(),[&](const auto &n) { return n.object==label; });
+            QVERIFY(object!=labels.nodes.cend());
+            QCOMPARE(checked(previewSql(p,*object)).rows.size(),2);
+            const auto types = loadCatalog(*db,p,folders.nodes.last(),token);
+            QVERIFY(std::any_of(types.nodes.cbegin(),types.nodes.cend(),[](const auto &n) { return n.object=="NAVIDOG_LINK"; }));
+            QueryService service;
+            QSignalSpy completed(&service,&QueryService::completed);
+            QVERIFY(service.run(p,"MATCH (n:" + label + ") RETURN n LIMIT 1"));
+            QTRY_COMPARE_WITH_TIMEOUT(completed.count(),1,15000);
+            const auto outcome = qvariant_cast<QueryOutcome>(completed.first().value(0));
+            QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+            QCOMPARE(outcome.result.columnTypes,QStringList({"NODE"}));
+            auto readProfile = p;
+            readProfile.readOnly = true;
+            const auto read = connectDatabase(readProfile);
+            QCOMPARE(read->execute("RETURN 7",{},token).rows.value(0).value(0).toInt(),7);
+            QVERIFY_EXCEPTION_THROWN(read->execute("CREATE (:" + label + ")",{},token),std::runtime_error);
+        } catch (const std::exception &error) { QFAIL(error.what()); }
+    }
+
+    void hiveKerberosOwnedFixture() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_HIVE_KRB_PORT");
+        const auto java = qEnvironmentVariable("NAVIDOG_TEST_HIVE_KRB_JAVA");
+        const auto config = qEnvironmentVariable("NAVIDOG_TEST_HIVE_KRB_CONFIG");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_HIVE_JAR");
+        if (!port || java.isEmpty() || config.isEmpty() || jar.isEmpty() || !qEnvironmentVariableIsSet("KRB5CCNAME"))
+            QSKIP("需要项目自建 Hive Kerberos 服务、Java 17 和临时票据缓存");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Hive;
+        p.host = "localhost";
+        p.port = port;
+        p.database = "default";
+        p.tls = false;
+        p.jdbcDriverJar = jar;
+        p.hivePrincipal = "hive/localhost@NAVIDOG.TEST";
+        p.hiveJava = java;
+        p.hiveKrb5Config = config;
+        try {
+            const auto db = connectDatabase(p);
+            const auto result = db->execute("SELECT logged_in_user()",{},cancellation());
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QCOMPARE(result.rows.value(0).value(0).toString(),QString("navidog_fixture"));
+            auto noJava = p;
+            noJava.hiveJava.clear();
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(noJava),std::runtime_error);
+            auto wrongPrincipal = p;
+            wrongPrincipal.hivePrincipal = "hive/wrong.example@NAVIDOG.TEST";
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(wrongPrincipal),std::runtime_error);
+        } catch (const std::exception &error) { QFAIL(error.what()); }
+    }
+
+    void hiveThriftOwnedFixture_data() {
+        QTest::addColumn<QByteArray>("portVariable");
+        QTest::addColumn<bool>("spark");
+        QTest::addColumn<QString>("httpPath");
+        QTest::newRow("hive-binary") << QByteArray("NAVIDOG_TEST_HIVE_PORT") << false << QString{};
+        QTest::newRow("hive-http") << QByteArray("NAVIDOG_TEST_HIVE_HTTP_PORT") << false << QString("navidog/hive");
+        QTest::newRow("spark-binary") << QByteArray("NAVIDOG_TEST_SPARK_THRIFT_PORT") << true << QString{};
+    }
+
+    void hiveThriftOwnedFixture() {
+        QFETCH(QByteArray, portVariable);
+        QFETCH(bool, spark);
+        QFETCH(QString, httpPath);
+        const auto port = qEnvironmentVariableIntValue(portVariable);
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_HIVE_JAR");
+        if (!port || jar.isEmpty()) QSKIP("需要项目自建 Thrift Server 和官方 Hive JDBC standalone JAR");
+        ConnectionProfile p;
+        p.driver = spark ? DatabaseKind::SparkSql : DatabaseKind::Hive;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.user = "navidog_fixture";
+        p.database = "default";
+        p.hiveHttpPath = httpPath;
+        p.jdbcDriverJar = jar;
+        p.tls = false;
+        const auto token = cancellation();
+        try {
+            const auto db = connectDatabase(p);
+            QCOMPARE(detectVersion(p.driver,db->serverVersion()),spark ? DatabaseVersion::Spark3_5 : DatabaseVersion::Hive4);
+            QCOMPARE(db->transactionState(),TransactionState::Unavailable);
+            const auto checked = [&](const QString &sql, QueryLimits limits=QueryLimits{}) {
+                try {
+                    const auto result = db->execute(sql,limits,token);
+                    if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                    return result;
+                } catch (const std::exception &error) {
+                    throw std::runtime_error(sql.toStdString() + ": " + error.what());
+                }
+            };
+            auto current = checked("SELECT current_database()");
+            QCOMPARE(current.rows.value(0).value(0).toString(),QString("default"));
+            const auto schema = "navidog_owned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            checked("CREATE DATABASE " + schema);
+            QScopeGuard cleanup([&] {
+                try {
+                    if (db->healthy()) db->execute("DROP DATABASE IF EXISTS " + schema + " CASCADE",{},cancellation());
+                } catch (...) {}
+            });
+            applyQuerySchema(*db,p,schema,token);
+            current = checked("SELECT current_database()");
+            QCOMPARE(current.rows.value(0).value(0).toString(),schema);
+            checked("CREATE TABLE partitioned (id BIGINT, amount DECIMAL(20,6)) PARTITIONED BY (region STRING) STORED AS PARQUET");
+            checked("ALTER TABLE partitioned ADD PARTITION (region='fixture')");
+            checked("CREATE VIEW fixture_view AS SELECT id FROM partitioned");
+            if (spark) {
+                QCOMPARE(checked("SHOW CATALOGS").rows.value(0).value(0).toString(),QString("spark_catalog"));
+                checked("CREATE TEMPORARY VIEW fixture_temp AS SELECT 7 AS id");
+                QCOMPARE(checked("SELECT id FROM fixture_temp").rows.value(0).value(0).toLongLong(),7);
+                const auto second = connectDatabase(p);
+                QVERIFY_EXCEPTION_THROWN(second->execute("SELECT id FROM fixture_temp",{},token),std::runtime_error);
+            }
+            CatalogNode node;
+            const auto catalogs = loadCatalog(*db,p,node,token);
+            QVERIFY2(catalogs.error.isEmpty(),qPrintable(catalogs.error));
+            const auto found = std::find_if(catalogs.nodes.cbegin(),catalogs.nodes.cend(),[&](const auto &entry) {
+                return entry.kind == "schema" && entry.schema == schema;
+            });
+            QVERIFY(found != catalogs.nodes.cend());
+            node = *found;
+            node.kind = "tables";
+            const auto tables = loadCatalog(*db,p,node,token);
+            QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+            QCOMPARE(tables.nodes.size(),1);
+            QCOMPARE(tables.nodes.first().object,QString("partitioned"));
+            node.kind = "views";
+            const auto views = loadCatalog(*db,p,node,token);
+            QVERIFY2(views.error.isEmpty(),qPrintable(views.error));
+            QCOMPARE(views.nodes.size(),1);
+            QCOMPARE(views.nodes.first().object,QString("fixture_view"));
+            const auto &table = tables.nodes.first();
+            QVERIFY(checked(definitionSql(p,table)).rows.value(0).value(0).toString().contains("CREATE",Qt::CaseInsensitive));
+            QVERIFY(checked(previewSql(p,table)).rows.isEmpty());
+            const auto children = loadCatalog(*db,p,table,token);
+            QVERIFY2(children.error.isEmpty(),qPrintable(children.error));
+            QCOMPARE(children.nodes.size(),2);
+            const auto fields = loadCatalog(*db,p,children.nodes.first(),token);
+            QVERIFY2(fields.error.isEmpty(),qPrintable(fields.error));
+            QCOMPARE(fields.nodes.size(),3);
+            QCOMPARE(fields.nodes[1].detail,QString("decimal(20,6)"));
+            const auto partitions = loadCatalog(*db,p,children.nodes.last(),token);
+            QVERIFY2(partitions.error.isEmpty(),qPrintable(partitions.error));
+            QCOMPARE(partitions.nodes.size(),1);
+            QCOMPARE(partitions.nodes.first().name,QString("region=fixture"));
+            const auto values = db->executeBound("SELECT CAST(? AS DECIMAL(20,6)), ?, unhex('00ff')",
+                {QString("12345678901234.123456"),QString("测'试")},{},token);
+            QVERIFY2(values.error.isEmpty(),qPrintable(values.error));
+            QCOMPARE(values.rows[0][0].toString(),QString("12345678901234.123456"));
+            QCOMPARE(values.rows[0][1].toString(),QString("测'试"));
+            QCOMPARE(values.rows[0][2].toByteArray(),QByteArray::fromHex("00ff"));
+            const auto capped = checked("SELECT repeat('a',400)",{1,8192,32});
+            QVERIFY(capped.cellTruncated);
+            if (spark) {
+                const auto stop = cancellation();
+                std::jthread cancelQuery([stop] {
+                    QThread::msleep(200);
+                    stop->store(true);
+                });
+                const auto cancelled = db->execute("SELECT count(*) FROM range(0,1000000000) WHERE pmod(hash(id),7)=1",{},stop);
+                QVERIFY(cancelled.cancelled);
+                QCOMPARE(checked("SELECT 42").rows[0][0].toLongLong(),42);
+                auto wrongProfile = p;
+                wrongProfile.driver = DatabaseKind::Hive;
+                QVERIFY_EXCEPTION_THROWN(connectDatabase(wrongProfile),std::runtime_error);
+            }
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void trinoOwnedIntegration_data() {
+        QTest::addColumn<QString>("product");
+        QTest::newRow("trino") << QString("TRINO");
+        QTest::newRow("prestosql") << QString("PRESTOSQL");
+    }
+
+    void trinoOwnedIntegration() {
+        QFETCH(QString, product);
+        const auto prefix = QString("NAVIDOG_TEST_%1").arg(product).toLatin1();
+        const auto port = qEnvironmentVariableIntValue(prefix + "_PORT");
+        const auto jar = qEnvironmentVariable(prefix + "_JAR");
+        if (!port || jar.isEmpty()) QSKIP("需要独立分析引擎和官方 JDBC JAR");
+        const bool trino = product == "TRINO";
+        ConnectionProfile profile;
+        profile.driver = trino ? DatabaseKind::Trino : DatabaseKind::PrestoSql;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "navidog";
+        profile.database = "tpch";
+        profile.jdbcDriverJar = jar;
+        profile.tls = false;
+        try {
+            const auto db = connectDatabase(profile);
+            const auto token = cancellation();
+            QCOMPARE(detectVersion(profile.driver,db->serverVersion()),
+                     trino ? DatabaseVersion::TrinoModern : DatabaseVersion::PrestoSql350);
+            const auto find = [](const CatalogResult &result,const QString &name) {
+                return std::find_if(result.nodes.cbegin(),result.nodes.cend(),[&](const auto &node) { return node.name == name; });
+            };
+            const auto catalogs = loadCatalog(*db,profile,{},token);
+            QVERIFY2(catalogs.error.isEmpty(),qPrintable(catalogs.error));
+            const auto catalog = find(catalogs,"tpch");
+            QVERIFY(catalog != catalogs.nodes.cend());
+            const auto schemas = loadCatalog(*db,profile,*catalog,token);
+            QVERIFY2(schemas.error.isEmpty(),qPrintable(schemas.error));
+            const auto tiny = find(schemas,"tiny");
+            QVERIFY(tiny != schemas.nodes.cend());
+            auto folder = *tiny;
+            folder.kind = "tables";
+            const auto tables = loadCatalog(*db,profile,folder,token);
+            QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+            const auto orders = find(tables,"orders");
+            QVERIFY(orders != tables.nodes.cend());
+            auto columns = *orders;
+            columns.kind = "columns";
+            const auto fields = loadCatalog(*db,profile,columns,token);
+            QVERIFY2(fields.error.isEmpty(),qPrintable(fields.error));
+            QVERIFY(find(fields,"orderkey") != fields.nodes.cend());
+            const auto preview = db->execute(previewSql(profile,*orders),{2},token);
+            QVERIFY2(preview.error.isEmpty(),qPrintable(preview.error));
+            QVERIFY(preview.truncated);
+            QCOMPARE(preview.rows.size(),2);
+            applyQuerySchema(*db,profile,"tiny",token);
+            const auto data = db->execute("SELECT CAST(12345678901234567890.12 AS DECIMAL(22,2)), ARRAY[1,2], MAP(ARRAY['n'],ARRAY[7]), X'00FF', CAST(NULL AS VARCHAR)",{},token);
+            QVERIFY2(data.error.isEmpty(),qPrintable(data.error));
+            QCOMPARE(data.rows.value(0).value(0).toString(),QString("12345678901234567890.12"));
+            QCOMPARE(data.rows.value(0).value(3).toByteArray(),QByteArray::fromHex("00ff"));
+            QVERIFY(data.rows.value(0).value(4).isNull());
+            const auto stopped = cancellation();
+            auto interrupt = std::async(std::launch::async,[stopped] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                stopped->store(true);
+            });
+            const auto running = db->execute("SELECT COUNT(*) FROM tpch.sf100.lineitem",{},stopped);
+            interrupt.get();
+            QVERIFY2(running.cancelled,qPrintable(running.error));
+            auto again = connectDatabase(profile);
+            QCOMPARE(again->execute("SELECT 42",{},token).rows.value(0).value(0).toInt(),42);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void h2OwnedFileMigration() {
+        const auto oldJar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_1X_JAR");
+        const auto newJar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if (oldJar.isEmpty() || newJar.isEmpty()) QSKIP("Set both H2 JARs for the owned 1.x to 2.x migration fixture");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto token = cancellation();
+        const auto sourcePath = directory.filePath("old");
+        const auto copiedPath = directory.filePath("copy");
+        const auto script = QFileInfo(directory.filePath("export.sql")).absoluteFilePath().replace("'", "''");
+        const auto spec = [](const QString &jar, const QString &path) {
+            return JdbcConnectionSpec{jar, "org.h2.Driver", "jdbc:h2:file:" + path,
+                {{"user", "sa"}}, sql::Dialect::SQLite, 5, 5};
+        };
+        {
+            auto db = connectJdbc(spec(oldJar, sourcePath));
+            auto run = [&](const QString &sql) {
+                const auto result = db->execute(sql, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            };
+            run("CREATE TABLE SAMPLE (ID INTEGER PRIMARY KEY, AMOUNT DECIMAL(20,4))");
+            run("INSERT INTO SAMPLE VALUES (1, 9007199254740991.4321)");
+        }
+        QVERIFY(QFile::copy(sourcePath + ".mv.db", copiedPath + ".mv.db"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectJdbc(spec(newJar, copiedPath)));
+        const auto exported = connectJdbc(spec(oldJar, copiedPath))->execute("SCRIPT TO '" + script + "'", {}, token);
+        QVERIFY2(exported.error.isEmpty(), qPrintable(exported.error));
+        auto migrated = connectJdbc(spec(newJar, directory.filePath("migrated")));
+        const auto imported = migrated->execute("RUNSCRIPT FROM '" + script + "' FROM_1X", {}, token);
+        QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+        const auto read = migrated->execute("SELECT CAST(AMOUNT AS VARCHAR) FROM SAMPLE WHERE ID = 1", {}, token);
+        QVERIFY2(read.error.isEmpty(), qPrintable(read.error));
+        QCOMPARE(read.rows.value(0).value(0).toString(), QString("9007199254740991.4321"));
+    }
+
+    void manualJdbcConnections_data() {
+        QTest::addColumn<DatabaseKind>("kind");
+        QTest::addColumn<QByteArray>("jarEnv");
+        QTest::newRow("custom") << DatabaseKind::CustomJdbc << QByteArray("NAVIDOG_JDBC_TEST_H2_JAR");
+        QTest::newRow("jdbcx") << DatabaseKind::JdbcX << QByteArray("NAVIDOG_JDBC_TEST_H2_JAR");
+        QTest::newRow("legacy-2-1") << DatabaseKind::H2Legacy << QByteArray("NAVIDOG_JDBC_TEST_H2_21_JAR");
+    }
+
+    void manualJdbcConnections() {
+        QFETCH(DatabaseKind,kind);
+        QFETCH(QByteArray,jarEnv);
+        const auto jar = qEnvironmentVariable(jarEnv);
+        if (jar.isEmpty()) QSKIP("需要官方 H2 JAR 验证自选驱动");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.id = "manual-jdbc-owned";
+        profile.driver = kind;
+        profile.jdbcDriverJar = jar;
+        profile.jdbcDriverClass = "org.h2.Driver";
+        profile.jdbcConnectionUrl = "jdbc:h2:file:" + directory.path() + "/owned";
+        profile.user = "sa";
+        profile.password = QUuid::createUuid().toString(QUuid::Id128);
+        profile.tls = false;
+        const auto token = cancellation();
+        try {
+            auto db = connectDatabase(profile);
+            QVERIFY(!db->serverVersion().isEmpty());
+            if (kind == DatabaseKind::H2Legacy) QVERIFY(db->serverVersion().startsWith("2.1."));
+            const auto result = db->execute("SELECT 7 AS sample",{},token);
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QCOMPARE(result.rows.value(0).value(0).toInt(),7);
+            db.reset();
+
+            auto restored = profile;
+            restored.jdbcConnectionUrl.clear();
+            restored.jdbcDriverClass.clear();
+            readConnectionOptions(restored,connectionOptionsJson(profile));
+            QCOMPARE(restored.jdbcConnectionUrl,profile.jdbcConnectionUrl);
+            QCOMPARE(restored.jdbcDriverClass,profile.jdbcDriverClass);
+            QVERIFY(!QJsonDocument(connectionOptionsJson(profile)).toJson().contains(profile.password.toUtf8()));
+            auto unsafe = profile;
+            unsafe.jdbcConnectionUrl += ";%50WD=ignored";
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(unsafe),std::runtime_error);
+            auto wrong = profile;
+            wrong.password = QUuid::createUuid().toString(QUuid::Id128);
+            QVERIFY_EXCEPTION_THROWN(connectDatabase(wrong),std::runtime_error);
+
+            QueryService service;
+            QSignalSpy finished(&service,&QueryService::connectionTestCompleted);
+            QVERIFY(service.testConnection(profile,"manual-jdbc-owned"));
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(),1,10000);
+            const auto outcome = finished.front().at(1).value<QueryOutcome>();
+            QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));
+        } catch (const std::exception &error) {
             QFAIL(error.what());
         }
     }

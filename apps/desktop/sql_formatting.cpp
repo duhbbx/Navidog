@@ -4,6 +4,7 @@
 #include "sql_formatting.hpp"
 #include "application_settings.hpp"
 #include "components.hpp"
+#include "preferences_widgets.hpp"
 #include "editor.hpp"
 #include <QApplication>
 #include <QClipboard>
@@ -12,7 +13,6 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
 #include <QFontDatabase>
 #include <QLabel>
 #include <QListWidget>
@@ -23,6 +23,7 @@
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QSemaphore>
+#include <QShortcut>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTextCursor>
@@ -31,7 +32,6 @@
 #include <QTimer>
 #include <atomic>
 #include <chrono>
-#include <map>
 #include <memory>
 Q_DECLARE_METATYPE(navidog::sql::compiler::FormatResult)
 namespace {
@@ -209,18 +209,19 @@ bool SqlReadOnlyView::canFormat() const {
 }
 
 QWidget *SqlReadOnlyView::withActions(bool showCopy) {
+  using Icon = navidog::ui::QuickActionIcon;
   auto *panel = new QWidget(parentWidget());
   auto *layout = new QVBoxLayout(panel);
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
   auto *toolbar = new QHBoxLayout;
   toolbar->setContentsMargins(4, 2, 4, 2);
-  auto *format = new navidog::ui::Button("格式化 SQL", "formatSqlPreview");
+  auto *format = new navidog::ui::Button("格式化 SQL", "formatSqlPreview", Icon::Format);
   format->setToolTip("按当前方言和格式设置重新排版预览");
   toolbar->addWidget(format);
   connect(format, &QToolButton::clicked, this, &SqlReadOnlyView::formatSql);
   if (showCopy) {
-    auto *copy = new navidog::ui::Button("复制 SQL", "copySqlPreview");
+    auto *copy = new navidog::ui::Button("复制 SQL", "copySqlPreview", Icon::Copy);
     toolbar->addWidget(copy);
     connect(copy, &QToolButton::clicked, this, &SqlReadOnlyView::copySql);
     connect(this, &QPlainTextEdit::textChanged, copy,
@@ -250,10 +251,11 @@ void SqlReadOnlyView::copySql() {
 
 void SqlReadOnlyView::contextMenuEvent(QContextMenuEvent *event) {
   std::unique_ptr<QMenu> menu(createStandardContextMenu());
+  navidog::ui::setTextMenuIcons(*menu);
   addFoldActions(*menu, *event);
   menu->addSeparator();
-  auto *format = menu->addAction("格式化 SQL", this, &SqlReadOnlyView::formatSql);
-  auto *copy = menu->addAction("复制全部 SQL", this, &SqlReadOnlyView::copySql);
+  auto *format = navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Format, "格式化 SQL", this, &SqlReadOnlyView::formatSql);
+  auto *copy = navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Copy, "复制全部 SQL", this, &SqlReadOnlyView::copySql);
   format->setEnabled(canFormat());
   copy->setEnabled(!document()->isEmpty());
   menu->exec(event->globalPos());
@@ -422,7 +424,12 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   navidog::ui::Dialog dialog(parent);
   dialog.setWindowTitle("设置");
   dialog.setObjectName("applicationSettings");
-  dialog.resize(940, 720);
+  navidog::ui::applyPreferencesTheme(dialog);
+  dialog.setMinimumSize(780, 525);
+  dialog.resize(1080, 700);
+  using Icon = navidog::ui::QuickActionIcon;
+  using navidog::ui::PreferenceForm;
+  using navidog::ui::PreferenceSwitch;
   ApplicationSettings settings;
   try {
     settings = loadApplicationSettings(globalConfig);
@@ -431,38 +438,82 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
     return false;
   }
   auto *root = new QVBoxLayout(&dialog);
-  auto *all = new QSplitter;
+  root->setContentsMargins(0, 0, 0, 0);
+  root->setSpacing(0);
+  auto *body = new QHBoxLayout;
+  body->setSpacing(0);
+  root->addLayout(body, 1);
+
+  auto *sidebar = new QFrame;
+  sidebar->setObjectName("settingsSidebar");
+  sidebar->setFixedWidth(174);
+  auto *side = new QVBoxLayout(sidebar);
+  side->setContentsMargins(11, 16, 11, 12);
   auto *categories = new navidog::ui::CategoryList;
   categories->setObjectName("settingsCategories");
-  categories->setMinimumWidth(145);
-  categories->setMaximumWidth(190);
-  categories->addItems({"常规", "SQL 编辑器", "查询与结果", "SQL 格式化",
-                        "元数据", "SQL 分析与优化", "SQL 执行安全"});
+  categories->setStyleSheet({});
+  categories->setAccessibleName("设置分类");
+  categories->setIconSize({17, 17});
+  const std::pair<const char*, Icon> sections[] = {
+      {"常规", Icon::Settings}, {"SQL 编辑器", Icon::Query}, {"查询与结果", Icon::Tables},
+      {"SQL 格式化", Icon::Format}, {"元数据", Icon::Database}, {"SQL 分析与优化", Icon::Bi},
+      {"SQL 执行安全", Icon::Protection}};
+  for (const auto& [title, icon] : sections)
+    categories->addItem(new QListWidgetItem(navidog::ui::quickActionIcon(icon, false), title));
+  side->addWidget(categories);
+  body->addWidget(sidebar);
+
+  auto *content = new QWidget;
+  content->setObjectName("settingsContent");
+  auto *contentLayout = new QVBoxLayout(content);
+  contentLayout->setContentsMargins(22, 16, 20, 12);
+  contentLayout->setSpacing(14);
+  body->addWidget(content, 1);
+  auto *header = new QHBoxLayout;
+  auto *pageTitle = new QLabel;
+  pageTitle->setObjectName("settingsPageTitle");
+  auto *search = new navidog::ui::TextInput;
+  search->setObjectName("settingsSearch");
+  search->setAccessibleName("搜索设置");
+  search->setPlaceholderText("搜索设置");
+  search->setClearButtonEnabled(true);
+  search->setMinimumWidth(220);
+  search->setMaximumWidth(330);
+  search->addAction(navidog::ui::quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
+  header->addWidget(pageTitle);
+  header->addStretch();
+  header->addWidget(search);
+  contentLayout->addLayout(header);
+  auto *contentPages = new QStackedWidget;
+  contentLayout->addWidget(contentPages, 1);
   auto *settingsPages = new QStackedWidget;
   settingsPages->setObjectName("settingsPages");
-  all->addWidget(categories);
-  all->addWidget(settingsPages);
-  all->setStretchFactor(1, 1);
-  root->addWidget(all, 1);
-  auto formPage = [&](const QString &title) {
+  contentPages->addWidget(settingsPages);
+  auto *searchResults = new QListWidget;
+  searchResults->setObjectName("settingsSearchResults");
+  searchResults->setAccessibleName("设置搜索结果");
+  searchResults->setIconSize({16, 16});
+  searchResults->setTextElideMode(Qt::ElideRight);
+  contentPages->addWidget(searchResults);
+  auto *emptyResults = new QLabel("未找到匹配的设置");
+  emptyResults->setObjectName("preferenceHelp");
+  emptyResults->setAlignment(Qt::AlignCenter);
+  contentPages->addWidget(emptyResults);
+
+  auto formPage = [&] {
     auto *page = new QWidget;
-    auto *vertical = new QVBoxLayout(page);
-    auto *heading = new QLabel(title);
-    heading->setObjectName("sectionTitle");
-    vertical->addWidget(heading);
-    auto *form = new QFormLayout;
-    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    vertical->addLayout(form);
-    vertical->addStretch();
-    settingsPages->addWidget(page);
+    page->setObjectName("settingsPage");
+    auto *form = new PreferenceForm(page);
+    settingsPages->addWidget(navidog::ui::preferenceScroll(page));
     return form;
   };
-  auto *general = formPage("常规");
-  auto *restore = new navidog::ui::CheckBox("启动时恢复上次的标签和 SQL 草稿");
+  auto *general = formPage();
+  general->section("启动");
+  auto *restore = new PreferenceSwitch("启动时恢复上次的标签和 SQL 草稿");
   restore->setObjectName("settingsRestoreWorkspace");
   restore->setChecked(settings.restoreWorkspace);
   general->addRow(restore);
-  auto *updates = new navidog::ui::CheckBox("启动完成后检查更新");
+  auto *updates = new PreferenceSwitch("启动完成后检查更新");
   updates->setObjectName("settingsAutomaticUpdateCheck");
   updates->setChecked(settings.automaticUpdateCheck);
   general->addRow(updates);
@@ -478,7 +529,9 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   directoryLayout->addWidget(exportDirectory, 1);
   directoryLayout->addWidget(chooseDirectory);
   directoryLayout->addWidget(resetDirectory);
-  general->addRow("导出与下载保存目录", directoryRow);
+  directoryRow->setFocusProxy(exportDirectory);
+  general->section("文件位置");
+  general->addRow("导出与下载保存目录", directoryRow, {}, true);
   QObject::connect(chooseDirectory, &QPushButton::clicked, &dialog, [&, exportDirectory] {
     const auto current = exportDirectory->text().trimmed();
     const auto chosen = QFileDialog::getExistingDirectory(&dialog, "选择默认保存目录",
@@ -487,7 +540,8 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       exportDirectory->setText(QDir::toNativeSeparators(chosen));
   });
   QObject::connect(resetDirectory, &QPushButton::clicked, exportDirectory, &QLineEdit::clear);
-  auto *editor = formPage("SQL 编辑器");
+  auto *editor = formPage();
+  editor->section("字体与排版");
   auto *family = new navidog::ui::Select;
   family->setObjectName("settingsEditorFontFamily");
   family->setAccessibleName("SQL 字体");
@@ -516,26 +570,24 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   indent->setRange(1, 8);
   indent->setValue(settings.editorIndentWidth);
   editor->addRow("Tab / 编辑缩进宽度", indent);
-  auto *wrap = new navidog::ui::CheckBox("自动换行");
+  auto *wrap = new PreferenceSwitch("自动换行");
   wrap->setObjectName("settingsEditorWordWrap");
   wrap->setChecked(settings.editorWordWrap);
   editor->addRow(wrap);
-  auto *completion = new navidog::ui::CheckBox(
-      "输入时自动显示上下文补全（Ctrl+Space 可手动触发）");
+  auto *completion = new PreferenceSwitch("输入时自动显示上下文补全");
   completion->setObjectName("settingsEditorCompletion");
   completion->setChecked(settings.editorCompletion);
-  editor->addRow(completion);
+
   auto *prefix = new navidog::ui::NumberInput;
   prefix->setObjectName("settingsCompletionMinPrefix");
   prefix->setRange(1, 4);
   prefix->setValue(settings.completionMinPrefix);
-  editor->addRow("自动补全的最短前缀", prefix);
   auto *appearancePreview = new SqlReadOnlyView;
   appearancePreview->setObjectName("settingsSqlAppearancePreview");
   appearancePreview->setFormattingEnabled(false);
   appearancePreview->setFixedHeight(108);
   appearancePreview->setSourceSql("-- SQL 字体预览\nSELECT '数据库' AS name, 42 AS value;");
-  editor->addRow("预览", appearancePreview);
+  editor->addRow("字体预览", appearancePreview, {}, true);
   const auto refreshAppearance = [=, &dialog] {
     setSqlTextAppearance(dialog, family->currentData().toString(), font->value(), indent->value());
   };
@@ -545,7 +597,11 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   refreshAppearance();
   auto *appearanceNote = new QLabel("字体和字号应用于查询、编辑器、SQL 预览与执行消息。");
   appearanceNote->setWordWrap(true);
-  editor->addRow(appearanceNote);
+  editor->addNote(appearanceNote);
+  editor->section("补全");
+  editor->addRow(completion, "按 Ctrl+Space 可手动触发。");
+  editor->addRow("自动补全的最短前缀", prefix);
+  editor->section("数据库调试");
   auto *debugKeymap = new navidog::ui::Select;
   debugKeymap->setObjectName("settingsDebugKeymap");
   debugKeymap->addItems({"VS Code（F5 / F10 / F11）", "传统 IDE（F9 / F8 / F7）"});
@@ -553,10 +609,11 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   editor->addRow("数据库调试快捷键",debugKeymap);
   auto *replayDebugGuide = new navidog::ui::PushButton("下次打开调试时重播三步引导");
   replayDebugGuide->setObjectName("settingsReplayDebugGuide");
-  editor->addRow(replayDebugGuide);
+  editor->addRow("调试引导", replayDebugGuide);
   bool replayGuide=false;
   QObject::connect(replayDebugGuide,&QPushButton::clicked,&dialog,[&]{replayGuide=true;replayDebugGuide->setText("将在下次打开调试时显示");});
-  auto *query = formPage("查询与结果");
+  auto *query = formPage();
+  query->section("新查询默认值");
   auto *rowLimit = new navidog::ui::Select;
   rowLimit->setObjectName("settingsQueryRowLimit");
   for (int n : {1000, 5000, 10000})
@@ -567,25 +624,21 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   resultLayout->setObjectName("settingsResultLayout");
   resultLayout->addItems({"结果在下方", "结果在右侧"});
   resultLayout->setCurrentIndex(settings.resultsBeside ? 1 : 0);
-  query->addRow("新查询默认结果布局", resultLayout);
-  query->addRow(new QLabel("仅影响之后新建的查询，保留已打开标签各自的选择。"));
+  query->addRow("结果布局", resultLayout, "新建查询使用此布局。");
   auto *formatting = new QWidget;
   auto *layout = new QVBoxLayout(formatting);
-  layout->setContentsMargins(0, 0, 0, 0);
+  formatting->setObjectName("settingsPage");
+  layout->setContentsMargins(2, 3, 0, 5);
+  layout->setSpacing(9);
   settingsPages->addWidget(formatting);
-  auto *metadata = formPage("元数据");
-  auto *autoMetadata = new navidog::ui::CheckBox("自动更新已连接数据库的元数据");
+  auto *metadata = formPage();
+  metadata->section("目录缓存");
+  auto *autoMetadata = new PreferenceSwitch("自动更新已连接数据库的元数据");
   autoMetadata->setObjectName("settingsAutoMetadata");
   autoMetadata->setChecked(settings.autoMetadata);
-  metadata->addRow(autoMetadata);
-  auto *metadataNote =
-      new QLabel("仅针对已打开的连接。关闭后不自动刷新元数据。\n缓存过期后停止"
-                 "缺失对象判断，不会使用旧缓存断言表或字段不存在。");
-  metadataNote->setWordWrap(true);
-  metadata->addRow(metadataNote);
-  QObject::connect(categories, &QListWidget::currentRowChanged, settingsPages,
-                   &QStackedWidget::setCurrentIndex);
-  auto *cost = formPage("SQL 分析与优化");
+  metadata->addRow(autoMetadata, "仅刷新已打开的连接。缓存过期后暂停缺失对象检查。");
+  auto *cost = formPage();
+  cost->section("规划预算");
   auto numberSetting = [&](const QString &label, const QString &key, int min,
                            int max, int value) {
     auto *input = new navidog::ui::NumberInput;
@@ -609,6 +662,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *memoMemory =
       numberSetting("搜索空间预算（MiB）", "settingsOptimizerMemoMiB", 1, 256,
                     settings.optimizerMemoMiB);
+  cost->section("成本权重");
   auto weightSetting = [&](const QString &label, const QString &key,
                            double value) {
     auto *input = new navidog::ui::DecimalInput;
@@ -626,8 +680,9 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *memoryWeight =
       weightSetting("内存相对权重 / 字节", "settingsOptimizerMemoryWeight",
                     settings.optimizerMemoryWeight);
+  cost->section("优化规则");
   auto ruleSetting = [&](const QString &label, const QString &key, bool value) {
-    auto *input = new navidog::ui::CheckBox(label);
+    auto *input = new PreferenceSwitch(label);
     input->setObjectName(key);
     input->setChecked(value);
     cost->addRow(input);
@@ -648,10 +703,11 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       "端 "
       "COST；达到预算会保留已完成的计划。目录统计在已连接时随元数据静默更新。");
   costNote->setWordWrap(true);
-  cost->addRow(costNote);
-  auto *safety = formPage("SQL 执行安全");
+  cost->addNote(costNote);
+  auto *safety = formPage();
+  safety->section("执行保护");
   const auto safetyToggle = [&](const QString &text, const char* name, bool checked) {
-    auto *box = new navidog::ui::CheckBox(text);
+    auto *box = new PreferenceSwitch(text);
     box->setObjectName(name);
     box->setChecked(checked);
     safety->addRow(box);
@@ -674,12 +730,13 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *safetyBeforeRun = safetyToggle("执行前只读预查影响范围", "settingsSqlSafetyBeforeRun", risk.previewBeforeRun);
   auto *safetyWhileEditing = safetyToggle("停止输入后预查当前已连接的查询", "settingsSqlSafetyWhileEditing", risk.previewWhileEditing);
   auto *safetyUnmeasured = safetyToggle("范围无法预查时也要求确认", "settingsSqlSafetyUnmeasured", risk.confirmUnmeasured);
+  safety->section("预查阈值");
   auto *safetyRows = safetyNumber("匹配行数达到", "settingsSqlSafetyRows", risk.rowThreshold, 1, 10000, " 行");
   auto *safetyPercent = safetyNumber("匹配比例达到", "settingsSqlSafetyPercent", risk.percentThreshold, 50, 100, " %");
   auto *safetyTimeout = safetyNumber("本次预查最多等待", "settingsSqlSafetyTimeout", risk.timeoutMs, 250, 10000, " ms");
   auto *safetyNote = new QLabel("预查使用独立会话，结果可能随并发写入变化。含前序语句、临时对象或未提交事务时，只做能确认的静态检查。");
   safetyNote->setWordWrap(true);
-  safety->addRow(safetyNote);
+  safety->addNote(safetyNote);
   const auto updateSafety = [=] {
     const bool enabled = safetyEnabled->isChecked();
     const bool probe = enabled && (safetyBeforeRun->isChecked() || safetyWhileEditing->isChecked());
@@ -693,62 +750,88 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   for (auto *box : {safetyEnabled, safetyConfirm, safetyBeforeRun, safetyWhileEditing})
     QObject::connect(box, &QCheckBox::toggled, &dialog, updateSafety);
   updateSafety();
-  categories->setCurrentRow(qBound(0, category, settingsPages->count() - 1));
 
+  auto *split = new navidog::ui::PreferencePreviewSplit;
+  auto *formatOptions = new QWidget;
+  auto *optionsLayout = new QVBoxLayout(formatOptions);
+  optionsLayout->setContentsMargins(0, 0, 0, 0);
+  optionsLayout->setSpacing(9);
   auto *top = new QHBoxLayout;
   auto *preset = new navidog::ui::Select;
   preset->addItem("易读", "Readable");
   preset->addItem("紧凑", "Compact");
   preset->addItem("展开", "Expanded");
   preset->setObjectName("formatPreset");
-  top->addWidget(new QLabel("预设"));
+  preset->setAccessibleName("格式预设");
+  top->addWidget(new QLabel("格式预设"));
   top->addWidget(preset);
-  auto *reset = new navidog::ui::Button("应用预设");
+  auto *reset = new navidog::ui::Button("应用预设", "applyFormatPreset", Icon::Check);
   top->addWidget(reset);
   top->addStretch();
+  optionsLayout->addLayout(top);
+  auto *pages = new QTabWidget;
+  pages->setObjectName("formatCategoryTabs");
+  pages->tabBar()->setObjectName("preferenceFormatTabs");
+  optionsLayout->addWidget(pages, 1);
+  split->addWidget(formatOptions);
+
+  QVector<PreferenceForm *> forms;
+  for (const QString &title : QStringList{"基本样式", "字段与列表", "换行与间距", "函数与存储过程"}) {
+    auto *page = new QWidget;
+    page->setObjectName("settingsPage");
+    forms.append(new PreferenceForm(page));
+    pages->addTab(navidog::ui::preferenceScroll(page), title);
+  }
+  auto *previewCard = new QFrame;
+  previewCard->setObjectName("settingsPreviewCard");
+  auto *previewLayout = new QVBoxLayout(previewCard);
+  previewLayout->setContentsMargins(10, 9, 10, 10);
+  previewLayout->setSpacing(5);
+  auto *previewHeader = new QHBoxLayout;
+  auto *previewTitle = new QLabel("SQL 预览");
+  previewTitle->setObjectName("preferenceSection");
   auto *previewSource = new navidog::ui::Select;
   previewSource->setObjectName("formatPreviewSource");
+  previewSource->setAccessibleName("预览内容");
   previewSource->addItems(
       {"当前 SQL", "查询示例", "DML / DDL 示例", "函数 / 存储过程示例"});
   if (sample.trimmed().isEmpty())
     previewSource->setCurrentIndex(1);
-  top->addWidget(new QLabel("预览内容"));
-  top->addWidget(previewSource);
-  layout->addLayout(top);
-  auto *right = new QSplitter(Qt::Vertical);
-  auto *pages = new QTabWidget;
-  pages->setObjectName("formatCategoryTabs");
-  right->addWidget(pages);
-  QVector<QFormLayout *> forms;
-  for (int i = 0; i < 4; ++i) {
-    auto *page = new QWidget;
-    auto *form = new QFormLayout(page);
-    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    forms.append(form);
-    auto *area = new QScrollArea;
-    area->setWidgetResizable(true);
-    area->setFrameShape(QFrame::NoFrame);
-    area->setWidget(page);
-    pages->addTab(area, QStringList{"基本样式", "字段与列表", "换行与间距",
-                                    "函数与存储过程"}[i]);
-  }
+  previewHeader->addWidget(previewTitle);
+  previewHeader->addStretch();
+  previewHeader->addWidget(previewSource);
+  previewLayout->addLayout(previewHeader);
   auto *preview = new SqlReadOnlyView;
   preview->setObjectName("formatPreview");
   preview->setDialect(dialect);
-  right->addWidget(preview->withActions());
-  right->setSizes({390, 220});
-  layout->addWidget(right, 1);
+  preview->setMinimumHeight(82);
+  previewLayout->addWidget(preview->withActions(), 1);
   auto *status = new QLabel;
+  status->setObjectName("preferenceHelp");
   status->setWordWrap(true);
-  status->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-  layout->addWidget(status);
-  auto *note = new QLabel("保存后自动应用于 SQL 格式化。预览不执行 "
-                          "SQL；字符串、动态 SQL 和未知语言函数体保持原样。");
+  previewLayout->addWidget(status);
+  auto *note = new QLabel("保存后应用于 SQL 格式化。预览在本地生成。");
+  note->setObjectName("preferenceHelp");
   note->setWordWrap(true);
-  note->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-  layout->addWidget(note);
+  previewLayout->addWidget(note);
+  split->addWidget(previewCard);
+  split->setSizes({305, 215});
+  layout->addWidget(split, 1);
+
+  auto *footer = new QFrame;
+  footer->setObjectName("settingsFooter");
+  auto *footerLayout = new QHBoxLayout(footer);
+  footerLayout->setContentsMargins(16, 9, 19, 9);
   auto *buttons = new navidog::ui::FormButtons;
-  root->addWidget(buttons);
+  for (auto *button : buttons->buttons()) {
+    if (auto *push = qobject_cast<QPushButton*>(button)) {
+      push->setAutoDefault(false);
+      push->setDefault(false);
+    }
+  }
+  footerLayout->addStretch();
+  footerLayout->addWidget(buttons);
+  root->addWidget(footer);
   QMap<QString, QWidget *> controls;
   auto configLines =
       QString::fromStdString(sc::dumpFormatStyle({})).split('\n');
@@ -760,7 +843,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
                value = line.section(':', 1).trimmed();
     QWidget *control = nullptr;
     if (value == "true" || value == "false")
-      control = new navidog::ui::CheckBox;
+      control = new PreferenceSwitch;
     else if (!value.isEmpty() && value.front().isDigit()) {
       auto *spin = new navidog::ui::NumberInput;
       spin->setRange(key == "IndentWidth" || key == "TabWidth" ? 1 : 0,
@@ -803,6 +886,102 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
                   : 0;
     forms[tab]->addRow(label(key), control);
   }
+  struct SettingMatch {
+    int category;
+    int formatTab;
+    QWidget* row;
+    QString title;
+    QString terms;
+  };
+  QVector<SettingMatch> settingMatches;
+  for (int i = 0; i < settingsPages->count(); ++i) {
+    const auto name = categories->item(i)->text();
+    settingMatches.push_back({i, -1, nullptr, name, name});
+    for (auto *row : settingsPages->widget(i)->findChildren<QWidget*>()) {
+      const auto title = row->property("preferenceTitle").toString();
+      if (title.isEmpty()) continue;
+      int tab = -1;
+      for (int j = 0; j < pages->count(); ++j) {
+        if (pages->widget(j)->isAncestorOf(row)) {
+          tab = j;
+          break;
+        }
+      }
+      const auto detail = row->property("preferenceDetail").toString();
+      const auto section = tab >= 0 ? name + " · " + pages->tabText(tab) : name;
+      const auto* target = row->focusProxy();
+      const auto help = target ? target->toolTip() : QString{};
+      settingMatches.push_back({i, tab, row, title + "    ·    " + section, title + ' ' + detail + ' ' + help});
+    }
+  }
+
+  const auto showCategory = [=](int index) {
+    if (index < 0) return;
+    contentPages->setCurrentWidget(settingsPages);
+    settingsPages->setCurrentIndex(index);
+    pageTitle->setText(categories->item(index)->text());
+  };
+  QObject::connect(categories, &QListWidget::currentRowChanged, &dialog, [=](int index) {
+    search->clear();
+    showCategory(index);
+  });
+  QObject::connect(search, &QLineEdit::textChanged, &dialog, [=](const QString& text) {
+    const auto words = text.simplified().split(' ', Qt::SkipEmptyParts);
+    if (words.isEmpty()) {
+      showCategory(categories->currentRow());
+      return;
+    }
+    searchResults->clear();
+    for (int i = 0; i < settingMatches.size(); ++i) {
+      const auto& item = settingMatches.at(i);
+      const auto matched = std::all_of(words.cbegin(), words.cend(), [&](const QString& word) {
+        return item.terms.contains(word, Qt::CaseInsensitive);
+      });
+      if (!matched) continue;
+      auto *result = new QListWidgetItem(categories->item(item.category)->icon(), item.title);
+      result->setData(Qt::UserRole, i);
+      searchResults->addItem(result);
+    }
+    pageTitle->setText("搜索结果");
+    if (searchResults->count()) {
+      searchResults->setCurrentRow(0);
+      contentPages->setCurrentWidget(searchResults);
+    } else {
+      contentPages->setCurrentWidget(emptyResults);
+    }
+  });
+  const auto openResult = [=, &dialog](QListWidgetItem* result) {
+    if (!result || contentPages->currentWidget() != searchResults) return;
+    const auto match = settingMatches.at(result->data(Qt::UserRole).toInt());
+    search->clear();
+    categories->setCurrentRow(match.category);
+    if (match.formatTab >= 0)
+      pages->setCurrentIndex(match.formatTab);
+    if (!match.row) {
+      categories->setFocus();
+      return;
+    }
+    QTimer::singleShot(0, &dialog, [row = match.row] {
+      for (auto* parent = row->parentWidget(); parent; parent = parent->parentWidget()) {
+        if (auto* scroll = qobject_cast<QScrollArea*>(parent)) {
+          scroll->ensureWidgetVisible(row, 0, 12);
+          break;
+        }
+      }
+      if (row->focusProxy() && row->focusProxy()->isEnabled())
+        row->setFocus(Qt::TabFocusReason);
+    });
+  };
+  QObject::connect(searchResults, &QListWidget::itemClicked, &dialog, openResult);
+  QObject::connect(searchResults, &QListWidget::itemActivated, &dialog, openResult);
+  QObject::connect(search, &QLineEdit::returnPressed, &dialog, [=] { openResult(searchResults->currentItem()); });
+  auto *settingsFind = new QShortcut(QKeySequence::Find, &dialog);
+  QObject::connect(settingsFind, &QShortcut::activated, &dialog, [search] {
+    search->setFocus();
+    search->selectAll();
+  });
+  categories->setCurrentRow(qBound(0, category, settingsPages->count() - 1));
+
   auto setStyle = [&](const sc::FormatStyle &style) {
     for (const auto &line :
          QString::fromStdString(sc::dumpFormatStyle(style)).split('\n')) {

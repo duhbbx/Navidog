@@ -139,25 +139,26 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     toolbar->setStyleSheet("QWidget#erToolbar{background:#eaf1f5;border-bottom:1px solid #cbd8e4}");
     auto* row = new QHBoxLayout(toolbar);
     row->setContentsMargins(8,5,8,5);
-    auto button = [&](const QString& label,const QString& name,auto slot) {
-        auto* control = new ui::Button(label,name);
+    auto button = [&](const QString& label,const QString& name,ui::QuickActionIcon icon,auto slot) {
+        auto* control = new ui::Button(label,name,icon);
         row->addWidget(control);
         connect(control,&QToolButton::clicked,this,slot);
         return control;
     };
-    button("逆向导入…","erReverse",[this] { if (reverseRequested) reverseRequested(); });
-    button("比对数据库…","erCompare",[this] { if (!busy() && compareRequested) compareRequested(); });
-    button("新建表","erNewTable",[this] { editTable(-1,false); });
-    button("新建视图","erNewView",[this] { editTable(-1,true); });
-    edit_ = button("编辑","erEdit",[this] { if (selected_ >= 0) editTable(selected_,project_.entities[selected_].table.node.kind=="view"); });
-    link_ = button("新建关系","erNewRelation",[this] { addRelation(); });
-    remove_ = button("移除","erRemove",[this] { removeSelected(); });
+    button("逆向导入…","erReverse", navidog::ui::QuickActionIcon::Open,[this] { if (reverseRequested) reverseRequested(); });
+    button("比对数据库…","erCompare", navidog::ui::QuickActionIcon::Compare,[this] { if (!busy() && compareRequested) compareRequested(); });
+    button("新建表","erNewTable", navidog::ui::QuickActionIcon::NewTable,[this] { editTable(-1,false); });
+    button("新建视图","erNewView", navidog::ui::QuickActionIcon::Views,[this] { editTable(-1,true); });
+    edit_ = button("编辑","erEdit", navidog::ui::QuickActionIcon::EditTable,[this] { if (selected_ >= 0) editTable(selected_,project_.entities[selected_].table.node.kind=="view"); });
+    link_ = button("新建关系","erNewRelation", navidog::ui::QuickActionIcon::Link,[this] { addRelation(); });
+    remove_ = button("移除","erRemove", navidog::ui::QuickActionIcon::Remove,[this] { removeSelected(); });
     row->addStretch();
-    save_ = button("保存模型","erSave",[this] { saveFile(); });
-    ddl_ = button("生成 SQL","erDDL",[this] { showDDL(); });
+    save_ = button("保存模型","erSave", navidog::ui::QuickActionIcon::Save,[this] { saveFile(); });
+    ddl_ = button("生成 SQL","erDDL", navidog::ui::QuickActionIcon::Query,[this] { showDDL(); });
     ddl_->setProperty("primary",true);
-    export_ = button("导出…","erExport",[this] { exportDocuments(); });
-    stop_ = button("停止","erStop",[this] { if (cancellation_) cancellation_->store(true); });
+    ui::setButtonIcon(ddl_, ui::QuickActionIcon::Query, Qt::white);
+    export_ = button("导出…","erExport", navidog::ui::QuickActionIcon::Export,[this] { exportDocuments(); });
+    stop_ = button("停止","erStop", navidog::ui::QuickActionIcon::Stop,[this] { if (cancellation_) cancellation_->store(true); });
     layout->addWidget(toolbar);
 
     auto* split = new QSplitter(Qt::Horizontal);

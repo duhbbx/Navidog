@@ -27,8 +27,71 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss)a<<A::NewSchema;
         a<<A::NewQuery;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && !isManualJdbc(driver) && !isTrinoFamily(driver) && !isHiveThrift(driver) && driver != DatabaseKind::Cassandra && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
+    }
+    if(isTrinoFamily(driver) || isHiveThrift(driver) || driver == DatabaseKind::Cassandra || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
+        if(kind=="database" || kind=="schema")
+            return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
+        if(kind=="table" || kind=="view" || kind=="iotdbDevice")return {A::Preview,A::Definition,A::NewQuery,A::Refresh,A::CopyName};
+        if(QStringList{"tables","views","columns","tdStables","tdChildren","hivePartitions","iotdbDevices","iotdbMeasurements"}.contains(kind))return {A::Refresh,A::CopyName};
+        return {A::CopyName};
+    }
+    if(driver==DatabaseKind::Access || driver==DatabaseKind::Ignite2 || driver==DatabaseKind::Ignite3) {
+        if(kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
+        if(kind=="table" || kind=="view") return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
+        if(QStringList{"tables","views","columns"}.contains(kind))return {A::Refresh,A::CopyName};
+        return {A::CopyName};
+    }
+    if (kind == "nativeWireInfo") return {A::Preview,A::CopyName};
+    if (isManualJdbc(driver)) {
+        if (kind == "database" || kind == "schema") return {A::NewQuery,A::Refresh,A::CopyName};
+        if (kind == "table" || kind == "view") return {A::Preview,A::Refresh,A::CopyName};
+        if (kind == "tables" || kind == "views" || kind == "columns") return {A::Refresh,A::CopyName};
+        return {A::CopyName};
+    }
+    if (isHttpMetadataService(driver) || driver==DatabaseKind::Mqtt)
+        return kind == "httpServiceInfo" ? QVector<A>{A::Preview,A::CopyName} : QVector<A>{A::CopyName};
+    if(driver==DatabaseKind::NebulaGraph) {
+        if(kind=="nebulaSpace") return {A::NewQuery,A::Refresh,A::CopyName};
+        if(kind=="nebulaTag" || kind=="nebulaEdge") return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
+        if(kind=="nebulaTags" || kind=="nebulaEdges") return {A::Refresh,A::CopyName};
+        return {A::CopyName};
+    }
+    if(driver==DatabaseKind::Neo4j) {
+        if(kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
+        if(kind=="neoLabel" || kind=="neoType") return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
+        if(kind=="neoLabels" || kind=="neoTypes") return {A::Refresh,A::CopyName};
+        return {A::CopyName};
+    }
+    if(driver==DatabaseKind::ZooKeeper) {
+        if(kind=="zooNode") return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
+        return {A::CopyName};
+    }
+    if (driver==DatabaseKind::RocketMq) {
+        if (QStringList{"rocketTopics","rocketTopic","rocketGroups"}.contains(kind))
+            return {A::Preview,A::Refresh,A::CopyName};
+        if (QStringList{"rocketBrokers","rocketQueues","rocketOffsets","rocketGroup"}.contains(kind))
+            return {A::Preview,A::CopyName};
+        return {A::CopyName};
+    }
+    if(driver==DatabaseKind::Kafka) {
+        if(QStringList{"kafkaTopics","kafkaTopic","kafkaGroups"}.contains(kind))
+            return {A::Preview,A::Refresh,A::CopyName};
+        if(kind=="kafkaBrokers" || kind=="kafkaGroup") return {A::Preview,A::CopyName};
+        return {A::CopyName};
+    }
+    if(isEtcd(driver)) {
+        if(kind=="etcdDirectory" || kind=="etcdKeys")return {A::Preview,A::Refresh,A::CopyName};
+        if(kind=="etcdStatus" || kind=="etcdKey")return {A::Preview,A::CopyName};
+        return {};
+    }
+    if(driver==DatabaseKind::RabbitMq) {
+        if(QStringList{"rabbitVhosts","rabbitVhost","rabbitQueues","rabbitExchanges"}.contains(kind))
+            return {A::Preview,A::Refresh,A::CopyName};
+        if(QStringList{"rabbitOverview","rabbitQueue","rabbitExchange","rabbitBindings"}.contains(kind))
+            return {A::Preview,A::CopyName};
+        return {};
     }
     if(driver==DatabaseKind::Redis) {
         if(kind=="redisKeys")return {A::NewQuery,A::Refresh};
@@ -72,9 +135,16 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
             return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
         if(isRoutineObject(kind) && driver==DatabaseKind::OpenGauss)
             return {A::Definition,A::DebugSource,A::NewQuery,A::CopyName};
-        if(QStringList{"index","constraint","function","procedure"}.contains(kind))
+        if(QStringList{"index","constraint","function","procedure","sequence"}.contains(kind))
             return {A::Definition,A::NewQuery,A::CopyName};
-        if(QStringList{"tables","views","columns","indexes","constraints","functions","procedures"}.contains(kind))
+        if(QStringList{"tables","views","columns","indexes","constraints","functions","procedures","sequences"}.contains(kind))
+            return {A::Refresh,A::CopyName};
+        return {A::CopyName};
+    }
+    if (isInterSystems(driver) || isSpanner(driver) || driver==DatabaseKind::BigQuery) {
+        if (kind == "schema") return {A::NewQuery,A::Separator,A::Refresh,A::CopyName};
+        if (kind == "table" || kind == "view") return {A::Preview,A::NewQuery,A::Separator,A::Refresh,A::CopyName};
+        if (QStringList{"tables","views","columns","functions","procedures"}.contains(kind))
             return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }
@@ -94,9 +164,10 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
                     A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
         if(kind=="table" || kind=="view")
             return {A::Preview,A::Definition,A::Separator,A::Refresh,A::CopyName};
+        if(kind=="sequence") return {A::Definition,A::CopyName};
         if(kind=="function" || kind=="procedure")
             return {A::Definition,A::Separator,A::Refresh,A::CopyName};
-        if(QStringList{"tables","views","columns","functions","procedures"}.contains(kind))
+        if(QStringList{"tables","views","columns","functions","procedures","sequences"}.contains(kind))
             return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }

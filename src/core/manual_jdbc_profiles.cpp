@@ -1,0 +1,72 @@
+#include "navidog/manual_jdbc_profiles.hpp"
+#include "navidog/types.hpp"
+
+#include <QRegularExpression>
+#include <QUrl>
+#include <algorithm>
+#include <stdexcept>
+
+namespace navidog {
+namespace {
+using K = DatabaseKind;
+
+const QVector<ManualJdbcProfile> presets{
+    {K::CustomJdbc,"custom-jdbc","自定义 JDBC","","jdbc:<protocol>:<connection>",0},
+    {K::JdbcX,"jdbcx","JDBCX","","jdbc:<protocol>:<connection>",0},
+    {K::H2Legacy,"h2-legacy","H2 2.1 Legacy","org.h2.Driver","jdbc:h2:tcp://host:9092/database;IFEXISTS=TRUE",9092},
+    {K::Informix,"informix","IBM Informix","com.informix.jdbc.IfxDriver",
+     "jdbc:informix-sqli://host:9088/database:INFORMIXSERVER=instance",9088},
+    {K::DatabricksSql,"databricks-sql","Databricks SQL","com.databricks.client.jdbc.Driver",
+     "jdbc:databricks://host:443/default;httpPath=/sql/1.0/warehouses/id;AuthMech=3",443},
+    {K::SapHana,"sap-hana","SAP HANA","com.sap.db.jdbc.Driver","jdbc:sap://host:30015/?encrypt=true",30015},
+    {K::Teradata,"teradata","Teradata","com.teradata.jdbc.TeraDriver","jdbc:teradata://host/DATABASE=database",1025},
+    {K::Vertica,"vertica","Vertica","com.vertica.jdbc.Driver","jdbc:vertica://host:5433/database",5433},
+    {K::Exasol,"exasol","Exasol","com.exasol.jdbc.EXADriver","jdbc:exa:host:8563",8563},
+    {K::Snowflake,"snowflake","Snowflake","net.snowflake.client.jdbc.SnowflakeDriver",
+     "jdbc:snowflake://account.snowflakecomputing.com/?warehouse=warehouse",443},
+    {K::Redshift,"redshift","Amazon Redshift","com.amazon.redshift.jdbc.Driver",
+     "jdbc:redshift://host:5439/database?sslmode=verify-full",5439},
+    {K::Kylin,"kylin","Apache Kylin","org.apache.kylin.jdbc.Driver","jdbc:kylin://host:7070/project",7070},
+    {K::Kyuubi,"kyuubi","Apache Kyuubi","org.apache.hive.jdbc.HiveDriver","jdbc:hive2://host:10009/default",10009},
+    {K::Impala,"impala","Apache Impala","com.cloudera.impala.jdbc.Driver","jdbc:impala://host:21050/default",21050},
+    {K::Dremio,"dremio","Dremio","org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver",
+     "jdbc:arrow-flight-sql://host:32010?useEncryption=true",32010},
+    {K::Phoenix,"phoenix","Apache Phoenix","org.apache.phoenix.queryserver.client.Driver",
+     "jdbc:phoenix:thin:url=https://host:8765;serialization=PROTOBUF",8765},
+    {K::GBase8a,"gbase8a","南大通用 GBase 8a","","jdbc:gbase://host:5258/database",5258},
+    {K::GBase8s,"gbase8s","南大通用 GBase 8s","","",0},
+    {K::YashanDb,"yashandb","崖山 YashanDB","","jdbc:yasdb://host:1688",1688},
+    {K::SunDb,"sundb","科蓝 SUNDB","","",0},
+    {K::Oscar,"oscar","神通 OSCAR","","",0},
+    {K::XuguDb,"xugudb","虚谷 XuguDB","","",0},
+    {K::Inceptor,"inceptor","星环 Inceptor","","",0},
+    {K::ArgoDb,"argodb","星环 ArgoDB","","",0}
+};
+}
+
+const QVector<ManualJdbcProfile> &manualJdbcProfiles() { return presets; }
+
+const ManualJdbcProfile *manualJdbcProfile(DatabaseKind kind) {
+    const auto entry = std::find_if(presets.cbegin(),presets.cend(),[kind](const auto &preset) {
+        return preset.kind == kind;
+    });
+    return entry == presets.cend() ? nullptr : &*entry;
+}
+
+void validateManualJdbc(const ConnectionProfile &profile) {
+    const auto url = profile.jdbcConnectionUrl.trimmed();
+    const auto decoded = QUrl::fromPercentEncoding(url.toUtf8());
+    if (!url.startsWith("jdbc:") || url.size() < 7 || url.size() > 4096 ||
+        decoded.contains(QRegularExpression("[\\x00-\\x1f\\x7f]")))
+        throw std::runtime_error("请填写 JDBC URL");
+    static const QRegularExpression secrets(
+        R"((?i)(?:[?;&,:({\[]\s*(?:user(?:name)?|uid|pwd|password|passwd|(?:access|oauth|auth|refresh)[_-]?token|token|api[_-]?key|secret|client[_-]?secret|private[_-]?key)\s*=)|(?://[^/?#;]*@))");
+    if (secrets.match(decoded).hasMatch())
+        throw std::runtime_error("请在独立的凭据字段填写账号、密码或令牌");
+    static const QRegularExpression qualifiedClass(R"(^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$)");
+    if (!qualifiedClass.match(profile.jdbcDriverClass).hasMatch() || profile.jdbcDriverClass.size() > 256)
+        throw std::runtime_error("请填写 JDBC 驱动类的完整名称");
+    if (profile.http.enabled || profile.ssh.enabled || profile.tls || profile.readOnly)
+        throw std::runtime_error("此 JDBC 连接由驱动 URL 和服务端账号控制传输与访问权限");
+}
+}

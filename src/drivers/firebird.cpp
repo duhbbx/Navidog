@@ -1,0 +1,260 @@
+#include "navidog/database.hpp"
+#include "collector.hpp"
+#include "cancel_watch.hpp"
+#include <ibase.h>
+#include <QScopeGuard>
+#include <cstring>
+#include <vector>
+
+namespace navidog {
+namespace {
+QString firebirdError(const ISC_STATUS *status) {
+    QStringList lines;
+    char text[512];
+    while (lines.size() < 8 && fb_interpret(text, sizeof(text), &status))
+        lines << QString::fromUtf8(text);
+    return lines.isEmpty() ? QString("Firebird 请求失败") : lines.join('\n');
+}
+void check(ISC_STATUS code, const ISC_STATUS *status) {
+    if (code != 0) native::fail(firebirdError(status));
+}
+void dpbString(QByteArray &dpb, char tag, const QByteArray &bytes) {
+    if (bytes.size() > 255 || bytes.contains('\0')) native::fail("Firebird 连接选项无效或过长");
+    dpb.append(tag);
+    dpb.append(char(bytes.size()));
+    dpb.append(bytes);
+}
+qint64 affectedRows(isc_stmt_handle &statement) {
+    ISC_STATUS_ARRAY status{};
+    const char item = isc_info_sql_records;
+    ISC_UCHAR reply[64]{};
+    if (isc_dsql_sql_info(status, &statement, 1, &item, sizeof(reply), reinterpret_cast<char *>(reply)) != 0 ||
+        reply[0] != isc_info_sql_records)
+        return 0;
+    const auto end = 3 + isc_portable_integer(reply + 1, 2);
+    if (end > int(sizeof(reply))) return 0;
+    qint64 rows = 0;
+    for (ISC_INT64 offset = 3; offset + 3 <= end && reply[offset] != isc_info_end;) {
+        const auto code = reply[offset];
+        const auto size = isc_portable_integer(reply + offset + 1, 2);
+        offset += 3;
+        if (size < 1 || size > 8 || offset + size > end) return 0;
+        if (code == isc_info_req_insert_count || code == isc_info_req_update_count || code == isc_info_req_delete_count)
+            rows += isc_portable_integer(reply + offset, short(size));
+        offset += size;
+    }
+    return rows;
+}
+
+struct SqlDescriptor {
+    std::vector<char> storage;
+    XSQLDA *resize(int count) {
+        if (count < 0 || count > 4096) native::fail("Firebird 列数或参数数量超过 4096");
+        storage.assign(XSQLDA_LENGTH(qMax(1, count)), 0);
+        auto *descriptor = reinterpret_cast<XSQLDA *>(storage.data());
+        descriptor->version = SQLDA_VERSION1;
+        descriptor->sqln = short(qMax(1, count));
+        return descriptor;
+    }
+};
+struct Field {
+    QByteArray bytes;
+    short indicator = 0;
+};
+
+class FirebirdDatabase final : public Database {
+    isc_db_handle database_ = 0;
+    isc_tr_handle transaction_ = 0;
+    bool readOnly_, autoCommit_ = true, usable_ = true;
+    QString version_;
+
+    void begin() {
+        const char tpb[]{isc_tpb_version3, isc_tpb_read_committed, isc_tpb_rec_version,
+                         isc_tpb_nowait, char(readOnly_ ? isc_tpb_read : isc_tpb_write)};
+        ISC_STATUS_ARRAY status{};
+        check(isc_start_transaction(status, &transaction_, 1, &database_, short(sizeof(tpb)), tpb), status);
+    }
+    void finish(bool commit) {
+        ISC_STATUS_ARRAY status{};
+        if (commit) check(isc_commit_transaction(status, &transaction_), status);
+        else check(isc_rollback_transaction(status, &transaction_), status);
+    }
+    QVariant blob(const ISC_QUAD &id, bool text, int limit, QueryResult &out, const Cancellation &cancel) {
+        ISC_STATUS_ARRAY status{};
+        isc_blob_handle handle = 0;
+        auto key = id;
+        check(isc_open_blob2(status, &database_, &transaction_, &handle, &key, 0, nullptr), status);
+        const auto close = qScopeGuard([&] { ISC_STATUS_ARRAY ignored{}; isc_close_blob(ignored, &handle); });
+        QByteArray bytes;
+        char buffer[8192];
+        while (!cancel->load() && bytes.size() <= limit) {
+            unsigned short size = 0;
+            const auto code = isc_get_segment(status, &handle, &size,
+                static_cast<unsigned short>(qMin<int>(sizeof(buffer), limit + 1 - bytes.size())), buffer);
+            if (code == isc_segstr_eof) break;
+            if (code != 0 && code != isc_segment) check(code, status);
+            bytes.append(buffer, size);
+        }
+        if (bytes.size() > limit) { bytes.truncate(limit); out.cellTruncated = true; }
+        return text ? QVariant(QString::fromUtf8(bytes)) : QVariant(bytes);
+    }
+
+public:
+    explicit FirebirdDatabase(const ConnectionProfile &profile) : readOnly_(profile.readOnly) {
+        auto host = profile.transportHost.isEmpty() ? profile.host : profile.transportHost;
+        if (host.contains(':') && !host.startsWith('[')) host = '[' + host + ']';
+        const auto address = ("inet://" + host + ':' + QString::number(profile.transportPort ? profile.transportPort : profile.port) +
+                              '/' + profile.database).toUtf8();
+        if (address.size() > 4096) native::fail("Firebird 连接地址过长");
+        QByteArray dpb(1, char(isc_dpb_version1));
+        dpbString(dpb, isc_dpb_user_name, profile.user.toUtf8());
+        dpbString(dpb, isc_dpb_password, profile.password.toUtf8());
+        dpbString(dpb, isc_dpb_lc_ctype, "UTF8");
+        dpbString(dpb, isc_dpb_config, "Providers = Remote\nWireCrypt = Required\nConnectionTimeout = " + QByteArray::number(profile.advanced.connectTimeout));
+        ISC_STATUS_ARRAY status{};
+        const auto attached = isc_attach_database(status, short(address.size()), address.constData(), &database_, short(dpb.size()), dpb.constData());
+        dpb.fill('\0');
+        check(attached, status);
+        try {
+            auto result = execute("SELECT RDB$GET_CONTEXT('SYSTEM', 'ENGINE_VERSION') FROM RDB$DATABASE", {}, cancellation());
+            if (!result.error.isEmpty()) native::fail(result.error);
+            version_ = result.rows.value(0).value(0).toString();
+        } catch (...) {
+            isc_detach_database(status, &database_);
+            throw;
+        }
+    }
+    ~FirebirdDatabase() override {
+        ISC_STATUS_ARRAY status{};
+        if (transaction_) isc_rollback_transaction(status, &transaction_);
+        if (database_) isc_detach_database(status, &database_);
+    }
+    QString serverVersion() override { return version_; }
+    bool healthy() const override { return usable_; }
+    TransactionState transactionState() const override { return transaction_ ? TransactionState::Active : TransactionState::Idle; }
+    void setAutoCommit(bool enabled) override { autoCommit_ = enabled; }
+    QStringList tables() override { return {}; }
+    QueryResult transaction(TransactionAction action, const Cancellation &cancel) override {
+        QueryResult out;
+        if (cancel->load()) { out.cancelled = true; return out; }
+        if (action == TransactionAction::Begin) {
+            if (transaction_) out.error = "Firebird 事务已开启";
+            else begin();
+        } else if (transaction_) finish(action == TransactionAction::Commit);
+        return out;
+    }
+    QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+        return executeBound(sql, {}, limits, cancel);
+    }
+    QueryResult executeBound(const QString &sql, const QVector<QVariant> &parameters,
+                             QueryLimits limits, const Cancellation &cancel) override {
+        native::validate(sql, sql::Dialect::SQLite);
+        native::Collector collector(limits);
+        auto &out = collector.result;
+        if (cancel->load()) { out.cancelled = true; return out; }
+        const bool implicit = !transaction_ && autoCommit_;
+        try {
+            if (!transaction_) begin();
+            {
+                auto attachment = database_;
+                native::CancelWatch watch(cancel, [attachment]() mutable {
+                    ISC_STATUS_ARRAY status{};
+                    fb_cancel_operation(status, &attachment, fb_cancel_raise);
+                });
+                ISC_STATUS_ARRAY status{};
+                isc_stmt_handle statement = 0;
+                check(isc_dsql_allocate_statement(status, &database_, &statement), status);
+                const auto drop = qScopeGuard([&] { ISC_STATUS_ARRAY ignored{}; isc_dsql_free_statement(ignored, &statement, DSQL_drop); });
+                const auto text = sql.toUtf8();
+                if (text.size() > 65535) native::fail("Firebird 单条 SQL 超过 64 KiB");
+                SqlDescriptor outputBuffer, inputBuffer;
+                auto *output = outputBuffer.resize(1);
+                check(isc_dsql_prepare(status, &transaction_, &statement, static_cast<unsigned short>(text.size()), text.constData(), SQL_DIALECT_V6, output), status);
+                if (output->sqld > output->sqln) {
+                    output = outputBuffer.resize(output->sqld);
+                    check(isc_dsql_describe(status, &statement, SQL_DIALECT_V6, output), status);
+                }
+                auto *input = inputBuffer.resize(int(parameters.size()));
+                check(isc_dsql_describe_bind(status, &statement, SQL_DIALECT_V6, input), status);
+                if (input->sqld != parameters.size()) native::fail("Firebird 参数数量不匹配");
+                std::vector<Field> bound(parameters.size()), fields(output->sqld);
+                for (int i = 0; i < input->sqld; ++i) {
+                    const auto &value = parameters[i];
+                    if (value.userType() == QMetaType::QByteArray) native::fail("Firebird 暂不支持绑定二进制参数");
+                    const auto bytes = value.toString().toUtf8();
+                    if (bytes.size() > 32765) native::fail("Firebird 文本参数超过 32765 字节");
+                    auto &field = bound[i];
+                    const auto length = short(bytes.size());
+                    field.bytes.resize(sizeof(length));
+                    std::memcpy(field.bytes.data(), &length, sizeof(length));
+                    field.bytes.append(bytes);
+                    field.indicator = !value.isValid() || value.isNull() ? -1 : 0;
+                    auto &v = input->sqlvar[i];
+                    v.sqltype = SQL_VARYING | 1;
+                    v.sqllen = length;
+                    v.sqldata = field.bytes.data();
+                    v.sqlind = &field.indicator;
+                }
+                for (int i = 0; i < output->sqld; ++i) {
+                    auto &v = output->sqlvar[i];
+                    auto &field = fields[i];
+                    out.columns << QString::fromUtf8(v.aliasname, v.aliasname_length);
+                    const auto type = v.sqltype & ~1;
+                    if (type == SQL_ARRAY) native::fail("Firebird 数组结果请在 SQL 中展开后读取");
+                    if (type == SQL_BLOB) field.bytes.resize(sizeof(ISC_QUAD));
+                    else if (type == SQL_NULL) field.bytes.resize(1);
+                    else {
+                        const auto capacity = type == SQL_TEXT || type == SQL_VARYING ? qMax<short>(1, v.sqllen) : 256;
+                        v.sqltype = SQL_VARYING | 1;
+                        v.sqllen = short(capacity);
+                        field.bytes.resize(capacity + int(sizeof(short)));
+                    }
+                    v.sqldata = field.bytes.data();
+                    v.sqlind = &field.indicator;
+                }
+                check(isc_dsql_execute(status, &transaction_, &statement, SQL_DIALECT_V6, input->sqld ? input : nullptr), status);
+                while (output->sqld && !cancel->load()) {
+                    const auto state = isc_dsql_fetch(status, &statement, SQL_DIALECT_V6, output);
+                    if (state == 100) break;
+                    check(state, status);
+                    if (out.rows.size() >= limits.maxRows) { out.truncated = true; break; }
+                    QVector<QVariant> row;
+                    row.reserve(output->sqld);
+                    for (int i = 0; i < output->sqld; ++i) {
+                        const auto &field = fields[i];
+                        const auto &metadata = output->sqlvar[i];
+                        if (field.indicator < 0 || (metadata.sqltype & ~1) == SQL_NULL) { row << QVariant{}; continue; }
+                        if ((metadata.sqltype & ~1) == SQL_BLOB) {
+                            ISC_QUAD id;
+                            std::memcpy(&id, field.bytes.constData(), sizeof(id));
+                            row << blob(id, metadata.sqlsubtype == 1, limits.maxCellBytes, out, cancel);
+                        } else {
+                            unsigned short length;
+                            std::memcpy(&length, field.bytes.constData(), sizeof(length));
+                            if (length > metadata.sqllen) native::fail("Firebird 文本结果长度无效");
+                            out.cellTruncated |= length > limits.maxCellBytes;
+                            row << QString::fromUtf8(field.bytes.constData() + sizeof(length), qMin<int>(length, limits.maxCellBytes));
+                        }
+                    }
+                    if (!collector.add(std::move(row))) break;
+                    if (preview_) preview_(out);
+                }
+                if (!cancel->load() && out.columns.isEmpty()) out.affectedRows = affectedRows(statement);
+            }
+            out.cancelled = cancel->load();
+            if (implicit) finish(!out.cancelled);
+        } catch (const std::exception &error) {
+            out.cancelled = cancel->load();
+            if (!out.cancelled) out.error = QString::fromUtf8(error.what());
+            if (implicit && transaction_) {
+                try { finish(false); } catch (...) { usable_ = false; }
+            }
+        }
+        return out;
+    }
+};
+}
+std::unique_ptr<Database> connectFirebird(const ConnectionProfile &profile) {
+    return std::make_unique<FirebirdDatabase>(profile);
+}
+}

@@ -31,7 +31,7 @@ struct Marker {
 };
 
 bool questionMarkers(DatabaseKind kind) {
-    return kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb ||
+    return kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird ||
         kind == DatabaseKind::SQLServer || isMySqlFamily(kind) || isAnalyticalMySql(kind) ||
         (usesJdbcDriver(kind) && !usesPostgresCompatibleSql(kind));
 }

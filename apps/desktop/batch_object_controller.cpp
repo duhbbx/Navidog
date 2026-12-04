@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "components.hpp"
 #include "data_pane.hpp"
 #include "export_paths.hpp"
 #include "navigation_pane.hpp"
@@ -50,32 +51,32 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
     auto* heading=menu->addAction(QString("已选择 %1 个对象").arg(nodes.size()));
     heading->setEnabled(false);
     menu->addSeparator();
-    auto* generate=menu->addMenu("批量生成 SQL");
+    auto* generate=navidog::ui::addIconMenu(*menu, navidog::ui::QuickActionIcon::Query, "批量生成 SQL");
     generate->setObjectName("contextGenerateBatchSql");
-    auto* exportMenu=menu->addMenu("批量导出 SQL");
+    auto* exportMenu=navidog::ui::addIconMenu(*menu, navidog::ui::QuickActionIcon::Export, "批量导出 SQL");
     exportMenu->setObjectName("contextExportBatchSql");
     for (const auto& choice : choices) {
         if (!navidog::supportsObjectBatchSql(driver,kind,choice.type)) continue;
         const auto type=choice.type;
-        generate->addAction(choice.title,this,[this,id,nodes,type] { submitBatchObjectSql(id,nodes,type,false); });
-        exportMenu->addAction(choice.title,this,[this,id,nodes,type] { submitBatchObjectSql(id,nodes,type,true); });
+        navidog::ui::addIconAction(*generate, navidog::ui::QuickActionIcon::Query, choice.title,this,[this,id,nodes,type] { submitBatchObjectSql(id,nodes,type,false); });
+        navidog::ui::addIconAction(*exportMenu, navidog::ui::QuickActionIcon::Export, choice.title,this,[this,id,nodes,type] { submitBatchObjectSql(id,nodes,type,true); });
     }
     generate->setEnabled(!service_.busy() && !generate->isEmpty());
     exportMenu->setEnabled(!service_.busy() && !exportMenu->isEmpty());
     if (navidog::supportsObjectBatchDrop(driver,kind)) {
         const bool writable=!profile->readOnly && !profile->http.enabled && !service_.busy();
         menu->addSeparator();
-        auto* drop=menu->addAction("批量删除…",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,false); });
+        auto* drop=navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Remove, "批量删除…",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,false); });
         drop->setObjectName("contextBatchDrop");
         drop->setEnabled(writable);
         if (navidog::supportsObjectCascade(driver,kind)) {
-            auto* cascade=menu->addAction("批量级联删除…",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,true); });
+            auto* cascade=navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Remove, "批量级联删除…",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,true); });
             cascade->setObjectName("contextBatchCascadeDrop");
             cascade->setEnabled(writable);
         }
     }
     menu->addSeparator();
-    menu->addAction("复制名称",this,[nodes] {
+    navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Copy, "复制名称",this,[nodes] {
         QStringList names;
         for (const auto& node : nodes) names << node.name;
         QApplication::clipboard()->setText(names.join('\n'));

@@ -6,6 +6,9 @@
 #include <QFileInfo>
 #include <QHash>
 #include <mutex>
+#include <cstring>
+#include <utility>
+#include <vector>
 
 namespace navidog {
 namespace {
@@ -26,7 +29,12 @@ std::shared_ptr<Instance> openInstance(const ConnectionProfile& profile) {
     auto instance = std::make_shared<Instance>();
     duckdb_config config = nullptr;
     if (duckdb_create_config(&config) != DuckDBSuccess) native::fail("无法创建 DuckDB 配置");
-    duckdb_set_config(config, "access_mode", profile.readOnly ? "READ_ONLY" : "READ_WRITE");
+    if (duckdb_set_config(config, "access_mode", profile.readOnly ? "READ_ONLY" : "READ_WRITE") != DuckDBSuccess ||
+        duckdb_set_config(config, "autoinstall_known_extensions", "false") != DuckDBSuccess ||
+        duckdb_set_config(config, "autoload_known_extensions", "false") != DuckDBSuccess) {
+        duckdb_destroy_config(&config);
+        native::fail("无法应用 DuckDB 文件及扩展配置");
+    }
     char* error = nullptr;
     auto opened = duckdb_open_ext(QFile::encodeName(path).constData(), &instance->handle, config, &error);
     duckdb_destroy_config(&config);
@@ -47,6 +55,89 @@ struct Prepared {
     duckdb_prepared_statement value = nullptr;
     ~Prepared() { duckdb_destroy_prepare(&value); }
 };
+
+struct Chunk {
+    duckdb_data_chunk value = nullptr;
+    ~Chunk() { if (value) duckdb_destroy_data_chunk(&value); }
+};
+struct Column {
+    duckdb_logical_type type;
+    duckdb_type kind;
+    Column(duckdb_result &result, idx_t index)
+        : type(duckdb_column_logical_type(&result, index)), kind(duckdb_column_type(&result, index)) {}
+    ~Column() { duckdb_destroy_logical_type(&type); }
+    Column(const Column &) = delete;
+    Column(Column &&other) noexcept : type(std::exchange(other.type, nullptr)), kind(other.kind) {}
+};
+
+template<typename T> T vectorValue(const void *data, idx_t row) {
+    T value;
+    std::memcpy(&value, static_cast<const char *>(data) + sizeof(T) * row, sizeof(T));
+    return value;
+}
+
+duckdb_value scalar(const Column &column, const void *data, idx_t row) {
+    switch (column.kind) {
+    case DUCKDB_TYPE_BOOLEAN: return duckdb_create_bool(vectorValue<bool>(data, row));
+    case DUCKDB_TYPE_TINYINT: return duckdb_create_int8(vectorValue<int8_t>(data, row));
+    case DUCKDB_TYPE_SMALLINT: return duckdb_create_int16(vectorValue<int16_t>(data, row));
+    case DUCKDB_TYPE_INTEGER: return duckdb_create_int32(vectorValue<int32_t>(data, row));
+    case DUCKDB_TYPE_BIGINT: return duckdb_create_int64(vectorValue<int64_t>(data, row));
+    case DUCKDB_TYPE_UTINYINT: return duckdb_create_uint8(vectorValue<uint8_t>(data, row));
+    case DUCKDB_TYPE_USMALLINT: return duckdb_create_uint16(vectorValue<uint16_t>(data, row));
+    case DUCKDB_TYPE_UINTEGER: return duckdb_create_uint32(vectorValue<uint32_t>(data, row));
+    case DUCKDB_TYPE_UBIGINT: return duckdb_create_uint64(vectorValue<uint64_t>(data, row));
+    case DUCKDB_TYPE_HUGEINT: return duckdb_create_hugeint(vectorValue<duckdb_hugeint>(data, row));
+    case DUCKDB_TYPE_UHUGEINT: return duckdb_create_uhugeint(vectorValue<duckdb_uhugeint>(data, row));
+    case DUCKDB_TYPE_FLOAT: return duckdb_create_float(vectorValue<float>(data, row));
+    case DUCKDB_TYPE_DOUBLE: return duckdb_create_double(vectorValue<double>(data, row));
+    case DUCKDB_TYPE_DATE: return duckdb_create_date(vectorValue<duckdb_date>(data, row));
+    case DUCKDB_TYPE_TIME: return duckdb_create_time(vectorValue<duckdb_time>(data, row));
+    case DUCKDB_TYPE_TIME_TZ: return duckdb_create_time_tz_value(vectorValue<duckdb_time_tz>(data, row));
+    case DUCKDB_TYPE_TIMESTAMP: return duckdb_create_timestamp(vectorValue<duckdb_timestamp>(data, row));
+    case DUCKDB_TYPE_TIMESTAMP_TZ: return duckdb_create_timestamp_tz(vectorValue<duckdb_timestamp>(data, row));
+    case DUCKDB_TYPE_TIMESTAMP_S: return duckdb_create_timestamp_s(vectorValue<duckdb_timestamp_s>(data, row));
+    case DUCKDB_TYPE_TIMESTAMP_MS: return duckdb_create_timestamp_ms(vectorValue<duckdb_timestamp_ms>(data, row));
+    case DUCKDB_TYPE_TIMESTAMP_NS: return duckdb_create_timestamp_ns(vectorValue<duckdb_timestamp_ns>(data, row));
+    case DUCKDB_TYPE_INTERVAL: return duckdb_create_interval(vectorValue<duckdb_interval>(data, row));
+    case DUCKDB_TYPE_DECIMAL: {
+        auto lower = [](int64_t value) { return duckdb_hugeint{uint64_t(value), value < 0 ? -1 : 0}; };
+        duckdb_hugeint value;
+        switch (duckdb_decimal_internal_type(column.type)) {
+        case DUCKDB_TYPE_SMALLINT: value = lower(vectorValue<int16_t>(data, row)); break;
+        case DUCKDB_TYPE_INTEGER: value = lower(vectorValue<int32_t>(data, row)); break;
+        case DUCKDB_TYPE_BIGINT: value = lower(vectorValue<int64_t>(data, row)); break;
+        case DUCKDB_TYPE_HUGEINT: value = vectorValue<duckdb_hugeint>(data, row); break;
+        default: return nullptr;
+        }
+        return duckdb_create_decimal({duckdb_decimal_width(column.type), duckdb_decimal_scale(column.type), value});
+    }
+    default: return nullptr;
+    }
+}
+
+QVariant cell(const Column &column, duckdb_vector vector, idx_t row, native::Collector &collector) {
+    const auto *validity = duckdb_vector_get_validity(vector);
+    if (validity && !duckdb_validity_row_is_valid(const_cast<uint64_t *>(validity), row)) return {};
+    const auto *data = duckdb_vector_get_data(vector);
+    const auto length = [&](auto size) {
+        collector.result.cellTruncated |= size > decltype(size)(collector.limits.maxCellBytes);
+        return int(qMin(size, decltype(size)(collector.limits.maxCellBytes)));
+    };
+    if (column.kind == DUCKDB_TYPE_VARCHAR || column.kind == DUCKDB_TYPE_BLOB) {
+        auto value = vectorValue<duckdb_string_t>(data, row);
+        const auto size = length(duckdb_string_t_length(value));
+        const auto *bytes = duckdb_string_t_data(&value);
+        return column.kind == DUCKDB_TYPE_BLOB ? QVariant(QByteArray(bytes, size)) : QVariant(QString::fromUtf8(bytes, size));
+    }
+    auto value = scalar(column, data, row);
+    if (!value) return QString("请转换为 VARCHAR 查看此类型");
+    auto *text = duckdb_value_to_string(value);
+    duckdb_destroy_value(&value);
+    const auto result = text ? QString::fromUtf8(text, length(std::strlen(text))) : QString{};
+    duckdb_free(text);
+    return result;
+}
 
 class DuckDatabase final : public Database {
     std::shared_ptr<Instance> instance_;
@@ -100,7 +191,7 @@ public:
             if (bound != DuckDBSuccess) { out.error = "无法绑定 DuckDB 参数"; return out; }
         }
         Result result;
-        if (duckdb_execute_prepared(prepared.value, &result.value) != DuckDBSuccess) {
+        if (duckdb_execute_prepared_streaming(prepared.value, &result.value) != DuckDBSuccess) {
             out.error = QString::fromUtf8(duckdb_result_error(&result.value));
             out.cancelled = cancel->load();
             return out;
@@ -112,32 +203,35 @@ public:
         const auto columns = duckdb_column_count(&result.value);
         if (columns > 4096) { out.error = "DuckDB 结果列数超出上限"; return out; }
         for (idx_t c = 0; c < columns; ++c) out.columns << QString::fromUtf8(duckdb_column_name(&result.value, c));
-        const auto count = duckdb_row_count(&result.value);
-        for (idx_t r = 0; r < count && !cancel->load(); ++r) {
-            if (r >= idx_t(limits.maxRows)) { out.truncated = true; break; }
-            QVector<QVariant> row;
-            for (idx_t c = 0; c < columns; ++c) {
-                if (duckdb_value_is_null(&result.value,c,r)) { row << QVariant{}; continue; }
-                if (duckdb_column_type(&result.value,c) == DUCKDB_TYPE_BLOB) {
-                    auto blob = duckdb_value_blob(&result.value,c,r);
-                    out.cellTruncated |= blob.size > idx_t(limits.maxCellBytes);
-                    row << QByteArray(static_cast<const char*>(blob.data), int(qMin(blob.size, idx_t(limits.maxCellBytes))));
-                    duckdb_free(blob.data);
-                    continue;
-                }
-                auto data = duckdb_value_string(&result.value, c, r);
-                out.cellTruncated |= data.size > idx_t(limits.maxCellBytes);
-                if (data.data) row << QString::fromUtf8(data.data, int(qMin(data.size, idx_t(limits.maxCellBytes))));
-                else row << QString("该类型暂无文本预览");
-                duckdb_free(data.data);
-            }
-            if (!collector.add(std::move(row))) break;
+        if (duckdb_result_return_type(result.value) != DUCKDB_RESULT_TYPE_QUERY_RESULT) {
+            out.columns.clear();
+            return out;
         }
+        std::vector<Column> metadata;
+        metadata.reserve(columns);
+        for (idx_t c = 0; c < columns; ++c) metadata.emplace_back(result.value, c);
+        while (!cancel->load() && !out.truncated) {
+            Chunk chunk{duckdb_fetch_chunk(result.value)};
+            if (!chunk.value) break;
+            const auto count = duckdb_data_chunk_get_size(chunk.value);
+            for (idx_t r = 0; r < count && !cancel->load(); ++r) {
+                if (out.rows.size() >= limits.maxRows) { out.truncated = true; break; }
+                QVector<QVariant> row;
+                row.reserve(int(columns));
+                for (idx_t c = 0; c < columns; ++c)
+                    row << cell(metadata[c], duckdb_data_chunk_get_vector(chunk.value, c), r, collector);
+                if (!collector.add(std::move(row))) break;
+                if (preview_) preview_(out);
+            }
+        }
+        if (const auto *error = duckdb_result_error(&result.value); error && !cancel->load()) out.error = QString::fromUtf8(error);
         out.cancelled = cancel->load();
         return out;
     }
 };
 }
+QString duckDbClientVersion() { return QString::fromUtf8(duckdb_library_version()); }
+
 std::unique_ptr<Database> connectDuckDb(const ConnectionProfile& profile) {
     return std::make_unique<DuckDatabase>(profile);
 }

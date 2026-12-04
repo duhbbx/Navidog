@@ -6,7 +6,7 @@
 
 namespace navidog {
 
-enum class JdbcTransportVerification : quint8 { None, DamengTls };
+enum class JdbcTransportVerification : quint8 { None, DamengTls, AccessReadOnly, Neo4jReadOnly, SpannerGoogleSql, SpannerPostgres };
 
 struct JdbcConnectionSpec {
     QString driverJar;
@@ -17,7 +17,11 @@ struct JdbcConnectionSpec {
     int connectTimeout;
     int readTimeout;
     bool isolatedProcess=false;
+    bool supportsTransactions=true;
     JdbcTransportVerification verification = JdbcTransportVerification::None;
+    QString expectedProduct, javaExecutable;
+    QStringList vmOptions;
+    int cancelGraceMs=3000;
 };
 
 bool bundledJdbcAvailable();

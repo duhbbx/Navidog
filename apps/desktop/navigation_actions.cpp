@@ -20,6 +20,109 @@
 #include <QTimer>
 #include <algorithm>
 
+namespace {
+using Icon = navidog::ui::QuickActionIcon;
+using navidog::ui::addIconAction;
+using navidog::ui::addIconMenu;
+
+Icon nodeActionIcon(navidog::NodeAction action) {
+  using A = navidog::NodeAction;
+  switch (action) {
+  case A::GenerateSql:
+  case A::MongoInsertDocument: return Icon::Query;
+  case A::NewConnection: return Icon::Connection;
+  case A::Connect: return Icon::Plug;
+  case A::Disconnect: return Icon::Disconnect;
+  case A::CloseDatabase: return Icon::Close;
+  case A::ImportConnections:
+  case A::ImportTable: return Icon::Import;
+  case A::ExportConnection:
+  case A::DumpDatabaseSql:
+  case A::ExportTable:
+  case A::DumpTable:
+  case A::ExportSnippet: return Icon::Export;
+  case A::DuplicateConnection:
+  case A::CopyName:
+  case A::CopyTable:
+  case A::CopyTableReference: return Icon::Copy;
+  case A::NewGroup:
+  case A::NewSnippetGroup: return Icon::NewFolder;
+  case A::RenameConnection:
+  case A::RenameGroup:
+  case A::RenameTable:
+  case A::RenameTableGroup:
+  case A::RenameObject:
+  case A::RenameSnippetGroup:
+  case A::EditConnection:
+  case A::EditDatabase:
+  case A::EditTableChild:
+  case A::EditSource:
+  case A::EditSnippet: return Icon::Edit;
+  case A::DropNamespace:
+  case A::DeleteConnection:
+  case A::DeleteGroup:
+  case A::DropTable:
+  case A::DropSource:
+  case A::DropCascade:
+  case A::DeleteTableGroup:
+  case A::DeleteTableChild:
+  case A::MongoDropIndex:
+  case A::MongoDropCollection:
+  case A::RemoveSnippetGroup: return Icon::Remove;
+  case A::MoveConnection:
+  case A::ManageTableGroup: return Icon::Folder;
+  case A::OpenDatabase:
+  case A::OpenSnippet: return Icon::Open;
+  case A::ServerAccounts: return Icon::Users;
+  case A::NewDatabase: return Icon::Database;
+  case A::NewSchema:
+  case A::NewTableChild:
+  case A::MongoCreateCollection:
+  case A::MongoCreateIndex:
+  case A::NewSource:
+  case A::NewSourceList: return Icon::Add;
+  case A::NamespaceProperties:
+  case A::ObjectProperties: return Icon::Info;
+  case A::DatabaseConsole: return Icon::Terminal;
+  case A::RunDatabaseSqlFile:
+  case A::CompileObject:
+  case A::CallSource: return Icon::Run;
+  case A::DatabaseDictionary:
+  case A::Definition:
+  case A::Dictionary: return Icon::Document;
+  case A::SearchDatabase: return Icon::Search;
+  case A::NewQuery:
+  case A::NewSnippet: return Icon::NewQuery;
+  case A::NewTable: return Icon::NewTable;
+  case A::AlterTable: return Icon::EditTable;
+  case A::Refresh: return Icon::Refresh;
+  case A::Preview: return Icon::Views;
+  case A::FastOpen: return Icon::Tables;
+  case A::DeleteRows:
+  case A::TruncateTable: return Icon::Erase;
+  case A::MaintainTable: return Icon::Repair;
+  case A::PasteTable: return Icon::Paste;
+  case A::TablePermissions: return Icon::Protection;
+  case A::GenerateTableData: return Icon::Automation;
+  case A::TableModel: return Icon::Model;
+  case A::TableBI: return Icon::Bi;
+  case A::ShareTable:
+  case A::ReferenceSnippet: return Icon::Link;
+  case A::TableViews: return Icon::Settings;
+  case A::EnableTableChild:
+  case A::EnableTrigger: return Icon::Check;
+  case A::DisableTableChild:
+  case A::DisableTrigger: return Icon::Disable;
+  case A::DebugSource: return Icon::Debug;
+  case A::TriggerFunction: return Icon::Functions;
+  case A::ArchiveSnippet:
+  case A::ArchivedSnippets: return Icon::Backup;
+  case A::Separator: break;
+  }
+  return Icon::Document;
+}
+} // namespace
+
 void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *item) {
   auto &menu = *contextMenu;
   const bool group = NavigationPane::isConnectionGroup(item);
@@ -46,6 +149,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
           ? service_.isConnected(id)
           : navigation_->namespaceOpen(item);
   using A = navidog::NodeAction;
+  auto decoratedCount = menu.actions().size();
   for (auto action : navidog::nodeActions(kind, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
@@ -58,8 +162,10 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       auto *generate = menu.addMenu("生成 SQL");
       generate->setEnabled(idle);
       auto add = [&](const QString &title, navidog::StatementTemplate type) {
-        generate->addAction(
-            title, this, [this, item, type] { generateStatement(item, type); });
+        using T = navidog::StatementTemplate;
+        const auto icon = type == T::Select ? Icon::Search : type == T::Insert ? Icon::Add
+            : type == T::Update ? Icon::Edit : Icon::Remove;
+        addIconAction(*generate, icon, title, this, [this, item, type] { generateStatement(item, type); });
       };
       add("SELECT", navidog::StatementTemplate::Select);
       if (kind == "table") {
@@ -206,7 +312,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       dump->setObjectName("contextDumpDatabaseSql");
       dump->setEnabled(quickBackup_.isEmpty());
       for (bool withData : {true, false})
-        dump->addAction(withData ? "结构和数据…" : "仅结构…", this, [this, id, node, withData] {
+        addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据…" : "仅结构…", this, [this, id, node, withData] {
           QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); });
         })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
       break;
@@ -297,7 +403,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
                      [node] { QApplication::clipboard()->setText(node.name); });
       break;
     case A::Preview:
-      added = menu.addAction(kind == "table" ? "打开表" : kind == "redisKey" ? "查看键" : kind == "mongoCollection" ? "预览集合" : "预览前 100 行", this,
+      added = menu.addAction(driver == navidog::DatabaseKind::ZooKeeper ? "查看节点数据" : driver == navidog::DatabaseKind::Kafka ? "查看 Kafka 数据" : navidog::isEtcd(driver) ? "查看键值" : driver == navidog::DatabaseKind::RabbitMq ? "查看管理指标" : kind == "table" ? "打开表" : kind == "redisKey" ? "查看键" : kind == "mongoCollection" ? "预览集合" : "预览前 100 行", this,
                              [this, item] { openObject(item, false); });
       break;
     case A::NewSourceList: {
@@ -308,7 +414,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
         if (!navidog::supportsSourceDesign(driver, object)) continue;
         auto target = node;
         target.kind = object;
-        objects->addAction(navidog::catalogObjectTypeName(object) + "…", this,
+        addIconAction(*objects, Icon::Add, navidog::catalogObjectTypeName(object) + "…", this,
                            [this, id, target] { openSource(id, target, false); });
       }
       break;
@@ -432,18 +538,18 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
                           .toArray();
       for (auto value : profiles) {
         auto view = value.toObject();
-        views->addAction(view["name"].toString(), this,
+        addIconAction(*views, Icon::Filter, view["name"].toString(), this,
                          [this, item, view] { openTableView(item, view); });
       }
       if (!profiles.isEmpty())
         views->addSeparator();
-      views->addAction("默认配置", this,
+      addIconAction(*views, Icon::Tables, "默认配置", this,
                        [this, item] { openObject(item, false); });
       if (!profiles.isEmpty()) {
-        auto *remove = views->addMenu("删除配置");
+        auto *remove = addIconMenu(*views, Icon::Remove, "删除配置");
         for (auto value : profiles) {
           auto name = value.toObject()["name"].toString();
-          remove->addAction(name, this, [this, id, node, name] {
+          addIconAction(*remove, Icon::Remove, name, this, [this, id, node, name] {
             auto key = NavigationPane::tableSettingsKey(id, node);
             auto before = tableSettings_;
             auto settings = tableSettings_[key].toObject();
@@ -460,7 +566,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
           });
         }
       }
-      auto *saveView = views->addAction("保存当前筛选为配置…", this,
+      auto *saveView = addIconAction(*views, Icon::Save, "保存当前筛选为配置…", this,
                                         [this, item] { saveTableView(item); });
       auto *pane = dynamic_cast<DataPane *>(tabs_->currentWidget());
       saveView->setEnabled(pane && pane->isLoaded() && pane->matchesTable(id, node));
@@ -552,10 +658,10 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
         break;
       auto *copy = menu.addMenu("复制表");
       copy->setEnabled(idle && !readOnly);
-      copy->addAction("结构和数据…", this, [this, item] {
+      addIconAction(*copy, Icon::Tables, "结构和数据…", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::CopyData);
       });
-      copy->addAction("仅结构…", this, [this, item] {
+      addIconAction(*copy, Icon::Document, "仅结构…", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::CopyStructure);
       });
       break;
@@ -583,10 +689,10 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
         break;
       auto *dump = menu.addMenu("转储 SQL 文件");
       dump->setEnabled(idle);
-      dump->addAction("结构和数据…", this, [this, item] {
+      addIconAction(*dump, Icon::Tables, "结构和数据…", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::ExportSql, {}, true);
       });
-      dump->addAction("仅结构…", this, [this, item] {
+      addIconAction(*dump, Icon::Document, "仅结构…", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::ExportSql, {}, false);
       });
       break;
@@ -596,7 +702,9 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       using T = navidog::TableAction;
       auto taskAction = [&](QMenu *m, const QString &title, T a,
                             const QString &option = QString{}) {
-        auto *action = m->addAction(title, this, [this, item, a, option] {
+        const auto icon = a == T::Repair ? Icon::Repair : a == T::Check ? Icon::Check
+            : a == T::CountRows ? Icon::Tables : Icon::Bi;
+        auto *action = addIconAction(*m, icon, title, this, [this, item, a, option] {
           tableTaskDialog(item, a, option);
         });
         action->setEnabled(idle &&
@@ -605,7 +713,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       taskAction(maintain, "分析表…", T::Analyze);
       if (navidog::supportsTableAction(driver, T::Check)) {
         if (navidog::isMySqlFamily(driver)) {
-          auto *checks = maintain->addMenu("检查表");
+          auto *checks = addIconMenu(*maintain, Icon::Check, "检查表");
           for (auto pair :
                {qMakePair(QString("常规"), QString{}),
                 qMakePair(QString("快速（Quick）"), QString("QUICK")),
@@ -622,7 +730,7 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
                                                            : "优化表…",
                    T::Optimize);
       if (navidog::supportsTableAction(driver, T::Repair)) {
-        auto *repairs = maintain->addMenu("修复表");
+        auto *repairs = addIconMenu(*maintain, Icon::Repair, "修复表");
         taskAction(repairs, "快速（Quick）…", T::Repair, "QUICK");
         taskAction(repairs, "扩展…", T::Repair, "EXTENDED");
       }
@@ -660,5 +768,9 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
     }
     if (added)
       added->setEnabled(idle);
+    const auto entries = menu.actions();
+    for (; decoratedCount < entries.size(); ++decoratedCount)
+      if (!entries[decoratedCount]->isSeparator())
+        navidog::ui::setActionIcon(entries[decoratedCount], nodeActionIcon(action));
   }
 }

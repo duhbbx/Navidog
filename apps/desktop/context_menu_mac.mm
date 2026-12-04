@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #include "components.hpp"
 #include <QAction>
+#include <QBuffer>
 #include <QPointer>
 #include <vector>
 
@@ -33,6 +34,19 @@ void shortcut(NSMenuItem* item,const QKeySequence& sequence) {
     else if(key>0 && key<0x10000)[item setKeyEquivalent:text(QString(QChar(key)).toLower())];
     [item setKeyEquivalentModifierMask:modifiers];
 }
+// Use AppKit's menu tracking with the same action artwork as the Qt menu.
+void applyIcon(NSMenuItem* item, const QAction* action) {
+    if (!action->isIconVisibleInMenu() || action->icon().isNull()) return;
+    QByteArray bytes;
+    QBuffer data(&bytes);
+    if (!data.open(QIODevice::WriteOnly) ||
+        !action->icon().pixmap(QSize(32, 32)).save(&data, "PNG")) return;
+    auto* imageData = [NSData dataWithBytes:bytes.constData() length:static_cast<NSUInteger>(bytes.size())];
+    NSImage* icon = [[NSImage alloc] initWithData:imageData];
+    [icon setSize:NSMakeSize(16, 16)];
+    [item setImage:icon];
+    [icon release];
+}
 NSMenu* buildMenu(QMenu* source,NVDContextMenuTarget* target,std::vector<QPointer<QAction>>& actions) {
     NSMenu* native=[[NSMenu alloc]initWithTitle:@""];[native setAutoenablesItems:NO];
     for(auto* action:source->actions()) {
@@ -40,6 +54,7 @@ NSMenu* buildMenu(QMenu* source,NVDContextMenuTarget* target,std::vector<QPointe
         if(action->isSeparator()){[native addItem:[NSMenuItem separatorItem]];continue;}
         NSMenuItem* item=[[NSMenuItem alloc]initWithTitle:text(action->text()) action:nil keyEquivalent:@""];
         [item setEnabled:action->isEnabled()];
+        applyIcon(item, action);
         if(auto* submenu=action->menu()) {
             auto* child=buildMenu(submenu,target,actions);[item setSubmenu:child];[child release];
         }else {

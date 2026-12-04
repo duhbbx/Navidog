@@ -1,5 +1,6 @@
 #include "navidog/driver_packages.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
 #include "jdbc_bridge.hpp"
 #include <QFileInfo>
 #include <QHostAddress>
@@ -14,11 +15,22 @@ struct VendorDriver {
     const char* protocol;
 };
 constexpr VendorDriver vendors[] = {
+    {DatabaseKind::Spanner, "com.google.cloud.spanner.jdbc.JdbcDriver", "cloudspanner"},
+    {DatabaseKind::SpannerPostgres, "com.google.cloud.spanner.jdbc.JdbcDriver", "cloudspanner"},
+    {DatabaseKind::Iris, "com.intersystems.jdbc.IRISDriver", "IRIS"},
+    {DatabaseKind::Cache, "com.intersys.jdbc.CacheDriver", "Cache"},
+    {DatabaseKind::Neo4j, "org.neo4j.jdbc.Neo4jDriver", "neo4j"},
     {DatabaseKind::OpenGauss, "org.opengauss.Driver", "opengauss"},
+    {DatabaseKind::Hive, "org.apache.hive.jdbc.HiveDriver", "hive2"},
+    {DatabaseKind::SparkSql, "org.apache.hive.jdbc.HiveDriver", "hive2"},
+    {DatabaseKind::Ignite2, "org.apache.ignite.IgniteJdbcThinDriver", "ignite:thin"},
+    {DatabaseKind::Access, "net.ucanaccess.jdbc.UcanaccessDriver", "ucanaccess"},
     {DatabaseKind::H2, "org.h2.Driver", "h2:tcp"},
     {DatabaseKind::Kingbase, "com.kingbase8.Driver", "kingbase8"},
     {DatabaseKind::UxDb, "com.uxsino.uxdb.Driver", "uxdb"},
     {DatabaseKind::GaussDb, "com.huawei.gaussdb.jdbc.Driver", "gaussdb"},
+    {DatabaseKind::Trino, "io.trino.jdbc.TrinoDriver", "trino"},
+    {DatabaseKind::PrestoSql, "io.prestosql.jdbc.PrestoDriver", "presto"},
     {DatabaseKind::Db2, "com.ibm.db2.jcc.DB2Driver", "db2"},
 };
 
@@ -35,6 +47,23 @@ QString serverEndpoint(const ConnectionProfile& p) {
 }
 
 std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool isolatedProcess) {
+    if (isManualJdbc(p.driver)) {
+        JdbcConnectionSpec spec;
+        spec.isolatedProcess = true;
+        spec.driverJar = QFileInfo(p.jdbcDriverJar).absoluteFilePath();
+        spec.driverClass = p.jdbcDriverClass;
+        spec.url = p.jdbcConnectionUrl.trimmed();
+        spec.properties = {{"user",p.user},{"password",p.password}};
+        if (p.driver == DatabaseKind::DatabricksSql && !p.password.isEmpty()) {
+            spec.properties["UID"] = p.user.isEmpty() ? QString("token") : p.user;
+            spec.properties["PWD"] = p.password;
+        }
+        spec.scriptDialect = scriptDialect(p.driver);
+        spec.connectTimeout = p.advanced.connectTimeout;
+        spec.readTimeout = p.advanced.readTimeout;
+        spec.supportsTransactions = false;
+        return connectJdbc(spec);
+    }
     const VendorDriver* vendor = nullptr;
     for (const auto& candidate : vendors)
         if (candidate.kind == p.driver)
@@ -42,7 +71,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     if (!vendor)
         throw std::runtime_error("此数据库未配置 JDBC 驱动");
     JdbcConnectionSpec spec;
-    spec.isolatedProcess=isolatedProcess;
+    spec.isolatedProcess=isolatedProcess || isTrinoFamily(p.driver);
     spec.driverJar = QFileInfo(jdbcJarPath(p.driver,p.jdbcDriverJar)).absoluteFilePath();
     const bool gaussOpenDriver = p.driver == DatabaseKind::GaussDb &&
         QFileInfo(jdbcJarPath(p.driver,p.jdbcDriverJar)).fileName().startsWith("opengaussjdbc", Qt::CaseInsensitive);
@@ -52,7 +81,63 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     spec.connectTimeout = p.advanced.connectTimeout;
     spec.readTimeout = p.advanced.readTimeout;
 
-    if (p.driver == DatabaseKind::H2 && p.h2File) {
+    if (isSpanner(p.driver)) {
+        spec.isolatedProcess = true;
+        spec.url = "jdbc:cloudspanner://" + serverEndpoint(p) + '/' + p.database;
+        spec.properties = {{"usePlainText",p.tls ? "false" : "true"},{"autoConfigEmulator","false"}};
+        spec.verification = p.driver == DatabaseKind::SpannerPostgres
+            ? JdbcTransportVerification::SpannerPostgres : JdbcTransportVerification::SpannerGoogleSql;
+    } else if (isInterSystems(p.driver)) {
+        spec.isolatedProcess = true;
+        spec.url = QString("jdbc:%1://%2/%3").arg(QString::fromLatin1(vendor->protocol),serverEndpoint(p),p.database);
+        spec.expectedProduct = p.driver == DatabaseKind::Iris ? "InterSystems IRIS" : "Caché";
+        spec.javaExecutable = p.driver == DatabaseKind::Cache ? p.cacheJava : QString{};
+    } else if (p.driver == DatabaseKind::Neo4j) {
+        spec.isolatedProcess = true;
+        spec.supportsTransactions = false;
+        spec.url = (p.tls ? "jdbc:neo4j+s://" : "jdbc:neo4j://") + serverEndpoint(p);
+        if (!p.database.isEmpty()) spec.url += '/' + QString::fromLatin1(QUrl::toPercentEncoding(p.database));
+        if (p.user.isEmpty()) spec.properties = {{"authScheme","none"}};
+        spec.properties.insert("enableSQLTranslation","false");
+        if (p.readOnly) spec.verification = JdbcTransportVerification::Neo4jReadOnly;
+    } else if (isHiveThrift(p.driver)) {
+        spec.isolatedProcess = true;
+        spec.supportsTransactions = false;
+        // Hive JDBC dispatches cancellation after the active Thrift status poll returns.
+        spec.cancelGraceMs = 8000;
+        spec.expectedProduct = p.driver == DatabaseKind::Hive ? "Apache Hive" : "Spark SQL";
+        spec.url = "jdbc:hive2://" + serverEndpoint(p) + '/' + (p.database.isEmpty() ? QString("default") : p.database);
+        if (!p.hiveHttpPath.isEmpty()) spec.url += ";transportMode=http;httpPath=" + p.hiveHttpPath;
+        if (!p.hivePrincipal.isEmpty()) {
+            spec.url += ";principal=" + p.hivePrincipal;
+            spec.javaExecutable = p.hiveJava;
+            spec.vmOptions = {"-Djavax.security.auth.useSubjectCredsOnly=false"};
+            if (!p.hiveKrb5Config.isEmpty())
+                spec.vmOptions << "-Djava.security.krb5.conf=" + QFileInfo(p.hiveKrb5Config).absoluteFilePath();
+        }
+    } else if (p.driver == DatabaseKind::Ignite2) {
+        spec.isolatedProcess = true;
+        spec.url = "jdbc:ignite:thin://" + serverEndpoint(p);
+        if (!p.database.isEmpty()) spec.url += '/' + QString::fromLatin1(QUrl::toPercentEncoding(p.database));
+        if (p.user.isEmpty()) spec.properties.remove("user");
+        if (p.password.isEmpty()) spec.properties.remove("password");
+        spec.properties.insert("connectionTimeout",QString::number(1000*p.advanced.connectTimeout));
+    } else if (p.driver == DatabaseKind::Access) {
+        spec.url = "jdbc:ucanaccess://" + QFileInfo(p.database).absoluteFilePath();
+        spec.isolatedProcess = true;
+        spec.verification = JdbcTransportVerification::AccessReadOnly;
+        spec.properties = {{"immediatelyRelease","true"},{"allowRemoteLinks","false"}};
+    } else if (isTrinoFamily(p.driver)) {
+        spec.url = QString("jdbc:%1://%2").arg(QString::fromLatin1(vendor->protocol),serverEndpoint(p));
+        if (!p.database.isEmpty()) spec.url += '/' + QString::fromLatin1(QUrl::toPercentEncoding(p.database));
+        if (p.password.isEmpty()) spec.properties.remove("password");
+        spec.properties.insert("SSL", p.tls ? "true" : "false");
+        spec.properties.insert("source", "Navidog");
+        if (p.tls) {
+            spec.properties.insert("SSLVerification", "FULL");
+            if (!p.ssl.caFile.isEmpty()) spec.properties.insert("SSLTrustStorePath", p.ssl.caFile);
+        }
+    } else if (p.driver == DatabaseKind::H2 && p.h2File) {
         const auto path = QFileInfo(p.database).absoluteFilePath();
         if (path.contains(QChar(0)) || path.contains(';') || path.contains('\\'))
             throw std::runtime_error("H2 文件路径不能包含 JDBC 选项分隔符");

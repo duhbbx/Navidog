@@ -1,8 +1,11 @@
 #pragma once
+#include <QAction>
 #include <QToolButton>
+#include <QFile>
 #include <QFrame>
 #include <QLabel>
 #include <QScreen>
+#include <QShowEvent>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QPointer>
@@ -30,13 +33,19 @@
 #include <QPainterPath>
 #include <QTimer>
 #include <functional>
+#include <utility>
 #include <QApplication>
 #include <QProxyStyle>
 #include <QStyleFactory>
 #include <QStyleOption>
+#include <QStyledItemDelegate>
 #include <QTabBar>
 #include <QTabWidget>
 #include "navidog/database_types.hpp"
+#include "quick_action_icons.hpp"
+class QSortFilterProxyModel;
+class QStandardItemModel;
+
 // Native Qt controls, central theme and consistent defaults. No browser runtime.
 namespace navidog::ui {
 // Non-activating hint placement shared by editor completion and diagnostics.
@@ -85,39 +94,223 @@ public:
     }
 };
 inline QIcon databaseIcon(navidog::DatabaseKind kind){
-    using K=navidog::DatabaseKind;QColor color;QString label;
+    using K=navidog::DatabaseKind;
+    auto artwork = navidog::databaseKindKey(kind);
+    switch (kind) {
+    case K::CustomJdbc: artwork = "jdbcx"; break;
+    case K::CustomMySql: artwork = "mysql"; break;
+    case K::CustomPostgres: artwork = "postgres"; break;
+    case K::H2Legacy: artwork = "h2"; break;
+    case K::DatabricksSql: artwork = "databricks"; break;
+    case K::SapHana: artwork = "saphana"; break;
+    case K::Kylin: artwork = "apache-kylin"; break;
+    case K::GBase8a:
+    case K::GBase8s:
+    case K::GBase8c: artwork = "gbase"; break;
+    case K::XuguDb: artwork = "xugu"; break;
+    case K::Inceptor: artwork = "transwarp-inceptor"; break;
+    case K::ArgoDb: artwork = "hive"; break;
+    case K::InfluxDb3: artwork = "influxdb"; break;
+    case K::Cache: artwork = "iris"; break;
+    case K::SparkSql: artwork = "spark-logo"; break;
+    case K::Ignite2:
+    case K::Ignite3: artwork = "apache-ignite"; break;
+    case K::NebulaGraph: artwork = "nebula"; break;
+    case K::SpannerPostgres: artwork = "spanner"; break;
+    case K::PrestoSql: artwork = "presto"; break;
+    case K::EtcdV2: artwork = "etcd"; break;
+    case K::PolarDbMySql:
+    case K::PolarDbPostgres: artwork = "polardb"; break;
+    case K::OceanBaseOracle: artwork = "oceanbase"; break;
+    case K::Dameng: artwork = "dm"; break;
+    default: break;
+    }
+    const auto resource = ":/database-icons/" + artwork + ".png";
+    if (QFile::exists(resource)) return QIcon(resource);
+
+    QColor color;QString label;
     switch(kind){case K::MySQL:color=QColor("#388db3");label="M";break;case K::MariaDB:color=QColor("#86634b");label="m";break;case K::PostgreSQL:color=QColor("#426c97");label="P";break;case K::Oracle:color=QColor("#cf5553");label="O";break;case K::SQLServer:color=QColor("#9c5b63");label="T";break;case K::SQLite:color=QColor("#459bb9");label="S";break;case K::Dameng:color=QColor("#287e81");label="DM";break;case K::TiDB:color=QColor("#986346");label="Ti";break;case K::OceanBaseOracle:case K::OceanBase:color=QColor("#7469ad");label="B";break;default:color=QColor("#748491");label="?";break;}
     QPixmap pixmap(64,64);pixmap.fill(Qt::transparent);QPainter p(&pixmap);p.setRenderHint(QPainter::Antialiasing);p.scale(2,2);p.setPen(QPen(color.darker(120),1));p.setBrush(color.lighter(155));p.drawRect(QRectF(5,8,22,17));p.drawEllipse(QRectF(5,20,22,9));p.setBrush(color);p.drawEllipse(QRectF(5,4,22,10));p.setPen(color.darker(170));p.setFont(QFont("Arial",11,QFont::Bold));p.drawText(QRectF(5,11,22,17),Qt::AlignCenter,label);
     return QIcon(pixmap);
 }
+
+// Connection pickers retain the native combo box icon slot and menu layout.
+inline QIcon connectionListIcon(navidog::DatabaseKind kind) {
+    static QHash<int, QIcon> icons;
+    const auto key = static_cast<int>(kind);
+    const auto existing = icons.constFind(key);
+    if (existing != icons.cend())
+        return existing.value();
+    const auto artwork = databaseIcon(kind).pixmap(128, 128);
+    const int margin = qMin(artwork.width(), artwork.height()) / 16;
+    const QIcon icon(artwork.copy(artwork.rect().adjusted(margin, margin, -margin, -margin)));
+    icons.insert(key, icon);
+    return icon;
+}
+
+class EnlargedItemIconDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        QStyleOptionViewItem item(option);
+        initStyleOption(&item, index);
+        const auto* style = item.widget ? item.widget->style() : QApplication::style();
+        const auto decoration = style->subElementRect(QStyle::SE_ItemViewItemDecoration, &item, item.widget);
+        if (item.icon.isNull() || decoration.isEmpty()) {
+            style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
+            return;
+        }
+        const auto text = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
+        const auto artwork = artworkForPainting(item, index);
+        static const QIcon emptyIcon = [] {
+            QPixmap pixmap(64, 64);
+            pixmap.fill(Qt::transparent);
+            return QIcon(pixmap);
+        }();
+        item.icon = emptyIcon;
+        style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
+
+        auto clip = item.rect;
+        if (!item.text.isEmpty() && !text.isEmpty()) {
+            if (decoration.right() < text.left())
+                clip.setRight(text.left() - 1);
+            else if (decoration.left() > text.right())
+                clip.setLeft(text.right() + 1);
+        }
+        const auto mode = !(item.state & QStyle::State_Enabled) ? QIcon::Disabled
+            : (item.state & QStyle::State_Selected) ? QIcon::Selected : QIcon::Normal;
+        const auto state = item.state & QStyle::State_Open ? QIcon::On : QIcon::Off;
+        painter->save();
+        painter->setClipRect(clip, Qt::IntersectClip);
+        artwork.paint(painter, decoration.adjusted(-2, -2, 2, 2), Qt::AlignCenter, mode, state);
+        painter->restore();
+    }
+
+protected:
+    virtual QIcon artworkForPainting(const QStyleOptionViewItem& item, const QModelIndex&) const {
+        return item.icon;
+    }
+};
 #ifdef Q_OS_MACOS
 bool showNativeContextMenu(QMenu*,QWidget*,const QPoint&);
 #endif
-inline QIcon objectIcon(const QString& kind) {
-    QPixmap pixmap(64,64);pixmap.fill(Qt::transparent);QPainter p(&pixmap);p.setRenderHint(QPainter::Antialiasing);p.scale(2,2);
-    const QColor blue("#329bd5"),green("#45a475"),orange("#dd9363"),ink("#607789");
-    if(kind=="table" || kind=="tables" || kind=="view" || kind=="views" || kind=="materializedView" || kind=="materializedViews" || kind=="newTable" || kind=="alterTable") {
-        auto color=kind.contains("view",Qt::CaseInsensitive)?orange:blue;p.setPen(Qt::NoPen);p.setBrush(color.lighter(155));p.drawRoundedRect(QRectF(3,5,26,23),3,3);p.setBrush(color);p.drawRoundedRect(QRectF(3,5,26,8),3,3);p.drawRect(QRectF(3,9,26,4));p.setPen(QPen(Qt::white,1));for(int x:{12,21})p.drawLine(x,14,x,27);p.drawLine(4,20,28,20);
-        if(kind=="newTable"){p.setPen(QPen(green,3));p.drawLine(25,20,25,30);p.drawLine(20,25,30,25);}else if(kind=="alterTable"){p.setPen(QPen(orange.darker(130),3));p.drawLine(20,28,29,19);}
-    } else if(kind=="functions" || kind=="function") {p.setPen(blue);p.setFont(QFont("Georgia",21,QFont::Normal,true));p.drawText(QRectF(1,1,31,29),Qt::AlignCenter,"ƒ");}
-    else if(kind=="procedures" || kind=="procedure"){p.setPen(QPen(ink,2));p.setBrush(orange.lighter(145));p.drawRoundedRect(QRectF(6,3,20,26),2,2);for(int y:{10,16,22})p.drawLine(10,y,22,y);}
-    else if(kind=="query"){p.setPen(Qt::NoPen);p.setBrush(blue.lighter(170));p.drawRoundedRect(QRectF(5,2,23,28),2,2);p.setPen(QPen(blue,2));p.drawLine(9,9,23,9);p.drawLine(9,14,22,14);p.drawLine(9,19,17,19);p.setPen(QPen(green,2.5));p.drawLine(23,20,23,29);p.drawLine(19,25,28,25);}
-    else if(kind=="refresh"){p.setPen(QPen(ink,3));p.drawArc(QRectF(6,5,20,21),35*16,285*16);p.setBrush(ink);p.setPen(Qt::NoPen);QPolygonF arrow;arrow<<QPointF(24,3)<<QPointF(28,12)<<QPointF(19,10);p.drawPolygon(arrow);}
-    else if(kind=="column"){p.setPen(QPen(ink,2));p.setFont(QFont("Menlo",17));p.drawText(QRectF(0,0,32,32),Qt::AlignCenter,"#");}
-    else if(kind=="index" || kind=="indexes" || kind=="primaryKey" || kind=="redisKey" || kind=="redisKeys"){p.setPen(QPen(orange.darker(120),2.5));p.setBrush(orange.lighter(165));p.drawEllipse(QRectF(3,7,11,11));p.drawLine(14,13,29,13);p.drawLine(24,13,24,19);p.drawLine(28,13,28,17);}
-    else if(kind=="foreignKey" || kind=="foreignKeys"){p.setPen(QPen(green,2.5));p.setBrush(Qt::NoBrush);p.drawRoundedRect(QRectF(3,4,13,11),3,3);p.drawRoundedRect(QRectF(16,18,13,11),3,3);p.drawLine(9,15,9,23);p.drawLine(9,23,16,23);}
-    else if(kind=="check" || kind=="checks"){p.setPen(QPen(green,3));p.drawLine(6,16,13,23);p.drawLine(13,23,27,8);}
-    else if(kind=="trigger" || kind=="triggers"){p.setBrush(orange);p.setPen(Qt::NoPen);QPolygonF bolt;bolt<<QPointF(18,2)<<QPointF(6,18)<<QPointF(15,18)<<QPointF(12,30)<<QPointF(27,12)<<QPointF(18,12);p.drawPolygon(bolt);}
-    else if(kind=="schema"){p.setPen(QPen(ink,2));p.setBrush(blue.lighter(160));p.drawRoundedRect(QRectF(11,2,10,8),1,1);p.drawLine(16,10,16,18);p.drawLine(6,18,26,18);p.drawLine(6,18,6,22);p.drawLine(26,18,26,22);p.drawRoundedRect(QRectF(1,22,10,8),1,1);p.drawRoundedRect(QRectF(21,22,10,8),1,1);}
-    else {p.setPen(QPen(ink,1));p.setBrush(blue.lighter(160));p.drawRect(QRectF(5,8,22,17));p.drawEllipse(QRectF(5,20,22,9));p.setBrush(blue);p.drawEllipse(QRectF(5,4,22,10));if(kind=="connection"){p.setPen(QPen(green,3));p.drawLine(25,19,25,30);p.drawLine(20,25,30,25);}}
-    return QIcon(pixmap);
+inline QIcon objectIcon(const QString& kind, bool expandable = false) {
+    using Icon = QuickActionIcon;
+    static const QHash<QString, Icon> glyphs{
+        {"connection", Icon::Plug}, {"database", Icon::Database}, {"schema", Icon::Folder},
+        {"table", Icon::Tables}, {"tables", Icon::Tables}, {"newTable", Icon::NewTable}, {"alterTable", Icon::EditTable},
+        {"view", Icon::Views}, {"views", Icon::Views},
+        {"materializedView", Icon::Views}, {"materializedViews", Icon::Views},
+        {"function", Icon::Functions}, {"functions", Icon::Functions},
+        {"procedure", Icon::Procedures}, {"procedures", Icon::Procedures},
+        {"query", Icon::Query}, {"refresh", Icon::Refresh}, {"column", Icon::Columns},
+        {"index", Icon::Key}, {"indexes", Icon::Key}, {"primaryKey", Icon::Key}, {"uniqueKey", Icon::Key},
+        {"redisKey", Icon::Key}, {"redisKeys", Icon::Key}, {"keys", Icon::Key},
+        {"foreignKey", Icon::Link}, {"foreignKeys", Icon::Link}, {"check", Icon::Check}, {"checks", Icon::Check},
+        {"trigger", Icon::Automation}, {"triggers", Icon::Automation},
+        {"columns", Icon::Columns}, {"parameter", Icon::Settings}, {"parameters", Icon::Settings},
+        {"sequence", Icon::Sequence}, {"sequences", Icon::Sequence},
+        {"querySnippets", Icon::Query}, {"querySnippet", Icon::Document}, {"snippetGroup", Icon::Folder},
+        {"tableGroup", Icon::Folder}, {"users", Icon::Users}, {"events", Icon::Events}, {"event", Icon::Events},
+        {"mongoCollection", Icon::Tables}, {"mongoCollections", Icon::Tables}, {"constraints", Icon::Check},
+        {"hivePartition", Icon::Tables}, {"hivePartitions", Icon::Tables},
+        {"tdChildren", Icon::Tables}, {"tdStables", Icon::Tables},
+        {"iotdbDevice", Icon::Network}, {"iotdbDevices", Icon::Network}, {"iotdbMeasurements", Icon::Bi},
+        {"neoLabel", Icon::Network}, {"neoLabels", Icon::Network}, {"neoType", Icon::Link}, {"neoTypes", Icon::Link},
+        {"nebulaSpace", Icon::Network}, {"nebulaTag", Icon::Network}, {"nebulaTags", Icon::Network},
+        {"nebulaEdge", Icon::Link}, {"nebulaEdges", Icon::Link},
+        {"etcdDirectory", Icon::Folder}, {"etcdKey", Icon::Document}, {"etcdKeys", Icon::Document},
+        {"etcdStatus", Icon::Bi}, {"zooNode", Icon::Network}, {"nativeWireInfo", Icon::Plug},
+        {"kafkaBrokers", Icon::Network}, {"kafkaGroup", Icon::Users}, {"kafkaGroups", Icon::Users},
+        {"kafkaPartition", Icon::Tables}, {"kafkaTopic", Icon::Message}, {"kafkaTopics", Icon::Message},
+        {"rocketBrokers", Icon::Network}, {"rocketGroup", Icon::Users}, {"rocketGroups", Icon::Users},
+        {"rocketTopic", Icon::Message}, {"rocketTopics", Icon::Message},
+        {"rocketQueues", Icon::Sequence}, {"rocketOffsets", Icon::Sequence},
+        {"rabbitQueue", Icon::Message}, {"rabbitQueues", Icon::Message}, {"rabbitBindings", Icon::Link},
+        {"rabbitExchange", Icon::Compare}, {"rabbitExchanges", Icon::Compare},
+        {"rabbitOverview", Icon::Bi}, {"rabbitVhost", Icon::Network}, {"rabbitVhosts", Icon::Network}
+    };
+    const auto glyph = glyphs.constFind(kind);
+    return quickActionIcon(glyph != glyphs.cend() ? *glyph : expandable ? Icon::Folder : Icon::Document, false);
+}
+inline void setActionIcon(QAction* action, QuickActionIcon icon) {
+    action->setIcon(quickActionIcon(icon, false));
+    action->setIconVisibleInMenu(true);
+}
+template<class... Args>
+QAction* addIconAction(QMenu& menu, QuickActionIcon icon, Args&&... args) {
+    auto* action = menu.addAction(std::forward<Args>(args)...);
+    setActionIcon(action, icon);
+    return action;
+}
+inline QMenu* addIconMenu(QMenu& menu, QuickActionIcon icon, const QString& title) {
+    auto* submenu = menu.addMenu(title);
+    setActionIcon(submenu->menuAction(), icon);
+    return submenu;
+}
+inline void setTextMenuIcons(QMenu& menu) {
+    using Icon = QuickActionIcon;
+    static const QHash<QString, Icon> icons{
+        {"edit-undo", Icon::Undo}, {"edit-redo", Icon::Redo}, {"edit-cut", Icon::Cut},
+        {"edit-copy", Icon::Copy}, {"edit-paste", Icon::Paste}, {"edit-delete", Icon::Remove},
+        {"select-all", Icon::SelectAll}, {"edit-select-all", Icon::SelectAll}
+    };
+    for (auto* action : menu.actions()) {
+        const auto icon = icons.constFind(action->objectName());
+        if (icon != icons.cend()) setActionIcon(action, *icon);
+    }
+}
+inline void setButtonIcon(QToolButton* button, QuickActionIcon icon, const QColor& foreground = {}) {
+    button->setIcon(quickActionIcon(icon, false, foreground));
+    button->setIconSize(QSize(15, 15));
+    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 }
 class Button : public QToolButton {
 public:
     Button(const QString& text, const QString& name = {}, QWidget* parent=nullptr) : QToolButton(parent) {
         setText(text); setObjectName(name); setCursor(Qt::PointingHandCursor); setToolButtonStyle(Qt::ToolButtonTextOnly);
     }
+    Button(const QString& text, const QString& name, QuickActionIcon icon, QWidget* parent = nullptr)
+        : Button(text, name, parent) { setButtonIcon(this, icon); }
 };
+class ToolbarMenu final : public QMenu {
+public:
+    explicit ToolbarMenu(QToolButton* anchor, Qt::AlignmentFlag alignment)
+        : QMenu(anchor), anchor_(anchor), alignment_(alignment) {
+        setObjectName("toolbarPopup");
+        setSeparatorsCollapsible(true);
+    }
+
+protected:
+    void showEvent(QShowEvent* event) override {
+        QMenu::showEvent(event);
+        if (!anchor_->isVisible()) return; // Qt places nested menus opened from overflow.
+        const auto anchor = QRect(anchor_->mapToGlobal(QPoint{}), anchor_->size());
+        const auto* display = QGuiApplication::screenAt(anchor.center());
+        if (!display) return;
+        const auto screen = display->availableGeometry().adjusted(4, 4, -4, -4);
+        constexpr int gap = 4;
+        const int left = alignment_ == Qt::AlignRight ? anchor.right() + 1 - width() : anchor.left();
+        const int below = anchor.bottom() + 1 + gap;
+        const int above = anchor.top() - height() - gap;
+        const int top = below + height() > screen.bottom() + 1 && above >= screen.top() ? above : below;
+        move(qBound(screen.left(), left, qMax(screen.left(), screen.right() + 1 - width())),
+             qBound(screen.top(), top, qMax(screen.top(), screen.bottom() + 1 - height())));
+    }
+
+private:
+    QToolButton* anchor_;
+    Qt::AlignmentFlag alignment_;
+};
+inline QMenu* attachToolbarMenu(QToolButton* button, Qt::AlignmentFlag alignment = Qt::AlignLeft) {
+    button->setProperty("toolbarMenu", true);
+    auto* menu = new ToolbarMenu(button, alignment);
+    button->setMenu(menu);
+    button->setPopupMode(QToolButton::InstantPopup);
+    return menu;
+}
 // Compact command row with reachable overflow actions at narrow window sizes.
 class OverflowStrip : public QWidget {
     QHBoxLayout* row_;
@@ -143,14 +336,20 @@ protected:
 public:
     explicit OverflowStrip(QWidget* parent=nullptr):QWidget(parent){
         setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);row_=new QHBoxLayout(this);row_->setSizeConstraint(QLayout::SetNoConstraint);
-        more_=new Button("更多 ▾","queryToolbarMore",this);menu_=new QMenu(more_);more_->setMenu(menu_);more_->setPopupMode(QToolButton::InstantPopup);more_->hide();
+        more_ = new Button("更多", "queryToolbarMore", this);
+        menu_ = attachToolbarMenu(more_, Qt::AlignRight);
+        more_->hide();
         connect(menu_,&QMenu::aboutToShow,this,[this]{
             menu_->clear();
             for(auto* button:buttons_)if(button->isHidden() && !button->property("overflowExcluded").toBool()){
                 auto* action=button->menu()?menu_->addMenu(button->menu()):menu_->addAction(button->text());
-                action->setText(button->text());action->setIcon(button->icon());
+                action->setText(button->text());action->setIcon(button->icon());action->setIconVisibleInMenu(true);
                 action->setEnabled(button->isEnabled());action->setToolTip(button->toolTip());
                 if(!button->menu()){
+                    action->setCheckable(button->isCheckable());
+                    action->setChecked(button->isChecked());
+                    if (button->isChecked())
+                        setActionIcon(action, QuickActionIcon::Check);
                     QPointer<QToolButton> target(button);
                     connect(action,&QAction::triggered,this,[target]{if(target)target->click();});
                 }
@@ -162,12 +361,18 @@ public:
     QSize minimumSizeHint()const override{return {100,QWidget::minimumSizeHint().height()};}
 };
 class WorkspaceTabStyle final : public QProxyStyle {
+    static constexpr int closeTrailingPadding = 6;
     static QStyle* freshBase() {
         auto* base=QStyleFactory::create(QApplication::style()->objectName());
         return base?base:QStyleFactory::create("Fusion");
     }
 public:
     WorkspaceTabStyle():QProxyStyle(freshBase()){}
+    int pixelMetric(PixelMetric metric, const QStyleOption* option = nullptr,
+                    const QWidget* widget = nullptr) const override {
+        const int size = QProxyStyle::pixelMetric(metric, option, widget);
+        return metric == PM_TabCloseIndicatorWidth ? size + closeTrailingPadding : size;
+    }
     int styleHint(StyleHint hint,const QStyleOption* option=nullptr,const QWidget* widget=nullptr,QStyleHintReturn* result=nullptr) const override {
         if(hint==QStyle::SH_TabBar_CloseButtonPosition)return QTabBar::RightSide;
         return QProxyStyle::styleHint(hint,option,widget,result);
@@ -179,7 +384,13 @@ public:
         // The macOS style hides the selected-tab glyph against our light theme.
         // Keep Qt's native button and hit testing, with a visible themed glyph.
         painter->save();painter->setRenderHint(QPainter::Antialiasing);
-        const auto center=QRectF(option->rect).center();
+        // Reserve room after the glyph and hover background inside Qt's close button.
+        auto iconArea = QRectF(option->rect);
+        if (option->direction == Qt::RightToLeft)
+            iconArea.adjust(closeTrailingPadding, 0, 0, 0);
+        else
+            iconArea.adjust(0, 0, -closeTrailingPadding, 0);
+        const auto center = iconArea.center();
         if(option->state & QStyle::State_MouseOver) {
             painter->setPen(Qt::NoPen);painter->setBrush(QColor("#dce6ef"));
             painter->drawRoundedRect(QRectF(center.x()-8,center.y()-8,16,16),3,3);
@@ -199,7 +410,7 @@ public:
 class WorkspaceTabs final : public QTabWidget {
 public:
     explicit WorkspaceTabs(QWidget* parent=nullptr):QTabWidget(parent) {
-        setTabBar(new WorkspaceTabBar(this));setTabsClosable(true);setMovable(true);tabBar()->setExpanding(false);
+        setTabBar(new WorkspaceTabBar(this));setIconSize(QSize(15,15));setTabsClosable(true);setMovable(true);tabBar()->setExpanding(false);
     }
 };
 class CategoryList : public QListWidget {
@@ -223,8 +434,10 @@ public:
 };
 class Select : public QComboBox {
 public:
-    using QComboBox::QComboBox;
+    explicit Select(QWidget* parent = nullptr);
+    void showPopup() override;
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void paintEvent(QPaintEvent* event)override{
         QComboBox::paintEvent(event);QStyleOptionComboBox option;initStyleOption(&option);
         const auto rect=style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,this);
@@ -234,77 +447,35 @@ protected:
 };
 class ContextSelect : public Select {
 public:
-    explicit ContextSelect(QWidget *parent = nullptr) : Select(parent) {
-        setStyleSheet("QComboBox { combobox-popup: 0; }"
-                      "QComboBox QLineEdit { border: 0; padding: 0; min-height: 0; background: transparent; }");
-        setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        setMaxVisibleItems(12);
-        auto *list = new QListView;
-        list->setUniformItemSizes(true);
-        list->setTextElideMode(Qt::ElideMiddle);
-        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        list->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
-        setView(list);
-        connect(this, QOverload<int>::of(&QComboBox::currentIndexChanged),
-                this, &ContextSelect::refreshLabel);
-    }
+    enum class View { List, Tree };
+    explicit ContextSelect(QWidget* parent = nullptr, View view = View::List);
 
     std::function<void()> opening;
+    void setSearchPlaceholder(const QString& text);
+    void setNamesCopyable(bool copyable);
+    void addTreeItem(const QIcon&, const QString& label, const QString& path,
+                     const QString& id, const QString& parentId);
+    QSize sizeHint() const override;
+    void refreshDisplay();
+    void showPopup() override;
+    void hidePopup() override;
 
-    QSize sizeHint() const override {
-        auto size = Select::sizeHint();
-        QStyleOptionComboBox option;
-        initStyleOption(&option);
-        option.rect.setWidth(qMax(size.width(), minimumWidth()));
-        const auto field = style()->subControlRect(QStyle::CC_ComboBox, &option,
-                                                   QStyle::SC_ComboBoxEditField, this);
-        const auto *edit = lineEdit();
-        const auto metrics = edit ? edit->fontMetrics() : fontMetrics();
-        const int chrome = option.rect.width() - field.width() + 6;
-        const int text = metrics.horizontalAdvance(itemText(currentIndex()));
-        size.setWidth(qBound(minimumWidth(), qMax(size.width(), text + chrome), maximumWidth()));
-        return size;
-    }
-
-    void refreshDisplay() {
-        refreshLabel();
-        if (view()->isVisible()) {
-            // Qt sizes this popup when it opens. Reapply that sizing after an
-            // asynchronous catalog update without requesting the catalog again.
-            layoutPopup();
-        }
-    }
-
-    void showPopup() override {
-        if (opening) opening();
-        layoutPopup();
-    }
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    void refreshLabel() {
-        updateGeometry();
-        if (auto *edit = lineEdit(); edit && !edit->hasFocus() && !edit->isModified())
-            edit->setCursorPosition(0);
-    }
+    void updatePopupModel();
+    void refreshLabel();
+    void layoutPopup(bool fitWidth = true);
+    void selectRow(const QModelIndex& index);
 
-    void layoutPopup() {
-        view()->doItemsLayout();
-        Select::showPopup();
-        const auto *display = screen();
-        if (!display || !view()->isVisible()) return;
-        auto *popup = view()->window();
-        const auto available = display->availableGeometry();
-        auto geometry = popup->geometry();
-        const auto metrics = view()->fontMetrics();
-        const int chrome = view()->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, view()) + 16;
-        int width = geometry.width();
-        for (int i = 0; i < count() && width < available.width(); ++i)
-            width = qMax(width, metrics.horizontalAdvance(itemText(i)) + chrome);
-        geometry.setWidth(qMin(width, available.width()));
-        geometry.moveLeft(qBound(available.left(), geometry.left(),
-                                 available.right() - geometry.width() + 1));
-        popup->setGeometry(geometry);
-    }
+    QFrame* popup_;
+    QLineEdit* search_;
+    QAbstractItemView* options_;
+    QTreeView* tree_;
+    QStandardItemModel* treeModel_;
+    QLabel* empty_;
+    QSortFilterProxyModel* filter_;
 };
 class DecimalInput : public QDoubleSpinBox { public: using QDoubleSpinBox::QDoubleSpinBox; };
 class NumberInput : public QSpinBox { public: using QSpinBox::QSpinBox; };
@@ -537,9 +708,20 @@ inline void applyTheme(QWidget* widget) {
         QTabWidget::tab-bar { alignment:left; }
         QToolButton#closeWorkspaceTab { font-size:15px; min-width:14px; padding:0px 2px; margin:0px; }
         QWidget#globalToolbar { background:#f0f1f3; border-bottom:1px solid #cbd2d9; }
-        QWidget#globalToolbar QToolButton { border-radius:2px; min-width:54px; padding:4px 9px; }
-        QWidget#globalToolbar QToolButton[categorySelected="true"] { background:#cfe6f6; border-color:#b2d2e8; }
-        QWidget#globalToolbar QToolButton:hover { background:#dcebf6; border-color:#b8d6ee; }
+        QWidget#globalToolbar QToolButton { border-radius:6px; min-width:54px; padding:4px 8px; }
+        QWidget#globalToolbar QToolButton[categorySelected="true"] { background:#deedf9; border-color:#bdd8ed; color:#194c79; }
+        QWidget#globalToolbar QToolButton:hover { background:#e7eff6; border-color:#cadceb; }
+        QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:9px; padding-right:22px; }
+        QWidget#globalToolbar QToolButton[toolbarMenu="true"] { padding-right:18px; }
+        QToolButton[toolbarMenu="true"]:pressed, QToolButton[toolbarMenu="true"]:open { background:#deedf9; border-color:#bdd8ed; }
+        QToolButton[toolbarMenu="true"]::menu-indicator {
+            image:url(:/action-icons/chevron-down.png); width:12px; height:12px;
+            subcontrol-origin:padding; subcontrol-position:right center; right:6px;
+        }
+        QToolButton#openModels::menu-indicator { subcontrol-position:right bottom; right:14px; bottom:6px; }
+        QToolButton#queryToolbarMore { background:#f8fafc; border:1px solid #d6e2eb; }
+        QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:#e7f0f8; border-color:#bcd5e9; }
+        QWidget#queryViewToolbar QToolButton:checked { background:#e6f0f9; border-color:#c8daea; }
         QToolButton[primary="true"] { background:#295f9b; color:white; }
         QToolButton[primary="true"]:disabled { background:#aebdca; }
         QPushButton[primary="true"] { background:#295f9b; color:white; }
@@ -550,6 +732,10 @@ inline void applyTheme(QWidget* widget) {
         QMenu::item:selected { background:#2878d8; color:white; }
         QMenu::item:disabled { color:#999999; }
         QMenu::separator { height:1px; background:#d7d7d7; margin:5px 8px; }
+        QMenu#toolbarPopup { background:#ffffff; border:1px solid #ccdbe7; border-radius:8px; padding:5px; font-size:12px; }
+        QMenu#toolbarPopup::item { color:#253548; border-radius:5px; padding:6px 22px 6px 8px; margin:1px 0; }
+        QMenu#toolbarPopup::item:selected { background:#e6f1fb; color:#194c79; }
+        QMenu#toolbarPopup::item:disabled { color:#8795a5; }
         QTabWidget::pane { border:0; background:white; }
         QTabBar::tab { background:#edf2f7; padding:5px 12px; border-right:1px solid #dce4ec; min-width:65px; }
         QTabBar::tab:selected { background:white; color:#245c99; border-top:2px solid #3674b8; padding-top:3px; }
@@ -565,6 +751,16 @@ inline void applyTheme(QWidget* widget) {
         QLabel#sectionTitle { font-weight:600; }
         QWidget#appHeader { background:#ffffff; border-bottom:1px solid #dce4ed; }
         QWidget#queryViewToolbar, QWidget#objectsToolbar, QWidget#queryToolbar, QWidget#tableToolbar, QWidget#dataToolbar, QWidget#dataFilterToolbar, QWidget#resultHeader { background:#f2f4f6; border-bottom:1px solid #dce4ed; }
+        QWidget#snippetMetadata { background:#f8fafc; border-bottom:1px solid #dce4ed; }
+        QWidget#snippetEditorToolbar { background:#f2f5f8; border-bottom:1px solid #dce4ed; }
+        QWidget#snippetDatabaseScope { background:#edf3f8; border:1px solid #d6e2ec; border-radius:5px; }
+        QLabel#snippetFieldLabel { font-weight:600; color:#385671; }
+        QLabel#snippetEditorHint { color:#586e83; border-bottom:1px solid #e0e8ef; }
+        QWidget#snippetEditorToolbar QToolButton:checked { background:#e0effb; border-color:#bdd6ed; color:#245c92; }
+        QFrame#objectBrowserDetails { background:#f2f6fa; border-left:1px solid #d9e4ee; }
+        QLabel#objectInspectorName { font-size:15px; font-weight:650; color:#244462; }
+        QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:#536d85; }
+        QLabel#objectPropertySection { font-weight:650; color:#395d7c; padding-top:6px; }
         QScrollBar:vertical { width:10px; background:#f4f7fa; }
         QScrollBar::handle:vertical { background:#c3cfdb; min-height:30px; border-radius:4px; margin:2px; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }

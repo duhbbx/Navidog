@@ -22,6 +22,32 @@ for plugin in platforms/libqcocoa.dylib styles/libqmacstyle.dylib iconengines/li
 done
 deploy_args=("-libpath=$qt_lib_dir")
 duckdb_library="$(sed -n 's/^NAVIDOG_DUCKDB_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+iotdb_library="$(sed -n 's/^NAVIDOG_IOTDB_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+iotdb_root="$(sed -n 's/^NAVIDOG_IOTDB_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+if [[ -f "$iotdb_library" ]]; then
+  deploy_args+=("-libpath=$(dirname "$iotdb_library")")
+fi
+cassandra_library="$(sed -n 's/^NAVIDOG_CASSANDRA_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+cassandra_root="$(sed -n 's/^NAVIDOG_CASSANDRA_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+if [[ -f "$cassandra_library" ]]; then
+  deploy_args+=("-libpath=$(dirname "$cassandra_library")")
+fi
+ignite_library="$(sed -n 's/^NAVIDOG_IGNITE3_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+ignite_root="$(sed -n 's/^NAVIDOG_IGNITE3_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+if [[ -f "$ignite_library" ]]; then
+  deploy_args+=("-libpath=$(dirname "$ignite_library")")
+fi
+zoo_library="$(sed -n 's/^NAVIDOG_ZOOKEEPER_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+zoo_root="$(sed -n 's/^NAVIDOG_ZOOKEEPER_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+if [[ -f "$zoo_library" ]]; then
+  deploy_args+=("-libpath=$(dirname "$zoo_library")")
+fi
+kafka_root="$(sed -n 's/^NAVIDOG_RDKAFKA_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+if [[ -n "$kafka_root" ]]; then
+  for kafka_lib in "$kafka_root/lib" "$kafka_root/lib64"; do
+    if [[ -d "$kafka_lib" ]]; then deploy_args+=("-libpath=$kafka_lib"); fi
+  done
+fi
 mongoc_config="$(sed -n 's/^mongoc_DIR:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -f "$duckdb_library" ]]; then
   deploy_args+=("-libpath=$(dirname "$duckdb_library")")
@@ -34,6 +60,17 @@ if [[ -d /opt/homebrew/opt/qtsvg/lib ]]; then
   deploy_args+=("-libpath=/opt/homebrew/opt/qtsvg/lib")
 fi
 other_binaries=()
+navidog_binary="$stage_dir/Contents/MacOS/navidog"
+if [[ -f "$build_dir/firebird/lib/libfbclient.dylib" ]] &&
+   otool -L "$navidog_binary" | grep -Fq '@rpath/firebird/lib/libfbclient.dylib'; then
+  ditto "$build_dir/firebird" "$stage_dir/Contents/Frameworks/firebird"
+  build_rpath="$(cd "$build_dir" && pwd -P)"
+  for rpath in "$build_rpath" "$build_rpath/firebird/lib"; do
+    if otool -l "$navidog_binary" | grep -F "path $rpath " >/dev/null; then
+      install_name_tool -delete_rpath "$rpath" "$navidog_binary"
+    fi
+  done
+fi
 obclient="$stage_dir/Contents/Frameworks/libnavidog-obclient.dylib"
 if [[ -f "$obclient" ]]; then
   install_name_tool -id "@loader_path/libnavidog-obclient.dylib" "$obclient"
@@ -58,6 +95,41 @@ fi
 mkdir -p "$stage_dir/Contents/Resources/licenses"
 ditto LICENSE "$stage_dir/Contents/Resources/licenses/Navidog-LICENSE"
 ditto NOTICE "$stage_dir/Contents/Resources/licenses/Navidog-NOTICE"
+ditto resources/database-icons/LICENSE "$stage_dir/Contents/Resources/licenses/DBX-database-icons-LICENSE"
+ditto resources/database-icons/NOTICE "$stage_dir/Contents/Resources/licenses/DBX-database-icons-NOTICE"
+ditto resources/navigation-icons/LICENSE "$stage_dir/Contents/Resources/licenses/Lucide-LICENSE"
+ditto resources/navigation-icons/NOTICE "$stage_dir/Contents/Resources/licenses/Lucide-icons-NOTICE"
+if [[ -n "$kafka_root" ]]; then
+  for notice in "$kafka_root/share/licenses/librdkafka/"LICENSE*.txt; do
+    if [[ -f "$notice" ]]; then
+      ditto "$notice" "$stage_dir/Contents/Resources/licenses/librdkafka-$(basename "$notice")"
+    fi
+  done
+fi
+if [[ -n "$iotdb_root" ]]; then
+  for notice in "$iotdb_root/share/licenses/iotdb/LICENSE" "$iotdb_root/share/licenses/iotdb/NOTICE"; do
+    if [[ -f "$notice" ]]; then
+      ditto "$notice" "$stage_dir/Contents/Resources/licenses/IoTDB-$(basename "$notice")"
+    fi
+  done
+fi
+if [[ -n "$cassandra_root" && -f "$cassandra_root/share/licenses/cassandra/LICENSE.txt" ]]; then
+  ditto "$cassandra_root/share/licenses/cassandra/LICENSE.txt" "$stage_dir/Contents/Resources/licenses/Cassandra-Cpp-LICENSE.txt"
+fi
+if [[ -n "$ignite_root" ]]; then
+  for notice in "$ignite_root/share/licenses/ignite3/LICENSE" "$ignite_root/share/licenses/ignite3/NOTICE"; do
+    if [[ -f "$notice" ]]; then
+      ditto "$notice" "$stage_dir/Contents/Resources/licenses/ignite3-$(basename "$notice")"
+    fi
+  done
+fi
+if [[ -n "$zoo_root" ]]; then
+  for notice in "$zoo_root/share/licenses/zookeeper/LICENSE" "$zoo_root/share/licenses/zookeeper/NOTICE.txt"; do
+    if [[ -f "$notice" ]]; then
+      ditto "$notice" "$stage_dir/Contents/Resources/licenses/zookeeper-$(basename "$notice")"
+    fi
+  done
+fi
 if [[ -f "$duckdb_library" && -f "$(dirname "$duckdb_library")/LICENSE" ]]; then
   ditto "$(dirname "$duckdb_library")/LICENSE" "$stage_dir/Contents/Resources/licenses/DuckDB-LICENSE"
 fi
@@ -91,6 +163,29 @@ if [[ -f "$obclient" && -n "$ob_root" ]]; then
       ditto "$ob_root/$license_item" "$stage_dir/Contents/Resources/licenses/oceanbase-client/$license_item"
     fi
   done
+fi
+nebula_enabled="$(sed -n 's/^NAVIDOG_WITH_NEBULA:BOOL=//p' "$build_dir/CMakeCache.txt")"
+nebula_go="$(sed -n 's/^NAVIDOG_GO_EXECUTABLE:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+if [[ "$nebula_enabled" == ON && -x "$nebula_go" && -x "$build_dir/navidog-nebula-worker" ]]; then
+  helpers="$stage_dir/Contents/Helpers"
+  licenses="$stage_dir/Contents/Resources/licenses"
+  mkdir -p "$helpers"
+  ditto "$build_dir/navidog-nebula-worker" "$helpers/navidog-nebula-worker"
+  go_root="$("$nebula_go" env GOROOT)"
+  go_license="$go_root/LICENSE"
+  if [[ ! -f "$go_license" ]]; then go_license="$(dirname "$go_root")/LICENSE"; fi
+  ditto "$go_license" "$licenses/Nebula-Worker-Go-LICENSE"
+  (
+    cd apps/tools/nebula_worker
+    GOTOOLCHAIN=local "$nebula_go" list -m -f '{{if .Dir}}{{.Path}} {{.Dir}}{{end}}' all |
+      while IFS=' ' read -r module root; do
+        if [[ "$module" == navidog.local/* || -z "$root" ]]; then continue; fi
+        name="${module//\//-}"
+        for notice in LICENSE NOTICE PATENTS; do
+          if [[ -f "$root/$notice" ]]; then ditto "$root/$notice" "$licenses/Nebula-Worker-$name-$notice"; fi
+        done
+      done
+  )
 fi
 codesign --force --deep --sign - "$stage_dir"
 codesign --verify --deep --strict "$stage_dir"

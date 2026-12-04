@@ -1,5 +1,6 @@
 #include "components.hpp"
 #include "main_window.hpp"
+#include "navidog/native_wire_profiles.hpp"
 #include "query_session_controller.hpp"
 #include "metadata_controller.hpp"
 #include "navigation_pane.hpp"
@@ -61,13 +62,13 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                    [&](const auto &p) { return p.id == pane->profileId; });
   pane->setConnectionCapabilities(
       it == profiles_.end() ? navidog::DatabaseKind::Unknown : it->driver,
-      it == profiles_.end() || (!it->http.enabled && !navidog::isCommandDatabase(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse));
+      it == profiles_.end() || (!it->http.enabled && !navidog::nativeWireProfile(it->driver) && !navidog::isManualJdbc(it->driver) && !navidog::isCommandDatabase(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend && it->driver!=navidog::DatabaseKind::CnosDb && it->driver!=navidog::DatabaseKind::Access && it->driver!=navidog::DatabaseKind::Tdengine && it->driver!=navidog::DatabaseKind::Ignite2 && it->driver!=navidog::DatabaseKind::Ignite3 && !navidog::isHiveThrift(it->driver) && it->driver!=navidog::DatabaseKind::BigQuery && it->driver!=navidog::DatabaseKind::Cassandra && it->driver!=navidog::DatabaseKind::IoTDb));
   if (it == profiles_.end())
     return;
   pane->setProperty("configuringQueryContext", true);
   const auto &p = *it;
-  if (p.http.enabled || (!navidog::usesNativePostgres(p.driver) &&
-                         !navidog::usesSchemaAtConnection(p.driver) && p.driver!=navidog::DatabaseKind::DuckDb))
+  if (p.http.enabled || navidog::isInterSystems(p.driver) || navidog::isSpanner(p.driver) || p.driver==navidog::DatabaseKind::BigQuery || (!navidog::usesNativePostgres(p.driver) &&
+                         !navidog::usesSchemaAtConnection(p.driver) && !navidog::isTrinoFamily(p.driver) && p.driver!=navidog::DatabaseKind::DuckDb))
     pane->schema.clear();
   const auto database = pane->database.isEmpty() ? p.database : pane->database;
   pane->selectedExportContext = navidog::ui::exportContext(p, database, pane->schema);
@@ -78,18 +79,20 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   if (!p.database.isEmpty())
     databases << p.database;
   for (const auto &n : navigation_->namespaces(p.id)) {
-    if (n.kind == "database")
+    if (n.kind == "database" || n.kind == "nebulaSpace")
       databases << n.database;
     else if (n.kind == "schema" && (navidog::usesSchemaAtConnection(p.driver) ||
                                     n.database == database))
       schemas << n.schema;
   }
   const bool query = pane->kind == navidog::WorkspaceTabKind::Query;
-  const bool dbSelectable = query && !navidog::isFileDatabase(p.driver) && p.driver != navidog::DatabaseKind::Redis &&
+  const bool dbSelectable = query && !navidog::isManualJdbc(p.driver) && !navidog::isFileDatabase(p.driver) && p.driver != navidog::DatabaseKind::Redis &&
+                            p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka && p.driver != navidog::DatabaseKind::RocketMq &&
+                            p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
                             !navidog::usesSchemaAtConnection(p.driver);
-  const bool schemaSelectable = query && !p.http.enabled &&
+  const bool schemaSelectable = query && !p.http.enabled && !navidog::isInterSystems(p.driver) && !navidog::isSpanner(p.driver) && p.driver!=navidog::DatabaseKind::BigQuery &&
                                 (navidog::usesNativePostgres(p.driver) ||
-                                 navidog::usesSchemaAtConnection(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
+                                 navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
   pane->setContextEditable(dbSelectable, schemaSelectable);
   if (navidog::isFileDatabase(p.driver)) {
     QSignalBlocker block(pane->databaseContext);
@@ -99,7 +102,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   } else
     fill(pane->databaseContext, database, databases, "默认数据库");
   if (navidog::usesNativePostgres(p.driver) ||
-      navidog::usesSchemaAtConnection(p.driver) || p.driver==navidog::DatabaseKind::DuckDb)
+      navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb)
     fill(pane->schemaContext, pane->schema, schemas, "默认 Schema");
   else {
     QSignalBlocker block(pane->schemaContext);
@@ -112,7 +115,9 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
         QString{});
   }
   setContextHelp(pane->databaseContext,
-      p.driver == navidog::DatabaseKind::Dameng ? "达梦在连接内按 Schema 组织对象"
+      p.driver == navidog::DatabaseKind::NebulaGraph ? "图空间；可输入名称或从左侧目录新建查询"
+      : navidog::isInterSystems(p.driver) ? "Namespace 由连接决定，请切换连接来改变 Namespace"
+      : p.driver == navidog::DatabaseKind::Dameng ? "达梦在连接内按 Schema 组织对象"
       : navidog::usesOracleSql(p.driver)
           ? "Oracle 服务 / SID / TNS 由连接决定，请切换连接来改变服务"
       : p.driver == navidog::DatabaseKind::SQLite
@@ -120,7 +125,8 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
           : "数据库；展开列表读取可访问数据库，也可以输入名称。切换会重建本标签"
             "会话。");
   setContextHelp(pane->schemaContext,
-      p.http.enabled ? "HTTP 不保留会话，请在 SQL 中使用 Schema 限定名称"
+      navidog::isSpanner(p.driver) ? "Spanner 查询按连接的方言执行，访问其他 Schema 时使用限定名称"
+      : p.http.enabled ? "HTTP 不保留会话，请在 SQL 中使用 Schema 限定名称"
       : navidog::isMySqlFamily(p.driver)
           ? "MySQL / MariaDB 的 Schema 与数据库相同，使用左侧数据库列表切换"
       : schemaSelectable ? "默认 "

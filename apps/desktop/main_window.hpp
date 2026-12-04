@@ -5,6 +5,7 @@
 #include "navidog/statement_templates.hpp"
 #include <QJsonObject>
 #include <QMainWindow>
+#include <QIcon>
 #include <QPointer>
 #include <functional>
 #include <memory>
@@ -34,6 +35,7 @@ class TablePane;
 class DataPane;
 class WorkspacePane;
 class SourcePane;
+class SqlEditor;
 class ObjectsPane;
 class StartupTiming;
 class ErPane;
@@ -170,6 +172,7 @@ class MainWindow final : public QMainWindow {
     void editFocused(int operation);
     void updateNodeActions();
     void updateWorkspaceActions();
+    SqlEditor *snippetActionEditor() const;
     void updateServerInfo(const QString &, const QString &,
                           navidog::DatabaseVersion);
     void closeDatabase(QTreeWidgetItem *);
@@ -228,7 +231,7 @@ class MainWindow final : public QMainWindow {
     void tableTaskDialog(QTreeWidgetItem *, navidog::TableAction,
                          const QString &option = {}, bool withData = true, bool cascade = false);
     void pasteTable(QTreeWidgetItem *);
-    int addWorkspaceTab(WorkspacePane *, const QString &);
+    int addWorkspaceTab(WorkspacePane *, const QString &, const QIcon &icon = {});
     QVector<QPointer<WorkspacePane>> pendingCloseTabs_;
     QString pendingCloseEdit_, pendingEditAfterClose_;
     bool workspaceCloseFlow_ = false;

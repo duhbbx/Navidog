@@ -1,15 +1,23 @@
 #include "objects_pane.hpp"
 #include "components.hpp"
+#include "editor.hpp"
 #include <QApplication>
 #include <QClipboard>
+#include <QFormLayout>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QScrollArea>
+#include <QSet>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QSplitter>
 #include <QStandardItemModel>
 #include <QTableView>
+#include <QTabWidget>
+#include <QUuid>
 #include <QVBoxLayout>
 namespace {
 QString kindTitle(const QString &kind) {
@@ -36,6 +44,27 @@ QString kindTitle(const QString &kind) {
     return "Schema";
   return kind;
 }
+
+bool sameObject(const navidog::CatalogNode &a, const navidog::CatalogNode &b) {
+  return a.kind == b.kind && a.database == b.database && a.schema == b.schema &&
+         a.name == b.name && a.object == b.object && a.key == b.key;
+}
+
+QLabel *inspectionLabel(const QString &name = {}) {
+  auto *label = new QLabel;
+  label->setObjectName(name);
+  label->setTextFormat(Qt::PlainText);
+  label->setWordWrap(true);
+  return label;
+}
+
+constexpr int sortRole = Qt::UserRole + 1;
+QStandardItem *textItem(const QString &value) {
+  auto *item = new QStandardItem(value);
+  item->setData(value, sortRole);
+  item->setToolTip(value);
+  return item;
+}
 } // namespace
 ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   setObjectName("objectsBrowser");
@@ -47,21 +76,23 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   auto *tools = new QHBoxLayout(toolbar);
   tools->setContentsMargins(6, 3, 6, 3);
   tools->setSpacing(2);
-  auto control = [&](QString label, QString name) {
-    auto *value = new navidog::ui::Button(label, name);
+  auto control = [&](QString label, QString name, navidog::ui::QuickActionIcon icon) {
+    auto *value = new navidog::ui::Button(label, name, icon);
     tools->addWidget(value);
     return value;
   };
-  open_ = control("打开", "openBrowserObject");
-  design_ = control("设计", "designBrowserObject");
-  create_ = control("新建对象", "newBrowserObject");
-  remove_ = control("删除", "deleteBrowserObject");
-  refresh_ = control("刷新", "refreshBrowserObjects");
+  open_ = control("打开", "openBrowserObject", navidog::ui::QuickActionIcon::Open);
+  design_ = control("设计", "designBrowserObject", navidog::ui::QuickActionIcon::EditTable);
+  create_ = control("新建对象", "newBrowserObject", navidog::ui::QuickActionIcon::Add);
+  remove_ = control("删除", "deleteBrowserObject", navidog::ui::QuickActionIcon::Remove);
+  refresh_ = control("刷新", "refreshBrowserObjects", navidog::ui::QuickActionIcon::Refresh);
   tools->addStretch();
   auto *filter = new navidog::ui::TextInput;
   filter->setObjectName("objectListFilter");
-  filter->setPlaceholderText("筛选对象名称…");
+  filter->setPlaceholderText("筛选对象…");
   filter->setClearButtonEnabled(true);
+  filter->addAction(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Search, false),
+                    QLineEdit::LeadingPosition);
   filter->setMaximumWidth(240);
   tools->addWidget(filter);
   layout->addWidget(toolbar);
@@ -71,18 +102,18 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   context_->setContentsMargins(12, 7, 12, 7);
   layout->addWidget(context_);
   auto *split = new QSplitter;
+  split->setObjectName("objectBrowserSplit");
   split->setChildrenCollapsible(false);
   list_ = new navidog::ui::ObjectGrid;
   list_->setObjectName("objectList");
   model_ = new QStandardItemModel(this);
-  model_->setHorizontalHeaderLabels(
-      {"名称", "类型", "Schema / 数据库", "说明 / 参数"});
   proxy_ = new QSortFilterProxyModel(this);
   proxy_->setSourceModel(model_);
-  proxy_->setFilterKeyColumn(0);
+  proxy_->setSortRole(sortRole);
+  proxy_->setFilterKeyColumn(-1);
   proxy_->setFilterCaseSensitivity(Qt::CaseInsensitive);
   list_->setModel(proxy_);
-  list_->setSelectionBehavior(QAbstractItemView::SelectItems);
+  list_->setSelectionBehavior(QAbstractItemView::SelectRows);
   list_->setSelectionMode(QAbstractItemView::SingleSelection);
   list_->setEditTriggers(QAbstractItemView::NoEditTriggers);
   list_->setAlternatingRowColors(true);
@@ -94,34 +125,86 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
                                                  Qt::AlignVCenter);
   list_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
   list_->horizontalHeader()->setStretchLastSection(true);
-  list_->setColumnWidth(0, 260);
-  list_->setColumnWidth(1, 100);
-  list_->setColumnWidth(2, 160);
+  configureColumns();
   split->addWidget(list_);
-  details_ = new QLabel("选择对象查看信息");
-  details_->setTextFormat(Qt::PlainText);
-  details_->setWordWrap(true);
-  details_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  details_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-  details_->setContentsMargins(16, 16, 16, 16);
-  details_->setMinimumWidth(160);
-  details_->setObjectName("objectBrowserDetails");
-  split->addWidget(details_);
-  split->setSizes({850, 210});
+  auto *details = new QFrame;
+  details->setObjectName("objectBrowserDetails");
+  details->setMinimumWidth(245);
+  auto *detailsLayout = new QVBoxLayout(details);
+  detailsLayout->setContentsMargins(12, 11, 12, 8);
+  detailsLayout->setSpacing(9);
+  auto *identity = new QHBoxLayout;
+  identity->setSpacing(8);
+  inspectorIcon_ = new QLabel;
+  inspectorIcon_->setFixedSize(26, 26);
+  identity->addWidget(inspectorIcon_, 0, Qt::AlignTop);
+  auto *titles = new QVBoxLayout;
+  titles->setSpacing(2);
+  inspectorName_ = inspectionLabel("objectInspectorName");
+  inspectorScope_ = inspectionLabel("objectInspectorScope");
+  for (auto *label : {inspectorName_, inspectorScope_}) {
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    titles->addWidget(label);
+  }
+  identity->addLayout(titles, 1);
+  detailsLayout->addLayout(identity);
+
+  inspector_ = new QTabWidget;
+  inspector_->setObjectName("objectInspectorTabs");
+  auto *scroll = new QScrollArea;
+  scroll->setWidgetResizable(true);
+  scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  auto *propertyPage = new QWidget;
+  properties_ = new QFormLayout(propertyPage);
+  properties_->setContentsMargins(9, 9, 9, 9);
+  properties_->setHorizontalSpacing(9);
+  properties_->setVerticalSpacing(7);
+  properties_->setRowWrapPolicy(QFormLayout::WrapLongRows);
+  properties_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+  scroll->setWidget(propertyPage);
+  using Icon = navidog::ui::QuickActionIcon;
+  inspector_->addTab(scroll, navidog::ui::quickActionIcon(Icon::Info, false), "属性");
+
+  auto *definitionPage = new QWidget;
+  auto *definitionLayout = new QVBoxLayout(definitionPage);
+  definitionLayout->setContentsMargins(0, 5, 0, 0);
+  definitionLayout->setSpacing(2);
+  auto *definitionTools = new QHBoxLayout;
+  definitionStatus_ = inspectionLabel("objectDefinitionStatus");
+  definitionStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  definitionTools->addWidget(definitionStatus_, 1);
+  reloadDefinition_ = new navidog::ui::Button("刷新", "reloadObjectDefinition", Icon::Refresh);
+  reloadDefinition_->setToolTip("重新读取对象定义");
+  definitionTools->addWidget(reloadDefinition_, 0, Qt::AlignTop);
+  definitionLayout->addLayout(definitionTools);
+  definition_ = new SqlReadOnlyView;
+  definition_->setObjectName("objectDefinitionPreview");
+  definition_->setMinimumWidth(0);
+  definitionLayout->addWidget(definition_->withActions(), 1);
+  inspector_->addTab(definitionPage, navidog::ui::quickActionIcon(Icon::Document, false), "DDL");
+  detailsLayout->addWidget(inspector_, 1);
+  split->addWidget(details);
+  split->setStretchFactor(0, 1);
+  split->setStretchFactor(1, 0);
+  split->setSizes({850, 285});
   layout->addWidget(split, 1);
   count_ = new QLabel("请选择导航树中的表、视图、函数或存储过程目录");
   count_->setObjectName("objectBrowserCount");
   count_->setContentsMargins(12, 6, 12, 6);
   layout->addWidget(count_);
-  connect(filter, &QLineEdit::textChanged, proxy_,
-          &QSortFilterProxyModel::setFilterFixedString);
-  connect(proxy_, &QAbstractItemModel::rowsRemoved, this, [this] {
+  connect(filter, &QLineEdit::textChanged, this, [this](const QString &text) {
+    proxy_->setFilterFixedString(text);
     updateSelection();
     updateCount();
   });
-  connect(proxy_, &QAbstractItemModel::rowsInserted, this, [this] {
-    updateSelection();
-    updateCount();
+  detailsTimer_.setSingleShot(true);
+  detailsTimer_.setInterval(220);
+  connect(&detailsTimer_, &QTimer::timeout, this, &ObjectsPane::requestDefinition);
+  connect(inspector_, &QTabWidget::currentChanged, this, &ObjectsPane::scheduleDefinition);
+  connect(reloadDefinition_, &QToolButton::clicked, this, [this] {
+    resetInspection();
+    requestDefinition();
   });
   connect(list_->selectionModel(), &QItemSelectionModel::currentChanged, this,
           [this] { updateSelection(); });
@@ -145,8 +228,12 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
             });
   connect(create_, &QToolButton::clicked, this,
           [this] { emit actionRequested("create", folder); });
-  connect(refresh_, &QToolButton::clicked, this,
-          [this] { emit actionRequested("refresh", folder); });
+  connect(refresh_, &QToolButton::clicked, this, [this] {
+    resetInspection();
+    updateProperties();
+    emit actionRequested("refresh", folder);
+    scheduleDefinition();
+  });
   list_->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(list_, &QWidget::customContextMenuRequested, this,
           [this](QPoint position) {
@@ -171,17 +258,30 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
 }
 void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
                              const navidog::CatalogNode &node) {
-  const bool changed = profileId != p.id || folder.kind != node.kind ||
+  const bool changed = profileId != p.id || driver_ != p.driver || folder.kind != node.kind ||
                        folder.database != node.database ||
                        folder.schema != node.schema || folder.key != node.key;
   profileId = p.id;
   database = node.database;
   folder = node;
+  connectionName_ = p.name;
+  driver_ = p.driver;
+  definition_->setDatabaseKind(driver_);
+  if (changed) {
+    const QSignalBlocker blocker(list_->selectionModel());
+    list_->setCurrentIndex({});
+    list_->clearSelection();
+    findChild<QLineEdit *>("objectListFilter")->clear();
+  }
+  const bool statistics = navidog::isMySqlFamily(driver_) &&
+                          (node.kind == "tables" || node.kind == "tableGroup");
+  if (showTableStatistics_ != statistics) {
+    showTableStatistics_ = statistics;
+    configureColumns();
+  }
   definitionOnly_ = p.driver == navidog::DatabaseKind::Dameng || navidog::usesExtendedCatalog(p.driver);
   writable_ = !p.readOnly && !p.http.enabled && !definitionOnly_ && !navidog::usesExtendedCatalog(p.driver) && !navidog::isCommandDatabase(p.driver);
   design_->setText(definitionOnly_ ? "定义" : "设计");
-  if (changed)
-    findChild<QLineEdit *>("objectListFilter")->clear();
   context_->setText(
       p.name + (!node.database.isEmpty() ? " / " + node.database : QString{}) +
       (!node.schema.isEmpty() && node.schema != node.database
@@ -202,24 +302,63 @@ void ObjectsPane::setNodes(const QVector<navidog::CatalogNode> &nodes,
   truncated_ = truncated;
   total_ = nodes.size();
   const auto previous = selectedNode();
+  const QSignalBlocker blocker(list_->selectionModel());
   model_->removeRows(0, model_->rowCount());
   int selected = -1;
-  for (auto node : nodes) {
-    auto *name =
-        new QStandardItem(navidog::ui::objectIcon(node.kind), node.name);
+  for (const auto &node : nodes) {
+    auto *name = textItem(node.name);
+    name->setIcon(navidog::ui::objectIcon(node.kind));
     name->setData(QVariant::fromValue(node), Qt::UserRole);
-    model_->appendRow(
-        {name, new QStandardItem(kindTitle(node.kind)),
-         new QStandardItem(node.schema.isEmpty() ? node.database : node.schema),
-         new QStandardItem(node.detail)});
-    if (node.kind == previous.kind && node.object == previous.object &&
-        node.key == previous.key)
+    QList<QStandardItem *> row{name};
+    if (showTableStatistics_) {
+      for (const auto &field : navidog::catalogTableFields()) {
+        if (!field.listWidth) continue;
+        const auto raw = node.tableProperties.value(field.key);
+        const auto value = navidog::catalogTableValue(field, raw);
+        auto *cell = textItem(value.isEmpty() ? QString("—") : value);
+        if (field.format != navidog::CatalogTableField::Format::Text) {
+          cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+          cell->setData(value.isEmpty() ? QVariant{} : QVariant::fromValue(raw.toULongLong()), sortRole);
+          if (!value.isEmpty())
+            cell->setToolTip(navidog::catalogTableValue(field, raw, true));
+        } else cell->setData(raw, sortRole);
+        row.append(cell);
+      }
+    } else {
+      row << textItem(kindTitle(node.kind))
+          << textItem(node.schema.isEmpty() ? node.database : node.schema)
+          << textItem(node.detail);
+    }
+    model_->appendRow(row);
+    if (sameObject(node, previous))
       selected = model_->rowCount() - 1;
   }
   if (selected >= 0)
     list_->setCurrentIndex(proxy_->mapFromSource(model_->index(selected, 0)));
   updateCount();
   updateSelection();
+}
+
+void ObjectsPane::configureColumns() {
+  QStringList labels{"名称"};
+  QVector<int> widths{showTableStatistics_ ? 220 : 245};
+  if (showTableStatistics_) {
+    for (const auto &field : navidog::catalogTableFields()) {
+      if (!field.listWidth) continue;
+      labels << QString::fromUtf8(field.label);
+      widths << field.listWidth;
+    }
+  } else {
+    labels << "类型" << "Schema / 数据库" << "说明 / 参数";
+    widths << 84 << 140 << 165;
+  }
+  model_->setColumnCount(labels.size());
+  model_->setHorizontalHeaderLabels(labels);
+  if (showTableStatistics_)
+    model_->horizontalHeaderItem(1)->setToolTip("来自数据库目录的统计，InnoDB 等引擎可能返回估算值。");
+  for (int i = 0; i < widths.size(); ++i)
+    list_->setColumnWidth(i, widths.at(i));
+  list_->sortByColumn(0, Qt::AscendingOrder);
 }
 navidog::CatalogNode ObjectsPane::selectedNode() const {
   auto index = list_->currentIndex();
@@ -244,14 +383,115 @@ void ObjectsPane::updateSelection() {
   remove_->setEnabled(!busy_ && writable_ && selected);
   create_->setEnabled(!busy_ && writable_ && !profileId.isEmpty());
   refresh_->setEnabled(!busy_ && !profileId.isEmpty());
-  details_->setText(
-      !selected
-          ? "选择对象查看信息"
-          : node.name + "\n\n类型\n" + kindTitle(node.kind) +
-                "\n\nSchema / 数据库\n" +
-                (node.schema.isEmpty() ? node.database : node.schema) +
-                (node.detail.isEmpty() ? QString{}
-                                       : "\n\n说明 / 参数\n" + node.detail));
+  const bool changed = !sameObject(node, inspectedNode_);
+  const bool propertiesChanged = node.tableProperties != inspectedNode_.tableProperties ||
+                                 node.detail != inspectedNode_.detail;
+  inspectedNode_ = node;
+  if (changed) resetInspection();
+  if (changed || propertiesChanged || inspectorName_->text().isEmpty()) updateProperties();
+  scheduleDefinition();
+}
+
+void ObjectsPane::updateProperties() {
+  while (properties_->rowCount()) properties_->removeRow(0);
+  const auto &node = inspectedNode_;
+  if (node.name.isEmpty()) {
+    inspectorIcon_->clear();
+    inspectorIcon_->hide();
+    inspectorName_->setText("选择对象");
+    inspectorScope_->clear();
+    return;
+  }
+  inspectorIcon_->setPixmap(navidog::ui::objectIcon(node.kind).pixmap(24, 24));
+  inspectorIcon_->show();
+  inspectorName_->setText(node.name);
+  inspectorName_->setToolTip(node.name);
+  inspectorScope_->setText(kindTitle(node.kind));
+  QSet<QString> shown;
+  const auto add = [&](const QString &title, const QString &value) {
+    if (value.isEmpty() || shown.contains(title)) return;
+    shown.insert(title);
+    auto *key = inspectionLabel("objectPropertyKey");
+    key->setText(title);
+    auto *text = inspectionLabel("objectPropertyValue");
+    text->setText(value);
+    text->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    if (title == "目录行数")
+      text->setToolTip("来自数据库目录的统计，InnoDB 等引擎可能返回估算值。");
+    properties_->addRow(key, text);
+  };
+  add("连接", connectionName_);
+  add("数据库", node.database);
+  if (node.schema != node.database) add("Schema", node.schema);
+  if (node.kind == "table" && !node.tableProperties.isEmpty()) {
+    auto *heading = inspectionLabel("objectPropertySection");
+    heading->setText("表统计与存储");
+    properties_->addRow(heading);
+    for (const auto &field : navidog::catalogTableFields())
+      add(QString::fromUtf8(field.label), navidog::catalogTableValue(field, node.tableProperties.value(field.key), true));
+  } else if (node.kind != "table") {
+    add("说明 / 参数", node.detail);
+  }
+  for (const auto &property : inspectedDetails_.properties) {
+    const auto &key = property.first;
+    if (key != "名称" && key != "对象类型" && key != "连接" && key != "数据库" && key != "Schema" &&
+        !(node.kind == "table" && key == "所属表"))
+      add(key, property.second);
+  }
+}
+
+void ObjectsPane::resetInspection() {
+  detailsTimer_.stop();
+  detailsRequest_.clear();
+  inspectedDetails_ = {};
+  detailsLoaded_ = false;
+  definition_->setSourceSql({});
+  definitionStatus_->clear();
+}
+
+void ObjectsPane::scheduleDefinition() {
+  const bool selected = !inspectedNode_.object.isEmpty() || !inspectedNode_.name.isEmpty();
+  const bool supported = selected && navidog::supportsObjectProperties(driver_, inspectedNode_.kind);
+  reloadDefinition_->setEnabled(supported && detailsRequest_.isEmpty() && !busy_);
+  if (!supported) {
+    definition_->setPlaceholderText(selected ? "此对象没有可预览的定义" : "选择对象查看定义");
+    detailsTimer_.stop();
+  } else if (!detailsLoaded_ && detailsRequest_.isEmpty()) {
+    definition_->setPlaceholderText("正在准备对象定义…");
+    if (inspector_->currentIndex() == 1 && isVisible() && !busy_ && !detailsTimer_.isActive())
+      detailsTimer_.start();
+  }
+}
+
+void ObjectsPane::requestDefinition() {
+  if (inspector_->currentIndex() != 1 || !isVisible() || busy_ || detailsLoaded_ ||
+      !detailsRequest_.isEmpty() || !navidog::supportsObjectProperties(driver_, inspectedNode_.kind)) return;
+  detailsRequest_ = QUuid::createUuid().toString(QUuid::Id128);
+  definitionStatus_->setText("正在读取…");
+  reloadDefinition_->setEnabled(false);
+  const auto node = inspectedNode_;
+  const auto request = detailsRequest_;
+  emit detailsRequested(node, request);
+}
+
+void ObjectsPane::showDetails(const QString &request, const navidog::CatalogObjectDetails &details) {
+  if (request != detailsRequest_) return;
+  detailsRequest_.clear();
+  detailsLoaded_ = true;
+  inspectedDetails_ = details;
+  definition_->setSourceSql(details.sql);
+  definition_->setPlaceholderText("未取得独立的 SQL 定义");
+  const auto notice = details.cancelled ? QString("读取已取消")
+                    : details.error.isEmpty() ? details.warning : details.error;
+  definitionStatus_->setText(notice.left(360));
+  definitionStatus_->setToolTip(notice);
+  updateProperties();
+  scheduleDefinition();
+}
+
+void ObjectsPane::showEvent(QShowEvent *event) {
+  WorkspacePane::showEvent(event);
+  scheduleDefinition();
 }
 QJsonObject ObjectsPane::sessionState() const {
   return {{"kind", "objects"},         {"profileId", profileId},

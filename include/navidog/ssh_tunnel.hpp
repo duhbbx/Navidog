@@ -13,6 +13,13 @@ public:
     virtual ~SshTunnel()=default;
     virtual int port()const=0;
 };
+class SshWorkerChannel {
+public:
+    virtual ~SshWorkerChannel()=default;
+    virtual QByteArray exchange(const QByteArray &request,const QByteArray &cancelRequest,
+                                const Cancellation &,int timeoutMs)=0;
+};
 bool sshAvailable();
+std::unique_ptr<SshWorkerChannel> openSshSqliteWorker(const ConnectionProfile &);
 std::unique_ptr<SshTunnel> openSshTunnel(const ConnectionProfile&);
 }

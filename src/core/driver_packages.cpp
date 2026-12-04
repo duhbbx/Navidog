@@ -1,18 +1,68 @@
 #include "navidog/driver_packages.hpp"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QVersionNumber>
 
 namespace navidog {
 namespace {
 constexpr auto releaseRepository = "https://github.com/duhbbx/Navidog/releases/download/";
 constexpr auto maven = "https://repo.maven.apache.org/maven2/";
 constexpr qint64 mib = 1024 * 1024;
+constexpr auto javaPreferenceKey = "jdbc/javaRuntime";
+#ifdef Q_OS_WIN
+constexpr auto javaBinary = "bin/java.exe";
+#else
+constexpr auto javaBinary = "bin/java";
+#endif
+
+QString absoluteExecutable(const QString& path) {
+    const QFileInfo executable(path);
+    return executable.isAbsolute() && executable.isFile() && executable.isExecutable()
+        ? executable.absoluteFilePath() : QString{};
+}
+
+QString supportedJava(const QString& path) {
+    if (path.isEmpty()) return {};
+    const QFileInfo info(path);
+    const auto executable = absoluteExecutable(info.isDir()
+        ? QDir(path).filePath(javaBinary) : path);
+    const auto version = QVersionNumber::fromString(javaRuntimeVersion(executable));
+    return !version.isNull() && version.majorVersion() >= 17 ? executable : QString{};
+}
+
+QString systemJava() {
+    if (const auto java = supportedJava(qEnvironmentVariable("JAVA_HOME")); !java.isEmpty())
+        return java;
+    if (const auto java = supportedJava(QStandardPaths::findExecutable("java")); !java.isEmpty())
+        return java;
+#ifdef Q_OS_MACOS
+    QString selected;
+    QVersionNumber best;
+    for (const auto& directory : {QDir::homePath() + "/Library/Java/JavaVirtualMachines",
+                                  QString("/Library/Java/JavaVirtualMachines")}) {
+        const QDir root(directory);
+        for (const auto& bundle : root.entryList({"*.jdk", "*.jre"}, QDir::Dirs)) {
+            const auto java = supportedJava(root.filePath(bundle + "/Contents/Home"));
+            const auto version = QVersionNumber::fromString(javaRuntimeVersion(java));
+            if (!java.isEmpty() && version > best) {
+                selected = java;
+                best = version;
+            }
+        }
+    }
+    return selected;
+#else
+    return {};
+#endif
+}
 
 QString packageKey(DriverPackage package) {
     switch (package) {
@@ -24,6 +74,14 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::Kingbase: return "kingbase";
     case DriverPackage::GaussDb: return "gaussdb";
     case DriverPackage::OpenGauss: return "opengauss";
+    case DriverPackage::Trino: return "trino";
+    case DriverPackage::PrestoSql: return "prestosql";
+    case DriverPackage::Access: return "access";
+    case DriverPackage::Ignite2: return "ignite2";
+    case DriverPackage::Hive: return "hive";
+    case DriverPackage::Neo4j: return "neo4j";
+    case DriverPackage::Iris: return "iris";
+    case DriverPackage::Spanner: return "spanner";
     }
     return {};
 }
@@ -72,11 +130,63 @@ QString driverPackageDirectory(DriverPackage package) {
 }
 
 QString javaPackageExecutable() {
-#ifdef Q_OS_WIN
-    return QDir(driverPackageDirectory(DriverPackage::Java)).filePath("bin/java.exe");
-#else
-    return QDir(driverPackageDirectory(DriverPackage::Java)).filePath("bin/java");
-#endif
+    return QDir(driverPackageDirectory(DriverPackage::Java)).filePath(javaBinary);
+}
+
+QString javaRuntimeVersion(const QString& executable) {
+    const auto path = QFileInfo(executable).canonicalFilePath();
+    if (path.isEmpty()) return {};
+    QFile release(QDir(QFileInfo(path).absolutePath()).filePath("../release"));
+    if (!release.open(QIODevice::ReadOnly) || release.size() > 65536) return {};
+    for (const auto& property : release.readAll().split('\n')) {
+        const auto line = property.trimmed();
+        if (line.startsWith("JAVA_VERSION=\"") && line.endsWith('"'))
+            return QString::fromLatin1(line.mid(14, line.size() - 15));
+    }
+    return {};
+}
+
+std::optional<JavaRuntimePreference> javaRuntimePreference() {
+    const auto setting = QSettings().value(javaPreferenceKey).toMap();
+    const auto source = setting.value("source").toString();
+    if (source == "managed") return JavaRuntimePreference{};
+    if (source == "system") return JavaRuntimePreference{JavaRuntimeSource::System, {}};
+    if (source == "custom")
+        return JavaRuntimePreference{JavaRuntimeSource::Custom, setting.value("path").toString()};
+    return {};
+}
+
+bool saveJavaRuntimePreference(const JavaRuntimePreference& preference) {
+    QString source;
+    switch (preference.source) {
+    case JavaRuntimeSource::Managed: source = "managed"; break;
+    case JavaRuntimeSource::System: source = "system"; break;
+    case JavaRuntimeSource::Custom:
+        if (supportedJava(preference.path).isEmpty()) return false;
+        source = "custom";
+        break;
+    }
+    QSettings settings;
+    settings.setValue(javaPreferenceKey, QVariantMap{
+        {"source", source},
+        {"path", preference.source == JavaRuntimeSource::Custom ? preference.path : QString{}}
+    });
+    settings.sync();
+    return settings.status() == QSettings::NoError;
+}
+
+QString javaRuntimeExecutable(const std::optional<JavaRuntimePreference>& preference,
+                              const QString& bundledExecutable) {
+    if (preference) {
+        if (preference->source == JavaRuntimeSource::System) return systemJava();
+        if (preference->source == JavaRuntimeSource::Custom) return supportedJava(preference->path);
+    }
+    if (const auto managed = absoluteExecutable(javaPackageExecutable()); !managed.isEmpty())
+        return managed;
+    if (!preference)
+        if (const auto external = absoluteExecutable(qEnvironmentVariable("NAVIDOG_JAVA")); !external.isEmpty())
+            return external;
+    return absoluteExecutable(bundledExecutable);
 }
 
 QString redisPackageLibraryName() {
@@ -98,6 +208,16 @@ QString managedJdbcJar(DatabaseKind kind) {
     case DatabaseKind::Kingbase: package = DriverPackage::Kingbase; break;
     case DatabaseKind::GaussDb: package = DriverPackage::GaussDb; break;
     case DatabaseKind::OpenGauss: package = DriverPackage::OpenGauss; break;
+    case DatabaseKind::Trino: package = DriverPackage::Trino; break;
+    case DatabaseKind::PrestoSql: package = DriverPackage::PrestoSql; break;
+    case DatabaseKind::Access: package = DriverPackage::Access; break;
+    case DatabaseKind::Ignite2: package = DriverPackage::Ignite2; break;
+    case DatabaseKind::Spanner:
+    case DatabaseKind::SpannerPostgres: package = DriverPackage::Spanner; break;
+    case DatabaseKind::Iris: package = DriverPackage::Iris; break;
+    case DatabaseKind::Neo4j: package = DriverPackage::Neo4j; break;
+    case DatabaseKind::Hive:
+    case DatabaseKind::SparkSql: package = DriverPackage::Hive; break;
     default: return {};
     }
     const auto jar = QFileInfo(QDir(driverPackageDirectory(package)).filePath(driverDownload(package).asset));
@@ -131,6 +251,36 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::OpenGauss:
         return jar("org/opengauss/opengauss-jdbc/7.0.0-og/opengauss-jdbc-7.0.0-og.jar",
                    "976a3eb98a9ca537a667be672d9bd8f6bc6415fcc6f4a782217a5bd7be30dc4f");
+    case DriverPackage::Trino:
+        return jar("io/trino/trino-jdbc/480/trino-jdbc-480.jar",
+                   "de9db939ec42a2322e6140e4fd54f1f8475495682f7097db7397790a63569e3a");
+    case DriverPackage::Spanner: {
+        auto download = jar("com/google/cloud/google-cloud-spanner-jdbc/2.50.0/google-cloud-spanner-jdbc-2.50.0-single-jar-with-dependencies.jar",
+                            "2ac13fcfac356f480c8b6b48131446693926c3c4fee20912f28b21654422a245");
+        download.maxBytes = 96 * mib;
+        return download;
+    }
+    case DriverPackage::Iris:
+        return jar("com/intersystems/intersystems-jdbc/3.11.0/intersystems-jdbc-3.11.0.jar",
+                   "08469804eadbfe62f8139b42cd81af814180300f006d5132dd1ab11c8f9d80ce");
+    case DriverPackage::Neo4j:
+        return jar("org/neo4j/neo4j-jdbc-full-bundle/6.9.1/neo4j-jdbc-full-bundle-6.9.1.jar",
+                   "ad2ea00288bd1ec40c65674cb8c44cf3e1e5c2975d997272149f10229be4c511");
+    case DriverPackage::Hive: {
+        auto download = jar("org/apache/hive/hive-jdbc/4.0.1/hive-jdbc-4.0.1-standalone.jar",
+                            "5d74bb0130aae6a8a2fad9cf5ffa1608974a55f1013464334490f7e06311959e");
+        download.maxBytes = 64 * mib;
+        return download;
+    }
+    case DriverPackage::Ignite2:
+        return jar("org/apache/ignite/ignite-core/2.17.0/ignite-core-2.17.0.jar",
+                   "99eb9daa15208b6aaf39adb11403b5f6a6380ace134a5100b9be349bc81901da");
+    case DriverPackage::Access:
+        return jar("io/github/spannm/ucanaccess/5.2.0/ucanaccess-5.2.0-uber.jar",
+                   "3512cd32fa8b5cd96a37f2bedf1e240a79be26104422476b0f1b915a5dfc8b02");
+    case DriverPackage::PrestoSql:
+        return jar("io/prestosql/presto-jdbc/350/presto-jdbc-350.jar",
+                   "664a23e517c120c1d5a9bb88b215612b117415b9f1649bc22c48298eaf3f979b");
     case DriverPackage::Java:
     case DriverPackage::Redis: {
         const auto platform = packagePlatform();

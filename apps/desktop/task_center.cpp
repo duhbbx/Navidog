@@ -113,6 +113,8 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     setObjectName("taskCenterController");
     entry_ = new PushButton("任务", &status);
     entry_->setObjectName("taskCenterButton");
+    entry_->setIcon(quickActionIcon(QuickActionIcon::Tasks, false));
+    entry_->setIconSize(QSize(15, 15));
     entry_->setFlat(true);
     status.addPermanentWidget(entry_);
 

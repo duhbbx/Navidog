@@ -4,6 +4,7 @@
 #include "objects_pane.hpp"
 #include "query_pane.hpp"
 #include <QLabel>
+#include <QPointer>
 #include <QSignalBlocker>
 #include <QTabWidget>
 #include <algorithm>
@@ -12,13 +13,34 @@ MainWindow::createObjectsPane(const navidog::ConnectionProfile &profile,
                               const navidog::CatalogNode &folder) {
   auto *pane = new ObjectsPane;
   pane->setContext(profile, folder);
-  const int index = addWorkspaceTab(pane, "对象");
-  tabs_->setTabIcon(index, navidog::ui::objectIcon(folder.kind));
+  const int index = addWorkspaceTab(pane, "对象", navidog::ui::objectIcon(folder.kind, true));
   tabs_->setTabToolTip(index, profile.name + " · " + folder.name);
   connect(pane, &ObjectsPane::contextRequested, this,
           [this, pane](const navidog::CatalogNode &node, const QPoint &global) {
             if (auto *item = navigation_->catalogItem(pane->profileId, node))
               navigation_->showContextMenu(item, global);
+          });
+  connect(&service_, &navidog::QueryService::objectDetailsCompleted,
+          pane, &ObjectsPane::showDetails);
+  connect(pane, &ObjectsPane::detailsRequested, this,
+          [this, pane](const navidog::CatalogNode &node, const QString &request) {
+            const QPointer<ObjectsPane> guarded(pane);
+            navidog::CatalogObjectDetails unavailable;
+            if (service_.busy()) {
+              unavailable.error = "请等待当前数据库操作完成，再刷新定义。";
+            } else {
+              const auto target = databaseToolProfile(pane->profileId, node);
+              if (!guarded) return;
+              if (!target)
+                unavailable.cancelled = true;
+              else if (service_.objectDetails(*target, node, request)) {
+                refreshWorkspaceActivity();
+                return;
+              } else {
+                unavailable.error = "请等待当前数据库操作完成，再刷新定义。";
+              }
+            }
+            guarded->showDetails(request, unavailable);
           });
   connect(pane, &ObjectsPane::actionRequested, this,
           [this, pane](const QString &action, const navidog::CatalogNode &node) {

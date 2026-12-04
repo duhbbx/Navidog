@@ -1,14 +1,61 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/catalog.hpp"
+#include "navidog/native_wire_profiles.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/redis_commands.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/source_design.hpp"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocale>
 #include <QRegularExpression>
+#include <QSet>
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 namespace navidog {
+const QVector<CatalogTableField>& catalogTableFields() {
+  using Format = CatalogTableField::Format;
+  static const QVector<CatalogTableField> fields{
+      {"TABLE_ROWS", "目录行数", Format::Number, 86},
+      {"DATA_LENGTH", "数据长度", Format::Bytes, 100},
+      {"ENGINE", "存储引擎", Format::Text, 84},
+      {"CREATE_TIME", "创建时间", Format::Text, 148},
+      {"UPDATE_TIME", "更新时间", Format::Text, 148},
+      {"TABLE_COLLATION", "排序规则", Format::Text, 154},
+      {"TABLE_COMMENT", "注释", Format::Text, 180},
+      {"ROW_FORMAT", "行格式"},
+      {"AVG_ROW_LENGTH", "平均行长度", Format::Bytes},
+      {"MAX_DATA_LENGTH", "最大数据长度", Format::Bytes},
+      {"INDEX_LENGTH", "索引长度", Format::Bytes},
+      {"DATA_FREE", "已分配未使用空间", Format::Bytes},
+      {"AUTO_INCREMENT", "下一个自增值", Format::Number},
+      {"CHECK_TIME", "检查时间"},
+      {"CREATE_OPTIONS", "创建选项"},
+  };
+  return fields;
+}
+
+QString catalogTableValue(const CatalogTableField& field, const QVariant& value, bool exactBytes) {
+  using Format = CatalogTableField::Format;
+  if (!value.isValid() || value.isNull()) return {};
+  if (field.format == Format::Text) return value.toString();
+  bool ok = false;
+  const auto count = value.toULongLong(&ok);
+  if (!ok) return {};
+  const QLocale locale;
+  if (field.format == Format::Number) return locale.toString(count);
+  if (count > qulonglong(std::numeric_limits<qint64>::max())) return locale.toString(count) + " B";
+  const auto bytes = locale.formattedDataSize(qint64(count), 1, QLocale::DataSizeTraditionalFormat);
+  return exactBytes && count >= 1024 ? bytes + "（" + locale.toString(count) + " B）" : bytes;
+}
+
+CatalogResult Database::nativeCatalog(const CatalogNode&,const Cancellation&) {
+  CatalogResult out;
+  out.error = "此驱动没有原生对象目录";
+  return out;
+}
 namespace {
 QString sqlLiteral(QString s, const ConnectionProfile &p) {
   if (navidog::isMySqlFamily(p.driver))
@@ -34,6 +81,7 @@ CatalogNode child(const CatalogNode &parent, QString kind, QString name,
   node.name = name;
   node.expandable = expandable;
   node.detail = detail;
+  node.tableProperties.clear();
   if (kind == "database") {
     node.database = name;
     node.schema.clear();
@@ -42,17 +90,582 @@ CatalogNode child(const CatalogNode &parent, QString kind, QString name,
     node.schema = name;
     node.object.clear();
   } else if (kind == "table" || kind == "materializedView" || kind == "view" || kind == "function" ||
-             kind == "procedure")
+             kind == "procedure" || kind == "sequence" || kind == "iotdbDevice" || kind == "neoLabel" || kind == "neoType")
     node.object = name;
   return node;
 }
+QString analyticalObjectName(const CatalogNode &node, DatabaseKind kind) {
+  QStringList parts;
+  for (const auto &part : {node.database,node.schema,node.object})
+    if (!part.isEmpty()) parts << quoteIdentifier(part,kind);
+  return parts.join('.');
+}
+
+CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, const CatalogNode &parent,
+                               const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  const bool databend = p.driver == DatabaseKind::Databend;
+  const bool cnos = p.driver == DatabaseKind::CnosDb;
+  if (parent.kind == "schema" || ((databend || cnos) && parent.kind == "database")) {
+    out.nodes << child(parent,"tables","表");
+    if (!cnos) out.nodes << child(parent,"views","视图");
+    return out;
+  }
+  if (parent.kind == "table" || parent.kind == "view") {
+    out.nodes << child(parent,"columns","字段");
+    return out;
+  }
+  QString sql, kind;
+  if (parent.kind == "connection") {
+    sql = databend || cnos ? "SHOW DATABASES" : "SHOW CATALOGS";
+    kind = "database";
+  } else if (parent.kind == "database") {
+    sql = "SHOW SCHEMAS FROM " + quoteIdentifier(parent.database,p.driver);
+    kind = "schema";
+  } else if (parent.kind == "tables" || parent.kind == "views") {
+    kind = parent.kind == "tables" ? "table" : "view";
+    if (cnos)
+      sql = "SHOW TABLES";
+    else if (databend)
+      sql = "SELECT name, engine FROM system.tables WHERE database=" + sqlLiteral(parent.database,p) +
+            (kind == "table" ? " AND engine<>'VIEW'" : " AND engine='VIEW'") + " ORDER BY name";
+    else
+      sql = "SELECT table_name, table_type FROM " + quoteIdentifier(parent.database,p.driver) +
+            ".information_schema.tables WHERE table_schema=" + sqlLiteral(parent.schema,p) +
+            (kind == "table" ? " AND table_type IN ('BASE TABLE','TABLE')" : " AND table_type='VIEW'") +
+            " ORDER BY table_name";
+  } else if (parent.kind == "columns") {
+    kind = "column";
+    sql = cnos ? "DESCRIBE TABLE " + quoteIdentifier(parent.object,p.driver) :
+          "DESCRIBE " + analyticalObjectName(parent,p.driver);
+  } else {
+    return out;
+  }
+  const auto result = db.execute(sql,{2000,8*1024*1024,8192},cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (!out.error.isEmpty() || out.cancelled) return out;
+  for (const auto &row : result.rows)
+    if (!row.value(0).toString().isEmpty())
+      out.nodes << child(parent,kind,row.value(0).toString(),kind != "column",row.value(1).toString());
+  return out;
+}
+
+CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "database") {
+    if (parent.database != "system")
+      out.nodes << child(parent,"neoLabels","节点标签") << child(parent,"neoTypes","关系类型");
+    return out;
+  }
+  QString statement,kind;
+  if (parent.kind == "connection") {
+    statement = "SHOW DATABASES YIELD name, access RETURN name, access ORDER BY name";
+    kind = "database";
+  } else if (parent.kind == "neoLabels") {
+    statement = "CALL db.labels() YIELD label RETURN label ORDER BY label";
+    kind = "neoLabel";
+  } else if (parent.kind == "neoTypes") {
+    statement = "CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType ORDER BY relationshipType";
+    kind = "neoType";
+  } else {
+    return out;
+  }
+  const auto rows = db.execute(statement,{2000,4*1024*1024,8192},cancel);
+  out.error = rows.error;
+  out.cancelled = rows.cancelled;
+  out.truncated = rows.truncated || rows.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  for (const auto &row : rows.rows)
+    if (!row.value(0).toString().isEmpty())
+      out.nodes << child(parent,kind,row.value(0).toString(),kind=="database",row.value(1).toString());
+  return out;
+}
+
+QString iotdbTreePath(const QString &path) {
+  static const QRegularExpression valid(R"(\Aroot(?:\.(?:[A-Za-z0-9_]+|`(?:[^`\r\n\x00]|``)+`))*\z)");
+  if (path.size() > 2048 || !valid.match(path).hasMatch())
+    throw std::runtime_error("IoTDB 路径包含不支持的节点名称");
+  return path;
+}
+
+CatalogResult loadIoTDbCatalog(Database &db,const ConnectionProfile &p,const CatalogNode &parent,
+                               const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "database") {
+    if (p.iotdbTable) out.nodes << child(parent,"tables","表");
+    else out.nodes << child(parent,"iotdbDevices","设备");
+    return out;
+  }
+  if (parent.kind == "table") {
+    out.nodes << child(parent,"columns","字段与列类别");
+    return out;
+  }
+  if (parent.kind == "iotdbDevice") {
+    out.nodes << child(parent,"iotdbMeasurements","测点");
+    return out;
+  }
+  QString query,kind;
+  if (parent.kind == "connection") {
+    query = "SHOW DATABASES";
+    kind = "database";
+  } else if (parent.kind == "tables") {
+    query = "SHOW TABLES FROM " + quoteIdentifier(parent.database,p.driver);
+    kind = "table";
+  } else if (parent.kind == "iotdbDevices") {
+    query = "SHOW DEVICES " + iotdbTreePath(parent.database) + ".**";
+    kind = "iotdbDevice";
+  } else if (parent.kind == "columns") {
+    query = "DESCRIBE " + analyticalObjectName(parent,p.driver);
+    kind = "column";
+  } else if (parent.kind == "iotdbMeasurements") {
+    query = "SHOW TIMESERIES " + iotdbTreePath(parent.object) + ".*";
+    kind = "column";
+  } else {
+    return out;
+  }
+  const auto rows = db.execute(query,{2000,8*1024*1024,8192},cancel);
+  out.error = rows.error;
+  out.cancelled = rows.cancelled;
+  out.truncated = rows.truncated || rows.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  for (const auto &row : rows.rows) {
+    const auto name = row.value(0).toString();
+    if (name.isEmpty()) continue;
+    auto detail = row.value(1).toString();
+    if (parent.kind == "iotdbMeasurements") detail = row.value(3).toString();
+    else if (parent.kind == "columns") detail += " · " + row.value(2).toString();
+    out.nodes << child(parent,kind,name,kind != "column",detail);
+  }
+  return out;
+}
+
+CatalogResult loadCassandraCatalog(Database &db,const CatalogNode &parent,const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "schema") {
+    out.nodes << child(parent,"tables","表") << child(parent,"views","物化视图");
+    return out;
+  }
+  if (parent.kind == "table" || parent.kind == "view") {
+    out.nodes << child(parent,"columns","字段与主键");
+    return out;
+  }
+  QString query,kind;
+  QVector<QVariant> params;
+  if (parent.kind == "connection") {
+    query = "SELECT keyspace_name FROM system_schema.keyspaces";
+    kind = "schema";
+  } else if (parent.kind == "tables") {
+    query = "SELECT table_name FROM system_schema.tables WHERE keyspace_name=?";
+    params = {parent.schema};
+    kind = "table";
+  } else if (parent.kind == "views") {
+    query = "SELECT view_name,base_table_name FROM system_schema.views WHERE keyspace_name=?";
+    params = {parent.schema};
+    kind = "view";
+  } else if (parent.kind == "columns") {
+    query = "SELECT column_name,type,kind,position,clustering_order FROM system_schema.columns "
+            "WHERE keyspace_name=? AND table_name=?";
+    params = {parent.schema,parent.object};
+    kind = "column";
+  } else {
+    return out;
+  }
+  const auto rows = db.executeBound(query,params,{3000,8*1024*1024,8192},cancel);
+  out.error = rows.error;
+  out.cancelled = rows.cancelled;
+  out.truncated = rows.truncated || rows.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  for (const auto &row : rows.rows) {
+    auto detail = row.value(1).toString();
+    const auto role = row.value(2).toString();
+    const auto position = row.value(3).toInt()+1;
+    if (kind == "column" && role == "partition_key")
+      detail += QString(" · 分区键 %1").arg(position);
+    if (kind == "column" && role == "clustering")
+      detail += QString(" · 聚簇键 %1 %2").arg(position).arg(row.value(4).toString().toUpper());
+    out.nodes << child(parent,kind,row.value(0).toString(),kind != "column",detail);
+  }
+  std::sort(out.nodes.begin(),out.nodes.end(),[](const auto &a,const auto &b) { return a.name < b.name; });
+  return out;
+}
+
+CatalogResult loadHiveCatalog(Database &db,const ConnectionProfile &p,const CatalogNode &parent,
+                              const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "schema") {
+    out.nodes << child(parent,"tables","表") << child(parent,"views","视图");
+    return out;
+  }
+  if (parent.kind == "view") {
+    out.nodes << child(parent,"columns","字段");
+    return out;
+  }
+
+  constexpr QueryLimits limits{2000,8*1024*1024,8192};
+  const auto name = analyticalObjectName(parent,p.driver);
+  QueryResult rows;
+  if (parent.kind == "connection")
+    rows = db.execute("SHOW DATABASES",limits,cancel);
+  else if (parent.kind == "tables" || parent.kind == "views")
+    rows = db.jdbcMetadata(JdbcMetadata::Tables,parent.schema,{},limits,cancel);
+  else if (parent.kind == "table" || parent.kind == "columns")
+    rows = db.execute("DESCRIBE " + name,limits,cancel);
+  else if (parent.kind == "hivePartitions")
+    rows = db.execute("SHOW PARTITIONS " + name,limits,cancel);
+  else
+    return out;
+
+  out.error = rows.error;
+  out.cancelled = rows.cancelled;
+  out.truncated = rows.truncated || rows.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  if (parent.kind == "tables" || parent.kind == "views") {
+    const auto schema = rows.columns.indexOf("TABLE_SCHEM");
+    const auto table = rows.columns.indexOf("TABLE_NAME");
+    const auto type = rows.columns.indexOf("TABLE_TYPE");
+    if (schema < 0 || table < 0 || type < 0) {
+      out.error = "Thrift Server 返回的表目录缺少字段";
+      return out;
+    }
+    for (const auto &row : rows.rows) {
+      // Spark's JDBC catalog includes local temporary views with a null namespace.
+      if (row.value(schema).toString() != parent.schema) continue;
+      const auto nativeType = row.value(type).toString();
+      const auto view = nativeType.contains("VIEW",Qt::CaseInsensitive);
+      if (view == (parent.kind == "views"))
+        out.nodes << child(parent,view ? "view" : "table",row.value(table).toString(),true,nativeType);
+    }
+    return out;
+  }
+  if (parent.kind == "table") {
+    out.nodes << child(parent,"columns","字段");
+    const auto partitioned = std::any_of(rows.rows.cbegin(),rows.rows.cend(),[](const auto &row) {
+      return row.value(0).toString().trimmed() == "# Partition Information";
+    });
+    if (partitioned) out.nodes << child(parent,"hivePartitions","分区");
+    return out;
+  }
+  for (const auto &row : rows.rows) {
+    const auto value = row.value(0).toString().trimmed();
+    if (value.isEmpty()) continue;
+    if (parent.kind == "columns") {
+      if (value.startsWith('#')) break;
+      out.nodes << child(parent,"column",value,false,row.value(1).toString());
+    } else if (parent.kind == "connection") {
+      out.nodes << child(parent,"schema",value);
+    } else {
+      out.nodes << child(parent,"hivePartition",value,false);
+    }
+  }
+  return out;
+}
+
+CatalogResult loadIgniteCatalog(Database &db,const CatalogNode &parent,const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled=true; return out; }
+  if (parent.kind=="schema") {
+    out.nodes << child(parent,"tables","表");
+    return out;
+  }
+  if (parent.kind=="table") {
+    out.nodes << child(parent,"columns","字段");
+    return out;
+  }
+  QString statement,kind;
+  QVector<QVariant> parameters;
+  if (parent.kind=="connection") {
+    statement="SELECT SCHEMA_NAME FROM SYSTEM.SCHEMAS ORDER BY SCHEMA_NAME";
+    kind="schema";
+  } else if (parent.kind=="tables") {
+    statement="SELECT TABLE_NAME, ZONE_NAME FROM SYSTEM.TABLES WHERE SCHEMA_NAME=? ORDER BY TABLE_NAME";
+    parameters={parent.schema};
+    kind="table";
+  } else if (parent.kind=="columns") {
+    statement="SELECT COLUMN_NAME, COLUMN_TYPE, PK_COLUMN_ORDINAL FROM SYSTEM.TABLE_COLUMNS "
+              "WHERE SCHEMA_NAME=? AND TABLE_NAME=? ORDER BY COLUMN_ORDINAL";
+    parameters={parent.schema,parent.object};
+    kind="column";
+  } else {
+    return out;
+  }
+  const auto result=db.executeBound(statement,parameters,{2000,8*1024*1024,8192},cancel);
+  out.error=result.error;
+  out.cancelled=result.cancelled;
+  out.truncated=result.truncated||result.cellTruncated;
+  if (!out.error.isEmpty() || out.cancelled) return out;
+  for (const auto &row:result.rows) {
+    auto detail=row.value(1).toString();
+    if (kind=="column" && row.value(2).isValid() && row.value(2).toInt()>=0) detail+=" · PK";
+    out.nodes << child(parent,kind,row.value(0).toString(),kind!="column",detail);
+  }
+  return out;
+}
+
+CatalogResult loadTdengineCatalog(Database &db,const ConnectionProfile &p,const CatalogNode &parent,
+                                  const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled=true; return out; }
+  if (parent.kind=="database") {
+    out.nodes << child(parent,"tdStables","超级表")
+              << child(parent,"tdChildren","子表")
+              << child(parent,"tables","普通表");
+    return out;
+  }
+  if (parent.kind=="table") {
+    out.nodes << child(parent,"columns","字段与标签");
+    return out;
+  }
+  QString statement,kind;
+  if (parent.kind=="connection") {
+    statement="SHOW DATABASES";
+    kind="database";
+  } else if (parent.kind=="tdStables") {
+    statement="SHOW "+quoteIdentifier(parent.database,p.driver)+".STABLES";
+    kind="table";
+  } else if (parent.kind=="tdChildren" || parent.kind=="tables") {
+    statement="SELECT table_name, stable_name FROM information_schema.ins_tables WHERE db_name="
+        +sqlLiteral(parent.database,p)+(parent.kind=="tdChildren" ? " AND type='CHILD_TABLE'" : " AND type<>'CHILD_TABLE'")
+        +" ORDER BY table_name";
+    kind="table";
+  } else if (parent.kind=="columns") {
+    statement="DESCRIBE "+analyticalObjectName(parent,p.driver);
+    kind="column";
+  } else {
+    return out;
+  }
+  const auto result=db.execute(statement,{2000,8*1024*1024,8192},cancel);
+  out.error=result.error;
+  out.cancelled=result.cancelled;
+  out.truncated=result.truncated||result.cellTruncated;
+  if (!out.error.isEmpty() || out.cancelled) return out;
+  for (const auto &row:result.rows) {
+    const auto name=row.value(0).toString();
+    if (name.isEmpty()) continue;
+    const auto detail=parent.kind=="columns"?row.value(1).toString()+
+        (row.value(3).toString()=="TAG"?" · TAG":""):parent.kind=="tdChildren"?row.value(1).toString():QString{};
+    out.nodes << child(parent,kind,name,kind!="column",detail);
+  }
+  return out;
+}
+
+QString zooCommand(const QString &operation,const QString &path) {
+  return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation",operation},{"path",path}})
+                           .toJson(QJsonDocument::Compact));
+}
+
+CatalogResult loadZooKeeperCatalog(Database &db,const ConnectionProfile &profile,const CatalogNode &parent,
+                                   const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "connection") {
+    const auto path = profile.database.isEmpty() ? QString("/") : profile.database;
+    auto root = child(parent,"zooNode",path);
+    root.object = path;
+    out.nodes << std::move(root);
+    return out;
+  }
+  if (parent.kind != "zooNode") return out;
+  const auto result = db.execute(zooCommand("children",parent.object),{1000,4*1024*1024,4096},cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  for (const auto &row : result.rows) {
+    auto node = child(parent,"zooNode",row.value(0).toString());
+    node.object = (parent.object=="/" ? QString{} : parent.object) + '/' + node.name;
+    out.nodes << std::move(node);
+  }
+  return out;
+}
+
+QString rocketMqCommand(const CatalogNode &node) {
+  QJsonObject request{{"op","topics"}};
+  if (node.kind == "rocketBrokers") request["op"] = "status";
+  else if (node.kind == "rocketGroups") request["op"] = "groups";
+  else if (node.kind == "rocketTopic" || node.kind == "rocketQueues") request = {{"op","queues"},{"topic",node.object}};
+  else if (node.kind == "rocketOffsets") request = {{"op","offsets"},{"topic",node.object}};
+  else if (node.kind == "rocketGroup") request = {{"op","offsets"},{"group",node.object}};
+  return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));
+}
+
+CatalogResult loadRocketMqCatalog(Database &db, const CatalogNode &parent, const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "connection") {
+    out.nodes << child(parent,"rocketBrokers","Broker",false)
+              << child(parent,"rocketTopics","Topic")
+              << child(parent,"rocketGroups","消费组");
+    return out;
+  }
+  if (parent.kind == "rocketTopic") {
+    out.nodes << child(parent,"rocketQueues","队列",false)
+              << child(parent,"rocketOffsets","位点",false);
+    return out;
+  }
+  const bool topics = parent.kind == "rocketTopics";
+  if (!topics && parent.kind != "rocketGroups") return out;
+  const auto result = db.execute(rocketMqCommand(parent),{2000,4*1024*1024,4096},cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  QSet<QString> names;
+  for (const auto &row : result.rows) {
+    const auto name = row.value(0).toString();
+    if (names.contains(name)) continue;
+    names.insert(name);
+    auto node = child(parent,topics ? "rocketTopic" : "rocketGroup",name,topics);
+    node.object = name;
+    out.nodes << std::move(node);
+  }
+  return out;
+}
+
+QString kafkaCommand(const CatalogNode &node) {
+  QJsonObject request;
+  if (node.kind == "kafkaBrokers") request["operation"] = "status";
+  else if (node.kind == "kafkaTopic") request = {{"operation","partitions"},{"topic",node.object}};
+  else if (node.kind == "kafkaGroups") request["operation"] = "groups";
+  else if (node.kind == "kafkaGroup") request = {{"operation","lag"},{"group",node.object}};
+  else request["operation"] = "topics";
+  return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));
+}
+
+CatalogResult loadKafkaCatalog(Database &db, const CatalogNode &parent, const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "connection") {
+    out.nodes << child(parent,"kafkaBrokers","Broker",false)
+              << child(parent,"kafkaTopics","Topic")
+              << child(parent,"kafkaGroups","消费组");
+    return out;
+  }
+  const bool topics = parent.kind == "kafkaTopics";
+  const bool partitions = parent.kind == "kafkaTopic";
+  if (!topics && !partitions && parent.kind != "kafkaGroups") return out;
+  const auto result = db.execute(kafkaCommand(parent),{1000,4*1024*1024,4096},cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  for (const auto &row : result.rows) {
+    auto node = child(parent,topics ? "kafkaTopic" : partitions ? "kafkaPartition" : "kafkaGroup",
+                      row.value(0).toString(),topics,row.value(1).toString());
+    if (!partitions) node.object = node.name;
+    out.nodes << std::move(node);
+  }
+  return out;
+}
+
+QString etcdCommand(const CatalogNode &node, bool keysOnly = false) {
+  QJsonObject request;
+  if (node.kind == "etcdKey") {
+    request["operation"] = "get";
+    if (node.key.isEmpty()) request["key"] = node.object;
+    else request["key_b64"] = node.key;
+  } else if (node.kind == "etcdKeys" || node.kind == "etcdDirectory") {
+    request["operation"] = keysOnly ? "keys" : "prefix";
+    request["prefix"] = node.schema;
+  } else {
+    request["operation"] = "status";
+  }
+  return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));
+}
+
+CatalogResult loadEtcdCatalog(Database &db, const ConnectionProfile &profile, const CatalogNode &parent,
+                              const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "connection") {
+    auto keys = child(parent, "etcdKeys", "键");
+    keys.schema = profile.database;
+    out.nodes << child(parent, "etcdStatus", "服务状态", false) << keys;
+    return out;
+  }
+  if (parent.kind != "etcdKeys" && parent.kind != "etcdDirectory") return out;
+  const auto result = db.execute(etcdCommand(parent, true), {1000, 4 * 1024 * 1024, 4096}, cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (out.cancelled || !out.error.isEmpty()) return out;
+  for (const auto &row : result.rows) {
+    const auto key = row.value(0);
+    const bool binary = key.userType() == QMetaType::QByteArray;
+    const auto display = binary ? "0x" + QString::fromLatin1(key.toByteArray().toHex()) : key.toString();
+    const bool directory = profile.driver == DatabaseKind::EtcdV2 && row.value(2).toBool();
+    auto node = child(parent, directory ? "etcdDirectory" : "etcdKey", display, directory);
+    node.object = key.toString();
+    if (binary) node.key = QString::fromLatin1(key.toByteArray().toBase64());
+    if (directory) node.schema = node.object;
+    out.nodes << std::move(node);
+  }
+  return out;
+}
+
+QString rabbitMqCommand(const CatalogNode &node) {
+  QJsonObject query;
+  if (node.kind == "rabbitVhosts" || node.kind == "rabbitVhost") {
+    query["resource"] = "vhosts";
+    if (node.kind == "rabbitVhost") query["name"] = node.schema;
+  } else if (node.kind == "rabbitQueues" || node.kind == "rabbitQueue" ||
+             node.kind == "rabbitExchanges" || node.kind == "rabbitExchange" ||
+             node.kind == "rabbitBindings") {
+    query["resource"] = node.kind == "rabbitQueue" || node.kind == "rabbitQueues" ? "queues" :
+                        node.kind == "rabbitBindings" ? "bindings" : "exchanges";
+    query["vhost"] = node.schema;
+    if (node.kind == "rabbitQueue" || node.kind == "rabbitExchange") query["name"] = node.object;
+  } else {
+    query["resource"] = "overview";
+  }
+  return QString::fromUtf8(QJsonDocument(query).toJson(QJsonDocument::Compact));
+}
+
+CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const Cancellation &cancel) {
+  CatalogResult out;
+  if (cancel->load()) { out.cancelled = true; return out; }
+  if (parent.kind == "connection") {
+    out.nodes << child(parent, "rabbitOverview", "集群概览", false)
+              << child(parent, "rabbitVhosts", "虚拟主机");
+    return out;
+  }
+  if (parent.kind == "rabbitVhost") {
+    out.nodes << child(parent, "rabbitQueues", "队列")
+              << child(parent, "rabbitExchanges", "交换机")
+              << child(parent, "rabbitBindings", "绑定", false);
+    return out;
+  }
+  const bool vhosts = parent.kind == "rabbitVhosts", queues = parent.kind == "rabbitQueues";
+  if (!vhosts && !queues && parent.kind != "rabbitExchanges") return out;
+  const auto result = db.execute(rabbitMqCommand(parent), {5000, 8 * 1024 * 1024, 4096}, cancel);
+  out.error = result.error;
+  out.cancelled = result.cancelled;
+  out.truncated = result.truncated || result.cellTruncated;
+  if (!out.error.isEmpty() || out.cancelled) return out;
+  for (const auto &row : result.rows) {
+    const auto name = row.value(0).toString();
+    if ((vhosts || queues) && name.isEmpty()) continue;
+    auto node = child(parent, vhosts ? "rabbitVhost" : queues ? "rabbitQueue" : "rabbitExchange",
+                      name.isEmpty() ? QString("默认交换机") : name, vhosts, row.value(1).toString());
+    if (vhosts) node.schema = name;
+    else node.object = name;
+    out.nodes << std::move(node);
+  }
+  return out;
+}
 } // namespace
 QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
-  if (driver == navidog::DatabaseKind::SQLServer) {
+  if (driver == navidog::DatabaseKind::SQLServer || driver == navidog::DatabaseKind::Access) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver)) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -70,11 +683,47 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
+  if (nativeWireProfile(p.driver)) {
+    if (p.driver==DatabaseKind::ManticoreSearch) return "SHOW STATUS LIKE 'version'";
+    return p.driver==DatabaseKind::QuestDb ? "SELECT build()" : "SELECT version()";
+  }
+  if (isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return R"({"operation":"info"})";
+  if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
+  if (isEtcd(p.driver)) return etcdCommand(node);
+  if (p.driver == DatabaseKind::BigQuery) {
+    const auto qualified = p.database.section('.',0,0)+'.'+node.schema+'.'+node.object;
+    return "SELECT * FROM " + quoteIdentifier(qualified,p.driver) + " LIMIT 100";
+  }
+  if (p.driver == DatabaseKind::RocketMq) return rocketMqCommand(node);
+  if (p.driver == DatabaseKind::Kafka) return kafkaCommand(node);
+  if (p.driver == DatabaseKind::ZooKeeper) return zooCommand("get",node.object);
+  if (p.driver == DatabaseKind::NebulaGraph) {
+    if (node.database.contains('`') || node.object.contains('`')) return {};
+    const auto space = quoteIdentifier(node.database,p.driver);
+    const auto label = quoteIdentifier(node.object,p.driver);
+    if (node.kind == "nebulaEdge") return "USE " + space + "; MATCH p=()-[r:" + label + "]->() RETURN p LIMIT 100";
+    if (node.kind == "nebulaTag") return "USE " + space + "; MATCH (n:" + label + ") RETURN n LIMIT 100";
+    return {};
+  }
+  if (p.driver == DatabaseKind::Neo4j) {
+    const auto label = quoteIdentifier(node.object,p.driver);
+    return node.kind == "neoType" ? "MATCH p=()-[r:" + label + "]->() RETURN p LIMIT 100" :
+                                    "MATCH (n:" + label + ") RETURN n LIMIT 100";
+  }
+  if (p.driver == DatabaseKind::IoTDb)
+    return "SELECT * FROM " + (p.iotdbTable ? analyticalObjectName(node,p.driver) : iotdbTreePath(node.object)) + " LIMIT 100";
+  if (p.driver==DatabaseKind::CnosDb) return "SELECT * FROM " + quoteIdentifier(node.object,p.driver) + " LIMIT 100";
+  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend || p.driver==DatabaseKind::Tdengine) return "SELECT * FROM " + analyticalObjectName(node,p.driver) + " LIMIT 100";
   if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb)
     return extendedPreview(p,node);
   if (p.driver == DatabaseKind::Redis)
     return "TYPE " + quoteRedisArgument(QByteArray::fromBase64(node.key.toLatin1()));
   auto name = qualified(p, node);
+  if (p.driver == DatabaseKind::Ignite2 || p.driver == DatabaseKind::Cassandra || isHiveThrift(p.driver))
+    return "SELECT * FROM " + name + " LIMIT 100";
+  if (isSpanner(p.driver)) return "SELECT * FROM " + name + " LIMIT 100";
+  if (p.driver == DatabaseKind::Access || isInterSystems(p.driver))
+    return "SELECT TOP 100 * FROM " + name;
   if (p.driver == navidog::DatabaseKind::SQLServer)
     return "SELECT TOP (100) * FROM " + name + ";";
   if (navidog::usesSchemaAtConnection(p.driver) && !usesPostgresCompatibleSql(p.driver))
@@ -82,6 +731,17 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
+  if (p.driver == DatabaseKind::IoTDb)
+    return p.iotdbTable ? "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver) : "SHOW TIMESERIES " + iotdbTreePath(n.object) + ".*";
+  if (p.driver==DatabaseKind::CnosDb) return "DESCRIBE TABLE " + quoteIdentifier(n.object,p.driver);
+  if (p.driver==DatabaseKind::Tdengine) return "SHOW CREATE TABLE "+analyticalObjectName(n,p.driver);
+  if (p.driver == DatabaseKind::Cassandra)
+    return "SELECT column_name, type, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name=" +
+           sqlLiteral(n.schema,p) + " AND table_name=" + sqlLiteral(n.object,p);
+  if (isHiveThrift(p.driver)) return "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver);
+  if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
+    return QString(n.kind == "view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
   if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb ||
       p.driver == DatabaseKind::OpenGauss)
@@ -149,8 +809,14 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (n.kind == "function" || n.kind == "procedure")
       return "SELECT text FROM all_source WHERE owner=" + owner + " AND name=" + name +
              " AND type=" + literal(n.kind.toUpper()) + " ORDER BY line";
-    return "SELECT column_name, data_type, nullable, data_default FROM all_tab_columns WHERE owner=" +
-           owner + " AND table_name=" + name + " ORDER BY column_id";
+    if (n.kind == "sequence")
+      return "SELECT sequence_name, min_value, max_value, increment_by, cycle_flag, cache_size, last_number "
+             "FROM all_sequences WHERE sequence_owner=" + owner + " AND sequence_name=" + name;
+    return "SELECT t.column_name, t.data_type, t.nullable, t.data_default, c.comments AS column_comment, "
+           "a.comments AS table_comment FROM all_tab_columns t "
+           "LEFT JOIN all_col_comments c ON c.owner=t.owner AND c.table_name=t.table_name AND c.column_name=t.column_name "
+           "LEFT JOIN all_tab_comments a ON a.owner=t.owner AND a.table_name=t.table_name WHERE t.owner=" +
+           owner + " AND t.table_name=" + name + " ORDER BY t.column_id";
   }
   if (navidog::usesOracleSql(p.driver))
     return "SELECT DBMS_METADATA.GET_DDL(" + literal(n.kind == "materializedView" ? "MATERIALIZED_VIEW" : n.kind.toUpper()) + ", " +
@@ -175,6 +841,26 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
 CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
                           const CatalogNode &n, const Cancellation &cancel) {
   if(n.kind=="triggers" && supportsCrossDatabaseTriggers(p.driver))return loadTriggerCatalog(db,p,n,cancel);
+  if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
+  if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
+  if (p.driver == DatabaseKind::RocketMq) return loadRocketMqCatalog(db,n,cancel);
+  if (nativeWireProfile(p.driver)) {
+    CatalogResult result;
+    result.cancelled = cancel->load();
+    if (!result.cancelled && n.kind == "connection")
+      result.nodes << child(n,"nativeWireInfo","服务信息",false,db.serverVersion());
+    return result;
+  }
+  if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return db.nativeCatalog(n,cancel);
+  if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
+  if (p.driver == DatabaseKind::Cassandra) return loadCassandraCatalog(db,n,cancel);
+  if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
+  if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);
+  if (p.driver == DatabaseKind::ZooKeeper) return loadZooKeeperCatalog(db,p,n,cancel);
+  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend || p.driver==DatabaseKind::CnosDb) return loadAnalyticalCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Redis) {
     CatalogResult out;
     if (n.kind == "connection") out.nodes << child(n, "redisKeys", "键");
@@ -214,7 +900,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
       routine.key=row[1].toString();routine.detail=row[2].toString();routine.expandable=false;out.nodes<<routine;}
     return out;
   }
-  if (usesJdbcCatalog(p.driver))
+  if (usesJdbcCatalog(p.driver) || isManualJdbc(p.driver) || p.driver==DatabaseKind::Access)
     return loadJdbcCatalog(db, p, n, cancel);
   CatalogResult out;
   auto literal = [&p](QString s) { return sqlLiteral(s, p); };
@@ -280,6 +966,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
     folder("functions", "函数");
     folder("procedures", "存储过程");
     if(supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
+    if (p.driver == DatabaseKind::Dameng) folder("sequences", "序列");
     if (supportsSourceDesign(p.driver, "materializedView")) folder("materializedViews", "物化视图");
   } else if (n.kind == "table" || isSourceRelation(n.kind)) {
     folder("columns", "字段");
@@ -349,12 +1036,33 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
             "builtin", false);
   } else if (mysql(p)) {
     auto filter = " WHERE table_schema = " + database;
-    if (n.kind == "tables" || n.kind == "views")
+    if (n.kind == "tables") {
+      // Compatible servers differ in which statistics columns they expose.
+      const auto rows = db.execute("SELECT * FROM information_schema.tables" + filter +
+          " AND table_type = 'BASE TABLE' ORDER BY table_name", {1000, 8 * 1024 * 1024, 4096}, cancel);
+      out.truncated = rows.truncated || rows.cellTruncated;
+      out.cancelled = rows.cancelled;
+      if (!rows.error.isEmpty()) throw std::runtime_error(rows.error.toStdString());
+      auto columns = rows.columns;
+      for (auto& column : columns) column = column.toUpper();
+      const auto name = columns.indexOf("TABLE_NAME");
+      if (name < 0 && !rows.rows.isEmpty()) throw std::runtime_error("目录结果缺少表名");
+      QVector<QPair<int, QString>> fields;
+      for (const auto& field : catalogTableFields()) {
+        const auto index = columns.indexOf(field.key);
+        if (index >= 0) fields.append(qMakePair(int(index), QString::fromLatin1(field.key)));
+      }
+      for (const auto& row : rows.rows) {
+        auto table = child(n, "table", row.value(name).toString(), true, "BASE TABLE");
+        for (const auto& field : fields) {
+          const auto value = row.value(field.first);
+          if (value.isValid() && !value.isNull()) table.tableProperties.insert(field.second, value);
+        }
+        out.nodes.push_back(std::move(table));
+      }
+    } else if (n.kind == "views")
       query("SELECT table_name, table_type FROM information_schema.tables" +
-                filter + " AND table_type = " +
-                literal(n.kind == "tables" ? "BASE TABLE" : "VIEW") +
-                " ORDER BY table_name",
-            n.kind == "tables" ? "table" : "view");
+                filter + " AND table_type = 'VIEW' ORDER BY table_name", "view");
     else if (n.kind == "columns")
       query("SELECT column_name, CONCAT(column_type, ' ', is_nullable, ' ', "
             "column_key) FROM information_schema.columns" +
@@ -455,7 +1163,10 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
                 ") AND parameter_id>0 ORDER BY parameter_id",
             "parameter", false);
   } else if (navidog::usesSchemaAtConnection(p.driver)) {
-    if (n.kind == "materializedViews")
+    if (p.driver == DatabaseKind::Dameng && n.kind == "sequences")
+      query("SELECT sequence_name FROM all_sequences WHERE sequence_owner=" + sch + " ORDER BY sequence_name",
+            "sequence", false);
+    else if (n.kind == "materializedViews")
       query("SELECT mview_name, staleness FROM all_mviews WHERE owner=" + sch +
             " ORDER BY mview_name", "materializedView");
     else if (n.kind == "tables" || n.kind == "views")

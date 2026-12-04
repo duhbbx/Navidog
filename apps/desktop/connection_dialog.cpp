@@ -1,21 +1,155 @@
 #include "connection_dialog.hpp"
 #include "connection_form.hpp"
+#include "navidog/http_services.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
+#include "navidog/native_wire_profiles.hpp"
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontInfo>
 #include <QGridLayout>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QTextLayout>
 #include <QUuid>
 #include <QMessageBox>
 #include "navidog/secret_store.hpp"
 #include <QVBoxLayout>
+#include <utility>
 
 namespace {
 using K=navidog::DatabaseKind;
-const QVector<K> kinds{K::MySQL,K::PostgreSQL,K::SQLServer,K::Oracle,K::SQLite,K::OceanBase,K::MariaDB,K::TiDB,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,
-                         K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::MongoDb,K::OpenGauss,
-                         K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb};
 using namespace navidog::ui::connectionForm;
+enum class ConnectionCategory {
+    All, Relational, Analytics, Domestic, Lightweight, Document, Graph,
+    TimeSeries, Messaging, Configuration, Custom
+};
+
+constexpr std::pair<ConnectionCategory, const char*> connectionCategories[]{
+    {ConnectionCategory::All, "全部"},
+    {ConnectionCategory::Relational, "关系型数据库"},
+    {ConnectionCategory::Analytics, "数仓与分析"},
+    {ConnectionCategory::Domestic, "国产数据库"},
+    {ConnectionCategory::Lightweight, "轻量数据库"},
+    {ConnectionCategory::Document, "文档、缓存与检索"},
+    {ConnectionCategory::Graph, "图与向量"},
+    {ConnectionCategory::TimeSeries, "时序数据库"},
+    {ConnectionCategory::Messaging, "消息队列"},
+    {ConnectionCategory::Configuration, "注册与配置"},
+    {ConnectionCategory::Custom, "自定义连接"}
+};
+
+ConnectionCategory connectionCategory(K kind) {
+    using C = ConnectionCategory;
+    switch (kind) {
+    case K::Cloudberry: case K::ClickHouse: case K::Databend: case K::DatabricksSql:
+    case K::SapHana: case K::Teradata: case K::Vertica: case K::Exasol: case K::Doris:
+    case K::SelectDb: case K::StarRocks: case K::Redshift: case K::Snowflake:
+    case K::Trino: case K::PrestoSql: case K::Hive: case K::Kyuubi: case K::Impala:
+    case K::SparkSql: case K::Dremio: case K::BigQuery: case K::Kylin:
+    case K::Ignite2: case K::Ignite3: case K::Salesforce: case K::Phoenix:
+        return C::Analytics;
+    case K::OpenTenBase: case K::TiDB: case K::OceanBase: case K::OceanBaseOracle:
+    case K::GoldenDb: case K::TdSql: case K::PolarDbMySql: case K::PolarDbPostgres:
+    case K::GreatSql: case K::GBase8a: case K::GBase8s: case K::GBase8c:
+    case K::OpenGauss: case K::GaussDb: case K::KwDb: case K::Kingbase: case K::HighGo:
+    case K::UxDb: case K::YashanDb: case K::Vastbase: case K::Dameng:
+    case K::Inceptor: case K::ArgoDb: case K::SunDb: case K::Oscar: case K::XuguDb:
+        return C::Domestic;
+    case K::SQLite: case K::Rqlite: case K::Turso: case K::CloudflareD1: case K::DuckDb:
+    case K::Access: case K::H2: case K::H2Legacy:
+        return C::Lightweight;
+    case K::Redis: case K::MongoDb: case K::DynamoDb: case K::Elasticsearch:
+    case K::Easysearch: case K::Solr: case K::CouchDb: case K::Meilisearch:
+    case K::HBase: case K::ManticoreSearch: case K::Cassandra:
+        return C::Document;
+    case K::Qdrant: case K::Milvus: case K::Weaviate: case K::ChromaDb:
+    case K::Neo4j: case K::NebulaGraph:
+        return C::Graph;
+    case K::QuestDb: case K::Tdengine: case K::CnosDb: case K::IoTDb:
+    case K::InfluxDb: case K::InfluxDb3: case K::VictoriaMetrics:
+        return C::TimeSeries;
+    case K::Pulsar: case K::Kafka: case K::RocketMq: case K::RabbitMq: case K::Mqtt:
+        return C::Messaging;
+    case K::Etcd: case K::EtcdV2: case K::ZooKeeper: case K::Nacos: case K::Consul:
+        return C::Configuration;
+    case K::CustomJdbc: case K::JdbcX: case K::CustomMySql: case K::CustomPostgres:
+        return C::Custom;
+    default:
+        return C::Relational;
+    }
+}
+
+class ConnectionTypeCard final : public navidog::ui::Button {
+public:
+    explicit ConnectionTypeCard(K kind)
+        : Button(navidog::databaseKindName(kind), "choose_" + navidog::databaseKindKey(kind)) {
+        setProperty("connectionCard",true);
+        setIcon(navidog::ui::databaseIcon(kind));
+        setIconSize(QSize(48,48));
+        setToolTip(text());
+        setCheckable(true);
+        setAutoExclusive(true);
+        setMinimumSize(105,108);
+        setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+    }
+
+    QSize sizeHint() const override { return minimumSize(); }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QStyleOptionToolButton option;
+        initStyleOption(&option);
+        option.icon = {};
+        option.text.clear();
+        QPainter painter(this);
+        style()->drawComplexControl(QStyle::CC_ToolButton, &option, &painter, this);
+
+        const QSize imageSize = iconSize();
+        const QRect image((width() - imageSize.width()) / 2, 12,
+                          imageSize.width(), imageSize.height());
+        icon().paint(&painter, image.adjusted(-2, -2, 2, 2), Qt::AlignCenter,
+                     isEnabled() ? QIcon::Normal : QIcon::Disabled);
+        const QRect captionRect = rect().adjusted(6, image.bottom() + 7, -6, -8);
+        QTextLayout caption(text(), font(), this);
+        QTextOption textOption(Qt::AlignHCenter);
+        textOption.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        caption.setTextOption(textOption);
+
+        QFont captionFont = font();
+        qreal captionHeight;
+        // Fit long names into two lines at the narrowest card width.
+        for (int pixelSize = QFontInfo(captionFont).pixelSize(); ; --pixelSize) {
+            caption.beginLayout();
+            captionHeight = 0;
+            for (QTextLine line = caption.createLine(); line.isValid(); line = caption.createLine()) {
+                line.setLineWidth(captionRect.width());
+                line.setPosition(QPointF(0, captionHeight));
+                captionHeight += line.height();
+            }
+            caption.endLayout();
+            if (caption.lineCount() <= 2 || pixelSize <= 1)
+                break;
+            captionFont.setPixelSize(pixelSize - 1);
+            caption.setFont(captionFont);
+        }
+        painter.setPen(option.palette.color(QPalette::ButtonText));
+        caption.draw(&painter, QPointF(captionRect.left(),
+                                       captionRect.top() + (captionRect.height() - captionHeight) / 2));
+    }
+};
+
+class ConnectionDiagram final : public QWidget {
+public:
+    explicit ConnectionDiagram(QWidget* parent):QWidget(parent){setFixedHeight(122);}
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);const int c=width()/2;
+        p.setPen(QPen(QColor("#b6bcc2"),2));p.drawLine(c-70,46,c+70,46);p.setBrush(QColor("#b6bcc2"));p.drawEllipse(QPointF(c,46),3,3);
+        p.setPen(QPen(QColor("#919aa3"),2));p.setBrush(QColor("#f0f2f4"));p.drawRoundedRect(QRectF(c-110,25,40,35),5,5);p.drawLine(c-100,69,c-80,69);p.drawLine(c-90,60,c-90,69);
+        p.drawRect(QRectF(c+70,31,40,29));p.drawEllipse(QRectF(c+70,51,40,17));p.setBrush(QColor("#d6dce1"));p.drawEllipse(QRectF(c+70,23,40,17));
+        p.setPen(QColor("#69727a"));p.drawText(QRect(c-130,80,80,22),Qt::AlignCenter,"Navidog");p.drawText(QRect(c+50,80,80,22),Qt::AlignCenter,"数据库");
+    }
+};
 }
 
 ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bool editing,const QVector<navidog::ConnectionGroup>& groups,navidog::QueryService& service,QWidget* parent,bool chooseTypeFirst)
@@ -125,6 +259,7 @@ ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bo
         }
         QDialog#connectionDialog QToolButton[connectionCard="true"]:hover { background: #e9f3fb; border-color: #b5cde2; }
         QDialog#connectionDialog QToolButton[connectionCard="true"]:checked { background: #e0edf8; border-color: #5d9bc6; }
+        QDialog#connectionDialog QToolButton[connectionCard="true"]:focus { border-color: #2277ad; }
     )");
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
     pages_=new QStackedWidget;pages_->setObjectName("connectionWizardPages");layout->addWidget(pages_);
@@ -140,16 +275,77 @@ ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bo
 }
 
 void ConnectionDialog::buildPicker() {
+    // The profile registries in the core are initialized before the wizard opens.
+    static const auto kinds = [] {
+        QVector<K> result{
+            K::MySQL, K::PostgreSQL, K::SQLServer, K::Oracle, K::SQLite, K::OceanBase,
+            K::MariaDB, K::TiDB, K::Dameng, K::H2, K::Kingbase, K::UxDb, K::Redis,
+            K::PolarDbMySql, K::PolarDbPostgres, K::GaussDb, K::Db2, K::DuckDb,
+            K::ClickHouse, K::MongoDb, K::OpenGauss, K::Doris, K::StarRocks,
+            K::CockroachDb, K::YugabyteDb, K::Firebird, K::RabbitMq, K::Etcd, K::EtcdV2,
+            K::Trino, K::PrestoSql, K::Databend, K::Kafka, K::ZooKeeper, K::CnosDb,
+            K::Access, K::Tdengine, K::Ignite2, K::Ignite3, K::Hive, K::SparkSql,
+            K::Cassandra, K::IoTDb, K::Neo4j, K::Iris, K::Cache, K::RocketMq,
+            K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Mqtt
+        };
+        for (const auto &service : navidog::httpServiceInfos())
+            result << service.kind;
+        for (const auto &preset : navidog::nativeWireProfiles())
+            result << preset.kind;
+        for (const auto &preset : navidog::manualJdbcProfiles())
+            result << preset.kind;
+        return result;
+    }();
+
     picker_ = new QWidget(pages_);
-    auto* pickerLayout=new QVBoxLayout(picker_);pickerLayout->setContentsMargins(0,0,0,0);pickerLayout->setSpacing(0);pages_->addWidget(picker_);
-    auto* body=new QWidget;auto* bodyLayout=new QHBoxLayout(body);bodyLayout->setContentsMargins(0,0,0,0);bodyLayout->setSpacing(0);pickerLayout->addWidget(body,1);
-    auto* filterScroll = new QScrollArea;
-    filterScroll->setWidgetResizable(true);
-    filterScroll->setFrameShape(QFrame::NoFrame);
-    filterScroll->setFixedWidth(190);
-    auto* filters=new QWidget;filters->setObjectName("connectionFilters");auto* filterLayout=new QVBoxLayout(filters);filterLayout->setContentsMargins(22,28,16,20);filterLayout->setSpacing(15);filterLayout->addWidget(new QLabel("连接筛选"));filterScroll->setWidget(filters);bodyLayout->addWidget(filterScroll);
-    auto* content=new QWidget;auto* contentLayout=new QVBoxLayout(content);contentLayout->setContentsMargins(24,22,24,20);auto* pickerTitle=new QLabel("新建连接");pickerTitle->setObjectName("connectionTitle");pickerTitle->setAlignment(Qt::AlignCenter);contentLayout->addWidget(pickerTitle);
-    auto* heading=new QHBoxLayout;heading->setContentsMargins(0,24,0,8);heading->addWidget(new QLabel("选择一个连接类型："));heading->addStretch();auto* search=new navidog::ui::TextInput;search->setObjectName("connectionTypeSearch");search->setPlaceholderText("搜索连接类型");search->setClearButtonEnabled(true);search->setMaximumWidth(188);search->addAction(icon("search"), QLineEdit::LeadingPosition);heading->addWidget(search);contentLayout->addLayout(heading);
+    pages_->addWidget(picker_);
+    auto* pickerLayout = new QVBoxLayout(picker_);
+    pickerLayout->setContentsMargins(18,14,18,12);
+    pickerLayout->setSpacing(12);
+    auto* pickerTitle = new QLabel("新建连接");
+    pickerTitle->setObjectName("connectionTitle");
+    pickerLayout->addWidget(pickerTitle);
+
+    auto* heading = new QHBoxLayout;
+    auto* search = new navidog::ui::TextInput;
+    search->setObjectName("connectionTypeSearch");
+    search->setPlaceholderText("搜索连接类型");
+    search->setClearButtonEnabled(true);
+    search->setFixedWidth(270);
+    search->addAction(icon("search"), QLineEdit::LeadingPosition);
+    heading->addWidget(search);
+    heading->addStretch();
+    const auto totalLabel = QString("%1 个连接类型").arg(kinds.size());
+    auto* typeCount = new QLabel(totalLabel);
+    typeCount->setObjectName("connectionTypeCount");
+    heading->addWidget(typeCount);
+    pickerLayout->addLayout(heading);
+
+    auto* body = new QHBoxLayout;
+    body->setSpacing(12);
+    pickerLayout->addLayout(body, 1);
+    auto* categories = new navidog::ui::CategoryList;
+    categories->setObjectName("connectionCategories");
+    categories->setAccessibleName("连接类型分类");
+    categories->setFixedWidth(164);
+    categories->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    categories->setSpacing(2);
+    categories->setStyleSheet(R"(
+        QListWidget { background:#f3f6f9; border:1px solid #dce4ed; border-radius:6px; padding:5px; }
+        QListWidget::item { padding:8px 11px; border:1px solid transparent; border-radius:4px; }
+        QListWidget::item:hover { background:#e9f0f7; }
+        QListWidget::item:selected { background:#d9e9f7; color:#234d70; font-weight:600; }
+        QListWidget::item:focus { border-color:#aac7e0; }
+    )");
+    for (const auto& [category, label] : connectionCategories) {
+        auto* item = new QListWidgetItem(QString::fromUtf8(label), categories);
+        item->setData(Qt::UserRole, static_cast<int>(category));
+    }
+    categories->setCurrentRow(0);
+    body->addWidget(categories);
+
+    auto* content = new QStackedWidget;
+    body->addWidget(content, 1);
     auto* cardScroll = new QScrollArea(content);
     cardScroll->setObjectName("connectionCardScroll");
     cardScroll->setWidgetResizable(true);
@@ -163,31 +359,91 @@ void ConnectionDialog::buildPicker() {
         scrollbar->setEnabled(maximum > minimum);
     });
     auto* cardPanel = new QWidget;
-    auto* grid=new QGridLayout(cardPanel);
+    auto* grid = new QGridLayout(cardPanel);
     grid->setAlignment(Qt::AlignTop);
     grid->setHorizontalSpacing(10);
-    grid->setVerticalSpacing(18);
+    grid->setVerticalSpacing(10);
+    grid->setContentsMargins(0,0,6,0);
+    constexpr int columns = 5;
+    for (int column = 0; column < columns; ++column)
+        grid->setColumnStretch(column, 1);
     auto* empty = new QLabel("没有匹配的连接类型", content);
     empty->setAlignment(Qt::AlignCenter);
-    empty->hide();
-    contentLayout->addWidget(cardScroll,1);
-    contentLayout->addWidget(empty);
-    bodyLayout->addWidget(content,1);
-    QVector<navidog::ui::Button*> cards;QVector<navidog::ui::CheckBox*> checks;
-    for(int i=0;i<kinds.size();++i){const auto kind=kinds[i];auto* check=new navidog::ui::CheckBox(navidog::databaseKindName(kind));check->setChecked(true);filterLayout->addWidget(check);checks<<check;
-        auto* card=new navidog::ui::Button(navidog::databaseKindName(kind),"choose_"+navidog::databaseKindKey(kind));card->setProperty("connectionCard",true);card->setIcon(navidog::ui::databaseIcon(kind));card->setIconSize(QSize(48,48));card->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);card->setCheckable(true);card->setAutoExclusive(true);card->setMinimumSize(105,108);card->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);grid->addWidget(card,i/5,i%5);cards<<card;
-        connect(card, &QToolButton::toggled, this, [this, kind](bool checked) {
+    content->addWidget(cardScroll);
+    content->addWidget(empty);
+
+    auto* pickerFooter = new QHBoxLayout;
+    auto* selection = new QLabel;
+    selection->setObjectName("connectionTypeSelection");
+    pickerFooter->addWidget(selection);
+    pickerFooter->addStretch();
+    auto* cancel = new navidog::ui::PushButton("取消");
+    pickerFooter->addWidget(cancel);
+    next_ = new navidog::ui::PushButton("下一步");
+    next_->setObjectName("connectionNext");
+    next_->setProperty("primary",true);
+    next_->setEnabled(false);
+    buttonIcon(next_, "arrow-right");
+    pickerFooter->addWidget(next_);
+    pickerLayout->addLayout(pickerFooter);
+    connect(cancel, &QPushButton::clicked, this, &ConnectionDialog::reject);
+    connect(next_, &QPushButton::clicked, this, &ConnectionDialog::showSettings);
+
+    QVector<ConnectionTypeCard*> cards;
+    for (int i = 0; i < kinds.size(); ++i) {
+        const auto kind = kinds[i];
+        auto* card = new ConnectionTypeCard(kind);
+        grid->addWidget(card, i / columns, i % columns);
+        cards << card;
+        connect(card, &QToolButton::toggled, this, [this, card, kind, selection](bool checked) {
             if (checked) {
                 pendingKind_ = kind;
+                selection->setText(QString("已选择 %1").arg(card->text()));
                 next_->setEnabled(true);
+            } else if (pendingKind_ == kind) {
+                pendingKind_ = K::Unknown;
+                selection->clear();
+                next_->setEnabled(false);
             }
         });
     }
     cardScroll->setWidget(cardPanel);
-    filterLayout->addStretch();
-    auto filter=[search,cards,checks,grid,empty]{int count=0;for(int i=0;i<cards.size();++i){auto* card=cards[i];grid->removeWidget(card);bool show=checks[i]->isChecked() && card->text().contains(search->text().trimmed(),Qt::CaseInsensitive);card->setVisible(show);if(show){grid->addWidget(card,count/5,count%5);++count;}}empty->setVisible(count==0);};
-    connect(search,&QLineEdit::textChanged,this,filter);for(auto* check:checks)connect(check,&QCheckBox::toggled,this,filter);
-    auto* pickerFooter=new QHBoxLayout;pickerFooter->setContentsMargins(20,12,20,12);pickerFooter->addStretch();auto* cancel=new navidog::ui::PushButton("取消");pickerFooter->addWidget(cancel);next_=new navidog::ui::PushButton("下一步");next_->setObjectName("connectionNext");next_->setProperty("primary",true);next_->setEnabled(false);buttonIcon(next_, "arrow-right");pickerFooter->addWidget(next_);pickerLayout->addLayout(pickerFooter);connect(cancel,&QPushButton::clicked,this,&ConnectionDialog::reject);connect(next_,&QPushButton::clicked,this,&ConnectionDialog::showSettings);
+    const auto filter = [search, categories, cards, grid, content, cardScroll, empty,
+                         typeCount, totalLabel, scrollbar] {
+        const auto* selectedCategory = categories->currentItem();
+        const auto category = selectedCategory
+            ? static_cast<ConnectionCategory>(selectedCategory->data(Qt::UserRole).toInt())
+            : ConnectionCategory::All;
+        const auto text = search->text().trimmed();
+        int count = 0;
+        for (int i = 0; i < cards.size(); ++i) {
+            auto* card = cards[i];
+            grid->removeWidget(card);
+            const bool show = (category == ConnectionCategory::All ||
+                               category == connectionCategory(kinds[i])) &&
+                              card->text().contains(text, Qt::CaseInsensitive);
+            if (!show && card->isChecked()) {
+                card->setAutoExclusive(false);
+                card->setChecked(false);
+                card->setAutoExclusive(true);
+            }
+            card->setVisible(show);
+            if (show) {
+                grid->addWidget(card, count / columns, count % columns);
+                ++count;
+            }
+        }
+        scrollbar->setValue(scrollbar->minimum());
+        if (count == 0)
+            content->setCurrentWidget(empty);
+        else
+            content->setCurrentWidget(cardScroll);
+        typeCount->setText(count == cards.size()
+                               ? totalLabel
+                               : QString("显示 %1 / %2 个连接类型").arg(count).arg(cards.size()));
+    };
+    connect(search, &QLineEdit::textChanged, this, filter);
+    connect(categories, &QListWidget::currentItemChanged, this, filter);
 }
 
 void ConnectionDialog::buildSettings() {
@@ -380,11 +636,18 @@ void ConnectionDialog::buildSettings() {
         if (!testing_) done(ManageDrivers);
     });
     connect(back_,&QPushButton::clicked,this,&ConnectionDialog::showPicker);connect(passwordless_,&QCheckBox::toggled,this,[this](bool checked){password_->setEnabled(!checked && kind_!=K::SQLite && !(kind_==K::Oracle && extra_->externalAuthentication->isChecked()));if(checked)extra_->savePassword->setChecked(false);extra_->savePassword->setEnabled(!checked && kind_!=K::SQLite && navidog::localSecretStoreAvailable());});
-    connect(browse_,&QPushButton::clicked,this,[this]{auto file=QFileDialog::getOpenFileName(this,kind_==K::H2?"选择 H2 数据库":kind_==K::DuckDb?"选择 DuckDB 数据库":"选择 SQLite 数据库",database_->text(),kind_==K::H2?"H2 (*.mv.db)":kind_==K::DuckDb?"DuckDB (*.duckdb *.db);;所有文件 (*)":"SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)");if(!file.isEmpty())database_->setText(file);});
+    connect(browse_,&QPushButton::clicked,this,[this]{auto file=QFileDialog::getOpenFileName(this,kind_==K::H2?"选择 H2 数据库":kind_==K::DuckDb?"选择 DuckDB 数据库":kind_==K::Access?"选择 Access 数据库":"选择 SQLite 数据库",database_->text(),kind_==K::H2?"H2 (*.mv.db)":kind_==K::DuckDb?"DuckDB (*.duckdb *.db);;所有文件 (*)":kind_==K::Access?"Access (*.mdb *.accdb)":"SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)");if(!file.isEmpty())database_->setText(file);});
     connect(buttons_,&QDialogButtonBox::rejected,this,&ConnectionDialog::reject);connect(buttons_,&QDialogButtonBox::accepted,this,[this]{if(validate())accept();});
     connect(test_,&QPushButton::clicked,this,[this]{if(!validate(false))return;testId_=QUuid::createUuid().toString();if(service_.testConnection(profile(),testId_)){setTesting(true);result_->setStyleSheet({});setResult("正在测试连接…");}else setResult("正在处理其他数据库操作，请稍后重试。");});
     connect(&service_,&navidog::QueryService::connectionTestCompleted,this,[this](const QString& id,const navidog::QueryOutcome& outcome){if(id!=testId_)return;setTesting(false);if(!outcome.sshHostKey.isEmpty()){auto p=profile();auto warning=QString("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。%4").arg(p.ssh.host).arg(p.ssh.port).arg(outcome.sshFingerprint,outcome.sshHostKeyMismatch?"已保存的密钥发生变化。是否替换并重新测试？":"是否信任此密钥并重新测试？");if(QMessageBox::warning(this,"核对 SSH 主机密钥",warning,QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)==QMessageBox::Yes){extra_->hostKey=outcome.sshHostKey;test_->click();}return;}if(outcome.result.cancelled){setResult("测试已停止");return;}const bool ok=outcome.result.error.isEmpty();result_->setStyleSheet(ok?"color:#24734b":"color:#a63d32");setResult(ok?QString("连接成功 · %1 · %2 ms").arg(outcome.serverVersion).arg(outcome.result.elapsedMs):"连接失败：\n"+outcome.result.error);});
-    extra_->changed=[this]{if(!testing_)setResult({});bool oracle=kind_==K::Oracle;bool tns=oracle && extra_->oracleAddress->currentIndex()==1;host_->setEnabled(!tns);port_->setEnabled(!tns);oracleIdentity_->setEnabled(!tns);if(oracle)databaseLabel_->setText(tns?"网络服务名：":extra_->sid->isChecked()?"SID：":"服务名称：");bool external=oracle && extra_->externalAuthentication->isChecked();user_->setEnabled(!external);password_->setEnabled(!external && !passwordless_->isChecked());extra_->savePassword->setEnabled(!external && !passwordless_->isChecked() && kind_!=K::SQLite && navidog::localSecretStoreAvailable());};
+    extra_->changed=[this]{if(!testing_)setResult({});
+        if (kind_==K::SQLite) {
+            const bool remote=extra_->sshEnabled();
+            browse_->setVisible(!remote);
+            databaseLabel_->setText(remote?"远端数据库文件：":"数据库文件：");
+            database_->setPlaceholderText(remote?"填写 SSH 服务器上的绝对路径":"选择现有 SQLite 数据库文件");
+        }
+        bool oracle=kind_==K::Oracle;bool tns=oracle && extra_->oracleAddress->currentIndex()==1;host_->setEnabled(!tns);port_->setEnabled(!tns);oracleIdentity_->setEnabled(!tns);if(oracle)databaseLabel_->setText(tns?"网络服务名：":extra_->sid->isChecked()?"SID：":"服务名称：");bool external=oracle && extra_->externalAuthentication->isChecked();user_->setEnabled(!external);password_->setEnabled(!external && !passwordless_->isChecked());extra_->savePassword->setEnabled(!external && !passwordless_->isChecked() && kind_!=K::SQLite && navidog::localSecretStoreAvailable());};
     extra_->changed();
     alignLabels(this);
     auto invalidate=[this]{if(!testing_)setResult({});};for(auto* edit:{host_,database_,initialDatabase_,user_,password_})connect(edit,&QLineEdit::textChanged,this,invalidate);connect(port_,QOverload<int>::of(&QSpinBox::valueChanged),this,invalidate);connect(tls_,&QCheckBox::toggled,this,invalidate);connect(readOnly_,&QCheckBox::toggled,this,invalidate);connect(passwordless_,&QCheckBox::toggled,this,invalidate);
@@ -418,14 +681,41 @@ void ConnectionDialog::chooseDriver(K kind) {
         p.readOnly=false;
         p.savePassword=false;
         p.credentialSource=navidog::CredentialSource::Prompt;
-    } else if(!drafts_.contains(int(kind)) && kind!=original_.driver){p.driver=kind;p.database.clear();p.password.clear();p.advanced={};p.ssl={};p.ssh={};p.http={};p.oracle={};p.jdbcDriverJar.clear();p.h2File=false;p.mongoAuthDatabase.clear();p.savePassword=false;if(kind==K::SQLServer || kind==K::Oracle)p.ssl.verification=navidog::SslVerification::Identity;p.version=navidog::DatabaseVersion::Auto;p.user=(kind==K::MySQL || kind==K::MariaDB || kind==K::TiDB)?"root":navidog::usesNativePostgres(kind)?"postgres":kind==K::H2?"sa":"";p.credentialSource=navidog::CredentialSource::Prompt;for(const auto& d:navidog::driverRegistry())if(d.id==kind)p.port=d.defaultPort?d.defaultPort:5432;if(navidog::usesNativePostgres(kind))p.database="postgres";if(kind==K::Oracle)p.database="ORCL";
+    } else if(!drafts_.contains(int(kind)) && kind!=original_.driver){p.driver=kind;p.database.clear();p.password.clear();p.advanced={};p.ssl={};p.ssh={};p.http={};p.oracle={};p.jdbcDriverJar.clear();p.cacheJava.clear();p.h2File=false;p.iotdbTable=false;p.mongoAuthDatabase.clear();p.databendWarehouse.clear();p.kafkaSasl.clear();p.cnosTenant.clear();p.tdWsLibrary.clear();p.hiveHttpPath.clear();p.hivePrincipal.clear();p.hiveJava.clear();p.hiveKrb5Config.clear();p.cassandraConsistency.clear();p.savePassword=false;if(kind==K::SQLServer || kind==K::Oracle)p.ssl.verification=navidog::SslVerification::Identity;p.version=navidog::DatabaseVersion::Auto;p.user=(kind==K::MySQL || kind==K::MariaDB || kind==K::TiDB)?"root":navidog::usesNativePostgres(kind)?"postgres":kind==K::H2?"sa":"";p.credentialSource=navidog::CredentialSource::Prompt;for(const auto& d:navidog::driverRegistry())if(d.id==kind)p.port=d.defaultPort?d.defaultPort:5432;if(navidog::usesNativePostgres(kind))p.database="postgres";if(kind==K::Oracle)p.database="ORCL";
         if(kind==K::ClickHouse){p.user="default";p.database="default";p.tls=false;}
-        if(kind==K::MongoDb)p.tls=false;
+        if(kind==K::RocketMq){p.tls=false;p.readOnly=true;p.credentialSource=navidog::CredentialSource::Passwordless;}
+        if(kind==K::Kafka || kind==K::ZooKeeper || kind==K::Cassandra)p.tls=false;
+        if(navidog::isHiveThrift(kind))p.database="default";
+        if(kind==K::Ignite2 || kind==K::Ignite3){p.database="PUBLIC";p.tls=false;}
+        if(kind==K::BigQuery){p.host="bigquery.googleapis.com";p.tls=true;}
+        if(navidog::isSpanner(kind)){p.host="spanner.googleapis.com";p.tls=true;p.credentialSource=navidog::CredentialSource::Passwordless;}
+        if(navidog::isInterSystems(kind)){p.database="USER";p.tls=false;}
+        if(kind==K::Neo4j){p.user="neo4j";p.database="neo4j";p.tls=false;}
+        if(kind==K::NebulaGraph){p.user="root";p.tls=false;}
+        if (const auto wire=navidog::nativeWireProfile(kind)) {
+            p.user=QString::fromLatin1(wire->user);
+            p.database=QString::fromLatin1(wire->database);
+            p.tls=kind!=K::QuestDb && kind!=K::ManticoreSearch;
+        }
+        if(navidog::isHttpMetadataService(kind)){
+            p.user.clear();
+            p.tls=kind==K::Salesforce || kind==K::CloudflareD1 || kind==K::DynamoDb || kind==K::Turso;
+            if(kind==K::CloudflareD1)p.host="api.cloudflare.com";
+            if(kind==K::DynamoDb){p.host="dynamodb.us-east-1.amazonaws.com";p.database="us-east-1";}
+        }
+        if(kind==K::Mqtt){p.user.clear();p.tls=false;}
+        if(kind==K::IoTDb){p.user="root";p.tls=false;}
+        if(kind==K::Tdengine){p.user="root";p.tls=false;}
+        if(kind==K::Access){p.tls=false;p.readOnly=true;p.credentialSource=navidog::CredentialSource::Passwordless;}
+        if(kind==K::CnosDb){p.user="root";p.database="public";p.tls=false;}
+        if(kind==K::Databend){p.user="root";p.database="default";p.tls=false;}
+        if(kind==K::MongoDb || kind==K::RabbitMq || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind))p.tls=false;
+        if(kind==K::Firebird){p.user="SYSDBA";p.tls=false;}
         if(kind==K::CockroachDb){p.user="root";p.database="defaultdb";}
         if(kind==K::YugabyteDb){p.user="yugabyte";p.database="yugabyte";}
         if(kind==K::OpenGauss)p.database="postgres";
         if(navidog::isAnalyticalMySql(kind))p.user="root";
-        if(kind==K::DuckDb)p.tls=false;if(navidog::usesJdbcDriver(kind) || kind==K::Redis)p.tls=false;}
+        if(kind==K::DuckDb)p.tls=false;if((navidog::usesJdbcDriver(kind) && !navidog::isSpanner(kind)) || kind==K::Redis)p.tls=false;}
     kind_=kind;
     {QSignalBlocker block(h2Mode_);h2Mode_->setCurrentIndex(p.h2File?1:0);}
     updateDriver();extra_->setProfile(p);mongoAuthDatabase_->setText(p.mongoAuthDatabase);name_->setText(p.name);host_->setText(p.host);port_->setValue(p.port);database_->setText(p.database);initialDatabase_->setText(p.database);user_->setText(p.user);password_->setText(p.password);version_->setCurrentIndex(qMax(0,version_->findData(QVariant::fromValue(p.version))));group_->setCurrentIndex(qMax(0,group_->findData(p.groupId)));tls_->setChecked(p.tls);readOnly_->setChecked(p.readOnly && readOnly_->isEnabled());passwordless_->setChecked(p.credentialSource==navidog::CredentialSource::Passwordless);password_->setEnabled(!passwordless_->isChecked());
@@ -455,25 +745,39 @@ void ConnectionDialog::updateDriver() {
     tabs_->addTab(generalPage_, icon("server"), "常规");
     tabs_->addTab(advancedPage_, icon("sliders-horizontal"), "高级");
     if (dbTab) tabs_->addTab(databasePage_, icon("database"), "数据库");
-    if (!local && kind_ != K::Redis && !navidog::usesJdbcCatalog(kind_))
+    if (!navidog::isManualJdbc(kind_) && !local && kind_!=K::Redis && kind_!=K::Firebird && kind_!=K::ZooKeeper && kind_!=K::RocketMq && kind_!=K::Ignite3 && kind_!=K::IoTDb && (!navidog::usesJdbcCatalog(kind_) || navidog::isSpanner(kind_)) && !navidog::isHiveThrift(kind_))
         tabs_->addTab(sslPage_, icon("shield-check"), "SSL");
-    if (!local && !h2File) tabs_->addTab(extra_->sshPage, icon("terminal"), "SSH");
+    if (!navidog::isManualJdbc(kind_) && (kind_==K::SQLite || !local) && !h2File && kind_!=K::Kafka && kind_!=K::RocketMq && !navidog::isSpanner(kind_) && kind_!=K::BigQuery) tabs_->addTab(extra_->sshPage, icon("terminal"), "SSH");
     if (navidog::isMySqlFamily(kind_) || navidog::usesNativePostgres(kind_) || kind_ == K::SQLite)
         tabs_->addTab(extra_->httpPage, icon("globe"), "HTTP");
     tabs_->addTab(extra_->notesPage, icon("sticky-note"), "备注");
     extra_->updateKind(kind_);
     version_->clear();version_->addItem("自动检测",QVariant::fromValue(navidog::DatabaseVersion::Auto));for(const auto& v:navidog::versionsFor(kind_))version_->addItem(v.name,QVariant::fromValue(v.version));
-    showRow(general_, endpoint_, !local && !h2File);
-    credentials_->parentWidget()->setVisible(!local);
-    const bool initialPath=!dbTab && !(kind_==K::OceanBaseOracle || kind_==K::Dameng);
-    showRow(general_, path_, initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText((local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":kind_==K::Redis?"数据库编号：":"初始数据库：");database_->setPlaceholderText(h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":kind_==K::Redis?"默认 0":navidog::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
-    readOnly_->setEnabled(!navidog::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !navidog::isCommandDatabase(kind_) && kind_!=K::ClickHouse);if(!readOnly_->isEnabled())readOnly_->setChecked(false);
+    const auto httpService = navidog::httpServiceInfo(kind_);
+    const bool httpToken = httpService && httpService->auth != navidog::HttpServiceAuth::Basic &&
+        httpService->auth != navidog::HttpServiceAuth::Dynamo && httpService->auth != navidog::HttpServiceAuth::Nacos &&
+        httpService->auth != navidog::HttpServiceAuth::Influx;
+    const bool hasCredentials = !local && kind_ != K::RocketMq && !navidog::isSpanner(kind_);
+    showRow(general_, endpoint_, !local && !h2File && !navidog::isManualJdbc(kind_));
+    credentials_->parentWidget()->setVisible(hasCredentials);
+    if (auto* label = qobject_cast<QLabel*>(credentials_->labelForField(user_)))
+        label->setText(kind_ == K::DynamoDb ? "Access Key ID：" : "用户名：");
+    showRow(credentials_, user_, kind_ != K::BigQuery && !httpToken);
+    if (auto* label = qobject_cast<QLabel*>(credentials_->labelForField(password_)))
+        label->setText(kind_==K::BigQuery?"OAuth 访问令牌：":kind_==K::DynamoDb?"Secret Access Key：":
+                       kind_==K::InfluxDb?"密码或令牌：":httpToken?"API 密钥或令牌：":"密码：");
+    const bool initialPath=!dbTab && (!httpService || httpService->resourceLabel) && kind_!=K::Mqtt && !navidog::isManualJdbc(kind_) && !(kind_==K::OceanBaseOracle || kind_==K::Dameng || kind_==K::RabbitMq || kind_==K::Kafka || kind_==K::RocketMq);
+    port_->setToolTip(kind_==K::RocketMq ? "NameServer 端口，默认 9876。需要连通返回的 Broker 地址。" : kind_==K::RabbitMq ? "Management HTTP 端口，默认 15672。HTTPS 请填写管理端监听端口。" : QString{});
+    showRow(general_, path_, initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText(httpService && httpService->resourceLabel?QString::fromUtf8(httpService->resourceLabel):(local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":kind_==K::Redis?"数据库编号：":(kind_==K::Ignite2 || kind_==K::Ignite3 || navidog::isHiveThrift(kind_))?"初始 Schema：":kind_==K::NebulaGraph?"初始图空间：":kind_==K::BigQuery?"项目与数据集：":navidog::isSpanner(kind_)?"数据库资源：":navidog::isInterSystems(kind_)?"Namespace：":kind_==K::Cassandra?"初始 Keyspace：":kind_==K::ZooKeeper?"起始节点：":navidog::isEtcd(kind_)?"起始键前缀：":navidog::isTrinoFamily(kind_)?"初始 Catalog：":"初始数据库：");database_->setPlaceholderText(h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":kind_==K::Access?"选择现有 MDB 或 ACCDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":kind_==K::Redis?"默认 0":kind_==K::IoTDb?"可选，树模型使用完整路径":kind_==K::BigQuery?"项目，或项目.数据集":navidog::isSpanner(kind_)?"projects/项目/instances/实例/databases/数据库":navidog::isInterSystems(kind_)?"例如 USER 或 %SYS":kind_==K::Cassandra?"可选，留空浏览所有 Keyspace":kind_==K::ZooKeeper?"默认 /，请输入绝对 znode 路径":navidog::isEtcd(kind_)?"留空浏览根，或输入前缀":navidog::isTrinoFamily(kind_)?"可选，例如 tpch":kind_==K::Firebird?"服务端数据库别名或文件路径":navidog::isHiveThrift(kind_)?"默认 default":navidog::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
+    readOnly_->setText(kind_==K::Neo4j?"只读路由":"只读连接");
+    readOnly_->setEnabled(kind_==K::Neo4j || (!navidog::isManualJdbc(kind_) && !navidog::nativeWireProfile(kind_) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !navidog::isTrinoFamily(kind_) && !navidog::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !navidog::isCommandDatabase(kind_) && kind_!=K::ClickHouse));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
+    if(kind_==K::Access || kind_==K::RocketMq)readOnly_->setChecked(true);
     const bool oracle = kind_ == K::Oracle;
     showRow(general_, extra_->oracleAddress, oracle);
     showRow(general_, oracleIdentity_, oracle);
     showRow(credentials_, extra_->oracleRole, oracle);
     showRow(credentials_, extra_->externalAuthentication, oracle);
-    extra_->savePassword->setVisible(!local);
+    extra_->savePassword->setVisible(hasCredentials);
 
     for(const auto& d:navidog::driverRegistry())if(d.id==kind_){driverNote_->setText(d.provider+"\n"+d.status);test_->setEnabled(d.ready);}
     database_->setReadOnly(original_.id=="harbor-demo");browse_->setEnabled(original_.id!="harbor-demo");back_->setEnabled(original_.id!="harbor-demo");setResult({});
@@ -509,12 +813,12 @@ navidog::ConnectionProfile ConnectionDialog::profile() const {
         profile.driver = K::Unknown;
         return profile;
     }
-    auto p=original_;extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<navidog::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(navidog::isMySqlFamily(kind_) || navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=kind_==K::MongoDb?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=readOnly_->isEnabled() && readOnly_->isChecked();p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?navidog::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?navidog::CredentialSource::LocalEncrypted:navidog::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng)p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=navidog::DatabaseVersion::Unknown;p.serverVersion.clear();}if(navidog::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if(navidog::usesJdbcCatalog(p.driver) || p.driver==K::Redis)p.tls=false;if(navidog::isFileDatabase(p.driver) && !p.http.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
+    auto p=original_;extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<navidog::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(navidog::isMySqlFamily(kind_) || navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=kind_==K::MongoDb?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=kind_==K::Access || kind_==K::RocketMq || (readOnly_->isEnabled() && readOnly_->isChecked());p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?navidog::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?navidog::CredentialSource::LocalEncrypted:navidog::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || navidog::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=navidog::DatabaseVersion::Unknown;p.serverVersion.clear();}if(navidog::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((navidog::usesJdbcCatalog(p.driver) && !navidog::isSpanner(p.driver)) || p.driver==K::Redis || p.driver==K::Firebird)p.tls=false;if(navidog::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
 }
 bool ConnectionDialog::validate(bool requireName) {
     auto p=profile();QString error;QWidget* focus=nullptr;
-    if(requireName && p.name.isEmpty()){error="请填写连接名称。";focus=name_;}else if(kind_==K::Unknown){showPicker();return false;}else if(p.driver==K::SQLite && !p.http.enabled && (database_->text().trimmed().isEmpty() || !QFileInfo(p.database).isFile())){error="请选择已存在的 SQLite 数据库文件。";focus=database_;}else if(!navidog::isFileDatabase(p.driver) && !p.h2File && p.host.isEmpty() && !(p.driver==K::Oracle && p.oracle.addressKind==navidog::OracleAddressKind::TNS)){error="请填写主机。";focus=host_;}else if(p.driver==K::Oracle && p.database.isEmpty()){error="请填写 Oracle 服务名称。";focus=database_;}
-    if(error.isEmpty()){try{navidog::validateConnectionOptions(p);return true;}catch(const std::exception& e){error=QString::fromUtf8(e.what());}}tabs_->setCurrentWidget(p.driver==K::Dameng && error.contains(".keystore")?sslPage_:navidog::usesJdbcDriver(p.driver) && error.contains("JDBC JAR")?advancedPage_:generalPage_);result_->setStyleSheet("color:#a63d32");setResult(error);if(focus)focus->setFocus();return false;
+    if(requireName && p.name.isEmpty()){error="请填写连接名称。";focus=name_;}else if(kind_==K::Unknown){showPicker();return false;}else if(p.driver==K::SQLite && !p.http.enabled && !p.ssh.enabled && (database_->text().trimmed().isEmpty() || !QFileInfo(p.database).isFile())){error="请选择已存在的 SQLite 数据库文件。";focus=database_;}else if(!navidog::isFileDatabase(p.driver) && !p.h2File && p.host.isEmpty() && !navidog::isManualJdbc(p.driver) && !(p.driver==K::Oracle && p.oracle.addressKind==navidog::OracleAddressKind::TNS)){error="请填写主机。";focus=host_;}else if(p.driver==K::Oracle && p.database.isEmpty()){error="请填写 Oracle 服务名称。";focus=database_;}
+    if(error.isEmpty()){try{navidog::validateConnectionOptions(p);return true;}catch(const std::exception& e){error=QString::fromUtf8(e.what());}}tabs_->setCurrentWidget(p.driver==K::Dameng && error.contains(".keystore")?sslPage_:navidog::usesJdbcDriver(p.driver) && (navidog::isManualJdbc(p.driver) || error.contains("JDBC JAR"))?advancedPage_:generalPage_);result_->setStyleSheet("color:#a63d32");setResult(error);if(focus)focus->setFocus();return false;
 }
 void ConnectionDialog::setResult(const QString& text) {
     result_->setText(text);

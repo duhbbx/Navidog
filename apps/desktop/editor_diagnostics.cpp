@@ -141,6 +141,18 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     out.status = "超出实时检查上限（1 MiB）";
     return out;
   }
+  if (navidog::isHttpMetadataService(kind) || kind==navidog::DatabaseKind::Mqtt) {
+    out.status = "连接命令 · 查看服务信息";
+    return out;
+  }
+  if (kind == navidog::DatabaseKind::NebulaGraph) {
+    out.status = text.trimmed().isEmpty() ? "等待 nGQL 查询" : "nGQL 语法由 NebulaGraph 校验";
+    return out;
+  }
+  if (kind == navidog::DatabaseKind::Neo4j) {
+    out.status = text.trimmed().isEmpty() ? "等待 Cypher 查询" : "Cypher 语法由 Neo4j 校验";
+    return out;
+  }
   if (kind == navidog::DatabaseKind::MongoDb) {
     const auto document = navidog::parseDocumentCommand(text);
     if (!document.error.isEmpty() && !text.isEmpty()) {
