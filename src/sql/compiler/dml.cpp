@@ -771,7 +771,7 @@ void Parser::orderBy(Statement &s) {
 void Parser::dmlTail(Statement &s, bool allowLimit) {
   if (eat("WHERE")) {
     const auto dialect = context_.dialect;
-    const bool positioned = dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
+    const bool positioned = dialect == Dialect::Oracle || dialect == Dialect::SQLServer || dialect == Dialect::Firebird ||
         (dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None);
     if (positioned && at("CURRENT") && (at("OF", 1) ||
         (nameCompletionProbe_ && tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset))) {

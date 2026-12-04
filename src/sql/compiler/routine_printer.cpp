@@ -1010,6 +1010,15 @@ class RoutineEmitter {
     case ProceduralKind::Sql: {
       auto sql = generateSql(node.code, targetProfile(), names);
       if (!sql.ok()) throw EmitFailure{sql.diagnostics.front()};
+      if (const auto &into = statement.firebirdReturningInto) {
+        if (!sql.sql.empty() && sql.sql.back() == ';') sql.sql.pop_back();
+        const char *separator = " INTO ";
+        for (const auto &destination : into->targets) {
+          sql.sql += separator + variable(destination.symbol, false);
+          separator = ", ";
+        }
+        sql.sql += ';';
+      }
       line(sql.sql);
       break;
     }

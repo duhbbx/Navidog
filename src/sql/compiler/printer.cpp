@@ -3458,7 +3458,7 @@ class Printer {
   void where(const ModelStatement &q) {
     if (q.currentOf) {
       const auto &cursor = *q.currentOf;
-      if (q.where || program.sourceDialect != dialect || (!pg() && !oracle() && !mssql()) ||
+      if (q.where || program.sourceDialect != dialect || (!pg() && !oracle() && !mssql() && !firebird()) ||
           (cursor.kind != CursorReferenceKind::Named && !mssql()))
         fail("positioned writes require the source cursor semantics");
       put(" WHERE CURRENT OF ");

@@ -85,6 +85,9 @@ int main() {
       expect(complete(firebird, cursor), "ROW_VALUE", CompletionKind::Column);
       expect(complete(firebird, "EXECUTE BLOCK AS DECLARE event_rows CURSOR FOR "
           "(SELECT 1 FROM RDB$DATABASE); BEGIN OPEN event_r|; END"), "EVENT_ROWS", CompletionKind::Cursor);
+      expect(complete(firebird, "EXECUTE BLOCK AS DECLARE event_rows CURSOR FOR "
+          "(SELECT 1 FROM RDB$DATABASE); BEGIN DELETE FROM events WHERE CURRENT OF event_r|; END"),
+          "EVENT_ROWS", CompletionKind::Cursor);
       expect(complete(firebird, "EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN v = ROW_C|; END"),
              "ROW_COUNT", CompletionKind::Keyword);
     }

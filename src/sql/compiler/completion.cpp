@@ -7708,7 +7708,7 @@ class Completer {
     if (nameSite.cursorName) {
       expect = Expect::FixedKeywords;
       keywordChoices = std::move(nameSite.keywords);
-      if (dialect == Dialect::Oracle)
+      if (dialect == Dialect::Oracle || dialect == Dialect::Firebird)
         cursorNames();
       if ((dialect == Dialect::SQLServer && !nameSite.sqlServerGlobalCursor) ||
           dialect == Dialect::PostgreSQL)

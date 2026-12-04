@@ -101,3 +101,37 @@ SQL
 case session-context-variables-have-native-types valid <<SQL
 SELECT CURRENT_CONNECTION, CURRENT_TRANSACTION, CURRENT_USER, CURRENT_ROLE, CURRENT_TIME FROM RDB$DATABASE;
 SQL
+
+case positioned-update-returning-local-target routine-valid catalog=ledger <<SQL
+EXECUTE BLOCK RETURNS (v INT) AS
+DECLARE x CURSOR FOR (SELECT id, amount FROM events);
+BEGIN
+  OPEN x;
+  FETCH x;
+  UPDATE events SET amount = amount + 1 WHERE CURRENT OF x RETURNING OLD.id INTO :v;
+  SUSPEND;
+  CLOSE x;
+END
+SQL
+
+case positioned-write-with-unknown-cursor routine-error InvalidQueryShape catalog=ledger <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  DELETE FROM events WHERE CURRENT OF missing;
+END
+SQL
+
+case returning-target-count-does-not-match routine-error InvalidQueryShape catalog=ledger <<SQL
+EXECUTE BLOCK RETURNS (v INT) AS
+BEGIN
+  DELETE FROM events WHERE id = 1 RETURNING id, amount INTO :v;
+  SUSPEND;
+END
+SQL
+
+case missing-returning-target-clause routine-error ExpectedToken catalog=ledger <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  DELETE FROM events WHERE id = 1 RETURNING id;
+END
+SQL

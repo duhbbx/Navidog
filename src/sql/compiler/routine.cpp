@@ -2509,6 +2509,29 @@ class RoutineParser {
       fail("expected SELECT clause after INTO targets");
     at = end;
   }
+  void firebirdReturningTargets(ProceduralAstNode &statement, std::size_t end) {
+    const auto start = at;
+    int parens = 0;
+    bool returning = false;
+    while (at < end) {
+      if (!parens && is("RETURNING")) returning = true;
+      if (!parens && returning && is("INTO")) break;
+      if (is("(")) ++parens;
+      else if (is(")")) --parens;
+      take();
+    }
+    if (!returning) {
+      at = start;
+      return;
+    }
+    auto &into = statement.firebirdReturningInto.emplace();
+    into.origin.begin = token().range.begin;
+    need("INTO");
+    dynamicDestinationList(into.targets, "RETURNING INTO");
+    if (at != end) fail("Firebird RETURNING INTO must end the write statement");
+    into.origin.end = tokens[at - 1].range.end;
+    at = start;
+  }
   void preparedCompletion(std::size_t first,std::size_t end) {
     if (!completionSite) return;
     const auto keyword=structuralSpelling(tokens[first]);
@@ -2959,7 +2982,10 @@ class RoutineParser {
       const auto end = at;
       if (prepared) preparedCompletion(first,end);
       at = first;
-      selectTargets(n, first, end);
+      if (firebird() && (is("INSERT") || is("UPDATE") || is("DELETE") || is("MERGE")))
+        firebirdReturningTargets(n, end);
+      else
+        selectTargets(n, first, end);
       at = end;
       if (!eventBody || token().kind != TokenKind::End) statementEnd();
     } else if (oracleProcedureInvocation(n)) {
@@ -4732,10 +4758,11 @@ void lower(RoutineCompilation &out, const std::string &source,
                                   : scalar && out.ast.firebirdModule ? " FROM RDB$DATABASE" : "";
       auto text = source.substr(node.expression.begin,
                                 node.expression.end - node.expression.begin);
-      if (node.selectInto) {
+      if (node.selectInto || node.firebirdReturningInto) {
         // Keep the SQL compiler's offsets aligned with the original body.
         // The procedural clause is parsed and bound separately.
-        for (auto offset = node.selectInto->origin.begin; offset < node.selectInto->origin.end; ++offset) {
+        const auto into = node.selectInto ? node.selectInto->origin : node.firebirdReturningInto->origin;
+        for (auto offset = into.begin; offset < into.end; ++offset) {
           auto &ch = text.at(offset - node.expression.begin);
           if (ch != '\n' && ch != '\r') ch = ' ';
         }
@@ -5346,7 +5373,17 @@ void lower(RoutineCompilation &out, const std::string &source,
           auto &reference = *q.currentOf;
           reference.origin = shiftRange(reference.origin);
           reference.nameOrigin = shiftRange(reference.nameOrigin);
-          if (!completionAt && out.ast.dialect == Dialect::Oracle) {
+          if (!completionAt && out.ast.firebirdModule) {
+            for (auto owner = node.scope; owner && !reference.localSymbol; owner = out.ast.scopes.at(owner).parent)
+              for (const auto cursor : out.ast.scopes.at(owner).cursors)
+                if (const auto &definition = out.ast.cursors.at(cursor); definition.name == reference.name) {
+                  reference.localSymbol = definition.firebirdRecord;
+                  break;
+                }
+            if (!reference.localSymbol)
+              report({DiagnosticCode::InvalidQueryShape, reference.nameOrigin,
+                      "undeclared Firebird cursor: " + reference.name});
+          } else if (!completionAt && out.ast.dialect == Dialect::Oracle) {
             ProceduralCursorId bound = 0;
             for (auto scope = node.scope; scope && !bound; scope = out.ast.scopes[scope].parent)
               for (const auto id : out.ast.scopes[scope].cursors)
@@ -5363,6 +5400,12 @@ void lower(RoutineCompilation &out, const std::string &source,
                       "WHERE CURRENT OF requires an Oracle FOR UPDATE cursor"});
           }
         }
+        if (!completionAt && node.firebirdReturningInto && q.id == lowered.code.roots.front() &&
+            !q.returning.empty() && std::none_of(q.returning.begin(), q.returning.end(), [&](const auto &projection) {
+              return q.expressions.at(projection.expression).kind == ExprKind::Star;
+            }) && q.returning.size() != node.firebirdReturningInto->targets.size())
+          report({DiagnosticCode::InvalidQueryShape, node.firebirdReturningInto->origin,
+                  "RETURNING INTO target count does not match the Firebird write result"});
         for (auto &e : q.expressions) {
           if(e.castType) {
             auto syntax=*e.castType;
@@ -6538,6 +6581,16 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       out << '}';
     }
     if (n.postgresScalarQuery) out << ",\"postgresScalarQuery\":true";
+    if (n.syntax.firebirdReturningInto) {
+      const auto &into = *n.syntax.firebirdReturningInto;
+      out << ",\"firebirdReturningInto\":{\"origin\":["
+          << into.origin.begin << ',' << into.origin.end << "],\"targets\":[";
+      for (std::size_t j = 0; j < into.targets.size(); ++j) {
+        if (j) out << ',';
+        out << into.targets[j];
+      }
+      out << "]}";
+    }
     if (n.syntax.oracleRefCursor) out << ",\"refCursorType\":" << n.syntax.oracleRefCursor;
     if (n.syntax.oracleRecord) out << ",\"oracleRecordType\":" << n.syntax.oracleRecord;
     if (n.syntax.oracleSubprogram) {

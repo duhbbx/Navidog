@@ -1883,6 +1883,26 @@ private slots:
         QCOMPARE(cursorResult.rows.size(), 2);
         QCOMPARE(cursorResult.rows[0][0].toInt(), 8);
         QCOMPARE(cursorResult.rows[1][0].toInt(), 4);
+        {
+            QVERIFY(db->transaction(TransactionAction::Begin, token).error.isEmpty());
+            const auto rollback = qScopeGuard([&] { db->transaction(TransactionAction::Rollback, token); });
+            const auto positionedBlock = QStringLiteral("EXECUTE BLOCK RETURNS (v INTEGER) AS "
+                "DECLARE rows_by_id CURSOR FOR (SELECT ID FROM %1 WHERE ID = 1); "
+                "BEGIN OPEN rows_by_id; FETCH rows_by_id; UPDATE %1 SET PAYLOAD = 'changed' "
+                "WHERE CURRENT OF rows_by_id RETURNING OLD.ID INTO :v; SUSPEND; CLOSE rows_by_id; END").arg(name);
+            const auto written = sql::compiler::convertSql(language, language, positionedBlock.toStdString());
+            QVERIFY2(written.ok(), written.diagnostics.empty() ? "Firebird positioned write conversion failed" :
+                written.diagnostics.front().message.c_str());
+            const auto source = std::string_view(written.sql);
+            const auto spans = sql::splitStatements(source, dialect);
+            QCOMPARE(spans.size(), std::size_t(1));
+            const auto sql = sql::statementSource(source, spans.front(), dialect);
+            const auto result = db->executeDefinition(QString::fromUtf8(sql.data(), int(sql.size())), {}, token);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            QCOMPARE(result.rows.value(0).value(0).toInt(), 1);
+            QCOMPARE(execute("SELECT PAYLOAD FROM " + name + " WHERE ID = 1").rows.value(0).value(0).toString(),
+                     QStringLiteral("changed"));
+        }
         CatalogNode scope;
         scope.kind = "tables";
         scope.database = profile.database;

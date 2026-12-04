@@ -251,6 +251,10 @@ struct PostgresDynamicInto {
   SourceRange origin;
   bool strict = false;
 };
+struct FirebirdReturningInto {
+  std::vector<ProceduralWriteTarget> targets;
+  SourceRange origin;
+};
 
 // Syntax nodes retain source spans; lowering creates owning expression/query
 // IR.
@@ -294,6 +298,7 @@ struct ProceduralAstNode {
   std::optional<std::vector<std::uint32_t>> dynamicSqlArguments;
   std::optional<PostgresDynamicInto> postgresDynamicInto;
   std::optional<OracleDynamicSql> oracleDynamicSql;
+  std::optional<FirebirdReturningInto> firebirdReturningInto;
   std::optional<ProceduralQueryFor> queryFor;
   std::uint32_t arrayForSource = 0;
   std::optional<PostgresArrayFor> arrayFor;
