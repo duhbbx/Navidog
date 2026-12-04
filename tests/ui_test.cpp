@@ -243,6 +243,21 @@ private slots:
         auto db=connectDatabase(p);const auto before=readPackageDefinition(*db,p,n,cancellation());
         const auto removed=applySourceChanges(p,before,n,{},true,cancellation());QVERIFY2(removed.applied,qPrintable(removed.error));
     }
+    void packageEditorOutlineNavigatesCatalogDefinitions() {
+        using namespace navidog;
+        for(const auto kind:{DatabaseKind::Oracle,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::YashanDb,DatabaseKind::XuguDb}){
+            ConnectionProfile p;p.driver=kind;p.database="app";
+            CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.database="app";n.schema="APP";
+            SourcePane pane(p,n,true);pane.resize(1100,700);pane.show();
+            SourceDefinition d;d.node=n;d.exists=true;d.sql=sourceTemplate(p,n);
+            if(kind==DatabaseKind::MariaDB){d.sql.replace("CREATE PACKAGE","CREATE DEFINER=\"fixture\"@\"localhost\" PACKAGE");d.sqlMode="ORACLE";}
+            pane.acceptDefinition(d);
+            auto* outline=pane.findChild<QTreeWidget*>("sqlOutlineTree");QVERIFY(outline);
+            QTRY_VERIFY_WITH_TIMEOUT(outline->isEnabled() && outline->topLevelItemCount()==1,4500);
+            QStringList labels;QTreeWidgetItemIterator it(outline);while(*it){labels<<(*it)->text(0);++it;}
+            QVERIFY2(std::any_of(labels.cbegin(),labels.cend(),[](const auto& label){return label.contains("run",Qt::CaseInsensitive);}),qPrintable(databaseKindKey(kind)+": "+labels.join(" / ")));
+        }
+    }
     void packageBodyRecoveryRetainsLocalEditsAndCreationContext() {
         using namespace navidog;
         ConnectionProfile p;p.id="owned-package-recovery";p.driver=DatabaseKind::MariaDB;p.database="app";
