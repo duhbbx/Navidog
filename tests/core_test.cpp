@@ -3815,6 +3815,79 @@ private slots:
         const auto replaced = store.load(snapshot.key);
         QVERIFY(replaced && !replaced->openGaussMode);
     }
+    void sqlServerTableTypeMetadataRetainsTypedColumns() {
+        using namespace navidog;
+        using namespace sql::compiler;
+        class Fixture final : public Database {
+        public:
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                QueryResult result;
+                if (sql.startsWith("SELECT SCHEMA_NAME(),"))
+                    result.rows = {{"dbo", false}};
+                else if (sql.contains("sys.table_types tt")) {
+                    result.rows = {{"dbo", "311", 1, "ItemId", "bigint", false},
+                                   {"dbo", "311", 2, "Quantity", "decimal(12,3)", true},
+                                   {"dbo", "311", 3, "Label", "nvarchar(20)", true}};
+                    result.truncated = truncateTableFields;
+                } else if (sql.contains("t.is_table_type=1"))
+                    result.rows = {{"dbo", "ItemList", "type", "sqlserver-table-type", "311"},
+                                   {"dbo", "ItemId", "type", "", "312"}};
+                return result;
+            }
+            QueryResult jdbcMetadata(JdbcMetadata, const QString &, const QString &, QueryLimits,
+                                     const Cancellation &) override { return {}; }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "16.0.4325.4"; }
+            bool truncateTableFields = false;
+        } database;
+
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        profile.id = "table-type-fixture";
+        profile.database = "inventory";
+        const auto snapshot = collectMetadata(database, profile, {}, cancellation());
+        QVERIFY(snapshot.usable());
+        MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));
+        const NameResolutionContext scope{"inventory", "dbo", Dialect::SQLServer};
+        const auto resolvedType = catalog.findSqlServerType(scope, {"DBO", "ITEMLIST"});
+        QVERIFY(resolvedType);
+        const auto &type = resolvedType->sqlServerTableType;
+        QVERIFY(type && type->arityKnown && type->columns.size() == 3);
+        QCOMPARE(type->columns[0].sqlType->bits, std::optional<int>{64});
+        QVERIFY(type->columns[0].sqlType->nullability == Nullability::NotNull);
+        QCOMPARE(type->columns[1].sqlType->scale, std::optional<int>{3});
+        QVERIFY(type->columns[1].sqlType->nullability == Nullability::Nullable);
+        QCOMPARE(type->columns[2].sqlType->length, std::optional<int>{20});
+        const auto aliasType = catalog.findSqlServerType(scope, {"ItemId"});
+        QVERIFY(aliasType && !aliasType->sqlServerTableType);
+        const auto query = compile(Dialect::SQLServer,
+            "DECLARE @r dbo.ItemList; SELECT r.Quantity FROM @r AS r;", {}, &catalog, scope);
+        QVERIFY(query->ok());
+        const auto invalid = compile(Dialect::SQLServer,
+            "DECLARE @r dbo.ItemList; SELECT r.absent FROM @r AS r;", {}, &catalog, scope);
+        QVERIFY(!invalid->ok() && invalid->diagnostics.front().code == DiagnosticCode::UnknownColumn);
+
+        QTemporaryDir storage;
+        QVERIFY(storage.isValid());
+        MetadataStore store(storage.filePath("metadata.sqlite"));
+        store.replace(snapshot);
+        const auto loaded = store.load(snapshot.key);
+        QVERIFY(loaded && !loaded->verified);
+        const auto item = std::find_if(loaded->objects.begin(), loaded->objects.end(),
+                                      [](const auto &object) { return object.name == "ItemList"; });
+        QVERIFY(item != loaded->objects.end() && item->columns.size() == 3);
+        QCOMPARE(item->columns[0].mode, QString("not-null"));
+        MetadataCatalog stale(loaded);
+        QVERIFY(!stale.findSqlServerType(scope, {"ItemList"}));
+
+        database.truncateTableFields = true;
+        const auto partial = collectMetadata(database, profile, {}, cancellation());
+        QVERIFY(partial.usable() && !partial.objectWarning.isEmpty());
+        MetadataCatalog incomplete(std::make_shared<const MetadataSnapshot>(partial));
+        const auto knownName = incomplete.findSqlServerType(scope, {"ItemList"});
+        QVERIFY(knownName && knownName->sqlServerTableType &&
+                !knownName->sqlServerTableType->complete && !knownName->sqlServerTableType->arityKnown);
+    }
     void metadataCatalogOffersOceanBaseTableGroups() {
         using namespace navidog;
         using namespace sql::compiler;

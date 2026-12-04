@@ -765,6 +765,7 @@ public:
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog)) {
         script->applyLanguageOptions(language);
         const auto batch = script->namesAtStatement({});
+        names.sqlServerTables = batch.sqlServerTables;
         names.sqlServerScalars = batch.sqlServerScalars;
         names.sqlServerScalarsComplete = batch.sqlServerScalarsComplete;
       }
@@ -782,7 +783,8 @@ public:
     m.context = names;
     if (s.sqlServerScalarDeclarations) {
       auto declarations = std::make_shared<std::vector<ModelSqlServerScalarDeclaration>>();
-      for (const auto &syntax : *s.sqlServerScalarDeclarations) {
+      for (std::size_t i = 0; i < s.sqlServerScalarDeclarations->size(); ++i) {
+        const auto &syntax = s.sqlServerScalarDeclarations->at(i);
         auto type = lowerTypeSpec(c, syntax.type);
         auto resolved = resolveDeclaredType(type, c.model.sourceProfile(), TypeUse::Declaration);
         const auto base = type.name.size() == 1 ? asciiUpper(type.name.front()) : std::string{};
@@ -792,8 +794,16 @@ public:
           c.report(DiagnosticCode::InvalidQueryShape, type.origin,
                    "SQL Server scalar variables cannot use TEXT, NTEXT or IMAGE");
         resolved.type.nullability = Nullability::Nullable;
+        const auto object = catalog && resolved.type.family == TypeFamily::Unknown
+            ? catalog->findSqlServerType(names, type.name) : std::nullopt;
+        auto tableType = object ? object->sqlServerTableType : nullptr;
+        if (tableType && s.arguments[i])
+          c.report(DiagnosticCode::InvalidQueryShape, c.ast.expression(s.arguments[i]).range,
+                   "a declared table variable cannot have a scalar initializer");
+        if (tableType && (!type.arguments.empty() || !type.modifiers.empty()))
+          c.report(DiagnosticCode::InvalidQueryShape, type.origin, "a table type takes no type arguments");
         declarations->push_back({{syntax.variable, std::make_shared<const SqlType>(std::move(resolved.type))},
-                                 std::move(type)});
+                                 std::move(type), std::move(tableType)});
       }
       m.sqlServerScalarDeclarations = std::move(declarations);
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
@@ -1105,6 +1115,18 @@ public:
     ordered = std::move(topological);
     PendingExpressions pendingQueries;
     std::map<std::vector<std::string>, std::optional<bool>> mariaDbSequenceTypes;
+    std::unordered_set<ExprId> executeTableArguments;
+    if (s.sqlServerExecute) {
+      const auto first = s.sqlServerExecute->spExecuteSql ? std::min<std::size_t>(2, s.arguments.size()) : 0;
+      for (std::size_t index = first; index < s.arguments.size(); ++index) {
+        auto id = s.arguments[index];
+        const auto &argument = c.ast.expression(id);
+        if (argument.kind == ExprKind::NamedArgument) id = argument.operands.front();
+        const auto &value = c.ast.expression(id);
+        if (value.kind == ExprKind::Parameter && sqlServerLocalTable(names, value.value))
+          executeTableArguments.insert(id);
+      }
+    }
     m.expressions.emplace_back();
     for (auto id : ordered) {
       if ((id & 255u) == 0)
@@ -1329,7 +1351,7 @@ public:
         }
       }
       if (c.dialect == Dialect::SQLServer && out.kind == ExprKind::Parameter && !out.localSymbol &&
-          !out.value.empty() && out.value.front() == '@')
+          !out.value.empty() && out.value.front() == '@' && !executeTableArguments.count(id))
         out.sqlServerScalar = resolveSqlServerScalar(out.value, out.origin);
       if (c.dialect == Dialect::Oracle && out.kind == ExprKind::Name && !out.localSymbol &&
           c.names.environment != SemanticEnvironment::Sql &&
@@ -2360,7 +2382,7 @@ public:
         else if (!target && !ddl.ifExists && catalog->tableLookupComplete(names, ddl.name))
           c.report(DiagnosticCode::UnknownTable, range, "Trino materialized view does not exist");
       }
-      if (ddl.object == ObjectKind::Type) {
+      if (ddl.object == ObjectKind::Type && c.dialect != Dialect::SQLServer) {
         std::set<std::string> names;
         for (const auto &attribute : ddl.definitions) {
           checkStop(c);
@@ -2496,7 +2518,8 @@ public:
       else
         m.transactionEffect = TransactionEffect::TransactionalDdl;
       const bool createsTable = (s.kind == StatementKind::Create ||
-          s.kind == StatementKind::DeclareTableVariable) && ddl.object == ObjectKind::Table;
+          s.kind == StatementKind::DeclareTableVariable) && (ddl.object == ObjectKind::Table ||
+          (c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type));
       if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.postgresPartition ||
                             ddl.postgresPartitionLink)) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
@@ -2577,8 +2600,15 @@ public:
         }
       }
     }
-    if (s.target && m.targetTable)
+    if (s.target && m.targetTable) {
       m.target = m.tables[*m.targetTable];
+      if (m.target->sqlServerTableVariable) {
+        const auto *binding = sqlServerLocalTableBinding(names, m.target->name.front());
+        if (binding && binding->readOnly)
+          c.report(DiagnosticCode::InvalidQueryShape, m.target->sourceNameOrigin,
+                   "table-valued parameter " + binding->name() + " is READONLY");
+      }
+    }
     for (const auto &r : s.relations) {
       ModelRelation out;
       out.left = r.left;
@@ -3095,7 +3125,12 @@ public:
       for (const auto &p:syntax.projections)
         sink.projections.push_back({ids.at(p.expression),p.alias?identifier(c,*p.alias):""});
       const auto table=catalog && !sink.table.empty()?catalog->findTable(names,sink.table):std::nullopt;
-      const auto local = sink.tableVariable.empty() ? nullptr : sqlServerLocalTable(names, sink.tableVariable);
+      const auto *binding = sink.tableVariable.empty() ? nullptr :
+          sqlServerLocalTableBinding(names, sink.tableVariable);
+      const auto local = binding ? binding->definition : nullptr;
+      if (binding && binding->readOnly)
+        c.report(DiagnosticCode::InvalidQueryShape, sink.tableOrigin,
+                 "table-valued parameter " + binding->name() + " is READONLY");
       const auto *tableDefinition = local ? local.get() : table ? &*table : nullptr;
       if (!sink.tableVariable.empty() && !local && names.sqlServerTablesComplete)
         c.report(DiagnosticCode::UnknownTable, sink.tableOrigin,
@@ -3804,6 +3839,15 @@ public:
            std::make_shared<const Shape>());
     if (m.sqlServerExecute) {
       const auto &execute = *m.sqlServerExecute;
+      if (catalog && execute.resultDefinitions)
+        for (const auto &result : *execute.resultDefinitions) {
+          checkStop(c);
+          const auto *ref = std::get_if<SqlServerResultReference>(&result.shape);
+          if (!ref || ref->kind != SqlServerResultReference::Kind::TableType) continue;
+          const auto type = catalog->findSqlServerType(names, ref->name);
+          if (type && !type->sqlServerTableType)
+            c.report(DiagnosticCode::InvalidQueryShape, ref->origin, "AS TYPE requires a SQL Server table type");
+        }
       for (const auto id : {execute.returnStatus, execute.moduleVariable})
         bind(m, id, {}, false, ctes, outer, pendingQueries, std::make_shared<const Shape>());
       if (execute.dynamic) {
@@ -3813,7 +3857,7 @@ public:
              std::make_shared<const Shape>());
       }
       if (execute.spExecuteSql) {
-        bindSqlServerDynamicParameters(c, m);
+        bindSqlServerDynamicParameters(c, m, catalog);
       } else {
         const auto names = namedActuals(m, m.arguments);
         std::set<std::string_view> supplied;
@@ -4052,29 +4096,45 @@ public:
         for (const auto &action : ddl.actions)
           if (action.column) verify(*action.column);
       }
+      const bool tableType = c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type;
       if ((s.kind == StatementKind::Create || s.kind == StatementKind::DeclareTableVariable) &&
-          ddl.object == ObjectKind::Table && !ddl.definitions.empty()) {
+          (ddl.object == ObjectKind::Table || tableType) && !ddl.definitions.empty()) {
         if (std::all_of(ddl.definitions.begin(), ddl.definitions.end(), [](const auto &column) {
               return column.visibility && !column.visibility->visible;
             }))
           c.report(DiagnosticCode::InvalidQueryShape, s.range, "a table must have a visible column");
-        std::unordered_map<std::string, bool> columnsSeen, constraintsSeen;
+        using Column = BasicColumnSpec<std::string, std::vector<std::string>>;
+        std::unordered_map<std::string, const Column *> columnsSeen;
+        std::unordered_set<std::string> constraintsSeen;
+        const auto keyName = [&](const std::string &name) {
+          return tableType && names.sqlServerScalarCaseSensitive == false ? asciiUpper(name) : name;
+        };
         std::size_t primaryKeys = 0;
         for (const auto &col : ddl.definitions)
-          if (!columnsSeen.emplace(col.name, true).second)
+          if (!columnsSeen.emplace(keyName(col.name), &col).second)
             c.report(DiagnosticCode::DuplicateAlias, col.origin,
                      "duplicate declared column: " + col.name);
         auto validateConstraint = [&](const auto &key) {
-          if (key.name && !constraintsSeen.emplace(*key.name, true).second)
+          if (key.name && !constraintsSeen.emplace(keyName(*key.name)).second)
             c.report(DiagnosticCode::DuplicateAlias, key.origin,
                      "duplicate constraint name");
           if (key.kind == ConstraintKind::PrimaryKey && ++primaryKeys > 1)
             c.report(DiagnosticCode::InvalidQueryShape, key.origin,
                      "multiple primary keys");
-          for (const auto &column : key.columns)
-            if (!columnsSeen.count(column))
-              c.report(DiagnosticCode::UnknownColumn, key.origin,
-                       "constraint column is not declared: " + column);
+          for (const auto &column : key.columns) {
+            const auto entry = columnsSeen.find(keyName(column));
+            if (entry == columnsSeen.end()) {
+              if (!tableType || names.sqlServerScalarCaseSensitive.has_value() ||
+                  std::none_of(ddl.definitions.begin(), ddl.definitions.end(), [&](const auto &field) {
+                    return asciiUpper(field.name) == asciiUpper(column);
+                  }))
+                c.report(DiagnosticCode::UnknownColumn, key.origin,
+                         "constraint column is not declared: " + column);
+            } else if (tableType && key.kind == ConstraintKind::PrimaryKey && entry->second->nullable == true) {
+              c.report(DiagnosticCode::InvalidQueryShape, entry->second->nullabilityOrigin,
+                       "a SQL Server table type primary key column cannot be nullable");
+            }
+          }
         };
         for (const auto &col : ddl.definitions)
           for (const auto &key : col.constraints)

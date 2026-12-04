@@ -1022,6 +1022,51 @@ int main() {
                   uncertain->model.front().sqlServerExecute->embeddedBatch->resultSets.size() == 1,
               "the model asserted later result sets across a runtime call");
     }
+    {
+      constexpr auto engine = Dialect::SQLServer;
+      LanguageOptions language;
+      language.sqlServerResultAnalysis = SqlServerResultAnalysis::EmbeddedBatches;
+      const std::string table = "CREATE TYPE dbo.LineList AS TABLE (id int NOT NULL, "
+          "quantity decimal(12, 3), PRIMARY KEY NONCLUSTERED (id DESC)); ";
+      const std::string source = table + "DECLARE @lines dbo.LineList; "
+          "EXEC sys.sp_executesql N'SELECT * FROM @input;', N'@input dbo.LineList READONLY', @lines; ";
+      const auto replay = good(engine, engine, source);
+      const auto described = compile(engine, replay.sql, language);
+      require(described->ok() && described->model.roots.size() == 3 &&
+                  replay.sql.find("PRIMARY KEY NONCLUSTERED ([id] DESC)") != std::string::npos,
+              "SQL Server table type lost its ordered key during re-emission");
+      const auto &batch = described->model.queries.back().sqlServerExecute->embeddedBatch;
+      require(batch && batch->advisories.empty() && batch->resultSets.size() == 1 &&
+                  batch->resultSets.front()->arityKnown,
+              "dynamic SQL did not obtain the table parameter's columns");
+      const auto &columns = batch->resultSets.front()->columns;
+      require(columns.size() == 2 && columns[0].name == "id" && columns[0].sqlType &&
+                  columns[0].sqlType->bits == 32 && columns[0].sqlType->nullability == Nullability::NotNull &&
+                  columns[1].name == "quantity" && columns[1].sqlType &&
+                  columns[1].sqlType->precision == 12 && columns[1].sqlType->scale == 3,
+              "a table-valued parameter lost its column types or nullability");
+
+      const auto advisory = [&](std::string sql, std::string_view span, std::string_view message) {
+        const auto checked = compile(engine, table + sql, language);
+        require(checked->ok() && checked->model.queries.back().sqlServerExecute->embeddedBatch,
+                "a dynamic SQL advisory must leave outer EXEC compilable");
+        const auto &issues = checked->model.queries.back().sqlServerExecute->embeddedBatch->advisories;
+        require(issues.size() == 1 && issues.front().message.find(message) != std::string::npos &&
+                    checked->source.slice(issues.front().range) == span,
+                "dynamic SQL table-type advisory did not map to the failing source range");
+      };
+      advisory("EXEC sys.sp_executesql N'SELECT r.unknown_col FROM @input r;', "
+               "N'@input dbo.LineList READONLY';", "r.unknown_col", "column");
+      advisory("EXEC sys.sp_executesql N'DELETE FROM @input;', N'@input dbo.LineList READONLY';",
+               "@input", "READONLY");
+      advisory("EXEC(N'SELECT 1') WITH RESULT SETS (AS TYPE dbo.LineList);",
+               "AS TYPE dbo.LineList", "column count");
+      const auto dropped = compile(engine, table + "DROP TYPE dbo.LineList; "
+          "EXEC sys.sp_executesql N'SELECT * FROM @input;', N'@input dbo.LineList READONLY';", language);
+      require(dropped->ok() && dropped->model.queries.back().sqlServerExecute->embeddedBatch &&
+                  !dropped->model.queries.back().sqlServerExecute->embeddedBatch->resultSets.front()->arityKnown,
+              "DROP TYPE did not clear the prior row definition");
+    }
     trinoScalarArrayUnnestConversion();
     db2MergeEmission();
     {

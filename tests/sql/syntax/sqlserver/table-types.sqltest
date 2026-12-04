@@ -1,0 +1,142 @@
+case create-and-use-table-type valid <<SQL
+CREATE TYPE dbo.OrderLines AS TABLE (
+  id int NOT NULL,
+  label nvarchar(32) NULL CHECK (len(label) > 0),
+  qty decimal(10, 2) DEFAULT (1),
+  PRIMARY KEY NONCLUSTERED (id DESC)
+);
+DECLARE @lines AS dbo.OrderLines, @id int = 1;
+INSERT INTO @lines (id, label) VALUES (@id, N'新建');
+SELECT l.id, l.qty FROM @lines AS l;
+SQL
+
+case qualified-table-type-readonly-parameter valid <<SQL
+CREATE TYPE [dbo].[Order Lines] AS TABLE ([order id] int NOT NULL, [label] nvarchar(20));
+DECLARE @rows [dbo].[Order Lines];
+EXEC sys.sp_executesql N'SELECT [order id] FROM @items;',
+    N'@items [dbo].[Order Lines] READONLY', @items = @rows;
+SQL
+
+case computed-table-type-column valid <<SQL
+CREATE TYPE dbo.ComputedRows AS TABLE (id int NOT NULL, doubled AS id * 2);
+DECLARE @rows dbo.ComputedRows;
+SELECT doubled FROM @rows;
+SQL
+
+case table-type-available-after-go script-valid <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+GO
+DECLARE @lines dbo.Lines;
+SELECT id FROM @lines;
+SQL
+
+case omit-table-parameter valid <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+EXEC sys.sp_executesql N'SELECT COUNT(*) FROM @lines;', N'@lines dbo.Lines READONLY';
+EXEC sys.sp_executesql N'SELECT COUNT(*) FROM @lines;', N'@lines dbo.Lines READONLY', @lines = DEFAULT;
+SQL
+
+case wrong-typed-local-column semantic-error UnknownColumn <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int NOT NULL);
+DECLARE @lines dbo.Lines;
+SELECT l.unavailable FROM @lines l;
+SQL
+
+case wrong-typed-local-insert-column semantic-error UnknownColumn <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int NOT NULL);
+DECLARE @lines dbo.Lines;
+INSERT INTO @lines (unavailable) VALUES (1);
+SQL
+
+case wrong-table-type-identity semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+CREATE TYPE dbo.OtherLines AS TABLE (id int);
+DECLARE @lines dbo.OtherLines;
+EXEC sys.sp_executesql N'SELECT id FROM @p;', N'@p dbo.Lines READONLY', @lines;
+SQL
+
+case anonymous-table-not-compatible semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+DECLARE @lines TABLE (id int);
+EXEC sys.sp_executesql N'SELECT id FROM @p;', N'@p dbo.Lines READONLY', @lines;
+SQL
+
+case table-for-scalar-parameter semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+DECLARE @lines dbo.Lines;
+EXEC sys.sp_executesql N'SELECT @p;', N'@p int', @lines;
+SQL
+
+case table-cannot-have-initializer semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+DECLARE @lines dbo.Lines = 4;
+SQL
+
+case table-type-source-matches-name-case semantic-error DuplicateAlias <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int, id int);
+SQL
+
+case table-type-duplicate-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int PRIMARY KEY, seq int PRIMARY KEY);
+SQL
+
+case table-type-key-column-does-not-exist semantic-error UnknownColumn <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int, PRIMARY KEY (missing));
+SQL
+
+case table-type-check-column-does-not-exist semantic-error UnknownColumn <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int, CHECK (missing > 0));
+SQL
+
+case table-type-key-cannot-be-null semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int NULL PRIMARY KEY);
+SQL
+
+case table-type-no-named-check syntax-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int, CONSTRAINT ck CHECK (id > 0));
+SQL
+
+case table-type-no-foreign-key syntax-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int, FOREIGN KEY (id) REFERENCES dbo.LineSource(id));
+SQL
+
+case drop-table-type valid <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+DROP TYPE dbo.Lines;
+DROP TYPE IF EXISTS dbo.Lines;
+SQL
+
+case drop-table-type-no-alternatives syntax-error ExpectedToken <<SQL
+DROP TYPE dbo.Lines, dbo.More;
+SQL
+
+case create-table-type-single-schema syntax-error ExpectedToken <<SQL
+CREATE TYPE three.dbo.Lines AS TABLE(id int);
+SQL
+
+case duplicate-table-type semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+CREATE TYPE dbo.Lines AS TABLE (id int);
+SQL
+
+case rollback-table-type valid <<SQL
+BEGIN TRANSACTION;
+CREATE TYPE dbo.Lines AS TABLE (id int);
+ROLLBACK;
+CREATE TYPE dbo.Lines AS TABLE (id int, color nchar(3));
+DECLARE @lines dbo.Lines;
+SELECT color FROM @lines;
+SQL
+
+case dynamic-table-parameter-requires-readonly semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+EXEC sys.sp_executesql N'SELECT id FROM @lines;', N'@lines dbo.Lines';
+SQL
+
+case sql-server-2005-has-no-table-types syntax-error UnsupportedVersion version=9 <<SQL
+CREATE TYPE dbo.Lines AS TABLE (id int);
+SQL
+
+case sql-server-2014-has-no-drop-guard syntax-error UnsupportedVersion version=12 <<SQL
+DROP TYPE IF EXISTS dbo.Lines;
+SQL

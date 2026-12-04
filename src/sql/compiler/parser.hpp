@@ -284,6 +284,9 @@ std::unique_ptr<Compilation> compileWithNameCompletion(
 NameCompletionKind ddlNameCompletionKind(ObjectKind);
 bool sqlServerImplicitStatementStart(const Token &);
 std::shared_ptr<const TableDefinition> sqlServerLocalTable(const NameResolutionContext &, std::string_view);
+const NameResolutionContext::LocalTable *sqlServerLocalTableBinding(const NameResolutionContext &, std::string_view);
+TableDefinition sqlServerTableShape(const ModelStatement &);
+std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, NameResolutionContext::LocalTable);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, const ModelStatement &);
 
 class Parser {
@@ -534,6 +537,7 @@ protected:
   bool sqlServerTableDeclarationAhead() const;
   bool sqlServerTableVariableName(TableSource &, NameCompletionKind);
   Statement sqlServerTableDeclaration();
+  void sqlServerTableDefinition(DdlSyntax &, bool userDefinedType);
   Statement oracleMultiInsert();
   virtual Statement pragmaStatement();
   Statement sqliteMaintenanceStatement();

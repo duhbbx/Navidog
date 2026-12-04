@@ -5,6 +5,7 @@
 #include "navidog/sql/compiler/completion.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "sqlserver_local_scalar.hpp"
+#include "sqlserver_dynamic.hpp"
 #include "conversion_internal.hpp"
 #include "index_hints.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
@@ -725,8 +726,11 @@ class Completer {
       payloadNames.routines.clear();
     }
     if (embeddedScope) {
+      bindSqlServerDynamicLocals(payloadNames, embeddedScope->sqlServerDynamicParameters, catalog);
+      payloadNames.sqlServerScalars.reset();
       for (const auto &parameter : embeddedScope->sqlServerDynamicParameters) {
         stop();
+        if (parameter.readOnly) continue;
         auto id = static_cast<std::uint32_t>(payloadNames.locals.size() + 1);
         const auto valueType = parameter.type ? valueCategory(*parameter.type) : ValueType::Unknown;
         payloadNames.locals.push_back({{parameter.name}, id, valueType, parameter.type});
@@ -9169,6 +9173,7 @@ class Completer {
     if (!cursorOnly && qualifier.empty())
       for (const auto &parameter : embeddedSqlParameters) {
         stop();
+        if (parameter.readOnly) continue;
         add(parameter.name, parameter.name, "dynamic SQL parameter · " + parameter.typeName,
             CompletionKind::Variable, 150, std::string::npos, 0, {std::size_t(-1), std::size_t(-1)},
             std::string_view(parameter.name).substr(1));
@@ -9371,8 +9376,9 @@ class Completer {
       if (tables)
         for (const auto &entry : *tables) {
           stop();
-          const auto &name = entry.definition->name;
-          add(name, name, "table variable declared earlier in this batch", CompletionKind::Table, 150);
+          const auto &name = entry.name();
+          add(name, name, entry.readOnly ? "read-only table parameter" : "table variable declared earlier in this batch",
+              CompletionKind::Table, 150);
         }
       if (parameterPrefix || nameSite.sqlServerTableVariable) return;
     }

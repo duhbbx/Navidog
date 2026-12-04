@@ -23,7 +23,8 @@ NameCompletionKind ddlNameCompletionKind(ObjectKind kind) {
 }
 
 ObjectKind Parser::objectKind() {
-  if (at("TYPE") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresUserTypes)) {
+  if (at("TYPE") && (ddlGrammar().sqlserver ||
+                    hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresUserTypes))) {
     take();
     return ObjectKind::Type;
   }
@@ -579,9 +580,29 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     constraint.kind = ConstraintKind::ForeignKey;
   else
     fail("expected PRIMARY KEY, UNIQUE, FOREIGN KEY or CHECK constraint");
+  const bool sqlServerKey = ddlGrammar().sqlserver &&
+      (constraint.kind == ConstraintKind::PrimaryKey || constraint.kind == ConstraintKind::Unique);
+  if (sqlServerKey) {
+    if (eat("CLUSTERED")) constraint.clustering = PrimaryKeyClustering::Clustered;
+    else if (eat("NONCLUSTERED")) constraint.clustering = PrimaryKeyClustering::Nonclustered;
+  }
   if (constraint.kind != ConstraintKind::Check) {
     if (column)
       constraint.columns.push_back(*column);
+    else if (sqlServerKey) {
+      expect("(");
+      do {
+        syntaxNode();
+        constraint.columns.push_back(namePart());
+        auto &order = constraint.sqlServerKeyDescending.emplace_back();
+        if (eat("ASC")) order = false;
+        else if (eat("DESC")) order = true;
+      } while (eat(","));
+      expect(")");
+      if (std::none_of(constraint.sqlServerKeyDescending.begin(), constraint.sqlServerKeyDescending.end(),
+                       [](const auto &direction) { return direction.has_value(); }))
+        constraint.sqlServerKeyDescending.clear();
+    }
     else if (constraint.kind == ConstraintKind::PrimaryKey &&
              context_.options.extension == SqlExtension::YugabyteDb)
       yugabytePrimaryKey(constraint);
@@ -1690,7 +1711,20 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     fail("temporary/unlogged prefix is unsupported for this object");
   if (d.object == ObjectKind::Type) {
     if (d.ifNotExists) fail("CREATE TYPE does not support IF NOT EXISTS");
-    postgresCreateType(d);
+    if (g.sqlserver) {
+      if (d.name.size() > 2) fail("CREATE TYPE accepts at most one schema qualifier");
+      if (!context_.options.sqlServerAtLeast(10))
+        fail("user-defined table types require SQL Server 2008 or later", DiagnosticCode::UnsupportedVersion);
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"AS TABLE"};
+      if (!eat("AS") || (!at("TABLE") && !completionNameAhead()))
+        fail("CREATE TYPE supports user-defined table types in this SQL Server grammar",
+             DiagnosticCode::UnsupportedSyntax);
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"TABLE"};
+      expect("TABLE");
+      sqlServerTableDefinition(d, true);
+    } else {
+      postgresCreateType(d);
+    }
     return;
   }
   if (d.object == ObjectKind::TableGroup) {
@@ -1993,6 +2027,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   d.name = referencedName(nativeOracleIndex ? NameCompletionKind::OracleIndexName : ddlNameCompletionKind(d.object));
   if (alterDialectDdl(s, d)) return;
   if (d.object == ObjectKind::Type) {
+    if (g.sqlserver)
+      fail("SQL Server does not support ALTER TYPE");
     postgresAlterType(d);
     return;
   }
@@ -2456,6 +2492,16 @@ void Parser::dropDdl(DdlSyntax &d) {
   }
   d.object = objectKind();
   ifExists(d);
+  if (g.sqlserver && d.object == ObjectKind::Type) {
+    if (d.temporary) fail("DROP TEMPORARY requires TABLE");
+    if (d.ifExists && !context_.options.sqlServerAtLeast(13))
+      fail("DROP TYPE IF EXISTS requires SQL Server 2016 or later", DiagnosticCode::UnsupportedVersion);
+    d.name = referencedName(NameCompletionKind::TypeObject);
+    if (d.name.size() > 2) fail("DROP TYPE accepts at most one schema qualifier");
+    if (at(",")) fail("SQL Server DROP TYPE accepts one target");
+    d.names = {d.name};
+    return;
+  }
   if (context_.dialect == Dialect::Trino && d.object == ObjectKind::MaterializedView) {
     d.name = referencedName(NameCompletionKind::MaterializedView);
     if (d.temporary || d.name.size() > 3)

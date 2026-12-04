@@ -24,9 +24,42 @@ bool canSupplyUnicodeSql(const ModelStatement &call, const ModelExpression &expr
   return (type->family == TypeFamily::String || type->family == TypeFamily::Character ||
           type->family == TypeFamily::VarCharacter) && type->nationalCharacter != false;
 }
+void useModuleDatabase(NameResolutionContext &names, const ModelStatement &call,
+                       const CatalogSnapshot *catalog) {
+  if (call.routine.size() != 3) return;
+  const auto &database = call.routine.front();
+  if (catalog ? catalog->relationNameEquals(names.database, database) : names.database == database) return;
+  names.database = database;
+  names.schema.clear();
+  names.routines.clear();
+}
 }
 
-void bindSqlServerDynamicParameters(Compilation &compiled, ModelStatement &call) {
+void bindSqlServerDynamicLocals(NameResolutionContext &names,
+                                const std::vector<SqlServerDynamicParameter> &parameters,
+                                const CatalogSnapshot *catalog) {
+  auto scalars = std::make_shared<std::vector<SqlServerLocalScalar>>();
+  auto tables = std::make_shared<NameResolutionContext::LocalTables>();
+  for (const auto &parameter : parameters) {
+    if (!parameter.readOnly) {
+      scalars->push_back({{parameter.name, {}}, parameter.type});
+      continue;
+    }
+    const auto object = catalog ? catalog->findSqlServerType(names, parameter.typeParts) : std::nullopt;
+    auto declared = object ? object->sqlServerTableType : nullptr;
+    std::shared_ptr<const TableDefinition> definition = declared;
+    if (!definition) {
+      auto unknown = std::make_shared<TableDefinition>();
+      unknown->complete = unknown->arityKnown = false;
+      definition = std::move(unknown);
+    }
+    tables->push_back({std::move(definition), {}, std::move(declared), true, parameter.name});
+  }
+  names.sqlServerScalars = std::move(scalars);
+  names.sqlServerTables = std::move(tables);
+}
+
+void bindSqlServerDynamicParameters(Compilation &compiled, ModelStatement &call, const CatalogSnapshot *catalog) {
   auto &system = *call.sqlServerExecute->spExecuteSql;
   if (!system.statement) {
     compiled.report(DiagnosticCode::RoutineArgumentCount, call.origin, "sp_executesql requires a statement");
@@ -66,6 +99,24 @@ void bindSqlServerDynamicParameters(Compilation &compiled, ModelStatement &call)
       if (!inserted) entry->second = system.parameters.size();
     }
   }
+  auto formalContext = call.context;
+  useModuleDatabase(formalContext, call, catalog);
+  std::vector<std::shared_ptr<const TableDefinition>> tableTypes(system.parameters.size());
+  if (catalog)
+    for (std::size_t i = 0; i < system.parameters.size(); ++i) {
+      checkStop(compiled);
+      const auto &formal = system.parameters[i];
+      if (!formal.type || formal.type->family != TypeFamily::Unknown) continue;
+      const auto declaration = catalog->findSqlServerType(formalContext, formal.typeParts);
+      if (!declaration) continue;
+      tableTypes[i] = declaration->sqlServerTableType;
+      if (formal.readOnly != bool(tableTypes[i])) {
+        compiled.report(DiagnosticCode::InvalidQueryShape, formal.origin, formal.readOnly
+            ? "READONLY requires a table-valued parameter: " + formal.name
+            : "table-valued parameter must be declared READONLY: " + formal.name);
+        return;
+      }
+    }
   std::vector<bool> supplied(system.parameters.size());
   std::vector<SqlServerDynamicBinding> bindings;
   bindings.reserve(call.arguments.size() - firstActual);
@@ -101,6 +152,8 @@ void bindSqlServerDynamicParameters(Compilation &compiled, ModelStatement &call)
                       "sp_executesql parameter " + formal.name + " was not declared OUTPUT");
       return;
     }
+    const auto *actualTable = value.kind == ExprKind::Parameter ?
+        sqlServerLocalTableBinding(call.context, value.value) : nullptr;
     if (formal.readOnly && value.kind != ExprKind::Default) {
       const auto *type = declaredType(call, value);
       if (value.kind != ExprKind::Parameter || (type && type->family != TypeFamily::Unknown)) {
@@ -108,6 +161,24 @@ void bindSqlServerDynamicParameters(Compilation &compiled, ModelStatement &call)
                         "sp_executesql parameter " + formal.name + " requires a table variable");
         return;
       }
+      if (actualTable && catalog) {
+        const auto &formalTable = tableTypes[parameter];
+        const auto &actualType = actualTable->declaredType;
+        const auto same = [&](std::string_view left, std::string_view right) {
+          return catalog->relationNameEquals(left, right);
+        };
+        if (formalTable && (!actualType ||
+            !same(formalTable->database, actualType->database) || !same(formalTable->schema, actualType->schema) ||
+            !same(formalTable->name, actualType->name))) {
+          compiled.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                          "sp_executesql requires table type " + formal.typeName + " for " + formal.name);
+          return;
+        }
+      }
+    } else if (!formal.readOnly && actualTable) {
+      compiled.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                      "sp_executesql parameter " + formal.name + " must be declared READONLY for a table input");
+      return;
     }
     if (value.kind == ExprKind::Default && !formal.hasDefault && !formal.readOnly) {
       compiled.report(DiagnosticCode::RoutineArgumentCount, value.origin,
@@ -155,27 +226,9 @@ std::shared_ptr<const SqlServerBatchAnalysis> analyzeSqlServerDynamicBatch(
   names.sqlServerScalars.reset();
   names.sqlServerTables.reset();
   names.sqlServerScalarsComplete = names.sqlServerTablesComplete = !system || system->parametersKnown;
-  if (system && call.routine.size() == 3 && names.database != call.routine.front()) {
-    names.database = call.routine.front();
-    names.schema.clear();
-    names.routines.clear();
-  }
-  if (system && system->parametersKnown) {
-    auto scalars = std::make_shared<std::vector<SqlServerLocalScalar>>();
-    auto tables = std::make_shared<NameResolutionContext::LocalTables>();
-    for (const auto &parameter : system->parameters) {
-      if (outer.options.shouldStop && outer.options.shouldStop()) return {};
-      if (parameter.readOnly) {
-        auto table = std::make_shared<TableDefinition>();
-        table->name = parameter.name;
-        table->complete = table->arityKnown = false;
-        tables->push_back({std::move(table), {}});
-      } else {
-        scalars->push_back({{parameter.name, {}}, parameter.type});
-      }
-    }
-    names.sqlServerScalars = std::move(scalars);
-    names.sqlServerTables = std::move(tables);
+  if (system) {
+    useModuleDatabase(names, call, catalog);
+    if (system->parametersKnown) bindSqlServerDynamicLocals(names, system->parameters, catalog);
   }
 
   auto language = outer.options;
@@ -229,7 +282,15 @@ std::shared_ptr<const SqlServerBatchAnalysis> analyzeSqlServerDynamicBatch(
     for (std::size_t i = 0; i < std::min(expected.size(), count); ++i) {
       const auto *columns = std::get_if<std::vector<SqlServerResultColumn>>(&expected[i].shape);
       const auto &actual = *batch->resultSets[i];
-      if (columns && actual.arityKnown && actual.columns.size() != columns->size())
+      std::optional<std::size_t> width;
+      if (columns) width = columns->size();
+      else if (const auto *ref = std::get_if<SqlServerResultReference>(&expected[i].shape);
+               catalog && ref && ref->kind == SqlServerResultReference::Kind::TableType) {
+        const auto object = catalog->findSqlServerType(call.context, ref->name);
+        if (object && object->sqlServerTableType && object->sqlServerTableType->arityKnown)
+          width = object->sqlServerTableType->columns.size();
+      }
+      if (width && actual.arityKnown && actual.columns.size() != *width)
         add(expected[i].origin, "the dynamic result set column count does not match this definition");
     }
   }

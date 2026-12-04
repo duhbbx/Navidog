@@ -1020,6 +1020,21 @@ std::optional<SqlType> ScriptContext::findMariaDbSequenceType(const NameResoluti
         catalogTypeFromText(Dialect::MariaDB, found->second->detail) : std::nullopt;
   return d->baseCurrent() ? d->base->findMariaDbSequenceType(ctx, name) : std::nullopt;
 }
+std::optional<CatalogObjectDefinition> ScriptContext::findSqlServerType(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  if (ctx.dialect != Dialect::SQLServer || name.empty() || name.size() > 2) return {};
+  const auto find = [&](const std::string &owner) -> std::optional<CatalogObjectDefinition> {
+    const std::vector<std::string> qualified{owner, name.back()};
+    const auto key = d->objectKey(CatalogObjectKind::Type, ctx, qualified, {});
+    const auto entry = d->objects.find(key);
+    if (entry != d->objects.end()) return entry->second;
+    return d->baseCurrent() ? d->base->findSqlServerType(ctx, qualified) : std::nullopt;
+  };
+  if (name.size() == 2) return find(name.front());
+  if (!ctx.schema.empty() && !relationNameEquals(ctx.schema, "dbo"))
+    if (auto type = find(ctx.schema)) return type;
+  return find("dbo");
+}
 std::optional<CatalogObjectDefinition> ScriptContext::findPostgresType(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
   if (name.empty() || name.size() > 3 || ctx.dialect != Dialect::PostgreSQL) return {};
@@ -2425,8 +2440,14 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
           d->sqlServerCursors.count({false, fold(name.name)}))
         return Diagnostic{DiagnosticCode::DuplicateAlias, name.origin,
                           "SQL Server variable is already declared in this batch: " + name.name};
-      variables->push_back(declaration.binding);
+      if (const auto &type = declaration.tableType) {
+        if (auto issue = declareSqlServerLocalTable(active, {type, name.origin, type, false, name.name}))
+          return issue;
+      } else {
+        variables->push_back(declaration.binding);
+      }
     }
+    d->names.sqlServerTables = std::move(active.sqlServerTables);
     d->names.sqlServerScalars = std::move(variables);
     return {};
   }
@@ -3014,7 +3035,40 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       d->polarEffectiveSkipPartitionValidation == false)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, *ddl.postgresPartitionLink->polarSkipConstraintValidation,
                       "NOCHECK_CONSTRAINT requires polar_enable_skip_partition_constraint_check to be enabled"};
-  if (ddl.object == ObjectKind::Type) return d->observePostgresType(q, *this);
+  if (ddl.object == ObjectKind::Type) {
+    if (d->dialect != Dialect::SQLServer) return d->observePostgresType(q, *this);
+    if (ddl.name.empty() || (q.kind != StatementKind::Create && q.kind != StatementKind::Drop)) return {};
+    auto typeContext = q.context;
+    if (typeContext.schema.empty()) typeContext.schema = "dbo";
+    const bool create = q.kind == StatementKind::Create;
+    auto key = d->objectKey(CatalogObjectKind::Type, typeContext, ddl.name, {});
+    if (!create)
+      if (const auto type = findSqlServerType(typeContext, ddl.name))
+        key = d->objectKey(CatalogObjectKind::Type, typeContext, {type->schema, type->name}, {});
+    const auto existing = d->objects.find(key);
+    if (existing != d->objects.end() && create == existing->second.has_value()) {
+      if (!create && ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+          create ? "table type already declared in this script" : "type already dropped in this script"};
+    }
+    const auto charge = sizeof(Impl::Objects::value_type) + 3 * (q.origin.end - q.origin.begin) +
+        ddl.definitions.size() * (sizeof(ColumnDefinition) + sizeof(SqlType));
+    if ((existing == d->objects.end() && d->objects.size() >= 4096) || charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script table type context exceeds its budget"};
+    std::optional<CatalogObjectDefinition> entry;
+    if (create) {
+      auto shape = sqlServerTableShape(q);
+      shape.kind = ObjectKind::Type;
+      shape.database = typeContext.database;
+      shape.schema = ddl.name.size() == 2 ? ddl.name.front() : typeContext.schema;
+      entry = CatalogObjectDefinition{CatalogObjectKind::Type, shape.database, shape.schema, shape.name,
+                                      {}, "SQL Server table type"};
+      entry->sqlServerTableType = std::make_shared<const TableDefinition>(std::move(shape));
+    }
+    d->putObject(std::move(key), std::move(entry));
+    d->bytes += charge;
+    return {};
+  }
   if (ddl.duckDbMacro) return d->observeDuckDbMacro(program, q);
   constexpr auto tableGroup = CatalogObjectKind::TableGroup;
   if (ddl.object == ObjectKind::TableGroup && !ddl.name.empty()) {

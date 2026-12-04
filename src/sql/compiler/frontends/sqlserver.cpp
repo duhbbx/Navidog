@@ -118,10 +118,12 @@ std::vector<SqlServerDynamicParameter> Parser::sqlServerDynamicParameterDeclarat
     if (!names.insert(key).second)
       fail("sp_executesql parameter is declared more than once", DiagnosticCode::RoutineArgumentName);
     const auto syntax = typeSpec();
-    auto type = resolveDeclaredType(lowerTypeSpec(context_, syntax), Dialect::SQLServer, TypeUse::Signature);
+    auto specification = lowerTypeSpec(context_, syntax);
+    auto type = resolveDeclaredType(specification, Dialect::SQLServer, TypeUse::Signature);
     if (!type.error.empty()) fail(std::move(type.error), DiagnosticCode::InvalidQueryShape);
     parameter.type = std::make_shared<const SqlType>(std::move(type.type));
     parameter.typeName = context_.source.slice(syntax.origin);
+    parameter.typeParts = std::move(specification.name);
     parameter.hasDefault = eat("=");
     if (parameter.hasDefault) {
       const bool negative = eat("-");
@@ -134,7 +136,9 @@ std::vector<SqlServerDynamicParameter> Parser::sqlServerDynamicParameterDeclarat
     }
     parameter.output = eat("OUTPUT") || eat("OUT");
     if (!parameter.output) parameter.readOnly = eat("READONLY");
-    if (parameter.readOnly && (parameter.type->family != TypeFamily::Unknown || parameter.hasDefault)) {
+    if (parameter.readOnly && (parameter.type->family != TypeFamily::Unknown || parameter.hasDefault ||
+                               parameter.typeParts.size() > 2 || !specification.arguments.empty() ||
+                               !specification.modifiers.empty())) {
       context_.report(DiagnosticCode::InvalidQueryShape, previous().range, parameter.hasDefault
           ? "a table-valued parameter cannot declare a literal default"
           : "READONLY requires a table-valued parameter");

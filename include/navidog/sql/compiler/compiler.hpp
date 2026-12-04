@@ -2171,9 +2171,11 @@ struct SqlServerScalarDeclaration {
   SqlServerScalarName variable;
   BasicTypeSpec<QualifiedName> type;
 };
+struct TableDefinition;
 struct ModelSqlServerScalarDeclaration {
   SqlServerLocalScalar binding;
   BasicTypeSpec<std::vector<std::string>> type;
+  std::shared_ptr<const TableDefinition> tableType = {};
 };
 template<class Name, class Qualified> struct BasicPostgresTableFunction {
   struct Column {
@@ -2312,6 +2314,7 @@ template <class Name, class Qualified> struct BasicConstraint {
   SourceRange origin;
   std::vector<YugabytePrimaryKeyPart> yugabyteKeyOrder = {};
   std::shared_ptr<const BasicPgConstraintDetails<Name>> postgres = {};
+  std::vector<std::optional<bool>> sqlServerKeyDescending = {};
 };
 enum class JsonTableColumnKind { Path, Exists, Ordinality, Nested };
 enum class JsonTableResponseKind { Unspecified, Null, Error, Default };
@@ -3274,6 +3277,7 @@ struct SqlServerDynamicParameter {
   std::shared_ptr<const SqlType> type;
   bool output = false, readOnly = false, hasDefault = false;
   SourceRange origin;
+  std::vector<std::string> typeParts = {};
 };
 struct SqlServerDynamicBinding {
   std::size_t parameter = 0; // Index into the formal parameter list.
@@ -3625,6 +3629,10 @@ struct NameResolutionContext {
   struct LocalTable {
     std::shared_ptr<const TableDefinition> definition;
     SourceRange origin;
+    std::shared_ptr<const TableDefinition> declaredType = {};
+    bool readOnly = false;
+    std::string variable = {};
+    const std::string &name() const { return variable.empty() ? definition->name : variable; }
   };
   using LocalTables = std::vector<LocalTable>;
   std::string database, schema;
@@ -3710,6 +3718,7 @@ struct CatalogObjectDefinition {
   std::shared_ptr<const PgSubscriptionState> postgresSubscriptionState = {};
   std::shared_ptr<const OracleDatabaseLinkState> oracleDatabaseLinkState = {};
   std::shared_ptr<const PostgresTypeDefinition> postgresType = {};
+  std::shared_ptr<const TableDefinition> sqlServerTableType = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
@@ -3735,6 +3744,8 @@ public:
       const std::vector<std::string> &) const { return {}; }
   virtual std::optional<CatalogObjectDefinition> findPostgresType(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }
+  virtual std::optional<CatalogObjectDefinition> findSqlServerType(const NameResolutionContext &,
+      const std::vector<std::string> &) const;
   virtual std::optional<SqlType> findMariaDbSequenceType(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }
   // Positive index names for the resolved table, including schema ownership.

@@ -6034,6 +6034,15 @@ int main() {
              "calculate", CompletionKind::Function);
       expect(complete(ms, "EXEC sp_executesql N'EXEC public.process_or| @needed', N'@needed int';", &catalog),
              "process_order", CompletionKind::Procedure);
+      const std::string tableType = "CREATE TYPE dbo.LineList AS TABLE (line_id int, quantity decimal(12,3)); ";
+      expect(complete(ms, tableType + "DECLARE @rows dbo.LineList; SELECT r.qua| FROM @rows AS r;"),
+             "quantity", CompletionKind::Column);
+      expect(complete(ms, tableType + "EXEC sys.sp_executesql N'SELECT r.qua| FROM @lines AS r;', "
+             "N'@lines dbo.LineList READONLY';"), "quantity", CompletionKind::Column);
+      expect(complete(ms, tableType + "EXEC sys.sp_executesql N'SELECT * FROM @li|', "
+             "N'@lines dbo.LineList READONLY';"), "@lines", CompletionKind::Table);
+      expect(complete(ms, tableType + "EXEC (N'SELECT 1') WITH RESULT SETS (AS TYPE dbo.LineL|"),
+             "LineList", CompletionKind::Type);
       const auto declarations = complete(ms,
           "EXEC sys.sp_executesql @stmt=N'SELECT @nee|', @params=N'@needed DECIMAL(9,2), @output NVARCHAR(20) OUTPUT';",
           &catalog);

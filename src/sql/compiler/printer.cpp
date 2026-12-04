@@ -7367,12 +7367,27 @@ void Printer::constraint(
     put(")");
     break;
   }
-  if (k.kind != ConstraintKind::Check && !inlineColumn) {
+  if (mssql() && k.clustering != PrimaryKeyClustering::Unspecified) {
+    if (program.sourceDialect != Dialect::SQLServer)
+      fail("target cannot preserve the source primary key clustering");
+    put(k.clustering == PrimaryKeyClustering::Clustered ? " CLUSTERED" : " NONCLUSTERED");
+  }
+  if (!k.sqlServerKeyDescending.empty()) {
+    if (!mssql() || inlineColumn || k.columns.size() != k.sqlServerKeyDescending.size())
+      fail("ordered constraint keys require native Transact-SQL");
+    put(" (");
+    for (std::size_t i = 0; i < k.columns.size(); ++i) {
+      if (i) put(", ");
+      identifier(k.columns[i]);
+      if (const auto order = k.sqlServerKeyDescending[i]) put(*order ? " DESC" : " ASC");
+    }
+    put(")");
+  } else if (k.kind != ConstraintKind::Check && !inlineColumn) {
     if (k.columns.empty())
       fail("constraint has no columns", DiagnosticCode::InvalidQueryShape);
     keyColumns(k.columns, postgres && postgres->withoutOverlaps, postgres && postgres->period);
   }
-  if (k.clustering != PrimaryKeyClustering::Unspecified) {
+  if (!mssql() && k.clustering != PrimaryKeyClustering::Unspecified) {
     if (dialect != Dialect::TiDB || k.kind != ConstraintKind::PrimaryKey)
       fail("target cannot preserve TiDB primary key clustering");
     put(k.clustering == PrimaryKeyClustering::Clustered ? " CLUSTERED" : " NONCLUSTERED");
@@ -9462,7 +9477,7 @@ void Printer::ddl(const ModelStatement &q) {
         !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OceanBaseTableGroup))
       fail("target does not support OceanBase TABLEGROUP");
     if (d.object == ObjectKind::Type &&
-        (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::PostgresUserTypes) ||
+        ((!mssql() && !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::PostgresUserTypes)) ||
          program.sourceDialect != dialect || program.sourceExtension != targetExtension))
       fail("user-defined types require a source-compatible target");
     if (d.postgresForeignTable) {
@@ -9844,6 +9859,18 @@ void Printer::ddl(const ModelStatement &q) {
       sequence(q, d);
       break;
     case ObjectKind::Type:
+      if (mssql()) {
+        if (d.definitions.empty())
+          fail("Transact-SQL table types require column definitions", DiagnosticCode::InvalidQueryShape);
+        put(" AS TABLE (");
+        separated(d.definitions, [&](const auto &spec) { column(q, spec); });
+        for (const auto &key : d.constraints) {
+          put(", ");
+          constraint(q, key);
+        }
+        put(")");
+        break;
+      }
       if (d.postgresEnumLabels) {
         put(" AS ENUM (");
         separated(*d.postgresEnumLabels, [&](const auto &label) { literal(label.value); });

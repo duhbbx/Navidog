@@ -1,6 +1,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "postgres_type_metadata.hpp"
+#include "sqlserver_type_metadata.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -124,6 +125,7 @@ struct MetadataLookupIndex {
   std::unordered_map<std::string,std::vector<std::size_t>> names;
   std::unordered_map<std::string,std::vector<std::size_t>> relationObjects;
   std::unordered_map<std::size_t, std::shared_ptr<const sql::compiler::PostgresTypeDefinition>> postgresTypes;
+  std::unordered_map<std::size_t, std::shared_ptr<const sql::compiler::TableDefinition>> sqlServerTableTypes;
 };
 MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataSnapshotPtr> related)
     : snapshot_(std::move(snapshot)), related_(std::move(related)) {
@@ -158,7 +160,29 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataS
       lookup->relationObjects[indexKey(kind, schema, normalized(o.type.toStdString()))].push_back(std::size_t(i));
     if (!snapshot_->verified || kind != "type") continue;
     using namespace sql::compiler;
-    if (o.type == metadata_detail::postgresComposite) {
+    if (lookup->driver == DatabaseKind::SQLServer && o.type == metadata_detail::sqlServerTableType) {
+      auto table = std::make_shared<TableDefinition>();
+      table->kind = ObjectKind::Type;
+      table->database = o.database.toStdString();
+      table->schema = o.schema.toStdString();
+      table->name = o.name.toStdString();
+      table->complete = table->arityKnown = !o.columns.isEmpty();
+      table->columns.reserve(o.columns.size());
+      for (const auto &column : o.columns) {
+        ColumnDefinition field{column.name.toStdString(), valueType(column.type, lookup->driver)};
+        if (const auto type = lookup->types.find(column.type.toStdString()); type != lookup->types.end()) {
+          auto fact = std::make_shared<SqlType>(*type->second);
+          if (column.mode == metadata_detail::sqlServerTableTypeNotNull)
+            fact->nullability = Nullability::NotNull;
+          else if (column.mode == metadata_detail::sqlServerTableTypeNullable)
+            fact->nullability = Nullability::Nullable;
+          field.sqlType = std::move(fact);
+        }
+        field.nonNullKnown = column.mode == metadata_detail::sqlServerTableTypeNotNull;
+        table->columns.push_back(std::move(field));
+      }
+      lookup->sqlServerTableTypes.emplace(i, std::move(table));
+    } else if (o.type == metadata_detail::postgresComposite) {
       auto record = std::make_shared<TableDefinition>();
       record->kind = ObjectKind::Type;
       record->database = o.database.toStdString();
@@ -297,10 +321,11 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
     if(o.kind!=found->second)continue;
     const bool composite = kind == K::Type && o.type == metadata_detail::postgresComposite;
     const bool enumeration = kind == K::Type && o.type == metadata_detail::postgresEnum;
+    const bool tableType = kind == K::Type && o.type == metadata_detail::sqlServerTableType;
     out.push_back({kind,o.database.toStdString(),o.schema.toStdString(),o.name.toStdString(),
-                   composite || enumeration || kind == K::Sequence ? std::string{} : o.type.toStdString(),
+                   composite || enumeration || tableType || kind == K::Sequence ? std::string{} : o.type.toStdString(),
                    composite ? "composite type" : enumeration ? "enumeration" :
-                   kind == K::Sequence ? o.type.toStdString() : ""});
+                   tableType ? "SQL Server table type" : kind == K::Sequence ? o.type.toStdString() : ""});
   }
   return out;
 }
@@ -354,6 +379,35 @@ std::optional<sql::compiler::CatalogObjectDefinition> MetadataCatalog::findPostg
     }
     return result;
   }
+  return {};
+}
+std::optional<sql::compiler::CatalogObjectDefinition> MetadataCatalog::findSqlServerType(
+    const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  using namespace sql::compiler;
+  if (ctx.dialect != Dialect::SQLServer || name.empty() || name.size() > 2) return {};
+  if (auto alternate = relatedSnapshot(ctx.database))
+    return MetadataCatalog(std::move(alternate)).findSqlServerType(ctx, name);
+  if (!lookup_ || !current() || snapshot_->driver != DatabaseKind::SQLServer ||
+      normalized(ctx.database) != normalized(snapshot_->database.toStdString())) return {};
+  const auto find = [&](const std::string &schema) -> const std::vector<std::size_t> * {
+    const auto entry = lookup_->names.find(indexKey("type", normalized(schema), normalized(name.back())));
+    return entry == lookup_->names.end() ? nullptr : &entry->second;
+  };
+  const auto object = [&](const std::vector<std::size_t> &ids) {
+    const auto id = ids.front();
+    const auto &source = snapshot_->objects[int(id)];
+    CatalogObjectDefinition result{CatalogObjectKind::Type, source.database.toStdString(),
+                                   source.schema.toStdString(), source.name.toStdString()};
+    if (const auto found = lookup_->sqlServerTableTypes.find(id); found != lookup_->sqlServerTableTypes.end())
+      result.sqlServerTableType = found->second;
+    return result;
+  };
+  if (name.size() == 2) {
+    const auto *ids = find(name.front());
+    return ids ? std::optional{object(*ids)} : std::nullopt;
+  }
+  for (const auto &schema : snapshot_->searchPath)
+    if (const auto *ids = find(schema.toStdString())) return object(*ids);
   return {};
 }
 std::vector<sql::compiler::TableDefinition>

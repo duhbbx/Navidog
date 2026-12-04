@@ -3532,8 +3532,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           if (action.column) checkGeneration(*action.column);
       }
       const auto checkConstraint = [&](const auto &constraint) {
-        if (source != target && constraint.clustering != PrimaryKeyClustering::Unspecified)
-          issue(errors, constraint.origin, "TiDB primary key clustering requires an explicit target mapping");
+        if (source != target && (constraint.clustering != PrimaryKeyClustering::Unspecified ||
+                                 !constraint.sqlServerKeyDescending.empty()))
+          issue(errors, constraint.origin, "constraint index ordering or clustering requires an explicit target mapping");
         const auto &postgres = constraint.postgres;
         if (!postgres) return;
         if (source != target) {
@@ -3568,6 +3569,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (d.object == ObjectKind::Type &&
           (source != target || model.sourceExtension != targetLanguage.extension))
         issue(errors, q.origin, "user-defined types require an explicit mapping for the target product");
+      if (d.object == ObjectKind::Type && source == Dialect::SQLServer && target == source) {
+        if (q.kind == StatementKind::Create && !targetLanguage.sqlServerAtLeast(10))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                            "user-defined table types require SQL Server 2008 or later"});
+        if (q.kind == StatementKind::Drop && d.ifExists && !targetLanguage.sqlServerAtLeast(13))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                            "DROP TYPE IF EXISTS requires SQL Server 2016 or later"});
+      }
       if (d.postgresTypeAlter && source == target && model.sourceExtension == targetLanguage.extension) {
         if (!options.qualifiers.empty())
           issue(errors, q.origin, "ALTER TYPE qualifier changes require mapping referenced types, collations and destination schemas");

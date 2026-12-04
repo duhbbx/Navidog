@@ -163,6 +163,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.deferrable = k.deferrable;
     out.initiallyDeferred = k.initiallyDeferred;
     out.clustering = k.clustering;
+    out.sqlServerKeyDescending = k.sqlServerKeyDescending;
     out.yugabyteKeyOrder = k.yugabyteKeyOrder;
     if (const auto &syntax = k.postgres) {
       auto details = std::make_shared<BasicPgConstraintDetails<std::string>>();

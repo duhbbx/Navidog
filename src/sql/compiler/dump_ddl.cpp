@@ -423,6 +423,10 @@ public:
       key("clustering");
       value(std::string(k.clustering == PrimaryKeyClustering::Clustered ? "clustered" : "nonclustered"));
     }
+    if (!k.sqlServerKeyDescending.empty()) {
+      key("sqlServerKeyDescending");
+      list(k.sqlServerKeyDescending);
+    }
     if (!k.yugabyteKeyOrder.empty()) {
       key("yugabyteKeyOrder");
       out << '[';
