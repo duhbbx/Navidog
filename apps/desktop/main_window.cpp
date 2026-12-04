@@ -1,4 +1,5 @@
 #include "navidog/database_sql.hpp"
+#include "navidog/sequence_design.hpp"
 #include "main_window.hpp"
 #include "query_snippet_controller.hpp"
 #include "mysql_accounts_pane.hpp"
@@ -899,6 +900,11 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
     auto id = item->data(0, Qt::UserRole).toString();
     for (const auto &p : profiles_)
         if (p.id == id) {
+            if(node.kind=="sequence") {
+                if(definition || !navidog::supportsSequenceAlter(p.driver))showObjectProperties(id,node);
+                else openSource(item,true);
+                return;
+            }
             const bool opensData = !definition && node.kind != "materializedView" &&
                 navidog::supportsDataEditing(p.driver);
             if (opensData ? service_.operationBusy() : service_.busy()) {

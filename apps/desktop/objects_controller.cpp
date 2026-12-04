@@ -99,7 +99,7 @@ void MainWindow::openObjects(QTreeWidgetItem *item, bool activate) {
     }
     return;
   }
-  if (!QStringList{"tables", "tableGroup", "views", "materializedViews", "functions", "procedures", "triggers"}
+  if (!QStringList{"tables", "tableGroup", "views", "materializedViews", "functions", "procedures", "triggers", "sequences"}
            .contains(node.kind))
     return;
   const auto id = item->data(0, Qt::UserRole).toString();

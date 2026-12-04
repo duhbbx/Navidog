@@ -1,3 +1,4 @@
+#include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/mysql_trigger_design.hpp"
@@ -48,6 +49,7 @@ QStringList pgOids(Database& db,const ConnectionProfile& p,const CatalogNode& n,
 QStringList mysqlGrants(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& cancel){auto result=checked(db,"SELECT Host,User,Proc_priv FROM mysql.procs_priv WHERE Db="+literal(n.database.isEmpty()?p.database:n.database,p.driver)+" AND Routine_name="+literal(n.object,p.driver)+" AND Routine_type="+literal(n.kind.toUpper(),p.driver),cancel);QStringList statements;for(auto row:result.rows){QStringList privileges;bool grant=false;for(auto value:row[2].toString().split(',')){if(value.compare("Execute",Qt::CaseInsensitive)==0)privileges<<"EXECUTE";else if(value.compare("Alter Routine",Qt::CaseInsensitive)==0)privileges<<"ALTER ROUTINE";else if(value.compare("Grant",Qt::CaseInsensitive)==0)grant=true;else fail("例程含无法完整保留的授权，请使用 SQL 管理");}if(privileges.isEmpty())continue;statements<<"GRANT "+privileges.join(", ")+" ON "+n.kind.toUpper()+" "+qualified(p,n)+" TO "+quoteIdentifier(row[1].toString(),p.driver)+"@"+quoteIdentifier(row[0].toString(),p.driver)+(grant?" WITH GRANT OPTION":"");}return statements;}
 }
 bool supportsSourceDesign(K kind,const QString& object){
+    if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return kind==K::MySQL || kind==K::MariaDB || kind==K::PolarDbMySql || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres || kind==K::Oracle;
     if (kind==K::SQLite) return object=="view";
@@ -55,7 +57,7 @@ bool supportsSourceDesign(K kind,const QString& object){
         (mysql(kind) || kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
          usesOracleSql(kind) || kind==K::SQLServer);
 }
-QString sourceTemplate(const ConnectionProfile& p,const CatalogNode& n){auto name=qualified(p,n);
+QString sourceTemplate(const ConnectionProfile& p,const CatalogNode& n){if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
     if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerTemplate(p,n);
     if(n.kind=="trigger"){auto table=n;table.object=n.key.isEmpty()?QString("table_name"):n.key;return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+qualified(p,table)+"\nFOR EACH ROW\nBEGIN\n    -- 在这里编写触发器逻辑，可使用 NEW.字段名 / OLD.字段名\n    SET @navidog_trigger_seen = 1;\nEND";}if(isSourceRelation(n.kind))return QString(n.kind=="view"?"CREATE VIEW ":"CREATE MATERIALIZED VIEW ")+
         name+" AS\nSELECT 1 AS id"+(usesOracleSql(p.driver)?" FROM dual;":";");
@@ -65,6 +67,7 @@ QString sourceTemplate(const ConnectionProfile& p,const CatalogNode& n){auto nam
     return n.kind=="function"?"CREATE FUNCTION "+name+"(@p_value int)\nRETURNS int AS\nBEGIN\n    RETURN @p_value;\nEND":"CREATE PROCEDURE "+name+" @p_value int AS\nBEGIN\n    SELECT @p_value AS result;\nEND";
 }
 QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& p,const CatalogNode& node){
+    if(node.kind=="sequence")return rewriteSequenceTarget(sql,p,node);
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return rewriteTriggerTarget(sql,p,node);
     auto bytes=sql.toUtf8();
     const auto span=definitionSpan(bytes,p.driver);
@@ -92,8 +95,9 @@ QString sourceCallSql(const ConnectionProfile& p,const SourceDefinition& definit
     if(p.driver==K::SQLServer && n.kind=="procedure")return "EXEC "+name+(args.isEmpty()?QString{}:" "+args.join(", "))+";";
     auto sql=setup.join('\n');if(!sql.isEmpty())sql+='\n';sql+=(n.kind=="function"?(navidog::usesNativePostgres(p.driver) && hasOutput?"SELECT * FROM ":"SELECT "):"CALL ")+name+"("+args.join(", ")+");";if(!outputs.isEmpty())sql+="\nSELECT "+outputs.join(", ")+";";return sql;
 }
-QString sourceDropSql(const ConnectionProfile& p,const CatalogNode& n){if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?"MATERIALIZED VIEW":n.kind.toUpper())+" "+name;}
+QString sourceDropSql(const ConnectionProfile& p,const CatalogNode& n){if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?"MATERIALIZED VIEW":n.kind.toUpper())+" "+name;}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel){
+    if(node.kind=="sequence")return readSequenceDefinition(db,p,node,cancel);
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return readTriggerDefinition(db,p,node,cancel);
     if((p.driver==K::OpenGauss || p.driver==K::GaussDb) && isRoutineObject(node.kind)){
         if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(node.key).hasMatch())fail("请刷新目录并选择带精确 OID 的例程");
@@ -137,6 +141,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& p,co
     if(isRoutineObject(node.kind)){auto n=node;n.kind="parameters";auto parameters=loadCatalog(db,p,n,cancel);if(!parameters.error.isEmpty())fail(parameters.error);if(parameters.truncated)fail("例程参数超过读取上限");out.parameters=parameters.nodes;}return out;
 }
 SourceDesignResult applySourceChanges(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& node,const QString& sql,bool remove,const Cancellation& cancel){
+    if(node.kind=="sequence")return applySequenceChanges(p,before,node,sql,remove,cancel);
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return applyTriggerChanges(p,before,node,sql,remove,cancel);
     SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool transaction=false,dropped=false,commitAttempted=false,ddlAttempted=false,created=false;QStringList grants;auto connection=p;
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();

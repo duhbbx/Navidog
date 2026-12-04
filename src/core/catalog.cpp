@@ -1,3 +1,4 @@
+#include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/native_wire_profiles.hpp"
@@ -714,6 +715,8 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
+  if(node.kind=="sequence")return sequenceDetailsSql(p,node);
+  if(node.kind=="sequences")return sequenceListSql(p,node);
   if (isStreamingSql(p.driver)) {
     const auto schema = quoteIdentifier(node.schema, p.driver);
     if (node.kind == "streamSchemas" || node.kind == "connection") return "SHOW SCHEMAS";
@@ -828,6 +831,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if(n.kind=="sequence")return sequenceDetailsSql(p,n);
   if (isSearchService(p.driver) && (n.kind == "searchIndex" || n.kind == "searchAlias"))
     return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","mapping"},{"index",n.object}}).toJson(QJsonDocument::Compact));
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
@@ -939,7 +943,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
          literal(n.schema) + " AND table_name = " + literal(n.object) +
          " ORDER BY ordinal_position;";
 }
-CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
+static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                           const CatalogNode &n, const Cancellation &cancel) {
   if(n.kind=="triggers" && supportsCrossDatabaseTriggers(p.driver))return loadTriggerCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
@@ -1378,5 +1382,29 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
             "parameter", false);
   }
   return out;
+}
+CatalogResult loadCatalog(Database& db, const ConnectionProfile& p,
+                          const CatalogNode& n, const Cancellation& cancel) {
+  if (n.kind == "sequences") return loadSequenceCatalog(db,p,n,cancel);
+  if (n.kind == "sequence") return {};
+  auto result = loadBaseCatalog(db,p,n,cancel);
+  if (cancel->load() || result.cancelled || !result.error.isEmpty() || !supportsSequences(p.driver)) return result;
+  // Protocol presets formerly exposed only service information. Add namespaces
+  // for sequence browsing without pretending every preset supports PG tables.
+  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && n.kind == "connection") {
+    const auto protocol=nativeWireProfile(p.driver)->protocol;
+    const bool mysql=protocol==DatabaseKind::MySQL;
+    const auto rows=db.execute("SELECT schema_name FROM information_schema.schemata ORDER BY schema_name",{1000,1024*1024,8192},cancel);
+    result.error=rows.error;result.cancelled=rows.cancelled;result.truncated=rows.truncated||rows.cellTruncated;
+    if(!rows.error.isEmpty())return result;
+    for(const auto& row:rows.rows){
+      auto node=child(n,mysql?"database":"schema",row.value(0).toString());
+      if(!mysql)node.database=p.database;
+      result.nodes<<node;
+    }
+  }
+  if(sequenceFolderParent(p,n) && std::none_of(result.nodes.cbegin(),result.nodes.cend(),[](const auto& item){return item.kind=="sequences";}))
+    result.nodes<<child(n,"sequences","序列");
+  return result;
 }
 } // namespace navidog

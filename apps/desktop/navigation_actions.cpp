@@ -444,7 +444,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       auto *objects = menu.addMenu("新建对象");
       objects->setObjectName("contextNewSourceObjects");
       objects->setEnabled(idle && sourceWritable);
-      for (const auto& object : {QString("view"), QString("materializedView"), QString("function"), QString("procedure"), QString("trigger")}) {
+      for (const auto& object : {QString("view"), QString("materializedView"), QString("function"), QString("procedure"), QString("trigger"), QString("sequence")}) {
         if (!navidog::supportsSourceDesign(driver, object)) continue;
         auto target = node;
         target.kind = object;

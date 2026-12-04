@@ -768,6 +768,8 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
                          "primaryKey"}
                  .contains(node.kind))
         emit tableChildRequested(item);
+    else if (node.kind == "sequence")
+        emit previewRequested(item);
     else if (node.kind == "function" || node.kind == "procedure")
         emit sourceRequested(item);
     else if (node.expandable) {

@@ -84,6 +84,7 @@
 #include "table_pane.hpp"
 #include "data_pane.hpp"
 #include "source_pane.hpp"
+#include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "objects_pane.hpp"
 #include "query_pane.hpp"
@@ -141,6 +142,38 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void sequenceEditorPreservesAlterDraftAndCreateDefinition() {
+        using namespace navidog;
+        ConnectionProfile profile;profile.driver=DatabaseKind::PostgreSQL;profile.id="owned-sequence-ui";
+        CatalogNode n;n.kind="sequence";n.schema="public";n.object=n.name="owned_sequence";
+        SourceDefinition definition;definition.node=n;definition.exists=true;
+        definition.sql="CREATE SEQUENCE public.owned_sequence START WITH 1 INCREMENT BY 1;";
+        definition.creationContext={{"editSql","ALTER SEQUENCE public.owned_sequence INCREMENT BY 1;"}};
+        SourcePane pane(profile,n,true);pane.acceptDefinition(definition);
+        QCOMPARE(pane.editor->toPlainText(),sequenceEditSql(definition));QVERIFY(!pane.dirty());QVERIFY(!pane.save->isEnabled());
+        QVERIFY(!pane.editor->toPlainText().contains("START WITH"));
+        pane.editor->setPlainText("ALTER SEQUENCE public.owned_sequence INCREMENT BY 3;");
+        QVERIFY(pane.dirty());QVERIFY(pane.save->isEnabled());
+        SourcePane restored(profile,n,true);restored.restoreState(pane.sessionState());
+        QCOMPARE(restored.editor->toPlainText(),pane.editor->toPlainText());QVERIFY(restored.dirty());
+        QCOMPARE(restored.baseline.sql,definition.sql);
+        profile.readOnly=true;SourcePane readonly(profile,n,true);readonly.acceptDefinition(definition);
+        readonly.editor->setPlainText("ALTER SEQUENCE public.owned_sequence INCREMENT BY 3;");QVERIFY(!readonly.save->isEnabled());
+        profile.readOnly=false;profile.driver=DatabaseKind::DuckDb;SourcePane immutable(profile,n,true);immutable.acceptDefinition(definition);
+        QVERIFY(immutable.editor->isReadOnly());QVERIFY(!immutable.save->isEnabled());
+    }
+    void sequenceObjectListSupportsCreateDeleteAndReadOnlyEngines() {
+        using namespace navidog;
+        CatalogNode folder;folder.kind="sequences";folder.schema="main";folder.name="序列";
+        CatalogNode n=folder;n.kind="sequence";n.name=n.object="owned_sequence";n.expandable=false;
+        ConnectionProfile profile;profile.id="owned-sequences";profile.driver=DatabaseKind::DuckDb;
+        ObjectsPane pane;pane.setContext(profile,folder);pane.setNodes({n},true);pane.show();
+        auto* create=pane.findChild<QToolButton*>("newBrowserObject");QVERIFY(create);QVERIFY(create->isEnabled());QCOMPARE(create->text(),"新建序列");
+        auto* grid=pane.findChild<QTableView*>();QVERIFY(grid);grid->selectRow(0);
+        auto* remove=pane.findChild<QToolButton*>("deleteBrowserObject");QVERIFY(remove);QVERIFY(remove->isEnabled());
+        QVERIFY(pane.definitionOnly());
+        profile.readOnly=true;pane.setContext(profile,folder);QVERIFY(!create->isEnabled());QVERIFY(!remove->isEnabled());
+    }
     void redisNavigationOpensIndependentLogicalDatabases() {
         using namespace navidog;
         const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_LOGICAL_DB_PORT");

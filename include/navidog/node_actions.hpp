@@ -5,6 +5,7 @@
 #include "bulk_tables.hpp"
 #include "database_tools.hpp"
 #include "source_design.hpp"
+#include "sequence_design.hpp"
 #include "object_management.hpp"
 #include "server_accounts.hpp"
 #include "sql_file_task.hpp"
@@ -16,6 +17,16 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (supportsObjectProperties(driver, kind)) actions << A::ObjectProperties;
         return actions;
     };
+    if (supportsSequences(driver) && kind == "sequences")
+        return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
+    if (supportsSequences(driver) && kind == "sequence") {
+        QVector<A> actions;
+        if (supportsSequenceAlter(driver)) actions << A::EditSource;
+        actions << A::NewSource << A::DropSource;
+        if (supportsSequenceCascade(driver)) actions << A::DropCascade;
+        if (supportsSequenceRename(driver)) actions << A::RenameObject;
+        return actions << A::Separator << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
+    }
     if (kind == "queryLibrary") return {A::OpenQueryLibrary};
     if(isMySqlFamily(driver)) {
         if(kind=="querySnippets") return {A::OpenQueryLibrary,A::Separator,A::NewSnippet,A::NewSnippetGroup,A::ArchivedSnippets};

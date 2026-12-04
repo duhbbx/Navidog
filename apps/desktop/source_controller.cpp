@@ -94,7 +94,7 @@ void MainWindow::openSource(QTreeWidgetItem* item, bool existing) {
     if (!item) return;
     auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
     if (!existing && (node.kind == "views" || node.kind == "materializedViews" ||
-                      node.kind == "functions" || node.kind == "procedures" || node.kind == "triggers"))
+                      node.kind == "functions" || node.kind == "procedures" || node.kind == "triggers" || node.kind == "sequences"))
         node.kind.chop(1);
     openSource(item->data(0, Qt::UserRole).toString(), std::move(node), existing);
 }
@@ -121,7 +121,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     } else {
         if (profile->readOnly || profile->http.enabled) return;
         if(node.kind=="trigger" && node.object!=node.name)node.key=node.object;
-        node.object = node.kind=="trigger" ? "new_trigger" : node.kind == "view" ? "new_view" : node.kind == "materializedView" ? "new_materialized_view" :
+        node.object = node.kind=="sequence" ? "new_sequence" : node.kind=="trigger" ? "new_trigger" : node.kind == "view" ? "new_view" : node.kind == "materializedView" ? "new_materialized_view" :
                       node.kind == "function" ? "new_function" : "new_procedure";
         if (navidog::usesOracleSql(profile->driver) || profile->driver==navidog::DatabaseKind::Dameng || profile->driver==navidog::DatabaseKind::Db2 || profile->driver==navidog::DatabaseKind::H2) node.object = node.object.toUpper();
         node.name = node.object;

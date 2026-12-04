@@ -1,8 +1,10 @@
+#include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/object_management.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
 #include <QHash>
+#include <QJsonArray>
 #include <QMap>
 #include <QIODevice>
 #include <QSet>
@@ -92,6 +94,7 @@ void verifyRoutineIdentity(Database& db, const ConnectionProfile& profile, const
 bool constraint(const QString& kind) { return kind=="primaryKey" || kind=="foreignKey" || kind=="check"; }
 
 QString renameSql(const ConnectionProfile& profile, const CatalogNode& node, const QString& newName) {
+    if(node.kind=="sequence")return sequenceRenameSql(profile,node,newName);
     const auto driver = profile.driver;
     if (!supportsObjectRename(driver, node.kind)) fail("此数据库未提供这个对象的重命名操作");
     const bool child = tableChild(node.kind);
@@ -244,7 +247,7 @@ QString catalogObjectTypeName(const QString& kind) {
         {"table", "表"}, {"view", "视图"}, {"materializedView", "物化视图"}, {"function", "函数"},
         {"procedure", "存储过程"}, {"column", "字段"}, {"trigger", "触发器"}, {"index", "索引"},
         {"primaryKey", "主键"}, {"foreignKey", "外键"}, {"check", "检查约束"}, {"schema", "Schema"},
-        {"database", "数据库"},
+        {"database", "数据库"}, {"sequence", "序列"},
     };
     return names.value(kind, kind);
 }
@@ -255,6 +258,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if(kind=="sequence")return supportsSequenceCascade(driver);
     if (driver == K::Oracle) return kind == "table" || kind == "view" || kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
@@ -264,6 +268,7 @@ bool supportsObjectCompile(K driver, const QString& kind) {
     return driver == K::Oracle && (routine(kind) || kind == "view" || kind == "materializedView" || kind == "trigger");
 }
 bool supportsObjectRename(K driver, const QString& kind) {
+    if(kind=="sequence")return supportsSequenceRename(driver);
     if (usesNativePostgres(driver))
         return kind=="view" || kind=="materializedView" || routine(kind) || tableChild(kind);
     if (driver==K::Oracle) return kind=="view" || tableChild(kind);
@@ -283,6 +288,11 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 }
 QString catalogObjectChangeSql(const ConnectionProfile& profile, const CatalogNode& node, Change change,
                                const QString& newName) {
+    if(node.kind=="sequence") {
+        if(change==Change::Rename)return sequenceRenameSql(profile,node,newName);
+        if(change==Change::Drop || change==Change::DropCascade)return sequenceDropSql(profile,node,change==Change::DropCascade);
+        fail("序列不支持所选操作");
+    }
     const auto kind = profile.driver;
     const auto name = tableChild(node.kind) ? node.name : node.object;
     if (name.isEmpty() || name.contains(QChar(0))) fail("请选择有效的数据库对象");
@@ -330,6 +340,12 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if(node.kind=="sequence") {
+            const auto d=readSequenceDefinition(db,profile,node,cancel);details.sql=d.sql;
+            for(const auto& value:d.creationContext["properties"].toArray()){const auto prop=value.toObject();add(props,prop["name"].toString(),prop["value"].toString());}
+            details.warning="序列属性读取不会调用 NEXTVAL。修改序列通过 ALTER 保存；取值与事务回滚的行为由数据库决定。";
+            return details;
+        }
         if(node.kind=="trigger" && supportsCrossDatabaseTriggers(profile.driver)){
             const auto d=readTriggerDefinition(db,profile,node,cancel);details.sql=d.sql;
             const QMap<QString,QString> labels{{"table","所属表"},{"tableSchema","表 Schema"},{"state","激活模式"},{"timing","触发时机"},{"event","触发事件"},{"functionName","触发函数"},{"functionSchema","函数 Schema"}};

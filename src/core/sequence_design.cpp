@@ -1,0 +1,913 @@
+#include "navidog/sequence_design.hpp"
+#include "navidog/database_sql.hpp"
+#include "navidog/native_wire_profiles.hpp"
+
+#include <QJsonArray>
+#include <QRegularExpression>
+#include <QSet>
+#include <algorithm>
+#include <stdexcept>
+
+namespace navidog {
+namespace {
+using K = DatabaseKind;
+enum class Family {
+    None,
+    Postgres,
+    Oracle,
+    SqlServer,
+    Maria,
+    TiDB,
+    H2,
+    Db2,
+    Duck,
+    Firebird,
+    Informix,
+    Hana,
+    Vertica,
+    Snowflake,
+    Phoenix,
+    Spanner,
+    Databend,
+    Transwarp,
+    Standard,
+    Xugu,
+    OceanMySql,
+    TdSql,
+    Golden
+};
+
+[[noreturn]] void fail(const QString &s) {
+    throw std::runtime_error(s.toStdString());
+}
+
+Family family(K k) {
+    switch (k) {
+    case K::PostgreSQL:
+    case K::PolarDbPostgres:
+    case K::TimescaleDb:
+    case K::CockroachDb:
+    case K::YugabyteDb:
+    case K::Cloudberry:
+    case K::OpenTenBase:
+    case K::Kingbase:
+    case K::UxDb:
+    case K::GaussDb:
+    case K::OpenGauss:
+    case K::GBase8c:
+    case K::KwDb:
+    case K::HighGo:
+    case K::Vastbase:
+        return Family::Postgres;
+    case K::Oracle:
+    case K::OceanBaseOracle:
+    case K::Dameng:
+    case K::YashanDb:
+        return Family::Oracle;
+    case K::SQLServer:
+        return Family::SqlServer;
+    case K::MariaDB:
+        return Family::Maria;
+    case K::TiDB:
+        return Family::TiDB;
+    case K::H2:
+    case K::H2Legacy:
+        return Family::H2;
+    case K::Db2:
+        return Family::Db2;
+    case K::DuckDb:
+        return Family::Duck;
+    case K::Firebird:
+        return Family::Firebird;
+    case K::Informix:
+    case K::GBase8s:
+        return Family::Informix;
+    case K::SapHana:
+        return Family::Hana;
+    case K::Vertica:
+        return Family::Vertica;
+    case K::Snowflake:
+        return Family::Snowflake;
+    case K::Phoenix:
+        return Family::Phoenix;
+    case K::Spanner:
+    case K::SpannerPostgres:
+        return Family::Spanner;
+    case K::Databend:
+        return Family::Databend;
+    case K::Inceptor:
+    case K::ArgoDb:
+        return Family::Transwarp;
+    case K::SunDb:
+    case K::Oscar:
+        return Family::Standard;
+    case K::XuguDb:
+        return Family::Xugu;
+    case K::OceanBase:
+        return Family::OceanMySql;
+    case K::TdSql:
+        return Family::TdSql;
+    case K::GoldenDb:
+        return Family::Golden;
+    default:
+        return Family::None;
+    }
+}
+bool databaseScope(K k) {
+    const auto f = family(k);
+    return f == Family::Maria || f == Family::TiDB || f == Family::OceanMySql ||
+           f == Family::TdSql || f == Family::Golden || f == Family::Transwarp;
+}
+bool globalScope(K k) { return k == K::Databend || k == K::Firebird; }
+QString scope(const ConnectionProfile &p, const CatalogNode &n) {
+    return databaseScope(p.driver)
+               ? (n.database.isEmpty() ? p.database : n.database)
+               : n.schema;
+}
+sql::Dialect dialect(K k) {
+    if (family(k) == Family::Postgres)
+        return sql::Dialect::PostgreSQL;
+    if (family(k) == Family::Oracle)
+        return sql::Dialect::Oracle;
+    if (databaseScope(k) || k == K::Databend || k == K::Spanner)
+        return sql::Dialect::MySQL;
+    return scriptDialect(k);
+}
+QString quote(const QString &s, K k) {
+    if (s.isEmpty() || s.contains(QChar(0)) || s.size() > 1024)
+        fail("序列标识符为空、过长或包含空字符");
+    auto value = s;
+    if (databaseScope(k) || k == K::Databend || k == K::Spanner)
+        return '`' + value.replace("`", "``") + '`';
+    if (k == K::SQLServer)
+        return '[' + value.replace("]", "]]") + ']';
+    return '"' + value.replace("\"", "\"\"") + '"';
+}
+QString literal(QString s, K k) {
+    if (s.contains(QChar(0)))
+        fail("序列标识符包含空字符");
+    if (databaseScope(k) || k == K::Databend)
+        return s.isEmpty()
+                   ? "''"
+                   : "CONVERT(X'" + QString::fromLatin1(s.toUtf8().toHex()) +
+                         "' USING utf8mb4)";
+    if (family(k) == Family::Postgres)
+        s.replace("\\", "\\\\");
+    s.replace("'", "''");
+    return (family(k) == Family::Postgres ? "E'"
+            : k == K::SQLServer           ? "N'"
+                                          : "'") +
+           s + "'";
+}
+QString command(const ConnectionProfile &p, const char *verb) {
+    return QString::fromLatin1(verb) +
+           (p.driver == K::TdSql ? " TDSQL_SEQUENCE " : " SEQUENCE ");
+}
+QueryResult read(Database &db, const QString &statement,
+                 const Cancellation &cancel, int count = 2) {
+    if (cancel->load())
+        fail("操作已停止");
+    auto r = db.executeDefinition(statement, {count, 4 * 1024 * 1024, 65536},
+                                  cancel);
+    if (r.cancelled || cancel->load())
+        fail("操作已停止");
+    if (!r.error.isEmpty())
+        fail(r.error);
+    if (r.truncated || r.cellTruncated)
+        fail("序列目录超过读取上限，请缩小范围后重试");
+    return r;
+}
+QString field(const QueryResult &r, const QVector<QVariant> &row,
+              const QStringList &names) {
+    for (const auto &name : names)
+        for (int i = 0; i < r.columns.size(); ++i)
+            if (QString(r.columns[i])
+                        .remove(QRegularExpression("[ _-]"))
+                        .compare(
+                            QString(name).remove(QRegularExpression("[ _-]")),
+                            Qt::CaseInsensitive) == 0 &&
+                row.value(i).isValid() && !row.value(i).isNull())
+                return row.value(i).toString().trimmed();
+    return {};
+}
+QString number(const QString &s) {
+    // Sequence values can exceed JS/double and even signed 64-bit limits.
+    static const QRegularExpression integer("^[+-]?[0-9]{1,128}$");
+    if (!integer.match(s).hasMatch())
+        fail("服务器返回了无效的序列数值");
+    return s;
+}
+QString boolean(QString s) {
+    s = s.toUpper();
+    if (QStringList{"Y", "YES", "TRUE", "T", "1"}.contains(s))
+        return "true";
+    if (QStringList{"N", "NO", "FALSE", "F", "0"}.contains(s))
+        return "false";
+    if (!s.isEmpty())
+        fail("服务器返回了无效的序列开关值");
+    return {};
+}
+void validateNode(const ConnectionProfile &p, const CatalogNode &n) {
+    if (!supportsSequences(p.driver) || n.kind != "sequence")
+        fail("此连接不支持独立序列对象");
+    quote(n.object, p.driver);
+    if (!globalScope(p.driver) && !isSpanner(p.driver) && scope(p, n).isEmpty())
+        fail("请从带有数据库或 Schema 的序列目录选择对象");
+    if (p.driver == K::SQLServer &&
+        (p.version == DatabaseVersion::SQLServer2008 ||
+         (p.version == DatabaseVersion::Auto &&
+          p.detectedVersion == DatabaseVersion::SQLServer2008)))
+        fail("SQL Server 2012 起才支持序列对象");
+}
+void writable(const ConnectionProfile &p, const CatalogNode &n) {
+    validateNode(p, n);
+    if (p.readOnly || p.http.enabled)
+        fail("序列修改需要可写的直连或 SSH 连接");
+    const auto s = scope(p, n).toLower();
+    if (s == "information_schema" || s == "pg_catalog" || s.startsWith("pg_") ||
+        s == "sys" || s == "system" || s == "mysql" || s == "oceanbase" ||
+        s == "performance_schema")
+        fail("此菜单只操作用户序列");
+}
+
+struct Target {
+    int begin = 0, end = 0;
+    QString verb;
+    QStringList names;
+};
+Target target(const QString &text, K k) {
+    const auto bytes = text.toUtf8();
+    const auto parsed =
+        sql::lex(std::string_view(bytes.constData(), bytes.size()), dialect(k));
+    if (!parsed.diagnostics.empty())
+        fail(QString::fromStdString(parsed.diagnostics.front().message));
+    QVector<sql::Token> tokens;
+    for (const auto &t : parsed.tokens)
+        if (t.kind != sql::TokenKind::Comment)
+            tokens << t;
+    const auto word = [&](int i) {
+        const auto &t = tokens[i];
+        return QString::fromUtf8(bytes.mid(t.begin, t.end - t.begin));
+    };
+    if (tokens.size() < 3)
+        fail("请输入完整的 CREATE SEQUENCE 或 ALTER SEQUENCE 语句");
+    Target out;
+    out.verb = word(0).toUpper();
+    if (out.verb != "CREATE" && out.verb != "ALTER")
+        fail("序列编辑器只保存 CREATE SEQUENCE 或 ALTER SEQUENCE");
+    if (word(1).compare(k == K::TdSql ? "TDSQL_SEQUENCE" : "SEQUENCE",
+                        Qt::CaseInsensitive) != 0)
+        fail("序列编辑器只保存序列；不允许替换或重建已有序列");
+    int i = 2;
+    out.begin = int(tokens[i].begin);
+    for (;;) {
+        if (i >= tokens.size())
+            fail("序列名称不完整");
+        const auto &t = tokens[i];
+        auto name = word(i);
+        if (t.kind == sql::TokenKind::Identifier) {
+            const auto mark = name.left(1);
+            name = name.mid(1, name.size() - 2);
+            name.replace(mark == "[" ? "]]" : mark + mark,
+                         mark == "[" ? "]" : mark);
+        } else if (t.kind == sql::TokenKind::Word) {
+            if (family(k) == Family::Postgres)
+                name = name.toLower();
+            else if (family(k) == Family::Oracle || family(k) == Family::H2 ||
+                     family(k) == Family::Db2 ||
+                     family(k) == Family::Firebird ||
+                     family(k) == Family::Hana ||
+                     family(k) == Family::Snowflake)
+                name = name.toUpper();
+        } else
+            fail("序列名称无效");
+        quote(name, k);
+        out.names << name;
+        out.end = int(t.end);
+        ++i;
+        if (i >= tokens.size() || word(i) != ".")
+            break;
+        if (out.names.size() >= 3)
+            fail("序列名称层级过多");
+        ++i;
+    }
+    // A second statement, including one hidden behind a comment, must never
+    // execute through the designer. The server validates dialect-specific
+    // options.
+    std::string error;
+    if (!sql::isSingleStatement(
+            std::string_view(bytes.constData(), bytes.size()), dialect(k),
+            error))
+        fail("序列编辑器一次只能保存一条语句：" +
+             QString::fromStdString(error));
+    for (; i < tokens.size(); ++i) {
+        if (tokens[i].kind != sql::TokenKind::Word)
+            continue;
+        const auto w = word(i).toUpper();
+        if (QStringList{"RENAME", "OWNER", "OWNED", "SCHEMA", "CREATE", "DROP",
+                        "GRANT", "REVOKE"}
+                .contains(w))
+            fail("序列编辑器只修改序列参数；重命名和依赖管理请使用相应操作");
+    }
+    return out;
+}
+QJsonObject parameters(const QueryResult &r, const QVector<QVariant> &row) {
+    QJsonObject out;
+    const QList<QPair<QString, QStringList>> numeric{
+        {"start",
+         {"start_value", "start_val", "start_with", "start_number",
+          "initial_value", "RDB$INITIAL_VALUE", "start"}},
+        {"increment",
+         {"increment", "increment_by", "inc_val", "step", "step_val",
+          "RDB$GENERATOR_INCREMENT"}},
+        {"min",
+         {"minimum_value", "min_value", "min_val", "minvalue", "minimum"}},
+        {"max",
+         {"maximum_value", "max_value", "max_val", "maxvalue", "maximum"}},
+        {"cache", {"cache_size", "cache_value", "cache_val", "cache"}},
+    };
+    for (const auto &item : numeric) {
+        const auto value = field(r, row, item.second);
+        if (!value.isEmpty())
+            out[item.first] = number(value);
+    }
+    const auto cycle = boolean(field(r, row,
+                                     {"cycle_option", "cycle_flag", "is_cycled",
+                                      "cycle", "is_cycling", "is_cycle"}));
+    if (!cycle.isEmpty())
+        out["cycle"] = cycle;
+    const auto order = boolean(
+        field(r, row, {"order_flag", "is_ordered", "ordered", "is_order"}));
+    if (!order.isEmpty())
+        out["order"] = order;
+    auto type = field(r, row, {"data_type"}).toUpper();
+    if (type == "NUMERIC" || type == "DECIMAL") {
+        const auto precision =
+            field(r, row, {"numeric_precision", "precision"});
+        if (QRegularExpression("^[0-9]{1,3}$").match(precision).hasMatch())
+            type += '(' + precision + ",0)";
+    }
+    static const QRegularExpression integerType(
+        "^(SMALLINT|INTEGER|INT|BIGINT|TINYINT|NUMERIC\\([0-9]{1,3}, "
+        "?0\\)|DECIMAL\\([0-9]{1,3}, ?0\\))$");
+    if (integerType.match(type).hasMatch())
+        out["type"] = type;
+    return out;
+}
+QString options(const ConnectionProfile &p, const QJsonObject &params,
+                bool alter) {
+    const auto f = family(p.driver);
+    QStringList out;
+    const auto add = [&](const char *key, const char *clause) {
+        const auto value = params[QLatin1String(key)].toString();
+        if (!value.isEmpty())
+            out << QString::fromLatin1(clause) + number(value);
+    };
+    if (!alter && params.contains("type") &&
+        (f == Family::Postgres || f == Family::H2 || f == Family::SqlServer ||
+         f == Family::Db2))
+        out << "AS " + params["type"].toString();
+    if (!alter)
+        add("start", f == Family::Databend ? "START = " : "START WITH ");
+    add("increment", f == Family::Databend ? "INCREMENT = " : "INCREMENT BY ");
+    if (f != Family::Firebird && f != Family::Databend &&
+        f != Family::Snowflake) {
+        add("min", "MINVALUE ");
+        add("max", "MAXVALUE ");
+    }
+    if (f != Family::Firebird && f != Family::Duck && f != Family::Databend &&
+        f != Family::Snowflake) {
+        const auto cache = params["cache"].toString();
+        if (!cache.isEmpty()) {
+            if (cache == "0")
+                out << (f == Family::Oracle || f == Family::Maria ||
+                                f == Family::TiDB || f == Family::OceanMySql ||
+                                f == Family::Informix || f == Family::Transwarp
+                            ? "NOCACHE"
+                            : "NO CACHE");
+            else
+                out << "CACHE " + number(cache);
+        }
+    }
+    if (f != Family::Firebird && f != Family::Databend &&
+        f != Family::Snowflake && params.contains("cycle")) {
+        const bool compact = f == Family::Oracle || f == Family::Maria ||
+                             f == Family::TiDB || f == Family::OceanMySql ||
+                             f == Family::Informix || f == Family::Transwarp;
+        out << (params["cycle"] == "true" ? "CYCLE"
+                : compact                 ? "NOCYCLE"
+                                          : "NO CYCLE");
+    }
+    if ((f == Family::Oracle || f == Family::Snowflake || f == Family::Db2 ||
+         f == Family::Informix) &&
+        params.contains("order"))
+        out << (params["order"] == "true" ? "ORDER" : "NOORDER");
+    if (p.driver == K::TdSql) {
+        for (auto &clause : out) {
+            for (const auto &keyword :
+                 QStringList{"INCREMENT", "MINVALUE", "NOMINVALUE",
+                             "NOMAXVALUE", "NOCACHE", "NOCYCLE", "CYCLE"})
+                if (clause == keyword || clause.startsWith(keyword + " ")) {
+                    clause.prepend("TDSQL_");
+                    break;
+                }
+        }
+    }
+    return out.isEmpty() ? QString{} : "\n  " + out.join("\n  ");
+}
+} // namespace
+
+bool supportsSequences(K k) { return family(k) != Family::None; }
+bool supportsSequenceAlter(K k) {
+    return supportsSequences(k) && k != K::DuckDb && k != K::Databend &&
+           k != K::Phoenix && k != K::TdSql;
+}
+bool supportsSequenceRename(K k) {
+    const auto f = family(k);
+    return f == Family::Postgres || k == K::Oracle || k == K::SQLServer ||
+           f == Family::Snowflake;
+}
+bool supportsSequenceCascade(K k) {
+    return family(k) == Family::Postgres || k == K::DuckDb;
+}
+bool sequenceFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
+    if (!supportsSequences(p.driver))
+        return false;
+    if (p.driver == K::SQLServer &&
+        (p.version == DatabaseVersion::SQLServer2008 ||
+         (p.version == DatabaseVersion::Auto &&
+          p.detectedVersion == DatabaseVersion::SQLServer2008)))
+        return false;
+    return n.kind == (p.driver == K::Databend ? "connection"
+                      : databaseScope(p.driver) || globalScope(p.driver)
+                          ? "database"
+                          : "schema");
+}
+QString sequenceQualifiedName(const ConnectionProfile &p,
+                              const CatalogNode &n) {
+    QStringList parts;
+    if (!globalScope(p.driver) && !scope(p, n).isEmpty())
+        parts << quote(scope(p, n), p.driver);
+    if (p.driver == K::Snowflake && !n.database.isEmpty())
+        parts.prepend(quote(n.database, p.driver));
+    parts << quote(n.object, p.driver);
+    return parts.join('.');
+}
+QString sequenceListSql(const ConnectionProfile &p, const CatalogNode &n) {
+    const auto s = literal(scope(p, n), p.driver);
+    switch (family(p.driver)) {
+    case Family::Postgres:
+    case Family::H2:
+    case Family::Standard:
+    case Family::Spanner:
+        return "SELECT sequence_name FROM information_schema.sequences WHERE "
+               "sequence_schema=" +
+               s + " ORDER BY sequence_name";
+    case Family::Snowflake:
+        return "SELECT sequence_name FROM " +
+               (n.database.isEmpty() ? QString{}
+                                     : quote(n.database, p.driver) + ".") +
+               "information_schema.sequences WHERE sequence_schema=" + s +
+               " ORDER BY sequence_name";
+    case Family::Oracle:
+        return "SELECT sequence_name FROM all_sequences WHERE sequence_owner=" +
+               s + " ORDER BY sequence_name";
+    case Family::OceanMySql:
+        return "SELECT sequence_name FROM oceanbase.DBA_SEQUENCES WHERE "
+               "sequence_owner=" +
+               s + " ORDER BY sequence_name";
+    case Family::SqlServer:
+        return "SELECT q.name FROM sys.sequences q JOIN sys.schemas s ON "
+               "s.schema_id=q.schema_id WHERE s.name=" +
+               s + " ORDER BY q.name";
+    case Family::Maria:
+        return "SELECT table_name FROM information_schema.tables WHERE "
+               "table_schema=" +
+               s + " AND table_type='SEQUENCE' ORDER BY table_name";
+    case Family::TiDB:
+        return "SELECT sequence_name FROM information_schema.sequences WHERE "
+               "sequence_schema=" +
+               s + " ORDER BY sequence_name";
+    case Family::Db2:
+        return "SELECT seqname FROM syscat.sequences WHERE seqschema=" + s +
+               " AND seqtype='S' ORDER BY seqname";
+    case Family::Duck:
+        return "SELECT sequence_name FROM duckdb_sequences() WHERE "
+               "database_name=current_database() AND schema_name=" +
+               s + " ORDER BY sequence_name";
+    case Family::Firebird:
+        return "SELECT TRIM(RDB$GENERATOR_NAME) FROM RDB$GENERATORS WHERE "
+               "COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY 1";
+    case Family::Informix:
+        return "SELECT t.tabname FROM syssequences q JOIN systables t ON "
+               "t.tabid=q.tabid WHERE t.owner=" +
+               s + " ORDER BY t.tabname";
+    case Family::Hana:
+        return "SELECT sequence_name FROM sys.sequences WHERE schema_name=" +
+               s + " ORDER BY sequence_name";
+    case Family::Vertica:
+        return "SELECT sequence_name FROM v_catalog.sequences WHERE "
+               "sequence_schema=" +
+               s + " ORDER BY sequence_name";
+    case Family::Xugu:
+        return "SELECT q.seq_name AS sequence_name FROM sys_sequences q JOIN "
+               "sys_schemas s ON s.schema_id=q.schema_id AND s.db_id=q.db_id "
+               "WHERE s.schema_name=" +
+               s + " AND q.is_sys=FALSE ORDER BY q.seq_name";
+    case Family::Phoenix:
+        return "SELECT SEQUENCE_NAME FROM SYSTEM.SEQUENCE WHERE "
+               "SEQUENCE_SCHEMA=" +
+               s + " ORDER BY SEQUENCE_NAME";
+    case Family::Databend:
+        return "SHOW SEQUENCES";
+    case Family::Transwarp:
+        return "SHOW SEQUENCES IN " + quote(scope(p, n), p.driver);
+    case Family::TdSql:
+        return "SHOW TDSQL_SEQUENCE";
+    case Family::Golden:
+        return "SHOW SEQUENCES";
+    default:
+        fail("此连接不支持独立序列对象");
+    }
+}
+QString sequenceDetailsSql(const ConnectionProfile &p, const CatalogNode &n) {
+    validateNode(p, n);
+    const auto s = literal(scope(p, n), p.driver),
+               name = literal(n.object, p.driver);
+    switch (family(p.driver)) {
+    case Family::Postgres:
+    case Family::H2:
+    case Family::Standard:
+    case Family::Spanner:
+        return "SELECT * FROM information_schema.sequences WHERE "
+               "sequence_schema=" +
+               s + " AND sequence_name=" + name;
+    case Family::Snowflake:
+        return "SELECT * FROM " +
+               (n.database.isEmpty() ? QString{}
+                                     : quote(n.database, p.driver) + ".") +
+               "information_schema.sequences WHERE sequence_schema=" + s +
+               " AND sequence_name=" + name;
+    case Family::Oracle:
+        return "SELECT * FROM all_sequences WHERE sequence_owner=" + s +
+               " AND sequence_name=" + name;
+    case Family::OceanMySql:
+        return "SELECT * FROM oceanbase.DBA_SEQUENCES WHERE sequence_owner=" +
+               s + " AND sequence_name=" + name;
+    case Family::SqlServer:
+        return "SELECT q.*, TYPE_NAME(q.system_type_id) AS data_type FROM "
+               "sys.sequences q JOIN sys.schemas s ON s.schema_id=q.schema_id "
+               "WHERE s.name=" +
+               s + " AND q.name=" + name;
+    case Family::Maria:
+        return "SELECT * FROM " + sequenceQualifiedName(p, n);
+    case Family::TiDB:
+        return "SELECT * FROM information_schema.sequences WHERE "
+               "sequence_schema=" +
+               s + " AND sequence_name=" + name;
+    case Family::Db2:
+        return "SELECT * FROM syscat.sequences WHERE seqschema=" + s +
+               " AND seqname=" + name + " AND seqtype='S'";
+    case Family::Duck:
+        return "SELECT * FROM duckdb_sequences() WHERE "
+               "database_name=current_database() AND schema_name=" +
+               s + " AND sequence_name=" + name;
+    case Family::Firebird:
+        return "SELECT * FROM RDB$GENERATORS WHERE TRIM(RDB$GENERATOR_NAME)=" +
+               name + " AND COALESCE(RDB$SYSTEM_FLAG,0)=0";
+    case Family::Informix:
+        return "SELECT q.* FROM syssequences q JOIN systables t ON "
+               "t.tabid=q.tabid WHERE t.owner=" +
+               s + " AND t.tabname=" + name;
+    case Family::Hana:
+        return "SELECT * FROM sys.sequences WHERE schema_name=" + s +
+               " AND sequence_name=" + name;
+    case Family::Vertica:
+        return "SELECT * FROM v_catalog.sequences WHERE sequence_schema=" + s +
+               " AND sequence_name=" + name;
+    case Family::Xugu:
+        return "SELECT q.* FROM sys_sequences q JOIN sys_schemas s ON "
+               "s.schema_id=q.schema_id AND s.db_id=q.db_id WHERE "
+               "s.schema_name=" +
+               s + " AND q.seq_name=" + name + " AND q.is_sys=FALSE";
+    case Family::Phoenix:
+        return "SELECT * FROM SYSTEM.SEQUENCE WHERE SEQUENCE_SCHEMA=" + s +
+               " AND SEQUENCE_NAME=" + name;
+    case Family::Databend:
+        return "DESC SEQUENCE " + sequenceQualifiedName(p, n);
+    case Family::TdSql:
+        return "SHOW TDSQL_SEQUENCE";
+    case Family::Transwarp:
+        return sequenceListSql(p, n);
+    case Family::Golden:
+        return command(p, "SHOW CREATE") + sequenceQualifiedName(p, n);
+    default:
+        fail("此连接不支持独立序列对象");
+    }
+}
+CatalogResult loadSequenceCatalog(Database &db, const ConnectionProfile &p,
+                                  const CatalogNode &n,
+                                  const Cancellation &cancel) {
+    CatalogResult out;
+    try {
+        const auto rows = read(db, sequenceListSql(p, n), cancel, 10000);
+        QSet<QString> seen;
+        for (const auto &row : rows.rows) {
+            auto name = field(rows, row,
+                              {"sequence_name", "name", "seqname", "table_name",
+                               "RDB$GENERATOR_NAME", "seq_name"});
+            if (name.isEmpty())
+                name = row.value(0).toString().trimmed();
+            if (name.isEmpty() || seen.contains(name))
+                continue;
+            seen.insert(name);
+            auto node = n;
+            node.kind = "sequence";
+            node.name = node.object = name;
+            node.key.clear();
+            node.detail.clear();
+            node.comment.clear();
+            node.tableProperties.clear();
+            node.expandable = false;
+            out.nodes << node;
+        }
+    } catch (const std::exception &e) {
+        out.error = QString::fromUtf8(e.what());
+        out.cancelled = cancel->load();
+    }
+    return out;
+}
+SourceDefinition readSequenceDefinition(Database &db,
+                                        const ConnectionProfile &p,
+                                        const CatalogNode &n,
+                                        const Cancellation &cancel) {
+    auto r = read(
+        db, sequenceDetailsSql(p, n), cancel,
+        (p.driver == K::TdSql || family(p.driver) == Family::Transwarp) ? 10000
+                                                                        : 2);
+    if (p.driver == K::TdSql || family(p.driver) == Family::Transwarp) {
+        QVector<QVector<QVariant>> matches;
+        for (const auto &row : r.rows) {
+            const auto name =
+                field(r, row, {"sequence_name", "seq_name", "name"});
+            const auto schema = field(
+                r, row, {"sequence_schema", "database_name", "database", "db"});
+            if ((name == n.object || name == scope(p, n) + "." + n.object) &&
+                (schema.isEmpty() || schema == scope(p, n)))
+                matches << row;
+        }
+        r.rows = matches;
+    }
+    if (r.rows.size() != 1)
+        fail("序列不存在或无权读取，请刷新目录");
+    SourceDefinition out;
+    out.exists = true;
+    out.node = n;
+    auto params = parameters(r, r.rows.front());
+    if (family(p.driver) == Family::Postgres) {
+        try {
+            const auto cache =
+                read(db,
+                     "SELECT q.seqcache AS cache_size FROM pg_sequence q JOIN "
+                     "pg_class c ON c.oid=q.seqrelid JOIN pg_namespace n ON "
+                     "n.oid=c.relnamespace WHERE n.nspname=" +
+                         literal(n.schema, p.driver) +
+                         " AND c.relname=" + literal(n.object, p.driver),
+                     cancel);
+            if (cache.rows.size() == 1) {
+                const auto value =
+                    field(cache, cache.rows.front(), {"cache_size"});
+                if (!value.isEmpty())
+                    params["cache"] = number(value);
+            }
+        } catch (const std::exception &) {
+            if (cancel->load())
+                throw;
+        }
+    }
+
+    // ALL_SEQUENCES.LAST_NUMBER is an allocated/cache boundary, not the
+    // original START value. Never use it in ALTER or conflict detection.
+    QJsonArray props;
+    for (int i = 0; i < r.columns.size(); ++i)
+        props.append(
+            QJsonObject{{"name", r.columns[i]},
+                        {"value", r.rows.front().value(i).toString()}});
+    QString ddl;
+    for (int i = 0; i < r.columns.size(); ++i)
+        if (r.columns[i].contains("create", Qt::CaseInsensitive) ||
+            r.columns[i].compare("sql", Qt::CaseInsensitive) == 0) {
+            const auto value = r.rows.front().value(i).toString();
+            if (value.trimmed().startsWith("CREATE", Qt::CaseInsensitive)) {
+                ddl = value;
+                break;
+            }
+        }
+    if (isSpanner(p.driver)) {
+        const auto opt =
+            read(db,
+                 "SELECT option_name,option_value FROM "
+                 "information_schema.sequence_options WHERE sequence_schema=" +
+                     literal(n.schema, p.driver) +
+                     " AND sequence_name=" + literal(n.object, p.driver),
+                 cancel, 32);
+        for (const auto &row : opt.rows) {
+            const auto key = row.value(0).toString().toLower();
+            if (QStringList{"start_with_counter", "skip_range_min",
+                            "skip_range_max"}
+                    .contains(key))
+                params[key] = number(row.value(1).toString());
+        }
+        QStringList clauses;
+        for (const auto &key : QStringList{"start_with_counter",
+                                           "skip_range_min", "skip_range_max"})
+            if (params.contains(key))
+                clauses << key + " = " + params[key].toString();
+        if (p.driver == K::Spanner) {
+            clauses.prepend("sequence_kind = 'bit_reversed_positive'");
+            ddl = "CREATE SEQUENCE " + sequenceQualifiedName(p, n) +
+                  "\n  OPTIONS (" + clauses.join(", ") + ");";
+        } else {
+            ddl = "CREATE SEQUENCE " + sequenceQualifiedName(p, n) +
+                  " BIT_REVERSED_POSITIVE";
+            if (params.contains("start_with_counter"))
+                ddl += "\n  START COUNTER WITH " +
+                       params["start_with_counter"].toString();
+            if (params.contains("skip_range_min") &&
+                params.contains("skip_range_max"))
+                ddl += "\n  SKIP RANGE " + params["skip_range_min"].toString() +
+                       ", " + params["skip_range_max"].toString();
+            ddl += ';';
+        }
+    }
+    if (ddl.isEmpty()) {
+        auto createParams = params;
+        if (family(p.driver) == Family::Oracle ||
+            family(p.driver) == Family::OceanMySql) {
+            const auto allocated = field(r, r.rows.front(), {"last_number"});
+            if (!allocated.isEmpty())
+                createParams["start"] = number(allocated);
+        }
+        ddl = command(p, "CREATE") + sequenceQualifiedName(p, n) +
+              options(p, createParams, false) + ";";
+    }
+    out.sql = ddl;
+    auto edit = command(p, "ALTER") + sequenceQualifiedName(p, n) +
+                options(p, params, true);
+    if (isSpanner(p.driver))
+        edit = "ALTER SEQUENCE " + sequenceQualifiedName(p, n) +
+               "\n  -- 填写 SET OPTIONS (...) 或 SKIP RANGE / RESTART COUNTER "
+               "WITH 参数";
+    // An empty option list is intentional: the user chooses a change; do
+    // not infer an increment or reset a sequence from a current value.
+    if (options(p, params, true).isEmpty() && !isSpanner(p.driver))
+        edit += "\n  -- 在此填写要修改的序列参数";
+    out.creationContext = {
+        {"parameters", params}, {"properties", props}, {"editSql", edit + ";"}};
+    return out;
+}
+QString sequenceTemplate(const ConnectionProfile &p, const CatalogNode &n) {
+    validateNode(p, n);
+    if (p.driver == K::Spanner)
+        return "CREATE SEQUENCE " + sequenceQualifiedName(p, n) +
+               "\n  OPTIONS (sequence_kind = 'bit_reversed_positive');";
+    if (p.driver == K::SpannerPostgres)
+        return "CREATE SEQUENCE " + sequenceQualifiedName(p, n) +
+               " BIT_REVERSED_POSITIVE;";
+    return command(p, "CREATE") + sequenceQualifiedName(p, n) +
+           options(p, {{"start", "1"}, {"increment", "1"}}, false) + ";";
+}
+QString sequenceEditSql(const SourceDefinition &d) {
+    return d.creationContext["editSql"].toString(d.sql);
+}
+QString rewriteSequenceTarget(const QString &sql, const ConnectionProfile &p,
+                              const CatalogNode &n) {
+    const auto t = target(sql, p.driver);
+    auto bytes = sql.toUtf8();
+    bytes.replace(t.begin, t.end - t.begin,
+                  sequenceQualifiedName(p, n).toUtf8());
+    return QString::fromUtf8(bytes);
+}
+QString sequenceDropSql(const ConnectionProfile &p, const CatalogNode &n,
+                        bool cascade) {
+    writable(p, n);
+    if (cascade && !supportsSequenceCascade(p.driver))
+        fail("此连接不支持序列级联删除");
+    return command(p, "DROP") + sequenceQualifiedName(p, n) +
+           (cascade ? " CASCADE" : "");
+}
+QString sequenceRenameSql(const ConnectionProfile &p, const CatalogNode &n,
+                          const QString &newName) {
+    writable(p, n);
+    if (!supportsSequenceRename(p.driver))
+        fail("此连接不支持序列重命名");
+    quote(newName, p.driver);
+    if (newName == n.object || newName.trimmed().isEmpty() ||
+        newName.size() > 128)
+        fail("请输入不同的有效序列名称");
+    if (p.driver == K::SQLServer)
+        return "EXEC sys.sp_rename " +
+               literal(sequenceQualifiedName(p, n), p.driver) + ", " +
+               literal(newName, p.driver) + ", 'OBJECT'";
+    if (p.driver == K::Oracle)
+        return "RENAME " + quote(n.object, p.driver) + " TO " +
+               quote(newName, p.driver);
+    auto renamed = n;
+    renamed.object = newName;
+    return "ALTER SEQUENCE " + sequenceQualifiedName(p, n) + " RENAME TO " +
+           (p.driver == K::Snowflake ? sequenceQualifiedName(p, renamed)
+                                     : quote(newName, p.driver));
+}
+QString sequenceChangeSql(const ConnectionProfile &p,
+                          const SourceDefinition &before, const CatalogNode &n,
+                          const QString &sql, bool remove) {
+    writable(p, n);
+    if (before.exists &&
+        (before.node.kind != "sequence" || before.node.object != n.object ||
+         before.node.schema != n.schema || before.node.database != n.database))
+        fail("已有序列的身份不能通过定义编辑器修改");
+    if (remove) {
+        if (!before.exists)
+            fail("序列尚未创建");
+        return sequenceDropSql(p, n);
+    }
+    if (before.exists && !supportsSequenceAlter(p.driver))
+        fail("此数据库不支持 ALTER SEQUENCE；可查看属性、导出定义或删除序列");
+    if (sql.contains(QChar(0)) || sql.toUtf8().size() > 1024 * 1024)
+        fail("序列定义包含空字符或超过 1 MB");
+    const auto t = target(sql, p.driver);
+    if (t.verb != (before.exists ? "ALTER" : "CREATE"))
+        fail(before.exists ? "修改已有序列请使用 ALTER SEQUENCE，禁止删除重建"
+                           : "新建序列请使用 CREATE SEQUENCE");
+    QStringList expected;
+    if (p.driver == K::Snowflake && !n.database.isEmpty())
+        expected << n.database;
+    if (!globalScope(p.driver) && !scope(p, n).isEmpty())
+        expected << scope(p, n);
+    expected << n.object;
+    if (t.names != expected &&
+        !(t.names.size() == 1 && t.names.back() == n.object))
+        fail("SQL 中的序列名称与当前编辑对象不一致");
+    // Always qualify even an unqualified input to avoid search_path drift.
+    return rewriteSequenceTarget(sql, p, n);
+}
+SourceDesignResult applySequenceChanges(Database &db,
+                                        const ConnectionProfile &p,
+                                        const SourceDefinition &before,
+                                        const CatalogNode &n,
+                                        const QString &sql, bool remove,
+                                        const Cancellation &cancel) {
+    SourceDesignResult out;
+    out.definition = before;
+    bool attempted = false;
+    try {
+        const auto statement = sequenceChangeSql(p, before, n, sql, remove);
+        if (cancel->load())
+            fail("操作已停止");
+        if (before.exists) {
+            const auto fresh =
+                readSequenceDefinition(db, p, before.node, cancel);
+            if (fresh.creationContext["parameters"] !=
+                before.creationContext["parameters"])
+                fail("序列参数已被其他会话修改，请重新读取后核对");
+        }
+        attempted = true;
+        read(db, statement, cancel, 1);
+        out.applied = true;
+        out.deleted = remove;
+        out.definition.node = n;
+        out.definition.exists = !remove;
+        if (!remove) {
+            try {
+                out.definition = readSequenceDefinition(db, p, n, cancel);
+            } catch (const std::exception &e) {
+                out.refreshError = QString::fromUtf8(e.what());
+            }
+        }
+    } catch (const std::exception &e) {
+        out.error = QString::fromUtf8(e.what());
+        out.cancelled = cancel->load();
+        out.partial = attempted && (out.cancelled || !db.healthy());
+    }
+    return out;
+}
+SourceDesignResult applySequenceChanges(const ConnectionProfile &p,
+                                        const SourceDefinition &before,
+                                        const CatalogNode &n,
+                                        const QString &sql, bool remove,
+                                        const Cancellation &cancel) {
+    try {
+        sequenceChangeSql(p, before, n, sql, remove);
+        if (cancel->load())
+            fail("操作已停止");
+        auto db = connectDatabase(p);
+        return applySequenceChanges(*db, p, before, n, sql, remove, cancel);
+    } catch (const std::exception &e) {
+        SourceDesignResult out;
+        out.definition = before;
+        out.error = QString::fromUtf8(e.what());
+        out.cancelled = cancel->load();
+        return out;
+    }
+}
+} // namespace navidog
