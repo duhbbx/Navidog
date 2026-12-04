@@ -340,7 +340,7 @@ public:
   Lowering(Compilation &c, const CatalogSnapshot *catalog,
            const NameResolutionContext &names, std::vector<QueryId> &bindingOrder)
       : c(c), catalog(catalog), names(names),
-        foldCteCase(c.dialect == Dialect::SQLite || c.options.extension == SqlExtension::DuckDb ||
+        foldCteCase(c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino || c.options.extension == SqlExtension::DuckDb ||
                     (catalog && catalog->relationNameEquals("A", "a"))),
         bindingOrder(bindingOrder) {}
   QueryId run(const SelectStatement &s, const Ctes &parentCtes = {}, Frames outer = {},
@@ -1615,7 +1615,7 @@ public:
       if (t.ordinalityColumn)
         out.ordinalityColumn=identifier(c,*t.ordinalityColumn);
       const bool explicitLateral = t.lateralLeft && !t.jsonTable && !t.postgresTableFunction &&
-                                   !t.postgresJsonTable && !t.oracleRowSource;
+                                   !t.postgresJsonTable && !t.oracleRowSource && !t.trinoUnnest;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
       const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink
@@ -1630,6 +1630,48 @@ public:
         auto output = sqliteJsonWalkOutput(out.alias.empty() ? out.name.back() : out.alias);
         chargeColumns(output.columns.size());
         out.definition = std::make_shared<const TableDefinition>(std::move(output));
+      } else if (t.trinoUnnest) {
+        auto function = std::make_shared<ModelTrinoUnnest>();
+        function->syntax = *t.trinoUnnest;
+        function->argumentTables = lateralTableInputs(s, t, m.tables.size() - tableOffset);
+        for (auto &index : function->argumentTables) index += tableOffset;
+        const auto shape = shapeForTables(m, function->argumentTables);
+        const bool restrictLeft = t.join == JoinKind::Right || t.join == JoinKind::Full;
+        std::unordered_set<std::size_t> forbiddenTables;
+        if (restrictLeft && t.lateralLeft) {
+          for (const auto table : lateralInputs(s, t.lateralLeft, m.tables.size() - tableOffset))
+            forbiddenTables.insert(table + tableOffset);
+        }
+        TableDefinition definition;
+        definition.name = out.alias;
+        for (auto &argument : function->syntax.arguments) {
+          argument = ids.at(argument);
+          bind(m, argument, function->argumentTables, false, ctes, outer, pendingQueries, shape);
+          validateTrinoUnnestArgument(m, argument, forbiddenTables);
+          auto type = trinoEarlyType(m, argument);
+          auto fields = trinoUnnestFields(type);
+          if (fields.empty()) {
+            definition.arityKnown = definition.complete = false;
+          } else if (definition.arityKnown) {
+            if (fields.size() > c.options.limits.columnsPerQuery - definition.columns.size())
+              limit("Trino UNNEST output column limit exceeded");
+            definition.columns.insert(definition.columns.end(),
+                                      std::make_move_iterator(fields.begin()), std::make_move_iterator(fields.end()));
+          }
+        }
+        if (function->syntax.withOrdinality && definition.arityKnown) {
+          if (definition.columns.size() == c.options.limits.columnsPerQuery)
+            limit("Trino UNNEST output column limit exceeded");
+          definition.columns.push_back({{}, ValueType::Integer, std::make_shared<const SqlType>(trinoOrdinalityType())});
+        }
+        if (!t.columnAliases.empty()) {
+          out.columnAliases = qualified(c, t.columnAliases);
+          applyDerivedColumnAliases(definition, out.columnAliases,
+              {t.columnAliases.front().range.begin, t.columnAliases.back().range.end});
+        }
+        chargeColumns(definition.columns.size());
+        out.definition = std::make_shared<const TableDefinition>(std::move(definition));
+        out.trinoUnnest = std::move(function);
       } else if (t.h2RowFunction) {
         const auto &source = *t.h2RowFunction;
         auto &function = out.h2RowFunction.emplace();
@@ -2318,6 +2360,19 @@ public:
       out.table = r.table + tableOffset;
       const bool explicitLateral = lowerLateralAsApply(s, r);
       out.join = explicitLateral && r.join == JoinKind::Inner ? JoinKind::Cross : r.join;
+      if (c.dialect == Dialect::Trino && r.right) {
+        const auto &right = s.relations.at(r.right - 1);
+        if (!right.left && s.tables.at(right.table).trinoUnnest) {
+          if (r.condition) {
+            const auto &on = c.ast.expression(r.condition);
+            if (on.kind != ExprKind::Boolean || asciiUpper(on.value) != "TRUE")
+              c.report(DiagnosticCode::InvalidQueryShape, on.range, "Trino JOIN involving UNNEST requires ON TRUE");
+          } else if (!r.usingColumns.empty()) {
+            c.report(DiagnosticCode::InvalidQueryShape, r.usingColumns.front().range,
+                     "Trino JOIN involving UNNEST requires ON TRUE");
+          }
+        }
+      }
       if (isMySqlDialect(c.dialect) && r.join == JoinKind::Cross && (r.condition || !r.usingColumns.empty())) {
         out.join = JoinKind::Inner;
         out.sourceJoinKind = JoinKind::Cross;
@@ -4303,7 +4358,7 @@ private:
       for (const auto &replacement : p.replacements) work.push_back(replacement.expression);
     }
     for (const auto &t : s.tables) {
-      if (!t.lateralLeft || t.jsonTable || t.postgresTableFunction || t.postgresJsonTable || t.oracleRowSource)
+      if (!t.lateralLeft || t.jsonTable || t.postgresTableFunction || t.postgresJsonTable || t.oracleRowSource || t.trinoUnnest)
         work.push_back(t.condition);
       if (t.jsonTable) work.push_back(t.jsonTable->document);
       if (t.postgresJsonTable) {
@@ -4321,6 +4376,8 @@ private:
       }
       if (t.sqliteJsonWalk)
         work.insert(work.end(), t.sqliteJsonWalk->arguments.begin(), t.sqliteJsonWalk->arguments.end());
+      if (t.trinoUnnest)
+        work.insert(work.end(), t.trinoUnnest->arguments.begin(), t.trinoUnnest->arguments.end());
       if (t.tiDbSnapshot) work.push_back(t.tiDbSnapshot->timestamp);
       if (t.oracleFlashback) {
         if (t.oracleFlashback->asOf) work.push_back(t.oracleFlashback->asOf->value);
@@ -4473,7 +4530,7 @@ private:
     trigger.postgres = std::move(native);
   }
   bool lowerLateralAsApply(const Statement &s, const Relation &r) const {
-    if (!r.lateral || r.implicitLateral) return false;
+    if (!r.lateral || r.implicitLateral || c.dialect == Dialect::Trino) return false;
     const auto &right = s.relations.at(r.right - 1);
     return right.left || (!s.tables.at(right.table).postgresTableFunction && !s.tables.at(right.table).postgresJsonTable);
   }
@@ -4502,6 +4559,91 @@ private:
       inputs.insert(inputs.end(), joined.begin(), joined.end());
     }
     return inputs;
+  }
+  void validateTrinoUnnestArgument(const ModelStatement &query, ExprId root,
+                                  const std::unordered_set<std::size_t> &forbiddenTables) {
+    std::vector<ExprId> work{root};
+    while (!work.empty()) {
+      checkStop(c);
+      const auto &value = query.expressions.at(work.back());
+      work.pop_back();
+      if (value.binding && value.binding->scope == query.id && forbiddenTables.count(value.binding->table))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 "Trino RIGHT or FULL JOIN cannot correlate UNNEST with its left input");
+      if (value.kind == ExprKind::Window || value.routineKind == RoutineKind::Aggregate ||
+          value.routineKind == RoutineKind::Window)
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 "Trino UNNEST arguments cannot contain aggregate or window functions");
+      work.insert(work.end(), value.operands.begin(), value.operands.end());
+    }
+  }
+  SqlType trinoEarlyType(const ModelStatement &query, ExprId id, std::size_t depth = 0) {
+    if (depth >= 32) return {};
+    checkStop(c);
+    const auto &value = query.expressions.at(id);
+    if (value.sqlType) return c.model.types.get(value.sqlType);
+    if (value.castType) {
+      const auto type = resolveDeclaredType(*value.castType, Dialect::Trino, TypeUse::Cast);
+      if (type.error.empty()) return type.type;
+      return {};
+    }
+    if (value.binding && value.binding->scope == query.id) {
+      const auto &binding = *value.binding;
+      const auto &definition = query.tables.at(binding.table).definition;
+      if (definition && binding.column < definition->columns.size()) {
+        const auto &column = definition->columns[binding.column];
+        return column.sqlType ? *column.sqlType : categoryType(column.type);
+      }
+    }
+    if (value.kind == ExprKind::Row) {
+      auto shape = std::make_shared<StructuredSqlType>();
+      shape->kind = StructuredTypeKind::Row;
+      shape->names.resize(value.operands.size());
+      for (const auto field : value.operands) shape->fields.push_back(trinoEarlyType(query, field, depth + 1));
+      SqlType row;
+      row.structured = std::move(shape);
+      return row;
+    }
+    if (trinoMapConstructor(value)) {
+      auto shape = std::make_shared<StructuredSqlType>();
+      shape->kind = StructuredTypeKind::Map;
+      for (const auto operand : value.operands) {
+        auto field = trinoEarlyType(query, operand, depth + 1);
+        if (field.arrayDimensions) --field.arrayDimensions;
+        else field = {};
+        shape->fields.push_back(std::move(field));
+      }
+      shape->fields.resize(2);
+      SqlType map;
+      map.structured = std::move(shape);
+      return map;
+    }
+    if (value.kind == ExprKind::ArrayConstructor && !value.query) {
+      std::optional<SqlType> element;
+      for (const auto item : value.operands) {
+        auto type = trinoEarlyType(query, item, depth + 1);
+        if (type.family == TypeFamily::Null && !type.arrayDimensions) continue;
+        if (!type.structured && !type.arrayDimensions && type.family == TypeFamily::Unknown && type.opaqueName.empty())
+          return {};
+        if (!element) element = std::move(type);
+        else if (element->arrayDimensions != type.arrayDimensions ||
+                 bool(element->structured) != bool(type.structured) ||
+                 (element->structured && (element->structured->kind != type.structured->kind ||
+                                          element->structured->names != type.structured->names)))
+          return {};
+      }
+      auto array = element.value_or(categoryType(ValueType::Null));
+      ++array.arrayDimensions;
+      return array;
+    }
+    switch (value.kind) {
+    case ExprKind::Number: return categoryType(value.value.find_first_of(".eE") == std::string::npos ? ValueType::Integer : ValueType::Decimal);
+    case ExprKind::String: return categoryType(ValueType::String);
+    case ExprKind::Boolean: return categoryType(ValueType::Boolean);
+    case ExprKind::BinaryLiteral: return categoryType(ValueType::Binary);
+    case ExprKind::Null: return categoryType(ValueType::Null);
+    default: return categoryType(value.type);
+    }
   }
   TableDefinition postgresFunctionOutput(const ModelSelect &query, const ModelTable &table,
                                          ModelPostgresTableFunction &function) {
@@ -5342,6 +5484,15 @@ private:
       for (std::size_t i = 0; i < row.size(); ++i) {
         const auto cell = q.expressions[row[i]].type;
         auto &column = columns[i].type;
+        if (c.dialect == Dialect::Trino) {
+          auto &fact = columns[i].sqlType;
+          if (&row == &q.rows.front()) {
+            auto type = trinoEarlyType(q, row[i]);
+            if (type.arrayDimensions || type.structured) fact = std::make_shared<const SqlType>(std::move(type));
+          } else if (fact && cell != ValueType::Null && *fact != trinoEarlyType(q, row[i])) {
+            fact.reset();
+          }
+        }
         if (column == ValueType::Null) column = cell;
         else if (cell != ValueType::Null && column != cell) {
           const bool numbers = (column == ValueType::Integer && cell == ValueType::Decimal) ||
@@ -5408,7 +5559,7 @@ private:
     if (exact) {
       std::set<std::string> names;
       for (const auto &alias : aliases)
-        if (!names.insert(c.dialect == Dialect::MySQL ? asciiUpper(alias) : alias).second) {
+        if (!names.insert(c.dialect == Dialect::MySQL || c.dialect == Dialect::Trino ? asciiUpper(alias) : alias).second) {
           c.report(DiagnosticCode::DuplicateAlias, origin, "duplicate derived column alias: " + alias);
           break;
         }
@@ -6971,7 +7122,11 @@ private:
           name = e.name.back();
         if (name.empty())
           result.complete = false;
-        const auto sqlType = e.sqlType ? std::make_shared<const SqlType>(c.model.types.get(e.sqlType)) : nullptr;
+        auto sqlType = e.sqlType ? std::make_shared<const SqlType>(c.model.types.get(e.sqlType)) : nullptr;
+        if (!sqlType && c.dialect == Dialect::Trino) {
+          auto type = trinoEarlyType(m, p.expression);
+          if (type.arrayDimensions || type.structured) sqlType = std::make_shared<const SqlType>(std::move(type));
+        }
         const auto typedCategory = sqlType ? valueCategory(*sqlType) : ValueType::Unknown;
         result.columns.push_back({std::move(name),
             typedCategory == ValueType::Unknown ? e.type : typedCategory, sqlType});

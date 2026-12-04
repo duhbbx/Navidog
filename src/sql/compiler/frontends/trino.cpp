@@ -98,6 +98,80 @@ bool TrinoParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   return true;
 }
 
+bool TrinoParser::dialectRowSourceAhead() const {
+  return at("UNNEST") && at("(", 1);
+}
+
+TableSource TrinoParser::dialectRowSource() {
+  const auto begin = take().range.begin;
+  expect("(");
+  TableSource source;
+  auto &unnest = source.trinoUnnest.emplace();
+  do {
+    if (unnest.arguments.size() >= context_.options.limits.columnsPerQuery)
+      fail("Trino UNNEST argument limit exceeded", DiagnosticCode::ResourceLimit);
+    const auto argument = expression();
+    requireScalar(argument);
+    unnest.arguments.push_back(argument);
+  } while (eat(","));
+  expect(")");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"WITH ORDINALITY", "AS"};
+  if (eat("WITH")) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"ORDINALITY"};
+    expect("ORDINALITY");
+    unnest.withOrdinality = true;
+  }
+  unnest.origin = {begin, previous().range.end};
+  source.alias = alias(true);
+  if (source.alias && eat("(")) {
+    do {
+      if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
+        fail("Trino UNNEST column alias limit exceeded", DiagnosticCode::ResourceLimit);
+      source.columnAliases.push_back(namePart());
+    } while (eat(","));
+    expect(")");
+  }
+  source.range = {begin, previous().range.end};
+  return source;
+}
+
+bool trinoMapConstructor(const ModelExpression &expression) {
+  return expression.kind == ExprKind::Call && expression.name.size() == 1 &&
+      (expression.nameQuoted.empty() || !expression.nameQuoted.front()) &&
+      asciiUpper(expression.name.front()) == "MAP" &&
+      (expression.operands.empty() || expression.operands.size() == 2);
+}
+
+SqlType trinoOrdinalityType() {
+  SqlType type;
+  type.family = TypeFamily::Integer;
+  type.bits = 64;
+  type.unsignedInteger = false;
+  type.nullability = Nullability::Nullable; // An outer join on UNNEST can null-pad this field.
+  return type;
+}
+
+std::vector<ColumnDefinition> trinoUnnestFields(const SqlType &argument) {
+  std::vector<ColumnDefinition> result;
+  const auto append = [&](std::string name, SqlType type) {
+    type.nullability = Nullability::Nullable;
+    const auto category = valueCategory(type);
+    result.push_back({std::move(name), category, std::make_shared<const SqlType>(std::move(type))});
+  };
+  if (argument.structured &&
+      ((argument.arrayDimensions == 1 && argument.structured->kind == StructuredTypeKind::Row) ||
+       (!argument.arrayDimensions && argument.structured->kind == StructuredTypeKind::Map))) {
+    const auto &structure = *argument.structured;
+    for (std::size_t i = 0; i < structure.fields.size(); ++i)
+      append(i < structure.names.size() ? structure.names[i] : std::string{}, structure.fields[i]);
+  } else if (argument.arrayDimensions > 0) {
+    auto element = argument;
+    --element.arrayDimensions;
+    append({}, std::move(element));
+  }
+  return result;
+}
+
 ExprId TrinoParser::postfix(ExprId base) {
   std::size_t depth = 0;
   while (eat("[")) {

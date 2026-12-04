@@ -140,6 +140,8 @@ private:
   void pagination(SelectStatement &) override;
   ExprId postfix(ExprId) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
 };
 class FirebirdParser final : public Parser {
 public:

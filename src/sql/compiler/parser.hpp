@@ -98,6 +98,9 @@ void inferSqlTypes(Compilation &, const std::vector<QueryId> &);
 BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &,const BasicTypeSpec<QualifiedName> &);
 void validateGroupingSemantics(Compilation &);
 void inferModelTypes(ModelSelect &, DialectProfile);
+bool trinoMapConstructor(const ModelExpression &);
+SqlType trinoOrdinalityType();
+std::vector<ColumnDefinition> trinoUnnestFields(const SqlType &);
 std::optional<TypeResolution> resolveDuckDbNumericType(const BasicTypeSpec<std::vector<std::string>> &);
 SqlType inferDuckDbDivision(const ModelStatement &, const ModelExpression &, SqlType, SqlType,
                             std::optional<bool> integerDivision);

@@ -1,0 +1,86 @@
+catalog warehouse <<SQL
+CREATE TABLE events (id BIGINT, tags ARRAY(VARCHAR), details ARRAY(ROW(quantity INTEGER, unit_price DECIMAL(18,2))));
+SQL
+
+case multiple-arrays-with-ordinality valid <<SQL
+SELECT x.n, x.label, x.pos
+FROM UNNEST(ARRAY[2,5], ARRAY['a','b','c']) WITH ORDINALITY AS x(n, label, pos);
+SQL
+
+case named-row-outputs valid <<SQL
+SELECT u.id, u.label
+FROM UNNEST(ARRAY[CAST(ROW(3, 'active') AS ROW(id BIGINT, label VARCHAR))]) AS u;
+SQL
+
+case literal-row-outputs valid <<SQL
+SELECT label, active FROM UNNEST(ARRAY[ROW('a', true), ROW('b', false)]) AS x(label, active);
+SQL
+
+case map-and-empty-typed-arguments valid <<SQL
+SELECT * FROM UNNEST(MAP(ARRAY['a'], ARRAY[5]), CAST(NULL AS ARRAY(VARCHAR)), MAP())
+WITH ORDINALITY AS x(map_key, map_value, text_value, empty_key, empty_value, pos);
+SQL
+
+case correlated-catalog-array valid catalog=warehouse <<SQL
+SELECT e.id, t.tag FROM events e CROSS JOIN UNNEST(e.tags) AS t(tag);
+SQL
+
+case open-join-catalog-array-of-rows valid catalog=warehouse <<SQL
+SELECT e.id, d.quantity, d.unit_price FROM events e LEFT JOIN UNNEST(e.details) d ON TRUE;
+SQL
+
+case correlated-values valid <<SQL
+SELECT t.problem, p.score
+FROM (VALUES ('test', ARRAY[1,2])) AS t(problem, scores)
+CROSS JOIN UNNEST(t.scores) AS p(score);
+SQL
+
+case correlated-comma-join valid <<SQL
+SELECT p.score FROM (VALUES ARRAY[1,2]) AS t(scores), UNNEST(t.scores) AS p(score);
+SQL
+
+case correlated-cte-array valid <<SQL
+WITH t AS (SELECT ARRAY[17,20] AS values_array)
+SELECT u.n FROM T CROSS JOIN UNNEST(T.values_array) u(n);
+SQL
+
+case uncorrelated-full-join valid <<SQL
+SELECT * FROM (VALUES (1)) x(n)
+FULL JOIN UNNEST(ARRAY['ok']) t(label) ON TRUE;
+SQL
+
+case reject-join-expression semantic-error <<SQL
+SELECT * FROM (VALUES ARRAY[1]) t(a) INNER JOIN UNNEST(t.a) u(n) ON u.n = 1;
+SQL
+
+case reject-join-using semantic-error <<SQL
+SELECT * FROM (VALUES ARRAY[1]) t(a) LEFT JOIN UNNEST(t.a) u(n) USING (n);
+SQL
+
+case reject-right-correlation semantic-error <<SQL
+SELECT * FROM (VALUES ARRAY[1]) t(a) RIGHT JOIN UNNEST(t.a) u(n) ON TRUE;
+SQL
+
+case reject-numeric-argument semantic-error <<SQL
+SELECT * FROM UNNEST(1);
+SQL
+
+case reject-null-argument semantic-error <<SQL
+SELECT * FROM UNNEST(NULL);
+SQL
+
+case rejects-window-inside-function semantic-error catalog=warehouse <<SQL
+SELECT * FROM events e CROSS JOIN UNNEST(array_agg(e.id) OVER ()) u(n);
+SQL
+
+case wrong-column-alias-count semantic-error <<SQL
+SELECT * FROM UNNEST(ARRAY[ROW(1, 2)]) AS x(n);
+SQL
+
+case missing-column semantic-error <<SQL
+SELECT missing FROM UNNEST(ARRAY[3]) AS x(n);
+SQL
+
+case unnamed-ordinality-not-a-real-column-name semantic-error <<SQL
+SELECT ordinality FROM UNNEST(ARRAY[3]) WITH ORDINALITY;
+SQL

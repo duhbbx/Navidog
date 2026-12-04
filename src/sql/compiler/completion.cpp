@@ -1736,6 +1736,13 @@ class Completer {
             rowSourceArgument = h2Argument = true;
             break;
           }
+          if (table.trinoUnnest &&
+              std::any_of(table.trinoUnnest->syntax.arguments.begin(),
+                          table.trinoUnnest->syntax.arguments.end(), coversArgument)) {
+            visibleHere = &table.trinoUnnest->argumentTables;
+            rowSourceArgument = true;
+            break;
+          }
           if (table.postgresJsonTable && (coversArgument(table.postgresJsonTable->document) ||
               std::any_of(table.postgresJsonTable->passing.begin(), table.postgresJsonTable->passing.end(),
                           [&](const auto &argument) { return coversArgument(argument.value); }))) {
@@ -9039,6 +9046,13 @@ class Completer {
         add(name, name + (opened ? "" : "()"), "H2 row function", CompletionKind::Function, 115,
             name.size() + (opened ? 0 : 1));
       }
+    }
+    if (dialect == Dialect::Trino && kind == NameCompletionKind::RowSource &&
+        !quotedPrefix && qualifier.empty()) {
+      const auto next = skipHorizontal(result.replacement.end);
+      const bool opened = next < source.size() && source[next] == '(';
+      add("UNNEST", opened ? "UNNEST" : "UNNEST()", "Trino ARRAY / MAP row source",
+          CompletionKind::Function, 115, opened ? 6 : 7);
     }
     if (dialect == Dialect::SQLServer) {
       const auto lead = before.empty() ? std::string{} : fold(before.back().value);

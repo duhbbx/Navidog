@@ -2207,6 +2207,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.targetReference->sqlServerHints.front().origin,
             "SQL Server target hints require native locking and access-path semantics");
     for (auto &t : q.tables) {
+      if (t.trinoUnnest && target != Dialect::Trino)
+        issue(errors, t.trinoUnnest->syntax.origin,
+              "Trino UNNEST requires matching array, map, and ordinality semantics");
       if (t.oracleRowSource && (source != target || model.sourceExtension != targetLanguage.extension ||
                                 !options.qualifiers.empty()))
         issue(errors, t.oracleRowSource->syntax.origin, "Oracle table functions and collections require native row-source semantics");

@@ -703,6 +703,15 @@ void oracleRowSourceJson(std::ostream &out, const OracleRowSource &row) {
   range(out, row.origin);
   out << '}';
 }
+void trinoUnnestJson(std::ostream &out, const TrinoUnnest &unnest) {
+  out << ",\"trinoUnnest\":{\"withOrdinality\":" << (unnest.withOrdinality ? "true" : "false")
+      << ",\"range\":[" << unnest.origin.begin << ',' << unnest.origin.end << "],\"arguments\":[";
+  for (std::size_t i = 0; i < unnest.arguments.size(); ++i) {
+    if (i) out << ',';
+    out << unnest.arguments[i];
+  }
+  out << "]}";
+}
 
 void sqliteJsonWalkJson(std::ostream &out, const std::optional<SqliteJsonWalk> &walk) {
   if (!walk) return;
@@ -3391,6 +3400,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     h2RowFunctionJson(out, c, t.h2RowFunction, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
     sqliteJsonWalkJson(out, t.sqliteJsonWalk);
     if (t.oracleRowSource) oracleRowSourceJson(out, *t.oracleRowSource);
+    if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
     oracleFlashbackJson(out, t.oracleFlashback);
     tiDbSnapshotJson(out, t.tiDbSnapshot);
     postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
@@ -3842,6 +3852,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       h2RowFunctionJson(out, c, t.h2RowFunction, [](const std::string &name) { return name; });
       sqliteJsonWalkJson(out, t.sqliteJsonWalk);
       if (t.oracleRowSource) oracleRowSourceJson(out, t.oracleRowSource->syntax);
+      if (t.trinoUnnest) trinoUnnestJson(out, t.trinoUnnest->syntax);
       oracleFlashbackJson(out, t.oracleFlashback);
       tiDbSnapshotJson(out, t.tiDbSnapshot);
       postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { out << json(n); });

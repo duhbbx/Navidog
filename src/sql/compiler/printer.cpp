@@ -2569,6 +2569,27 @@ class Printer {
       postgresUnpivot(q,t);
       return;
     }
+    if (t.trinoUnnest) {
+      const auto &unnest = t.trinoUnnest->syntax;
+      if (!trino() || program.sourceDialect != Dialect::Trino)
+        fail("Trino UNNEST requires native row-source semantics");
+      if (unnest.arguments.empty() || (t.alias.empty() && !t.columnAliases.empty()))
+        fail("invalid Trino UNNEST row source", DiagnosticCode::InvalidQueryShape);
+      put("UNNEST(");
+      separated(unnest.arguments, [&](auto argument) { expr(q, argument, ExpressionRoot::Delimited); });
+      put(")");
+      if (unnest.withOrdinality) put(" WITH ORDINALITY");
+      if (!t.alias.empty()) {
+        put(" AS ");
+        identifier(t.alias);
+        if (!t.columnAliases.empty()) {
+          put("(");
+          separated(t.columnAliases, [&](const auto &column) { identifier(column); });
+          put(")");
+        }
+      }
+      return;
+    }
     if (t.h2RowFunction) {
       if (dialect != Dialect::H2 || program.sourceDialect != dialect)
         fail("H2 row functions require native row-source semantics");
@@ -3260,7 +3281,8 @@ class Printer {
       }
       if (!r.right)
         fail("join missing right operand", DiagnosticCode::InvalidQueryShape);
-      const bool nativeComma=pg() && program.sourceDialect==Dialect::PostgreSQL && r.comma;
+      const bool nativeTrino = trino() && program.sourceDialect == Dialect::Trino;
+      const bool nativeComma = r.comma && (nativeTrino || (pg() && program.sourceDialect == Dialect::PostgreSQL));
       const bool sqliteSource = program.sourceDialect == Dialect::SQLite;
       const bool sqliteComma = sqlite() && sqliteSource && r.comma;
       if (sqliteSource && !sqlite() && ((r.comma && (r.condition || !r.usingColumns.empty())) ||
@@ -3282,7 +3304,7 @@ class Printer {
         if (!mysql() || (r.lateral && !r.implicitLateral) || r.join != JoinKind::Inner || r.natural)
           fail("fixed join order requires a native STRAIGHT_JOIN");
         join = "STRAIGHT_JOIN";
-      } else if (r.lateral && !r.implicitLateral) {
+      } else if (r.lateral && !r.implicitLateral && !nativeTrino) {
         const bool postgresPredicate = pg() && program.sourceDialect == Dialect::PostgreSQL;
         if ((!mssql() && !oracle() && !pg()) ||
             (r.join != JoinKind::Cross && r.join != JoinKind::Left &&

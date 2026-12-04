@@ -163,7 +163,7 @@ const std::unordered_map<std::string, Entries> &registry() {
         false,false,true,FunctionVolatility::Stable);
     for(auto name:{"BOOL_AND","BOOL_OR"})add(name,agg,PG,1,1,ValueType::Boolean);
     add("ARRAY_AGG",agg,TR,1,1);
-    add("MAP",scalar,TR,2,2);
+    add("MAP",scalar,TR,0,2);
     add("CARDINALITY",scalar,TR,1,1,ValueType::Integer);
     add("ELEMENT_AT",scalar,TR,2,2);
     add("COUNT_IF",agg,TR,1,1,ValueType::Integer);
@@ -595,6 +595,7 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
   if(out.name=="CURRENT_DATE")out.maxArguments=0;
   if(out.name=="GROUPING")out.maxArguments=(dialect==Dialect::Oracle || dialect==Dialect::SQLServer)?1:dialect==Dialect::PostgreSQL?31:64;
   if ((dialect == Dialect::Db2 || dialect == Dialect::Firebird) && out.name == "COALESCE") out.minArguments = 2;
+  if (dialect == Dialect::Trino && out.name == "MAP" && arguments != 0) out.minArguments = 2;
   if (dialect == Dialect::Db2 && qualified && out.kind == RoutineKind::Window) return {};
   if(dialect==Dialect::Oracle && out.name=="REPLACE")out.minArguments=2;
   if(out.name=="ROUND") {out.maxArguments=dialect==Dialect::SQLServer?3:2;if(dialect==Dialect::SQLServer)out.minArguments=2;}

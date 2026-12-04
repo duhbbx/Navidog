@@ -707,6 +707,11 @@ struct OracleRowSource {
   ExprId value = 0;
   SourceRange origin;
 };
+struct TrinoUnnest {
+  std::vector<ExprId> arguments;
+  bool withOrdinality = false;
+  SourceRange origin;
+};
 struct TableSource {
   QualifiedName name;
   bool sqlServerTableVariable = false;
@@ -744,6 +749,7 @@ struct TableSource {
   std::vector<BasicSqlServerTableHint<NamePart>> sqlServerHints;
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::optional<OracleRowSource> oracleRowSource = {};
+  std::optional<TrinoUnnest> trinoUnnest = {};
 };
 struct ClickHouseOrderFill {
   ExprId from = 0, to = 0, step = 0, staleness = 0;
@@ -3614,6 +3620,10 @@ struct ModelOracleRowSource {
   OracleRowSource syntax;
   std::vector<std::size_t> argumentTables;
 };
+struct ModelTrinoUnnest {
+  TrinoUnnest syntax;
+  std::vector<std::size_t> argumentTables;
+};
 struct ModelTable {
   std::vector<std::string> name;
   std::string alias;
@@ -3659,6 +3669,7 @@ struct ModelTable {
   OracleSynonymResolution oracleSynonym = OracleSynonymResolution::None;
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::shared_ptr<const ModelOracleRowSource> oracleRowSource = {};
+  std::shared_ptr<const ModelTrinoUnnest> trinoUnnest = {};
 };
 struct ScopeSymbol {
   std::string name;
