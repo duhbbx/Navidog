@@ -1,3 +1,4 @@
+#include "database_search_internal.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/package_design.hpp"
@@ -31,6 +32,7 @@ class Fixture final : public Database {
     std::function<QueryResult(const QString &)> writer;
     std::function<QueryResult(TransactionAction, const Cancellation &)>
         transactor;
+    std::function<QueryResult(JdbcMetadata)> metadataReader;
     QString currentCatalog = "app";
     QueryResult execute(const QString &s, QueryLimits,
                         const Cancellation &) override {
@@ -49,6 +51,8 @@ class Fixture final : public Database {
     QueryResult jdbcMetadata(JdbcMetadata kind, const QString &,
                              const QString &, QueryLimits,
                              const Cancellation &) override {
+        if (metadataReader)
+            return metadataReader(kind);
         if (kind == JdbcMetadata::CurrentCatalog) {
             QueryResult r;
             r.columns = {"catalog"};
@@ -93,6 +97,8 @@ class PackageTest : public QObject {
         p.password = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_PASSWORD");
         p.database = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_DATABASE");
         p.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_JAR");
+        p.jdbcDriverClass = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_CLASS");
+        p.jdbcConnectionUrl = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_URL");
         p.oracle.clientDirectory =
             qEnvironmentVariable("NAVIDOG_TEST_ORACLE_CLIENT_DIR");
         p.advanced.connectTimeout = 4;
@@ -100,7 +106,24 @@ class PackageTest : public QObject {
         if (!availableDrivers().contains(p.driver))
             QSKIP("This build does not include the selected package driver");
         const bool fb = p.driver == DatabaseKind::Firebird,
-                   maria = p.driver == DatabaseKind::MariaDB;
+                   maria = p.driver == DatabaseKind::MariaDB,
+                   gbase = p.driver == DatabaseKind::GBase8s;
+        const auto longUnicode =
+            QString("程序包跨片段中文 空格保留 ").repeated(30);
+        if (gbase) {
+            auto metadataDb = connectDatabase(p);
+            CatalogNode connection;
+            connection.kind = "connection";
+            connection.database = p.database;
+            const auto schemas =
+                loadCatalog(*metadataDb, p, connection, cancellation());
+            QVERIFY2(std::any_of(schemas.nodes.cbegin(), schemas.nodes.cend(),
+                                 [&](const auto &schema) {
+                                     return schema.kind == "schema" &&
+                                            schema.schema == p.user;
+                                 }),
+                     qPrintable(schemas.error));
+        }
         if (maria)
             p.advanced.initialSql =
                 "SET SESSION collation_connection='utf8mb4_bin'";
@@ -111,12 +134,13 @@ class PackageTest : public QObject {
         n.database = p.database;
         n.schema = fb                             ? QString{}
                    : maria                        ? p.database
+                   : gbase                        ? p.user
                    : usesOraclePackages(p.driver) ? p.user.toUpper()
                                                   : QString("public");
-        const auto name =
-            (n.schema.isEmpty() ? QString{}
-                                : quoteIdentifier(n.schema, p.driver) + ".") +
-            quoteIdentifier(n.object, p.driver);
+        const auto name = (n.schema.isEmpty() || gbase
+                               ? QString{}
+                               : quoteIdentifier(n.schema, p.driver) + ".") +
+                          quoteIdentifier(n.object, p.driver);
         const auto specSql =
             fb ? "CREATE PACKAGE " + name +
                      " AS BEGIN FUNCTION score(p INTEGER) RETURNS INTEGER; END"
@@ -126,6 +150,10 @@ class PackageTest : public QObject {
                                   "FUNCTION literal_match RETURN INT; FUNCTION "
                                   "unicode_text RETURN VARCHAR(32); ")
                             : QString{}) +
+                     (gbase
+                          ? QString(
+                                "FUNCTION unicode_text RETURN VARCHAR(4000); ")
+                          : QString{}) +
                      "END;";
         const auto bodySql =
             fb ? "CREATE PACKAGE BODY " + name +
@@ -141,6 +169,10 @@ class PackageTest : public QObject {
                                 "END; FUNCTION unicode_text RETURN VARCHAR(32) "
                                 "AS BEGIN RETURN '包体中文'; END; ")
                           : QString{}) +
+                     (gbase ? QString("FUNCTION unicode_text RETURN "
+                                      "VARCHAR(4000) AS BEGIN RETURN '") +
+                                  longUnicode + "'; END; "
+                            : QString{}) +
                      "END;";
         auto result =
             applySourceChanges(p, {}, n, specSql, false, cancellation());
@@ -189,6 +221,19 @@ class PackageTest : public QObject {
                                         hit.node.object == n.object;
                              }),
                  qPrintable(found.warnings.join("\n")));
+        if (gbase) {
+            search.scope = DatabaseSearchScope::ObjectDefinitions;
+            search.text = "程序包跨片段中文 空格保留 程序包跨片段中文";
+            const auto code = searchDatabaseObjects(
+                p, p.database, search, cache.filePath("metadata.sqlite"), false,
+                cancellation());
+            QVERIFY2(std::any_of(code.hits.cbegin(), code.hits.cend(),
+                                 [&](const auto &hit) {
+                                     return hit.node.kind == "package" &&
+                                            hit.node.object == n.object;
+                                 }),
+                     qPrintable(code.warnings.join('\n')));
+        }
         auto call = "SELECT " + name + "." +
                     quoteIdentifier(fb                             ? "SCORE"
                                     : maria                        ? "score"
@@ -196,9 +241,9 @@ class PackageTest : public QObject {
                                                                    : "score",
                                     p.driver) +
                     "(7)" +
-                    (fb                             ? " FROM RDB$DATABASE"
-                     : usesOraclePackages(p.driver) ? " FROM dual"
-                                                    : "");
+                    (fb ? " FROM RDB$DATABASE"
+                     : gbase || usesOraclePackages(p.driver) ? " FROM dual"
+                                                             : "");
         auto value = db->execute(call, {}, cancellation());
         QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
         QCOMPARE(value.rows.value(0).value(0).toInt(), 8);
@@ -368,6 +413,13 @@ class PackageTest : public QObject {
                          .toString(),
                      originalCollation);
         }
+        if (gbase) {
+            const auto unicode =
+                db->execute("SELECT " + name + ".\"unicode_text\"() FROM dual",
+                            {}, cancellation());
+            QVERIFY2(unicode.error.isEmpty(), qPrintable(unicode.error));
+            QCOMPARE(unicode.rows.value(0).value(0).toString(), longUnicode);
+        }
         db.reset();
         db = connectDatabase(p);
         const auto replayBaseline =
@@ -456,7 +508,7 @@ class PackageTest : public QObject {
                        DatabaseKind::Kingbase, DatabaseKind::GaussDb,
                        DatabaseKind::OpenGauss, DatabaseKind::HighGo,
                        DatabaseKind::XuguDb, DatabaseKind::Vastbase,
-                       DatabaseKind::SunDb}) {
+                       DatabaseKind::SunDb, DatabaseKind::GBase8s}) {
             QVERIFY(supportsPackages(k));
             const auto definition =
                 packageTemplate(profile(k), node("packageBody"));
@@ -499,7 +551,7 @@ class PackageTest : public QObject {
                        DatabaseKind::Kingbase, DatabaseKind::GaussDb,
                        DatabaseKind::OpenGauss, DatabaseKind::HighGo,
                        DatabaseKind::XuguDb, DatabaseKind::Vastbase,
-                       DatabaseKind::SunDb}) {
+                       DatabaseKind::SunDb, DatabaseKind::GBase8s}) {
             auto p = profile(k);
             auto parent = node();
             parent.kind =
@@ -845,6 +897,146 @@ class PackageTest : public QObject {
                     "collation_connection=@navidog_package_collation"));
             }
         }
+    }
+    void gbaseCatalogFragmentsPreserveUnicodeAndWhitespace() {
+        const auto p = profile(DatabaseKind::GBase8s);
+        auto n = node("packageBody");
+        n.schema = "app";
+        n.object = "api";
+        const auto first =
+            QString("CREATE PACKAGE BODY api AS FUNCTION text_value RETURN "
+                    "VARCHAR(4000) AS BEGIN RETURN '程序包 ");
+        const auto second = QString(" 跨片段中文'; END; END;");
+        Fixture db;
+        db.reader = [&](const QString &query) {
+            if (query.contains("DBINFO"))
+                return rows({"database"}, {{db.currentCatalog}});
+            if (query.contains("sysprocbody"))
+                return rows({"seqno", "data", "procid"},
+                            {{1, first + QString(11, QChar(0)), 17},
+                             {2, second + QString(5, QChar(0)), 17}});
+            return rows({"procname"}, {{"api"}});
+        };
+        const auto d = readPackageDefinition(db, p, n, cancellation());
+        QCOMPARE(d.sql, first + second);
+        QVERIFY(!preparePackageSql(d.sql, p, n, true).isEmpty());
+        QVERIFY(db.queries.join('\n').contains("p.type=2"));
+        QVERIFY(!supportsPackageCompile(p.driver));
+        QVERIFY(supportsPackageBodyDrop(p.driver));
+        auto root = n;
+        root.kind = "package";
+        QCOMPARE(loadPackageCatalog(db, p, root, cancellation()).nodes.size(),
+                 2);
+        db.currentCatalog = "other_database";
+        const auto count = db.queries.size();
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, p, n, cancellation()),
+            std::runtime_error);
+        QCOMPARE(db.queries.size(), count + 1);
+        db.currentCatalog = "app";
+        for (const auto invalid :
+             {rows({"seqno", "data", "procid"}, {{2, first, 17}}),
+              rows({"seqno", "data", "procid"},
+                   {{1, first, 17}, {2, second, 18}}),
+              rows({"seqno", "data", "procid"},
+                   {{1, first + QChar(0) + "unexpected", 17}})}) {
+            db.reader = [invalid](const QString &query) {
+                return query.contains("DBINFO") ? rows({"database"}, {{"app"}})
+                                                : invalid;
+            };
+            QVERIFY_EXCEPTION_THROWN(
+                readPackageDefinition(db, p, n, cancellation()),
+                std::runtime_error);
+        }
+    }
+    void manualJdbcRoutineNamesKeepDistinctCacheIdentities() {
+        Fixture db;
+        db.metadataReader = [](JdbcMetadata kind) {
+            if (kind == JdbcMetadata::Functions)
+                return rows(
+                    {"FUNCTION_SCHEM", "FUNCTION_NAME", "SPECIFIC_NAME"},
+                    {{"app", "first", ""},
+                     {"app", "second", ""},
+                     {"app", "first", ""}});
+            return QueryResult{};
+        };
+        auto p = profile(DatabaseKind::GBase8s);
+        p.id = "owned-manual-jdbc-cache";
+        const auto snapshot =
+            collectMetadata(db, p, "app", cancellation(), true);
+        QCOMPARE(snapshot.objects.size(), 2);
+        QVERIFY(snapshot.objects[0].key != snapshot.objects[1].key);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        MetadataStore cache(directory.filePath("metadata.sqlite"));
+        cache.replace(snapshot);
+        const auto restored = cache.load(snapshot.key);
+        QVERIFY(restored);
+        QCOMPARE(restored->objects.size(), 2);
+    }
+    void packageSearchWorksWithManualAndExtendedWireProfiles() {
+        for (const auto kind : {DatabaseKind::GBase8s, DatabaseKind::HighGo,
+                                DatabaseKind::Vastbase}) {
+            Fixture db;
+            const auto source =
+                QString("CREATE PACKAGE API AS -- 跨片段中文\nEND;");
+            db.reader = [kind, source](const QString &query) {
+                if (query.contains("b.data"))
+                    return rows({"schema", "name", "kind", "text"},
+                                {{"app", "API", "package",
+                                  source.left(28) + QString(7, QChar(0))},
+                                 {"app", "API", "package",
+                                  source.mid(28) + QString(3, QChar(0))}});
+                if (query.startsWith("SELECT TRIM(owner)") ||
+                    query.startsWith("SELECT owner,object_name") ||
+                    query.startsWith("SELECT n.nspname,p.pkgname,'package'"))
+                    return rows(
+                        {"schema", "name", "kind", "text", "comment", "parent"},
+                        {{"app", "API", "package",
+                          kind == DatabaseKind::Vastbase ? source : QString{},
+                          "", ""}});
+                if (query.contains("FROM all_source"))
+                    return rows({"schema", "name", "kind", "text"},
+                                {{"app", "API", "package", source}});
+                return QueryResult{};
+            };
+            const auto snapshot = search_detail::collect(
+                db, profile(kind), "app", cancellation(), false);
+            const auto found = std::find_if(
+                snapshot.objects.cbegin(), snapshot.objects.cend(),
+                [](const auto &object) {
+                    return object.kind == "package" && object.name == "API";
+                });
+            QVERIFY(found != snapshot.objects.cend());
+            QCOMPARE(found->definition, source);
+            QCOMPARE(snapshot.driver, kind);
+            if (kind != DatabaseKind::GBase8s)
+                QVERIFY(!snapshot.tablesComplete);
+        }
+    }
+    void gbaseWritesRequireTheServerUserToOwnThePackage() {
+        const auto p = profile(DatabaseKind::GBase8s);
+        auto n = node("packageSpec");
+        n.schema = "app";
+        Fixture db;
+        db.reader = [](const QString &query) {
+            return query.contains("DBINFO")
+                       ? rows({"database"}, {{"app"}})
+                       : rows({"user"}, {{"another_owner                 "}});
+        };
+        auto result = applyPackageChanges(db, p, {}, n, packageTemplate(p, n),
+                                          false, cancellation());
+        QVERIFY(!result.applied);
+        QVERIFY(result.error.contains("所属用户"));
+        QVERIFY(db.definitions.isEmpty());
+        db.reader = [](const QString &query) {
+            return query.contains("DBINFO")
+                       ? rows({"database"}, {{"app"}})
+                       : rows({"user"}, {{"app                             "}});
+        };
+        verifyPackageWriteScope(db, p, n, cancellation());
+        QCOMPARE(packageDropSql(p, n), QString("DROP PACKAGE \"API\""));
+        QVERIFY(!packageTemplate(p, n).contains("\"app\"."));
     }
     void commentedCatalogSourcePreservesText() {
         Fixture db;

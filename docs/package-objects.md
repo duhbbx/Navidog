@@ -36,6 +36,7 @@ Navidog 在支持程序包的连接下提供“包”目录。包头与包体使
 | 虚谷 XuguDB V11 / V12 | `ALL_PACKAGES` 的完整 `SPEC`、`BODY`，按当前数据库及 Schema 关联 `ALL_SCHEMAS` | `RECOMPILE` 重新编译整个包，检查包与全部成员有效状态 |
 | 海量 Vastbase G100 Oracle 兼容模式 | `GS_PACKAGE`；按包 OID 优先读取 `PG_VASTBASE_SOURCE` 的完整原始定义 | 使用 `COMPILE PACKAGE / SPECIFICATION / BODY`，按 V3.0.8 文档适配 |
 | 科蓝 SUNDB | `DICTIONARY_SCHEMA.ALL_OBJECTS`、`DICTIONARY_SCHEMA.ALL_SOURCE`；按 `SCHEMA_NAME` 定位，区分对象拥有者 | 可编译整个包、包头或包体，不使用 `REUSE SETTINGS` |
+| 南大通用 GBase 8s V8.8 | `SYSPROCEDURES` 的包类型与 `SYSPROCBODY` 的有序源码片段 | 保存定义时编译 |
 
 MariaDB 新建包使用专用会话的 Oracle 模式；修改已有包时恢复该对象记录的 SQL 模式、字符集和连接排序规则。不会更改查询标签的会话设置。
 
@@ -46,6 +47,8 @@ Firebird 修改包头使用 `ALTER PACKAGE`，修改包体使用事务中的 `RE
 openGauss / GaussDB 的 `PACKAGE DECLARE` 和 `INSTANTIATION` 是系统目录内部格式。编辑器将其还原为可执行的包定义，不将内部标记直接提交给服务器。
 
 openGauss 替换包头也会移除原包体，保存后请核对自动恢复的包体草稿，再重新保存包体。
+
+GBase 8s 包 DDL 不能带 Schema 前缀，只能以所属用户创建、修改和删除；Navidog 在写入前核对服务器当前用户及实际数据库。手工 JDBC URL 需启用 `DELIMIDENT=y`，建议同时设置 `sqlmode=oracle`。保存使用专用会话的 Oracle SQL 模式。源码逐片段去除存储填充，保留中文、空格和换行；替换包头后也会恢复被删除的包体草稿。导出脚本注明所属用户，并将执行会话切换为 Oracle SQL 模式。
 
 Vastbase 的包头可能带有独立运行设置。优先读取完整原始语句以保留这些设置；完整语句不可读且目录记录了非空设置时，停止生成定义，避免在保存或导出时丢失设置。不会采用可能包含失败创建记录的 `DBE_PLDEVELOPER.gs_source` 代替当前有效对象。此次本地 Vastbase 镜像的试用许可已过期，未执行服务器生命周期验证，适配采用厂商目录、命令及源码格式回归测试。
 
@@ -71,6 +74,7 @@ ctest --test-dir build -R 'navidog-packages|navidog-ui' --output-on-failure
 python3 scripts/test-package-objects.py mariadb firebird firebird3 opengauss oracle \
   --opengauss-jar /path/to/official-opengauss-jdbc.jar
 python3 scripts/test-package-objects.py dameng --dameng-jar /path/to/DmJdbcDriver18.jar
+python3 scripts/test-package-objects.py gbase8s --gbase8s-jar /path/to/gbasedbtjdbc.jar
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:10.6
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:13.0
 python3 scripts/test-package-objects.py mariadb --ui
@@ -79,7 +83,7 @@ python3 scripts/test-package-objects.py opengauss --ui --opengauss-jar /path/to/
 
 集成脚本仅新建带测试标签的临时容器。凭据在内存中生成，不读取现有连接配置或现有数据库，结束时删除自己的容器。
 
-已在本地临时实例完成 Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 和 Firebird 5 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证包头替换后的包体恢复、中文文本与排序规则。OceanBase Oracle、KingbaseES、YashanDB、瀚高、虚谷和 Vastbase 的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。
+已在本地临时实例完成 Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 / 5 和 GBase 8s V8.8 3.6.3_3x2_1 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证中文文本与排序规则，GBase 8s 使用 3.6.2_2 JDBC 驱动验证源码跨片段的中文及空格，并覆盖包头替换后的包体恢复。OceanBase Oracle、KingbaseES、YashanDB、瀚高、虚谷和 Vastbase 的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。瀚高和 Vastbase 的搜索当前补充包目录，其余对象的完整元数据收集仍有提示。
 
 Vastbase 厂商参考：[包目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/464754e597774067a7e779ae6b451259)、[原始源码目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/db497a798a6f4773a8b4994460c438a3)、[创建包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/a56185989b9845f383b57f8525a31a6d)、[编译包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/7c7a47b2ab334d038f6e7ed6df26abc2)。
 
@@ -88,5 +92,7 @@ SUNDB 需要安装数据库随附的字典模式视图，Navidog 不自动创建
 虚谷厂商参考：[包操作](https://help.xugudb.com/content/reference/object/package)、[包目录及完整源码](https://docs.xugudb.com/content/reference/system-view/all/all_packages)、[Schema 目录](https://help.xugudb.com/content/reference/system-view/all/all_schemas)。源码中的 `FORCE` 和 `END schema.package` 会保留，编辑前会核对 JDBC 当前数据库，防止跨库同名对象误操作。
 
 瀚高厂商参考：[包及包体 DDL](https://www.highgo.com/document/v9/zh-cn/compatibility/compOracle11.html)、[Oracle 兼容目录](https://www.highgo.com/document/v9/zh-cn/compatibility/compOracle2.html)。
+
+GBase 8s 厂商参考：[包的创建、引用和删除](https://www.gbase.cn/news/3714)。目录类型、源码分片、当前用户限制和包头替换行为另经上述独立临时实例核实。
 
 相关厂商参考：[Oracle 编译设置](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/COMPILE-clause.html)、[达梦包语法](https://eco.dameng.com/document/dm/zh-cn/pm/package.html)、[MariaDB 程序包](https://mariadb.com/docs/server/reference/sql-statements/data-definition/create/create-package)、[Firebird 包目录](https://www.firebirdsql.org/file/documentation/chunk/en/refdocs/fblangref50/fblangref-appx04-packages.html)、[openGauss 包目录](https://docs.opengauss.org/en/docs/latest/database_reference/gs_package.html)、[KingbaseES 包目录](https://docs.kingbase.com.cn/cn/KES-V9R4C16/reference/database/系统视图/kes_views/metadata_views/sys_package/)、[YashanDB 编译](https://doc.yashandb.com/yashandb/23.5/zh/All-Manuals/Development-Guide/SQL-Reference-Manual/SQL-Statements/ALTER-PACKAGE.html)。

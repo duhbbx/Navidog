@@ -247,7 +247,7 @@ private slots:
     }
     void packageEditorOutlineNavigatesCatalogDefinitions() {
         using namespace navidog;
-        for(const auto kind:{DatabaseKind::Oracle,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::YashanDb,DatabaseKind::XuguDb}){
+        for(const auto kind:{DatabaseKind::Oracle,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::YashanDb,DatabaseKind::XuguDb,DatabaseKind::GBase8s}){
             ConnectionProfile p;p.driver=kind;p.database="app";
             CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.database="app";n.schema="APP";
             SourcePane pane(p,n,true);pane.resize(1100,700);pane.show();

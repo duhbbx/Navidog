@@ -9,6 +9,8 @@ bool usesOraclePackages(DatabaseKind);
 bool supportsPackageCompile(DatabaseKind);
 bool supportsPackageBodyDrop(DatabaseKind);
 bool packageFolderParent(const ConnectionProfile &, const CatalogNode &);
+void verifyPackageWriteScope(Database &, const ConnectionProfile &,
+                             const CatalogNode &, const Cancellation &);
 QString packageKeyword(const QString &kind);
 QString packageTemplate(const ConnectionProfile &, const CatalogNode &);
 QString packageDefinitionSql(const ConnectionProfile &, const CatalogNode &);

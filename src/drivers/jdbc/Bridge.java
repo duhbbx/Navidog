@@ -334,7 +334,9 @@ public final class Bridge {
         try (Statement statement = parameterCount == 0 ? connection.createStatement() : connection.prepareStatement(sql)) {
             request.statement = statement;
             String statementClass = statement.getClass().getName();
-            boolean singleResult = statementClass.startsWith("org.apache.hive.jdbc.") || statementClass.startsWith("org.neo4j.jdbc.");
+            // GBase 8s cannot advance after closing its sole statement result.
+            boolean singleResult = statementClass.startsWith("org.apache.hive.jdbc.") ||
+                statementClass.startsWith("org.neo4j.jdbc.") || statementClass.startsWith("com.gbasedbt.");
             if (timeout > 0) statement.setQueryTimeout(timeout);
             statement.setFetchSize(128);
             boolean hasRows;

@@ -31,6 +31,10 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             if (out.objects.size() > 20000) throw std::runtime_error("搜索对象超过 20000 个，请缩小 Schema 范围");
         }
         out.tablesComplete &= !schemas.truncated && !schemas.cellTruncated;
+    } else if(p.driver==K::HighGo || p.driver==K::Vastbase) {
+        // These wire profiles do not yet provide general metadata collection.
+        // Their package catalogs below are independent and remain searchable.
+        out.objectWarning="此连接当前仅收集程序包搜索目录，其他对象目录尚不完整";
     } else out = collectMetadata(db, p, schema, cancel, true, includeSystemObjects);
     out.driver = p.driver;
     out.profileId = p.id;
@@ -115,6 +119,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         extraObjects("SELECT owner,object_name,'package','','','' FROM all_objects WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)));
     } else if(p.driver==K::XuguDb) {
         extraObjects("SELECT s.SCHEMA_NAME,p.PACK_NAME,'package',COALESCE(TO_CHAR(p.SPEC),'') || CHR(10) || COALESCE(TO_CHAR(p.BODY),''),p.COMMENTS,'' FROM ALL_PACKAGES p JOIN ALL_SCHEMAS s ON s.DB_ID=p.DB_ID AND s.SCHEMA_ID=p.SCHEMA_ID WHERE p.DB_ID=CURRENT_DB_ID"+(schema.isEmpty()?QString{}:" AND s.SCHEMA_NAME="+lit(schema,p.driver)));
+    } else if(p.driver==K::GBase8s) {
+        extraObjects("SELECT TRIM(owner),procname,'package','','','' FROM sysprocedures WHERE isproc='p' AND type=1"+(schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)));
     }
     QHash<QPair<QString,QString>, QVector<int>> byName;
     for (int i = 0; i < out.objects.size(); ++i) {
@@ -137,7 +143,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
 
     // All queries are bounded and each optional catalog can fail independently.
     qint64 bytes = 0;
-    const auto enrich = [&](const QString& sql, bool definition, bool lines = false, const QStringList& kinds = {}) {
+    const auto enrich = [&](const QString& sql, bool definition, bool lines = false, const QStringList& kinds = {},const QString& separator="\n") {
         if (sql.isEmpty() || cancel->load()) return;
         try {
             const auto result = db.execute(sql, {50000, 8*1024*1024, 65536}, cancel);
@@ -147,7 +153,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             if (!result.error.isEmpty() || result.cancelled) return;
             for (const auto& row : result.rows) {
                 if (cancel->load()) break;
-                const auto content = row.value(3).toString();
+                auto content = row.value(3).toString();
+                if(p.driver==K::GBase8s && definition)content.remove(QChar(0));
                 if (content.isEmpty()) continue;
                 for (const auto index : byName.value({row.value(0).toString(), row.value(1).toString()})) {
                     auto& object = out.objects[index];
@@ -169,7 +176,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
                         continue;
                     }
                     bytes += cost;
-                    if (!definition || lines) *dest += (dest->isEmpty() ? QString{} : "\n") + text;
+                    if (!definition || lines) *dest += (dest->isEmpty() ? QString{} : separator) + text;
                     else *dest = text;
                 }
             }
@@ -182,6 +189,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     const auto routineComments = [&](const QString& sql) { enrich(sql,false,false,{"function","procedure"}); };
     const auto database = lit(p.database, p.driver);
     const auto owner = schema.isEmpty() && usesOracleSql(p.driver) ? p.user.toUpper() : schema;
+    if(p.driver==K::GBase8s)
+        enrich("SELECT TRIM(p.owner),p.procname,'package',b.data FROM sysprocedures p JOIN sysprocbody b ON b.procid=p.procid WHERE p.isproc='p' AND p.type IN(1,2) AND b.datakey='T'"+(schema.isEmpty()?QString{}:" AND p.owner="+lit(schema,p.driver))+" ORDER BY p.owner,p.procname,p.type,b.seqno",true,true,{"package"},QString{});
     if (isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver)) {
         // MySQL metadata uses database names as the owner; normalize the lookup.
         byName.clear();

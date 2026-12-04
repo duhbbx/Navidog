@@ -6,6 +6,7 @@ No existing container, database, connection profile or user data is selected.
 """
 import argparse
 import os
+import platform
 from pathlib import Path
 import secrets
 import shlex
@@ -17,8 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng"], default=["mariadb", "firebird", "opengauss", "oracle"])
+    parser.add_argument("engines", nargs="*", choices=["mariadb", "firebird", "firebird3", "oracle", "opengauss", "dameng", "gbase8s"], default=["mariadb", "firebird", "opengauss", "oracle"])
     parser.add_argument("--dameng-jar", type=Path)
+    parser.add_argument("--gbase8s-jar", type=Path)
+    parser.add_argument("--gbase8s-image", default="liaosnet/gbase8s:"+("v8.8_3633x21_csdk_arm64" if platform.machine().lower() in ("arm64","aarch64") else "v8.8_3633x42_csdk_x64"))
     parser.add_argument("--mariadb-image", default="mariadb:11.4",
                         help="MariaDB image to provision for version-specific package checks")
     parser.add_argument("--ui", action="store_true",
@@ -44,6 +47,7 @@ def main():
             "oracle": ("gvenzl/oracle-free:slim-faststart", 1521),
             "opengauss": ("enmotech/opengauss-lite:latest", 5432),
             "dameng": ("dm8_single:dm8_20240715_rev232765_x86_rh6_64", 5236),
+            "gbase8s": (args.gbase8s_image, 9088),
         }[engine]
         env = dict(os.environ, NAVIDOG_PACKAGE_TEST_OWNED="1", NAVIDOG_PACKAGE_TEST_KIND="firebird" if engine == "firebird3" else engine,
                    NAVIDOG_PACKAGE_TEST_PASSWORD=password)
@@ -61,6 +65,13 @@ def main():
                 parser.error("Pass --dameng-jar with an official Dameng JDBC JAR")
             startup = 'IFS= read -r SYSDBA_PWD; export SYSDBA_PWD; export ADMIN_PWD="$SYSDBA_PWD" DM_USER_PWD="$SYSDBA_PWD" BUFFER=128; exec /opt/startup.sh'
             env.update(NAVIDOG_PACKAGE_TEST_USER="SYSDBA", NAVIDOG_PACKAGE_TEST_DATABASE="DAMENG", NAVIDOG_PACKAGE_TEST_JAR=str(args.dameng_jar.resolve()))
+        elif engine == "gbase8s":
+            if not args.gbase8s_jar or not args.gbase8s_jar.is_file():
+                parser.error("Pass --gbase8s-jar with a GBase 8s JDBC JAR")
+            # The image entrypoint prints USERPASS; remove that line before Docker can log it.
+            startup = "IFS= read -r USERPASS; export USERPASS MEMS=1024 CPUS=1; /usr/local/bin/docker_entrypoint.sh 2>&1 | sed -u '/Use password : /d'"
+            env.update(NAVIDOG_PACKAGE_TEST_USER="gbasedbt", NAVIDOG_PACKAGE_TEST_DATABASE="navidog_packages",
+                       NAVIDOG_PACKAGE_TEST_JAR=str(args.gbase8s_jar.resolve()), NAVIDOG_PACKAGE_TEST_CLASS="com.gbasedbt.jdbc.Driver")
         else:
             if not args.opengauss_jar.is_file():
                 parser.error("Pass --opengauss-jar with an official openGauss JDBC JAR")
@@ -82,10 +93,13 @@ def main():
             elif engine == "dameng":
                 command = 'export LD_LIBRARY_PATH=/opt/dmdbms/bin; exec /opt/dmdbms/bin/disql -S /nolog'
                 statement = 'CONNECT SYSDBA/"' + password + '"@127.0.0.1:5236;\n' + statement + ';\nEXIT;\n'
+            elif engine == "gbase8s":
+                command = 'exec dbaccess - -'
+                statement = "DATABASE navidog_packages; SELECT 1 FROM systables WHERE tabid=1;\n" if statement == "SELECT 1" else statement
             else:
                 command = 'IFS= read -r PGPASSWORD; export PGPASSWORD; exec gsql -h /tmp -X -v ON_ERROR_STOP=1 -d ' + shlex.quote(database or "postgres") + ' -c ' + shlex.quote(statement)
-            command_args = ["su", "-", "omm", "-c", command] if engine == "opengauss" else ["/bin/bash", "-c", command]
-            payload = statement if engine in ("oracle", "dameng") else password + "\n" + (statement if engine.startswith("firebird") else "")
+            command_args = ["su", "-", "omm", "-c", command] if engine == "opengauss" else ["su", "-", "gbasedbt", "-c", command] if engine == "gbase8s" else ["/bin/bash", "-c", command]
+            payload = statement if engine in ("oracle", "dameng", "gbase8s") else password + "\n" + (statement if engine.startswith("firebird") else "")
             return subprocess.run(["docker", "exec", "-i", name, *command_args], input=payload, text=True, capture_output=True, timeout=30)
 
         print(f"Provisioning disposable {engine} package fixture", flush=True)
@@ -105,6 +119,12 @@ def main():
                 if ready_marker and ready_marker not in boot.stdout + boot.stderr:
                     time.sleep(1)
                     continue
+                if engine == "gbase8s":
+                    state=docker("exec",name,"su","-","gbasedbt","-c","onstat -")
+                    if "On-Line" in state.stdout:
+                        break
+                    time.sleep(1)
+                    continue
                 try:
                     result=service_sql()
                     if result.returncode == 0 and (engine!="dameng" or ("1" in result.stdout and not any(marker in result.stdout for marker in ("错误", "失败", "[-")))):
@@ -117,6 +137,12 @@ def main():
             port_result = docker("port", name, f"{private_port}/tcp")
             port_result.check_returncode()
             env["NAVIDOG_PACKAGE_TEST_PORT"] = port_result.stdout.strip().rsplit(":", 1)[1]
+            if engine == "gbase8s":
+                result=service_sql("CREATE DATABASE navidog_packages WITH LOG;\n")
+                if "数据库已建立" not in result.stdout+result.stderr and "Database created" not in result.stdout+result.stderr:
+                    raise RuntimeError("Owned GBase database creation failed: "+result.stdout+result.stderr)
+                env["NAVIDOG_PACKAGE_TEST_URL"]=("jdbc:gbasedbt-sqli://127.0.0.1:"+env["NAVIDOG_PACKAGE_TEST_PORT"]+
+                    "/navidog_packages:GBASEDBTSERVER=gbase01;DB_LOCALE=zh_CN.utf8;CLIENT_LOCALE=zh_CN.utf8;DELIMIDENT=y;sqlmode=oracle;IFX_LOCK_MODE_WAIT=5;")
             if engine == "dameng":
                 result=service_sql('CREATE USER NAVIDOG_PACKAGE_OWNER IDENTIFIED BY "'+password+'";\nGRANT RESOURCE TO NAVIDOG_PACKAGE_OWNER;\nGRANT CREATE PACKAGE, DROP PACKAGE, EXECUTE PACKAGE TO NAVIDOG_PACKAGE_OWNER')
                 if result.returncode or any(marker in result.stdout for marker in ("错误", "失败", "[-")):

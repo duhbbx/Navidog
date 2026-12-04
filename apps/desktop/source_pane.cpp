@@ -54,6 +54,7 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     if(n.kind=="sequence" && existing && (!navidog::supportsSequenceAlter(p.driver) || !baseline.creationContext.value("alterSupported").toBool(true)))message->setText("此连接提供序列新建、查看和删除操作；已有定义只读。");
     if(navidog::isPackageObject(n.kind))message->setText(n.kind=="packageBody"?"包体需实现包头中声明的子程序。保存包体保留包头。":"先保存包头，再通过包菜单新建 / 打开包体。修改包头后请检查包体；删除包头会同时删除包体。");
     if(p.driver==navidog::DatabaseKind::MariaDB && navidog::isPackageObject(n.kind) && n.kind!="packageBody")message->setText("MariaDB 替换已有包头时会删除包体。保存前会完整读取包体并保留为草稿；保存包头后，请核对并重新保存包体。");
+    if(p.driver==navidog::DatabaseKind::GBase8s && navidog::isPackageObject(n.kind))message->setText("GBase 8s 包 DDL 需要以所属用户连接，JDBC URL 需启用 DELIMIDENT=y。替换包头会删除包体，原包体将保留为恢复草稿。");
     if(p.http.enabled)message->setText("HTTP 连接可读取定义。保存对象请使用直连或 SSH 连接。");
     if(!existing){try{editor->setPlainText(navidog::sourceTemplate(p,n));}catch(const std::exception& error){message->setText(QString::fromUtf8(error.what()));}}
     if(debugger)debugger->setContext(profile,baseline);

@@ -42,7 +42,7 @@ QString scope(const ConnectionProfile &p, const CatalogNode &n) {
                : n.schema;
 }
 QString qualified(const ConnectionProfile &p, const CatalogNode &n) {
-    if (p.driver == K::Firebird)
+    if (p.driver == K::Firebird || p.driver == K::GBase8s)
         return quoteIdentifier(n.object, p.driver);
     const auto schema = scope(p, n);
     return (schema.isEmpty() ? QString{}
@@ -132,7 +132,9 @@ QString identifierAt(const Header &h, int i, K kind) {
     }
     if (t.kind != sql::TokenKind::Word)
         fail("包名无效");
-    return kind == K::MariaDB ? s : postgres(kind) ? s.toLower() : s.toUpper();
+    return kind == K::MariaDB                     ? s
+           : postgres(kind) || kind == K::GBase8s ? s.toLower()
+                                                  : s.toUpper();
 }
 QString xuguCatalog(const CatalogNode &n) {
     return " FROM ALL_PACKAGES p JOIN ALL_SCHEMAS s ON s.DB_ID=p.DB_ID AND "
@@ -144,19 +146,25 @@ bool truth(const QString &v) {
     return v.compare("t", Qt::CaseInsensitive) == 0 ||
            v.compare("true", Qt::CaseInsensitive) == 0 || v == "1";
 }
-void verifyXuguSession(Database &db, const CatalogNode &n,
-                       const Cancellation &cancel) {
+void verifyPackageDatabase(Database &db, K kind, const CatalogNode &n,
+                           const Cancellation &cancel) {
     if (cancel->load())
         fail("操作已停止");
-    const auto r = db.jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {},
-                                   {1, 8192, 1024}, cancel);
+    const auto r =
+        kind == K::GBase8s
+            ? read(db, "SELECT DBINFO('dbname') FROM systables WHERE tabid=1",
+                   cancel, {1, 8192, 1024})
+            : db.jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {},
+                              {1, 8192, 1024}, cancel);
     if (r.cancelled || cancel->load())
         fail("操作已停止");
     if (!r.error.isEmpty())
         fail(r.error);
     if (r.truncated || r.cellTruncated || r.rows.size() != 1 ||
         r.rows[0].value(0).toString().isEmpty() ||
-        (!n.database.isEmpty() && r.rows[0].value(0).toString() != n.database))
+        (!n.database.isEmpty() &&
+         (kind == K::GBase8s ? r.rows[0].value(0).toString().trimmed()
+                             : r.rows[0].value(0).toString()) != n.database))
         fail("无法确认程序包所属数据库，请重新打开当前连接的 Schema");
 }
 Header header(const QString &source, K kind) {
@@ -472,13 +480,28 @@ bool supportsPackageBodyDrop(K k) {
 }
 bool supportsPackages(K k) {
     return oracle(k) || k == K::MariaDB || k == K::Firebird || gauss(k) ||
-           k == K::Kingbase || k == K::XuguDb;
+           k == K::Kingbase || k == K::XuguDb || k == K::GBase8s;
 }
 bool packageFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
     return supportsPackages(p.driver) &&
            (p.driver == K::MariaDB || p.driver == K::Firebird
                 ? n.kind == "database"
                 : n.kind == "schema");
+}
+void verifyPackageWriteScope(Database &db, const ConnectionProfile &p,
+                             const CatalogNode &n, const Cancellation &cancel) {
+    identity(p, n);
+    if (p.driver == K::XuguDb || p.driver == K::GBase8s)
+        verifyPackageDatabase(db, p.driver, n, cancel);
+    if (p.driver == K::GBase8s) {
+        const auto current =
+            read(db, "SELECT USER FROM systables WHERE tabid=1", cancel,
+                 {1, 8192, 1024});
+        if (current.rows.size() != 1 ||
+            current.rows[0].value(0).toString().trimmed() != n.schema)
+            fail("GBase 8s 包 DDL 不支持 Schema "
+                 "前缀，请使用包所属用户连接后再创建、修改或删除");
+    }
 }
 QString packageKeyword(const QString &kind) {
     return kind == "packageBody" ? "PACKAGE BODY" : "PACKAGE";
@@ -493,8 +516,9 @@ QString packageTemplate(const ConnectionProfile &p, const CatalogNode &n) {
                     ? QString("PROCEDURE run AS\n    BEGIN\n    END")
                     : QString("PROCEDURE run;")) +
                "\nEND";
-    const auto type =
-        p.driver == K::MariaDB ? QString("INT") : QString("NUMBER");
+    const auto type = p.driver == K::MariaDB || p.driver == K::GBase8s
+                          ? QString("INT")
+                          : QString("NUMBER");
     const auto finish = "END" +
                         ((gauss(p.driver) || p.driver == K::Kingbase)
                              ? " " + quoteIdentifier(n.object, p.driver)
@@ -517,6 +541,13 @@ QString packageDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
                "RDB$PACKAGE_HEADER_SOURCE,RDB$PACKAGE_BODY_SOURCE,RDB$VALID_"
                "BODY_FLAG FROM RDB$PACKAGES WHERE RDB$PACKAGE_NAME=" +
                lit(n.object, p.driver);
+    if (p.driver == K::GBase8s)
+        return "SELECT b.seqno,b.data,p.procid FROM sysprocedures p JOIN "
+               "sysprocbody b ON b.procid=p.procid WHERE p.owner=" +
+               lit(n.schema, p.driver) +
+               " AND p.procname=" + lit(n.object, p.driver) +
+               " AND p.isproc='p' AND p.type=" + (body ? "2" : "1") +
+               " AND b.datakey='T' ORDER BY p.procid,b.seqno";
     if (p.driver == K::XuguDb)
         return "SELECT TO_CHAR(p.SPEC) AS SPEC,TO_CHAR(p.BODY) AS "
                "BODY,p.VALID,p.ALL_OK,p.CREATE_TIME,p.COMMENTS" +
@@ -613,9 +644,9 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                                  const CatalogNode &n,
                                  const Cancellation &cancel) {
     CatalogResult out;
-    if (p.driver == K::XuguDb &&
+    if ((p.driver == K::XuguDb || p.driver == K::GBase8s) &&
         (n.kind == "packages" || isPackageObject(n.kind)))
-        verifyXuguSession(db, n, cancel);
+        verifyPackageDatabase(db, p.driver, n, cancel);
     if (n.kind == "package") {
         identity(p, n);
         out.nodes << part(n, false);
@@ -631,6 +662,11 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
             sql = "SHOW PACKAGE BODY STATUS WHERE Db=" +
                   lit(scope(p, n), p.driver) +
                   " AND Name=" + lit(n.object, p.driver);
+        else if (p.driver == K::GBase8s)
+            sql = "SELECT procname FROM sysprocedures WHERE owner=" +
+                  lit(n.schema, p.driver) +
+                  " AND procname=" + lit(n.object, p.driver) +
+                  " AND isproc='p' AND type=2";
         else
             sql = packageDefinitionSql(p, b);
         const auto r = read(db, sql, cancel, {2, 8 * 1024 * 1024, 1024 * 1024});
@@ -670,6 +706,10 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         sql = "SELECT p.PACK_NAME,CASE WHEN p.VALID AND p.ALL_OK THEN 'VALID' "
               "ELSE 'INVALID' END" +
               xuguCatalog(n) + " ORDER BY p.PACK_NAME";
+    else if (p.driver == K::GBase8s)
+        sql = "SELECT procname FROM sysprocedures WHERE owner=" +
+              lit(n.schema, p.driver) +
+              " AND isproc='p' AND type=1 ORDER BY procname";
     else
         sql = "SELECT p.pkgname,p.oid FROM " +
               QString(p.driver == K::Kingbase ? "sys_catalog.sys_package"
@@ -700,8 +740,8 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
                                        const CatalogNode &n,
                                        const Cancellation &cancel) {
     identity(p, n);
-    if (p.driver == K::XuguDb)
-        verifyXuguSession(db, n, cancel);
+    if (p.driver == K::XuguDb || p.driver == K::GBase8s)
+        verifyPackageDatabase(db, p.driver, n, cancel);
     SourceDefinition d;
     d.node = n;
     const auto r = read(db, packageDefinitionSql(p, n), cancel);
@@ -711,6 +751,29 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
     if (oracle(p.driver)) {
         for (const auto &row : r.rows)
             d.sql += row.value(0).toString();
+        d.sql = sourceText(d.sql, p, n);
+    } else if (p.driver == K::GBase8s) {
+        int sequence = 1;
+        QString procid;
+        for (const auto &row : r.rows) {
+            if (row.value(0).toInt() != sequence++ || row.value(1).isNull() ||
+                row.value(2).toString().isEmpty() ||
+                (!procid.isEmpty() && procid != row.value(2).toString()))
+                fail("包源码片段不完整或不唯一，请刷新后重试");
+            procid = row.value(2).toString();
+            auto chunk = row.value(1).toString();
+            // Storage pads every fragment with NULs, including intermediate
+            // fragments ending at a multibyte-character boundary. Spaces and
+            // newlines before the padding belong to the original source.
+            const auto padding = chunk.indexOf(QChar(0));
+            if (padding >= 0) {
+                for (int i = padding; i < chunk.size(); ++i)
+                    if (!chunk[i].isNull())
+                        fail("服务器返回了未知的包源码片段格式");
+                chunk.truncate(padding);
+            }
+            d.sql += chunk;
+        }
         d.sql = sourceText(d.sql, p, n);
     } else if (p.driver == K::MariaDB) {
         if (r.rows.size() != 1)
@@ -862,6 +925,12 @@ QString packageScript(Database &db, const ConnectionProfile &p,
         d.sql = QString::fromUtf8(h.bytes).trimmed();
     }
     QStringList sql;
+    if (p.driver == K::GBase8s)
+        sql << "-- 所属用户：" + n.schema.simplified() +
+                   "；请使用此用户执行包 DDL（不支持 Schema 前缀）。"
+            << "-- JDBC 连接需启用 DELIMIDENT=y；执行后当前会话使用 Oracle SQL "
+               "模式。"
+            << "SET ENVIRONMENT SQLMODE 'ORACLE';";
     if (p.driver == K::MariaDB) {
         QString delimiter;
         for (const auto *candidate : {"$$", "//", "%%", "//NAVIDOG//"}) {
@@ -925,10 +994,9 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
     bool attempted = false, transaction = false, commitAttempted = false;
     try {
         identity(p, n);
-        if (p.driver == K::XuguDb)
-            verifyXuguSession(db, n, cancel);
         if (p.readOnly || p.http.enabled)
             fail("保存程序包需要可写的直连或 SSH 连接");
+        verifyPackageWriteScope(db, p, n, cancel);
         if (remove && !before.exists)
             fail("包尚未创建");
         if (before.exists &&
@@ -990,6 +1058,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                 execute(db, "SET SESSION sql_mode=" + lit(m, p.driver), cancel);
             }
         }
+        if (p.driver == K::GBase8s)
+            execute(db, "SET ENVIRONMENT SQLMODE 'ORACLE'", cancel);
         attempted = true;
         execute(db, statement, cancel);
         if (!out.dependentDrafts.isEmpty()) {

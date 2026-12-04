@@ -79,7 +79,9 @@ QString columnType(const Rows& rows, const QVector<QVariant>& row) {
     return type;
 }
 QString activeSchema(Database& db, DatabaseKind kind, const Cancellation& cancel) {
-    auto result = isInterSystems(kind) || isSpanner(kind)
+    auto result = kind==DatabaseKind::GBase8s
+        ? db.execute("SELECT USER FROM systables WHERE tabid=1",{1,8192,1024},cancel)
+        : isInterSystems(kind) || isSpanner(kind) || isManualJdbc(kind)
         ? db.jdbcMetadata(JdbcMetadata::CurrentSchema,{}, {},{1,2048,256},cancel)
         : db.execute(kind == DatabaseKind::Db2 ? "VALUES CURRENT SCHEMA" : "SELECT CURRENT_SCHEMA", {}, cancel);
     if (result.cancelled)
@@ -354,8 +356,9 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     out.driver = p.driver;
     out.key = metadataKey(p, p.database, schema);
     out.serverVersion = db.serverVersion();
-    const auto current = schema.isEmpty() ? activeSchema(db, p.driver, cancel) : schema;
-    if ((current.isEmpty() && !isSpanner(p.driver)) || cancel->load())
+    const bool manualSearch=allSchemas && isManualJdbc(p.driver);
+    const auto current = schema.isEmpty() && !manualSearch ? activeSchema(db, p.driver, cancel) : schema;
+    if ((current.isEmpty() && !manualSearch && !isSpanner(p.driver)) || cancel->load())
         return out;
     if (!current.isEmpty()) out.searchPath = QStringList{current};
     out.caseSensitive = p.driver == DatabaseKind::Db2;
@@ -425,6 +428,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     }
     // Driver support for routine metadata varies. Include positive results without
     // making missing-routine claims in an incomplete catalog.
+    QSet<QString> routineKeys;
     for (auto kind : {JdbcMetadata::Functions, JdbcMetadata::Procedures}) {
         try {
             const auto rows = query(db, kind, scope, {}, 5000, cancel);
@@ -435,7 +439,10 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
                 object.kind = function ? "function" : "procedure";
                 object.schema = rows.get(row, function ? "FUNCTION_SCHEM" : "PROCEDURE_SCHEM").toString();
                 object.name = rows.get(row, function ? "FUNCTION_NAME" : "PROCEDURE_NAME").toString();
-                object.key = object.kind + ":" + object.schema + ":" + rows.get(row, "SPECIFIC_NAME").toString();
+                const auto specific=rows.get(row,"SPECIFIC_NAME").toString();
+                object.key = object.kind + ":" + object.schema + ":" + (specific.isEmpty()?object.name:specific);
+                if(routineKeys.contains(object.key))continue;
+                routineKeys.insert(object.key);
                 object.variadic = true;
                 object.maxArgs = 2147483647;
                 out.objects << std::move(object);
