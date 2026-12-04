@@ -50,6 +50,12 @@ class RoutineEmitter {
   void line(const std::string &s) {
     append(std::string(std::size_t(indent) * 2, ' ') + s + "\n");
   }
+  void sqlServerThrow(const std::string &statement) {
+    // In T-SQL the statement before THROW, including an IF ending in END, must be terminated.
+    const auto previous = output.find_last_not_of(" \t\r\n");
+    const bool needsSeparator = previous != std::string::npos && output[previous] != ';';
+    line((needsSeparator ? ";" : "") + statement + ";");
+  }
   std::string quote(const std::string &s) const {
     const char open = mysql()   ? '`'
                       : mssql() ? '['
@@ -1563,11 +1569,20 @@ class RoutineEmitter {
       line("IF " + scalar(node) + (mssql() ? "" : " THEN"));
       if (mssql()) {
         auto branch = [&](const auto &childrenIds) {
-          if (childrenIds.size() == 1 &&
-              model.nodes.at(childrenIds[0]).syntax.kind ==
-                  ProceduralKind::Block) {
-            emit(childrenIds[0]);
-            return;
+          if (childrenIds.size() == 1) {
+            const auto child = childrenIds.front();
+            const auto kind = model.nodes.at(child).syntax.kind;
+            if (kind == ProceduralKind::Block) {
+              emit(child);
+              return;
+            }
+            if (kind == ProceduralKind::If && n.otherwise.empty()) {
+              // No outer ELSE can bind to the nested IF, so a synthetic block is unnecessary.
+              ++indent;
+              emit(child);
+              --indent;
+              return;
+            }
           }
           line("BEGIN");
           ++indent;
@@ -1823,7 +1838,8 @@ class RoutineEmitter {
     case ProceduralKind::PostgresDiagnosticValue:
       fail(n.origin, "diagnostic expression is emitted by its enclosing PostgreSQL statement");
     case ProceduralKind::Rethrow:
-      line(mssql() ? "THROW;" : "RAISE;");
+      if (mssql()) sqlServerThrow("THROW");
+      else line("RAISE;");
       break;
     case ProceduralKind::TsqlTryCatch:
       line("BEGIN TRY");
@@ -1858,7 +1874,7 @@ class RoutineEmitter {
           statement += '\'';
         }
       }
-      line(statement + ";");
+      sqlServerThrow(statement);
       break;
     }
     case ProceduralKind::GetDiagnostics: {
@@ -2284,6 +2300,8 @@ public:
       }
       if (ast().anonymousBlock) {
         if (pg()) postgresQuotedBody("DO", false);
+        else if (mssql())
+          for (auto child : ast().nodes.at(ast().body).children) emit(child);
         else block(ast().body, true);
         result.sql = std::move(output);
         return result;

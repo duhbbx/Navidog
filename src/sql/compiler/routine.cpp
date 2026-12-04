@@ -195,6 +195,14 @@ class RoutineParser {
         "FETCH", "CLOSE", "DEALLOCATE", "COMMIT", "ROLLBACK", "WITH"};
     return keywords;
   }
+  static const std::set<std::string> &sqlServerDeclarationStops() {
+    static const auto stops = [] {
+      auto result = sqlServerScalarStops();
+      result.insert(",");
+      return result;
+    }();
+    return stops;
+  }
   void statementEnd(bool scalar = false) {
     if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End)
       return;
@@ -713,15 +721,16 @@ class RoutineParser {
         oracleTypeKeywords({"DEFAULT"});
       }
     }
+    const bool sqlServer = lexed.dialect == Dialect::SQLServer;
     if (eat("DEFAULT") || eat(":=") || eat("="))
-      v.initializer = statementExpression(true);
+      v.initializer = sqlServer ? expressionUntil(sqlServerDeclarationStops()) : statementExpression(true);
     const bool completingOracleInitializer = lexed.dialect == Dialect::Oracle && completionSite &&
         completionSite->offset >= v.initializer.begin && completionSite->offset < v.initializer.end;
     if (completingOracleInitializer) completionSite->oracleScalarInitializer = true;
     if (v.constant && v.initializer.begin == v.initializer.end)
       fail("a PL/SQL constant requires an initializer");
     v.origin.end = token().range.begin;
-    statementEnd(true);
+    if (!sqlServer || !is(",")) statementEnd(true);
     for (auto &spelling : names) {
       v.name = std::move(spelling);
       ProceduralAstNode n;
@@ -3496,6 +3505,8 @@ class RoutineParser {
     const auto begin = token().range.begin;
     const bool my = mysql(lexed.dialect);
     const bool plLoop = lexed.dialect == Dialect::PostgreSQL || lexed.dialect == Dialect::Oracle;
+    const bool tsqlBeginTransaction = lexed.dialect == Dialect::SQLServer && is("BEGIN") &&
+        (is("TRAN", 1) || is("TRANSACTION", 1) || is("DISTRIBUTED", 1));
     if (lexed.dialect == Dialect::SQLServer && !jumpTargets.empty() && atCompletionSite()) {
       completionSite->statement = true;
       completionSite->sqlServerLoopJump = true;
@@ -3589,7 +3600,7 @@ class RoutineParser {
         fail("this construct is unavailable as a Firebird PSQL statement");
     }
     n.loopLabel = loopLabel(my, plLoop);
-    if (is("BEGIN") || mysqlBlockLabelAhead() || hasLabel() ||
+    if ((is("BEGIN") && !tsqlBeginTransaction) || mysqlBlockLabelAhead() || hasLabel() ||
         (is("DECLARE") && lexed.dialect != Dialect::SQLServer)) {
       auto id = block();
       if (lexed.dialect == Dialect::SQLServer)
@@ -3617,11 +3628,22 @@ class RoutineParser {
       return node(std::move(n));
     }
     if (lexed.dialect == Dialect::SQLServer && is("DECLARE") && !tsqlCursorDeclaration) {
-      auto old = pendingDeclarations.size();
+      const auto old = pendingDeclarations.size();
       variableDeclaration(true);
-      auto id = pendingDeclarations.back();
+      while (eat(",")) variableDeclaration(false);
+      const auto first = pendingDeclarations.begin() + old;
+      if (first + 1 == pendingDeclarations.end()) {
+        const auto id = *first;
+        pendingDeclarations.resize(old);
+        return id;
+      }
+      n.kind = ProceduralKind::Block;
+      n.children.assign(first, pendingDeclarations.end());
       pendingDeclarations.resize(old);
-      return id;
+      n.origin.end = tokens[at - 1].range.end;
+      for (const auto id : n.children)
+        out.ast.symbols[out.ast.nodes[id].target].origin.end = token().range.begin;
+      return node(std::move(n));
     }
     if (my && is("HANDLER"))
       fail("HANDLER is not permitted inside MySQL or MariaDB stored programs", DiagnosticCode::InvalidQueryShape);
@@ -3649,9 +3671,14 @@ class RoutineParser {
     const bool mysqlInspection = nativeMySql && (is("SHOW") || is("DESCRIBE") || is("DESC") || is("EXPLAIN"));
     const bool mysqlDo = is("DO") &&
         hasFeatureGrammar({lexed.dialect, lexed.options.extension}, SqlFeature::MySqlDo);
-    const bool transaction=my && ((is("START") && is("TRANSACTION",1)) || is("COMMIT") || is("ROLLBACK"));
+    const bool tsqlTransaction = lexed.dialect == Dialect::SQLServer &&
+        (tsqlBeginTransaction || is("COMMIT") || is("ROLLBACK") || is("SAVE"));
+    const bool transaction = tsqlTransaction ||
+        (my && ((is("START") && is("TRANSACTION", 1)) || is("COMMIT") || is("ROLLBACK")));
     if (transaction && restrictedMySql)
       fail("transaction control is unavailable in stored functions and triggers", DiagnosticCode::InvalidQueryShape);
+    if (tsqlTransaction && out.ast.function)
+      fail("transaction control is unavailable in a T-SQL function", DiagnosticCode::InvalidQueryShape);
     const bool tsqlExec = lexed.dialect == Dialect::SQLServer && (is("EXEC") || is("EXECUTE"));
     const bool tsqlXmlWrite = lexed.dialect == Dialect::SQLServer && is("SET") &&
                               token(1).kind == TokenKind::Parameter && is(".", 2);
@@ -8592,7 +8619,7 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
          (tsql && keyword(index, "PROC"));
 }
 RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source,
-                                             LanguageOptions options, RoutineCompletionSite *site) {
+                                             LanguageOptions options, RoutineCompletionSite *site, bool sqlServerBatch) {
   if (source.size() > options.limits.sourceBytes) {
     RoutineCompilation result;
     result.diagnostics.push_back({DiagnosticCode::ResourceLimit, {}, "routine source limit exceeded"});
@@ -8603,12 +8630,13 @@ RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source
     result.diagnostics.push_back(*diagnostic);
     return result;
   }
-  return RoutineParser(dialect, std::move(source), std::move(options), true, site).parse();
+  return RoutineParser(dialect, std::move(source), std::move(options), true, site).parse(sqlServerBatch);
 }
 RoutineCompilation compileRoutineForCompletion(Dialect dialect, std::string source, LanguageOptions options,
                                               const CatalogSnapshot *catalog, NameResolutionContext names,
-                                              std::size_t cursor, RoutineCompletionSite *site, NameCompletionProbe *probe) {
-  auto result = parseRoutineForCompletion(dialect, source, options, site);
+                                              std::size_t cursor, RoutineCompletionSite *site, NameCompletionProbe *probe,
+                                              bool sqlServerBatch) {
+  auto result = parseRoutineForCompletion(dialect, source, options, site, sqlServerBatch);
   lower(result, source, options, catalog, std::move(names), cursor, probe, site);
   return result;
 }
@@ -8763,11 +8791,12 @@ SqlServerControlBatch compileSqlServerControlBatch(const std::string &source, La
 RoutineCompilation compileRoutinePrefix(Dialect d, std::string source,
                                         LanguageOptions opts,
                                         const CatalogSnapshot *catalog,
-                                        NameResolutionContext names) {
+                                        NameResolutionContext names, bool sqlServerBatch) {
   RoutineCompilation out;
   if (d == Dialect::SQLServer)
     if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
       script->applyLanguageOptions(opts);
+  if (sqlServerBatch) names.sqlServerScalarsComplete = true;
   if (source.size() > opts.limits.sourceBytes) {
     out.diagnostics.push_back(
         {DiagnosticCode::ResourceLimit, {}, "routine source limit exceeded"});
@@ -8778,7 +8807,7 @@ RoutineCompilation compileRoutinePrefix(Dialect d, std::string source,
     return out;
   }
   try {
-    out = RoutineParser(d, source, opts).parse();
+    out = RoutineParser(d, source, opts).parse(sqlServerBatch);
     lower(out, source, opts, catalog, names);
     checkCursorRuntime(out, opts);
     checkPreparedRuntime(out,opts);
@@ -8821,6 +8850,10 @@ RoutineCompilation compileRoutine(Dialect d, std::string source,
       }
   }
   return out;
+}
+RoutineCompilation compileSqlServerBatch(std::string source, LanguageOptions opts,
+                                         const CatalogSnapshot *catalog, NameResolutionContext names) {
+  return compileRoutinePrefix(Dialect::SQLServer, std::move(source), std::move(opts), catalog, std::move(names), true);
 }
 std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
                              std::function<bool()> shouldStop) {

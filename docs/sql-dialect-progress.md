@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 已验证 `tests/sql/syntax` 下的 **6,584 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 已验证 `tests/sql/syntax` 下的 **6,595 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -24,7 +24,7 @@
 | PostgreSQL | 1,136 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM` |
 | PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
 | Oracle | 987 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、局部非空约束及 `%TYPE` 继承、记录、游标及限定名 `%ROWTYPE`、游标字段锚定的集合、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 扩展迭代器，以及从数值范围、集合、静态和动态查询、显式游标和 REF CURSOR 构造关联数组 |
-| SQL Server | 873 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、`WHILE` 与循环跳转、`EXEC … WITH RESULT SETS`、动态参数绑定与分支、循环和异常处理结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引 |
+| SQL Server | 884 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、带 `GO` 边界的独立控制流批次、`WHILE` 与循环跳转、`EXEC … WITH RESULT SETS`、动态参数绑定与分支、循环和异常处理结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | MariaDB | 457 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、复合触发器、多事件触发及更新列过滤、`DO` 与函数结果集约束 |
 | TiDB | 453 | MySQL 兼容查询、分布式 DDL、恢复、历史读、递归 CTE 限制、`DO` 及 `EXPLAIN` |
@@ -61,6 +61,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · 查询编辑器将有控制流的 T-SQL 作为完整批次处理，`GO` 分隔局部变量作用域。诊断、补全、结构导航、AST 查看和同方言 IR 回写共用批次解析。编译器保留分支、循环、异常、内嵌事务与保存点。执行入口整批交给驱动，保留参数绑定和危险写入确认。批次内写入显示位置及风险，影响行数留给服务器执行路径判定。新增 11 条用例。SQL Server 2022 CU28 的原文、格式化与 IR 回写结果一致，覆盖循环、`GO` 后重新声明、事务保存点，以及回滚后重抛并返回零活动事务。嵌套 IF 回写保留 `ELSE` 归属，超过深度限额时返回诊断。Qt 核心回归覆盖 macOS 查询线程的 DDL 解析栈空间。`GO` 的重复次数及行尾注释暂未接入。
 
 - 2026-12-05 · Oracle 局部变量支持 `NOT NULL`、显式初始化和原生回写。局部变量、记录字段及强 REF CURSOR 的 PL/SQL 记录保留 `%TYPE` 非空继承，表列与 SQL 游标输出的非空性不会成为局部声明约束。校验缺失初始化和直接的 `NULL` 赋值，依赖运行时值的表达式交由 Oracle 判定。新增 13 条用例。Oracle Free 23.26.1 通过 5 组原文、格式化和 IR 回写对照，另对照 6 种原生拒绝情况。 [Oracle %ROWTYPE](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/ROWTYPE-attribute.html)
 

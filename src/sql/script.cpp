@@ -1,5 +1,6 @@
 #include "navidog/sql.hpp"
 #include "navidog/sql/firebird_terminator.hpp"
+#include "navidog/sql/sqlserver_control.hpp"
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -28,6 +29,47 @@ bool postgresAtomicStart(std::string_view source, const std::vector<Token> &toke
     return eat("FUNCTION") || eat("PROCEDURE");
 }
 bool white(std::string_view text){return std::all_of(text.begin(),text.end(),[](unsigned char c){return std::isspace(c);});}
+std::vector<std::size_t> sqlServerControlBatches(std::string_view source, const std::vector<Token> &tokens) {
+    std::vector<std::size_t> batches;
+    std::size_t begin = 0;
+    bool control = false, routine = false;
+    std::string previous;
+    const auto word = [&](std::size_t index) {
+        while (index < tokens.size() && tokens[index].kind == TokenKind::Comment) ++index;
+        return index < tokens.size() && tokens[index].kind == TokenKind::Word
+            ? upper(source.substr(tokens[index].begin, tokens[index].end - tokens[index].begin))
+            : std::string{};
+    };
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        const auto &token = tokens[i];
+        if (token.kind == TokenKind::Comment) continue;
+        const auto keyword = word(i);
+        if (keyword == "GO") {
+            const auto newline = token.begin ? source.rfind('\n', token.begin - 1) : std::string_view::npos;
+            const auto line = newline == std::string_view::npos ? 0 : newline + 1;
+            auto end = source.find('\n', token.end);
+            if (end == std::string_view::npos) end = source.size();
+            if (white(source.substr(line, token.begin - line)) && white(source.substr(token.end, end - token.end))) {
+                if (control) batches.push_back(begin);
+                begin = end;
+                control = routine = false;
+                previous.clear();
+                continue;
+            }
+        }
+        if (!control && !routine && (keyword == "CREATE" || keyword == "ALTER")) {
+            auto kind = word(i + 1);
+            if (kind == "OR" && word(i + 2) == "ALTER") kind = word(i + 3);
+            routine = kind == "PROC" || kind == "PROCEDURE" || kind == "FUNCTION" || kind == "TRIGGER";
+        }
+        if (!control && !routine && !keyword.empty())
+            control = detail::sqlServerControlKeyword(keyword, previous,
+                keyword == "IF" || keyword == "BEGIN" ? word(i + 1) : "");
+        previous = keyword;
+    }
+    if (control) batches.push_back(begin);
+    return batches;
+}
 template<class Word> bool firebirdModulePrefix(Word word) {
     const auto verb = word(0);
     if (verb == "EXECUTE") return word(1) == "BLOCK";
@@ -88,12 +130,15 @@ std::string_view statementSource(std::string_view source,StatementSpan span,Dial
 std::vector<StatementSpan> splitStatements(std::string_view source,Dialect dialect,ScriptLimits limits){
     if(source.size()>limits.bytes)throw std::runtime_error("SQL 脚本超过 " + std::to_string(limits.bytes / (1024 * 1024)) + " MB");auto parsed=lex(source,dialect);if(!parsed.diagnostics.empty())throw std::runtime_error(parsed.diagnostics.front().message);
     std::vector<StatementSpan> result;std::size_t start=0,index=0;std::string delimiter=";";bool leading=true;int triggerDepth=0;bool triggerBody=false,sqliteTrigger=false;
+    const auto controlBatches = dialect == Dialect::SQLServer ? sqlServerControlBatches(source, parsed.tokens)
+                                                              : std::vector<std::size_t>{};
+    const auto controlBatch = [&] { return std::binary_search(controlBatches.begin(), controlBatches.end(), start); };
     std::size_t postgresAtomicDepth = 0;
     bool firebirdAtStatementStart = dialect == Dialect::Firebird;
     bool firebirdModule = false, firebirdModuleBody = false, firebirdModuleEnded = false, firebirdLocalRoutine = false;
     std::size_t firebirdBlocks = 0;
     auto content=[&](std::size_t a,std::size_t b){auto part=lex(source.substr(a,b-a),dialect);return std::any_of(part.tokens.begin(),part.tokens.end(),[](auto token){return token.kind!=TokenKind::Comment;});};
-    auto append=[&](std::size_t end){if(content(start,end)){if(result.size()>=limits.statements)throw std::runtime_error("每次最多运行 " + std::to_string(limits.statements) + " 条 SQL");result.push_back({start,end,isCompoundDefinition(source.substr(start,end-start),dialect)});}triggerDepth=0;triggerBody=false;sqliteTrigger=false;};
+    auto append=[&](std::size_t end){if(content(start,end)){if(result.size()>=limits.statements)throw std::runtime_error("每次最多运行 " + std::to_string(limits.statements) + " 条 SQL");result.push_back({start,end,controlBatch() || isCompoundDefinition(source.substr(start,end-start),dialect)});}triggerDepth=0;triggerBody=false;sqliteTrigger=false;};
     for(std::size_t i=0;i<source.size();){
         bool atLine=leading;if(source[i]=='\n')leading=true;else if(!std::isspace(static_cast<unsigned char>(source[i])))leading=false;
         while(index<parsed.tokens.size() && parsed.tokens[index].end<=i)++index;
@@ -164,6 +209,7 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
         }
         if(source.substr(i,delimiter.size())==delimiter){
             if (postgresAtomicDepth) { i += delimiter.size(); continue; }
+            if (controlBatch()) { i += delimiter.size(); continue; }
             if (firebirdModuleBody && !firebirdModuleEnded) {
                 if (!firebirdBlocks) firebirdLocalRoutine = false;
                 ++i;

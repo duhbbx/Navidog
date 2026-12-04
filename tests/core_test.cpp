@@ -2896,6 +2896,69 @@ private slots:
         QCOMPARE(columns.size(), 1);
         QCOMPARE(columns.first().toObject()["name"].toString(), QString("item_count"));
     }
+    void queryAnalysisKeepsSqlServerControlBatchesTogether() {
+        using namespace navidog;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::SQLServer;
+        const auto dialect = sql::Dialect::SQLServer;
+        const std::string source = "DECLARE @n int = 2;\n"
+            "WHILE @n > 0 BEGIN SET @n -= 1; IF @n = 0 BREAK; END;\n"
+            "SELECT @n AS remaining;\nGO\nSELECT 3;";
+        const auto spans = sql::splitStatements(source, dialect);
+        QCOMPARE(spans.size(), std::size_t(2));
+        QVERIFY(spans.front().compound);
+        QVERIFY(!spans.back().compound);
+        const auto body = sql::statementSource(source, spans.front(), dialect);
+        QVERIFY(body.find("SET @n -= 1;") != std::string_view::npos);
+        QVERIFY(body.find("SELECT @n AS remaining;") != std::string_view::npos);
+        QVERIFY(body.find("GO") == std::string_view::npos);
+        const auto analysis = analyzeQueryScript(profile, "dbo", source, spans, cancellation());
+        QCOMPARE(analysis.statements.size(), 2);
+        const auto &batch = analysis.statements.front();
+        QVERIFY2(batch.state == SqlAnalysisState::Parsed, qPrintable(batch.detail));
+        QCOMPARE(batch.kind, QString("T-SQL BATCH"));
+        QCOMPARE(batch.unifiedAst["kind"].toString(), QString("anonymousBlock"));
+        QVERIFY(batch.generatedSql.contains("WHILE"));
+        QVERIFY(batch.generatedSql.contains("BREAK"));
+        QCOMPARE(analysis.statements.back().state, SqlAnalysisState::Parsed);
+        const auto plain = sql::splitStatements("DROP TABLE IF EXISTS t; SELECT 2;", dialect);
+        QCOMPARE(plain.size(), std::size_t(2));
+        QVERIFY(!plain.front().compound);
+        const auto alter = sql::splitStatements("ALTER TABLE t DROP COLUMN IF EXISTS c; SELECT 2;", dialect);
+        QCOMPARE(alter.size(), std::size_t(2));
+        QVERIFY(!alter.front().compound);
+
+        const auto parameters = inspectQueryParameters(profile.driver,
+            "IF 1 = 1 BEGIN SELECT ? AS value; END;\nGO\nSELECT ?;", {}, "dbo");
+        QCOMPARE(parameters.parameters.size(), 2);
+        QCOMPARE(parameters.statements.size(), 2);
+        QCOMPARE(parameters.parameters[0].locations.front().statement, 1);
+        QCOMPARE(parameters.parameters[1].locations.front().statement, 2);
+        QCOMPARE(bindQueryParameters(parameters, {1, 2}).size(), 2);
+    }
+    void sqlServerControlBatchPreservesWriteWarnings() {
+        using namespace navidog;
+        const auto kind = DatabaseKind::SQLServer;
+        const QuerySafetyPolicy policy;
+        const QString source = "-- 中文\nDECLARE @id int = 1;\nIF @id > 0 BEGIN\n"
+            "  DELETE FROM customers;\n  UPDATE orders SET total = 0 WHERE 1 = 1;\n"
+            "END;\nGO\nDELETE FROM archive WHERE id = 1;";
+        const auto findings = inspectQuerySafety(kind, source, policy);
+        QCOMPARE(findings.size(), 3);
+        QCOMPARE(findings[0].index, 0);
+        QCOMPARE(findings[0].line, 4);
+        QCOMPARE(findings[0].begin, source.indexOf("DELETE"));
+        QCOMPARE(findings[0].risk, QueryRisk::NoFilter);
+        QCOMPARE(findings[1].risk, QueryRisk::AlwaysTrue);
+        QCOMPARE(findings[1].impact.status, ImpactStatus::Unavailable);
+        QCOMPARE(findings[2].index, 1);
+        QCOMPARE(findings[2].risk, QueryRisk::None);
+        const auto unsupported = inspectQuerySafety(kind,
+            "IF 1 = 1 BEGIN PRINT 'UPDATE'; TRUNCATE TABLE orders; END;", policy);
+        QCOMPARE(unsupported.size(), 1);
+        QCOMPARE(unsupported.front().risk, QueryRisk::Destructive);
+        QVERIFY(requiresQueryConfirmation(unsupported.front(), policy));
+    }
     void routineQueryAnalysisExposesScopesBindingsAndNestedSqlWithoutConnecting(){
         using namespace navidog;
         const QVector<QPair<DatabaseKind,QString>> cases={

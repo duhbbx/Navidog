@@ -1599,13 +1599,15 @@ FormatResult runFormat(Dialect dialect, std::string source,
           return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
                  token.is("PACKAGE") || token.is("EVENT") || (dialect == Dialect::Firebird && token.is("BLOCK")) ||
                  (dialect == Dialect::PostgreSQL && token.is("DO")) ||
+                 (dialect == Dialect::SQLServer && (token.is("IF") || token.is("WHILE") || token.is("BEGIN") ||
+                                                   token.is("THROW") || token.is("RETURN"))) ||
                  (dialect == Dialect::Oracle && (token.is("DECLARE") || token.is("BEGIN"))) ||
                  (language.extension == SqlExtension::Dameng && token.is("TRIGGER"));
         });
     std::vector<SourceRange> routineIdentifiers;
     if (routineHeader) {
       auto script = checkSqlScript(dialect, source, language);
-      result.syntaxSupported = script.routines != 0 && script.ok();
+      result.syntaxSupported = (script.routines != 0 || script.sqlServerControlBatches != 0) && script.ok();
       routineIdentifiers = std::move(script.sqlServerRoutineIdentifiers);
       for (const auto range : script.oracleSqlMacroAttributes) markContextualKeywords(range);
       for (const auto range : script.oracleReturningModifiers) markContextualKeywords(range);

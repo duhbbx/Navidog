@@ -9,6 +9,12 @@ inline void validate(const QString& sql, sql::Dialect dialect,bool definitionMod
     auto bytes = sql.toUtf8(); std::string error;
     if (bytes.contains('\0')) fail("SQL 包含空字符");
     if(definitionMode && sql::isCompoundDefinition(bytes.toStdString(),dialect))return;
+    if (definitionMode && dialect == sql::Dialect::SQLServer) {
+        const auto source = std::string_view(bytes.constData(), std::size_t(bytes.size()));
+        const auto spans = sql::splitStatements(source, dialect);
+        if (spans.size() == 1 && spans.front().compound && spans.front().begin == 0 &&
+            spans.front().end == source.size()) return;
+    }
     if (!sql::isSingleStatement(bytes.toStdString(), dialect, error)) fail(QString::fromStdString(error));
 }
 struct Collector {

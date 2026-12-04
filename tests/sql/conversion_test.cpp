@@ -1281,6 +1281,38 @@ int main() {
                   formatted.sql.find("AS message") != std::string::npos &&
                   formatted.sql.find("AS state") != std::string::npos,
               "formatting a T-SQL handler recased or split its result aliases");
+      const std::string standalone = "DECLARE @flag int = 2 "
+          "WHILE @flag>0 BEGIN SET @flag-=1; IF @flag=1 CONTINUE; BREAK; END; "
+          "SELECT @flag AS completed;\nGO\n"
+          "BEGIN TRY THROW 50001, N'x', 1; END TRY "
+          "BEGIN CATCH SELECT ERROR_MESSAGE() AS message; END CATCH;";
+      const auto check = checkSqlScript(Dialect::SQLServer, standalone);
+      require(check.ok() && check.sqlServerControlBatches == 2 && check.routines == 0,
+              "standalone T-SQL control batches did not bind in the script checker");
+      const auto formattedBatch = formatSql(Dialect::SQLServer, standalone);
+      require(formattedBatch.ok() && formattedBatch.syntaxSupported &&
+                  formattedBatch.sql.find("AS message") != std::string::npos,
+              "the formatter did not recognize or preserve a standalone batch");
+      const auto nativeBatch = good(Dialect::SQLServer, Dialect::SQLServer, standalone);
+      require(nativeBatch.sql.find("CONTINUE;") != std::string::npos &&
+                  nativeBatch.sql.find("\nGO\n") != std::string::npos &&
+                  nativeBatch.modelJson.find("\"kind\":\"anonymousBlock\"") != std::string::npos &&
+                  checkSqlScript(Dialect::SQLServer, nativeBatch.sql).ok(),
+              "standalone T-SQL did not retain its model, jump and client batch boundary");
+      const auto navigation = outlineSql(Dialect::SQLServer, standalone);
+      require(navigation.roots.size() == 2 && !navigation.partial &&
+                  navigation.roots[0].label == "T-SQL batch" && navigation.roots[1].label == "T-SQL batch",
+              "query navigation did not retain standalone T-SQL control structures as separate batches");
+      bad(Dialect::SQLServer, Dialect::PostgreSQL, standalone);
+      std::string nestedBatch;
+      for (int i = 0; i < 72; ++i) nestedBatch += "IF 1=1 ";
+      const auto nestedSql = good(Dialect::SQLServer, Dialect::SQLServer, nestedBatch + "SELECT 1;");
+      require(checkSqlScript(Dialect::SQLServer, nestedSql.sql).ok(),
+              "IR emission exceeded the nesting limit by adding gratuitous blocks");
+      for (int i = 0; i < 256; ++i) nestedBatch += "IF 1=1 ";
+      const auto limited = checkSqlScript(Dialect::SQLServer, nestedBatch + "SELECT 1;");
+      require(!limited.ok() && limited.diagnostics.front().code == DiagnosticCode::ResourceLimit,
+              "deep standalone control flow did not return the configured nesting diagnostic");
     }
     trinoScalarArrayUnnestConversion();
     db2MergeEmission();

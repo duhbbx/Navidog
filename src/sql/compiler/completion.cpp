@@ -151,6 +151,7 @@ class Completer {
   RoutineCompilation routine;
   RoutineCompletionSite routineSite;
   bool afterRoutineEnd = false;
+  bool sqlServerControlBatch = false;
   const NameResolutionContext *routineQueryContext = nullptr;
   bool oracleCollectionIndexSite = false;
   const ModelStatement *cursorQuery = nullptr;
@@ -437,6 +438,7 @@ class Completer {
         throw CompilationAborted{};
     };
     auto batch = separators.begin();
+    std::size_t scannedBatch = 0;
     for (std::size_t i = 0;
          i < significant.size() && significant[i].kind != TokenKind::End;) {
       stop();
@@ -454,6 +456,23 @@ class Completer {
       }
       const auto begin = significant[i].range.begin;
       const bool isRoutine = isRoutineStart({dialect, preludeLanguage.extension}, significant, i);
+      if (dialect == Dialect::SQLServer && begin >= scannedBatch) {
+        scannedBatch = batch == separators.end() ? normalized.size() : *batch;
+        if (!isRoutine && sqlServerControlSyntax(significant, i, scannedBatch, preludeLanguage)) {
+          if (cursor <= scannedBatch) {
+            keepBegin = begin;
+            keepEnd = scannedBatch;
+            sqlServerControlBatch = true;
+            break;
+          }
+          chargeStatement();
+          context->invalidate();
+          inherited = true;
+          keepBegin = scannedBatch;
+          while (i < significant.size() && significant[i].range.begin < scannedBatch) ++i;
+          continue;
+        }
+      }
       std::size_t end = begin;
       if (isRoutine) {
         chargeStatement();
@@ -676,7 +695,7 @@ class Completer {
     NameCompletionProbe site{literal.range.begin};
     if (routineHeader) {
       const auto body = compileRoutineForCompletion(dialect, source, options.language, catalog,
-                                                    names, literal.range.begin, nullptr, &site);
+                                                    names, literal.range.begin, nullptr, &site, sqlServerControlBatch);
       if (body.ast.function) return;
     } else {
       compileWithNameCompletion(dialect, source, options.language, catalog, names, site);
@@ -810,7 +829,8 @@ class Completer {
       if (t.kind != TokenKind::Comment && t.kind != TokenKind::End)
         significant.push_back(t);
     const bool routineBodies = hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::RoutineSqlBody);
-    routineHeader = routineBodies && isRoutineStart({dialect, options.language.extension}, significant);
+    routineHeader = routineBodies &&
+        (sqlServerControlBatch || isRoutineStart({dialect, options.language.extension}, significant));
     const bool damengTrigger = routineHeader && options.language.extension == SqlExtension::Dameng &&
         (wordAt(significant, 1, "TRIGGER") || (wordAt(significant, 1, "OR") &&
          wordAt(significant, 2, "REPLACE") && wordAt(significant, 3, "TRIGGER")));
@@ -1573,7 +1593,7 @@ class Completer {
       NameCompletionProbe probe{result.replacement.begin};
       routine = compileRoutineForCompletion(dialect, std::move(patched), options.language,
                                             catalog, names, result.replacement.begin,
-                                            &routineSite, &probe);
+                                            &routineSite, &probe, sqlServerControlBatch);
       if ((routine.ast.mysqlEvent || dialect == Dialect::MariaDB) && routine.ast.name.size() == 2) {
         if (names.database != routine.ast.name.front()) names.routines.clear();
         names.database = routine.ast.name.front();

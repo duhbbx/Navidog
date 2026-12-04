@@ -637,7 +637,8 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
   if (range.end > normalized.size() || range.end <= range.begin) return false;
   if (normalized[range.end - 1] == ';' && out.source[range.end - 1] != ';') --range.end;
   const auto anonymous = ast.firebirdModule ? "EXECUTE BLOCK" :
-      ast.dialect == Dialect::PostgreSQL ? "DO" : "PL/SQL block";
+      ast.dialect == Dialect::PostgreSQL ? "DO" :
+      ast.dialect == Dialect::SQLServer ? "T-SQL batch" : "PL/SQL block";
   auto *root = out.add(out.result.roots, ast.anonymousBlock ? anonymous : withName(std::string(verb) +
       (ast.mysqlEvent ? " EVENT" : trigger ? " TRIGGER" : ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
   if (!root || !ast.body) return true;
@@ -1101,7 +1102,7 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
     Compilation script(dialect, normalized, options, "<outline script>");
     const auto tokens = significant(script);
     builder.result.partial |= !script.diagnostics.empty();
-    std::size_t count = 0;
+    std::size_t count = 0, sqlServerBatch = 0;
     for (std::size_t i = 0; i < tokens.size() && builder.room();) {
       if (separator(tokens[i])) {
         ++i;
@@ -1124,16 +1125,20 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       const bool packageBody = package && keyword(tokens, type + 1, "BODY");
       const bool trigger = keyword(tokens, type, "TRIGGER");
       const bool anonymous = dialect == Dialect::Oracle && (verb == "DECLARE" || verb == "BEGIN");
-      const auto batch = dialect == Dialect::SQLServer && (routineDefinition || trigger) && verb != "DROP"
-          ? batchEnd(tokens, i, source) : tokens.size();
+      const bool firstInSqlServerBatch = dialect == Dialect::SQLServer && i >= sqlServerBatch;
+      if (firstInSqlServerBatch) sqlServerBatch = batchEnd(tokens, i, source);
+      const auto batch = dialect == Dialect::SQLServer ? sqlServerBatch : tokens.size();
+      const auto end = batch < tokens.size() ? tokens[batch].range.begin : normalized.size();
+      const bool controlBatch = firstInSqlServerBatch && !routine &&
+          sqlServerControlSyntax(tokens, i, end, options);
       auto advance = [&](std::size_t end) { while (i < tokens.size() && tokens[i].range.begin < end) ++i; };
 
       // Parsing one definition at a time avoids consuming the next root. A
       // MySQL client delimiter or an Oracle/SQL Server batch marker is already
       // normalized without shifting source byte offsets.
-      if (routine && !builder.stopped()) {
-        const auto end = batch < tokens.size() ? tokens[batch].range.begin : normalized.size();
-        const auto parsed = parseRoutineForCompletion(dialect, normalized.substr(begin, end - begin), options);
+      if ((routine || controlBatch) && !builder.stopped()) {
+        const auto parsed = parseRoutineForCompletion(dialect, normalized.substr(begin, end - begin), options,
+                                                      nullptr, controlBatch);
         const auto remaining = std::lower_bound(tokens.begin() + i, tokens.begin() + batch,
             begin + parsed.ast.origin.end, [](const Token &token, std::size_t offset) {
               return token.range.begin < offset;

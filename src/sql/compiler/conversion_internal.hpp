@@ -202,7 +202,10 @@ std::string normalizeConversionScript(Dialect, const std::string &,
                                       std::vector<std::size_t> *clientSeparators = nullptr,
                                       std::vector<FirebirdClientToken> *firebirdTokens = nullptr);
 RoutineCompilation compileRoutinePrefix(Dialect, std::string, LanguageOptions,
-                                        const CatalogSnapshot *, NameResolutionContext = {});
+                                        const CatalogSnapshot *, NameResolutionContext = {},
+                                        bool sqlServerBatch = false);
+bool sqlServerControlSyntax(const std::vector<Token> &, std::size_t start, std::size_t end,
+                            const LanguageOptions &);
 inline bool oracleRefcursor(const ProceduralSymbol &symbol) {
   if (symbol.oracleRefCursorType || symbol.inheritedOracleCursor) return true;
   const auto &type = symbol.type;
@@ -281,11 +284,12 @@ struct RoutineCompletionSite {
   std::vector<std::pair<std::string,bool>> labels; // Name and whether it names a loop.
 };
 RoutineCompilation parseRoutineForCompletion(Dialect, std::string, LanguageOptions,
-                                             RoutineCompletionSite * = nullptr);
+                                             RoutineCompletionSite * = nullptr, bool sqlServerBatch = false);
 struct NameCompletionProbe;
 RoutineCompilation compileRoutineForCompletion(Dialect, std::string, LanguageOptions,
                                               const CatalogSnapshot *, NameResolutionContext,
-                                              std::size_t cursor, RoutineCompletionSite *, NameCompletionProbe *);
+                                              std::size_t cursor, RoutineCompletionSite *, NameCompletionProbe *,
+                                              bool sqlServerBatch = false);
 bool lowerTarget(ModelProgram &, Dialect, const ConversionOptions &,
                  std::vector<Diagnostic> &);
 bool lowerTypeTarget(BasicTypeSpec<std::vector<std::string>> &, Dialect,

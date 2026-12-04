@@ -6152,6 +6152,13 @@ int main() {
       expect(complete(ms, loopPrefix + "IF @n = 2 CON| END; END;"), "CONTINUE", CompletionKind::Keyword);
       check(!find(complete(ms, loopPrefix + "END; BR| END;"), "BREAK", CompletionKind::Keyword),
             "T-SQL loop completion leaked past its WHILE");
+      expect(complete(ms, "DECLARE @flag int = 2; WHILE @flag > 0 BEGIN SET @flag -= 1; BR| END;"),
+             "BREAK", CompletionKind::Keyword);
+      const auto activeBatch = complete(ms, "DECLARE @var_old int = 1; IF @var_old > 0 SELECT @var_old;\nGO\n"
+          "DECLARE @var_current int = 2; WHILE @var_current > 0 BEGIN SELECT @var_|; BREAK; END;");
+      expect(activeBatch, "var_current", CompletionKind::Variable);
+      check(!find(activeBatch, "var_old", CompletionKind::Variable),
+            "control batch completion saw a variable from before GO");
       const std::string localTables = tableType +
           "CREATE TYPE dbo.Unrelated AS TABLE (line_id int); "
           "DECLARE @correct dbo.LineList; DECLARE @incorrect dbo.Unrelated; DECLARE @scalar int; ";

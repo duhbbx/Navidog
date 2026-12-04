@@ -583,6 +583,9 @@ struct RoutineCompilation {
 RoutineDefinition routineSignature(const RoutineAst &);
 RoutineCompilation compileRoutine(Dialect, std::string, LanguageOptions = {},
                                   const CatalogSnapshot * = nullptr, NameResolutionContext = {});
+// Compiles one T-SQL client batch, after the client's GO marker has been removed.
+RoutineCompilation compileSqlServerBatch(std::string, LanguageOptions = {},
+                                         const CatalogSnapshot * = nullptr, NameResolutionContext = {});
 struct ScriptCheckResult {
   std::vector<Diagnostic> diagnostics;
   std::vector<Diagnostic> runtimeDiagnostics;
@@ -590,7 +593,7 @@ struct ScriptCheckResult {
   std::vector<SourceRange> oracleSqlMacroAttributes;
   std::vector<SourceRange> oracleForallHeaders; // Each range ends at the embedded statement start.
   std::vector<SourceRange> oracleReturningModifiers;
-  std::size_t statements = 0, routines = 0;
+  std::size_t statements = 0, routines = 0, sqlServerControlBatches = 0;
   bool complete = true, metadataUsed = false;
   bool ok() const {return complete && diagnostics.empty();}
 };

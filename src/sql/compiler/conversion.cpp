@@ -1,5 +1,6 @@
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
+#include "navidog/sql/sqlserver_control.hpp"
 #include "firebird_temporal.hpp"
 #include "firebird_numeric.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
@@ -606,6 +607,25 @@ std::size_t scriptStatementEnd(Dialect dialect, const std::vector<Token> &tokens
     return *nextBatch;
   return tokens[next].range.end;
 }
+} // namespace
+
+bool sqlServerControlSyntax(const std::vector<Token> &tokens, std::size_t start, std::size_t end,
+                            const LanguageOptions &options) {
+  const auto word = [&](std::size_t i) -> std::string {
+    return i < tokens.size() && tokens[i].range.begin < end && tokens[i].kind == TokenKind::Word
+        ? asciiUpper(tokens[i].value) : std::string{};
+  };
+  for (auto i = start; i < tokens.size() && tokens[i].range.begin < end; ++i) {
+    if ((i & 255u) == 0 && options.shouldStop && options.shouldStop()) throw CompilationAborted{};
+    const auto keyword = word(i);
+    if ((keyword == "CREATE" || keyword == "ALTER") &&
+        isRoutineStart({Dialect::SQLServer, options.extension}, tokens, i)) return false;
+    if (::navidog::sql::detail::sqlServerControlKeyword(keyword, keyword == "IF" && i > start ? word(i - 1) : "",
+        keyword == "IF" || keyword == "BEGIN" ? word(i + 1) : "")) return true;
+  }
+  return false;
+}
+namespace {
 void shift(std::vector<Diagnostic> &diagnostics, std::size_t offset) {
   for (auto &d : diagnostics) {
     d.range.begin += offset;
@@ -917,6 +937,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
   ScriptContext context(dialect, catalog, names);
   const auto *activeCatalog = &context;
   auto batch = separators.begin();
+  std::size_t scannedBatch = 0;
   for (std::size_t i = 0;
        i < tokens.size() && tokens[i].kind != TokenKind::End;) {
     if (statementSeparator(tokens[i])) {
@@ -954,10 +975,26 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
             result.oracleReturningModifiers.push_back({begin + expression.origin.begin,
                                                         begin + expression.origin.begin + expression.value.size()});
     };
-    if (isRoutineStart({dialect, options.extension}, tokens, i)) {
-      ++result.routines;
-      auto routine = compileRoutinePrefix(dialect, normalized.substr(begin),
-                                          options, activeCatalog, context.namesAtStatement(names));
+    const bool routineStart = isRoutineStart({dialect, options.extension}, tokens, i);
+    bool controlBatch = false;
+    if (dialect == Dialect::SQLServer && begin >= scannedBatch) {
+      scannedBatch = batch == separators.end() ? normalized.size() : *batch;
+      if (!routineStart) {
+        try {
+          controlBatch = sqlServerControlSyntax(tokens, i, scannedBatch, options);
+        } catch (const CompilationAborted &) {
+          result.diagnostics.push_back({DiagnosticCode::Stopped, tokens[i].range, "script check stopped"});
+          result.complete = false;
+          break;
+        }
+      }
+    }
+    if (routineStart || controlBatch) {
+      if (controlBatch) ++result.sqlServerControlBatches;
+      else ++result.routines;
+      auto routine = compileRoutinePrefix(dialect, controlBatch ? normalized.substr(begin, scannedBatch - begin)
+                                                               : normalized.substr(begin),
+                                          options, activeCatalog, context.namesAtStatement(names), controlBatch);
       for (const auto range : routine.sqlServerIdentifiers)
         result.sqlServerRoutineIdentifiers.push_back({begin + range.begin, begin + range.end});
       recordMacro(routine.ast.oracleSqlMacro);
@@ -979,10 +1016,10 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       for (auto &warning : routine.runtimeDiagnostics)
         if (result.runtimeDiagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))
           result.runtimeDiagnostics.push_back(std::move(warning));
-      if (routine.ok())
+      if (routine.ok() && !controlBatch)
         if (auto error = context.observe(routine))
           errors.push_back(*error);
-      end = begin + routine.ast.origin.end;
+      end = controlBatch ? scannedBatch : begin + routine.ast.origin.end;
       if (!routine.ok() && end <= begin) {
         shift(errors, begin);
         result.diagnostics.insert(result.diagnostics.end(), errors.begin(),
@@ -3890,6 +3927,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     std::string generated;
     bool sqlServerBatchClosed=false,insertedSqlServerBatch=false;
     auto batch = separators.begin();
+    std::size_t scannedBatch = 0;
     while (cursor < stream.size() && stream[cursor].kind != TokenKind::End) {
       if (statementSeparator(stream[cursor])) {
         ++cursor;
@@ -3920,7 +3958,13 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         return true;
       };
-      if (isRoutineStart({source, options.language.extension}, stream, cursor)) {
+      const bool routineStart = isRoutineStart({source, options.language.extension}, stream, cursor);
+      bool controlBatch = false;
+      if (source == Dialect::SQLServer && begin >= scannedBatch) {
+        scannedBatch = batch == separators.end() ? normalized.size() : *batch;
+        controlBatch = !routineStart && sqlServerControlSyntax(stream, cursor, scannedBatch, options.language);
+      }
+      if (routineStart || controlBatch) {
         const bool sameProduct = source == target && options.language.extension == targetProfile.extension;
         if (!usesCoreSqlGrammar(targetProfile.extension) &&
             (!sameProduct || !hasFeatureGrammar(targetProfile, SqlFeature::NativeRoutineEmission))) {
@@ -3929,20 +3973,22 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           break;
         }
         const auto sourceNames = context.namesAtStatement(options.names);
-        auto routine = compileRoutinePrefix(source, normalized.substr(begin),
-                                            options.language, &context, sourceNames);
+        auto routine = compileRoutinePrefix(source, controlBatch ? normalized.substr(begin, scannedBatch - begin)
+                                                               : normalized.substr(begin),
+                                            options.language, &context, sourceNames, controlBatch);
         if (!routine.ok()) {
           result.diagnostics = routine.diagnostics;
           shift(result.diagnostics, begin);
           break;
         }
-        end = begin + routine.ast.origin.end;
+        end = controlBatch ? scannedBatch : begin + routine.ast.origin.end;
         if (!checkLexicalMode(true)) break;
-        if (auto error = context.observe(routine)) {
-          result.diagnostics.push_back(*error);
-          shift(result.diagnostics, begin);
-          break;
-        }
+        if (!controlBatch)
+          if (auto error = context.observe(routine)) {
+            result.diagnostics.push_back(*error);
+            shift(result.diagnostics, begin);
+            break;
+          }
         auto emitted = emitRoutine(routine.model, target, options);
         if (!emitted.ok()) {
           result.diagnostics = emitted.diagnostics;
@@ -3961,7 +4007,9 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         auto targetNames = options.names;
         if (sameProduct && source == Dialect::PostgreSQL)
           targetNames.postgresRoutineNamePolicy = sourceNames.postgresRoutineNamePolicy;
-        auto validated = compileRoutine(target, sql, targetLanguage, targetCatalog, std::move(targetNames));
+        auto validated = controlBatch
+            ? compileRoutinePrefix(target, sql, targetLanguage, targetCatalog, std::move(targetNames), true)
+            : compileRoutine(target, sql, targetLanguage, targetCatalog, std::move(targetNames));
         if (!validated.ok()) {
           result.diagnostics = validated.diagnostics;
           for (auto &d : result.diagnostics) {
@@ -3990,7 +4038,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           sql = mysqlClientDefinition(std::move(sql));
         } else if (target == Dialect::Firebird) {
           sql = firebirdClientDefinition(std::move(sql));
-        } else if (target == Dialect::SQLServer) {
+        } else if (target == Dialect::SQLServer && !controlBatch) {
           sql += "\nGO";
           needsSqlServerBatch=true;
           closesSqlServerBatch=true;

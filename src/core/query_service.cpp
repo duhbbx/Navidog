@@ -313,6 +313,9 @@ public:
 };
 namespace {
 QString queryKey(const QString& profile,const QString& database,const QString& session){return profile+QChar(0x1f)+database+QChar(0x1f)+session;}
+// Query analysis runs the bounded SQL parser before dispatching to the database.
+// The default macOS worker stack is too small for unoptimized DDL parsing.
+constexpr uint queryWorkerStackBytes = 4 * 1024 * 1024;
 }
 struct QueryLane {
     QThread thread;
@@ -321,7 +324,13 @@ struct QueryLane {
     QString profileId,database,sessionId;
     int count=0;
     bool busy=false,closing=false;
-    QueryLane(){worker->moveToThread(&thread);QObject::connect(&thread,&QThread::finished,worker,&QObject::deleteLater);thread.setObjectName("navidog-query-session");thread.start();}
+    QueryLane() {
+        worker->moveToThread(&thread);
+        QObject::connect(&thread, &QThread::finished, worker, &QObject::deleteLater);
+        thread.setObjectName("navidog-query-session");
+        thread.setStackSize(queryWorkerStackBytes);
+        thread.start();
+    }
     ~QueryLane(){if(token)token->store(true);thread.quit();thread.wait();}
 };
 struct DataReadLane {
@@ -431,7 +440,9 @@ QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new Query
     qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();
     qRegisterMetaType<SourceDesignResult>();qRegisterMetaType<TableTaskResult>();qRegisterMetaType<NamespaceOptions>();qRegisterMetaType<NamespaceResult>();qRegisterMetaType<QueryOutcome>(); qRegisterMetaType<CatalogResult>(); qRegisterMetaType<TableDesignResult>();qRegisterMetaType<DataPageResult>();qRegisterMetaType<DataCommitResult>(); worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
-    thread_.setObjectName("navidog-catalog-worker"); thread_.start();
+    thread_.setObjectName("navidog-catalog-worker");
+    thread_.setStackSize(queryWorkerStackBytes);
+    thread_.start();
     metadataWorker_->moveToThread(&metadataThread_);
     connect(&metadataThread_, &QThread::finished, metadataWorker_, &QObject::deleteLater);
     metadataThread_.setObjectName("navidog-metadata-worker"); metadataThread_.start();
