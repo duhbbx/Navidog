@@ -49,4 +49,11 @@ Drivers, vendor JARs, runtime components and database permissions remain prerequ
 
 ## Validation
 
-Validation results are recorded after running the final revision. Owned temporary databases are used throughout; no saved user connection is read or contacted by these tests.
+Validated on macOS arm64 with Qt 6.10.2:
+
+- All 23 CTest targets passed across the full run and an isolated UI rerun. The UI target initially exceeded its 120-second deadline during concurrent local builds, then passed in 84.96 seconds. Running the complete UI binary separately also passed 206 cases, with 9 environment-dependent skips and no failures. Both sequence workspace cases passed.
+- `navidog-sequence-tests` passed 10 cases, including real temporary DuckDB and H2 2.3.232 lifecycles. Six network-service cases skip unless explicitly provisioned.
+- `python3 scripts/test-sequence-objects.py` validated create, list, properties/DDL, generated ALTER drafts where supported, progress preservation, rename where supported, and deletion against owned disposable PostgreSQL 18, MariaDB 11.4, TiDB 8.5.7, CockroachDB 25.2.3, and Databend 1.2.925-patch-15 services. Databend was rerun after replacing its image's fixed one-second metadata startup delay with a readiness wait.
+- The standalone macOS app bundle passed code-signature, version and embedded-icon checks. It launched with an isolated demo workspace, executed the demo query and saved a screenshot successfully. The shared `/Applications/Navidog.app` was being replaced by other concurrent work, so this branch's bundle was verified independently instead of overwriting those updates.
+
+Owned temporary databases are used throughout; no saved user connection is read or contacted by these tests. Firebird and the remaining licensed/vendor services were not live-tested in this revision. Their adapters need server-version validation before production use.

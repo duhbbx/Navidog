@@ -1,6 +1,7 @@
 #include "navidog/node_actions.hpp"
 #include "navidog/object_management.hpp"
 #include "navidog/sequence_design.hpp"
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
@@ -14,7 +15,7 @@ namespace {
 class CatalogDatabase final : public Database {
   public:
     QStringList statements;
-    QString increment = "1", current = "10";
+    QString increment = "1", current = "10", sequenceName = "order.id";
     bool denied = false, truncate = false, unhealthy = false;
     QueryResult execute(const QString &sql, QueryLimits,
                         const Cancellation &) override {
@@ -32,7 +33,7 @@ class CatalogDatabase final : public Database {
             return r;
         if (sql.startsWith("SELECT sequence_name")) {
             r.columns = {"sequence_name"};
-            r.rows = {{"order.id"}, {"order.id"}};
+            r.rows = {{sequenceName}, {sequenceName}};
         } else {
             r.columns = {"start_value",   "increment",    "minimum_value",
                          "maximum_value", "cycle_option", "cache_size",
@@ -221,6 +222,9 @@ class SequenceTest final : public QObject {
         QCOMPARE(r.nodes.size(), 1);
         QCOMPARE(r.nodes.front().object, "order.id");
         QVERIFY(!r.nodes.front().expandable);
+        db.sequenceName = " leading.sequence ";
+        r = loadSequenceCatalog(db, profile(), n, cancellation());
+        QCOMPARE(r.nodes.front().object, db.sequenceName);
         db.denied = true;
         r = loadSequenceCatalog(db, profile(), n, cancellation());
         QVERIFY(r.nodes.isEmpty());
@@ -400,11 +404,13 @@ class SequenceTest final : public QObject {
             QCOMPARE(first.rows.front().front().toString(), "1");
             phase = "alter";
             if (supportsSequenceAlter(p.driver)) {
-                const auto altered = applySequenceChanges(
-                    *db, p, baseline, n,
-                    "ALTER SEQUENCE " + sequenceQualifiedName(p, n) +
-                        " INCREMENT BY 7;",
-                    false, token);
+                auto draft = sequenceEditSql(baseline);
+                draft.replace(
+                    QRegularExpression("INCREMENT\\s+BY\\s+[+-]?[0-9]+"),
+                    "INCREMENT BY 7");
+                QVERIFY(draft.contains("INCREMENT BY 7"));
+                const auto altered = applySequenceChanges(*db, p, baseline, n,
+                                                          draft, false, token);
                 QVERIFY2(altered.applied, qPrintable(altered.error));
                 QVERIFY2(altered.refreshError.isEmpty(),
                          qPrintable(altered.refreshError));

@@ -58,6 +58,10 @@ def main():
             options = list(options)
             if engine == "databend":
                 password = secrets.token_urlsafe(24)
+                # The image waits only one second for metadata startup. Wait for
+                # its local gRPC port before starting the query process.
+                options += ["--entrypoint", "/bin/bash"]
+                command = ["-c", "sed '0,/sleep 1/s#sleep 1#until (echo > /dev/tcp/127.0.0.1/9191) 2>/dev/null; do sleep 0.2; done#' /bootstrap.sh > /tmp/sequence-bootstrap.sh; exec bash /tmp/sequence-bootstrap.sh"]
                 options += ["-e", "QUERY_DEFAULT_USER=navidog_sequence_owner",
                             "-e", "QUERY_DEFAULT_PASSWORD=" + password]
                 env["NAVIDOG_SEQUENCE_TEST_PASSWORD"] = password

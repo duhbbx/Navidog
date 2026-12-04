@@ -201,7 +201,7 @@ CatalogNode resolvedSequenceNode(Database &db, const ConnectionProfile &p,
     return out;
 }
 QString field(const QueryResult &r, const QVector<QVariant> &row,
-              const QStringList &names) {
+              const QStringList &names, bool trim = true) {
     for (const auto &name : names)
         for (int i = 0; i < r.columns.size(); ++i)
             if (QString(r.columns[i])
@@ -212,7 +212,8 @@ QString field(const QueryResult &r, const QVector<QVariant> &row,
                             QString(name).remove(' ').remove('_').remove('-'),
                             Qt::CaseInsensitive) == 0 &&
                 row.value(i).isValid() && !row.value(i).isNull())
-                return row.value(i).toString().trimmed();
+                return trim ? row.value(i).toString().trimmed()
+                            : row.value(i).toString();
     return {};
 }
 QString number(const QString &s) {
@@ -667,11 +668,20 @@ CatalogResult loadSequenceCatalog(Database &db, const ConnectionProfile &p,
         const auto rows = read(db, sequenceListSql(p, parent), cancel, 10000);
         QSet<QString> seen;
         for (const auto &row : rows.rows) {
+            if (cancel->load()) {
+                out.cancelled = true;
+                out.nodes.clear();
+                break;
+            }
             auto name = field(rows, row,
                               {"sequence_name", "name", "seqname", "table_name",
-                               "RDB$GENERATOR_NAME", "seq_name"});
+                               "RDB$GENERATOR_NAME", "seq_name"},
+                              false);
             if (name.isEmpty())
-                name = row.value(0).toString().trimmed();
+                name = row.value(0).toString();
+            if (p.driver == K::Firebird)
+                while (!name.isEmpty() && name.back() == QLatin1Char(' '))
+                    name.chop(1);
             if (name.isEmpty() || seen.contains(name))
                 continue;
             seen.insert(name);

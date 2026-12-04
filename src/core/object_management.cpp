@@ -343,7 +343,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         if(node.kind=="sequence") {
             const auto d=readSequenceDefinition(db,profile,node,cancel);details.sql=d.sql;
             for(const auto& value:d.creationContext["properties"].toArray()){const auto prop=value.toObject();add(props,prop["name"].toString(),prop["value"].toString());}
-            details.warning="序列属性读取不会调用 NEXTVAL。修改序列通过 ALTER 保存；取值与事务回滚的行为由数据库决定。";
+            details.warning=supportsSequenceAlter(profile.driver)?"属性读取不消耗序列值；修改使用 ALTER，不删除重建序列。":"属性读取不消耗序列值。此连接提供序列新建、查看和删除操作。";
             return details;
         }
         if(node.kind=="trigger" && supportsCrossDatabaseTriggers(profile.driver)){

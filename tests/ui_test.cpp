@@ -161,6 +161,9 @@ private slots:
         readonly.editor->setPlainText("ALTER SEQUENCE public.owned_sequence INCREMENT BY 3;");QVERIFY(!readonly.save->isEnabled());
         profile.readOnly=false;profile.driver=DatabaseKind::DuckDb;SourcePane immutable(profile,n,true);immutable.acceptDefinition(definition);
         QVERIFY(immutable.editor->isReadOnly());QVERIFY(!immutable.save->isEnabled());
+        profile.driver=DatabaseKind::SQLServer;profile.version=DatabaseVersion::SQLServer2008;
+        SourcePane unavailable(profile,n,false);unavailable.restoreState(pane.sessionState());
+        QCOMPARE(unavailable.editor->toPlainText(),pane.editor->toPlainText());QVERIFY(unavailable.editor->isReadOnly());QVERIFY(!unavailable.save->isEnabled());
     }
     void sequenceObjectListSupportsCreateDeleteAndReadOnlyEngines() {
         using namespace navidog;
