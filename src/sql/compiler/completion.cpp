@@ -7966,6 +7966,9 @@ class Completer {
     // prefixes such as FIRST and SKIP. The editor is in the scalar itself.
     const bool firebirdScalar = routine.ast.firebirdModule && routineQueryContext &&
         routineQueryContext->environment != SemanticEnvironment::Sql && expressionSlot;
+    if (!firebirdScalar && qualifier.empty() && !quotedPrefix && !parameterPrefix)
+      for (const auto &word : nameSite.expressionKeywords)
+        add(word, word + " ", "optional keyword before an expression", CompletionKind::Keyword, 120);
     if (!nameSite.keywords.empty() && !firebirdScalar) {
       if (nameSite.kind == NameCompletionKind::MaterializedView) {
         if (!quotedPrefix && !parameterPrefix && qualifier.empty())

@@ -113,6 +113,29 @@ int main() {
              "ROW_COUNT", CompletionKind::Keyword);
     }
     {
+      constexpr auto dameng = Dialect::Oracle;
+      CompletionOptions options;
+      options.language.extension = SqlExtension::Dameng;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "DEMO", "LEDGER", {{"ID", ValueType::Integer}}, true, true});
+      const auto suggest = [&](std::string sql) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        sql.erase(cursor, 1);
+        return completeSql(dameng, std::move(sql), cursor, &catalog, {"app", "DEMO", dameng}, options);
+      };
+      expect(suggest("SET IDEN|"), "IDENTITY_INSERT", CompletionKind::Keyword);
+      expect(suggest("SET IDENTITY_INSERT LED|"), "LEDGER", CompletionKind::Table);
+      expect(suggest("SET IDENTITY_INSERT LEDGER OF|"), "OFF", CompletionKind::Keyword);
+      expect(suggest("SET IDENTITY_INSERT LEDGER ON WITH REPL|"), "REPLACE NULL", CompletionKind::Keyword);
+      expect(suggest("CREATE TABLE LEDGER (ID INT IDEN|)"), "IDENTITY", CompletionKind::Keyword);
+      expect(suggest("CREATE TABLE LEDGER (ID INT AUTO_|)"), "AUTO_INCREMENT", CompletionKind::Keyword);
+      expect(suggest("ALTER TABLE LEDGER AUTO_|"), "AUTO_INCREMENT", CompletionKind::Keyword);
+      expect(suggest("SELECT IDENT_SE| FROM DUAL"), "IDENT_SEED", CompletionKind::Function);
+      expect(suggest("SELECT I| FROM LEDGER"), "ID", CompletionKind::Column);
+      expect(suggest("SELECT TO| FROM LEDGER"), "TOP", CompletionKind::Keyword);
+    }
+    {
       constexpr auto trino = Dialect::Trino;
       expect(complete(trino, "EXPLAIN ANA|"), "ANALYZE", CompletionKind::Keyword);
       expect(complete(trino, "PREPARE report FR|"), "FROM", CompletionKind::Keyword);

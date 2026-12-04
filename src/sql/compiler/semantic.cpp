@@ -927,6 +927,13 @@ public:
             c.report(DiagnosticCode::InvalidQueryShape, col.origin,
                      "Dameng AUTO_INCREMENT must be part of a primary key or unique constraint");
         }
+        unsigned precision = 0;
+        if (fixedType && !arguments.empty()) {
+          const auto &option = arguments.front().value;
+          const auto end = option.data() + option.size();
+          const auto parsed = std::from_chars(option.data(), end, precision);
+          if (parsed.ec != std::errc{} || parsed.ptr != end) precision = 0;
+        }
         const auto validateOption = [&](ExprId id, bool increment) {
           if (!id) return;
           const auto &original = expr(q, id);
@@ -945,12 +952,13 @@ public:
             if (increment && magnitude.empty())
               c.report(DiagnosticCode::InvalidQueryShape, original.origin,
                        "Dameng identity increment cannot be zero");
-            const std::string_view maximum = type == "BIGINT" ? (negative ? "9223372036854775808" : "9223372036854775807")
-                : integerType ? (negative ? "2147483648" : "2147483647") : "";
-            if (!maximum.empty() && (magnitude.size() > maximum.size() ||
-                                    (magnitude.size() == maximum.size() && magnitude > maximum)))
+            // DM8 parses the unsigned token before applying its sign.
+            const std::string_view maximum = type != "BIGINT" && integerType
+                ? (negative ? "2147483648" : "2147483647") : "9223372036854775807";
+            if ((precision && magnitude.size() > precision) || magnitude.size() > maximum.size() ||
+                (magnitude.size() == maximum.size() && magnitude > maximum))
               c.report(DiagnosticCode::InvalidQueryShape, original.origin,
-                       "Dameng identity option exceeds the column's integer range");
+                       "Dameng identity option exceeds the supported range for this column");
           }
         };
         validateOption(col.identityStart, false);

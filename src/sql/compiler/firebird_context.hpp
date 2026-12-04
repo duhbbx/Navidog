@@ -5,12 +5,17 @@
 namespace navidog::sql::compiler {
 
 struct FirebirdContextVariable {
+  constexpr FirebirdContextVariable(std::string_view spelling, TypeFamily family, bool psql = false,
+                                    int typeSize = 0, TimeZoneKind zone = TimeZoneKind::Unknown,
+                                    bool relationTrigger = false)
+      : name(spelling), type(family), psqlOnly(psql), size(typeSize), timeZone(zone),
+        relationTriggerOnly(relationTrigger) {}
   std::string_view name;
   TypeFamily type;
-  bool psqlOnly = false;
-  int size = 0;
-  TimeZoneKind timeZone = TimeZoneKind::Unknown;
-  bool relationTriggerOnly = false;
+  bool psqlOnly;
+  int size;
+  TimeZoneKind timeZone;
+  bool relationTriggerOnly;
 };
 
 inline constexpr FirebirdContextVariable firebirdContextVariables[] = {

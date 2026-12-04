@@ -8,7 +8,7 @@ INSERT INTO ledger (amount) VALUES (14);
 SQL
 
 case signed-identity-options valid <<SQL
-CREATE TABLE ledger (id BIGINT IDENTITY(-9223372036854775808,+1), amount INTEGER);
+CREATE TABLE ledger (id BIGINT IDENTITY(-9223372036854775807,+1), amount INTEGER);
 CREATE TABLE notes (id NUMERIC(10,0) IDENTITY(-5,-2), body VARCHAR(40));
 CREATE TABLE stamps (id NUMBER(10,0) IDENTITY, stamp INTEGER);
 SQL
@@ -31,6 +31,14 @@ SQL
 
 case reject-out-of-range-integer-option semantic-error InvalidQueryShape <<SQL
 CREATE TABLE ledger (id INT IDENTITY(-2147483649,1), amount INT);
+SQL
+
+case reject-out-of-range-decimal-identity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id DECIMAL(3,0) IDENTITY(1,1000), amount INT);
+SQL
+
+case reject-identity-token-larger-than-signed-bigint semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id BIGINT IDENTITY(-9223372036854775808,1), amount INT);
 SQL
 
 case reject-smallint semantic-error InvalidQueryShape <<SQL

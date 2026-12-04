@@ -177,6 +177,7 @@ struct NameCompletionProbe {
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
   bool expression = false;
+  std::vector<std::string> expressionKeywords = {};
   bool trimDirection = false, trimFrom = false, trimOperand = false;
   bool columnVisibility = false;
   std::vector<std::string> duckDbMacroParameters = {};

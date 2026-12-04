@@ -3476,6 +3476,21 @@ private slots:
                     QVERIFY(!result.rows.isEmpty());
                     run("ALTER TABLE dialect_probe SET TABLEGROUP=''");
                     run("DROP TABLEGROUP navidog_probe_group");
+                    run("INSERT INTO dialect_probe VALUES (1,5), (2,10)");
+                    const auto basic = run("EXPLAIN BASIC REPLACE INTO dialect_probe VALUES (1,9)");
+                    QCOMPARE(basic.columns, QStringList{"Query Plan"});
+                    QVERIFY(basic.rows.front().front().toString().contains("REPLACE"));
+                    QCOMPARE(run("SELECT item_count FROM dialect_probe WHERE id=1").rows.front().front().toInt(), 5);
+                    PlanRequestTrace trace;
+                    const auto nativePlan = decodeEstimatedPlan(kind, readQueryPlan(profile,
+                        "SELECT a.id FROM dialect_probe a JOIN dialect_probe b ON a.item_count=b.item_count",
+                        {}, cancel, {}, {}, &trace));
+                    QVERIFY2(nativePlan.complete, qPrintable(nativePlan.warning));
+                    QCOMPARE(nativePlan.format, QStringLiteral("oceanbase-json"));
+                    QVERIFY(trace.issued && trace.received);
+                    QVERIFY(trace.commands.front().startsWith("EXPLAIN FORMAT=JSON "));
+                    QVERIFY(nativePlan.nodes.size() >= 3);
+                    QCOMPARE(nativePlan.roots.size(), 1);
                 }
                 auto snapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile, profile.database, cancel));
                 const MetadataCatalog catalog(snapshot);

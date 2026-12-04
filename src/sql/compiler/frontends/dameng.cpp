@@ -58,7 +58,11 @@ ExprId DamengParser::limitValue() {
 }
 
 void DamengParser::selectPrefix(SelectStatement &query) {
-  if (completionNameAhead()) nameCompletionProbe_->keywords = {"TOP", "DISTINCT", "UNIQUE"};
+  if (completionNameAhead()) {
+    auto &choices = nameCompletionProbe_->expressionKeywords;
+    choices = query.distinct ? std::vector<std::string>{"TOP"} :
+                               std::vector<std::string>{"TOP", "DISTINCT", "UNIQUE"};
+  }
   if (!eat("TOP")) return;
   query.limit.syntax = LimitSyntax::Top;
   query.limit.count = limitValue();
