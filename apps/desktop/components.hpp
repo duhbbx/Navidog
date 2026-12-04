@@ -730,6 +730,10 @@ inline void applyTheme(QWidget* widget) {
         QLabel#sectionTitle { font-weight:600; }
         QWidget#appHeader { background:#ffffff; border-bottom:1px solid #dce4ed; }
         QWidget#queryViewToolbar, QWidget#objectsToolbar, QWidget#queryToolbar, QWidget#tableToolbar, QWidget#dataToolbar, QWidget#dataFilterToolbar, QWidget#resultHeader { background:#f2f4f6; border-bottom:1px solid #dce4ed; }
+        QFrame#objectBrowserDetails { background:#f2f6fa; border-left:1px solid #d9e4ee; }
+        QLabel#objectInspectorName { font-size:15px; font-weight:650; color:#244462; }
+        QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:#536d85; }
+        QLabel#objectPropertySection { font-weight:650; color:#395d7c; padding-top:6px; }
         QScrollBar:vertical { width:10px; background:#f4f7fa; }
         QScrollBar::handle:vertical { background:#c3cfdb; min-height:30px; border-radius:4px; margin:2px; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }

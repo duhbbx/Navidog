@@ -6,7 +6,17 @@ namespace navidog {
 struct CatalogNode {
   QString kind = "connection", name, database, schema, object, key, detail;
   bool expandable = true;
+  QVariantMap tableProperties;
 };
+struct CatalogTableField {
+  enum class Format { Text, Number, Bytes };
+  const char* key;
+  const char* label;
+  Format format = Format::Text;
+  int listWidth = 0;
+};
+const QVector<CatalogTableField>& catalogTableFields();
+QString catalogTableValue(const CatalogTableField&, const QVariant&, bool exactBytes = false);
 struct CatalogResult {
   QString serverVersion;
   DatabaseVersion detectedVersion = DatabaseVersion::Unknown;

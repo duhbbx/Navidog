@@ -1603,7 +1603,12 @@ private slots:
         auto *objects = dynamic_cast<ObjectsPane *>(tabs->currentWidget());
         QVERIFY(objects);
         QCOMPARE(objects->folder.kind, QString("tables"));
-        QTRY_COMPARE(objects->findChild<QTableView *>("objectList")->model()->rowCount(), 2);
+        auto* list = objects->findChild<QTableView *>("objectList");
+        QTRY_COMPARE(list->model()->rowCount(), 2);
+        list->selectRow(0);
+        objects->findChild<QTabWidget *>("objectInspectorTabs")->setCurrentIndex(1);
+        auto* definition = objects->findChild<SqlReadOnlyView *>("objectDefinitionPreview");
+        QTRY_VERIFY_WITH_TIMEOUT(definition->toPlainText().contains("CREATE TABLE", Qt::CaseInsensitive), 5000);
 
         tabs->setCurrentWidget(initialTab);
         doubleClickFolder();
@@ -1613,6 +1618,74 @@ private slots:
         doubleClickFolder();
         QTRY_VERIFY(folder->isExpanded());
         QCOMPARE(tabs->currentWidget(), static_cast<QWidget *>(objects));
+    }
+
+    void objectBrowserSortsStatisticsAndIgnoresStaleDefinitions() {
+        using namespace navidog;
+        ObjectsPane pane;
+        navidog::ui::applyTheme(&pane);
+        pane.resize(1450, 480);
+        ConnectionProfile profile;
+        profile.id = "owned";
+        profile.name = "测试连接";
+        profile.driver = DatabaseKind::MySQL;
+        CatalogNode folder;
+        folder.database = "owned";
+        folder.kind = "tables";
+        folder.name = "表";
+        pane.setContext(profile, folder);
+        auto table = folder;
+        table.kind = "table";
+        table.name = table.object = "delivery_slots";
+        table.tableProperties = {{"TABLE_ROWS", 2}, {"DATA_LENGTH", 16384},
+                                 {"ENGINE", "InnoDB"}, {"TABLE_COMMENT", "预约时段"},
+                                 {"CREATE_TIME", "2026-10-08 13:59:23"}, {"TABLE_COLLATION", "utf8mb4_0900_ai_ci"},
+                                 {"ROW_FORMAT", "Dynamic"}, {"INDEX_LENGTH", 32768}};
+        auto large = table;
+        large.name = large.object = "orders";
+        large.tableProperties["TABLE_ROWS"] = 100;
+        large.tableProperties["DATA_LENGTH"] = 98304;
+        large.tableProperties["TABLE_COMMENT"] = "订单归档";
+        pane.setNodes({large, table}, true);
+        pane.show();
+        auto *list = pane.findChild<QTableView *>("objectList");
+        auto *filter = pane.findChild<QLineEdit *>("objectListFilter");
+        auto *inspector = pane.findChild<QTabWidget *>("objectInspectorTabs");
+        auto *definition = pane.findChild<SqlReadOnlyView *>("objectDefinitionPreview");
+        list->sortByColumn(1, Qt::AscendingOrder);
+        QCOMPARE(list->model()->index(0, 0).data().toString(), table.name);
+        list->sortByColumn(2, Qt::AscendingOrder);
+        QCOMPARE(list->model()->index(0, 0).data().toString(), table.name);
+        filter->setText("订单归档");
+        QCOMPARE(list->model()->rowCount(), 1);
+        QCOMPARE(list->model()->index(0, 0).data().toString(), large.name);
+        filter->clear();
+
+        QSignalSpy requests(&pane, &ObjectsPane::detailsRequested);
+        list->selectRow(0);
+        QCOMPARE(pane.findChild<QLabel *>("objectInspectorName")->text(), table.name);
+        const auto statisticsVisible = [&pane] {
+            const auto labels = pane.findChildren<QLabel *>("objectPropertyValue");
+            return std::any_of(labels.cbegin(), labels.cend(), [](QLabel *label) {
+                return label->isVisible() && label->text() == "Dynamic";
+            });
+        };
+        QTRY_VERIFY(statisticsVisible());
+        const auto image = qEnvironmentVariable("NAVIDOG_TEST_OBJECT_BROWSER_SCREENSHOT");
+        if (!image.isEmpty()) QVERIFY(pane.grab().save(image));
+        QCOMPARE(requests.count(), 0);
+        inspector->setCurrentIndex(1);
+        QTRY_COMPARE(requests.count(), 1);
+        list->selectRow(1);
+        CatalogObjectDetails reply;
+        reply.sql = "CREATE TABLE delivery_slots (id INT);";
+        pane.showDetails(requests.at(0).at(1).toString(), reply);
+        QVERIFY(definition->toPlainText().isEmpty());
+        QTRY_COMPARE(requests.count(), 2);
+        reply.sql = "CREATE TABLE orders (id INT);";
+        pane.showDetails(requests.at(1).at(1).toString(), reply);
+        QCOMPARE(definition->toPlainText(), reply.sql);
+        QCOMPARE(pane.findChild<QLabel *>("objectInspectorName")->text(), large.name);
     }
 
     void navigationSearchRevealsLoadedObjectsAndRestoresExpansion() {

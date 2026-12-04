@@ -8,11 +8,49 @@
 #include "navidog/source_design.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 namespace navidog {
+const QVector<CatalogTableField>& catalogTableFields() {
+  using Format = CatalogTableField::Format;
+  static const QVector<CatalogTableField> fields{
+      {"TABLE_ROWS", "目录行数", Format::Number, 86},
+      {"DATA_LENGTH", "数据长度", Format::Bytes, 100},
+      {"ENGINE", "存储引擎", Format::Text, 84},
+      {"CREATE_TIME", "创建时间", Format::Text, 148},
+      {"UPDATE_TIME", "更新时间", Format::Text, 148},
+      {"TABLE_COLLATION", "排序规则", Format::Text, 154},
+      {"TABLE_COMMENT", "注释", Format::Text, 180},
+      {"ROW_FORMAT", "行格式"},
+      {"AVG_ROW_LENGTH", "平均行长度", Format::Bytes},
+      {"MAX_DATA_LENGTH", "最大数据长度", Format::Bytes},
+      {"INDEX_LENGTH", "索引长度", Format::Bytes},
+      {"DATA_FREE", "已分配未使用空间", Format::Bytes},
+      {"AUTO_INCREMENT", "下一个自增值", Format::Number},
+      {"CHECK_TIME", "检查时间"},
+      {"CREATE_OPTIONS", "创建选项"},
+  };
+  return fields;
+}
+
+QString catalogTableValue(const CatalogTableField& field, const QVariant& value, bool exactBytes) {
+  using Format = CatalogTableField::Format;
+  if (!value.isValid() || value.isNull()) return {};
+  if (field.format == Format::Text) return value.toString();
+  bool ok = false;
+  const auto count = value.toULongLong(&ok);
+  if (!ok) return {};
+  const QLocale locale;
+  if (field.format == Format::Number) return locale.toString(count);
+  if (count > qulonglong(std::numeric_limits<qint64>::max())) return locale.toString(count) + " B";
+  const auto bytes = locale.formattedDataSize(qint64(count), 1, QLocale::DataSizeTraditionalFormat);
+  return exactBytes && count >= 1024 ? bytes + "（" + locale.toString(count) + " B）" : bytes;
+}
+
 CatalogResult Database::nativeCatalog(const CatalogNode&,const Cancellation&) {
   CatalogResult out;
   out.error = "此驱动没有原生对象目录";
@@ -43,6 +81,7 @@ CatalogNode child(const CatalogNode &parent, QString kind, QString name,
   node.name = name;
   node.expandable = expandable;
   node.detail = detail;
+  node.tableProperties.clear();
   if (kind == "database") {
     node.database = name;
     node.schema.clear();
@@ -997,12 +1036,33 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
             "builtin", false);
   } else if (mysql(p)) {
     auto filter = " WHERE table_schema = " + database;
-    if (n.kind == "tables" || n.kind == "views")
+    if (n.kind == "tables") {
+      // Compatible servers differ in which statistics columns they expose.
+      const auto rows = db.execute("SELECT * FROM information_schema.tables" + filter +
+          " AND table_type = 'BASE TABLE' ORDER BY table_name", {1000, 8 * 1024 * 1024, 4096}, cancel);
+      out.truncated = rows.truncated || rows.cellTruncated;
+      out.cancelled = rows.cancelled;
+      if (!rows.error.isEmpty()) throw std::runtime_error(rows.error.toStdString());
+      auto columns = rows.columns;
+      for (auto& column : columns) column = column.toUpper();
+      const auto name = columns.indexOf("TABLE_NAME");
+      if (name < 0 && !rows.rows.isEmpty()) throw std::runtime_error("目录结果缺少表名");
+      QVector<QPair<int, QString>> fields;
+      for (const auto& field : catalogTableFields()) {
+        const auto index = columns.indexOf(field.key);
+        if (index >= 0) fields.append(qMakePair(int(index), QString::fromLatin1(field.key)));
+      }
+      for (const auto& row : rows.rows) {
+        auto table = child(n, "table", row.value(name).toString(), true, "BASE TABLE");
+        for (const auto& field : fields) {
+          const auto value = row.value(field.first);
+          if (value.isValid() && !value.isNull()) table.tableProperties.insert(field.second, value);
+        }
+        out.nodes.push_back(std::move(table));
+      }
+    } else if (n.kind == "views")
       query("SELECT table_name, table_type FROM information_schema.tables" +
-                filter + " AND table_type = " +
-                literal(n.kind == "tables" ? "BASE TABLE" : "VIEW") +
-                " ORDER BY table_name",
-            n.kind == "tables" ? "table" : "view");
+                filter + " AND table_type = 'VIEW' ORDER BY table_name", "view");
     else if (n.kind == "columns")
       query("SELECT column_name, CONCAT(column_type, ' ', is_nullable, ' ', "
             "column_key) FROM information_schema.columns" +

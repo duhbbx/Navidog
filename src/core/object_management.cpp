@@ -157,17 +157,34 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     auto table = node;
     table.kind = "table";
     table.name = table.object;
+    if (node.kind == "table" && isMySqlFamily(profile.driver)) {
+        try {
+            const auto result = read(db, definitionSql(profile, table), cancel, 2);
+            if (result.rows.size() == 1)
+                details.sql = result.rows.front().value(1).toString();
+        } catch (const std::exception& error) {
+            if (cancel->load()) throw;
+            details.warning = "未能读取服务器原始 DDL：" + QString::fromUtf8(error.what());
+        }
+    }
     const auto definition = readTableDefinition(db, profile, table, cancel, node.kind != "column");
     auto& fields = details.properties;
     if (node.kind == "table") {
         add(fields, "字段数", QString::number(definition.columns.size()));
         add(fields, "主键", definition.primaryKeyName);
-        add(fields, "注释", definition.comment);
-        add(fields, "存储引擎", definition.engine);
         add(fields, "字符集", definition.charset);
-        add(fields, "排序规则", definition.collation);
         add(fields, "表空间", definition.tablespace);
-        details.sql = definition.rawSql;
+        for (const auto& field : catalogTableFields()) {
+            auto value = catalogTableValue(field, node.tableProperties.value(field.key), true);
+            if (qstrcmp(field.key, "TABLE_COMMENT") == 0 && !definition.comment.isEmpty())
+                value = definition.comment;
+            else if (qstrcmp(field.key, "ENGINE") == 0 && !definition.engine.isEmpty())
+                value = definition.engine;
+            else if (qstrcmp(field.key, "TABLE_COLLATION") == 0 && !definition.collation.isEmpty())
+                value = definition.collation;
+            add(fields, QString::fromUtf8(field.label), value);
+        }
+        if (details.sql.isEmpty()) details.sql = definition.rawSql;
         if (details.sql.isEmpty()) {
             add(fields, "SQL 来源", "根据目录中的表结构生成");
             details.sql = createTableSql(profile, definition);

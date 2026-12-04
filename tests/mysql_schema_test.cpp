@@ -86,6 +86,35 @@ private slots:
         result=searchDatabaseObjects(p_,"owned_search_second",request,cache,false,token);
         QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().node.kind,QString("view"));
     }
+    void tableBrowserReadsStatisticsAndDefinitionFromServer() {
+        using namespace navidog;
+        auto db = connectDatabase(p_);
+        const auto cancel = cancellation();
+        const auto created = db->execute("CREATE TABLE owned_browser_stats ("
+            "id INT PRIMARY KEY AUTO_INCREMENT, label VARCHAR(24), KEY ix_label (label)) "
+            "ENGINE=InnoDB COMMENT='目录测试'", {}, cancel);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        CatalogNode folder;
+        folder.kind = "tables";
+        folder.database = p_.database;
+        const auto catalog = loadCatalog(*db, p_, folder, cancel);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        const auto found = std::find_if(catalog.nodes.cbegin(), catalog.nodes.cend(),
+            [](const auto &node) { return node.object == "owned_browser_stats"; });
+        QVERIFY(found != catalog.nodes.cend());
+        QCOMPARE(found->tableProperties.value("TABLE_COMMENT").toString(), QString("目录测试"));
+        QCOMPARE(found->tableProperties.value("ENGINE").toString(), QString("InnoDB"));
+        QVERIFY(found->tableProperties.value("DATA_LENGTH").toULongLong() > 0);
+        QVERIFY(found->tableProperties.contains("TABLE_ROWS"));
+        QVERIFY(found->tableProperties.contains("ROW_FORMAT"));
+        QVERIFY(!found->tableProperties.value("CREATE_TIME").toString().isEmpty());
+        const auto details = readCatalogObjectDetails(*db, p_, *found, cancel);
+        QVERIFY2(details.warning.isEmpty(), qPrintable(details.warning));
+        QVERIFY2(details.sql.contains("CREATE TABLE `owned_browser_stats`"), qPrintable(details.sql));
+        QVERIFY(details.sql.contains("KEY `ix_label`"));
+        QVERIFY(details.properties.contains(qMakePair(QString("注释"), QString("目录测试"))));
+        QVERIFY(db->execute("DROP TABLE owned_browser_stats", {}, cancel).error.isEmpty());
+    }
     void mysqlAccountWorkbenchLifecycle() {
         using namespace navidog;
         auto db = connectDatabase(p_);
