@@ -66,6 +66,7 @@ class RoutineParser {
   std::vector<std::map<std::string, ProceduralSymbolId>> symbolsByScope{1};
   std::map<std::pair<ProceduralScopeId, std::string>, ExceptionCondition> mysqlConditions;
   std::map<std::pair<ProceduralScopeId, std::string>, ProceduralCursorId> cursors;
+  std::set<std::string> firebirdCursorNames;
   enum class OracleTypeKind { RefCursor, Record };
   struct OracleTypeReference {
     OracleTypeKind kind;
@@ -239,13 +240,14 @@ class RoutineParser {
     declareImplicit("tg_nargs", "integer");
     declareImplicit("tg_argv", "text", 1);
   }
-  SourceRange expressionUntil(const std::set<std::string> &stops) {
+  SourceRange expressionUntil(const std::set<std::string> &stops, bool stopAtFirebirdCursor = false) {
     const auto begin = token().range.begin;
     std::size_t end = begin;
     int parens = 0, cases = 0, brackets = 0;
     while (token().kind != TokenKind::End) {
       const auto word = structuralSpelling(token());
-      if (!parens && !cases && !brackets && stops.count(word))
+      if (!parens && !cases && !brackets &&
+          (stops.count(word) || (stopAtFirebirdCursor && word == "AS" && is("CURSOR", 1))))
         break;
       if (word == "(")
         ++parens;
@@ -1540,6 +1542,49 @@ class RoutineParser {
     endLoop(n, "LOOP");
     leave();
   }
+  void firebirdQueryFor(ProceduralAstNode &n) {
+    n.kind = ProceduralKind::QueryFor;
+    auto &loop = n.queryFor.emplace();
+    completionKeywords({"SELECT", "WITH"});
+    if (!is("SELECT") && !is("WITH")) fail("Firebird FOR requires SELECT or WITH");
+    ProceduralAstNode query;
+    query.kind = ProceduralKind::QueryForSource;
+    query.scope = scope;
+    query.origin = query.expression = expressionUntil({"INTO", "DO", ";"}, true);
+    auto &selection = query.firebirdForSelect.emplace();
+    if (eat("INTO")) dynamicDestinationList(selection.targets, "FOR SELECT INTO");
+    std::optional<ProceduralCursor> cursor;
+    if (eat("AS")) {
+      need("CURSOR");
+      cursor.emplace();
+      cursor->origin = token().range;
+      cursor->name = name();
+      cursor->firebirdImplicit = true;
+    }
+    completionKeywords({"DO"});
+    if (selection.targets.empty() && !cursor) fail("FOR SELECT requires INTO or AS CURSOR");
+    need("DO");
+    query.origin.end = tokens[at - 1].range.end;
+    n.scope = enter();
+    query.loopBodyScope = scope;
+    if (cursor) {
+      selection.cursor = declareCursor(*cursor);
+      ProceduralSymbol record;
+      record.kind = SymbolKind::LoopRecord;
+      record.name = cursor->name;
+      record.origin = cursor->origin;
+      record.type.name = {"record"};
+      record.type.origin = cursor->origin;
+      record.constant = record.record = true;
+      query.target = declare(std::move(record));
+      out.ast.cursors[selection.cursor].firebirdRecord = query.target;
+    }
+    loop.source = node(std::move(query));
+    beginLoop(n);
+    n.children.push_back(statement());
+    jumpTargets.pop_back();
+    leave();
+  }
   std::uint32_t postgresDiagnosticValue(const std::set<std::string> &stops) {
     ProceduralAstNode value;
     value.kind = ProceduralKind::PostgresDiagnosticValue;
@@ -1952,6 +1997,8 @@ class RoutineParser {
     if (oracleTypes.count({scope, cursor.name}))
       failAt(cursor.origin, "a PL/SQL cursor cannot share a name with a local type",
              DiagnosticCode::DuplicateAlias);
+    if (firebird() && !firebirdCursorNames.insert(cursor.name).second)
+      failAt(cursor.origin, "duplicate Firebird cursor: " + cursor.name, DiagnosticCode::DuplicateAlias);
     if (!cursors.emplace(std::make_pair(scope, cursor.name), id).second)
       failAt(cursor.origin, "duplicate cursor: " + cursor.name, DiagnosticCode::DuplicateAlias);
     cursor.id = id;
@@ -2417,6 +2464,9 @@ class RoutineParser {
     if (atCompletionSite()) completionSite->cursorName = true;
     const auto spelling = name();
     cursor.cursor = findCursor(spelling);
+    if (cursor.cursor && out.ast.cursors.at(cursor.cursor).firebirdImplicit)
+      failAt(cursor.origin, "FOR SELECT cursors cannot be opened, fetched, or closed explicitly",
+             DiagnosticCode::InvalidQueryShape);
     if (!cursor.cursor)
       recordDiagnostic(out, lexed.options.limits.diagnostics,
           {DiagnosticCode::InvalidQueryShape, cursor.origin, "undeclared Firebird cursor: " + spelling});
@@ -2656,6 +2706,11 @@ class RoutineParser {
     if (firebird()) {
       if (is("BEGIN")) return block();
       if (eat("DECLARE")) fail("Firebird declarations belong before the module BEGIN");
+      if (eat("FOR")) {
+        firebirdQueryFor(n);
+        n.origin.end = tokens[at - 1].range.end;
+        return node(std::move(n));
+      }
       if (is("OPEN") || is("FETCH") || is("CLOSE")) {
         firebirdCursorStatement(n);
         n.origin.end = tokens[at - 1].range.end;
@@ -4895,7 +4950,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       const bool checkRecordWidth = (out.ast.dialect == Dialect::Oracle || mariaDb) &&
           selectIntoRecordShape && selectIntoRecordShape->complete;
       queryOptions.describeSelectArity = cursorQuery || cursorOpenQuery || checkRecordWidth ||
-          (postgresScalar && !completionAt);
+          (node.firebirdForSelect && !node.firebirdForSelect->targets.empty()) || (postgresScalar && !completionAt);
       queryOptions.describeQueryOutput = (queryLoopSource && !dynamicLoop) || cursorOpenQuery ||
           (cursorQuery && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL || out.ast.firebirdModule ||
                            (mariaDb && node.cursor && cursorRecords.count(node.cursor->cursor))));
@@ -5200,6 +5255,10 @@ void lower(RoutineCompilation &out, const std::string &source,
             }
           }
         }
+        if (!completionAt && node.firebirdForSelect && !node.firebirdForSelect->targets.empty() &&
+            c->selectArity && *c->selectArity != node.firebirdForSelect->targets.size())
+          report({DiagnosticCode::InvalidQueryShape, node.origin,
+                  "FOR SELECT INTO target count does not match the query result"});
         const bool correctShape = output &&
             (out.ast.dialect != Dialect::Oracle ||
              c->model.at(c->model.roots.front() - 1).kind == StatementKind::Select);
@@ -6233,6 +6292,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     quoted(cursor.name);
     if (cursor.postgresVariable) out << ",\"variable\":" << cursor.postgresVariable;
     if (cursor.firebirdRecord) out << ",\"cursorRecord\":" << cursor.firebirdRecord;
+    if (cursor.firebirdImplicit) out << ",\"implicit\":true";
     if (cursor.scroll != PgCursorScroll::Default)
       out << ",\"scroll\":" << static_cast<int>(cursor.scroll);
     if (!cursor.parameters.empty()) {
@@ -6587,7 +6647,16 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
           << into.origin.begin << ',' << into.origin.end << "],\"targets\":[";
       for (std::size_t j = 0; j < into.targets.size(); ++j) {
         if (j) out << ',';
-        out << into.targets[j];
+        out << into.targets[j].symbol;
+      }
+      out << "]}";
+    }
+    if (n.syntax.firebirdForSelect) {
+      const auto &loop = *n.syntax.firebirdForSelect;
+      out << ",\"firebirdForSelect\":{\"cursor\":" << loop.cursor << ",\"targets\":[";
+      for (std::size_t j = 0; j < loop.targets.size(); ++j) {
+        if (j) out << ',';
+        out << loop.targets[j].symbol;
       }
       out << "]}";
     }

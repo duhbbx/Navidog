@@ -88,6 +88,12 @@ int main() {
       expect(complete(firebird, "EXECUTE BLOCK AS DECLARE event_rows CURSOR FOR "
           "(SELECT 1 FROM RDB$DATABASE); BEGIN DELETE FROM events WHERE CURRENT OF event_r|; END"),
           "EVENT_ROWS", CompletionKind::Cursor);
+      const std::string forSelect = "EXECUTE BLOCK RETURNS (v INT) AS BEGIN "
+          "FOR SELECT 12 AS row_value FROM RDB$DATABASE AS CURSOR event_rows DO ";
+      expect(complete(firebird, forSelect + "BEGIN v = event_rows.row_v|; SUSPEND; END END"),
+          "ROW_VALUE", CompletionKind::Column);
+      expect(complete(firebird, forSelect + "DELETE FROM events WHERE CURRENT OF event_r|; END"),
+          "EVENT_ROWS", CompletionKind::Cursor);
       expect(complete(firebird, "EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN v = ROW_C|; END"),
              "ROW_COUNT", CompletionKind::Keyword);
     }

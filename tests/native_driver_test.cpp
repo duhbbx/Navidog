@@ -1871,14 +1871,17 @@ private slots:
             "BEGIN OPEN result_rows; FETCH LAST FROM result_rows; v = result_rows.item; SUSPEND; "
             "FETCH PRIOR FROM result_rows INTO :v; SUSPEND; CLOSE result_rows; END");
         const auto language = sql::compiler::Dialect::Firebird;
-        const auto cursorReplay = sql::compiler::convertSql(language, language, cursorBlock.toStdString());
-        QVERIFY2(cursorReplay.ok(), cursorReplay.diagnostics.empty() ? "Firebird cursor conversion failed" :
-            cursorReplay.diagnostics.front().message.c_str());
-        const auto cursorSql = std::string_view(cursorReplay.sql);
-        const auto cursorSpans = sql::splitStatements(cursorSql, dialect);
-        QCOMPARE(cursorSpans.size(), std::size_t(1));
-        const auto command = sql::statementSource(cursorSql, cursorSpans.front(), dialect);
-        const auto cursorResult = db->executeDefinition(QString::fromUtf8(command.data(), int(command.size())), {}, token);
+        const auto executeRoutine = [&](const QString &routine) {
+            const auto compiled = sql::compiler::convertSql(language, language, routine.toStdString());
+            if (!compiled.ok()) throw std::runtime_error(compiled.diagnostics.empty() ?
+                "Firebird routine conversion failed" : compiled.diagnostics.front().message);
+            const auto source = std::string_view(compiled.sql);
+            const auto spans = sql::splitStatements(source, dialect);
+            if (spans.size() != 1) throw std::runtime_error("expected one Firebird routine statement");
+            const auto sql = sql::statementSource(source, spans.front(), dialect);
+            return db->executeDefinition(QString::fromUtf8(sql.data(), int(sql.size())), {}, token);
+        };
+        const auto cursorResult = executeRoutine(cursorBlock);
         QVERIFY2(cursorResult.error.isEmpty(), qPrintable(cursorResult.error));
         QCOMPARE(cursorResult.rows.size(), 2);
         QCOMPARE(cursorResult.rows[0][0].toInt(), 8);
@@ -1890,19 +1893,20 @@ private slots:
                 "DECLARE rows_by_id CURSOR FOR (SELECT ID FROM %1 WHERE ID = 1); "
                 "BEGIN OPEN rows_by_id; FETCH rows_by_id; UPDATE %1 SET PAYLOAD = 'changed' "
                 "WHERE CURRENT OF rows_by_id RETURNING OLD.ID INTO :v; SUSPEND; CLOSE rows_by_id; END").arg(name);
-            const auto written = sql::compiler::convertSql(language, language, positionedBlock.toStdString());
-            QVERIFY2(written.ok(), written.diagnostics.empty() ? "Firebird positioned write conversion failed" :
-                written.diagnostics.front().message.c_str());
-            const auto source = std::string_view(written.sql);
-            const auto spans = sql::splitStatements(source, dialect);
-            QCOMPARE(spans.size(), std::size_t(1));
-            const auto sql = sql::statementSource(source, spans.front(), dialect);
-            const auto result = db->executeDefinition(QString::fromUtf8(sql.data(), int(sql.size())), {}, token);
+            const auto result = executeRoutine(positionedBlock);
             QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
             QCOMPARE(result.rows.value(0).value(0).toInt(), 1);
             QCOMPARE(execute("SELECT PAYLOAD FROM " + name + " WHERE ID = 1").rows.value(0).value(0).toString(),
                      QStringLiteral("changed"));
         }
+        const auto forResult = executeRoutine(QStringLiteral("EXECUTE BLOCK RETURNS (v INTEGER) AS BEGIN "
+            "FOR WITH numbers AS (SELECT 9 AS item FROM RDB$DATABASE) SELECT item FROM numbers INTO v DO SUSPEND; "
+            "FOR SELECT 11 AS item FROM RDB$DATABASE AS CURSOR result_rows DO "
+            "BEGIN v = result_rows.item; SUSPEND; END END"));
+        QVERIFY2(forResult.error.isEmpty(), qPrintable(forResult.error));
+        QCOMPARE(forResult.rows.size(), 2);
+        QCOMPARE(forResult.rows[0][0].toInt(), 9);
+        QCOMPARE(forResult.rows[1][0].toInt(), 11);
         CatalogNode scope;
         scope.kind = "tables";
         scope.database = profile.database;

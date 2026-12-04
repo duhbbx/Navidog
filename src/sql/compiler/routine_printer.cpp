@@ -958,6 +958,24 @@ class RoutineEmitter {
       children(statement.children);
       --indent;
       break;
+    case ProceduralKind::QueryFor: {
+      const auto &source = model.nodes.at(statement.queryFor->source);
+      const auto &loop = *source.syntax.firebirdForSelect;
+      auto query = generateSql(source.code, targetProfile(), names);
+      if (!query.ok()) throw EmitFailure{query.diagnostics.front()};
+      if (!query.sql.empty() && query.sql.back() == ';') query.sql.pop_back();
+      std::string separator = " INTO ";
+      for (const auto &destination : loop.targets) {
+        query.sql += separator + dynamicTarget(destination);
+        separator = ", ";
+      }
+      if (loop.cursor) query.sql += " AS CURSOR " + quote(ast().cursors.at(loop.cursor).name);
+      line("FOR " + query.sql + " DO");
+      ++indent;
+      children(statement.children);
+      --indent;
+      break;
+    }
     case ProceduralKind::Return:
       line("RETURN " + scalar(node) + ";");
       break;

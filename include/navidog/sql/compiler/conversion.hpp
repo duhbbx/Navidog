@@ -99,6 +99,7 @@ struct ProceduralCursor {
   ProceduralSymbolId postgresVariable = 0;
   PgCursorScroll scroll = PgCursorScroll::Default;
   ProceduralSymbolId firebirdRecord = 0;
+  bool firebirdImplicit = false;
 };
 struct OracleRefCursorType {
   ProceduralScopeId scope = 0;
@@ -255,6 +256,10 @@ struct FirebirdReturningInto {
   std::vector<ProceduralWriteTarget> targets;
   SourceRange origin;
 };
+struct FirebirdForSelect {
+  std::vector<ProceduralWriteTarget> targets;
+  ProceduralCursorId cursor = 0;
+};
 
 // Syntax nodes retain source spans; lowering creates owning expression/query
 // IR.
@@ -299,6 +304,7 @@ struct ProceduralAstNode {
   std::optional<PostgresDynamicInto> postgresDynamicInto;
   std::optional<OracleDynamicSql> oracleDynamicSql;
   std::optional<FirebirdReturningInto> firebirdReturningInto;
+  std::optional<FirebirdForSelect> firebirdForSelect;
   std::optional<ProceduralQueryFor> queryFor;
   std::uint32_t arrayForSource = 0;
   std::optional<PostgresArrayFor> arrayFor;

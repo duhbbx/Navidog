@@ -7709,7 +7709,7 @@ class Completer {
       expect = Expect::FixedKeywords;
       keywordChoices = std::move(nameSite.keywords);
       if (dialect == Dialect::Oracle || dialect == Dialect::Firebird)
-        cursorNames();
+        cursorNames(false, dialect == Dialect::Firebird);
       if ((dialect == Dialect::SQLServer && !nameSite.sqlServerGlobalCursor) ||
           dialect == Dialect::PostgreSQL)
         variables(true);
@@ -8749,7 +8749,7 @@ class Completer {
       if (!qualifier.empty()) break;
     }
   }
-  void cursorNames(bool includeOracleVariables = false) {
+  void cursorNames(bool includeOracleVariables = false, bool includeImplicitFirebird = false) {
     const bool qualified = dialect == Dialect::Oracle && !qualifier.empty();
     std::set<std::string> shadowed;
     for (auto scope = visibleRoutineScope(); scope; scope = routine.ast.scopes[scope].parent) {
@@ -8759,7 +8759,8 @@ class Completer {
       for (auto id : routine.ast.scopes[scope].cursors) {
         stop();
         const auto &cursor = routine.ast.cursors[id];
-        if (qualified || cursor.origin.end > result.replacement.begin ||
+        if (qualified || (cursor.firebirdImplicit && !includeImplicitFirebird) ||
+            cursor.origin.end > result.replacement.begin ||
             !shadowed.insert(key(cursor.name)).second)
           continue;
         const auto reserved = [&](const std::string &name) {
