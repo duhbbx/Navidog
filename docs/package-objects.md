@@ -26,6 +26,7 @@ Navidog 在支持程序包的连接下提供“包”目录。包头与包体使
 | openGauss / GaussDB | `GS_PACKAGE`；合并声明与实例初始化块，并保留调用者权限 | 保存定义时编译 |
 | KingbaseES | `SYS_PACKAGE` 中的包头、包体与初始化代码 | 保存定义时编译 |
 | YashanDB | Oracle 兼容对象及源码目录 | 可编译整个包、包头或包体 |
+| 瀚高 HighGo V9.0.5+ Oracle 模式 | `ALL_OBJECTS`、`ALL_SOURCE` | 可编译整个包、包头或包体，保留编译设置 |
 
 MariaDB 新建包使用专用会话的 Oracle 模式；修改已有包时恢复该对象记录的 SQL 模式、字符集和连接排序规则。不会更改查询标签的会话设置。
 
@@ -57,6 +58,8 @@ python3 scripts/test-package-objects.py dameng --dameng-jar /path/to/DmJdbcDrive
 
 集成脚本仅新建带测试标签的临时容器。凭据在内存中生成，不读取现有连接配置或现有数据库，结束时删除自己的容器。
 
-已在本地临时实例完成 Oracle、MariaDB、达梦、openGauss、Firebird 3 和 Firebird 5 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放。OceanBase Oracle、KingbaseES 和 YashanDB 的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。
+已在本地临时实例完成 Oracle、MariaDB、达梦、openGauss、Firebird 3 和 Firebird 5 的生命周期验证，包括调用返回值、并发修改拦截、搜索、DDL 导出与回放。OceanBase Oracle、KingbaseES、YashanDB 和瀚高的适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。
+
+瀚高厂商参考：[包及包体 DDL](https://www.highgo.com/document/v9/zh-cn/compatibility/compOracle11.html)、[Oracle 兼容目录](https://www.highgo.com/document/v9/zh-cn/compatibility/compOracle2.html)。
 
 相关厂商参考：[Oracle 编译设置](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/COMPILE-clause.html)、[达梦包语法](https://eco.dameng.com/document/dm/zh-cn/pm/package.html)、[MariaDB 程序包](https://mariadb.com/docs/server/reference/sql-statements/data-definition/create/create-package)、[Firebird 包目录](https://www.firebirdsql.org/file/documentation/chunk/en/refdocs/fblangref50/fblangref-appx04-packages.html)、[openGauss 包目录](https://docs.opengauss.org/en/docs/latest/database_reference/gs_package.html)、[KingbaseES 包目录](https://docs.kingbase.com.cn/cn/KES-V9R4C16/reference/database/系统视图/kes_views/metadata_views/sys_package/)、[YashanDB 编译](https://doc.yashandb.com/yashandb/23.5/zh/All-Manuals/Development-Guide/SQL-Reference-Manual/SQL-Statements/ALTER-PACKAGE.html)。

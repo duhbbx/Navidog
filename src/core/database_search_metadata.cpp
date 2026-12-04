@@ -109,7 +109,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     } else if(p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase) {
         const bool kingbase=p.driver==K::Kingbase;
         extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgspecsrc,'') || chr(10) || COALESCE(p."+QString(kingbase?"pkgbodysrc":"pkgbodydeclsrc")+",'') || chr(10) || COALESCE(p."+QString(kingbase?"pkginitsrc":"pkgbodyinitsrc")+",''),'','' FROM "+QString(kingbase?"sys_catalog.sys_package":"pg_catalog.gs_package")+" p JOIN "+QString(kingbase?"sys_catalog.sys_namespace":"pg_catalog.pg_namespace")+" n ON n.oid=p.pkgnamespace WHERE n.nspname NOT IN('pg_catalog','information_schema','sys_catalog')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
-    } else if(p.driver==K::YashanDb) {
+    } else if(p.driver==K::YashanDb || p.driver==K::HighGo) {
         extraObjects("SELECT owner,object_name,'package','','','' FROM all_objects WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)));
     }
     QHash<QPair<QString,QString>, QVector<int>> byName;

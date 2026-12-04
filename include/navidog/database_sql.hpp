@@ -10,7 +10,7 @@ void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
     if (kind == DatabaseKind::GreatSql || kind == DatabaseKind::PolarDbX)
         return sql::Dialect::MySQL;
-    if (kind == DatabaseKind::Doltgres)
+    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo)
         return sql::Dialect::PostgreSQL;
     if (kind == DatabaseKind::Firebird)
         return sql::Dialect::Firebird;

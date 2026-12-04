@@ -72,7 +72,7 @@ QString oraclePredicate(const ConnectionProfile& profile, const CatalogNode& nod
 }
 QString compileMessages(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                         const Cancellation& cancel) {
-    if(profile.driver==K::Dameng)return {};
+    if(profile.driver==K::Dameng || profile.driver==K::HighGo)return {};
     const auto result = read(db, "SELECT attribute,line,position,text FROM all_errors WHERE" +
         oraclePredicate(profile, node, "name", "type") + " ORDER BY sequence", cancel);
     QStringList messages;

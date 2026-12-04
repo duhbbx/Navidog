@@ -337,7 +337,7 @@ class PackageTest : public QObject {
                        DatabaseKind::Dameng, DatabaseKind::YashanDb,
                        DatabaseKind::MariaDB, DatabaseKind::Firebird,
                        DatabaseKind::Kingbase, DatabaseKind::GaussDb,
-                       DatabaseKind::OpenGauss}) {
+                       DatabaseKind::OpenGauss, DatabaseKind::HighGo}) {
             QVERIFY(supportsPackages(k));
             for (const auto &kind : {"package", "packageSpec", "packageBody"}) {
                 QVERIFY(supportsSourceDesign(k, kind));
@@ -372,7 +372,7 @@ class PackageTest : public QObject {
                        DatabaseKind::Dameng, DatabaseKind::YashanDb,
                        DatabaseKind::MariaDB, DatabaseKind::Firebird,
                        DatabaseKind::Kingbase, DatabaseKind::GaussDb,
-                       DatabaseKind::OpenGauss}) {
+                       DatabaseKind::OpenGauss, DatabaseKind::HighGo}) {
             auto p = profile(k);
             auto parent = node();
             parent.kind =
@@ -426,6 +426,71 @@ class PackageTest : public QObject {
         QVERIFY(
             db.queries.last().contains("owner='APP' AND name='API' AND "
                                        "type='PACKAGE BODY' ORDER BY line"));
+    }
+    void highGoOracleCatalogAndScriptReplay() {
+        auto p = profile(DatabaseKind::HighGo);
+        Fixture db;
+        db.reader = [](const QString &s) {
+            if (s.contains("all_source"))
+                return rows({"TEXT"},
+                            {{s.contains("type='PACKAGE BODY'")
+                                  ? "-- retained body comment\n" + body()
+                                  : "/* retained header */\n" + spec()}});
+            return rows({"OBJECT_NAME", "STATUS"}, {{"API", "VALID"}});
+        };
+        auto folder = node();
+        folder.kind = "packages";
+        const auto list = loadPackageCatalog(db, p, folder, cancellation());
+        QCOMPARE(list.nodes.size(), 1);
+        QCOMPARE(list.nodes[0].detail, QString("VALID"));
+        QCOMPARE(loadPackageCatalog(db, p, node(), cancellation()).nodes.size(),
+                 2);
+        const auto definition =
+            readPackageDefinition(db, p, node("packageBody"), cancellation());
+        QVERIFY(definition.sql.startsWith("-- retained body comment\nCREATE"));
+        const auto result =
+            applyPackageChanges(db, p, definition, definition.node,
+                                definition.sql, false, cancellation());
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QVERIFY(result.warning.isEmpty());
+        QVERIFY(std::none_of(
+            db.queries.cbegin(), db.queries.cend(),
+            [](const auto &s) { return s.contains("all_errors"); }));
+        QCOMPARE(
+            packageCompileSql(p, node("packageBody")),
+            QString(
+                "ALTER PACKAGE \"APP\".\"API\" COMPILE BODY REUSE SETTINGS"));
+        QCOMPARE(packageDropSql(p, node("packageBody")),
+                 QString("DROP PACKAGE BODY \"APP\".\"API\""));
+        const auto script = packageScript(db, p, node(), cancellation());
+        QCOMPARE(scriptDialect(p.driver), sql::Dialect::PostgreSQL);
+        const auto spans =
+            sql::splitStatements(script.toStdString(), scriptDialect(p.driver));
+        QCOMPARE(spans.size(), size_t(2));
+        QVERIFY(spans[0].compound && spans[1].compound);
+    }
+    void commentedCatalogSourcePreservesText() {
+        Fixture db;
+        const auto source =
+            QString("-- package documentation\n/* public API */\n") +
+            spec().mid(7);
+        db.reader = [source](const QString &) {
+            return rows({"TEXT"}, {{source}});
+        };
+        auto definition =
+            readPackageDefinition(db, profile(), node(), cancellation());
+        QCOMPARE(definition.sql,
+                 QString("-- package documentation\n/* public API */\n"
+                         "CREATE OR REPLACE ") +
+                     spec().mid(7));
+        QVERIFY(preparePackageSql(definition.sql, profile(), node(), true)
+                    .contains("/* public API */\nCREATE OR REPLACE PACKAGE"));
+        db.reader = [](const QString &) {
+            return rows({"TEXT"}, {{"/* only documentation */"}});
+        };
+        QVERIFY_EXCEPTION_THROWN(
+            readPackageDefinition(db, profile(), node(), cancellation()),
+            std::runtime_error);
     }
     void absentBodyAndPermissionErrors() {
         Fixture db;

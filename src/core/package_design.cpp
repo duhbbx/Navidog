@@ -11,7 +11,8 @@ using K = DatabaseKind;
     throw std::runtime_error(s.toStdString());
 }
 bool oracle(K k) {
-    return usesOracleSql(k) || k == K::Dameng || k == K::YashanDb;
+    return usesOracleSql(k) || k == K::Dameng || k == K::YashanDb ||
+           k == K::HighGo;
 }
 bool gauss(K k) { return k == K::OpenGauss || k == K::GaussDb; }
 QString lit(QString s, K k) {
@@ -311,19 +312,26 @@ CatalogNode part(const CatalogNode &n, bool body) {
 }
 QString sourceText(const QString &text, const ConnectionProfile &p,
                    const CatalogNode &n) {
-    const auto trimmed = text.trimmed();
-    if (trimmed.isEmpty())
+    const auto bytes = text.toUtf8();
+    const auto parsed = sql::lex(
+        std::string_view(bytes.constData(), bytes.size()), dialect(p.driver));
+    if (!parsed.diagnostics.empty())
+        fail("服务器返回的包源码无法完整读取");
+    const auto first = std::find_if(
+        parsed.tokens.cbegin(), parsed.tokens.cend(),
+        [](const auto &t) { return t.kind != sql::TokenKind::Comment; });
+    if (first == parsed.tokens.cend())
         fail("包定义不可见、已加密或不存在");
-    if (QRegularExpression("^CREATE\\b",
-                           QRegularExpression::CaseInsensitiveOption)
-            .match(trimmed)
-            .hasMatch())
+    const auto word =
+        QString::fromUtf8(bytes.mid(first->begin, first->end - first->begin))
+            .toUpper();
+    if (word == "CREATE")
         return text;
-    if (QRegularExpression("^PACKAGE\\b",
-                           QRegularExpression::CaseInsensitiveOption)
-            .match(trimmed)
-            .hasMatch())
-        return "CREATE OR REPLACE " + text;
+    if (word == "PACKAGE") {
+        auto source = bytes;
+        source.insert(first->begin, "CREATE OR REPLACE ");
+        return QString::fromUtf8(source);
+    }
     return "CREATE OR REPLACE " + packageKeyword(n.kind) + " " +
            qualified(p, n) + " AS\n" + text;
 }
@@ -810,7 +818,7 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                 out.definition.sql = statement;
             }
             if (out.refreshError.isEmpty() && oracle(p.driver) &&
-                p.driver != K::Dameng) {
+                p.driver != K::Dameng && p.driver != K::HighGo) {
                 try {
                     const auto errors =
                         read(db,
