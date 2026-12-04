@@ -699,6 +699,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                     pane->message->setText(pane->message->text()+"\n保存包头前会完整备份包体；若服务器移除包体，将恢复为草稿以便重新创建。");
                 if(!saved && pane->profile.driver==navidog::DatabaseKind::GBase8s && navidog::isPackageObject(pane->node.kind))
                     pane->message->setText(pane->message->text()+"\nGBase 8s 包 DDL 需要以所属用户连接，JDBC URL 需启用 DELIMIDENT=y。");
+                if(result.definition.creationContext["wrapped"].toBool())
+                    pane->message->setText(pane->message->text()+"\n这是 Oracle WRAPPED 编码定义，可复制或导出；修改逻辑时请使用原始未包装源码替换完整定义。");
                 pane->setBusy(false);
                 status_->setText(saved ? "对象已保存" : "定义已读取");
             }

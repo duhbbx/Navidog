@@ -420,6 +420,47 @@ class PackageTest : public QObject {
             QVERIFY2(unicode.error.isEmpty(), qPrintable(unicode.error));
             QCOMPARE(unicode.rows.value(0).value(0).toString(), longUnicode);
         }
+        if (p.driver == DatabaseKind::Oracle) {
+            auto literal = bodySql;
+            literal.replace("'", "''");
+            const auto wrappedResult = db->execute(
+                "SELECT SYS.DBMS_DDL.WRAP('" + literal + "') FROM dual", {},
+                cancellation());
+            QVERIFY2(wrappedResult.error.isEmpty(),
+                     qPrintable(wrappedResult.error));
+            const auto wrapped =
+                wrappedResult.rows.value(0).value(0).toString();
+            QVERIFY(wrapped.contains("wrapped", Qt::CaseInsensitive));
+            const auto baseline =
+                readPackageDefinition(*db, p, b, cancellation());
+            const auto savedWrapped = applySourceChanges(
+                p, baseline, b, wrapped, false, cancellation());
+            QVERIFY2(savedWrapped.applied, qPrintable(savedWrapped.error));
+            const auto encoded =
+                readPackageDefinition(*db, p, b, cancellation());
+            QVERIFY(encoded.sql.contains("wrapped", Qt::CaseInsensitive));
+            QVERIFY(encoded.creationContext["wrapped"].toBool());
+            const auto script = packageScript(*db, p, b, cancellation());
+            const auto spans = sql::splitStatements(script.toStdString(),
+                                                    scriptDialect(p.driver));
+            QCOMPARE(spans.size(), size_t(1));
+            const auto removed =
+                applySourceChanges(p, encoded, b, {}, true, cancellation());
+            QVERIFY2(removed.applied, qPrintable(removed.error));
+            const auto raw = script.toUtf8();
+            for (const auto span : spans) {
+                const auto text = sql::statementSource(
+                    std::string_view(raw.constData(), raw.size()), span,
+                    scriptDialect(p.driver));
+                const auto replay = db->executeDefinition(
+                    QString::fromUtf8(text.data(), int(text.size())), {},
+                    cancellation());
+                QVERIFY2(replay.error.isEmpty(), qPrintable(replay.error));
+            }
+            const auto called = db->execute(call, {}, cancellation());
+            QVERIFY2(called.error.isEmpty(), qPrintable(called.error));
+            QCOMPARE(called.rows.value(0).value(0).toInt(), 8);
+        }
         db.reset();
         db = connectDatabase(p);
         const auto replayBaseline =
@@ -1109,6 +1150,43 @@ class PackageTest : public QObject {
         QVERIFY_EXCEPTION_THROWN(
             readPackageDefinition(db, profile(), node(), cancellation()),
             std::runtime_error);
+    }
+    void oracleWrappedDefinitionsKeepTheirOpaquePayload() {
+        const auto text =
+            QString("CREATE PACKAGE BODY \"APP\".\"API\" "
+                    "wrapped\na000000\n369\nabcd\nb\n10 10\nYWJjZA==\n");
+        const auto p = profile();
+        const auto prepared =
+            preparePackageSql(text + "\n/\n", p, node("packageBody"), true);
+        QVERIFY(prepared.startsWith("CREATE OR REPLACE PACKAGE BODY"));
+        QVERIFY(prepared.endsWith("YWJjZA=="));
+        QVERIFY_EXCEPTION_THROWN(preparePackageSql(text + "DROP TABLE secret;",
+                                                   p, node("packageBody"),
+                                                   true),
+                                 std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(preparePackageSql(text + "SELECT 1 FROM dual",
+                                                   p, node("packageBody"),
+                                                   true),
+                                 std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(
+            preparePackageSql(QString(text).replace("YWJjZA==", "bad@encoding"),
+                              p, node("packageBody"), true),
+            std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(
+            preparePackageSql(QString(text).replace("a000000", "unknown"), p,
+                              node("packageBody"), true),
+            std::runtime_error);
+        Fixture db;
+        db.reader = [text](const QString &) {
+            return rows({"TEXT"}, {{text.mid(7)}});
+        };
+        const auto source =
+            readPackageDefinition(db, p, node("packageBody"), cancellation());
+        QVERIFY(source.creationContext["wrapped"].toBool());
+        const auto script =
+            packageScript(db, p, node("packageBody"), cancellation());
+        QVERIFY(script.contains("YWJjZA==\n/"));
+        QVERIFY(!script.contains("YWJjZA==;"));
     }
     void definitionValidation() {
         const auto p = profile();

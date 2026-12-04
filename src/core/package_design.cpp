@@ -109,7 +109,7 @@ struct Header {
     QVector<sql::Token> tokens;
     int begin = 0, verbEnd = 0, nameBegin = 0, nameEnd = 0, afterName = 0;
     QString name, schema;
-    bool body = false;
+    bool body = false, wrapped = false;
 };
 QString tokenText(const Header &h, int i) {
     if (i < 0 || i >= h.tokens.size())
@@ -187,8 +187,6 @@ Header header(const QString &source, K kind) {
     }
     const auto parsed = sql::lex(
         std::string_view(h.bytes.constData(), h.bytes.size()), dialect(kind));
-    if (!parsed.diagnostics.empty())
-        fail(QString::fromStdString(parsed.diagnostics.front().message));
     for (const auto &t : parsed.tokens)
         if (t.kind != sql::TokenKind::Comment)
             h.tokens << t;
@@ -245,7 +243,55 @@ Header header(const QString &source, K kind) {
     if (raw(i) == ".")
         fail("包名只能使用 Schema / 数据库和对象两部分");
     h.afterName = i;
+    h.wrapped = usesOracleSql(kind) && word(i) == "WRAPPED";
+    if (!parsed.diagnostics.empty()) {
+        // The encoded region is opaque, so only tokenize the SQL header for
+        // diagnostics. Its content is validated separately before submission.
+        const auto prefix = h.wrapped
+                                ? sql::lex(std::string_view(h.bytes.constData(),
+                                                            h.tokens[i].end),
+                                           dialect(kind))
+                                : parsed;
+        if (!prefix.diagnostics.empty())
+            fail(QString::fromStdString(prefix.diagnostics.front().message));
+    }
     return h;
+}
+QString wrappedSource(Header h, const ConnectionProfile &p,
+                      const CatalogNode &n) {
+    const auto payloadBegin = h.tokens[h.afterName].end;
+    auto payload = QString::fromUtf8(h.bytes.mid(payloadBegin)).trimmed();
+    if (payload.endsWith("\n/")) {
+        const auto slash = h.bytes.lastIndexOf('/');
+        h.bytes.truncate(slash);
+        payload = QString::fromUtf8(h.bytes.mid(payloadBegin)).trimmed();
+    }
+    const auto lines = payload.split('\n');
+    if (lines.size() < 4 ||
+        lines[0].trimmed().compare("a000000", Qt::CaseInsensitive) != 0)
+        fail("无法识别此 WRAPPED 包格式，请使用原始未包装源码修改定义");
+    static const QRegularExpression hex("^[0-9A-Fa-f]+$"),
+        sizes("^[0-9A-Fa-f]+[ \\t]+[0-9A-Fa-f]+$"),
+        base64("^[A-Za-z0-9+/]+={0,2}$");
+    int i = 1;
+    while (i < lines.size() && hex.match(lines[i].trimmed()).hasMatch())
+        ++i;
+    if (i < 2 || i >= lines.size() ||
+        !sizes.match(lines[i++].trimmed()).hasMatch() || i >= lines.size())
+        fail("WRAPPED 包编码头不完整，请使用完整的包装定义");
+    QByteArray encoded;
+    for (; i < lines.size(); ++i) {
+        const auto line = lines[i].trimmed();
+        if (!base64.match(line).hasMatch())
+            fail("WRAPPED 包定义包含无效编码或额外 SQL，请使用完整的包装定义");
+        encoded += line.toLatin1();
+    }
+    if (!QByteArray::fromBase64Encoding(
+            encoded, QByteArray::AbortOnBase64DecodingErrors))
+        fail("WRAPPED 包编码不完整，请使用完整的包装定义");
+    h.bytes.replace(h.nameBegin, h.nameEnd - h.nameBegin,
+                    qualified(p, n).toUtf8());
+    return QString::fromUtf8(h.bytes).trimmed();
 }
 QString normalized(const QString &source, const ConnectionProfile &p,
                    const CatalogNode &n) {
@@ -253,6 +299,8 @@ QString normalized(const QString &source, const ConnectionProfile &p,
     if (h.body != (n.kind == "packageBody") || h.name != n.object ||
         (!h.schema.isEmpty() && h.schema != scope(p, n)))
         fail("定义中的包名、Schema 或包头 / 包体类型与当前对象不一致");
+    if (h.wrapped)
+        return wrappedSource(h, p, n);
     auto raw = [&](int i) {
         const auto &t = h.tokens[i];
         return QString::fromUtf8(h.bytes.mid(t.begin, t.end - t.begin));
@@ -365,8 +413,6 @@ QString sourceText(const QString &text, const ConnectionProfile &p,
     const auto bytes = text.toUtf8();
     const auto parsed = sql::lex(
         std::string_view(bytes.constData(), bytes.size()), dialect(p.driver));
-    if (!parsed.diagnostics.empty())
-        fail("服务器返回的包源码无法完整读取");
     const auto first = std::find_if(
         parsed.tokens.cbegin(), parsed.tokens.cend(),
         [](const auto &t) { return t.kind != sql::TokenKind::Comment; });
@@ -375,6 +421,12 @@ QString sourceText(const QString &text, const ConnectionProfile &p,
     const auto word =
         QString::fromUtf8(bytes.mid(first->begin, first->end - first->begin))
             .toUpper();
+    if (!parsed.diagnostics.empty()) {
+        const auto candidate =
+            word == "PACKAGE" ? "CREATE OR REPLACE " + text : text;
+        if (!usesOracleSql(p.driver) || !header(candidate, p.driver).wrapped)
+            fail("服务器返回的包源码无法完整读取");
+    }
     if (word == "CREATE")
         return text;
     if (word == "PACKAGE") {
@@ -896,6 +948,8 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
         fail("服务器未返回完整的包定义");
     if (d.sql.toUtf8().size() > 4 * 1024 * 1024)
         fail("包定义超过 4 MB 完整读取上限");
+    if (usesOracleSql(p.driver))
+        d.creationContext["wrapped"] = header(d.sql, p.driver).wrapped;
     d.exists = true;
     return d;
 }
@@ -914,6 +968,8 @@ QString packageScript(Database &db, const ConnectionProfile &p,
     for (auto &d : definitions) {
         d.sql = normalized(rewritePackageTarget(d.sql, p, d.node), p, d.node);
         auto h = header(d.sql, p.driver);
+        if (h.wrapped)
+            continue;
         if (h.tokens.isEmpty())
             fail("包源码不完整");
         const auto last = h.tokens.last();

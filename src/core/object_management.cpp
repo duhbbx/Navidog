@@ -371,6 +371,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         if(isPackageObject(node.kind)) {
             const auto d=readPackageDefinition(db,profile,node,cancel);
             details.sql=packageScript(db,profile,node,cancel);
+            if(d.creationContext["wrapped"].toBool())add(props,"源码形式","Oracle WRAPPED 编码");
             if(d.creationContext.contains("validBody"))add(props,"包体有效",d.creationContext["validBody"].toString()=="1"?"是":"否");
             if(profile.driver==K::XuguDb){
                 add(props,"包有效",d.creationContext["valid"].toBool()?"是":"否");
