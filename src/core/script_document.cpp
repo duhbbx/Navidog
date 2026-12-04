@@ -44,7 +44,12 @@ QByteArray fileDigest(const QString &path, int maxBytes) {
     }
     return hash.result();
 }
-QByteArray codecName(ScriptEncoding encoding){return encoding==ScriptEncoding::Utf16LE?"UTF-16LE":encoding==ScriptEncoding::Utf16BE?"UTF-16BE":"UTF-8";}
+QByteArray codecName(ScriptEncoding encoding){
+    if (encoding == ScriptEncoding::Utf16LE) return "UTF-16LE";
+    if (encoding == ScriptEncoding::Utf16BE) return "UTF-16BE";
+    if (encoding == ScriptEncoding::Gb18030) return "GB18030";
+    return "UTF-8";
+}
 int encodingHeader(const QByteArray &bytes, ScriptEncoding &encoding) {
     if (bytes.startsWith(QByteArray("\xef\xbb\xbf", 3))) {
         encoding = ScriptEncoding::Utf8Bom;
@@ -62,15 +67,20 @@ int encodingHeader(const QByteArray &bytes, ScriptEncoding &encoding) {
 }
 
 }
-ScriptDocument readScriptDocument(const QString& path, int maxBytes){
+ScriptDocument readScriptDocument(const QString& path, int maxBytes, std::optional<ScriptEncoding> selected){
     ScriptDocument document;
     document.path = absolutePath(path);
     const auto bytes = contents(document.path, maxBytes);
     document.byteSize = bytes.size();
     document.fingerprint = digest(bytes);
     const int header = encodingHeader(bytes, document.encoding);
-    QTextCodec::ConverterState state(QTextCodec::IgnoreHeader);auto* codec=QTextCodec::codecForName(codecName(document.encoding));auto text=codec->toUnicode(bytes.constData()+header,bytes.size()-header,&state);
-    if(state.invalidChars || state.remainingChars || text.contains(QChar::Null))fail("文件不是有效 UTF-8 / 带 BOM 的 UTF-16 SQL 文本，请先转换编码");
+    if (!header && selected) document.encoding = *selected;
+    QTextCodec::ConverterState state(QTextCodec::IgnoreHeader);
+    auto* codec = QTextCodec::codecForName(codecName(document.encoding));
+    if (!codec) fail("当前构建不支持所选 SQL 文件编码");
+    auto text=codec->toUnicode(bytes.constData()+header,bytes.size()-header,&state);
+    if(state.invalidChars || state.remainingChars || text.contains(QChar::Null))
+        fail(selected ? "SQL 文件内容与所选编码不符" : "文件不是有效 UTF-8 / 带 BOM 的 UTF-16 SQL 文本，请先转换编码");
     for(int i=0;i<text.size();++i){if(text.at(i).isHighSurrogate()){if(i+1>=text.size() || !text.at(++i).isLowSurrogate())fail("UTF-16 文本包含不完整的字符，请先修复编码");}else if(text.at(i).isLowSurrogate())fail("UTF-16 文本包含不完整的字符，请先修复编码");}
     document.crlf=text.count("\r\n")>text.count('\n')/2;document.text=text.replace("\r\n","\n").replace('\r','\n');return document;
 }

@@ -24,6 +24,7 @@ public:
                                         const QString &database,
                                         const QString &schema) const;
   void removeProfile(const QString &id);
+  void invalidate(const QString &id, const QString &database);
 
 private:
   struct Context {
@@ -58,7 +59,6 @@ private:
   bool transactionOpen(const QString &id, const QString &database) const;
   bool request(const Context &, bool refresh);
   void complete(const QString &requestId, const navidog::MetadataResult &);
-  void invalidate(const QString &id, const QString &database);
   void evictSnapshots();
   void publish(const QString &key, const QString &profileId,
                const navidog::MetadataResult *refreshResult = nullptr);

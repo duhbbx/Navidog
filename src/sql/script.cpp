@@ -85,15 +85,15 @@ std::string_view statementSource(std::string_view source,StatementSpan span,Dial
     if(dialect==Dialect::SQLServer && end<source.size() && source[end]==';')++end;
     return source.substr(span.begin,end-span.begin);
 }
-std::vector<StatementSpan> splitStatements(std::string_view source,Dialect dialect){
-    if(source.size()>4*1024*1024)throw std::runtime_error("SQL 脚本超过 4 MB");auto parsed=lex(source,dialect);if(!parsed.diagnostics.empty())throw std::runtime_error(parsed.diagnostics.front().message);
+std::vector<StatementSpan> splitStatements(std::string_view source,Dialect dialect,ScriptLimits limits){
+    if(source.size()>limits.bytes)throw std::runtime_error("SQL 脚本超过 " + std::to_string(limits.bytes / (1024 * 1024)) + " MB");auto parsed=lex(source,dialect);if(!parsed.diagnostics.empty())throw std::runtime_error(parsed.diagnostics.front().message);
     std::vector<StatementSpan> result;std::size_t start=0,index=0;std::string delimiter=";";bool leading=true;int triggerDepth=0;bool triggerBody=false,sqliteTrigger=false;
     std::size_t postgresAtomicDepth = 0;
     bool firebirdAtStatementStart = dialect == Dialect::Firebird;
     bool firebirdModule = false, firebirdModuleBody = false, firebirdModuleEnded = false, firebirdLocalRoutine = false;
     std::size_t firebirdBlocks = 0;
     auto content=[&](std::size_t a,std::size_t b){auto part=lex(source.substr(a,b-a),dialect);return std::any_of(part.tokens.begin(),part.tokens.end(),[](auto token){return token.kind!=TokenKind::Comment;});};
-    auto append=[&](std::size_t end){if(content(start,end)){if(result.size()>=200)throw std::runtime_error("每次最多运行 200 条 SQL");result.push_back({start,end,isCompoundDefinition(source.substr(start,end-start),dialect)});}triggerDepth=0;triggerBody=false;sqliteTrigger=false;};
+    auto append=[&](std::size_t end){if(content(start,end)){if(result.size()>=limits.statements)throw std::runtime_error("每次最多运行 " + std::to_string(limits.statements) + " 条 SQL");result.push_back({start,end,isCompoundDefinition(source.substr(start,end-start),dialect)});}triggerDepth=0;triggerBody=false;sqliteTrigger=false;};
     for(std::size_t i=0;i<source.size();){
         bool atLine=leading;if(source[i]=='\n')leading=true;else if(!std::isspace(static_cast<unsigned char>(source[i])))leading=false;
         while(index<parsed.tokens.size() && parsed.tokens[index].end<=i)++index;

@@ -6,6 +6,7 @@
 
 class QDialog;
 class QProgressBar;
+class QPlainTextEdit;
 class QStatusBar;
 class QTableView;
 class QLabel;
@@ -24,7 +25,7 @@ class TaskCenter final : public QObject {
 public:
     TaskCenter(BackgroundTasks&, QStatusBar&, QWidget& window);
     void show();
-    void rememberDialog(const QString&, QDialog&);
+    void rememberDialog(const QString&, QDialog&, bool keepFinished = false);
 
 private:
     BackgroundTasks& tasks_;
@@ -32,11 +33,16 @@ private:
     QDialog* dialog_;
     QTableView* grid_;
     TaskListModel* model_;
-    QLabel* detail_;
+    QLabel *count_, *detailTitle_;
+    QPlainTextEdit* detail_;
     QProgressBar* progress_;
     Select* artifacts_;
     PushButton *reopen_, *stop_, *openFile_, *openFolder_, *clear_;
-    QHash<QString, QPointer<QDialog>> dialogs_;
+    struct TaskWindow {
+        QPointer<QDialog> dialog;
+        bool keepFinished = false;
+    };
+    QHash<QString, TaskWindow> dialogs_;
 
     QString selectedId() const;
     void refresh(const QString& id);
