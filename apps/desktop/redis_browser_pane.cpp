@@ -1,13 +1,18 @@
 #include "redis_browser_pane.hpp"
+#include "redis_tools_dialog.hpp"
 #include "components.hpp"
 #include "navidog/query_service.hpp"
 #include "navidog/redis_commands.hpp"
 #include "result_model.hpp"
 
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QFontDatabase>
+#include <QMenu>
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QPushButton>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -43,10 +48,12 @@ QLabel *plainLabel(const QString &text = {}) {
 
 RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
                                    navidog::QueryService &service, ResolveProfile resolve,
-                                   std::function<void()> openConsole, QWidget *parent)
+                                   std::function<void(QVector<QByteArray>)> openConsole, QWidget *parent)
     : WorkspacePane(parent), service_(service), resolveProfile_(std::move(resolve)),
       sessionId_(QUuid::createUuid().toString(QUuid::WithoutBraces)) {
     profileId = profile.id;
+    targetTitle_ = profile.name;
+    readOnly_ = profile.readOnly;
     database = profile.database.isEmpty() ? QStringLiteral("0") : profile.database;
     kind = navidog::WorkspaceTabKind::RedisBrowser;
     setObjectName("redisBrowser");
@@ -64,8 +71,18 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
     title->setFont(font);
     bar->addWidget(title, 1);
     auto *console = new Button("命令台", "redisOpenConsole", Icon::Terminal);
-    connect(console, &Button::clicked, this, std::move(openConsole));
+    connect(console, &Button::clicked, this, [this, openConsole = std::move(openConsole)] {
+        openConsole(keys_.mid(0, 500));
+    });
     bar->addWidget(console);
+    maintenance_ = new Button("维护…", "redisMaintenance", Icon::Edit);
+    connect(maintenance_, &Button::clicked, this, &RedisBrowserPane::showMaintenance);
+    bar->addWidget(maintenance_);
+    auto *tools = new Button("Redis 工具…", "redisOpenTools", Icon::Settings);
+    connect(tools, &Button::clicked, this, [this] {
+        openRedisTools(this, service_, profileId, targetTitle_, database, readOnly_, keys_, resolveProfile_);
+    });
+    bar->addWidget(tools);
     layout->addLayout(bar);
 
     auto *toolbar = new QHBoxLayout;
@@ -220,10 +237,20 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
         if (outcome.sessionId != sessionId_ || pending_ == Request::None) return;
         const auto request = std::exchange(pending_, Request::None);
         auto &result = outcome.result;
+        if (request == Request::Apply && (!result.rows.isEmpty() || !result.cancelled)) {
+            showChangeResult(std::move(result));
+            updateControls();
+            return;
+        }
         if (result.cancelled || !result.error.isEmpty()) {
             if (request == Request::Preview) selected_.reset();
             status_->setText(result.cancelled ? QStringLiteral("已停止") : result.error);
             updateControls();
+            return;
+        }
+        if (request == Request::ChangePreview) {
+            updateControls();
+            confirmChange(result);
             return;
         }
         if (request == Request::Preview) {
@@ -264,15 +291,17 @@ bool RedisBrowserPane::run(navidog::QueryExecutionOptions options, Request reque
     profile->advanced.initialSql.clear(); // The browser uses its own explicitly selected database.
     options.sessionId = sessionId_;
     navidog::QueryLimits limits;
-    limits.maxRows = request == Request::Scan ? 1024 : 100;
+    const bool change = request == Request::ChangePreview || request == Request::Apply;
+    limits.maxRows = request == Request::Scan ? 1024 : change ? 200 : 100;
     limits.maxCellBytes = request == Request::Scan ? 4096 : 65536;
-    limits.maxBytes = keyByteLimit;
+    limits.maxBytes = change ? 16 * 1024 * 1024 : keyByteLimit;
     if (!service_.run(*profile, {}, limits, options)) {
         status_->setText("连接正忙，请稍后重试");
         return false;
     }
     pending_ = request;
-    status_->setText(request == Request::Scan ? "正在扫描…" : "正在读取键…");
+    status_->setText(request == Request::Scan ? "正在扫描…" :
+                     request == Request::Apply ? "正在应用 Redis 变更…" : "正在读取键…");
     updateControls();
     return true;
 }
@@ -350,6 +379,7 @@ void RedisBrowserPane::showKey(QTreeWidgetItem *item) {
     const auto before = selected_;
     selected_ = std::move(key);
     if (!readKey({})) { selected_ = before; return; }
+    selectedType_.clear();
     keyInfo_->setText(keyLabel(*selected_));
     minimumScore_->clear();
     maximumScore_->clear();
@@ -376,6 +406,7 @@ bool RedisBrowserPane::readKey(navidog::RedisValuePage page) {
 }
 
 void RedisBrowserPane::showDetails(navidog::QueryResult result) {
+    selectedType_ = result.redisType;
     QString ttl = "TTL 不可用";
     if (result.redisTtlMs)
         ttl = *result.redisTtlMs == -1 ? QStringLiteral("永久") : QString("TTL %1 ms").arg(*result.redisTtlMs);
@@ -403,8 +434,154 @@ void RedisBrowserPane::showDetails(navidog::QueryResult result) {
     model_->setResult(std::move(result));
 }
 
+void RedisBrowserPane::showMaintenance() {
+    using Op = navidog::RedisOperation;
+    QMenu menu(this);
+    const auto selected = selected_ ? QVector<QByteArray>{*selected_} : QVector<QByteArray>{};
+    auto *edit = menu.addAction("编辑所选键…", this, [this, selected] { previewChange(Op::Edit, selected); });
+    edit->setEnabled(!selected.isEmpty() && QStringList{"string", "hash", "list", "set", "zset", "stream"}.contains(selectedType_));
+    menu.addAction("修改所选键 TTL…", this, [this, selected] { previewChange(Op::Expire, selected); })
+        ->setEnabled(!selected.isEmpty());
+    menu.addAction("删除所选键…", this, [this, selected] { previewChange(Op::Remove, selected); })
+        ->setEnabled(!selected.isEmpty());
+
+    const auto prefix = pattern_.endsWith('*') ? pattern_.chopped(1) : QByteArray{};
+    const bool completePrefix = scanned_ && cursor_ == "0" && !limited_ && !oversized_ &&
+        !keys_.isEmpty() && keys_.size() <= 200 && pattern_ == patternInput_->text().toUtf8() &&
+        !prefix.isEmpty() && !prefix.contains('*') && !prefix.contains('?') && !prefix.contains('[') && !prefix.contains(char(0x5c));
+    if (completePrefix) {
+        const auto frozen = keys_;
+        menu.addSeparator();
+        menu.addAction("批量修改此前缀 TTL…", this, [this, frozen] { previewChange(Op::Expire, frozen); });
+        menu.addAction("删除此前缀的键…", this, [this, frozen] { previewChange(Op::Remove, frozen); });
+    }
+    menu.exec(maintenance_->mapToGlobal(QPoint(0, maintenance_->height())));
+}
+
+void RedisBrowserPane::previewChange(navidog::RedisOperation operation, QVector<QByteArray> keys) {
+    if (readOnly_ || keys.isEmpty() || pending_ != Request::None) return;
+    change_ = {};
+    change_.operation = operation;
+    change_.keys = std::move(keys);
+    navidog::QueryExecutionOptions options;
+    options.redisOperation = navidog::RedisOperationRequest{};
+    options.redisOperation->operation = navidog::RedisOperation::Snapshot;
+    options.redisOperation->keys = change_.keys;
+    run(std::move(options), Request::ChangePreview);
+}
+
+void RedisBrowserPane::confirmChange(const navidog::QueryResult &result) {
+    using Op = navidog::RedisOperation;
+    using Kind = navidog::RedisEditKind;
+    if (result.truncated || result.redisSnapshots.isEmpty()) {
+        status_->setText("键快照不完整。请缩小操作范围或刷新后重试。");
+        return;
+    }
+    navidog::ui::Dialog dialog(this);
+    dialog.setWindowTitle(change_.operation == Op::Edit ? "编辑 Redis 键"
+                          : change_.operation == Op::Expire ? "修改 Redis TTL" : "确认删除 Redis 键");
+    dialog.resize(645, 430);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *header = plainLabel(QString("%1 · db%2 · %3 个键已预览").arg(targetTitle_).arg(database)
+                                                                  .arg(result.redisSnapshots.size()));
+    header->setWordWrap(true);
+    layout->addWidget(header);
+    if (result.redisSnapshots.size() != change_.keys.size())
+        layout->addWidget(plainLabel("已过期或消失的键将跳过。"));
+    auto *table = new QTableView;
+    auto *preview = new ResultModel(table);
+    preview->setResult(result);
+    table->setModel(preview);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->horizontalHeader()->setStretchLastSection(true);
+    layout->addWidget(table, 1);
+
+    auto *form = new QFormLayout;
+    auto *field = new navidog::ui::TextInput;
+    auto *score = new navidog::ui::TextInput;
+    auto *value = new navidog::ui::MultiLineInput;
+    auto *ttl = new navidog::ui::NumberInput;
+    field->hide();
+    score->hide();
+    value->hide();
+    ttl->hide();
+    if (change_.operation == Op::Edit) {
+        if (selectedType_ == "hash") { change_.editKind = Kind::HashField; form->addRow("字段", field); field->show(); }
+        else if (selectedType_ == "list") { change_.editKind = Kind::ListItem; form->addRow("元素索引", field); field->show(); }
+        else if (selectedType_ == "set") change_.editKind = Kind::SetMember;
+        else if (selectedType_ == "zset") { change_.editKind = Kind::SortedMember; form->addRow("Score", score); score->show(); }
+        else if (selectedType_ == "stream") { change_.editKind = Kind::StreamEntry; form->addRow("消息字段", field); field->show(); }
+        value->setPlaceholderText("输入要保存的新值");
+        form->addRow(selectedType_ == "set" || selectedType_ == "zset" ? "添加成员" :
+                     selectedType_ == "stream" ? "追加消息值" : "新值", value);
+        value->show();
+    } else if (change_.operation == Op::Expire) {
+        ttl->setRange(0, 365 * 24 * 60 * 60);
+        ttl->setSpecialValueText("永久");
+        ttl->setValue(300);
+        form->addRow("剩余秒数", ttl);
+        ttl->show();
+    }
+    if (form->rowCount()) layout->addLayout(form);
+    else delete form;
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel);
+    auto *apply = buttons->button(QDialogButtonBox::Apply);
+    apply->setText(change_.operation == Op::Remove ? "删除预览的键" : "应用变更");
+    if (change_.operation == Op::Edit) {
+        apply->setEnabled(false);
+        connect(value, &QPlainTextEdit::textChanged, &dialog, [apply] { apply->setEnabled(true); });
+    }
+    connect(apply, &QPushButton::clicked, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    // Controls are parented even when their corresponding form row is unused.
+    for (QWidget *control : {static_cast<QWidget *>(field), static_cast<QWidget *>(score),
+                             static_cast<QWidget *>(value), static_cast<QWidget *>(ttl)})
+        if (!control->parent()) control->setParent(&dialog);
+
+    if (dialog.exec() != QDialog::Accepted) return;
+    change_.entries = result.redisSnapshots;
+    change_.field = field->text().toUtf8();
+    change_.value = value->toPlainText().toUtf8();
+    change_.score = score->text().trimmed().toUtf8();
+    change_.number = ttl->value() == 0 ? -1 : qint64(ttl->value()) * 1000;
+    navidog::QueryExecutionOptions options;
+    options.redisOperation = std::exchange(change_, {});
+    run(std::move(options), Request::Apply);
+}
+
+void RedisBrowserPane::showChangeResult(navidog::QueryResult result) {
+    const auto applied = result.affectedRows;
+    status_->setText(result.error.isEmpty() ? QString("已应用 %1 个 Redis 变更").arg(applied) : result.error);
+    navidog::ui::Dialog dialog(this);
+    dialog.setWindowTitle("Redis 变更结果");
+    dialog.resize(650, 390);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *caption = plainLabel(status_->text());
+    caption->setWordWrap(true);
+    layout->addWidget(caption);
+    auto *table = new QTableView;
+    auto *model = new ResultModel(table);
+    model->setResult(std::move(result));
+    table->setModel(model);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->horizontalHeader()->setStretchLastSection(true);
+    layout->addWidget(table, 1);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.exec();
+    if (applied > 0) {
+        selected_.reset();
+        selectedType_.clear();
+        model_->setResult({});
+        keyInfo_->setText("数据已更新，请重新选择键或扫描");
+    }
+}
+
 void RedisBrowserPane::updateControls() {
     const bool ready = pending_ == Request::None;
+    maintenance_->setEnabled(ready && !readOnly_);
     scan_->setEnabled(ready);
     next_->setEnabled(ready && scanned_ && cursor_ != "0" && !limited_ &&
                       patternInput_->text().toUtf8() == pattern_);

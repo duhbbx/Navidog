@@ -1091,7 +1091,12 @@ RedisBrowserPane *MainWindow::openRedisBrowser(const QString &id, const QString 
     const auto db = profile.database.isEmpty() ? QStringLiteral("0") : profile.database;
     auto *pane = new RedisBrowserPane(profile, service_,
         [this, id] { return connectionController_->authenticatedProfile(id); },
-        [this, id, db] { newQuery("PING", id, db); }, tabs_);
+        [this, id, db](QVector<QByteArray> keys) {
+            newQuery("PING", id, db);
+            if (auto *query = qobject_cast<QueryPane *>(tabs_->currentWidget());
+                query && query->profileId == id && query->database == db)
+                query->editor->setRedisKeys(std::move(keys));
+        }, tabs_);
     const auto index = addWorkspaceTab(pane, QString("%1 · db%2 键").arg(entry->name, db),
                                         navidog::ui::databaseIcon(entry->driver));
     if (scan) {

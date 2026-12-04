@@ -22,6 +22,7 @@ struct ConnectionProfile {
     QVector<SshConnectionOptions> sshJumps; // Resolved runtime credentials in jump order.
     HttpConnectionOptions http;
     OracleConnectionOptions oracle;
+    RedisConnectionOptions redis;
     QString jdbcDriverJar, jdbcDriverClass, jdbcConnectionUrl, cacheJava, bigQueryLocation, bigQueryMaxBilled;
     QString mongoAuthDatabase, databendWarehouse, kafkaSasl, cnosTenant, tdWsLibrary, hiveHttpPath, hivePrincipal, hiveJava, hiveKrb5Config, cassandraConsistency;
     bool h2File = false, iotdbTable = false;
@@ -41,7 +42,7 @@ struct ConnectionProfile {
     bool readOnly = false;
     bool tls = true;
     bool operator==(const ConnectionProfile& p)const {
-        return std::tie(advanced,ssl,ssh,http,oracle,jdbcDriverJar,jdbcDriverClass,jdbcConnectionUrl,cacheJava,bigQueryLocation,bigQueryMaxBilled,mongoAuthDatabase,databendWarehouse,kafkaSasl,cnosTenant,tdWsLibrary,hiveHttpPath,hivePrincipal,hiveJava,hiveKrb5Config,cassandraConsistency,h2File,iotdbTable,savePassword,notes,groupId,id,name,host,database,user,password,driver,version,detectedVersion,serverVersion,credentialSource,credentialContainer,credentialVariable,port,readOnly,tls)==std::tie(p.advanced,p.ssl,p.ssh,p.http,p.oracle,p.jdbcDriverJar,p.jdbcDriverClass,p.jdbcConnectionUrl,p.cacheJava,p.bigQueryLocation,p.bigQueryMaxBilled,p.mongoAuthDatabase,p.databendWarehouse,p.kafkaSasl,p.cnosTenant,p.tdWsLibrary,p.hiveHttpPath,p.hivePrincipal,p.hiveJava,p.hiveKrb5Config,p.cassandraConsistency,p.h2File,p.iotdbTable,p.savePassword,p.notes,p.groupId,p.id,p.name,p.host,p.database,p.user,p.password,p.driver,p.version,p.detectedVersion,p.serverVersion,p.credentialSource,p.credentialContainer,p.credentialVariable,p.port,p.readOnly,p.tls);
+        return std::tie(advanced,ssl,ssh,http,oracle,redis,jdbcDriverJar,jdbcDriverClass,jdbcConnectionUrl,cacheJava,bigQueryLocation,bigQueryMaxBilled,mongoAuthDatabase,databendWarehouse,kafkaSasl,cnosTenant,tdWsLibrary,hiveHttpPath,hivePrincipal,hiveJava,hiveKrb5Config,cassandraConsistency,h2File,iotdbTable,savePassword,notes,groupId,id,name,host,database,user,password,driver,version,detectedVersion,serverVersion,credentialSource,credentialContainer,credentialVariable,port,readOnly,tls)==std::tie(p.advanced,p.ssl,p.ssh,p.http,p.oracle,p.redis,p.jdbcDriverJar,p.jdbcDriverClass,p.jdbcConnectionUrl,p.cacheJava,p.bigQueryLocation,p.bigQueryMaxBilled,p.mongoAuthDatabase,p.databendWarehouse,p.kafkaSasl,p.cnosTenant,p.tdWsLibrary,p.hiveHttpPath,p.hivePrincipal,p.hiveJava,p.hiveKrb5Config,p.cassandraConsistency,p.h2File,p.iotdbTable,p.savePassword,p.notes,p.groupId,p.id,p.name,p.host,p.database,p.user,p.password,p.driver,p.version,p.detectedVersion,p.serverVersion,p.credentialSource,p.credentialContainer,p.credentialVariable,p.port,p.readOnly,p.tls);
     }
     bool operator!=(const ConnectionProfile& p)const{return !(*this==p);}
 };
@@ -68,6 +69,20 @@ struct RedisValuePage {
     bool descending = false;
     bool streamGroups = false;
 };
+enum class RedisOperation { Snapshot, Edit, Expire, Remove, Restore, Info, Topology, Analyze, Monitor };
+enum class RedisEditKind { String, HashField, ListItem, SetMember, SortedMember, StreamEntry };
+struct RedisKeySnapshot {
+    QByteArray key, dump;
+    qint64 expiresAtMs = -1;
+};
+struct RedisOperationRequest {
+    RedisOperation operation = RedisOperation::Info;
+    RedisEditKind editKind = RedisEditKind::String;
+    QVector<QByteArray> keys;
+    QVector<RedisKeySnapshot> entries;
+    QByteArray field, value, score, pattern;
+    qint64 number = 0;
+};
 struct QueryExecutionOptions {
     QString sessionId;
     bool autoCommit=true,explain=false,analyzeOnly=false;
@@ -76,6 +91,7 @@ struct QueryExecutionOptions {
     std::optional<QByteArray> redisKey;
     RedisValuePage redisValuePage;
     std::optional<RedisScanRequest> redisScan;
+    std::optional<RedisOperationRequest> redisOperation;
     QVector<BoundQueryStatement> bindings;
     bool traceStatements = false;
 };
@@ -95,6 +111,8 @@ struct QueryResult {
     QByteArray redisNextCursor;
     QString redisType;
     std::optional<qint64> redisTtlMs;
+    std::optional<int> redisSelectedDatabase;
+    QVector<RedisKeySnapshot> redisSnapshots;
     qint64 affectedRows = 0, elapsedMs = 0, cachedBytes = 0;
     bool truncated = false, cancelled = false, cellTruncated = false;
 };

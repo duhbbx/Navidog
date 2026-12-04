@@ -558,6 +558,40 @@ void ConnectionDialog::buildSettings() {
     QVBoxLayout* generalColumn;
     generalPage_ = page(generalColumn, settings_);
     general_ = section(generalColumn, "连接地址", "server");
+    redisMode_ = new Select;
+    redisMode_->setObjectName("redisConnectionMode");
+    redisMode_->addItems({"单机", "Sentinel", "Cluster"});
+    redisMaster_ = new TextInput;
+    redisMaster_->setObjectName("redisSentinelMaster");
+    redisMaster_->setMaxLength(255);
+    redisSeeds_ = new TextInput;
+    redisSeeds_->setObjectName("redisExtraSeeds");
+    redisSeeds_->setPlaceholderText("主机:端口，多个用逗号分隔");
+    redisSentinelUser_ = new TextInput;
+    redisSentinelUser_->setObjectName("redisSentinelUser");
+    redisSentinelPassword_ = new PasswordInput;
+    redisSentinelPassword_->setObjectName("redisSentinelPassword");
+    redisSentinelAuth_ = new CheckBox("Sentinel 需要认证");
+    redisSentinelAuth_->setObjectName("redisSentinelAuth");
+    general_->addRow("Redis 模式", redisMode_);
+    general_->addRow("备用节点", redisSeeds_);
+    general_->addRow("Sentinel 主节点名", redisMaster_);
+    general_->addRow(redisSentinelAuth_);
+    general_->addRow("Sentinel 用户", redisSentinelUser_);
+    general_->addRow("Sentinel 密码", redisSentinelPassword_);
+    redisSentinelPassword_->setToolTip("仅在本次会话中使用");
+    const auto updateRedisMode = [this] {
+        const bool redis = kind_ == K::Redis;
+        const bool sentinel = redis && redisMode_->currentIndex() == int(navidog::RedisMode::Sentinel);
+        showRow(general_, redisMode_, redis);
+        showRow(general_, redisSeeds_, redis && redisMode_->currentIndex() != int(navidog::RedisMode::Standalone));
+        showRow(general_, redisMaster_, sentinel);
+        showRow(general_, redisSentinelAuth_, sentinel);
+        showRow(general_, redisSentinelUser_, sentinel && redisSentinelAuth_->isChecked());
+        showRow(general_, redisSentinelPassword_, sentinel && redisSentinelAuth_->isChecked());
+    };
+    connect(redisMode_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, updateRedisMode);
+    connect(redisSentinelAuth_, &QCheckBox::toggled, this, updateRedisMode);
     credentials_ = section(generalColumn, "身份验证", "user-round");
     name_ = new TextInput;
     name_->setObjectName("connectionName");
@@ -910,6 +944,12 @@ void ConnectionDialog::chooseDriver(K kind) {
         if(navidog::isAnalyticalMySql(kind))p.user="root";
         if(kind==K::DuckDb)p.tls=false;if((navidog::usesJdbcDriver(kind) && !navidog::isSpanner(kind)) || navidog::isRedisFamily(kind))p.tls=false;}
     kind_=kind;
+    redisMode_->setCurrentIndex(int(p.redis.mode));
+    redisSeeds_->setText(p.redis.extraSeeds.join(", "));
+    redisMaster_->setText(p.redis.sentinelMaster);
+    redisSentinelAuth_->setChecked(p.redis.sentinelAuthentication);
+    redisSentinelUser_->setText(p.redis.sentinelUser);
+    redisSentinelPassword_->setText(p.redis.sentinelPassword);
     sshJumpIds_ = p.ssh.jumpIds;
     sshEnvironment_->setCurrentIndex(int(p.ssh.environment));
     updateSshRouteLabel();
@@ -992,6 +1032,14 @@ void ConnectionDialog::updateDriver() {
         httpService->auth != navidog::HttpServiceAuth::Influx;
     const bool hasCredentials = !local && kind_ != K::RocketMq && kind_ != K::RavenDb && !navidog::isSpanner(kind_);
     redisUri_->setVisible(navidog::isRedisFamily(kind_));
+    const bool redis = kind_ == K::Redis;
+    const bool sentinel = redis && redisMode_->currentIndex() == int(navidog::RedisMode::Sentinel);
+    showRow(general_, redisMode_, redis);
+    showRow(general_, redisSeeds_, redis && redisMode_->currentIndex() != int(navidog::RedisMode::Standalone));
+    showRow(general_, redisMaster_, sentinel);
+    showRow(general_, redisSentinelAuth_, sentinel);
+    showRow(general_, redisSentinelUser_, sentinel && redisSentinelAuth_->isChecked());
+    showRow(general_, redisSentinelPassword_, sentinel && redisSentinelAuth_->isChecked());
     showRow(general_, endpoint_, !local && !h2File && !navidog::isManualJdbc(kind_));
     credentials_->parentWidget()->setVisible(hasCredentials);
     if (auto* label = qobject_cast<QLabel*>(credentials_->labelForField(user_)))
@@ -1077,7 +1125,22 @@ navidog::ConnectionProfile ConnectionDialog::profile() const {
             p.ssh.passphrase != original_.ssh.passphrase;
         return p;
     }
-    auto p=original_;extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<navidog::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(navidog::isMySqlFamily(kind_) || navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=navidog::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=kind_==K::Access || kind_==K::RocketMq || (readOnly_->isEnabled() && readOnly_->isChecked());p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?navidog::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?navidog::CredentialSource::LocalEncrypted:navidog::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || navidog::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=navidog::DatabaseVersion::Unknown;p.serverVersion.clear();}if(navidog::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((navidog::usesJdbcCatalog(p.driver) && !navidog::isSpanner(p.driver)) || p.driver==K::Firebird)p.tls=false;if(navidog::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
+    auto p=original_;
+    p.redis = {};
+    if (kind_ == K::Redis) {
+        p.redis.mode = navidog::RedisMode(redisMode_->currentIndex());
+        if (p.redis.mode != navidog::RedisMode::Standalone) {
+            for (const auto &seed : redisSeeds_->text().split(','))
+                if (!seed.trimmed().isEmpty()) p.redis.extraSeeds << seed.trimmed();
+        }
+        if (p.redis.mode == navidog::RedisMode::Sentinel) {
+            p.redis.sentinelMaster = redisMaster_->text().trimmed();
+            p.redis.sentinelAuthentication = redisSentinelAuth_->isChecked();
+            p.redis.sentinelUser = redisSentinelUser_->text().trimmed();
+            if (p.redis.sentinelAuthentication) p.redis.sentinelPassword = redisSentinelPassword_->text();
+        }
+    }
+    extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<navidog::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(navidog::isMySqlFamily(kind_) || navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=navidog::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=kind_==K::Access || kind_==K::RocketMq || (readOnly_->isEnabled() && readOnly_->isChecked());p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?navidog::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?navidog::CredentialSource::LocalEncrypted:navidog::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || navidog::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=navidog::DatabaseVersion::Unknown;p.serverVersion.clear();}if(navidog::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((navidog::usesJdbcCatalog(p.driver) && !navidog::isSpanner(p.driver)) || p.driver==K::Firebird)p.tls=false;if(navidog::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
 }
 
 void ConnectionDialog::configureSshRoutes(const QVector<navidog::ConnectionProfile> &profiles, const QString &id,

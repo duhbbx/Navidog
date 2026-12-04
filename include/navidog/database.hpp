@@ -41,6 +41,10 @@ public:
     virtual QueryResult redisScan(const RedisScanRequest&, QueryLimits, const Cancellation&) {
         throw std::runtime_error("此驱动未提供 Redis 游标扫描");
     }
+    virtual QueryResult redisOperation(const RedisOperationRequest&, QueryLimits, const Cancellation&,
+                                       const std::function<void(const QueryResult&)> & = {}) {
+        throw std::runtime_error("此驱动不支持 Redis 工作台操作");
+    }
     virtual QueryResult redisPreview(const QByteArray&, QueryLimits, const Cancellation&, const RedisValuePage& = {}) {
         throw std::runtime_error("此驱动未提供 Redis 键预览");
     }

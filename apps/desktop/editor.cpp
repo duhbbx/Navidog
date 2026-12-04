@@ -1020,6 +1020,10 @@ navidog::sql::compiler::ServerVersionOptions SqlEditor::serverVersions() const {
   return navidog::compilerVersionsWithMetadata(serverVersions_, diagnosticKind_, diagnosticDatabase_, compilerMetadata_);
 }
 
+void SqlEditor::setRedisKeys(QVector<QByteArray> keys) {
+  completionController_->setRedisKeys(std::move(keys));
+}
+
 void SqlEditor::setMetadataSnapshot(navidog::MetadataSnapshotPtr snapshot,
                                     QVector<navidog::MetadataSnapshotPtr> related) {
   compilerMetadata_ = snapshot;

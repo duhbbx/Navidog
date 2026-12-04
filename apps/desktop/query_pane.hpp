@@ -131,6 +131,7 @@ public:
     QLabel* transactionStatus;
     QComboBox *connection,*limit;
     navidog::ui::ContextSelect *databaseContext,*schemaContext;
+    QLabel *redisSessionDatabase;
     QToolButton *run,*stop,*format,*exportButton,*explain,*conversion,*optimize;
     explicit QueryPane(const QVector<navidog::ConnectionProfile>& profiles,navidog::WorkspaceTabKind tabKind,QWidget* parent = nullptr) : WorkspacePane(parent) {
         kind=tabKind;setObjectName("queryPane");
@@ -173,6 +174,11 @@ public:
         tools->addWidget(connection);
         databaseContext=new navidog::ui::ContextSelect;databaseContext->setObjectName("queryDatabase");databaseContext->setSearchPlaceholder("搜索数据库…");databaseContext->setNamesCopyable(true);databaseContext->setAccessibleName("数据库");databaseContext->setEditable(true);databaseContext->setMinimumWidth(130);databaseContext->setMaximumWidth(300);tools->addWidget(databaseContext);
         schemaContext=new navidog::ui::ContextSelect;schemaContext->setObjectName("querySchema");schemaContext->setSearchPlaceholder("搜索 Schema…");schemaContext->setNamesCopyable(true);schemaContext->setAccessibleName("Schema");schemaContext->setEditable(true);schemaContext->setMinimumWidth(120);schemaContext->setMaximumWidth(260);tools->addWidget(schemaContext);
+        redisSessionDatabase = new QLabel;
+        redisSessionDatabase->setObjectName("redisSessionDatabase");
+        redisSessionDatabase->setToolTip("当前标签的 Redis 会话库。键浏览器和其他标签各自使用自己的数据库。");
+        redisSessionDatabase->hide();
+        tools->addWidget(redisSessionDatabase);
         run=button(kind==navidog::WorkspaceTabKind::Preview?"刷新数据":kind==navidog::WorkspaceTabKind::Definition?"读取定义":"运行","runQuery");
         const auto runIcon = kind == navidog::WorkspaceTabKind::Preview ? Icon::Refresh
             : kind == navidog::WorkspaceTabKind::Definition ? Icon::Document : Icon::Run;

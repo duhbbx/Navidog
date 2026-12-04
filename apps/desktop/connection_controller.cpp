@@ -209,6 +209,15 @@ std::optional<navidog::ConnectionProfile> ConnectionController::authenticatedPro
     if (profile == profiles_.end()) return {};
     if (profile->driver != navidog::DatabaseKind::Ssh) {
         if (!promptPassword(*profile)) return {};
+        if (profile->driver == navidog::DatabaseKind::Redis &&
+            profile->redis.mode == navidog::RedisMode::Sentinel && profile->redis.sentinelAuthentication &&
+            profile->redis.sentinelPassword.isEmpty()) {
+            bool accepted = false;
+            const auto password = QInputDialog::getText(owner_, "Redis Sentinel 密码",
+                profile->name, QLineEdit::Password, {}, &accepted);
+            if (!accepted || password.isEmpty()) return {};
+            profile->redis.sentinelPassword = password;
+        }
         auto authenticated = *profile;
         if (navidog::isRedisFamily(authenticated.driver) &&
             sshEnvironment(authenticated) == navidog::SshEnvironment::Production)

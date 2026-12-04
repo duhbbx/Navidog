@@ -21,6 +21,19 @@ struct SshSessionOptions {
 };
 QJsonObject sshSessionOptionsJson(const SshSessionOptions &);
 SshSessionOptions readSshSessionOptions(const QJsonObject &);
+enum class RedisMode { Standalone, Sentinel, Cluster };
+struct RedisConnectionOptions {
+    RedisMode mode = RedisMode::Standalone;
+    QStringList extraSeeds;
+    QString sentinelMaster, sentinelUser;
+    QString sentinelPassword; // Session-only, omitted from saved connections and exports.
+    bool sentinelAuthentication = false;
+    bool operator==(const RedisConnectionOptions &other) const {
+        return std::tie(mode, extraSeeds, sentinelMaster, sentinelUser, sentinelPassword, sentinelAuthentication)
+            == std::tie(other.mode, other.extraSeeds, other.sentinelMaster, other.sentinelUser,
+                        other.sentinelPassword, other.sentinelAuthentication);
+    }
+};
 enum class OracleAddressKind { ServiceName, SID, TNS };
 enum class OracleRole { Normal, SysDBA, SysOPER };
 enum class SqlServerOdbcDriver { Automatic, Driver18, Driver17 };

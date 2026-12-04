@@ -72,7 +72,7 @@ QStringList redisCommandNames() {
             "HDEL", "HEXISTS", "HGET", "HGETALL", "HKEYS", "HLEN", "HSCAN", "HSET",
             "INCR", "INFO", "LINDEX", "LLEN", "LPOP", "LPUSH", "LRANGE", "MGET",
             "MSET", "PERSIST", "PING", "PTTL", "RENAME", "RPOP", "RPUSH", "SADD",
-            "SCAN", "SCARD", "SET", "SISMEMBER", "SMEMBERS", "SREM", "SSCAN", "STRLEN",
+            "SCAN", "SCARD", "SELECT", "SET", "SISMEMBER", "SMEMBERS", "SREM", "SSCAN", "STRLEN",
             "TTL", "TYPE", "UNLINK", "XADD", "XLEN", "XRANGE", "ZADD", "ZCARD", "ZRANGE",
             "ZREM", "ZSCAN", "ZSCORE"};
 }

@@ -118,13 +118,16 @@ public:
                 if(connected)connected();
                 outcome.serverVersion=active.db->serverVersion();
                 outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);
-                if (options.redisScan) {
+                if (options.redisOperation) {
+                    outcome.result = active.db->redisOperation(*options.redisOperation, limits, cancel, preview);
+                } else if (options.redisScan) {
                     outcome.result = active.db->redisScan(*options.redisScan, limits, cancel);
                 } else if(options.redisKey) {
                     outcome.result=active.db->redisPreview(*options.redisKey,limits,cancel,options.redisValuePage);
                     outcome.results << outcome.result;
                 } else {
                     int sourceEnd = 0;
+                    std::optional<int> redisDatabase;
                     for(const auto& line:script.split('\n')) {
                         const int sourceBegin = sourceEnd;
                         sourceEnd = sourceBegin + int(line.size()) + 1;
@@ -140,6 +143,8 @@ public:
                             outcome.statementTrace << QueryStatementTrace{outcome.attemptedStatements - 1,
                                 sourceBegin, sourceEnd - 1, queryTraceText(line)};
                         outcome.result=active.db->execute(line,limits,cancel);
+                        if (outcome.result.redisSelectedDatabase)
+                            redisDatabase = outcome.result.redisSelectedDatabase;
                         if (!parsed.arguments.isEmpty()) {
                             const auto verb = parsed.arguments.front().toUpper();
                             if (verb == "SELECT" || verb == "MULTI" || verb == "WATCH")
@@ -150,6 +155,7 @@ public:
                         ++outcome.executedStatements;
                         if(!outcome.result.error.isEmpty() || outcome.result.cancelled)break;
                     }
+                    outcome.result.redisSelectedDatabase = redisDatabase;
                 }
             } catch(const std::exception& error) {
                 outcome.result.error=QString::fromUtf8(error.what());

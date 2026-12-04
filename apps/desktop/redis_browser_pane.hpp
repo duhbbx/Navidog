@@ -19,14 +19,18 @@ class RedisBrowserPane final : public WorkspacePane {
 public:
     using ResolveProfile = std::function<std::optional<navidog::ConnectionProfile>()>;
     RedisBrowserPane(const navidog::ConnectionProfile &, navidog::QueryService &, ResolveProfile,
-                     std::function<void()> openConsole, QWidget *parent);
+                     std::function<void(QVector<QByteArray>)> openConsole, QWidget *parent);
     QJsonObject sessionState() const override;
     void restoreView(const QJsonObject &);
     void startScan();
     void disconnect();
 
 private:
-    enum class Request { None, Scan, Preview };
+    enum class Request { None, Scan, Preview, ChangePreview, Apply };
+    void showMaintenance();
+    void previewChange(navidog::RedisOperation, QVector<QByteArray>);
+    void confirmChange(const navidog::QueryResult &);
+    void showChangeResult(navidog::QueryResult);
     bool run(navidog::QueryExecutionOptions, Request);
     void readPage();
     void rebuildTree();
@@ -47,13 +51,15 @@ private:
     std::optional<QByteArray> selected_;
     navidog::RedisValuePage valuePage_;
     QByteArray valueCursor_;
-    QString jsonText_, decodedText_;
+    QString jsonText_, decodedText_, selectedType_, targetTitle_;
+    navidog::RedisOperationRequest change_;
+    bool readOnly_ = false;
     qint64 keyBytes_ = 0;
     int emptyPages_ = 0;
     bool scanned_ = false, oversized_ = false, limited_ = false;
     navidog::ui::TextInput *patternInput_;
     navidog::ui::CheckBox *treeMode_;
-    navidog::ui::Button *scan_, *next_, *stop_, *json_, *base64_, *groupsButton_, *nextValue_;
+    navidog::ui::Button *scan_, *next_, *stop_, *json_, *base64_, *groupsButton_, *nextValue_, *maintenance_;
     QWidget *scoreFilters_;
     navidog::ui::TextInput *minimumScore_, *maximumScore_;
     navidog::ui::CheckBox *descending_;
