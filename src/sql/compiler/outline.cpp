@@ -494,7 +494,7 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
     label = entry.arrayForSource ? out.excerpt({range.begin, offset + ast.nodes.at(entry.arrayForSource).origin.end})
                            : out.excerpt(range);
     break;
-  case Kind::If: case Kind::While: case Kind::NumericFor:
+  case Kind::If: case Kind::While: case Kind::NumericFor: case Kind::OracleForall:
   case Kind::Case: case Kind::CaseWhen: case Kind::ExceptionHandler:
     if (entry.expression.end > entry.expression.begin)
       label = out.excerpt({range.begin, offset + entry.expression.end});
@@ -520,6 +520,15 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
     routineNodes(out, node->children, ast, entry.arrayForSource, offset, depth + 1);
   if (entry.oracleCollectionIndex)
     out.add(node->children, "INDEX", shifted(ast.nodes.at(entry.oracleCollectionIndex).origin, offset), depth + 1);
+  if (const auto &bulk = entry.oracleForall) {
+    if (bulk->collection)
+      out.add(node->children, bulk->kind == OracleForallKind::Indices ? "INDICES OF" : "VALUES OF",
+              shifted(ast.nodes.at(bulk->collection).origin, offset), depth + 1);
+    if (bulk->lower)
+      out.add(node->children, "LOWER BOUND", shifted(ast.nodes.at(bulk->lower).origin, offset), depth + 1);
+    if (bulk->upper)
+      out.add(node->children, "UPPER BOUND", shifted(ast.nodes.at(bulk->upper).origin, offset), depth + 1);
+  }
   for (const auto &control : entry.iterationControls) {
     const auto addControl = [&](std::string_view label, std::uint32_t id) {
       if (id) out.add(node->children, std::string(label), shifted(ast.nodes.at(id).origin, offset), depth + 1);

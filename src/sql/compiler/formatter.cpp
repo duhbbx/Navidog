@@ -73,6 +73,7 @@ struct FToken {
   bool adjacentStringIntroducer = false;
   bool inlineTypeModifier = false;
   bool wrappedStatementStart = false;
+  bool oracleForallDmlStart = false;
   std::optional<std::size_t> pgDirectiveEnd;
   bool is(std::string_view value) const {
     return opaque == 0 && !identifier && kind == TokenKind::Word && up == value;
@@ -980,6 +981,11 @@ public:
         state = {};
         statementStart = true;
       }
+      if (t.oracleForallDmlStart) {
+        newLine(blockIndent() + style.indentWidth);
+        state = {};
+        statementStart = true;
+      }
       if (t.pgDirectiveEnd) {
         newLine(0);
         i = *t.pgDirectiveEnd;
@@ -1250,7 +1256,7 @@ public:
         continue;
       }
       if ((t.is("ELSE") || (t.is("WHEN") && !loopJumpCondition(i))) && !blocks.empty() &&
-          (blocks.back().kind == "CASE" || blocks.back().handler)) {
+          (blocks.back().kind == "CASE" || (blocks.back().handler && state.kind != Kind::Merge))) {
         newLine(blocks.back().base +
                 (style.indentCaseBranches ? style.indentWidth : 0));
         emit(i);
@@ -1591,6 +1597,15 @@ FormatResult runFormat(Dialect dialect, std::string source,
       const auto script = checkSqlScript(dialect, source, language);
       result.syntaxSupported = script.routines != 0 && script.ok();
       for (const auto range : script.oracleSqlMacroAttributes) markMacro(range);
+      for (const auto header : script.oracleForallHeaders) {
+        auto token = std::lower_bound(tokens.begin(), tokens.end(), header.begin,
+            [](const auto &item, std::size_t offset) { return item.range.begin < offset; });
+        for (; token != tokens.end() && token->range.begin < header.end; ++token)
+          if (token->is("FORALL") || token->is("INDICES") || token->is("SAVE") || token->is("EXCEPTIONS"))
+            token->contextualKeyword = true;
+        if (token != tokens.end() && token->range.begin == header.end)
+          token->oracleForallDmlStart = true;
+      }
     }
     for (const auto &error : ast->diagnostics)
       if (error.code == DiagnosticCode::ResourceLimit ||

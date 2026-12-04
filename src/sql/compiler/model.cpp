@@ -8521,25 +8521,32 @@ private:
     if (outputAlias && bindAlias(m, m.expressions[root], visible, shape,
                                  inputFirst, groupInputOnly))
       return;
-    std::vector<ExprId> work{root};
+    struct BindingWork {
+      ExprId expression;
+      bool oracleProceduralIndex = false;
+    };
+    std::vector<BindingWork> work{{root}};
     std::vector<ExprId> compositeWork;
     const bool postgresTypes = catalog && hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresUserTypes);
     std::size_t visits = 0;
     while (!work.empty()) {
       if ((visits++ & 255u) == 0)
         checkStop(c);
-      auto id = work.back();
+      const auto [id, proceduralIndex] = work.back();
       work.pop_back();
       if (m.expressions[id].oracleMacroOperand) continue;
-      if (outputAlias && nestedAliases &&
+      if (!proceduralIndex && outputAlias && nestedAliases &&
           bindAlias(m, m.expressions[id], visible, shape, inputFirst, groupInputOnly))
         continue;
       const auto receiver = pending.sqlServerReceivers.find(id);
       const bool columnMethod = receiver != pending.sqlServerReceivers.end() &&
           (!rowSourceCall || id != root) && bindSqlServerColumnMethod(m, id, receiver->second, visible, outer, shape);
       auto &e = m.expressions[id];
+      const bool collectionSubscript = e.kind == ExprKind::Call && !e.oracleListAgg &&
+          bindOracleCollectionSubscript(m, e);
       const auto boundReceiver = e.kind == ExprKind::SqlServerTypeMethod && e.value == "column" ? 1 : 0;
-      work.insert(work.end(), e.operands.begin() + boundReceiver, e.operands.end());
+      for (auto it = e.operands.begin() + boundReceiver; it != e.operands.end(); ++it)
+        work.push_back({*it, proceduralIndex || collectionSubscript});
       if (postgresTypes && (e.kind == ExprKind::PostgresCompositeField || e.kind == ExprKind::Subscript ||
                             e.kind == ExprKind::ArrayConstructor))
         compositeWork.push_back(id);
@@ -8579,7 +8586,7 @@ private:
         }
       }
       const bool collectionMember =
-          (e.kind == ExprKind::Call && !e.oracleListAgg && bindOracleCollectionSubscript(m, e)) ||
+          collectionSubscript ||
           ((e.kind == ExprKind::Name || e.kind == ExprKind::Call) && bindOracleCollectionMethod(m, e, visible, outer));
       if (e.postgresJson) {
         if (e.castType) e.type = typeCategory(e.castType->name, c.dialect);
@@ -8608,7 +8615,14 @@ private:
       // optional double-quoted string fallback without changing its spelling.
       const bool quotedFilename = m.sqliteMaintenance && e.kind == ExprKind::Name && e.name.size() == 1 &&
           c.source.slice(e.origin).substr(0, 1) == "\"";
-      if (!quotedFilename && !collectionMember && !bindSqliteBooleanName(m, e, visible, outer, shape) &&
+      if (proceduralIndex && e.kind == ExprKind::Name && !collectionMember) {
+        // The SQL compiler delegates the subscript expression to PL/SQL.
+        // Even an identically named SQL column cannot stand in for a local.
+        e.oracleProceduralIndex = true;
+        if (!e.localSymbol && (e.name.size() == 1 || (e.localRecord && e.localRecord->complete)))
+          c.report(DiagnosticCode::UnknownColumn, e.origin,
+                   "undeclared PL/SQL subscript identifier: " + e.name.back());
+      } else if (!quotedFilename && !collectionMember && !bindSqliteBooleanName(m, e, visible, outer, shape) &&
           !(postgresGeneration && m.ddl && !postgresGenerationSystemColumn(*m.ddl, e).empty()) &&
           (e.kind == ExprKind::Name || e.kind == ExprKind::Star))
         bindName(m, e, visible, outer, shape);

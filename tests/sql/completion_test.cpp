@@ -4731,6 +4731,28 @@ int main() {
       expect(completeOracle(indexedType + "first_ke", 23), "FIRST_KEY", CompletionKind::Variable);
       expect(completeOracle(indexedType + "first_key ", 23), "=>", CompletionKind::Keyword);
       expect(completeOracle(indexedType + "first_key => sco", 23), "SCORE", CompletionKind::Variable);
+      const std::string bulk = "DECLARE TYPE keys_type IS TABLE OF PLS_INTEGER; selected_keys keys_type; "
+                               "row_ids SYS.ODCINUMBERLIST; selected_count NUMBER; BEGIN ";
+      expect(completeOracle(bulk + "FORA", 19), "FORALL", CompletionKind::Keyword);
+      expect(completeOracle(bulk + "FORALL bulk_index ", 19), "IN", CompletionKind::Keyword);
+      const auto bulkRange = completeOracle(bulk + "FORALL bulk_index IN ", 19);
+      expect(bulkRange, "INDICES OF", CompletionKind::Keyword);
+      expect(bulkRange, "VALUES OF", CompletionKind::Keyword);
+      const auto bulkCollection = completeOracle(bulk + "FORALL bulk_index IN INDICES OF sele", 19);
+      expect(bulkCollection, "SELECTED_KEYS", CompletionKind::Variable);
+      check(!find(bulkCollection, "SELECTED_COUNT", CompletionKind::Variable),
+            "FORALL collection source suggested a scalar variable");
+      expect(completeOracle(bulk + "FORALL bulk_index IN INDICES OF selected_keys ", 19),
+             "BETWEEN", CompletionKind::Keyword);
+      expect(completeOracle(bulk + "FORALL bulk_index IN 1..3 SAVE ", 19),
+             "EXCEPTIONS", CompletionKind::Keyword);
+      expect(completeOracle(bulk + "FORALL bulk_index IN 1..3 SAVE EXCEPTIONS ", 19),
+             "INSERT INTO", CompletionKind::Keyword);
+      expect(completeOracle(bulk + "FORALL bulk_index IN 1..3 INSERT INTO dest VALUES (row_ids(bulk_ind", 19),
+             "BULK_INDEX", CompletionKind::Variable);
+      check(!find(completeOracle(bulk + "FORALL bulk_index IN 1..bulk_ind", 19),
+                  "BULK_INDEX", CompletionKind::Variable),
+            "FORALL index was offered within its own bounds");
       check(!find(completeOracle("BEGIN FOR counter IN 1..9 B", 19), "BY", CompletionKind::Keyword),
             "Oracle 19c offered the 21c range clause");
       check(!find(completeOracle("DECLARE counter INT := 3; BEGIN FOR counter IN 1..cou", 19),

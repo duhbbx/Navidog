@@ -456,6 +456,12 @@ class RoutineEmitter {
         labeledLoops.insert(syntax.loop);
         numericLoopScopes.emplace(syntax.scope, syntax.loop);
       }
+      if (syntax.kind == ProceduralKind::OracleForall) {
+        if (!oracle() || targetProfile().extension != SqlExtension::None)
+          fail(syntax.origin, "FORALL needs native Oracle bulk binding and exception semantics");
+        labeledLoops.insert(syntax.loop);
+        numericLoopScopes.emplace(syntax.scope, syntax.loop);
+      }
       if (syntax.kind == ProceduralKind::GetDiagnostics && target != ast().dialect)
         fail(syntax.origin, "GET DIAGNOSTICS needs a target row-count and status policy");
     }
@@ -533,7 +539,7 @@ class RoutineEmitter {
           }
           for (std::size_t i = 1; i < q.expressions.size(); ++i) {
             const auto &e = q.expressions[i];
-            if (e.localSymbol && !e.oracleCollectionSubscript && e.name.size() == 1 &&
+            if (e.localSymbol && !e.oracleCollectionSubscript && !e.oracleProceduralIndex && e.name.size() == 1 &&
                 (valuesScope.empty() || !valuesScope[i]))
               fail(e.origin, "column/variable ambiguity needs catalog-backed procedural "
                              "resolution; qualify variables with a block/routine label");
@@ -1808,6 +1814,7 @@ class RoutineEmitter {
     case ProceduralKind::RangePredicate:
     case ProceduralKind::IterationValue:
     case ProceduralKind::IterationCollection:
+    case ProceduralKind::OracleForallSource:
       fail(n.origin, "FOR range bound cannot be emitted as a statement");
       break;
     case ProceduralKind::QueryForSource:
@@ -1907,6 +1914,24 @@ class RoutineEmitter {
       children(n.children);
       --indent;
       line("END LOOP;");
+      break;
+    }
+    case ProceduralKind::OracleForall: {
+      const auto &bulk = *n.oracleForall;
+      std::string header = loopPrefix(n.loop) + "FORALL " + variable(n.target, false) + " IN ";
+      const auto expression = [&](auto id) { return scalar(model.nodes.at(id)); };
+      if (bulk.kind == OracleForallKind::Range) {
+        header += expression(bulk.lower) + " .. " + expression(bulk.upper);
+      } else {
+        header += bulk.kind == OracleForallKind::Indices ? "INDICES OF " : "VALUES OF ";
+        header += expression(bulk.collection);
+        if (bulk.lower) header += " BETWEEN " + expression(bulk.lower) + " AND " + expression(bulk.upper);
+      }
+      if (bulk.saveExceptions) header += " SAVE EXCEPTIONS";
+      line(header);
+      ++indent;
+      children(n.children);
+      --indent;
       break;
     }
     case ProceduralKind::While:

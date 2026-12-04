@@ -956,6 +956,12 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
         for (const auto &declaration : package->declarations)
           if (const auto *member = std::get_if<OraclePackageMember>(&declaration))
             recordMacro(member->oracleSqlMacro);
+      if (dialect == Dialect::Oracle)
+        for (const auto &node : routine.ast.nodes)
+          if (node.oracleForall && !node.children.empty()) {
+            const auto &body = routine.ast.nodes.at(node.children.front());
+            result.oracleForallHeaders.push_back({node.origin.begin + begin, body.origin.begin + begin});
+          }
       errors = routine.diagnostics;
       shift(routine.runtimeDiagnostics, begin);
       for (auto &warning : routine.runtimeDiagnostics)

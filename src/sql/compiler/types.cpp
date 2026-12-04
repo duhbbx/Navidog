@@ -401,6 +401,13 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       else if (precision <= 9) type.bits = 32;
       else type.bits = precision <= 18 ? 64 : 128;
     }
+  } else if(dialect == Dialect::Oracle && name == "SIMPLE_INTEGER" &&
+            (use == TypeUse::Declaration || use == TypeUse::Signature)) {
+    count(0);
+    type.family = TypeFamily::Integer;
+    type.bits = 32;
+    type.nullability = Nullability::NotNull;
+    type.flavor = name;
   } else if(mysql(dialect) && (name=="SIGNED" || name=="UNSIGNED")) {type.family=TypeFamily::Integer;type.bits=64;type.unsignedInteger=name=="UNSIGNED";}
   else if(name=="INT" || name=="INTEGER" || name=="INT4" || name=="SMALLINT" || name=="INT2" || name=="BIGINT" || name=="INT8" || name=="TINYINT" || name=="MEDIUMINT" || name=="PLS_INTEGER" || name=="BINARY_INTEGER") {
     if(dialect==Dialect::Oracle && name!="PLS_INTEGER" && name!="BINARY_INTEGER") {

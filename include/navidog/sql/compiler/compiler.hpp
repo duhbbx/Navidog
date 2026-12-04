@@ -3777,6 +3777,7 @@ struct ModelExpression {
   std::uint32_t oracleAssociativeConstructor = 0;
   std::shared_ptr<const SqlType> oracleAssociativeIndex = {};
   bool oracleCollectionSubscript = false;
+  bool oracleProceduralIndex = false; // A name resolved inside a PL/SQL collection subscript.
   std::optional<OracleCollectionMethod> oracleCollectionMethod;
   bool oracleRecordOthers = false;
   std::uint8_t localRecordMembers = 0; // Trailing name components owned by the record, excluding its qualifier.

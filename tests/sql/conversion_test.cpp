@@ -4552,6 +4552,25 @@ END;
       indexedOracle.targetLanguage->oracleMajor = 12;
       require(!convertSql(ora, ora, choices, indexedOracle).ok(),
               "Oracle conversion accepted associative qualified expressions on a pre-18 target");
+      const std::string bulk = "DECLARE ids SYS.ODCINUMBERLIST; BEGIN "
+          "FORALL i IN INDICES OF ids BETWEEN 1 AND 2 SAVE EXCEPTIONS "
+          "MERGE INTO dest d USING (SELECT ids(i) AS k FROM DUAL) s ON (d.k = s.k) "
+          "WHEN MATCHED THEN UPDATE SET d.n = s.k WHEN NOT MATCHED THEN INSERT (k, n) VALUES(s.k, s.k); "
+          "NULL; END;";
+      const auto bulkIr = compileRoutine(ora, bulk, modern.language);
+      require(bulkIr.ok() && dumpRoutineModel(bulkIr).find("\"iteration\":\"INDICES OF\"") != std::string::npos &&
+              dumpRoutineModel(bulkIr).find("\"saveExceptions\":true") != std::string::npos,
+              "FORALL model lost its bounds or batch exception handling");
+      const auto bulkReplay = convertSql(ora, ora, bulk, modern);
+      require(bulkReplay.ok() && bulkReplay.targetValidated &&
+              bulkReplay.sql.find("SAVE EXCEPTIONS\n    MERGE") != std::string::npos,
+              "Oracle FORALL SQL did not round-trip");
+      require(!convertSql(ora, pg, bulk, modern).ok(), "Oracle FORALL silently changed its binding semantics");
+      const auto formattedBulk = formatSql(ora, bulk, {}, collectionFormat);
+      require(formattedBulk.ok() && formattedBulk.syntaxSupported &&
+              formattedBulk.sql.find("SAVE EXCEPTIONS\n    MERGE") != std::string::npos &&
+              formattedBulk.sql.find("\n  NULL;\nEND;") != std::string::npos,
+              "FORALL formatting lost its embedded DML boundary or block indentation");
     }
     require(!compileRoutine(pg,"CREATE FUNCTION f() RETURNS INTEGER LANGUAGE plpgsql AS $$ "
                                "BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; RETURN i; END; $$;").ok(),

@@ -151,6 +151,7 @@ class Completer {
   RoutineCompletionSite routineSite;
   bool afterRoutineEnd = false;
   const NameResolutionContext *routineQueryContext = nullptr;
+  bool oracleCollectionIndexSite = false;
   const ModelStatement *cursorQuery = nullptr;
   const ModelStatement *usingQuery = nullptr;
   const ModelRelation *usingJoin = nullptr;
@@ -1727,6 +1728,12 @@ class Completer {
     if (chosen && program != ordinary)
       routineQueryContext = &chosen->context;
     const auto at = program == ordinary ? localBegin : result.replacement.begin;
+    if (dialect == Dialect::Oracle && routineQueryContext)
+      oracleCollectionIndexSite = std::any_of(chosen->expressions.begin(), chosen->expressions.end(), [&](const auto &e) {
+        if (!e.oracleCollectionSubscript) return false;
+        const auto span = chosen->expressions.at(e.operands.front()).origin;
+        return span.begin <= at && at < span.end;
+      });
     if (dialect==Dialect::Oracle && chosen) findOracleMacroOperand(*chosen, at);
     if (dialect==Dialect::SQLServer && chosen) {
       const auto covers=[&](const auto &projection) {
@@ -7708,6 +7715,20 @@ class Completer {
       return;
     }
     if (caseGrammar() || anchoredDeclarationGrammar()) return;
+    if (routineSite.oracleForallCollection) {
+      expect = Expect::ScalarVariable;
+      punctuationCompletion = true;
+      return;
+    }
+    if (oracleCollectionIndexSite || routineSite.oracleForallBoundStart) {
+      expect = Expect::Expression;
+      expressionSlot = punctuationCompletion = true;
+      if (routineSite.oracleForallBoundStart && qualifier.empty() && !quotedPrefix && !parameterPrefix) {
+        add("INDICES OF", "INDICES OF ", "iterate over populated indices", CompletionKind::Keyword, 150);
+        add("VALUES OF", "VALUES OF ", "use a collection of indices", CompletionKind::Keyword, 150);
+      }
+      return;
+    }
     if (routineSite.oracleCursorForStart || routineSite.postgresCursorForStart)
       cursorNames();
     if (routineSite.oracleIterationControlStart && !quotedPrefix && !parameterPrefix && qualifier.empty()) {
@@ -8921,7 +8942,7 @@ class Completer {
     if ((routine.records.empty() && routine.queryLoopRecords.empty()) ||
         qualifier.empty() || (dialect != Dialect::Oracle && !postgresTarget && qualifier.size() > 2))
       return;
-    if (qualifier.size() == 1 && expect == Expect::Expression &&
+    if (!oracleCollectionIndexSite && qualifier.size() == 1 && expect == Expect::Expression &&
         std::any_of(visible.begin(), visible.end(), [&](const auto &relation) {
           return relation.alias == qualifier.front();
         }))
@@ -8997,7 +9018,8 @@ class Completer {
     std::set<std::string> shadowed;
     std::set<std::string> relationColumns, relationAliases;
     std::size_t inspected = 0;
-    if (dialect != Dialect::Firebird && routineQueryContext && routineQueryContext->localPolicy != LocalNamePolicy::PreferLocals &&
+    if (!oracleCollectionIndexSite && dialect != Dialect::Firebird && routineQueryContext &&
+        routineQueryContext->localPolicy != LocalNamePolicy::PreferLocals &&
         qualifier.empty() && expect == Expect::Expression)
       for (const auto &relation : visible) {
         stop();
@@ -9042,6 +9064,9 @@ class Completer {
         if (!shadowed.insert(key(label)).second)
           continue;
         if (symbol.id == routineSite.unreadableIterationIndex)
+          continue;
+        if (routineSite.oracleForallCollection && !symbol.oracleCollectionType && !symbol.record &&
+            typeCategory(symbol.type.name, dialect) != ValueType::Unknown)
           continue;
         if (routineSite.oracleRefCursorReturn && !symbol.record)
           continue;
@@ -9872,6 +9897,9 @@ class Completer {
            {"DUAL", "CONNECT BY", "START WITH", "ROWNUM",
             "ELSIF", "EXCEPTION", "LOOP", "AUTHID CURRENT_USER"})
         words.push_back(w);
+    if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
+        routineHeader && expect == Expect::Statement)
+      add("FORALL", "FORALL ", "bulk PL/SQL statement", CompletionKind::Keyword, 130);
     if (dialect == Dialect::Oracle && expect == Expect::Expression) {
       const auto trailing = [&](std::size_t offset, std::string_view word) {
         return before.size() > offset && before[before.size() - offset - 1].kind == TokenKind::Word &&
@@ -10376,8 +10404,10 @@ public:
           variables();
       } else if (expect != Expect::Type && expect != Expect::CreateObject && expect != Expect::QueryStart && expect != Expect::ObjectDeclaration && expect != Expect::InspectionKeyword && expect != Expect::FixedKeywords &&
                  expect != Expect::SelectContinuation) {
-        outputAliases();
-        columns();
+        if (!oracleCollectionIndexSite) {
+          outputAliases();
+          columns();
+        }
         variables();
         functions();
         if (expect == Expect::Expression) oracleSequenceValues();

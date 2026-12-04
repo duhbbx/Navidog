@@ -219,7 +219,7 @@ class RoutineParser {
   const Token &token(std::size_t n = 0) const {
     return tokens.at(std::min(at + n, tokens.size() - 1));
   }
-  bool is(const std::string &s, std::size_t n = 0) const {
+  bool is(std::string_view s, std::size_t n = 0) const {
     return structuralSpelling(token(n)) == s;
   }
   Token take() {
@@ -372,7 +372,8 @@ class RoutineParser {
     declareImplicit("tg_argv", "text", 1);
   }
   SourceRange expressionUntil(const std::set<std::string> &stops, bool stopAtFirebirdCursor = false,
-                              std::initializer_list<const char *> tailKeywords = {}) {
+                              std::initializer_list<const char *> tailKeywords = {},
+                              std::pair<std::string_view, std::string_view> stopPhrase = {}) {
     const auto begin = token().range.begin;
     std::size_t end = begin;
     int parens = 0, cases = 0, brackets = 0;
@@ -391,7 +392,9 @@ class RoutineParser {
           completionKeywords(tailKeywords);
       }
       if (!parens && !cases && !brackets &&
-          (stops.count(word) || (stopAtFirebirdCursor && word == "AS" && is("CURSOR", 1))))
+          (stops.count(word) || (stopAtFirebirdCursor && word == "AS" && is("CURSOR", 1)) ||
+           (!stopPhrase.first.empty() && word == stopPhrase.first &&
+            (is(stopPhrase.second, 1) || (completionSite && token(1).range.begin == completionSite->offset)))))
         break;
       if (word == "(")
         ++parens;
@@ -692,7 +695,12 @@ class RoutineParser {
         const auto &fields = out.ast.oracleRecordTypes[id].fields;
         const auto field = std::find_if(fields.begin(), fields.end(),
             [&](const auto &candidate) { return candidate.name == part; });
-        id = field == fields.end() ? 0 : field->recordType;
+        if (field == fields.end()) {
+          id = 0;
+          break;
+        }
+        id = field->recordType;
+        symbol.oracleCollectionType = field->collectionType;
       }
       symbol.oracleRecordType = id;
       symbol.record = id != 0;
@@ -834,6 +842,7 @@ class RoutineParser {
       typed.typeSourceFields = field.typeSourceFields;
       resolveOracleVariableType(typed);
       field.recordType = typed.oracleRecordType;
+      field.collectionType = typed.oracleCollectionType;
       oracleTypeKeywords({"NOT NULL", "DEFAULT"});
       if (eat("NOT")) {
         oracleTypeKeywords({"NULL"});
@@ -1224,7 +1233,8 @@ class RoutineParser {
   std::string loopLabel(bool my, bool pl) {
     auto loopAt = [&](std::size_t n) {
       return is("LOOP", n) || is("WHILE", n) || (my && is("REPEAT", n)) || ((pl || firebird()) && is("FOR", n)) ||
-             (lexed.dialect == Dialect::PostgreSQL && is("FOREACH", n));
+             (lexed.dialect == Dialect::PostgreSQL && is("FOREACH", n)) ||
+             (lexed.dialect == Dialect::Oracle && is("FORALL", n));
     };
     if ((my || firebird()) && is(":", 1) && loopAt(2)) {
       auto label = name();
@@ -1869,6 +1879,79 @@ class RoutineParser {
     n.children = list({"END"}, RoutineEnd::Loop);
     if (oracle && n.children.empty()) fail("Oracle cursor FOR requires an executable statement");
     endLoop(n, "LOOP");
+    leave();
+  }
+  void oracleForall(ProceduralAstNode &n) {
+    if (lexed.options.extension != SqlExtension::None)
+      failAt(n.origin, "FORALL requires a verified Oracle bulk DML profile", DiagnosticCode::UnsupportedSyntax);
+    n.kind = ProceduralKind::OracleForall;
+    auto &bounds = n.oracleForall.emplace();
+    ProceduralSymbol index;
+    index.kind = SymbolKind::LoopIndex;
+    index.origin = token().range;
+    index.name = name();
+    index.type.name = {"PLS_INTEGER"};
+    index.type.origin = index.origin;
+    completionKeywords({"IN"});
+    need("IN");
+    n.scope = enter();
+    out.ast.scopes[scope].label = n.loopLabel;
+    n.target = declare(std::move(index));
+    n.loop = ++lastLoop;
+    const auto boundStart = token().range.begin;
+    if (atCompletionSite()) completionSite->oracleForallBoundStart = true;
+    using Words = std::initializer_list<const char *>;
+    const auto expressionNode = [&](ProceduralKind kind,
+                                    const std::set<std::string> &end, Words tails, bool beforeDml = false) {
+      if (completionSite && completionSite->offset >= boundStart)
+        completionSite->unreadableIterationIndex = n.target;
+      if (kind == ProceduralKind::OracleForallSource && atCompletionSite())
+        completionSite->oracleForallCollection = true;
+      ProceduralAstNode value;
+      value.kind = kind;
+      value.scope = scope;
+      using Phrase = std::pair<std::string_view, std::string_view>;
+      value.origin = value.expression = expressionUntil(end, false, tails,
+          beforeDml ? Phrase{"SAVE", "EXCEPTIONS"} : Phrase{});
+      return node(std::move(value));
+    };
+    const std::set<std::string> dmlStart{"INSERT", "UPDATE", "DELETE", "MERGE",
+                                        "EXECUTE", "SELECT", "WITH", ";"};
+    const Words dmlChoices{"SAVE EXCEPTIONS", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"};
+    if (is("INDICES") || is("VALUES")) {
+      bounds.kind = eat("INDICES") ? OracleForallKind::Indices : OracleForallKind::Values;
+      if (bounds.kind == OracleForallKind::Values) need("VALUES");
+      completionKeywords({"OF"});
+      need("OF");
+      auto ends = dmlStart;
+      ends.insert("BETWEEN");
+      const bool indices = bounds.kind == OracleForallKind::Indices;
+      bounds.collection = expressionNode(ProceduralKind::OracleForallSource, ends, indices
+          ? Words{"BETWEEN", "SAVE EXCEPTIONS", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"}
+          : dmlChoices, true);
+      if (indices && eat("BETWEEN")) {
+        bounds.lower = expressionNode(ProceduralKind::RangeBound, {"AND", ";"}, {"AND"});
+        need("AND");
+        bounds.upper = expressionNode(ProceduralKind::RangeBound, dmlStart, dmlChoices, true);
+      }
+    } else {
+      bounds.lower = expressionNode(ProceduralKind::RangeBound, {"..", ";"}, {".."});
+      need("..");
+      bounds.upper = expressionNode(ProceduralKind::RangeBound, dmlStart, dmlChoices, true);
+    }
+    if (eat("SAVE")) {
+      completionKeywords({"EXCEPTIONS"});
+      need("EXCEPTIONS");
+      bounds.saveExceptions = true;
+      completionKeywords({"INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"});
+    }
+    if (completionSite && completionSite->offset > token().range.begin)
+      completionSite->unreadableIterationIndex = 0;
+    if (is("EXECUTE"))
+      fail("dynamic FORALL requires a bulk USING binding model", DiagnosticCode::UnsupportedSyntax);
+    if (!is("INSERT") && !is("UPDATE") && !is("DELETE") && !is("MERGE") && !is("SELECT") && !is("WITH"))
+      fail("expected a DML statement after FORALL bounds");
+    n.children.push_back(statement(completionRecovery));
     leave();
   }
   void firebirdQueryFor(ProceduralAstNode &n) {
@@ -3435,6 +3518,9 @@ class RoutineParser {
     } else if (eat("FOR")) {
       if (queryForAhead()) queryFor(n);
       else numericFor(n);
+    } else if (lexed.dialect == Dialect::Oracle && is("FORALL") && !is(":=", 1) && !is("=", 1)) {
+      n.origin.end = take().range.end;
+      oracleForall(n);
     } else if (lexed.dialect == Dialect::PostgreSQL && eat("FOREACH")) {
       postgresArrayFor(n);
     } else if (lexed.dialect == Dialect::PostgreSQL && is("GET") &&
@@ -5594,6 +5680,107 @@ void lower(RoutineCompilation &out, const std::string &source,
     }
     return 0;
   };
+  const auto forallCollection = [&](const ModelExpression &value, const SqlType &type)
+      -> std::shared_ptr<const OracleCollectionBinding> {
+    if (value.kind != ExprKind::Name || !value.localSymbol) return {};
+    const auto &symbol = out.ast.symbols.at(value.localSymbol);
+    if (value.localRecordMember) {
+      auto record = symbol.oracleRecordType;
+      const auto first = value.name.size() - value.localRecordMembers;
+      for (auto part = first; record && part < value.name.size(); ++part) {
+        const auto &fields = out.ast.oracleRecordTypes.at(record).fields;
+        const auto field = std::find_if(fields.begin(), fields.end(), [&](const auto &entry) {
+          return entry.name == value.name[part];
+        });
+        if (field == fields.end()) break;
+        if (part + 1 == value.name.size() && field->collectionType)
+          return collectionTypes.at(field->collectionType);
+        record = field->recordType;
+      }
+      return oracleSystemCollection(type.opaqueName);
+    }
+    return collectionBinding(symbol);
+  };
+  const auto checkForall = [&](const ProceduralAstNode &statement) {
+    const auto &bounds = *statement.oracleForall;
+    for (const auto id : {bounds.collection, bounds.lower, bounds.upper}) {
+      if (!id) continue;
+      const auto &input = out.model.nodes.at(id);
+      if (input.code.roots.empty()) continue;
+      bool readsIndex = false;
+      for (const auto &query : input.code.queries)
+        for (const auto &expression : query.expressions)
+          if (expression.localSymbol == statement.target) {
+            readsIndex = true;
+            report({DiagnosticCode::InvalidQueryShape, expression.origin,
+                    "FORALL cannot read its own index in the bounds; qualify an outer variable"});
+          }
+      const auto &query = input.code.front();
+      if (readsIndex || query.projections.size() != 1) continue;
+      const auto &value = query.expressions.at(query.projections.front().expression);
+      const auto &type = input.code.types.get(value.sqlType);
+      if (id == bounds.collection) {
+        const auto collection = forallCollection(value, type);
+        if (value.kind != ExprKind::Name ||
+            (!collection && (type.opaqueName.empty() || type.family != TypeFamily::Unknown))) {
+          report({DiagnosticCode::InvalidQueryShape, value.origin, "FORALL requires a collection variable"});
+        } else if (collection) {
+          if (collection->index.family != TypeFamily::Unknown &&
+              collection->index.family != TypeFamily::Integer)
+            report({DiagnosticCode::InvalidQueryShape, value.origin, "FORALL requires integer collection indices"});
+          else if (bounds.kind == OracleForallKind::Values &&
+                   (collection->kind == OracleCollectionKind::Varray ||
+                    (collection->element.family != TypeFamily::Unknown &&
+                     (collection->element.family != TypeFamily::Integer || collection->element.bits != 32))))
+            report({DiagnosticCode::InvalidQueryShape, value.origin,
+                    "FORALL VALUES OF requires a nested table or associative array of PL/SQL integers"});
+        }
+      } else if (value.query || type.family == TypeFamily::Date || type.family == TypeFamily::Timestamp ||
+                 type.family == TypeFamily::Time || type.family == TypeFamily::Interval ||
+                 type.family == TypeFamily::Boolean || type.family == TypeFamily::Binary ||
+                 type.family == TypeFamily::VarBinary || (value.localRecord && !value.localRecordMember) ||
+                 forallCollection(value, type)) {
+        report({DiagnosticCode::InvalidQueryShape, input.syntax.expression,
+                "FORALL bounds must be convertible to a PL/SQL integer"});
+      }
+    }
+    const auto &dml = out.model.nodes.at(statement.children.front());
+    if (dml.code.roots.empty()) return;
+    const auto kind = dml.code.front().kind;
+    if (kind != StatementKind::Insert && kind != StatementKind::Update && kind != StatementKind::Delete &&
+        kind != StatementKind::Merge && (kind != StatementKind::Select || !dml.syntax.selectInto)) {
+      report({DiagnosticCode::InvalidQueryShape, dml.syntax.expression,
+              "FORALL requires a DML statement"});
+      return;
+    }
+    bool bulkRead = false, invalidUse = false;
+    std::vector<bool> indices;
+    for (const auto &query : dml.code.queries) {
+      indices.assign(query.expressions.size(), false);
+      for (const auto &value : query.expressions) {
+        if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+        if (!value.oracleCollectionSubscript) continue;
+        const auto id = value.operands.front();
+        const auto &index = query.expressions.at(id);
+        if (index.kind != ExprKind::Name || index.localSymbol != statement.target) continue;
+        indices.at(id) = true;
+        bulkRead = true;
+        const auto receiver = collectionBinding(out.ast.symbols.at(value.localSymbol));
+        if (receiver && receiver->index.family != TypeFamily::Unknown && receiver->index.family != TypeFamily::Integer)
+          report({DiagnosticCode::InvalidQueryShape, value.origin, "bulk SQL requires integer collection indices"});
+      }
+      for (ExprId id = 1; id < query.expressions.size(); ++id) {
+        const auto &value = query.expressions[id];
+        if (value.localSymbol != statement.target || indices[id]) continue;
+        invalidUse = true;
+        report({DiagnosticCode::InvalidQueryShape, value.origin,
+                "FORALL index may only be used as a direct collection subscript"});
+      }
+    }
+    if (!bulkRead && !invalidUse)
+      report({DiagnosticCode::InvalidQueryShape, dml.syntax.expression,
+              "FORALL requires a collection subscript using its index in the DML statement"});
+  };
   if (!completionAt)
     for (OracleRecordTypeId id = 1; id < out.ast.oracleRecordTypes.size(); ++id)
       recordShape(recordShape, id);
@@ -6848,6 +7035,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         }
       }
     }
+    if (!completionAt && node.oracleForall) checkForall(node);
     out.model.nodes.push_back(std::move(lowered));
   }
   if (!completionAt && postgresSql && out.ast.function &&
@@ -7828,6 +8016,14 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
                   ? "bare" : "parenthesized") << '\"';
     if (n.syntax.blockTarget) out << ",\"blockTarget\":" << n.syntax.blockTarget;
     if (n.syntax.discardRows) out << ",\"discardRows\":true";
+    if (const auto &bulk = n.syntax.oracleForall) {
+      out << ",\"oracleForall\":{\"iteration\":";
+      quoted(bulk->kind == OracleForallKind::Indices ? "INDICES OF" :
+             bulk->kind == OracleForallKind::Values ? "VALUES OF" : "RANGE");
+      out << ",\"collection\":" << bulk->collection << ",\"lower\":" << bulk->lower
+          << ",\"upper\":" << bulk->upper << ",\"saveExceptions\":"
+          << (bulk->saveExceptions ? "true" : "false") << '}';
+    }
     if (n.syntax.queryFor) {
       const auto &loop = *n.syntax.queryFor;
       out << ",\"queryFor\":{\"source\":" << loop.source << ",\"targets\":[";

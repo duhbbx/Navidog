@@ -80,7 +80,9 @@ enum class ProceduralKind {
   IterationValue,
   IterationCollection,
   OracleCollectionDeclaration,
-  OracleCollectionIndex
+  OracleCollectionIndex,
+  OracleForall,
+  OracleForallSource
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -130,6 +132,7 @@ struct OracleRecordField {
   std::vector<std::string> typeSourceFields;
   ProceduralCursorId typeCursor = 0;
   OracleRecordTypeId recordType = 0;
+  OracleCollectionTypeId collectionType = 0;
   bool notNull = false;
   std::uint32_t initializer = 0;
 };
@@ -325,6 +328,13 @@ struct SecondaryIterand {
   bool explicitType = false;
 };
 
+enum class OracleForallKind { Range, Indices, Values };
+struct OracleForall {
+  OracleForallKind kind = OracleForallKind::Range;
+  std::uint32_t collection = 0, lower = 0, upper = 0;
+  bool saveExceptions = false;
+};
+
 // Syntax nodes retain source spans; lowering creates owning expression/query
 // IR.
 struct ProceduralAstNode {
@@ -343,6 +353,7 @@ struct ProceduralAstNode {
   std::optional<SelectIntoAssignment> selectInto;
   std::vector<ForIterationControl> iterationControls;
   std::optional<SecondaryIterand> secondaryIterand;
+  std::optional<OracleForall> oracleForall;
   std::optional<SourceRange> oracleExtendedIterator;
   bool explicitIterandType = false;
   std::vector<std::uint32_t> handlers;
@@ -544,6 +555,7 @@ struct ScriptCheckResult {
   std::vector<Diagnostic> diagnostics;
   std::vector<Diagnostic> runtimeDiagnostics;
   std::vector<SourceRange> oracleSqlMacroAttributes;
+  std::vector<SourceRange> oracleForallHeaders; // Each range ends at the embedded statement start.
   std::size_t statements = 0, routines = 0;
   bool complete = true, metadataUsed = false;
   bool ok() const {return complete && diagnostics.empty();}
