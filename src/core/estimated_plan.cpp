@@ -103,7 +103,7 @@ struct Decoder {
       const auto fields = linePattern.match(line);
       if (!fields.hasMatch() || fields.captured(1).toInt() != expectedLine++)
         throw std::runtime_error("达梦文本计划行格式无效");
-      const auto indent = int(fields.capturedLength(2));
+      const auto indent = int(fields.capturedEnd(2)); // Position of the native # marker.
       if (rootIndent < 0) rootIndent = indent;
       const auto relative = indent - rootIndent;
       if (relative < 0 || relative % 2 || relative / 2 > stack.size())
