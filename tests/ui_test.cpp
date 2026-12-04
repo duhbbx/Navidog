@@ -1,6 +1,9 @@
 #include "task_center.hpp"
 #include "ssh_terminal.hpp"
 #include "ssh_pane.hpp"
+#include "redis_browser_pane.hpp"
+#include "redis_tools_dialog.hpp"
+#include "navidog/database.hpp"
 #include "workspace_session_store.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include <QInputDialog>
@@ -135,6 +138,142 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void redisP0BrowserScansAndPreviewsOwnedKeys() {
+        using namespace navidog;
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis P0 测试实例");
+        ConnectionProfile profile;
+        profile.id = "redis-p0-ui";
+        profile.name = "Redis 测试连接";
+        profile.driver = DatabaseKind::Redis;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "5";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        auto database = connectDatabase(profile);
+        const auto seed = database->execute("SET view:p0:json '{\"ready\":true}'", {}, cancellation());
+        QVERIFY2(seed.error.isEmpty(), qPrintable(seed.error));
+        QueryService service;
+        RedisBrowserPane pane(profile, service, [profile] { return std::optional{profile}; }, [](QVector<QByteArray>) {}, nullptr);
+        pane.resize(1050, 620);
+        pane.show();
+
+        auto *pattern = pane.findChild<QLineEdit *>("redisKeyPattern");
+        auto *tree = pane.findChild<QTreeWidget *>("redisKeyResults");
+        auto *results = pane.findChild<QTableView *>("redisKeyDetails");
+        auto *json = pane.findChild<QToolButton *>("redisFormatJson");
+        auto *toggle = pane.findChild<QCheckBox *>("redisPrefixTree");
+        QVERIFY(pattern && tree && results && json && toggle);
+
+        pattern->setText("view:p0:*");
+        pane.startScan();
+        QTRY_COMPARE_WITH_TIMEOUT(tree->topLevelItemCount(), 1, 6000);
+        auto *item = tree->topLevelItem(0);
+        QCOMPARE(item->text(0), QString("view:p0:json"));
+        tree->setCurrentItem(item);
+        QTRY_COMPARE_WITH_TIMEOUT(results->model()->rowCount(), 1, 6000);
+        QCOMPARE(results->model()->index(0, 0).data().toString(), QString("{\"ready\":true}"));
+        QVERIFY(json->isVisible());
+        toggle->setChecked(true);
+        QCOMPARE(tree->topLevelItem(0)->text(0), QString("view:"));
+        QCOMPARE(tree->topLevelItem(0)->child(0)->text(0), QString("p0:"));
+        QCOMPARE(pane.sessionState()["pattern"].toString(), QString("view:p0:*"));
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_REDIS_P0_SCREENSHOT"))
+            QVERIFY(pane.grab().save(qEnvironmentVariable("NAVIDOG_REDIS_P0_SCREENSHOT")));
+        pane.disconnect();
+    }
+
+    void redisP23ToolsOwnedDiagnosticsAndBackup() {
+        using namespace navidog;
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P123_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis P1–P3 实例");
+        ConnectionProfile profile;
+        profile.id = "redis-p123-tools-ui";
+        profile.name = "测试工具";
+        profile.driver = DatabaseKind::Redis;
+        profile.tls = false;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "7";
+        auto db = connectDatabase(profile);
+        QVERIFY(db->execute("SET ui:p123:backup fixture-value PX 90000", {}, cancellation()).error.isEmpty());
+
+        QueryService service;
+        QWidget parent;
+        parent.show();
+        openRedisTools(&parent, service, profile.id, profile.name, profile.database, false,
+                       {"ui:p123:backup"}, [profile] { return std::optional{profile}; });
+        auto *dialog = parent.findChild<QDialog *>("redisTools");
+        QVERIFY(dialog);
+        auto *tabs = dialog->findChild<QTabWidget *>("redisToolsTabs");
+        auto *results = dialog->findChild<QTableView *>("redisToolsResults");
+        QVERIFY(tabs && results);
+        auto findButton = [dialog](const QString &name) {
+            auto *button = dialog->findChild<QAbstractButton *>(name);
+            Q_ASSERT(button);
+            return button;
+        };
+        findButton("redisMetrics")->click();
+        QTRY_VERIFY(results->model()->rowCount() > 5);
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto path = directory.filePath("backup.json");
+        tabs->setCurrentIndex(1);
+        QTimer answer;
+        bool previewed = false;
+        int fileDialogs = 0;
+        QPointer<QWidget> lastModal;
+        QElapsedTimer modalAge;
+        connect(&answer, &QTimer::timeout, this, [&] {
+            auto *modal = QApplication::activeModalWidget();
+            if (modal != lastModal) {
+                lastModal = modal;
+                modalAge.start();
+                if (qobject_cast<QFileDialog *>(modal)) ++fileDialogs;
+            }
+            if (modal && modalAge.elapsed() > 4000) {
+                modal->close();
+            } else if (auto *file = qobject_cast<QFileDialog *>(modal)) {
+                const QFileInfo selected(path);
+                if (file->directory() != selected.dir()) file->setDirectory(selected.absolutePath());
+                file->selectFile(selected.fileName());
+                QMetaObject::invokeMethod(file, "accept");
+            } else if (modal && modal->windowTitle() == "预览 Redis 导入") {
+                previewed = true;
+                auto *buttons = modal->findChild<QDialogButtonBox *>();
+                buttons->button(QDialogButtonBox::Apply)->click();
+            }
+        });
+        answer.start(20);
+        findButton("redisExportJson")->click();
+        QCOMPARE(fileDialogs, 1);
+        QTRY_VERIFY(QFile::exists(path));
+        QVERIFY(db->execute("DEL ui:p123:backup", {}, cancellation()).error.isEmpty());
+        findButton("redisImportJson")->click();
+        QTRY_VERIFY(previewed);
+        QTRY_COMPARE(results->model()->index(0, 1).data().toString(), QString("已应用"));
+        const auto restored = db->redisPreview("ui:p123:backup", {}, cancellation());
+        QCOMPARE(restored.rows.first().first().toString(), QString("fixture-value"));
+        QVERIFY(restored.redisTtlMs && *restored.redisTtlMs > 0);
+
+        const auto rdb = qEnvironmentVariable("NAVIDOG_TEST_REDIS_RDB_PATH");
+        if (!rdb.isEmpty()) {
+            QVERIFY(db->execute("DEL rdb:fixture", {}, cancellation()).error.isEmpty());
+            path = rdb;
+            previewed = false;
+            findButton("redisRestoreRdb")->click();
+            QTRY_VERIFY_WITH_TIMEOUT(previewed, 10000);
+            QTRY_COMPARE(results->model()->index(0, 1).data().toString(), QString("已应用"));
+            QCOMPARE(db->redisPreview("rdb:fixture", {}, cancellation()).rows.first().first().toString(),
+                     QString("verification"));
+        }
+
+        answer.stop();
+        dialog->close();
+    }
+
     void sshConnectionUsesDedicatedSettings() {
         using namespace navidog;
         QueryService service;

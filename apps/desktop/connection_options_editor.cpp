@@ -413,7 +413,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(behaviorForm_, number_["connectTimeout"], !local);
     showRow(behaviorForm_, rows_["readTimeout"], !local);
     showRow(behaviorForm_, rows_["keepAliveSeconds"], pg || mysql);
-    showRow(behaviorForm_, rows_["writeTimeout"], pg || mysql || obOracle);
+    showRow(behaviorForm_, rows_["writeTimeout"], pg || mysql || obOracle || navidog::isRedisFamily(kind));
     showRow(behaviorForm_, check_["compression"], mysql);
     showRow(behaviorForm_, check_["useSocket"], mysql);
     showRow(behaviorForm_, rows_["socket"], mysql);
@@ -450,7 +450,8 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     auto* ssl = sslForm_;
     const bool dameng = kind == K::Dameng;
     const bool spanner = navidog::isSpanner(kind);
-    tls->setText(spanner ? "使用云端 TLS（本机模拟器关闭）" : "使用 SSL");
+    const bool redis = navidog::isRedisFamily(kind);
+    tls->setText(redis ? "使用 TLS 并验证服务器身份" : spanner ? "使用云端 TLS（本机模拟器关闭）" : "使用 SSL");
     showRow(ssl,rows_["damengKeystoreDirectory"],dameng);
     showRow(ssl,text_["damengKeystorePassword"],dameng);
     showRow(ssl,check_["saveDamengKeystorePassword"],dameng);
@@ -458,8 +459,8 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     const bool httpVerification = navidog::isHttpMetadataService(kind) || kind==K::Mqtt || kind==K::Nats || kind==K::NebulaGraph || kind==K::BigQuery || kind==K::Neo4j || navidog::isCqlFamily(kind) || kind==K::RabbitMq || kind==K::Databend || kind==K::CnosDb || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind);
     if (auto* label=qobject_cast<QLabel*>(ssl->labelForField(rows_["sslCA"])))
         label->setText(navidog::isTrinoFamily(kind)?"Java 信任库：":"CA 证书：");
-    showRow(ssl,select_["sslVerification"],!dameng && !spanner && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && !navidog::isCqlFamily(kind));
-    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];showRow(ssl,row,!oracle && !dameng && !spanner && kind!=K::SQLServer && kind!=K::Tdengine && kind!=K::Neo4j && ((!httpVerification && !navidog::isCqlFamily(kind)) || kind==K::RavenDb || QString(key)=="sslCA"));}
+    showRow(ssl,select_["sslVerification"],!redis && !dameng && !spanner && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && !navidog::isCqlFamily(kind));
+    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];showRow(ssl,row,(!redis || QString(key)=="sslCA") && !oracle && !dameng && !spanner && kind!=K::SQLServer && kind!=K::Tdengine && kind!=K::Neo4j && ((!httpVerification && !navidog::isCqlFamily(kind)) || kind==K::RavenDb || QString(key)=="sslCA"));}
     showRow(ssl, rows_["oracleWallet"], oracle);
     showRow(ssl, select_["tlsVersions"], (mysql || pg || obOracle) && !spanner);
     const bool showSslTextFields = !dameng && !spanner && kind != K::Neo4j && kind != K::Kafka &&

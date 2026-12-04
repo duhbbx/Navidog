@@ -26,6 +26,7 @@ class CompletionTask final : public QObject, public QRunnable {
   Q_OBJECT
 public:
   QString text, database, schema;
+  QVector<QByteArray> redisKeys;
   int cursor = 0;
   navidog::DatabaseKind kind;
   bool calciteExtensions = false;
@@ -113,7 +114,45 @@ void CompletionTask::run() {
         result.items << item;
       }
     }
-    result.status = "Redis 命令补全";
+    static const QHash<QString, QString> signatures{
+        {"GET", "GET key"}, {"SET", "SET key value [EX seconds | PX milliseconds | KEEPTTL] [NX | XX]"},
+        {"HGET", "HGET key field"}, {"HSET", "HSET key field value [field value …]"},
+        {"HSCAN", "HSCAN key cursor [MATCH pattern] [COUNT count]"},
+        {"SCAN", "SCAN cursor [MATCH pattern] [COUNT count] [TYPE type]"},
+        {"LRANGE", "LRANGE key start stop"}, {"LLEN", "LLEN key"}, {"SMEMBERS", "SMEMBERS key"},
+        {"SSCAN", "SSCAN key cursor [MATCH pattern] [COUNT count]"},
+        {"ZRANGE", "ZRANGE key start stop [BYSCORE | BYLEX] [REV] [WITHSCORES]"},
+        {"ZADD", "ZADD key score member [score member …]"}, {"XRANGE", "XRANGE key start end [COUNT count]"},
+        {"TYPE", "TYPE key"}, {"TTL", "TTL key"}, {"PTTL", "PTTL key"}, {"SELECT", "SELECT index"},
+        {"DEL", "DEL key [key …]"}, {"UNLINK", "UNLINK key [key …]"}, {"EXPIRE", "EXPIRE key seconds"}
+    };
+    static const QRegularExpression commandAndArguments(QStringLiteral(R"(^\s*([A-Za-z]+)\s+(.*)$)"));
+    const auto match = commandAndArguments.match(prefix);
+    if (match.hasMatch()) {
+      const auto signature = signatures.value(match.captured(1).toUpper());
+      result.status = signature;
+      const auto argument = match.captured(2);
+      if (signature.contains(" key") && !argument.contains(QLatin1Char('"')) &&
+          !argument.contains(QLatin1Char(0x27)) && !argument.contains(QLatin1Char(0x5c)) &&
+          std::none_of(argument.cbegin(), argument.cend(), [](QChar character) { return character.isSpace(); })) {
+        auto end = cursor;
+        while (end < text.size() && !text.at(end).isSpace()) ++end;
+        for (const auto &key : redisKeys) {
+          if (!key.startsWith(argument.toUtf8()) || result.items.size() >= 50) continue;
+          const auto quoted = navidog::quoteRedisArgument(key);
+          EditorCompletionItem item;
+          item.label = quoted;
+          item.insertText = quoted + ' ';
+          item.begin = cursor - int(argument.size());
+          item.end = end;
+          item.cursor = int(item.insertText.size());
+          item.kind = "variable";
+          result.items << item;
+        }
+      }
+    }
+    if (result.status.isEmpty())
+      result.status = "Redis 命令补全";
     emit completed(result);
     completionSlots.release();
     return;
@@ -253,6 +292,7 @@ void SqlCompletionController::setContext(navidog::DatabaseKind kind,
   if (!sameScope) {
     metadata_.reset();
     related_.clear();
+    redisKeys_.clear();
   }
   invalidate();
 }
@@ -348,6 +388,7 @@ void SqlCompletionController::start() {
   task->schema = schema_;
   task->metadata = metadata_;
   task->related = related_;
+  task->redisKeys = redisKeys_;
   task->activation = activation_;
   task->cancel = std::make_shared<std::atomic_bool>(false);
   cancel_ = task->cancel;

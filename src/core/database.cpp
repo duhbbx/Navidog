@@ -827,8 +827,16 @@ public:
     QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{
         return database_->redisKeys(limits,cancel);
     }
-    QueryResult redisPreview(const QByteArray& key,QueryLimits limits,const Cancellation& cancel)override{
-        return database_->redisPreview(key,limits,cancel);
+    QueryResult redisScan(const RedisScanRequest& request,QueryLimits limits,const Cancellation& cancel)override{
+        return database_->redisScan(request,limits,cancel);
+    }
+    QueryResult redisOperation(const RedisOperationRequest& request,QueryLimits limits,const Cancellation& cancel,
+                               const std::function<void(const QueryResult&)> &preview)override{
+        return database_->redisOperation(request,limits,cancel,preview);
+    }
+    QueryResult redisPreview(const QByteArray& key,QueryLimits limits,const Cancellation& cancel,
+                             const RedisValuePage& page)override{
+        return database_->redisPreview(key,limits,cancel,page);
     }
     QStringList tables()override{return database_->tables();}
     QString serverVersion()override{return database_->serverVersion();}
@@ -867,8 +875,16 @@ public:
     QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{
         return database_->redisKeys(limits,cancel);
     }
-    QueryResult redisPreview(const QByteArray& key,QueryLimits limits,const Cancellation& cancel)override{
-        return database_->redisPreview(key,limits,cancel);
+    QueryResult redisScan(const RedisScanRequest& request,QueryLimits limits,const Cancellation& cancel)override{
+        return database_->redisScan(request,limits,cancel);
+    }
+    QueryResult redisOperation(const RedisOperationRequest& request,QueryLimits limits,const Cancellation& cancel,
+                               const std::function<void(const QueryResult&)> &preview)override{
+        return database_->redisOperation(request,limits,cancel,preview);
+    }
+    QueryResult redisPreview(const QByteArray& key,QueryLimits limits,const Cancellation& cancel,
+                             const RedisValuePage& page)override{
+        return database_->redisPreview(key,limits,cancel,page);
     }
     QStringList tables()override{return database_->tables();}
     QString serverVersion()override{return database_->serverVersion();}
@@ -879,7 +895,8 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
     if(!versionBelongsTo(original.version,original.driver))fail("数据库版本与类型不匹配");auto p=resolveCredentials(original);validateConnectionOptions(p);
     auto lease=std::make_unique<SessionLease>(p);
     if(p.http.enabled){if(!p.advanced.initialSql.trimmed().isEmpty())fail("HTTP 隧道不支持跨请求保存初始会话设置");return std::make_unique<LeasedDatabase>(std::move(lease),connectHttpTunnel(p)); }
-    std::unique_ptr<SshTunnel> tunnel;if(p.ssh.enabled && p.driver!=DatabaseKind::SQLite){tunnel=openSshTunnel(p);p.transportHost="127.0.0.1";p.transportPort=tunnel->port();}
+    std::unique_ptr<SshTunnel> tunnel;if(p.ssh.enabled && p.driver!=DatabaseKind::SQLite &&
+        !(isRedisFamily(p.driver) && p.redis.mode!=RedisMode::Standalone)){tunnel=openSshTunnel(p);p.transportHost="127.0.0.1";p.transportPort=tunnel->port();}
     auto database=connectDirect(p,isolatedProcess);
     if(isCommandDatabase(p.driver) && !isRedisFamily(p.driver) && !p.advanced.initialSql.trimmed().isEmpty()){
         const auto result=database->execute(p.advanced.initialSql,{},cancellation());

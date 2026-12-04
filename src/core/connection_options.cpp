@@ -47,9 +47,20 @@ QJsonObject connectionOptionsJson(const ConnectionProfile& p){const auto& a=p.ad
     {"ssl",QJsonObject{{"verification",int(s.verification)},{"caFile",s.caFile},{"certificateFile",s.certificateFile},{"keyFile",s.keyFile},{"ciphers",s.ciphers},{"tlsVersions",s.tlsVersions},{"serverName",s.serverName},{"walletDirectory",s.walletDirectory},{"serverDN",s.serverDN},{"damengKeystoreDirectory",s.damengKeystoreDirectory},{"saveDamengKeystorePassword",s.saveDamengKeystorePassword}}},
     {"ssh",QJsonObject{{"enabled",t.enabled},{"host",t.host},{"port",t.port},{"user",t.user},{"authentication",int(t.authentication)},{"keyFile",t.keyFile},{"knownHostsFile",t.knownHostsFile},{"hostKey",t.hostKey},{"savePassword",t.savePassword},{"savePassphrase",t.savePassphrase},{"jumpIds",QJsonArray::fromStringList(t.jumpIds)},{"environment",int(t.environment)},{"sessionOptions",t.sessionOptions ? QJsonValue(sshSessionOptionsJson(*t.sessionOptions)) : QJsonValue(QJsonValue::Null)},{"startupCommand",t.startupCommand},{"runStartupCommand",t.runStartupCommand}}},
     {"http",QJsonObject{{"enabled",h.enabled},{"url",h.url},{"authentication",h.authentication},{"user",h.user},{"savePassword",h.savePassword},{"base64",h.base64},{"proxyEnabled",h.proxyEnabled},{"proxyHost",h.proxyHost},{"proxyPort",h.proxyPort},{"proxyUser",h.proxyUser}}},
+    {"redis",QJsonObject{{"mode",int(p.redis.mode)},{"extraSeeds",QJsonArray::fromStringList(p.redis.extraSeeds)},
+                         {"sentinelMaster",p.redis.sentinelMaster},{"sentinelUser",p.redis.sentinelUser},
+                         {"sentinelAuthentication",p.redis.sentinelAuthentication}}},
     {"oracle",QJsonObject{{"addressKind",int(o.addressKind)},{"role",int(o.role)},{"clientDirectory",o.clientDirectory},{"configDirectory",o.configDirectory},{"externalAuthentication",o.externalAuthentication}}}};
 }
 void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a=value["advanced"].toObject(),s=value["ssl"].toObject(),t=value["ssh"].toObject(),h=value["http"].toObject(),o=value["oracle"].toObject();p.notes=value["notes"].toString();p.jdbcDriverJar=value["jdbcDriverJar"].toString();p.jdbcDriverClass=value["jdbcDriverClass"].toString();p.jdbcConnectionUrl=value["jdbcConnectionUrl"].toString();p.cacheJava=value["cacheJava"].toString();p.bigQueryLocation=value["bigQueryLocation"].toString();p.bigQueryMaxBilled=value["bigQueryMaxBilled"].toString();p.mongoAuthDatabase=value["mongoAuthDatabase"].toString();p.databendWarehouse=value["databendWarehouse"].toString();p.kafkaSasl=value["kafkaSasl"].toString();p.cnosTenant=value["cnosTenant"].toString();p.tdWsLibrary=value["tdWsLibrary"].toString();p.hiveHttpPath=value["hiveHttpPath"].toString();p.hivePrincipal=value["hivePrincipal"].toString();p.hiveJava=value["hiveJava"].toString();p.hiveKrb5Config=value["hiveKrb5Config"].toString();p.cassandraConsistency=value["cassandraConsistency"].toString();p.h2File=value["h2File"].toBool();p.iotdbTable=value["iotdbTable"].toBool();p.savePassword=value["savePassword"].toBool();
+    const auto redis = value["redis"].toObject();
+    p.redis = {};
+    p.redis.mode = RedisMode(qBound(0, redis["mode"].toInt(), 2));
+    for (const auto &seed : redis["extraSeeds"].toArray())
+        if (p.redis.extraSeeds.size() < 8) p.redis.extraSeeds << seed.toString();
+    p.redis.sentinelMaster = redis["sentinelMaster"].toString();
+    p.redis.sentinelUser = redis["sentinelUser"].toString();
+    p.redis.sentinelAuthentication = redis["sentinelAuthentication"].toBool();
     p.advanced.connectTimeout=qBound(1,a["connectTimeout"].toInt(5),600);p.advanced.readTimeout=qBound(0,a["readTimeout"].toInt(0),86400);p.advanced.writeTimeout=qBound(0,a["writeTimeout"].toInt(30),86400);p.advanced.keepAlive=a["keepAlive"].toBool();p.advanced.keepAliveSeconds=qBound(1,a["keepAliveSeconds"].toInt(240),86400);p.advanced.maxSessions=qBound(0,a["maxSessions"].toInt(),16);p.advanced.compression=a["compression"].toBool();p.advanced.autoConnect=a["autoConnect"].toBool();p.advanced.charset=a["charset"].toString();p.advanced.socketFile=a["socketFile"].toString();p.advanced.initialSql=a["initialSql"].toString();p.advanced.applicationName=a["applicationName"].toString("Navidog");p.advanced.sqlServerOdbcDriver=SqlServerOdbcDriver(a["sqlServerOdbcDriver"].toInt());
     const int fallback=p.driver==DatabaseKind::SQLServer || p.driver==DatabaseKind::Oracle?int(SslVerification::Identity):0;p.ssl.verification=SslVerification(qBound(0,s["verification"].toInt(fallback),2));p.ssl.caFile=s["caFile"].toString();p.ssl.certificateFile=s["certificateFile"].toString();p.ssl.keyFile=s["keyFile"].toString();p.ssl.ciphers=s["ciphers"].toString();p.ssl.tlsVersions=s["tlsVersions"].toString();p.ssl.serverName=s["serverName"].toString();p.ssl.walletDirectory=s["walletDirectory"].toString();p.ssl.serverDN=s["serverDN"].toString();p.ssl.damengKeystoreDirectory=s["damengKeystoreDirectory"].toString();p.ssl.saveDamengKeystorePassword=s["saveDamengKeystorePassword"].toBool();
     p.ssh.enabled=t["enabled"].toBool();p.ssh.host=t["host"].toString();p.ssh.port=qBound(1,t["port"].toInt(22),65535);p.ssh.user=t["user"].toString();p.ssh.authentication=SshAuthentication(qBound(0,t["authentication"].toInt(),3));p.ssh.keyFile=t["keyFile"].toString();p.ssh.knownHostsFile=t["knownHostsFile"].toString();p.ssh.hostKey=t["hostKey"].toString();p.ssh.savePassword=t["savePassword"].toBool();p.ssh.savePassphrase=t["savePassphrase"].toBool();
@@ -282,9 +293,18 @@ void validateConnectionOptions(const ConnectionProfile& p){
         const auto name = databaseKindName(p.driver);
         if(p.host.isEmpty() || p.port<1 || p.port>65535)fail(name + " 主机或端口无效");
         if(!p.database.isEmpty() && (!numeric || index<0))fail(name + " 数据库编号须为非负整数");
-        if(p.tls)fail(name + " 当前支持直连 TCP 或 SSH 隧道");
-        if(p.readOnly)fail("请使用 " + name + " ACL 授予只读权限");
+        if(p.tls && (!p.ssl.keyFile.isEmpty() || !p.ssl.certificateFile.isEmpty() ||
+                      !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
+            fail(name + " TLS 使用系统或指定 CA 和服务器身份校验");
         if(!p.advanced.socketFile.isEmpty())fail(name + " 使用 TCP 主机与端口");
+        if (p.driver == DatabaseKind::Valkey && p.redis.mode != RedisMode::Standalone)
+            fail("此 Valkey 连接仍使用单机模式");
+        if (p.redis.mode == RedisMode::Cluster && index != 0)
+            fail("Redis Cluster 仅支持 db0");
+        if (p.redis.mode == RedisMode::Sentinel &&
+            (p.redis.sentinelMaster.trimmed().isEmpty() || p.redis.sentinelMaster.size() > 255))
+            fail("请填写 Sentinel 监控的主节点名称");
+        if (p.redis.extraSeeds.size() > 8) fail("最多配置 8 个备用 Redis 节点");
     }
     if (nativeWireProfile(p.driver)) {
         if (p.host.isEmpty() || p.port < 1 || p.port > 65535 || p.user.isEmpty())

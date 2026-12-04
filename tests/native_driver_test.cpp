@@ -5,6 +5,7 @@
 #include "navidog/database.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_service.hpp"
+#include "navidog/redis_commands.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/ssh_session.hpp"
 #include <QtTest>
@@ -25,6 +26,367 @@ using namespace navidog;
 class NativeDriverTest final : public QObject {
     Q_OBJECT
 private slots:
+    void redisP123OwnedEditsBackupAndDiagnostics() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P123_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis P1–P3 实例");
+        ConnectionProfile profile;
+        profile.id = "redis-p123-owned";
+        profile.driver = DatabaseKind::Redis;
+        profile.tls = false;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "3";
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto execute = [&](const QString &command) { return db->execute(command, {}, token); };
+        const auto key = QByteArray("p123:binary\0key", 15);
+        const auto bytes = QByteArray("\0\xff\x11", 3);
+        QVERIFY(execute("SET " + quoteRedisArgument(key) + " " + quoteRedisArgument(bytes) + " PX 60000").error.isEmpty());
+        RedisOperationRequest request;
+        request.operation = RedisOperation::Snapshot;
+        request.keys = {key};
+        const auto captured = db->redisOperation(request, {}, token);
+        QCOMPARE(captured.redisSnapshots.size(), 1);
+        QCOMPARE(captured.redisSnapshots.first().key, key);
+        QVERIFY(captured.redisSnapshots.first().expiresAtMs > QDateTime::currentMSecsSinceEpoch());
+
+        request.operation = RedisOperation::Restore;
+        request.entries = captured.redisSnapshots;
+        request.entries.first().key = "p123:restored";
+        QVERIFY(execute("DEL p123:restored").error.isEmpty());
+        QCOMPARE(db->redisOperation(request, {}, token).affectedRows, 1);
+        QCOMPARE(db->redisOperation(request, {}, token).affectedRows, 0);
+        request.operation = RedisOperation::Snapshot;
+        request.keys = {"p123:restored"};
+        const auto copied = db->redisOperation(request, {}, token);
+        QCOMPARE(copied.redisSnapshots.first().dump, captured.redisSnapshots.first().dump);
+        QCOMPARE(copied.redisSnapshots.first().expiresAtMs, captured.redisSnapshots.first().expiresAtMs);
+
+        request.operation = RedisOperation::Edit;
+        request.entries = captured.redisSnapshots;
+        request.value = "updated";
+        QCOMPARE(db->redisOperation(request, {}, token).affectedRows, 1);
+        request.operation = RedisOperation::Remove;
+        QCOMPARE(db->redisOperation(request, {}, token).affectedRows, 0);
+        request.operation = RedisOperation::Snapshot;
+        request.keys = {key};
+        auto edited = db->redisOperation(request, {}, token);
+        QCOMPARE(edited.redisSnapshots.first().expiresAtMs, captured.redisSnapshots.first().expiresAtMs);
+        request.operation = RedisOperation::Expire;
+        request.entries = edited.redisSnapshots;
+        request.number = -1;
+        QCOMPARE(db->redisOperation(request, {}, token).affectedRows, 1);
+        request.operation = RedisOperation::Snapshot;
+        QCOMPARE(db->redisOperation(request, {}, token).redisSnapshots.first().expiresAtMs, -1);
+
+        request.operation = RedisOperation::Info;
+        const auto metrics = db->redisOperation(request, {}, token);
+        QVERIFY(!metrics.rows.isEmpty());
+        request.operation = RedisOperation::Analyze;
+        request.pattern = "p123:*";
+        request.number = 200;
+        QVERIFY(db->redisOperation(request, {}, token).rows.size() >= 2);
+        request.operation = RedisOperation::Monitor;
+        request.number = 1;
+        const auto emitter = std::async(std::launch::async, [profile] {
+            auto writer = connectDatabase(profile);
+            for (int i = 0; i < 10; ++i) {
+                QThread::msleep(65);
+                writer->execute("ECHO monitor-secret-value", {}, cancellation());
+            }
+        });
+        const auto trace = db->redisOperation(request, {}, token);
+        QVERIFY(!trace.rows.isEmpty());
+        for (const auto &row : trace.rows)
+            for (const auto &cell : row)
+                QVERIFY(!cell.toString().contains("monitor-secret-value"));
+
+        profile.readOnly = true;
+        auto readOnly = connectDatabase(profile);
+        QVERIFY(!readOnly->redisOperation(request, {}, token).error.isEmpty());
+        request.operation = RedisOperation::Restore;
+        QVERIFY(!readOnly->redisOperation(request, {}, token).error.isEmpty());
+        QCOMPARE(execute("SELECT 4").redisSelectedDatabase.value_or(-1), 4);
+        QueryService sessions;
+        QSignalSpy completed(&sessions, &QueryService::completed);
+        QueryExecutionOptions options;
+        options.sessionId = "redis-select-database";
+        profile.readOnly = false;
+        QVERIFY(sessions.run(profile, "SELECT 5\nSET p123:lane scoped", {}, options));
+        QTRY_COMPARE(completed.size(), 1);
+        const auto outcome = qvariant_cast<QueryOutcome>(completed.takeFirst().first());
+        QCOMPARE(outcome.result.redisSelectedDatabase.value_or(-1), 5);
+        options.sessionId = "redis-second-console";
+        QVERIFY(sessions.run(profile, "EXISTS p123:lane", {}, options));
+        QTRY_COMPARE(completed.size(), 1);
+        const auto isolated = qvariant_cast<QueryOutcome>(completed.takeFirst().first());
+        QCOMPARE(isolated.result.rows.first().last().toLongLong(), 0);
+    }
+
+    void redisP1OwnedCluster() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_CLUSTER_PORT");
+        const int destination = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_CLUSTER_PORT2");
+        const int third = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_CLUSTER_PORT3");
+        if (!port || !destination || !third || !availableDrivers().contains(DatabaseKind::Redis))
+            QSKIP("需要临时 Redis 三主 Cluster");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Redis;
+        profile.tls = false;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.redis.mode = RedisMode::Cluster;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto execute = [&](const QString &command) { return db->execute(command, {}, token); };
+        for (int index = 0; index < 18; ++index) {
+            const auto result = execute(QString("SET p123:cluster:%1 value").arg(index));
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+        QVERIFY(execute("SET p123:{same}:a a").error.isEmpty());
+        QVERIFY(execute("SET p123:{same}:b b").error.isEmpty());
+        QVERIFY(execute("MGET p123:{same}:a p123:{same}:b").error.isEmpty());
+        QVERIFY(execute("MGET p123:{same}:a p123:{other}:a").error.contains("CROSSSLOT"));
+        QVERIFY(!execute("SELECT 0").error.isEmpty());
+        RedisOperationRequest request;
+        request.operation = RedisOperation::Topology;
+        const auto topology = db->redisOperation(request, {}, token);
+        QCOMPARE(topology.rows.size(), 3);
+        RedisScanRequest scan{"0", "p123:cluster:*"};
+        QSet<QByteArray> seen;
+        for (int page = 0; page < 16; ++page) {
+            const auto result = db->redisScan(scan, {}, token);
+            for (const auto &row : result.rows) seen.insert(row.first().toByteArray());
+            scan.cursor = result.redisNextCursor;
+            if (scan.cursor == "0") break;
+        }
+        QCOMPARE(seen.size(), 18);
+        QCOMPARE(scan.cursor, QByteArray("0"));
+
+        const auto cli = QStandardPaths::findExecutable("redis-cli");
+        QVERIFY(!cli.isEmpty());
+        const auto control = [&](int target, const QStringList &args) -> QString {
+            QProcess process;
+            process.start(cli, QStringList{"-p", QString::number(target)} + args);
+            if (!process.waitForFinished(3000) || process.exitCode() != 0) return {};
+            return QString::fromUtf8(process.readAllStandardOutput()).trimmed();
+        };
+        const auto srcId = control(port, {"CLUSTER", "MYID"});
+        const auto dstId = control(destination, {"CLUSTER", "MYID"});
+        QVERIFY(srcId.size() == 40 && dstId.size() == 40);
+        QString key, slot;
+        for (int i = 0; i < 40; ++i) {
+            key = QString("p123:ask:%1").arg(i);
+            slot = control(port, {"CLUSTER", "KEYSLOT", key});
+            if (!slot.isEmpty() && slot.toInt() < 5461) break;
+        }
+        QVERIFY(!slot.isEmpty() && slot.toInt() < 5461);
+        QCOMPARE(control(destination, {"CLUSTER", "SETSLOT", slot, "IMPORTING", srcId}), QString("OK"));
+        QCOMPARE(control(port, {"CLUSTER", "SETSLOT", slot, "MIGRATING", dstId}), QString("OK"));
+        const auto ask = execute("SET " + key + " asked");
+        QVERIFY2(ask.error.isEmpty(), qPrintable(ask.error));
+        QCOMPARE(execute("GET " + key).rows.first().last().toString(), QString("asked"));
+        QCOMPARE(control(destination, {"CLUSTER", "SETSLOT", slot, "NODE", dstId}), QString("OK"));
+        QCOMPARE(control(port, {"CLUSTER", "SETSLOT", slot, "NODE", dstId}), QString("OK"));
+        QCOMPARE(control(third, {"CLUSTER", "SETSLOT", slot, "NODE", dstId}), QString("OK"));
+        const auto moved = execute("GET " + key);
+        QVERIFY2(moved.error.isEmpty(), qPrintable(moved.error));
+        QCOMPARE(moved.rows.first().last().toString(), QString("asked"));
+        QCOMPARE(control(destination, {"DEL", key}), QString("1"));
+        QCOMPARE(control(port, {"CLUSTER", "SETSLOT", slot, "NODE", srcId}), QString("OK"));
+        QCOMPARE(control(destination, {"CLUSTER", "SETSLOT", slot, "NODE", srcId}), QString("OK"));
+        QCOMPARE(control(third, {"CLUSTER", "SETSLOT", slot, "NODE", srcId}), QString("OK"));
+    }
+
+    void redisP1OwnedSentinelFailover() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_SENTINEL_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis Sentinel");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Redis;
+        profile.tls = false;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.redis.mode = RedisMode::Sentinel;
+        profile.redis.sentinelMaster = "navidog-fixture";
+        profile.redis.sentinelAuthentication = true;
+        profile.redis.sentinelPassword = qEnvironmentVariable("NAVIDOG_TEST_REDIS_SENTINEL_AUTH");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_REDIS_SENTINEL_NODE_AUTH");
+        QVERIFY(!profile.redis.sentinelPassword.isEmpty() && !profile.password.isEmpty());
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto setup = db->execute("SET p123:failover original", {}, token);
+        QVERIFY2(setup.error.isEmpty(), qPrintable(setup.error));
+        const auto replicated = db->execute("WAIT 1 3000", {}, token);
+        QCOMPARE(replicated.rows.first().last().toInt(), 1);
+
+        const auto cli = QStandardPaths::findExecutable("redis-cli");
+        QVERIFY(!cli.isEmpty());
+        const auto control = [&](const QStringList &args) -> QString {
+            QProcess process;
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("REDISCLI_AUTH", profile.redis.sentinelPassword);
+            process.setProcessEnvironment(environment);
+            process.start(cli, QStringList{"-p", QString::number(port)} + args);
+            if (!process.waitForFinished(2000) || process.exitCode() != 0) return {};
+            return QString::fromUtf8(process.readAllStandardOutput()).trimmed();
+        };
+        const auto current = control({"SENTINEL", "get-master-addr-by-name", profile.redis.sentinelMaster});
+        QVERIFY(current.startsWith("127.0.0.1\n"));
+        QCOMPARE(control({"SENTINEL", "FAILOVER", profile.redis.sentinelMaster}), QString("OK"));
+        QTRY_VERIFY_WITH_TIMEOUT(control({"SENTINEL", "get-master-addr-by-name", profile.redis.sentinelMaster}) != current, 25000);
+        const auto found = control({"SENTINEL", "get-master-addr-by-name", profile.redis.sentinelMaster});
+        QVERIFY(found.startsWith("127.0.0.1\n"));
+        auto promoted = connectDatabase(profile);
+        QCOMPARE(promoted->execute("GET p123:failover", {}, token).rows.first().last().toString(), QString("original"));
+        const auto changed = promoted->execute("SET p123:failover promoted", {}, token);
+        QVERIFY2(changed.error.isEmpty(), qPrintable(changed.error));
+        auto oldNode = profile;
+        oldNode.redis = {};
+        oldNode.port = current.section('\n', 1, 1).toInt();
+        const auto oldRole = [&] {
+            try {
+                auto oldPrimary = connectDatabase(oldNode);
+                const auto result = oldPrimary->execute("ROLE", {}, token);
+                return result.rows.isEmpty() ? QString{} : result.rows.first().last().toString();
+            } catch (const std::exception &) {
+                return QString{};
+            }
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(oldRole(), QString("slave"), 20000);
+        const auto reused = db->execute("SET p123:failover reused-session", {}, token);
+        QVERIFY2(reused.error.isEmpty(), qPrintable(reused.error));
+        QCOMPARE(promoted->execute("GET p123:failover", {}, token).rows.first().last().toString(),
+                 QString("reused-session"));
+    }
+
+    void redisP0OwnedBrowserAndTls() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis P0 测试实例");
+        ConnectionProfile profile;
+        profile.id = "redis-p0-owned";
+        profile.driver = DatabaseKind::Redis;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "2";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        auto database = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto write = [&](const QString &command) {
+            const auto result = database->execute(command, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+        };
+        for (int index = 0; index < 140; ++index) {
+            write(QString("SET p0:match:%1 v").arg(index));
+            write(QString("SET p0:ignore:%1 v").arg(index));
+        }
+        write("SET p0:string value");
+        write("PEXPIRE p0:string 60000");
+        write("HSET p0:hash f v");
+        write("RPUSH p0:list first second");
+        write("SADD p0:set one two");
+        write("ZADD p0:zset 2 second 1 first");
+        write("DEL p0:stream");
+        write("XADD p0:stream * message hello");
+        write("XGROUP CREATE p0:stream workers 0");
+        const QList<QPair<QByteArray, QStringList>> expected{
+            {"string", {"值"}}, {"hash", {"字段", "值"}}, {"list", {"索引", "值"}},
+            {"set", {"成员"}}, {"zset", {"成员", "Score"}}, {"stream", {"消息 ID", "字段与值"}}
+        };
+        for (const auto &item : expected) {
+            const auto result = database->redisPreview("p0:" + item.first, {}, token);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            QCOMPARE(result.redisType, QString::fromLatin1(item.first));
+            QCOMPARE(result.columns, item.second);
+            QVERIFY(!result.rows.isEmpty());
+            if (item.first == "string") {
+                QVERIFY(result.redisTtlMs && *result.redisTtlMs > 0);
+                QCOMPARE(result.rows.first().first().toString(), QString("value"));
+            }
+        }
+
+        QueryLimits tiny;
+        tiny.maxRows = 1;
+        auto first = database->redisPreview("p0:list", tiny, token);
+        QCOMPARE(first.rows.first().last().toString(), QString("first"));
+        RedisValuePage valuePage;
+        valuePage.cursor = first.redisNextCursor;
+        QCOMPARE(database->redisPreview("p0:list", tiny, token, valuePage).rows.first().last().toString(), QString("second"));
+        valuePage = {};
+        valuePage.minimumScore = "1.5";
+        QCOMPARE(database->redisPreview("p0:zset", {}, token, valuePage).rows.first().first().toString(), QString("second"));
+        valuePage = {};
+        valuePage.streamGroups = true;
+        QCOMPARE(database->redisPreview("p0:stream", {}, token, valuePage).rows.first().first().toString(), QString("workers"));
+        tiny.maxCellBytes = 2;
+        first = database->redisPreview("p0:string", tiny, token);
+        QCOMPARE(first.rows.first().first().toString(), QString("va"));
+        valuePage = {};
+        valuePage.cursor = first.redisNextCursor;
+        QCOMPARE(database->redisPreview("p0:string", tiny, token, valuePage).rows.first().first().toString(), QString("lu"));
+
+        RedisScanRequest request{"0", "p0:match:*"};
+        QSet<QByteArray> seen;
+        int pages = 0;
+        do {
+            const auto result = database->redisScan(request, {}, token);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            QVERIFY(!result.redisNextCursor.isEmpty());
+            for (const auto &row : result.rows) {
+                const auto key = row.first().toByteArray();
+                QVERIFY(key.startsWith("p0:match:"));
+                seen.insert(key);
+            }
+            request.cursor = result.redisNextCursor;
+            ++pages;
+        } while (request.cursor != "0" && pages < 100);
+        QCOMPARE(request.cursor, QByteArray("0"));
+        QVERIFY(pages > 1);
+        QCOMPARE(seen.size(), 140);
+        auto stopped = cancellation();
+        stopped->store(true);
+        QVERIFY(database->redisScan(request, {}, stopped).cancelled);
+        QVERIFY(!database->execute("KEYS p0:*", {}, token).error.isEmpty());
+        QVERIFY(!database->execute("FLUSHDB", {}, token).error.isEmpty());
+
+        profile.readOnly = true;
+        auto readOnly = connectDatabase(profile);
+        QVERIFY(readOnly->execute("GET p0:string", {}, token).error.isEmpty());
+        QVERIFY(!readOnly->execute("DEL p0:string", {}, token).error.isEmpty());
+        QVERIFY(!readOnly->execute("XREADGROUP GROUP group consumer STREAMS p0:stream >", {}, token).error.isEmpty());
+        QVERIFY(!readOnly->execute("CLIENT KILL TYPE normal", {}, token).error.isEmpty());
+        QVERIFY(!readOnly->execute("CONFIG SET timeout 0", {}, token).error.isEmpty());
+        QCOMPARE(readOnly->execute("GET p0:string", {}, token).rows.first().last().toString(), QString("value"));
+
+        const auto user = "p0-fixture-" + QUuid::createUuid().toString(QUuid::Id128);
+        const auto password = QUuid::createUuid().toString(QUuid::Id128);
+        write("ACL SETUSER " + user + " on >" + password + " ~p0:* +get +select +info");
+        const auto cleanup = qScopeGuard([&] {
+            try { write("ACL DELUSER " + user); } catch (const std::exception &) {}
+        });
+        auto acl = profile;
+        acl.user = user;
+        acl.password = password;
+        acl.credentialSource = CredentialSource::Prompt;
+        auto authenticated = connectDatabase(acl);
+        QCOMPARE(authenticated->execute("GET p0:string", {}, token).rows.first().last().toString(), QString("value"));
+        acl.password += "-incorrect";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(acl));
+
+        const auto tlsPort = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_TLS_PORT");
+        if (!tlsPort) return;
+        profile.port = tlsPort;
+        profile.tls = true;
+        profile.ssl.caFile = qEnvironmentVariable("NAVIDOG_TEST_REDIS_P0_CA");
+        profile.ssl.serverName = "localhost";
+        auto secure = connectDatabase(profile);
+        QCOMPARE(secure->execute("PING", {}, token).rows.first().last().toString(), QString("PONG"));
+        profile.ssl.serverName = "wrong-name.test";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(profile));
+        profile.ssl.serverName = "localhost";
+        profile.ssl.caFile.clear();
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(profile));
+    }
+
     void valkeyOwnedAcl() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_VALKEY_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Valkey)) QSKIP("需要自建 Valkey ACL 测试实例");

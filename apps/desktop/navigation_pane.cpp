@@ -677,6 +677,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         openConnection(item);
         return;
     }
+    if (node.kind == "redisKeys") { emit objectsRequested(item); return; }
     if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
     if (node.kind == "querySnippets" || node.kind == "queryLibrary" || node.kind == "snippetGroup") {
         emit queryLibraryRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);

@@ -1,4 +1,5 @@
 #include "components.hpp"
+#include "connection_controller.hpp"
 #include "main_window.hpp"
 #include "navidog/native_wire_profiles.hpp"
 #include "query_session_controller.hpp"
@@ -6,6 +7,7 @@
 #include "navigation_pane.hpp"
 #include "query_pane.hpp"
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QScopedValueRollback>
@@ -67,6 +69,29 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
     return;
   pane->setProperty("configuringQueryContext", true);
   const auto &p = *it;
+  auto *redisScope = pane->findChild<QLabel *>("redisCommandScope");
+  const bool redis = navidog::isRedisFamily(p.driver);
+  const auto environment = redis ? connectionController_->sshEnvironment(p) : navidog::SshEnvironment::Inherit;
+  const bool production = environment == navidog::SshEnvironment::Production;
+  const auto environmentName = navidog::sshEnvironmentLabel(environment);
+  QString scope = environmentName;
+  if (redis && (p.readOnly || production)) scope += (scope.isEmpty() ? "" : " · ") + QStringLiteral("只读");
+  if (!scope.isEmpty() && !redisScope) {
+    auto *row = dynamic_cast<QHBoxLayout *>(pane->connection->parentWidget()->layout());
+    if (row) {
+      redisScope = new QLabel;
+      redisScope->setObjectName("redisCommandScope");
+      redisScope->setTextFormat(Qt::PlainText);
+      row->insertWidget(row->indexOf(pane->connection) + 1, redisScope);
+    }
+  }
+  if (redisScope) {
+    redisScope->setText(scope);
+    redisScope->setVisible(!scope.isEmpty());
+    redisScope->setStyleSheet(production
+        ? (pane->palette().window().color().lightness() < 128 ? "color:#ff9b91" : "color:#9c3028")
+        : QString{});
+  }
   if (p.http.enabled || navidog::isInterSystems(p.driver) || navidog::isSpanner(p.driver) || p.driver==navidog::DatabaseKind::BigQuery || (!navidog::usesNativePostgres(p.driver) &&
                          !navidog::usesSchemaAtConnection(p.driver) && !navidog::isTrinoFamily(p.driver) && p.driver!=navidog::DatabaseKind::DuckDb))
     pane->schema.clear();
