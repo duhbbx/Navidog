@@ -73,6 +73,10 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(node.kind=="sequence" && baseline.exists && !dirty()?baseline.sql:editor->toPlainText());});connect(editor,&QPlainTextEdit::textChanged,this,[this]{setBusy(false);emit draftChanged();});connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(!baseline.exists){try{auto text=navidog::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);}catch(...){} }setBusy(false);emit draftChanged();});setBusy(false);
 }
 bool SourcePane::dirty()const{return !baseline.exists?!editor->toPlainText().trimmed().isEmpty():editor->toPlainText()!=(node.kind=="sequence"?navidog::sequenceEditSql(baseline):baseline.sql);}
+bool SourcePane::sqlToolsAvailable()const{
+    return !(navidog::isPackageObject(node.kind) && baseline.creationContext.value("wrapped").toBool()) &&
+        !(profile.driver==navidog::DatabaseKind::Iris && baseline.creationContext.value("sourceFormat").toString()!="iris-query");
+}
 navidog::CatalogNode SourcePane::desiredNode()const{if(node.kind=="sequence" && baseline.exists)return baseline.node;auto n=node;n.object=n.name=name->text().trimmed();return n;}
 void SourcePane::acceptDefinition(const navidog::SourceDefinition& d){baseline=d;node=d.node;parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || d.node.kind=="packageBody");}{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?navidog::sequenceEditSql(d):d.sql);}parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);setBusy(false);emit draftChanged();}
 void SourcePane::recoverPackageDraft(const navidog::SourceDefinition& d,bool keepEditor){
@@ -110,9 +114,9 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
         activeDebug || busy || (baseline.exists && !loaded));name->setEnabled(!busy);
     const bool objectScript=profile.driver==navidog::DatabaseKind::Iris && baseline.creationContext.value("sourceFormat").toString()!="iris-query";
     for(const auto& control:{QString("formatSource"),QString("convertSource"),QString("toggleSqlOutline")})
-        if(auto* button=findChild<QToolButton*>(control))button->setVisible(!objectScript);
-    editor->setSqlToolsEnabled(!objectScript,!objectScript);
-    if(objectScript)editorArea_->setOutlineOpen(false);
+        if(auto* button=findChild<QToolButton*>(control))button->setVisible(sqlToolsAvailable());
+    editor->setSqlToolsEnabled(sqlToolsAvailable(),sqlToolsAvailable());
+    if(!sqlToolsAvailable())editorArea_->setOutlineOpen(false);
     const auto language=baseline.creationContext.value("language").toString();
     sections_->setTabText(0,objectScript?(language.isEmpty()?QString("ObjectScript"):language)+" 源码":"定义");
 }
@@ -142,6 +146,9 @@ void SourcePane::restoreState(const QJsonObject& state) {
 }
 
 void SourcePane::openSqlTool(EditorSqlTool tool) {
+    if(navidog::isPackageObject(node.kind) && baseline.creationContext.value("wrapped").toBool()) {
+        message->setText("WRAPPED 编码定义不适用 SQL 转换或优化；修改逻辑时请用原始未包装源码替换完整定义。");return;
+    }
     if(baseline.creationContext.value("sourceFormat").toString()=="iris-body") {
         message->setText("当前编辑器显示 IRIS 方法体；SQL 工具请在查询工作区使用。");return;
     }

@@ -1915,7 +1915,7 @@ void MainWindow::formatCurrent() {
         return;
     if (source && (source->loading || source->saving || !source->loaded))
         return;
-    if(source && source->profile.driver==navidog::DatabaseKind::Iris && source->baseline.creationContext.value("sourceFormat").toString()!="iris-query")return;
+    if(source && !source->sqlToolsAvailable())return;
     const auto id = workspace->profileId;
     auto p = std::find_if(profiles_.begin(), profiles_.end(),
                           [&](const auto &p) { return p.id == id; });

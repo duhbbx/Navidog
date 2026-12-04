@@ -71,6 +71,7 @@
 #include "sql_formatting.hpp"
 #include "sql_conversion.hpp"
 #include "sql_optimization.hpp"
+#include "editor_sql_tools.hpp"
 #include "application_settings.hpp"
 #include "mysql_event_dialog.hpp"
 #include "scheduled_jobs_dialog.hpp"
@@ -174,6 +175,47 @@ private slots:
             auto* grid=pane.findChild<QTableView*>();QVERIFY(grid);grid->selectRow(0);
             auto* remove=pane.findChild<QToolButton*>("deleteBrowserObject");QVERIFY(remove);QVERIFY(remove->isEnabled());
             QVERIFY(!pane.definitionOnly());p.readOnly=true;pane.setContext(p,f);QVERIFY(!create->isEnabled());QVERIFY(!remove->isEnabled());
+        }
+    }
+    void wrappedPackageDraftsDisableSqlTransformations() {
+        using namespace navidog;
+        QTemporaryDir own;QVERIFY(own.isValid());
+        ConnectionProfile p;p.id="owned-wrapped-ui";p.driver=DatabaseKind::Oracle;
+        p.name="Owned wrapped source";ProfileStore(localStorePath(own.path())).save({p});
+        for(const auto* kind:{"packageSpec","packageBody"}) {
+            CatalogNode n;n.kind=kind;n.name=n.object="OWNED_API";n.schema="OWNED";
+            SourceDefinition d;d.node=n;d.exists=true;
+            d.sql="CREATE OR REPLACE PACKAGE "+QString(n.kind=="packageBody"?"BODY ":"")+"OWNED.OWNED_API wrapped\na000000\n369\nabcd\nb\n10 10\nYWJjZA==\n";
+            d.creationContext["wrapped"]=true;
+            SourcePane pane(p,n,true);pane.acceptDefinition(d);
+            QVERIFY(!pane.sqlToolsAvailable());
+            for(const auto* control:{"formatSource","convertSource","toggleSqlOutline"}) {
+                auto* button=pane.findChild<QToolButton*>(control);QVERIFY(button);QVERIFY(button->isHidden());
+            }
+            QVERIFY(pane.compile->isEnabled());QVERIFY(pane.properties->isEnabled());QVERIFY(pane.copy->isEnabled());
+            pane.openSqlTool(EditorSqlTool::Convert);QVERIFY(pane.message->text().contains("WRAPPED"));
+            QCOMPARE(pane.editor->toPlainText(),d.sql);
+            pane.editor->appendPlainText("-- retained local note");
+            auto state=pane.sessionState();state["outlineOpen"]=true;
+            SourcePane restored(p,n,true);restored.restoreState(state);
+            QVERIFY(!restored.sqlToolsAvailable());QVERIFY(!restored.sessionState()["outlineOpen"].toBool());
+            QCOMPARE(restored.editor->toPlainText(),pane.editor->toPlainText());QVERIFY(restored.dirty());
+            {
+                QMainWindow holder;QTabWidget tabs;
+                auto* saved=new SourcePane(p,n,true);saved->restoreState(state);tabs.addTab(saved,"Owned WRAPPED draft");
+                WorkspaceSessionStore(own.path()).save(holder,tabs,true);
+            }
+            {
+                MainWindow window(own.path());
+                auto* saved=window.findChild<SourcePane*>();QVERIFY(saved);QVERIFY(!saved->sqlToolsAvailable());
+                const auto original=saved->editor->toPlainText();bool found=false;
+                for(auto* action:window.findChildren<QAction*>())if(action->text()=="格式化 SQL"){found=true;action->trigger();}
+                QVERIFY(found);QVERIFY(!saved->editor->property("sqlFormatting").toBool());
+                QTest::qWait(150);QCOMPARE(saved->editor->toPlainText(),original);
+            }
+            d.creationContext.remove("wrapped");d.sql=packageTemplate(p,n);
+            pane.acceptDefinition(d);QVERIFY(pane.sqlToolsAvailable());
+            QVERIFY(!pane.findChild<QToolButton*>("formatSource")->isHidden());
         }
     }
     void packageEditorCompileAndPropertiesRespectDraftState() {

@@ -30,6 +30,7 @@ public:
     QLabel* message;
     SourcePane(const navidog::ConnectionProfile&,const navidog::CatalogNode&,bool existing,QWidget* parent=nullptr);
     bool dirty()const;
+    bool sqlToolsAvailable()const;
     navidog::CatalogNode desiredNode()const;
     void acceptDefinition(const navidog::SourceDefinition&);
     void recoverPackageDraft(const navidog::SourceDefinition&,bool keepEditor);
