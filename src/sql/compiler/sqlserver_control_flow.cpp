@@ -5,7 +5,7 @@
 
 namespace navidog::sql::compiler {
 namespace {
-enum class PathState { Active, Returned, Unknown };
+enum class PathState { Active, Returned, Broken, Continued, Unknown };
 struct ResultShape {
   std::shared_ptr<const TableDefinition> output;
   std::optional<Diagnostic> conflict = {};
@@ -128,6 +128,39 @@ class Description {
       }
     }
   }
+  Path applyEffect(const Path &prefix, const Path &effect, SourceRange branch) {
+    const auto count = prefix.results.size() + effect.results.size();
+    if (count > options.limits.statements) throw DescriptionLimit{};
+    charge(count + 1);
+    Path result{effect.state, prefix.results, branch};
+    result.results.insert(result.results.end(), effect.results.begin(), effect.results.end());
+    return result;
+  }
+  void loop(const ProceduralAstNode &node, Paths &paths) {
+    // Compute one possible iteration once. The condition may be false initially
+    // or after an iteration, so the incoming zero-iteration paths stay live.
+    Paths iteration(1);
+    visit(node.children, iteration);
+    const SourceRange branch{node.origin.begin, node.origin.begin + 5};
+    for (auto &effect : iteration) {
+      if (effect.state == PathState::Broken) {
+        effect.state = PathState::Active;
+      } else if (effect.state == PathState::Active || effect.state == PathState::Continued) {
+        // A repeating iteration can emit additional results. Keep its known
+        // prefix without assigning fixed positions to later result sets.
+        effect.state = effect.results.empty() ? PathState::Active : PathState::Unknown;
+      }
+    }
+    Paths alternatives;
+    for (const auto &prefix : paths) {
+      if (prefix.state != PathState::Active) continue;
+      Paths effects;
+      effects.reserve(iteration.size());
+      for (const auto &effect : iteration) effects.push_back(applyEffect(prefix, effect, branch));
+      join(alternatives, std::move(effects), branch);
+    }
+    join(paths, std::move(alternatives), branch);
+  }
   void visit(const std::vector<std::uint32_t> &nodes, Paths &paths) {
     for (const auto child : nodes) {
       charge(paths.size());
@@ -149,6 +182,10 @@ class Description {
         join(paths, std::move(alternative), branch);
         continue;
       }
+      if (node.kind == ProceduralKind::While) {
+        loop(node, paths);
+        continue;
+      }
       if (node.kind == ProceduralKind::Declare || node.kind == ProceduralKind::Assign ||
           node.kind == ProceduralKind::SqlServerTableDeclaration || node.kind == ProceduralKind::SetNoCountOn ||
           node.kind == ProceduralKind::SetNoCountOff) continue;
@@ -156,6 +193,10 @@ class Description {
         if (path.state != PathState::Active) continue;
         if (node.kind == ProceduralKind::Return || node.kind == ProceduralKind::TsqlThrow) {
           path.state = PathState::Returned;
+          continue;
+        }
+        if (node.kind == ProceduralKind::Exit || node.kind == ProceduralKind::Continue) {
+          path.state = node.kind == ProceduralKind::Exit ? PathState::Broken : PathState::Continued;
           continue;
         }
         const auto *leaf = batch.leafResults.at(child).get();
@@ -175,7 +216,7 @@ class Description {
             if (leaf->resultCountKnown) continue;
           }
         }
-        // A loop, runtime call or a session change can alter the later descriptors.
+        // Runtime calls and session changes can alter the later descriptors.
         path.state = PathState::Unknown;
       }
     }

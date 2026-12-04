@@ -527,7 +527,8 @@ class RoutineEmitter {
             if (implicit(e.localSymbol))
               fail(e.origin, "target needs an explicit mapping for the PL/pgSQL FOUND status variable");
       }
-      if (mssql() && (node.syntax.kind == ProceduralKind::Repeat || node.syntax.kind == ProceduralKind::Loop ||
+      if (mssql() && ast().dialect != Dialect::SQLServer &&
+                     (node.syntax.kind == ProceduralKind::Repeat || node.syntax.kind == ProceduralKind::Loop ||
                       node.syntax.kind == ProceduralKind::Exit || node.syntax.kind == ProceduralKind::Continue))
         fail(node.syntax.origin, "target needs an explicit procedural loop and BREAK mapping");
       if (node.syntax.kind == ProceduralKind::Case)
@@ -2034,6 +2035,10 @@ class RoutineEmitter {
     case ProceduralKind::Continue: {
       const bool keepGoing = n.kind == ProceduralKind::Continue;
       const bool conditional = !node.code.empty();
+      if (mssql()) {
+        line(keepGoing ? "CONTINUE;" : "BREAK;");
+        break;
+      }
       if (n.blockTarget) {
         if (!mysql() || keepGoing || conditional || n.blockTarget>=ast().scopes.size() ||
             ast().scopes[n.blockTarget].label.empty() || ast().scopes[n.blockTarget].label!=n.loopLabel)

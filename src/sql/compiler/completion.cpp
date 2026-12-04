@@ -8404,6 +8404,10 @@ class Completer {
     if (routineSite.statement && !quotedPrefix && !parameterPrefix &&
         qualifier.empty()) {
       if (!afterRoutineEnd) {
+        if (routineSite.sqlServerLoopJump) {
+          add("BREAK", "BREAK;", "exit the innermost WHILE", CompletionKind::Keyword, 150);
+          add("CONTINUE", "CONTINUE;", "restart the innermost WHILE", CompletionKind::Keyword, 150);
+        }
         expect = Expect::Statement;
         return;
       }

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 已验证 `tests/sql/syntax` 下的 **6,532 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 已验证 `tests/sql/syntax` 下的 **6,538 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -24,7 +24,7 @@
 | PostgreSQL | 1,136 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM` |
 | PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
 | Oracle | 960 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、记录、游标、局部集合类型、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 扩展迭代器，以及从数值范围、集合、静态和动态查询、显式游标和 REF CURSOR 构造关联数组 |
-| SQL Server | 864 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、`EXEC … WITH RESULT SETS`、动态参数绑定、动态分支结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引 |
+| SQL Server | 870 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、`WHILE` 与循环跳转、`EXEC … WITH RESULT SETS`、动态参数绑定与分支或循环结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | MariaDB | 457 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、复合触发器、多事件触发及更新列过滤、`DO` 与函数结果集约束 |
 | TiDB | 453 | MySQL 兼容查询、分布式 DDL、恢复、历史读、递归 CTE 限制、`DO` 及 `EXPLAIN` |
@@ -61,6 +61,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · T-SQL 支持 `BREAK`、`CONTINUE` 和单语句 `WHILE` 的组合，绑定最近一层循环，提供上下文补全，原生回写保留跳转。动态 SQL 结果描述汇总零次迭代、跳出或继续、提前返回以及循环后的路径，忽略跳转后不可达的结果，并在可能重复返回时保留可推导前缀。新增 6 条用例。SQL Server 2022 的 12 组首个结果集描述对照通过，另执行原文、格式化及 IR 回写验证 3 组有限循环结果。 [Microsoft WHILE](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/while-transact-sql) · [首个结果集描述](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-describe-first-result-set-transact-sql)
 
 - 2026-12-05 · SQL Server 内存优化表类型支持 `MEMORY_OPTIMIZED` 和非聚集哈希索引，解析、补全和回写保留用户指定的 `BUCKET_COUNT`。检查必须存在索引、索引与存储方式的兼容性，以及版本相关的计算列和索引数量限制。新增 27 条用例。SQL Server 2022 的 7 组原文、格式化与 IR 回写对照通过，包括显式关闭内存优化、列级和表级索引、哈希主键。引擎将指定的 48 个桶按实际目录报告为 64，回写保留原值 48。 [Microsoft CREATE TYPE](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-type-transact-sql) · [内存优化表索引](https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/indexes-for-memory-optimized-tables)
 

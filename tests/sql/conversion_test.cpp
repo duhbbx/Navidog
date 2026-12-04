@@ -1173,6 +1173,35 @@ int main() {
       const auto bounded = describe(many);
       require(!bounded->resultCountKnown && bounded->advisories.empty() && !bounded->resultSets.empty(),
               "bounded branch merging dropped every result from many independent IF statements");
+      const auto loop = describe("WHILE @flag=1 BEGIN SELECT 1 AS id; BREAK; END;");
+      require(!loop->resultCountKnown && loop->advisories.empty() &&
+                  loop->resultSets.size() == 1 && loop->resultSets[0]->columns[0].name == "id",
+              "zero iterations and an output followed by BREAK have different result counts");
+      conflict("WHILE @flag=1 BEGIN SELECT 1 AS id; BREAK; END; SELECT 2 AS id, 3 AS extra;",
+               "column counts");
+      conflict("WHILE 1=0 SELECT 1 AS id; SELECT CAST(2 AS bigint) AS id;", "incompatible types");
+      for (const std::string jump : {"BREAK", "CONTINUE"}) {
+        const auto unreachable = describe("WHILE @flag=1 BEGIN " + jump +
+            "; SELECT 1 AS unreachable; END; SELECT 2 AS id, 3 AS extra;");
+        require(unreachable->resultCountKnown && unreachable->advisories.empty() &&
+                    unreachable->resultSets.size() == 1 && unreachable->resultSets[0]->columns.size() == 2,
+                "a loop jump left following statements reachable inside the iteration");
+      }
+      const auto nested = describe("WHILE @flag=1 BEGIN WHILE @flag=2 BREAK; "
+                                   "SELECT 1 AS id; BREAK; END; SELECT 2 AS id;");
+      require(!nested->resultCountKnown && nested->advisories.empty() && nested->resultSets.size() == 2,
+              "an inner BREAK exited the outer WHILE");
+      const auto repeating = describe("WHILE @flag=1 BEGIN SELECT 1 AS id; CONTINUE; END; SELECT 2 AS id;");
+      require(!repeating->resultCountKnown && repeating->advisories.empty() &&
+                  repeating->resultSets.size() == 1 && repeating->resultSets[0]->columns[0].name == "id",
+              "a potentially repeating result must retain only its known prefix");
+      const std::string loopProcedure = "CREATE PROCEDURE dbo.loop_control @n int AS BEGIN "
+          "WHILE @n > 0 BEGIN SET @n -= 1; IF @n = 1 CONTINUE; BREAK; END; SELECT @n AS remainder; END;";
+      const auto replay = good(Dialect::SQLServer, Dialect::SQLServer, loopProcedure);
+      require(replay.sql.find("CONTINUE;") != std::string::npos &&
+                  replay.sql.find("BREAK;") != std::string::npos &&
+                  checkSqlScript(Dialect::SQLServer, replay.sql).ok(),
+              "T-SQL loop controls were lost in native generation");
     }
     trinoScalarArrayUnnestConversion();
     db2MergeEmission();
@@ -3611,10 +3640,11 @@ END;
       require(conditional.ok() && conditional.runtimeDiagnostics.size() == 1 &&
                   conditional.runtimeDiagnostics.front().message.find("may return") != std::string::npos,
               "conditional result did not produce a nonblocking possible-result advisory");
-      const auto unknown = checkSqlScript(engine,
+      const auto repeated = checkSqlScript(engine,
           "EXEC (N'WHILE 1=1 SELECT 2') WITH RESULT SETS NONE;", options);
-      require(unknown.ok() && unknown.runtimeDiagnostics.empty(),
-              "loop output was assumed to return a particular shape");
+      require(repeated.ok() && repeated.runtimeDiagnostics.size() == 1 &&
+                  repeated.runtimeDiagnostics.front().message.find("may return") != std::string::npos,
+              "a repeating result did not receive a possible-result advisory");
       const auto multiple = checkSqlScript(Dialect::MySQL, "PREPARE q FROM 'SELECT 1; SELECT 2';", options);
       require(multiple.ok() && multiple.runtimeDiagnostics.size() == 1 &&
               multiple.runtimeDiagnostics.front().message.find("one SQL statement") != std::string::npos,

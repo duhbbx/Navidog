@@ -209,6 +209,12 @@ class RoutineParser {
       return scalar ? expressionUntil(sqlServerScalarStops()) : expressionUntil({";", "END", "ELSE"});
     return expressionUntil({";"});
   }
+  SourceRange sqlServerControlPredicate() {
+    return expressionUntil(sqlServerScalarStops(), false, jumpTargets.empty()
+        ? std::initializer_list<const char *>{}
+        : std::initializer_list<const char *>{"BEGIN", "IF", "WHILE", "SELECT", "SET", "EXEC",
+                                               "RETURN", "BREAK", "CONTINUE"});
+  }
   std::string name(bool variable = true) {
     auto t = token();
     if (t.value.empty() ||
@@ -1202,6 +1208,13 @@ class RoutineParser {
     const auto jumpToken = take();
     const auto jump = structuralSpelling(jumpToken);
     node.kind = jump == "CONTINUE" || jump == "ITERATE" ? ProceduralKind::Continue : ProceduralKind::Exit;
+    if (lexed.dialect == Dialect::SQLServer) {
+      if (jumpTargets.empty())
+        failAt(jumpToken.range, jump + " requires an enclosing WHILE", DiagnosticCode::InvalidQueryShape);
+      node.loop = jumpTargets.back().id;
+      statementEnd(true);
+      return;
+    }
     const auto labelRange = token().range;
     const bool iterate=node.kind==ProceduralKind::Continue;
     const bool breaks = firebird() && jump == "BREAK";
@@ -3469,6 +3482,10 @@ class RoutineParser {
     const auto begin = token().range.begin;
     const bool my = mysql(lexed.dialect);
     const bool plLoop = lexed.dialect == Dialect::PostgreSQL || lexed.dialect == Dialect::Oracle;
+    if (lexed.dialect == Dialect::SQLServer && !jumpTargets.empty() && atCompletionSite()) {
+      completionSite->statement = true;
+      completionSite->sqlServerLoopJump = true;
+    }
     const bool firebirdSession = firebird() &&
         ((is("SET") && (is("DECFLOAT", 1) || is("TIME", 1))) || (is("ALTER") && is("SESSION", 1)));
     ProceduralAstNode n;
@@ -3646,7 +3663,8 @@ class RoutineParser {
     const bool oracleExecute = lexed.dialect == Dialect::Oracle && is("EXECUTE") &&
         (is("IMMEDIATE", 1) || (completionSite && token(1).range.begin == completionSite->offset));
     const bool firebirdExecuteProcedure = firebird() && is("EXECUTE") && is("PROCEDURE", 1);
-    if ((!plLoop && is("FOR")) || (!plLoop && (is("EXIT") || is("CONTINUE"))) ||
+    if ((!plLoop && (is("FOR") || is("EXIT") ||
+                     (lexed.dialect != Dialect::SQLServer && is("CONTINUE")))) ||
         (!plLoop && !my && is("LOOP")) || (!my && (is("REPEAT") || is("LEAVE") || is("ITERATE"))) ||
         (!prepared && !tsqlExec && !pgExecute && !oracleExecute && !firebirdExecuteProcedure &&
          (is("EXECUTE") || is("EXEC"))) || (!cursor && !tsqlCursor && (is("OPEN") || is("FETCH") || is("CLOSE"))) ||
@@ -3680,7 +3698,7 @@ class RoutineParser {
     } else if (eat("IF")) {
       n.kind = ProceduralKind::If;
       const bool tsql = lexed.dialect == Dialect::SQLServer;
-      n.expression = tsql ? expressionUntil(sqlServerScalarStops()) : expressionUntil({"THEN"});
+      n.expression = tsql ? sqlServerControlPredicate() : expressionUntil({"THEN"});
       if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End) {
         n.origin.end = n.expression.end;
         return node(std::move(n));
@@ -3763,13 +3781,14 @@ class RoutineParser {
       n.children = list({"END"}, RoutineEnd::Loop);
       if (my && n.children.empty()) fail("MySQL LOOP requires a body statement");
       endLoop(n, "LOOP");
-    } else if (is("EXIT") || is("CONTINUE") || is("LEAVE") || is("ITERATE")) {
+    } else if (is("EXIT") || is("CONTINUE") || is("LEAVE") || is("ITERATE") ||
+               (lexed.dialect == Dialect::SQLServer && is("BREAK"))) {
       loopJump(n, my);
     } else if (eat("WHILE")) {
       n.kind = ProceduralKind::While;
       beginLoop(n);
       const bool tsql = lexed.dialect == Dialect::SQLServer;
-      n.expression = tsql ? expressionUntil(sqlServerScalarStops()) :
+      n.expression = tsql ? sqlServerControlPredicate() :
           expressionUntil({mysql(lexed.dialect) ? "DO" : "LOOP"});
       if (tsql) {
         n.children.push_back(statement());

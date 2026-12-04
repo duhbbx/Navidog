@@ -49,3 +49,61 @@ BEGIN
   IF @flag = 1;
 END;
 SQL
+
+case break-continue-in-nested-while routine-valid <<SQL
+CREATE PROCEDURE dbo.loop_control @outer int AS
+BEGIN
+  WHILE @outer > 0
+  BEGIN
+    SET @outer -= 1;
+    WHILE @outer > 1
+    BEGIN
+      IF @outer > 3 BREAK;
+      CONTINUE;
+    END;
+    IF @outer = 1 CONTINUE;
+    BREAK;
+  END;
+END;
+SQL
+
+case break-single-statement-while routine-valid <<SQL
+CREATE PROCEDURE dbo.loop_control @flag int AS
+BEGIN
+  WHILE @flag = 1 BREAK
+  SELECT @flag AS remaining;
+END;
+SQL
+
+case continue-before-else routine-valid <<SQL
+CREATE PROCEDURE dbo.loop_control @flag int AS
+BEGIN
+  WHILE @flag > 0
+  BEGIN
+    SET @flag -= 1;
+    IF @flag = 1 CONTINUE ELSE BREAK;
+  END;
+END;
+SQL
+
+case break-outside-loop routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.invalid_loop_control AS
+BEGIN
+  BREAK;
+END;
+SQL
+
+case continue-after-loop routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.invalid_loop_control AS
+BEGIN
+  WHILE 1 = 0 BREAK;
+  CONTINUE;
+END;
+SQL
+
+case oracle-exit-is-not-sqlserver-break routine-error UnsupportedSyntax <<SQL
+CREATE PROCEDURE dbo.invalid_loop_control AS
+BEGIN
+  WHILE 1 = 0 BEGIN EXIT; END;
+END;
+SQL

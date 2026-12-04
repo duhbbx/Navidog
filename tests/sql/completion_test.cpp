@@ -6101,6 +6101,12 @@ int main() {
              "MEMORY_OPTIMIZED", CompletionKind::Keyword);
       expect(complete(ms, "CREATE TYPE dbo.RowList AS TABLE (id int PRIMARY KEY) WITH (MEMORY_OPTIMIZED = OF|"),
              "OFF", CompletionKind::Keyword);
+      const std::string loopPrefix = "CREATE PROCEDURE dbo.proc_loop @n int AS BEGIN "
+                                     "WHILE @n > 0 BEGIN SET @n -= 1; ";
+      expect(complete(ms, loopPrefix + "BR| END; END;"), "BREAK", CompletionKind::Keyword);
+      expect(complete(ms, loopPrefix + "IF @n = 2 CON| END; END;"), "CONTINUE", CompletionKind::Keyword);
+      check(!find(complete(ms, loopPrefix + "END; BR| END;"), "BREAK", CompletionKind::Keyword),
+            "T-SQL loop completion leaked past its WHILE");
       const std::string localTables = tableType +
           "CREATE TYPE dbo.Unrelated AS TABLE (line_id int); "
           "DECLARE @correct dbo.LineList; DECLARE @incorrect dbo.Unrelated; DECLARE @scalar int; ";
