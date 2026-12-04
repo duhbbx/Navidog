@@ -5422,6 +5422,15 @@ public:
           put(firebirdDecFloatTrapNames[i]);
           separator = ", ";
         }
+      } else if (const auto *zone = std::get_if<FirebirdTimeZoneSetting>(&action)) {
+        put("SET TIME ZONE ");
+        if (zone->zone) {
+          if (!firebirdTimeZoneError(*zone->zone).empty())
+            fail("invalid Firebird session time zone", DiagnosticCode::InvalidQueryShape);
+          literal(*zone->zone);
+        } else {
+          put("LOCAL");
+        }
       } else {
         put("ALTER SESSION RESET");
       }

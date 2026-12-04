@@ -1,0 +1,125 @@
+case unzoned-timestamp-at-named-zone valid version=4.0 <<SQL
+SELECT TIMESTAMP '2026-07-10 12:00:00' AT TIME ZONE 'America/New_York' AS event_time
+FROM RDB$DATABASE;
+SQL
+
+case time-at-local-stays-zoned valid <<SQL
+SELECT CAST('12:00:00 UTC' AS TIME WITH TIME ZONE) AT LOCAL FROM RDB$DATABASE;
+SQL
+
+case chained-zone-operators valid <<SQL
+SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC' AT LOCAL FROM RDB$DATABASE;
+SQL
+
+case dynamic-zone-expression valid <<SQL
+SELECT LOCALTIME AT TIME ZONE CAST('UTC' AS VARCHAR(20)),
+       LOCALTIMESTAMP AT TIME ZONE NULL,
+       LOCALTIMESTAMP AT TIME ZONE CAST('UTC' AS BLOB)
+FROM RDB$DATABASE;
+SQL
+
+case zone-parameter valid <<SQL
+SELECT CURRENT_TIMESTAMP AT TIME ZONE CAST(? AS VARCHAR(63)) FROM RDB$DATABASE;
+SQL
+
+case local-time-zone-context script-valid <<SQL
+SET TIME ZONE '-03:45';
+SAVEPOINT before_zone;
+SET TIME ZONE 'America/New_York';
+ROLLBACK TO SAVEPOINT before_zone;
+SELECT EXTRACT(TIMEZONE_HOUR FROM CURRENT_TIMESTAMP) FROM RDB$DATABASE;
+COMMIT;
+SET TIME ZONE LOCAL;
+SQL
+
+case firebird-offset-spelling valid <<SQL
+SET TIME ZONE '+1 : 02';
+SET TIME ZONE '  -14:00  ';
+SET TIME ZONE '+0001:0002';
+SQL
+
+case firebird-zone-dynamic-origin routine-valid <<SQL
+EXECUTE BLOCK RETURNS (zone_hour SMALLINT)
+AS
+BEGIN
+  SET TIME ZONE '+09:00';
+  zone_hour = EXTRACT(TIMEZONE_HOUR FROM TIME '12:00:00' AT LOCAL);
+  SUSPEND;
+END
+SQL
+
+case firebird-extract-fields valid version=3.0.13 <<SQL
+SELECT EXTRACT(WEEKDAY FROM DATE '2026-12-04'), EXTRACT(YEARDAY FROM DATE '2026-12-04'),
+       EXTRACT(SECOND FROM TIME '12:34:56.7890'), EXTRACT(MILLISECOND FROM TIME '12:34:56.7890')
+FROM RDB$DATABASE;
+SQL
+
+case firebird-extract-zone-from-unzoned valid <<SQL
+SELECT EXTRACT(TIMEZONE_HOUR FROM TIMESTAMP '2026-12-04'),
+       EXTRACT(TIMEZONE_MINUTE FROM TIME '12:00:00')
+FROM RDB$DATABASE;
+SQL
+
+case date-has-no-clock-zone semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2026-12-04' AT LOCAL FROM RDB$DATABASE;
+SQL
+
+case null-left-operand-needs-a-type semantic-error InvalidQueryShape <<SQL
+SELECT NULL AT TIME ZONE 'UTC' FROM RDB$DATABASE;
+SQL
+
+case numeric-zone-is-not-a-region semantic-error InvalidQueryShape <<SQL
+SELECT CURRENT_TIMESTAMP AT TIME ZONE 1 FROM RDB$DATABASE;
+SQL
+
+case zone-offset-out-of-range semantic-error InvalidQueryShape <<SQL
+SELECT CURRENT_TIMESTAMP AT TIME ZONE '+14:01' FROM RDB$DATABASE;
+SQL
+
+case zone-offset-without-sign semantic-error InvalidQueryShape <<SQL
+SELECT CURRENT_TIMESTAMP AT TIME ZONE '12:00' FROM RDB$DATABASE;
+SQL
+
+case extract-zone-requires-clock semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(TIMEZONE_MINUTE FROM CURRENT_DATE) FROM RDB$DATABASE;
+SQL
+
+case extract-date-part-requires-date semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(WEEK FROM CURRENT_TIME) FROM RDB$DATABASE;
+SQL
+
+case bad-region-determined-by-server valid <<SQL
+SELECT CURRENT_TIMESTAMP AT TIME ZONE 'Site/Zone' FROM RDB$DATABASE;
+SQL
+
+case zone-set-must-use-a-literal-or-local syntax-error ExpectedToken <<SQL
+SET TIME ZONE UTC;
+SQL
+
+case zone-set-empty syntax-error InvalidQueryShape <<SQL
+SET TIME ZONE '  ';
+SQL
+
+case zone-set-minute-out-of-range syntax-error InvalidQueryShape <<SQL
+SET TIME ZONE '+01:60';
+SQL
+
+case zone-set-missing-colon syntax-error InvalidQueryShape <<SQL
+SET TIME ZONE '+2';
+SQL
+
+case at-zone-version-boundary syntax-error UnsupportedVersion version=3.0.13 <<SQL
+SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC' FROM RDB$DATABASE;
+SQL
+
+case at-local-version-boundary syntax-error UnsupportedVersion version=3.0.13 <<SQL
+SELECT CURRENT_TIMESTAMP AT LOCAL FROM RDB$DATABASE;
+SQL
+
+case set-zone-version-boundary syntax-error UnsupportedVersion version=3.0.13 <<SQL
+SET TIME ZONE LOCAL;
+SQL
+
+case extract-zone-version-boundary syntax-error UnsupportedVersion version=3.0.13 <<SQL
+SELECT EXTRACT(TIMEZONE_MINUTE FROM CURRENT_TIME) FROM RDB$DATABASE;
+SQL

@@ -836,8 +836,12 @@ struct FirebirdDecFloatTraps {
   std::uint8_t mask = 0;
 };
 struct FirebirdSessionReset {};
+struct FirebirdTimeZoneSetting {
+  std::optional<std::string> zone; // LOCAL restores the attachment's original zone.
+  SourceRange origin;
+};
 struct FirebirdSessionSyntax {
-  std::variant<FirebirdSessionReset, FirebirdDecFloatRounding, FirebirdDecFloatTraps> action;
+  std::variant<FirebirdSessionReset, FirebirdDecFloatRounding, FirebirdDecFloatTraps, FirebirdTimeZoneSetting> action;
   SourceRange origin;
 };
 struct FirebirdDecFloatContext {
@@ -3555,6 +3559,7 @@ struct NameResolutionContext {
   std::optional<Db2Isolation> db2SessionIsolation;
   std::optional<int> db2LockTimeoutSeconds; // Disengaged when effective seconds depend on server settings or a variable.
   FirebirdDecFloatContext firebirdDecFloat;
+  std::shared_ptr<const std::string> firebirdTimeZone; // Explicitly established in the current attachment.
   // Written CURRENT PATH entries. SYSIBM is implicit during routine lookup.
   std::shared_ptr<const std::vector<std::string>> db2RoutinePath = {};
   // The written names, excluding PostgreSQL's implicit temporary and system schemas.

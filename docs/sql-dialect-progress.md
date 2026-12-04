@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-04 已验证 `tests/sql/syntax` 下的 **5,734 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-04 已验证 `tests/sql/syntax` 下的 **5,760 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -11,7 +11,7 @@
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时和 `EXPLAIN` 的计划选项。 | 待 Db2 LUW 实库验证。后续补可更新游标、SQL PL、原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
 | 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 范围、单表达式、系统和局部集合迭代及下标读写、PostgreSQL PL/pgSQL 过程及会话级名称绑定、MySQL `DO`、存储函数结果集限制、`SELECT … INTO` 和用户变量表达式赋值、SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 后续补 Oracle 命名键构造器、集合方法和查询迭代源、MySQL 过程触发器和复合查询末尾的锁定子句，以及可静态确定的 T-SQL 动态语句结果形状。 |
-| 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型和 `DECFLOAT` 会话设置，以及 Trino / PrestoSQL 的一维标量数组 `UNNEST` 到 PostgreSQL。 | 后续补 Firebird 的时区值校验和会话时区。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、复合元素及字符类型。 |
+| 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维标量数组 `UNNEST` 到 PostgreSQL。 | 后续补 Firebird 带时区的时间字面量类型与值校验。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、复合元素及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 已建立独立 profile，继承 PostgreSQL 基线，并覆盖 `ATTACH PARTITION … NOCHECK_CONSTRAINT` 及其会话开关。其他产品继续使用现有兼容前端。 | 验证 PolarDB 的原生执行。其他产品按各自版本和兼容模式验证语法差异。 |
 
 ## 当前覆盖
@@ -30,7 +30,7 @@
 | TiDB | 453 | MySQL 兼容查询、分布式 DDL、恢复、历史读、递归 CTE 限制、`DO` 及 `EXPLAIN` |
 | OceanBase MySQL | 279 | MySQL 兼容查询、索引提示、锁定读、分布式语法及 `EXPLAIN` |
 | OceanBase Oracle | 59 | `EXPLAIN`、表组成员、多列 DDL、序列排序与重启、参数及局部变量、游标与动态 SQL |
-| Firebird | 189 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型、`DECFLOAT` 会话上下文 |
+| Firebird | 215 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型、`AT`、`EXTRACT`、时区与 `DECFLOAT` 会话上下文 |
 | 达梦 DM8 | 116 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器 |
 | Trino | 141 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、DDL、物化视图、预编译与会话语句 |
 | PrestoSQL | 30 | 旧版查询、`UNNEST`、DDL、预编译、会话语句和物化视图差异 |
@@ -61,6 +61,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-04 · Firebird 4 起支持 `AT TIME ZONE`、`AT LOCAL`、时区字段提取和连接级 `SET TIME ZONE`。语义分析区分 TIME 与 TIMESTAMP，保留带时区的结果类型，校验可静态确定的偏移。Firebird 5.0.4 上，原文、格式化与 IR 回写一致，覆盖命名时区、夏令时、保存点回滚、匿名块和重置。Firebird 3.0.13 验证了普通 EXTRACT 字段与新版时区语法的边界。命名时区由服务端时区库确定。 [Firebird 时间类型与会话时区](https://firebirdsql.org/file/documentation/html/en/refdocs/fblangref50/firebird-50-language-reference.html#fblangref50-datatypes-datetime)
 
 - 2026-12-04 · MySQL `@变量 := 表达式` 在独立表达式与嵌入查询中生成带来源位置的节点。保留赋值优先级、链式赋值和会话作用域，脚本补全包含可能写入的变量，校验不可用作表达式目标的位置及持久化定义。MySQL 8.0.36 和 8.4.11 的原文、格式化及 IR 回写结果一致，包含普通 EXPLAIN 无写入与事务回滚后变量仍存在的对照。跨方言转换和本地优化在依赖原生求值顺序的位置给出诊断。 [MySQL 用户变量](https://dev.mysql.com/doc/refman/8.4/en/user-variables.html) · [MySQL 赋值运算符](https://dev.mysql.com/doc/refman/8.4/en/assignment-operators.html)
 

@@ -633,6 +633,10 @@ void firebirdSessionJson(std::ostream &out, const std::optional<FirebirdSessionS
   } else if (const auto *traps = std::get_if<FirebirdDecFloatTraps>(&setting->action)) {
     out << "\"traps\":";
     firebirdTrapsJson(out, *traps);
+  } else if (const auto *zone = std::get_if<FirebirdTimeZoneSetting>(&setting->action)) {
+    out << "\"timeZone\":" << (zone->zone ? json(*zone->zone) : "null");
+    out << ",\"zoneRange\":";
+    range(out, zone->origin);
   } else out << "\"reset\":true";
   out << ",\"range\":";
   range(out, setting->origin);
@@ -4137,6 +4141,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << ",\"firebirdDecFloatTraps\":";
       firebirdTrapsJson(out, *m.context.firebirdDecFloat.traps);
     }
+    if (m.context.firebirdTimeZone)
+      out << ",\"firebirdTimeZone\":" << json(*m.context.firebirdTimeZone);
     db2IsolationJson(out, "db2WriteIsolation", m.db2WriteIsolation);
     if (m.context.db2SessionIsolation)
       out << ",\"db2SessionIsolation\":" << json(db2IsolationName(*m.context.db2SessionIsolation));

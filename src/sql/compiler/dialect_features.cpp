@@ -228,7 +228,9 @@ constexpr auto featureTable = [] {
                                            {F::StandardTrim}, {F::DamengIdentity}});
   registerFeatures({D::Firebird, E::None}, {{F::RoutineSqlBody}, {F::FirebirdExtendedTypes, nativeProductVersion<4, 0>},
                                           {F::FirebirdWideHexLiteral, nativeProductVersion<4, 0, 1>},
-                                          {F::FirebirdSessionManagement, nativeProductVersion<4, 0>}});
+                                          {F::FirebirdSessionManagement, nativeProductVersion<4, 0>},
+                                          {F::AtTimeZone, nativeProductVersion<4, 0>},
+                                          {F::AtLocalTimeZone, nativeProductVersion<4, 0>}});
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {
     {F::AtTimeZone},
     {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},

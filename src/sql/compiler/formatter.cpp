@@ -604,7 +604,7 @@ class Layout {
         db2SpecialRegister(token.up) || db2SpecialRegister("CURRENT " + token.up));
     const bool firebirdKeyword = dialect == Dialect::Firebird &&
         (token.up == "DECFLOAT" || token.up == "INT128" || token.up == "ROUND" || token.up == "TRAPS" ||
-         token.up == "RESET" ||
+         token.up == "RESET" || token.up == "WEEKDAY" || token.up == "YEARDAY" || token.up == "MILLISECOND" ||
          std::find(firebirdDecFloatRoundingNames.begin(), firebirdDecFloatRoundingNames.end(), token.up) != firebirdDecFloatRoundingNames.end() ||
          std::find(firebirdDecFloatTrapNames.begin(), firebirdDecFloatTrapNames.end(), token.up) != firebirdDecFloatTrapNames.end());
     const bool mysqlFullTextKeyword =

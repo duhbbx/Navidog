@@ -118,6 +118,53 @@ void firebirdDecimalSessionContext() {
         dumpModel(*session).find("\"firebirdDecFloatRounding\":\"FLOOR\"") != std::string::npos,
         "Firebird session settings or their effective context were omitted from the compiler output");
 }
+void firebirdTimeZoneExpressions() {
+  constexpr auto fb = Dialect::Firebird;
+  const auto session = parse(fb, "SET TIME ZONE '+05:30'; SET DECFLOAT ROUND FLOOR; SAVEPOINT mark; "
+      "SET TIME ZONE '-03:45'; ROLLBACK TO SAVEPOINT mark; "
+      "SELECT TIME '12:00:00' AT LOCAL, TIMESTAMP '2026-12-04 12:00:00' AT TIME ZONE NULL, "
+      "EXTRACT(TIMEZONE_MINUTE FROM CURRENT_TIME), EXTRACT(SECOND FROM CURRENT_TIME) FROM RDB$DATABASE; "
+      "SET TIME ZONE LOCAL; SELECT 1 FROM RDB$DATABASE; SET TIME ZONE 'UTC'; COMMIT; "
+      "ALTER SESSION RESET; SELECT 2 FROM RDB$DATABASE;");
+  const auto root = [&](std::size_t index) -> const ModelStatement & {
+    return session->model.at(session->model.roots.at(index) - 1);
+  };
+  const auto setting = std::get_if<FirebirdTimeZoneSetting>(&root(0).firebirdSession->action);
+  check(setting && setting->zone == "+05:30" && root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit,
+        "Firebird SET TIME ZONE did not lower as attachment state");
+  check(root(5).context.firebirdTimeZone && *root(5).context.firebirdTimeZone == "-03:45" &&
+        root(5).context.firebirdDecFloat.rounding == FirebirdDecFloatRounding::Floor,
+        "Firebird rollback or time zone setting changed the attachment settings");
+  check(!root(7).context.firebirdTimeZone && root(7).context.firebirdDecFloat.rounding == FirebirdDecFloatRounding::Floor &&
+        !root(11).context.firebirdTimeZone && !root(11).context.firebirdDecFloat.rounding,
+        "Firebird LOCAL guessed the default zone or reset unrelated state");
+  const auto projection = [&](std::size_t index) -> const SqlType & {
+    const auto &q = root(5);
+    return session->model.types.get(q.expressions.at(q.projections.at(index).expression).sqlType);
+  };
+  check(projection(0).family == TypeFamily::Time && projection(0).timeZone == TimeZoneKind::With &&
+        projection(1).family == TypeFamily::Timestamp && projection(1).timeZone == TimeZoneKind::With &&
+        projection(1).nullability == Nullability::Nullable,
+        "Firebird AT lost the native result zone, family or NULL propagation");
+  check(projection(2).family == TypeFamily::Integer && projection(2).bits == 16 &&
+        projection(3).family == TypeFamily::Decimal && projection(3).bits == 32 && projection(3).scale == 4,
+        "Firebird EXTRACT changed the native descriptor type");
+  check(dumpAST(*session).find("\"timeZone\":\"+05:30\"") != std::string::npos &&
+        dumpModel(*session).find("\"firebirdTimeZone\":\"-03:45\"") != std::string::npos,
+        "Firebird time zone spelling or effective state was omitted from the compiler output");
+  const std::string sql = "SELECT TIME '12:00:00' AT TIME ZONE 'UTC' AT LOCAL FROM RDB$DATABASE;";
+  const auto native = convertSql(fb, fb, sql);
+  check(native.ok() && projected(*parse(fb, native.sql)).timeZone == TimeZoneKind::With,
+        "Firebird AT lost its type after native regeneration");
+  check(!convertSql(fb, Dialect::PostgreSQL, sql).ok() &&
+        !convertSql(fb, Dialect::PostgreSQL, "SET TIME ZONE LOCAL").ok(),
+        "Firebird time zone behavior crossed into a different session model");
+  ConversionOptions legacy;
+  legacy.targetLanguage.emplace().nativeProductVersion = parseEngineVersion("3.0.13");
+  check(!convertSql(fb, fb, sql, legacy).ok() &&
+        !convertSql(fb, fb, "SELECT EXTRACT(TIMEZONE_HOUR FROM CURRENT_TIME) FROM RDB$DATABASE;", legacy).ok(),
+        "Firebird zone expressions bypassed the target version boundary");
+}
 void duckDbNumericDomains() {
   constexpr auto pg = Dialect::PostgreSQL;
   const DialectProfile duck{pg, SqlExtension::DuckDb};
@@ -907,6 +954,7 @@ void mysqlNumericArithmetic() {
 int main(){try{
   firebirdExtendedTypes();
   firebirdDecimalSessionContext();
+  firebirdTimeZoneExpressions();
   duckDbNumericDomains();
   damengNumericDomains();
   trinoStructuredTypes();

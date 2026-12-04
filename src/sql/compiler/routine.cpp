@@ -3188,6 +3188,8 @@ class RoutineParser {
     const auto begin = token().range.begin;
     const bool my = mysql(lexed.dialect);
     const bool plLoop = lexed.dialect == Dialect::PostgreSQL || lexed.dialect == Dialect::Oracle;
+    const bool firebirdSession = firebird() &&
+        ((is("SET") && (is("DECFLOAT", 1) || is("TIME", 1))) || (is("ALTER") && is("SESSION", 1)));
     ProceduralAstNode n;
     n.scope = scope;
     n.origin.begin = begin;
@@ -3271,7 +3273,7 @@ class RoutineParser {
         return node(std::move(n));
       }
       if (is("RETURN") && !out.ast.function) fail("use EXIT to leave a Firebird procedure or block");
-      if (is("NULL") || is("DO") || is("CALL") || is("CASE") || (is("SET") && !is("DECFLOAT", 1)))
+      if (is("NULL") || is("DO") || is("CALL") || is("CASE") || (is("SET") && !firebirdSession))
         fail("this construct is unavailable as a Firebird PSQL statement");
     }
     n.loopLabel = loopLabel(my, plLoop);
@@ -3354,8 +3356,6 @@ class RoutineParser {
                            !is(":=", 1) && !is("=", 1) && !is(".", 1);
     const bool oracleExecute = lexed.dialect == Dialect::Oracle && is("EXECUTE") && is("IMMEDIATE", 1);
     const bool firebirdExecuteProcedure = firebird() && is("EXECUTE") && is("PROCEDURE", 1);
-    const bool firebirdSession = firebird() &&
-        ((is("SET") && is("DECFLOAT", 1)) || (is("ALTER") && is("SESSION", 1)));
     if ((!plLoop && is("FOR")) || (!plLoop && (is("EXIT") || is("CONTINUE"))) ||
         (!plLoop && !my && is("LOOP")) || (!my && (is("REPEAT") || is("LEAVE") || is("ITERATE"))) ||
         (!prepared && !tsqlExec && !pgExecute && !oracleExecute && !firebirdExecuteProcedure &&
@@ -5248,7 +5248,10 @@ void lower(RoutineCompilation &out, const std::string &source,
     names.routines.push_back(std::move(declared));
   }
   const bool nativeFirebird = out.ast.dialect == Dialect::Firebird;
-  if (nativeFirebird && !out.ast.anonymousBlock) names.firebirdDecFloat = {};
+  if (nativeFirebird && !out.ast.anonymousBlock) {
+    names.firebirdDecFloat = {};
+    names.firebirdTimeZone.reset();
+  }
   bool stableCatalog = true;
   for (const auto &node : out.ast.nodes)
     if (node.kind == ProceduralKind::Sql && !node.firebirdProcedureCall &&
@@ -5259,7 +5262,9 @@ void lower(RoutineCompilation &out, const std::string &source,
                         std::min<std::size_t>(16, node.expression.end -
                                                       node.expression.begin)));
       if (nativeFirebird && text.rfind("SET", 0) == 0) {
-        names.firebirdDecFloat = {}; // A procedural branch may replace the attachment's settings.
+        // A procedural branch may replace the attachment's settings.
+        names.firebirdDecFloat = {};
+        names.firebirdTimeZone.reset();
         continue;
       }
       for (const auto *barrier :

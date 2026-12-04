@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "firebird_session.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <array>
@@ -54,6 +55,10 @@ bool validExtractField(std::string_view field,Dialect d) {
   static const std::set<std::string> oracle={"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND","TIMEZONE_HOUR","TIMEZONE_MINUTE","TIMEZONE_REGION","TIMEZONE_ABBR"};
   if(d==Dialect::PostgreSQL)return pg.count(spelling);
   if(d==Dialect::Oracle)return oracle.count(spelling);
+  if (d == Dialect::Firebird)
+    return std::find(firebirdExtractFields.begin(), firebirdExtractFields.end(), field) != firebirdExtractFields.end() ||
+           std::find(firebirdTimeZoneExtractFields.begin(), firebirdTimeZoneExtractFields.end(), field) !=
+               firebirdTimeZoneExtractFields.end();
   if(isMySqlDialect(d))return unit(spelling)!=IntervalUnit::None;
   return false;
 }
@@ -236,6 +241,10 @@ ExprId Parser::extractExpression() {
   const auto spelling=asciiUpper(part.value);
   const bool valid=validExtractField(spelling,context_.dialect);
   if(!valid || (part.kind==TokenKind::String && !ddlGrammar().postgres))fail("invalid EXTRACT field for this dialect");
+  if (context_.dialect == Dialect::Firebird &&
+      (spelling == "TIMEZONE_HOUR" || spelling == "TIMEZONE_MINUTE") &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::AtTimeZone) != FeatureStatus::Available)
+    fail("Firebird EXTRACT of a time zone field requires Firebird 4 or later", DiagnosticCode::UnsupportedVersion);
   take();expect("FROM");auto value=expression();requireScalar(value);expect(")");
   return node({ExprKind::Extract,{begin,previous().range.end},spelling,{}, {value}});
 }

@@ -726,6 +726,7 @@ void ScriptContext::invalidate() {
   d->names.trinoRoutinePath.reset();
   d->names.damengIdentityInsert.reset();
   d->names.firebirdDecFloat = {};
+  d->names.firebirdTimeZone.reset();
   d->polarSessionSkipPartitionValidation.reset();
   d->polarEffectiveSkipPartitionValidation.reset();
   d->oracleGroupByPosition.reset();
@@ -799,7 +800,10 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
     result.db2LockTimeoutSeconds = d->names.db2LockTimeoutSeconds;
     result.db2RoutinePath = d->names.db2RoutinePath;
   }
-  if (d->dialect == Dialect::Firebird) result.firebirdDecFloat = d->names.firebirdDecFloat;
+  if (d->dialect == Dialect::Firebird) {
+    result.firebirdDecFloat = d->names.firebirdDecFloat;
+    result.firebirdTimeZone = d->names.firebirdTimeZone;
+  }
   if (d->dialect == Dialect::SQLServer) {
     result.sqlServerTables = d->names.sqlServerTables;
     result.sqlServerTablesComplete = d->names.sqlServerTablesComplete;
@@ -2136,9 +2140,14 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
       invalidate();
       return {};
     }
-    if (std::any_of(node.code.queries.begin(), node.code.queries.end(),
-                    [](const auto &query) { return query.firebirdSession.has_value(); }))
-      d->names.firebirdDecFloat = {}; // Runtime control flow can select a different setting.
+    for (const auto &query : node.code.queries) {
+      if (!query.firebirdSession) continue;
+      // Runtime control flow can select a different setting.
+      if (std::holds_alternative<FirebirdTimeZoneSetting>(query.firebirdSession->action))
+        d->names.firebirdTimeZone.reset();
+      else
+        d->names.firebirdDecFloat = {};
+    }
   }
   return {};
 }
@@ -2282,6 +2291,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       d->names.firebirdDecFloat.rounding = *rounding;
     else if (const auto *traps = std::get_if<FirebirdDecFloatTraps>(&action))
       d->names.firebirdDecFloat.traps = *traps;
+    else if (const auto *zone = std::get_if<FirebirdTimeZoneSetting>(&action))
+      d->names.firebirdTimeZone = zone->zone ? std::make_shared<const std::string>(*zone->zone) : nullptr;
     else
       invalidate(); // The reset rolls back active work, runs attachment triggers, and reloads connection defaults.
     return {};

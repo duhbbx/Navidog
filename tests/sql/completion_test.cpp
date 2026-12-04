@@ -5316,6 +5316,18 @@ int main() {
     const std::string zonedH2 = "SELECT CURRENT_TIMESTAMP AT LO";
     check(!find(completeSql(Dialect::H2, zonedH2, zonedH2.size(), nullptr, {}, legacyH2), "LOCAL", CompletionKind::Keyword),
           "legacy H2 completion offered unavailable AT LOCAL");
+    const auto fb = Dialect::Firebird;
+    expect(complete(fb, "SELECT CURRENT_TIMESTAMP AT T|"), "TIME ZONE", CompletionKind::Keyword);
+    expect(complete(fb, "SELECT CURRENT_TIMESTAMP AT LO|"), "LOCAL", CompletionKind::Keyword);
+    expect(complete(fb, "SET TIME Z|"), "ZONE", CompletionKind::Keyword);
+    expect(complete(fb, "SET TIME ZONE LO|"), "LOCAL", CompletionKind::Keyword);
+    expect(complete(fb, "SELECT EXTRACT(TIMEZONE_M|"), "TIMEZONE_MINUTE", CompletionKind::Keyword);
+    CompletionOptions legacyFirebird;
+    legacyFirebird.language.nativeProductVersion = parseEngineVersion("3.0.13");
+    const std::string oldFirebirdZone = "SELECT EXTRACT(TIMEZONE_M";
+    check(!find(completeSql(fb, oldFirebirdZone, oldFirebirdZone.size(), nullptr, {}, legacyFirebird),
+                "TIMEZONE_MINUTE", CompletionKind::Keyword),
+          "Firebird 3 completion offered a Firebird 4 EXTRACT field");
     r = complete(pg, "CALL pro|", &c);
     expect(r, "process_order", CompletionKind::Procedure);
     r = complete(pg, "CREATE TA|");

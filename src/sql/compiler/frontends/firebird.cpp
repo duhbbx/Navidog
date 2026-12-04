@@ -8,7 +8,8 @@
 namespace navidog::sql::compiler {
 
 bool FirebirdParser::sessionStatementAhead() const {
-  return (at("SET") && at("DECFLOAT", 1)) || (at("ALTER") && at("SESSION", 1));
+  return (at("SET") && (at("DECFLOAT", 1) || at("TIME", 1))) ||
+         (at("ALTER") && at("SESSION", 1));
 }
 
 Statement FirebirdParser::sessionStatement() {
@@ -22,6 +23,23 @@ Statement FirebirdParser::sessionStatement() {
     expect("SESSION");
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"RESET"};
     expect("RESET");
+  } else if (at("TIME", 1)) {
+    expect("SET");
+    expect("TIME");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"ZONE"};
+    expect("ZONE");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"LOCAL", "'UTC'"};
+    auto &zone = setting.action.emplace<FirebirdTimeZoneSetting>();
+    zone.origin = current().range;
+    if (!eat("LOCAL")) {
+      if (current().kind != TokenKind::String)
+        fail("Firebird SET TIME ZONE expects LOCAL or a zone string");
+      zone.zone = take().value;
+      if (const auto error = firebirdTimeZoneError(*zone.zone); !error.empty()) {
+        context_.report(DiagnosticCode::InvalidQueryShape, zone.origin, std::string(error));
+        throw ParseFailure{};
+      }
+    }
   } else {
     expect("SET");
     expect("DECFLOAT");

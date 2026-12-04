@@ -1,6 +1,7 @@
 #include "parser.hpp"
 #include "db2_registers.hpp"
 #include "firebird_context.hpp"
+#include "firebird_session.hpp"
 #include "firebird_numeric.hpp"
 #include "local_scope.hpp"
 #include "mariadb_sequences.hpp"
@@ -1229,6 +1230,7 @@ class Inference {
     const bool openGauss = c.options.extension == SqlExtension::OpenGauss;
     const bool sqlServer = c.dialect == Dialect::SQLServer;
     const bool h2 = c.dialect == Dialect::H2;
+    const bool firebird = c.dialect == Dialect::Firebird;
     const auto &input = operands.front();
     const auto character = [](TypeFamily family) {
       return family == TypeFamily::String || family == TypeFamily::Character || family == TypeFamily::VarCharacter;
@@ -1248,17 +1250,25 @@ class Inference {
       const auto &zone = operands.back();
       const bool valid = (character(zone.family) && !(sqlServer && (zone.flavor == "TEXT" || zone.flavor == "NTEXT")) &&
                             !(h2 && (zone.flavor == "CLOB" || zone.flavor == "NCLOB"))) ||
+                         (firebird && (zone.family == TypeFamily::Binary || zone.family == TypeFamily::VarBinary)) ||
                          (intervalZone && zone.family == TypeFamily::Interval &&
                             (!h2 || (zone.intervalLeading != IntervalField::Year && zone.intervalLeading != IntervalField::Month))) ||
                          ((openGauss || h2) && numeric(zone.family));
       if (zone.arrayDimensions || (known(zone) && !valid)) {
         report(1, openGauss ? "openGauss AT TIME ZONE requires a character or numeric zone, or an interval offset" :
                   h2 ? "H2 AT TIME ZONE requires a character or numeric zone, or a day-time interval" :
+                  firebird ? "Firebird AT TIME ZONE requires a value convertible to an ASCII time zone string" :
                   intervalZone ? "AT TIME ZONE requires a character zone or an interval offset" :
                                  "AT TIME ZONE requires a character zone expression");
         return {};
       }
       const auto &zoneExpression = query.expressions.at(call.operands.back());
+      if (firebird && zoneExpression.kind == ExprKind::String) {
+        if (const auto error = firebirdTimeZoneError(zoneExpression.value); !error.empty()) {
+          c.report(DiagnosticCode::InvalidQueryShape, zoneExpression.origin, std::string(error));
+          return {};
+        }
+      }
       if (duckDb && zoneExpression.kind == ExprKind::String &&
           zoneExpression.value.find_first_of("0123456789") != std::string::npos &&
           zoneExpression.value.find_first_not_of("0123456789:+- \t") == std::string::npos) {
@@ -1266,10 +1276,11 @@ class Inference {
         return {};
       }
     }
-    if (h2) {
+    if (h2 || firebird) {
       if (input.arrayDimensions || input.family == TypeFamily::Null ||
           (known(input) && input.family != TypeFamily::Time && input.family != TypeFamily::Timestamp)) {
-        report(0, "H2 AT TIME ZONE and AT LOCAL require a TIME or TIMESTAMP value");
+        report(0, firebird ? "Firebird AT TIME ZONE and AT LOCAL require a TIME or TIMESTAMP value" :
+                             "H2 AT TIME ZONE and AT LOCAL require a TIME or TIMESTAMP value");
         return {};
       }
       if (input.family != TypeFamily::Time && input.family != TypeFamily::Timestamp) return {};
@@ -1909,6 +1920,21 @@ class Inference {
       if(type.family==TypeFamily::Integer)type.bits=64;
       if(c.dialect==Dialect::Oracle && (e.value=="TIMEZONE_REGION" || e.value=="TIMEZONE_ABBR"))type.family=TypeFamily::String;
       type.nullability=child(0).nullability;
+      if (c.dialect == Dialect::Firebird) {
+        const auto &input = child(0);
+        const bool dateField = e.value == "YEAR" || e.value == "MONTH" || e.value == "DAY" ||
+                               e.value == "WEEK" || e.value == "WEEKDAY" || e.value == "YEARDAY";
+        const bool validInput = input.family == TypeFamily::Timestamp || input.family == TypeFamily::Unknown ||
+                                input.family == TypeFamily::Null ||
+                                input.family == (dateField ? TypeFamily::Date : TypeFamily::Time);
+        if (input.arrayDimensions || (!validInput && input.opaqueName.empty()))
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                   "the Firebird EXTRACT field does not exist in the input type");
+        const bool fractional = e.value == "SECOND" || e.value == "MILLISECOND";
+        type.family = fractional ? TypeFamily::Decimal : TypeFamily::Integer;
+        type.bits = fractional ? 32 : 16;
+        if (fractional) type.scale = e.value == "SECOND" ? 4 : 1;
+      }
       if(c.dialect==Dialect::Oracle && child(0).flavor=="oracle-date" && e.value!="YEAR" && e.value!="MONTH" && e.value!="DAY")
         c.report(DiagnosticCode::InvalidQueryShape,e.origin,"Oracle EXTRACT treats DATE as ANSI DATE; this field requires TIMESTAMP or a compatible interval");
       break;

@@ -1536,7 +1536,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.db2SetLockTimeout->origin, "Db2 lock timeouts require the native session and lock-wait semantics");
     if (q.firebirdSession) {
       if (target != Dialect::Firebird)
-        issue(errors, q.firebirdSession->origin, "Firebird session management requires native connection and DECFLOAT semantics");
+        issue(errors, q.firebirdSession->origin, "Firebird session management requires the native attachment semantics");
       else if (featureStatus(target, targetLanguage, SqlFeature::FirebirdSessionManagement) != FeatureStatus::Available)
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.firebirdSession->origin,
                           "Firebird session management requires Firebird 4 or later"});
@@ -2701,6 +2701,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
       if(source!=target && (e.kind==ExprKind::Interval || e.kind==ExprKind::Extract)) {
         issue(errors,e.origin,"interval / EXTRACT conversion requires an explicit calendar, field, precision and result-type mapping");continue;
+      }
+      if (source == Dialect::Firebird && e.kind == ExprKind::Extract &&
+          (e.value == "TIMEZONE_HOUR" || e.value == "TIMEZONE_MINUTE") &&
+          featureStatus(target, targetLanguage, SqlFeature::AtTimeZone) != FeatureStatus::Available) {
+        errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                          "Firebird EXTRACT of a time zone field requires Firebird 4 or later"});
+        continue;
       }
       if(e.kind==ExprKind::TypedLiteral && source!=target) {
         const auto &t=e.castType;
