@@ -72,6 +72,7 @@
 #include "navidog/secret_store.hpp"
 #include "dictionary_wizard.hpp"
 #include <QListWidget>
+#include <QLocale>
 #include <QStackedWidget>
 #include "editor.hpp"
 #include "table_pane.hpp"
@@ -7700,11 +7701,24 @@ a
         profile.name = "SQL file fixture";
         profile.database = directory.filePath("fixture.sqlite");
         { QFile file(profile.database); QVERIFY(file.open(QIODevice::WriteOnly)); }
-        navidog::ProfileStore(navidog::localStorePath(directory.path())).save({profile});
+        const auto targetProfile = [](DatabaseKind driver, const QString& id) {
+            ConnectionProfile target;
+            target.driver = driver;
+            target.id = id;
+            target.name = id;
+            return target;
+        };
+        auto mysql = targetProfile(DatabaseKind::MySQL, "sql-file-mysql");
+        auto postgres = targetProfile(DatabaseKind::PostgreSQL, "sql-file-postgres");
+        auto oracle = targetProfile(DatabaseKind::Oracle, "sql-file-oracle");
+        navidog::ProfileStore(navidog::localStorePath(directory.path())).save({profile, mysql, postgres, oracle});
         const auto script = directory.filePath("setup.sql");
         { QFile file(script); QVERIFY(file.open(QIODevice::WriteOnly));
           QVERIFY(file.write("CREATE TABLE menu_fixture (value TEXT);\n"
                              "INSERT INTO menu_fixture VALUES ('owned-marker');\n") > 0); }
+        const auto brokenScript = directory.filePath("broken.sql");
+        { QFile file(brokenScript); QVERIFY(file.open(QIODevice::WriteOnly));
+          QVERIFY(file.write("SELECT * FROM missing_script_table;\n") > 0); }
 
         MainWindow window(directory.path());
         window.show();
@@ -7736,9 +7750,6 @@ a
                 }
             }
         });
-        selectedPath = script;
-        confirmScript = true;
-        respond.start(25);
         auto *run = menu.findChild<QAction *>("contextRunDatabaseSqlFile");
         QVERIFY(run && run->isEnabled() && !run->icon().isNull());
         auto* tasks = window.findChild<BackgroundTasks*>("backgroundTasks");
@@ -7755,9 +7766,45 @@ a
         auto* runner = window.findChild<QDialog*>("sqlFileTaskDialog");
         QVERIFY(runner->isVisible());
         QVERIFY(!runner->isModal());
-        runner->findChild<QPushButton*>("browseSqlTaskFiles")->click();
+        auto* connection = runner->findChild<QComboBox*>("sqlTaskConnection");
+        auto* database = runner->findChild<QComboBox*>("sqlTaskDatabase");
+        auto* schema = runner->findChild<QComboBox*>("sqlTaskSchema");
+        QVERIFY(connection && database && schema);
+        QVERIFY(!database->isVisible() && !schema->isVisible());
+        connection->setCurrentIndex(connection->findData(mysql.id));
+        QVERIFY(database->isVisible() && !schema->isVisible());
+        connection->setCurrentIndex(connection->findData(postgres.id));
+        QVERIFY(database->isVisible() && schema->isVisible());
+        connection->setCurrentIndex(connection->findData(oracle.id));
+        QVERIFY(!database->isVisible() && schema->isVisible());
+        connection->setCurrentIndex(connection->findData(profile.id));
+        auto* browse = runner->findChild<QPushButton*>("browseSqlTaskFiles");
+        auto* files = runner->findChild<QListWidget*>("sqlTaskFiles");
         auto* start = runner->findChild<QPushButton*>("executeSqlFiles");
-        QVERIFY(start && start->isEnabled());
+        QVERIFY(browse && files && start);
+        const auto cancelPicker = [&] {
+            browse->click();
+            QPointer<QFileDialog> picker = runner->findChild<QFileDialog*>("sqlTaskFilePicker");
+            QVERIFY(picker && picker->isVisible());
+            QTest::keyClick(picker, Qt::Key_Escape);
+            QTRY_VERIFY(!picker);
+            QVERIFY(runner->isVisible() && browse->isEnabled());
+        };
+        cancelPicker();
+        QCOMPARE(files->count(), 0);
+        QVERIFY(!start->isEnabled());
+        selectedPath = script;
+        confirmScript = true;
+        respond.start(25);
+        browse->click();
+        QTRY_COMPARE(files->count(), 1);
+        QCOMPARE(files->item(0)->data(Qt::UserRole).toString(), script);
+        QVERIFY(files->item(0)->text().contains(QLocale().formattedDataSize(QFileInfo(script).size())));
+        respond.stop();
+        cancelPicker();
+        QCOMPARE(files->count(), 1);
+        QVERIFY(start->isEnabled());
+        respond.start(25);
         if (!qEnvironmentVariableIsEmpty("NAVIDOG_SQL_FILE_SCREENSHOT"))
             QVERIFY(runner->grab().save(qEnvironmentVariable("NAVIDOG_SQL_FILE_SCREENSHOT")));
         start->click();
@@ -7765,8 +7812,12 @@ a
         const auto taskId = tasks->history().value(0).id;
         QVERIFY(!taskId.isEmpty() && taskId != blocker);
         QCOMPARE(tasks->info(taskId)->state, TaskState::Queued);
-        runner->findChild<QPushButton*>("hideSqlFileTask")->click();
-        QVERIFY(!runner->isVisible());
+        auto* progress = window.findChild<QDialog*>("sqlFileProgressDialog");
+        QVERIFY(progress && progress->isVisible() && !runner->isVisible());
+        progress->findChild<QPushButton*>("backToSqlTaskFiles")->click();
+        QVERIFY(runner->isVisible() && !progress->isVisible());
+        QCOMPARE(files->item(0)->data(Qt::UserRole).toString(), script);
+        QCOMPARE(tasks->info(taskId)->state, TaskState::Queued);
         window.findChild<QPushButton*>("taskCenterButton")->click();
         auto* taskList = window.findChild<QTableView*>("backgroundTaskList");
         QVERIFY(taskList && taskList->isVisible());
@@ -7774,11 +7825,11 @@ a
         auto* restoreTask = window.findChild<QPushButton*>("restoreTaskWindow");
         QVERIFY(restoreTask->isEnabled());
         restoreTask->click();
-        QVERIFY(runner->isVisible());
-        runner->close();
+        QVERIFY(progress->isVisible());
+        progress->findChild<QPushButton*>("hideSqlFileTask")->click();
         gate->store(true);
         QTRY_COMPARE(tasks->info(taskId)->state, TaskState::Succeeded);
-        QVERIFY(!runner->isVisible());
+        QVERIFY(!progress->isVisible());
         QVERIFY(restoreTask->isEnabled());
         if (!qEnvironmentVariableIsEmpty("NAVIDOG_SQL_TASK_CENTER_SCREENSHOT"))
             QVERIFY(taskList->window()->grab().save(qEnvironmentVariable("NAVIDOG_SQL_TASK_CENTER_SCREENSHOT")));
@@ -7786,6 +7837,28 @@ a
         auto db = navidog::connectDatabase(profile);
         const auto rows = db->execute("SELECT value FROM menu_fixture", {}, navidog::cancellation()).rows;
         QCOMPARE(rows.value(0).value(0).toString(), QString("owned-marker"));
+
+        files->item(0)->setSelected(true);
+        runner->findChild<QPushButton*>("removeSqlTaskFile")->click();
+        selectedPath = brokenScript;
+        dialogTicks = 0;
+        browse->click();
+        QTRY_COMPARE(files->count(), 1);
+        confirmScript = true;
+        start->click();
+        const auto failedId = tasks->history().value(0).id;
+        QVERIFY(failedId != taskId);
+        QTRY_COMPARE(tasks->info(failedId)->state, TaskState::Failed);
+        QDialog* failed = nullptr;
+        for (auto* candidate : window.findChildren<QDialog*>("sqlFileProgressDialog"))
+            if (candidate->isVisible()) failed = candidate;
+        QVERIFY(failed && failed != progress);
+        auto* failureDetail = failed->findChild<QPlainTextEdit*>("sqlFileTaskDetails");
+        QVERIFY(failureDetail->toPlainText().contains("missing_script_table"));
+        QCOMPARE(failureDetail->document()->lastBlock().begin().fragment().charFormat().foreground().color(), QColor("#8d3331"));
+        failed->findChild<QPushButton*>("backToSqlTaskFiles")->click();
+        QVERIFY(runner->isVisible());
+        QCOMPARE(files->item(0)->data(Qt::UserRole).toString(), brokenScript);
 
         const auto client = QStandardPaths::findExecutable("sqlite3");
         if (client.isEmpty()) return;
