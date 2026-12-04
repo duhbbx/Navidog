@@ -281,7 +281,7 @@ bool safeMongoFilter(const QJsonValue& value, int depth = 0) {
 QVector<QuerySafetyFinding> inspectCommands(DatabaseKind kind, const QString& text,
                                             const QuerySafetyPolicy& policy) {
     QVector<QuerySafetyFinding> out;
-    if (kind == DatabaseKind::Redis) {
+    if (isRedisFamily(kind)) {
         int offset = 0, index = 0, lineNumber = 1;
         for (const auto& line : text.split('\n')) {
             if (index >= 256) break;
@@ -383,7 +383,7 @@ int countNative(Database& db, DatabaseKind kind, const QString& command, int cap
     const auto cell = result.rows.front().back();
     bool ok = false;
     qint64 count = 0;
-    if (kind == DatabaseKind::MongoDb) {
+    if (isMongoFamily(kind)) {
         const auto value = QJsonDocument::fromJson(cell.toString().toUtf8()).object().value("n");
         count = value.isDouble() ? qint64(value.toDouble()) : value.toObject().value("$numberLong").toString().toLongLong(&ok);
         ok |= value.isDouble();

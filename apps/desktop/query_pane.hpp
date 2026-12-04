@@ -220,7 +220,7 @@ public:
         const bool supported = transactionsSupported_;
 
         const bool active=transactionState==navidog::TransactionState::Active || transactionState==navidog::TransactionState::Failed;autoCommit->setEnabled(!busy && supported);beginTransaction->setEnabled(!busy && supported && !active);commitTransaction->setEnabled(!busy && supported && transactionState==navidog::TransactionState::Active);rollbackTransaction->setEnabled(!busy && supported && active);
-        transactionStatus->setText(!supported?(statementDriver_==navidog::DatabaseKind::Redis?"Redis 命令会话":"HTTP 独立会话"):transactionState==navidog::TransactionState::Failed?"事务已失败 · 请回滚":active?"事务进行中 · 尚未提交":autoCommit->isChecked()?"无活动事务":"手动提交 · 等待执行");
+        transactionStatus->setText(!supported?(navidog::isRedisFamily(statementDriver_)?navidog::databaseKindName(statementDriver_)+" 命令会话":"HTTP 独立会话"):transactionState==navidog::TransactionState::Failed?"事务已失败 · 请回滚":active?"事务进行中 · 尚未提交":autoCommit->isChecked()?"无活动事务":"手动提交 · 等待执行");
     }
     void setEditorFocus(bool value) {
         editorFocus = value;

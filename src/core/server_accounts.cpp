@@ -13,7 +13,7 @@ using P = PrincipalKind;
 AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     using K = DatabaseKind;
     switch (kind) {
-    case K::PostgreSQL: case K::PolarDbPostgres: case K::YugabyteDb:
+    case K::PostgreSQL: case K::PolarDbPostgres: case K::YugabyteDb: case K::TimescaleDb:
     case K::Kingbase: case K::UxDb: case K::OpenGauss: case K::GaussDb:
         return E::Postgres;
     case K::CockroachDb: return E::Cockroach;
@@ -27,7 +27,8 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::H2: return E::H2;
     case K::Db2: return E::Db2;
     case K::MongoDb: return E::Mongo;
-    case K::Redis: return E::Redis;
+    case K::Redis: case K::Valkey: return E::Redis;
+    case K::Nats: case K::ScyllaDb: case K::DocumentDb: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
     default: return E::None;
     }

@@ -301,9 +301,12 @@ public:
         Future connected(cass_session_connect(session_.get(),cluster.get()),cass_future_free);
         check(connected.get());
         if (!p.database.isEmpty()) setQuerySchema(p.database,cancellation());
-        const auto version = execute("SELECT release_version FROM system.local",{1,4096,256},cancellation());
+        const bool scylla = p.driver == DatabaseKind::ScyllaDb;
+        const auto version = execute(scylla ? "SELECT version FROM system.versions" :
+                                             "SELECT release_version FROM system.local",{1,4096,256},cancellation());
         version_ = version.rows.value(0).value(0).toString();
-        if (version_.isEmpty()) fail("Cassandra 未返回服务版本");
+        if (version_.isEmpty())
+            fail(scylla ? "无法确认 ScyllaDB 服务版本，请检查产品类型和系统表访问权限" : "Cassandra 未返回服务版本");
     }
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
     QString serverVersion() override { return version_; }

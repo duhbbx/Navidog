@@ -94,6 +94,11 @@ Family driverFamily(DatabaseKind kind) {
         return Family::Analytics;
     case DatabaseKind::RabbitMq:
     case DatabaseKind::Pulsar:
+    case DatabaseKind::Artemis:
+    case DatabaseKind::Sqs:
+    case DatabaseKind::ServiceBus:
+    case DatabaseKind::PubSub:
+    case DatabaseKind::Nats:
     case DatabaseKind::Mqtt:
     case DatabaseKind::Kafka:
     case DatabaseKind::RocketMq:
@@ -101,6 +106,7 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::ZooKeeper:
     case DatabaseKind::Etcd:
     case DatabaseKind::EtcdV2:
+    case DatabaseKind::Valkey:
     case DatabaseKind::Redis:
     case DatabaseKind::Qdrant:
     case DatabaseKind::Weaviate:
@@ -109,6 +115,8 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::Meilisearch:
     case DatabaseKind::Neo4j:
     case DatabaseKind::NebulaGraph:
+    case DatabaseKind::ScyllaDb:
+    case DatabaseKind::DocumentDb:
     case DatabaseKind::Cassandra:
     case DatabaseKind::MongoDb:
         return Family::Document;
@@ -275,6 +283,7 @@ QVector<DriverEntry> driverEntries() {
         case DatabaseKind::UxDb:
             entry.vendorUrl = QUrl("https://license.uxsino.com/download");
             break;
+        case DatabaseKind::Valkey:
         case DatabaseKind::Redis:
             if (navidog::managedRedisSupported()) {
                 entry.package = DriverPackage::Redis;

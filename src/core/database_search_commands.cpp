@@ -84,7 +84,7 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
         try {
             auto db=connectDatabase(target);
             ++out.refreshedScopes;
-            if(profile.driver==K::Redis) {
+            if(isRedisFamily(profile.driver)) {
                 if(request.scope==DatabaseSearchScope::ObjectDefinitions||request.scope==DatabaseSearchScope::Comments)continue;
                 const auto keys=db->redisKeys({20000,8*1024*1024,4096},cancel);
                 if(!keys.error.isEmpty())throw std::runtime_error(keys.error.toStdString());
@@ -153,8 +153,8 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
             }
         } catch(const std::exception& e){if(!cancel->load())warn(database+" · "+QString::fromUtf8(e.what()));}
     }
-    if(profile.driver==K::Redis&&data)warn("Redis 值搜索每个键最多读取 100 项、每项 64 KiB；超出部分请使用命令查询");
-    if(profile.driver==K::Redis&&(request.scope==DatabaseSearchScope::ObjectDefinitions||request.scope==DatabaseSearchScope::Comments))
+    if(isRedisFamily(profile.driver)&&data)warn("Redis 值搜索每个键最多读取 100 项、每项 64 KiB；超出部分请使用命令查询");
+    if(isRedisFamily(profile.driver)&&(request.scope==DatabaseSearchScope::ObjectDefinitions||request.scope==DatabaseSearchScope::Comments))
         warn("Redis 没有 SQL 对象定义或注释，可搜索键名称和数据");
     return out;
 }

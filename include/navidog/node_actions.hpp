@@ -27,10 +27,10 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss)a<<A::NewSchema;
         a<<A::NewQuery;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && !isManualJdbc(driver) && !isTrinoFamily(driver) && !isHiveThrift(driver) && driver != DatabaseKind::Cassandra && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && !isManualJdbc(driver) && !isTrinoFamily(driver) && !isHiveThrift(driver) && !isCqlFamily(driver) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
-    if(isTrinoFamily(driver) || isHiveThrift(driver) || driver == DatabaseKind::Cassandra || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
+    if(isTrinoFamily(driver) || isHiveThrift(driver) || isCqlFamily(driver) || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
         if(kind=="database" || kind=="schema")
             return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
         if(kind=="table" || kind=="view" || kind=="iotdbDevice")return {A::Preview,A::Definition,A::NewQuery,A::Refresh,A::CopyName};
@@ -43,12 +43,40 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         if(QStringList{"tables","views","columns"}.contains(kind))return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }
+    if (isStreamingSql(driver) && kind.startsWith("stream"))
+        return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
+    if (driver == DatabaseKind::TimescaleDb && kind.startsWith("timescale"))
+        return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
     if (kind == "nativeWireInfo") return {A::Preview,A::CopyName};
     if (isManualJdbc(driver)) {
         if (kind == "database" || kind == "schema") return {A::NewQuery,A::Refresh,A::CopyName};
         if (kind == "table" || kind == "view") return {A::Preview,A::Refresh,A::CopyName};
         if (kind == "tables" || kind == "views" || kind == "columns") return {A::Refresh,A::CopyName};
         return {A::CopyName};
+    }
+    if (isHttpMessageBrowser(driver)) {
+        if (kind == "messageGroup" || kind == "serviceBusTopic") return {A::Preview,A::Refresh,A::CopyName};
+        if (kind == "messageResource" || kind == "serviceBusSubscription") return {A::Preview,A::CopyName};
+    }
+    if (driver == DatabaseKind::Nats) {
+        if (kind == "natsStreams" || kind == "natsStream") return {A::Preview,A::Refresh,A::CopyName};
+        if (kind == "natsConsumer") return {A::Preview,A::CopyName};
+    }
+    if (driver == DatabaseKind::CosmosDb && kind.startsWith("cosmos"))
+        return kind == "cosmosContainer" ? QVector<A>{A::Preview,A::CopyName} : QVector<A>{A::Preview,A::Refresh,A::CopyName};
+    if (driver == DatabaseKind::RavenDb && kind.startsWith("raven"))
+        return kind == "ravenCollection" ? QVector<A>{A::Preview,A::CopyName} : QVector<A>{A::Preview,A::Refresh,A::CopyName};
+    if (driver == DatabaseKind::Firestore) {
+        if (kind == "firestoreCollections") return {A::Preview,A::Refresh,A::CopyName};
+        if (kind == "firestoreCollection") return {A::Preview,A::CopyName};
+    }
+    if (driver == DatabaseKind::Couchbase && kind.startsWith("couchbase")) {
+        if (kind == "couchbaseCollection") return {A::Preview,A::CopyName};
+        return {A::Preview,A::Refresh,A::CopyName};
+    }
+    if (isSearchService(driver)) {
+        if (kind == "searchIndex" || kind == "searchAlias") return {A::Preview,A::Definition,A::CopyName};
+        if (kind == "searchIndexes" || kind == "searchAliases") return {A::Preview,A::Refresh};
     }
     if (isHttpMetadataService(driver) || driver==DatabaseKind::Mqtt)
         return kind == "httpServiceInfo" ? QVector<A>{A::Preview,A::CopyName} : QVector<A>{A::CopyName};
@@ -93,10 +121,15 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
             return {A::Preview,A::CopyName};
         return {};
     }
-    if(driver==DatabaseKind::Redis) {
+    if(isRedisFamily(driver)) {
         if(kind=="redisKeys")return {A::NewQuery,A::Refresh};
         if(kind=="redisKey")return {A::Preview,A::CopyName};
         return {};
+    }
+    if(driver==DatabaseKind::DocumentDb) {
+        if (kind == "database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
+        if (kind == "mongoCollection") return {A::Preview,A::Definition,A::NewQuery,A::CopyName};
+        return {A::Refresh,A::CopyName};
     }
     if(driver==DatabaseKind::MongoDb) {
         if(kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,

@@ -270,7 +270,7 @@ protected:
       setCurrentBlockState(0);
       return;
     }
-    if (kind == navidog::DatabaseKind::MongoDb) {
+    if (navidog::isMongoFamily(kind)) {
       static const QRegularExpression strings(R"re("(?:[^"\\]|\\.)*")re");
       auto matches = strings.globalMatch(text);
       while (matches.hasNext()) {
@@ -281,7 +281,7 @@ protected:
       setCurrentBlockState(0);
       return;
     }
-    if (kind == navidog::DatabaseKind::Redis) {
+    if (navidog::isRedisFamily(kind)) {
       int first = 0;
       while (first < text.size() && text.at(first).isSpace()) ++first;
       int end = first;

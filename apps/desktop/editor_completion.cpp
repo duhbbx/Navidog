@@ -47,7 +47,7 @@ void CompletionTask::run() {
     completionSlots.release();
     return;
   }
-  if (kind == navidog::DatabaseKind::MongoDb) {
+  if (navidog::isMongoFamily(kind)) {
     const auto source = text.left(cursor);
     static const QRegularExpression key(QStringLiteral("([{,])\\s*(\"?)([a-zA-Z0-9_$]*)$"));
     static const QRegularExpression first(QStringLiteral("^\\s*\\{\\s*\"([a-zA-Z]+)\"\\s*:"));
@@ -93,7 +93,7 @@ void CompletionTask::run() {
     completionSlots.release();
     return;
   }
-  if (kind == navidog::DatabaseKind::Redis) {
+  if (navidog::isRedisFamily(kind)) {
     const auto begin = text.left(cursor).lastIndexOf('\n') + 1;
     const auto prefix = text.mid(begin, cursor - begin);
     const auto word = prefix.trimmed();

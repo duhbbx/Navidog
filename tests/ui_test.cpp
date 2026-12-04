@@ -125,7 +125,7 @@ class UiTest : public QObject {
 private slots:
     void packagedDatabaseArtwork() {
         using K = navidog::DatabaseKind;
-        QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),100);
+        QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),116);
         QVERIFY(QFile::exists(":/database-icons/LICENSE"));
         QVERIFY(QFile::exists(":/database-icons/NOTICE"));
         const auto verify = [](K kind,const QString &resource) {
@@ -139,6 +139,10 @@ private slots:
         verify(K::DynamoDb,":/database-icons/dynamodb.png");
         verify(K::Mqtt,":/database-icons/mqtt.png");
         verify(K::YugabyteDb,":/database-icons/yugabytedb.png");
+        for (const auto kind : {K::Valkey,K::OpenSearch,K::Nats,K::Couchbase,K::Firestore,K::DocumentDb,
+                                K::CosmosDb,K::RavenDb,K::ScyllaDb,K::TimescaleDb,K::RisingWave,K::Materialize,
+                                K::Artemis,K::Sqs,K::ServiceBus,K::PubSub})
+            verify(kind, ":/database-icons/" + navidog::databaseKindKey(kind) + ".png");
         const auto opaqueArea = [](const QIcon& icon) {
             const auto image = icon.pixmap(16, 16).toImage();
             int area = 0;
