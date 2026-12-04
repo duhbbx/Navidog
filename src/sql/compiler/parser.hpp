@@ -141,6 +141,7 @@ struct CallArgumentSite {
   std::size_t index;
   std::unordered_set<std::string> precedingNames;
   bool procedure, associationPresent;
+  std::optional<std::vector<SqlServerDynamicParameter>> sqlServerDynamicFormals = {};
 };
 struct PostgresTriggerWhenSite {
   std::vector<std::string> table;
@@ -593,6 +594,7 @@ private:
   virtual bool callAhead() const { return at("CALL"); }
   virtual Statement callStatement();
   Statement sqlServerExecuteStatement();
+  void sqlServerDynamicCallHeader(Statement &);
   std::vector<SqlServerResultDefinition> sqlServerResultDefinitions();
   Statement sqlServerUpdateStatistics();
   Statement sqlServerCreateStatistics();

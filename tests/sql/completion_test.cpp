@@ -2858,6 +2858,22 @@ int main() {
       const auto value = complete(ms, "EXEC [public].process_order @amount = |", &catalog);
       expect(value, "DEFAULT", CompletionKind::Keyword);
       check(!find(value, "public.calculate", CompletionKind::Function), "EXEC suggested a function in a literal argument");
+      const std::string dynamic = "EXEC sys.sp_executesql @statement=N'SELECT @amount, @status', "
+          "@signature=N'@amount int, @status nvarchar(30) OUTPUT', ";
+      const auto suggested = complete(ms, dynamic + "@amo|");
+      const auto *dynamicFormal = find(suggested, "@amount", CompletionKind::RoutineParameter);
+      check(dynamicFormal && dynamicFormal->insertText == "@amount = ",
+            "sp_executesql did not offer an argument from its literal signature");
+      const auto remainingDynamic = complete(ms, dynamic + "@amount=1, @sta| = @out OUTPUT");
+      const auto *remainingFormal = find(remainingDynamic, "@status", CompletionKind::RoutineParameter);
+      check(remainingFormal && remainingFormal->insertText == "@status" &&
+                remainingFormal->detail == "nvarchar(30) OUTPUT",
+            "sp_executesql lost the pending formal's type, mode or separator");
+      const auto dynamicPositional = complete(ms, "EXEC sys.sp_executesql N'SELECT @amount, @status', "
+          "N'@amount int, @status nvarchar(30) OUTPUT', 1, |");
+      expect(dynamicPositional, "@status", CompletionKind::RoutineParameter);
+      check(!find(dynamicPositional, "@amount", CompletionKind::RoutineParameter),
+            "sp_executesql suggested an already bound positional argument");
       expect(complete(ms, "EXEC [public].process_order WITH RE|", &catalog), "RECOMPILE", CompletionKind::Keyword);
       expect(complete(ms, "EXEC [public].process_order WITH RESULT SETS UN|", &catalog), "UNDEFINED", CompletionKind::Keyword);
       const auto inside = complete(ms, "CREATE PROCEDURE dbo.test_proc @counter int AS BEGIN "

@@ -3244,11 +3244,18 @@ struct SqlServerDynamicExecute {
 struct SqlServerDynamicParameter {
   std::string name, typeName;
   std::shared_ptr<const SqlType> type;
-  bool output = false, readOnly = false;
+  bool output = false, readOnly = false, hasDefault = false;
+  SourceRange origin;
+};
+struct SqlServerDynamicBinding {
+  std::size_t parameter = 0; // Index into the formal parameter list.
+  ExprId value = 0;
+  bool output = false;
 };
 struct SqlServerSpExecuteSql {
   ExprId statement = 0, declarations = 0;
   std::vector<SqlServerDynamicParameter> parameters;
+  std::vector<SqlServerDynamicBinding> bindings;
   bool parametersKnown = false;
 };
 struct SqlServerExecute {

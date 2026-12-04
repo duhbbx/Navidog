@@ -2,6 +2,7 @@
 #include "../sqlserver_keywords.hpp"
 #include "../sqlserver_type_methods.hpp"
 #include "../sqlserver_session.hpp"
+#include "../sql_literal.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <set>
@@ -110,16 +111,35 @@ std::vector<SqlServerDynamicParameter> Parser::sqlServerDynamicParameterDeclarat
         current().value.front() != '@')
       fail("sp_executesql parameter declaration requires a local name");
     SqlServerDynamicParameter parameter;
-    parameter.name = take().value;
-    if (!names.insert(asciiUpper(parameter.name)).second)
+    auto name = take();
+    parameter.origin = name.range;
+    parameter.name = std::move(name.value);
+    const auto key = context_.names.sqlServerScalarCaseSensitive == false ? asciiUpper(parameter.name) : parameter.name;
+    if (!names.insert(key).second)
       fail("sp_executesql parameter is declared more than once", DiagnosticCode::RoutineArgumentName);
     const auto syntax = typeSpec();
     auto type = resolveDeclaredType(lowerTypeSpec(context_, syntax), Dialect::SQLServer, TypeUse::Signature);
     if (!type.error.empty()) fail(std::move(type.error), DiagnosticCode::InvalidQueryShape);
     parameter.type = std::make_shared<const SqlType>(std::move(type.type));
     parameter.typeName = context_.source.slice(syntax.origin);
+    parameter.hasDefault = eat("=");
+    if (parameter.hasDefault) {
+      const bool negative = eat("-");
+      const auto kind = current().kind;
+      if (kind != TokenKind::Number && (negative ||
+          (kind != TokenKind::String && kind != TokenKind::Word &&
+           kind != TokenKind::Identifier && kind != TokenKind::BinaryLiteral)))
+        fail("sp_executesql parameter defaults require a literal value");
+      take();
+    }
     parameter.output = eat("OUTPUT") || eat("OUT");
     if (!parameter.output) parameter.readOnly = eat("READONLY");
+    if (parameter.readOnly && (parameter.type->family != TypeFamily::Unknown || parameter.hasDefault)) {
+      context_.report(DiagnosticCode::InvalidQueryShape, previous().range, parameter.hasDefault
+          ? "a table-valued parameter cannot declare a literal default"
+          : "READONLY requires a table-valued parameter");
+      throw ParseFailure{};
+    }
     output.push_back(std::move(parameter));
   } while (eat(","));
   if (current().kind != TokenKind::End)
@@ -215,6 +235,60 @@ std::vector<SqlServerResultDefinition> Parser::sqlServerResultDefinitions() {
   expect(")");
   return definitions;
 }
+void Parser::sqlServerDynamicCallHeader(Statement &statement) {
+  auto &system = *statement.sqlServerExecute->spExecuteSql;
+  const auto &module = statement.routine;
+  // The two system arguments are consumed in source order. Named binding
+  // applies to the parameters of the inner batch, starting at slot three.
+  const auto argument = [&](std::size_t index) -> ExprId {
+    if (index >= statement.arguments.size()) return 0;
+    auto id = statement.arguments[index];
+    const auto &value = context_.ast.expression(id);
+    if (value.kind == ExprKind::NamedArgument) id = value.operands.front();
+    const auto &input = context_.ast.expression(id);
+    return input.kind == ExprKind::OutputArgument ? input.operands.front() : id;
+  };
+  system.statement = argument(0);
+  system.declarations = argument(1);
+  system.parametersKnown = !system.declarations;
+  if (system.declarations) {
+    const auto &declarations = context_.ast.expression(system.declarations);
+    if (declarations.kind == ExprKind::String) {
+      Compilation formal(Dialect::SQLServer, declarations.value, context_.options,
+                         "<sp_executesql parameter declarations>");
+      formal.names.sqlServerScalarCaseSensitive = context_.names.sqlServerScalarCaseSensitive;
+      const auto map = SqlLiteralMap::create(Dialect::SQLServer, context_.options,
+          context_.source.text(), declarations.range, declarations.value.size(), [&] { checkStop(context_); });
+      const auto sourceRange = [&](SourceRange range) {
+        return map ? map->sourceRange(range).value_or(declarations.range) : declarations.range;
+      };
+      lex(formal);
+      if (formal.diagnostics.empty()) {
+        try {
+          system.parameters = createParser(formal)->sqlServerDynamicParameterDeclarations();
+          for (auto &parameter : system.parameters) parameter.origin = sourceRange(parameter.origin);
+          system.parametersKnown = true;
+        } catch (const ParseFailure &) {
+          // The diagnostic below maps the inner declaration offset to the call.
+        }
+      }
+      if (!formal.diagnostics.empty() &&
+          analysisDiagnostics_.size() < context_.options.limits.diagnostics) {
+        const auto &issue = formal.diagnostics.front();
+        analysisDiagnostics_.push_back({issue.code, sourceRange(issue.range), issue.message});
+      }
+    }
+  }
+  if (nameCompletionProbe_ && system.statement) {
+    const auto &command = context_.ast.expression(system.statement);
+    if (command.kind == ExprKind::String && nameCompletionProbe_->offset == command.range.begin) {
+      nameCompletionProbe_->sqlServerDynamicLiteral = true;
+      if (module.size() == 3)
+        nameCompletionProbe_->sqlServerDynamicDatabase = context_.ast.identifier(module.front().identifier);
+      if (system.parametersKnown) nameCompletionProbe_->sqlServerDynamicParameters = system.parameters;
+    }
+  }
+}
 Statement Parser::sqlServerExecuteStatement() {
   take(); // EXEC or EXECUTE.
   Statement statement;
@@ -258,6 +332,16 @@ Statement Parser::sqlServerExecuteStatement() {
     }
   }
 
+  const auto &module = statement.routine;
+  const auto modulePart = [&](std::size_t index) {
+    return asciiUpper(context_.ast.identifier(module.at(index).identifier));
+  };
+  const bool masterAlias = module.size() == 3 && modulePart(0) == "MASTER" &&
+      (modulePart(1).empty() || modulePart(1) == "DBO");
+  if (!module.empty() && module.size() <= 3 && modulePart(module.size() - 1) == "SP_EXECUTESQL" &&
+      (module.size() == 1 || modulePart(module.size() - 2) == "SYS" || masterAlias))
+    execute.spExecuteSql.emplace();
+
   const bool arguments = execute.dynamic ? eat(",")
       : !at(";") && !at("WITH") && current().kind != TokenKind::End;
   if (arguments) {
@@ -273,6 +357,15 @@ Statement Parser::sqlServerExecuteStatement() {
         CallArgumentSite site{{}, statement.arguments.size(), named, true, association};
         for (const auto &part : statement.routine)
           site.routine.push_back(context_.ast.identifier(part.identifier));
+        if (execute.spExecuteSql && execute.spExecuteSql->parametersKnown && site.index >= 2) {
+          site.sqlServerDynamicFormals = execute.spExecuteSql->parameters;
+          site.precedingNames.clear();
+          for (std::size_t i = 2; i < statement.arguments.size(); ++i) {
+            const auto &supplied = context_.ast.expression(statement.arguments[i]);
+            if (supplied.kind == ExprKind::NamedArgument)
+              site.precedingNames.emplace(context_.ast.identifier(supplied.name.front().identifier));
+          }
+        }
         nameCompletionProbe_->callArgument = std::move(site);
       }
       if (association) {
@@ -312,6 +405,7 @@ Statement Parser::sqlServerExecuteStatement() {
       if (parameter)
         value = node({ExprKind::NamedArgument, {argBegin, previous().range.end}, "=", {*parameter}, {value}});
       statement.arguments.push_back(value);
+      if (execute.spExecuteSql && statement.arguments.size() == 2) sqlServerDynamicCallHeader(statement);
     } while (eat(","));
   }
   const auto noteLocalCommand = [&] {
@@ -375,51 +469,7 @@ Statement Parser::sqlServerExecuteStatement() {
   }
   if (at(";") || current().kind == TokenKind::End) {
     noteLocalCommand();
-    const auto &module = statement.routine;
-    const auto modulePart = [&](std::size_t index) {
-      return asciiUpper(context_.ast.identifier(module.at(index).identifier));
-    };
-    if (!module.empty() && module.size() <= 3 && modulePart(module.size() - 1) == "SP_EXECUTESQL" &&
-        (module.size() == 1 || modulePart(module.size() - 2) == "SYS")) {
-      auto &system = execute.spExecuteSql.emplace();
-      const auto argument = [&](std::size_t index, const char *expected) -> ExprId {
-        if (index >= statement.arguments.size()) return 0;
-        const auto id = statement.arguments[index];
-        const auto &value = context_.ast.expression(id);
-        if (value.kind != ExprKind::NamedArgument) return id;
-        const auto name = asciiUpper(context_.ast.identifier(value.name.front().identifier));
-        return name == expected ? value.operands.front() : 0;
-      };
-      system.statement = argument(0, "STMT");
-      system.declarations = argument(1, "PARAMS");
-      system.parametersKnown = !system.declarations;
-      if (system.declarations) {
-        const auto &declarations = context_.ast.expression(system.declarations);
-        if (declarations.kind == ExprKind::Null) system.parametersKnown = true;
-        else if (declarations.kind == ExprKind::String) {
-          Compilation formal(Dialect::SQLServer, declarations.value, context_.options,
-                             "<sp_executesql parameter declarations>");
-          lex(formal);
-          if (formal.diagnostics.empty()) {
-            try {
-              system.parameters = createParser(formal)->sqlServerDynamicParameterDeclarations();
-              system.parametersKnown = true;
-            } catch (const ParseFailure &) {
-              // The server checks the parameter declaration string at execution.
-            }
-          }
-        }
-      }
-      if (nameCompletionProbe_ && system.statement) {
-        const auto &command = context_.ast.expression(system.statement);
-        if (command.kind == ExprKind::String && nameCompletionProbe_->offset == command.range.begin) {
-          nameCompletionProbe_->sqlServerDynamicLiteral = true;
-          if (module.size() == 3)
-            nameCompletionProbe_->sqlServerDynamicDatabase = context_.ast.identifier(module.front().identifier);
-          if (system.parametersKnown) nameCompletionProbe_->sqlServerDynamicParameters = system.parameters;
-        }
-      }
-    }
+    if (execute.spExecuteSql && statement.arguments.size() < 2) sqlServerDynamicCallHeader(statement);
   }
   return statement;
 }

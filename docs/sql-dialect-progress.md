@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 已验证 `tests/sql/syntax` 下的 **6,038 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 已验证 `tests/sql/syntax` 下的 **6,071 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时、`EXPLAIN` 以及带条件和 `SIGNAL` 的 `MERGE`。 | 待 Db2 LUW 实库验证。后续补时态表的 `MERGE`、可更新游标、SQL PL 和原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
-| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 范围、单表达式、系统和局部集合迭代、下标读写、集合方法、关联数组键值构造及静态和动态 FORALL、批量返回和状态读取，PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO` 、用户变量表达式赋值、复合触发器和复合查询锁定，SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 后续补 Oracle 静态批量返回目标、记录集合的批量输入和查询迭代源、MariaDB 复合触发器和 MySQL 双层排序分页，以及可静态确定的 T-SQL 动态语句结果形状。 |
+| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 范围、单表达式、系统和局部集合迭代、下标读写、集合方法、关联数组键值构造及静态和动态 FORALL、批量返回和状态读取，PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，SQL Server `EXEC … WITH RESULT SETS` 和 `sp_executesql` 参数绑定已接入。 | 后续补 Oracle 静态批量返回目标、记录集合的批量输入和查询迭代源、MariaDB 复合触发器和 MySQL 双层排序分页，以及可静态确定的 T-SQL 动态语句结果形状。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 
@@ -24,7 +24,7 @@
 | PostgreSQL | 1,136 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM` |
 | PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
 | Oracle | 698 | `MERGE`、层次查询、分区维护、包与包体、记录、游标、局部集合类型、下标、方法和键值构造、静态和动态 `FORALL`、动态批量返回、批量行数与异常状态、21c 数值范围、单表达式与集合迭代 |
-| SQL Server | 727 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程与 `EXEC … WITH RESULT SETS` |
+| SQL Server | 760 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、`EXEC … WITH RESULT SETS` 和动态参数绑定 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | MariaDB | 415 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、`DO` 与函数结果集约束 |
 | TiDB | 453 | MySQL 兼容查询、分布式 DDL、恢复、历史读、递归 CTE 限制、`DO` 及 `EXPLAIN` |
@@ -61,6 +61,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · SQL Server 的 `sp_executesql` 按位置识别命令和签名，再按位置或名称绑定动态批次的值。支持常量默认值、`OUTPUT`、`READONLY` 表值参数及其空表默认行为。IR 保留实际参数的绑定与源码范围，编辑器可按已知签名补全参数名并显示类型及方向。SQL Server 2022 验证了具名参数乱序、默认值与引号、输出变量回填、系统过程别名和空表结果的原文、格式化及 IR 回写。动态结果列推导仍待补。 [Microsoft sp_executesql](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-executesql-transact-sql)
 
 - 2026-12-05 · MySQL 的 `UNION`、`INTERSECT` 和 `EXCEPT` 保留结果级 `INTO` 与尾部行锁的顺序。锁定目标在最后一个查询分支内绑定和补全，IR 区分分支内部锁与复合查询尾部锁，支持变量、`OUTFILE`、`DUMPFILE` 及 `TABLE`、`VALUES` 分支。MySQL 8.0.36 与 8.4.11 对照执行了原文、格式化及 IR 回写的 10 组语句，变量值、导出字节和 InnoDB 锁记录一致。 [MySQL SELECT INTO](https://dev.mysql.com/doc/refman/8.4/en/select-into.html) · [括号查询表达式](https://dev.mysql.com/doc/refman/8.4/en/parenthesized-query-expressions.html)
 

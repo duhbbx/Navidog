@@ -139,3 +139,146 @@ EXEC app.sys.sp_executesql N'SELECT id FROM dbo.items';
 EXEC sp_executesql N'SELECT @table_id FROM @data',
     N'@table_id int, @data dbo.ItemList READONLY', 1, @selected_data;
 SQL
+
+case sp-executesql-named-arguments-bind-independently-of-order valid <<SQL
+EXEC sys.sp_executesql N'SELECT @x, @y', N'@x int, @y int', @y=71, @x=12;
+SQL
+
+case sp-executesql-header-uses-position valid <<SQL
+EXEC sys.sp_executesql @unused=N'SELECT @x', @declaration=N'@x int', @x=12;
+SQL
+
+case sp-executesql-inner-parameters-can-use-system-slot-names valid <<SQL
+EXEC sys.sp_executesql @stmt=N'SELECT @params, @stmt', @params=N'@params int, @stmt int', @params=1, @stmt=2;
+SQL
+
+case sp-executesql-master-system-aliases valid <<SQL
+EXEC master..sp_executesql N'SELECT 1';
+EXEC master.dbo.sp_executesql N'SELECT 2';
+SQL
+
+case sp-executesql-dbo-name-can-be-a-user-module valid <<SQL
+EXEC dbo.sp_executesql 7;
+SQL
+
+case sp-executesql-undeclared-statement semantic-error RoutineArgumentCount <<SQL
+EXEC sys.sp_executesql;
+SQL
+
+case sp-executesql-unicode-required-for-command semantic-error InvalidQueryShape <<SQL
+EXEC sys.sp_executesql 'SELECT 1';
+SQL
+
+case sp-executesql-unicode-required-for-declaration semantic-error InvalidQueryShape <<SQL
+EXEC sys.sp_executesql N'SELECT @p', '@p int', 1;
+SQL
+
+case sp-executesql-untagged-null-is-not-unicode semantic-error InvalidQueryShape <<SQL
+EXEC sys.sp_executesql N'SELECT 1', NULL;
+SQL
+
+case sp-executesql-typed-null-keeps-unicode-type script-valid <<SQL
+DECLARE @params nvarchar(max) = NULL;
+EXEC sys.sp_executesql N'SELECT 1', @params;
+SQL
+
+case sp-executesql-scalar-varchar-argument script-error InvalidQueryShape <<SQL
+DECLARE @query varchar(max) = 'SELECT 1';
+EXEC sys.sp_executesql @query;
+SQL
+
+case sp-executesql-scalar-nvarchar-argument script-valid <<SQL
+DECLARE @query nvarchar(max) = N'SELECT 1';
+EXEC sys.sp_executesql @query;
+SQL
+
+case sp-executesql-incomplete-parameter-declaration semantic-error ExpectedToken <<SQL
+EXEC sys.sp_executesql N'SELECT @p', N'@p int,', 1;
+SQL
+
+case sp-executesql-duplicate-parameter-declaration semantic-error RoutineArgumentName <<SQL
+EXEC sys.sp_executesql N'SELECT @p', N'@p int, @p int', 1, 2;
+SQL
+
+case sp-executesql-readonly-requires-table-type semantic-error InvalidQueryShape <<SQL
+EXEC sys.sp_executesql N'SELECT @p', N'@p int READONLY', 1;
+SQL
+
+case sp-executesql-unused-parameter-still-needs-a-value semantic-error RoutineArgumentCount <<SQL
+EXEC sys.sp_executesql N'SELECT 1', N'@p int';
+SQL
+
+case sp-executesql-default-can-be-implicit valid <<SQL
+EXEC sys.sp_executesql N'SELECT @id, @reason', N'@id int = -4, @reason nvarchar(100) = N''it''''s ready''';
+SQL
+
+case sp-executesql-explicit-default-binding valid <<SQL
+EXEC sys.sp_executesql N'SELECT @p, @q', N'@p int=9, @q int=10', DEFAULT, @q=5;
+SQL
+
+case sp-executesql-explicit-default-without-declaration-fails semantic-error RoutineArgumentCount <<SQL
+EXEC sys.sp_executesql N'SELECT @p', N'@p int', DEFAULT;
+SQL
+
+case sp-executesql-default-precedes-output valid <<SQL
+EXEC sys.sp_executesql N'SELECT @p', N'@p int=9 OUTPUT';
+SQL
+
+case sp-executesql-output-precedes-default-invalid semantic-error ExpectedToken <<SQL
+EXEC sys.sp_executesql N'SELECT @p', N'@p int OUTPUT=9';
+SQL
+
+case sp-executesql-nonconstant-default-invalid semantic-error ExpectedToken <<SQL
+EXEC sys.sp_executesql N'SELECT @p', N'@p int=ABS(9)';
+SQL
+
+case sp-executesql-too-many-actual-values semantic-error RoutineArgumentCount <<SQL
+EXEC sys.sp_executesql N'SELECT @p', N'@p int', 5, 9;
+SQL
+
+case sp-executesql-unknown-named-actual semantic-error RoutineArgumentName <<SQL
+EXEC sys.sp_executesql N'SELECT @p', N'@p int=9', @unknown=3;
+SQL
+
+case sp-executesql-named-actual-can-duplicate-a-positional-binding semantic-error RoutineArgumentName <<SQL
+EXEC sys.sp_executesql N'SELECT @p, @q', N'@p int, @q int=9', 5, @p=9;
+SQL
+
+case sp-executesql-output-actual-needs-output-formal semantic-error InvalidQueryShape <<SQL
+EXEC sys.sp_executesql N'SELECT @p', N'@p int', @target OUTPUT;
+SQL
+
+case sp-executesql-output-formal-may-be-used-as-input valid <<SQL
+EXEC sys.sp_executesql N'SET @p = 14; SELECT @p', N'@p int OUTPUT', 5;
+SQL
+
+case sp-executesql-unknown-dynamic-parameter-list-remains-open valid <<SQL
+EXEC sys.sp_executesql N'SELECT @p', @dynamic_signature, @p=12;
+SQL
+
+case sp-executesql-embedded-default-resolution-in-procedure routine-valid <<SQL
+CREATE PROCEDURE dbo.report_inventory
+  @quantity int
+AS
+BEGIN
+  EXEC sys.sp_executesql N'SELECT @label, @quantity',
+    N'@label nvarchar(40) = N''available'', @quantity int',
+    @quantity=@quantity;
+END;
+SQL
+
+case sp-executesql-omitted-table-parameter-is-empty valid <<SQL
+EXEC sys.sp_executesql N'SELECT COUNT(*) FROM @items', N'@items dbo.NvdList READONLY';
+SQL
+
+case sp-executesql-default-table-parameter-is-empty valid <<SQL
+EXEC sys.sp_executesql N'SELECT COUNT(*) FROM @items', N'@items dbo.NvdList READONLY', DEFAULT;
+SQL
+
+case sp-executesql-null-is-not-an-empty-table semantic-error InvalidQueryShape <<SQL
+EXEC sys.sp_executesql N'SELECT COUNT(*) FROM @items', N'@items dbo.NvdList READONLY', NULL;
+SQL
+
+case sp-executesql-table-parameter-no-literal-default semantic-error InvalidQueryShape <<SQL
+EXEC sys.sp_executesql N'SELECT COUNT(*) FROM @items', N'@items dbo.NvdList = NULL READONLY';
+SQL

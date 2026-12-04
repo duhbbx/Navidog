@@ -27,6 +27,7 @@
 #include "postgres_temporal_constraints.hpp"
 #include "postgres_partition.hpp"
 #include "sqlserver_local_scalar.hpp"
+#include "sqlserver_dynamic.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_syntax.hpp"
@@ -3778,19 +3779,23 @@ public:
         bind(m, execute.dynamic->principal, {}, false, ctes, outer, pendingQueries,
              std::make_shared<const Shape>());
       }
-      const auto names = namedActuals(m, m.arguments);
-      std::set<std::string_view> supplied;
-      bool duplicate = false;
-      for (std::size_t i = 0; i < names.size(); ++i) {
-        if (!names[i].empty() && !supplied.insert(names[i]).second) {
-          duplicate = true;
-          c.report(DiagnosticCode::RoutineArgumentName, m.expressions[m.arguments[i]].origin,
-                   "EXECUTE parameter is named more than once");
+      if (execute.spExecuteSql) {
+        bindSqlServerDynamicParameters(c, m);
+      } else {
+        const auto names = namedActuals(m, m.arguments);
+        std::set<std::string_view> supplied;
+        bool duplicate = false;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+          if (!names[i].empty() && !supplied.insert(names[i]).second) {
+            duplicate = true;
+            c.report(DiagnosticCode::RoutineArgumentName, m.expressions[m.arguments[i]].origin,
+                     "EXECUTE parameter is named more than once");
+          }
         }
+        if (!duplicate && !m.routine.empty() && m.routine.size() <= 3 &&
+            std::none_of(m.routine.begin(), m.routine.end(), [](const auto &part) { return part.empty(); }))
+          validateRoutine(m.routine, m.arguments.size(), true, s.range, nullptr, names, true);
       }
-      if (!duplicate && !execute.spExecuteSql && !m.routine.empty() && m.routine.size() <= 3 &&
-          std::none_of(m.routine.begin(), m.routine.end(), [](const auto &part) { return part.empty(); }))
-        validateRoutine(m.routine, m.arguments.size(), true, s.range, nullptr, names, true);
     } else if (!m.routine.empty() && !bindOracleCollectionProcedure(m)) {
       validateRoutine(m.routine, m.arguments.size(), true, s.range, nullptr, namedActuals(m, m.arguments));
     }

@@ -918,6 +918,27 @@ int main() {
               "a target before MySQL 8.0.29 accepted trigger IF NOT EXISTS");
     }
     sqlServerExecuteResultDefinitions();
+    {
+      constexpr auto engine = Dialect::SQLServer;
+      const std::string source = "EXEC sys.sp_executesql @statement = N'SET @out = @in; SELECT @out', "
+          "@definitions = N'@in int = -9, @out int=0 OUTPUT', @out = @value OUTPUT, @in = DEFAULT;";
+      const auto replay = good(engine, engine, source);
+      const auto parsed = compile(engine, replay.sql);
+      require(parsed->ok() && parsed->model.front().sqlServerExecute &&
+                  parsed->model.front().sqlServerExecute->spExecuteSql,
+              "sp_executesql lost its signature during generation");
+      const auto &system = *parsed->model.front().sqlServerExecute->spExecuteSql;
+      require(system.parametersKnown && system.parameters.size() == 2 && system.parameters.front().hasDefault &&
+                  system.bindings.size() == 2 && system.bindings[0].parameter == 1 &&
+                  system.bindings[0].output && system.bindings[1].parameter == 0,
+              "sp_executesql did not preserve named binding order, defaults and outputs");
+      const auto reference = parsed->source.slice(system.parameters.front().origin);
+      require(reference == "@in", "decoded formal name did not map to its original source range");
+      const auto missing = compile(engine, "EXEC sys.sp_executesql N'SELECT @amount', N'@amount int';");
+      require(!missing->ok() && missing->diagnostics.front().code == DiagnosticCode::RoutineArgumentCount &&
+                  missing->source.slice(missing->diagnostics.front().range) == "@amount",
+              "missing sp_executesql argument did not point to its declaration");
+    }
     trinoScalarArrayUnnestConversion();
     db2MergeEmission();
     {

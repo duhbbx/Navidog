@@ -2894,9 +2894,21 @@ void sqlServerExecuteJson(std::ostream &out, const Compilation &c,
       comma = true;
       out << "{\"name\":" << json(parameter.name) << ",\"type\":" << json(parameter.typeName)
           << ",\"output\":" << (parameter.output ? "true" : "false")
-          << ",\"readOnly\":" << (parameter.readOnly ? "true" : "false") << '}';
+          << ",\"readOnly\":" << (parameter.readOnly ? "true" : "false")
+          << ",\"hasDefault\":" << (parameter.hasDefault ? "true" : "false") << '}';
     }
-    out << "]}";
+    out << ']';
+    if (!system->bindings.empty()) {
+      out << ",\"bindings\":[";
+      for (std::size_t i = 0; i < system->bindings.size(); ++i) {
+        if (i) out << ',';
+        const auto &binding = system->bindings[i];
+        out << "{\"parameter\":" << binding.parameter << ",\"value\":" << binding.value
+            << ",\"output\":" << (binding.output ? "true" : "false") << '}';
+      }
+      out << ']';
+    }
+    out << '}';
   }
   out << '}';
 }

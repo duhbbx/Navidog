@@ -661,8 +661,7 @@ class Completer {
     if (index >= 2 && isSymbol(list[index - 1], "(") &&
         (wordAt(list, index - 2, "EXEC") || wordAt(list, index - 2, "EXECUTE")))
       return TsqlLiteralContext::Execute;
-    if (index >= 2 && isSymbol(list[index - 1], "=") &&
-        list[index - 2].kind == TokenKind::Parameter && fold(list[index - 2].value) == "@STMT")
+    if (index >= 2 && isSymbol(list[index - 1], "=") && list[index - 2].kind == TokenKind::Parameter)
       index -= 2;
     if (index && ident(list[index - 1]) && fold(list[index - 1].value) == "SP_EXECUTESQL")
       return TsqlLiteralContext::SpExecuteSql;
@@ -6345,6 +6344,28 @@ class Completer {
     if (site.routine.empty()) return false;
     const auto &context = routineQueryContext ? *routineQueryContext : names;
     const auto positional = site.index - site.precedingNames.size();
+    if (const auto &formals = site.sqlServerDynamicFormals) {
+      const auto key = [&](std::string_view name) {
+        return context.sqlServerScalarCaseSensitive == true ? std::string(name) : asciiUpper(name);
+      };
+      std::unordered_set<std::string> supplied;
+      for (const auto &name : site.precedingNames) supplied.insert(key(name));
+      for (std::size_t i = positional - 2; i < formals->size(); ++i) {
+        stop();
+        const auto &formal = (*formals)[i];
+        if (supplied.count(key(std::string_view(formal.name).substr(1)))) continue;
+        auto detail = formal.typeName;
+        if (formal.output) detail += " OUTPUT";
+        if (formal.readOnly) detail += " READONLY";
+        add(formal.name, formal.name + (site.associationPresent ? "" : " = "), detail,
+            CompletionKind::RoutineParameter, 150, std::string::npos, 0, result.replacement,
+            formal.name.substr(1));
+      }
+      punctuationCompletion = true;
+      if (site.associationPresent || !site.precedingNames.empty()) expect = Expect::FixedKeywords;
+      else execValue();
+      return true;
+    }
     const auto callable = [&](const RoutineDefinition &routine) {
       return routine.procedure == site.procedure ||
           (tsql && !routine.procedure && (routine.kind == RoutineKind::Scalar || routine.kind == RoutineKind::Unknown));
