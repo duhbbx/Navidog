@@ -119,7 +119,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     };
     auto load = [&](JdbcMetadata kind) {
         auto rows = query(db, kind, parent.schema, parent.object, 10000, cancel);
-        out.truncated |= rows.result.truncated;
+        out.truncated |= rows.result.truncated || rows.result.cellTruncated;
         out.cancelled |= rows.result.cancelled;
         return rows;
     };
@@ -146,8 +146,9 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         add("views", "视图");
         if (!isSpanner(profile.driver)) {
             add("functions", "函数");
-            add("procedures", "存储过程");
+            if(profile.driver!=DatabaseKind::H2 && profile.driver!=DatabaseKind::H2Legacy)add("procedures", "存储过程");
         }
+        if(profile.driver==DatabaseKind::Spanner && !parent.schema.isEmpty())add("functions","函数");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
     } else if (parent.kind == "tables" || parent.kind == "views") {
         const auto rows = load(JdbcMetadata::Tables);
@@ -185,12 +186,35 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         for (const auto& row : rows.result.rows)
             add("column", rows.get(row, "COLUMN_NAME").toString(), columnType(rows, row), false,
                 rows.get(row, "REMARKS").toString());
+    } else if(parent.kind=="function" || parent.kind=="procedure") {
+        add("parameters","参数");
+        out.nodes.last().tableProperties["routineKind"]=parent.kind;
+    } else if(parent.kind=="parameters") {
+        const bool function=parent.tableProperties.value("routineKind").toString()=="function";
+        const auto rows=load(function?JdbcMetadata::FunctionColumns:JdbcMetadata::ProcedureColumns);
+        for(const auto& row:rows.result.rows) {
+            const auto specific=rows.get(row,"SPECIFIC_NAME").toString();
+            if(!parent.key.isEmpty() && specific!=parent.key)continue;
+            const auto columnType=rows.get(row,"COLUMN_TYPE").toInt();
+            const auto mode=columnType==1?QString("IN"):columnType==2?QString("INOUT"):
+                columnType==(function?3:4)?QString("OUT"):columnType==(function?4:5)?QString("RETURN"):QString("RESULT");
+            auto name=rows.get(row,"COLUMN_NAME").toString();
+            if(name.isEmpty())name=mode=="RETURN"?QString("RETURN"):"arg_"+rows.get(row,"ORDINAL_POSITION").toString();
+            add("parameter",name,mode+" "+rows.get(row,"TYPE_NAME").toString(),false,rows.get(row,"REMARKS").toString());
+        }
     } else if (parent.kind == "functions" || parent.kind == "procedures") {
         const bool functions = parent.kind == "functions";
         const auto rows = load(functions ? JdbcMetadata::Functions : JdbcMetadata::Procedures);
         for (const auto& row : rows.result.rows) {
             const auto name = rows.get(row, functions ? "FUNCTION_NAME" : "PROCEDURE_NAME").toString();
-            add(functions ? "function" : "procedure", name, {}, false, rows.get(row, "REMARKS").toString());
+            if(name.isEmpty())continue;
+            const auto specific=rows.get(row,"SPECIFIC_NAME").toString();
+            add(functions ? "function" : "procedure", name, specific, true, rows.get(row, "REMARKS").toString());
+            if(!out.nodes.isEmpty()) {
+                out.nodes.last().key=specific;
+                out.nodes.last().tableProperties["routineKind"]=functions?"function":"procedure";
+                out.nodes.last().tableProperties["jdbcSpecificName"]=specific;
+            }
         }
     }
     return out;

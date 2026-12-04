@@ -40,6 +40,24 @@ using namespace navidog;
 class JdbcTest final : public QObject {
     Q_OBJECT
 private slots:
+    void bundledRuntimeLoadsDb2NetworkingClasses() {
+        QDir root(QCoreApplication::applicationDirPath());
+        auto home=root.filePath("jdbc/runtime");
+        if(!QFileInfo::exists(home))home=root.absoluteFilePath("../jdbc/runtime");
+        QTemporaryDir directory;QVERIFY(directory.isValid());
+        const auto source=directory.filePath("DriverNetworking.java");
+        QFile file(source);QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("class DriverNetworking { public static void main(String[] a) throws Exception { Class.forName(\"jdk.net.ExtendedSocketOptions\"); Class.forName(\"java.rmi.Remote\"); } }");file.close();
+        QProcess process;
+#ifdef Q_OS_WIN
+        process.start(QDir(home).filePath("bin/java.exe"),{source});
+#else
+        process.start(QDir(home).filePath("bin/java"),{source});
+#endif
+        QVERIFY(process.waitForFinished(15000));
+        QCOMPARE(process.exitStatus(),QProcess::NormalExit);
+        QVERIFY2(process.exitCode()==0,process.readAllStandardError().constData());
+    }
     void savedJavaRuntimeAppliesToNewJdbcSessions() {
         const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
         if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for the owned H2 test");

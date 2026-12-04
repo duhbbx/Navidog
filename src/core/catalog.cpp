@@ -1,4 +1,5 @@
 #include "navidog/package_design.hpp"
+#include "navidog/routine_design.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/catalog.hpp"
@@ -17,6 +18,17 @@
 #include <limits>
 #include <stdexcept>
 namespace navidog {
+QString catalogNodeLabel(const CatalogNode& n) {
+    if(n.kind=="builtin" && n.tableProperties.contains("argumentCount")) {
+        const auto count=n.tableProperties.value("argumentCount").toInt();return n.name+"("+(count<0?QString("..."):QString::number(count))+")";
+    }
+    if(n.kind!="function" && n.kind!="procedure")return n.name;
+    const auto specific=n.tableProperties.value("routineSpecificName",n.tableProperties.value("jdbcSpecificName")).toString();
+    if(!specific.isEmpty())return n.name+" · "+specific;
+    if(n.tableProperties.contains("routineIdentityLabel"))return n.name;
+    return n.key.isEmpty()?n.name:n.name+"("+n.detail+")";
+}
+
 const QVector<CatalogTableField>& catalogTableFields() {
   using Format = CatalogTableField::Format;
   static const QVector<CatalogTableField> fields{
@@ -849,6 +861,22 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SHOW CREATE MATERIALIZED VIEW " + analyticalObjectName(n, p.driver);
   if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
     return QString(n.kind == "view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
+  if(p.driver==DatabaseKind::CockroachDb && isRoutineObject(n.kind)) {
+    if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())throw std::runtime_error("请刷新目录并选择带精确 OID 的例程");
+    const auto type=n.kind=="procedure"?QString("procedure"):QString("function");
+    // CockroachDB pg_proc OIDs are descriptor IDs plus 100000. Its
+    // pg_get_functiondef(procedure) returns only the body, unlike PostgreSQL.
+    return "SELECT c.create_statement FROM crdb_internal.create_"+type+"_statements c JOIN pg_proc p ON p.oid::INT8=c."+type+"_id+100000 WHERE p.oid="+n.key+
+        " AND c.database_name=current_database() AND c.schema_name="+sqlLiteral(n.schema,p)+" AND c."+type+"_name="+sqlLiteral(n.object,p);
+  }
+  if(usesGaussRoutines(p.driver) && isRoutineObject(n.kind)) {
+    if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())throw std::runtime_error("请刷新目录并选择带精确 OID 的例程");
+    return "SELECT definition FROM pg_get_functiondef("+n.key+") WHERE EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE p.oid="+n.key+" AND s.nspname="+sqlLiteral(n.schema,p)+" AND p.proname="+sqlLiteral(n.object,p)+" AND p.prokind="+QString(n.kind=="procedure"?"'p'":"'f'")+")";
+  }
+  if ((isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==DatabaseKind::MySQL)) && routineSqlKind(p.driver)!=p.driver && p.driver!=DatabaseKind::Dameng) {
+    auto sqlProfile=p;sqlProfile.driver=routineSqlKind(p.driver);
+    return definitionSql(sqlProfile,n);
+  }
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
   if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver) ||
       p.driver == DatabaseKind::OpenGauss)
@@ -918,8 +946,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (n.kind == "view")
       return "SELECT text FROM all_views WHERE owner=" + owner + " AND view_name=" + name;
     if (n.kind == "function" || n.kind == "procedure")
-      return "SELECT text FROM all_source WHERE owner=" + owner + " AND name=" + name +
-             " AND type=" + literal(n.kind.toUpper()) + " ORDER BY line";
+      return "SELECT DBMS_METADATA.GET_DDL("+literal(n.kind.toUpper())+","+name+","+owner+") FROM dual";
     if (n.kind == "sequence")
       return "SELECT sequence_name, min_value, max_value, increment_by, cycle_flag, cache_size, last_number "
              "FROM all_sequences WHERE sequence_owner=" + owner + " AND sequence_name=" + name;
@@ -952,6 +979,57 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
 static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                                       const CatalogNode &n, const Cancellation &cancel,
                                       std::optional<TableDefinition> &definition) {
+  if(p.driver==DatabaseKind::Doltgres && (n.kind=="functions" || n.kind=="procedures")) {
+    CatalogResult out;const auto c=sqlLiteral(n.schema,p);
+    const auto rows=db.execute("SELECT p.proname,p.oid::text,p.pronargs FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+c+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
+    out.error=rows.error;out.cancelled=rows.cancelled;out.truncated=rows.truncated || rows.cellTruncated;
+    if(!out.error.isEmpty() || out.cancelled || rows.cellTruncated || rows.rows.isEmpty())return out;
+    QStringList ids;for(const auto& row:rows.rows){const auto id=row[1].toString();if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(id).hasMatch())throw std::runtime_error("例程 OID 无效");ids<<id;}
+    const auto args=db.execute("SELECT p.oid::text,COALESCE(p.proargmodes[p.i],'i'),format_type(t.oid,NULL) FROM (SELECT p.*,generate_series(1,COALESCE(array_length(p.proallargtypes,1),p.pronargs)) i FROM pg_proc p WHERE p.oid IN ("+ids.join(',')+")) p JOIN pg_type t ON t.oid=COALESCE(p.proallargtypes[p.i],p.proargtypes[p.i]) ORDER BY p.oid,p.i",{32768,4*1024*1024,32768},cancel);
+    if(!args.error.isEmpty())throw std::runtime_error(args.error.toStdString());if(args.cancelled){out.cancelled=true;return out;}if(args.truncated || args.cellTruncated)throw std::runtime_error("例程参数目录超过完整读取上限");
+    QMap<QString,QStringList> types;
+    for(const auto& row:args.rows)if(row[1].toString()!="o" && row[1].toString()!="t")types[row[0].toString()]<<row[2].toString();
+    for(const auto& row:rows.rows) {
+        if(types[row[1].toString()].size()!=row[2].toInt())throw std::runtime_error("未能完整读取例程参数签名");
+        auto item=child(n,n.kind=="procedures"?"procedure":"function",row[0].toString());item.key=row[1].toString();item.detail=types[item.key].join(", ");out.nodes<<item;
+    }
+    return out;
+  }
+  if (usesGaussRoutines(p.driver) &&
+      (n.kind=="functions" || n.kind=="procedures")) {
+    // JDBC names alone lose overloaded routine identity. Preserve the exact OID.
+    CatalogResult out;
+    auto literal=sqlLiteral(n.schema,p);
+    auto result=db.execute("SELECT p.proname,p.oid::text,pg_get_function_identity_arguments(p.oid) "
+      "FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+
+      literal+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
+    out.error=result.error;out.cancelled=result.cancelled;out.truncated=result.truncated || result.cellTruncated;
+    for(const auto& row:result.rows){auto routine=n;routine.kind=n.kind=="procedures"?"procedure":"function";
+      routine.object=row[0].toString();routine.name=routine.object;
+      routine.key=row[1].toString();routine.detail=row[2].toString();routine.expandable=true;out.nodes<<routine;}
+    return out;
+  }
+  if((usesGaussRoutines(p.driver) || p.driver==DatabaseKind::Doltgres) && n.kind=="parameters") {
+    if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())throw std::runtime_error("例程 OID 无效");
+    const bool dolt=p.driver==DatabaseKind::Doltgres;
+    const auto argumentType=dolt?QString("t.oid"):QString("CASE WHEN p.proallargtypes IS NULL THEN p.proargtypes[p.i-1] ELSE p.proallargtypes[p.i] END");
+    const auto r=db.execute("SELECT COALESCE(p.proargnames[p.i],'arg_'||p.i),"
+        "CASE COALESCE(p.proargmodes[p.i],'i') WHEN 'o' THEN 'OUT' WHEN 'b' THEN 'INOUT' WHEN 'v' THEN 'VARIADIC' WHEN 't' THEN 'OUT' ELSE 'IN' END || ' ' || "
+        "format_type("+argumentType+",NULL) "
+        "FROM (SELECT p.*,generate_series(1,COALESCE(array_length(p.proallargtypes,1),p.pronargs)) i FROM pg_proc p WHERE p.oid="+n.key+") p"+
+        (dolt?QString(" JOIN pg_type t ON t.oid=COALESCE(p.proallargtypes[p.i],p.proargtypes[p.i])"):QString{})+" ORDER BY p.i",{1000,4*1024*1024,32768},cancel);
+    CatalogResult out;out.error=r.error;out.cancelled=r.cancelled;out.truncated=r.truncated||r.cellTruncated;
+    for(const auto& row:r.rows)out.nodes<<child(n,"parameter",row.value(0).toString(),false,row.value(1).toString());
+    return out;
+  }
+  if (hasSpecializedRoutineDesign(p.driver) && (isRoutineObject(n.kind) || n.kind=="functions" || n.kind=="procedures" || n.kind=="parameters"))
+    return loadRoutineCatalog(db,p,n,cancel);
+  if ((isRoutineObject(n.kind) || n.kind=="functions" || n.kind=="procedures" || n.kind=="parameters" ||
+       (n.kind=="triggers" && supportsSourceDesign(p.driver,"trigger") && routineSqlKind(p.driver)==DatabaseKind::MySQL)) &&
+      routineSqlKind(p.driver)!=p.driver) {
+    auto sqlProfile=p;sqlProfile.driver=routineSqlKind(p.driver);
+    return loadBaseCatalog(db,sqlProfile,n,cancel,definition);
+  }
   if(n.kind=="triggers" && supportsCrossDatabaseTriggers(p.driver))return loadTriggerCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
@@ -1025,20 +1103,6 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver) ||
       (p.driver == DatabaseKind::OpenGauss && n.kind == "constraints"))
     return loadExtendedCatalog(db,p,n,cancel);
-  if ((p.driver==DatabaseKind::OpenGauss || p.driver==DatabaseKind::GaussDb) &&
-      (n.kind=="functions" || n.kind=="procedures")) {
-    // JDBC names alone lose overloaded routine identity. Preserve the exact OID.
-    CatalogResult out;
-    auto literal=sqlLiteral(n.schema,p);
-    auto result=db.execute("SELECT p.proname,p.oid::text,oidvectortypes(p.proargtypes) "
-      "FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+
-      literal+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
-    out.error=result.error;out.cancelled=result.cancelled;out.truncated=result.truncated || result.cellTruncated;
-    for(const auto& row:result.rows){auto routine=n;routine.kind=n.kind=="procedures"?"procedure":"function";
-      routine.object=row[0].toString();routine.name=routine.object+"("+row[2].toString()+")";
-      routine.key=row[1].toString();routine.detail=row[2].toString();routine.expandable=false;out.nodes<<routine;}
-    return out;
-  }
   if (usesJdbcCatalog(p.driver) || isManualJdbc(p.driver) || p.driver==DatabaseKind::Access)
     return loadJdbcCatalog(db, p, n, cancel);
   CatalogResult out;
@@ -1115,10 +1179,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     if (mysql(p) || p.driver == navidog::DatabaseKind::SQLite) {
       folder("tables", "表");
       folder("views", "视图");
-      folder("functions", "函数");
+      if(p.driver==DatabaseKind::SQLite || supportsRoutineDesign(p.driver,"function"))folder("functions", "函数");
       if(p.driver==DatabaseKind::SQLite)folder("triggers","触发器");
       if (mysql(p)) {
-        folder("procedures", "存储过程");
+        if(supportsSourceDesign(p.driver,"procedure"))folder("procedures", "存储过程");
         if (supportsSourceDesign(p.driver,"trigger")) folder("triggers", "触发器");
       }
     } else if (usesNativePostgres(p.driver))
@@ -1145,7 +1209,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     if (n.kind == "table") {
       folder("indexes", "索引");
       folder("foreignKeys", "外键");
-      folder("triggers", "触发器");
+      if(supportsSourceDesign(p.driver,"trigger"))folder("triggers", "触发器");
       folder("checks", "检查");
     }
   } else if (n.kind=="triggers" && supportsSourceDesign(p.driver,"trigger")) {
@@ -1202,10 +1266,16 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "pragma_index_list(" +
                 obj + ")",
             "index", false);
-    else if (n.kind == "functions")
-      query("SELECT name, 'args=' || narg, builtin FROM pragma_function_list ORDER BY "
-            "name, narg",
-            "builtin", false);
+    else if (n.kind == "functions") {
+      const auto rows=db.execute("SELECT name,narg,builtin,type,enc,flags FROM pragma_function_list ORDER BY name,narg,type,enc",{1000,4*1024*1024,8192},cancel);
+      if(!rows.error.isEmpty())throw std::runtime_error(rows.error.toStdString());
+      out.cancelled=rows.cancelled;out.truncated=rows.truncated || rows.cellTruncated;
+      for(const auto& row:rows.rows) {
+        auto entry=child(n,"builtin",row[0].toString(),false,"args="+row[1].toString()+" · "+row[3].toString());
+        entry.object=entry.name;entry.key=row[1].toString()+":"+row[2].toString()+":"+row[3].toString()+":"+row[4].toString();
+        entry.tableProperties={{"argumentCount",row[1]},{"builtin",row[2]},{"functionType",row[3]},{"encoding",row[4]},{"flags",row[5]}};out.nodes<<entry;
+      }
+    }
   } else if (mysql(p)) {
     auto filter = " WHERE table_schema = " + database;
     if (n.kind == "tables") {
@@ -1408,10 +1478,23 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   auto result = loadBaseCatalog(db,p,n,cancel,definition);
   if (cancel->load() || result.cancelled || !result.error.isEmpty()) return result;
   if(packageFolderParent(p,n)){auto folder=child(n,"packages","包");folder.object.clear();folder.key.clear();result.nodes<<folder;}
-  if(!supportsSequences(p.driver))return result;
+  const auto appendFolder = [&](const QString& kind,const QString& title) {
+    if(std::none_of(result.nodes.cbegin(),result.nodes.cend(),[&](const auto& item){return item.kind==kind;}))
+      result.nodes<<child(n,kind,title);
+  };
+  const bool routineScope=(n.kind=="schema" || (n.kind=="database" &&
+      (isMySqlFamily(p.driver) || routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Firebird)));
+  if(p.driver==DatabaseKind::ClickHouse && n.kind=="connection")appendFolder("functions","SQL 函数（服务器）");
+  if(routineScope) {
+    if(supportsSourceDesign(p.driver,"function") && !(p.driver==DatabaseKind::Spanner && n.schema.isEmpty()))appendFolder("functions","函数");
+    if(supportsSourceDesign(p.driver,"procedure"))appendFolder("procedures","存储过程");
+    if(supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
+  }
+  if(n.kind=="table" && supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
   // Protocol presets formerly exposed only service information. Add namespaces
   // for sequence browsing without pretending every preset supports PG tables.
-  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && n.kind == "connection") {
+  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && n.kind == "connection" &&
+      (supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure"))) {
     const auto protocol=nativeWireProfile(p.driver)->protocol;
     const bool mysql=protocol==DatabaseKind::MySQL;
     const auto rows=db.execute("SELECT schema_name FROM information_schema.schemata ORDER BY schema_name",{1000,1024*1024,8192},cancel);
@@ -1423,7 +1506,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
       result.nodes<<node;
     }
   }
-  if(sequenceFolderParent(p,n) && std::none_of(result.nodes.cbegin(),result.nodes.cend(),[](const auto& item){return item.kind=="sequences";}))
+  if(supportsSequences(p.driver) && sequenceFolderParent(p,n) && std::none_of(result.nodes.cbegin(),result.nodes.cend(),[](const auto& item){return item.kind=="sequences";}))
     result.nodes<<child(n,"sequences","序列");
   return result;
 }

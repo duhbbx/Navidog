@@ -121,6 +121,7 @@ private:
     bool submitMysqlEvent(const ConnectionProfile &, const QString &requestId, bool writing,
                           std::function<MysqlEventDefinition(Database &, const Cancellation &)>);
     void closeQueryLanes(const QString& profileId,const QString* database=nullptr,const QString* sessionId=nullptr);
+    void prepareDefinitionSessions(const ConnectionProfile&, std::function<void(QString)>);
     void publishSessions();
     void updateSessions(int count, const QStringList& ids);
 };

@@ -1914,7 +1914,9 @@ private slots:
             QCOMPARE(datasets.nodes.size(),1);
             QCOMPARE(datasets.nodes[0].schema,QString("owned"));
             const auto folders = loadCatalog(*db,p,datasets.nodes[0],token);
-            QCOMPARE(folders.nodes.size(),2);
+            QCOMPARE(folders.nodes.size(),4);
+            QVERIFY(std::any_of(folders.nodes.cbegin(),folders.nodes.cend(),[](const auto& n){return n.kind=="functions";}));
+            QVERIFY(std::any_of(folders.nodes.cbegin(),folders.nodes.cend(),[](const auto& n){return n.kind=="procedures";}));
             const auto tables = loadCatalog(*db,p,folders.nodes[0],token);
             const auto views = loadCatalog(*db,p,folders.nodes[1],token);
             QCOMPARE(tables.nodes.size(),1);

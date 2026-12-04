@@ -1531,7 +1531,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
     item->setData(0, RequestRole, QUuid::createUuid().toString());
     if ((node.kind == "function" || node.kind == "procedure") &&
         !node.key.isEmpty())
-        item->setText(0, node.name + "(" + node.detail + ")");
+        item->setText(0, navidog::catalogNodeLabel(node));
     if (node.kind == "column" && !node.detail.isEmpty())
         item->setText(0, node.name + ' ' + node.detail);
     item->setToolTip(0, node.detail);
@@ -1707,7 +1707,7 @@ void NavigationPane::reconcileCatalogChildren(
                                                    : ' ' + node.detail));
             else if ((node.kind == "function" || node.kind == "procedure") &&
                      !node.key.isEmpty())
-                child->setText(0, node.name + "(" + node.detail + ")");
+                child->setText(0, navidog::catalogNodeLabel(node));
         }
         current.erase(entry);
     }
@@ -2474,7 +2474,7 @@ QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const navidog::Catalog
             auto kind = node.kind;
             if (kind == "builtin") {
                 kind = "function";
-                identity = node.name + ':' + node.detail.mid(QString("args=").size());
+                identity = node.name + ':' + (node.tableProperties.contains("argumentCount") ? node.tableProperties.value("argumentCount").toString() : node.detail.mid(QString("args=").size()).section(" · ",0,0));
             }
             if (!identity.isEmpty() &&
                 navidog::metadataObjectFingerprint(kind, node.schema, identity) == target.key)

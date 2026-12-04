@@ -9,6 +9,8 @@ struct CatalogNode {
   QVariantMap tableProperties;
   QString comment;
 };
+// Display overload identity consistently in the tree and object list.
+QString catalogNodeLabel(const CatalogNode&);
 struct CatalogTableField {
   enum class Format { Text, Number, Bytes };
   const char* key;

@@ -827,6 +827,7 @@ public:
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
     }
+    QueryResult irisSource(const IrisSourceRequest& request,const Cancellation& cancel)override{return database_->irisSource(request,cancel);}
     QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{
         return database_->redisKeys(limits,cancel);
     }
@@ -878,6 +879,7 @@ public:
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
     }
+    QueryResult irisSource(const IrisSourceRequest& request,const Cancellation& cancel)override{return database_->irisSource(request,cancel);}
     QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{
         return database_->redisKeys(limits,cancel);
     }

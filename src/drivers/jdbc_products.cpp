@@ -61,7 +61,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         spec.scriptDialect = scriptDialect(p.driver);
         spec.connectTimeout = p.advanced.connectTimeout;
         spec.readTimeout = p.advanced.readTimeout;
-        spec.supportsTransactions = false;
+        spec.supportsTransactions = p.driver==DatabaseKind::Redshift;
         return connectJdbc(spec);
     }
     const VendorDriver* vendor = nullptr;
