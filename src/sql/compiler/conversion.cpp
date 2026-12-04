@@ -947,6 +947,13 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
     const auto recordMacro = [&](const std::optional<OracleSqlMacro> &macro) {
       if (macro) result.oracleSqlMacroAttributes.push_back({macro->origin.begin + begin, macro->origin.end + begin});
     };
+    const auto recordReturningModifiers = [&](const ModelProgram &model) {
+      for (const auto &query : model.queries)
+        for (const auto &expression : query.expressions)
+          if (expression.kind == ExprKind::OracleReturningColumn)
+            result.oracleReturningModifiers.push_back({begin + expression.origin.begin,
+                                                        begin + expression.origin.begin + expression.value.size()});
+    };
     if (isRoutineStart({dialect, options.extension}, tokens, i)) {
       ++result.routines;
       auto routine = compileRoutinePrefix(dialect, normalized.substr(begin),
@@ -956,12 +963,15 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
         for (const auto &declaration : package->declarations)
           if (const auto *member = std::get_if<OraclePackageMember>(&declaration))
             recordMacro(member->oracleSqlMacro);
-      if (dialect == Dialect::Oracle)
+      if (dialect == Dialect::Oracle) {
         for (const auto &node : routine.ast.nodes)
           if (node.oracleForall && !node.children.empty()) {
             const auto &body = routine.ast.nodes.at(node.children.front());
             result.oracleForallHeaders.push_back({node.origin.begin + begin, body.origin.begin + begin});
           }
+        if (options.extension == SqlExtension::None)
+          for (const auto &node : routine.model.nodes) recordReturningModifiers(node.code);
+      }
       errors = routine.diagnostics;
       shift(routine.runtimeDiagnostics, begin);
       for (auto &warning : routine.runtimeDiagnostics)
@@ -983,6 +993,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
                                batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
       auto c = compile(dialect, normalized.substr(begin, end - begin), options,
                        activeCatalog, context.namesAtStatement(names));
+      if (dialect == Dialect::Oracle && options.extension == SqlExtension::None) recordReturningModifiers(c->model);
       for (const auto &statement : c->statements)
         if (const auto &package = statement.package)
           for (const auto &member : package->declarations)

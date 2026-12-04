@@ -1,5 +1,7 @@
 #include "parser.hpp"
 #include "db2_merge.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
+#include <algorithm>
 #include <array>
 #include <set>
 namespace navidog::sql::compiler {
@@ -305,7 +307,14 @@ Statement Parser::merge() {
   }
   if (postgresModern && !context_.options.postgresAtLeast(17) && at("RETURNING"))
     fail("MERGE RETURNING requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
-  if (grammar.sqlserver || postgresModern) returning(s);
+  const auto oracleReturning = featureStatus(context_.dialect, context_.options, SqlFeature::OracleMergeReturning);
+  if (oracleReturning != FeatureStatus::Unavailable && (at("RETURNING") || at("RETURN"))) {
+    if (oracleReturning == FeatureStatus::RequiresNewerVersion)
+      fail("MERGE RETURNING requires Oracle 23ai or later", DiagnosticCode::UnsupportedVersion);
+    if (std::any_of(s.mergeClauses.begin(), s.mergeClauses.end(), [](const auto &branch) { return branch.deleteWhere != 0; }))
+      fail("Oracle MERGE RETURNING is unavailable with a DELETE WHERE branch", DiagnosticCode::UnsupportedSyntax);
+  }
+  if (grammar.sqlserver || postgresModern || oracleReturning == FeatureStatus::Available) returning(s);
   if (at("OUTPUT") || at("RETURNING"))
     fail("MERGE output clauses require additional pseudo-column/version rules",
          DiagnosticCode::UnsupportedSyntax);

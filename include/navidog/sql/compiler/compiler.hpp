@@ -298,7 +298,8 @@ enum class ExprKind {
   OracleAssociativeChoice, // Key and value operands in a PL/SQL qualified expression.
   OracleExceptionStatus, // SQLCODE or SQLERRM bound to the implicit STANDARD package.
   OracleRecordField, // One record operand and the selected member name.
-  OracleNestedCollectionElement // A collection-valued expression and one parenthesized index.
+  OracleNestedCollectionElement, // A collection-valued expression and one parenthesized index.
+  OracleReturningColumn // One SQL column with an explicit OLD or NEW row version.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.

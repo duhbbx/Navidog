@@ -1741,6 +1741,7 @@ class Inference {
     else if (e.oracleCollectionMethod && e.routineType) type = *e.routineType;
     else if (const auto *local = localType(e.localSymbol)) type = *local;
     else if(e.binding)type=binding(*e.binding,depth+1);
+    else if(e.kind == ExprKind::Name && e.value == "ORACLE_RETURNING_ROWID")type.opaqueName = {"ROWID"};
     else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
     else if(e.rowBinding) {
       const auto &row = *e.rowBinding;
@@ -1756,6 +1757,13 @@ class Inference {
     case ExprKind::Null:type=categoryType(ValueType::Null);break;
     case ExprKind::OracleRecordField:
     case ExprKind::OracleNestedCollectionElement:
+      break;
+    case ExprKind::OracleReturningColumn:
+      type = child(0);
+      if (q.kind == StatementKind::Merge || q.kind == StatementKind::Select ||
+          (q.kind == StatementKind::Insert && e.value == "OLD") ||
+          (q.kind == StatementKind::Delete && e.value == "NEW"))
+        type.nullability = Nullability::Nullable;
       break;
     case ExprKind::OracleCursorAttribute:
     case ExprKind::OracleExceptionStatus: {

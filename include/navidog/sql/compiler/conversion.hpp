@@ -565,6 +565,7 @@ struct ScriptCheckResult {
   std::vector<Diagnostic> runtimeDiagnostics;
   std::vector<SourceRange> oracleSqlMacroAttributes;
   std::vector<SourceRange> oracleForallHeaders; // Each range ends at the embedded statement start.
+  std::vector<SourceRange> oracleReturningModifiers;
   std::size_t statements = 0, routines = 0;
   bool complete = true, metadataUsed = false;
   bool ok() const {return complete && diagnostics.empty();}

@@ -1050,6 +1050,42 @@ int main() {
       bad(oracle, Dialect::PostgreSQL, sql);
     }
     oraclePostgresWindowTransfers();
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      LanguageOptions language;
+      language.oracleMajor = 23;
+      MemoryCatalog catalog;
+      const auto quantity = std::make_shared<SqlType>(catalogTypeFromText(oracle, "NUMBER(9)").value());
+      catalog.tables.push_back({"", "", "ITEMS", {{"QTY", ValueType::Integer, quantity, true}}});
+      const auto insert = compile(oracle, "INSERT INTO items VALUES (7) RETURNING old qty,new qty INTO :o,:n;",
+                                  language, &catalog);
+      require(insert->ok() && insert->model.front().returning.size() == 2,
+              "Oracle row versions did not compile against native column metadata");
+      const auto &query = insert->model.front();
+      const auto &before = query.expressions.at(query.returning.front().expression);
+      const auto &after = query.expressions.at(query.returning.back().expression);
+      require(before.kind == ExprKind::OracleReturningColumn && before.value == "OLD" &&
+                  insert->source.slice(before.origin) == "old qty" &&
+                  insert->model.types.get(before.sqlType).nullability == Nullability::Nullable &&
+                  insert->model.types.get(after.sqlType).family == quantity->family,
+              "Oracle inserted OLD values lost their source range, type or nullability");
+      const std::string sql =
+          "MERGE INTO items t USING staging s ON (t.id=s.id) WHEN MATCHED THEN UPDATE SET t.qty=s.qty "
+          "RETURNING old t.qty,new t.qty INTO :old_value,:new_value;";
+      auto rendered = good(oracle, oracle, sql);
+      require(rendered.sql.find("OLD ") != std::string::npos && rendered.sql.find("NEW ") != std::string::npos,
+              "Oracle MERGE generation discarded explicit row versions");
+      bad(oracle, Dialect::PostgreSQL, sql);
+      ConversionOptions versions;
+      versions.language = language;
+      versions.targetLanguage = language;
+      versions.targetLanguage->oracleMajor = 21;
+      bad(oracle, oracle, sql, versions);
+      const auto formatted = formatSql(oracle, "DECLARE n NUMBER; BEGIN "
+          "UPDATE items SET qty=qty+1 RETURNING old qty INTO n; END;\n/");
+      require(formatted.ok() && formatted.sql.find("OLD qty") != std::string::npos,
+              "Oracle formatter did not identify the contextual OLD modifier in a routine");
+    }
     oracleReverseWindowPosition();
     {
       constexpr auto server = Dialect::SQLServer;

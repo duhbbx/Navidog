@@ -334,6 +334,8 @@ const char *kind(ExprKind k) {
     return "oracleRecordField";
   case ExprKind::OracleNestedCollectionElement:
     return "oracleNestedCollectionElement";
+  case ExprKind::OracleReturningColumn:
+    return "oracleReturningColumn";
   case ExprKind::OracleSequenceValue:
     return "oracleSequenceValue";
   case ExprKind::SequenceValue:

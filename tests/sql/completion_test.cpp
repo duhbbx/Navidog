@@ -175,6 +175,26 @@ int main() {
             "Oracle bulk output suggested a scalar field of a collection element");
     }
     {
+      constexpr auto oracle = Dialect::Oracle;
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "PUBLIC", "ITEMS", {{"ID", ValueType::Integer}, {"QTY", ValueType::Integer}}});
+      catalog.tables.push_back({"app", "PUBLIC", "SHIPPING",
+          {{"ID", ValueType::Integer}, {"SHIPPED", ValueType::Integer}}});
+      const auto at = [&](std::string text) { return complete(oracle, std::move(text), &catalog, "PUBLIC"); };
+      expect(at("UPDATE items SET qty=qty+1 RETURNING OL| INTO :prior_qty;"), "OLD", CompletionKind::Keyword);
+      expect(at("UPDATE items SET qty=qty+1 RETURNING OLD q| INTO :prior_qty;"), "QTY", CompletionKind::Column);
+      const auto local = at("DECLARE qty_local NUMBER; target NUMBER; BEGIN "
+          "UPDATE items SET qty=qty+1 RETURNING OLD q| INTO target; END;");
+      expect(local, "QTY", CompletionKind::Column);
+      check(!find(local, "QTY_LOCAL", CompletionKind::Variable),
+            "Oracle OLD proposed a lexical variable without a row version");
+      const auto output = at("MERGE INTO items t USING shipping s ON (t.id=s.id) "
+          "WHEN MATCHED THEN UPDATE SET t.qty=s.shipped RETURNING | INTO :result;");
+      expect(output, "QTY", CompletionKind::Column);
+      check(!find(output, "SHIPPED", CompletionKind::Column),
+            "Oracle MERGE RETURNING proposed a source column");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string header = "CREATE PROCEDURE audit_change() LANGUAGE plpgsql AS $$\n";
       expect(complete(pg, header + "#VAR|\nBEGIN NULL; END $$;"),

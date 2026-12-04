@@ -204,6 +204,8 @@ constexpr auto featureTable = [] {
     {F::OracleModernSetOperators, oracleVersion<21>},
     {F::OracleGroupingAliases, oracleVersion<23>},
     {F::OracleDirectDelete, oracleVersion<23>},
+    {F::OracleReturningRowVersion, oracleVersion<23>},
+    {F::OracleMergeReturning, oracleVersion<23>},
     {F::OracleGroupingPositions, oracle26ai},
     {F::OracleGroupingAll, oracle26ai},
     {F::OracleExtendedRowLockWait, oracle26ai},

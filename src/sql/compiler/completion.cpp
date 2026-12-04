@@ -169,6 +169,7 @@ class Completer {
   bool oracleMacroColumnList = false;
   std::vector<const TableDefinition *> oracleMacroInputTables;
   bool postgresMergeReturning = false, privilegeRelation = false;
+  bool oracleReturningProjection = false;
   bool expressionSlot = false;
   bool compositeFieldSite = false;
   std::optional<SqlServerMethodOwner> sqlServerInstanceMethod;
@@ -1796,6 +1797,13 @@ class Completer {
       const bool insideReturning = q->postgresReturning && q->postgresReturning->origin.begin <= at &&
                                    at <= q->postgresReturning->origin.end;
       postgresMergeReturning |= insideReturning && q->kind == StatementKind::Merge;
+      const bool oracleOutput = dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
+          std::any_of(q->returning.begin(), q->returning.end(), [&](const auto &projection) {
+            const auto span = q->expressions.at(projection.expression).origin;
+            return span.begin <= at && at < span.end;
+          });
+      oracleReturningProjection |= oracleOutput;
+      const bool oracleMergeOutput = oracleOutput && q->kind == StatementKind::Merge && q->targetTable;
       const auto *visibleHere = visibleParent;
       if (q == chosen) {
         for (const auto &table : q->tables) {
@@ -1880,6 +1888,7 @@ class Completer {
         }
       }
       for (std::size_t i = 0; i < q->tables.size(); ++i) {
+        if (oracleMergeOutput && i != *q->targetTable) continue;
         if (visibleHere && std::find(visibleHere->begin(), visibleHere->end(), i) == visibleHere->end())
           continue;
         const auto &t = q->tables[i];
@@ -8149,6 +8158,13 @@ class Completer {
     if (!firebirdScalar && qualifier.empty() && !quotedPrefix && !parameterPrefix)
       for (const auto &word : nameSite.expressionKeywords)
         add(word, word + " ", "optional keyword before an expression", CompletionKind::Keyword, 120);
+    if (oracleReturningProjection) {
+      expect = Expect::Expression;
+      if (!quotedPrefix && !parameterPrefix && qualifier.empty())
+        for (const auto &word : nameSite.keywords)
+          add(word, word + " ", "Oracle RETURNING row version", CompletionKind::Keyword, 150);
+      return;
+    }
     if (!nameSite.keywords.empty() && !firebirdScalar) {
       if (nameSite.kind == NameCompletionKind::MaterializedView) {
         if (!quotedPrefix && !parameterPrefix && qualifier.empty())
@@ -9083,6 +9099,7 @@ class Completer {
     }
   }
   void variables(bool cursorOnly = false) {
+    if (nameSite.oracleReturningColumn) return;
     if (!cursorOnly && qualifier.empty() && expect == Expect::Expression)
       for (const auto &parameter : nameSite.duckDbMacroParameters) {
         stop();
@@ -10540,8 +10557,10 @@ public:
           columns();
         }
         variables();
-        functions();
-        if (expect == Expect::Expression) oracleSequenceValues();
+        if (!nameSite.oracleReturningColumn) {
+          functions();
+          if (expect == Expect::Expression) oracleSequenceValues();
+        }
       }
       keywords();
       snippets();

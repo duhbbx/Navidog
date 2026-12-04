@@ -203,6 +203,7 @@ struct NameCompletionProbe {
   std::optional<std::vector<std::string>> tiDbTtlColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
   std::optional<bool> oracleReturningDestination = {}; // Whether the destination needs a collection.
+  bool oracleReturningColumn = false;
   bool sqlServerExecResultType = false;
   bool sqlServerSchemaBoundView = false;
   std::optional<SqlServerMethodOwner> sqlServerStaticMethod = {};
@@ -304,6 +305,7 @@ protected:
   std::size_t cursor_ = 0, depth_ = 0, syntaxNodes_ = 0;
   bool mergeOutput_ = false;
   bool postgresReturning_ = false;
+  bool oracleReturning_ = false;
   bool postgresTriggerPredicate_ = false;
   bool oraclePaginationExpression_ = false;
   const DdlSyntax *mysqlExpressionIndex_ = nullptr;

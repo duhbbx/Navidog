@@ -3705,6 +3705,11 @@ public:
     }
     Visible returnVisible = visible;
     auto returnShape = visibleShape;
+    if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None &&
+        m.kind == StatementKind::Merge && m.targetTable && !m.returning.empty()) {
+      returnVisible = {*m.targetTable};
+      returnShape = shapeForTables(m, returnVisible);
+    }
     if (s.postgresReturning && m.target) bindPostgresReturning(*s.postgresReturning, m, returnVisible);
     if (s.firebirdReturning && m.target) {
       for (const auto version : {DmlRowVersion::Old, DmlRowVersion::New}) {
@@ -7834,7 +7839,7 @@ private:
     return result;
   }
   void bindName(ModelSelect &m, ModelExpression &e, const Visible &visible,
-                const Frames &outer, std::shared_ptr<const Shape> shape) {
+                const Frames &outer, std::shared_ptr<const Shape> shape, bool returningColumn = false) {
     if (mySqlTransitionRow(m.context, e)) return;
     if (e.value=="MYSQL_ROUTINE_INTEGER") {
       // stable_integer's ident denotes a stored-program local, even when a
@@ -7856,6 +7861,10 @@ private:
       if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None ||
           e.kind != ExprKind::Name || local || e.localRecord || e.name.size() < 2 || e.name.size() > 3 ||
           !isOracleSequenceMember(e.name.back())) return false;
+      if (returningColumn) {
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin, "Oracle RETURNING row versions cannot qualify a sequence");
+        return true;
+      }
       e.kind = ExprKind::OracleSequenceValue;
       e.value = std::move(e.name.back());
       e.name.pop_back();
@@ -7868,12 +7877,29 @@ private:
     const bool qualified = e.name.size() > 1, star = e.kind == ExprKind::Star;
     const auto versionColumn = c.dialect == Dialect::Oracle && !star
         ? oracleVersionColumnType(e.name.back()) : std::optional<SqlType>{};
-    const std::vector<std::string> prefix = versionColumn && qualified
+    const bool returningRowid = returningColumn && e.name.back() == "ROWID";
+    const std::vector<std::string> prefix = (versionColumn || returningRowid) && qualified
         ? std::vector<std::string>(e.name.begin(), e.name.end() - 1) : std::vector<std::string>{};
     for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
       auto found = lookup(*it, e);
       if (qualified && !found.qualifier)
         continue;
+      if (returningRowid && found.bindings.empty()) {
+        std::size_t sources = 0;
+        for (const auto i : it->visible) {
+          const auto &table = it->query->tables[i];
+          if (!table.query && !table.pseudo && !table.name.empty() &&
+              (!qualified || matchesTable(*it->query, i, prefix))) ++sources;
+        }
+        if (sources == 1) {
+          e.value = "ORACLE_RETURNING_ROWID";
+          return;
+        }
+        if (sources > 1) {
+          c.report(DiagnosticCode::AmbiguousColumn, e.origin, "ROWID in RETURNING names more than one relation");
+          return;
+        }
+      }
       if (firebirdImplicitRecord && found.qualifier) {
         local = e.localSymbol = 0;
         e.localRecordMember = false;
@@ -8678,6 +8704,7 @@ private:
     struct BindingWork {
       ExprId expression;
       bool oracleProceduralIndex = false;
+      bool oracleReturningColumn = false;
     };
     std::vector<BindingWork> work{{root}};
     std::vector<ExprId> compositeWork;
@@ -8687,7 +8714,7 @@ private:
     while (!work.empty()) {
       if ((visits++ & 255u) == 0)
         checkStop(c);
-      const auto [id, proceduralIndex] = work.back();
+      const auto [id, proceduralIndex, returningColumn] = work.back();
       work.pop_back();
       if (m.expressions[id].oracleMacroOperand) continue;
       if (!proceduralIndex && outputAlias && nestedAliases &&
@@ -8697,13 +8724,24 @@ private:
       const bool columnMethod = receiver != pending.sqlServerReceivers.end() &&
           (!rowSourceCall || id != root) && bindSqlServerColumnMethod(m, id, receiver->second, visible, outer, shape);
       auto &e = m.expressions[id];
+      if (returningColumn) {
+        // OLD/NEW qualify a SQL column, including one in a correlated
+        // subquery. A lexical PL/SQL variable cannot provide a row version.
+        e.localSymbol = 0;
+        e.localRecord.reset();
+        e.localRecordMember = false;
+        e.localRecordMembers = 0;
+        e.type = ValueType::Unknown;
+      }
       const bool collectionSubscript = e.kind == ExprKind::Call && !e.oracleListAgg &&
           bindOracleCollectionSubscript(m, e, proceduralIndex || oracleReturningDestination);
       if (!collectionSubscript) bindOracleExceptionStatus(m, e);
       const auto boundReceiver = e.kind == ExprKind::SqlServerTypeMethod && e.value == "column" ? 1 : 0;
       const bool nestedIndex = e.kind == ExprKind::OracleNestedCollectionElement;
       for (std::size_t i = boundReceiver; i < e.operands.size(); ++i)
-        work.push_back({e.operands[i], proceduralIndex || collectionSubscript || (nestedIndex && i == 1)});
+        work.push_back({e.operands[i], !returningColumn &&
+                        (proceduralIndex || collectionSubscript || (nestedIndex && i == 1)),
+                        e.kind == ExprKind::OracleReturningColumn});
       if (nestedIndex || e.kind == ExprKind::OracleRecordField) oracleAccess.push_back(id);
       if (postgresTypes && (e.kind == ExprKind::PostgresCompositeField || e.kind == ExprKind::Subscript ||
                             e.kind == ExprKind::ArrayConstructor))
@@ -8773,7 +8811,7 @@ private:
       // optional double-quoted string fallback without changing its spelling.
       const bool quotedFilename = m.sqliteMaintenance && e.kind == ExprKind::Name && e.name.size() == 1 &&
           c.source.slice(e.origin).substr(0, 1) == "\"";
-      if (proceduralIndex && e.kind == ExprKind::Name && !collectionMember) {
+      if (proceduralIndex && !returningColumn && e.kind == ExprKind::Name && !collectionMember) {
         // The SQL compiler delegates the subscript expression to PL/SQL.
         // Even an identically named SQL column cannot stand in for a local.
         e.oracleProceduralIndex = true;
@@ -8783,7 +8821,7 @@ private:
       } else if (!quotedFilename && !collectionMember && !bindSqliteBooleanName(m, e, visible, outer, shape) &&
           !(postgresGeneration && m.ddl && !postgresGenerationSystemColumn(*m.ddl, e).empty()) &&
           (e.kind == ExprKind::Name || e.kind == ExprKind::Star))
-        bindName(m, e, visible, outer, shape);
+        bindName(m, e, visible, outer, shape, returningColumn);
       if (postgresTypes && e.binding) {
         const auto &binding = *e.binding;
         const ModelSelect *owner = &m;

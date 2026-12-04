@@ -1206,6 +1206,35 @@ ExprId Parser::primary() {
       nameToken())
     nameCompletionProbe_->expression = true;
   if (const auto expression = specializedValue()) return expression;
+  if (oracleReturning_) {
+    const auto available = featureStatus(context_.dialect, context_.options, SqlFeature::OracleReturningRowVersion);
+    if (completionNameAhead() && available == FeatureStatus::Available &&
+        current().range.begin == nameCompletionProbe_->offset) {
+      nameCompletionProbe_->keywords.emplace_back("OLD");
+      nameCompletionProbe_->keywords.emplace_back("NEW");
+    }
+    const bool rowKeyword = at("OLD") || at("NEW");
+    if (rowKeyword && !at(".", 1)) {
+      const auto &next = tokens_.at(std::min(cursor_ + 1, tokens_.size() - 1));
+      const bool nextIsName = next.kind == TokenKind::Identifier ||
+          (next.kind == TokenKind::Word && !reserved(next.value));
+      if (available != FeatureStatus::Available && nextIsName)
+        fail("explicit OLD and NEW values in RETURNING require Oracle 23ai or later",
+             DiagnosticCode::UnsupportedVersion);
+      if (available == FeatureStatus::Available) {
+        const auto version = take();
+        if (completionNameAhead()) {
+          nameCompletionProbe_->expression = true;
+          nameCompletionProbe_->oracleReturningColumn = true;
+        }
+        auto name = qualifiedName();
+        const SourceRange columnRange{name.front().range.begin, name.back().range.end};
+        const auto column = node({ExprKind::Name, columnRange, {}, std::move(name), {}});
+        return node({ExprKind::OracleReturningColumn, {version.range.begin, previous().range.end},
+                     asciiUpper(version.value), {}, {column}});
+      }
+    }
+  }
   if (context_.options.extension == SqlExtension::DuckDb) {
     noteDuckDbLambdaLocals();
     if (at("[")) return arrayConstructor(false);

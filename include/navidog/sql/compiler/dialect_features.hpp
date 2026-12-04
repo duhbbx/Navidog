@@ -114,6 +114,8 @@ enum class SqlFeature {
   FirebirdSegmentedStrings,
   TrinoUnicodeBinaryWhitespace,
   PolarDbAlterSystemOptions,
+  OracleReturningRowVersion,
+  OracleMergeReturning,
   Count
 };
 

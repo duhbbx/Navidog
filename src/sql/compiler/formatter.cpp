@@ -1575,7 +1575,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
     };
     auto ast = compile(dialect, source, language);
     result.syntaxSupported = ast->syntaxValid;
-    const auto markMacro = [&](SourceRange range) {
+    const auto markContextualKeywords = [&](SourceRange range) {
       auto token = std::lower_bound(tokens.begin(), tokens.end(), range.begin,
           [](const auto &item, std::size_t offset) { return item.range.begin < offset; });
       for (; token != tokens.end() && token->range.begin < range.end; ++token)
@@ -1584,7 +1584,13 @@ FormatResult runFormat(Dialect dialect, std::string source,
     for (const auto &statement : ast->statements)
       if (const auto &package = statement.package)
         for (const auto &member : package->declarations)
-          if (member.oracleSqlMacro) markMacro(member.oracleSqlMacro->origin);
+          if (member.oracleSqlMacro) markContextualKeywords(member.oracleSqlMacro->origin);
+    if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None)
+      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
+        const auto &expression = ast->ast.expression(id);
+        if (expression.kind == ExprKind::OracleReturningColumn)
+          markContextualKeywords({expression.range.begin, expression.range.begin + expression.value.size()});
+      }
     const bool routineHeader = !depth && !result.syntaxSupported &&
         std::any_of(tokens.begin(), tokens.end(), [dialect, &language](const auto &token) {
           return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
@@ -1596,7 +1602,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
     if (routineHeader) {
       const auto script = checkSqlScript(dialect, source, language);
       result.syntaxSupported = script.routines != 0 && script.ok();
-      for (const auto range : script.oracleSqlMacroAttributes) markMacro(range);
+      for (const auto range : script.oracleSqlMacroAttributes) markContextualKeywords(range);
+      for (const auto range : script.oracleReturningModifiers) markContextualKeywords(range);
       for (const auto header : script.oracleForallHeaders) {
         auto token = std::lower_bound(tokens.begin(), tokens.end(), header.begin,
             [](const auto &item, std::size_t offset) { return item.range.begin < offset; });

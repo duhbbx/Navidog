@@ -74,7 +74,8 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
         e.type = query.expressions[ref].type;
       continue;
     }
-    if (e.kind == ExprKind::Window || e.kind == ExprKind::AggregateFilter) {
+    if (e.kind == ExprKind::Window || e.kind == ExprKind::AggregateFilter ||
+        e.kind == ExprKind::OracleReturningColumn) {
       e.type = child(0);
       continue;
     }
@@ -707,7 +708,11 @@ class Semantics {
       error(layout.keyOrigin, "Doris key columns must lead the table definition in the same order");
   }
   void oracleReturning(const ModelSelect &q) {
-    const bool allowAggregate = q.kind == StatementKind::Update || q.kind == StatementKind::Delete;
+    const bool mergeUpdatesOnly = q.kind == StatementKind::Merge && !q.mergeClauses.empty() &&
+        std::all_of(q.mergeClauses.begin(), q.mergeClauses.end(), [](const auto &clause) {
+          return clause.action == MergeAction::Update;
+        });
+    const bool allowAggregate = q.kind == StatementKind::Update || q.kind == StatementKind::Delete || mergeUpdatesOnly;
     bool hasAggregate = false;
     const ModelExpression *ungroupedColumn = nullptr;
     for (const auto &projection : q.returning) {

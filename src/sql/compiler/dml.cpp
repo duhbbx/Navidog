@@ -667,8 +667,10 @@ void Parser::returning(Statement &s) {
       bool oldMerge;
       bool &postgres;
       bool oldPostgres;
-      ~RestoreOutputScope() { merge=oldMerge; postgres=oldPostgres; }
-    } restore{mergeOutput_,mergeOutput_,postgresReturning_,postgresReturning_};
+      bool &oracle;
+      bool oldOracle;
+      ~RestoreOutputScope() { merge=oldMerge; postgres=oldPostgres; oracle=oldOracle; }
+    } restore{mergeOutput_,mergeOutput_,postgresReturning_,postgresReturning_,oracleReturning_,oracleReturning_};
     postgresReturning_ = context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension);
     mergeOutput_=(g.output || (postgresReturning_ && context_.options.postgresAtLeast(17))) && s.kind==StatementKind::Merge;
     const auto start=previous().range.begin;
@@ -711,7 +713,9 @@ void Parser::returning(Statement &s) {
         expect(")");
       }
     }
+    oracleReturning_ = nativeOracle;
     projections(s.returning);
+    oracleReturning_ = restore.oldOracle;
     if (mariaDb && at("INTO")) fail("MariaDB RETURNING does not accept INTO");
     if (s.postgresReturning) s.postgresReturning->origin.end = previous().range.end;
     if (context_.dialect == Dialect::Firebird && (s.kind == StatementKind::Update || s.firebirdUpsert))

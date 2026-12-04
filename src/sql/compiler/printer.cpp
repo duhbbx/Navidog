@@ -912,6 +912,16 @@ class Printer {
         }
         break;
       }
+      case ExprKind::OracleReturningColumn:
+        if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OracleReturningRowVersion) ||
+            program.sourceDialect != dialect || program.sourceExtension != targetExtension)
+          fail("explicit Oracle OLD and NEW values require the native RETURNING clause");
+        if (e.operands.size() != 1 || expression(q, e.operands.front()).kind != ExprKind::Name ||
+            (e.value != "OLD" && e.value != "NEW"))
+          fail("invalid Oracle RETURNING row version", DiagnosticCode::InvalidQueryShape);
+        put(e.value + " ");
+        child(e.operands.front());
+        break;
       case ExprKind::OracleRecordField:
       case ExprKind::OracleNestedCollectionElement:
         if (!oracle() || program.sourceDialect != dialect || targetExtension != SqlExtension::None ||
@@ -4822,7 +4832,10 @@ class Printer {
       h2KeyedMerge(q);
       return;
     }
-    if ((!mssql() && q.outputInto) || (!mssql() && !pg() && !q.returning.empty()) || !q.returningInto.empty())
+    const bool oracleReturning = hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OracleMergeReturning) &&
+        program.sourceDialect == dialect && program.sourceExtension == targetExtension;
+    if ((!mssql() && q.outputInto) || (!mssql() && !pg() && !oracleReturning && !q.returning.empty()) ||
+        (!oracleReturning && !q.returningInto.empty()))
       fail("MERGE output clauses are not covered");
     if (mysql() || sqlite())
       fail("MERGE is unavailable in target dialect");
@@ -4916,7 +4929,7 @@ class Printer {
     }
     if (q.db2MergeElseIgnore) put(" ELSE IGNORE");
     writeIsolation(q);
-    if (mssql() || pg()) returning(q);
+    if (mssql() || pg() || oracleReturning) returning(q);
   }
   void ddl(const ModelStatement &);
   void postgresPrivilege(const ModelStatement &);
