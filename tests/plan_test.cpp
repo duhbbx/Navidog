@@ -15,6 +15,7 @@ private slots:
   void mysqlNestedLoopAndCostStrings();
   void tidbTabularPlanPreservesHierarchy();
   void trinoPlanPreservesFragmentsAndVectorCosts();
+  void firebirdDetailedPlanKeepsAccessType();
   void vendorJsonVariantsAndOceanBaseUnits();
   void requestAndOriginalRowsRemainInspectable();
   void sqlServerXmlPreservesHierarchyAndRejectsEntities();
@@ -39,6 +40,24 @@ void PlanTest::postgresHierarchyAndUnknownValues() {
                                document("[{\"Plan\":{}}]"))
                .complete);
 }
+void PlanTest::firebirdDetailedPlanKeepsAccessType() {
+  const auto result = document(QStringLiteral(R"PLAN(
+Select Expression
+    -> Filter
+        -> Table "EVENTS" as "E" Access By ID
+            -> Index "PK_EVENTS" Unique Scan
+)PLAN"));
+  const auto plan = decodeEstimatedPlan(DatabaseKind::Firebird, result);
+  QVERIFY2(plan.complete, qPrintable(plan.warning));
+  QCOMPARE(plan.format, QStringLiteral("firebird-native-tree"));
+  QCOMPARE(plan.nodes.size(), 4);
+  QCOMPARE(plan.nodes[2].object, QStringLiteral("EVENTS"));
+  QCOMPARE(plan.nodes[2].alias, QStringLiteral("E"));
+  QCOMPARE(plan.nodes[3].index, QStringLiteral("PK_EVENTS"));
+  QVERIFY(!decodeEstimatedPlan(DatabaseKind::Firebird,
+      document(QStringLiteral("Select Expression\n        -> Filter"))).complete);
+}
+
 void PlanTest::trinoPlanPreservesFragmentsAndVectorCosts() {
   const auto result = document(QStringLiteral(
       R"PLAN({"0":{"id":"7","name":"Output","descriptor":{},"estimates":[{"outputRowCount":2,"outputSizeInBytes":18,"cpuCost":17,"memoryCost":3,"networkCost":2}],"children":[{"id":"8","name":"RemoteSource","descriptor":{"sourceFragmentIds":"[1]"},"children":[]}]},"1":{"id":"0","name":"TableScan","descriptor":{"table":"tpch:tiny.orders"},"children":[]}})PLAN"));

@@ -142,6 +142,13 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   if (k == DatabaseKind::Trino)
     return document(checked(*db, "EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON) " + statement,
                             limits, cancel, trace, binding));
+  if (k == DatabaseKind::Firebird) {
+    if (trace) {
+      trace->issued = true;
+      trace->commands << statement << "Firebird isc_info_sql_explain_plan";
+    }
+    return document(db->readPreparedPlan(statement, limits, cancel));
+  }
   db->setAutoCommit(false);
   if (k == DatabaseKind::Dameng)
     return document(checked(*db, "EXPLAIN FOR " + statement, limits, cancel, trace, binding));

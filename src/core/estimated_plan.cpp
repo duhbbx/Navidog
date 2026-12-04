@@ -112,6 +112,37 @@ struct Decoder {
       postgres(child.toObject(), id, depth + 1);
     }
   }
+  void firebird(const QString &planText) {
+    static const QRegularExpression objectPattern(QStringLiteral(
+        R"PLAN(^(Table|Index) "((?:[^"]|"")*)"(?: as "((?:[^"]|"")*)")?)PLAN"));
+    QVector<int> ancestors;
+    for (const auto &line : planText.split('\n')) {
+      const auto trimmed = line.trimmed();
+      if (trimmed.isEmpty()) continue;
+      const int indent = int(line.indexOf(trimmed));
+      if (indent < 0 || indent % 4 || (indent && !trimmed.startsWith("-> ")))
+        throw std::runtime_error("Firebird 执行计划缩进无效");
+      const int depth = indent / 4;
+      if (depth > ancestors.size()) throw std::runtime_error("Firebird 执行计划缺少父节点");
+      ancestors.resize(depth);
+      const auto label = depth ? trimmed.mid(3) : trimmed;
+      EstimatedPlanNode node;
+      node.operation = label.left(2048);
+      const auto match = objectPattern.match(label);
+      if (match.hasMatch()) {
+        const auto decoded = [&](int group) {
+          return match.captured(group).replace(QString(2, QChar('"')), QString(QChar('"')));
+        };
+        if (match.captured(1) == "Table") {
+          node.object = decoded(2);
+          node.alias = decoded(3);
+        } else {
+          node.index = decoded(2);
+        }
+      }
+      ancestors << add(std::move(node), ancestors.isEmpty() ? -1 : ancestors.back(), depth);
+    }
+  }
   void trino(const QJsonObject &object, int parent, int depth, const QString &fragment) {
     EstimatedPlanNode node;
     node.operation = object.value("name").toString().trimmed().left(256);
@@ -609,6 +640,7 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
   if (kind == DatabaseKind::H2) plan.format = "h2-text";
   if (kind == DatabaseKind::DuckDb) plan.format = "duckdb-json";
   if (kind == DatabaseKind::Trino) plan.format = "trino-distributed-json";
+  if (kind == DatabaseKind::Firebird) plan.format = "firebird-native-tree";
   if (kind == DatabaseKind::ClickHouse) plan.format = "clickhouse-json";
   if (kind == DatabaseKind::OpenGauss) plan.format = "opengauss-json";
   if (kind == DatabaseKind::MongoDb) plan.format = "mongodb-json";
@@ -677,6 +709,9 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
       decoder.cockroach(result);
     } else if (isAnalyticalMySql(kind)) {
       decoder.analyticalFragments(result);
+    } else if (kind == DatabaseKind::Firebird) {
+      if (result.rows.size() != 1 || plan.raw.isEmpty()) throw std::runtime_error("Firebird 执行计划内容无效");
+      decoder.firebird(QString::fromUtf8(plan.raw));
     } else if (kind == DatabaseKind::Trino) {
       QJsonParseError error;
       const auto json = QJsonDocument::fromJson(plan.raw, &error);

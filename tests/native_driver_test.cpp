@@ -7,6 +7,7 @@
 #include "navidog/metadata_cache.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_service.hpp"
+#include "navidog/query_plan.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include <QtTest>
@@ -1652,6 +1653,14 @@ private slots:
         QVERIFY(type && type->columns.size() == 3);
         QVERIFY(type->columns[1].sqlType && type->columns[1].sqlType->precision == 18 &&
                 type->columns[1].sqlType->scale == 2);
+        PlanRequestTrace trace;
+        const auto planInput = "UPDATE " + name + " SET PAYLOAD='never-executed' WHERE ID=1";
+        const auto plan = decodeEstimatedPlan(profile.driver, readQueryPlan(profile, planInput, {}, token, {}, {}, &trace));
+        QVERIFY2(plan.complete, qPrintable(plan.warning));
+        QCOMPARE(plan.format, QStringLiteral("firebird-native-tree"));
+        QVERIFY(trace.issued && trace.received);
+        QVERIFY(std::any_of(plan.nodes.cbegin(), plan.nodes.cend(), [&](const auto &node) { return node.object == name; }));
+        QCOMPARE(execute("SELECT PAYLOAD FROM " + name).rows.value(0).value(0).toString(), QStringLiteral("abcde"));
         const auto stop = cancellation();
         auto interrupt = std::async(std::launch::async, [stop] {
             std::this_thread::sleep_for(std::chrono::milliseconds(90));

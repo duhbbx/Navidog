@@ -143,6 +143,61 @@ public:
         } else if (transaction_) finish(action == TransactionAction::Commit);
         return out;
     }
+    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+        native::validate(sql, sql::Dialect::SQLite);
+        native::Collector collector(limits);
+        auto &result = collector.result;
+        if (cancel->load()) { result.cancelled = true; return result; }
+        const bool isolatedTransaction = !transaction_;
+        try {
+            if (isolatedTransaction) begin();
+            {
+                auto attachment = database_;
+                native::CancelWatch watch(cancel, [attachment]() mutable {
+                    ISC_STATUS_ARRAY status{};
+                    fb_cancel_operation(status, &attachment, fb_cancel_raise);
+                });
+                ISC_STATUS_ARRAY status{};
+                isc_stmt_handle statement = 0;
+                check(isc_dsql_allocate_statement(status, &database_, &statement), status);
+                const auto drop = qScopeGuard([&] {
+                    ISC_STATUS_ARRAY ignored{};
+                    isc_dsql_free_statement(ignored, &statement, DSQL_drop);
+                });
+                const auto text = sql.toUtf8();
+                if (text.size() > 65535) native::fail("Firebird 单条 SQL 超过 64 KiB");
+                check(isc_dsql_prepare(status, &transaction_, &statement, static_cast<unsigned short>(text.size()),
+                                       text.constData(), SQL_DIALECT_V6, nullptr), status);
+                if (!cancel->load()) {
+                    const char items[]{isc_info_sql_explain_plan, isc_info_end};
+                    const auto capacity = qBound(8, limits.maxCellBytes + 4, 32767);
+                    QByteArray buffer(capacity, '\0');
+                    check(isc_dsql_sql_info(status, &statement, short(sizeof(items)), items,
+                                           short(buffer.size()), buffer.data()), status);
+                    if (buffer[0] == isc_info_sql_explain_plan) {
+                        const auto size = isc_vax_integer(buffer.constData() + 1, 2);
+                        if (size < 1 || size > buffer.size() - 4) native::fail("Firebird 执行计划返回长度无效");
+                        result.cellTruncated = buffer[3 + size] == isc_info_truncated;
+                        result.columns << "PLAN";
+                        collector.add({QString::fromUtf8(buffer.constData() + 3, size)});
+                    } else if (buffer[0] == isc_info_truncated) {
+                        result.cellTruncated = true;
+                    } else {
+                        native::fail("Firebird 未返回详细执行计划");
+                    }
+                }
+            }
+            result.cancelled = cancel->load();
+            if (isolatedTransaction) finish(false);
+        } catch (const std::exception &error) {
+            result.cancelled = cancel->load();
+            if (!result.cancelled) result.error = QString::fromUtf8(error.what());
+            if (isolatedTransaction && transaction_) {
+                try { finish(false); } catch (...) { usable_ = false; }
+            }
+        }
+        return result;
+    }
     QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
         return executeBound(sql, {}, limits, cancel);
     }
