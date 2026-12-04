@@ -4528,6 +4528,8 @@ int main() {
       };
       expect(completeDm("CREATE PROCEDURE stock_total WITH ENC"), "ENCRYPTION", CompletionKind::Keyword);
       expect(completeDm("CREATE PROCEDURE stock_total WI"), "WITH ENCRYPTION", CompletionKind::Keyword);
+      expect(completeDm("CREATE FUNCTION stock_total FO"), "FOR CALCULATE", CompletionKind::Keyword);
+      expect(completeDm("CREATE FUNCTION stock_total WITH ENCRYPTION FOR CA"), "CALCULATE", CompletionKind::Keyword);
       expect(completeDm("CREATE PROCEDURE stock_total(p_amount IN INT) AS BEGIN p_am"),
              "P_AMOUNT", CompletionKind::Variable);
     }

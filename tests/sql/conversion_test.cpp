@@ -3455,6 +3455,22 @@ END;
       require(formatted.ok() && formatted.syntaxSupported &&
                   compileRoutine(Dialect::Oracle, formatted.sql, dm.language).ok(),
               "Dameng routine formatting changed the declaration");
+      const std::string calculate = "CREATE FUNCTION stock_calc FOR CALCULATE (p INT) RETURN INT "
+                                    "AS BEGIN RETURN ABS(p) + 2; END;";
+      const auto calculation = convertSql(Dialect::Oracle, Dialect::Oracle, calculate, dm);
+      require(calculation.ok() && calculation.targetValidated && calculation.sql.find(" FOR CALCULATE ") != std::string::npos,
+              "Dameng calculation function metadata was not preserved by native generation");
+      const auto ordinaryCall = checkSqlScript(Dialect::Oracle,
+          "CREATE FUNCTION stock_normal(p INT) RETURN INT AS BEGIN RETURN p; END;\n/\n"
+          "CREATE FUNCTION stock_calc FOR CALCULATE RETURN INT AS "
+          "BEGIN RETURN stock_normal(1); END;\n/\n", dm.language);
+      require(!ordinaryCall.ok() && std::any_of(ordinaryCall.diagnostics.begin(), ordinaryCall.diagnostics.end(),
+              [](const auto &diagnostic) { return diagnostic.message.find("system or calculation functions") != std::string::npos; }),
+              "Dameng calculation accepted a known ordinary DMSQL function");
+      const auto outputRows = convertSql(Dialect::Oracle, Dialect::Oracle,
+          "CREATE PROCEDURE stock_list(p INT) AS BEGIN SELECT p FROM DUAL; END;", dm);
+      require(outputRows.ok() && outputRows.targetValidated && outputRows.sql.find("SELECT") != std::string::npos,
+              "Dameng procedure lost its result-producing SELECT");
       dm.targetLanguage = LanguageOptions{};
       require(!convertSql(Dialect::Oracle, Dialect::Oracle, ddl, dm).ok(),
               "Dameng routine encryption escaped to a target without the feature");

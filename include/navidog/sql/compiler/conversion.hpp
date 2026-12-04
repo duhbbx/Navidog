@@ -400,6 +400,7 @@ struct FirebirdPsqlModule {
 };
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
+  SqlExtension extension = SqlExtension::None;
   bool function = false;
   bool anonymousBlock = false;
   bool postgresTrigger = false, postgresEventTrigger = false;
@@ -410,6 +411,7 @@ struct RoutineAst {
   bool ifNotExists = false;
   std::optional<SourceRange> ifNotExistsOrigin;
   std::optional<SourceRange> damengEncryption;
+  std::optional<SourceRange> damengCalculate;
   std::optional<std::string> comment;
   std::optional<TriggerDefiner> definer;
   std::string volatility = "VOLATILE";

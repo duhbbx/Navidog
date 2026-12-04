@@ -2022,6 +2022,14 @@ public:
         } else if (catalog) {
           definition = catalog->findTable(names, out.name);
         }
+        if (!definition && c.options.extension == SqlExtension::Dameng &&
+            out.name.size() == 1 && out.name.front() == "DUAL") {
+          // DM8 exposes DUAL as an unqualified system synonym. A visible
+          // catalog entry can shadow it, and SYS.DUAL is a different name.
+          definition.emplace();
+          definition->name = "DUAL";
+          definition->columns.push_back({"DUMMY", ValueType::String});
+        }
         if (!definition && c.dialect == Dialect::Firebird && out.name.size() == 1 &&
             out.name.front() == "RDB$DATABASE") {
           definition.emplace();

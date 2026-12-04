@@ -6,6 +6,14 @@ case no-from valid <<SQL
 SELECT 1;
 SQL
 
+case system-dual valid catalog=warehouse <<SQL
+SELECT DUMMY FROM DUAL;
+SQL
+
+case system-dual-unknown-column semantic-error UnknownColumn catalog=warehouse <<SQL
+SELECT ledger_id FROM DUAL;
+SQL
+
 case top-with-distinct valid catalog=warehouse <<SQL
 SELECT DISTINCT TOP (1+1) id FROM ledger ORDER BY id;
 SQL

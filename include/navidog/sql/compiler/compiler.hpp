@@ -3430,6 +3430,7 @@ struct RoutineDefinition {
   std::string proceduralLabel = {};
   bool proceduralUnqualified = true;
   std::optional<OracleSqlMacroKind> oracleSqlMacro;
+  std::optional<bool> damengCalculate = {};
 };
 bool oracleLocalRoutineMatches(const RoutineDefinition &, const std::vector<std::string> &);
 enum class LocalNamePolicy { PreferLocals, PreferColumns, ErrorOnConflict };

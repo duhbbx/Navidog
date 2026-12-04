@@ -300,6 +300,8 @@ class RoutineEmitter {
       fail(ast().origin, "routine name is missing");
     if (ast().damengEncryption && targetProfile().extension != SqlExtension::Dameng)
       fail(*ast().damengEncryption, "WITH ENCRYPTION requires a Dameng routine target");
+    if (ast().damengCalculate && targetProfile().extension != SqlExtension::Dameng)
+      fail(*ast().damengCalculate, "FOR CALCULATE requires a Dameng routine target");
     const auto guardOrigin = ast().ifNotExistsOrigin.value_or(ast().origin);
     if (ast().ifNotExists && oracle() && ast().dialect == target &&
         targetProfile().extension != SqlExtension::Dameng) {
@@ -464,7 +466,11 @@ class RoutineEmitter {
       if (node.syntax.kind == ProceduralKind::Sql &&
           (ast().dialect == Dialect::Oracle || ast().dialect == Dialect::PostgreSQL)) {
         for (const auto &q : node.code.queries) {
-          if (q.tables.empty() || q.catalogChecked) continue;
+          const bool damengKnownSources = ast().extension == SqlExtension::Dameng &&
+              std::all_of(q.tables.begin(), q.tables.end(), [](const auto &table) {
+                return table.definition && table.definition->complete;
+              });
+          if (q.tables.empty() || q.catalogChecked || damengKnownSources) continue;
           std::vector<bool> valuesScope;
           if (ast().dialect == Dialect::Oracle && q.kind == StatementKind::Insert &&
               q.insertSource == InsertSource::Values) {
@@ -496,6 +502,7 @@ class RoutineEmitter {
           !node.syntax.discardRows && !node.code.roots.empty() &&
           node.code.queries.at(node.code.roots.front() - 1).kind ==
               StatementKind::Select &&
+          !(ast().extension == SqlExtension::Dameng && targetProfile().extension == SqlExtension::Dameng) &&
           (pg() || oracle()))
         fail(node.syntax.origin,
              "bare SELECT result sets need an explicit INTO/PERFORM/REF "
@@ -2039,7 +2046,9 @@ public:
         }
       header += qualified(routineName);
       const bool parameterList = oracle() ? !ast().parameters.empty() : !mssql() || ast().function;
-      if (ast().damengEncryption) header += parameterList ? " WITH ENCRYPTION " : " WITH ENCRYPTION";
+      if (ast().damengEncryption) header += " WITH ENCRYPTION";
+      if (ast().damengCalculate) header += " FOR CALCULATE";
+      if ((ast().damengEncryption || ast().damengCalculate) && parameterList) header += ' ';
       if (parameterList)
         header += '(';
       else if (mssql())

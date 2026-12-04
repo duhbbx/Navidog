@@ -68,3 +68,79 @@ BEGIN
 END;
 /
 SQL
+
+case calculation-function routine-valid version=8.1.3.162 <<SQL
+CREATE FUNCTION stock_calc WITH ENCRYPTION FOR CALCULATE (p_amount IN INT) RETURN INT AS
+BEGIN
+  p_amount := ABS(p_amount);
+  RETURN p_amount + 2;
+END stock_calc;
+/
+SQL
+
+case calculation-function-cannot-run-select routine-error InvalidQueryShape version=8.1.3.162 <<SQL
+CREATE FUNCTION stock_calc FOR CALCULATE RETURN INT AS
+  amount INT;
+BEGIN
+  SELECT 5 INTO amount FROM DUAL;
+  RETURN amount;
+END;
+/
+SQL
+
+case calculation-function-cannot-declare-cursor routine-error InvalidQueryShape version=8.1.3.162 <<SQL
+CREATE FUNCTION stock_calc FOR CALCULATE RETURN INT AS
+  CURSOR stock_cursor IS SELECT 1 FROM DUAL;
+BEGIN
+  RETURN 1;
+END;
+/
+SQL
+
+case calculate-clause-requires-function routine-error ExpectedToken version=8.1.3.162 <<SQL
+CREATE PROCEDURE stock_calc FOR CALCULATE AS BEGIN NULL; END;
+/
+SQL
+
+case procedure-can-produce-result-set routine-valid version=8.1.3.162 <<SQL
+CREATE PROCEDURE stock_lookup(p_id IN INT) AS
+BEGIN
+  DECLARE
+    v_delta INT := 2;
+  BEGIN
+    SELECT p_id + v_delta AS id FROM DUAL;
+  END;
+END;
+/
+SQL
+
+case function-needs-into routine-error InvalidQueryShape version=8.1.3.162 <<SQL
+CREATE FUNCTION stock_lookup RETURN INT AS
+BEGIN
+  SELECT 1 FROM DUAL;
+  RETURN 2;
+END;
+/
+SQL
+
+case cursor-output-procedure-needs-into routine-error InvalidQueryShape version=8.1.3.162 <<SQL
+CREATE PROCEDURE stock_lookup(p_rows OUT SYS_REFCURSOR) AS
+BEGIN
+  SELECT 1 FROM DUAL;
+  OPEN p_rows FOR SELECT 2 FROM DUAL;
+END;
+/
+SQL
+
+case nested-function-needs-into routine-error InvalidQueryShape version=8.1.3.162 <<SQL
+CREATE PROCEDURE stock_lookup(p_id INT) AS
+  FUNCTION stock_nested RETURN INT IS
+  BEGIN
+    SELECT 1 FROM DUAL;
+    RETURN 2;
+  END stock_nested;
+BEGIN
+  SELECT p_id FROM DUAL;
+END stock_lookup;
+/
+SQL

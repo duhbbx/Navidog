@@ -4338,6 +4338,7 @@ public:
       : lexed(d, std::move(text), std::move(opts), "<routine>"),
         completionRecovery(recovery), completionSite(site) {
     out.ast.dialect = d;
+    out.ast.extension = lexed.options.extension;
     out.ast.securityDefiner = mysql(d) || d == Dialect::Oracle;
     out.ast.scopes.emplace_back();
     out.ast.symbols.emplace_back();
@@ -4455,6 +4456,18 @@ public:
         need("ENCRYPTION");
         out.ast.damengEncryption = SourceRange{start, tokens[at - 1].range.end};
       }
+      if (dameng() && out.ast.function) {
+        if (atCompletionSite()) {
+          if (out.ast.damengEncryption) completionKeywords({"FOR CALCULATE", "RETURN"});
+          else completionKeywords({"WITH ENCRYPTION", "FOR CALCULATE", "RETURN"});
+        }
+        if (is("FOR")) {
+          const auto start = take().range.begin;
+          completionKeywords({"CALCULATE"});
+          need("CALCULATE");
+          out.ast.damengCalculate = SourceRange{start, tokens[at - 1].range.end};
+        }
+      }
       enter();
       out.ast.scopes[scope].label = out.ast.name.back();
       parameters(out.ast.parameters);
@@ -4530,6 +4543,30 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   const bool postgresSql = out.ast.dialect == Dialect::PostgreSQL &&
                            out.ast.postgresBody != PostgresRoutineBody::PlPgSql;
+  const bool dameng = opts.extension == SqlExtension::Dameng;
+  std::vector<std::optional<bool>> damengResultSetScopes;
+  if (dameng && !completionAt) {
+    const auto allowsResults = [&](bool function, const auto &parameters) {
+      return !function && std::none_of(parameters.begin(), parameters.end(), [&](auto id) {
+        const auto &parameter = out.ast.symbols.at(id);
+        return parameter.mode != ParameterMode::In && (oracleRefcursor(parameter) ||
+            (parameter.type.name.size() == 1 && parameter.type.name.front() == "CURSOR"));
+      });
+    };
+    damengResultSetScopes.resize(out.ast.scopes.size());
+    damengResultSetScopes.front() = !out.ast.oraclePackageBody && allowsResults(out.ast.function, out.ast.parameters);
+    const auto setMember = [&](const OraclePackageMember &member) {
+      if (member.scope) damengResultSetScopes.at(member.scope) = allowsResults(member.function, member.parameters);
+    };
+    for (std::size_t i = 1; i < out.ast.oracleSubprograms.size(); ++i)
+      setMember(out.ast.oracleSubprograms[i].declaration);
+    if (out.ast.oraclePackageBody)
+      for (const auto &entry : out.ast.oraclePackageBody->declarations)
+        if (const auto *member = std::get_if<OraclePackageMember>(&entry)) setMember(*member);
+    for (std::size_t i = 1; i < damengResultSetScopes.size(); ++i)
+      if (!damengResultSetScopes[i].has_value())
+        damengResultSetScopes[i] = damengResultSetScopes.at(out.ast.scopes[i].parent);
+  }
   if (!completionAt && out.ast.function && mysql(out.ast.dialect) &&
       std::none_of(out.ast.nodes.begin(),out.ast.nodes.end(),[](const auto &node) {
         return node.kind==ProceduralKind::Return;
@@ -5074,6 +5111,11 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (completionAt && (node.expression.begin > *completionAt || node.expression.end <= *completionAt) &&
         !activeLoop(node, *completionAt) && !(cursorQuery && node.cursor && neededCursors.count(node.cursor->cursor)))
       continue;
+    if (out.ast.damengCalculate && !completionAt &&
+        (node.kind == ProceduralKind::Sql || node.kind == ProceduralKind::ExecuteDynamic ||
+         node.kind == ProceduralKind::ReturnQuery || queryLoopSource || node.cursor))
+      report({DiagnosticCode::InvalidQueryShape, node.origin,
+              "Dameng FOR CALCULATE functions cannot execute SQL statements or use cursors"});
     ProceduralModelNode lowered;
     lowered.syntax = node;
     bool selectIntoRecord = node.selectInto && node.selectInto->recordTarget;
@@ -5215,7 +5257,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                                  : scalar || node.discardRows ? "SELECT " : "";
       const std::string suffix = node.oracleProcedureInvocation == OracleProcedureInvocation::Bare
                                       ? "()"
-                                  : scalar && out.ast.dialect == Dialect::Oracle ? " FROM SYS.DUAL"
+                                  : scalar && out.ast.dialect == Dialect::Oracle && !dameng ? " FROM SYS.DUAL"
                                   : scalar && out.ast.firebirdModule ? " FROM RDB$DATABASE" : "";
       auto text = source.substr(node.expression.begin,
                                 node.expression.end - node.expression.begin);
@@ -5711,6 +5753,28 @@ void lower(RoutineCompilation &out, const std::string &source,
         }
       }
       lowered.code = std::move(c->model);
+      if (out.ast.damengCalculate && !completionAt && node.kind != ProceduralKind::Sql) {
+        for (const auto &query : lowered.code.queries)
+          for (const auto &expression : query.expressions) {
+            if (expression.query)
+              report({DiagnosticCode::InvalidQueryShape, node.expression,
+                      "Dameng FOR CALCULATE functions cannot use subqueries"});
+            if (!catalog || expression.kind != ExprKind::Call ||
+                builtinOperator(lowered.code.sourceProfile(), expression.name, expression.nameQuoted,
+                                expression.argumentCount())) continue;
+            const auto functions = catalog->findRoutines(query.context, expression.name, false);
+            bool incompatible = false, compatibleOrUnknown = false;
+            for (const auto &function : functions) {
+              if (expression.argumentCount() < function.minArguments ||
+                  (!function.variadic && expression.argumentCount() > function.maxArguments)) continue;
+              if (function.damengCalculate == false) incompatible = true;
+              else compatibleOrUnknown = true;
+            }
+            if (incompatible && !compatibleOrUnknown)
+              report({DiagnosticCode::InvalidQueryShape, node.expression,
+                      "a Dameng FOR CALCULATE function can only call system or calculation functions"});
+          }
+      }
       if (!completionAt && out.ast.dialect == Dialect::SQLServer && out.ast.function &&
           !lowered.code.roots.empty()) {
         const auto &root = lowered.code.at(lowered.code.roots.front() - 1);
@@ -5732,7 +5796,10 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (!completionAt && node.kind == ProceduralKind::Sql && !postgresSql && !node.selectInto &&
           (out.ast.dialect == Dialect::PostgreSQL || out.ast.dialect == Dialect::Oracle)) {
         const auto &query = lowered.code.at(lowered.code.roots.front() - 1);
-        if (query.kind == StatementKind::Select && (!node.discardRows || query.selectInto || query.target)) {
+        const bool damengResultSet = dameng && damengResultSetScopes.at(node.scope).value() &&
+                                     !query.selectInto && !query.target;
+        if (!damengResultSet && query.kind == StatementKind::Select &&
+            (!node.discardRows || query.selectInto || query.target)) {
           const auto start = node.origin.begin;
           const auto keyword = source.find_first_of(" \t\n\r", start);
           report({DiagnosticCode::InvalidQueryShape,
@@ -5740,7 +5807,8 @@ void lower(RoutineCompilation &out, const std::string &source,
               node.discardRows ? "PERFORM cannot have an INTO destination"
               : out.ast.dialect == Dialect::PostgreSQL
                   ? "PL/pgSQL SELECT requires INTO; use PERFORM to discard its rows"
-                  : "PL/SQL SELECT requires an INTO destination"});
+                  : dameng ? "a Dameng function or procedure with a cursor output requires SELECT INTO"
+                           : "PL/SQL SELECT requires an INTO destination"});
         }
       }
       if (node.selectInto) {
@@ -6367,6 +6435,8 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
   result.name = ast.name.empty() ? std::string{} : ast.name.back();
   result.procedure = !ast.function;
   result.kind = ast.function ? RoutineKind::Scalar : RoutineKind::Procedure;
+  if (ast.extension == SqlExtension::Dameng && ast.function)
+    result.damengCalculate = ast.damengCalculate.has_value();
   if (ast.postgresTrigger)
     result.kind = RoutineKind::TriggerFunction;
   else if (ast.postgresEventTrigger)
@@ -6649,6 +6719,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << ",\"ifNotExistsRange\":[" << c.ast.ifNotExistsOrigin->begin << ',' << c.ast.ifNotExistsOrigin->end << ']';
   if (c.ast.damengEncryption)
     out << ",\"damengEncryption\":[" << c.ast.damengEncryption->begin << ',' << c.ast.damengEncryption->end << ']';
+  if (c.ast.damengCalculate)
+    out << ",\"damengCalculate\":[" << c.ast.damengCalculate->begin << ',' << c.ast.damengCalculate->end << ']';
   if (c.ast.comment) {
     out << ",\"comment\":";
     quoted(*c.ast.comment);
