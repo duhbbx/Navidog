@@ -436,7 +436,7 @@ void TableTaskDialog::updatePreview() {
 void TableTaskDialog::addGenerationConfigurationControls(QFormLayout& form) {
     configurationRow_ = new QWidget(fields_);
     auto* layout = new QHBoxLayout(configurationRow_);
-    layout->setContentsMargins(0, 0, 0, 0);
+    navidog::ui::compactToolbarRow(layout, 0, 0, 0);
     const auto add = [&](const QString& label, const char* id, void (TableTaskDialog::*action)()) {
         auto* button = new navidog::ui::PushButton(label, configurationRow_);
         button->setObjectName(id);
@@ -452,11 +452,11 @@ void TableTaskDialog::addGenerationConfigurationControls(QFormLayout& form) {
         });
         return button;
     };
-    auto* select = add("选择配置…", "selectGenerationConfiguration", &TableTaskDialog::selectGenerationConfiguration);
+    auto* select = add("选择配置", "selectGenerationConfiguration", &TableTaskDialog::selectGenerationConfiguration);
     select->setEnabled(!configurationStorePath_.isEmpty());
-    saveConfiguration_ = add("保存配置…", "saveGenerationConfiguration", &TableTaskDialog::saveGenerationConfiguration);
-    add("导入配置…", "importGenerationConfiguration", &TableTaskDialog::importGenerationConfiguration);
-    exportConfiguration_ = add("导出配置…", "exportGenerationConfiguration", &TableTaskDialog::exportGenerationConfiguration);
+    saveConfiguration_ = add("保存配置", "saveGenerationConfiguration", &TableTaskDialog::saveGenerationConfiguration);
+    add("导入配置", "importGenerationConfiguration", &TableTaskDialog::importGenerationConfiguration);
+    exportConfiguration_ = add("导出配置", "exportGenerationConfiguration", &TableTaskDialog::exportGenerationConfiguration);
     layout->addStretch();
     form.addRow("生成配置", configurationRow_);
 }

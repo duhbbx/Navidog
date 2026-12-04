@@ -53,8 +53,9 @@ public:
         feedback_->setWordWrap(true);
         layout->addWidget(feedback_);
         auto *tools = new QHBoxLayout;
-        generate_ = add(tools, "生成 Ed25519…", "sshGenerateKey", Icon::Add, [this] { generate(); });
-        add(tools, "导入已有密钥…", "sshImportKey", Icon::Import, [this] {
+        navidog::ui::compactToolbarRow(tools, 0, 0, 0);
+        generate_ = add(tools, "生成 Ed25519", "sshGenerateKey", Icon::Add, [this] { generate(); });
+        add(tools, "导入已有密钥", "sshImportKey", Icon::Import, [this] {
             const auto path = QFileDialog::getOpenFileName(this, "选择已有私钥", QDir::home().filePath(".ssh"));
             if (!path.isEmpty()) registerKey(path);
         });

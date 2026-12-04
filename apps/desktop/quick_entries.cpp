@@ -659,19 +659,18 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     auto* layout = new QVBoxLayout(pane);
     auto* tools = new navidog::ui::OverflowStrip;
     auto* row = tools->row();
-    row->setContentsMargins(0, 0, 0, 0);
-    row->setSpacing(3);
+    navidog::ui::compactToolbarRow(row, 0, 0, 0);
     auto* open = new navidog::ui::Button("打开", "openSavedQuery", Icon::Open);
-    auto* create = new navidog::ui::Button("新建查询语句…", "newLibraryQuery", Icon::NewQuery);
-    auto* createSnippet = new navidog::ui::Button("新建片段…", "newLibrarySnippet", Icon::Outline);
-    auto* import = new navidog::ui::Button("导入 SQL…", "importSavedQuery", Icon::Import);
-    auto* rename = new navidog::ui::Button("重命名…", "renameSavedQuery", Icon::Edit);
-    auto* move = new navidog::ui::Button("移动到分组…", "moveSavedQuery", Icon::Folder);
+    auto* create = new navidog::ui::Button("新建查询语句", "newLibraryQuery", Icon::NewQuery);
+    auto* createSnippet = new navidog::ui::Button("新建片段", "newLibrarySnippet", Icon::Outline);
+    auto* import = new navidog::ui::Button("导入 SQL", "importSavedQuery", Icon::Import);
+    auto* rename = new navidog::ui::Button("重命名", "renameSavedQuery", Icon::Edit);
+    auto* move = new navidog::ui::Button("移动到分组", "moveSavedQuery", Icon::Folder);
     auto* remove = new navidog::ui::Button("移到废纸篓", "removeSavedQuery", Icon::Remove);
-    auto* createGroup = new navidog::ui::Button("新建分组…", "newLibraryGroup", Icon::NewFolder);
-    auto* renameGroup = new navidog::ui::Button("重命名分组…", "renameLibraryGroup", Icon::Edit);
+    auto* createGroup = new navidog::ui::Button("新建分组", "newLibraryGroup", Icon::NewFolder);
+    auto* renameGroup = new navidog::ui::Button("重命名分组", "renameLibraryGroup", Icon::Edit);
     auto* removeGroup = new navidog::ui::Button("删除空分组", "removeLibraryGroup", Icon::Remove);
-    auto* archived = new navidog::ui::Button("已归档片段…", "archivedLibrarySnippets", Icon::Backup);
+    auto* archived = new navidog::ui::Button("已归档片段", "archivedLibrarySnippets", Icon::Backup);
     for (auto* snippetAction : {createSnippet, archived})
         snippetAction->setProperty("overflowExcluded", !supportsSnippets);
     const QList<QToolButton*> actions{open, create, createSnippet, import, rename, move, remove, createGroup,
@@ -1134,7 +1133,7 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
         auto* actions = new QWidget(list);
         actions->setObjectName("serverObjectActions");
         auto* tools = new QHBoxLayout(actions);
-        tools->setContentsMargins(8, 3, 8, 3);
+        navidog::ui::compactToolbarRow(tools, 3, 3);
         const auto add = [actions, tools](const QString& title, const QString& name, Icon icon,
                                           std::function<void()> handler) {
             auto* button = new navidog::ui::Button(title, name, icon);
@@ -1216,7 +1215,7 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
                         openMysqlEventEditor(id, context, result.definition, guard, sql);
                     });
             };
-            add("新建事件…", "newServerEvent", Icon::Add, [openDesigner, context] { openDesigner({}, context.schema); });
+            add("新建事件", "newServerEvent", Icon::Add, [openDesigner, context] { openDesigner({}, context.schema); });
             const auto usesFormForDefinition = navidog::usesGaussEvents(kind) || kind == DatabaseKind::OceanBase;
             if (!usesFormForDefinition) add("查看定义", "viewServerEventDefinition", Icon::Document, [this, id, context, qualifiedEvent] {
                 const auto name = qualifiedEvent();
@@ -1227,7 +1226,7 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
                 tabs_->setTabText(tabs_->currentIndex(), "事件定义");
                 querySessions_->run(*currentPane(), statement);
             });
-            add(usesFormForDefinition ? "查看 / 编辑事件…" : "编辑事件…", "editServerEvent", Icon::Edit,
+            add(usesFormForDefinition ? "查看 / 编辑事件" : "编辑事件", "editServerEvent", Icon::Edit,
                 [openDesigner, selectedEvent, selectedSchema] {
                 const auto name = selectedEvent();
                 if (!name.isEmpty())
@@ -1311,6 +1310,7 @@ void MainWindow::showQuickBi() {
     dialog->resize(790, 620);
     auto* layout = new QVBoxLayout(dialog);
     auto* tools = new QHBoxLayout;
+    navidog::ui::compactToolbarRow(tools, 0, 0, 0);
     auto* category = new navidog::ui::Select;
     auto* metric = new navidog::ui::Select;
     category->setObjectName("biCategory");
@@ -1327,7 +1327,7 @@ void MainWindow::showQuickBi() {
     }
     tools->addWidget(new QLabel("分类列")); tools->addWidget(category, 1);
     tools->addWidget(new QLabel("数值列")); tools->addWidget(metric, 1);
-    auto* save = new navidog::ui::Button("导出 PNG…", "exportQuickBi");
+    auto* save = new navidog::ui::Button("导出 PNG", "exportQuickBi");
     tools->addWidget(save);
     layout->addLayout(tools);
     auto* chart = new ResultChart(std::move(result));

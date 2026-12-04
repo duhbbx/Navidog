@@ -139,7 +139,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     auto *selection =
         new navidog::ui::Button("执行定义选区", "debugExecuteSelection");
     auto *copy = new navidog::ui::Button("复制调试上下文", "debugCopyContext");
-    mysqlCopyButton_ = new navidog::ui::Button("选择 MySQL 测试库…",
+    mysqlCopyButton_ = new navidog::ui::Button("选择 MySQL 测试库",
                                                "debugChooseMySqlTestCopy");
     assisted->addWidget(mysqlCopyButton_);
     connect(mysqlCopyButton_, &QToolButton::clicked, this,
@@ -1187,7 +1187,7 @@ void DebugPane::showAssistance() {
     label->setWordWrap(true);
     layout->addWidget(label);
     if (supportsMySqlTestCopy()) {
-        auto *copy = new navidog::ui::Button("在测试库调试副本…",
+        auto *copy = new navidog::ui::Button("在测试库调试副本",
                                              "mysqlTestCopyRequested");
         copy->setToolTip(
             "为存储过程的测试副本提供断点、继续、逐语句和变量查看");

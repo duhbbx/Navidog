@@ -93,6 +93,7 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 10, 12, 10);
     auto *bar = new QHBoxLayout;
+    navidog::ui::compactToolbarRow(bar, 0, 0, 0);
     const auto environment = navidog::sshEnvironmentLabel(profile.ssh.environment);
     auto *title = plainLabel(QString("%1 · db%2").arg(profile.name, database) +
                              (environment.isEmpty() ? QString{} : QString("  ·  %1").arg(environment)) +
@@ -106,10 +107,10 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
     auto *console = new Button("命令台", "redisOpenConsole", Icon::Terminal);
     connect(console, &Button::clicked, this, [this] { workspaceTools_->openConsole(); });
     bar->addWidget(console);
-    maintenance_ = new Button("维护…", "redisMaintenance", Icon::Edit);
+    maintenance_ = new Button("维护", "redisMaintenance", Icon::Edit);
     connect(maintenance_, &Button::clicked, this, &RedisBrowserPane::showMaintenance);
     bar->addWidget(maintenance_);
-    auto *tools = new Button("Redis 工具…", "redisOpenTools", Icon::Settings);
+    auto *tools = new Button("Redis 工具", "redisOpenTools", Icon::Settings);
     connect(tools, &Button::clicked, this, [this] {
         openRedisTools(this, service_, profileId, targetTitle_, database, readOnly_, keys_, resolveProfile_);
     });
@@ -129,6 +130,7 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
     patternInput_->setMaxLength(1024);
     keyLayout->addWidget(patternInput_);
     auto *toolbar = new QHBoxLayout;
+    navidog::ui::compactToolbarRow(toolbar, 0, 0, 0);
     scan_ = new Button("扫描", "redisScanKeys", Icon::Search);
     next_ = new Button("续扫", "redisContinueScan", Icon::Next);
     next_->setToolTip("继续扫描当前匹配模式");

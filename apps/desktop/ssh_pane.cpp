@@ -729,8 +729,9 @@ private:
         auto *layout = new QVBoxLayout(page);
         layout->setContentsMargins(0, 5, 0, 0);
         auto *actions = new QHBoxLayout;
-        button(actions, "命令…", "sshCommands", Icon::Terminal, [this] { showCommands(); });
-        button(actions, "密钥…", "sshKeys", Icon::Key, [this] { showKeys(); });
+        navidog::ui::compactToolbarRow(actions, 0, 0, 0);
+        button(actions, "命令", "sshCommands", Icon::Terminal, [this] { showCommands(); });
+        button(actions, "密钥", "sshKeys", Icon::Key, [this] { showKeys(); });
         actions->addStretch();
         button(actions, "查找", "sshSearchTerminal", Icon::Search, [this] {
             if (terminal_->searchRequested) terminal_->searchRequested();
@@ -840,6 +841,7 @@ private:
             followDirectory();
         });
         auto *integration = new QHBoxLayout;
+        navidog::ui::compactToolbarRow(integration, 0, 0, 0);
         integration->addWidget(follow_);
         autoSave_ = new navidog::ui::CheckBox("自动上传编辑");
         autoSave_->setObjectName("sftpAutoSaveEdits");
@@ -850,12 +852,13 @@ private:
             if (enabled && edit_) editTimer_->start(400);
         });
         integration->addStretch();
-        editButton_ = button(integration, "远程编辑…", "sftpRemoteEdit", Icon::Edit, [this] { showEditMenu(); });
-        button(integration, "Shell 集成…", "sftpShellIntegration", Icon::Terminal, [this] { showShellIntegration(); });
+        editButton_ = button(integration, "远程编辑", "sftpRemoteEdit", Icon::Edit, [this] { showEditMenu(); });
+        button(integration, "Shell 集成", "sftpShellIntegration", Icon::Terminal, [this] { showShellIntegration(); });
         remoteLayout->addLayout(integration);
         auto* tools = new QHBoxLayout;
-        upload_ = button(tools, "上传…", "sftpUpload", Icon::Import, [this]{ upload(); });
-        download_ = button(tools, "下载…", "sftpDownload", Icon::Export, [this]{ download(); });
+        navidog::ui::compactToolbarRow(tools, 0, 0, 0);
+        upload_ = button(tools, "上传", "sftpUpload", Icon::Import, [this]{ upload(); });
+        download_ = button(tools, "下载", "sftpDownload", Icon::Export, [this]{ download(); });
         const QKeySequence uploadKey("Ctrl+Shift+U"), downloadKey("Ctrl+Shift+D");
         upload_->setToolTip("上传 · " + uploadKey.toString(QKeySequence::NativeText));
         download_->setToolTip("下载 · " + downloadKey.toString(QKeySequence::NativeText));
@@ -865,18 +868,18 @@ private:
         downloadShortcut->setContext(Qt::WidgetWithChildrenShortcut);
         QObject::connect(uploadShortcut, &QShortcut::activated, upload_, &QToolButton::click);
         QObject::connect(downloadShortcut, &QShortcut::activated, download_, &QToolButton::click);
-        mkdir_ = button(tools, "新建目录…", "sftpMkdir", Icon::NewFolder, [this]{
+        mkdir_ = button(tools, "新建目录", "sftpMkdir", Icon::NewFolder, [this]{
             const auto name = readName(pane_, "新建远程目录");
             if (name.isEmpty()) return;
             fileJob(directory_, [path = childPath(directory_, name)](Session &session, const auto&) {
                 session.mkdir(path);
             }, true);
         });
-        rename_ = button(tools, "重命名…", "sftpRename", Icon::Edit, [this]{ rename(); });
-        remove_ = button(tools, "删除…", "sftpRemove", Icon::Remove, [this]{ remove(); });
+        rename_ = button(tools, "重命名", "sftpRename", Icon::Edit, [this]{ rename(); });
+        remove_ = button(tools, "删除", "sftpRemove", Icon::Remove, [this]{ remove(); });
         tools->addStretch();
         cancel_ = button(tools, "暂停传输", "sftpCancel", Icon::Stop, [this] { if (transfer_) transfer_->store(true); });
-        retry_ = button(tools, "继续传输…", "sftpResume", Icon::Refresh, [this] { resumeTransfer(); });
+        retry_ = button(tools, "继续传输", "sftpResume", Icon::Refresh, [this] { resumeTransfer(); });
         remoteLayout->addLayout(tools);
         auto* remoteSplit = new QSplitter(Qt::Horizontal);
         remoteSplit->setChildrenCollapsible(false);
@@ -1077,7 +1080,8 @@ private:
         auto* page = new QWidget;
         auto* layout = new QVBoxLayout(page);
         auto* tools = new QHBoxLayout;
-        addForward_ = button(tools, "添加本地转发…", "sshAddForward", Icon::Add, [this]{ addForward(); });
+        navidog::ui::compactToolbarRow(tools, 0, 0, 0);
+        addForward_ = button(tools, "添加本地转发", "sshAddForward", Icon::Add, [this]{ addForward(); });
         stopForward_ = button(tools, "停止转发", "sshStopForward", Icon::Stop, [this] {
             auto* item = forwardsTree_->currentItem();
             if (!online_ || busy_ || !item) return;

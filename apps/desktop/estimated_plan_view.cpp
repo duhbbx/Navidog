@@ -90,13 +90,14 @@ EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
   setObjectName("estimatedPlanView");
   auto *layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);
   auto *bar=new QHBoxLayout;
+  navidog::ui::compactToolbarRow(bar, 0, 0, 0);
   status_=new QLabel;status_->setWordWrap(true);status_->setTextFormat(Qt::PlainText);status_->setObjectName("estimatedPlanStatus");bar->addWidget(status_,1);
   copy_=new navidog::ui::Button("复制计划 JSON","copyEstimatedPlan",Icon::Copy);
-  save_=new navidog::ui::Button("导出计划…","exportEstimatedPlan",Icon::Export);
-  raw_=new navidog::ui::Button("导出原始文档…","exportRawEstimatedPlan",Icon::Export);
+  save_=new navidog::ui::Button("导出计划","exportEstimatedPlan",Icon::Export);
+  raw_=new navidog::ui::Button("导出原始文档","exportRawEstimatedPlan",Icon::Export);
   bar->addWidget(copy_);bar->addWidget(save_);bar->addWidget(raw_);layout->addLayout(bar);
   source_=new QLabel;source_->setWordWrap(true);source_->setTextFormat(Qt::PlainText);source_->setObjectName("estimatedPlanSource");source_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(source_);
-  auto *tools=new QHBoxLayout;auto *modes=new QButtonGroup(this);modes->setExclusive(true);
+  auto *tools=new QHBoxLayout;navidog::ui::compactToolbarRow(tools, 0, 0, 0);auto *modes=new QButtonGroup(this);modes->setExclusive(true);
   const struct {
     const char* title;
     const char* name;

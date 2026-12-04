@@ -215,7 +215,7 @@ QWidget *SqlReadOnlyView::withActions(bool showCopy) {
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
   auto *toolbar = new QHBoxLayout;
-  toolbar->setContentsMargins(4, 2, 4, 2);
+  navidog::ui::compactToolbarRow(toolbar);
   auto *format = new navidog::ui::Button("格式化 SQL", "formatSqlPreview", Icon::Format);
   format->setToolTip("按当前方言和格式设置重新排版预览");
   toolbar->addWidget(format);

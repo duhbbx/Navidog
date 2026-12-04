@@ -94,6 +94,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     auto *layout=new QVBoxLayout(this);
     layout->setContentsMargins(12,10,12,10);
     auto *heading=new QHBoxLayout;
+    compactToolbarRow(heading, 0, 0, 0);
     heading->addWidget(label("用户与权限","workspaceTitle"));
     connectionLabel_=label(profile.name+"  /  "+databaseKindName(profile.driver),"muted");
     heading->addWidget(connectionLabel_);
@@ -117,9 +118,9 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
         });
     }
     refresh_=new Button("刷新","serverAccountsRefresh");
-    newUser_=new Button("新建用户…","serverAccountNewUser");
-    newRole_=new Button("新建角色…","serverAccountNewRole");
-    external_=new Button("选择外部用户…","serverAccountExternalUser");
+    newUser_=new Button("新建用户","serverAccountNewUser");
+    newRole_=new Button("新建角色","serverAccountNewRole");
+    external_=new Button("选择外部用户","serverAccountExternalUser");
     external_->setVisible(engine_==E::Db2);
     heading->addWidget(refresh_);
     heading->addWidget(newUser_);
@@ -165,15 +166,15 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     summary_->setWordWrap(true);
     rightLayout->addWidget(summary_);
     auto *lifecycle=new OverflowStrip;
-    rename_=new Button("重命名…","serverAccountRename");
-    password_=new Button("修改密码…","serverAccountPassword");
+    rename_=new Button("重命名","serverAccountRename");
+    password_=new Button("修改密码","serverAccountPassword");
     enable_=new Button(title(A::Enable),"serverAccountEnable");
     disable_=new Button(title(A::Disable),"serverAccountDisable");
     if (engine_==E::Oracle) {
         enable_->setText("解锁");
         disable_->setText("锁定");
     }
-    drop_=new Button("删除…","serverAccountDrop");
+    drop_=new Button("删除","serverAccountDrop");
     drop_->setProperty("danger",true);
     for (auto *button:{rename_,password_,enable_,disable_,drop_})
         lifecycle->row()->addWidget(button);
@@ -212,11 +213,12 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     editorLayout->addLayout(target);
     option_=new CheckBox("允许转授");
     auto *tools=new QHBoxLayout;
+    compactToolbarRow(tools, 0, 0, 0);
     tools->addWidget(option_);
     tools->addStretch();
-    deny_=new Button("拒绝…","serverAccountDeny");
-    revoke_=new Button("撤权…","serverAccountRevoke");
-    grant_=new Button("授权…","serverAccountGrant");
+    deny_=new Button("拒绝","serverAccountDeny");
+    revoke_=new Button("撤权","serverAccountRevoke");
+    grant_=new Button("授权","serverAccountGrant");
     tools->addWidget(deny_);
     tools->addWidget(revoke_);
     tools->addWidget(grant_);
@@ -318,7 +320,7 @@ void ServerAccountsPane::setRealm(AccountRealm realm, bool load) {
     schema_->clear();
     object_->clear();
     role_->clear();
-    newUser_->setText(instance ? "新建登录…" : "新建用户…");
+    newUser_->setText(instance ? "新建登录" : "新建用户");
     type_->setItemText(1,instance ? "登录" : "用户");
     description_->setText(accountEngineDescription(engine_));
     connectionLabel_->setText(previewProfile_.name+"  /  SQL Server");
@@ -516,7 +518,7 @@ void ServerAccountsPane::updateScope() {
     option_->setVisible(delegation);
     if (!delegation) option_->setChecked(false);
     deny_->setVisible((engine_==E::SqlServer || engine_==E::SqlServerInstance) && !membership);
-    revoke_->setText(redis && choice!=S::RedisCommand ? "重置全部模式…" : "撤权…");
+    revoke_->setText(redis && choice!=S::RedisCommand ? "重置全部模式" : "撤权");
 }
 
 void ServerAccountsPane::scopeChanged() {

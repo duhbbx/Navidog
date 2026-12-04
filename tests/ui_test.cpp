@@ -1766,6 +1766,36 @@ private slots:
         pane.restoreState({{"breakpoints",bps},{"watches",QJsonArray{"x","x + 1"}},{"runId","0123456789abcdef0123456789abcdef"},{"guideSeen",true}});
         auto state=pane.sessionState();QCOMPARE(state["breakpoints"].toArray().size(),1);QCOMPARE(state["watches"].toArray().size(),2);QVERIFY(!state.contains("invocation"));QVERIFY(!state.contains("variables"));QVERIFY(!pane.active());
     }
+    void compactToolbarFitsTemporaryActionsAndRestoresCommands() {
+        using namespace navidog::ui;
+        OverflowStrip strip;
+        auto* first = new Button("打开 SQL");
+        auto* second = new Button("保存到查询库");
+        auto* busy = new Button("停止加载目录");
+        busy->setMinimumWidth(180);
+        busy->hide();
+        for (auto* button : {first, second, busy})
+            strip.row()->addWidget(button);
+        strip.complete({first, second});
+        applyTheme(&strip);
+        strip.ensurePolished();
+        const auto margins = strip.row()->contentsMargins();
+        QCOMPARE(margins.left(), 4);
+        QCOMPARE(margins.right(), 4);
+        QCOMPARE(strip.row()->spacing(), 1);
+        auto* more = strip.findChild<QToolButton*>("queryToolbarMore");
+        const int fullWidth = margins.left() + margins.right() + strip.row()->spacing()
+            + first->sizeHint().width() + second->sizeHint().width();
+        strip.resize(fullWidth, 40);
+        strip.show();
+        QTRY_VERIFY(first->isVisible() && second->isVisible() && more->isHidden());
+        strip.resize(fullWidth + busy->minimumWidth() - 8, 40);
+        busy->show();
+        QTRY_VERIFY(more->isVisible() && second->isHidden());
+        QVERIFY(busy->isVisible());
+        busy->hide();
+        QTRY_VERIFY(first->isVisible() && second->isVisible() && more->isHidden());
+    }
     void queryToolbarOverflowKeepsHiddenCommandsReachable() {
         navidog::ui::OverflowStrip strip;QList<QToolButton*> buttons;int clicks=0;
         for(int i=0;i<8;++i){auto* b=new navidog::ui::Button(QString("操作 %1").arg(i));strip.row()->addWidget(b);buttons.push_back(b);connect(b,&QToolButton::clicked,this,[&]{++clicks;});}
