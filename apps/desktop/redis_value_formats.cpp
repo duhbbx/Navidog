@@ -77,23 +77,23 @@ QByteArray withoutJavaLongSuffixes(const QByteArray &input) {
     QByteArray result = input;
     bool quoted = false;
     for (qsizetype i = 0; i < input.size(); ++i) {
-        const auto ch = input[i];
+        const auto ch = input.at(i);
         if (quoted && ch == '\\') { ++i; continue; }
         if (ch == '"') { quoted = !quoted; continue; }
         if (quoted || (ch != 'L' && ch != 'l') || i == 0) continue;
 
         auto begin = i;
-        while (begin > 0 && input[begin - 1] >= '0' && input[begin - 1] <= '9') --begin;
+        while (begin > 0 && input.at(begin - 1) >= '0' && input.at(begin - 1) <= '9') --begin;
         if (begin == i) continue;
-        if (begin > 0 && input[begin - 1] == '-') --begin;
-        const auto before = begin == 0 ? ' ' : input[begin - 1];
-        const auto after = i + 1 == input.size() ? ' ' : input[i + 1];
+        if (begin > 0 && input.at(begin - 1) == '-') --begin;
+        const auto before = begin == 0 ? ' ' : input.at(begin - 1);
+        const auto after = i + 1 == input.size() ? ' ' : input.at(i + 1);
         const auto space = [](char value) {
             return value == ' ' || value == '\t' || value == '\r' || value == '\n';
         };
         if ((space(before) || before == '[' || before == ':' || before == ',') &&
             (space(after) || after == ',' || after == ']' || after == '}'))
-            result[i] = ' ';
+            result.data()[i] = ' ';
     }
     return result;
 }
@@ -365,14 +365,14 @@ private:
     quint64 integer(int width) {
         if (width > bytes_.size() - offset_) invalid();
         quint64 value = 0;
-        for (int i = 0; i < width; ++i) value = (value << 8) | quint8(bytes_[offset_++]);
+        for (int i = 0; i < width; ++i) value = (value << 8) | quint8(bytes_.at(offset_++));
         return value;
     }
 
     quint64 littleEndian(int width) {
         if (width > bytes_.size() - offset_) invalid();
         quint64 value = 0;
-        for (int i = 0; i < width; ++i) value |= quint64(quint8(bytes_[offset_++])) << (i * 8);
+        for (int i = 0; i < width; ++i) value |= quint64(quint8(bytes_.at(offset_++))) << (i * 8);
         return value;
     }
 
@@ -444,7 +444,7 @@ private:
         QString result;
         qsizetype cursor = 0;
         while (cursor < data.size()) {
-            const auto first = quint8(data[cursor++]);
+            const auto first = quint8(data.at(cursor++));
             if (first < 128) {
                 if (!first) invalid();
                 result += QChar(first);
@@ -454,7 +454,7 @@ private:
             if (!additional || additional > data.size() - cursor) invalid();
             quint16 code = first & (additional == 1 ? 0x1f : 0xf);
             for (int index = 0; index < additional; ++index) {
-                const auto byte = quint8(data[cursor++]);
+                const auto byte = quint8(data.at(cursor++));
                 if ((byte & 0xc0) != 0x80) invalid();
                 code = quint16((code << 6) | (byte & 0x3f));
             }
