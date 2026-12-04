@@ -6,8 +6,7 @@ namespace navidog::ui {
 QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
     setObjectName("globalToolbar");
     setFixedHeight(62);
-    row()->setContentsMargins(8, 4, 8, 4);
-    row()->setSpacing(1);
+    compactToolbarRow(row(), 4, 4);
 
     using Icon = QuickActionIcon;
     const auto addButton = [this](const QString &title, const QString &name, Icon icon) {

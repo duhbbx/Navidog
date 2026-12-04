@@ -74,8 +74,7 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   auto *toolbar = new QWidget;
   toolbar->setObjectName("objectsToolbar");
   auto *tools = new QHBoxLayout(toolbar);
-  tools->setContentsMargins(6, 3, 6, 3);
-  tools->setSpacing(2);
+  navidog::ui::compactToolbarRow(tools, 3, 3);
   auto control = [&](QString label, QString name, navidog::ui::QuickActionIcon icon) {
     auto *value = new navidog::ui::Button(label, name, icon);
     tools->addWidget(value);

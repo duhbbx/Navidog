@@ -220,13 +220,12 @@ QuerySnippetPane::QuerySnippetPane(navidog::QuerySnippet baseline, const navidog
     auto *toolbar = new QWidget;
     toolbar->setObjectName("snippetEditorToolbar");
     auto *tools = new QHBoxLayout(toolbar);
-    tools->setContentsMargins(9, 3, 10, 3);
-    tools->setSpacing(6);
+    navidog::ui::compactToolbarRow(tools, 3, 3);
     auto *outlineToggle = new navidog::ui::Button("结构导航", "toggleSnippetOutline", Icon::Outline);
     auto *find = new navidog::ui::Button("查找", "findSnippetSql", Icon::Search);
     auto *format = new navidog::ui::Button("格式化 SQL", "formatSnippetSql", Icon::Format);
-    auto *convert = new navidog::ui::Button("转换 SQL…", "convertSnippetSql", Icon::Compare);
-    auto *optimize = new navidog::ui::Button("本地优化…", "optimizeSnippetSql", Icon::Settings);
+    auto *convert = new navidog::ui::Button("转换 SQL", "convertSnippetSql", Icon::Compare);
+    auto *optimize = new navidog::ui::Button("本地优化", "optimizeSnippetSql", Icon::Settings);
     for (auto *button : {outlineToggle, find, format, convert, optimize})
         tools->addWidget(button);
     connect(format, &QToolButton::clicked, this, &QuerySnippetPane::formatRequested);

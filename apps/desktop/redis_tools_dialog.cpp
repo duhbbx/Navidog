@@ -128,6 +128,7 @@ public:
         table->verticalHeader()->hide();
         layout->addWidget(table, 1);
         auto *actions = new QHBoxLayout;
+        navidog::ui::compactToolbarRow(actions, 0, 0, 0);
         actions->addStretch();
         stop_ = button(actions, "停止", "redisToolsStop", Icon::Stop, [this] { stop(); });
         stop_->setEnabled(false);
@@ -177,6 +178,7 @@ private:
         auto *tab = new QWidget;
         auto *layout = new QVBoxLayout(tab);
         auto *actions = new QHBoxLayout;
+        navidog::ui::compactToolbarRow(actions, 0, 0, 0);
         button(actions, "实例指标", "redisMetrics", Icon::Info, [this] { operation(Op::Info); });
         live_ = new ui::CheckBox("每 5 秒刷新");
         connect(live_, &QCheckBox::toggled, this, [this](bool on) {
@@ -239,11 +241,12 @@ private:
         auto *tab = new QWidget;
         auto *layout = new QVBoxLayout(tab);
         auto *actions = new QHBoxLayout;
-        auto *json = button(actions, "导出 JSON…", "redisExportJson", Icon::Export, [this] { exportBackup(false); });
-        auto *csv = button(actions, "导出 CSV…", "redisExportCsv", Icon::Export, [this] { exportBackup(true); });
-        auto *import = button(actions, "导入 JSON…", "redisImportJson", Icon::Import, [this] { importBackup(); });
-        button(actions, "分析 RDB…", "redisInspectRdb", Icon::Search, [this] { inspectRdb(false); });
-        auto *restore = button(actions, "恢复 RDB…", "redisRestoreRdb", Icon::Import, [this] { inspectRdb(true); });
+        navidog::ui::compactToolbarRow(actions, 0, 0, 0);
+        auto *json = button(actions, "导出 JSON", "redisExportJson", Icon::Export, [this] { exportBackup(false); });
+        auto *csv = button(actions, "导出 CSV", "redisExportCsv", Icon::Export, [this] { exportBackup(true); });
+        auto *import = button(actions, "导入 JSON", "redisImportJson", Icon::Import, [this] { importBackup(); });
+        button(actions, "分析 RDB", "redisInspectRdb", Icon::Search, [this] { inspectRdb(false); });
+        auto *restore = button(actions, "恢复 RDB", "redisRestoreRdb", Icon::Import, [this] { inspectRdb(true); });
         restore->setEnabled(!readOnly_);
         actions->addStretch();
         json->setEnabled(!keys_.isEmpty() && keys_.size() <= keyLimit);

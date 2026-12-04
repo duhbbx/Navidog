@@ -317,6 +317,12 @@ inline QMenu* attachToolbarMenu(QToolButton* button, Qt::AlignmentFlag alignment
     button->setPopupMode(QToolButton::InstantPopup);
     return menu;
 }
+inline void compactToolbarRow(QHBoxLayout* row, int top = 2, int bottom = 2, int sides = 4) {
+    row->setContentsMargins(sides, top, sides, bottom);
+    row->setSpacing(1);
+    if (auto* toolbar = row->parentWidget())
+        toolbar->setProperty("compactToolbar", true);
+}
 // Compact command row with reachable overflow actions at narrow window sizes.
 class OverflowStrip : public QWidget {
     QHBoxLayout* row_;
@@ -328,13 +334,38 @@ class OverflowStrip : public QWidget {
     void schedule(){if(pending_)return;pending_=true;QTimer::singleShot(0,this,[this]{pending_=false;fit();});}
     void fit(){
         if(buttons_.isEmpty())return;
-        const auto margin=row_->contentsMargins();const int available=qMax(0,width()-margin.left()-margin.right());const int gap=qMax(0,row_->spacing());
-        int needed=0;for(auto* button:buttons_)if(!button->property("overflowExcluded").toBool())needed+=button->sizeHint().width()+gap;
-        int statusWidth=status_?qMin(180,status_->sizeHint().width())+gap:0;needed+=statusWidth;
-        const bool overflow=needed>available;if(overflow)needed+=more_->sizeHint().width()+gap;
-        int hidden=0;for(int i=buttons_.size()-1;i>=0;--i){if(buttons_[i]->property("overflowExcluded").toBool()){buttons_[i]->hide();continue;}const bool hide=needed>available;if(hide){needed-=buttons_[i]->sizeHint().width()+gap;++hidden;}buttons_[i]->setVisible(!hide);}
-        if(status_){status_->setVisible(needed<=available);status_->setMaximumWidth(180);}
-        more_->setVisible(hidden>0);
+        const auto margins = row_->contentsMargins();
+        const int gap = row_->spacing();
+        const int available = width() - margins.left() - margins.right() + gap;
+        int needed = status_ ? qMin(180, status_->sizeHint().width()) + gap : 0;
+        for (int i = 0; i < row_->count(); ++i) {
+            auto* widget = row_->itemAt(i)->widget();
+            if (widget && widget != more_ && widget != status_ && !widget->isHidden() &&
+                !buttons_.contains(qobject_cast<QToolButton*>(widget)))
+                needed += qMax(widget->sizeHint().width(), widget->minimumWidth()) + gap;
+        }
+        QList<QToolButton*> eligible;
+        for (auto* button : buttons_) {
+            if (button->property("overflowExcluded").toBool()) {
+                button->hide();
+                continue;
+            }
+            eligible.append(button);
+            needed += button->sizeHint().width() + gap;
+        }
+        int visible = eligible.size();
+        if (visible && needed > available) {
+            needed += more_->sizeHint().width() + gap;
+            while (visible && needed > available)
+                needed -= eligible[--visible]->sizeHint().width() + gap;
+        }
+        for (int i = 0; i < eligible.size(); ++i)
+            eligible[i]->setVisible(i < visible);
+        if (status_) {
+            status_->setMaximumWidth(180);
+            status_->setVisible(needed <= available);
+        }
+        more_->setVisible(visible < eligible.size());
     }
 protected:
     void resizeEvent(QResizeEvent* e)override{QWidget::resizeEvent(e);schedule();}
@@ -342,6 +373,7 @@ protected:
 public:
     explicit OverflowStrip(QWidget* parent=nullptr):QWidget(parent){
         setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);row_=new QHBoxLayout(this);row_->setSizeConstraint(QLayout::SetNoConstraint);
+        compactToolbarRow(row_);
         more_ = new Button("更多", "queryToolbarMore", this);
         menu_ = attachToolbarMenu(more_, Qt::AlignRight);
         more_->hide();
@@ -716,23 +748,22 @@ inline void applyTheme(QWidget* widget) {
         QTabWidget::tab-bar { alignment:left; }
         QToolButton#closeWorkspaceTab { font-size:15px; min-width:14px; padding:0px 2px; margin:0px; }
         QWidget#globalToolbar { background:#f0f1f3; border-bottom:1px solid #cbd2d9; }
-        QWidget#globalToolbar QToolButton { border-radius:6px; min-width:44px; padding:4px 6px; }
+        QWidget[compactToolbar="true"] QToolButton, QWidget[compactToolbar="true"] QPushButton { padding:4px 4px; }
+        QWidget#globalToolbar QToolButton { border-radius:6px; min-width:38px; padding:4px 4px; }
         QWidget#globalToolbar QToolButton[categorySelected="true"] { background:#deedf9; border-color:#bdd8ed; color:#194c79; }
         QWidget#globalToolbar QToolButton:hover { background:#e7eff6; border-color:#cadceb; }
         QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:9px; padding-right:22px; }
+        QWidget[compactToolbar="true"] QToolButton[toolbarMenu="true"] { padding-left:4px; padding-right:18px; }
         QWidget#globalToolbar QToolButton[toolbarMenu="true"] { padding-right:18px; }
         QToolButton[toolbarMenu="true"]:pressed, QToolButton[toolbarMenu="true"]:open { background:#deedf9; border-color:#bdd8ed; }
         QToolButton[toolbarMenu="true"]::menu-indicator {
             image:url(:/action-icons/chevron-down.png); width:12px; height:12px;
             subcontrol-origin:padding; subcontrol-position:right center; right:6px;
         }
-        QToolButton#openModels::menu-indicator { subcontrol-position:right bottom; right:14px; bottom:6px; }
+        QToolButton#openModels::menu-indicator { subcontrol-position:right bottom; right:8px; bottom:6px; }
         QToolButton#queryToolbarMore { background:#f8fafc; border:1px solid #d6e2eb; }
         QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:#e7f0f8; border-color:#bcd5e9; }
-        QWidget#queryViewToolbar QToolButton, QWidget#queryTransactionToolbar QToolButton,
-        QWidget#queryToolbar QToolButton { padding:4px 5px; }
-        QWidget#queryToolbar QToolButton#runQuery { padding:4px 9px; }
-        QWidget#queryViewToolbar QToolButton[toolbarMenu="true"] { padding-right:21px; }
+        QWidget#queryToolbar QToolButton#runQuery { padding:4px 7px; }
         QWidget#queryViewToolbar QToolButton:checked { background:#e6f0f9; border-color:#c8daea; }
         QToolButton[primary="true"] { background:#295f9b; color:white; }
         QToolButton[primary="true"]:disabled { background:#aebdca; }

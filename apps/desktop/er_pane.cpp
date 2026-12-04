@@ -138,15 +138,15 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     toolbar->setObjectName("erToolbar");
     toolbar->setStyleSheet("QWidget#erToolbar{background:#eaf1f5;border-bottom:1px solid #cbd8e4}");
     auto* row = new QHBoxLayout(toolbar);
-    row->setContentsMargins(8,5,8,5);
+    ui::compactToolbarRow(row, 5, 5);
     auto button = [&](const QString& label,const QString& name,ui::QuickActionIcon icon,auto slot) {
         auto* control = new ui::Button(label,name,icon);
         row->addWidget(control);
         connect(control,&QToolButton::clicked,this,slot);
         return control;
     };
-    button("逆向导入…","erReverse", navidog::ui::QuickActionIcon::Open,[this] { if (reverseRequested) reverseRequested(); });
-    button("比对数据库…","erCompare", navidog::ui::QuickActionIcon::Compare,[this] { if (!busy() && compareRequested) compareRequested(); });
+    button("逆向导入","erReverse", navidog::ui::QuickActionIcon::Open,[this] { if (reverseRequested) reverseRequested(); });
+    button("比对数据库","erCompare", navidog::ui::QuickActionIcon::Compare,[this] { if (!busy() && compareRequested) compareRequested(); });
     button("新建表","erNewTable", navidog::ui::QuickActionIcon::NewTable,[this] { editTable(-1,false); });
     button("新建视图","erNewView", navidog::ui::QuickActionIcon::Views,[this] { editTable(-1,true); });
     edit_ = button("编辑","erEdit", navidog::ui::QuickActionIcon::EditTable,[this] { if (selected_ >= 0) editTable(selected_,project_.entities[selected_].table.node.kind=="view"); });
@@ -157,7 +157,7 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     ddl_ = button("生成 SQL","erDDL", navidog::ui::QuickActionIcon::Query,[this] { showDDL(); });
     ddl_->setProperty("primary",true);
     ui::setButtonIcon(ddl_, ui::QuickActionIcon::Query, Qt::white);
-    export_ = button("导出…","erExport", navidog::ui::QuickActionIcon::Export,[this] { exportDocuments(); });
+    export_ = button("导出","erExport", navidog::ui::QuickActionIcon::Export,[this] { exportDocuments(); });
     stop_ = button("停止","erStop", navidog::ui::QuickActionIcon::Stop,[this] { if (cancellation_) cancellation_->store(true); });
     layout->addWidget(toolbar);
 
@@ -750,13 +750,14 @@ void ErPane::showDDL() {
     dialog.resize(950,660);
     auto* layout = new QVBoxLayout(&dialog);
     auto* controls = new QHBoxLayout;
+    ui::compactToolbarRow(controls, 0, 0, 0);
     auto* mode = new ui::Select;
     mode->setObjectName("erDdlMode");
     mode->addItems({"差异 SQL（ALTER）","完整建模 SQL（CREATE）"});
     controls->addWidget(mode);
     controls->addStretch();
     auto* copy = new ui::Button("复制 SQL","erCopyDDL");
-    auto* saveSql = new ui::Button("保存 SQL…","erSaveDDL");
+    auto* saveSql = new ui::Button("保存 SQL","erSaveDDL");
     auto* open = new ui::Button("送到查询页","erExecuteDDL");
     controls->addWidget(copy);
     controls->addWidget(saveSql);

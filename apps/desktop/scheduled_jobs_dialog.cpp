@@ -38,8 +38,9 @@ ScheduledJobsPane::ScheduledJobsPane(ConnectionProfile profile, QueryService &se
     context->setTextFormat(Qt::PlainText);
     layout->addWidget(context);
     auto *tools = new QHBoxLayout;
-    create_ = new ui::Button("新建任务…", "newScheduledJob");
-    edit_ = new ui::Button("查看 / 编辑…", "editScheduledJob");
+    ui::compactToolbarRow(tools, 0, 0, 0);
+    create_ = new ui::Button("新建任务", "newScheduledJob");
+    edit_ = new ui::Button("查看 / 编辑", "editScheduledJob");
     toggle_ = new ui::Button("启用", "toggleScheduledJob");
     remove_ = new ui::Button("删除", "removeScheduledJob");
     reload_ = new ui::Button("刷新", "refreshScheduledJobs");

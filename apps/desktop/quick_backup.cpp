@@ -295,9 +295,10 @@ void MainWindow::showQuickBackup() {
     description->setWordWrap(true);
     layout->addWidget(description);
     auto* tools = new QHBoxLayout;
+    navidog::ui::compactToolbarRow(tools, 0, 0, 0);
     tools->addStretch();
-    auto* backup = new navidog::ui::PushButton("创建备份…");
-    auto* restore = new navidog::ui::PushButton("恢复…");
+    auto* backup = new navidog::ui::PushButton("创建备份");
+    auto* restore = new navidog::ui::PushButton("恢复");
     auto* close = new navidog::ui::PushButton("取消");
     auto* stop = new navidog::ui::PushButton("停止当前任务");
     backup->setObjectName("createSqliteBackup");

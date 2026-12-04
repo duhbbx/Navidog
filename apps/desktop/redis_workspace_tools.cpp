@@ -224,9 +224,10 @@ void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profil
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(4, 6, 4, 2);
     auto *actions = new QHBoxLayout;
+    navidog::ui::compactToolbarRow(actions, 0, 0, 0);
     if (readOnly_) actions->addWidget(plainLabel("只读"));
     actions->addStretch();
-    auto *external = new Button("独立标签…", "redisExternalConsole", Icon::NewQuery);
+    auto *external = new Button("独立标签", "redisExternalConsole", Icon::NewQuery);
     connect(external, &Button::clicked, this, [this, openExternal = std::move(openExternal)] { openExternal(keys_); });
     actions->addWidget(external);
     auto *clear = new Button("清屏", "redisClearConsole", Icon::Erase);
@@ -431,6 +432,7 @@ void RedisWorkspaceTools::createSlowLog() {
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(4, 6, 4, 2);
     auto *actions = new QHBoxLayout;
+    navidog::ui::compactToolbarRow(actions, 0, 0, 0);
     actions->addWidget(plainLabel("条数"));
     slowCount_ = new navidog::ui::NumberInput;
     slowCount_->setAccessibleName("慢日志条数");

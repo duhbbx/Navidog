@@ -1044,6 +1044,7 @@ private:
         exportPreview_->setOpenExternalLinks(false);
         layout->addWidget(exportPreview_,1);
         auto* buttons = new QHBoxLayout;
+        navidog::ui::compactToolbarRow(buttons, 0, 0, 0);
         buttons->addStretch();
         const auto add = [&](const QString& label,const QString& name,const QString& filter,
                              std::optional<ReportDocumentFormat> format) {
@@ -1051,9 +1052,9 @@ private:
             buttons->addWidget(button);
             connect(button,&Button::clicked,this,[this,format,filter] { exportFile(format,filter); });
         };
-        add("导出 PDF…","dictionaryExportPdf","PDF (*.pdf)",ReportDocumentFormat::Pdf);
-        add("导出 Word…","dictionaryExportWord","Word (*.docx)",ReportDocumentFormat::Word);
-        add("导出 HTML…","dictionaryExportHtml","HTML (*.html)",{});
+        add("导出 PDF","dictionaryExportPdf","PDF (*.pdf)",ReportDocumentFormat::Pdf);
+        add("导出 Word","dictionaryExportWord","Word (*.docx)",ReportDocumentFormat::Word);
+        add("导出 HTML","dictionaryExportHtml","HTML (*.html)",{});
         layout->addLayout(buttons);
         pages_->addWidget(page);
     }

@@ -102,6 +102,7 @@ MySqlAccountsPane::MySqlAccountsPane(const navidog::ConnectionProfile &profile,
     root->setContentsMargins(12, 10, 12, 9);
     root->setSpacing(8);
     auto *header = new QHBoxLayout;
+    compactToolbarRow(header, 0, 0, 0);
     header->addWidget(heading("用户与权限", 17));
     auto *connection =
         plain(profile.name + "  /  " + databaseKindName(driver_));
@@ -109,7 +110,7 @@ MySqlAccountsPane::MySqlAccountsPane(const navidog::ConnectionProfile &profile,
     header->addWidget(connection);
     header->addStretch();
     refresh_ = new Button("刷新", "mysqlAccountsRefresh");
-    create_ = new Button("新建用户…", "mysqlAccountCreate");
+    create_ = new Button("新建用户", "mysqlAccountCreate");
     create_->setProperty("primary", true);
     header->addWidget(refresh_);
     header->addWidget(create_);
@@ -164,10 +165,8 @@ MySqlAccountsPane::MySqlAccountsPane(const navidog::ConnectionProfile &profile,
     auto *tools = new OverflowStrip;
     tools->setMinimumHeight(33);
     QList<QToolButton *> actions;
-    auto add = [&](MySqlAccountAction action, const QString &name,
-                   bool ellipsis = true) {
-        auto *button =
-            new Button(actionLabel(action) + (ellipsis ? "…" : ""), name);
+    auto add = [&](MySqlAccountAction action, const QString &name) {
+        auto *button = new Button(actionLabel(action), name);
         tools->row()->addWidget(button);
         actions << button;
         connect(button, &QToolButton::clicked, this,
@@ -240,13 +239,14 @@ MySqlAccountsPane::MySqlAccountsPane(const navidog::ConnectionProfile &profile,
     privilegesView_->setMinimumHeight(95);
     permissionLayout->addWidget(privilegesView_, 1);
     auto *footer = new QHBoxLayout;
+    compactToolbarRow(footer, 0, 0, 0);
     grantOption_ = new CheckBox("允许继续授权（WITH GRANT OPTION）");
     grantOption_->setObjectName("mysqlPrivilegeGrantOption");
     grantOption_->setToolTip("仅在授权时生效。");
     footer->addWidget(grantOption_);
     footer->addStretch();
-    revoke_ = new Button("撤权…", "mysqlPrivilegeRevoke");
-    grant_ = new Button("授权…", "mysqlPrivilegeGrant");
+    revoke_ = new Button("撤权", "mysqlPrivilegeRevoke");
+    grant_ = new Button("授权", "mysqlPrivilegeGrant");
     grant_->setProperty("primary", true);
     footer->addWidget(revoke_);
     footer->addWidget(grant_);
