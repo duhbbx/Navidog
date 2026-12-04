@@ -244,7 +244,7 @@ ConnectionDialog::ConnectionDialog(const navidog::ConnectionProfile& original,bo
         QDialog#connectionDialog QTabWidget::pane { border: 0; border-top: 1px solid #d7e2eb; }
         QDialog#connectionDialog QTabBar::tab {
             background: transparent; border: 1px solid transparent; border-radius: 6px;
-            padding: 7px 13px; margin: 0 2px 6px 2px; color: #536a7e;
+            padding: 7px 13px; margin: 8px 2px 7px 2px; color: #536a7e;
         }
         QDialog#connectionDialog QTabBar::tab:hover { background: #e7f0f8; }
         QDialog#connectionDialog QTabBar::tab:selected {
@@ -373,6 +373,13 @@ void ConnectionDialog::buildPicker() {
     content->addWidget(empty);
 
     auto* pickerFooter = new QHBoxLayout;
+    pickerFooter->setSpacing(8);
+    auto* selectionIcon = new QLabel;
+    selectionIcon->setObjectName("connectionTypeSelectionIcon");
+    selectionIcon->setFixedSize(24, 24);
+    selectionIcon->setAlignment(Qt::AlignCenter);
+    selectionIcon->hide();
+    pickerFooter->addWidget(selectionIcon);
     auto* selection = new QLabel;
     selection->setObjectName("connectionTypeSelection");
     pickerFooter->addWidget(selection);
@@ -383,7 +390,16 @@ void ConnectionDialog::buildPicker() {
     next_->setObjectName("connectionNext");
     next_->setProperty("primary",true);
     next_->setEnabled(false);
-    buttonIcon(next_, "arrow-right");
+    auto nextIcon = icon("arrow-right");
+    auto disabledArrow = nextIcon.pixmap(QSize(32, 32));
+    {
+        QPainter painter(&disabledArrow);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        painter.fillRect(disabledArrow.rect(), QColor("#61788e"));
+    }
+    nextIcon.addPixmap(disabledArrow, QIcon::Disabled);
+    next_->setIcon(nextIcon);
+    next_->setIconSize(QSize(16, 16));
     pickerFooter->addWidget(next_);
     pickerLayout->addLayout(pickerFooter);
     connect(cancel, &QPushButton::clicked, this, &ConnectionDialog::reject);
@@ -395,13 +411,17 @@ void ConnectionDialog::buildPicker() {
         auto* card = new ConnectionTypeCard(kind);
         grid->addWidget(card, i / columns, i % columns);
         cards << card;
-        connect(card, &QToolButton::toggled, this, [this, card, kind, selection](bool checked) {
+        connect(card, &QToolButton::toggled, this, [this, card, kind, selectionIcon, selection](bool checked) {
             if (checked) {
                 pendingKind_ = kind;
+                selectionIcon->setPixmap(card->icon().pixmap(selectionIcon->size()));
+                selectionIcon->show();
                 selection->setText(QString("已选择 %1").arg(card->text()));
                 next_->setEnabled(true);
             } else if (pendingKind_ == kind) {
                 pendingKind_ = K::Unknown;
+                selectionIcon->hide();
+                selectionIcon->clear();
                 selection->clear();
                 next_->setEnabled(false);
             }
@@ -459,14 +479,13 @@ void ConnectionDialog::buildSettings() {
     auto* headerLayout = new QHBoxLayout(header);
     headerLayout->setContentsMargins(26, 15, 26, 15);
     headerLayout->setSpacing(12);
-    auto* badge = new QLabel;
-    badge->setObjectName("connectionBadge");
-    badge->setFixedSize(44, 44);
-    badge->setAlignment(Qt::AlignCenter);
-    badge->setPixmap(icon("database").pixmap(QSize(24, 24)));
+    badge_ = new QLabel;
+    badge_->setObjectName("connectionBadge");
+    badge_->setFixedSize(44, 44);
+    badge_->setAlignment(Qt::AlignCenter);
     title_ = new QLabel;
     title_->setObjectName("connectionTitle");
-    headerLayout->addWidget(badge);
+    headerLayout->addWidget(badge_);
     headerLayout->addWidget(title_, 1);
     settingsLayout->addWidget(header);
 
@@ -555,10 +574,11 @@ void ConnectionDialog::buildSettings() {
     credentials_->addRow("用户名", user_);
     credentials_->addRow("密码", password_);
     auto* passwordOptions = new QWidget;
-    auto* passwordOptionsLayout = inlineRow(passwordOptions);
+    auto* passwordOptionsLayout = new QVBoxLayout(passwordOptions);
+    passwordOptionsLayout->setContentsMargins(0, 0, 0, 0);
+    passwordOptionsLayout->setSpacing(7);
     passwordOptionsLayout->addWidget(passwordless_);
     passwordOptionsLayout->addWidget(extra_->savePassword);
-    passwordOptionsLayout->addStretch();
     credentials_->addRow(QString{}, passwordOptions);
     credentials_->addRow("角色", extra_->oracleRole);
     credentials_->addRow(QString{}, extra_->externalAuthentication);
@@ -611,33 +631,39 @@ void ConnectionDialog::buildSettings() {
     buttonIcon(back_, "arrow-left");
     if (editing_) back_->hide();
     footer->addWidget(back_);
-    auto* drivers = new PushButton("驱动与运行时");
+    auto* drivers = new PushButton("驱动与运行时", actions);
     drivers->setObjectName("manageConnectionDriver");
     buttonIcon(drivers, "settings-2");
     footer->addWidget(drivers);
     footer->addStretch();
-    auto* settingsCancel = new PushButton("取消");
+    auto* settingsCancel = new PushButton("取消", actions);
+    settingsCancel->setObjectName("cancelConnection");
     footer->addWidget(settingsCancel);
     connect(settingsCancel, &QPushButton::clicked, this, &ConnectionDialog::reject);
-    test_ = new PushButton("测试连接");
+    test_ = new PushButton("测试连接", actions);
     test_->setObjectName("testConnection");
     buttonIcon(test_, "plug-zap");
     footer->addWidget(test_);
-    buttons_ = new FormButtons;
-    auto* unusedCancel = buttons_->button(QDialogButtonBox::Cancel);
-    buttons_->removeButton(unusedCancel);
-    delete unusedCancel;
-    auto* save = buttons_->button(QDialogButtonBox::Save);
-    save->setText("保存连接");
-    buttonIcon(save, "check");
-    buttons_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    footer->addWidget(buttons_);
+    save_ = new PushButton("保存连接", actions);
+    save_->setObjectName("saveConnection");
+    save_->setProperty("primary", true);
+    buttonIcon(save_, "check");
+    footer->addWidget(save_);
+    for (auto* button : {back_, drivers, settingsCancel, test_, save_}) {
+        button->setAutoDefault(button == save_);
+        // Use the painted widget bounds instead of macOS style layout insets.
+        button->setAttribute(Qt::WA_LayoutUsesWidgetRect);
+        button->setFixedHeight(34);
+        footer->setAlignment(button, Qt::AlignVCenter);
+    }
     connect(drivers, &QPushButton::clicked, this, [this] {
         if (!testing_) done(ManageDrivers);
     });
     connect(back_,&QPushButton::clicked,this,&ConnectionDialog::showPicker);connect(passwordless_,&QCheckBox::toggled,this,[this](bool checked){password_->setEnabled(!checked && kind_!=K::SQLite && !(kind_==K::Oracle && extra_->externalAuthentication->isChecked()));if(checked)extra_->savePassword->setChecked(false);extra_->savePassword->setEnabled(!checked && kind_!=K::SQLite && navidog::localSecretStoreAvailable());});
     connect(browse_,&QPushButton::clicked,this,[this]{auto file=QFileDialog::getOpenFileName(this,kind_==K::H2?"选择 H2 数据库":kind_==K::DuckDb?"选择 DuckDB 数据库":kind_==K::Access?"选择 Access 数据库":"选择 SQLite 数据库",database_->text(),kind_==K::H2?"H2 (*.mv.db)":kind_==K::DuckDb?"DuckDB (*.duckdb *.db);;所有文件 (*)":kind_==K::Access?"Access (*.mdb *.accdb)":"SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)");if(!file.isEmpty())database_->setText(file);});
-    connect(buttons_,&QDialogButtonBox::rejected,this,&ConnectionDialog::reject);connect(buttons_,&QDialogButtonBox::accepted,this,[this]{if(validate())accept();});
+    connect(save_, &QPushButton::clicked, this, [this] {
+        if (validate()) accept();
+    });
     connect(test_,&QPushButton::clicked,this,[this]{if(!validate(false))return;testId_=QUuid::createUuid().toString();if(service_.testConnection(profile(),testId_)){setTesting(true);result_->setStyleSheet({});setResult("正在测试连接…");}else setResult("正在处理其他数据库操作，请稍后重试。");});
     connect(&service_,&navidog::QueryService::connectionTestCompleted,this,[this](const QString& id,const navidog::QueryOutcome& outcome){if(id!=testId_)return;setTesting(false);if(!outcome.sshHostKey.isEmpty()){auto p=profile();auto warning=QString("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。%4").arg(p.ssh.host).arg(p.ssh.port).arg(outcome.sshFingerprint,outcome.sshHostKeyMismatch?"已保存的密钥发生变化。是否替换并重新测试？":"是否信任此密钥并重新测试？");if(QMessageBox::warning(this,"核对 SSH 主机密钥",warning,QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)==QMessageBox::Yes){extra_->hostKey=outcome.sshHostKey;test_->click();}return;}if(outcome.result.cancelled){setResult("测试已停止");return;}const bool ok=outcome.result.error.isEmpty();result_->setStyleSheet(ok?"color:#24734b":"color:#a63d32");setResult(ok?QString("连接成功 · %1 · %2 ms").arg(outcome.serverVersion).arg(outcome.result.elapsedMs):"连接失败：\n"+outcome.result.error);});
     extra_->changed=[this]{if(!testing_)setResult({});
@@ -740,6 +766,7 @@ void ConnectionDialog::updateDriver() {
     h2Mode_->setVisible(h2);
     general_->labelForField(h2Mode_)->setVisible(h2);
     user_->setPlaceholderText(navidog::isOceanBase(kind_)?"用户@租户 或 用户@租户#集群":QString{});
+    badge_->setPixmap(navidog::ui::connectionListIcon(kind_).pixmap(QSize(29, 29)));
     title_->setText(QString(editing_?"编辑连接（%1）":"新建连接（%1）").arg(navidog::databaseKindName(kind_)));
     while (tabs_->count()) tabs_->removeTab(0);
     tabs_->addTab(generalPage_, icon("server"), "常规");
@@ -795,7 +822,7 @@ void ConnectionDialog::showSettings() {
     }
     pages_->setCurrentWidget(settings_);
     name_->setFocus();
-    buttons_->button(QDialogButtonBox::Save)->setDefault(true);
+    save_->setDefault(true);
 }
 
 void ConnectionDialog::showPicker() {
@@ -803,7 +830,7 @@ void ConnectionDialog::showPicker() {
         return;
     pages_->setCurrentWidget(picker_);
     if (settings_)
-        buttons_->button(QDialogButtonBox::Save)->setDefault(false);
+        save_->setDefault(false);
     next_->setDefault(true);
 }
 
@@ -824,5 +851,5 @@ void ConnectionDialog::setResult(const QString& text) {
     result_->setText(text);
     result_->setVisible(!text.isEmpty());
 }
-void ConnectionDialog::setTesting(bool value){testing_=value;tabs_->setEnabled(!value);back_->setEnabled(!value && original_.id!="harbor-demo");buttons_->button(QDialogButtonBox::Save)->setEnabled(!value);test_->setEnabled(!value);}
+void ConnectionDialog::setTesting(bool value){testing_=value;tabs_->setEnabled(!value);back_->setEnabled(!value && original_.id!="harbor-demo");save_->setEnabled(!value);test_->setEnabled(!value);}
 void ConnectionDialog::reject(){if(testing_)service_.cancel();Dialog::reject();}

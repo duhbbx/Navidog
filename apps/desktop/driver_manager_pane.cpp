@@ -1,6 +1,7 @@
 #include "main_window.hpp"
 #include "workspace_pane.hpp"
 #include "components.hpp"
+#include "connection_form.hpp"
 #include "navidog/database.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/driver_packages.hpp"
@@ -948,6 +949,9 @@ public:
         footer->addWidget(progress_);
         returnToConnection_ = new PushButton("返回连接设置", this);
         returnToConnection_->setObjectName("returnToDriverConnection");
+        returnToConnection_->setAutoDefault(false);
+        returnToConnection_->setMinimumHeight(34);
+        connectionForm::buttonIcon(returnToConnection_, "arrow-left");
         returnToConnection_->hide();
         footer->addWidget(returnToConnection_);
         shell->addLayout(footer);
@@ -964,6 +968,14 @@ public:
             QLabel#driverMuted { color:#52677d; }
             QFrame#driverPanel { background:#f1f5f9; border:1px solid #d5dfe9; border-radius:6px; }
             QTableView#driverTable { border:1px solid #d5dfe9; }
+            QPushButton#returnToDriverConnection {
+                padding:4px 12px; border:1px solid #bdd2e4; border-radius:6px;
+                background:#edf5fc; color:#164e79;
+            }
+            QPushButton#returnToDriverConnection:hover { background:#e1effa; border-color:#9bbcd5; }
+            QPushButton#returnToDriverConnection:focus { border-color:#2277ad; }
+            QPushButton#returnToDriverConnection:pressed { background:#d4e6f6; }
+            QPushButton#returnToDriverConnection:disabled { background:#f1f5f9; color:#8395a6; }
         )");
         navigation_->setStyleSheet(R"(
             QListWidget#driverSections { background:#edf2f7; border:1px solid #d5dfe9; border-radius:6px; padding:6px; }

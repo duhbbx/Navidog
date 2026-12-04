@@ -435,6 +435,8 @@ private slots:
         profile.database = "workbench_dev";
         profile.advanced.connectTimeout = 10;
         profile.advanced.readTimeout = 30;
+        profile.tls = true;
+        profile.ssl.tlsVersions = "TLSv1.3,TLSv1.2";
         profile.notes = "本地开发数据。";
         QueryService service;
         ConnectionDialog dialog(profile, false, {}, service);
@@ -458,6 +460,27 @@ private slots:
             return preview.isEmpty() || dialog.grab().save(QDir(preview).filePath(file));
         };
         QVERIFY(capture("connection-general.png"));
+        auto* badge = dialog.findChild<QLabel*>("connectionBadge");
+        QVERIFY(badge);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        QVERIFY(!badge->pixmap().isNull());
+#else
+        QVERIFY(!badge->pixmap(Qt::ReturnByValue).isNull());
+#endif
+        auto* passwordless = dialog.findChild<QCheckBox*>("connectionPasswordless");
+        auto* rememberPassword = dialog.findChild<QCheckBox*>("saveConnectionPassword");
+        QVERIFY(passwordless && rememberPassword);
+        QVERIFY(passwordless->geometry().bottom() < rememberPassword->geometry().top());
+        const auto* saveButton = dialog.findChild<QPushButton*>("saveConnection");
+        QVERIFY(saveButton && saveButton->isVisible());
+        for (const auto* id : {"connectionBack", "manageConnectionDriver", "cancelConnection", "testConnection"}) {
+            const auto* button = dialog.findChild<QPushButton*>(id);
+            QVERIFY(button && button->isVisible());
+            QCOMPARE(saveButton->parentWidget(), button->parentWidget());
+            QCOMPARE(saveButton->geometry().top(), button->geometry().top());
+            QCOMPARE(saveButton->height(), button->height());
+        }
+
         password->setText("temporary-ui-test-value");
         QCOMPARE(password->echoMode(), QLineEdit::Password);
         QVERIFY(!password->actions().isEmpty());
@@ -471,9 +494,25 @@ private slots:
         QCOMPARE(readEnabled->parentWidget(), readTimeout->parentWidget());
         QCOMPARE(readTimeout->value(), 30);
         QVERIFY(capture("connection-advanced.png"));
+        QVERIFY(readTimeout->geometry().left() > readEnabled->geometry().right());
         readEnabled->setChecked(false);
         QVERIFY(!readTimeout->isEnabled());
         QCOMPARE(dialog.profile().advanced.readTimeout, 0);
+        auto* tlsVersions = dynamic_cast<navidog::ui::Select*>(dialog.findChild<QComboBox*>("connection_tlsVersions"));
+        QVERIFY(tlsVersions);
+        for (int i = 0; i < tabs->count(); ++i)
+            if (tabs->tabText(i) == "SSL")
+                tabs->setCurrentIndex(i);
+        QVERIFY(tlsVersions->isVisible() && tlsVersions->isEnabled());
+        QCOMPARE(tlsVersions->currentData().toString(), profile.ssl.tlsVersions);
+        QCOMPARE(dialog.profile().ssl.tlsVersions, profile.ssl.tlsVersions);
+        QVERIFY(capture("connection-ssl.png"));
+        const auto tls13 = tlsVersions->findData(QString("TLSv1.3"));
+        QVERIFY(tls13 >= 0);
+        tlsVersions->setCurrentIndex(tls13);
+        QCOMPARE(dialog.profile().ssl.tlsVersions, QString("TLSv1.3"));
+        tlsVersions->setCurrentIndex(0);
+        QVERIFY(dialog.profile().ssl.tlsVersions.isEmpty());
         tabs->setCurrentIndex(tabs->count() - 1);
         auto* notes = dialog.findChild<QPlainTextEdit*>("connectionNotes");
         QVERIFY(notes && notes->isVisible());
@@ -555,11 +594,30 @@ private slots:
         QCOMPARE(tabs->currentWidget(), pane);
         QVERIFY(!QApplication::activeModalWidget());
         QVERIFY(back->isVisible());
+        QVERIFY(!back->icon().isNull());
         QCOMPARE(navigation->currentRow(), 1);
         QCOMPARE(grid->model()->index(grid->currentIndex().row(), 0).data(Qt::UserRole).toInt(),
                  int(DatabaseKind::H2));
         for (int row = 0; row < grid->model()->rowCount(); ++row)
             QCOMPARE(grid->model()->index(row, 1).data().toString(), QString("JDBC"));
+
+        QString resumedFromMain;
+        QTimer::singleShot(20, &window, [&] {
+            if (auto* resumed = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+                auto* name = resumed->findChild<QLineEdit*>("connectionName");
+                auto* manage = resumed->findChild<QPushButton*>("manageConnectionDriver");
+                if (!name || !manage) {
+                    resumed->reject();
+                    return;
+                }
+                resumedFromMain = name->text();
+                manage->click();
+            }
+        });
+        newConnection->trigger();
+        QTRY_COMPARE(resumedFromMain, QString("Unsaved H2 connection draft"));
+        QCOMPARE(tabs->currentWidget(), pane);
+        QVERIFY(back->isVisible());
 
         QString restoredName, restoredJar;
         const auto captureDraft = [&] {
@@ -6393,10 +6451,10 @@ a
         auto* test=dialog.findChild<QPushButton*>("testConnection");QVERIFY(test);test->click();QTRY_COMPARE_WITH_TIMEOUT(tested.count(),1,3000);
         QCOMPARE(service.sessionCount(),0);QVERIFY(!service.isConnected(profile.id));QVERIFY(dialog.findChild<QLabel*>("connectionTestResult")->text().startsWith("连接成功"));
         auto* path=dialog.findChild<QLineEdit*>("databasePath");path->setText(dir.filePath("missing.db"));
-        auto* buttons=dialog.findChild<QDialogButtonBox*>();buttons->button(QDialogButtonBox::Save)->click();QVERIFY(dialog.isVisible());QVERIFY(!QFileInfo::exists(path->text()));
+        auto* save=dialog.findChild<QPushButton*>("saveConnection");QVERIFY(save);save->click();QVERIFY(dialog.isVisible());QVERIFY(!QFileInfo::exists(path->text()));
         dialog.findChild<QPushButton*>("connectionBack")->click();dialog.findChild<QToolButton*>("choose_mysql")->click();dialog.findChild<QPushButton*>("connectionNext")->click();dialog.findChild<QLineEdit*>("initialDatabase")->clear();
         QCOMPARE(dialog.findChild<QSpinBox*>("connectionPort")->value(),3306);
-        buttons->button(QDialogButtonBox::Save)->click();QCOMPARE(dialog.result(),int(QDialog::Accepted));QVERIFY(dialog.profile().database.isEmpty());
+        save->click();QCOMPARE(dialog.result(),int(QDialog::Accepted));QVERIFY(dialog.profile().database.isEmpty());
     }
     void connectionSettingsRoundTripAndTunnelExclusion(){
         using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::PostgreSQL;p.name="Owned PG";p.database="postgres";p.host="db.example";p.advanced.readTimeout=0;p.advanced.connectTimeout=12;p.notes="连接备注";p.ssl.serverName="tls.example";QueryService service;ConnectionDialog dialog(p,true,{},service);dialog.show();auto* tabs=dialog.findChild<QTabWidget*>("connectionSettingsTabs");QStringList labels;for(int i=0;i<tabs->count();++i)labels<<tabs->tabText(i);QCOMPARE(labels,QStringList({"常规","高级","SSL","SSH","HTTP","备注"}));auto actual=dialog.profile();QCOMPARE(actual.notes,p.notes);QCOMPARE(actual.advanced,p.advanced);QCOMPARE(actual.ssl,p.ssl);
@@ -6549,6 +6607,9 @@ a
         QCOMPARE(scrollbar->value(), scrollbar->maximum());
         scrollbar->setValue(scrollbar->minimum());
         auto* next=dialog.findChild<QPushButton*>("connectionNext");QVERIFY(!next->isEnabled());QTest::keyClick(&dialog,Qt::Key_Return);QVERIFY(dialog.isVisible());QCOMPARE(dialog.result(),0);
+        auto* selectionIcon = dialog.findChild<QLabel*>("connectionTypeSelectionIcon");
+        QVERIFY(selectionIcon && !selectionIcon->isVisible());
+        QVERIFY(!next->icon().pixmap(next->iconSize(), QIcon::Disabled).isNull());
         if(!qEnvironmentVariableIsEmpty("NAVIDOG_WIZARD_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_WIZARD_SCREENSHOT")));}
         auto* search=dialog.findChild<QLineEdit*>("connectionTypeSearch");
         const auto domestic = categories->findItems("国产数据库", Qt::MatchExactly);
@@ -6559,9 +6620,11 @@ a
         QVERIFY(!dialog.findChild<QToolButton *>("choose_mysql")->isVisible());
         domesticChoice->setChecked(true);
         QVERIFY(next->isEnabled());
+        QVERIFY(selectionIcon->isVisible());
         search->setText("Snowflake");
         QCOMPARE(typeCount->text(), QString("显示 0 / %1 个连接类型").arg(cards.size()));
         QVERIFY(!next->isEnabled());
+        QVERIFY(!selectionIcon->isVisible());
         categories->setCurrentRow(0);
         QVERIFY(dialog.findChild<QToolButton *>("choose_snowflake")->isVisible());
         QCOMPARE(typeCount->text(), QString("显示 1 / %1 个连接类型").arg(cards.size()));
@@ -6576,11 +6639,18 @@ a
         search->setText("postgres");
         QTRY_COMPARE(scrollbar->maximum(), 0);
         QVERIFY(!scrollbar->isEnabled());
-        QVERIFY(scrollbar->isVisible());
+        if (!scrollbar->style()->styleHint(QStyle::SH_ScrollBar_Transient, nullptr, scrollbar))
+            QVERIFY(scrollbar->isVisible());
         QCOMPARE(cardScroll->viewport()->size(), viewportSize);
         auto* pg=dialog.findChild<QToolButton*>("choose_postgres");QVERIFY(pg->isVisible());QVERIFY(!dialog.findChild<QToolButton*>("choose_mysql")->isVisible());
         pg->setChecked(true);
         QVERIFY(next->isEnabled());
+        QVERIFY(selectionIcon->isVisible());
+        const auto preview = qEnvironmentVariable("NAVIDOG_CONNECTION_FORM_PREVIEW_DIR");
+        if (!preview.isEmpty()) {
+            QApplication::processEvents();
+            QVERIFY(dialog.grab().save(QDir(preview).filePath("connection-picker-selected.png")));
+        }
         QVERIFY(!dialog.findChild<QTabWidget*>("connectionSettingsTabs"));
         QTest::keyClick(&dialog, Qt::Key_Return);
         QVERIFY(dialog.findChild<QTabWidget*>("connectionSettingsTabs"));
@@ -6616,7 +6686,7 @@ a
         QTRY_VERIFY_WITH_TIMEOUT(!itemA->data(0,Qt::UserRole+6).toBool(),3000);QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);QCOMPARE(itemA->childCount(),0);
         QTimer::singleShot(30,&window,[]{if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){input->setTextValue("Owned A renamed");input->accept();}});
         window.findChild<QAction*>("menuRenameConnection")->trigger();QCOMPARE(itemA->text(0),QString("Owned A renamed"));QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);
-        tree->setCurrentItem(itemB);QTimer::singleShot(30,&window,[]{if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){dialog->findChild<QLineEdit*>("connectionName")->setText("Owned B edited");dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();}});
+        tree->setCurrentItem(itemB);QTimer::singleShot(30,&window,[]{if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){dialog->findChild<QLineEdit*>("connectionName")->setText("Owned B edited");dialog->findChild<QPushButton*>("saveConnection")->click();}});
         window.findChild<QAction*>("menuEditConnection")->trigger();QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);QCOMPARE(itemB->text(0),QString("Owned B edited"));
         tree->setCurrentItem(itemA);QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);auto* tabs=window.findChild<QTabWidget*>("queryTabs");QCOMPARE(tabs->count(),2);
         QTimer::singleShot(30,&window,[]{if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});window.findChild<QAction*>("menuDeleteConnection")->trigger();
@@ -6948,10 +7018,10 @@ a
             if(versions->count()!=2){dialog->reject();return;}
             auto* name = dialog->findChild<QLineEdit*>("connectionName");
             auto* database = dialog->findChild<QLineEdit*>("databasePath");
-            auto* buttons = dialog->findChild<QDialogButtonBox*>();
-            if (!name || !database || !buttons) { dialog->reject(); return; }
+            auto* save = dialog->findChild<QPushButton*>("saveConnection");
+            if (!name || !database || !save) { dialog->reject(); return; }
             name->setText("Local test connection"); database->setText(directory.filePath("harbor-demo.db")); filled = true;
-            QTest::mouseClick(buttons->button(QDialogButtonBox::Save), Qt::LeftButton);
+            QTest::mouseClick(save, Qt::LeftButton);
         });
         QTest::mouseClick(window.findChild<QToolButton*>("addConnection"), Qt::LeftButton);
         QVERIFY(filled);
@@ -7063,11 +7133,11 @@ a
                 return;
             auto *name = dialog->findChild<QLineEdit *>("connectionName");
             auto *password = dialog->findChild<QLineEdit *>("connectionPassword");
-            auto *buttons = dialog->findChild<QDialogButtonBox *>();
-            if (!name || !password || !buttons) { dialog->reject(); return; }
+            auto *save = dialog->findChild<QPushButton *>("saveConnection");
+            if (!name || !password || !save) { dialog->reject(); return; }
             sanitized = name->text() == "Owned MySQL 副本 2" && password->text().isEmpty();
             if (sanitized)
-                buttons->button(QDialogButtonBox::Save)->click();
+                save->click();
             QTimer::singleShot(0, dialog, &QDialog::reject);
         });
         controller.duplicate(original.id);
@@ -7084,7 +7154,7 @@ a
 
     void existingConnectionsCanBeEditedWithoutSavingPassword() {
         QTemporaryDir dir;navidog::ConnectionProfile p;p.id="edit-owned";p.name="Before";p.database=navidog::ensureDemoDatabase(dir.path());navidog::ProfileStore store(dir.filePath("navidog.sqlite"));store.save({p});MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");tree->setCurrentItem(tree->topLevelItem(1));auto* edit=window.findChild<QAction*>("menuEditConnection");QVERIFY(edit->isEnabled());bool filled=false;
-        QTimer::singleShot(30,&window,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;auto* name=dialog->findChild<QLineEdit*>("connectionName");auto* password=dialog->findChild<QLineEdit*>("connectionPassword");if(!name || !password){dialog->reject();return;}QCOMPARE(name->text(),QString("Before"));name->setText("After");password->setText("never-save-test-password");filled=true;dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();});edit->trigger();QVERIFY(filled);auto saved=store.load();QCOMPARE(saved.size(),2);auto it=std::find_if(saved.begin(),saved.end(),[](auto x){return x.id=="edit-owned";});QVERIFY(it!=saved.end());QCOMPARE(it->name,QString("After"));QVERIFY(it->password.isEmpty());
+        QTimer::singleShot(30,&window,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;auto* name=dialog->findChild<QLineEdit*>("connectionName");auto* password=dialog->findChild<QLineEdit*>("connectionPassword");if(!name || !password){dialog->reject();return;}QCOMPARE(name->text(),QString("Before"));name->setText("After");password->setText("never-save-test-password");filled=true;dialog->findChild<QPushButton*>("saveConnection")->click();});edit->trigger();QVERIFY(filled);auto saved=store.load();QCOMPARE(saved.size(),2);auto it=std::find_if(saved.begin(),saved.end(),[](auto x){return x.id=="edit-owned";});QVERIFY(it!=saved.end());QCOMPARE(it->name,QString("After"));QVERIFY(it->password.isEmpty());
     }
 };
 QTEST_MAIN(UiTest)

@@ -72,7 +72,9 @@ void ConnectionOptionsEditor::optionalNumber(QFormLayout* form, const QString& f
     auto* row = new QWidget;
     rows_[key] = row;
     auto* layout = inlineRow(row);
+    layout->setSpacing(14);
     auto* enabled = new CheckBox("启用");
+    enabled->setMinimumWidth(58);
     enabled->setObjectName("connection_" + flag);
     enabled->setAccessibleName(label);
     check_[flag] = enabled;
@@ -81,7 +83,7 @@ void ConnectionOptionsEditor::optionalNumber(QFormLayout* form, const QString& f
     value->setObjectName("connection_" + key);
     value->setAccessibleName(label + "数值");
     value->setRange(minimum, maximum);
-    value->setMaximumWidth(121);
+    value->setFixedWidth(112);
     number_[key] = value;
     layout->addWidget(value);
     layout->addStretch();
@@ -149,7 +151,12 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     file(ssl, "sslKey", "客户端密钥");
     input(ssl, "sslServerName", "服务器主机名")->setPlaceholderText("默认使用数据库主机名");
     input(ssl, "sslCiphers", "TLS 密码套件")->setToolTip("例如 ECDHE-RSA-AES256-GCM-SHA384");
-    input(ssl, "tlsVersions", "TLS 版本")->setPlaceholderText("例如 TLSv1.2,TLSv1.3");
+    auto* tlsVersions = select(ssl, "tlsVersions", "TLS 版本", {});
+    tlsVersions->addItem("默认（由驱动协商）", QString{});
+    tlsVersions->addItem("TLS 1.2 或 1.3", "TLSv1.2,TLSv1.3");
+    tlsVersions->addItem("仅 TLS 1.2", "TLSv1.2");
+    tlsVersions->addItem("仅 TLS 1.3", "TLSv1.3");
+    tlsVersions->setToolTip("默认使用当前数据库驱动的 TLS 协商设置");
     file(ssl, "oracleWallet", "Oracle 钱包目录", true);
     input(ssl, "oracleServerDN", "服务器证书 DN");
     file(ssl, "damengKeystoreDirectory", "证书目录", true)->setPlaceholderText("包含 .keystore 的目录");
@@ -262,7 +269,19 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
     text_["cnosTenant"]->setText(p.cnosTenant);
     text_["tdWsLibrary"]->setText(p.tdWsLibrary);
     select_["kafkaSasl"]->setCurrentText(p.kafkaSasl.isEmpty()?"PLAIN":p.kafkaSasl);
-    tls->setChecked(p.tls);select_["sslVerification"]->setCurrentIndex(int(s.verification));text_["sslKey"]->setText(s.keyFile);text_["sslCertificate"]->setText(s.certificateFile);text_["sslCA"]->setText(s.caFile);text_["sslServerName"]->setText(s.serverName);text_["sslCiphers"]->setText(s.ciphers);text_["tlsVersions"]->setText(s.tlsVersions);text_["oracleWallet"]->setText(s.walletDirectory);text_["oracleServerDN"]->setText(s.serverDN);
+    tls->setChecked(p.tls);select_["sslVerification"]->setCurrentIndex(int(s.verification));text_["sslKey"]->setText(s.keyFile);text_["sslCertificate"]->setText(s.certificateFile);text_["sslCA"]->setText(s.caFile);text_["sslServerName"]->setText(s.serverName);text_["sslCiphers"]->setText(s.ciphers);text_["oracleWallet"]->setText(s.walletDirectory);text_["oracleServerDN"]->setText(s.serverDN);
+    auto* tlsVersions = select_["tlsVersions"];
+    const auto priorCustom = tlsVersions->findData(true, Qt::UserRole + 1);
+    if (priorCustom >= 0)
+        tlsVersions->removeItem(priorCustom);
+    const auto savedVersions = s.tlsVersions.trimmed();
+    int versionIndex = savedVersions.isEmpty() ? 0 : tlsVersions->findData(savedVersions);
+    if (versionIndex < 0) {
+        versionIndex = tlsVersions->count();
+        tlsVersions->addItem(savedVersions, savedVersions);
+        tlsVersions->setItemData(versionIndex, true, Qt::UserRole + 1);
+    }
+    tlsVersions->setCurrentIndex(versionIndex);
     text_["damengKeystoreDirectory"]->setText(s.damengKeystoreDirectory);
     text_["damengKeystorePassword"]->setText(s.damengKeystorePassword);
     check_["saveDamengKeystorePassword"]->setChecked(s.saveDamengKeystorePassword && navidog::hasRememberedSecrets(p));
@@ -290,7 +309,7 @@ void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
     p.cnosTenant=kind_==K::CnosDb?text_["cnosTenant"]->text().trimmed():QString{};
     p.kafkaSasl=kind_==K::Kafka?select_["kafkaSasl"]->currentText():QString{};
     p.databendWarehouse=kind_==K::Databend?text_["databendWarehouse"]->text().trimmed():QString{};
-    p.tls=tls->isChecked();auto& s=p.ssl;s.verification=navidog::SslVerification(select_["sslVerification"]->currentIndex());s.keyFile=text_["sslKey"]->text().trimmed();s.certificateFile=text_["sslCertificate"]->text().trimmed();s.caFile=text_["sslCA"]->text().trimmed();s.serverName=text_["sslServerName"]->text().trimmed();s.ciphers=text_["sslCiphers"]->text().trimmed();s.tlsVersions=text_["tlsVersions"]->text().trimmed();s.walletDirectory=text_["oracleWallet"]->text().trimmed();s.serverDN=text_["oracleServerDN"]->text().trimmed();
+    p.tls=tls->isChecked();auto& s=p.ssl;s.verification=navidog::SslVerification(select_["sslVerification"]->currentIndex());s.keyFile=text_["sslKey"]->text().trimmed();s.certificateFile=text_["sslCertificate"]->text().trimmed();s.caFile=text_["sslCA"]->text().trimmed();s.serverName=text_["sslServerName"]->text().trimmed();s.ciphers=text_["sslCiphers"]->text().trimmed();s.tlsVersions=select_["tlsVersions"]->currentData().toString();s.walletDirectory=text_["oracleWallet"]->text().trimmed();s.serverDN=text_["oracleServerDN"]->text().trimmed();
     s.damengKeystoreDirectory = kind_ == K::Dameng ? text_["damengKeystoreDirectory"]->text().trimmed() : QString{};
     s.damengKeystorePassword = kind_ == K::Dameng && p.tls ? text_["damengKeystorePassword"]->text() : QString{};
     s.saveDamengKeystorePassword = kind_ == K::Dameng && p.tls && check_["saveDamengKeystorePassword"]->isChecked();
@@ -361,7 +380,8 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(ssl,select_["sslVerification"],!dameng && !spanner && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && kind!=K::Cassandra);
     for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];showRow(ssl,row,!oracle && !dameng && !spanner && kind!=K::SQLServer && kind!=K::Tdengine && kind!=K::Neo4j && ((!httpVerification && kind!=K::Cassandra) || QString(key)=="sslCA"));}
     showRow(ssl, rows_["oracleWallet"], oracle);
-    for(auto key:{"sslCiphers","tlsVersions","sslServerName","oracleServerDN"}){auto* field=text_[key];bool show=QString(key)=="sslCiphers"?mysql || obOracle:QString(key)=="tlsVersions"?mysql || pg || obOracle:QString(key)=="oracleServerDN"?oracle:!oracle && !obOracle;showRow(ssl,field,show && !dameng && !spanner && kind!=K::Neo4j && kind!=K::Kafka && kind!=K::Tdengine && kind!=K::Cassandra && !((navidog::isTrinoFamily(kind) || kind==K::Cassandra || kind==K::NebulaGraph) && QString(key)=="sslServerName"));}
+    showRow(ssl, select_["tlsVersions"], (mysql || pg || obOracle) && !spanner);
+    for(auto key:{"sslCiphers","sslServerName","oracleServerDN"}){auto* field=text_[key];bool show=QString(key)=="sslCiphers"?mysql || obOracle:QString(key)=="oracleServerDN"?oracle:!oracle && !obOracle;showRow(ssl,field,show && !dameng && !spanner && kind!=K::Neo4j && kind!=K::Kafka && kind!=K::Tdengine && kind!=K::Cassandra && !((navidog::isTrinoFamily(kind) || kind==K::Cassandra || kind==K::NebulaGraph) && QString(key)=="sslServerName"));}
     updateEnabled();
 }
 void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.contains("useProxy"))return;bool ssh=check_["useSsh"]->isChecked(),http=check_["useHttp"]->isChecked();check_["useSsh"]->setEnabled(kind_!=K::Access && navidog::sshAvailable() && !http);check_["useHttp"]->setEnabled((navidog::isMySqlFamily(kind_) || navidog::usesNativePostgres(kind_) || kind_==K::SQLite) && !ssh);
@@ -371,7 +391,7 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
         behaviorForm_->parentWidget()->setVisible(ssh);
     }
     number_["readTimeout"]->setEnabled(check_["readTimeoutEnabled"]->isChecked());number_["writeTimeout"]->setEnabled(check_["writeTimeoutEnabled"]->isChecked());number_["keepAliveSeconds"]->setEnabled(check_["keepAlive"]->isChecked());number_["maxSessions"]->setEnabled(check_["limitSessions"]->isChecked());rows_["socket"]->setEnabled(check_["useSocket"]->isChecked() && !ssh && !http);check_["useSocket"]->setEnabled(!ssh && !http);
-    for(auto key:{"sslKey","sslCertificate","sslCA","oracleWallet"})rows_[key]->setEnabled(tls->isChecked() && !http);for(auto key:{"sslServerName","sslCiphers","tlsVersions","oracleServerDN"})text_[key]->setEnabled(tls->isChecked() && !http);select_["sslVerification"]->setEnabled(tls->isChecked() && !http);tls->setEnabled(!http);
+    for(auto key:{"sslKey","sslCertificate","sslCA","oracleWallet"})rows_[key]->setEnabled(tls->isChecked() && !http);for(auto key:{"sslServerName","sslCiphers","oracleServerDN"})text_[key]->setEnabled(tls->isChecked() && !http);select_["tlsVersions"]->setEnabled(tls->isChecked() && !http);select_["sslVerification"]->setEnabled(tls->isChecked() && !http);tls->setEnabled(!http);
     rows_["damengKeystoreDirectory"]->setEnabled(tls->isChecked());
     text_["damengKeystorePassword"]->setEnabled(tls->isChecked());
     check_["saveDamengKeystorePassword"]->setEnabled(tls->isChecked() && navidog::localSecretStoreAvailable());

@@ -995,6 +995,9 @@ void MainWindow::editTableChild(QTreeWidgetItem *item, int operation) {
         pane->focusObject(child.kind, child.name, operation);
 }
 void MainWindow::addConnection() {
+    for (int i = 0; i < tabs_->count(); ++i)
+        if (returnFromDriverManager(dynamic_cast<WorkspacePane*>(tabs_->widget(i))))
+            return;
     connectionController_->create(navigation_->selectedConnectionGroup());
 }
 void MainWindow::editConnection() {
