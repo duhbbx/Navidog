@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 已验证 `tests/sql/syntax` 下的 **5,861 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 已验证 `tests/sql/syntax` 下的 **5,891 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -12,7 +12,7 @@
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时、`EXPLAIN` 以及带条件和 `SIGNAL` 的 `MERGE`。 | 待 Db2 LUW 实库验证。后续补时态表的 `MERGE`、可更新游标、SQL PL 和原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
 | 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 范围、单表达式、系统和局部集合迭代及下标读写、PostgreSQL PL/pgSQL 过程及会话级名称绑定、MySQL `DO`、存储函数结果集限制、`SELECT … INTO` 和用户变量表达式赋值、SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 后续补 Oracle 命名键构造器、集合方法和查询迭代源、MySQL 过程触发器和复合查询末尾的锁定子句，以及可静态确定的 T-SQL 动态语句结果形状。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
-| 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 已建立独立 profile，继承 PostgreSQL 基线，并覆盖 `ATTACH PARTITION … NOCHECK_CONSTRAINT` 及其会话开关。其他产品继续使用现有兼容前端。 | 验证 PolarDB 的原生执行。其他产品按各自版本和兼容模式验证语法差异。 |
+| 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 
 ## 当前覆盖
 
@@ -21,8 +21,8 @@
 | 方言或模式 | `.sqltest` 用例 | 已有代表性覆盖 |
 | --- | ---: | --- |
 | MySQL | 844 | DML、窗口函数、锁定读、JSON、分区、触发器、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
-| PostgreSQL | 1,120 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标与动态执行 |
-| PolarDB PostgreSQL | 22 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关及其版本与转换限制 |
+| PostgreSQL | 1,136 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM` |
+| PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
 | Oracle | 600 | `MERGE`、层次查询、分区维护、包与包体、记录、游标、局部集合类型和下标、21c 数值范围、单表达式与集合迭代 |
 | SQL Server | 727 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程与 `EXEC … WITH RESULT SETS` |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
@@ -62,6 +62,10 @@ ctest --test-dir build/compiler --output-on-failure
 
 ## 最近完成
 
+- 2026-12-05 · PostgreSQL 支持持久化的 `ALTER SYSTEM SET`、`RESET` 和 `RESET ALL`。PolarDB PostgreSQL 15 起接入 `FOR CLUSTER`、`RELOAD`、`FORCE`，保留选项和参数的源码位置，检查事务或过程内的执行限制。PostgreSQL 18.7 与 PolarDB 17.12.1.0 分别验证了原文、格式化和 IR 回写后的设置、重载、会话覆盖和复原。多节点传播仍待实测。 [PostgreSQL ALTER SYSTEM](https://www.postgresql.org/docs/18/sql-altersystem.html) · [PolarDB 15 解析器](https://raw.githubusercontent.com/polardb/PolarDB-for-PostgreSQL/POLARDB_15_STABLE/src/backend/parser/gram.y#L10578-L10617)
+
+- 2026-12-05 · PolarDB 17.12.1.0 对照执行了 `ATTACH PARTITION … NOCHECK_CONSTRAINT` 的原文、格式化与 IR 回写，验证挂载后的行、保存点回滚和事务级设置复原。服务端在开关关闭时拒绝跳过校验，普通挂载仍会拒绝超分区范围的旧行。 [PolarDB 17 分区挂载语法](https://github.com/polardb/PolarDB-for-PostgreSQL/blob/479fdbb0983a8a53bc6c63247d6dfd266c9794db/src/backend/parser/gram.y#L2320-L2347)
+
 - 2026-12-05 · Db2 LUW 接入以表、联接、派生表或 `VALUES` 为来源的 `MERGE`。匹配与未匹配分支分别绑定可见字段，检查列数、重复赋值、`ON` 中的子查询与聚合以及 `SIGNAL` 的 SQLSTATE。分支顺序、`ELSE IGNORE` 和读写隔离设置可格式化、补全、导航、从 IR 回写，也可置于 `EXPLAIN FOR` 内。33 条新增用例通过本地回归，时态更新和实库执行待验证。 [IBM Db2 LUW MERGE](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-merge) · [IBM Db2 LUW SIGNAL](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-signal)
 
 - 2026-12-04 · Trino 与 PrestoSQL 的 `ARRAY[ROW(…)]` 可将布尔、有符号整数和二进制字面量按字段展开为 PostgreSQL 的类型化数组。保留整个 `NULL` 记录、字段顺序、多数组补齐和序号。Trino 484、PrestoSQL 350 与 PostgreSQL 18.7 的对照结果一致，覆盖 32/64 位整数混用和空二进制值。动态字段、嵌套记录和字符字段仍有明确诊断。 [Trino UNNEST](https://trino.io/docs/current/sql/select.html#unnest) · [PrestoSQL 350 UNNEST](https://trinodb.github.io/docs.trino.io/350/sql/select.html#unnest)
@@ -88,7 +92,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-04 · MySQL `SELECT … INTO` 支持同一句中的局部变量和用户变量，保留出参的顺序与作用域，检查已知结果列数，并为后续语句提供候选。MySQL 8.0.36 与 8.4.11 验证了 `SELECT`、`TABLE`、`VALUES` 的赋值，8.4.11 对照了锁定读、集合运算、空结果保留变量值、回滚与遮蔽变量。含行锁的集合查询在 `INTO` 紧接于行锁之前时仍有生成限制，会定位到该子句。 [MySQL SELECT INTO](https://dev.mysql.com/doc/refman/8.4/en/select-into.html) · [MySQL TABLE](https://dev.mysql.com/doc/refman/8.0/en/table.html)
 
-- 2026-12-04 · PolarDB PostgreSQL 使用独立 profile 继承核心 PostgreSQL 语法，并保留选中的 PostgreSQL 主版本。基线的 1,118 条用例在该 profile 下全部通过。`ATTACH PARTITION … NOCHECK_CONSTRAINT` 经格式化和 IR 回写后保留校验策略。脚本语义分析跟踪显式的 `SET`、`SET LOCAL`、事务、保存点与 `RESET`，关闭跳过校验时在原选项处报错。转换到普通 PostgreSQL 会在专用选项或设置处给出诊断。实库验收待补。 [PolarDB 17 解析器源码](https://github.com/polardb/PolarDB-for-PostgreSQL/blob/479fdbb0983a8a53bc6c63247d6dfd266c9794db/src/backend/parser/gram.y#L2320-L2347) · [PolarDB 17 参数定义](https://github.com/polardb/PolarDB-for-PostgreSQL/blob/479fdbb0983a8a53bc6c63247d6dfd266c9794db/src/backend/utils/misc/guc_tables.c#L1665-L1674)
+- 2026-12-04 · PolarDB PostgreSQL 使用独立 profile 继承核心 PostgreSQL 语法，并保留选中的 PostgreSQL 主版本。与普通 PostgreSQL 共享的 1,135 条用例在该 profile 下全部通过。`ATTACH PARTITION … NOCHECK_CONSTRAINT` 经格式化和 IR 回写后保留校验策略。脚本语义分析跟踪显式的 `SET`、`SET LOCAL`、事务、保存点与 `RESET`，关闭跳过校验时在原选项处报错。转换到普通 PostgreSQL 会在专用选项或设置处给出诊断。 [PolarDB 17 解析器源码](https://github.com/polardb/PolarDB-for-PostgreSQL/blob/479fdbb0983a8a53bc6c63247d6dfd266c9794db/src/backend/parser/gram.y#L2320-L2347) · [PolarDB 17 参数定义](https://github.com/polardb/PolarDB-for-PostgreSQL/blob/479fdbb0983a8a53bc6c63247d6dfd266c9794db/src/backend/utils/misc/guc_tables.c#L1665-L1674)
 - 2026-12-04 · Firebird 4 起支持 `SET DECFLOAT` 舍入和陷阱选项、`ALTER SESSION RESET`，可在脚本和 PSQL 中解析、补全及回写。Firebird 5.0.4 上，原文、格式化与 IR 回写均重现保存点回滚后的设置、空陷阱下的无穷大、连接重置和匿名块的会话副作用。Firebird 3 与 4 的高位定点乘除及 `SUM` 存在结果宽度差异，转换在原表达式位置提示。 [Firebird 4 会话管理](https://firebirdsql.org/file/documentation/release_notes/html/en/4_0/rlsnotes40.html#rnfb40-mgmt) · [Firebird 5 DECFLOAT](https://firebirdsql.org/file/documentation/html/en/refdocs/fblangref50/firebird-50-language-reference.html#fblangref50-management-setdecfloat)
 - 2026-12-04 · Firebird 接入 `INT128`、`DECFLOAT`、定点数存储宽度、有符号十六进制字面量及时区类型。`FLOAT(p)` 根据服务端版本解析精度单位，生成 SQL 时保留原存储宽度。Firebird 5.0.4 对照验证了数值、聚合及时间类型的原文、格式化和 IR 回写。Firebird 3.0.13 与 5.0.4 对照验证了 `FLOAT(p)` 和常用十六进制值。带时区字面量的值校验与时区会话选项待补。 [Firebird 4 类型文档](https://firebirdsql.org/file/documentation/chunk/en/refdocs/fblangref40/fblangref40-datatypes-floattypes.html) · [Firebird 5 语言参考](https://firebirdsql.org/file/documentation/html/en/refdocs/fblangref50/firebird-50-language-reference.html)
 - 2026-12-04 · Trino 484、PrestoSQL 350 和 PostgreSQL 18.7 对照验证一维布尔、16/32/64 位有符号整数 `UNNEST` 转换。多数组按位置补 `NULL`，并保留从 1 开始的序号及关联行源。转换报告记录行源改写。当前需要显式输出列名及可证明维度的数组构造或类型化空值，复合元素和数组字段暂保留原位置诊断。 [Trino UNNEST](https://trino.io/docs/current/sql/select.html#unnest) · [PrestoSQL 350 UNNEST](https://trinodb.github.io/docs.trino.io/350/sql/select.html#unnest) · [PostgreSQL 表函数](https://www.postgresql.org/docs/18/queries-table-expressions.html#QUERIES-TABLEFUNCTIONS)

@@ -113,6 +113,7 @@ enum class SqlFeature {
   PolarDbSkipPartitionConstraintValidation,
   FirebirdSegmentedStrings,
   TrinoUnicodeBinaryWhitespace,
+  PolarDbAlterSystemOptions,
   Count
 };
 

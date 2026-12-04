@@ -1900,6 +1900,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
         if (statement.db2SetPath) markTraversal(statement.range);
         if (statement.db2SetLockTimeout || statement.firebirdSession) markTraversal(statement.range);
+        if (statement.postgresRuntimeSetting && statement.postgresRuntimeSetting->system)
+          markTraversal(statement.postgresRuntimeSetting->system->origin);
         if (dialect == Dialect::Db2 && statement.kind == StatementKind::Merge)
           for (const auto &branch : statement.mergeClauses)
             if (branch.db2Signal) markTraversal({branch.origin.begin, branch.db2Signal->stateOrigin.end});

@@ -202,6 +202,50 @@ void polarDbPartitionAttach() {
       "SELECT DISTINCT ON (id) id FROM events WHERE payload ? 'kind' ORDER BY id; "
       "EXPLAIN (FORMAT JSON) SELECT id FROM events;", native);
 }
+
+void postgresSystemSettings() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  ConversionOptions polar;
+  polar.language.extension = SqlExtension::PolarDbPostgres;
+  polar.language.postgresMajor = 17;
+  polar.targetLanguage = polar.language;
+  const std::string input = "alter system for cluster reload force set statement_timeout to '2900ms';";
+  const auto parsed = compile(pg, input, polar.language);
+  require(parsed->ok() && dumpAST(*parsed).find("\"system\"") != std::string::npos &&
+          dumpModel(*parsed).find("\"force\"") != std::string::npos,
+          "PolarDB ALTER SYSTEM options were not represented in the AST and IR");
+  const auto &statement = parsed->model.front();
+  const auto &scope = statement.postgresRuntimeSetting->system;
+  require(scope && scope->cluster && scope->reload && scope->force &&
+          parsed->source.slice(*scope->cluster) == "for cluster" &&
+          statement.transactionEffect == TransactionEffect::ForbiddenInTransaction,
+          "PolarDB cluster scope lost the source range or transaction policy");
+  const auto replay = good(pg, pg, input, polar);
+  require(replay.sql.find("ALTER SYSTEM FOR CLUSTER RELOAD FORCE SET") == 0 &&
+          compile(pg, replay.sql, polar.language)->ok(), "generated PolarDB settings changed scope");
+  FormatOptions formatting;
+  formatting.language = polar.language;
+  const auto formatted = formatSql(pg, input, {}, formatting);
+  require(formatted.ok() && formatted.syntaxSupported &&
+          formatted.sql.find("ALTER SYSTEM FOR CLUSTER RELOAD FORCE SET") == 0 &&
+          formatSql(pg, formatted.sql, {}, formatting).sql == formatted.sql,
+          "PolarDB setting formatting lost an option or changed on reformat");
+  const auto outline = outlineSql(pg, input, polar.language);
+  require(outline.roots.size() == 1 && outline.roots.front().label == "ALTER SYSTEM SET" &&
+          outline.roots.front().children.size() == 4, "ALTER SYSTEM outline lost its option and parameter ranges");
+  require(!compile(pg, input)->ok(), "PostgreSQL accepted PolarDB system options");
+  polar.targetLanguage->postgresMajor = 15;
+  good(pg, pg, input, polar);
+  polar.targetLanguage->postgresMajor = 11;
+  bad(pg, pg, input, polar);
+  polar.targetLanguage->extension = SqlExtension::None;
+  polar.targetLanguage->postgresMajor = 17;
+  bad(pg, pg, input, polar);
+  bad(pg, pg, "ALTER SYSTEM RESET statement_timeout;", polar);
+  require(good(pg, pg, "ALTER SYSTEM SET search_path TO public, 'app,west'; ALTER SYSTEM RESET ALL;").sql.find(
+              "ALTER SYSTEM RESET ALL") != std::string::npos, "PostgreSQL persistent list or reset did not round trip");
+}
+
 void trinoPreparedEmission() {
   constexpr auto trino = Dialect::Trino;
   const auto immediate = good(trino, trino,
@@ -842,6 +886,7 @@ int main() {
       bad(fb, pg, "DELETE FROM ledger ORDER BY id ROWS 2 TO 4");
     }
     trinoPreparedEmission();
+    postgresSystemSettings();
     trinoDdlEmission();
     duckDbMacroEmission();
     standardTrimConversion();

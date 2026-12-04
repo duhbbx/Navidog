@@ -8306,6 +8306,19 @@ void Printer::postgresSearchPathSetting(const PgSearchPath &setting) {
 void Printer::postgresParameterSetting(const PgRuntimeSetting &setting) {
   const bool set = setting.action == PgSettingAction::Set || setting.action == PgSettingAction::SetLocal;
   const bool zone = setting.form == PgSettingForm::TimeZone;
+  if (const auto &system = setting.system) {
+    if (program.sourceExtension != targetExtension || !usesCoreSqlGrammar(targetExtension))
+      fail("ALTER SYSTEM requires the same PostgreSQL product and configuration scope");
+    if (zone || (setting.action != PgSettingAction::Set && setting.action != PgSettingAction::Reset))
+      fail("ALTER SYSTEM requires a persistent SET or RESET", DiagnosticCode::InvalidQueryShape);
+    if ((system->cluster || system->reload || system->force) &&
+        !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::PolarDbAlterSystemOptions))
+      fail("ALTER SYSTEM options require PolarDB PostgreSQL");
+    put("ALTER SYSTEM ");
+    if (system->cluster) put("FOR CLUSTER ");
+    if (system->reload) put("RELOAD ");
+    if (system->force) put("FORCE ");
+  }
   if (setting.action == PgSettingAction::Show) put("SHOW ");
   else if (setting.action == PgSettingAction::Reset) put("RESET ");
   else put(setting.action == PgSettingAction::SetLocal ? "SET LOCAL " : "SET ");

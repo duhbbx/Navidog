@@ -7049,7 +7049,7 @@ class Completer {
     }
     return true;
   }
-  void postgresParameters(bool set) {
+  void postgresParameters(bool set, bool system = false) {
     for (const std::string parameter : {"search_path", "application_name", "client_encoding", "datestyle", "enable_seqscan",
          "idle_in_transaction_session_timeout", "jit", "lock_timeout", "standard_conforming_strings", "statement_timeout", "work_mem"})
       add(parameter, parameter + (set ? " TO " : ""), "PostgreSQL run-time parameter", CompletionKind::Keyword, 142);
@@ -7057,7 +7057,8 @@ class Completer {
       const std::string parameter(polarSkipPartitionValidationParameter);
       add(parameter, parameter + (set ? " TO " : ""), "PolarDB partition constraint validation", CompletionKind::Keyword, 142);
     }
-    add("TIME ZONE", set ? "TIME ZONE " : "TIME ZONE", "PostgreSQL session time zone", CompletionKind::Keyword, 142);
+    if (!system)
+      add("TIME ZONE", set ? "TIME ZONE " : "TIME ZONE", "PostgreSQL session time zone", CompletionKind::Keyword, 142);
   }
   bool postgresRoleGrammar() {
     if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.language.extension) ||
@@ -7067,7 +7068,17 @@ class Completer {
     if (before.size() == 1 && !quotedPrefix) {
       for (const std::string form : {"ROLE", "USER", "GROUP"})
         add(form, form + " ", "PostgreSQL role", CompletionKind::Keyword, 145);
+      if (alter && options.language.postgresAtLeast(9))
+        add("SYSTEM", "SYSTEM ", "persisted PostgreSQL configuration", CompletionKind::Keyword, 145);
       return false;
+    }
+    if (nameSite.postgresSystemParameter) {
+      const bool set = wordAt(before, before.size() - 1, "SET");
+      postgresParameters(set, true);
+      if (!set && !quotedPrefix) keywordChoices = {"ALL"};
+      expect = Expect::FixedKeywords;
+      punctuationCompletion = true;
+      return true;
     }
     if (nameSite.postgresRoleName) objects(CatalogObjectKind::Role);
     else if (nameSite.postgresRoleDatabase) objects(CatalogObjectKind::Database);

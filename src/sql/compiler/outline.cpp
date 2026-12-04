@@ -327,6 +327,14 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   if (sql.db2SetPath)
     for (const auto &term : sql.db2SetPath->terms)
       child(excerpt(shifted(term.origin, shift)), term.origin);
+  if (sql.postgresRuntimeSetting && sql.postgresRuntimeSetting->system) {
+    const auto &setting = *sql.postgresRuntimeSetting;
+    const auto &system = *setting.system;
+    if (system.cluster) child("FOR CLUSTER", *system.cluster);
+    if (system.reload) child("RELOAD", *system.reload);
+    if (system.force) child("FORCE", *system.force);
+    child(setting.form == PgSettingForm::All ? "ALL" : joinedName(setting.parameter), setting.parameterOrigin);
+  }
   if (sql.db2SetIsolation)
     child(sql.db2SetIsolation->level ? std::string(db2IsolationName(*sql.db2SetIsolation->level)) : "RESET",
           sql.db2SetIsolation->origin);
@@ -438,6 +446,8 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
   if (stmt.package) return withName(verb + " PACKAGE", nameOf(parsed.ast, stmt.package->name));
   if (stmt.sqliteMaintenance)
     return withName(sqliteMaintenanceName(stmt.sqliteMaintenance->action), nameOf(parsed.ast, stmt.sqliteMaintenance->target));
+  if (stmt.postgresRuntimeSetting && stmt.postgresRuntimeSetting->system)
+    return stmt.postgresRuntimeSetting->action == PgSettingAction::Reset ? "ALTER SYSTEM RESET" : "ALTER SYSTEM SET";
   if (stmt.sqlServerCursor)
     return withName(verb, parsed.ast.identifier(stmt.sqlServerCursor->name.identifier));
   if (stmt.postgresCursor) {

@@ -227,6 +227,7 @@ struct NameCompletionProbe {
   bool db2SchemaValue = false, db2PathValue = false;
   bool postgresSearchPathSchema = false;
   bool postgresRoleName = false, postgresRoleDatabase = false, postgresRoleParameter = false;
+  bool postgresSystemParameter = false;
   std::optional<PgReindexTarget> postgresReindexTarget = {};
   std::optional<CatalogObjectKind> postgresReplicationObject = {};
   std::vector<std::string> postgresTypeAttributeTarget = {};

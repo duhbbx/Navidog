@@ -3556,6 +3556,7 @@ class RoutineParser {
                is("WITH") || is("CALL") || is("MERGE") || firebirdExecuteProcedure || firebirdSession ||
                (lexed.dialect == Dialect::PostgreSQL &&
                 ((is("WAIT") && is("FOR", 1)) ||
+                 (is("ALTER") && is("SYSTEM", 1) && usesCoreSqlGrammar(lexed.options.extension)) ||
                  ((is("REPACK") || is("REINDEX")) && !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
                ((lexed.dialect == Dialect::Oracle || lexed.dialect == Dialect::PostgreSQL) &&
                 is("LOCK") && (is("TABLE", 1) || (lexed.dialect == Dialect::PostgreSQL &&
@@ -6111,6 +6112,9 @@ void lower(RoutineCompilation &out, const std::string &source,
           if (statement.postgresWalWait)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "WAIT FOR LSN must run as a top-level PostgreSQL command"});
+          if (statement.postgresRuntimeSetting && statement.postgresRuntimeSetting->system)
+            report({DiagnosticCode::InvalidQueryShape, node.expression,
+                    "ALTER SYSTEM cannot run inside a PostgreSQL routine"});
           if (statement.postgresReindex && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "this REINDEX form cannot run inside a PostgreSQL routine"});

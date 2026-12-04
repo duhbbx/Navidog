@@ -32,6 +32,7 @@ std::optional<bool> partitionValidationSwitch(const PgSettingValue &value) {
 
 bool PostgreSQLParser::sessionStatementAhead() const {
   if (!usesCoreSqlGrammar(context_.options.extension)) return false;
+  if (at("ALTER") && at("SYSTEM", 1)) return true;
   if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return true;
   if (!at("SET") && !at("SHOW") && !at("RESET"))
     return false;
@@ -50,51 +51,87 @@ bool PostgreSQLParser::sessionStatementAhead() const {
 
 Statement PostgreSQLParser::sessionStatement() {
   if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return notificationStatement();
+  std::optional<PgRuntimeSetting::SystemOptions> system;
+  if (eat("ALTER")) {
+    auto &scope = system.emplace();
+    scope.origin.begin = previous().range.begin;
+    expect("SYSTEM");
+    if (!context_.options.postgresAtLeast(9))
+      fail("ALTER SYSTEM requires PostgreSQL 9.4 or later", DiagnosticCode::UnsupportedVersion);
+    const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::PolarDbAlterSystemOptions);
+    const auto offer = [&](std::initializer_list<const char *> candidates) {
+      if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
+      nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), candidates.begin(), candidates.end());
+      nameCompletionProbe_->keywordPunctuation = true;
+    };
+    if (status == FeatureStatus::Available) {
+      offer({"FOR CLUSTER"});
+      if (eat("FOR")) {
+        const auto begin = previous().range.begin;
+        offer({"CLUSTER"});
+        expect("CLUSTER");
+        scope.cluster = SourceRange{begin, previous().range.end};
+      }
+      offer({"RELOAD"});
+      if (eat("RELOAD")) scope.reload = previous().range;
+      offer({"FORCE"});
+      if (eat("FORCE")) scope.force = previous().range;
+    } else if (at("FOR") || at("RELOAD") || at("FORCE")) {
+      fail("ALTER SYSTEM FOR CLUSTER, RELOAD and FORCE require PolarDB PostgreSQL 15 or later",
+           status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax);
+    }
+    scope.origin.end = previous().range.end;
+    offer({"SET", "RESET"});
+    if (!at("SET") && !at("RESET")) fail("ALTER SYSTEM requires SET or RESET");
+  }
   const bool set = at("SET");
-  const std::size_t offset = set && (at("LOCAL", 1) || (at("SESSION", 1) && !at("AUTHORIZATION", 2))) ? 2 : 1;
+  const std::size_t offset = set && !system && (at("LOCAL", 1) || (at("SESSION", 1) && !at("AUTHORIZATION", 2))) ? 2 : 1;
   const auto &parameter = tokens_[std::min(cursor_ + offset, tokens_.size() - 1)];
-  if (!at(".", offset + 1) && (asciiUpper(parameter.value) == "SEARCH_PATH" ||
+  if (!system && !at(".", offset + 1) && (asciiUpper(parameter.value) == "SEARCH_PATH" ||
       (set && at("SCHEMA", offset) && !at("TO", offset + 1) && !at("=", offset + 1))))
     return searchPathStatement();
 
   Statement statement;
   statement.kind = StatementKind::PostgresRuntimeSetting;
   auto setting = std::make_shared<PgRuntimeSetting>();
+  setting->system = std::move(system);
+  const bool persistent = setting->system.has_value();
   statement.postgresRuntimeSetting = setting;
   if (eat("SHOW")) setting->action = PgSettingAction::Show;
   else if (eat("RESET")) setting->action = PgSettingAction::Reset;
   else {
     expect("SET");
-    if (eat("LOCAL")) setting->action = PgSettingAction::SetLocal;
+    if (!persistent && eat("LOCAL")) setting->action = PgSettingAction::SetLocal;
     else if (offset == 2) eat("SESSION");
   }
   if (setting->action == PgSettingAction::Show && at("TABLES"))
     fail("SHOW TABLES is a MySQL statement, not a PostgreSQL run-time setting", DiagnosticCode::UnsupportedSyntax);
   setting->parameterOrigin.begin = current().range.begin;
+  if (persistent && completionNameAhead()) nameCompletionProbe_->postgresSystemParameter = true;
   bool namesAlias = false;
   bool principalAlias = false;
   if (!set && eat("ALL")) {
     setting->form = PgSettingForm::All;
-  } else if (at("TIME") && at("ZONE", 1)) {
+  } else if (!persistent && at("TIME") && at("ZONE", 1)) {
     take();
     take();
     setting->form = PgSettingForm::TimeZone;
     setting->parameter = {"timezone"};
-  } else if (at("SESSION") && at("AUTHORIZATION", 1)) {
+  } else if (!persistent && at("SESSION") && at("AUTHORIZATION", 1)) {
     take();
     take();
     principalAlias = true;
     setting->parameter = {"session_authorization"};
-  } else if (!set && at("TRANSACTION") && at("ISOLATION", 1)) {
+  } else if (!persistent && !set && at("TRANSACTION") && at("ISOLATION", 1)) {
     take();
     take();
     expect("LEVEL");
     setting->parameter = {"transaction_isolation"};
-  } else if (set && at("ROLE") && !at("TO", 1) && !at("=", 1) && !at(".", 1)) {
+  } else if (!persistent && set && at("ROLE") && !at("TO", 1) && !at("=", 1) && !at(".", 1)) {
     take();
     principalAlias = true;
     setting->parameter = {"role"};
-  } else if (set && at("NAMES") && !at("TO", 1) && !at("=", 1) && !at(".", 1)) {
+  } else if (!persistent && set && at("NAMES") && !at("TO", 1) && !at("=", 1) && !at(".", 1)) {
     take();
     namesAlias = true;
     setting->parameter = {"client_encoding"};
@@ -108,6 +145,15 @@ Statement PostgreSQLParser::sessionStatement() {
   }
   setting->parameterOrigin.end = previous().range.end;
   const auto &parameters = setting->parameter;
+  if (persistent && parameters.size() == 1) {
+    const auto &name = parameters.front();
+    if (name == "data_directory" || name == "config_file" || name == "allow_alter_system" ||
+        name == "server_encoding" || name == "server_version" || name == "server_version_num" ||
+        name == "role" || name == "session_authorization")
+      if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+        analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, setting->parameterOrigin,
+                                        "this parameter cannot be changed with ALTER SYSTEM"});
+  }
   const bool variableConflict = setting->form == PgSettingForm::Parameter &&
       ((parameters.size() == 2 && parameters[0] == "plpgsql" && parameters[1] == "variable_conflict") ||
        (parameters.size() == 1 && parameters.front() == "plpgsql.variable_conflict"));

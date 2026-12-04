@@ -667,6 +667,11 @@ struct ScriptLexicalHazards {
     }
     if (const auto &setting = statement.postgresRuntimeSetting) {
       if (setting->action == PgSettingAction::Show || (options.postgresMajor && options.postgresAtLeast(19))) return;
+      if (setting->system) {
+        // A reload can activate pending configuration from outside this script.
+        postgresEscapes |= setting->system->reload.has_value();
+        return;
+      }
       if (setting->form == PgSettingForm::All) {
         postgresEscapes = true;
         return;
@@ -1689,6 +1694,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             "MySQL expression assignments require preserving session state and evaluation order");
     if (q.postgresNotification && source != target)
       issue(errors, q.origin, "PostgreSQL notifications require a native channel and transaction delivery model");
+    if (q.postgresRuntimeSetting && q.postgresRuntimeSetting->system) {
+      const auto &options = *q.postgresRuntimeSetting->system;
+      if (source != target || model.sourceExtension != targetLanguage.extension)
+        issue(errors, options.origin, "ALTER SYSTEM requires the same PostgreSQL product and configuration scope");
+      else if (!targetLanguage.postgresAtLeast(9))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, options.origin,
+                          "ALTER SYSTEM requires PostgreSQL 9.4 or later"});
+      else if ((options.cluster || options.reload || options.force) &&
+               featureStatus(target, targetLanguage, SqlFeature::PolarDbAlterSystemOptions) != FeatureStatus::Available)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, options.origin,
+                          "ALTER SYSTEM options require PolarDB PostgreSQL 15 or later"});
+    }
     if (q.postgresRuntimeSetting && q.postgresRuntimeSetting->polarPartitionValidation) {
       const auto status = featureStatus(target, targetLanguage, SqlFeature::PolarDbSkipPartitionConstraintValidation);
       if (status != FeatureStatus::Available)

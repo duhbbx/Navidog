@@ -72,11 +72,30 @@ int main() {
       const auto settings = completeSql(Dialect::PostgreSQL, setting, setting.size(), nullptr, {}, options);
       expect(settings, "ON", CompletionKind::Keyword);
       expect(settings, "OFF", CompletionKind::Keyword);
+      const auto completeSetting = [&](std::string text) {
+        lastCompletionInput = text;
+        return completeSql(Dialect::PostgreSQL, text, text.size(), nullptr, {}, options);
+      };
+      expect(completeSetting("ALTER SYS"), "SYSTEM", CompletionKind::Keyword);
+      expect(completeSetting("ALTER SYSTEM FO"), "FOR CLUSTER", CompletionKind::Keyword);
+      expect(completeSetting("ALTER SYSTEM FOR C"), "CLUSTER", CompletionKind::Keyword);
+      expect(completeSetting("ALTER SYSTEM FOR CLUSTER REL"), "RELOAD", CompletionKind::Keyword);
+      expect(completeSetting("ALTER SYSTEM FOR CLUSTER RELOAD FO"), "FORCE", CompletionKind::Keyword);
+      expect(completeSetting("ALTER SYSTEM FOR CLUSTER RELOAD SET statement_t"),
+             "statement_timeout", CompletionKind::Keyword);
+      expect(completeSetting("ALTER SYSTEM RELOAD RESET A"), "ALL", CompletionKind::Keyword);
+      expect(completeSetting("ALTER SYSTEM SET jit TO O"), "OFF", CompletionKind::Keyword);
+      options.language.postgresMajor = 11;
+      check(!find(completeSetting("ALTER SYSTEM FO"), "FOR CLUSTER", CompletionKind::Keyword),
+            "PolarDB 11 suggested a later cluster option");
       options.language.postgresMajor = 16;
       check(!find(completeSql(Dialect::PostgreSQL, attach, attach.size(), nullptr, {}, options),
                   "NOCHECK_CONSTRAINT", CompletionKind::Keyword), "old PolarDB suggested new partition validation grammar");
       options.language.extension = SqlExtension::None;
       options.language.postgresMajor = 17;
+      check(!find(completeSetting("ALTER SYSTEM REL"), "RELOAD", CompletionKind::Keyword),
+            "PostgreSQL suggested a PolarDB system option");
+      expect(completeSetting("ALTER SYSTEM SET work_m"), "work_mem", CompletionKind::Keyword);
       check(!find(completeSql(Dialect::PostgreSQL, attach, attach.size(), nullptr, {}, options),
                   "NOCHECK_CONSTRAINT", CompletionKind::Keyword), "standard PostgreSQL suggested a PolarDB partition option");
     }

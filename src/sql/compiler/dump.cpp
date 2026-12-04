@@ -1935,6 +1935,19 @@ void postgresRuntimeSettingJson(std::ostream &out, const PgRuntimeSetting *setti
   strings(out, setting->parameter);
   out << ",\"range\":";
   range(out, setting->parameterOrigin);
+  if (const auto &system = setting->system) {
+    out << ",\"system\":{\"range\":";
+    range(out, system->origin);
+    const auto option = [&](const char *name, const std::optional<SourceRange> &source) {
+      if (!source) return;
+      out << ',' << json(name) << ':';
+      range(out, *source);
+    };
+    option("cluster", system->cluster);
+    option("reload", system->reload);
+    option("force", system->force);
+    out << '}';
+  }
   if (setting->polarPartitionValidation) {
     out << ",\"polarSkipPartitionValidation\":";
     if (const auto skip = setting->polarPartitionValidation->skip) out << (*skip ? "true" : "false");

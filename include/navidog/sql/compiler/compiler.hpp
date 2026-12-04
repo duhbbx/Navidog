@@ -1175,6 +1175,10 @@ struct PgSettingValue {
   std::optional<int> intervalPrecision = {};
 };
 struct PgRuntimeSetting {
+  struct SystemOptions {
+    SourceRange origin;
+    std::optional<SourceRange> cluster, reload, force;
+  };
   struct RoutineNamePolicy {
     std::optional<LocalNamePolicy> value; // DEFAULT or RESET restores the starting policy.
   };
@@ -1188,6 +1192,7 @@ struct PgRuntimeSetting {
   std::vector<PgSettingValue> values;
   std::optional<RoutineNamePolicy> routineNamePolicy;
   std::optional<PolarPartitionValidation> polarPartitionValidation;
+  std::optional<SystemOptions> system;
 };
 template <class Name> struct BasicPgNotification {
   std::optional<Name> channel; // Absent for UNLISTEN *.

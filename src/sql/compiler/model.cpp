@@ -488,6 +488,8 @@ public:
     m.db2Schema = s.db2Schema;
     m.postgresSearchPath = s.postgresSearchPath;
     m.postgresRuntimeSetting = s.postgresRuntimeSetting;
+    if (m.postgresRuntimeSetting && m.postgresRuntimeSetting->system)
+      m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
     if (s.postgresNotification) {
       const auto &syntax = *s.postgresNotification;
       auto notification = std::make_shared<BasicPgNotification<std::string>>();

@@ -2227,6 +2227,12 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return {};
   }
   if (const auto &setting = q.postgresRuntimeSetting) {
+    if (setting->system) {
+      if (d->transactionStart)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, setting->system->origin,
+                          "ALTER SYSTEM cannot run inside a PostgreSQL transaction block"};
+      return {}; // Persisted settings do not replace explicit session settings.
+    }
     const bool local = setting->action == PgSettingAction::SetLocal;
     if (setting->action == PgSettingAction::Show || (local && !d->transactionStart)) return {};
     if (setting->action == PgSettingAction::Reset && setting->form == PgSettingForm::All) {
