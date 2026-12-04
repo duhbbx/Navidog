@@ -7693,9 +7693,20 @@ class Completer {
     if (routineSite.oracleCursorForStart || routineSite.postgresCursorForStart)
       cursorNames();
     if (routineSite.oracleIterationControlStart && !quotedPrefix && !parameterPrefix && qualifier.empty()) {
+      const bool reversed = !before.empty() && wordAt(before, before.size() - 1, "REVERSE");
+      if (*routineSite.oracleIterationControlStart) {
+        expect = Expect::FixedKeywords;
+        keywordChoices = reversed ? std::vector<std::string>{"PAIRS OF"} :
+                                    std::vector<std::string>{"PAIRS OF", "REVERSE PAIRS OF"};
+        return;
+      }
       expect = Expect::Expression;
-      add("REPEAT", "REPEAT", "re-evaluate an iteration expression", CompletionKind::Keyword, 150);
-      add("REVERSE", "REVERSE", "reverse an iteration range", CompletionKind::Keyword, 150);
+      if (!reversed) {
+        add("REPEAT", "REPEAT", "re-evaluate an iteration expression", CompletionKind::Keyword, 150);
+        add("REVERSE", "REVERSE", "reverse an iteration range or collection", CompletionKind::Keyword, 150);
+      }
+      add("VALUES OF", "VALUES OF", "iterate over collection values", CompletionKind::Keyword, 150);
+      add("INDICES OF", "INDICES OF", "iterate over collection indices", CompletionKind::Keyword, 150);
       return;
     }
     if (routineSite.cursorOpenQueryStart) {
@@ -9035,7 +9046,7 @@ class Completer {
                 : symbol.kind == SymbolKind::Implicit ? "PL/pgSQL implicit variable"
                 : symbol.kind == SymbolKind::LoopRecord ? "cursor loop record"
                 : symbol.kind == SymbolKind::LoopIndex
-                    ? symbol.oracleIterandMutable.value_or(false) ? "mutable FOR index" : "numeric FOR index"
+                    ? symbol.oracleIterandMutable.value_or(false) ? "mutable FOR iterand" : "FOR iterand"
                 : symbol.kind == SymbolKind::ExceptionStatus ? "PL/pgSQL exception status"
                 : "local variable";
         if (symbol.type.anchor != TypeAnchor::None) {

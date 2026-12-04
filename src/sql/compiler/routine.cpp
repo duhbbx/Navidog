@@ -32,6 +32,20 @@ const char *firebirdDatabaseEventName(FirebirdDatabaseEvent event) {
 }
 namespace {
 struct Failure {};
+const SqlType *oracleSystemCollectionElement(const std::vector<std::string> &name) {
+  if (name.empty() || name.size() > 2 || (name.size() == 2 && name.front() != "SYS")) return nullptr;
+  static const std::map<std::string, SqlType> elements = {
+    {"ODCIDATELIST", catalogTypeFromText(Dialect::Oracle, "DATE").value_or(SqlType{})},
+    {"ODCINUMBERLIST", catalogTypeFromText(Dialect::Oracle, "NUMBER").value_or(SqlType{})},
+    {"ODCIRAWLIST", catalogTypeFromText(Dialect::Oracle, "RAW(2000)").value_or(SqlType{})},
+    {"ODCIVARCHAR2LIST", catalogTypeFromText(Dialect::Oracle, "VARCHAR2(4000)").value_or(SqlType{})}
+  };
+  const auto item = elements.find(name.back());
+  return item == elements.end() ? nullptr : &item->second;
+}
+bool oracleIterationNumeric(ValueType type) {
+  return type == ValueType::Integer || type == ValueType::Decimal;
+}
 std::optional<Diagnostic> unavailableRoutine(Dialect dialect, const LanguageOptions &options,
                                              std::size_t sourceBytes) {
   if (hasFeatureGrammar({dialect, options.extension}, SqlFeature::RoutineSqlBody)) return {};
@@ -1661,7 +1675,11 @@ class RoutineParser {
           }
           if (findInScope(visible, name)) break;
         }
-        if (!declaredCursor && (modern || structuralSpelling(head) == "REPEAT")) return false;
+        const auto word = structuralSpelling(head);
+        const bool extendedControl = word == "REPEAT" ||
+            ((word == "VALUES" || word == "INDICES" || word == "PAIRS") &&
+             look + 1 < tokens.size() && structuralSpelling(tokens[look + 1]) == "OF");
+        if (!declaredCursor && (modern || extendedControl)) return false;
         // A cursor source ends at LOOP, without a top-level range delimiter.
         std::size_t parens = 0;
         for (; look < tokens.size(); ++look) {
@@ -1962,13 +1980,7 @@ class RoutineParser {
   }
   void numericFor(ProceduralAstNode &n) {
     n.kind = ProceduralKind::NumericFor;
-    ProceduralSymbol index;
-    index.kind = SymbolKind::LoopIndex;
-    index.origin = token().range;
-    index.name = name();
     const bool oracle = lexed.dialect == Dialect::Oracle;
-    index.type.name = {oracle ? "PLS_INTEGER" : "integer"};
-    index.type.origin = index.origin;
     const auto extended = oracle ? featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleExtendedIterators)
                                  : FeatureStatus::Unavailable;
     const auto requireExtended = [&](SourceRange origin) {
@@ -1980,24 +1992,50 @@ class RoutineParser {
                DiagnosticCode::UnsupportedSyntax);
       if (!n.oracleExtendedIterator) n.oracleExtendedIterator = origin;
     };
-    if (oracle) {
-      if (extended == FeatureStatus::Available) completionKeywords({"MUTABLE", "IMMUTABLE", "IN"});
-      if (is("MUTABLE") || is("IMMUTABLE")) {
-        const auto modifier = take();
-        requireExtended(modifier.range);
-        index.oracleIterandMutable = asciiUpper(modifier.value) == "MUTABLE";
+    const auto readIterand = [&](bool &explicitType) {
+      ProceduralSymbol iterand;
+      iterand.kind = SymbolKind::LoopIndex;
+      iterand.origin = token().range;
+      iterand.name = name();
+      iterand.type.name = {oracle ? "PLS_INTEGER" : "integer"};
+      iterand.type.origin = iterand.origin;
+      if (oracle) {
+        if (extended == FeatureStatus::Available) completionKeywords({"MUTABLE", "IMMUTABLE", "IN"});
+        if (is("MUTABLE") || is("IMMUTABLE")) {
+          const auto modifier = take();
+          requireExtended(modifier.range);
+          iterand.oracleIterandMutable = asciiUpper(modifier.value) == "MUTABLE";
+        }
+        if (!is("IN") && !is(",") && token().kind != TokenKind::End) {
+          requireExtended(token().range);
+          iterand.type = type(iterand.typeSource, TypeUse::Declaration, nullptr, &iterand.typeSourceFields);
+          explicitType = true;
+        }
       }
-      if (!is("IN") && token().kind != TokenKind::End) {
-        requireExtended(token().range);
-        index.type = type(index.typeSource, TypeUse::Declaration, nullptr, &index.typeSourceFields);
-        n.explicitIterandType = true;
-      }
+      return iterand;
+    };
+    auto index = readIterand(n.explicitIterandType);
+    std::optional<ProceduralSymbol> second;
+    if (oracle && eat(",")) {
+      requireExtended(tokens[at - 1].range);
+      n.secondaryIterand.emplace();
+      second = readIterand(n.secondaryIterand->explicitType);
+      if (!n.secondaryIterand->explicitType) second->type.name.clear();
     }
     need("IN");
+    const auto collectionKind = [&](std::size_t ahead) -> std::optional<ForIterationKind> {
+      if (!oracle || !is("OF", ahead + 1)) return {};
+      if (is("VALUES", ahead)) return ForIterationKind::Values;
+      if (is("INDICES", ahead)) return ForIterationKind::Indices;
+      if (is("PAIRS", ahead)) return ForIterationKind::Pairs;
+      return {};
+    };
+    if (!n.explicitIterandType && collectionKind(is("REVERSE") ? 1 : 0)) index.type.name.clear();
     const auto declareIndex = [&] {
       n.scope = enter();
       out.ast.scopes[scope].label = n.loopLabel;
       n.target = declare(std::move(index));
+      if (second) n.secondaryIterand->symbol = declare(std::move(*second));
     };
     // Oracle binds the index in its own range. Releases before 21c reject
     // references there, whereas extended iterators may read the current value.
@@ -2024,37 +2062,55 @@ class RoutineParser {
     const std::set<std::string> stepEnd{"WHILE", "WHEN", ",", "LOOP", ";"};
     for (;;) {
       ForIterationControl control;
-      if (extended == FeatureStatus::Available && atCompletionSite())
-        completionSite->oracleIterationControlStart = true;
       const auto reverse = token().range;
       control.reverse = eat("REVERSE");
-      const auto repeated = token().range;
-      const bool repeat = oracle && !is("..", 1) && eat("REPEAT");
-      if (repeat) requireExtended(repeated);
-      control.first = expressionNode(ProceduralKind::RangeBound, lowerEnd,
-          extended == FeatureStatus::Available ? Words{"..", "WHILE", "WHEN", "LOOP"} : Words{".."});
-      if (eat("..")) {
-        if (repeat)
-          failAt(repeated, "REPEAT requires a single iteration expression", DiagnosticCode::ExpectedToken);
-        control.upper = expressionNode(ProceduralKind::RangeBound, upperEnd,
-            extended == FeatureStatus::Available ? Words{"BY", "WHILE", "WHEN", "LOOP"}
-                                                  : oracle ? Words{"LOOP"} : Words{"BY", "LOOP"});
-        if (eat("BY")) {
-          if (oracle) requireExtended(tokens[at - 1].range);
-          control.step = expressionNode(ProceduralKind::RangeStep, stepEnd,
-                                        oracle ? Words{"WHILE", "WHEN", "LOOP"} : Words{"LOOP"});
-        }
-      } else {
-        if (!oracle)
-          fail("FOR iteration source requires a supported numeric range, cursor, or query",
-               DiagnosticCode::UnsupportedSyntax);
-        auto &value = out.ast.nodes.at(control.first);
-        requireExtended(repeat ? repeated : value.origin);
-        if (control.reverse)
-          failAt(reverse, "REVERSE requires a range or a reversible collection",
+      if (extended == FeatureStatus::Available && atCompletionSite())
+        completionSite->oracleIterationControlStart = bool(n.secondaryIterand);
+      if (const auto collection = collectionKind(0)) {
+        const auto keyword = take();
+        requireExtended(keyword.range);
+        need("OF");
+        if ((*collection == ForIterationKind::Pairs) != bool(n.secondaryIterand))
+          failAt(keyword.range, *collection == ForIterationKind::Pairs ? "PAIRS OF requires two iterands" :
+              "two iterands require PAIRS OF for every iteration control", DiagnosticCode::InvalidQueryShape);
+        if (*collection != ForIterationKind::Values && out.ast.symbols.at(n.target).oracleIterandMutable == true)
+          failAt(out.ast.symbols.at(n.target).origin, "a collection index iterand cannot be MUTABLE",
                  DiagnosticCode::InvalidQueryShape);
-        value.kind = ProceduralKind::IterationValue;
-        control.kind = repeat ? ForIterationKind::RepeatExpression : ForIterationKind::Expression;
+        if (is("(") && (is("SELECT", 1) || is("WITH", 1)))
+          fail("query-backed collection iteration requires a cursor row model", DiagnosticCode::UnsupportedSyntax);
+        control.kind = *collection;
+        control.first = expressionNode(ProceduralKind::IterationCollection, stepEnd, {"WHILE", "WHEN", "LOOP"});
+      } else {
+        if (n.secondaryIterand)
+          fail("two iterands require PAIRS OF for every iteration control", DiagnosticCode::InvalidQueryShape);
+        const auto repeated = token().range;
+        const bool repeat = oracle && !is("..", 1) && eat("REPEAT");
+        if (repeat) requireExtended(repeated);
+        control.first = expressionNode(ProceduralKind::RangeBound, lowerEnd,
+            extended == FeatureStatus::Available ? Words{"..", "WHILE", "WHEN", "LOOP"} : Words{".."});
+        if (eat("..")) {
+          if (repeat)
+            failAt(repeated, "REPEAT requires a single iteration expression", DiagnosticCode::ExpectedToken);
+          control.upper = expressionNode(ProceduralKind::RangeBound, upperEnd,
+              extended == FeatureStatus::Available ? Words{"BY", "WHILE", "WHEN", "LOOP"}
+                                                    : oracle ? Words{"LOOP"} : Words{"BY", "LOOP"});
+          if (eat("BY")) {
+            if (oracle) requireExtended(tokens[at - 1].range);
+            control.step = expressionNode(ProceduralKind::RangeStep, stepEnd,
+                                          oracle ? Words{"WHILE", "WHEN", "LOOP"} : Words{"LOOP"});
+          }
+        } else {
+          if (!oracle)
+            fail("FOR iteration source requires a supported numeric range, cursor, or query",
+                 DiagnosticCode::UnsupportedSyntax);
+          auto &value = out.ast.nodes.at(control.first);
+          requireExtended(repeat ? repeated : value.origin);
+          if (control.reverse)
+            failAt(reverse, "REVERSE requires a range or a reversible collection",
+                   DiagnosticCode::InvalidQueryShape);
+          value.kind = ProceduralKind::IterationValue;
+          control.kind = repeat ? ForIterationKind::RepeatExpression : ForIterationKind::Expression;
+        }
       }
       if (oracle && eat("WHILE")) {
         requireExtended(tokens[at - 1].range);
@@ -2074,7 +2130,7 @@ class RoutineParser {
     if (!n.target) declareIndex();
     beginLoop(n);
     n.children = list({"END"}, RoutineEnd::Loop);
-    if (oracle && n.children.empty()) fail("Oracle numeric FOR requires a body statement");
+    if (oracle && n.children.empty()) fail("Oracle FOR requires a body statement");
     endLoop(n, "LOOP");
     leave();
   }
@@ -5263,12 +5319,21 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   std::vector<bool> mariaDbAnchoredRows(mariaDb ? out.ast.symbols.size() : 0);
   std::vector<bool> rangeIterands;
-  if (!completionAt && out.ast.dialect == Dialect::Oracle) {
-    rangeIterands.resize(out.ast.symbols.size());
-    for (const auto &node : out.ast.nodes)
-      if (node.target && std::any_of(node.iterationControls.begin(), node.iterationControls.end(),
-            [](const auto &control) { return control.kind == ForIterationKind::Range; }))
-        rangeIterands.at(node.target) = true;
+  struct CollectionSourceUse {
+    const ProceduralAstNode *loop;
+    const ForIterationControl *control;
+  };
+  std::unordered_map<std::uint32_t, CollectionSourceUse> collectionSources;
+  if (out.ast.dialect == Dialect::Oracle) {
+    if (!completionAt) rangeIterands.resize(out.ast.symbols.size());
+    for (const auto &node : out.ast.nodes) {
+      for (const auto &control : node.iterationControls) {
+        if (!forCollectionClause(control.kind).empty())
+          collectionSources.emplace(control.first, CollectionSourceUse{&node, &control});
+        else if (!rangeIterands.empty() && control.kind == ForIterationKind::Range)
+          rangeIterands.at(node.target) = true;
+      }
+    }
   }
   const auto bindType = [&](ProceduralSymbol &symbol) {
     const auto &syntax = symbol.type;
@@ -5310,8 +5375,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           (symbol.typeSource && mariaDbAnchoredRows[symbol.typeSource]);
     if (!rangeIterands.empty() && rangeIterands.at(symbol.id) &&
         (type.arrayDimensions || syntax.anchor == TypeAnchor::RowType || record ||
-         (type.family != TypeFamily::Unknown && valueCategory(type) != ValueType::Integer &&
-          valueCategory(type) != ValueType::Decimal)))
+         (type.family != TypeFamily::Unknown && !oracleIterationNumeric(valueCategory(type)))))
       report({DiagnosticCode::InvalidQueryShape, syntax.origin, "Oracle range iterand must have a numeric type"});
     symbolTypes[symbol.id] = std::make_shared<const SqlType>(std::move(type));
     if (symbol.record) out.records.emplace(symbol.id, std::move(record));
@@ -5365,9 +5429,13 @@ void lower(RoutineCompilation &out, const std::string &source,
   for (auto &[id, positions] : recordWrites) std::sort(positions.begin(), positions.end());
 
   const auto activeLoop = [&](const ProceduralAstNode &node, std::size_t offset) {
-    if (!node.target || !node.loopBodyScope || (node.kind != ProceduralKind::QueryForSource &&
-                          node.kind != ProceduralKind::ArrayForSource)) return false;
-    const auto &body = out.ast.scopes.at(node.loopBodyScope).origin;
+    ProceduralScopeId loopScope = node.loopBodyScope;
+    if (node.kind == ProceduralKind::IterationCollection && node.origin.begin < offset)
+      loopScope = node.scope;
+    else if (!node.target || (node.kind != ProceduralKind::QueryForSource &&
+                             node.kind != ProceduralKind::ArrayForSource)) return false;
+    if (!loopScope) return false;
+    const auto &body = out.ast.scopes.at(loopScope).origin;
     return offset >= body.begin && (body.end <= body.begin || offset <= body.end);
   };
   const auto oracleRefShape = [&](OracleRefCursorTypeId id) -> const OracleRefCursorType & {
@@ -5480,7 +5548,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   // Cursor-derived and loop-derived shapes become available while lowering
   // statements. Declared records already have their final field definitions.
-  if (!completionAt && cursorRecords.empty() &&
+  if (!completionAt && cursorRecords.empty() && collectionSources.empty() &&
       std::none_of(out.ast.nodes.begin(), out.ast.nodes.end(), definesLoopRecord)) {
     if (!charge(out.ast.scopes.size() * sizeof(StableScope), out.ast.origin)) return;
     stableScopes.resize(out.ast.scopes.size());
@@ -5883,6 +5951,57 @@ void lower(RoutineCompilation &out, const std::string &source,
             (type != ValueType::Boolean && type != ValueType::Unknown && type != ValueType::Null))
           report({DiagnosticCode::InvalidQueryShape, node.expression,
                   "Dameng trigger WHEN requires one Boolean expression without subqueries"});
+      }
+      if (node.kind == ProceduralKind::IterationCollection && c->ok()) {
+        const auto parent = collectionSources.find(static_cast<std::uint32_t>(&node - out.ast.nodes.data()));
+        if (parent != collectionSources.end() && c->model.roots.size() == 1) {
+          const auto &loop = *parent->second.loop;
+          const auto &control = *parent->second.control;
+          const auto &query = c->model.front();
+          if (query.projections.size() == 1) {
+            const auto &value = query.expressions.at(query.projections.front().expression);
+            const auto &valueType = c->model.types.get(value.sqlType);
+            const bool firstControl = &control == &loop.iterationControls.front();
+            const bool selfSource = firstControl && value.localSymbol != 0 &&
+                (value.localSymbol == loop.target ||
+                 (loop.secondaryIterand && value.localSymbol == loop.secondaryIterand->symbol));
+            const auto *element = oracleSystemCollectionElement(valueType.opaqueName);
+            if (!element && value.kind == ExprKind::Call)
+              element = oracleSystemCollectionElement(value.name);
+            if (!element && value.localSymbol && !value.localRecordMember)
+              element = oracleSystemCollectionElement(out.ast.symbols.at(value.localSymbol).type.name);
+            if (selfSource || (!element && (valueType.family != TypeFamily::Unknown || value.localRecord))) {
+              if (!completionAt)
+                report({DiagnosticCode::InvalidQueryShape, node.expression, selfSource
+                    ? "a collection iteration source cannot be its own uninitialized iterand"
+                    : "Oracle collection iteration requires a collection expression"});
+            } else if (element) {
+              static const auto indexType = catalogTypeFromText(Dialect::Oracle, "PLS_INTEGER").value_or(SqlType{});
+              const auto bindIterand = [&](ProceduralSymbolId id, bool explicitType, const SqlType &inferred) {
+                if (firstControl && !explicitType)
+                  symbolTypes.at(id) = std::make_shared<const SqlType>(inferred);
+                if (completionAt || !symbolTypes.at(id)) return;
+                const auto &target = *symbolTypes.at(id);
+                const auto targetType = valueCategory(target);
+                const auto sourceType = valueCategory(inferred);
+                const auto temporal = [](TypeFamily family) {
+                  return family == TypeFamily::Date || family == TypeFamily::Timestamp;
+                };
+                if ((!rangeIterands.empty() && rangeIterands.at(id) && !oracleIterationNumeric(targetType)) ||
+                    (temporal(target.family) && oracleIterationNumeric(sourceType)) ||
+                    (temporal(inferred.family) && oracleIterationNumeric(targetType)))
+                  report({DiagnosticCode::InvalidQueryShape, node.expression,
+                          "Oracle collection element or index type is incompatible with the iterand"});
+              };
+              bindIterand(loop.target, loop.explicitIterandType,
+                          control.kind == ForIterationKind::Values ? *element : indexType);
+              if (loop.secondaryIterand)
+                bindIterand(loop.secondaryIterand->symbol, loop.secondaryIterand->explicitType, *element);
+            }
+          } else if (!completionAt) {
+            report({DiagnosticCode::InvalidQueryShape, node.expression, "expected one Oracle collection expression"});
+          }
+        }
       }
       if (!completionAt && out.ast.dialect == Dialect::Oracle &&
           (node.kind == ProceduralKind::RangePredicate || node.kind == ProceduralKind::RangeStep ||
@@ -7655,6 +7774,11 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         } else {
           out << "{\"value\":" << control.first;
           if (control.kind == ForIterationKind::RepeatExpression) out << ",\"repeat\":true";
+          if (const auto clause = forCollectionClause(control.kind); !clause.empty()) {
+            out << ",\"collection\":";
+            quoted(std::string(clause));
+            if (control.reverse) out << ",\"reverse\":true";
+          }
         }
         if (control.stoppingPredicate) out << ",\"while\":" << control.stoppingPredicate;
         if (control.skippingPredicate) out << ",\"when\":" << control.skippingPredicate;
@@ -7662,6 +7786,9 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       }
       out << ']';
       if (n.syntax.explicitIterandType) out << ",\"explicitIterandType\":true";
+      if (const auto &second = n.syntax.secondaryIterand)
+        out << ",\"secondaryIterand\":{\"symbol\":" << second->symbol
+            << ",\"explicitType\":" << (second->explicitType ? "true" : "false") << '}';
     }
     if (n.syntax.selectInto) {
       const auto &into = *n.syntax.selectInto;

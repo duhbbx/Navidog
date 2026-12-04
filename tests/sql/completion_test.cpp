@@ -4666,6 +4666,10 @@ int main() {
              "WHILE", CompletionKind::Keyword);
       check(!find(completeOracle("BEGIN FOR counter IN REP", 19), "REPEAT", CompletionKind::Keyword),
             "Oracle 19c offered a 21c iteration control");
+      expect(completeOracle("BEGIN FOR n IN VAL", 23), "VALUES OF", CompletionKind::Keyword);
+      expect(completeOracle("BEGIN FOR k, v IN PA", 23), "PAIRS OF", CompletionKind::Keyword);
+      expect(completeOracle("DECLARE numbers SYS.ODCINUMBERLIST; BEGIN FOR n IN VALUES OF num", 23),
+             "NUMBERS", CompletionKind::Variable);
       check(!find(completeOracle("BEGIN FOR counter IN 1..9 B", 19), "BY", CompletionKind::Keyword),
             "Oracle 19c offered the 21c range clause");
       check(!find(completeOracle("DECLARE counter INT := 3; BEGIN FOR counter IN 1..cou", 19),

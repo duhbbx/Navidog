@@ -1770,6 +1770,7 @@ class RoutineEmitter {
     case ProceduralKind::RangeStep:
     case ProceduralKind::RangePredicate:
     case ProceduralKind::IterationValue:
+    case ProceduralKind::IterationCollection:
       fail(n.origin, "FOR range bound cannot be emitted as a statement");
       break;
     case ProceduralKind::QueryForSource:
@@ -1831,11 +1832,19 @@ class RoutineEmitter {
     case ProceduralKind::NumericFor: {
       if ((!pg() && !oracle()) || n.iterationControls.empty())
         fail(n.origin, "invalid FOR iteration controls");
-      auto header = loopPrefix(n.loop) + "FOR " + variable(n.target, false);
-      const auto &index = ast().symbols.at(n.target);
-      if (index.oracleIterandMutable)
-        header += *index.oracleIterandMutable ? " MUTABLE" : " IMMUTABLE";
-      if (n.explicitIterandType) header += " " + type(index.type, index.typeSource);
+      auto header = loopPrefix(n.loop) + "FOR ";
+      const auto iterand = [&](ProceduralSymbolId id, bool explicitType) {
+        const auto &symbol = ast().symbols.at(id);
+        header += variable(id, false);
+        if (symbol.oracleIterandMutable)
+          header += *symbol.oracleIterandMutable ? " MUTABLE" : " IMMUTABLE";
+        if (explicitType) header += " " + type(symbol.type, symbol.typeSource);
+      };
+      iterand(n.target, n.explicitIterandType);
+      if (n.secondaryIterand) {
+        header += ", ";
+        iterand(n.secondaryIterand->symbol, n.secondaryIterand->explicitType);
+      }
       header += " IN ";
       bool comma = false;
       for (const auto &control : n.iterationControls) {
@@ -1845,6 +1854,10 @@ class RoutineEmitter {
         comma = true;
         if (control.reverse) header += "REVERSE ";
         if (control.kind == ForIterationKind::RepeatExpression) header += "REPEAT ";
+        if (const auto clause = forCollectionClause(control.kind); !clause.empty()) {
+          header += clause;
+          header += " ";
+        }
         header += scalar(model.nodes.at(control.first));
         if (control.kind == ForIterationKind::Range)
           header += " .. " + scalar(model.nodes.at(control.upper));

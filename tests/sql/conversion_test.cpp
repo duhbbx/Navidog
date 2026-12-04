@@ -4319,6 +4319,30 @@ END;
       require(scalarGenerated.ok() && scalarGenerated.targetValidated &&
                   scalarGenerated.sql.find("REPEAT") != std::string::npos,
               "Oracle scalar iteration did not round-trip through SQL generation");
+
+      const std::string pairIterator = "CREATE FUNCTION pair_owned RETURN VARCHAR2 AS "
+          "joined_value VARCHAR2(100); BEGIN FOR position, item MUTABLE IN REVERSE PAIRS OF "
+          "SYS.ODCIVARCHAR2LIST('red','blue') WHEN position > 0 LOOP "
+          "item := item || '!'; joined_value := joined_value || position || item; "
+          "END LOOP; RETURN joined_value; END;";
+      const auto paired = compileRoutine(ora, pairIterator, modern.language);
+      const auto pairLoop = std::find_if(paired.ast.nodes.begin(), paired.ast.nodes.end(),
+          [](const auto &node) { return node.kind == ProceduralKind::NumericFor; });
+      require(paired.ok() && pairLoop != paired.ast.nodes.end() && pairLoop->secondaryIterand &&
+                  pairLoop->iterationControls.size() == 1 &&
+                  pairLoop->iterationControls.front().kind == ForIterationKind::Pairs,
+              "Oracle PAIRS OF lost its ordered control or second iterand");
+      const auto &predicate = paired.model.nodes.at(pairLoop->iterationControls.front().skippingPredicate).code;
+      require(std::any_of(predicate.front().expressions.begin(), predicate.front().expressions.end(),
+                  [&](const auto &value) { return value.localSymbol == pairLoop->target &&
+                      predicate.types.get(value.sqlType).family == TypeFamily::Integer; }),
+              "Oracle collection index was not typed in its predicate scope");
+      require(dumpRoutineModel(paired).find(R"("secondaryIterand":)") != std::string::npos,
+              "Oracle collection pair bindings were absent from the IR");
+      const auto pairNative = convertSql(ora, ora, pairIterator, modern);
+      require(pairNative.ok() && pairNative.targetValidated &&
+                  pairNative.sql.find("REVERSE PAIRS OF") != std::string::npos,
+              "Oracle collection iteration did not round-trip through SQL generation");
     }
     require(!compileRoutine(pg,"CREATE FUNCTION f() RETURNS INTEGER LANGUAGE plpgsql AS $$ "
                                "BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; RETURN i; END; $$;").ok(),

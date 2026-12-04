@@ -76,7 +76,8 @@ enum class ProceduralKind {
   DamengTriggerCondition,
   RangeStep,
   RangePredicate,
-  IterationValue
+  IterationValue,
+  IterationCollection
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -286,12 +287,24 @@ struct FirebirdDynamicSql {
   std::uint32_t dataSource = 0, user = 0, password = 0, role = 0;
 };
 
-enum class ForIterationKind { Range, Expression, RepeatExpression };
+enum class ForIterationKind { Range, Expression, RepeatExpression, Values, Indices, Pairs };
+inline std::string_view forCollectionClause(ForIterationKind kind) {
+  switch (kind) {
+  case ForIterationKind::Values: return "VALUES OF";
+  case ForIterationKind::Indices: return "INDICES OF";
+  case ForIterationKind::Pairs: return "PAIRS OF";
+  default: return {};
+  }
+}
 struct ForIterationControl {
   ForIterationKind kind = ForIterationKind::Range;
   std::uint32_t first = 0, upper = 0, step = 0;
   std::uint32_t stoppingPredicate = 0, skippingPredicate = 0;
   bool reverse = false;
+};
+struct SecondaryIterand {
+  ProceduralSymbolId symbol = 0;
+  bool explicitType = false;
 };
 
 // Syntax nodes retain source spans; lowering creates owning expression/query
@@ -311,6 +324,7 @@ struct ProceduralAstNode {
   ProceduralScopeId blockTarget = 0; // Target of a MySQL LEAVE from BEGIN ... END.
   std::optional<SelectIntoAssignment> selectInto;
   std::vector<ForIterationControl> iterationControls;
+  std::optional<SecondaryIterand> secondaryIterand;
   std::optional<SourceRange> oracleExtendedIterator;
   bool explicitIterandType = false;
   std::vector<std::uint32_t> handlers;

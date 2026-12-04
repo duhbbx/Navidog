@@ -489,11 +489,13 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
   if (entry.arrayForSource)
     routineNodes(out, node->children, ast, entry.arrayForSource, offset, depth + 1);
   for (const auto &control : entry.iterationControls) {
-    const auto addControl = [&](const char *label, std::uint32_t id) {
-      if (id) out.add(node->children, label, shifted(ast.nodes.at(id).origin, offset), depth + 1);
+    const auto addControl = [&](std::string_view label, std::uint32_t id) {
+      if (id) out.add(node->children, std::string(label), shifted(ast.nodes.at(id).origin, offset), depth + 1);
     };
     if (control.kind == ForIterationKind::Expression) addControl("VALUE", control.first);
     if (control.kind == ForIterationKind::RepeatExpression) addControl("REPEAT", control.first);
+    if (const auto clause = forCollectionClause(control.kind); !clause.empty())
+      addControl(clause, control.first);
     addControl("BY", control.step);
     addControl("WHILE", control.stoppingPredicate);
     addControl("WHEN", control.skippingPredicate);
