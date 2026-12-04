@@ -2083,6 +2083,15 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
   auto start = current().range.begin;
   TableSource source;
   source.join = kind;
+  const auto relationAlias = [&]() -> std::optional<NamePart> {
+    if (hintSite == SqlServerHintSite::Delete && context_.dialect == Dialect::Oracle &&
+        context_.options.extension == SqlExtension::None && at("RETURN") &&
+        cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind != TokenKind::End &&
+        !at(";", 1) && !at("WHERE", 1) && !at("FROM", 1) && !at("USING", 1) &&
+        !at("RETURN", 1) && !at("RETURNING", 1))
+      return {};
+    return alias(true);
+  };
   if (context_.dialect == Dialect::H2 && rowSource)
     if (const auto function = h2RowFunctionAhead()) return h2RowFunctionSource(kind, *function);
   if (eat("(")) {
@@ -2099,7 +2108,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     }
     expect(")");
     oracleFlashbackClause(source, rowSource);
-    source.alias = alias(true);
+    source.alias = relationAlias();
     const bool aliasAfterTransform=context_.dialect==Dialect::Oracle ||
         (context_.dialect==Dialect::PostgreSQL && context_.options.calciteExtensions);
     if (!source.alias && context_.dialect != Dialect::SQLite && context_.dialect != Dialect::Oracle &&
@@ -2153,7 +2162,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       if ((!updateTarget || context_.dialect!=Dialect::PostgreSQL || !at("SET")) &&
           !(deletePartitionAfterAlias && at("PARTITION")) && !tableIndexHintAhead() &&
           !(context_.dialect == Dialect::SQLServer && at("WITH")) && !tiDbSnapshotAhead())
-        source.alias = alias(true);
+        source.alias = relationAlias();
   if (rowSource) tiDbTableSnapshot(source, false);
   if (deletePartitionAfterAlias) {
     mysqlPartitionSelection(source);
@@ -2166,7 +2175,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
   if (context_.dialect == Dialect::SQLServer && hintSite != SqlServerHintSite::Merge) {
     const bool legacy = sqlServerLegacyHintAhead();
     sqlServerTableHints(source, hintSite);
-    if (legacy && !source.alias && !source.sqlServerHints.empty()) source.alias = alias(true);
+    if (legacy && !source.alias && !source.sqlServerHints.empty()) source.alias = relationAlias();
     if (!source.sqlServerHints.empty() && at("AS")) fail("SQL Server aliases precede WITH table hints");
   }
   if (!updateTarget && context_.options.extension == SqlExtension::ClickHouse) {

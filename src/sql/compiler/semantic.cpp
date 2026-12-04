@@ -706,6 +706,35 @@ class Semantics {
                     }))
       error(layout.keyOrigin, "Doris key columns must lead the table definition in the same order");
   }
+  void oracleReturning(const ModelSelect &q) {
+    const bool allowAggregate = q.kind == StatementKind::Update || q.kind == StatementKind::Delete;
+    bool hasAggregate = false;
+    const ModelExpression *ungroupedColumn = nullptr;
+    for (const auto &projection : q.returning) {
+      walk(q, projection.expression, false, allowAggregate);
+      if (!allowAggregate) continue;
+      std::vector<ExprId> pending{projection.expression};
+      std::unordered_set<ExprId> visited;
+      while (!pending.empty()) {
+        checkExpressionBudget();
+        const auto id = pending.back();
+        pending.pop_back();
+        if (!visited.insert(id).second) continue;
+        const auto &value = expr(q, id);
+        if (aggregate(value, c.dialect)) {
+          hasAggregate = true;
+          if (value.distinct)
+            report(value, "Oracle RETURNING aggregate functions cannot use DISTINCT");
+          continue;
+        }
+        if (value.kind == ExprKind::Name && value.binding && value.binding->scope == q.id)
+          ungroupedColumn = &value;
+        pending.insert(pending.end(), value.operands.begin(), value.operands.end());
+      }
+    }
+    if (hasAggregate && ungroupedColumn)
+      report(*ungroupedColumn, "Oracle RETURNING cannot mix aggregate functions with ungrouped columns");
+  }
   void walk(const ModelSelect &q, ExprId root, bool allowWindow,
             bool allowAggregate, std::string_view schemaClause = {}, bool rowLimit=false) {
     struct Work {
@@ -1560,8 +1589,11 @@ public:
           }
         }
       }
-      for (const auto &p : q.returning)
-        walk(q,p.expression,false,false,c.dialect==Dialect::SQLServer?"SQL Server OUTPUT":"");
+      if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
+        oracleReturning(q);
+      else
+        for (const auto &p : q.returning)
+          walk(q,p.expression,false,false,c.dialect==Dialect::SQLServer?"SQL Server OUTPUT":"");
       if (q.outputInto)
         for (const auto &p:q.outputInto->projections)
           walk(q,p.expression,false,false,"SQL Server OUTPUT");

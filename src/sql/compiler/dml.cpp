@@ -430,6 +430,8 @@ QueryId Parser::storeQuery(Statement s) {
   return context_.ast.addQuery(std::move(s));
 }
 void Parser::projections(std::vector<Projection> &out, bool selectList) {
+  const bool oracleReturning = !selectList && context_.dialect == Dialect::Oracle &&
+      context_.options.extension == SqlExtension::None;
   do {
     std::optional<NamePart> assignedAlias;
     auto scalarAssignment = selectList && sqlServerLocalVariableAhead() && sqlServerScalarOperatorAhead(1)
@@ -508,7 +510,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
       const auto literal = take();
       projection.alias = NamePart{context_.ast.intern(literal.value), true, literal.range};
     } else {
-      projection.alias = assignedAlias ? assignedAlias : alias(false);
+      if (!oracleReturning) projection.alias = assignedAlias ? assignedAlias : alias(false);
     }
     if (projection.alias && star) fail("wildcard cannot have an alias");
     if (projection.sqlServerAssignment && (projection.alias || star))
@@ -654,7 +656,8 @@ void Parser::returning(Statement &s) {
     }
     if (atContinuation) nameCompletionProbe_->keywords.emplace_back("RETURNING");
   }
-  if (eat(g.output ? "OUTPUT" : "RETURNING")) {
+  const bool nativeOracle = context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None;
+  if (eat(g.output ? "OUTPUT" : "RETURNING") || (nativeOracle && eat("RETURN"))) {
     if (g.returningNothing && at("NOTHING")) {
       s.cockroachReturningNothing = SourceRange{previous().range.begin, take().range.end};
       return;
@@ -749,13 +752,28 @@ void Parser::returning(Statement &s) {
       if (eat("OUTPUT")) projections(s.returning);
     }
     if (g.returningInto) {
+      const bool plSql = nativeOracle && context_.names.oraclePlSql;
+      if (plSql && completionNameAhead())
+        nameCompletionProbe_->keywords = {"INTO", "BULK COLLECT INTO"};
+      s.oracleBulkReturning = plSql && eat("BULK");
+      if (s.oracleBulkReturning) {
+        if (completionNameAhead()) nameCompletionProbe_->keywords = {"COLLECT INTO"};
+        expect("COLLECT");
+        if (completionNameAhead()) nameCompletionProbe_->keywords = {"INTO"};
+      }
       expect("INTO");
       do {
-        if (current().kind != TokenKind::Parameter)
-          fail("RETURNING INTO requires bind variables");
-        s.returningInto.push_back(primary());
+        if (s.returningInto.size() >= context_.options.limits.columnsPerQuery)
+          fail("RETURNING INTO target count exceeds the column limit", DiagnosticCode::ResourceLimit);
+        if (plSql) {
+          if (completionNameAhead()) nameCompletionProbe_->oracleReturningDestination = s.oracleBulkReturning;
+          s.returningInto.push_back(expression());
+        } else {
+          if (current().kind != TokenKind::Parameter) fail("RETURNING INTO requires bind variables");
+          s.returningInto.push_back(primary());
+        }
       } while (eat(","));
-      if (s.returningInto.size() != s.returning.size())
+      if (!plSql && s.returningInto.size() != s.returning.size())
         fail("RETURNING/INTO counts differ");
     }
   }

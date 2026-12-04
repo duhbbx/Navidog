@@ -138,6 +138,24 @@ int main() {
             "trigger suggested a write to its read-only OLD row");
     }
     {
+      constexpr auto oracle = Dialect::Oracle;
+      const std::string heading = "DECLARE TYPE nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER; "
+          "TYPE collected_t IS RECORD (values_out nums, scalar_out NUMBER); "
+          "acc_values nums; acc_scalar NUMBER; acc_record collected_t; BEGIN ";
+      const auto prefix = heading + "DELETE FROM products WHERE id=7 RETURNING id ";
+      const auto bulk = complete(oracle, prefix + "BULK COLLECT INTO acc_|; END;");
+      expect(bulk, "ACC_VALUES", CompletionKind::Variable);
+      check(!find(bulk, "ACC_SCALAR", CompletionKind::Variable),
+            "Oracle RETURNING BULK COLLECT suggested a scalar destination");
+      const auto scalar = complete(oracle, prefix + "INTO acc_s|; END;");
+      expect(scalar, "ACC_SCALAR", CompletionKind::Variable);
+      expect(complete(oracle, prefix + "BULK CO|; END;"), "COLLECT INTO", CompletionKind::Keyword);
+      const auto field = complete(oracle, prefix + "BULK COLLECT INTO acc_record.|; END;");
+      expect(field, "VALUES_OUT", CompletionKind::Column);
+      check(!find(field, "SCALAR_OUT", CompletionKind::Column),
+            "Oracle RETURNING BULK COLLECT suggested a scalar record field");
+    }
+    {
       constexpr auto pg = Dialect::PostgreSQL;
       const std::string header = "CREATE PROCEDURE audit_change() LANGUAGE plpgsql AS $$\n";
       expect(complete(pg, header + "#VAR|\nBEGIN NULL; END $$;"),

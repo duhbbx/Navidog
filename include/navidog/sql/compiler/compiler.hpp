@@ -3375,6 +3375,7 @@ struct Statement {
   QueryId source = 0;
   std::vector<Projection> returning;
   std::vector<ExprId> returningInto;
+  bool oracleBulkReturning = false;
   std::optional<PostgresReturning<NamePart>> postgresReturning;
   std::optional<SourceRange> firebirdReturning;
   std::optional<BasicOutputInto<QualifiedName,NamePart,Projection>> outputInto;
@@ -3629,6 +3630,7 @@ struct NameResolutionContext {
   std::shared_ptr<const LocalBindingScope> localScope = {};
   bool firebirdPsql = false;
   bool firebirdDmlTrigger = false;
+  bool oraclePlSql = false;
   DamengTriggerContext damengTrigger = DamengTriggerContext::None;
   std::shared_ptr<const MySqlTriggerRows> mySqlTriggerRows;
   std::shared_ptr<const std::vector<std::vector<std::string>>> trinoRoutinePath = {};
@@ -4076,6 +4078,7 @@ struct ModelStatement {
   QueryId source = 0;
   std::vector<ModelProjection> returning;
   std::vector<ExprId> returningInto;
+  bool oracleBulkReturning = false;
   std::optional<PostgresReturning<std::string>> postgresReturning;
   std::optional<SourceRange> firebirdReturning;
   std::optional<BasicOutputInto<std::vector<std::string>,std::string,ModelProjection>> outputInto;

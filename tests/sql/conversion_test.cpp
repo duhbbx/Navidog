@@ -1003,6 +1003,27 @@ int main() {
     portableSequences();
     versionedSetConversion();
     joinedDeleteConversion();
+    {
+      constexpr auto oracle = Dialect::Oracle;
+      const std::string sql = "DECLARE TYPE nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER; "
+          "ids nums; returned_ids nums; BEGIN ids(2) := 7; "
+          "FORALL i IN INDICES OF ids DELETE FROM stock WHERE id=ids(i) "
+          "RETURNING id BULK COLLECT INTO returned_ids; "
+          "UPDATE stock SET qty=qty+1 WHERE id=9 RETURNING qty INTO returned_ids(3); END;\n/";
+      const auto source = compileRoutine(oracle, sql);
+      require(source.ok() && dumpRoutineModel(source).find("\"oracleBulkReturning\":true") != std::string::npos,
+              "Oracle FORALL static results did not produce a structured bulk return");
+      const auto replay = good(oracle, oracle, sql);
+      require(replay.sql.find("RETURNING") != std::string::npos &&
+                  replay.sql.find("BULK COLLECT INTO") != std::string::npos,
+              "Oracle generation removed a static output binding");
+      const auto rebound = compileRoutine(oracle, replay.sql);
+      require(rebound.ok(), "generated Oracle bulk output did not rebind");
+      const auto pretty = formatSql(oracle, sql);
+      require(pretty.ok() && compileRoutine(oracle, pretty.sql).ok(),
+              "Oracle formatting removed or moved the bulk destination");
+      bad(oracle, Dialect::PostgreSQL, sql);
+    }
     oraclePostgresWindowTransfers();
     oracleReverseWindowPosition();
     {

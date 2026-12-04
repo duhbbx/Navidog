@@ -527,19 +527,20 @@ class RoutineEmitter {
                 return table.definition && table.definition->complete;
               });
           if (q.tables.empty() || q.catalogChecked || damengKnownSources) continue;
-          std::vector<bool> valuesScope;
-          if (ast().dialect == Dialect::Oracle && q.kind == StatementKind::Insert &&
-              q.insertSource == InsertSource::Values) {
+          std::vector<bool> proceduralScope;
+          if (ast().dialect == Dialect::Oracle) {
             // The INSERT target does not supply columns to scalar VALUES
             // expressions. Subqueries and RETURNING have separate scopes.
-            valuesScope.resize(q.expressions.size());
-            std::vector<ExprId> pending;
-            for (const auto &row : q.rows) pending.insert(pending.end(), row.begin(), row.end());
+            // RETURNING INTO destinations also bind outside the row scope.
+            proceduralScope.resize(q.expressions.size());
+            auto pending = q.returningInto;
+            if (q.kind == StatementKind::Insert && q.insertSource == InsertSource::Values)
+              for (const auto &row : q.rows) pending.insert(pending.end(), row.begin(), row.end());
             while (!pending.empty()) {
               const auto id = pending.back();
               pending.pop_back();
-              if (valuesScope.at(id)) continue;
-              valuesScope[id] = true;
+              if (proceduralScope.at(id)) continue;
+              proceduralScope[id] = true;
               const auto &value = q.expressions.at(id);
               pending.insert(pending.end(), value.operands.begin(), value.operands.end());
             }
@@ -547,7 +548,7 @@ class RoutineEmitter {
           for (std::size_t i = 1; i < q.expressions.size(); ++i) {
             const auto &e = q.expressions[i];
             if (e.localSymbol && !e.oracleCollectionSubscript && !e.oracleProceduralIndex && e.name.size() == 1 &&
-                (valuesScope.empty() || !valuesScope[i]))
+                (proceduralScope.empty() || !proceduralScope[i]))
               fail(e.origin, "column/variable ambiguity needs catalog-backed procedural "
                              "resolution; qualify variables with a block/routine label");
           }

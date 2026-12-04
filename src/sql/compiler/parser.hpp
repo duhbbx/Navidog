@@ -202,6 +202,7 @@ struct NameCompletionProbe {
   bool tiDbPartialIndexColumn = false;
   std::optional<std::vector<std::string>> tiDbTtlColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
+  std::optional<bool> oracleReturningDestination = {}; // Whether the destination needs a collection.
   bool sqlServerExecResultType = false;
   bool sqlServerSchemaBoundView = false;
   std::optional<SqlServerMethodOwner> sqlServerStaticMethod = {};

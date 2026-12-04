@@ -1574,6 +1574,10 @@ class Completer {
         names.schema.clear();
       }
       nameSite = std::move(probe);
+      if (nameSite.oracleReturningDestination) {
+        routineSite.variableTarget = true;
+        routineSite.oracleBulkDestination = *nameSite.oracleReturningDestination;
+      }
       for (const auto &n : routine.model.nodes)
         if (!n.code.empty())
           programs.push_back(&n.code);

@@ -5784,7 +5784,13 @@ void lower(RoutineCompilation &out, const std::string &source,
       return type.anchor == TypeAnchor::None ? resolveDeclaredType(type, Dialect::Oracle).type :
                                               anchoredType(type, source, fields).first;
     };
-    bound.element = binding(syntax.element, syntax.elementSource, syntax.elementSourceFields);
+    if (syntax.element.anchor == TypeAnchor::None) {
+      bound.element = resolveDeclaredType(syntax.element, Dialect::Oracle).type;
+    } else {
+      auto [element, record] = anchoredType(syntax.element, syntax.elementSource, syntax.elementSourceFields);
+      bound.element = std::move(element);
+      bound.elementRecord = std::move(record);
+    }
     if (syntax.elementRecord) bound.elementRecord = recordShape(recordShape, syntax.elementRecord);
     bound.index = syntax.index ? binding(*syntax.index, syntax.indexSource, syntax.indexSourceFields) :
                                 oracleCollectionIntegerIndex();
@@ -5905,6 +5911,65 @@ void lower(RoutineCompilation &out, const std::string &source,
       check(std::move(collection), type);
     }
   };
+  const auto checkStaticOracleReturning = [&](const ModelProgram &program, const ModelStatement &query,
+                                               const ProceduralAstNode &node, const auto &shift) {
+    std::optional<std::size_t> width = query.returningInto.size();
+    for (const auto id : query.returningInto) {
+      if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+      const auto &value = query.expressions.at(id);
+      if (value.kind == ExprKind::Parameter && !value.localSymbol && !value.value.empty() && value.value.front() == ':')
+        continue;
+      const auto origin = shift(value.origin);
+      if (!value.localSymbol || (value.kind != ExprKind::Name && !value.oracleCollectionSubscript)) {
+        report({DiagnosticCode::InvalidQueryShape, origin, "RETURNING INTO requires a writable PL/SQL destination"});
+        return;
+      }
+      const auto &symbol = out.ast.symbols.at(value.localSymbol);
+      if (!routineSymbolWritable({out.ast.dialect, out.ast.extension}, symbol)) {
+        report({DiagnosticCode::InvalidQueryShape, origin, "RETURNING INTO destination is read-only"});
+        return;
+      }
+
+      ProceduralWriteTarget target{symbol.id, {}, origin, origin};
+      auto collection = collectionBinding(symbol);
+      auto record = symbol.record ? proceduralRecordType(out, node.scope, symbol.id) : nullptr;
+      if (value.localRecordMember) {
+        const auto first = value.name.end() - value.localRecordMembers;
+        target.field = *first;
+        target.fieldPath.assign(std::next(first), value.name.end());
+        const auto *declared = oracleRecordField(symbol.oracleRecordType, first, value.name.end());
+        collection = declared && declared->collectionType ? collectionTypes.at(declared->collectionType)
+            : oracleSystemCollection(program.types.get(value.sqlType).opaqueName);
+        record = record ? findProceduralRecordField(record, first, value.name.end()).nested : nullptr;
+      }
+      if (value.oracleCollectionSubscript) {
+        record = collection ? collection->elementRecord : nullptr;
+        const auto inner = symbol.oracleCollectionType
+            ? out.ast.oracleCollectionTypes.at(symbol.oracleCollectionType).elementCollection : 0;
+        collection = inner ? collectionTypes.at(inner) : nullptr;
+        if (query.oracleBulkReturning && !collection) {
+          report({DiagnosticCode::InvalidQueryShape, origin, "BULK COLLECT INTO requires a collection destination"});
+          return;
+        }
+      }
+      if (query.oracleBulkReturning) {
+        if (!value.oracleCollectionSubscript) checkBulkTarget(node.scope, target);
+        else if (collection->index.family != TypeFamily::Unknown && collection->index.family != TypeFamily::Integer)
+          report({DiagnosticCode::InvalidQueryShape, origin, "bulk SQL requires integer collection indices"});
+        if (collection) record = collection->elementRecord;
+      }
+      if (record) {
+        if (query.returningInto.size() != 1) {
+          report({DiagnosticCode::InvalidQueryShape, origin, "a record must be the sole RETURNING INTO destination"});
+          return;
+        }
+        width = record->complete ? std::optional<std::size_t>{record->columns.size()} : std::nullopt;
+      }
+    }
+    if (width && *width != query.returning.size())
+      report({DiagnosticCode::InvalidQueryShape, shift(query.expressions.at(query.returningInto.front()).origin),
+              "RETURNING output count does not match the destination"});
+  };
   const auto checkBulkInputCollection = [&](const ModelExpression &value) {
     const auto receiver = collectionBinding(out.ast.symbols.at(value.localSymbol));
     if (receiver && receiver->index.family != TypeFamily::Unknown && receiver->index.family != TypeFamily::Integer)
@@ -6015,13 +6080,30 @@ void lower(RoutineCompilation &out, const std::string &source,
     std::vector<bool> indices;
     for (const auto &query : dml.code.queries) {
       indices.assign(query.expressions.size(), false);
+      std::vector<bool> destinations(query.expressions.size());
+      auto work = query.returningInto;
+      while (!work.empty()) {
+        if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+        const auto id = work.back();
+        work.pop_back();
+        if (destinations[id]) continue;
+        destinations[id] = true;
+        const auto &value = query.expressions.at(id);
+        if (value.localSymbol == statement.target) {
+          indices[id] = true;
+          invalidUse = true;
+          report({DiagnosticCode::InvalidQueryShape, value.origin,
+                  "FORALL bulk index cannot be used in a RETURNING INTO destination"});
+        }
+        work.insert(work.end(), value.operands.begin(), value.operands.end());
+      }
       for (const auto &value : query.expressions) {
         if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
         if (!value.oracleCollectionSubscript) continue;
         const auto id = value.operands.front();
         const auto &index = query.expressions.at(id);
-        if (index.kind != ExprKind::Name || index.localSymbol != statement.target) continue;
-        indices.at(id) = true;
+        if (index.kind != ExprKind::Name || index.localSymbol != statement.target || destinations[id]) continue;
+        indices[id] = true;
         bulkRead = true;
         checkBulkInputCollection(value);
       }
@@ -6412,6 +6494,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       context.dialect = out.ast.dialect;
       context.firebirdPsql = bool(out.ast.firebirdModule);
       context.firebirdDmlTrigger = firebirdTrigger && !firebirdTrigger->databaseEvent;
+      context.oraclePlSql = out.ast.dialect == Dialect::Oracle && out.ast.extension == SqlExtension::None;
       context.mySqlTriggerRows = mySqlTriggerRows;
       context.damengTrigger = damengTrigger ? triggerCondition ? DamengTriggerContext::Condition
                                                              : DamengTriggerContext::Body
@@ -6548,7 +6631,8 @@ void lower(RoutineCompilation &out, const std::string &source,
                                       queryCatalog, context, expressionProbe);
         if (expressionProbe.kind != NameCompletionKind::None || expressionProbe.expression ||
             expressionProbe.callArgument || expressionProbe.sqlServerExecValue ||
-            expressionProbe.sqlServerDynamicLiteral || expressionProbe.oracleCursorForAttribute ||
+            expressionProbe.sqlServerDynamicLiteral || expressionProbe.oracleReturningDestination ||
+            expressionProbe.oracleCursorForAttribute ||
             !expressionProbe.oracleBulkAttributeMembers.empty() ||
             expressionProbe.cursorName || expressionProbe.collationName || expressionProbe.collationSuffix ||
             expressionProbe.sqlServerCursorUpdateColumns ||
@@ -7138,6 +7222,8 @@ void lower(RoutineCompilation &out, const std::string &source,
           };
           return SourceRange{absolute(range.begin), absolute(range.end)};
         };
+        if (!completionAt && q.context.oraclePlSql && !q.returningInto.empty())
+          checkStaticOracleReturning(lowered.code, q, node, shiftRange);
         if (q.sqlServerScalarAssignment && !q.sqlServerScalarAssignment->localSymbol && !completionAt) {
           const auto &target = q.sqlServerScalarAssignment->variable;
           report({DiagnosticCode::UnknownColumn, shiftRange(target.origin),

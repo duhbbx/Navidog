@@ -3061,6 +3061,7 @@ public:
     }
     for (auto e : s.returningInto)
       m.returningInto.push_back(ids[e]);
+    m.oracleBulkReturning = s.oracleBulkReturning;
     if (s.outputInto) {
       const auto &syntax=*s.outputInto;
       auto &sink=m.outputInto.emplace();

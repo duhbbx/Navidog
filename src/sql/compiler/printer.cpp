@@ -3810,10 +3810,12 @@ class Printer {
       put(") ");
     }
     projections(q, q.returning);
+    if (!q.returningInto.empty() && !oracle())
+      fail("Oracle RETURNING destinations require native PL/SQL or client bind semantics");
     if (oracle()) {
       if (q.returningInto.empty())
         fail("Oracle RETURNING needs INTO bindings");
-      put(" INTO ");
+      put(q.oracleBulkReturning ? " BULK COLLECT INTO " : " INTO ");
       separated(q.returningInto, [&](auto e) { expr(q, e); });
     }
   }
