@@ -112,12 +112,12 @@ bool FirebirdParser::firstSkipBoundAhead() const {
 }
 
 void FirebirdParser::selectBeforeQuantifier(SelectStatement &query) {
-  if (completionNameAhead()) nameCompletionProbe_->keywords = {"FIRST", "SKIP", "DISTINCT"};
+  if (completionNameAhead()) nameCompletionProbe_->expressionKeywords = {"FIRST", "SKIP", "DISTINCT"};
   if (at("FIRST") && firstSkipBoundAhead()) {
     take();
     query.limit.count = firstSkipValue();
   }
-  if (completionNameAhead() && query.limit.count) nameCompletionProbe_->keywords = {"SKIP", "DISTINCT"};
+  if (completionNameAhead() && query.limit.count) nameCompletionProbe_->expressionKeywords = {"SKIP", "DISTINCT"};
   if (at("SKIP") && firstSkipBoundAhead()) {
     take();
     query.limit.offset = firstSkipValue();

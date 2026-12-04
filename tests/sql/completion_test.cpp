@@ -96,6 +96,8 @@ int main() {
           "EVENT_ROWS", CompletionKind::Cursor);
       MemoryCatalog triggers;
       triggers.tables.push_back({"app", "public", "EVENTS", {{"AMOUNT", ValueType::Decimal}}, true, true});
+      expect(complete(firebird, "SELECT AM| FROM EVENTS", &triggers), "AMOUNT", CompletionKind::Column);
+      expect(complete(firebird, "SELECT FIR| FROM EVENTS", &triggers), "FIRST", CompletionKind::Keyword);
       expect(complete(firebird, "CREATE TRIGGER ev BEFORE INSERT ON ev| AS BEGIN END", &triggers),
              "EVENTS", CompletionKind::Table);
       expect(complete(firebird, "CREATE TRIGGER ev BEFORE UPDATE ON EVENTS AS BEGIN NEW.amount = OLD.am|; END", &triggers),
