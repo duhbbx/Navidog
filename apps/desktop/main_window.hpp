@@ -186,6 +186,8 @@ class MainWindow final : public QMainWindow {
     ObjectsPane *createObjectsPane(const navidog::ConnectionProfile &,
                                    const navidog::CatalogNode &);
     void openObjects(QTreeWidgetItem *, bool activate = true);
+    void refreshObjectBrowser(ObjectsPane*, bool load);
+    void changeObjectBrowserContext(ObjectsPane*, const QString &id, const navidog::CatalogNode &scope);
     void refreshObjectsPanes();
     void generateStatement(QTreeWidgetItem *, navidog::StatementTemplate);
     void openSqlFile();

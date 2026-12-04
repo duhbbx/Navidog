@@ -7045,6 +7045,64 @@ a
         }
         MainWindow restored(directory.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<ObjectsPane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->folder.kind,QString("tables"));QCOMPARE(pane->findChild<QTableView*>("objectList")->model()->rowCount(),0);QCOMPARE(restored.findChild<QTreeWidget*>("connectionTree")->topLevelItem(0)->childCount(),0);
     }
+    void objectBrowserConnectionSwitchClearsSelectionAndLoadsTarget() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QVector<ConnectionProfile> fixtures;
+        for (const auto& suffix : {QString("FIRST"), QString("SECOND")}) {
+            ConnectionProfile profile;
+            profile.id = "owned-" + suffix;
+            profile.name = "Fixture " + suffix;
+            profile.driver = DatabaseKind::SQLite;
+            profile.database = directory.filePath(suffix + ".sqlite");
+            QFile fixture(profile.database);
+            QVERIFY(fixture.open(QIODevice::WriteOnly));
+            fixture.close();
+            const auto result = connectDatabase(profile)->execute("CREATE TABLE " + suffix + "_ITEM (id INTEGER)",
+                                                                    {}, cancellation());
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            fixtures << profile;
+        }
+        ProfileStore(localStorePath(directory.path())).save(fixtures);
+        MainWindow window(directory.path());
+        window.show();
+        auto* tree = window.findChild<QTreeWidget*>("connectionTree");
+        QTreeWidgetItem* first = nullptr;
+        for (int i = 0; i < tree->topLevelItemCount(); ++i)
+            if (tree->topLevelItem(i)->data(0, Qt::UserRole).toString() == fixtures.front().id)
+                first = tree->topLevelItem(i);
+        QVERIFY(first);
+        first->setExpanded(true);
+        QTRY_VERIFY(first->childCount() > 0);
+        auto* database = first->child(0);
+        database->setExpanded(true);
+        QTRY_VERIFY(database->childCount() > 0);
+        auto* tables = database->child(0);
+        QVERIFY(QMetaObject::invokeMethod(tree, "itemDoubleClicked", Qt::DirectConnection,
+                                          Q_ARG(QTreeWidgetItem*, tables), Q_ARG(int, 0)));
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* browser = qobject_cast<ObjectsPane*>(tabs->currentWidget());
+        QVERIFY(browser);
+        auto* list = browser->findChild<QTableView*>("objectList");
+        QTRY_COMPARE(list->model()->rowCount(), 1);
+        QCOMPARE(list->model()->index(0, 0).data().toString(), QString("FIRST_ITEM"));
+        list->setCurrentIndex(list->model()->index(0, 0));
+        QCOMPARE(browser->selectedNode().object, QString("FIRST_ITEM"));
+        auto* connection = browser->findChild<QComboBox*>("objectConnection");
+        QVERIFY(connection);
+        const int target = connection->findData(fixtures.back().id);
+        QVERIFY(target >= 0);
+        connection->setCurrentIndex(target);
+        QVERIFY(QMetaObject::invokeMethod(connection, "activated", Q_ARG(int, target)));
+        QCOMPARE(browser->profileId, fixtures.back().id);
+        QVERIFY(browser->selectedNode().object.isEmpty());
+        QVERIFY(!browser->findChild<QToolButton*>("deleteBrowserObject")->isEnabled());
+        QTRY_COMPARE(list->model()->rowCount(), 1);
+        QCOMPARE(list->model()->index(0, 0).data().toString(), QString("SECOND_ITEM"));
+        QCOMPARE(tabs->currentWidget(), browser);
+        QCOMPARE(browser->sessionState()["profileId"].toString(), fixtures.back().id);
+    }
     void metadataControllerScopesSnapshotsAndClearsRemovedProfiles() {
         using namespace navidog;
         QTemporaryDir directory;
@@ -9174,6 +9232,85 @@ a
         QVERIFY(!tabs->tabIcon(tabs->currentIndex()).isNull());
         QVERIFY(!tabs->currentWidget()->findChild<QToolButton*>("runQuery")->icon().isNull());
         auto* table=restored.findChild<QTableView*>("resultTable");QCOMPARE(table->model()->rowCount(),0);
+    }
+    void tableDesignerPrimaryKeyOrderIsIndependentOfColumnOrder() {
+        using namespace navidog;
+        TableColumnModel model;
+        model.resetColumns({{.name="a", .type="INTEGER"},
+                            {.name="b", .type="INTEGER"},
+                            {.name="c", .type="INTEGER"}});
+        QVERIFY(model.setData(model.index(2, 3), Qt::Checked, Qt::CheckStateRole));
+        QVERIFY(model.setData(model.index(0, 3), Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(model.index(2, 3).data().toInt(), 1);
+        QCOMPARE(model.index(0, 3).data().toInt(), 2);
+        model.movePrimaryKey(0, -1);
+        QCOMPARE(model.index(0, 3).data().toInt(), 1);
+        QCOMPARE(model.index(2, 3).data().toInt(), 2);
+        model.removeColumn(0);
+        QCOMPARE(model.index(1, 3).data().toInt(), 1);
+        QVERIFY(model.setData(model.index(0, 3), Qt::Checked, Qt::CheckStateRole));
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLite;
+        TableDefinition draft;
+        draft.node.object = "owned_key_order";
+        draft.columns = model.columns;
+        QVERIFY(createTableSql(profile, draft).contains("PRIMARY KEY (\"c\", \"b\")"));
+    }
+    void damengQueryAndTableDesignerUseSchema() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        ConnectionProfile profile;
+        profile.id = "owned-dameng";
+        profile.name = "Fixture DM8";
+        profile.driver = DatabaseKind::Dameng;
+        ProfileStore(localStorePath(directory.path())).save({profile});
+        MainWindow window(directory.path());
+        window.show();
+        auto* pane = qobject_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());
+        QVERIFY(pane);
+        const auto connection = pane->connection->findData(profile.id);
+        QVERIFY(connection >= 0);
+        pane->connection->setCurrentIndex(connection);
+        QVERIFY(pane->databaseContext->isHidden());
+        QVERIFY(!pane->schemaContext->isHidden());
+        QVERIFY(pane->schemaContext->isEnabled());
+        pane->schemaContext->setEditText("OWNED_SCHEMA");
+        QVERIFY(QMetaObject::invokeMethod(pane->schemaContext->lineEdit(), "editingFinished"));
+        QCOMPARE(pane->schema, QString("OWNED_SCHEMA"));
+        QVERIFY(pane->database.isEmpty());
+        QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
+        pane->connection->setCurrentIndex(pane->connection->findData("harbor-demo"));
+        QVERIFY(!pane->databaseContext->isHidden());
+
+        CatalogNode node;
+        node.kind = "table";
+        node.schema = "OWNED_SCHEMA";
+        TablePane designer(profile, node, false);
+        designer.name->setText("OWNED_TABLE");
+        designer.setSchemaChoices({"OWNED_SCHEMA","SECOND_SCHEMA"});
+        auto* schema = designer.findChild<QComboBox*>("tableCreateSchema");
+        QVERIFY(schema);
+        QCOMPARE(schema->currentText(), QString("OWNED_SCHEMA"));
+        schema->setEditText("SECOND_SCHEMA");
+        QCOMPARE(designer.sessionState()["schema"].toString(), QString("SECOND_SCHEMA"));
+        QCOMPARE(designer.definition().node.schema, QString("SECOND_SCHEMA"));
+        const auto* fields = designer.findChild<QTableView*>("tableFields");
+        QVERIFY(fields && !fields->isColumnHidden(6));
+        for (const auto kind : {TableObjectKind::Index, TableObjectKind::Check,
+                                TableObjectKind::ForeignKey, TableObjectKind::Trigger}) {
+            designer.focusObject(tableObjectKindKey(kind), {}, 1);
+            QVERIFY(designer.sections->isTabVisible(designer.sections->currentIndex()));
+            auto* grid = designer.findChild<QTableView*>("table_" + tableObjectKindKey(kind));
+            QVERIFY(grid);
+            QCOMPARE(grid->model()->rowCount(), 1);
+            if (kind == TableObjectKind::Index) {
+                auto* model = grid->model();
+                QVERIFY(model->setData(model->index(0, 7), Qt::Checked, Qt::CheckStateRole));
+                QCOMPARE(model->data(model->index(0, 2), Qt::CheckStateRole).toInt(), int(Qt::Checked));
+            }
+        }
+        const auto* trigger = designer.findChild<SqlEditor*>("tableTriggerSql");
+        QVERIFY(trigger && trigger->toPlainText().contains("CREATE OR REPLACE TRIGGER"));
     }
     void tableDesignerOptionsShowIconsAndDistinguishWarningsFromStatus() {
         navidog::ConnectionProfile profile;

@@ -9,6 +9,7 @@ public:
     navidog::TableObjectKind kind;
     navidog::DatabaseKind driver;
     QVector<navidog::TableObject> objects;
+    bool allowConstraintEdits = true;
     TableObjectModel(navidog::TableObjectKind k,navidog::DatabaseKind d,QObject* p=nullptr):QAbstractTableModel(p),kind(k),driver(d){}
     int rowCount(const QModelIndex& p={})const override{return p.isValid()?0:objects.size();}
     int columnCount(const QModelIndex& p={})const override;

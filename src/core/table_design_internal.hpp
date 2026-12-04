@@ -8,11 +8,12 @@
 #include <algorithm>
 namespace navidog::design {
 using K=DatabaseKind;
+TableDefinition readDuckDbTable(Database&,const CatalogNode&,const Cancellation&,bool details);
 [[noreturn]] inline void fail(const QString& s){throw std::runtime_error(s.toStdString());}
 inline bool mysql(K k){return navidog::isMySqlFamily(k);}
 inline QString lit(QString s,K k){if(mysql(k))return s.isEmpty()?"''":"CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";if(k==K::PostgreSQL)s.replace("\\","\\\\");s.replace("'","''");return (k==K::PostgreSQL?"E'":k==K::SQLServer?"N'":"'")+s+"'";}
 inline QString ddlLiteral(QString s,K k){if(mysql(k)){s.replace("'","''");return "'"+s+"'";}return lit(s,k);}
-inline sql::Dialect dialect(K k){return mysql(k)?sql::Dialect::MySQL:k==K::PostgreSQL?sql::Dialect::PostgreSQL:k==K::SQLServer?sql::Dialect::SQLServer:k==K::Oracle?sql::Dialect::Oracle:sql::Dialect::SQLite;}
+inline sql::Dialect dialect(K k){return mysql(k)?sql::Dialect::MySQL:(k==K::PostgreSQL || k==K::DuckDb || k==K::OpenGauss)?sql::Dialect::PostgreSQL:k==K::SQLServer?sql::Dialect::SQLServer:(k==K::Oracle || k==K::Dameng)?sql::Dialect::Oracle:sql::Dialect::SQLite;}
 struct Token {QString text;sql::TokenKind kind;int begin,end;};
 inline QVector<Token> tokens(const QString& source,K k){auto bytes=source.toUtf8();auto result=sql::lex(std::string_view(bytes.constData(),bytes.size()),dialect(k));if(!result.diagnostics.empty())fail("SQL 表达式未闭合");QVector<Token> out;for(auto t:result.tokens)out<<Token{QString::fromUtf8(bytes.mid(t.begin,t.end-t.begin)),t.kind,int(t.begin),int(t.end)};return out;}
 inline QString unquote(QString s){if(s.startsWith('"') || s.startsWith('`') || s.startsWith('[') || s.startsWith('\'')){auto end=s.startsWith('[')?QString("]"):s.left(1);s=s.mid(1,s.size()-2);s.replace(end+end,end);}return s;}
@@ -22,6 +23,11 @@ inline QString renameIdentifiers(QString source,const QMap<QString,QString>& nam
 inline QStringList existingColumnOrder(const TableDefinition& before,const TableDefinition& after){QStringList names;for(const auto& old:before.columns){auto current=std::find_if(after.columns.begin(),after.columns.end(),[&](const auto& c){return c.originalName==old.name;});if(current!=after.columns.end())names<<current->name;}for(const auto& c:after.columns)if(c.originalName.isEmpty())names<<c.name;return names;}
 inline QStringList columnOrder(const TableDefinition& table){QStringList names;for(const auto& c:table.columns)names<<c.name;return names;}
 inline void name(const QString& s){if(s.trimmed().isEmpty() || s.contains(QChar::Null))fail("对象名称不能为空或包含空字符");}
+inline bool damengSystemConstraintName(const QString& name) {
+    if (!name.startsWith("CONS", Qt::CaseInsensitive)) return false;
+    const auto number = name.mid(4).toInt();
+    return number >= 134217728 && number <= 150994943;
+}
 inline QString qualifiedObject(const ConnectionProfile& p,const CatalogNode& node,const QString& object){auto n=node;n.object=object;return tableQualifiedName(p,n);}
 inline QueryResult read(Database& db,const QString& query,const Cancellation& cancel){QueryLimits limits;limits.maxRows=10000;limits.maxBytes=16*1024*1024;limits.maxCellBytes=1024*1024;auto r=db.execute(query,limits,cancel);if(r.cancelled)fail("读取已停止");if(!r.error.isEmpty())fail(r.error);if(r.truncated || r.cellTruncated)fail("对象定义超过读取上限，未加载不完整结构");return r;}
 }

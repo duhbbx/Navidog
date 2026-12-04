@@ -1270,6 +1270,104 @@ private slots:
         QCOMPARE(result.hits.size(), 1);
     }
 
+    void duckDbTableDesignerRoundTrip() {
+        using namespace navidog;
+        if (!availableDrivers().contains(DatabaseKind::DuckDb)) QSKIP("DuckDB not compiled");
+        const auto fixture = qEnvironmentVariable("NAVIDOG_SEARCH_TEST_DUCKDB_FILE");
+        if (fixture.isEmpty()) QSKIP("Set NAVIDOG_SEARCH_TEST_DUCKDB_FILE to an empty DuckDB fixture");
+        QTemporaryDir directory;
+        ConnectionProfile profile;
+        profile.id = "owned-duckdb-designer";
+        profile.tls = false;
+        profile.driver = DatabaseKind::DuckDb;
+        profile.database = directory.filePath("owned.duckdb");
+        QVERIFY(QFile::copy(fixture, profile.database));
+        try {
+            auto db = connectDatabase(profile);
+            const auto cancel = cancellation();
+            const auto run = [&](const QString& sql) {
+                const auto result = db->execute(sql, {}, cancel);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE SCHEMA owned");
+            run("CREATE TABLE owned.owned.parent (id INTEGER PRIMARY KEY)");
+            run("INSERT INTO owned.owned.parent VALUES (15)");
+
+            using O = TableObjectKind;
+            TableDefinition draft;
+            draft.node.kind = "table";
+            draft.node.schema = "owned";
+            draft.node.object = "fixture";
+            draft.comment = "表注释";
+            draft.columns = {
+                {.name="id", .type="INTEGER", .nullable=false, .primaryKey=1},
+                {.name="parent_id", .type="INTEGER"},
+                {.name="label", .type="VARCHAR"},
+                {.name="qty", .type="INTEGER", .defaultExpression="3", .comment="数量"},
+                {.name="double_qty", .type="INTEGER", .generatedExpression="qty * 2", .generation="VIRTUAL"}
+            };
+            draft.objects = {
+                {.kind=O::Index, .name="ix_label", .expression="lower(label)", .method="ART"},
+                {.kind=O::Index, .name="uq_label", .expression="label", .unique=true, .constraint=true},
+                {.kind=O::ForeignKey, .name="fk_parent", .columns={"parent_id"}, .referenceColumns={"id"},
+                 .referenceSchema="owned", .referenceTable="parent"},
+                {.kind=O::Check, .name="ck_qty", .expression="qty >= 0"},
+            };
+            const auto created = applyTableChanges(profile, {}, draft, cancel);
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+            QVERIFY2(created.refreshError.isEmpty(), qPrintable(created.refreshError));
+            QVERIFY(created.definition.detailsLoaded);
+            QCOMPARE(created.definition.columns.at(0).primaryKey, 1);
+            QCOMPARE(created.definition.columns.at(3).comment, QString("数量"));
+            QVERIFY(!created.definition.columns.at(4).protectedReason.isEmpty());
+            QCOMPARE(created.definition.comment, draft.comment);
+            QCOMPARE(created.definition.objects.size(), 4);
+            run("INSERT INTO owned.owned.fixture (id,parent_id,label) VALUES (1,15,'A')");
+
+            const auto before = created.definition;
+            auto changed = before;
+            changed.columns[3].defaultExpression = "5";
+            changed.columns.append({.name="note", .type="VARCHAR"});
+            changed.comment = "修改后的表";
+            for (auto& object : changed.objects)
+                if (object.name == "ix_label") object.expression = "upper(label)";
+            const auto updated = applyTableChanges(profile, before, changed, cancel);
+            QVERIFY2(updated.error.isEmpty(), qPrintable(updated.error));
+            QVERIFY2(updated.refreshError.isEmpty(), qPrintable(updated.refreshError));
+            QCOMPARE(updated.definition.columns.at(3).defaultExpression, QString("5"));
+            QCOMPARE(updated.definition.columns.at(5).name, QString("note"));
+            QCOMPARE(updated.definition.comment, changed.comment);
+            auto rows = run("SELECT id,qty,double_qty FROM owned.owned.fixture").rows;
+            QCOMPARE(rows.front().at(2).toInt(), 6);
+
+            auto invalid = updated.definition;
+            for (auto it = invalid.objects.begin(); it != invalid.objects.end(); ++it)
+                if (it->kind == O::Check) {
+                    invalid.objects.erase(it);
+                    break;
+                }
+            const auto denied = applyTableChanges(profile, updated.definition, invalid, cancel);
+            QVERIFY(!denied.error.isEmpty());
+            QCOMPARE(denied.appliedStatements, 0);
+
+            run("CREATE TABLE owned.owned.plain (a INT,b VARCHAR)");
+            draft.node.object = "plain";
+            const auto plain = readTableDefinition(*db, profile, draft.node, cancel);
+            auto withKey = plain;
+            withKey.columns[0].primaryKey = 1;
+            withKey.columns[0].nullable = false;
+            withKey.columns[1].name = "new_name";
+            const auto modified = applyTableChanges(profile, plain, withKey, cancel);
+            QVERIFY2(modified.error.isEmpty(), qPrintable(modified.error));
+            QVERIFY2(modified.refreshError.isEmpty(), qPrintable(modified.refreshError));
+            QCOMPARE(modified.definition.columns.front().primaryKey, 1);
+            QCOMPARE(modified.definition.columns.back().name, QString("new_name"));
+        } catch (const std::exception& error) {
+            QFAIL(error.what());
+        }
+    }
+
     void duckDbSearchCoversSchemasCommentsDefinitionsAndMacros() {
         using namespace navidog;
         if(!availableDrivers().contains(DatabaseKind::DuckDb)) QSKIP("DuckDB not compiled");
@@ -4381,6 +4479,141 @@ private slots:
             auto p=profile_;p.driver=kind;navidog::TableDefinition before;before.exists=true;before.node.object="owned";navidog::TableColumn c;c.name=c.originalName="n";c.type="INTEGER";before.columns={c};auto after=before;after.columns[0].type="BIGINT";auto sql=navidog::tableChangeSql(p,before,after);QVERIFY(!sql.isEmpty());QVERIFY(sql.join(' ').contains("BIGINT"));
         }
     }
+    void tableDesignerServerRoundTrip_data() {
+        using K = navidog::DatabaseKind;
+        QTest::addColumn<int>("driver");
+        QTest::addColumn<QByteArray>("portVariable");
+        QTest::newRow("mysql") << int(K::MySQL) << QByteArray("NAVIDOG_TABLE_TEST_MYSQL_PORT");
+        QTest::newRow("mariadb") << int(K::MariaDB) << QByteArray("NAVIDOG_TABLE_TEST_MARIA_PORT");
+        QTest::newRow("postgres") << int(K::PostgreSQL) << QByteArray("NAVIDOG_TABLE_TEST_PG_PORT");
+        QTest::newRow("opengauss") << int(K::OpenGauss) << QByteArray("NAVIDOG_TABLE_TEST_GAUSS_PORT");
+        QTest::newRow("oracle") << int(K::Oracle) << QByteArray("NAVIDOG_TABLE_TEST_ORACLE_PORT");
+        QTest::newRow("sqlserver") << int(K::SQLServer) << QByteArray("NAVIDOG_TABLE_TEST_SQLSERVER_PORT");
+    }
+
+    void tableDesignerServerRoundTrip() {
+        using namespace navidog;
+        QFETCH(int, driver);
+        QFETCH(QByteArray, portVariable);
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind(driver);
+        profile.host = "127.0.0.1";
+        profile.port = qEnvironmentVariableIntValue(portVariable.constData());
+        if (profile.port <= 0)
+            QSKIP("Set a NAVIDOG_TABLE_TEST_*_PORT for a disposable loopback database");
+        QVERIFY(availableDrivers().contains(profile.driver));
+        profile.user = qEnvironmentVariable("NAVIDOG_TABLE_TEST_USER");
+        profile.password = qEnvironmentVariable("NAVIDOG_TABLE_TEST_PASSWORD");
+        QVERIFY(!profile.user.isEmpty() && !profile.password.isEmpty());
+        profile.database = qEnvironmentVariable("NAVIDOG_TABLE_TEST_DATABASE");
+        profile.secretsLoaded = true;
+        profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_TABLE_TEST_JAR");
+        profile.oracle.clientDirectory = qEnvironmentVariable("NAVIDOG_ORACLE_CLIENT_DIR");
+        profile.tls = profile.driver == DatabaseKind::MySQL;
+        profile.ssl.verification = SslVerification::Encryption;
+        const auto schema = qEnvironmentVariable("NAVIDOG_TABLE_TEST_SCHEMA");
+        QVERIFY(!profile.database.isEmpty() || !schema.isEmpty());
+        const auto cancel = cancellation();
+        try {
+            auto db = connectDatabase(profile);
+            const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+            TableDefinition parent;
+            parent.node.kind = "table";
+            parent.node.schema = schema;
+            if (isMySqlFamily(profile.driver)) parent.node.database = profile.database;
+            parent.node.object = "ND_PARENT_" + suffix;
+            parent.columns = {{.name="ID", .type="INTEGER", .nullable=false, .primaryKey=1}};
+            const auto parentResult = applyTableChanges(profile, {}, parent, cancel);
+            QVERIFY2(parentResult.error.isEmpty(), qPrintable(parentResult.error));
+            const auto dropParent = qScopeGuard([&] {
+                try { db->execute("DROP TABLE " + tableQualifiedName(profile, parent.node), {}, cancellation()); } catch (...) {}
+            });
+            QVERIFY2(parentResult.refreshError.isEmpty(), qPrintable(parentResult.refreshError));
+
+            using O = TableObjectKind;
+            TableDefinition child;
+            child.node = parent.node;
+            child.node.object = "ND_CHILD_" + suffix;
+            child.comment = "fixture table";
+            child.columns = {{.name="ID", .type="INTEGER", .nullable=false, .primaryKey=1},
+                             {.name="PARENT_ID", .type="INTEGER"},
+                             {.name="LABEL", .type=profile.driver==DatabaseKind::Oracle?"VARCHAR2(64)":"VARCHAR(64)"},
+                             {.name="QTY", .type="INTEGER", .defaultExpression="7", .comment="fixture quantity"}};
+            child.objects = {
+                {.kind=O::Index, .name="ND_UQ_" + suffix,
+                 .expression=quoteIdentifier("LABEL", profile.driver), .unique=true,
+                 .constraint=!isMySqlFamily(profile.driver)},
+                {.kind=O::Index, .name="ND_IX_" + suffix, .expression=quoteIdentifier("QTY", profile.driver)},
+                {.kind=O::Check, .name="ND_CK_" + suffix,
+                 .expression=quoteIdentifier("QTY", profile.driver) + " >= 0"},
+                {.kind=O::ForeignKey, .name="ND_FK_" + suffix, .columns={"PARENT_ID"}, .referenceColumns={"ID"},
+                 .referenceSchema=isMySqlFamily(profile.driver)?profile.database:schema,
+                 .referenceTable=parent.node.object, .onDelete="CASCADE"},
+            };
+            const auto created = applyTableChanges(profile, {}, child, cancel);
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+            const auto dropChild = qScopeGuard([&] {
+                try { db->execute("DROP TABLE " + tableQualifiedName(profile, child.node), {}, cancellation()); } catch (...) {}
+            });
+            QVERIFY2(created.refreshError.isEmpty(), qPrintable(created.refreshError));
+            QCOMPARE(created.definition.comment, child.comment);
+            QCOMPARE(created.definition.columns.at(3).comment, QString("fixture quantity"));
+            for (const auto& object : child.objects) {
+                auto actual = std::find_if(created.definition.objects.cbegin(), created.definition.objects.cend(),
+                    [&](const auto& candidate) { return candidate.name == object.name && candidate.kind == object.kind; });
+                QVERIFY2(actual != created.definition.objects.cend(), qPrintable(object.name));
+                QCOMPARE(actual->unique, object.unique);
+                if (object.kind == O::ForeignKey) QCOMPARE(actual->onDelete, QString("CASCADE"));
+            }
+
+            auto draft = created.definition;
+            draft.comment = "modified table";
+            draft.columns[3].defaultExpression = "12";
+            draft.columns[3].comment = "modified quantity";
+            draft.columns.append({.name="ADDED", .type="INTEGER"});
+            const auto modified = applyTableChanges(profile, created.definition, draft, cancel);
+            QVERIFY2(modified.error.isEmpty(), qPrintable(modified.error));
+            QVERIFY2(modified.refreshError.isEmpty(), qPrintable(modified.refreshError));
+            QCOMPARE(modified.definition.comment, draft.comment);
+            QCOMPARE(modified.definition.columns.at(3).comment, QString("modified quantity"));
+            QCOMPARE(modified.definition.columns.back().name, QString("ADDED"));
+
+            if (profile.driver == DatabaseKind::OpenGauss) {
+                auto invalid = modified.definition;
+                invalid.columns.append({.name="UNCOMMITTED", .type="INTEGER"});
+                invalid.objects.append({.kind=O::Check, .name="ND_FAIL_" + suffix,
+                                        .expression="MISSING_COLUMN >= 0"});
+                const auto failed = applyTableChanges(profile, modified.definition, invalid, cancel);
+                QVERIFY(!failed.error.isEmpty());
+                QVERIFY(failed.rolledBack);
+                QVERIFY(!failed.partial);
+                const auto actual = readTableDefinition(*db, profile, child.node, cancel);
+                QCOMPARE(actual.columns.back().name, QString("ADDED"));
+            }
+
+            if (profile.driver == DatabaseKind::PostgreSQL &&
+                detectVersion(profile.driver, db->serverVersion()) >= DatabaseVersion::PostgreSQL15) {
+                const auto sqlName = tableQualifiedName(profile, child.node);
+                const auto added = db->execute("ALTER TABLE " + sqlName + " ADD CONSTRAINT " +
+                    quoteIdentifier("ND_ADV_" + suffix, profile.driver) +
+                    " UNIQUE NULLS NOT DISTINCT (\"LABEL\",\"ADDED\")", {}, cancel);
+                QVERIFY2(added.error.isEmpty(), qPrintable(added.error));
+                const auto current = readTableDefinition(*db, profile, child.node, cancel);
+                auto removal = current;
+                const auto advanced = std::find_if(removal.objects.begin(), removal.objects.end(),
+                    [&](const auto& object) { return object.name == "ND_ADV_" + suffix; });
+                QVERIFY(advanced != removal.objects.end());
+                QVERIFY(!advanced->protectedReason.isEmpty());
+                removal.objects.erase(advanced);
+                const auto denied = applyTableChanges(profile, current, removal, cancel);
+                QVERIFY(!denied.error.isEmpty());
+                QCOMPARE(denied.appliedStatements, 0);
+            }
+        } catch (const std::exception& error) {
+            QFAIL(error.what());
+        }
+    }
+
     void objectPlansUseNativeConstraintAndTriggerForms() {
         using namespace navidog;for(auto kind:{DatabaseKind::Oracle,DatabaseKind::SQLServer,DatabaseKind::PostgreSQL,DatabaseKind::MySQL}){
             ConnectionProfile p;p.driver=kind;TableDefinition before;before.exists=before.detailsLoaded=true;before.node.object="owned_table";before.node.schema="owned_schema";before.node.database="owned_db";TableColumn c;c.originalName=c.name="id";c.type=kind==DatabaseKind::Oracle?"NUMBER":"INT";before.columns<<c;auto after=before;

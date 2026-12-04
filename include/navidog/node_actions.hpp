@@ -173,8 +173,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         }
     }
     if(usesExtendedCatalog(driver) || driver==DatabaseKind::OpenGauss) {
+        const bool tableDesigner = driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss;
         if(kind=="database" || kind=="schema") {
             QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,A::Separator};
+            if(kind=="schema" && tableDesigner) actions << A::NewTable;
             if(kind=="database" && supportsNamespace(driver,NamespaceKind::Database)) actions << A::NewDatabase;
             if(supportsNamespace(driver,NamespaceKind::Schema)) actions << A::NewSchema;
             if(supportsNamespaceDrop(driver,kind=="database"?NamespaceKind::Database:NamespaceKind::Schema)) actions << A::DropNamespace;
@@ -183,12 +185,21 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         }
         if(kind=="table" || kind=="view") {
             QVector<A> actions{A::Preview,A::Definition,A::NewQuery};
-            if(kind=="table" && driver==DatabaseKind::OpenGauss) actions << A::AlterTable;
+            if(kind=="table" && tableDesigner)
+                actions << A::AlterTable;
             if(supportsObjectCascade(driver,kind) && kind=="table") actions << A::DropTable << A::DropCascade;
             return details(actions << A::Separator << A::Refresh << A::CopyName);
         }
-        if(kind=="tables" && driver==DatabaseKind::OpenGauss)
+        if(kind=="tables" && tableDesigner)
             return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
+        if (tableDesigner && kind=="indexes")
+            return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
+        if (tableDesigner && kind=="index")
+            return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Separator,A::Refresh,A::CopyName});
+        if (driver==DatabaseKind::OpenGauss && QStringList{"columns","foreignKeys","checks"}.contains(kind))
+            return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
+        if (driver==DatabaseKind::OpenGauss && QStringList{"column","foreignKey","check","primaryKey"}.contains(kind))
+            return details({A::EditTableChild,A::DeleteTableChild,A::Separator,A::Refresh,A::CopyName});
         if(isRoutineObject(kind) && driver==DatabaseKind::OpenGauss)
             return {A::Definition,A::DebugSource,A::NewQuery,A::CopyName};
         if(QStringList{"index","constraint","function","procedure","sequence"}.contains(kind))
@@ -210,8 +221,12 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="table")return details({A::Preview,A::AlterTable,A::Separator,A::Refresh,A::CopyName});
         if(kind=="view")return {A::Preview,A::Separator,A::Refresh,A::CopyName};
         if(kind=="tables")return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
-        if(QStringList{"views","columns","functions","procedures"}.contains(kind))return {A::Refresh,A::CopyName};
-        return {A::CopyName};
+        const bool h2TableChild = driver==DatabaseKind::H2 &&
+            QStringList{"columns","column","indexes","index","primaryKey","foreignKeys","foreignKey","checks","check"}.contains(kind);
+        if (!h2TableChild) {
+            if(QStringList{"views","columns","functions","procedures"}.contains(kind))return {A::Refresh,A::CopyName};
+            return {A::CopyName};
+        }
     }
     if(driver==DatabaseKind::Dameng) {
         if(kind=="schema")
@@ -227,9 +242,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="sequence") return {A::Definition,A::CopyName};
         if(kind=="function" || kind=="procedure")
             return {A::Definition,A::Separator,A::Refresh,A::CopyName};
-        if(QStringList{"tables","views","columns","functions","procedures","sequences"}.contains(kind))
+        if(QStringList{"views","functions","procedures","sequences"}.contains(kind))
             return {A::Refresh,A::CopyName};
-        return {A::CopyName};
+        if(!QStringList{"columns","column","indexes","index","primaryKey","foreignKeys","foreignKey","checks","check"}.contains(kind))
+            return {A::CopyName};
     }
     if(kind=="database" || kind=="schema") {
         QVector<A> a={opened?A::CloseDatabase:A::OpenDatabase,A::Separator};
@@ -266,6 +282,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(QStringList{"column","index","foreignKey","check","trigger"}.contains(kind)){
         QVector<A> a={A::EditTableChild,A::NewTableChild,A::DeleteTableChild};
         if(kind=="trigger" && (driver==DatabaseKind::PostgreSQL || driver==DatabaseKind::Oracle || driver==DatabaseKind::SQLServer))a<<A::Separator<<A::EnableTableChild<<A::DisableTableChild;
+        if ((kind == "foreignKey" || kind == "check") &&
+            (driver == DatabaseKind::Dameng || driver == DatabaseKind::Oracle || driver == DatabaseKind::SQLServer))
+            a << A::Separator << A::EnableTableChild << A::DisableTableChild;
         if(supportsObjectCompile(driver,kind))a<<A::CompileObject;
         return details(a<<A::Separator<<A::Refresh<<A::CopyName);
     }

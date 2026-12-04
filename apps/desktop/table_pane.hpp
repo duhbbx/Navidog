@@ -8,6 +8,7 @@
 class QTableView;
 class QLineEdit;
 class QPlainTextEdit;
+namespace navidog::ui { class ContextSelect; }
 class SqlReadOnlyView;
 class SqlEditor;
 class QLabel;
@@ -30,6 +31,8 @@ public:
     void removeColumn(int);
     void insertColumn(int,navidog::DatabaseKind);
     void moveColumn(int,int);
+    int adjacentPrimaryKey(int row, int offset) const;
+    void movePrimaryKey(int row, int offset);
 };
 class TablePane final : public WorkspacePane {
     Q_OBJECT
@@ -52,6 +55,7 @@ public:
     using ReferenceChoices = std::function<void(const QStringList&, const QString&)>;
     using ReferenceLoader = std::function<void(QObject*, const navidog::CatalogNode&, ReferenceChoices)>;
     void setReferenceLoader(ReferenceLoader loader) { referenceLoader_ = std::move(loader); }
+    void setSchemaChoices(const QStringList &);
     void focusName();
     void commitEditor();
     explicit TablePane(const navidog::ConnectionProfile&,const navidog::CatalogNode&,bool existing,QWidget* parent=nullptr);
@@ -83,6 +87,7 @@ private:
     void setFeedback(const QString&, Feedback = Feedback::Info);
     navidog::ConnectionProfile profile;
     navidog::TableDefinition baseline;
+    navidog::ui::ContextSelect *createSchema_ = nullptr;
     ReferenceLoader referenceLoader_;
     bool designInProgress_ = false, workspaceBusy_ = false, exclusiveOperation_ = false;
     bool loaded = false, needsReload = false;

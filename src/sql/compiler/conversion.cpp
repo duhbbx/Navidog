@@ -3193,8 +3193,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           if (action.column) checkGeneration(*action.column);
       }
       const auto checkConstraint = [&](const auto &constraint) {
-        if (source != target && constraint.clustering != PrimaryKeyClustering::Unspecified)
-          issue(errors, constraint.origin, "TiDB primary key clustering requires an explicit target mapping");
+        if ((source != target || model.sourceExtension != targetLanguage.extension) &&
+            constraint.clustering != PrimaryKeyClustering::Unspecified)
+          issue(errors, constraint.origin, "primary key clustering requires an explicit target mapping");
         const auto &postgres = constraint.postgres;
         if (!postgres) return;
         if (source != target) {

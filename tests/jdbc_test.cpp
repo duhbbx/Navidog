@@ -246,6 +246,140 @@ private slots:
         }
     }
 
+    void damengTableDesigner() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Dameng;
+        profile.host = "127.0.0.1";
+        profile.port = qEnvironmentVariableIntValue("NAVIDOG_DM_TEST_PORT");
+        profile.tls = false;
+        profile.user = qEnvironmentVariable("NAVIDOG_DM_TEST_USER");
+        profile.password = qEnvironmentVariable("NAVIDOG_DM_TEST_PASSWORD");
+        profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_DM_TEST_JAR");
+        if (profile.jdbcDriverJar.isEmpty())
+            QSKIP("Set the credentials and driver for a disposable loopback DM8 server");
+        QVERIFY(profile.port > 0 && !profile.user.isEmpty() && !profile.password.isEmpty());
+        profile.secretsLoaded = true;
+
+        try {
+            auto db = connectDatabase(profile);
+            const auto cancel = cancellation();
+            const auto schema = "ND_DESIGN_" + QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+            const auto schemaSql = quoteIdentifier(schema, profile.driver);
+            const auto created = db->execute("CREATE SCHEMA " + schemaSql + " AUTHORIZATION " +
+                                             quoteIdentifier(profile.user, profile.driver), {}, cancel);
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+            const auto cleanup = qScopeGuard([&] {
+                try {
+                    applyQuerySchema(*db, profile, profile.user, cancellation());
+                    db->execute("DROP SCHEMA " + schemaSql + " CASCADE", {}, cancellation());
+                } catch (...) {}
+            });
+            CatalogNode root;
+            root.kind = "connection";
+            root.database = "legacy_context";
+            const auto scopes = loadCatalog(*db, profile, root, cancel);
+            QVERIFY2(scopes.error.isEmpty(), qPrintable(scopes.error));
+            const auto found = std::find_if(scopes.nodes.cbegin(), scopes.nodes.cend(), [&](const auto& node) {
+                return node.kind == "schema" && node.schema == schema;
+            });
+            QVERIFY(found != scopes.nodes.cend());
+            QVERIFY(found->database.isEmpty());
+            const auto properties = db->execute(definitionSql(profile, *found), {}, cancel);
+            QVERIFY2(properties.error.isEmpty(), qPrintable(properties.error));
+            QCOMPARE(properties.rows.value(0).value(1).toString(), profile.user);
+            TableDefinition parent;
+            parent.node.kind = "table";
+            parent.node.schema = schema;
+            parent.node.object = "PARENT_ITEM";
+            parent.columns = {{.name="ID", .type="INT", .nullable=false, .primaryKey=1}};
+            const auto parentResult = applyTableChanges(profile, {}, parent, cancel);
+            QVERIFY2(parentResult.error.isEmpty(), qPrintable(parentResult.error));
+            QVERIFY2(parentResult.refreshError.isEmpty(), qPrintable(parentResult.refreshError));
+
+            using O = TableObjectKind;
+            TableDefinition table;
+            table.node = parent.node;
+            table.node.object = "CHILD_ITEM";
+            const auto qualified = schemaSql + ".\"CHILD_ITEM\"";
+            table.comment = "表注释";
+            table.primaryKeyName = "PK_CHILD";
+            table.columns = {{.name="ID", .type="INT", .autoIncrement=true, .nullable=false, .primaryKey=1},
+                             {.name="PARENT_ID", .type="INT"},
+                             {.name="CODE", .type="VARCHAR(60)", .nullable=false},
+                             {.name="QTY", .type="INT", .defaultExpression="7", .comment="数量", .nullable=false}};
+            table.objects = {
+                {.kind=O::Index, .name="IDX_QTY", .expression="QTY DESC"},
+                {.kind=O::Index, .name="IDX_CODE", .expression="UPPER(CODE)"},
+                {.kind=O::Index, .name="IDX_TEXT", .expression="CODE", .method="FULLTEXT"},
+                {.kind=O::Index, .name="UQ_CODE", .expression="CODE", .unique=true, .constraint=true},
+                {.kind=O::ForeignKey, .name="FK_PARENT", .columns={"PARENT_ID"}, .referenceColumns={"ID"},
+                 .referenceSchema=schema, .referenceTable="PARENT_ITEM", .onDelete="CASCADE", .onUpdate="SET NULL"},
+                {.kind=O::Check, .name="CK_QTY", .expression="QTY >= 0"},
+                {.kind=O::Trigger, .name="TR_CHILD", .sql="CREATE OR REPLACE TRIGGER " + schemaSql +
+                     ".\"TR_CHILD\" AFTER INSERT ON " + qualified + " FOR EACH ROW BEGIN NULL; END;"},
+            };
+            const auto saved = applyTableChanges(profile, {}, table, cancel);
+            QVERIFY2(saved.error.isEmpty(), qPrintable(saved.error));
+            QVERIFY2(saved.refreshError.isEmpty(), qPrintable(saved.refreshError));
+            const auto before = saved.definition;
+            QVERIFY(before.detailsLoaded);
+            QCOMPARE(before.comment, table.comment);
+            QCOMPARE(before.columns.at(3).comment, QString("数量"));
+            QCOMPARE(before.primaryKeyName, table.primaryKeyName);
+            QVERIFY(before.columns.at(0).autoIncrement);
+            QVERIFY(!before.columns.at(3).nullable);
+            QCOMPARE(before.objects.size(), table.objects.size());
+            QVERIFY(tableChangeSql(profile, before, before).isEmpty());
+
+            auto draft = before;
+            draft.comment = "修改后的表";
+            draft.columns[3].defaultExpression.clear();
+            draft.columns[3].nullable = true;
+            draft.columns[3].comment = "修改后的数量";
+            draft.columns.append({.name="EXTRA_NOTE", .type="VARCHAR(48)"});
+            for (auto& object : draft.objects) {
+                if (object.name == "FK_PARENT") {
+                    QCOMPARE(object.referenceSchema, schema);
+                    QCOMPARE(object.referenceTable, QString("PARENT_ITEM"));
+                    QCOMPARE(object.onDelete, QString("CASCADE"));
+                    QCOMPARE(object.onUpdate, QString("SET NULL"));
+                } else if (object.name == "IDX_CODE") {
+                    QVERIFY2(object.protectedReason.isEmpty(), qPrintable(object.protectedReason));
+                    QVERIFY(object.expression.contains("UPPER", Qt::CaseInsensitive));
+                    object.expression = "LOWER(CODE)";
+                } else if (object.name == "IDX_TEXT") {
+                    QCOMPARE(object.method, QString("FULLTEXT"));
+                    QVERIFY(object.sql.contains("CREATE CONTEXT INDEX"));
+                    object.sql.replace("CHINESE_LEXER", "ENGLISH_LEXER", Qt::CaseInsensitive);
+                } else if (object.kind == O::Trigger || object.kind == O::Check) {
+                    QVERIFY(object.enabled);
+                    object.enabled = false;
+                }
+            }
+            const auto altered = applyTableChanges(profile, before, draft, cancel);
+            QVERIFY2(altered.error.isEmpty(), qPrintable(altered.error));
+            QVERIFY2(altered.refreshError.isEmpty(), qPrintable(altered.refreshError));
+            QCOMPARE(altered.definition.comment, draft.comment);
+            QCOMPARE(altered.definition.columns.at(3).comment, draft.columns.at(3).comment);
+            QVERIFY(altered.definition.columns.at(3).defaultExpression.isEmpty());
+            QVERIFY(altered.definition.columns.at(3).nullable);
+            QCOMPARE(altered.definition.columns.at(4).name, QString("EXTRA_NOTE"));
+            for (const auto& object : altered.definition.objects) {
+                if (object.kind == O::Trigger || object.kind == O::Check) QVERIFY(!object.enabled);
+                if (object.name == "IDX_CODE") QVERIFY(object.expression.contains("LOWER", Qt::CaseInsensitive));
+                if (object.name == "IDX_TEXT") QVERIFY(object.sql.contains("ENGLISH_LEXER"));
+            }
+
+            applyQuerySchema(*db, profile, schema, cancel);
+            table.node.schema.clear();
+            const auto readDefaultSchema = readTableDefinition(*db, profile, table.node, cancel);
+            QCOMPARE(readDefaultSchema.node.schema, schema);
+            QVERIFY(readDefaultSchema.node.database.isEmpty());
+            QVERIFY(sameTableStructure(readDefaultSchema, altered.definition));
+        } catch (const std::exception& e) {
+            QFAIL(e.what());
+        }
+    }
     void damengIntegration() {
         try {
             const auto jar = qEnvironmentVariable("NAVIDOG_DM_TEST_JAR");
@@ -504,7 +638,10 @@ private slots:
             QVERIFY(sequenceNode != sequences.nodes.end());
             const auto properties = db->execute(definitionSql(profile, *sequenceNode), {}, cancel);
             QVERIFY2(properties.error.isEmpty(), qPrintable(properties.error));
-            QCOMPARE(properties.rows.value(0).value(3).toInt(), 3);
+            const auto increment = std::find_if(properties.columns.cbegin(), properties.columns.cend(),
+                [](const auto& column) { return column.compare("INCREMENT_BY", Qt::CaseInsensitive) == 0; });
+            QVERIFY(increment != properties.columns.cend());
+            QCOMPARE(properties.rows.value(0).value(std::distance(properties.columns.cbegin(), increment)).toInt(), 3);
             const auto next = db->execute("SELECT " + sequence + ".NEXTVAL FROM dual", {}, cancel);
             QVERIFY2(next.error.isEmpty(), qPrintable(next.error));
             QCOMPARE(next.rows.value(0).value(0).toInt(), 7);
@@ -572,6 +709,96 @@ private slots:
                 auto reconnected = connectDatabase(profile);
                 QCOMPARE(reconnected->execute("SELECT 1 FROM DUAL", {}, cancel).rows.size(), 1);
             }
+        } catch (const std::exception& error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void h2TableDesignerRoundTrip() {
+        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        QTemporaryDir directory;
+        const auto path = directory.filePath("table_fixture");
+        const auto token = cancellation();
+        try {
+            JdbcConnectionSpec setup{jar, "org.h2.Driver", "jdbc:h2:file:" + path, {{"user", "sa"}},
+                                     sql::Dialect::PostgreSQL, 5, 5};
+            auto initial = connectJdbc(setup);
+            const auto prepared = initial->execute("CREATE SCHEMA OWNED", {}, token);
+            QVERIFY2(prepared.error.isEmpty(), qPrintable(prepared.error));
+            initial.reset();
+            ConnectionProfile p;
+            p.id = "h2-owned-table";
+            p.driver = DatabaseKind::H2;
+            p.tls = false;
+            p.h2File = true;
+            p.database = path + ".mv.db";
+            p.jdbcDriverJar = jar;
+            p.user = "sa";
+            p.credentialSource = CredentialSource::Passwordless;
+            TableDefinition parent;
+            parent.node.kind = "table";
+            parent.node.schema = "OWNED";
+            parent.node.object = "PARENT_ID";
+            parent.columns = {{.name="ID", .type="INTEGER", .nullable=false, .primaryKey=1}};
+            const auto parentResult = applyTableChanges(p, {}, parent, token);
+            QVERIFY2(parentResult.error.isEmpty(), qPrintable(parentResult.error));
+            QVERIFY2(parentResult.refreshError.isEmpty(), qPrintable(parentResult.refreshError));
+
+            using O = TableObjectKind;
+            TableDefinition child;
+            child.node = parent.node;
+            child.node.object = "CHILD_ID";
+            child.comment = "owned rows";
+            child.columns = {{.name="ID", .type="INTEGER", .nullable=false, .primaryKey=1},
+                             {.name="PID", .type="INTEGER"},
+                             {.name="LABEL", .type="VARCHAR(50)"},
+                             {.name="QTY", .type="INTEGER", .defaultExpression="7", .comment="quantity"},
+                             {.name="CALC", .type="INTEGER", .generatedExpression="ID * 2"}};
+            child.objects = {
+                {.kind=O::Index, .name="ND_UQ", .expression="LABEL", .unique=true, .constraint=true},
+                {.kind=O::Index, .name="ND_IX", .expression="QTY DESC"},
+                {.kind=O::ForeignKey, .name="ND_FK", .columns={"PID"}, .referenceColumns={"ID"},
+                 .referenceSchema="OWNED", .referenceTable="PARENT_ID", .onDelete="SET NULL", .onUpdate="CASCADE"},
+                {.kind=O::Check, .name="ND_CK", .expression="QTY >= 0"},
+            };
+            const auto created = applyTableChanges(p, {}, child, token);
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+            QVERIFY2(created.refreshError.isEmpty(), qPrintable(created.refreshError));
+            QCOMPARE(created.definition.comment, child.comment);
+            QCOMPARE(created.definition.columns.at(3).comment, QString("quantity"));
+            QCOMPARE(created.definition.objects.size(), 4);
+            QVERIFY(!created.definition.columns.at(4).generatedExpression.isEmpty());
+            auto draft = created.definition;
+            draft.columns[3].type = "BIGINT";
+            draft.columns[3].defaultExpression.clear();
+            draft.columns[3].comment = "updated quantity";
+            draft.comment = "updated rows";
+            for (auto& object : draft.objects) {
+                if (object.kind == O::ForeignKey) {
+                    QCOMPARE(object.referenceSchema, QString("OWNED"));
+                    QCOMPARE(object.referenceTable, QString("PARENT_ID"));
+                    QCOMPARE(object.referenceColumns, QStringList{"ID"});
+                    QCOMPARE(object.onDelete, QString("SET NULL"));
+                    QCOMPARE(object.onUpdate, QString("CASCADE"));
+                }
+                if (object.name == "ND_IX") object.expression = "QTY ASC";
+            }
+            const auto changed = applyTableChanges(p, created.definition, draft, token);
+            QVERIFY2(changed.error.isEmpty(), qPrintable(changed.error));
+            QVERIFY2(changed.refreshError.isEmpty(), qPrintable(changed.refreshError));
+            QCOMPARE(changed.definition.columns.at(3).comment, QString("updated quantity"));
+            QVERIFY(changed.definition.columns.at(3).defaultExpression.isEmpty());
+            QCOMPARE(changed.definition.comment, draft.comment);
+
+            auto db = connectDatabase(p);
+            auto scope = changed.definition.node;
+            scope.kind = "indexes";
+            const auto catalog = loadCatalog(*db, p, scope, token);
+            QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+            QVERIFY(std::any_of(catalog.nodes.cbegin(), catalog.nodes.cend(), [](const auto& item) {
+                return item.kind == "index" && item.name == "ND_IX";
+            }));
         } catch (const std::exception& error) {
             QFAIL(error.what());
         }

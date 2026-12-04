@@ -1,3 +1,4 @@
+#include "navidog/table_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/document_commands.hpp"
@@ -221,6 +222,8 @@ void appendFirebirdRoutines(MetadataSnapshot &snapshot, Database &db, const Canc
     snapshot.routinesComplete = true;
 }
 QString qualified(const ConnectionProfile& profile, const CatalogNode& node) {
+    if (profile.driver == DatabaseKind::DuckDb)
+        return tableQualifiedName(profile, node);
     const auto quote = [&](const QString& name) { return quoteIdentifier(name, profile.driver); };
     const auto scope = profile.driver == DatabaseKind::Firebird ? QString{} : scopeName(profile, node);
     return (scope.isEmpty() ? QString{} : quote(scope) + '.') + quote(node.object);
@@ -324,10 +327,14 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
     }
     const bool schemaLayer = usesNativePostgres(kind) || kind == DatabaseKind::DuckDb;
     if (node == "connection") {
-        if (kind == DatabaseKind::DuckDb)
-            for (const auto& row : rows("SELECT schema_name FROM information_schema.schemata WHERE catalog_name=current_database() ORDER BY schema_name"))
+        if (kind == DatabaseKind::DuckDb) {
+            for (const auto& row : rows("SELECT schema_name,catalog_name FROM information_schema.schemata "
+                                        "WHERE catalog_name=current_database() ORDER BY schema_name")) {
+                const auto size = result.nodes.size();
                 add("schema", row.value(0).toString());
-        else {
+                if (result.nodes.size() > size) result.nodes.last().database = row.value(1).toString();
+            }
+        } else {
             const auto sql = kind == DatabaseKind::ClickHouse ? QString("SELECT name FROM system.databases ORDER BY name") :
                 schemaLayer ? QString("SELECT datname FROM pg_catalog.pg_database ORDER BY datname") : QString("SHOW DATABASES");
             for (const auto& row : rows(sql)) add("database", row.value(0).toString());

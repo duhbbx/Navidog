@@ -880,6 +880,10 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
       return "SELECT name, USER_NAME(principal_id) AS owner FROM sys.schemas "
              "WHERE name = " +
              name + ";";
+    if (p.driver == DatabaseKind::Dameng)
+      return "SELECT s.NAME AS schema_name,u.USERNAME AS owner,s.CRTDATE AS created "
+             "FROM SYS.VSYSOBJECTS s LEFT JOIN SYS.ALL_USERS u ON u.USER_ID=s.PID "
+             "WHERE s.TYPE$='SCH' AND s.NAME=" + name;
     if (navidog::usesSchemaAtConnection(p.driver))
       return "SELECT username, user_id, created FROM all_users WHERE username "
              "= " +
@@ -917,10 +921,10 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (n.kind == "sequence")
       return "SELECT sequence_name, min_value, max_value, increment_by, cycle_flag, cache_size, last_number "
              "FROM all_sequences WHERE sequence_owner=" + owner + " AND sequence_name=" + name;
-    return "SELECT t.column_name, t.data_type, t.nullable, t.data_default, c.comments AS column_comment, "
-           "a.comments AS table_comment FROM all_tab_columns t "
-           "LEFT JOIN all_col_comments c ON c.owner=t.owner AND c.table_name=t.table_name AND c.column_name=t.column_name "
-           "LEFT JOIN all_tab_comments a ON a.owner=t.owner AND a.table_name=t.table_name WHERE t.owner=" +
+    return "SELECT t.column_name,t.data_type,t.nullable,t.data_default,c.COMMENT$ AS column_comment,"
+           "a.comments AS table_comment FROM SYS.ALL_TAB_COLUMNS t "
+           "LEFT JOIN SYS.VSYSCOLUMNCOMMENTS c ON c.SCHNAME=t.owner AND c.TVNAME=t.table_name AND c.COLNAME=t.column_name "
+           "LEFT JOIN SYS.ALL_TAB_COMMENTS a ON a.owner=t.owner AND a.table_name=t.table_name WHERE t.owner=" +
            owner + " AND t.table_name=" + name + " ORDER BY t.column_id";
   }
   if (navidog::usesOracleSql(p.driver))
@@ -1017,7 +1021,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     return out;
   }
   if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver) ||
-      (p.driver == DatabaseKind::OpenGauss && (n.kind == "indexes" || n.kind == "constraints")))
+      (p.driver == DatabaseKind::OpenGauss && n.kind == "constraints"))
     return loadExtendedCatalog(db,p,n,cancel);
   if ((p.driver==DatabaseKind::OpenGauss || p.driver==DatabaseKind::GaussDb) &&
       (n.kind=="functions" || n.kind=="procedures")) {
@@ -1100,7 +1104,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT name FROM sys.databases WHERE HAS_DBACCESS(name)=1 ORDER "
             "BY name",
             "database");
-    else if (navidog::usesSchemaAtConnection(p.driver))
+    else if (p.driver == DatabaseKind::Dameng) {
+      query("SELECT NAME FROM SYS.VSYSOBJECTS WHERE TYPE$='SCH' ORDER BY NAME", "schema");
+      for (auto& schema : out.nodes) schema.database.clear();
+    } else if (navidog::usesSchemaAtConnection(p.driver))
       query("SELECT username FROM all_users ORDER BY username", "schema");
   } else if (n.kind == "database") {
     if (mysql(p) || p.driver == navidog::DatabaseKind::SQLite) {
@@ -1133,12 +1140,12 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   } else if (n.kind == "table" || isSourceRelation(n.kind)) {
     folder("columns", "字段");
     if(n.kind=="view" && supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
-    if (n.kind == "table" && p.driver != DatabaseKind::Dameng) {
+    if (n.kind == "table") {
       folder("indexes", "索引");
       folder("foreignKeys", "外键");
       folder("triggers", "触发器");
       folder("checks", "检查");
-    }else if(n.kind=="table" && p.driver==DatabaseKind::Dameng)folder("triggers","触发器");
+    }
   } else if (n.kind=="triggers" && supportsSourceDesign(p.driver,"trigger")) {
     const auto result=db.execute("SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION "
         "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA="+database+
@@ -1355,6 +1362,11 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                     " AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner=o.owner AND m.mview_name=o.object_name)" : "") +
                 " ORDER BY object_name",
             n.kind == "tables" ? "table" : "view");
+    else if (n.kind == "columns" && p.driver == DatabaseKind::Dameng)
+      query("SELECT c.column_name,c.data_type,NULL,cm.COMMENT$ AS navidog_comment FROM SYS.ALL_TAB_COLUMNS c "
+            "LEFT JOIN SYS.VSYSCOLUMNCOMMENTS cm ON cm.SCHNAME=c.owner AND cm.TVNAME=c.table_name "
+            "AND cm.COLNAME=c.column_name WHERE c.owner=" + sch +
+            " AND c.table_name=" + obj + " ORDER BY c.column_id", "column", false);
     else if (n.kind == "columns")
       query("SELECT c.column_name, c.data_type, NULL, cm.comments AS navidog_comment FROM all_tab_columns c "
             "LEFT JOIN all_col_comments cm ON cm.owner=c.owner AND cm.table_name=c.table_name "

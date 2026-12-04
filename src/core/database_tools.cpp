@@ -262,7 +262,8 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema) {
 }
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {
-    if (profile.driver != K::SQLite && !usesOracleSql(profile.driver) && !node.database.isEmpty())
+    if (profile.driver != K::SQLite && profile.driver != K::DuckDb &&
+        profile.driver != K::Dameng && !usesOracleSql(profile.driver) && !node.database.isEmpty())
         profile.database = node.database;
     return profile;
 }

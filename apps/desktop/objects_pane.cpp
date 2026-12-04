@@ -1,5 +1,6 @@
 #include "objects_pane.hpp"
 #include "navidog/sequence_design.hpp"
+#include "navidog/source_design.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include <QApplication>
@@ -88,6 +89,23 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   remove_ = control("删除", "deleteBrowserObject", navidog::ui::QuickActionIcon::Remove);
   refresh_ = control("刷新", "refreshBrowserObjects", navidog::ui::QuickActionIcon::Refresh);
   tools->addStretch();
+  connection_ = new navidog::ui::ContextSelect;
+  connection_->setObjectName("objectConnection");
+  connection_->setAccessibleName("连接");
+  connection_->setSearchPlaceholder("搜索连接");
+  connection_->setMaximumWidth(170);
+  scope_ = new navidog::ui::ContextSelect;
+  scope_->setObjectName("objectScope");
+  scope_->setMaximumWidth(190);
+  tools->addWidget(connection_);
+  tools->addWidget(scope_);
+  connect(connection_, &QComboBox::activated, this, [this](int index) {
+    emit connectionRequested(connection_->itemData(index).toString());
+  });
+  connect(scope_, &QComboBox::activated, this, [this](int index) {
+    const auto node = scope_->itemData(index).value<navidog::CatalogNode>();
+    if (!node.kind.isEmpty()) emit scopeRequested(node);
+  });
   auto *filter = new navidog::ui::TextInput;
   filter->setObjectName("objectListFilter");
   filter->setPlaceholderText("筛选对象…");
@@ -263,7 +281,9 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
   connectionName_ = p.name;
   driver_ = p.driver;
   definition_->setDatabaseKind(driver_);
+  contextAvailable_ = true;
   if (changed) {
+    waitingForFolder = false;
     const QSignalBlocker blocker(list_->selectionModel());
     list_->setCurrentIndex({});
     list_->clearSelection();
@@ -275,9 +295,19 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
     showTableStatistics_ = statistics;
     configureColumns();
   }
-  definitionOnly_ = p.driver == navidog::DatabaseKind::Dameng || navidog::usesExtendedCatalog(p.driver);
-  writable_ = !p.readOnly && !p.http.enabled && !definitionOnly_ && !navidog::usesExtendedCatalog(p.driver) && !navidog::isCommandDatabase(p.driver);
-  if(node.kind=="sequences"){definitionOnly_=!navidog::supportsSequenceAlter(p.driver);writable_=!p.readOnly && !p.http.enabled;}
+  const bool tables = node.kind == "tables" || node.kind == "tableGroup";
+  if (tables)
+    definitionOnly_ = navidog::usesExtendedCatalog(p.driver) && p.driver != navidog::DatabaseKind::DuckDb;
+  else if (node.kind == "sequences")
+    definitionOnly_ = !navidog::supportsSequenceAlter(p.driver);
+  else {
+    auto type = node.kind;
+    if (type.endsWith('s')) type.chop(1);
+    definitionOnly_ = !navidog::supportsSourceDesign(p.driver, type);
+  }
+  const bool sequenceActions = node.kind == "sequences" && navidog::supportsSequences(p.driver);
+  writable_ = !p.readOnly && !p.http.enabled && !navidog::isCommandDatabase(p.driver) &&
+              (!definitionOnly_ || sequenceActions);
   design_->setText(definitionOnly_ ? "定义" : "设计");
   create_->setText(node.kind == "tables" || node.kind == "tableGroup" ? "新建表"
                    : node.kind == "views"     ? "新建视图"
@@ -288,6 +318,48 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
                                               : "新建存储过程");
   updateSelection();
 }
+void ObjectsPane::setContextChoices(const QVector<navidog::ConnectionProfile>& connections,
+                                    const QVector<navidog::CatalogNode>& scopes, bool available) {
+  contextAvailable_ = available;
+  const QSignalBlocker connectionUpdates(connection_);
+  const QSignalBlocker scopeUpdates(scope_);
+  connection_->clear();
+  for (const auto& connection : connections)
+    connection_->addItem(navidog::ui::connectionListIcon(connection.driver), connection.name, connection.id);
+  connection_->setCurrentIndex(connection_->findData(profileId));
+  connection_->setToolTip(connection_->currentText().toHtmlEscaped());
+
+  const bool schemaOnly = navidog::usesSchemaAtConnection(driver_) || driver_ == navidog::DatabaseKind::DuckDb;
+  const QString scopeLabel = schemaOnly ? "Schema" : "数据库 / Schema";
+  scope_->setAccessibleName(scopeLabel);
+  scope_->setSearchPlaceholder("搜索" + scopeLabel);
+  scope_->clear();
+  int selection = -1;
+  if (!available && folder.database.isEmpty() && folder.schema.isEmpty())
+    scope_->addItem("选择" + scopeLabel);
+  for (const auto& node : scopes) {
+    if (schemaOnly && node.kind != "schema") continue;
+    const auto label = node.schema.isEmpty() ? node.name
+        : schemaOnly || node.database.isEmpty() ? node.schema : node.database + " / " + node.schema;
+    if (node.database == folder.database && node.schema == folder.schema)
+      selection = scope_->count();
+    scope_->addItem(navidog::ui::objectIcon(node.kind, true), label, QVariant::fromValue(node));
+  }
+  if (selection < 0 && (!folder.database.isEmpty() || !folder.schema.isEmpty())) {
+    selection = scope_->count();
+    auto label = folder.schema.isEmpty() ? folder.database : folder.schema;
+    scope_->addItem(label);
+  }
+  scope_->setCurrentIndex(selection < 0 ? 0 : selection);
+  scope_->setVisible(!scopes.isEmpty() || !folder.database.isEmpty() || !folder.schema.isEmpty()
+                     || schemaOnly || !available);
+  scope_->setToolTip(scope_->currentText().toHtmlEscaped());
+  connection_->refreshDisplay();
+  scope_->refreshDisplay();
+  updateCount();
+  updateSelection();
+}
+
 void ObjectsPane::setNodes(const QVector<navidog::CatalogNode> &nodes,
                            bool loaded, bool truncated) {
   loaded_ = loaded;
@@ -373,7 +445,10 @@ void ObjectsPane::updateSelection() {
   design_->setText(node.kind == "materializedView" ? "属性" : definitionOnly_ ? "定义" : "设计");
   design_->setEnabled(!busy_ && selected && (writable_ || definitionOnly_ || node.kind == "materializedView"));
   remove_->setEnabled(!busy_ && writable_ && selected);
-  create_->setEnabled(!busy_ && writable_ && !profileId.isEmpty());
+  create_->setEnabled(!busy_ && writable_ && contextAvailable_);
+  connection_->setEnabled(!busy_ && connection_->count() > 0);
+  scope_->setEnabled(!busy_ && scope_->count() > 0 &&
+                     (scope_->count() > 1 || scope_->itemData(0).isValid()));
   refresh_->setEnabled(!busy_ && !profileId.isEmpty());
   const bool changed = !sameObject(node, inspectedNode_);
   const bool propertiesChanged = node.tableProperties != inspectedNode_.tableProperties ||
@@ -493,6 +568,11 @@ QJsonObject ObjectsPane::sessionState() const {
 }
 
 void ObjectsPane::updateCount() {
+  if (!contextAvailable_) {
+    count_->setText(scope_->count() > 1 ? "请选择数据库或 Schema 下的对象目录"
+                                       : "对象目录未就绪，点击刷新读取连接或 Schema");
+    return;
+  }
   count_->setText(!loaded_
                       ? "目录尚未加载；点击刷新读取对象"
                       : QString("显示 %1 / %2 个对象%3")

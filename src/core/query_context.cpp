@@ -15,9 +15,12 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         if(checked.rows.isEmpty())throw std::runtime_error("Schema 不存在或没有 USAGE 权限");
         sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);
     }else if(profile.driver==DatabaseKind::DuckDb) {
-        auto name=schema;
-        name.replace("'", "''");
-        sql="SET schema = '"+name+"'";
+        const auto database = db.execute("SELECT current_database()", {}, token);
+        if(!database.error.isEmpty())throw std::runtime_error(database.error.toStdString());
+        if(database.cancelled || token->load())throw std::runtime_error("Schema 切换已停止");
+        const auto catalog = database.rows.value(0).value(0).toString();
+        if(catalog.isEmpty())throw std::runtime_error("无法读取 DuckDB Catalog");
+        sql="USE "+quoteIdentifier(catalog,profile.driver)+'.'+quoteIdentifier(schema,profile.driver);
     }else if(profile.driver==DatabaseKind::Ignite3 || isCqlFamily(profile.driver)) {
         db.setQuerySchema(schema,token);
         return;

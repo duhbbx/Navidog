@@ -161,10 +161,23 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
-        if (profile.driver == DatabaseKind::OpenGauss && parent.kind == "table") {
-            add("indexes", "索引");
+        if (profile.driver == DatabaseKind::OpenGauss && parent.kind == "table")
             add("constraints", "约束");
+        if ((profile.driver == DatabaseKind::H2 || profile.driver == DatabaseKind::OpenGauss) && parent.kind == "table") {
+            add("indexes", "索引");
+            add("foreignKeys", "外键");
+            add("checks", "检查");
         }
+    } else if ((profile.driver == DatabaseKind::H2 || profile.driver == DatabaseKind::OpenGauss) &&
+               (parent.kind == "indexes" || parent.kind == "foreignKeys" || parent.kind == "checks")) {
+        const auto table = readTableDefinition(db, profile, parent, cancel);
+        const auto kind = parent.kind == "indexes" ? TableObjectKind::Index :
+                          parent.kind == "foreignKeys" ? TableObjectKind::ForeignKey : TableObjectKind::Check;
+        if (kind == TableObjectKind::Index && !table.primaryKeyName.isEmpty())
+            add("primaryKey", table.primaryKeyName, "PRIMARY KEY", false);
+        for (const auto& object : table.objects)
+            if (object.kind == kind)
+                add(tableObjectKindKey(kind), object.name, object.expression, false);
     } else if (parent.kind == "columns") {
         const auto rows = load(JdbcMetadata::Columns);
         for (const auto& row : rows.result.rows)
