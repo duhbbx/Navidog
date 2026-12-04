@@ -6,6 +6,8 @@
 
 Navidog is a native database workbench built with C++ and Qt Widgets. Manage connections, edit and run SQL, inspect execution plans, and design relational schemas in one desktop app.
 
+[0.57.14 Packages, specifications and bodies](docs/release-0.57.14.md) · [Package guide](docs/package-objects.md)
+
 [0.57.13 Routine and trigger management](docs/release-0.57.13.md) · [Routine object support](docs/routine-object-support.md)
 
 [0.57.12 Dameng table designer](docs/release-0.57.12.md) · [0.57.11 Workspace tabs](docs/release-0.57.11.md) · [0.57.10 Release notes](docs/release-0.57.10.md)
@@ -15,6 +17,7 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 ## Features
 
 - **Connections and objects** — Group connections, browse databases and schemas, and open tables, views, indexes, functions, and procedures. Connection options include TLS, SSH and HTTP tunneling when supported by the selected driver and build.
+- **Packages** — Browse and edit specifications and bodies in separate tabs, restore dependent body drafts, compile supported objects, search source, and export executable DDL. Database capabilities and verification limits are described in the [package guide](docs/package-objects.md).
 - **Query snippets** — Save selected SQL, organize it into up to three folder levels under MySQL databases, and reuse nested `{{snippet: name}}` references with bound `{{parameters}}`. Archive old snippets without breaking existing references. [Usage guide](docs/query-snippets.md).
 - **SQL workspace** — Work in independent query tabs with completion, formatting, diagnostics, transaction controls, and result export. Local metadata improves completion and object checks in supported database contexts.
 - **Schema and data editing** — Edit table structure and rows, preview generated DDL, and work with views and routines. Editing capabilities vary by database.
