@@ -415,6 +415,11 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
     if (!alter)
         add("start", f == Family::Databend ? "START = " : "START WITH ");
     add("increment", f == Family::Databend ? "INCREMENT = " : "INCREMENT BY ");
+    // Oracle can reject even an unchanged MINVALUE before the first NEXTVAL
+    // (the internal current value is below MINVALUE). Repeating special flags
+    // is also edition-dependent. ALTER leaves all omitted parameters intact.
+    if (alter && p.driver == K::Oracle)
+        return out.isEmpty() ? QString{} : "\n  " + out.join("\n  ");
     if (f != Family::Firebird && f != Family::Databend &&
         f != Family::Snowflake) {
         add("min", "MINVALUE ");
@@ -858,7 +863,19 @@ SourceDefinition readSequenceDefinition(Database &db,
     }
     out.sql = ddl;
     auto editParams = params;
-    const auto version = detectVersion(p.driver, db.serverVersion());
+    auto version = detectVersion(p.driver, db.serverVersion());
+    if (p.driver == K::OpenGauss) {
+        // JDBC may report the PostgreSQL compatibility version (9.2.4),
+        // rather than the openGauss version that controls ALTER support.
+        try {
+            const auto actual = read(db, "SELECT version() AS version", cancel, 1);
+            if (actual.rows.size() == 1)
+                version = detectVersion(p.driver, actual.rows[0].value(0).toString());
+        } catch (const std::exception &) {
+            if (cancel->load())
+                throw;
+        }
+    }
     const bool maxValueOnly =
         (p.driver == K::OpenGauss || p.driver == K::GaussDb ||
          p.driver == K::GBase8c) &&

@@ -33,6 +33,11 @@ class CatalogDatabase final : public Database {
         }
         if (sql.startsWith("CREATE") || sql.startsWith("DROP"))
             return r;
+        if (sql.startsWith("SELECT version()")) {
+            r.columns = {"version"};
+            r.rows = {{version}};
+            return r;
+        }
         if (sql.startsWith("SELECT sequence_name")) {
             r.columns = {"sequence_name"};
             r.rows = {{sequenceName}, {sequenceName}};
@@ -151,7 +156,8 @@ class SequenceTest final : public QObject {
         QVERIFY(d.sql.contains("KEEP"));
         QVERIFY(d.sql.contains("START WITH 1234567890123456789012345678"));
         QVERIFY(!sequenceEditSql(d).contains("START WITH"));
-        QVERIFY(sequenceEditSql(d).contains("SCALE EXTEND"));
+        QVERIFY(!sequenceEditSql(d).contains("SCALE"));
+        QVERIFY(!sequenceEditSql(d).contains("MINVALUE"));
         db.sequenceMetadata.rows[0][4] = "Y";
         d = readSequenceDefinition(db, p, node(), cancellation());
         QVERIFY(d.sql.contains("SESSION"));
@@ -581,6 +587,15 @@ class SequenceTest final : public QObject {
                              qPrintable(altered.refreshError));
                     QVERIFY(altered.definition.sql.contains(option));
                     QVERIFY(applySequenceChanges(*db, p, altered.definition, n,
+                                                 {}, true, token)
+                                .applied);
+                    const auto copied = applySequenceChanges(
+                        *db, p, {}, n, altered.definition.sql, false, token);
+                    QVERIFY2(copied.applied, qPrintable(copied.error));
+                    QVERIFY2(copied.refreshError.isEmpty(),
+                             qPrintable(copied.refreshError));
+                    QVERIFY(copied.definition.sql.contains(option));
+                    QVERIFY(applySequenceChanges(*db, p, copied.definition, n,
                                                  {}, true, token)
                                 .applied);
                 }

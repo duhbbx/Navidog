@@ -32,9 +32,11 @@ An existing sequence is never dropped and recreated during editing. Saving rejec
 | Distributed variants | TDSQL MySQL, GoldenDB | Vendor SHOW sequence commands |
 | Google Cloud | Spanner GoogleSQL and PostgreSQL | INFORMATION_SCHEMA.SEQUENCES and SEQUENCE_OPTIONS; bit-reversed positive sequences |
 
-DuckDB, Databend, Phoenix, and TDSQL do not expose ALTER through this designer. H2 does not expose sequence rename. SQL Server 2008 has no sequence folder. Other unsupported products do not receive a sequence folder. GBase 8a remains excluded pending authoritative version-specific catalog verification.
+DuckDB, Databend, Phoenix, and TDSQL do not expose ALTER through this designer. H2 does not expose sequence rename. openGauss, GaussDB and GBase 8c do not expose rename through this designer. For older or unrecognized Gauss-family server versions, generated ALTER drafts contain only MAXVALUE; openGauss 7 uses the newer parameter syntax when `SELECT version()` confirms its version. JDBC's PostgreSQL compatibility version alone is not sufficient. Unsupported manually entered options remain subject to server validation. SQL Server 2008 has no sequence folder. Other unsupported products do not receive a sequence folder. GBase 8a remains excluded pending authoritative version-specific catalog verification.
 
 Drivers, vendor JARs, runtime components and database permissions remain prerequisites. A registered adapter does not establish compatibility with every server version. Catalog failures are shown as errors rather than empty successful lists. Vendor database versions and licensed services without a test instance require service-side validation before claiming production compatibility.
+
+Oracle generated CREATE DDL retains available SCALE/EXTEND, SHARD, SESSION and KEEP flags. False flags do not cause edition-specific NO clauses to be emitted. Session sequences ignore LAST_NUMBER. Default Oracle ALTER drafts contain only INCREMENT BY: omitted settings remain on the server, and repeating an unchanged MINVALUE can fail before the first NEXTVAL. Numeric start behavior for Firebird 3 follows that server's pre-4.0 semantics.
 
 ## References
 
@@ -45,15 +47,30 @@ Drivers, vendor JARs, runtime components and database permissions remain prerequ
 - [Databend sequence operations](https://docs.databend.com/sql/sql-commands/ddl/sequence/)
 - [Spanner sequence operations](https://docs.cloud.google.com/spanner/docs/sequence-tasks)
 - [TDSQL sequence syntax](https://main.qcloudimg.com/raw/document/intl/product/pdf/1042_33325_en.pdf#page=54)
+- [Oracle sequence catalog flags](https://docs.oracle.com/en/database/oracle/oracle-database/26/refrn/ALL_SEQUENCES.html)
+- [openGauss 5 Lite ALTER restrictions](https://docs.opengauss.org/en/docs/5.0.0-lite/docs/SQLReference/alter-sequence.html)
+- [Current openGauss ALTER syntax](https://docs.opengauss.org/en/docs/latest/sql_reference/alter_sequence.html)
+- [Firebird 3 sequence semantics](https://www.firebirdsql.org/file/documentation/html/en/refdocs/fblangref30/firebird-30-language-reference.html)
 - [XuguDB sequence dictionary](https://help.xugudb.com/content/reference/system-dictionary/system-heap-table/schema-objects/sys_sequences)
 
 ## Validation
 
-Validated on macOS arm64 with Qt 6.10.2:
+Validated on macOS arm64 with Qt 6.10.2, based on main 53ca0f37:
 
-- All 23 CTest targets passed across the full run and an isolated UI rerun. The UI target initially exceeded its 120-second deadline during concurrent local builds, then passed in 84.96 seconds. Running the complete UI binary separately also passed 206 cases, with 9 environment-dependent skips and no failures. Both sequence workspace cases passed.
-- `navidog-sequence-tests` passed 10 cases, including real temporary DuckDB and H2 2.3.232 lifecycles. Six network-service cases skip unless explicitly provisioned.
-- `python3 scripts/test-sequence-objects.py` validated create, list, properties/DDL, generated ALTER drafts where supported, progress preservation, rename where supported, and deletion against owned disposable PostgreSQL 18, MariaDB 11.4, TiDB 8.5.7, CockroachDB 25.2.3, and Databend 1.2.925-patch-15 services. Databend was rerun after replacing its image's fixed one-second metadata startup delay with a readiness wait.
-- The standalone macOS app bundle passed code-signature, version and embedded-icon checks. It launched with an isolated demo workspace, executed the demo query and saved a screenshot successfully. The shared `/Applications/Navidog.app` was being replaced by other concurrent work, so this branch's bundle was verified independently instead of overwriting those updates.
+- All 23 CTest targets passed in one full run (70.10 seconds), including the UI and PostgreSQL suites.
+- `navidog-sequence-tests` passed 11 non-network cases, including real temporary DuckDB and H2 2.3.232 lifecycles. Twelve network-service fixtures run only when explicitly provisioned.
+- Owned disposable service tests passed for PostgreSQL 18, MariaDB 11.4, TiDB 8.5.7, CockroachDB 25.2.3, Databend 1.2.925-patch-15, Firebird 3.0.13 and 5.0.4, Oracle Free 23.26.1, SQL Server 2022 (16.00.4325), openGauss Lite 5.0.3, YugabyteDB 2026.1.3, and OceanBase MySQL 4.3.5.5. With DuckDB and H2, this covers 13 database products; Firebird's two versions are one product.
+- Service tests cover create, list, metadata/DDL, generated ALTER drafts where supported, progress preservation, rename where supported, and deletion. Oracle also covers unused SCALE EXTEND, SESSION and KEEP sequences, generated CREATE DDL round trips and rejection of rename from a different schema. Oracle and openGauss were rerun successfully after the final engine-specific fixes.
+- openGauss reports PostgreSQL 9.2.4 through JDBC product metadata. The real server version is read separately for ALTER drafting. The current Lite fixture uses the older MAXVALUE-only alteration path.
+- The standalone macOS bundle passed code-signature, version and embedded-icon checks. Navidog 0.57.6 was installed to `/Applications/Navidog.app`, launched with exactly one running instance and a visible workspace window. All six saved workspace tabs were preserved.
 
-Owned temporary databases are used throughout; no saved user connection is read or contacted by these tests. Firebird and the remaining licensed/vendor services were not live-tested in this revision. Their adapters need server-version validation before production use.
+Run the complete disposable-service matrix with locally installed SDKs and an official openGauss JDBC JAR:
+
+```sh
+ODBCSYSINI=/path/to/local/odbc-config \
+python3 scripts/test-sequence-objects.py --opengauss-jar /path/to/opengauss-jdbc.jar
+```
+
+The script runs one service at a time, binds its random published port to loopback, and removes each temporary container and its owned volumes immediately after use, including failure paths. Test passwords are generated in memory and never written to fixtures or reports. Historical test containers may be stopped separately while preserving their data for later restart.
+
+Owned temporary databases are used throughout; no saved user connection is read or contacted by these tests. The remaining licensed/vendor services still need server-version validation before production use. These include OceanBase Oracle mode, DM8, KingbaseES, UXDB, GaussDB, GBase variants, YashanDB, SUNDB, OSCAR, XuguDB, Db2, Informix, HANA, Vertica, Snowflake, Phoenix, Spanner, Transwarp, TDSQL and GoldenDB. Compatible protocol presets are not separate live-tested products.
