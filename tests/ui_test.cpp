@@ -136,6 +136,13 @@ private slots:
         auto* card = dialog.findChild<QToolButton*>("choose_ssh");
         QVERIFY(card && card->isVisible());
         QVERIFY(!card->icon().isNull());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        const auto retina = card->icon().pixmap(QSize(52, 52), 2.0);
+        QCOMPARE(retina.size(), QSize(104, 104));
+        QCOMPARE(retina.devicePixelRatio(), 2.0);
+#endif
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_CARD_SCREENSHOT"))
+            QVERIFY(card->grab().save(qEnvironmentVariable("NAVIDOG_SSH_CARD_SCREENSHOT")));
         card->click();
         auto* next = dialog.findChild<QPushButton*>("connectionNext");
         QVERIFY(next && next->isEnabled());
@@ -231,7 +238,7 @@ private slots:
 
     void packagedDatabaseArtwork() {
         using K = navidog::DatabaseKind;
-        QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),116);
+        QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),117);
         QVERIFY(QFile::exists(":/database-icons/LICENSE"));
         QVERIFY(QFile::exists(":/database-icons/NOTICE"));
         const auto verify = [](K kind,const QString &resource) {
@@ -240,6 +247,7 @@ private slots:
             QCOMPARE(navidog::ui::databaseIcon(kind).pixmap(48,48).toImage(),expected);
         };
         verify(K::MySQL,":/database-icons/mysql.png");
+        verify(K::Ssh,":/database-icons/ssh.png");
         verify(K::GBase8c,":/database-icons/gbase.png");
         verify(K::NebulaGraph,":/database-icons/nebula.png");
         verify(K::DynamoDb,":/database-icons/dynamodb.png");

@@ -114,6 +114,11 @@ QPixmap tintedGlyph(const char* path, const QColor& color) {
 } // namespace
 
 QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreground) {
+    if (action == Icon::Terminal && withTile && !foreground.isValid()) {
+        static const QIcon terminal(":/database-icons/ssh.png");
+        return terminal;
+    }
+
     static QHash<quint64, QIcon> icons;
     const quint64 tintKey = foreground.isValid() ? (quint64(foreground.rgba()) << 16) | 2 : 0;
     const quint64 key = tintKey | (quint64(action) << 2) | (withTile ? 1 : 0);

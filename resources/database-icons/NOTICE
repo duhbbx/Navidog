@@ -28,3 +28,4 @@ The respective marks are used to identify the connection types.
 Firebase (Cloud Firestore) and ScyllaDB artwork are also from Simple Icons 16.39.0.
 The other candidate connection pictograms are tinted Lucide 1.67.0 glyphs: files, orbit, feather, timer, waves, layers, network, list-ordered, route, share-2.
 See ../navigation-icons/LICENSE and https://github.com/lucide-icons/lucide/tree/1.67.0.
+The SSH connection artwork uses the Lucide 1.67.0 terminal glyph on the Navidog teal tile.
