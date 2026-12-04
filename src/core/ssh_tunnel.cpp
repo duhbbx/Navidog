@@ -6,17 +6,26 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLockFile>
 #include <cstring>
 #include <limits>
 #include <QHostInfo>
 #include <QNetworkInterface>
 #include <QElapsedTimer>
 #include <QSaveFile>
+#include <QSettings>
+#include <QtEndian>
 #include <QTemporaryFile>
 #include <QUuid>
 #include <mutex>
 #include <thread>
 #include <vector>
+#ifdef Q_OS_MACOS
+#include <Security/Security.h>
+#endif
 #ifdef NAVIDOG_HAS_SSH
 #ifdef Q_OS_WIN
 #include <winsock2.h>
@@ -38,6 +47,118 @@ namespace navidog {
 SshHostKeyError::SshHostKeyError(QString key,QString hash,bool changed):std::runtime_error(changed?"SSH 主机密钥与已保存的密钥不一致，请核实服务器身份":"SSH 主机密钥尚未信任，请核对指纹"),publicKey(std::move(key)),fingerprint(std::move(hash)),mismatch(changed){}
 namespace {
 [[noreturn]] void fail(const QString& error){throw std::runtime_error(error.toStdString());}
+
+QList<QByteArray> publicKeyFields(const QByteArray &input) {
+    const auto key = input.trimmed();
+    if (key.isEmpty() || key.size() > 16384 || key.contains('\n') || key.contains('\r') || key.contains('\0'))
+        return {};
+    auto fields = key.simplified().split(' ');
+    if (fields.size() < 2) return {};
+    const auto &type = fields[0];
+    if (type != "ssh-ed25519" && type != "ssh-rsa" && type != "ecdsa-sha2-nistp256" &&
+        type != "ecdsa-sha2-nistp384" && type != "ecdsa-sha2-nistp521") return {};
+    const auto blob = QByteArray::fromBase64(fields[1]);
+    if (blob.size() < 4 + type.size() || blob.toBase64() != fields[1]) return {};
+    const auto length = qFromBigEndian<quint32>(blob.constData());
+    if (length != quint32(type.size()) || blob.mid(4, length) != type) return {};
+    return {type, fields[1], blob};
+}
+}
+
+QString sshPublicKeyFingerprint(const QByteArray &key) {
+    const auto fields = publicKeyFields(key);
+    if (fields.isEmpty()) return {};
+    return "SHA256:" + QString::fromLatin1(QCryptographicHash::hash(fields[2], QCryptographicHash::Sha256)
+                                             .toBase64(QByteArray::OmitTrailingEquals));
+}
+
+namespace {
+QString keychainEntry(const QString &privateKey) {
+    if (privateKey.isEmpty()) return {};
+    QFile publicFile(privateKey + ".pub");
+    if (!publicFile.open(QIODevice::ReadOnly) || publicFile.size() > 16384) return {};
+    return sshPublicKeyFingerprint(publicFile.read(16385));
+}
+
+#ifdef Q_OS_MACOS
+CFMutableDictionaryRef keychainQuery(const QString &fingerprint) {
+    auto query = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+                                           &kCFTypeDictionaryValueCallBacks);
+    const auto account = fingerprint.toCFString();
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, CFSTR("Navidog SSH key passphrase"));
+    CFDictionarySetValue(query, kSecAttrAccount, account);
+    CFRelease(account);
+    return query;
+}
+#endif
+
+QByteArray sshKeychainPassphrase(const QString &privateKey) {
+#ifdef Q_OS_MACOS
+    const auto fingerprint = keychainEntry(privateKey);
+    if (fingerprint.isEmpty() || !QSettings().value("ssh/keychain/" + fingerprint).toBool()) return {};
+    auto query = keychainQuery(fingerprint);
+    CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
+    CFTypeRef value = nullptr;
+    const auto status = SecItemCopyMatching(query, &value);
+    CFRelease(query);
+    if (status != errSecSuccess) fail("无法读取钥匙串中的私钥密码。请在密钥管理中重新保存或清除。");
+    const auto result = QByteArray::fromCFData(static_cast<CFDataRef>(value));
+    CFRelease(value);
+    return result;
+#else
+    Q_UNUSED(privateKey);
+    return {};
+#endif
+}
+}
+
+bool hasSshKeychainPassphrase(const QString &privateKey) {
+#ifdef Q_OS_MACOS
+    const auto fingerprint = keychainEntry(privateKey);
+    return !fingerprint.isEmpty() && QSettings().value("ssh/keychain/" + fingerprint).toBool();
+#else
+    Q_UNUSED(privateKey);
+    return false;
+#endif
+}
+
+void setSshKeychainPassphrase(const QString &privateKey, const QString &passphrase) {
+#ifdef Q_OS_MACOS
+    const auto fingerprint = keychainEntry(privateKey);
+    if (fingerprint.isEmpty()) fail("找不到有效的公钥指纹");
+    auto query = keychainQuery(fingerprint);
+    OSStatus status;
+    if (passphrase.isEmpty()) {
+        status = SecItemDelete(query);
+        if (status == errSecItemNotFound) status = errSecSuccess;
+    } else {
+        auto secret = passphrase.toUtf8();
+        const auto data = secret.toCFData();
+        const void *keys[] = {kSecValueData};
+        const void *values[] = {data};
+        const auto update = CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
+                                                &kCFTypeDictionaryValueCallBacks);
+        status = SecItemUpdate(query, update);
+        if (status == errSecItemNotFound) {
+            CFDictionarySetValue(query, kSecValueData, data);
+            status = SecItemAdd(query, nullptr);
+        }
+        CFRelease(update);
+        CFRelease(data);
+        secret.fill('\0');
+    }
+    CFRelease(query);
+    if (status != errSecSuccess) fail(QString("无法更新钥匙串中的私钥密码（%1）").arg(status));
+    QSettings().setValue("ssh/keychain/" + fingerprint, !passphrase.isEmpty());
+#else
+    Q_UNUSED(privateKey);
+    Q_UNUSED(passphrase);
+    fail("此平台未配置系统密钥密码存储");
+#endif
+}
+
+namespace {
 #ifdef NAVIDOG_HAS_SSH
 using Socket=libssh2_socket_t;
 #ifdef Q_OS_WIN
@@ -109,6 +230,7 @@ void authenticate(LIBSSH2_SESSION *session,const ConnectionProfile &p) {
     if (mode==SshAuthentication::PublicKey || mode==SshAuthentication::PasswordAndKey) {
         const auto file=QFile::encodeName(p.ssh.keyFile);
         auto phrase=p.ssh.passphrase.toUtf8();
+        if (phrase.isEmpty()) phrase = sshKeychainPassphrase(p.ssh.keyFile);
         const int rc=libssh2_userauth_publickey_fromfile_ex(session,user.constData(),user.size(),nullptr,
                 file.constData(),phrase.isEmpty()?nullptr:phrase.constData());
         phrase.fill('\0');
@@ -230,11 +352,90 @@ class Session final : public SshSession {
         checked(libssh2_sftp_unlink_ex(sftp_, path.constData(), path.size()), "无法删除远程文件");
     }
 
+    std::optional<LIBSSH2_SFTP_ATTRIBUTES> attributes(const QByteArray &path) {
+        prepareSftp();
+        LIBSSH2_SFTP_ATTRIBUTES result{};
+        const int status = libssh2_sftp_stat_ex(sftp_, path.constData(), path.size(), LIBSSH2_SFTP_LSTAT, &result);
+        if (status == LIBSSH2_ERROR_SFTP_PROTOCOL && libssh2_sftp_last_error(sftp_) == LIBSSH2_FX_NO_SUCH_FILE)
+            return std::nullopt;
+        checked(status, "无法读取远程文件属性");
+        return result;
+    }
+
+    static bool regularFile(const LIBSSH2_SFTP_ATTRIBUTES &attrs) {
+        return (attrs.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) && LIBSSH2_SFTP_S_ISREG(attrs.permissions);
+    }
+
+    static QJsonArray fileVersion(const LIBSSH2_SFTP_ATTRIBUTES &attrs) {
+        if (!regularFile(attrs) || !(attrs.flags & LIBSSH2_SFTP_ATTR_SIZE) ||
+            !(attrs.flags & LIBSSH2_SFTP_ATTR_ACMODTIME) || attrs.filesize > std::numeric_limits<qint64>::max())
+            fail("无法确认远程文件的类型、大小或修改时间");
+        return {QString::number(attrs.filesize), QString::number(attrs.mtime)};
+    }
+
+    LIBSSH2_SFTP_ATTRIBUTES handleAttributes(const File &file) {
+        LIBSSH2_SFTP_ATTRIBUTES attrs{};
+        checked(libssh2_sftp_fstat(file.get(), &attrs), "无法读取远程文件属性");
+        return attrs;
+    }
+
+    void writeRemote(const File &file, const char *data, qint64 size, const Cancellation &cancel = {}) {
+        while (size > 0) {
+            checkCancelled(cancel);
+            const auto written = libssh2_sftp_write(file.get(), data, size);
+            if (written <= 0) fail("无法写入远程文件：" + lastError(session_));
+            data += written;
+            size -= written;
+        }
+    }
+
+    QByteArray readRemote(const File &file, qint64 size) {
+        QByteArray data(int(size), Qt::Uninitialized);
+        for (qint64 offset = 0; offset < size;) {
+            const auto count = libssh2_sftp_read(file.get(), data.data() + offset, size - offset);
+            checked(int(count), "无法读取远程文件");
+            if (!count) fail("远程文件在读取过程中发生变化");
+            offset += count;
+        }
+        return data;
+    }
+
+    static QJsonArray localVersion(const QString &path) {
+        const QFileInfo info(path);
+        if (info.isSymLink() || (info.exists() && !info.isFile())) fail("本地路径被目录或符号链接占用");
+        if (!info.exists()) return {};
+        return {QString::number(info.size()), QString::number(info.lastModified().toMSecsSinceEpoch())};
+    }
+
+    void positionTransfer(const File &remote, QFile &local, qint64 offset, const Cancellation &cancel) {
+        // Compare the existing prefix before reusing any bytes. Stream the check to bound memory.
+        char buffer[65536];
+        for (qint64 checkedBytes = 0; checkedBytes < offset;) {
+            checkCancelled(cancel);
+            const auto count = libssh2_sftp_read(remote.get(), buffer, qMin(qint64(sizeof(buffer)), offset - checkedBytes));
+            checked(int(count), "无法核对续传数据");
+            if (!count || local.read(count) != QByteArray::fromRawData(buffer, int(count)))
+                fail("已传输字节与源文件不一致。请选择重新传输。");
+            checkedBytes += count;
+        }
+        if (!local.seek(offset)) fail(local.errorString());
+        libssh2_sftp_seek64(remote.get(), offset);
+    }
+
+    QByteArray transferIdentity_;
+
 public:
     explicit Session(const ConnectionProfile &profile, const Cancellation &cancel,
                      const std::function<void(int)> &connecting) {
         try {
             route_.connect(profile, socket_.value, session_, cancel, connecting);
+            size_t keyLength = 0;
+            const auto *key = libssh2_session_hostkey(session_, &keyLength, nullptr);
+            QJsonArray route;
+            for (const auto &hop : profile.sshJumps) route.append(QJsonArray{hop.host, hop.port, hop.user, hop.hostKey});
+            route.append(QJsonArray{profile.ssh.host, profile.ssh.port, profile.ssh.user,
+                                  QString::fromLatin1(QByteArray(key, int(keyLength)).toBase64())});
+            transferIdentity_ = QJsonDocument(QJsonArray{profile.id, route}).toJson(QJsonDocument::Compact);
         } catch (...) {
             release();
             throw;
@@ -361,6 +562,7 @@ public:
             if (attributes.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) {
                 entry.directory = LIBSSH2_SFTP_S_ISDIR(attributes.permissions);
                 entry.symlink = LIBSSH2_SFTP_S_ISLNK(attributes.permissions);
+                entry.permissions = int(attributes.permissions & 07777);
             }
             if ((attributes.flags & LIBSSH2_SFTP_ATTR_SIZE) && attributes.filesize <= std::numeric_limits<qint64>::max())
                 entry.size = static_cast<qint64>(attributes.filesize);
@@ -389,6 +591,257 @@ public:
             checked(libssh2_sftp_rmdir_ex(sftp_, remote.constData(), remote.size()), "无法删除远程目录");
         else
             unlink(remote);
+    }
+
+    void setPermissions(const QString &path, int expected, int permissions) override {
+        const auto remote = pathBytes(path);
+        const auto before = attributes(remote);
+        if (!before || !(before->flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) ||
+            (!LIBSSH2_SFTP_S_ISDIR(before->permissions) && !regularFile(*before)) ||
+            int(before->permissions & 07777) != expected)
+            fail("权限或文件类型已变化，请刷新后再修改");
+        LIBSSH2_SFTP_ATTRIBUTES update{};
+        update.flags = LIBSSH2_SFTP_ATTR_PERMISSIONS;
+        update.permissions = (expected & 07000) | (permissions & 0777);
+        checked(libssh2_sftp_stat_ex(sftp_, remote.constData(), remote.size(), LIBSSH2_SFTP_SETSTAT, &update),
+                "无法修改远程权限");
+    }
+
+    SftpFileSnapshot readFile(const QString &path) override {
+        const auto remote = pathBytes(path);
+        const auto before = attributes(remote);
+        if (!before) fail("远程文件不存在");
+        const auto version = fileVersion(*before);
+        if (before->filesize > 2 * 1024 * 1024) fail("只能打开不超过 2 MiB 的远程文件");
+        auto file = openFile(remote, LIBSSH2_FXF_READ);
+        auto contents = readRemote(file, qint64(before->filesize));
+        if (fileVersion(handleAttributes(file)) != version) fail("远程文件在读取过程中发生变化");
+        return {std::move(contents), qint64(before->mtime), int(before->permissions & 07777)};
+    }
+
+    std::optional<SftpFileSnapshot> saveFile(const QString &remote, const QByteArray &contents,
+                                            const std::optional<SftpFileSnapshot> &expected,
+                                            SftpFileSnapshot *savedVersion) override {
+        if (contents.size() > 2 * 1024 * 1024) fail("只能保存不超过 2 MiB 的远程文件");
+        const auto destination = pathBytes(remote);
+        const auto temporary = remote.left(remote.lastIndexOf('/') + 1) +
+            ".navidog-edit-" + QUuid::createUuid().toString(QUuid::Id128);
+        const auto temporaryBytes = pathBytes(temporary);
+        const auto before = attributes(destination);
+        if (bool(before) != bool(expected))
+            fail(expected ? "原文件已删除。请另存远程文件。" : "远程目标已存在，请选择另一个文件名");
+        if (before && (!regularFile(*before) || (before->permissions & 07000)))
+            fail("请选择没有特殊权限位的普通文件进行编辑");
+        auto file = openFile(temporaryBytes, LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_EXCL);
+        try {
+            writeRemote(file, contents.constData(), contents.size());
+            if (expected) {
+                LIBSSH2_SFTP_ATTRIBUTES mode{};
+                mode.flags = LIBSSH2_SFTP_ATTR_PERMISSIONS;
+                mode.permissions = expected->permissions & 0777;
+                const auto staged = handleAttributes(file);
+                if ((before->flags & LIBSSH2_SFTP_ATTR_UIDGID) &&
+                    (before->uid != staged.uid || before->gid != staged.gid)) {
+                    mode.flags |= LIBSSH2_SFTP_ATTR_UIDGID;
+                    mode.uid = before->uid;
+                    mode.gid = before->gid;
+                }
+                checked(libssh2_sftp_fsetstat(file.get(), &mode), "无法保留远程文件权限");
+            }
+            const auto staged = handleAttributes(file);
+            fileVersion(staged);
+            checked(libssh2_sftp_close_handle(file.release()), "无法完成远程编辑写入");
+            const auto current = attributes(destination);
+            if (current) {
+                if (!expected) fail("远程目标已存在，请选择另一个文件名");
+                auto latest = readFile(remote);
+                if (latest.content != expected->content || latest.modified != expected->modified ||
+                    latest.permissions != expected->permissions) {
+                    unlink(temporaryBytes);
+                    return latest;
+                }
+#if LIBSSH2_VERSION_NUM >= 0x010b01
+                checked(libssh2_sftp_posix_rename_ex(sftp_, temporaryBytes.constData(), temporaryBytes.size(),
+                            destination.constData(), destination.size()), "服务端无法原子替换远程文件");
+#else
+                fail("当前 libssh2 版本不支持原子替换。请另存远程文件。");
+#endif
+            } else {
+                if (expected) fail("原文件已删除。请另存远程文件。");
+                rename(temporary, remote);
+            }
+            if (savedVersion) *savedVersion = {contents, qint64(staged.mtime), int(staged.permissions & 07777)};
+        } catch (...) {
+            file.reset();
+            libssh2_sftp_unlink_ex(sftp_, temporaryBytes.constData(), temporaryBytes.size());
+            throw;
+        }
+        return std::nullopt;
+    }
+
+    bool authorizePublicKey(const QByteArray &publicKey) override {
+        const auto fields = publicKeyFields(publicKey);
+        if (fields.isEmpty()) fail("不支持此 OpenSSH 公钥");
+        const auto home = list(".").path;
+        const auto sshDir = home.endsWith('/') ? home + ".ssh" : home + "/.ssh";
+        const auto sshDirBytes = pathBytes(sshDir);
+        auto directory = attributes(sshDirBytes);
+        if (!directory) {
+            checked(libssh2_sftp_mkdir_ex(sftp_, sshDirBytes.constData(), sshDirBytes.size(), 0700),
+                    "无法创建远程 .ssh 目录");
+            directory = attributes(sshDirBytes);
+        }
+        if (!directory || !(directory->flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) ||
+            !LIBSSH2_SFTP_S_ISDIR(directory->permissions) || (directory->permissions & 0022))
+            fail("远程 .ssh 目录的类型或权限不适合写入公钥");
+        const auto path = sshDir + "/authorized_keys";
+        std::optional<SftpFileSnapshot> before;
+        if (attributes(pathBytes(path))) {
+            before = readFile(path);
+            if (before->permissions & 0022) fail("请先修正远程 authorized_keys 的权限");
+            for (const auto &line : before->content.split('\n')) {
+                const auto text = line.simplified();
+                if (text.isEmpty() || text.startsWith('#')) continue;
+                // Also preserve restrictions on keys already present with authorized_keys options.
+                const auto tokens = text.split(' ');
+                for (int index = 1; index < tokens.size(); ++index)
+                    if (tokens[index - 1] == fields[0] && tokens[index] == fields[1]) return false;
+            }
+        }
+        auto updated = before ? before->content : QByteArray{};
+        if (!updated.isEmpty() && !updated.endsWith('\n')) updated.append('\n');
+        updated += fields[0] + ' ' + fields[1] + " Navidog\n";
+        if (saveFile(path, updated, before, nullptr)) fail("authorized_keys 已被其他会话修改。请检查后重试。");
+        return true;
+    }
+
+    void transferFile(bool uploading, const QString &local, const QString &remote, bool overwrite,
+                      const QString &checkpointDirectory, bool restart,
+                      const Cancellation &cancel, const SftpProgress &progress) override {
+        checkCancelled(cancel);
+        const QDir checkpoints(checkpointDirectory);
+        if (!QDir().mkpath(checkpoints.absolutePath()) || QFileInfo(checkpoints.absolutePath()).isSymLink() ||
+            !QFile::setPermissions(checkpoints.absolutePath(), QFileDevice::ReadOwner |
+                QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+            fail("无法创建私有 SFTP 续传目录");
+        const auto scope = QJsonDocument(QJsonArray{QString::fromUtf8(transferIdentity_), uploading, local, remote})
+                               .toJson(QJsonDocument::Compact);
+        const auto key = QString::fromLatin1(QCryptographicHash::hash(scope, QCryptographicHash::Sha256).toHex());
+        const auto record = checkpoints.filePath(key + ".json");
+        QLockFile lock(checkpoints.filePath(key + ".lock"));
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock(0)) fail("此文件正在另一个会话中传输");
+        QJsonObject state;
+        const bool resuming = QFileInfo::exists(record);
+        if (resuming) {
+            QFile input(record);
+            if (!input.open(QIODevice::ReadOnly) || input.size() > 4096) fail("无法读取 SFTP 续传记录");
+            state = QJsonDocument::fromJson(input.readAll()).object();
+        }
+        QString id = state["id"].toString();
+        if (resuming && (id.size() != 36 || QUuid(id).isNull() || QUuid(id).toString(QUuid::WithoutBraces) != id))
+            fail("SFTP 续传记录无效");
+        if (!resuming) id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto localPart = QFileInfo(local).absoluteDir().filePath(".navidog-download-" + id);
+        const auto remotePart = remote.left(remote.lastIndexOf('/') + 1) + ".navidog-upload-" + id;
+        const auto remotePartBytes = pathBytes(remotePart);
+        const auto remoteBytes = pathBytes(remote);
+        const auto localBefore = localVersion(local);
+        const auto remoteBefore = attributes(remoteBytes);
+        if (uploading && remoteBefore) fail("远程目标已存在，请选择另一个位置");
+        if (!uploading && !remoteBefore) fail("远程源文件不存在");
+        if (uploading && localBefore.isEmpty()) fail("本地源文件不存在");
+        if (!uploading && !overwrite && !localBefore.isEmpty()) fail("本地目标已存在，请选择另一个位置");
+        const auto remoteVersion = remoteBefore ? fileVersion(*remoteBefore) : QJsonArray{};
+        const auto size = (uploading ? localBefore : remoteVersion).first().toString().toLongLong();
+
+        if (resuming && restart) {
+            if (uploading) {
+                if (const auto part = attributes(remotePartBytes); part) {
+                    if (!regularFile(*part)) fail("远程暂存路径已被占用");
+                    unlink(remotePartBytes);
+                }
+            } else if (QFileInfo::exists(localPart) && !QFile::remove(localPart)) {
+                fail("无法删除本地暂存文件");
+            }
+            if (!QFile::remove(record)) fail("无法删除 SFTP 续传记录");
+        }
+        if (!resuming || restart) {
+            QSaveFile output(record);
+            const auto json = QJsonDocument(QJsonObject{{"id", id}, {"local", localBefore}, {"remote", remoteVersion}})
+                                  .toJson(QJsonDocument::Compact);
+            if (!output.open(QIODevice::WriteOnly) ||
+                !output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+                output.write(json) != json.size() || !output.commit())
+                fail("无法保存 SFTP 续传记录");
+        } else if (state["local"].toArray() != localBefore || state["remote"].toArray() != remoteVersion) {
+            fail("源文件或目标自上次传输后已变化。请重新检查后选择重新传输。");
+        }
+
+        QFile localFile(uploading ? local : localPart);
+        if (!uploading && QFileInfo(localPart).isSymLink()) fail("本地暂存文件是符号链接");
+        if (uploading) {
+            if (!localFile.open(QIODevice::ReadOnly)) fail(localFile.errorString());
+        } else {
+            const bool existing = resuming && !restart && QFileInfo::exists(localPart);
+            if (!localFile.open(QIODevice::ReadWrite | (existing ? QIODevice::ExistingOnly : QIODevice::NewOnly)) ||
+                !localFile.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+                fail("无法打开本地暂存文件：" + localFile.errorString());
+        }
+        const auto partial = uploading ? attributes(remotePartBytes) : std::nullopt;
+        if (partial && (!resuming || restart)) fail("远程暂存路径已被占用");
+        qint64 offset = uploading ? (partial ? fileVersion(*partial).first().toString().toLongLong() : 0)
+                                  : localFile.size();
+        if (offset > size) fail("暂存文件超过源文件大小。请选择重新传输。");
+        auto remoteFile = uploading
+            ? openFile(remotePartBytes, LIBSSH2_FXF_READ | LIBSSH2_FXF_WRITE |
+                      (partial ? 0 : LIBSSH2_FXF_CREAT | LIBSSH2_FXF_EXCL))
+            : openFile(remoteBytes, LIBSSH2_FXF_READ);
+        if (!uploading && fileVersion(handleAttributes(remoteFile)) != remoteVersion)
+            fail("远程源文件已变化");
+        positionTransfer(remoteFile, localFile, offset, cancel);
+        if (progress) progress(offset);
+
+        char buffer[65536];
+        while (offset < size) {
+            checkCancelled(cancel);
+            const auto limit = qMin(qint64(sizeof(buffer)), size - offset);
+            const auto count = uploading ? localFile.read(buffer, limit)
+                                         : qint64(libssh2_sftp_read(remoteFile.get(), buffer, limit));
+            if (count <= 0) fail(uploading ? QStringLiteral("本地源文件已变化或无法读取")
+                                           : "远程源文件已变化或无法读取：" + lastError(session_));
+            if (uploading) writeRemote(remoteFile, buffer, count, cancel);
+            else if (localFile.write(buffer, count) != count) fail(localFile.errorString());
+            offset += count;
+            if (progress) progress(offset);
+        }
+        checkCancelled(cancel);
+        if (localVersion(local) != localBefore) fail("本地文件在传输时已变化");
+        const auto end = handleAttributes(remoteFile);
+        if (uploading ? end.filesize != quint64(size) : fileVersion(end) != remoteVersion)
+            fail("文件大小或版本在传输过程中已变化");
+        checked(libssh2_sftp_close_handle(remoteFile.release()), "无法完成远程传输");
+        if (uploading) {
+            rename(remotePart, remote);
+        } else {
+            if (!localFile.flush()) fail(localFile.errorString());
+            if (overwrite && !localBefore.isEmpty()) {
+                QSaveFile replacement(local);
+                if (!replacement.open(QIODevice::WriteOnly) || !localFile.seek(0)) fail("无法准备本地目标文件");
+                for (;;) {
+                    checkCancelled(cancel);
+                    const auto count = localFile.read(buffer, sizeof(buffer));
+                    if (count == 0) break;
+                    if (count < 0 || replacement.write(buffer, count) != count) fail("无法保存本地目标文件");
+                }
+                if (localVersion(local) != localBefore || !replacement.commit()) fail("本地目标已变化或无法替换");
+                localFile.remove();
+            } else {
+                localFile.close();
+                if (!localFile.rename(local)) fail("无法保存本地文件：" + localFile.errorString());
+            }
+        }
+        QFile::remove(record);
     }
     void download(const QString &remote, const QString &local, const Cancellation &cancel,
                   const SftpProgress &progress, bool overwrite) override {

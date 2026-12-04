@@ -1,4 +1,6 @@
 #include "ssh_terminal.hpp"
+#include <QUrl>
+#include <QDir>
 #include "application_settings.hpp"
 
 #include <QApplication>
@@ -97,6 +99,8 @@ public:
         alternate.document->clear();
         normal.rows = alternate.rows = 0;
         pending.clear();
+        directoryReport_.clear();
+        receivingDirectory_ = false;
         clearHistory = false;
         dirtyRow = 0;
         vterm_output_set_callback(term, [](const char *bytes, size_t size, void *context) {
@@ -137,6 +141,16 @@ public:
             }
         };
         vterm_screen_set_callbacks(screen, &callbacks, this);
+        static const VTermStateFallbacks fallbacks = {
+            nullptr, nullptr,
+            [](int command, VTermStringFragment fragment, void *context) {
+                if (command != 7) return 0;
+                static_cast<Emulator *>(context)->reportDirectory(fragment);
+                return 1;
+            },
+            nullptr, nullptr, nullptr, nullptr
+        };
+        vterm_screen_set_unrecognised_fallbacks(screen, &fallbacks, this);
         vterm_screen_enable_altscreen(screen, 1);
         vterm_screen_set_damage_merge(screen, VTERM_DAMAGE_ROW);
         vterm_screen_reset(screen, 1);
@@ -146,6 +160,29 @@ public:
             vterm_color_rgb(&value, qRed(color), qGreen(color), qBlue(color));
             vterm_state_set_palette_color(state, index, &value);
         }
+    }
+
+    void reportDirectory(VTermStringFragment fragment) {
+        if (fragment.initial) {
+            directoryReport_.clear();
+            receivingDirectory_ = true;
+        }
+        if (!receivingDirectory_) return;
+        if (fragment.len > size_t(8192 - directoryReport_.size())) {
+            receivingDirectory_ = false;
+            return;
+        }
+        directoryReport_.append(fragment.str, int(fragment.len));
+        if (!fragment.final) return;
+        receivingDirectory_ = false;
+        const auto url = QUrl::fromEncoded(directoryReport_, QUrl::StrictMode);
+        const auto path = url.path(QUrl::FullyDecoded);
+        if (!url.isValid() || url.scheme() != "file" || url.hasFragment() || url.hasQuery() ||
+            !url.userInfo().isEmpty() || url.port() != -1 || !path.startsWith('/') ||
+            path.startsWith("//")) return;
+        for (auto character : path)
+            if (character.category() == QChar::Other_Control) return;
+        if (auto &callback = terminal_->directoryReported) callback(url.host(), QDir::cleanPath(path));
     }
 
     Line formatLine(const VTermScreenCell *cells, int columns, int minimum) const {
@@ -203,6 +240,8 @@ private:
         return document;
     }
     SshTerminal *terminal_;
+    QByteArray directoryReport_;
+    bool receivingDirectory_ = false;
 };
 
 SshTerminal::SshTerminal(QWidget* parent) : QPlainTextEdit(parent), blink_(this), highlightTimer_(this) {
@@ -571,7 +610,20 @@ void SshTerminal::pasteText() {
     text.replace("\r\n", "\n");
     text.replace('\n', '\r');
     text.remove(QChar(27));
-    const auto bytes = text.left(128 * 1024).toUtf8();
+    pasteBytes(text.left(128 * 1024).toUtf8());
+}
+
+bool SshTerminal::insertCommand(const QString &command, bool execute) {
+    if (!send_ || command.trimmed().isEmpty() || command.size() > 4096) return false;
+    for (const auto character : command)
+        if (character.category() == QChar::Other_Control || character == QChar::LineSeparator ||
+            character == QChar::ParagraphSeparator) return false;
+    pasteBytes(command.toUtf8());
+    if (execute) send_(QByteArray(1, '\r'));
+    return true;
+}
+
+void SshTerminal::pasteBytes(const QByteArray &bytes) {
     vterm_keyboard_start_paste(emulator_->term);
     send_(bytes);
     vterm_keyboard_end_paste(emulator_->term);

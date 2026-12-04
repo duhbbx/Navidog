@@ -11,11 +11,13 @@ class SshPane final : public WorkspacePane {
 public:
     using TrustHostKey = std::function<bool(const QString&, const QString&)>;
     using RequestSplit = std::function<void(SshPane*, Qt::Orientation)>;
+    using ResolveProfile = std::function<std::optional<navidog::ConnectionProfile>()>;
     SshPane(navidog::ConnectionProfile, int sessionNumber, TrustHostKey, std::function<void()>,
             RequestSplit = {}, bool split = false,
-            QWidget *parent = nullptr);
+            QWidget *parent = nullptr, bool connectNow = true, ResolveProfile = {});
     ~SshPane() override;
-    QJsonObject sessionState() const override { return {}; }
+    QJsonObject sessionState() const override;
+    void restoreView(const QJsonObject &);
     void disconnectHost();
     void disconnectSession();
     void reconnectHost();

@@ -3,6 +3,7 @@
 #include "navidog/credentials.hpp"
 #include "navidog/profile_store.hpp"
 #include "navidog/secret_store.hpp"
+#include "navidog/ssh_session.hpp"
 #include <QFile>
 #include <QFileInfo>
 #include <QInputDialog>
@@ -303,7 +304,7 @@ bool ConnectionController::promptPassword(navidog::ConnectionProfile &p) {
     if (p.driver == navidog::DatabaseKind::Ssh && p.ssh.passphrase.isEmpty() &&
         (p.ssh.authentication == navidog::SshAuthentication::PublicKey ||
          p.ssh.authentication == navidog::SshAuthentication::PasswordAndKey) &&
-        !unencryptedOpenSshKey(p.ssh.keyFile)) {
+        !unencryptedOpenSshKey(p.ssh.keyFile) && !navidog::hasSshKeychainPassphrase(p.ssh.keyFile)) {
         bool ok = false;
         p.ssh.passphrase = QInputDialog::getText(owner_, "SSH 私钥密码",
             "请输入私钥密码。私钥未加密时可留空。", QLineEdit::Password, {}, &ok);

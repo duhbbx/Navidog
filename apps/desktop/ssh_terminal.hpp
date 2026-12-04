@@ -13,11 +13,13 @@ public:
     ~SshTerminal() override;
     std::function<void(int, int)> resized;
     std::function<void()> searchRequested;
+    std::function<void(const QString &host, const QString &path)> directoryReported;
 
     QSize cells() const;
     void output(const QByteArray &bytes);
     void reset();
     void setSender(std::function<void(QByteArray)> send);
+    bool insertCommand(const QString &, bool execute);
     void setCursorAppearance(SshCursorStyle, bool blinking);
     void setSearch(QString text, bool regularExpression, bool caseSensitive);
     int findNext(bool backwards = false);
@@ -41,6 +43,7 @@ private:
     class Emulator;
     std::unique_ptr<Emulator> emulator_;
     void pasteText();
+    void pasteBytes(const QByteArray &);
     void restartBlink();
     void updateHighlights();
     void render();

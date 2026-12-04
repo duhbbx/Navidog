@@ -10,6 +10,8 @@
 #include <QtTest>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -288,6 +290,141 @@ private slots:
             QVERIFY(QString::fromUtf8(error.what()).contains("已取消"));
             QCOMPARE(progress, QVector<int>({0}));
         }
+    }
+
+    void sshP1SftpRecoveryAndEdits() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
+        if (!port || !sshAvailable()) QSKIP("需要临时 OpenSSH 服务器");
+        ConnectionProfile profile;
+        profile.id = "ssh-p1-files";
+        profile.driver = DatabaseKind::Ssh;
+        profile.ssh.enabled = true;
+        profile.ssh.host = "127.0.0.1";
+        profile.ssh.port = port;
+        profile.ssh.user = "navidog";
+        profile.ssh.password = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD");
+        profile.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        auto session = openSshSession(profile);
+        const auto directory = session->list(".").path + "/p1-" + QUuid::createUuid().toString(QUuid::Id128);
+        session->mkdir(directory);
+        const auto cleanup = qScopeGuard([&] {
+            try {
+                for (const auto &entry : session->list(directory).entries)
+                    session->remove(directory + '/' + entry.name, entry.directory);
+                session->remove(directory, true);
+            } catch (const std::exception &) {}
+        });
+
+        const auto original = directory + "/edit.txt";
+        const auto copy = directory + "/edit-copy.txt";
+        QVERIFY(!session->saveFile(original, "one\n", std::nullopt));
+        auto before = session->readFile(original);
+        QCOMPARE(before.content, QByteArray("one\n"));
+        QCOMPARE(before.permissions, 0600);
+        session->setPermissions(original, before.permissions, 0640);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, session->setPermissions(original, 0600, 0777));
+        before = session->readFile(original);
+        QCOMPARE(before.permissions, 0640);
+        navidog::SftpFileSnapshot saved;
+        QVERIFY(!session->saveFile(original, "two\n", before, &saved));
+        QCOMPARE(saved.permissions, 0640);
+        const auto conflict = session->saveFile(original, "mine\n", before);
+        QVERIFY(conflict.has_value());
+        QCOMPARE(conflict->content, QByteArray("two\n"));
+        QCOMPARE(session->readFile(original).content, QByteArray("two\n"));
+        QVERIFY(!session->saveFile(copy, "mine\n", std::nullopt));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, session->saveFile(copy, "replace\n", std::nullopt));
+
+        const auto uploaded = directory + "/resume.bin";
+        const auto input = local.filePath("upload.bin");
+        const auto output = local.filePath("download.bin");
+        const auto checkpoints = local.filePath("checkpoints");
+        QByteArray content(4 * 1024 * 1024 + 17, Qt::Uninitialized);
+        for (int i = 0; i < content.size(); ++i) content[i] = char(i ^ (i >> 12));
+        QFile file(input);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(content), qint64(content.size()));
+        file.close();
+        for (const bool upload : {true, false}) {
+            const auto path = upload ? input : output;
+            auto cancel = cancellation();
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                session->transferFile(upload, path, uploaded, false, checkpoints, false, cancel, [&](qint64 offset) {
+                    if (offset >= 262144) cancel->store(true);
+                }));
+            if (upload) {
+                const auto entries = session->list(directory).entries;
+                QVERIFY(std::none_of(entries.cbegin(), entries.cend(), [](const auto &entry) { return entry.name == "resume.bin"; }));
+            } else {
+                QVERIFY(!QFileInfo::exists(output));
+            }
+            session.reset();
+            session = openSshSession(profile);
+            qint64 resumed = -1;
+            session->transferFile(upload, path, uploaded, false, checkpoints, false, {}, [&](qint64 offset) {
+                if (resumed < 0) resumed = offset;
+            });
+            QVERIFY(resumed >= 262144 && resumed < content.size());
+        }
+        QFile result(output);
+        QVERIFY(result.open(QIODevice::ReadOnly));
+        QCOMPARE(QCryptographicHash::hash(result.readAll(), QCryptographicHash::Sha256),
+                 QCryptographicHash::hash(content, QCryptographicHash::Sha256));
+        QVERIFY(QDir(checkpoints).entryList(QDir::Files).isEmpty());
+
+        const auto replacement = directory + "/changed.bin";
+        auto cancel = cancellation();
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+            session->transferFile(true, input, replacement, false, checkpoints, false, cancel, [&](qint64 n) {
+                if (n > 0) cancel->store(true);
+            }));
+        QVERIFY(file.open(QIODevice::Append));
+        QCOMPARE(file.write("changed"), qint64(7));
+        file.close();
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+            session->transferFile(true, input, replacement, false, checkpoints, false, {}, {}));
+        session->transferFile(true, input, replacement, false, checkpoints, true, {}, {});
+        QVERIFY(QDir(checkpoints).entryList(QDir::Files).isEmpty());
+    }
+
+    void sshP1DeployOwnedKey() {
+        if (!qEnvironmentVariableIntValue("NAVIDOG_TEST_SSH_DEPLOY_OWNED"))
+            QSKIP("仅对本次测试创建的 OpenSSH 账号部署公钥");
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
+        const auto keygen = QStandardPaths::findExecutable("ssh-keygen");
+        if (!port || !sshAvailable() || keygen.isEmpty()) QSKIP("需要隔离 OpenSSH 和 ssh-keygen");
+        QTemporaryDir local;
+        const auto path = local.filePath("identity");
+        QVERIFY(local.isValid());
+        QCOMPARE(QProcess::execute(keygen, {"-q", "-t", "ed25519", "-f", path, "-N", ""}), 0);
+        QFile publicKey(path + ".pub");
+        QVERIFY(publicKey.open(QIODevice::ReadOnly));
+        const auto key = publicKey.readAll();
+        QVERIFY(sshPublicKeyFingerprint(key).startsWith("SHA256:"));
+        QVERIFY(sshPublicKeyFingerprint(key + "ssh-ed25519 invalid").isEmpty());
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Ssh;
+        profile.ssh.enabled = true;
+        profile.ssh.host = "127.0.0.1";
+        profile.ssh.port = port;
+        profile.ssh.user = "navidog";
+        profile.ssh.password = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD");
+        profile.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        auto session = openSshSession(profile);
+        const auto authorized = session->list(".").path + "/.ssh/authorized_keys";
+        const auto before = session->readFile(authorized);
+        QVERIFY(session->authorizePublicKey(key));
+        const auto cleanup = qScopeGuard([&] {
+            try { session->saveFile(authorized, before.content, session->readFile(authorized)); }
+            catch (const std::exception &) {}
+        });
+        QVERIFY(!session->authorizePublicKey(key));
+        profile.ssh.authentication = SshAuthentication::PublicKey;
+        profile.ssh.password.clear();
+        profile.ssh.keyFile = path;
+        QVERIFY(openSshSession(profile)->serverBanner().contains("OpenSSH"));
     }
 
     void sshStandaloneOwnedServer() {
