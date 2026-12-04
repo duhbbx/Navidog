@@ -846,6 +846,18 @@ class Printer {
       case ExprKind::Parameter:
         parameter(e.value,e.kind==ExprKind::Variable);
         break;
+      case ExprKind::MySqlUserVariableAssignment: {
+        if (dialect != Dialect::MySQL || program.sourceDialect != dialect || targetExtension != SqlExtension::None ||
+            e.operands.size() != 1 || !isCanonicalMySqlUserVariable(e.value))
+          fail("user variable assignments require native MySQL expression semantics");
+        const bool wrapped = action.id != root;
+        if (wrapped) put("(");
+        put(e.value);
+        put(" := ");
+        if (wrapped) text(")");
+        child(e.operands.front());
+        break;
+      }
       case ExprKind::OracleCursorAttribute:
         if (!oracle() || program.sourceDialect != dialect ||
             q.context.environment == SemanticEnvironment::Sql ||

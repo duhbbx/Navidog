@@ -2588,6 +2588,20 @@ int main() {
                   compileRoutine(mysql, mixedNative.sql).ok() &&
                   !convertSql(mysql, Dialect::PostgreSQL, mix).ok(),
               "mixed local/session assignment changed meaning during conversion");
+
+      const std::string expressionWrites =
+          "SELECT 5 = @written := 2 OR 1; SELECT (SELECT @outer := @inner := 8);";
+      const auto writes = compile(mysql, expressionWrites);
+      require(writes->ok() && writes->model.front().mysqlExpressionWrites &&
+                  writes->model.front().mysqlExpressionWrites->front().userVariable == "@written" &&
+                  writes->model.at(writes->model.roots.at(1) - 1).mysqlExpressionWrites->size() == 2 &&
+                  dumpAST(*writes).find("mysqlUserVariableAssignment") != std::string::npos,
+              "MySQL expression writes were lost across nested query or precedence boundaries");
+      const auto writtenNative = convertSql(mysql, mysql, expressionWrites);
+      require(writtenNative.ok() && writtenNative.targetValidated &&
+                  compile(mysql, writtenNative.sql)->ok() &&
+                  !convertSql(mysql, Dialect::PostgreSQL, expressionWrites).ok(),
+              "native SQL must preserve MySQL variable writes and cross-dialect conversion must diagnose them");
     }
     {
       constexpr auto tsql = Dialect::SQLServer;

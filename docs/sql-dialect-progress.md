@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-04 已验证 `tests/sql/syntax` 下的 **5,714 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-04 已验证 `tests/sql/syntax` 下的 **5,734 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时和 `EXPLAIN` 的计划选项。 | 待 Db2 LUW 实库验证。后续补可更新游标、SQL PL、原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
-| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 范围、单表达式、系统和局部集合迭代及下标读写、PostgreSQL PL/pgSQL 过程及会话级名称绑定、MySQL `DO`、存储函数结果集限制与 `SELECT … INTO` 变量赋值、SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 后续补 Oracle 命名键构造器、集合方法和查询迭代源、MySQL 表达式中的用户变量赋值和过程触发器，以及可静态确定的 T-SQL 动态语句结果形状。 |
+| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 范围、单表达式、系统和局部集合迭代及下标读写、PostgreSQL PL/pgSQL 过程及会话级名称绑定、MySQL `DO`、存储函数结果集限制、`SELECT … INTO` 和用户变量表达式赋值、SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 后续补 Oracle 命名键构造器、集合方法和查询迭代源、MySQL 过程触发器和复合查询末尾的锁定子句，以及可静态确定的 T-SQL 动态语句结果形状。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型和 `DECFLOAT` 会话设置，以及 Trino / PrestoSQL 的一维标量数组 `UNNEST` 到 PostgreSQL。 | 后续补 Firebird 的时区值校验和会话时区。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、复合元素及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 已建立独立 profile，继承 PostgreSQL 基线，并覆盖 `ATTACH PARTITION … NOCHECK_CONSTRAINT` 及其会话开关。其他产品继续使用现有兼容前端。 | 验证 PolarDB 的原生执行。其他产品按各自版本和兼容模式验证语法差异。 |
 
@@ -20,7 +20,7 @@
 
 | 方言或模式 | `.sqltest` 用例 | 已有代表性覆盖 |
 | --- | ---: | --- |
-| MySQL | 824 | DML、窗口函数、锁定读、JSON、分区、触发器、事件、过程处理器、`DO`、函数结果集约束与 `SELECT … INTO` |
+| MySQL | 844 | DML、窗口函数、锁定读、JSON、分区、触发器、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
 | PostgreSQL | 1,118 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标与动态执行 |
 | PolarDB PostgreSQL | 22 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关及其版本与转换限制 |
 | Oracle | 600 | `MERGE`、层次查询、分区维护、包与包体、记录、游标、局部集合类型和下标、21c 数值范围、单表达式与集合迭代 |
@@ -61,6 +61,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-04 · MySQL `@变量 := 表达式` 在独立表达式与嵌入查询中生成带来源位置的节点。保留赋值优先级、链式赋值和会话作用域，脚本补全包含可能写入的变量，校验不可用作表达式目标的位置及持久化定义。MySQL 8.0.36 和 8.4.11 的原文、格式化及 IR 回写结果一致，包含普通 EXPLAIN 无写入与事务回滚后变量仍存在的对照。跨方言转换和本地优化在依赖原生求值顺序的位置给出诊断。 [MySQL 用户变量](https://dev.mysql.com/doc/refman/8.4/en/user-variables.html) · [MySQL 赋值运算符](https://dev.mysql.com/doc/refman/8.4/en/assignment-operators.html)
 
 - 2026-12-04 · Oracle 集合下标在过程表达式和嵌入 SQL 中绑定到已声明的集合变量。读写支持稀疏索引、VARRAY、外层块限定名及 `%TYPE` 的类型继承。校验下标数量、类型和只读集合，保持同方言 IR 回写。Oracle 23.26.1 上，原文、格式化和回写结果均为 `dog:3`、`fox:8`、`owl:9`、`red!`。 [Oracle 集合与记录](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/plsql-collections-and-records.html)
 

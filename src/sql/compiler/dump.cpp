@@ -313,6 +313,8 @@ const char *kind(ExprKind k) {
     return "boolean";
   case ExprKind::Variable:
     return "variable";
+  case ExprKind::MySqlUserVariableAssignment:
+    return "mysqlUserVariableAssignment";
   case ExprKind::Parameter:
     return "parameter";
   case ExprKind::Star:

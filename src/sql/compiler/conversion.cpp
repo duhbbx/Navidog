@@ -1594,6 +1594,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.mysqlSelectInto && (source != target || targetLanguage.extension != SqlExtension::None))
       issue(errors, q.mysqlSelectInto->origin,
             "MySQL SELECT INTO variables require preserving assignment scope and row-count behavior");
+    if (q.mysqlExpressionWrites && !q.mysqlExpressionWrites->empty() &&
+        (source != target || targetLanguage.extension != SqlExtension::None))
+      issue(errors, q.mysqlExpressionWrites->front().origin,
+            "MySQL expression assignments require preserving session state and evaluation order");
     if (q.postgresNotification && source != target)
       issue(errors, q.origin, "PostgreSQL notifications require a native channel and transaction delivery model");
     if (q.postgresRuntimeSetting && q.postgresRuntimeSetting->polarPartitionValidation) {

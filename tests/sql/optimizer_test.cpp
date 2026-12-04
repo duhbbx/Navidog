@@ -753,6 +753,13 @@ void operatorNamespaceRules() {
 int main() {
   try {
     {
+      const auto parsed = sc::compile(sc::Dialect::MySQL, "SELECT (SELECT @saved := 8);");
+      const auto plan = opt::optimize(parsed->model);
+      check(parsed->ok() && !plan.ok() && !plan.diagnostics.empty() &&
+                plan.diagnostics.front().message.find("evaluation order") != std::string::npos,
+            "the local optimizer must not plan MySQL session writes from a nested query");
+    }
+    {
       sc::LanguageOptions duckdb;
       duckdb.extension = sc::SqlExtension::DuckDb;
       const auto parsed = sc::compile(sc::Dialect::PostgreSQL,

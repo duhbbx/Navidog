@@ -735,6 +735,9 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       context.fail(q.mysqlFileOutput->origin, "MySQL file output has external effects and requires the native server");
     if (q.mysqlSelectInto)
       context.fail(q.mysqlSelectInto->origin, "MySQL SELECT INTO writes variables and requires the native server");
+    if (q.mysqlExpressionWrites && !q.mysqlExpressionWrites->empty())
+      context.fail(q.mysqlExpressionWrites->front().origin,
+                   "MySQL user variable assignments require the native server's evaluation order");
     if (q.rowNumberRange)
       context.fail(q.rowNumberRange->origin, "inclusive ROWS TO bounds require the database optimizer");
     if (q.limitUnit == compiler::RowLimitUnit::Percent)

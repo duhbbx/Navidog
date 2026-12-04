@@ -291,7 +291,8 @@ enum class ExprKind {
   PostgresCompositeWildcard, // one composite operand expanded by the source server
   SqlServerTypeMethod, // :: includes the type name; . takes a receiver as its first operand.
   SequenceValue,
-  AtTimeZone // Value and written zone, or just value for AT LOCAL.
+  AtTimeZone, // Value and written zone, or just value for AT LOCAL.
+  MySqlUserVariableAssignment // Canonical @variable in value and one scalar right-hand operand.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -1118,6 +1119,10 @@ struct MySqlSelectInto {
   };
   MySqlIntoPlacement placement = MySqlIntoPlacement::Trailing;
   std::vector<Target> targets;
+  SourceRange origin;
+};
+struct MySqlExpressionWrite {
+  std::string userVariable;
   SourceRange origin;
 };
 enum class MySqlLoadPriority { Default, Low, Concurrent };
@@ -3981,6 +3986,7 @@ struct ModelStatement {
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
   std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {};
+  std::shared_ptr<const std::vector<MySqlExpressionWrite>> mysqlExpressionWrites = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
   std::optional<ModelPrepared> prepared;

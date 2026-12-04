@@ -2665,6 +2665,11 @@ int main() {
       expect(complete(Dialect::MySQL,
           "CREATE PROCEDURE remember() BEGIN DECLARE chosen_value INT; SELECT 1, 2 INTO @seen, chosen_|; END;"),
           "chosen_value", CompletionKind::Variable);
+      expect(complete(Dialect::MySQL, "SELECT (SELECT @nested_write := 7); SELECT @nested_w|"),
+          "@nested_write", CompletionKind::Variable);
+      check(!find(complete(Dialect::MySQL, "EXPLAIN SELECT @skipped_write := 7; SELECT @skipped_w|"),
+                  "@skipped_write", CompletionKind::Variable),
+            "plain MySQL EXPLAIN exposed an unevaluated variable write");
       expect(complete(Dialect::MySQL, "LOAD DATA INFILE 'fixture.csv' INTO TABLE orders FIELDS ESC|"),
           "ESCAPED BY", CompletionKind::Keyword);
       expect(complete(Dialect::SQLServer, "SET QUOTED_I|"), "QUOTED_IDENTIFIER", CompletionKind::Keyword);

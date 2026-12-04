@@ -35,6 +35,7 @@
 #include <limits>
 #include <set>
 #include <unordered_map>
+#include <utility>
 
 namespace navidog::sql::compiler {
 std::vector<std::string> MemoryCatalog::listTableIndexes(const NameResolutionContext &ctx,
@@ -1099,6 +1100,16 @@ public:
       const auto &e = c.ast.expression(id);
       ModelExpression out;
       out.kind = e.kind;
+      if (e.kind == ExprKind::MySqlUserVariableAssignment) {
+        const auto &assigned = c.ast.expression(e.operands.front());
+        if (assigned.kind == ExprKind::Row)
+          c.report(DiagnosticCode::InvalidQueryShape, assigned.range, "a user variable assignment requires one value");
+        if (s.ddl && (s.ddl->object == ObjectKind::Table || s.ddl->object == ObjectKind::Index))
+          c.report(DiagnosticCode::InvalidQueryShape, e.range,
+                   "a stored MySQL table or index expression cannot assign a user variable");
+        if (mysqlExpressionWrites.size() < 2048 && mysqlWrittenNames.insert(e.value).second)
+          mysqlExpressionWrites.push_back({e.value, e.range});
+      }
       out.interval=e.interval;
       if (e.castType) out.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(lowerTypeSpec(c,*e.castType));
       if (catalog && out.kind == ExprKind::Cast && out.castType &&
@@ -4096,6 +4107,11 @@ public:
       return {};
     return std::make_shared<const TableDefinition>(output(statement));
   }
+  std::shared_ptr<const std::vector<MySqlExpressionWrite>> takeMySqlExpressionWrites() {
+    if (mysqlExpressionWrites.empty()) return {};
+    mysqlWrittenNames.clear();
+    return std::make_shared<const std::vector<MySqlExpressionWrite>>(std::exchange(mysqlExpressionWrites, {}));
+  }
 
   void bindCompositeProjection(ModelSelect &query, ModelProjection &projection) {
     auto &whole = query.expressions.at(projection.expression);
@@ -5875,6 +5891,8 @@ private:
   const bool foldCteCase;
   std::vector<QueryId> &bindingOrder;
   std::unordered_set<std::string> scalarDeclarationNames;
+  std::unordered_set<std::string> mysqlWrittenNames;
+  std::vector<MySqlExpressionWrite> mysqlExpressionWrites;
   std::size_t inferredColumns = 0, duckDbGeneratedNameBytes = 0;
   std::size_t duckDbColumnEvaluationBudget = 100000;
   std::unordered_map<QueryId, std::shared_ptr<const Shape>> queryShapes;
@@ -8531,6 +8549,13 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
     const auto errors = c.diagnostics.size();
     const auto root = lower.run(statement);
     c.model.roots.push_back(root);
+    if (auto writes = lower.takeMySqlExpressionWrites()) {
+      auto &query = c.model.queries.at(root - 1);
+      if (query.ddl && query.ddl->object == ObjectKind::View)
+        c.report(DiagnosticCode::InvalidQueryShape, writes->front().origin,
+                 "a MySQL view definition cannot assign a user variable");
+      query.mysqlExpressionWrites = std::move(writes);
+    }
     if (c.options.describeSelectArity && c.statements.size() == 1 &&
         c.diagnostics.size() == errors)
       c.selectArity = lower.selectArity(root);

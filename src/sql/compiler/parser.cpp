@@ -1,4 +1,5 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "mysql_variables.hpp"
 #include "parser.hpp"
 #include "postgresql_keywords.hpp"
 #include "sqlserver_session.hpp"
@@ -577,6 +578,8 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
   } else
     left = postfix(window(primary()));
   while (true) {
+    if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None && at(":="))
+      fail("MySQL expression assignment requires an unparenthesized user variable");
     if ((context_.dialect == Dialect::MySQL || context_.dialect == Dialect::TiDB) &&
         context_.options.extension == SqlExtension::None && (at("->") || at("->>"))) {
       const auto op = current().value;
@@ -1318,6 +1321,17 @@ ExprId Parser::primary() {
   if (token.kind == TokenKind::Number || token.kind == TokenKind::String ||
       token.kind == TokenKind::Parameter || token.kind == TokenKind::Variable) {
     take();
+    if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
+        token.kind == TokenKind::Variable && isCanonicalMySqlUserVariable(token.value) && eat(":=")) {
+      // MySQL parses this at a user-variable reference, then reads a full
+      // expression on its right, even inside another operator's operand.
+      const auto assigned = expression();
+      requireScalar(assigned);
+      if (context_.ast.expression(assigned).kind == ExprKind::Default)
+        fail("a MySQL user variable requires an expression value");
+      return node({ExprKind::MySqlUserVariableAssignment,
+                  {token.range.begin, previous().range.end}, std::move(token.value), {}, {assigned}});
+    }
     auto kind = token.kind == TokenKind::Number     ? ExprKind::Number
                 : token.kind == TokenKind::String   ? ExprKind::String
                 : token.kind == TokenKind::Variable ? ExprKind::Variable

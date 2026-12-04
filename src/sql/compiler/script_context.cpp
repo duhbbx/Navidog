@@ -2180,6 +2180,11 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     const auto name = mySqlUserVariableName(spelling);
     if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), spelling);
   };
+  if (q.mysqlExpressionWrites && (!q.mysqlExplain || q.mysqlExplain->analyze))
+    for (const auto &write : *q.mysqlExpressionWrites) {
+      if (d->mysqlUserVariables.size() >= 2048) break;
+      rememberUserVariable(write.userVariable);
+    }
   if (const auto &targets = q.mysqlSetTargets) {
     for (const auto &target : *targets) {
       if (d->mysqlUserVariables.size() >= 2048) break;
