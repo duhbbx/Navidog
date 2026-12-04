@@ -2,6 +2,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "sqlserver_syntax.hpp"
 #include "tidb_index.hpp"
+#include <limits>
 #include <algorithm>
 #include <charconv>
 #include <unordered_set>
@@ -694,8 +695,10 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
   };
   while (true) {
     noteVisibility();
-    if (damengIdentity && !col.generated && col.identity == IdentityKind::None && completionNameAhead())
+    if (damengIdentity && !col.generated && col.identity == IdentityKind::None && completionNameAhead()) {
       nameCompletionProbe_->keywords.push_back("IDENTITY");
+      nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");
+    }
     if (visibilityAhead()) {
       if (col.visibility)
         fail("duplicate column visibility");
@@ -736,8 +739,10 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       }
       random.origin.end = previous().range.end;
     } else if (eat("AUTO_INCREMENT")) {
-      if (!ddlGrammar().mysql && !ddlGrammar().h2)
-        fail("AUTO_INCREMENT requires MySQL-compatible or H2 syntax");
+      if (!ddlGrammar().mysql && !ddlGrammar().h2 && !damengIdentity)
+        fail("AUTO_INCREMENT requires a dialect with automatic increment support");
+      if (damengIdentity && (col.identity != IdentityKind::None || col.generated))
+        fail("duplicate generated column or identity clause");
       col.identity = IdentityKind::AutoIncrement;
     } else if (eat("IDENTITY")) {
       if (!ddlGrammar().sqlserver && !damengIdentity)
@@ -1124,6 +1129,19 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
   return false;
 }
 
+bool Parser::damengAutoIncrementOption(DdlSyntax &ddl) {
+  if (!eat("AUTO_INCREMENT")) return false;
+  if (completionNameAhead()) {
+    nameCompletionProbe_->keywords = {"="};
+    nameCompletionProbe_->keywordPunctuation = true;
+  }
+  eat("=");
+  const auto boundary = ddlUnsignedInteger();
+  if (boundary > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+    fail("Dameng AUTO_INCREMENT boundary exceeds the signed BIGINT range");
+  ddl.damengAutoIncrementStart = boundary;
+  return true;
+}
 void Parser::tableOptions(DdlSyntax &d) {
   const auto g = ddlGrammar();
   bool afterComma = false;
@@ -1662,6 +1680,12 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     if (context_.dialect == Dialect::Oracle && definitionList) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARTITION BY"};
       if (at("PARTITION")) oraclePartitionSpec(d);
+      if (context_.options.extension == SqlExtension::Dameng) {
+        if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");
+        damengAutoIncrementOption(d);
+        if (d.damengAutoIncrementStart && at("PARTITION"))
+          fail("Dameng AUTO_INCREMENT follows the partition layout");
+      }
     }
     if ((context_.dialect == Dialect::MySQL || g.tidb || g.oceanbase) && at("PARTITION")) {
       if (d.definitions.empty())

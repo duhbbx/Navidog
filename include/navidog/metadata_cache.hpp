@@ -37,7 +37,8 @@ struct MetadataObject {
   QString comments;
   std::optional<MetadataOracleSynonym> oracleSynonym;
   std::optional<sql::compiler::OracleSqlMacroKind> oracleSqlMacro;
-  QString damengIdentityColumn; // Confirmed native IDENTITY column.
+  QString damengGeneratedColumn;
+  sql::compiler::IdentityKind damengGeneratedKind = sql::compiler::IdentityKind::None;
 };
 struct MetadataLookupIndex;
 class MetadataLookupSlot {

@@ -36,6 +36,12 @@ Statement DamengParser::sessionStatement() {
   return statement;
 }
 
+bool DamengParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (ddl.object != ObjectKind::Table) return false;
+  if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");
+  return damengAutoIncrementOption(ddl);
+}
+
 Parser::DmlGrammar DamengParser::dmlGrammar() const {
   auto grammar = OracleParser::dmlGrammar();
   grammar.multiValues = true;

@@ -3046,6 +3046,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;
   std::shared_ptr<const BasicDuckDbMacro<Name, Qualified>> duckDbMacro;
   std::optional<std::string> tableComment;
+  std::optional<std::uint64_t> damengAutoIncrementStart = {};
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::optional<BasicOlapLayout<Name>> olap;
   std::optional<std::uint32_t> tabletCount;
@@ -3332,6 +3333,10 @@ struct PostgresTemporalKeyDefinition {
   std::vector<std::string> columns;
   bool primary = false, deferrable = false;
 };
+struct DamengGeneratedColumn {
+  std::string name;
+  IdentityKind kind = IdentityKind::None;
+};
 struct TableDefinition {
   std::string database, schema, name;
   std::vector<ColumnDefinition> columns;
@@ -3367,8 +3372,8 @@ struct TableDefinition {
   std::optional<std::string> postgresForeignServer;
   // Some servers report materialized views as base tables in the generic catalog.
   bool kindKnown = true;
-  // A disengaged value denotes unknown identity metadata. An empty name proves absence.
-  std::optional<std::string> damengIdentityColumn = {};
+  // A disengaged value denotes unknown metadata. Kind None proves absence.
+  std::optional<DamengGeneratedColumn> damengGeneratedColumn = {};
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;

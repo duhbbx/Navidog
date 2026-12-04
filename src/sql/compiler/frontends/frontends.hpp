@@ -251,6 +251,7 @@ public:
 private:
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
   DmlGrammar dmlGrammar() const override;
   std::string_view requiredFromMessage() const override { return {}; }
   bool tableAliasWithAS() const override { return true; }

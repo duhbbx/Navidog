@@ -1318,6 +1318,10 @@ public:
     }
     key("tableComment");
     value(d.tableComment);
+    if (d.damengAutoIncrementStart) {
+      key("damengAutoIncrementStart");
+      out << *d.damengAutoIncrementStart;
+    }
     if (d.trino) {
       const auto &native = *d.trino;
       key("trino");

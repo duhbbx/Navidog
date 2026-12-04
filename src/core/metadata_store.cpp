@@ -177,8 +177,9 @@ MetadataStore::MetadataStore(const QString &path)
           "CREATE TABLE IF NOT EXISTS oracle_sql_macros(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "kind TEXT NOT NULL CHECK(kind IN('scalar','table')),PRIMARY KEY(scope,object_key),"
           "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
-          "CREATE TABLE IF NOT EXISTS dameng_identity_columns(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
-          "column_name TEXT NOT NULL CHECK(length(column_name) BETWEEN 1 AND 128),PRIMARY KEY(scope,object_key),"
+          "CREATE TABLE IF NOT EXISTS dameng_generated_columns(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+          "column_name TEXT NOT NULL CHECK(length(column_name) BETWEEN 1 AND 128),"
+          "kind TEXT NOT NULL CHECK(kind IN('identity','auto_increment')),PRIMARY KEY(scope,object_key),"
           "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS oracle_synonym_targets(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "target_schema TEXT NOT NULL CHECK(length(target_schema)<=128),"
@@ -337,7 +338,7 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
     }
   }
   if (out->driver == DatabaseKind::Dameng) {
-    Stmt identity(d->db, "SELECT object_key,column_name FROM dameng_identity_columns WHERE scope=?");
+    Stmt identity(d->db, "SELECT object_key,column_name,kind FROM dameng_generated_columns WHERE scope=?");
     identity.bind(1, key);
     while (identity.row()) {
       const auto index = positions.value(identity.text(0), -1);
@@ -346,7 +347,10 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
       loadedBytes += 2LL * column.size();
       if (loadedBytes > 16 * 1024 * 1024)
         throw std::runtime_error("metadata cache snapshot byte limit exceeded");
-      out->objects[index].damengIdentityColumn = column;
+      auto &object = out->objects[index];
+      using Identity = sql::compiler::IdentityKind;
+      object.damengGeneratedColumn = column;
+      object.damengGeneratedKind = identity.text(2) == "identity" ? Identity::Identity : Identity::AutoIncrement;
     }
   }
   Stmt members(
@@ -599,7 +603,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         packageName(d->db, "INSERT INTO routine_package_names VALUES(?,?,?)"),
         oracleMacro(d->db, "INSERT INTO oracle_sql_macros VALUES(?,?,?)"),
         synonym(d->db, "INSERT INTO oracle_synonym_targets VALUES(?,?,?,?,?)"),
-        identity(d->db, "INSERT INTO dameng_identity_columns VALUES(?,?,?)"),
+        identity(d->db, "INSERT INTO dameng_generated_columns VALUES(?,?,?,?)"),
         property(d->db,"INSERT INTO routine_properties VALUES(?,?,?,?)"),
         constraint(d->db,"INSERT INTO member_constraints VALUES(?,?,?,1)"),
         generation(d->db, "INSERT INTO member_generation VALUES(?,?,?,?)"),
@@ -613,7 +617,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
     qint64 bytes = 0;
     for (const auto &o : s.objects) {
       bytes += (o.name.size() + o.type.size() + o.key.size() + o.schema.size() +
-                o.database.size() + o.kind.size() + o.packageName.size() + o.damengIdentityColumn.size()) *
+                o.database.size() + o.kind.size() + o.packageName.size() + o.damengGeneratedColumn.size()) *
                2LL;
       if (bytes > 16 * 1024 * 1024)
         throw std::runtime_error("metadata cache snapshot byte limit exceeded");
@@ -643,10 +647,13 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         packageName.bind(3, o.packageName);
         packageName.done();
       }
-      if (s.driver == DatabaseKind::Dameng && o.kind == "table" && !o.damengIdentityColumn.isEmpty()) {
+      if (s.driver == DatabaseKind::Dameng && o.kind == "table" && !o.damengGeneratedColumn.isEmpty() &&
+          o.damengGeneratedKind != sql::compiler::IdentityKind::None) {
         identity.bind(1, s.key);
         identity.bind(2, o.key);
-        identity.bind(3, o.damengIdentityColumn);
+        identity.bind(3, o.damengGeneratedColumn);
+        identity.bind(4, o.damengGeneratedKind == sql::compiler::IdentityKind::Identity
+            ? QStringLiteral("identity") : QStringLiteral("auto_increment"));
         identity.done();
       }
       if (s.driver == DatabaseKind::Oracle && o.oracleSqlMacro &&

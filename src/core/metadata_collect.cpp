@@ -1104,21 +1104,30 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     // A partition's root stores its identity column ordinal directly.
     try {
       const auto identities = query(
-          "SELECT DISTINCT owner,object_name,field_name FROM ("
+          "SELECT DISTINCT owner,object_name,field_name,"
+          "CASE WHEN ordinary_kind IN ('0100','0200') THEN ordinary_kind "
+          "ELSE SUBSTR(partition_identity,1,4) END FROM ("
           "SELECT o.owner,o.object_name,c.name field_name,BITAND(c.info2,1) identity_bit,"
           "SUBSTR(RAWTOHEX(s.info6),49,4) ordinary_kind,"
           "SUBSTR(RAWTOHEX(s.info6),81,8) partition_identity,"
           "RAWTOHEX(CAST(c.colid AS BINARY(2))) column_hex "
           "FROM all_objects o JOIN sys.sysobjects s ON s.id=o.object_id "
           "JOIN sys.syscolumns c ON c.id=s.id WHERE o.object_type='TABLE' AND o.owner=" + sch + ") dm_fields "
-          "WHERE (ordinary_kind='0100' AND identity_bit=1) OR "
-          "partition_identity='0100'||SUBSTR(column_hex,3,2)||SUBSTR(column_hex,1,2)",
+          "WHERE (ordinary_kind IN ('0100','0200') AND identity_bit=1) OR "
+          "(SUBSTR(partition_identity,1,4) IN ('0100','0200') AND "
+          "SUBSTR(partition_identity,5,4)=SUBSTR(column_hex,3,2)||SUBSTR(column_hex,1,2))",
           20000);
       if (!identities.truncated && !identities.cellTruncated)
         for (const auto &row : identities.rows) {
           const auto found = relations.constFind({row.value(0).toString(), row.value(1).toString()});
-          if (found != relations.cend() && out.objects[*found].kind == "table")
-            out.objects[*found].damengIdentityColumn = row.value(2).toString();
+          if (found == relations.cend() || out.objects[*found].kind != "table") continue;
+          auto &object = out.objects[*found];
+          const auto kind = row.value(3).toString();
+          using Identity = sql::compiler::IdentityKind;
+          if (kind == "0100" || kind == "0200") {
+            object.damengGeneratedColumn = row.value(2).toString();
+            object.damengGeneratedKind = kind == "0100" ? Identity::Identity : Identity::AutoIncrement;
+          }
         }
     } catch (const std::exception &) {
       if (cancel->load()) throw;

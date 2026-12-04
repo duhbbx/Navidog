@@ -502,6 +502,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.characterSet = in.characterSet;
   out.collation = in.collation;
   out.tablespace = in.tablespace;
+  out.damengAutoIncrementStart = in.damengAutoIncrementStart;
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
   out.postgresEnumLabels = in.postgresEnumLabels;

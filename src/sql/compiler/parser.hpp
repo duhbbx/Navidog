@@ -526,6 +526,7 @@ protected:
   Statement statement(bool nested = false);
   void ifNotExists(DdlSyntax &);
   std::uint64_t ddlUnsignedInteger();
+  bool damengAutoIncrementOption(DdlSyntax &);
   virtual ExprId specializedValue() { return 0; }
   virtual ExprId postfix(ExprId base);
   virtual void selectBeforeQuantifier(SelectStatement &) {}

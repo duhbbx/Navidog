@@ -7013,9 +7013,11 @@ void Printer::column(
       put(")");
     }
   }
-  if (col.identity == IdentityKind::AutoIncrement)
+  if (col.identity == IdentityKind::AutoIncrement) {
+    if (dameng() != (program.sourceExtension == SqlExtension::Dameng))
+      fail("the target cannot preserve source AUTO_INCREMENT semantics");
     put(" AUTO_INCREMENT");
-  else if (col.identity == IdentityKind::Identity) {
+  } else if (col.identity == IdentityKind::Identity) {
     const bool sourceDameng = program.sourceExtension == SqlExtension::Dameng;
     if ((!dameng() && !mssql()) || sourceDameng != dameng())
       fail("the target cannot preserve source IDENTITY semantics");
@@ -7221,6 +7223,11 @@ void Printer::tableOptions(const ModelStatement &q, const ModelDdl &d) {
   if (d.tiDbTtl) tiDbTtlOptions(q, *d.tiDbTtl);
   if (d.partition) tablePartition(q, *d.partition);
   if (d.oraclePartition) oraclePartition(q, *d.oraclePartition);
+  if (d.damengAutoIncrementStart) {
+    if (!dameng() || program.sourceExtension != SqlExtension::Dameng)
+      fail("the target cannot preserve the Dameng AUTO_INCREMENT boundary");
+    put(" AUTO_INCREMENT=" + std::to_string(*d.damengAutoIncrementStart));
+  }
 }
 void Printer::oraclePartitionValues(const ModelStatement &q, const std::vector<std::vector<OraclePartitionBound>> &bounds,
                                     bool grouped) {
@@ -9379,6 +9386,12 @@ void Printer::ddl(const ModelStatement &q) {
       fail("ALTER TABLE inheritance scope requires native PostgreSQL");
     if (d.postgresAlterScope == PgAlterTableScope::Only) put("ONLY ");
     name(d.name);
+    if (d.damengAutoIncrementStart) {
+      if (!dameng() || program.sourceExtension != SqlExtension::Dameng)
+        fail("the target cannot preserve the Dameng AUTO_INCREMENT boundary");
+      put(" AUTO_INCREMENT=" + std::to_string(*d.damengAutoIncrementStart));
+      return;
+    }
     if (d.postgresTypeAlter) {
       put(" ");
       std::visit([&](const auto &change) {

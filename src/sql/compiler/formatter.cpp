@@ -617,6 +617,8 @@ class Layout {
          token.up == "MILLISECONDS" || token.up == "MICROSECONDS") &&
         featureStatus(dialect, options.language, SqlFeature::OracleExtendedRowLockWait) == FeatureStatus::Available;
     const bool identityOverrideKeyword = dialect == Dialect::PostgreSQL && token.up == "OVERRIDING";
+    const bool damengAutoIncrementKeyword = options.language.extension == SqlExtension::Dameng &&
+        token.up == "AUTO_INCREMENT";
     const bool postgresStatisticsKeyword = dialect == Dialect::PostgreSQL && token.up == "STATISTICS";
     const bool windowNullKeyword = token.up == "RESPECT" &&
         featureStatus(dialect, options.language, SqlFeature::WindowNullTreatment) == FeatureStatus::Available;
@@ -632,7 +634,7 @@ class Layout {
         sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
-         !identityOverrideKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword &&
+         !identityOverrideKeyword && !damengAutoIncrementKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword &&
          !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
       return token.raw;

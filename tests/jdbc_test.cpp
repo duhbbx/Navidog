@@ -349,6 +349,12 @@ private slots:
             QStringList identities;
             for (const auto &record : identityRows.rows) identities.push_back(record.at(0).toString());
             QCOMPARE(identities, (QStringList{"5", "8", "41", "44"}));
+            const auto identityFunctions = runCompiled("SELECT IDENT_SEED('" + identityTable +
+                "'), IDENT_INCR('" + identityTable + "'), IDENT_CURRENT('" + identityTable + "') FROM DUAL");
+            QVERIFY2(identityFunctions.error.isEmpty(), qPrintable(identityFunctions.error));
+            QCOMPARE(identityFunctions.rows.at(0).at(0).toString(), QStringLiteral("5"));
+            QCOMPARE(identityFunctions.rows.at(0).at(1).toString(), QStringLiteral("3"));
+            QCOMPARE(identityFunctions.rows.at(0).at(2).toString(), QStringLiteral("44"));
             const auto partitionTable = name + "_PARTITIONED";
             const auto createdPartition = db->execute("CREATE TABLE " + partitionTable +
                 " (AMOUNT INT, ID INT IDENTITY) PARTITION BY RANGE (ID) "
@@ -356,12 +362,22 @@ private slots:
             QVERIFY2(createdPartition.error.isEmpty(), qPrintable(createdPartition.error));
             Drop dropPartition{*db, partitionTable};
             const auto autoTable = name + "_AUTO";
-            const auto createdAuto = db->execute("CREATE TABLE " + autoTable +
-                " (ID INT AUTO_INCREMENT PRIMARY KEY, AMOUNT INT)", {}, cancel);
+            const auto createdAuto = runCompiled("CREATE TABLE " + autoTable +
+                " (ID INT AUTO_INCREMENT PRIMARY KEY, AMOUNT INT) AUTO_INCREMENT=20");
             QVERIFY2(createdAuto.error.isEmpty(), qPrintable(createdAuto.error));
             Drop dropAuto{*db, autoTable};
-            const auto invalid = db->execute("INSERT INTO " + identityTable + " (ID, AMOUNT) VALUES (45,15)", {}, cancel);
-            QVERIFY(!invalid.error.isEmpty());
+            const auto autoSeed = runCompiled("INSERT INTO " + autoTable + " (AMOUNT) VALUES (1)");
+            QVERIFY2(autoSeed.error.isEmpty(), qPrintable(autoSeed.error));
+            const auto changedBoundary = runCompiled("ALTER TABLE " + autoTable + " AUTO_INCREMENT 100");
+            QVERIFY2(changedBoundary.error.isEmpty(), qPrintable(changedBoundary.error));
+            const auto autoNull = runCompiled("INSERT INTO " + autoTable + " VALUES (NULL,2)");
+            QVERIFY2(autoNull.error.isEmpty(), qPrintable(autoNull.error));
+            const auto autoRows = db->execute("SELECT ID FROM " + autoTable + " ORDER BY AMOUNT", {}, cancel);
+            QVERIFY2(autoRows.error.isEmpty(), qPrintable(autoRows.error));
+            QCOMPARE(autoRows.rows.at(0).at(0).toString(), QStringLiteral("20"));
+            QCOMPARE(autoRows.rows.at(1).at(0).toString(), QStringLiteral("100"));
+            QVERIFY_EXCEPTION_THROWN(db->execute(
+                "INSERT INTO " + identityTable + " (ID, AMOUNT) VALUES (45,15)", {}, cancel), std::runtime_error);
 
             const auto wrongDialect = sql::compiler::generateSql(
                 sql::compiler::compile(frontend->dialect, createIdentity.toStdString(), language)->model,
@@ -456,16 +472,18 @@ private slots:
             QVERIFY(std::any_of(snapshot.objects.cbegin(), snapshot.objects.cend(),
                 [&](const auto& object) { return object.name == name && object.columns.size() == 4; }));
             const auto verifyIdentity = [&](const MetadataSnapshot &metadata) {
-                const auto forTable = [&](const QString &table) {
+                using Identity = sql::compiler::IdentityKind;
+                const auto verifyColumn = [&](const QString &table, const QString &expected, Identity kind) {
                     const auto object = std::find_if(metadata.objects.cbegin(), metadata.objects.cend(),
                         [&](const auto &entry) { return entry.name == table && entry.kind == "table"; });
-                    return object == metadata.objects.cend() ? QStringLiteral("<missing table>") :
-                        object->damengIdentityColumn;
+                    QVERIFY(object != metadata.objects.cend());
+                    QCOMPARE(object->damengGeneratedColumn, expected);
+                    QCOMPARE(object->damengGeneratedKind, kind);
                 };
-                QCOMPARE(forTable(identityTable), QString("ID"));
-                QCOMPARE(forTable(partitionTable), QString("ID"));
-                QCOMPARE(forTable(autoTable), QString{});
-                QCOMPARE(forTable(name), QString{});
+                verifyColumn(identityTable, "ID", Identity::Identity);
+                verifyColumn(partitionTable, "ID", Identity::Identity);
+                verifyColumn(autoTable, "ID", Identity::AutoIncrement);
+                verifyColumn(name, {}, Identity::None);
                 QCOMPARE(std::count_if(metadata.objects.cbegin(), metadata.objects.cend(),
                     [&](const auto& object) { return object.kind == "table" && object.name == partitionTable; }), 1);
             };

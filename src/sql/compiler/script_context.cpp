@@ -2979,7 +2979,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
   }
   if (program.sourceExtension == SqlExtension::Dameng && ddl.object == ObjectKind::Table &&
-      (q.kind == StatementKind::Alter || q.kind == StatementKind::Drop || q.kind == StatementKind::Rename))
+      (q.kind == StatementKind::Drop || q.kind == StatementKind::Rename ||
+       std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+         return action.kind == AlterKind::RenameTable;
+       })))
     d->names.damengIdentityInsert.reset();
   if (ddl.definitions.size() > 8192 || ddl.columns.size() > 8192 ||
       ddl.actions.size() > 8192)
@@ -3227,11 +3230,11 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       table.columns.clear();
       table.complete = table.arityKnown = true;
       if (program.sourceExtension == SqlExtension::Dameng && ddl.object == ObjectKind::Table)
-        table.damengIdentityColumn.emplace();
+        table.damengGeneratedColumn.emplace();
       for (const auto &col : ddl.definitions) {
         table.columns.push_back(declaredColumn(col,d->dialect));
-        if (table.damengIdentityColumn && col.identity == IdentityKind::Identity) {
-          *table.damengIdentityColumn = col.name;
+        if (table.damengGeneratedColumn && col.identity != IdentityKind::None) {
+          *table.damengGeneratedColumn = {col.name, col.identity};
           table.columns.back().nonNullKnown = true;
         }
       }
@@ -3480,8 +3483,6 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
-    if (program.sourceExtension == SqlExtension::Dameng)
-      table.damengIdentityColumn.reset();
     if (d->dialect == Dialect::Trino && ddl.object == ObjectKind::MaterializedView) {
       if (ddl.renames.empty()) return {};
       const auto &target = ddl.renames.front().second;
@@ -3529,6 +3530,34 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (auto error = applyTableAlterations(table, ddl, d->dialect,
           [this](auto left, auto right) { return columnNameEquals(left, right); }))
       return error;
+    if (program.sourceExtension == SqlExtension::Dameng) {
+      auto &generated = table.damengGeneratedColumn;
+      const auto touchesGenerated = [&](const auto &name) {
+        return generated && generated->kind != IdentityKind::None && name &&
+            columnNameEquals(*name, generated->name);
+      };
+      for (const auto &action : ddl.actions) {
+        if (action.column && action.column->identity != IdentityKind::None) {
+          if (generated && generated->kind != IdentityKind::None)
+            return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                              "Dameng table already has an auto-generated column"};
+          if (action.kind == AlterKind::AddColumn || action.kind == AlterKind::ModifyColumn)
+            generated = {action.column->name, action.column->identity};
+        } else if (action.kind == AlterKind::RenameColumn && action.newName && touchesGenerated(action.name)) {
+          generated->name = *action.newName;
+        } else if (action.kind == AlterKind::DropColumn && touchesGenerated(action.name)) {
+          generated.emplace();
+          d->names.damengIdentityInsert.reset();
+        } else if (action.kind == AlterKind::ModifyColumn && action.column &&
+                   touchesGenerated(std::optional<std::string_view>{action.column->name})) {
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                            "Dameng cannot modify the definition of an auto-generated column"};
+        }
+      }
+      if (generated && generated->kind != IdentityKind::None)
+        for (auto &column : table.columns)
+          if (columnNameEquals(column.name, generated->name)) column.nonNullKnown = true;
+    }
     auto newKey = key;
     if (table.name != found->name) newKey.name = d->canonical(table.name);
     if (newKey.name != key.name)

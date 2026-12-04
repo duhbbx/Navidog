@@ -109,3 +109,33 @@ SET IDENTITY_INSERT ledger OFF;
 MERGE INTO ledger d USING (SELECT 3 AS id) s ON (d.amount=s.id)
 WHEN NOT MATCHED THEN INSERT (id,amount) VALUES (s.id,s.id);
 SQL
+
+case identity-name-follows-column-alterations valid <<SQL
+CREATE TABLE ledger (amount INT);
+ALTER TABLE ledger ADD id INT IDENTITY(6,2);
+SET IDENTITY_INSERT ledger ON;
+ALTER TABLE ledger ADD notes INT;
+ALTER TABLE ledger RENAME COLUMN id TO item_id;
+INSERT INTO ledger (item_id,amount,notes) VALUES (41,2,3);
+ALTER TABLE ledger DROP COLUMN item_id;
+ALTER TABLE ledger ADD new_id INT IDENTITY;
+INSERT INTO ledger VALUES (4,5);
+SQL
+
+case reject-second-identity-via-alter semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, amount INT);
+ALTER TABLE ledger ADD another_id INT IDENTITY;
+SQL
+
+case reject-modifying-existing-identity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ledger (id INT IDENTITY, amount INT);
+ALTER TABLE ledger MODIFY id BIGINT;
+SQL
+
+case identity-value-functions valid <<SQL
+SELECT IDENT_CURRENT('LEDGER'), IDENT_SEED('LEDGER'), IDENT_INCR('LEDGER'), SCOPE_IDENTITY(), GLOBAL_IDENTITY() FROM dual;
+SQL
+
+case identity-value-function-arity semantic-error RoutineArgumentCount <<SQL
+SELECT IDENT_SEED('LEDGER', 2) FROM dual;
+SQL

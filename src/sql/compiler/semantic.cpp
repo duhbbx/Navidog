@@ -892,10 +892,11 @@ public:
     auto constraint = [&](const auto &key) { scalar(key.check, "CHECK constraints"); };
     bool damengIdentitySeen = false;
     auto column = [&](const auto &col) {
-      if (c.options.extension == SqlExtension::Dameng && col.identity == IdentityKind::Identity) {
+      if (c.options.extension == SqlExtension::Dameng && col.identity != IdentityKind::None) {
+        const bool autoIncrement = col.identity == IdentityKind::AutoIncrement;
         if (damengIdentitySeen)
           c.report(DiagnosticCode::InvalidQueryShape, col.origin,
-                   "Dameng permits one identity column per table");
+                   "Dameng permits one automatic key column per table");
         damengIdentitySeen = true;
         if (ddl.temporary || ddl.globalTemporary)
           c.report(DiagnosticCode::InvalidQueryShape, col.origin,
@@ -908,12 +909,24 @@ public:
         const bool fixedType = (type == "DEC" || type == "DECIMAL" || type == "NUMERIC" || type == "NUMBER") &&
             (arguments.size() <= 1 || (arguments.size() == 2 &&
              arguments.back().value.find_first_not_of('0') == std::string::npos));
-        if ((!integerType && !fixedType) || col.type.arrayDimensions)
+        const bool smallInteger = (type == "SMALLINT" || type == "TINYINT") && arguments.empty();
+        if ((!integerType && !(autoIncrement ? smallInteger : fixedType)) || col.type.arrayDimensions)
           c.report(DiagnosticCode::InvalidQueryShape, col.origin,
-                   "Dameng IDENTITY requires INT, BIGINT or a fixed-point number with zero scale");
+                   autoIncrement ? "Dameng AUTO_INCREMENT requires an integer column" :
+                       "Dameng IDENTITY requires INT, BIGINT or a fixed-point number with zero scale");
         if (col.defaultValue || col.nullable == true)
           c.report(DiagnosticCode::InvalidQueryShape, col.origin,
                    "Dameng identity columns cannot declare DEFAULT or NULL");
+        if (autoIncrement && q.kind == StatementKind::Create) {
+          const auto containsKey = [&](const auto &key) {
+            return (key.kind == ConstraintKind::PrimaryKey || key.kind == ConstraintKind::Unique) &&
+                std::find(key.columns.begin(), key.columns.end(), col.name) != key.columns.end();
+          };
+          if (!std::any_of(col.constraints.begin(), col.constraints.end(), containsKey) &&
+              !std::any_of(ddl.constraints.begin(), ddl.constraints.end(), containsKey))
+            c.report(DiagnosticCode::InvalidQueryShape, col.origin,
+                     "Dameng AUTO_INCREMENT must be part of a primary key or unique constraint");
+        }
         const auto validateOption = [&](ExprId id, bool increment) {
           if (!id) return;
           const auto &original = expr(q, id);

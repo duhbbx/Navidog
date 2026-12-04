@@ -326,6 +326,15 @@ const std::unordered_map<std::string, Entries> &registry() {
     addProfile(openGauss, "INSTR", scalar, 2, 4, FunctionVolatility::Immutable, int32, true,
                {*text, *text, *int32, *int32});
 
+    constexpr DialectProfile dameng{Dialect::Oracle, SqlExtension::Dameng};
+    auto nullableInteger = *integer;
+    nullableInteger.nullability = Nullability::Nullable;
+    const auto identityValue = std::make_shared<const SqlType>(std::move(nullableInteger));
+    for (const auto name : {"IDENT_CURRENT", "IDENT_SEED", "IDENT_INCR"})
+      addProfile(dameng, name, scalar, 1, 1, volatileCall, identityValue, false, {*text});
+    for (const auto name : {"SCOPE_IDENTITY", "GLOBAL_IDENTITY"})
+      addProfile(dameng, name, scalar, 0, 0, volatileCall, identityValue, false);
+
     constexpr DialectProfile yugabyte{Dialect::PostgreSQL, SqlExtension::YugabyteDb};
     constexpr auto stable = FunctionVolatility::Stable;
     const auto uuid = nativeType(TypeFamily::Unknown, "uuid");
