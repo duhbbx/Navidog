@@ -2,6 +2,7 @@
 #include "mysql_metadata.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/sql.hpp"
+#include "navidog/database_sql.hpp"
 #include <QRegularExpression>
 #include <QMap>
 #include <stdexcept>
@@ -9,13 +10,16 @@
 namespace navidog::design {
 using K=DatabaseKind;
 TableDefinition readDuckDbTable(Database&,const CatalogNode&,const Cancellation&,bool details);
+QString firebirdFieldTypeSql();
+TableDefinition readFirebirdTable(Database&, const CatalogNode&, const Cancellation&, bool details);
+void readFirebirdTableDetails(Database&, TableDefinition&, const Cancellation&);
+void readDb2TableDetails(Database&, TableDefinition&, const Cancellation&);
 [[noreturn]] inline void fail(const QString& s){throw std::runtime_error(s.toStdString());}
 inline bool mysql(K k){return navidog::isMySqlFamily(k);}
-inline QString lit(QString s,K k){if(mysql(k))return s.isEmpty()?"''":"CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";if(k==K::PostgreSQL)s.replace("\\","\\\\");s.replace("'","''");return (k==K::PostgreSQL?"E'":k==K::SQLServer?"N'":"'")+s+"'";}
+inline QString lit(QString s,K k){if(mysql(k))return s.isEmpty()?"''":"CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";if(k==K::PostgreSQL || usesPostgresTableDesignJdbc(k))s.replace("\\","\\\\");s.replace("'","''");return ((k==K::PostgreSQL || usesPostgresTableDesignJdbc(k))?"E'":k==K::SQLServer?"N'":"'")+s+"'";}
 inline QString ddlLiteral(QString s,K k){if(mysql(k)){s.replace("'","''");return "'"+s+"'";}return lit(s,k);}
-inline sql::Dialect dialect(K k){return mysql(k)?sql::Dialect::MySQL:(k==K::PostgreSQL || k==K::DuckDb || k==K::OpenGauss)?sql::Dialect::PostgreSQL:k==K::SQLServer?sql::Dialect::SQLServer:(k==K::Oracle || k==K::Dameng)?sql::Dialect::Oracle:sql::Dialect::SQLite;}
 struct Token {QString text;sql::TokenKind kind;int begin,end;};
-inline QVector<Token> tokens(const QString& source,K k){auto bytes=source.toUtf8();auto result=sql::lex(std::string_view(bytes.constData(),bytes.size()),dialect(k));if(!result.diagnostics.empty())fail("SQL 表达式未闭合");QVector<Token> out;for(auto t:result.tokens)out<<Token{QString::fromUtf8(bytes.mid(t.begin,t.end-t.begin)),t.kind,int(t.begin),int(t.end)};return out;}
+inline QVector<Token> tokens(const QString& source,K k){auto bytes=source.toUtf8();auto result=sql::lex(std::string_view(bytes.constData(),bytes.size()),scriptDialect(k));if(!result.diagnostics.empty())fail("SQL 表达式未闭合");QVector<Token> out;for(auto t:result.tokens)out<<Token{QString::fromUtf8(bytes.mid(t.begin,t.end-t.begin)),t.kind,int(t.begin),int(t.end)};return out;}
 inline QString unquote(QString s){if(s.startsWith('"') || s.startsWith('`') || s.startsWith('[') || s.startsWith('\'')){auto end=s.startsWith('[')?QString("]"):s.left(1);s=s.mid(1,s.size()-2);s.replace(end+end,end);}return s;}
 inline QString slice(const QString& s,int start,int end){return QString::fromUtf8(s.toUtf8().mid(start,end-start));}
 inline void expression(const QString& value,K k){int depth=0;for(const auto& t:tokens(value,k)){if(t.kind==sql::TokenKind::Comment)fail("表达式不能包含注释");if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="(")++depth;if(t.text==")" && --depth<0)fail("表达式括号不匹配");if(t.text==";" || (t.text=="," && depth==0))fail("请填写单个表达式");}if(depth)fail("表达式括号不匹配");}

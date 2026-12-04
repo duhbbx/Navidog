@@ -14,30 +14,30 @@ QString tableFieldListText(const QStringList& fields, navidog::DatabaseKind driv
 using O=navidog::TableObjectKind;using K=navidog::DatabaseKind;
 namespace {
 bool hasUniqueConstraintControl(K driver) {
-    return driver == K::SQLite || driver == K::SQLServer || driver == K::Oracle ||
-           driver == K::Dameng || driver == K::DuckDb || driver == K::H2 || driver == K::OpenGauss || navidog::usesNativePostgres(driver);
+    return driver == K::SQLite || driver == K::SQLServer || navidog::usesOracleSql(driver) ||
+           driver == K::Dameng || driver == K::DuckDb || driver == K::Firebird || navidog::hasJdbcTableObjects(driver) || navidog::usesNativePostgres(driver);
 }
 }
-int TableObjectModel::columnCount(const QModelIndex& p)const {if(p.isValid())return 0;return kind==O::Index?(driver==K::TiDB || hasUniqueConstraintControl(driver)?8:7):kind==O::ForeignKey?10:3;}
+int TableObjectModel::columnCount(const QModelIndex& p)const {if(p.isValid())return 0;return kind==O::Index?(driver==K::Firebird?9:(driver==K::TiDB || hasUniqueConstraintControl(driver)?8:7)):kind==O::ForeignKey?10:3;}
 QVariant TableObjectModel::headerData(int n,Qt::Orientation orientation,int role)const{if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return n+1;
-    if(kind==O::Index)return QStringList{"名称","字段 / 表达式","唯一","索引方法","筛选条件","注释","完整定义（高级）",hasUniqueConstraintControl(driver)?"唯一约束":"可见"}.value(n);
+    if(kind==O::Index)return QStringList{"名称","字段 / 表达式","唯一",driver==K::Firebird?"索引方向":"索引方法","筛选条件","注释","完整定义（高级）",hasUniqueConstraintControl(driver)?"唯一约束":"可见","启用"}.value(n);
     if(kind==O::ForeignKey)return QStringList{"名称","字段",driver==K::Dameng?"引用 Schema":"引用数据库 / Schema","引用表","引用字段","删除时","更新时","可延迟","初始延迟","启用 / 验证"}.value(n);
     if(kind==O::Check)return QStringList{"名称","表达式","启用 / 验证"}.value(n);
     return QStringList{"名称","定义摘要","启用"}.value(n);
 }
 QVariant TableObjectModel::data(const QModelIndex& i,int role)const{if(!i.isValid() || i.row()>=objects.size())return {};const auto& o=objects[i.row()];int c=i.column();if(role==Qt::ToolTipRole)return o.protectedReason.isEmpty()?o.sql:o.protectedReason;
     if(role==Qt::ForegroundRole && !o.protectedReason.isEmpty())return QColor("#8a7c66");
-    if(role==Qt::CheckStateRole){if(kind==O::Index && c==2)return o.unique?Qt::Checked:Qt::Unchecked;if(kind==O::Index && c==7)return (hasUniqueConstraintControl(driver)?o.constraint:o.enabled)?Qt::Checked:Qt::Unchecked;if(kind==O::ForeignKey && c>=7)return (c==7?o.deferrable:c==8?o.initiallyDeferred:o.enabled)?Qt::Checked:Qt::Unchecked;if((kind==O::Check || kind==O::Trigger) && c==2)return o.enabled?Qt::Checked:Qt::Unchecked;}
+    if(role==Qt::CheckStateRole){if(kind==O::Index && c==2)return o.unique?Qt::Checked:Qt::Unchecked;if(kind==O::Index && c==8)return o.enabled?Qt::Checked:Qt::Unchecked;if(kind==O::Index && c==7)return (hasUniqueConstraintControl(driver)?o.constraint:o.enabled)?Qt::Checked:Qt::Unchecked;if(kind==O::ForeignKey && c>=7)return (c==7?o.deferrable:c==8?o.initiallyDeferred:o.enabled)?Qt::Checked:Qt::Unchecked;if((kind==O::Check || kind==O::Trigger) && c==2)return o.enabled?Qt::Checked:Qt::Unchecked;}
     if(role!=Qt::DisplayRole && role!=Qt::EditRole)return {};if(c==0)return o.name;
     if(kind==O::Index){if(c==1)return o.expression;if(c==3)return o.method;if(c==4)return o.predicate;if(c==5)return o.comment;if(c==6)return o.sql;}
     if(kind==O::ForeignKey){if(c==1)return tableFieldListText(o.columns, driver);if(c==2)return o.referenceSchema;if(c==3)return o.referenceTable;if(c==4)return tableFieldListText(o.referenceColumns, driver);if(c==5)return o.onDelete;if(c==6)return o.onUpdate;}
     if(kind==O::Check && c==1)return o.expression;if(kind==O::Trigger && c==1)return o.sql.simplified();return {};
 }
 Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid() || i.row()>=objects.size())return f;auto& o=objects[i.row()];int c=i.column();if(!o.protectedReason.isEmpty())return f;
-    if(kind==O::Index){if(!o.sql.isEmpty() && c!=0 && c!=6)return f;if(c==7 && hasUniqueConstraintControl(driver))return !allowConstraintEdits || o.method=="FULLTEXT"?f:f|Qt::ItemIsUserCheckable;if(c==2 || c==7)return (o.constraint || (driver==K::Dameng && o.method=="FULLTEXT"))?f:f|Qt::ItemIsUserCheckable;if(c==3 && o.constraint)return f;if(c==4 && driver!=K::SQLite && driver!=K::PostgreSQL && driver!=K::OpenGauss && driver!=K::SQLServer && driver!=K::TiDB)return f;if(c==5 && !navidog::isMySqlFamily(driver) && driver!=K::PostgreSQL && driver!=K::OpenGauss)return f;}
-    if(kind==O::ForeignKey && c>=7){if(c<9 && driver!=K::SQLite && driver!=K::PostgreSQL && driver!=K::Oracle)return f;if(c==9 && (driver==K::SQLite || driver==K::H2 || driver==K::OpenGauss || navidog::isMySqlFamily(driver)))return f;return f|Qt::ItemIsUserCheckable;}
-    if(kind==O::ForeignKey && c==6 && driver==K::Oracle)return f;
-    if((kind==O::Check || kind==O::Trigger) && c==2){if(driver==K::SQLite || driver==K::H2 || driver==K::OpenGauss || (kind==O::Trigger && (navidog::isMySqlFamily(driver))))return f;return f|Qt::ItemIsUserCheckable;}
+    if(kind==O::Index){if(c==8)return o.constraint?f:f|Qt::ItemIsUserCheckable;if(!o.sql.isEmpty() && c!=0 && c!=6)return f;if(c==7 && hasUniqueConstraintControl(driver))return !allowConstraintEdits || o.method=="FULLTEXT"?f:f|Qt::ItemIsUserCheckable;if(c==2 || c==7)return (o.constraint || (driver==K::Dameng && o.method=="FULLTEXT"))?f:f|Qt::ItemIsUserCheckable;if(c==3 && (o.constraint || driver==K::Db2 || driver==K::OceanBaseOracle))return f;if(c==4 && driver!=K::SQLite && driver!=K::PostgreSQL && driver!=K::OpenGauss && driver!=K::SQLServer && driver!=K::TiDB && driver!=K::Firebird && !navidog::usesPostgresTableDesignJdbc(driver))return f;if(c==5 && !navidog::isMySqlFamily(driver) && driver!=K::PostgreSQL && driver!=K::Firebird && !navidog::hasJdbcTableObjects(driver))return f;}
+    if(kind==O::ForeignKey && c>=7){if(c<9 && driver!=K::SQLite && driver!=K::PostgreSQL && !navidog::usesOracleSql(driver) && !navidog::usesPostgresTableDesignJdbc(driver))return f;if(c==9 && (driver==K::SQLite || navidog::hasJdbcTableObjects(driver) || driver==K::Firebird || navidog::isMySqlFamily(driver)))return f;return f|Qt::ItemIsUserCheckable;}
+    if(kind==O::ForeignKey && ((c==6 && navidog::usesOracleSql(driver)) || (c==2 && driver==K::Firebird)))return f;
+    if((kind==O::Check || kind==O::Trigger) && c==2){if(driver==K::SQLite || navidog::hasJdbcTableObjects(driver) || (kind==O::Check && driver==K::Firebird) || (kind==O::Trigger && (navidog::isMySqlFamily(driver))))return f;return f|Qt::ItemIsUserCheckable;}
     if(kind==O::Trigger && c==1)return f;
     return f|Qt::ItemIsEditable;
 }
@@ -66,6 +66,8 @@ bool TableObjectModel::setData(const QModelIndex& i,const QVariant& v,int role){
 void TableObjectModel::resetObjects(const QVector<navidog::TableObject>& values){beginResetModel();objects.clear();for(auto& o:values)if(o.kind==kind)objects<<o;endResetModel();}
 void TableObjectModel::append(const navidog::TableObject& o){if(objects.size()>=512)return;auto r=objects.size();beginInsertRows({},r,r);objects<<o;endInsertRows();}
 void TableObjectModel::remove(int r){if(r<0 || r>=objects.size() || !objects[r].protectedReason.isEmpty())return;beginRemoveRows({},r,r);objects.removeAt(r);endRemoveRows();}
-QStringList TableObjectModel::choices(int c)const {if(kind==O::ForeignKey && (c==5 || c==6)){if(driver==K::DuckDb)return {"NO ACTION"};if(driver==K::Oracle)return {"NO ACTION","CASCADE","SET NULL"};if(driver==K::SQLServer || driver==K::Dameng)return {"NO ACTION","CASCADE","SET NULL","SET DEFAULT"};if(navidog::isMySqlFamily(driver))return {"NO ACTION","RESTRICT","CASCADE","SET NULL"};return {"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"};}
-    if(kind==O::Index && c==3){if(driver==K::Dameng)return {"NORMAL","FULLTEXT"};if(driver==K::DuckDb)return {"ART"};if(driver==K::TiDB)return {"BTREE"};if(navidog::isMySqlFamily(driver))return {"BTREE","HASH","FULLTEXT","SPATIAL"};if(driver==K::PostgreSQL)return {"btree","hash","gin","gist","spgist","brin"};if(driver==K::OpenGauss)return {"btree","hash","gin","gist"};if(driver==K::SQLServer)return {"NONCLUSTERED","CLUSTERED"};}return {};
+QStringList TableObjectModel::choices(int c)const {if(kind==O::ForeignKey && (c==5 || c==6)){if(driver==K::DuckDb)return {"NO ACTION"};if(navidog::usesOracleSql(driver))return c==5?QStringList{"NO ACTION","CASCADE","SET NULL"}:QStringList{"NO ACTION"};
+        if(driver==K::Db2)return c==5?QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL"}:QStringList{"NO ACTION","RESTRICT"};
+        if(driver==K::Firebird)return {"NO ACTION","CASCADE","SET NULL","SET DEFAULT"};if(driver==K::SQLServer || driver==K::Dameng)return {"NO ACTION","CASCADE","SET NULL","SET DEFAULT"};if(navidog::isMySqlFamily(driver))return {"NO ACTION","RESTRICT","CASCADE","SET NULL"};return {"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"};}
+    if(kind==O::Index && c==3){if(driver==K::Dameng)return {"NORMAL","FULLTEXT"};if(driver==K::DuckDb)return {"ART"};if(driver==K::TiDB)return {"BTREE"};if(navidog::isMySqlFamily(driver))return {"BTREE","HASH","FULLTEXT","SPATIAL"};if(driver==K::PostgreSQL)return {"btree","hash","gin","gist","spgist","brin"};if(driver==K::OpenGauss || navidog::usesPostgresTableDesignJdbc(driver))return {"btree","hash","gin","gist"};if(driver==K::Firebird)return {"ASCENDING","DESCENDING"};if(driver==K::SQLServer)return {"NONCLUSTERED","CLUSTERED"};}return {};
 }

@@ -35,7 +35,7 @@ public:
         auto* types=new navidog::ui::Select(p);types->setEditable(true);
         using K=navidog::DatabaseKind;QStringList options;
         if(kind==K::SQLite)options=QStringList{"INTEGER","TEXT","REAL","BLOB","NUMERIC"};
-        else if(kind==K::Oracle)options=QStringList{"NUMBER","NUMBER(18,2)","VARCHAR2(255)","DATE","TIMESTAMP","CLOB","BLOB"};
+        else if(navidog::usesOracleSql(kind))options=QStringList{"NUMBER","NUMBER(18,2)","VARCHAR2(255)","DATE","TIMESTAMP","CLOB","BLOB"};
         else if(kind==K::Dameng)options=QStringList{"INT","BIGINT","SMALLINT","TINYINT","BIT","DECIMAL(18,2)","NUMBER","FLOAT","DOUBLE","VARCHAR(255)","CHAR(1)","DATE","TIME","TIMESTAMP","DATETIME","VARBINARY(255)","CLOB","BLOB"};
         else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"};
         else if(navidog::usesNativePostgres(kind))options=QStringList{"integer","bigint","varchar(255)","text","numeric(18,2)","boolean","timestamp","date","jsonb","uuid","bytea"};
@@ -86,7 +86,7 @@ bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int ro
 }
 void TableColumnModel::resetColumns(QVector<navidog::TableColumn> values){beginResetModel();columns=std::move(values);endResetModel();}
 void TableColumnModel::addColumn(navidog::DatabaseKind k){insertColumn(columns.size(),k);}
-void TableColumnModel::insertColumn(int r,navidog::DatabaseKind k){if(columns.size()>=512)return;r=qBound(0,r,int(columns.size()));navidog::TableColumn c;int n=columns.size()+1;do{c.name="column_"+QString::number(n++);}while(std::any_of(columns.begin(),columns.end(),[&](auto a){return a.name==c.name;}));c.type=k==navidog::DatabaseKind::Oracle?"VARCHAR2(255)":k==navidog::DatabaseKind::SQLite?"TEXT":"VARCHAR(255)";beginInsertRows({},r,r);columns.insert(r,c);endInsertRows();}
+void TableColumnModel::insertColumn(int r,navidog::DatabaseKind k){if(columns.size()>=512)return;r=qBound(0,r,int(columns.size()));navidog::TableColumn c;int n=columns.size()+1;do{c.name="column_"+QString::number(n++);}while(std::any_of(columns.begin(),columns.end(),[&](auto a){return a.name==c.name;}));c.type=navidog::usesOracleSql(k)?"VARCHAR2(255)":k==navidog::DatabaseKind::SQLite?"TEXT":"VARCHAR(255)";beginInsertRows({},r,r);columns.insert(r,c);endInsertRows();}
 void TableColumnModel::removeColumn(int row) {
     if (row<0 || row>=columns.size() || !columns[row].protectedReason.isEmpty()) return;
     const int keyPosition = columns[row].primaryKey;
@@ -338,7 +338,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     sections->setUsesScrollButtons(true);
     sections->setIconSize(QSize(16, 16));
     layout->addWidget(sections, 1);
-    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);model=new TableColumnModel(fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite);fields->setColumnHidden(9,p.driver==K::Oracle);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);fieldLayout->addWidget(fields,1);
+    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);model=new TableColumnModel(fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite);fields->setColumnHidden(9,navidog::usesOracleSql(p.driver) || p.driver==K::Firebird || p.driver==K::Db2);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);fieldLayout->addWidget(fields,1);
     auto* properties=new QWidget;properties->setObjectName("fieldProperties");auto* propertyGrid=new QGridLayout(properties);propertyGrid->setContentsMargins(14,12,14,12);propertyGrid->setHorizontalSpacing(12);propertyGrid->setVerticalSpacing(8);
     auto* defaultEdit=new navidog::ui::TextInput;defaultEdit->setObjectName("columnDefault");auto* collationEdit=new navidog::ui::TextInput;collationEdit->setObjectName("columnCollation");auto* generatedEdit = new ReferenceSelect(ReferenceSelect::Expression, p.driver, properties);
     generatedEdit->setObjectName("columnExpression");auto* identity=new navidog::ui::CheckBox("自增 / 标识");identity->setObjectName("columnIdentity");auto* generation=new navidog::ui::Select;generation->setObjectName("columnGenerationMode");generation->addItems({"","VIRTUAL","STORED","ALWAYS","BY DEFAULT"});
@@ -450,6 +450,20 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             view->setColumnHidden(7, true);
             view->setColumnHidden(8, true);
         }
+        if (type == O::ForeignKey) {
+            if (navidog::usesOracleSql(p.driver)) view->setColumnHidden(6, true);
+            if (p.driver == K::Firebird) view->setColumnHidden(2, true);
+            if (p.driver == K::Firebird || p.driver == K::Db2) {
+                view->setColumnHidden(7, true);
+                view->setColumnHidden(8, true);
+                view->setColumnHidden(9, true);
+            }
+        }
+        if (type == O::Index && (p.driver==K::Db2 || p.driver==K::OceanBaseOracle)) {
+            view->setColumnHidden(3, true);
+            view->setColumnHidden(4, true);
+            if (p.driver==K::OceanBaseOracle) view->setColumnHidden(5, true);
+        }
         if (type == O::Trigger) {
             auto *editor = new SqlEditor;
             triggerSql = editor;
@@ -482,7 +496,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         const auto icon = type == O::Index ? Icon::Key : type == O::ForeignKey ? Icon::Link
                           : type == O::Trigger ? Icon::Automation : Icon::Protection;
         const int tab = sections->addTab(page, quickActionIcon(icon, false), navidog::tableObjectKindName(type));
-        if ((p.driver == K::DuckDb || p.driver == K::H2 || p.driver == K::OpenGauss) && type == O::Trigger) sections->setTabVisible(tab, false);
+        if ((p.driver == K::DuckDb || navidog::hasJdbcTableObjects(p.driver)) && type == O::Trigger) sections->setTabVisible(tab, false);
         connect(view,&QWidget::customContextMenuRequested,this,[this,view](QPoint at){navidog::ui::ContextMenu menu;navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Add, add->text(),this,[this]{addItem();});navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Remove, remove->text(),this,[this]{removeItem();})->setEnabled(view->currentIndex().isValid());menu.execAt(view->viewport()->mapToGlobal(at),view);});
     }
     auto* settings = new QWidget;
@@ -585,7 +599,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         order->setEnabled(!profile.readOnly && model->adjacentPrimaryKey(index.row(), offset) >= 0);
     }
     menu.execAt(fields->viewport()->mapToGlobal(at),fields);});
-    if(!existing){navidog::TableColumn c;c.name="id";c.type=p.driver==K::Oracle?"NUMBER":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
+    if(!existing){navidog::TableColumn c;c.name="id";c.type=navidog::usesOracleSql(p.driver)?"NUMBER":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
 }
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();return d;}
 bool TablePane::dirty()const {return !navidog::sameTableStructure(definition(),baseline) || name->text().trimmed()!=baseline.node.object;}
@@ -686,7 +700,7 @@ void TablePane::updateSql() {
         sql->setSourceSql(changes.join(";\n\n") + (changes.isEmpty() ? "" : ";"));
         if (!designInProgress_) {
             const bool autoCommit = navidog::isMySqlFamily(profile.driver) ||
-                                    profile.driver == K::Oracle || profile.driver == K::Dameng || profile.driver == K::H2;
+                                    navidog::usesOracleSql(profile.driver) || profile.driver == K::Dameng || profile.driver == K::H2;
             if (needsReload)
                 setFeedback("需要重新读取完整表结构；重新读取前可复制 SQL 保留当前草稿。", Feedback::Warning);
             else if (changes.isEmpty())
@@ -752,8 +766,10 @@ QString TablePane::applyDesignResult(const navidog::TableDesignResult &result, b
     return detail;
 }
 void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;if(createSchema_){const QSignalBlocker blocker(createSchema_);createSchema_->setEditText(d.node.schema);createSchema_->refreshDisplay();}loaded=true;needsReload=d.exists && !d.detailsLoaded;kind=navidog::WorkspaceTabKind::AlterTable;name->setText(d.node.object);name->setReadOnly(true);model->resetColumns(d.columns);if(model->rowCount())fields->setCurrentIndex(model->index(0,0));for(auto* m:objectModels)m->resetObjects(d.objects);{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}reload->show();updateTools();setBusy(workspaceBusy_);syncTriggerEditor();if(!pendingKind.isEmpty()){auto k=pendingKind,n=pendingName;auto op=pendingOperation;pendingKind.clear();focusObject(k,n,op);}}
-QJsonObject TablePane::sessionState()const {return {{"kind",baseline.exists?"alterTable":"createTable"},{"profileId",profileId},{"database",database},{"schema",baseline.node.schema},{"object",baseline.node.object},{"tableName",name->text()},{"baseline",navidog::tableDefinitionJson(baseline)},{"draft",navidog::tableDefinitionJson(definition())},{"loaded",loaded},{"needsReload",needsReload},{"section",sections->currentIndex()}};}
-void TablePane::restoreState(const QJsonObject& state){auto before=state["baseline"],draft=state["draft"];bool legacy=before.isArray();if(legacy){before=QJsonObject{{"columns",before}};draft=QJsonObject{{"columns",state["columns"]}};}auto savedNode=baseline.node;bool exists=baseline.exists;auto b=navidog::tableDefinitionFromJson(before.toObject());b.node=savedNode;b.exists=exists;auto after=navidog::tableDefinitionFromJson(draft.toObject());after.node=savedNode;after.node.object=after.node.name=state["tableName"].toString();after.exists=exists;acceptDefinition(after);baseline=b;kind=exists?navidog::WorkspaceTabKind::AlterTable:navidog::WorkspaceTabKind::CreateTable;name->setReadOnly(exists);reload->setVisible(exists);loaded=state["loaded"].toBool();needsReload=state["needsReload"].toBool() || (exists && (!b.detailsLoaded || (profile.driver == K::Dameng && b.rawSql.isEmpty())));sections->setCurrentIndex(qBound(0,state["section"].toInt(),sections->count()-1));setBusy(workspaceBusy_);}
+QJsonObject TablePane::sessionState()const {return {{"kind",baseline.exists?"alterTable":"createTable"},{"profileId",profileId},{"database",database},{"schema",baseline.node.schema},{"object",baseline.node.object},{"tableName",name->text()},{"baseline",navidog::tableDefinitionJson(baseline)},{"draft",navidog::tableDefinitionJson(definition())},{"loaded",loaded},{"needsReload",needsReload},{"tableObjectsV1",true},{"section",sections->currentIndex()}};}
+void TablePane::restoreState(const QJsonObject& state){auto before=state["baseline"],draft=state["draft"];bool legacy=before.isArray();if(legacy){before=QJsonObject{{"columns",before}};draft=QJsonObject{{"columns",state["columns"]}};}auto savedNode=baseline.node;bool exists=baseline.exists;auto b=navidog::tableDefinitionFromJson(before.toObject());b.node=savedNode;b.exists=exists;auto after=navidog::tableDefinitionFromJson(draft.toObject());after.node=savedNode;after.node.object=after.node.name=state["tableName"].toString();after.exists=exists;acceptDefinition(after);baseline=b;kind=exists?navidog::WorkspaceTabKind::AlterTable:navidog::WorkspaceTabKind::CreateTable;name->setReadOnly(exists);reload->setVisible(exists);loaded=state["loaded"].toBool();needsReload=state["needsReload"].toBool() || (exists &&
+        ((navidog::usesPostgresTableDesignJdbc(profile.driver) || profile.driver==K::Db2) && !state["tableObjectsV1"].toBool())) ||
+        (exists && (!b.detailsLoaded || (profile.driver == K::Dameng && b.rawSql.isEmpty())));sections->setCurrentIndex(qBound(0,state["section"].toInt(),sections->count()-1));setBusy(workspaceBusy_);}
 void TablePane::updateTools() {
     const bool column = sections->currentWidget() == fieldPage_;
     const auto value = sections->currentWidget()->property("objectKind");
@@ -778,7 +794,7 @@ void TablePane::addItem(bool insertAtCurrent){
     if (!add->isEnabled()) return;
     if(sections->currentWidget()==fieldPage_){int r=insertAtCurrent?qMax(0,fields->currentIndex().row()):model->rowCount();model->insertColumn(r,profile.driver);fields->setCurrentIndex(model->index(r,0));fields->edit(model->index(r,0));return;}auto v=sections->currentWidget()->property("objectKind");if(!v.isValid())return;auto type=O(v.toInt());auto* m=objectModels[int(type)];navidog::TableObject o;o.kind=type;auto base=navidog::tableObjectKindKey(type)+"_";int n=m->rowCount()+1;do{o.name=base+QString::number(n++);}while(std::any_of(m->objects.begin(),m->objects.end(),[&](auto a){return a.name==o.name;}));if (type == O::ForeignKey && profile.driver != K::SQLite)
     o.referenceSchema = navidog::isMySqlFamily(profile.driver) ? baseline.node.database : baseline.node.schema;
-    if(type==O::Trigger){auto d=definition();if(profile.driver==K::Dameng && !baseline.exists)d.node.schema.clear();auto table=navidog::tableQualifiedName(profile,d.node);auto trigger=d.node;trigger.object=o.name;auto id=navidog::tableQualifiedName(profile,trigger);if(profile.driver==K::SQLite)o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+navidog::quoteIdentifier(d.node.object,profile.driver)+" BEGIN\n    SELECT 1;\nEND";else if(navidog::usesNativePostgres(profile.driver))o.sql="CREATE TRIGGER "+navidog::quoteIdentifier(o.name,profile.driver)+" AFTER INSERT ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+navidog::quoteIdentifier(d.node.schema,profile.driver)+".trigger_function()";else if(profile.driver==K::SQLServer)o.sql="CREATE TRIGGER "+id+" ON "+table+" AFTER INSERT AS\nBEGIN\n    SET NOCOUNT ON;\nEND";else if(profile.driver==K::Oracle || profile.driver==K::Dameng)o.sql="CREATE OR REPLACE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    NULL;\nEND;";else o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    SET @navidog_trigger_seen = 1;\nEND";}
+    if(type==O::Trigger){auto d=definition();if(profile.driver==K::Dameng && !baseline.exists)d.node.schema.clear();auto table=navidog::tableQualifiedName(profile,d.node);auto trigger=d.node;trigger.object=o.name;auto id=navidog::tableQualifiedName(profile,trigger);if(profile.driver==K::SQLite)o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+navidog::quoteIdentifier(d.node.object,profile.driver)+" BEGIN\n    SELECT 1;\nEND";else if(navidog::usesNativePostgres(profile.driver))o.sql="CREATE TRIGGER "+navidog::quoteIdentifier(o.name,profile.driver)+" AFTER INSERT ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+navidog::quoteIdentifier(d.node.schema,profile.driver)+".trigger_function()";else if(profile.driver==K::SQLServer)o.sql="CREATE TRIGGER "+id+" ON "+table+" AFTER INSERT AS\nBEGIN\n    SET NOCOUNT ON;\nEND";else if(profile.driver==K::Firebird)o.sql="CREATE TRIGGER "+id+" FOR "+table+" ACTIVE AFTER INSERT POSITION 0 AS\nBEGIN\nEND";else if(navidog::usesOracleSql(profile.driver) || profile.driver==K::Dameng)o.sql="CREATE OR REPLACE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    NULL;\nEND;";else o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    SET @navidog_trigger_seen = 1;\nEND";}
     m->append(o);auto* view=objectViews[int(type)];view->setCurrentIndex(m->index(m->rowCount()-1,0));view->edit(view->currentIndex());}
 void TablePane::removeItem(){
     if (!remove->isEnabled()) return;

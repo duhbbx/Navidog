@@ -17,9 +17,6 @@ QString literal(QString s,K kind) {
     if(kind==K::PostgreSQL) s.replace("\\","\\\\");
     s.replace("'","''"); return (kind==K::PostgreSQL ? "E'" : kind==K::SQLServer ? "N'" : "'")+s+"'";
 }
-sql::Dialect dialect(K k) {
-    return mysql(k) ? sql::Dialect::MySQL : (usesNativePostgres(k) || k==K::DuckDb || k==K::OpenGauss) ? sql::Dialect::PostgreSQL : (k==K::Oracle || k==K::Dameng) ? sql::Dialect::Oracle : k==K::SQLServer ? sql::Dialect::SQLServer : sql::Dialect::SQLite;
-}
 void validate(const TableColumn& c,K k) {
     if(c.name.trimmed().isEmpty() || c.name.contains(QChar::Null))fail("字段名不能为空或包含空字符");
     const auto typeTokens=design::tokens(c.type,k);if(typeTokens.isEmpty())fail("请填写字段类型");int typeDepth=0;const auto first=typeTokens.first().text.toUpper();
@@ -32,7 +29,7 @@ void validate(const TableColumn& c,K k) {
     if(k==K::Dameng && (!c.generatedExpression.isEmpty() || !c.collation.isEmpty()))
         fail("达梦生成表达式和字段排序规则请通过 SQL 修改");
     if(c.defaultExpression.trimmed().isEmpty())return;
-    auto bytes=c.defaultExpression.toUtf8();auto lexed=sql::lex(std::string_view(bytes.constData(),bytes.size()),dialect(k));int depth=0;
+    auto bytes=c.defaultExpression.toUtf8();auto lexed=sql::lex(std::string_view(bytes.constData(),bytes.size()),scriptDialect(k));int depth=0;
     if(!lexed.diagnostics.empty())fail("默认值表达式未闭合");
     for(auto t:lexed.tokens) {
         auto text=bytes.mid(t.begin,t.end-t.begin);
@@ -51,8 +48,8 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
     if(!c.generatedExpression.isEmpty()) {
         design::expression(c.generatedExpression,k);
         if(k==K::SQLServer)out=quoteIdentifier(c.name,k)+" AS ("+c.generatedExpression+")"+(c.generation=="STORED"?" PERSISTED":"");
-        else if(k==K::Oracle || k==K::DuckDb)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
-        else if(k==K::H2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
+        else if(usesOracleSql(k) || k==K::DuckDb)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
+        else if(k==K::H2 || k==K::Firebird || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
         else out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") "+(c.generation=="VIRTUAL" && k!=K::PostgreSQL?"VIRTUAL":"STORED");
     }else {
         if(c.autoIncrement && k!=K::SQLite) {
@@ -63,8 +60,8 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
         }
         if(!c.defaultExpression.trimmed().isEmpty())out+=" DEFAULT "+c.defaultExpression.trimmed();
     }
-    if(!c.nullable || c.primaryKey || (k==K::Dameng && c.autoIncrement))out+=" NOT NULL";
-    else if(k!=K::SQLite && c.generatedExpression.isEmpty())out+=" NULL";
+    if(!c.nullable || c.primaryKey || ((k==K::Dameng || k==K::Firebird) && c.autoIncrement))out+=" NOT NULL";
+    else if(k!=K::SQLite && k!=K::Firebird && k!=K::Db2 && c.generatedExpression.isEmpty())out+=" NULL";
     if(attributes && !c.attributes.isEmpty())out+=" "+c.attributes;
     if(mysql(k) && !c.comment.isEmpty())out+=" COMMENT "+design::ddlLiteral(c.comment,k);
     return out;
@@ -100,11 +97,19 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     if(mysql(p.driver) && !n.database.isEmpty())parts<<n.database;
     else {
         if(p.driver==K::DuckDb && !n.database.isEmpty() && n.database!=p.database)parts<<n.database;
-        if(!n.schema.isEmpty())parts<<n.schema;
+        if(p.driver!=K::Firebird && !n.schema.isEmpty())parts<<n.schema;
     }
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (usesOracleSql(p.driver) && node.schema.isEmpty()) {
+        auto target = node;
+        target.schema = checked(db, "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual", cancel)
+            .rows.value(0).value(0).toString();
+        if (target.schema.isEmpty()) fail("无法读取当前 Schema");
+        return readTableDefinition(db, p, target, cancel, details);
+    }
+    if (p.driver == K::Firebird) return design::readFirebirdTable(db, node, cancel, details);
     if (p.driver == K::DuckDb) return design::readDuckDbTable(db, node, cancel, details);
     if (p.driver == K::Dameng) {
         auto target = node;
@@ -120,8 +125,15 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         return table;
     }
     if(usesJdbcCatalog(p.driver)){
-        auto table = readJdbcTable(db,node,cancel);
-        if (details && (p.driver==K::H2 || p.driver==K::OpenGauss) && node.kind!="view")
+        auto target = node;
+        if ((usesPostgresTableDesignJdbc(p.driver) || p.driver==K::Db2) && target.schema.isEmpty()) {
+            const auto sql = p.driver==K::Db2 ? "VALUES CURRENT SCHEMA" : "SELECT current_schema()";
+            target.schema = checked(db, sql, cancel).rows.value(0).value(0).toString();
+            if (target.schema.isEmpty()) fail("无法读取当前 Schema");
+        }
+        auto table = readJdbcTable(db,target,cancel);
+        if (hasJdbcTableObjects(p.driver) && node.kind!="view") table.detailsLoaded=false;
+        if (details && hasJdbcTableObjects(p.driver) && node.kind!="view")
             readTableDetails(db,p,table,cancel);
         return table;
     }
@@ -162,7 +174,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     } else if(usesNativePostgres(k)) {
         r=checked(db,"SELECT a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull::int,pg_get_expr(d.adbin,d.adrelid),COALESCE(array_position(i.indkey::smallint[],a.attnum)+1,0),a.attidentity::text,a.attgenerated::text FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace s ON s.oid=t.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum LEFT JOIN pg_index i ON i.indrelid=t.oid AND i.indisprimary WHERE s.nspname="+lit(node.schema)+" AND t.relname="+lit(node.object)+" AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",cancel);
         for(auto row:r.rows) {TableColumn c;c.originalName=c.name=row[0].toString();c.type=row[1].toString();c.nullable=!row[2].toBool();c.defaultExpression=row[3].toString();c.primaryKey=row[4].toInt();if(!row[5].toString().isEmpty()){c.autoIncrement=true;c.generation=row[5].toString()=="a"?"ALWAYS":"BY DEFAULT";if(!details)c.protectedReason="标识字段使用数据库默认值";}if(!row[6].toString().isEmpty()){c.generatedExpression=c.defaultExpression;c.defaultExpression.clear();c.generation="STORED";c.protectedReason="已有生成表达式请使用引擎支持的 SQL 修改";}out.columns<<c;}
-    } else if(k==K::Oracle) {
+    } else if(usesOracleSql(k)) {
         r=checked(db,"SELECT c.column_name,c.data_type,c.nullable,c.data_default,c.data_precision,c.data_scale,c.char_length,c.char_used,COALESCE(pk.position,0),c.virtual_column FROM all_tab_cols c LEFT JOIN (SELECT cc.owner,cc.table_name,cc.column_name,cc.position FROM all_cons_columns cc JOIN all_constraints ac ON ac.owner=cc.owner AND ac.constraint_name=cc.constraint_name WHERE ac.constraint_type='P') pk ON pk.owner=c.owner AND pk.table_name=c.table_name AND pk.column_name=c.column_name WHERE c.owner="+lit(node.schema)+" AND c.table_name="+lit(node.object)+" AND c.hidden_column='NO' ORDER BY c.column_id",cancel);
         for(auto row:r.rows) {TableColumn c;c.originalName=c.name=row[0].toString();c.type=row[1].toString();c.nullable=row[2].toString()=="Y";c.defaultExpression=row[3].toString().trimmed();c.primaryKey=row[8].toInt();if(c.type=="NUMBER" && row[4].isValid())c.type+="("+row[4].toString()+","+QString::number(row[5].toInt())+")";if(c.type=="VARCHAR2" || c.type=="CHAR" || c.type=="NVARCHAR2" || c.type=="NCHAR")c.type+="("+row[6].toString()+QString((c.type=="VARCHAR2" || c.type=="CHAR") ? (row[7].toString()=="C" ? " CHAR" : " BYTE") : "")+")";if(row[9].toString()=="YES" || c.defaultExpression.contains("NEXTVAL",Qt::CaseInsensitive))c.protectedReason="标识 / 生成字段请使用 SQL 修改";out.columns<<c;}
     } else if(k==K::SQLServer) {
@@ -192,14 +204,15 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(after.node.object.trimmed().isEmpty() || after.node.object.contains(QChar::Null))fail("请填写表名");
     if(after.columns.isEmpty())fail("至少需要一个字段");
     if(after.columns.size()>512)fail("表设计最多支持 512 个字段");
+    const bool exactNames = usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle;
     for(const auto& c:after.columns) {
-        auto name=c.name.toCaseFolded();if(names.contains(name))fail("字段名重复："+c.name);names.insert(name);
+        auto name=exactNames ? c.name : c.name.toCaseFolded();if(names.contains(name))fail("字段名重复："+c.name);names.insert(name);
         if(!c.originalName.isEmpty()){if(origins.contains(c.originalName))fail("字段来源重复");origins.insert(c.originalName);}
         auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](auto a){return a.name==c.originalName;});
         if(!c.originalName.isEmpty() && old==before.columns.end())fail("字段来源不在原始表结构中，请重新读取");
         if(old==before.columns.end() || old->name!=c.name || !sameProperties(*old,c))validate(c,k);
     }
-    if(usesJdbcCatalog(k) && k!=K::H2 && k!=K::OpenGauss && (before.objects!=after.objects || before.comment!=after.comment))
+    if(usesJdbcCatalog(k) && !hasJdbcTableObjects(k) && (before.objects!=after.objects || before.comment!=after.comment))
         fail("此 JDBC 驱动的表设计支持字段和主键。其他表对象请用 SQL 修改。");
     if(!before.exists){TableDefinition empty;return QStringList{createTableSql(p,after)}+tableObjectCreates(p,empty,after)+tablePropertySql(p,empty,after);}
     if(k==K::SQLite && requiresSqliteRebuild(before,after))return sqliteRebuildSql(p,before,after);
@@ -208,7 +221,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(!mysql(k) && k!=K::SQLite && design::existingColumnOrder(before,after)!=design::columnOrder(after))fail("该引擎不支持原地修改字段顺序");
     // Renames must not collide with a still-existing column in the operation order.
     for(auto c:after.columns)if(!c.originalName.isEmpty() && c.originalName!=c.name)
-        for(auto old:before.columns)if(old.name.compare(c.name,Qt::CaseInsensitive)==0)fail("重命名的目标字段名已存在，请分次修改");
+        for(auto old:before.columns)if(old.name.compare(c.name,exactNames ? Qt::CaseSensitive : Qt::CaseInsensitive)==0)fail("重命名的目标字段名已存在，请分次修改");
     // Existing primary keys, identity, generated fields and dependencies need richer editors.
     const bool keyChanged=primary(before)!=primary(after,true);
     if (k == K::Dameng && keyChanged) {
@@ -230,7 +243,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         auto now=std::find_if(after.columns.begin(),after.columns.end(),[&](auto a){return a.originalName==old.name;});
         if(now==after.columns.end()) {
             if(!old.protectedReason.isEmpty())fail(old.protectedReason);
-            statements<<"ALTER TABLE "+table+" DROP COLUMN "+quoteIdentifier(old.name,k);continue;
+            statements<<"ALTER TABLE "+table+(k==K::Firebird?" DROP ":" DROP COLUMN ")+quoteIdentifier(old.name,k);continue;
         }
         auto properties = *now;
         properties.primaryKey = old.primaryKey;
@@ -238,7 +251,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         const bool changed = !sameProperties(old, properties);
         if(!renamed && !changed)continue;
         auto withoutComment=properties;withoutComment.comment=old.comment;
-        if(usesJdbcCatalog(k) && k!=K::H2 && k!=K::OpenGauss && old.comment!=now->comment)fail("请通过 SQL 修改字段注释");
+        if(usesJdbcCatalog(k) && !hasJdbcTableObjects(k) && old.comment!=now->comment)fail("请通过 SQL 修改字段注释");
         if(!renamed && sameProperties(old,withoutComment) && !mysql(k))continue;
         if(!old.protectedReason.isEmpty())fail(old.protectedReason);
         auto column=quoteIdentifier(now->name,k);
@@ -248,15 +261,18 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         }
         if(renamed) {
             if(k==K::SQLServer)statements<<"EXEC sys.sp_rename @objname="+literal(table+"."+quoteIdentifier(old.name,k),k)+", @newname="+literal(now->name,k)+", @objtype=N'COLUMN'";
+            else if(k==K::Firebird)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+quoteIdentifier(old.name,k)+" TO "+column;
             else statements<<"ALTER TABLE "+table+" RENAME COLUMN "+quoteIdentifier(old.name,k)+" TO "+column;
         }
         if(!changed)continue;
         if(k==K::SQLite)fail("当前 SQLite 支持增删字段及重命名；修改字段类型、默认值或约束需通过 SQL 重建表");
 
         if(now->primaryKey && now->nullable)fail("主键字段不能允许 NULL");
-        if (k==K::DuckDb) {
+        if (k==K::DuckDb || k==K::Firebird) {
+            if(k==K::Firebird && (old.autoIncrement!=now->autoIncrement || old.generation!=now->generation))
+                fail("请通过 SQL 修改 Firebird 已有字段的自增方式");
             if(old.generatedExpression!=now->generatedExpression || old.collation!=now->collation)
-                fail("DuckDB 修改已有字段的生成表达式或排序规则需要重建表");
+                fail("请通过 SQL 修改已有字段的生成表达式或排序规则");
             const auto prefix = "ALTER TABLE " + table + " ALTER COLUMN " + column;
             if(old.type!=now->type)statements<<prefix+" TYPE "+now->type;
             if(old.defaultExpression!=now->defaultExpression)
@@ -269,6 +285,9 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if(old.defaultExpression!=now->defaultExpression)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->defaultExpression.isEmpty()?" DROP DEFAULT":" SET DEFAULT "+now->defaultExpression);
             if(old.nullable!=now->nullable)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->nullable?" DROP NOT NULL":" SET NOT NULL");
         } else if(usesJdbcCatalog(k)) {
+            if ((usesPostgresTableDesignJdbc(k) || k==K::Db2) &&
+                (old.generatedExpression!=now->generatedExpression || old.collation!=now->collation))
+                fail("请通过 SQL 修改已有字段的生成表达式或排序规则");
             if(old.autoIncrement!=now->autoIncrement || old.generation!=now->generation)
                 fail("请通过 SQL 修改生成字段");
             if(old.type!=now->type)
@@ -279,7 +298,10 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                     (now->defaultExpression.isEmpty() ? " DROP DEFAULT" : " SET DEFAULT "+now->defaultExpression);
             if(old.nullable!=now->nullable)
                 statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->nullable ? " DROP NOT NULL" : " SET NOT NULL");
-        } else if(k==K::Oracle || k==K::Dameng) {
+        } else if(usesOracleSql(k) || k==K::Dameng) {
+            if(k==K::OceanBaseOracle && (old.autoIncrement!=now->autoIncrement || old.generation!=now->generation ||
+                                        old.generatedExpression!=now->generatedExpression || old.collation!=now->collation))
+                fail("请通过 SQL 修改已有 OceanBase 字段的标识、生成表达式或排序规则");
             if(k==K::Dameng && old.autoIncrement!=now->autoIncrement)
                 fail("请通过 SQL 修改达梦已有字段的自增方式");
             QStringList changes;
@@ -288,7 +310,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if(removeDefault)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" DROP DEFAULT";
             else if(old.defaultExpression!=now->defaultExpression)changes<<"DEFAULT "+(now->defaultExpression.isEmpty()?QString("NULL"):now->defaultExpression);
             if(old.nullable!=now->nullable)changes<<(now->nullable?"NULL":"NOT NULL");
-            if(k!=K::Dameng || !changes.isEmpty())
+            if(!changes.isEmpty())
                 statements<<"ALTER TABLE "+table+" MODIFY ("+column+" "+changes.join(' ')+")";
         } else if(k==K::SQLServer) {
             if(old.defaultExpression!=now->defaultExpression){
@@ -300,7 +322,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     }
     for(auto c:after.columns)if(c.originalName.isEmpty()) {
 
-        statements<<"ALTER TABLE "+table+(k==K::Oracle?" ADD (":" ADD ")+columnSql(c,k,false)+(k==K::Oracle?")":"");
+        statements<<"ALTER TABLE "+table+(usesOracleSql(k)?" ADD (":" ADD ")+columnSql(c,k,false)+(usesOracleSql(k)?")":"");
     }
     if(keyChanged && !primary(after).isEmpty()){
         auto keys=primary(after);for(auto& key:keys)key=quoteIdentifier(key,k);
@@ -335,6 +357,20 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                                     const TableDefinition& requested,const Cancellation& cancel) {
     auto before=original, after=requested;
     TableDesignResult result;result.definition=before;bool transaction=false,commitAttempted=false;std::unique_ptr<Database> db;
+    const bool driverTransaction = p.driver==K::Firebird || p.driver==K::Db2 ||
+                                   usesPostgresTableDesignJdbc(p.driver);
+    auto transact = [&](TransactionAction action, const Cancellation& token) {
+        if (driverTransaction) {
+            const auto response=db->transaction(action,token);
+            if (response.cancelled) fail("操作已停止");
+            if (!response.error.isEmpty()) fail(response.error);
+        } else {
+            const auto command = action==TransactionAction::Commit ? "COMMIT" :
+                action==TransactionAction::Rollback ? "ROLLBACK" :
+                p.driver==K::SQLServer ? "BEGIN TRANSACTION" : p.driver==K::SQLite ? "BEGIN IMMEDIATE" : "BEGIN";
+            checked(*db,command,token);
+        }
+    };
     try {
         if(p.http.enabled)fail("HTTP 隧道不支持表设计会话，请使用直连或 SSH 保存结构");
         if(p.readOnly)fail("只读连接无法保存表结构");
@@ -357,15 +393,20 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         const bool rebuild=p.driver==K::SQLite && before.exists && requiresSqliteRebuild(before,after);
         if(rebuild){checked(*db,"PRAGMA foreign_keys=OFF",cancel);checked(*db,"PRAGMA legacy_alter_table=ON",cancel);}
         if(p.driver==K::SQLite || usesNativePostgres(p.driver) || p.driver==K::SQLServer ||
-           p.driver==K::DuckDb || p.driver==K::OpenGauss) {
-            checked(*db,p.driver==K::SQLServer?"BEGIN TRANSACTION":p.driver==K::SQLite?"BEGIN IMMEDIATE":"BEGIN",cancel);
+           p.driver==K::DuckDb || p.driver==K::OpenGauss || driverTransaction) {
+            transact(TransactionAction::Begin,cancel);
             transaction=true;
         }
-        if(before.exists && (usesNativePostgres(p.driver) || p.driver==K::OpenGauss)) {
-            const bool gauss = p.driver == K::OpenGauss;
+        if(before.exists && (usesNativePostgres(p.driver) || p.driver==K::OpenGauss || usesPostgresTableDesignJdbc(p.driver))) {
+            const bool gauss = p.driver == K::OpenGauss || usesPostgresTableDesignJdbc(p.driver);
             if (!gauss) checked(*db,"SET LOCAL lock_timeout=5000",cancel);
             checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN ACCESS EXCLUSIVE MODE"+
                         (gauss ? " NOWAIT" : ""),cancel);
+        }
+        if (p.driver==K::Db2) {
+            checked(*db,"SET CURRENT LOCK TIMEOUT 5",cancel);
+            if (before.exists)
+                checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE",cancel);
         }
         if(before.exists && (!before.detailsLoaded || !sameTableStructure(readTableDefinition(*db,p,before.node,cancel),before)))fail("表结构已被其他操作修改，请重新读取后再保存");
         QString mysqlMode;
@@ -375,13 +416,13 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             auto r=db->executeDefinition(sql,{},cancel);if(r.cancelled)fail("保存已停止");if(!r.error.isEmpty())fail(r.error);++result.appliedStatements;}
         if(mysql(p.driver))checked(*db,"SET SESSION sql_mode="+literal(mysqlMode,p.driver),cancel);
         if(rebuild && !checked(*db,"PRAGMA foreign_key_check",cancel).rows.isEmpty())fail("修改后存在外键不一致，已取消保存");
-        if(transaction) {commitAttempted=true;checked(*db,"COMMIT",cancel);transaction=false;}
+        if(transaction) {commitAttempted=true;transact(TransactionAction::Commit,cancel);transaction=false;}
         result.definition=after;result.definition.exists=true;
         // Do not report committed DDL as failed merely because metadata refresh failed.
         try {result.definition=readTableDefinition(*db,p,after.node,cancel);}catch(const std::exception& e) {result.refreshError=QString::fromUtf8(e.what());result.definition.detailsLoaded=false;for(auto& c:result.definition.columns)c.originalName=c.name;for(auto& o:result.definition.objects)o.originalName=o.name;}
     } catch(const std::exception& e) {
         result.error=QString::fromUtf8(e.what());result.cancelled=cancel->load();
-        if(transaction && db) {try {checked(*db,"ROLLBACK",cancellation());result.rolledBack=true;}catch(...) {db.reset();if(!commitAttempted)result.rolledBack=true;} }
+        if(transaction && db) {try {transact(TransactionAction::Rollback,cancellation());result.rolledBack=true;}catch(...) {db.reset();if(!commitAttempted)result.rolledBack=true;} }
         result.partial=result.appliedStatements>0 && !result.rolledBack;
     }
     return result;

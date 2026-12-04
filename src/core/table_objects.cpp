@@ -14,24 +14,32 @@ bool sameTableStructure(const TableDefinition& a,const TableDefinition& b){auto 
 namespace {
 QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail("外键操作不支持："+s);return value;}
 QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+quoteIdentifier(o.name,k)+" ";
-    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema;else if(k!=K::SQLite)n.schema=o.referenceSchema;
+    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
+        if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle))
+            n.schema=table.schema;
         if (k==K::DuckDb) {
             if (!n.schema.isEmpty() && n.schema.compare(table.schema, Qt::CaseInsensitive)!=0)
                 fail("DuckDB 外键必须引用同一 Schema 中的表");
             n.schema=table.schema;
         }out+="FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableQualifiedName(p,n)+" ("+formatIdentifierList(o.referenceColumns,k)+")";
-        auto del=action(o.onDelete),upd=action(o.onUpdate);if(k==K::Dameng && (del=="RESTRICT" || upd=="RESTRICT"))fail("达梦请使用 NO ACTION 代替 RESTRICT");if(k==K::Oracle){if(upd!="NO ACTION")fail("Oracle 不支持外键 ON UPDATE");if(del!="NO ACTION" && del!="CASCADE" && del!="SET NULL")fail("Oracle 删除规则仅支持 NO ACTION / CASCADE / SET NULL");if(del!="NO ACTION")out+=" ON DELETE "+del;}else{if(mysql(k) && (del=="SET DEFAULT" || upd=="SET DEFAULT"))fail("MySQL / OceanBase 不支持 SET DEFAULT 外键规则");if(k==K::SQLServer && (del=="RESTRICT" || upd=="RESTRICT"))fail("SQL Server 请使用 NO ACTION 代替 RESTRICT");out+=" ON DELETE "+del+" ON UPDATE "+upd;}
+        auto del=action(o.onDelete),upd=action(o.onUpdate);if(k==K::Dameng && (del=="RESTRICT" || upd=="RESTRICT"))fail("达梦请使用 NO ACTION 代替 RESTRICT");if(usesOracleSql(k)){if(upd!="NO ACTION")fail("Oracle 方言不支持外键 ON UPDATE");if(del!="NO ACTION" && del!="CASCADE" && del!="SET NULL")fail("Oracle 删除规则仅支持 NO ACTION / CASCADE / SET NULL");if(del!="NO ACTION")out+=" ON DELETE "+del;}else{if(mysql(k) && (del=="SET DEFAULT" || upd=="SET DEFAULT"))fail("MySQL / OceanBase 不支持 SET DEFAULT 外键规则");if(k==K::Db2 && (del=="SET DEFAULT" || (upd!="NO ACTION" && upd!="RESTRICT")))
+            fail("Db2 的更新规则支持 NO ACTION / RESTRICT，删除规则支持 NO ACTION / RESTRICT / CASCADE / SET NULL");
+        if(k==K::Firebird && (del=="RESTRICT" || upd=="RESTRICT"))fail("Firebird 请使用 NO ACTION 代替 RESTRICT");
+        if(k==K::SQLServer && (del=="RESTRICT" || upd=="RESTRICT"))fail("SQL Server 请使用 NO ACTION 代替 RESTRICT");out+=" ON DELETE "+del+" ON UPDATE "+upd;}
     }else if(o.kind==TableObjectKind::Check){if(o.expression.trimmed().isEmpty())fail("请填写检查表达式");expression(o.expression,k);out+="CHECK ("+o.expression+")";
     }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out+="UNIQUE ("+o.expression+")";}else fail("无效的约束类型");
+    if ((k==K::Firebird || k==K::Db2 || usesPostgresTableDesignJdbc(k)) && !o.enabled)
+        fail("请通过 SQL 管理该数据库约束的验证或启用状态");
     if (k==K::H2 && !o.enabled) fail("H2 通过表级引用完整性开关控制外键状态");
     if (k==K::DuckDb && o.kind==TableObjectKind::ForeignKey &&
         (action(o.onDelete)!="NO ACTION" || action(o.onUpdate)!="NO ACTION"))
         fail("DuckDB 外键操作请选择 NO ACTION");
-    if(o.deferrable){if(k!=K::PostgreSQL && k!=K::Oracle && k!=K::SQLite)fail("该引擎不支持可延迟约束");out+=" DEFERRABLE";if(o.initiallyDeferred)out+=" INITIALLY DEFERRED";}
-    if(mysql(k) && o.kind==TableObjectKind::Check && !o.enabled){if(k==K::MariaDB)fail("MariaDB 不支持逐个禁用 CHECK 约束，请保留启用状态。");out+=" NOT ENFORCED";}if((k==K::Oracle || k==K::Dameng) && !o.enabled)out+=" DISABLE";
+    if(o.deferrable){if(k!=K::PostgreSQL && !usesOracleSql(k) && !usesPostgresTableDesignJdbc(k) && k!=K::SQLite)fail("该引擎不支持可延迟约束");out+=" DEFERRABLE";if(o.initiallyDeferred)out+=" INITIALLY DEFERRED";}
+    if(mysql(k) && o.kind==TableObjectKind::Check && !o.enabled){if(k==K::MariaDB)fail("MariaDB 不支持逐个禁用 CHECK 约束，请保留启用状态。");out+=" NOT ENFORCED";}if((usesOracleSql(k) || k==K::Dameng) && !o.enabled)out+=" DISABLE";
     return out;
 }
-void validateObjectSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto ts=tokens(o.sql,p.driver);int first=0;while(first<ts.size() && ts[first].kind==sql::TokenKind::Comment)++first;if(first>=ts.size() || ts[first].text.compare("CREATE",Qt::CaseInsensitive)!=0)fail("对象完整定义必须以 CREATE 开始");int start=-1,on=-1;auto word=o.kind==TableObjectKind::Trigger?QString("TRIGGER"):QString("INDEX");for(int i=0;i<ts.size();++i){if(start<0 && ts[i].kind==sql::TokenKind::Word && ts[i].text.compare(word,Qt::CaseInsensitive)==0){start=i+1;continue;}if(start>=0 && ts[i].kind==sql::TokenKind::Word && ts[i].text.compare("ON",Qt::CaseInsensitive)==0){on=i+1;break;}}if(start<0 || on<0)fail("对象定义需要 CREATE "+word+" … ON 当前表");
+void validateObjectSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto ts=tokens(o.sql,p.driver);int first=0;while(first<ts.size() && ts[first].kind==sql::TokenKind::Comment)++first;if(first>=ts.size() || ts[first].text.compare("CREATE",Qt::CaseInsensitive)!=0)fail("对象完整定义必须以 CREATE 开始");int start=-1,on=-1;auto word=o.kind==TableObjectKind::Trigger?QString("TRIGGER"):QString("INDEX");for(int i=0;i<ts.size();++i){if(start<0 && ts[i].kind==sql::TokenKind::Word && ts[i].text.compare(word,Qt::CaseInsensitive)==0){start=i+1;continue;}if(start>=0 && ts[i].kind==sql::TokenKind::Word && (ts[i].text.compare("ON",Qt::CaseInsensitive)==0 ||
+        (p.driver==K::Firebird && o.kind==TableObjectKind::Trigger && ts[i].text.compare("FOR",Qt::CaseInsensitive)==0))){on=i+1;break;}}if(start<0 || on<0)fail("对象定义需要 CREATE "+word+" … ON 当前表");
     if (p.driver == K::Dameng && o.kind == TableObjectKind::Index) {
         const bool context = start >= 3 && ts[start-2].text.compare("CONTEXT", Qt::CaseInsensitive) == 0;
         if (context != (o.method == "FULLTEXT"))
@@ -40,8 +48,15 @@ void validateObjectSql(const ConnectionProfile& p,const TableDefinition& d,const
             if (ts[i].kind == sql::TokenKind::Symbol && ts[i].text == ";")
                 fail("请填写单条达梦索引定义。");
     }
-    auto identity=[&](int i){QStringList parts;if(i+2<ts.size() && ts[i].text.compare("IF",Qt::CaseInsensitive)==0)i+=3;if(i<ts.size() && ts[i].text.compare("ONLY",Qt::CaseInsensitive)==0)++i;while(i<ts.size()){if(ts[i].kind!=sql::TokenKind::Word && ts[i].kind!=sql::TokenKind::Identifier)break;parts<<unquote(ts[i++].text);if(i>=ts.size() || ts[i].text!=".")break;++i;}return parts;};auto name=identity(start),table=identity(on);if(name.isEmpty() || name.last()!=o.name)fail("完整定义中的对象名称必须与名称列一致："+o.name);if(table.isEmpty() || table.last()!=d.node.object)fail("完整定义的 ON 目标必须是当前表："+d.node.object);auto schema=mysql(p.driver)?d.node.database:d.node.schema;if(table.size()>1 && !schema.isEmpty() && table[table.size()-2]!=schema)fail("完整定义的数据库 / Schema 与当前表不一致");if(p.driver==K::OpenGauss && !schema.isEmpty() && table.size()!=2)
-        fail("openGauss 索引定义中的表名需要带 Schema");
+    auto identity=[&](int i){QStringList parts;if(i+2<ts.size() && ts[i].text.compare("IF",Qt::CaseInsensitive)==0)i+=3;if(i<ts.size() && ts[i].text.compare("ONLY",Qt::CaseInsensitive)==0)++i;while(i<ts.size()){if(ts[i].kind!=sql::TokenKind::Word && ts[i].kind!=sql::TokenKind::Identifier)break;parts<<unquote(ts[i++].text);if(i>=ts.size() || ts[i].text!=".")break;++i;}return parts;};auto name=identity(start),table=identity(on);if(name.isEmpty() || name.last()!=o.name)fail("完整定义中的对象名称必须与名称列一致："+o.name);if(table.isEmpty() || table.last()!=d.node.object)fail("完整定义的 ON 目标必须是当前表："+d.node.object);auto schema=mysql(p.driver)?d.node.database:d.node.schema;if(table.size()>1 && !schema.isEmpty() && table[table.size()-2]!=schema)fail("完整定义的数据库 / Schema 与当前表不一致");if((p.driver==K::OpenGauss || usesPostgresTableDesignJdbc(p.driver) || p.driver==K::OceanBaseOracle || p.driver==K::Db2) && !schema.isEmpty() && table.size()!=2)
+        fail("完整定义中的目标表名需要带 Schema");
+    if(usesPostgresTableDesignJdbc(p.driver) && name.size()>1 &&
+        (name.size()!=2 || name.front()!=schema))
+        fail("请在完整定义中使用当前 Schema 下的索引名称");
+    if((p.driver==K::OceanBaseOracle || p.driver==K::Db2) && (name.size()!=2 || name.front()!=schema))
+        fail("请在完整定义中指定当前 Schema 下的对象");
+    if(p.driver==K::Firebird && (name.size()!=1 || table.size()!=1))
+        fail("Firebird 表和表附属对象使用不带 Schema 的名称");
     if(p.driver==K::Dameng && (name.size()>2 || (name.size()==2 && name.front()!=schema) || table.size()>2))fail("完整定义的对象和表必须位于当前 Schema");}
 void validateTiDbIndexSql(const ConnectionProfile &profile, const TableDefinition &definition,
                         const QString &statement) {
@@ -75,7 +90,7 @@ void validateTiDbIndexSql(const ConnectionProfile &profile, const TableDefinitio
 QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;name(o.name);if(!o.sql.trimmed().isEmpty()){validateObjectSql(p,d,o);return o.sql.trimmed();}if(o.expression.trimmed().isEmpty())fail("请填写索引字段或表达式");expression("("+o.expression+")",k);if(k!=K::TiDB && !o.predicate.trimmed().isEmpty())expression(o.predicate,k);
     auto method=o.method.trimmed().toUpper();
     if(k==K::DuckDb && method=="ART")method.clear();if(k==K::Dameng && method=="FUNCTION-BASED NORMAL")method.clear();if(!method.isEmpty() && !QRegularExpression("^[A-Z][A-Z0-9_]*$").match(method).hasMatch())fail("索引方法格式无效");
-    auto index=quoteIdentifier(o.name,k);if(k==K::SQLite || k==K::Oracle || k==K::Dameng || k==K::H2)index=qualifiedObject(p,d.node,o.name);
+    auto index=quoteIdentifier(o.name,k);if(k==K::SQLite || usesOracleSql(k) || k==K::Dameng || k==K::H2 || k==K::Db2)index=qualifiedObject(p,d.node,o.name);
     auto table=tableQualifiedName(p,d.node);if(k==K::SQLite)table=quoteIdentifier(d.node.object,k);
     if (k == K::Dameng && method == "FULLTEXT") {
         const auto fields = parseIdentifierList(o.expression);
@@ -85,13 +100,26 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
                quoteIdentifier(fields.front(), k) + ") SYNC";
     }
     QString out="CREATE "+QString(o.unique?"UNIQUE ":"");
+    if(k==K::Firebird && !method.isEmpty()) {
+        if(method!="ASCENDING" && method!="DESCENDING")fail("Firebird 索引方向请选择 ASCENDING 或 DESCENDING");
+        out+=method+" ";
+        method.clear();
+    }
     if(mysql(k) && (method=="FULLTEXT" || method=="SPATIAL")){if(o.unique)fail("FULLTEXT / SPATIAL 索引不能为 UNIQUE");out+=method+" ";method.clear();}
     if(k==K::SQLServer && (method=="CLUSTERED" || method=="NONCLUSTERED"))out+=method+" ";
     out+="INDEX "+index+" ON "+table;
-    if((navidog::usesNativePostgres(k) || k==K::OpenGauss) && !method.isEmpty())out+=" USING "+method;
+    if((navidog::usesNativePostgres(k) || k==K::OpenGauss || usesPostgresTableDesignJdbc(k)) && !method.isEmpty())out+=" USING "+method;
     else if(!mysql(k) && !method.isEmpty() && method!="BTREE" && method!="NORMAL" && method!="NONCLUSTERED" && method!="CLUSTERED")fail("该引擎不支持索引方法："+method);
-    out+=" ("+o.expression+")";if(mysql(k) && !method.isEmpty())out+=" USING "+method;
-    if(!o.predicate.trimmed().isEmpty()){if(k!=K::SQLite && k!=K::PostgreSQL && k!=K::OpenGauss && k!=K::SQLServer && k!=K::TiDB)fail("该引擎不支持筛选索引");out+=" WHERE "+o.predicate;}
+    if (k==K::Firebird) {
+        QStringList fields;
+        try { fields=parseIdentifierList(o.expression); }
+        catch (const std::runtime_error&) { expression(o.expression,k); }
+        out+=(fields.isEmpty() ? " COMPUTED BY (" : " (")+o.expression+")";
+    } else {
+        out+=" ("+o.expression+")";
+    }
+    if(mysql(k) && !method.isEmpty())out+=" USING "+method;
+    if(!o.predicate.trimmed().isEmpty()){if(k!=K::SQLite && k!=K::PostgreSQL && k!=K::OpenGauss && k!=K::Firebird && !usesPostgresTableDesignJdbc(k) && k!=K::SQLServer && k!=K::TiDB)fail("该引擎不支持筛选索引");out+=" WHERE "+o.predicate;}
     if (k == K::TiDB && !o.enabled) out += " INVISIBLE";
     if (mysql(k) && !o.comment.isEmpty()) out += " COMMENT " + ddlLiteral(o.comment, k);
     if (k == K::TiDB) validateTiDbIndexSql(p, d, out);
@@ -133,10 +161,32 @@ QStringList stageTiDbIndex(const ConnectionProfile &profile, const TableDefiniti
     return {indexSql(profile, definition, candidate), rename(old.name, retained.name),
             rename(candidate.name, replacement.name), dropObject(profile, definition, retained)};
 }
-QString stateSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;auto table=tableQualifiedName(p,d.node),name=quoteIdentifier(o.name,k);if(o.kind==TableObjectKind::Trigger){if(navidog::usesNativePostgres(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE TRIGGER ":" DISABLE TRIGGER ")+name;if(k==K::Oracle || k==K::Dameng)return "ALTER TRIGGER "+qualifiedObject(p,d.node,o.name)+(o.enabled?" ENABLE":" DISABLE");if(k==K::SQLServer)return QString(o.enabled?"ENABLE":"DISABLE")+" TRIGGER "+qualifiedObject(p,d.node,o.name)+" ON "+table;}
+QString stateSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;auto table=tableQualifiedName(p,d.node),name=quoteIdentifier(o.name,k);if(o.kind==TableObjectKind::Trigger){if(navidog::usesNativePostgres(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE TRIGGER ":" DISABLE TRIGGER ")+name;if(usesOracleSql(k) || k==K::Dameng)return "ALTER TRIGGER "+qualifiedObject(p,d.node,o.name)+(o.enabled?" ENABLE":" DISABLE");if(k==K::SQLServer)return QString(o.enabled?"ENABLE":"DISABLE")+" TRIGGER "+qualifiedObject(p,d.node,o.name)+" ON "+table;
+        if(k==K::Firebird)return "ALTER TRIGGER "+name+(o.enabled?" ACTIVE":" INACTIVE");
+    }
+    if (k==K::Firebird && o.kind==TableObjectKind::Index && !o.constraint)
+        return "ALTER INDEX " + name + (o.enabled ? " ACTIVE" : " INACTIVE");
     if (k == K::TiDB && o.kind == TableObjectKind::Index && !o.constraint && o.protectedReason.isEmpty())
         return "ALTER TABLE " + table + " ALTER INDEX " + name + (o.enabled ? " VISIBLE" : " INVISIBLE");
-    if((o.kind==TableObjectKind::Check || o.kind==TableObjectKind::ForeignKey) && !o.constraint){if(navidog::usesNativePostgres(k) && o.enabled)return "ALTER TABLE "+table+" VALIDATE CONSTRAINT "+name;if(k==K::Dameng)return "ALTER TABLE "+table+(o.enabled?" ENABLE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(k==K::Oracle)return "ALTER TABLE "+table+(o.enabled?" ENABLE VALIDATE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(k==K::SQLServer)return "ALTER TABLE "+table+(o.enabled?" WITH CHECK CHECK CONSTRAINT ":" NOCHECK CONSTRAINT ")+name;if(mysql(k) && o.kind==TableObjectKind::Check){if(k==K::MariaDB)fail("MariaDB 不支持逐个启停 CHECK 约束。");return "ALTER TABLE "+table+" ALTER CHECK "+name+(o.enabled?" ENFORCED":" NOT ENFORCED");}}return {};}
+    if((o.kind==TableObjectKind::Check || o.kind==TableObjectKind::ForeignKey) && !o.constraint){if(navidog::usesNativePostgres(k) && o.enabled)return "ALTER TABLE "+table+" VALIDATE CONSTRAINT "+name;if(k==K::Dameng)return "ALTER TABLE "+table+(o.enabled?" ENABLE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(usesOracleSql(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE VALIDATE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(k==K::SQLServer)return "ALTER TABLE "+table+(o.enabled?" WITH CHECK CHECK CONSTRAINT ":" NOCHECK CONSTRAINT ")+name;if(mysql(k) && o.kind==TableObjectKind::Check){if(k==K::MariaDB)fail("MariaDB 不支持逐个启停 CHECK 约束。");return "ALTER TABLE "+table+" ALTER CHECK "+name+(o.enabled?" ENFORCED":" NOT ENFORCED");}}return {};}
+bool renamedOceanBaseIndex(const TableObject& old, const TableObject& current, K kind) {
+    if (kind!=K::OceanBaseOracle || old.kind!=TableObjectKind::Index || old.constraint ||
+        !old.protectedReason.isEmpty() || !old.sql.isEmpty() || old.name==current.name)
+        return false;
+    auto comparison=current;
+    comparison.name=old.name;
+    return comparison==old;
+}
+bool commentOnly(const TableObject& old, const TableObject& current, K kind) {
+    if (current.kind!=TableObjectKind::Index || current.constraint || !old.protectedReason.isEmpty() ||
+        old.comment==current.comment)
+        return false;
+    if (!usesPostgresTableDesignJdbc(kind) && kind!=K::Db2 && kind!=K::Firebird)
+        return false;
+    auto comparison=current;
+    comparison.comment=old.comment;
+    return comparison==old;
+}
 bool changed(const TableObject& old,const TableDefinition& after){auto it=std::find_if(after.objects.begin(),after.objects.end(),[&](const auto& o){return o.kind==old.kind && o.originalName==old.name;});return it==after.objects.end() || *it!=old;}
 }
 QStringList tableConstraints(const ConnectionProfile& p,const TableDefinition& d){QStringList out;QSet<QString> names;for(const auto& o:d.objects){auto key=o.name.toCaseFolded();if(o.kind==TableObjectKind::ForeignKey || o.kind==TableObjectKind::Check || o.constraint){if(!o.enabled && (navidog::usesNativePostgres(p.driver) || p.driver==K::SQLServer))continue;if(names.contains(key))fail("表约束名称重复："+o.name);names.insert(key);out<<constraintSql(p,d.node,o);}}return out;}
@@ -154,6 +204,8 @@ QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& b
             [&](const auto &entry) { return entry.kind == object.kind && entry.originalName == object.name; });
         if (current != after.objects.end() &&
             ((stateOnly(object, *current) && !stateSql(p, after, *current).isEmpty()) ||
+             commentOnly(object, *current, p.driver) ||
+             renamedOceanBaseIndex(object, *current, p.driver) ||
              (stageIndexes && canStageTiDbIndex(object, *current)))) continue;
         if (!object.protectedReason.isEmpty()) fail(object.protectedReason);
         if (p.driver == K::SQLite && (object.kind == TableObjectKind::ForeignKey ||
@@ -162,13 +214,33 @@ QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& b
     }
     return out;
 }
-QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableQualifiedName(p,after.node);QSet<QString> names;for(const auto& o:after.objects){name(o.name);auto key=tableObjectKindKey(o.kind)+":"+o.name.toCaseFolded();if(names.contains(key))fail("对象名称重复："+o.name);names.insert(key);auto old=std::find_if(before.objects.begin(),before.objects.end(),[&](const auto& a){return a.kind==o.kind && a.name==o.originalName;});if(old!=before.objects.end() && *old==o)continue;if(old!=before.objects.end() && stateOnly(*old,o)){auto statement=stateSql(p,after,o);if(!statement.isEmpty()){out<<statement;continue;}}if(!o.protectedReason.isEmpty())fail(o.protectedReason);
+QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableQualifiedName(p,after.node);QSet<QString> names;
+    auto objects = after.objects;
+    if (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle)
+        std::stable_partition(objects.begin(), objects.end(), [](const auto& o){return o.constraint;});
+    for(const auto& o:objects){name(o.name);auto key=tableObjectKindKey(o.kind)+":"+
+        (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle ? o.name : o.name.toCaseFolded());if(names.contains(key))fail("对象名称重复："+o.name);names.insert(key);auto old=std::find_if(before.objects.begin(),before.objects.end(),[&](const auto& a){return a.kind==o.kind && a.name==o.originalName;});if(old!=before.objects.end() && *old==o)continue;
+        if (old!=before.objects.end() && renamedOceanBaseIndex(*old,o,k)) {
+            out<<"ALTER INDEX "+qualifiedObject(p,after.node,old->name)+" RENAME TO "+quoteIdentifier(o.name,k);
+            continue;
+        }
+        if (old!=before.objects.end() && commentOnly(*old,o,k)) {
+            out<<"COMMENT ON INDEX "+qualifiedObject(p,after.node,o.name)+" IS "+
+                (o.comment.isEmpty() && k!=K::Db2 ? QString("NULL") : ddlLiteral(o.comment,k));
+            continue;
+        }
+        if(old!=before.objects.end() && stateOnly(*old,o)){auto statement=stateSql(p,after,o);if(!statement.isEmpty()){out<<statement;continue;}}if(!o.protectedReason.isEmpty())fail(o.protectedReason);
         if (k == K::TiDB && old != before.objects.end() && before.columns == after.columns && canStageTiDbIndex(*old, o)) {
             out << stageTiDbIndex(p, after, *old, o);
             continue;
         }
-        if(o.kind==TableObjectKind::Index && !o.constraint){out<<indexSql(p,after,o);if((navidog::usesNativePostgres(k) || k==K::OpenGauss) && !o.comment.isEmpty())out<<"COMMENT ON INDEX "+qualifiedObject(p,after.node,o.name)+" IS "+ddlLiteral(o.comment,k);}
-        else if(o.kind==TableObjectKind::Trigger){if(k==K::DuckDb)fail("DuckDB 无表触发器");if(o.sql.trimmed().isEmpty())fail("请填写完整 CREATE TRIGGER 定义");validateObjectSql(p,after,o);auto ts=tokens(o.sql,k);int i=0;while(i<ts.size() && ts[i].kind==sql::TokenKind::Comment)++i;QString prefix;for(int j=i;j<qMin(int(ts.size()),i+40);++j)prefix+=ts[j].text.toUpper()+" ";if(!prefix.startsWith("CREATE ") || !prefix.contains("TRIGGER "))fail("触发器需要完整的 CREATE TRIGGER 定义");out<<o.sql;if(!o.enabled && (navidog::usesNativePostgres(k) || k==K::SQLServer || k==K::Oracle || k==K::Dameng))out<<(navidog::usesNativePostgres(k)?"ALTER TABLE "+table+" DISABLE TRIGGER "+quoteIdentifier(o.name,k):k==K::SQLServer?"DISABLE TRIGGER "+qualifiedObject(p,after.node,o.name)+" ON "+table:"ALTER TRIGGER "+qualifiedObject(p,after.node,o.name)+" DISABLE");}
+        if(o.kind==TableObjectKind::Index && !o.constraint){
+            out<<indexSql(p,after,o);
+            if((navidog::usesNativePostgres(k) || k==K::OpenGauss || usesPostgresTableDesignJdbc(k) || k==K::Firebird || k==K::Db2) && !o.comment.isEmpty())
+                out<<"COMMENT ON INDEX "+qualifiedObject(p,after.node,o.name)+" IS "+ddlLiteral(o.comment,k);
+            if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);
+        }
+        else if(o.kind==TableObjectKind::Trigger){if(k==K::DuckDb)fail("DuckDB 无表触发器");if(o.sql.trimmed().isEmpty())fail("请填写完整 CREATE TRIGGER 定义");validateObjectSql(p,after,o);auto ts=tokens(o.sql,k);int i=0;while(i<ts.size() && ts[i].kind==sql::TokenKind::Comment)++i;QString prefix;for(int j=i;j<qMin(int(ts.size()),i+40);++j)prefix+=ts[j].text.toUpper()+" ";if(!prefix.startsWith("CREATE ") || !prefix.contains("TRIGGER "))fail("触发器需要完整的 CREATE TRIGGER 定义");out<<o.sql;if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);if(!o.enabled && (navidog::usesNativePostgres(k) || k==K::SQLServer || usesOracleSql(k) || k==K::Dameng))out<<(navidog::usesNativePostgres(k)?"ALTER TABLE "+table+" DISABLE TRIGGER "+quoteIdentifier(o.name,k):k==K::SQLServer?"DISABLE TRIGGER "+qualifiedObject(p,after.node,o.name)+" ON "+table:"ALTER TRIGGER "+qualifiedObject(p,after.node,o.name)+" DISABLE");}
         else if((before.exists || (!o.enabled && k!=K::Dameng)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+quoteIdentifier(o.name,k);}
     }return out;}
 QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QString out;auto ident=[&](const QString& value){if(!QRegularExpression("^[A-Za-z][A-Za-z0-9_]*$").match(value).hasMatch())fail("表选项格式无效："+value);return value;};
@@ -178,9 +250,9 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
 }
 QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableQualifiedName(p,after.node);
     if(mysql(k) && before.exists && std::tie(before.engine,before.charset,before.collation,before.rowFormat,before.comment)!=std::tie(after.engine,after.charset,after.collation,after.rowFormat,after.comment)){auto options=tableOptionsSql(p,after);if(after.comment.isEmpty() && before.comment!=after.comment)options+=" COMMENT=''";if(!options.isEmpty())out<<"ALTER TABLE "+table+options;}
-    if((navidog::usesNativePostgres(k) || k==K::Oracle || k==K::Dameng || k==K::DuckDb || k==K::H2 || k==K::OpenGauss) && before.comment!=after.comment)out<<"COMMENT ON TABLE "+table+" IS "+lit(after.comment,k);
+    if((navidog::usesNativePostgres(k) || usesOracleSql(k) || k==K::Dameng || k==K::DuckDb || k==K::Firebird || hasJdbcTableObjects(k)) && before.comment!=after.comment)out<<"COMMENT ON TABLE "+table+" IS "+lit(after.comment,k);
     if((navidog::usesNativePostgres(k) || k==K::Oracle) && before.tablespace!=after.tablespace && !after.tablespace.isEmpty())out<<"ALTER TABLE "+table+(k==K::Oracle?" MOVE TABLESPACE ":" SET TABLESPACE ")+quoteIdentifier(after.tablespace,k);
-    for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});auto comment=old==before.columns.end()?QString{}:old->comment;if(comment==c.comment)continue;if(navidog::usesNativePostgres(k) || k==K::Oracle || k==K::Dameng || k==K::DuckDb || k==K::H2 || k==K::OpenGauss)out<<"COMMENT ON COLUMN "+table+"."+quoteIdentifier(c.name,k)+" IS "+lit(c.comment,k);}
+    for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});auto comment=old==before.columns.end()?QString{}:old->comment;if(comment==c.comment)continue;if(navidog::usesNativePostgres(k) || usesOracleSql(k) || k==K::Dameng || k==K::DuckDb || k==K::Firebird || hasJdbcTableObjects(k))out<<"COMMENT ON COLUMN "+table+"."+quoteIdentifier(c.name,k)+" IS "+lit(c.comment,k);}
     if(k==K::SQLServer){auto property=[&](QString old,QString value,QString column){if(old==value)return;auto prefix="EXEC sys."+QString(old.isEmpty()?"sp_addextendedproperty":"sp_updateextendedproperty")+" @name=N'MS_Description', @value="+lit(value,k)+", @level0type=N'SCHEMA', @level0name="+lit(after.node.schema,k)+", @level1type=N'TABLE', @level1name="+lit(after.node.object,k);if(!column.isEmpty())prefix+=", @level2type=N'COLUMN', @level2name="+lit(column,k);out<<prefix;};property(before.comment,after.comment,{});for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});property(old==before.columns.end()?QString{}:old->comment,c.comment,c.name);}}
     return out;
 }
