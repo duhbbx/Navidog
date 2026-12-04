@@ -164,6 +164,8 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.initiallyDeferred = k.initiallyDeferred;
     out.clustering = k.clustering;
     out.sqlServerKeyDescending = k.sqlServerKeyDescending;
+    out.sqlServerHashBuckets = k.sqlServerHashBuckets;
+    out.sqlServerIgnoreDuplicateKeys = k.sqlServerIgnoreDuplicateKeys;
     out.yugabyteKeyOrder = k.yugabyteKeyOrder;
     if (const auto &syntax = k.postgres) {
       auto details = std::make_shared<BasicPgConstraintDetails<std::string>>();
@@ -472,12 +474,14 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     index.clustering = source.clustering;
     index.unique = source.unique;
     index.explicitKeys = source.explicitKeys;
+    index.hashBuckets = source.hashBuckets;
     index.inlineColumn = source.inlineColumn;
     index.origin = source.origin;
     index.nameOrigin = source.nameOrigin;
     for (const auto &key : source.keys) index.keys.push_back({name(key.name), key.descending, key.origin});
     for (const auto &column : source.included) index.included.push_back({name(column.name), {}, column.origin});
   }
+  out.sqlServerMemoryOptimization = in.sqlServerMemoryOptimization;
   for (const auto &opt : in.sequenceOptions)
     out.sequenceOptions.push_back({opt.first, id(opt.second)});
   if (in.mariaDbSequenceType)

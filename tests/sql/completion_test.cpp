@@ -6093,6 +6093,14 @@ int main() {
              "label", CompletionKind::Column);
       check(!find(complete(ms, "DECLARE @t TABLE (id int, label nvarchar(30), INDEX ix (id) INCLUDE (i|"),
                   "id", CompletionKind::Column), "SQL Server INCLUDE offered a key column a second time");
+      expect(complete(ms, "CREATE TYPE dbo.Hashed AS TABLE (id int, INDEX ix NONCLUSTERED HA|"),
+             "HASH", CompletionKind::Keyword);
+      expect(complete(ms, "CREATE TYPE dbo.Hashed AS TABLE (id int, INDEX ix HASH (id) WITH (BUCK|"),
+             "BUCKET_COUNT", CompletionKind::Keyword);
+      expect(complete(ms, "CREATE TYPE dbo.Hashed AS TABLE (id int, INDEX ix (id)) WITH (MEMORY_OPT|"),
+             "MEMORY_OPTIMIZED", CompletionKind::Keyword);
+      expect(complete(ms, "CREATE TYPE dbo.RowList AS TABLE (id int PRIMARY KEY) WITH (MEMORY_OPTIMIZED = OF|"),
+             "OFF", CompletionKind::Keyword);
       const std::string localTables = tableType +
           "CREATE TYPE dbo.Unrelated AS TABLE (line_id int); "
           "DECLARE @correct dbo.LineList; DECLARE @incorrect dbo.Unrelated; DECLARE @scalar int; ";

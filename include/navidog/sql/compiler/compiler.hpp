@@ -2332,6 +2332,10 @@ struct YugabytePrimaryKeyPart {
   SourceRange origin;
   std::size_t hashGroupSize = 0;
 };
+struct SqlServerHashBuckets {
+  std::uint64_t count = 0;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicConstraint {
   ConstraintKind kind = ConstraintKind::Check;
   std::optional<Name> name;
@@ -2346,6 +2350,8 @@ template <class Name, class Qualified> struct BasicConstraint {
   std::vector<YugabytePrimaryKeyPart> yugabyteKeyOrder = {};
   std::shared_ptr<const BasicPgConstraintDetails<Name>> postgres = {};
   std::vector<std::optional<bool>> sqlServerKeyDescending = {};
+  std::optional<SqlServerHashBuckets> sqlServerHashBuckets = {};
+  std::optional<bool> sqlServerIgnoreDuplicateKeys = {};
 };
 enum class JsonTableColumnKind { Path, Exists, Ordinality, Nested };
 enum class JsonTableResponseKind { Unspecified, Null, Error, Default };
@@ -3172,7 +3178,12 @@ template <class Name> struct BasicSqlServerLocalIndex {
   bool unique = false, explicitKeys = true;
   std::optional<std::size_t> inlineColumn; // Ordinal in the owning table definition.
   std::vector<Column> keys, included;
+  std::optional<SqlServerHashBuckets> hashBuckets = {};
   SourceRange origin, nameOrigin;
+};
+struct SqlServerMemoryOptimization {
+  bool enabled = false;
+  SourceRange origin;
 };
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
@@ -3197,6 +3208,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<std::string> mysqlIndexComment;
   std::vector<BasicTableIndex<Name>> tableIndexes;
   std::vector<BasicSqlServerLocalIndex<Name>> sqlServerLocalIndexes;
+  std::optional<SqlServerMemoryOptimization> sqlServerMemoryOptimization = {};
   std::vector<BasicTruncateTarget<Qualified>> truncateTargets;
   ExprId predicate = 0, commentValue = 0;
   std::optional<Name> commentColumn;

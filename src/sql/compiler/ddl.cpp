@@ -586,6 +586,13 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     if (eat("CLUSTERED")) constraint.clustering = PrimaryKeyClustering::Clustered;
     else if (eat("NONCLUSTERED")) constraint.clustering = PrimaryKeyClustering::Nonclustered;
   }
+  const bool localKey = sqlServerKey && sqlServerLocalTableDefinition_;
+  if (localKey && constraint.clustering == PrimaryKeyClustering::Nonclustered &&
+      context_.options.sqlServerAtLeast(12) && completionNameAhead())
+    nameCompletionProbe_->keywords.push_back("HASH");
+  const bool hash = localKey && eat("HASH");
+  if (hash && constraint.clustering != PrimaryKeyClustering::Nonclustered)
+    fail("a SQL Server hash constraint requires NONCLUSTERED", DiagnosticCode::InvalidQueryShape);
   if (constraint.kind != ConstraintKind::Check) {
     if (column)
       constraint.columns.push_back(*column);
@@ -611,6 +618,22 @@ Parser::constraintSpec(std::optional<NamePart> column) {
       postgresKeyColumns(constraint.columns, foreign ? postgres.period : postgres.withoutOverlaps, foreign);
     } else
       columnList(constraint.columns);
+  }
+  if (hash) {
+    constraint.sqlServerHashBuckets = sqlServerHashBuckets();
+  } else if (localKey && at("WITH") && at("(", 1)) {
+    expect("WITH");
+    expect("(");
+    if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("IGNORE_DUP_KEY");
+    expect("IGNORE_DUP_KEY");
+    expect("=");
+    if (completionNameAhead()) {
+      nameCompletionProbe_->keywords = {"ON", "OFF"};
+      nameCompletionProbe_->keywordPunctuation = true;
+    }
+    constraint.sqlServerIgnoreDuplicateKeys = eat("ON");
+    if (!*constraint.sqlServerIgnoreDuplicateKeys) expect("OFF");
+    expect(")");
   }
   if (at("CLUSTERED") || at("NONCLUSTERED")) {
     if (!ddlGrammar().tidb || constraint.kind != ConstraintKind::PrimaryKey)

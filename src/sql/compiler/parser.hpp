@@ -298,6 +298,7 @@ const NameResolutionContext::LocalTable *sqlServerLocalTableBinding(const NameRe
 bool sqlServerSameTableType(const CatalogSnapshot *, const TableDefinition &, const TableDefinition &);
 TableDefinition sqlServerTableShape(const ModelStatement &);
 void validateSqlServerLocalIndexes(Compilation &, const ModelStatement &);
+std::optional<Diagnostic> sqlServerMemoryTypeVersionError(const ModelDdl &, const LanguageOptions &);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, NameResolutionContext::LocalTable);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, const ModelStatement &);
 
@@ -561,6 +562,8 @@ protected:
   Statement sqlServerTableDeclaration();
   void sqlServerTableDefinition(DdlSyntax &, bool userDefinedType);
   BasicSqlServerLocalIndex<NamePart> sqlServerLocalIndex(const DdlSyntax &, std::optional<std::size_t> column = {});
+  SqlServerHashBuckets sqlServerHashBuckets();
+  bool sqlServerLocalTableDefinition_ = false;
   Statement oracleMultiInsert();
   virtual Statement pragmaStatement();
   Statement sqliteMaintenanceStatement();

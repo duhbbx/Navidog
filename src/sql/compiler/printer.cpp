@@ -7473,6 +7473,10 @@ void Printer::constraint(
       fail("target cannot preserve the source primary key clustering");
     put(k.clustering == PrimaryKeyClustering::Clustered ? " CLUSTERED" : " NONCLUSTERED");
   }
+  if (k.sqlServerHashBuckets) {
+    if (!mssql() || program.sourceDialect != dialect) fail("hash constraints require native Transact-SQL");
+    put(" HASH");
+  }
   if (!k.sqlServerKeyDescending.empty()) {
     if (!mssql() || inlineColumn || k.columns.size() != k.sqlServerKeyDescending.size())
       fail("ordered constraint keys require native Transact-SQL");
@@ -7487,6 +7491,11 @@ void Printer::constraint(
     if (k.columns.empty())
       fail("constraint has no columns", DiagnosticCode::InvalidQueryShape);
     keyColumns(k.columns, postgres && postgres->withoutOverlaps, postgres && postgres->period);
+  }
+  if (k.sqlServerHashBuckets) put(" WITH (BUCKET_COUNT = " + std::to_string(k.sqlServerHashBuckets->count) + ")");
+  if (k.sqlServerIgnoreDuplicateKeys) {
+    if (!mssql() || program.sourceDialect != dialect) fail("IGNORE_DUP_KEY requires native Transact-SQL");
+    put(*k.sqlServerIgnoreDuplicateKeys ? " WITH (IGNORE_DUP_KEY = ON)" : " WITH (IGNORE_DUP_KEY = OFF)");
   }
   if (!mssql() && k.clustering != PrimaryKeyClustering::Unspecified) {
     if (dialect != Dialect::TiDB || k.kind != ConstraintKind::PrimaryKey)
@@ -9377,6 +9386,7 @@ void Printer::sqlServerLocalTableDefinition(const ModelStatement &query, const M
     if (index.unique) put(" UNIQUE");
     if (index.clustering != PrimaryKeyClustering::Unspecified)
       put(index.clustering == PrimaryKeyClustering::Clustered ? " CLUSTERED" : " NONCLUSTERED");
+    if (index.hashBuckets) put(" HASH");
     if (index.explicitKeys) {
       put(" (");
       separated(index.keys, [&](const auto &key) {
@@ -9390,6 +9400,7 @@ void Printer::sqlServerLocalTableDefinition(const ModelStatement &query, const M
       separated(index.included, [&](const auto &column) { identifier(column.name); });
       put(")");
     }
+    if (index.hashBuckets) put(" WITH (BUCKET_COUNT = " + std::to_string(index.hashBuckets->count) + ")");
   };
   put("(");
   for (std::size_t i = 0; i < table.definitions.size(); ++i) {
@@ -9410,6 +9421,8 @@ void Printer::sqlServerLocalTableDefinition(const ModelStatement &query, const M
       indexDefinition(index);
     }
   put(")");
+  if (table.sqlServerMemoryOptimization)
+    put(table.sqlServerMemoryOptimization->enabled ? " WITH (MEMORY_OPTIMIZED = ON)" : " WITH (MEMORY_OPTIMIZED = OFF)");
 }
 
 void Printer::ddl(const ModelStatement &q) {
@@ -9464,7 +9477,7 @@ void Printer::ddl(const ModelStatement &q) {
     fail("DDL statement has no typed definition",
          DiagnosticCode::InvalidQueryShape);
   const auto &d = *q.ddl;
-  if (!d.sqlServerLocalIndexes.empty() && (!mssql() || program.sourceDialect != Dialect::SQLServer))
+  if ((!d.sqlServerLocalIndexes.empty() || d.sqlServerMemoryOptimization) && (!mssql() || program.sourceDialect != Dialect::SQLServer))
     fail("inline indexes on table types require native Transact-SQL");
   if (d.postgresNamespace) {
     postgresNamespace(q, d);

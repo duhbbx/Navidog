@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include <algorithm>
+#include <charconv>
 #include <unordered_set>
 
 namespace navidog::sql::compiler {
@@ -74,24 +75,82 @@ TableDefinition sqlServerTableShape(const ModelStatement &statement) {
   }
   return table;
 }
+std::optional<Diagnostic> sqlServerMemoryTypeVersionError(const ModelDdl &type, const LanguageOptions &options) {
+  const auto &memory = type.sqlServerMemoryOptimization;
+  if (!memory) return {};
+  if (!options.sqlServerAtLeast(12))
+    return Diagnostic{DiagnosticCode::UnsupportedVersion, memory->origin,
+                      "memory-optimized table types require SQL Server 2014 or later"};
+  if (!memory->enabled || options.sqlServerAtLeast(14)) return {};
+  const auto isIndex = [](const auto &key) { return key.kind == ConstraintKind::PrimaryKey || key.kind == ConstraintKind::Unique; };
+  auto indexes = type.sqlServerLocalIndexes.size() + std::count_if(type.constraints.begin(), type.constraints.end(), isIndex);
+  for (const auto &column : type.definitions) {
+    if (column.generated)
+      return Diagnostic{DiagnosticCode::UnsupportedVersion, column.origin,
+                        "computed columns on memory-optimized tables require SQL Server 2017 or later"};
+    indexes += std::count_if(column.constraints.begin(), column.constraints.end(), isIndex);
+  }
+  if (indexes > 8)
+    return Diagnostic{DiagnosticCode::UnsupportedVersion, memory->origin,
+                      "SQL Server 2014 and 2016 allow at most eight indexes on a memory-optimized table type"};
+  return {};
+}
 void validateSqlServerLocalIndexes(Compilation &compiled, const ModelStatement &statement) {
   const auto &ddl = *statement.ddl;
-  if (ddl.sqlServerLocalIndexes.empty()) return;
+  if (ddl.object != ObjectKind::Type && statement.kind != StatementKind::DeclareTableVariable) return;
+  const bool memory = ddl.sqlServerMemoryOptimization && ddl.sqlServerMemoryOptimization->enabled;
+  if (auto version = sqlServerMemoryTypeVersionError(ddl, compiled.options))
+    compiled.report(version->code, version->range, std::move(version->message));
   const auto caseSensitive = statement.context.sqlServerScalarCaseSensitive;
   const auto key = [&](const std::string &name) { return caseSensitive == false ? asciiUpper(name) : name; };
   std::unordered_set<std::string> fields, foldedFields, names;
-  std::size_t clustered = 0;
+  std::size_t clustered = 0, indexCount = ddl.sqlServerLocalIndexes.size();
+  const auto checkHash = [&](const auto &buckets, bool orderSpecified) {
+    if (!buckets) return;
+    if (!memory)
+      compiled.report(DiagnosticCode::InvalidQueryShape, buckets->origin,
+                      "SQL Server HASH indexes require a memory-optimized table type");
+    if (orderSpecified)
+      compiled.report(DiagnosticCode::InvalidQueryShape, buckets->origin, "SQL Server HASH indexes do not have ASC or DESC keys");
+  };
   const auto constraint = [&](const auto &value) {
     if (value.name) names.emplace(key(*value.name));
     if (value.clustering == PrimaryKeyClustering::Clustered) ++clustered;
+    if (value.kind == ConstraintKind::PrimaryKey || value.kind == ConstraintKind::Unique) ++indexCount;
+    checkHash(value.sqlServerHashBuckets, !value.sqlServerKeyDescending.empty());
+    if (!memory) return;
+    if (value.clustering == PrimaryKeyClustering::Clustered ||
+        (value.kind == ConstraintKind::PrimaryKey && value.clustering == PrimaryKeyClustering::Unspecified))
+      compiled.report(DiagnosticCode::InvalidQueryShape, value.origin, "a memory-optimized key uses a NONCLUSTERED index");
+    if (value.sqlServerIgnoreDuplicateKeys)
+      compiled.report(DiagnosticCode::InvalidQueryShape, value.origin, "memory-optimized indexes do not support IGNORE_DUP_KEY");
+  };
+  const auto differentIdentityValue = [&](ExprId id) {
+    if (!id) return false;
+    const auto &expression = statement.expressions.at(id);
+    if (expression.kind == ExprKind::Unary && expression.value == "-") return true;
+    if (expression.kind != ExprKind::Number) return false;
+    const auto end = expression.value.data() + expression.value.size();
+    std::uint64_t number = 0;
+    const auto parsed = std::from_chars(expression.value.data(), end, number);
+    return parsed.ec == std::errc{} && parsed.ptr == end && number != 1;
   };
   for (const auto &column : ddl.definitions) {
     checkStop(compiled);
     fields.emplace(key(column.name));
     if (!caseSensitive.has_value()) foldedFields.emplace(asciiUpper(column.name));
     for (const auto &value : column.constraints) constraint(value);
+    if (!memory) continue;
+    if (column.identity == IdentityKind::Identity &&
+        (differentIdentityValue(column.identityStart) || differentIdentityValue(column.identityIncrement)))
+      compiled.report(DiagnosticCode::InvalidQueryShape, column.origin, "a memory-optimized table type uses IDENTITY(1, 1)");
+    if (column.identity == IdentityKind::Identity && column.nullable == true)
+      compiled.report(DiagnosticCode::InvalidQueryShape, column.nullabilityOrigin, "an IDENTITY column cannot be declared nullable");
   }
   for (const auto &value : ddl.constraints) constraint(value);
+  if (memory && !indexCount)
+    compiled.report(DiagnosticCode::InvalidQueryShape, ddl.sqlServerMemoryOptimization->origin,
+                    "a memory-optimized table type needs at least one index");
   for (const auto &index : ddl.sqlServerLocalIndexes) {
     checkStop(compiled);
     if (!names.insert(key(index.name)).second)
@@ -102,7 +161,15 @@ void validateSqlServerLocalIndexes(Compilation &compiled, const ModelStatement &
       if (!index.included.empty())
         compiled.report(DiagnosticCode::InvalidQueryShape, index.included.front().origin,
                         "a SQL Server clustered index cannot use INCLUDE");
+      if (memory)
+        compiled.report(DiagnosticCode::InvalidQueryShape, index.origin, "memory-optimized indexes must be NONCLUSTERED");
     }
+    checkHash(index.hashBuckets, std::any_of(index.keys.begin(), index.keys.end(), [](const auto &column) {
+      return column.descending.has_value();
+    }));
+    if (memory && !index.included.empty() && index.clustering != PrimaryKeyClustering::Clustered)
+      compiled.report(DiagnosticCode::InvalidQueryShape, index.included.front().origin,
+                      "memory-optimized indexes already cover all columns and cannot use INCLUDE");
     std::unordered_set<std::string> used;
     const auto validate = [&](const auto &column) {
       const auto name = key(column.name);
@@ -173,6 +240,10 @@ Statement Parser::sqlServerTableDeclaration() {
   return result;
 }
 void Parser::sqlServerTableDefinition(DdlSyntax &table, bool userDefinedType) {
+  struct RestoreLocalTableMode {
+    bool &active, prior;
+    ~RestoreLocalTableMode() { active = prior; }
+  } mode{sqlServerLocalTableDefinition_, std::exchange(sqlServerLocalTableDefinition_, true)};
   expect("(");
   const auto constraint = [&](const auto &value) {
     if (value.kind == ConstraintKind::ForeignKey)
@@ -206,6 +277,46 @@ void Parser::sqlServerTableDefinition(DdlSyntax &table, bool userDefinedType) {
   expect(")");
   if (table.definitions.empty())
     fail("a SQL Server table definition requires at least one column");
+  if (userDefinedType && context_.options.sqlServerAtLeast(12) && completionNameAhead())
+    nameCompletionProbe_->keywords.push_back("WITH (MEMORY_OPTIMIZED = ON)");
+  if (at("WITH") && at("(", 1)) {
+    if (!userDefinedType)
+      fail("a memory-optimized table variable must reference a user-defined table type", DiagnosticCode::InvalidQueryShape);
+    if (!context_.options.sqlServerAtLeast(12))
+      fail("memory-optimized table types require SQL Server 2014 or later", DiagnosticCode::UnsupportedVersion);
+    const auto start = take().range.begin;
+    expect("(");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"MEMORY_OPTIMIZED"};
+    expect("MEMORY_OPTIMIZED");
+    expect("=");
+    if (completionNameAhead()) {
+      nameCompletionProbe_->keywords = {"ON", "OFF"};
+      nameCompletionProbe_->keywordPunctuation = true;
+    }
+    const bool enabled = eat("ON");
+    if (!enabled) expect("OFF");
+    expect(")");
+    table.sqlServerMemoryOptimization = SqlServerMemoryOptimization{enabled, {start, previous().range.end}};
+  }
+}
+
+SqlServerHashBuckets Parser::sqlServerHashBuckets() {
+  if (!context_.options.sqlServerAtLeast(12))
+    fail("hash indexes require SQL Server 2014 or later", DiagnosticCode::UnsupportedVersion);
+  if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("WITH (BUCKET_COUNT = ");
+  expect("WITH");
+  expect("(");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"BUCKET_COUNT"};
+  expect("BUCKET_COUNT");
+  expect("=");
+  const auto value = current().range;
+  const auto count = ddlUnsignedInteger();
+  if (!count || count > 1073741824) {
+    context_.report(DiagnosticCode::InvalidQueryShape, value, "BUCKET_COUNT must be between 1 and 1073741824");
+    throw ParseFailure{};
+  }
+  expect(")");
+  return {count, value};
 }
 
 BasicSqlServerLocalIndex<NamePart> Parser::sqlServerLocalIndex(const DdlSyntax &table, std::optional<std::size_t> column) {
@@ -229,6 +340,10 @@ BasicSqlServerLocalIndex<NamePart> Parser::sqlServerLocalIndex(const DdlSyntax &
   offer({"CLUSTERED", "NONCLUSTERED"});
   if (eat("CLUSTERED")) index.clustering = PrimaryKeyClustering::Clustered;
   else if (eat("NONCLUSTERED")) index.clustering = PrimaryKeyClustering::Nonclustered;
+  if (index.clustering != PrimaryKeyClustering::Clustered) offer({"HASH"});
+  const bool hash = eat("HASH");
+  if (hash && index.clustering == PrimaryKeyClustering::Clustered)
+    fail("a SQL Server HASH index is nonclustered", DiagnosticCode::InvalidQueryShape);
   const auto columns = [&](auto &list, bool ordered) {
     expect("(");
     do {
@@ -249,7 +364,7 @@ BasicSqlServerLocalIndex<NamePart> Parser::sqlServerLocalIndex(const DdlSyntax &
       const auto name = namePart();
       auto &key = list.emplace_back(BasicSqlServerLocalIndex<NamePart>::Column{name, {}, name.range});
       if (ordered) {
-        offer({"ASC", "DESC"});
+        if (!hash) offer({"ASC", "DESC"});
         if (eat("ASC")) key.descending = false;
         else if (eat("DESC")) key.descending = true;
       }
@@ -263,7 +378,8 @@ BasicSqlServerLocalIndex<NamePart> Parser::sqlServerLocalIndex(const DdlSyntax &
     const auto &name = table.definitions.at(*column).name;
     index.keys.push_back({name, {}, name.range});
   }
-  if (!column && context_.options.sqlServerAtLeast(15) && index.clustering != PrimaryKeyClustering::Clustered)
+  if (hash) index.hashBuckets = sqlServerHashBuckets();
+  if (!hash && !column && context_.options.sqlServerAtLeast(15) && index.clustering != PrimaryKeyClustering::Clustered)
     offer({"INCLUDE"});
   if (at("INCLUDE")) {
     if (!context_.options.sqlServerAtLeast(15))

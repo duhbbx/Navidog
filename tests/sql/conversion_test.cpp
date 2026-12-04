@@ -1037,6 +1037,16 @@ int main() {
                   indexes[1].unique && indexes[1].keys.at(0).descending == true &&
                   indexes[1].keys.at(1).descending == false && indexes[1].included.at(0).name == "label",
               "SQL Server inline index re-emission changed key order, uniqueness or INCLUDE");
+      const auto hash = good(engine, engine, "CREATE TYPE dbo.FastRows AS TABLE (id int NOT NULL, seq int, "
+          "PRIMARY KEY NONCLUSTERED HASH (id) WITH (BUCKET_COUNT = 48), "
+          "INDEX ix HASH (seq) WITH (BUCKET_COUNT = 100)) WITH (MEMORY_OPTIMIZED = ON);");
+      const auto reloadedHash = compile(engine, hash.sql);
+      require(reloadedHash->ok() && reloadedHash->model.front().ddl.has_value(), "memory-optimized table type did not round-trip");
+      const auto &hashType = *reloadedHash->model.front().ddl;
+      require(hashType.sqlServerMemoryOptimization && hashType.sqlServerMemoryOptimization->enabled &&
+                  hashType.constraints.front().sqlServerHashBuckets && hashType.constraints.front().sqlServerHashBuckets->count == 48 &&
+                  hashType.sqlServerLocalIndexes.front().hashBuckets && hashType.sqlServerLocalIndexes.front().hashBuckets->count == 100,
+              "re-emission changed MEMORY_OPTIMIZED or the original BUCKET_COUNT values");
       const std::string table = "CREATE TYPE dbo.LineList AS TABLE (id int NOT NULL, "
           "quantity decimal(12, 3), PRIMARY KEY NONCLUSTERED (id DESC)); ";
       const std::string source = table + "DECLARE @lines dbo.LineList; "

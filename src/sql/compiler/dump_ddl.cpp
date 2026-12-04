@@ -427,6 +427,10 @@ public:
       key("sqlServerKeyDescending");
       list(k.sqlServerKeyDescending);
     }
+    if (k.sqlServerHashBuckets) {
+      key("sqlServerHashBuckets"); out << k.sqlServerHashBuckets->count;
+    }
+    if (k.sqlServerIgnoreDuplicateKeys) { key("sqlServerIgnoreDuplicateKeys"); value(*k.sqlServerIgnoreDuplicateKeys); }
     if (!k.yugabyteKeyOrder.empty()) {
       key("yugabyteKeyOrder");
       out << '[';
@@ -1073,6 +1077,7 @@ public:
         key("range"); range(index.origin);
         key("unique"); value(index.unique);
         key("explicitKeys"); value(index.explicitKeys);
+        if (index.hashBuckets) { key("hashBuckets"); out << index.hashBuckets->count; }
         if (index.clustering != PrimaryKeyClustering::Unspecified) {
           key("clustering"); value(std::string(index.clustering == PrimaryKeyClustering::Clustered ? "clustered" : "nonclustered"));
         }
@@ -1096,6 +1101,10 @@ public:
         out << '}';
       }
       out << ']';
+    }
+    if (d.sqlServerMemoryOptimization) {
+      key("sqlServerMemoryOptimized"); value(d.sqlServerMemoryOptimization->enabled);
+      key("sqlServerMemoryOptimizationRange"); range(d.sqlServerMemoryOptimization->origin);
     }
     key("truncateTargets");
     out << '[';

@@ -3420,6 +3420,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.ddl) {
       auto &d = *q.ddl;
+      if (d.sqlServerMemoryOptimization) {
+        if (target != Dialect::SQLServer)
+          issue(errors, d.sqlServerMemoryOptimization->origin, "SQL Server table type storage requires native In-Memory OLTP semantics");
+        else if (auto version = sqlServerMemoryTypeVersionError(d, targetLanguage))
+          errors.push_back(std::move(*version));
+      }
       for (const auto &index : d.sqlServerLocalIndexes) {
         if (target != Dialect::SQLServer)
           issue(errors, index.origin, "SQL Server local table indexes require native index storage");
