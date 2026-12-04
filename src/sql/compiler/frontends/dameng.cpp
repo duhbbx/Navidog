@@ -40,6 +40,53 @@ void DamengParser::queryTail(SelectStatement &query) {
   } else {
     Parser::queryTail(query);
   }
+  if (at("FOR")) fail("DM8 allows only one FOR clause per query");
+}
+
+void DamengParser::lockingRead(SelectStatement &query) {
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"FOR READ ONLY", "FOR UPDATE"};
+  if (nameCompletionProbe_ && at("FOR") && cursor_ + 1 < tokens_.size() &&
+      tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset)
+    nameCompletionProbe_->keywords = {"READ ONLY", "UPDATE"};
+  if (!at("FOR") || !at("READ", 1)) {
+    OracleParser::lockingRead(query);
+    return;
+  }
+  const auto begin = take().range.begin;
+  expect("READ");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"ONLY"};
+  expect("ONLY");
+  query.damengReadOnly = SourceRange{begin, previous().range.end};
+}
+
+Statement DamengParser::dialectExplain() {
+  expect("EXPLAIN");
+  Statement result;
+  result.kind = StatementKind::Explain;
+  auto &explain = result.damengExplain.emplace();
+  explain.origin.begin = previous().range.begin;
+  if (completionNameAhead())
+    nameCompletionProbe_->keywords = {"AS", "FOR", "SELECT", "WITH", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"};
+  if (eat("AS")) {
+    explain.planName = namePart();
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"FOR"};
+    expect("FOR");
+    explain.structured = true;
+  } else {
+    explain.structured = eat("FOR");
+  }
+  if (explain.structured && completionNameAhead())
+    nameCompletionProbe_->keywords = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "DELETE FROM"};
+  explain.origin.end = previous().range.end;
+  if (!queryAhead() && !at("UPDATE") && !at("INSERT") && !at("DELETE") && !at("MERGE"))
+    fail("Dameng EXPLAIN expects SELECT, INSERT, UPDATE, DELETE or MERGE");
+  auto target = statement();
+  if (target.kind != StatementKind::Select && target.kind != StatementKind::Insert &&
+      target.kind != StatementKind::Update && target.kind != StatementKind::Delete &&
+      target.kind != StatementKind::Merge)
+    fail("Dameng EXPLAIN cannot plan this statement");
+  result.source = storeQuery(std::move(target));
+  return result;
 }
 
 void DamengParser::pagination(SelectStatement &query) {

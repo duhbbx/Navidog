@@ -2061,6 +2061,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.oceanBaseExplain && (source != target || model.sourceExtension != targetLanguage.extension))
       issue(errors, q.oceanBaseExplain->origin, "OceanBase EXPLAIN requires matching tenant mode and plan output");
+    if (q.damengExplain && targetLanguage.extension != SqlExtension::Dameng)
+      issue(errors, q.damengExplain->origin, "Dameng EXPLAIN requires native plan output and persistence");
+    if (q.damengReadOnly && targetLanguage.extension != SqlExtension::Dameng)
+      issue(errors, *q.damengReadOnly, "Dameng FOR READ ONLY requires a target cursor policy");
     if (q.firebirdUpsert && target != Dialect::Firebird)
       issue(errors, q.firebirdUpsert->origin, "Firebird UPDATE OR INSERT can update multiple NULL-matching rows");
     if (q.firebirdReturning && target != Dialect::Firebird)

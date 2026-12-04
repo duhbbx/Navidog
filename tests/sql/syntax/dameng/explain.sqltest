@@ -1,0 +1,53 @@
+catalog warehouse <<SQL
+CREATE TABLE product_ledger (id BIGINT PRIMARY KEY, amount DECIMAL(18,2));
+SQL
+
+case text-select-plan valid catalog=warehouse <<SQL
+EXPLAIN SELECT id FROM product_ledger WHERE amount>2;
+SQL
+
+case structured-cte-plan valid catalog=warehouse <<SQL
+EXPLAIN FOR WITH recent AS (SELECT id FROM product_ledger WHERE amount>2) SELECT id FROM recent;
+SQL
+
+case named-update-plan valid catalog=warehouse <<SQL
+EXPLAIN AS ledger_plan FOR UPDATE product_ledger SET amount=10 WHERE id=2;
+SQL
+
+case text-merge-plan valid catalog=warehouse <<SQL
+EXPLAIN MERGE INTO product_ledger p USING (SELECT 5 AS id) s
+ON(p.id=s.id) WHEN MATCHED THEN UPDATE SET p.amount=10;
+SQL
+
+case structured-merge-is-not-available semantic-error InvalidQueryShape catalog=warehouse <<SQL
+EXPLAIN FOR MERGE INTO product_ledger p USING (SELECT 5 AS id) s
+ON(p.id=s.id) WHEN MATCHED THEN UPDATE SET p.amount=10;
+SQL
+
+case reject-oracle-explain-plan syntax-error catalog=warehouse <<SQL
+EXPLAIN PLAN FOR SELECT id FROM product_ledger;
+SQL
+
+case named-plan-requires-for syntax-error catalog=warehouse <<SQL
+EXPLAIN AS ledger_plan SELECT id FROM product_ledger;
+SQL
+
+case named-plan-is-an-identifier syntax-error catalog=warehouse <<SQL
+EXPLAIN AS 'ledger_plan' FOR SELECT id FROM product_ledger;
+SQL
+
+case reject-unknown-target-column semantic-error UnknownColumn catalog=warehouse <<SQL
+EXPLAIN FOR SELECT missing FROM product_ledger;
+SQL
+
+case read-only-after-paging valid catalog=warehouse <<SQL
+SELECT id FROM product_ledger ORDER BY id LIMIT 2 FOR READ ONLY;
+SQL
+
+case read-only-before-paging valid catalog=warehouse <<SQL
+SELECT id FROM product_ledger ORDER BY id FOR READ ONLY LIMIT 2;
+SQL
+
+case read-only-cannot-be-combined-with-a-row-lock syntax-error catalog=warehouse <<SQL
+SELECT id FROM product_ledger FOR READ ONLY FOR UPDATE;
+SQL

@@ -231,6 +231,9 @@ private:
   void queryTail(SelectStatement &) override;
   void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
+  void lockingRead(SelectStatement &) override;
+  bool dialectExplainAhead() const override { return at("EXPLAIN"); }
+  Statement dialectExplain() override;
   ExprId limitValue() override;
 };
 class SQLiteParser final : public Parser {

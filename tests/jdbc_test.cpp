@@ -318,6 +318,22 @@ private slots:
             QVERIFY2(replay.error.isEmpty(), qPrintable(replay.error));
             QCOMPARE(replay.rows, original.rows);
 
+            const auto merge = "MERGE INTO " + name +
+                " D USING (SELECT 1 AS ID) S ON(D.ID=S.ID) WHEN MATCHED THEN UPDATE SET D.NAME='not-executed'";
+            PlanRequestTrace mergeTrace;
+            const auto mergePlan = decodeEstimatedPlan(profile.driver,
+                readQueryPlan(profile, merge, {}, cancel, {}, {}, &mergeTrace));
+            QVERIFY2(mergePlan.complete, qPrintable(mergePlan.warning));
+            QCOMPARE(mergePlan.format, QString("dameng-plan-text"));
+            QVERIFY(mergeTrace.issued && mergeTrace.received);
+            QCOMPARE(mergeTrace.commands.value(0), "EXPLAIN " + merge);
+            QCOMPARE(mergePlan.nodes.front().object, name);
+            const auto explicitPlan = db->execute("-- textual plan\nEXPLAIN SELECT ID FROM " + name, {}, cancel);
+            QVERIFY2(explicitPlan.error.isEmpty(), qPrintable(explicitPlan.error));
+            QCOMPARE(explicitPlan.columns, QStringList{"PLAN"});
+            QVERIFY(decodeEstimatedPlan(profile.driver, explicitPlan).complete);
+            QCOMPARE(db->execute("SELECT NAME FROM " + name + " WHERE ID=1", {}, cancel).rows[0][0].toString(), QString("武汉"));
+
             QueryLimits clipped;
             clipped.maxRows = 1;
             clipped.maxCellBytes = 2;

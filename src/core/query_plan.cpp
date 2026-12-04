@@ -150,8 +150,17 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
     return document(db->readPreparedPlan(statement, limits, cancel));
   }
   db->setAutoCommit(false);
-  if (k == DatabaseKind::Dameng)
+  if (k == DatabaseKind::Dameng) {
+    if (first == "MERGE") {
+      if (trace) {
+        trace->issued = true;
+        trace->commands << "EXPLAIN " + statement;
+      }
+      return document(db->readPreparedPlan(statement, limits, cancel,
+          binding ? binding->values : QVector<QVariant>{}));
+    }
     return document(checked(*db, "EXPLAIN FOR " + statement, limits, cancel, trace, binding));
+  }
   if (k == DatabaseKind::Oracle) {
     const auto id =
         "NAVIDOG_" + QUuid::createUuid().toString(QUuid::Id128).left(16);

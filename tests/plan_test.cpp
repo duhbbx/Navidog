@@ -16,6 +16,7 @@ private slots:
   void tidbTabularPlanPreservesHierarchy();
   void trinoPlanPreservesFragmentsAndVectorCosts();
   void firebirdDetailedPlanKeepsAccessType();
+  void damengMergeTextPreservesTreeAndCosts();
   void vendorJsonVariantsAndOceanBaseUnits();
   void requestAndOriginalRowsRemainInspectable();
   void sqlServerXmlPreservesHierarchyAndRejectsEntities();
@@ -40,6 +41,28 @@ void PlanTest::postgresHierarchyAndUnknownValues() {
                                document("[{\"Plan\":{}}]"))
                .complete);
 }
+void PlanTest::damengMergeTextPreservesTreeAndCosts() {
+  QueryResult response;
+  response.columns << "PLAN";
+  response.rows << QVector<QVariant>{QStringLiteral(
+      "1   #UPDATE : [0, 0, 0]; table(LEDGER), type(select)\n"
+      "2     #PRJT2: [8, 24, 64]; exp_num(2)\n"
+      "3       #HASH2 INNER JOIN: [7, 24, 64]; KEY_NUM(1)\n"
+      "4         #CSCN2: [3, 12, 20]; INDEX(LEDGER)\n"
+      "5         #CSCN2: [3, 12, 20]; INDEX(INPUT)\n"
+      "\nPredicate Information (identified by operation id):\n3 - access(A.ID=B.ID)")};
+  const auto plan = decodeEstimatedPlan(DatabaseKind::Dameng, response);
+  QVERIFY2(plan.complete, qPrintable(plan.warning));
+  QCOMPARE(plan.format, QString("dameng-plan-text"));
+  QCOMPARE(plan.roots.size(), 1);
+  QCOMPARE(plan.nodes.front().object, QString("LEDGER"));
+  QCOMPARE(plan.nodes[2].children.size(), 2);
+  QVERIFY(plan.nodes[2].rows == 24 && plan.nodes[2].totalCost == 7);
+  QVERIFY(plan.raw.contains("Predicate Information"));
+  response.rows[0][0] = QStringLiteral("1   #UPDATE : [0, 0, 0]\n2       #SSEK2: [1, 1, 1]");
+  QVERIFY(!decodeEstimatedPlan(DatabaseKind::Dameng, response).complete);
+}
+
 void PlanTest::firebirdDetailedPlanKeepsAccessType() {
   const auto result = document(QStringLiteral(R"PLAN(
 Select Expression

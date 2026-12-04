@@ -20,7 +20,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -300,7 +300,8 @@ public:
         : bridge_(bridgeForConnection(spec)), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout),
           accessReadOnly_(spec.verification==JdbcTransportVerification::AccessReadOnly),
           supportsTransactions_(spec.supportsTransactions && !accessReadOnly_),
-          cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"), cancelGraceMs_(spec.cancelGraceMs) {
+          cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"),
+          dameng_(spec.driverClass=="dm.jdbc.driver.DmDriver"), cancelGraceMs_(spec.cancelGraceMs) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -360,6 +361,17 @@ public:
     }
     QueryResult executeBound(const QString& query, const QVector<QVariant>& parameters,
                              QueryLimits limits, const Cancellation& token) override {
+        return executeQuery(query, parameters, limits, token, Operation::Query);
+    }
+    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &token,
+                                 const QVector<QVariant> &parameters) override {
+        if (!dameng_) return Database::readPreparedPlan(sql, limits, token, parameters);
+        return executeQuery("EXPLAIN " + sql, parameters, limits, token, Operation::DamengPlanText);
+    }
+
+private:
+    QueryResult executeQuery(const QString &query, const QVector<QVariant> &parameters,
+                             QueryLimits limits, const Cancellation &token, Operation operation) {
         if (limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
             limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576)
             fail("JDBC 结果缓存限制无效");
@@ -381,6 +393,27 @@ public:
                 if (token.kind == sql::TokenKind::Word && word == "INTO")
                     fail("Access 只读连接不支持 SELECT INTO");
                 select = true;
+            }
+        }
+        if (operation == Operation::Query && dameng_) {
+            const auto firstByte = source.find_first_not_of(" \t\r\n");
+            if (firstByte != std::string_view::npos) {
+                const auto leading = source.substr(firstByte);
+                const bool possibleExplain = leading[0] == 'E' || leading[0] == 'e' ||
+                    leading.substr(0, 2) == "--" || leading.substr(0, 2) == "/*";
+                if (possibleExplain) {
+                    const auto lexed = sql::lex(source, dialect_);
+                    auto token = std::find_if(lexed.tokens.begin(), lexed.tokens.end(),
+                        [](const auto &item) { return item.kind != sql::TokenKind::Comment; });
+                    if (token != lexed.tokens.end() && token->kind == sql::TokenKind::Word &&
+                        bytes.mid(token->begin, token->end - token->begin).toUpper() == "EXPLAIN") {
+                        do { ++token; } while (token != lexed.tokens.end() && token->kind == sql::TokenKind::Comment);
+                        if (token != lexed.tokens.end()) {
+                            const auto form = bytes.mid(token->begin, token->end - token->begin).toUpper();
+                            if (form != "FOR" && form != "AS") operation = Operation::DamengPlanText;
+                        }
+                    }
+                }
             }
         }
         QByteArray data;
@@ -408,7 +441,7 @@ public:
                 fail("JDBC 参数超过大小上限");
         }
         QueryResult result;
-        result.cancelled = !exchange(Operation::Query, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
+        result.cancelled = !exchange(operation, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
             token, [&](QDataStream& in) { readResult(in, result, limits.maxRows); });
         if (!result.cancelled && !autoCommit_) {
             const auto tokens = sql::lex(source, dialect_);
@@ -429,6 +462,8 @@ public:
         }
         return result;
     }
+
+public:
     QueryResult jdbcMetadata(JdbcMetadata kind, const QString& schema, const QString& object,
                              QueryLimits limits, const Cancellation& token) override {
         if (limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
@@ -546,7 +581,7 @@ private:
     int readTimeout_;
     qint32 session_ = 0;
     QString version_;
-    const bool accessReadOnly_, supportsTransactions_, cypher_;
+    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_;
     const int cancelGraceMs_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };

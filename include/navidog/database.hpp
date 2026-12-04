@@ -19,7 +19,8 @@ public:
     virtual QueryResult executeBound(const QString&,const QVector<QVariant>&,QueryLimits,const Cancellation&) {
         throw std::runtime_error("此驱动尚未实现参数绑定");
     }
-    virtual QueryResult readPreparedPlan(const QString&, QueryLimits, const Cancellation&) {
+    virtual QueryResult readPreparedPlan(const QString&, QueryLimits, const Cancellation&,
+                                         const QVector<QVariant>& = {}) {
         throw std::runtime_error("此驱动未提供预编译执行计划");
     }
     QueryResult executeWithPreview(const QString &, const QVector<QVariant> *, QueryLimits,

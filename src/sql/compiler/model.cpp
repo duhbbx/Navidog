@@ -372,6 +372,17 @@ public:
     m.h2Explain = s.h2Explain;
     m.mysqlExplain = s.mysqlExplain;
     m.tiDbExplain = s.tiDbExplain;
+    m.damengReadOnly = s.damengReadOnly;
+    if (s.damengExplain) {
+      const auto &command = *s.damengExplain;
+      auto &lowered = m.damengExplain.emplace();
+      lowered.structured = command.structured;
+      lowered.origin = command.origin;
+      if (command.planName) lowered.planName = identifier(c, *command.planName);
+      if (s.source && command.structured && c.ast.query(s.source).kind == StatementKind::Merge)
+        c.report(DiagnosticCode::InvalidQueryShape, command.origin,
+                 "Dameng MERGE requires the text EXPLAIN form");
+    }
     if (s.oceanBaseExplain) {
       const auto &command = *s.oceanBaseExplain;
       m.oceanBaseExplain = BasicOceanBaseExplain<std::vector<std::string>>{
@@ -2947,7 +2958,7 @@ public:
           catalog = nullptr;
         m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
                        s.h2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain ||
-                           s.cockroachExplain || s.oceanBaseExplain || createAs || prepared, oracleSequenceSource);
+                           s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || createAs || prepared, oracleSequenceSource);
       }
       if (oracleViewSource) {
         names.schema = originalSchema;

@@ -3733,7 +3733,7 @@ class Printer {
       const bool prefixLimit = firebird() && child.limitSyntax == LimitSyntax::FirebirdFirstSkip;
       bool grouped = !child.ctes.empty() || !child.orderBy.empty() ||
                      child.rowNumberRange || (!prefixLimit && (child.offset || (child.limit && !mssql()))) ||
-                     !child.rowLocks.empty() || child.sqlServerOutput.has_value();
+                     !child.rowLocks.empty() || child.damengReadOnly || child.sqlServerOutput.has_value();
       if (child.setOperation) {
         const auto priority = setPriority(child.setOperation->kind),
                    parent = setPriority(set.kind);
@@ -4064,6 +4064,12 @@ class Printer {
     }
   }
   void lockingRead(const ModelStatement &q) {
+    if (q.damengReadOnly) {
+      if (targetExtension != SqlExtension::Dameng || program.sourceExtension != targetExtension ||
+          q.kind != StatementKind::Select || !q.rowLocks.empty())
+        fail("FOR READ ONLY requires Dameng cursor semantics");
+      put(" FOR READ ONLY");
+    }
     for (const auto &lock : q.rowLocks) {
       tick();
       const bool extended = lock.wait == RowLockWait::Forever || lock.explicitWait;
@@ -4691,7 +4697,7 @@ public:
            (q.ddl && (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
                       q.ddl->object == ObjectKind::Index || q.ddl->object == ObjectKind::Sequence)));
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!q.oceanBaseExplain && !damengStatement && !tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
+          (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
            !cockroachStatement && !yugabyteStatement))
         fail("the target compatibility profile has no verified emitter for this statement");
     }
@@ -4875,6 +4881,22 @@ public:
       break;
     }
     case StatementKind::Explain: {
+      if (q.damengExplain) {
+        const auto &command = *q.damengExplain;
+        if (targetExtension != SqlExtension::Dameng || program.sourceExtension != targetExtension || !q.source ||
+            (command.planName && !command.structured) ||
+            (command.structured && query(q.source).kind == StatementKind::Merge))
+          fail("Dameng EXPLAIN requires its native execution-plan form");
+        put("EXPLAIN ");
+        if (command.planName) {
+          put("AS ");
+          identifier(*command.planName);
+          put(" ");
+        }
+        if (command.structured) put("FOR ");
+        statement(q.source);
+        break;
+      }
       if (q.oceanBaseExplain) {
         if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
             !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OceanBaseExplainNative) || !q.source)

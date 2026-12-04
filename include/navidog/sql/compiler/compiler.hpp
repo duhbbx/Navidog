@@ -1332,6 +1332,11 @@ template <class Name> struct BasicOceanBaseExplain {
   std::optional<std::string> statementId;
   SourceRange origin;
 };
+template <class Name> struct BasicDamengExplain {
+  bool structured = false;
+  std::optional<Name> planName;
+  SourceRange origin;
+};
 enum class CockroachExplainMode { Default, Plan, DistSql, Optimizer, Vectorized, Debug, Ddl, Gist, Fingerprint };
 enum class CockroachExplainFlag : std::uint16_t {
   Verbose = 1, Types = 2, Environment = 4, Catalog = 8, Json = 16,
@@ -3093,6 +3098,8 @@ struct Statement {
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
   std::optional<BasicOceanBaseExplain<QualifiedName>> oceanBaseExplain;
+  std::optional<BasicDamengExplain<NamePart>> damengExplain;
+  std::optional<SourceRange> damengReadOnly;
   std::optional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;
@@ -3731,6 +3738,8 @@ struct ModelStatement {
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
   std::optional<BasicOceanBaseExplain<std::vector<std::string>>> oceanBaseExplain;
+  std::optional<BasicDamengExplain<std::string>> damengExplain;
+  std::optional<SourceRange> damengReadOnly;
   std::optional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;

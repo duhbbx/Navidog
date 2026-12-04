@@ -543,6 +543,7 @@ protected:
   void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
   void returning(Statement &);
   IdentityOverride identityOverrideClause();
+  QueryId storeQuery(Statement);
   bool queryAhead(std::size_t ahead = 0) const;
   std::optional<NamePart> alias(bool table);
   virtual bool fullJoin() const { return true; }
@@ -726,7 +727,6 @@ private:
   bool sqliteJoinOperator(JoinKind &, bool &natural, bool &comma);
   RelationId tableFactor(Statement &, RelationId preceding = 0);
   RelationId relation(Statement &, Relation);
-  QueryId storeQuery(Statement);
   void endStatement(bool nested = false);
 
   TableSource table(JoinKind kind, bool updateTarget=false, bool allowDeleteWildcard=false,

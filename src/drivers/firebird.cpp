@@ -143,7 +143,8 @@ public:
         } else if (transaction_) finish(action == TransactionAction::Commit);
         return out;
     }
-    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel,
+                                 const QVector<QVariant> &) override {
         native::validate(sql, sql::Dialect::Firebird);
         native::Collector collector(limits);
         auto &result = collector.result;

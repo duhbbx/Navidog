@@ -3075,6 +3075,20 @@ void oceanBaseExplainJson(std::ostream &out, const std::optional<BasicOceanBaseE
   out << '}';
 }
 
+template <class Name, class NameWriter>
+void damengExplainJson(std::ostream &out, const std::optional<BasicDamengExplain<Name>> &explain,
+                       QueryId source, NameWriter printName) {
+  if (!explain) return;
+  out << ",\"damengExplain\":{\"structured\":" << (explain->structured ? "true" : "false")
+      << ",\"query\":" << source << ",\"range\":";
+  range(out, explain->origin);
+  if (explain->planName) {
+    out << ",\"planName\":";
+    printName(*explain->planName);
+  }
+  out << '}';
+}
+
 void cockroachExplainJson(std::ostream &out, const std::optional<CockroachExplain> &explain, QueryId query) {
   if (!explain) return;
   const auto mode = cockroachExplainModeName(explain->mode);
@@ -3237,6 +3251,11 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   mySqlExplainJson(out, s.mysqlExplain, s.source);
   tiDbExplainJson(out, s.tiDbExplain, s.source);
   oceanBaseExplainJson(out, s.oceanBaseExplain, s.source, [&](const auto &name) { names(out, c, name); });
+  damengExplainJson(out, s.damengExplain, s.source, [&](const auto &name) { namePartJson(out, c, name); });
+  if (s.damengReadOnly) {
+    out << ",\"damengReadOnly\":";
+    range(out, *s.damengReadOnly);
+  }
   cockroachExplainJson(out, s.cockroachExplain, s.source);
   tiDbAdvisorJson(out, s.tiDbIndexAdvisor);
   if (s.h2TableCall) out << ",\"h2TableCall\":true";
@@ -3572,6 +3591,11 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     mySqlExplainJson(out, m.mysqlExplain, m.source);
     tiDbExplainJson(out, m.tiDbExplain, m.source);
     oceanBaseExplainJson(out, m.oceanBaseExplain, m.source, [&](const auto &name) { strings(out, name); });
+    damengExplainJson(out, m.damengExplain, m.source, [&](const auto &name) { out << json(name); });
+    if (m.damengReadOnly) {
+      out << ",\"damengReadOnly\":";
+      range(out, *m.damengReadOnly);
+    }
     cockroachExplainJson(out, m.cockroachExplain, m.source);
     tiDbAdvisorJson(out, m.tiDbIndexAdvisor);
     if (m.h2TableCall) out << ",\"h2TableCall\":true";

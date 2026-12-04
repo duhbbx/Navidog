@@ -88,6 +88,42 @@ struct Decoder {
       stack << add(std::move(node), stack.isEmpty() ? -1 : stack.back(), depth);
     }
   }
+  void damengText(const QString &text) {
+    static const QRegularExpression linePattern(
+        QStringLiteral(R"(^\s*(\d+)( +)#\s*([^:\r\n]+?)\s*:\s*\[\s*([0-9.eE+-]+)\s*,\s*([0-9.eE+-]+)\s*,\s*([0-9.eE+-]+)\s*\]\s*;?\s*(.*)$)"));
+    static const QRegularExpression tablePattern(
+        QStringLiteral(R"(^table\(([^()]+)\)(?:[,;]|$))"), QRegularExpression::CaseInsensitiveOption);
+    QVector<int> stack;
+    int rootIndent = -1;
+    int expectedLine = 1;
+    for (const auto &line : text.split('\n')) {
+      const auto input = line.trimmed();
+      if (input.isEmpty()) continue;
+      if (input.startsWith("Predicate Information", Qt::CaseInsensitive) && !stack.isEmpty()) break;
+      const auto fields = linePattern.match(line);
+      if (!fields.hasMatch() || fields.captured(1).toInt() != expectedLine++)
+        throw std::runtime_error("达梦文本计划行格式无效");
+      const auto indent = int(fields.capturedLength(2));
+      if (rootIndent < 0) rootIndent = indent;
+      const auto relative = indent - rootIndent;
+      if (relative < 0 || relative % 2 || relative / 2 > stack.size())
+        throw std::runtime_error("达梦文本计划层级无效");
+      const auto depth = relative / 2;
+      stack.resize(depth);
+      EstimatedPlanNode node;
+      node.operation = fields.captured(3).trimmed();
+      node.totalCost = number(fields.captured(4));
+      node.rows = number(fields.captured(5));
+      node.rowBytes = number(fields.captured(6));
+      auto details = fields.captured(7).trimmed();
+      if (!details.isEmpty()) {
+        const auto table = tablePattern.match(details);
+        if (table.hasMatch()) node.object = table.captured(1).trimmed();
+        node.properties.insert("Details", details.left(2048));
+      }
+      stack << add(std::move(node), stack.isEmpty() ? -1 : stack.back(), depth);
+    }
+  }
   void postgres(const QJsonObject &object, int parent, int depth) {
     EstimatedPlanNode node;
     node.operation = object["Node Type"].toString();
@@ -632,10 +668,12 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
   plan.format=isOceanBase(kind)?"oceanbase-json":kind==DatabaseKind::Oracle?"oracle-plan-table":kind==DatabaseKind::SQLite?"sqlite-plan-rows":
     kind==DatabaseKind::SQLServer?"sqlserver-showplan-xml":usesNativePostgres(kind)?"postgresql-json":
     kind==DatabaseKind::TiDB?"tidb-plan-rows":kind==DatabaseKind::Dameng?"dameng-plan-rows":isMySqlFamily(kind)?"mysql-json":QString{};
-  const bool textPlan = kind == DatabaseKind::CockroachDb || isAnalyticalMySql(kind);
+  const bool damengText = kind == DatabaseKind::Dameng && result.columns == QStringList{"PLAN"};
+  const bool textPlan = kind == DatabaseKind::CockroachDb || isAnalyticalMySql(kind) || damengText;
   const bool postgresJson = usesNativePostgres(kind) || kind == DatabaseKind::ClickHouse ||
                             kind == DatabaseKind::OpenGauss;
   if (kind == DatabaseKind::CockroachDb) plan.format = "cockroach-text";
+  if (damengText) plan.format = "dameng-plan-text";
   if (isAnalyticalMySql(kind)) plan.format = databaseKindKey(kind) + "-fragments";
   if (kind == DatabaseKind::H2) plan.format = "h2-text";
   if (kind == DatabaseKind::DuckDb) plan.format = "duckdb-json";
@@ -731,7 +769,10 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
       else
         decoder.mongo(document.object());
     } else if (kind == DatabaseKind::Dameng) {
-      decoder.dameng(result);
+      if (damengText)
+        decoder.damengText(QString::fromUtf8(plan.raw));
+      else
+        decoder.dameng(result);
     } else if (kind == DatabaseKind::TiDB) {
       decoder.tidb(result);
     } else if (postgresJson || isMySqlFamily(kind) || isOceanBase(kind) ||
