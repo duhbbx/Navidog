@@ -128,6 +128,25 @@ private:
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
 };
+class FirebirdParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nameToken() const override;
+  void selectBeforeQuantifier(SelectStatement &) override;
+  void selectPrefix(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  void beforeWriteReturning(Statement &) override;
+  void rowsClause(Statement &);
+  bool firstSkipBoundAhead() const;
+  ExprId firstSkipValue();
+  bool nullOrdering() const override { return true; }
+  std::string_view requiredFromMessage() const override { return "Firebird SELECT requires FROM"; }
+  std::pair<std::string, int> binaryOperator() const override;
+};
 class Db2Parser final : public Parser {
 public:
   using Parser::Parser;

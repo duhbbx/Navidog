@@ -246,7 +246,7 @@ int main(int argc, char **argv) {
   auto usage = [] {
     std::cerr << "Usage: navidog-sql --dialect "
                  "mysql|postgresql|oracle|sqlite|sqlserver|mariadb|oceanbase|tidb|"
-                 "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss|h2|db2 "
+                 "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss|h2|db2|firebird "
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "

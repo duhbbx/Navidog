@@ -27,7 +27,8 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::OceanBase, "oceanbase", makeParser<OceanBaseParser>},
     {Dialect::TiDB, "tidb", makeParser<TiDBParser>},
     {Dialect::H2, "h2", makeParser<H2Parser>},
-    {Dialect::Db2, "db2", makeParser<Db2Parser>}
+    {Dialect::Db2, "db2", makeParser<Db2Parser>},
+    {Dialect::Firebird, "firebird", makeParser<FirebirdParser>}
 };
 
 struct NamedProfile {

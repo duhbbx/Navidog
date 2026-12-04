@@ -303,7 +303,7 @@ QueryId Parser::nestedQuery() {
 
 bool Parser::namedWindowsAllowed() const {
   return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
-         context_.dialect == Dialect::SQLite || dmlGrammar().mysql ||
+         context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Firebird || dmlGrammar().mysql ||
          featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
 }
 void Parser::requireNamedWindows() const {
@@ -945,6 +945,8 @@ Statement Parser::setTail(Statement left, int minimum) {
     };
     if (left.mysqlFileOutput)
       indicate("file output belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
+    if (dialect == Dialect::Firebird && op != "UNION")
+      indicate("Firebird set queries support UNION only", DiagnosticCode::ExpectedToken);
     if (op == "MINUS" && dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase)
       indicate("MINUS set operator requires Oracle, H2 or OceanBase", DiagnosticCode::UnsupportedSyntax);
     if (op == "EXCEPT" && dialect == Dialect::Oracle && oracleModern != FeatureStatus::Available)

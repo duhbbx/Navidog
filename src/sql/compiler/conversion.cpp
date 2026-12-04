@@ -1296,7 +1296,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       "LEAD",       "FIRST_VALUE", "LAST_VALUE", "GROUPING"};
   const auto nullFirst = [](Dialect dialect) {
     return mysqlFamily(dialect) || dialect == Dialect::SQLite ||
-           dialect == Dialect::SQLServer;
+           dialect == Dialect::SQLServer || dialect == Dialect::Firebird;
   };
   auto preserveNullOrdering = [&](const ModelStatement &query, auto &ordering, SourceRange origin) {
     if (family)
@@ -1330,7 +1330,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               : order.nulls;
       const bool explicitNulls = target == Dialect::PostgreSQL ||
                                  target == Dialect::Oracle ||
-                                 target == Dialect::SQLite || target == Dialect::Db2;
+                                 target == Dialect::SQLite || target == Dialect::Db2 ||
+                                 target == Dialect::Firebird;
       if (explicitNulls) {
         if (!order.nulls.empty() || target == Dialect::Db2 || nullFirst(source) != nullFirst(target))
           order.nulls = desired;
@@ -1835,6 +1836,21 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }))
       issue(errors, q.origin, "CTE materialization and evaluation sharing require matching target semantics");
     if (source != target) {
+      if (q.rowNumberRange)
+        issue(errors, q.rowNumberRange->origin, "inclusive ROWS TO bounds require an explicit target mapping");
+      if ((source == Dialect::Firebird || target == Dialect::Firebird) &&
+          (q.kind == StatementKind::Update || q.kind == StatementKind::Delete) &&
+          (q.limit || q.offset || !q.orderBy.empty()))
+        issue(errors, q.origin, "ordered or bounded Firebird writes require explicit target row selection");
+      if (target == Dialect::Firebird && q.setOperation) {
+        if (q.setOperation->kind != SetKind::Union)
+          issue(errors, q.origin, "Firebird only supports the UNION set operator");
+        for (const auto &order : q.orderBy) {
+          const auto &key = q.expressions.at(order.expression);
+          if (key.kind != ExprKind::Number || !key.outputColumn)
+            issue(errors, key.origin, "Firebird UNION ordering requires an output column position");
+        }
+      }
       if (q.limitUnit == RowLimitUnit::Percent)
         issue(errors, q.origin, "Oracle percentage pagination requires matching percentage, offset and ties semantics");
       if (q.limit || q.offset) {
@@ -1852,12 +1868,15 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         const auto pagination=[&](Dialect dialect)->std::string {
           if(dialect==Dialect::SQLServer && !q.offset)return q.limitWithTies?"TOP WITH TIES":"TOP";
           if(q.limitWithTies)return "FETCH FIRST … WITH TIES";
-          if(dialect==Dialect::Oracle || dialect==Dialect::SQLServer)
+          if(dialect==Dialect::Oracle || dialect==Dialect::SQLServer || dialect==Dialect::Firebird)
             return q.limit ? (q.offset ? "OFFSET … ROWS FETCH NEXT" : "FETCH NEXT") : "OFFSET … ROWS";
           return q.offset ? (q.limit?"LIMIT … OFFSET":"OFFSET") : "LIMIT";
         };
         auto written=pagination(source);
         if(q.limitSyntax==LimitSyntax::CommaLimit)written="LIMIT offset, count";
+        else if(q.limitSyntax==LimitSyntax::FirebirdFirstSkip)
+          written=q.limit ? (q.offset ? "FIRST … SKIP" : "FIRST") : "SKIP";
+        else if(q.limitSyntax==LimitSyntax::FirebirdRows)written="ROWS";
         else if(q.limitSyntax==LimitSyntax::Fetch) {
           if(q.limitWithTies)written="FETCH FIRST … WITH TIES";
           else if(q.offset && q.limit)written="OFFSET … ROWS FETCH NEXT";
@@ -2065,16 +2084,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (source!=target && q.outputInto)
       issue(errors,q.outputInto->origin,"OUTPUT INTO requires explicit mapping of its additional write target");
     if (!family && q.kind == StatementKind::Select && !q.setOperation) {
-      if (target == Dialect::Oracle && !q.from && q.tables.empty()) {
+      if ((target == Dialect::Oracle || target == Dialect::Firebird) && !q.from && q.tables.empty()) {
         ModelTable dual;
-        dual.name = {"SYS", "DUAL"};
-        q.tables.push_back(dual);
-        q.scope.tables.push_back({"DUAL", 0});
+        dual.name = target == Dialect::Firebird ? std::vector<std::string>{"RDB$DATABASE"}
+                                                : std::vector<std::string>{"SYS", "DUAL"};
+        q.scope.tables.push_back({dual.name.back(), 0});
+        q.tables.push_back(std::move(dual));
         ModelRelation leaf;
         leaf.table = 0;
         q.relations.push_back(leaf);
         q.from = RelationId(q.relations.size());
-        change(Change::OneRowSource,q.origin,"SELECT","SELECT … FROM SYS.DUAL");
+        change(Change::OneRowSource, q.origin, "SELECT",
+               target == Dialect::Firebird ? "SELECT … FROM RDB$DATABASE" : "SELECT … FROM SYS.DUAL");
       } else if (source == Dialect::Oracle && target != Dialect::Oracle &&
                  q.tables.size() == 1 &&
                  q.tables[0].name == std::vector<std::string>{"SYS", "DUAL"}) {

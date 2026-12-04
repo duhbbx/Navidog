@@ -720,9 +720,10 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           }
         }
         const bool sqlite = context_.dialect == Dialect::SQLite;
+        const bool firebird = context_.dialect == Dialect::Firebird;
         if (sqlServer && at("DISTINCT") && distinctStatus != FeatureStatus::Available)
           fail("IS [NOT] DISTINCT FROM requires SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
-        const bool distinctForm = (sqlite || context_.dialect == Dialect::PostgreSQL || sqlServer) && eat("DISTINCT");
+        const bool distinctForm = (sqlite || firebird || context_.dialect == Dialect::PostgreSQL || sqlServer) && eat("DISTINCT");
         if (sqlite || distinctForm) {
           if (distinctForm) {
             if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM"};
@@ -739,7 +740,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           }
           continue;
         }
-        if ((context_.dialect == Dialect::PostgreSQL || dmlGrammar().mysql) &&
+        if ((context_.dialect == Dialect::PostgreSQL || firebird || dmlGrammar().mysql) &&
             (at("TRUE") || at("FALSE") || at("UNKNOWN"))) {
           const auto test = asciiUpper(take().value);
           left = node({ExprKind::TruthTest, {begin, previous().range.end},
@@ -2137,6 +2138,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
       s.projections.push_back({node({ExprKind::Star, fromRange, {}, {}, {}}), {}});
     } else {
       expect("SELECT");
+      selectBeforeQuantifier(s);
       s.distinct = eat("DISTINCT");
       if (!s.distinct) eat("ALL");
       s.fixedJoinOrder = dmlGrammar().mysql && eat("STRAIGHT_JOIN");
@@ -2203,6 +2205,9 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
   s.range.begin = begin;
   s.range.end = previous().range.end;
   const bool compound = !setOperand && setPrecedence() != 0;
+  if (context_.dialect == Dialect::Firebird && (setOperand || compound) &&
+      s.limit.syntax == LimitSyntax::FirebirdRows)
+    fail("Firebird UNION operands require FIRST/SKIP or OFFSET/FETCH; ROWS applies to the whole UNION");
   if ((setOperand || compound) && s.limit.withTies && s.orderBy.empty() &&
       context_.dialect == Dialect::SQLServer)
     fail("TOP WITH TIES in a set operand requires its own ORDER BY");
@@ -2223,13 +2228,23 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand) {
     return s;
   }
   if (parenthesized && !compound &&
-      (!s.orderBy.empty() || s.limit.count || s.limit.offset ||
+      (!s.orderBy.empty() || s.limit.count || s.limit.offset || s.limit.rowNumberRange ||
        (context_.dialect == Dialect::MySQL && !s.rowLocks.empty())) &&
-      (at("ORDER") || at("LIMIT") || at("OFFSET") || at("FETCH")))
+      (at("ORDER") || at("LIMIT") || at("OFFSET") || at("FETCH") ||
+       (context_.dialect == Dialect::Firebird && at("ROWS"))))
     fail("outer clauses on an already limited parenthesized query require a "
          "wrapper",
          DiagnosticCode::UnsupportedSyntax);
   orderBy(s);
+  if (context_.dialect == Dialect::Firebird && s.setOperation)
+    for (const auto &order : s.orderBy) {
+      const auto &value = context_.ast.expression(order.expression);
+      if (value.kind == ExprKind::Number && value.value.find_first_not_of("0123456789") == std::string::npos)
+        continue;
+      context_.report(DiagnosticCode::InvalidQueryShape, value.range,
+                      "Firebird UNION ORDER BY requires a column position");
+      throw ParseFailure{};
+    }
   if (context_.dialect == Dialect::MySQL && parenthesized && !s.rowLocks.empty() &&
       (at("FOR") || at("LOCK")))
     fail("outer locking on an already locked query requires a separate query block");

@@ -207,6 +207,10 @@ void inferParameters(DatabaseKind kind, std::string input, const QHash<int,int>&
         };
         hint(query.limit, ParameterType::Integer, "LIMIT / TOP / FETCH");
         hint(query.offset, ParameterType::Integer, "OFFSET");
+        if (query.rowNumberRange) {
+            hint(query.rowNumberRange->first, ParameterType::Integer, "ROWS TO");
+            hint(query.rowNumberRange->last, ParameterType::Integer, "ROWS TO");
+        }
         for (const auto& expression : query.expressions) {
             const auto& args = expression.operands;
             if (args.empty()) continue;

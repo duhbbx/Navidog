@@ -20,11 +20,12 @@ QString scopeName(const ConnectionProfile& profile, const CatalogNode& node) {
     return (usesPostgresCompatibleSql(profile.driver) || profile.driver == DatabaseKind::DuckDb) ?
         node.schema : (node.database.isEmpty() ? profile.database : node.database);
 }
-QString tableListSql(DatabaseKind kind, const QString& scope) {
+QString tableListSql(DatabaseKind kind, const QString& scope, bool includeSystem = false) {
     const auto match = literal(scope, kind);
     if (kind == DatabaseKind::Firebird)
-        return "SELECT TRIM(RDB$RELATION_NAME), CASE WHEN RDB$VIEW_BLR IS NULL THEN 'TABLE' ELSE 'VIEW' END "
-               "FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY 1";
+        return "SELECT TRIM(TRAILING FROM RDB$RELATION_NAME), CASE WHEN RDB$VIEW_BLR IS NULL THEN 'TABLE' ELSE 'VIEW' END "
+               "FROM RDB$RELATIONS" + QString(includeSystem ? "" : " WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0") +
+               " ORDER BY 1";
     if (kind == DatabaseKind::ClickHouse)
         return "SELECT name, if(positionCaseInsensitive(engine,'view') > 0, 'VIEW', 'TABLE'), engine "
                "FROM system.tables WHERE database = " + match + " ORDER BY name";
@@ -32,13 +33,28 @@ QString tableListSql(DatabaseKind kind, const QString& scope) {
     return "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = " +
         match + catalogFilter + " ORDER BY table_name";
 }
-QString columnsSql(DatabaseKind kind, const QString& scope, const QString& object = {}) {
+QString columnsSql(DatabaseKind kind, const QString& scope, const QString& object = {}, bool includeSystem = false) {
     const auto name = literal(scope, kind);
     if (kind == DatabaseKind::Firebird)
-        return "SELECT TRIM(r.RDB$RELATION_NAME), TRIM(r.RDB$FIELD_NAME), TRIM(t.RDB$TYPE_NAME), r.RDB$FIELD_POSITION+1 "
+        return "SELECT TRIM(TRAILING FROM r.RDB$RELATION_NAME), TRIM(TRAILING FROM r.RDB$FIELD_NAME), "
+               "CASE WHEN COALESCE(f.RDB$DIMENSIONS,0)>0 THEN 'ARRAY' "
+               "WHEN f.RDB$FIELD_TYPE IN (7,8,16,26) AND f.RDB$FIELD_SUB_TYPE IN (1,2) "
+               "AND f.RDB$FIELD_PRECISION IS NOT NULL THEN "
+               "CASE WHEN f.RDB$FIELD_SUB_TYPE=1 THEN 'NUMERIC(' ELSE 'DECIMAL(' END || "
+               "f.RDB$FIELD_PRECISION || ',' || (-f.RDB$FIELD_SCALE) || ')' "
+               "WHEN f.RDB$FIELD_TYPE=7 THEN 'SMALLINT' WHEN f.RDB$FIELD_TYPE=8 THEN 'INTEGER' "
+               "WHEN f.RDB$FIELD_TYPE=16 THEN 'BIGINT' WHEN f.RDB$FIELD_TYPE=26 THEN 'INT128' "
+               "WHEN f.RDB$FIELD_TYPE=14 THEN 'CHAR(' || COALESCE(f.RDB$CHARACTER_LENGTH,f.RDB$FIELD_LENGTH) || ')' "
+               "WHEN f.RDB$FIELD_TYPE=37 THEN 'VARCHAR(' || COALESCE(f.RDB$CHARACTER_LENGTH,f.RDB$FIELD_LENGTH) || ')' "
+               "WHEN f.RDB$FIELD_TYPE=24 THEN 'DECFLOAT(16)' WHEN f.RDB$FIELD_TYPE=25 THEN 'DECFLOAT(34)' "
+               "WHEN f.RDB$FIELD_TYPE=28 THEN 'TIME WITH TIME ZONE' "
+               "WHEN f.RDB$FIELD_TYPE=29 THEN 'TIMESTAMP WITH TIME ZONE' "
+               "WHEN f.RDB$FIELD_TYPE=27 THEN 'DOUBLE PRECISION' ELSE TRIM(t.RDB$TYPE_NAME) END, "
+               "r.RDB$FIELD_POSITION+1, COALESCE(r.RDB$NULL_FLAG,f.RDB$NULL_FLAG,0) "
                "FROM RDB$RELATION_FIELDS r JOIN RDB$RELATIONS a ON a.RDB$RELATION_NAME=r.RDB$RELATION_NAME "
                "JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME=r.RDB$FIELD_SOURCE LEFT JOIN RDB$TYPES t "
-               "ON t.RDB$TYPE=f.RDB$FIELD_TYPE AND t.RDB$FIELD_NAME='RDB$FIELD_TYPE' WHERE COALESCE(a.RDB$SYSTEM_FLAG,0)=0" +
+               "ON t.RDB$TYPE=f.RDB$FIELD_TYPE AND t.RDB$FIELD_NAME='RDB$FIELD_TYPE' WHERE 1=1" +
+               QString(includeSystem ? "" : " AND COALESCE(a.RDB$SYSTEM_FLAG,0)=0") +
                (object.isEmpty() ? QString{} : " AND r.RDB$RELATION_NAME=" + literal(object, kind)) + " ORDER BY 1,4";
     if (kind == DatabaseKind::ClickHouse)
         return "SELECT table, name, type, position FROM system.columns WHERE database = " + name +
@@ -282,9 +298,10 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
         scope = query.rows.value(0).value(0).toString();
     }
     if (scope.isEmpty() || cancel->load()) return out;
-    out.searchPath = QStringList{scope};
+    const bool firebird = kind == DatabaseKind::Firebird;
+    out.searchPath = QStringList{firebird ? QString{} : scope};
     out.caseSensitive = kind != DatabaseKind::DuckDb;
-    const auto tables = checked(db,tableListSql(kind,scope),15000,cancel);
+    const auto tables = checked(db,tableListSql(kind,scope,firebird && !searchOnly),15000,cancel);
     const auto columns = checked(db, kind == DatabaseKind::YugabyteDb ?
         QStringLiteral("SELECT c.relname,a.attname,") + metadata_detail::postgresAttributeTypeSql + ",a.attnum "
         "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid "
@@ -292,7 +309,7 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
         "WHERE a.attnum>0 AND NOT a.attisdropped AND c.relkind IN('r','p','v','m','f') "
         "AND pg_catalog.has_column_privilege(c.oid,a.attnum,'SELECT,INSERT,UPDATE,REFERENCES') "
         "AND n.nspname=" + literal(scope,kind) + " ORDER BY c.relname,a.attnum" :
-        columnsSql(kind,scope), 50000, cancel);
+        columnsSql(kind,scope,{},firebird && !searchOnly), 50000, cancel);
     QHash<QString,int> indexes;
     for (const auto& row : tables.rows) {
         MetadataObject object;
@@ -307,8 +324,11 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
     }
     for (const auto& row : columns.rows) {
         const auto it = indexes.constFind(row.value(0).toString());
-        if (it != indexes.cend())
-            out.objects[*it].columns << MetadataColumn{row.value(1).toString(),row.value(2).toString(),{},row.value(3).toInt()};
+        if (it != indexes.cend()) {
+            MetadataColumn column{row.value(1).toString(),row.value(2).toString(),{},row.value(3).toInt()};
+            if (firebird) column.nonNullKnown = row.value(4).toInt() == 1;
+            out.objects[*it].columns << std::move(column);
+        }
     }
     out.tablesComplete = !tables.truncated && !tables.cellTruncated && !tables.cancelled;
     out.columnsComplete = !columns.truncated && !columns.cellTruncated && !columns.cancelled;
@@ -322,6 +342,8 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
                 out.objectWarning = "复合类型和枚举目录未完成";
             }
         }
+    }
+    if (!searchOnly && (kind == DatabaseKind::YugabyteDb || firebird)) {
         prepareMetadataTypeFacts(out,cancel);
         if (cancel->load()) throw std::runtime_error("metadata refresh cancelled");
         out.refreshedMs = QDateTime::currentMSecsSinceEpoch();

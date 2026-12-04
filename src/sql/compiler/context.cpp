@@ -41,7 +41,7 @@ std::string_view rowLockWaitUnitName(RowLockWaitUnit unit) {
   return {};
 }
 bool allowsDerivedColumnAliases(Dialect dialect) {
-  if (dialect == Dialect::H2 || dialect == Dialect::Db2) return true;
+  if (dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Firebird) return true;
   return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer;
 }
 SourceBuffer::SourceBuffer(std::string text, std::string name)
@@ -118,7 +118,7 @@ std::string asciiUpper(std::string_view s) {
 std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
   if (quoted)
     return value;
-  if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2)
+  if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird)
     return asciiUpper(value);
   if (d == Dialect::PostgreSQL)
     for (char &c : value)

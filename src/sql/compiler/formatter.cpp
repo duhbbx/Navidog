@@ -1343,6 +1343,10 @@ public:
            (t.is("GROUP") && next(i, "BY")) ||
            (t.is("ORDER") && next(i, "BY")) || t.is("HAVING") || t.is("WINDOW") ||
            t.is("LIMIT") || t.is("OFFSET") || t.is("FETCH") ||
+           (dialect == Dialect::Firebird && t.is("ROWS") &&
+            (state.kind == Kind::Select || state.kind == Kind::Update || state.kind == Kind::Delete) &&
+            (state.clause == Clause::From || state.clause == Clause::Where || state.clause == Clause::Order ||
+             state.clause == Clause::Group || state.clause == Clause::Having || state.clause == Clause::Set)) ||
            ((state.kind == Kind::Select || (dialect == Dialect::Db2 &&
              (state.kind == Kind::Update || state.kind == Kind::Delete || state.kind == Kind::Insert))) &&
              queryTailStart(i)) ||

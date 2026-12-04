@@ -814,6 +814,7 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
       s.limit.syntax = LimitSyntax::LimitOffset;
     }
   }
+  beforeWriteReturning(s);
   if (!dmlGrammar().output)
     returning(s);
 }
@@ -1171,9 +1172,10 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
     if (row.empty() && !allowEmpty)
       fail("empty VALUES row is only available in MySQL mode");
     statement.rows.push_back(std::move(row));
-    if (at(",") && !multiple)
-      fail("multi-row VALUES is unavailable in the Oracle 19c baseline",
-           DiagnosticCode::UnsupportedSyntax);
+    if (at(",") && !multiple) {
+      if (context_.dialect == Dialect::Firebird) fail("Firebird INSERT VALUES requires a single row");
+      fail("multi-row VALUES is unavailable in the Oracle 19c baseline", DiagnosticCode::UnsupportedSyntax);
+    }
   } while (eat(","));
 }
 Statement Parser::update() {

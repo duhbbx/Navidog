@@ -1469,6 +1469,12 @@ public:
       m.limitSyntax = s.limit.syntax;
       m.limitWithTies = s.limit.withTies;
       m.limitUnit = s.limit.unit;
+      if (s.limit.rowNumberRange) {
+        const auto &range = *s.limit.rowNumberRange;
+        m.rowNumberRange = RowNumberRange{ids.at(range.first), ids.at(range.last), range.origin};
+        for (const auto endpoint : {m.rowNumberRange->first, m.rowNumberRange->last})
+          bind(m, endpoint, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
+      }
       bind(m, m.limit, {}, false, ctes, {}, pendingQueries,
            std::make_shared<const Shape>());
       bind(m, m.offset, {}, false, ctes, {}, pendingQueries,
@@ -2062,6 +2068,10 @@ public:
     m.limitSyntax = s.limit.syntax;
     m.limitWithTies = s.limit.withTies;
     m.limitUnit = s.limit.unit;
+    if (s.limit.rowNumberRange) {
+      const auto &range = *s.limit.rowNumberRange;
+      m.rowNumberRange = RowNumberRange{ids.at(range.first), ids.at(range.last), range.origin};
+    }
     for (auto id : s.groupBy)
       m.groupBy.push_back(ids[id]);
     for(const auto &set:s.groupingSets) {
@@ -3436,6 +3446,9 @@ public:
          std::make_shared<const Shape>());
     bind(m, m.offset, {}, false, ctes, paginationOuter, pendingQueries,
          std::make_shared<const Shape>());
+    if (m.rowNumberRange)
+      for (const auto endpoint : {m.rowNumberRange->first, m.rowNumberRange->last})
+        bind(m, endpoint, {}, false, ctes, paginationOuter, pendingQueries, std::make_shared<const Shape>());
     if (m.mysqlSignal) validateMySqlSignal(c, m);
     for (auto argument : m.arguments)
       bind(m, argument, {}, false, ctes, outer, pendingQueries,
@@ -4348,6 +4361,8 @@ private:
     work.push_back(s.having);
     work.push_back(s.limit.count);
     work.push_back(s.limit.offset);
+    if (s.limit.rowNumberRange)
+      work.insert(work.end(), {s.limit.rowNumberRange->first, s.limit.rowNumberRange->last});
     for (auto id : s.groupBy)
       work.push_back(id);
     for (const auto &o : s.orderBy) {

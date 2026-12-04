@@ -1,0 +1,95 @@
+catalog ledger <<SQL
+CREATE TABLE events (id INTEGER NOT NULL PRIMARY KEY, amount DECIMAL(18,2), label VARCHAR(30), first INT, skip INT);
+SQL
+
+case first-skip-before-distinct valid catalog=ledger <<SQL
+SELECT FIRST 2 SKIP 1 DISTINCT Id FROM Events ORDER BY Id;
+SQL
+
+case pagination-keywords-as-columns valid catalog=ledger <<SQL
+SELECT FIRST 2 SKIP, FIRST FROM events ORDER BY id;
+SQL
+
+case bounded-first-expression valid catalog=ledger <<SQL
+SELECT FIRST (1 + 2) SKIP ? id FROM events;
+SQL
+
+case two-window-forms-in-different-queries valid catalog=ledger <<SQL
+SELECT FIRST 2 v.e FROM (SELECT id FROM events ROWS 2 TO 5) AS v(e) ORDER BY v.e;
+SQL
+
+case parameter-row-range valid catalog=ledger <<SQL
+SELECT id FROM events ORDER BY id ROWS ? TO (? + 2);
+SQL
+
+case standard-fetch valid catalog=ledger <<SQL
+SELECT id FROM events ORDER BY id OFFSET 3 ROWS FETCH NEXT ROW ONLY;
+SQL
+
+case union-position-order valid catalog=ledger <<SQL
+SELECT FIRST 1 id FROM events UNION ALL SELECT SKIP 1 id FROM events ORDER BY 1 ROWS 5;
+SQL
+
+case boolean-distinct-from valid catalog=ledger <<SQL
+SELECT id FROM events WHERE label IS DISTINCT FROM 'x';
+SQL
+
+case named-window valid catalog=ledger <<SQL
+SELECT id, ROW_NUMBER() OVER w AS pos FROM events WINDOW w AS (ORDER BY id);
+SQL
+
+case requires-source syntax-error <<SQL
+SELECT 1;
+SQL
+
+case conflicting-pagination syntax-error catalog=ledger <<SQL
+SELECT FIRST 2 id FROM events ROWS 5;
+SQL
+
+case unsupported-ties syntax-error catalog=ledger <<SQL
+SELECT id FROM events ORDER BY id FETCH FIRST 2 ROWS WITH TIES;
+SQL
+
+case wrong-prefix-order syntax-error catalog=ledger <<SQL
+SELECT DISTINCT FIRST 2 id FROM events;
+SQL
+
+case union-arm-cannot-use-rows syntax-error catalog=ledger <<SQL
+(SELECT id FROM events ROWS 1) UNION SELECT id FROM events;
+SQL
+
+case unsupported-limit syntax-error catalog=ledger <<SQL
+SELECT id FROM events LIMIT 10;
+SQL
+
+case unsupported-set-operator syntax-error catalog=ledger <<SQL
+SELECT id FROM events INTERSECT SELECT id FROM events;
+SQL
+
+case union-rejects-name-order syntax-error catalog=ledger <<SQL
+SELECT id FROM events UNION ALL SELECT id FROM events ORDER BY id;
+SQL
+
+case missing-column semantic-error catalog=ledger <<SQL
+SELECT e.unknown_column FROM events AS e;
+SQL
+
+case missing-table semantic-error catalog=ledger <<SQL
+SELECT * FROM absent_events;
+SQL
+
+case single-row-returning valid catalog=ledger <<SQL
+INSERT INTO events (id, label) VALUES (1, 'first') RETURNING id;
+SQL
+
+case update-limited-returning valid catalog=ledger <<SQL
+UPDATE events SET amount = 100 WHERE amount IS NULL ORDER BY id ROWS 2 TO 4 RETURNING id;
+SQL
+
+case delete-limited-returning valid catalog=ledger <<SQL
+DELETE FROM events WHERE amount < 0 ORDER BY id ROWS 1 RETURNING id;
+SQL
+
+case multi-values-rejected syntax-error catalog=ledger <<SQL
+INSERT INTO events (id) VALUES (1), (2);
+SQL

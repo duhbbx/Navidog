@@ -26,7 +26,8 @@ enum class Dialect {
   OceanBase,
   TiDB,
   H2,
-  Db2
+  Db2,
+  Firebird
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
@@ -768,13 +769,18 @@ struct GroupedRowLimit {
   std::vector<ExprId> keys;
   bool all = false;
 };
-enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top };
+enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows };
+struct RowNumberRange {
+  ExprId first = 0, last = 0;
+  SourceRange origin;
+};
 enum class RowLimitUnit { Rows, Percent };
 struct RowLimit {
   ExprId count = 0, offset = 0;
   LimitSyntax syntax = LimitSyntax::None;
   bool withTies = false;
   RowLimitUnit unit = RowLimitUnit::Rows;
+  std::optional<RowNumberRange> rowNumberRange;
 };
 enum class RowLockStrength { Update, Share, NoKeyUpdate, KeyShare };
 std::string_view rowLockStrengthName(RowLockStrength);
@@ -3788,6 +3794,7 @@ struct ModelStatement {
   LimitSyntax limitSyntax = LimitSyntax::None;
   bool limitWithTies = false;
   RowLimitUnit limitUnit = RowLimitUnit::Rows;
+  std::optional<RowNumberRange> rowNumberRange;
   std::vector<ModelRowLock> rowLocks;
   std::optional<Db2ReadOptions> db2Read;
   std::optional<Db2IsolationSetting> db2WriteIsolation;

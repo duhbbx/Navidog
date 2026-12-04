@@ -3,6 +3,8 @@
 #include "navidog/query_context.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/database.hpp"
+#include "navidog/database_sql.hpp"
+#include "navidog/metadata_cache.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_service.hpp"
 #include "navidog/node_actions.hpp"
@@ -1622,6 +1624,34 @@ private slots:
         scope.object = name;
         const auto constraints = loadCatalog(*db, profile, scope, token);
         QVERIFY(std::any_of(constraints.nodes.cbegin(), constraints.nodes.cend(), [](const auto &n) { return n.detail == "PRIMARY KEY"; }));
+        const auto snapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile, {}, token));
+        QVERIFY(snapshot->usable());
+        const MetadataCatalog catalog(snapshot);
+        const auto frontend = compilerProfileFor(profile.driver);
+        QVERIFY(frontend);
+        const sql::compiler::NameResolutionContext names{profile.database.toStdString(), {}, frontend->dialect};
+        const auto compile = [&](const QString &source) {
+            return sql::compiler::compile(frontend->dialect, source.toStdString(), {}, &catalog, names);
+        };
+        const auto paged = "SELECT FIRST 1 DISTINCT ID, AMOUNT FROM " + name + " ORDER BY ID";
+        const auto compiled = compile(paged);
+        QVERIFY(compiled->ok());
+        const auto rendered = sql::compiler::generateSql(compiled->model, frontend->dialect);
+        QVERIFY(rendered.ok());
+        QCOMPARE(execute(QString::fromStdString(rendered.sql)).rows, execute(paged).rows);
+        const auto missing = compile("SELECT missing_column FROM " + name);
+        QVERIFY(missing->syntaxValid);
+        QVERIFY(!missing->ok());
+        const auto range = compile("SELECT ID FROM " + name + " ORDER BY ID ROWS 1 TO 2");
+        QVERIFY(range->ok());
+        const auto rangeSql = sql::compiler::generateSql(range->model, frontend->dialect);
+        QVERIFY(rangeSql.ok());
+        QCOMPARE(execute(QString::fromStdString(rangeSql.sql)).rows,
+                 execute("SELECT ID FROM " + name + " ORDER BY ID ROWS 1 TO 2").rows);
+        const auto type = catalog.findTable(names, {name.toStdString()});
+        QVERIFY(type && type->columns.size() == 3);
+        QVERIFY(type->columns[1].sqlType && type->columns[1].sqlType->precision == 18 &&
+                type->columns[1].sqlType->scale == 2);
         const auto stop = cancellation();
         auto interrupt = std::async(std::launch::async, [stop] {
             std::this_thread::sleep_for(std::chrono::milliseconds(90));

@@ -519,6 +519,7 @@ protected:
   std::uint64_t ddlUnsignedInteger();
   virtual ExprId specializedValue() { return 0; }
   virtual ExprId postfix(ExprId base);
+  virtual void selectBeforeQuantifier(SelectStatement &) {}
   virtual void selectPrefix(SelectStatement &statement);
   virtual bool historicalReadAhead() const { return false; }
   virtual void historicalReadClause(SelectStatement &) {}
@@ -540,6 +541,7 @@ protected:
   virtual int precedence(std::string_view op) const;
   void limitOffset(SelectStatement &statement, bool comma, bool all);
   void offsetFetch(SelectStatement &statement, bool requireOrder);
+  void orderBy(Statement &);
   virtual ExprId limitValue();
 
 private:
@@ -557,6 +559,7 @@ private:
   virtual bool privilegeStatementAhead() const { return false; }
   virtual Statement privilegeStatement();
   virtual Statement sessionStatement();
+  virtual void beforeWriteReturning(Statement &) {}
   virtual void writeStatementTail(Statement &) {}
   void oracleTransactionOptions(TransactionSyntax &);
   Statement oracleSessionStatement();
@@ -709,7 +712,6 @@ private:
   OrderItem orderItem();
   void clickHouseOrderFill(OrderItem &);
   void clickHouseInterpolate(Statement &);
-  void orderBy(Statement &);
   void projections(std::vector<Projection> &, bool selectList = false);
   void duckDbWildcardModifiers(Projection &, bool nested = false);
   ExprId duckDbColumnSelector();

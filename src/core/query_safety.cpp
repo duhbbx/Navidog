@@ -201,7 +201,7 @@ void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
                          const sc::Compilation& parsed, const sc::Statement& stmt) {
     if (!stmt.target || stmt.target->name.empty() || stmt.target->query ||
         !stmt.ctes.empty() || !stmt.deleteTargets.empty() || stmt.limit.offset ||
-        stmt.limit.withTies || stmt.outputInto ||
+        stmt.limit.withTies || stmt.limit.rowNumberRange || stmt.outputInto ||
         (stmt.targetInTables ? stmt.tables.size() != 1 : !stmt.tables.empty())) return;
     const auto& target = *stmt.target;
     if (target.oracleDatabaseLink) {
@@ -367,7 +367,7 @@ QString limitedSelect(DatabaseKind kind, const QByteArray& table, const QByteArr
     else if (usesOracleSql(kind) || kind == DatabaseKind::Dameng)
         read = select + from + (where.isEmpty() ? " WHERE " : where + " AND ") +
             QString("ROWNUM <= %1").arg(cap);
-    else if (kind == DatabaseKind::Db2)
+    else if (kind == DatabaseKind::Db2 || kind == DatabaseKind::Firebird)
         read = select + from + where + QString(" FETCH FIRST %1 ROWS ONLY").arg(cap);
     else
         read = select + from + where + QString(" LIMIT %1").arg(cap);

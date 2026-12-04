@@ -3395,8 +3395,11 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   out << ",\"limit\":{\"syntax\":" << int(s.limit.syntax)
       << ",\"count\":" << s.limit.count << ",\"offset\":" << s.limit.offset
       << ",\"withTies\":" << (s.limit.withTies ? "true" : "false")
-      << ",\"unit\":" << json(s.limit.unit == RowLimitUnit::Percent ? "percent" : "rows")
-      << "},\"namedWindows\":[";
+      << ",\"unit\":" << json(s.limit.unit == RowLimitUnit::Percent ? "percent" : "rows");
+  if (s.limit.rowNumberRange)
+    out << ",\"rowNumberRange\":{\"first\":" << s.limit.rowNumberRange->first
+        << ",\"last\":" << s.limit.rowNumberRange->last << '}';
+  out << "},\"namedWindows\":[";
   bool windowComma = false;
   for (const auto &w : s.namedWindows) {
     if (windowComma)
@@ -3886,6 +3889,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     out << "],\"limit\":" << m.limit << ",\"offset\":" << m.offset
         << ",\"limitWithTies\":" << (m.limitWithTies ? "true" : "false")
         << ",\"limitUnit\":" << json(m.limitUnit == RowLimitUnit::Percent ? "percent" : "rows");
+    if (m.rowNumberRange)
+      out << ",\"rowNumberRange\":{\"first\":" << m.rowNumberRange->first
+          << ",\"last\":" << m.rowNumberRange->last << '}';
     if (m.selectInto) {
       out << ",\"selectInto\":{\"mode\":" << int(m.selectInto->mode) << ",\"targets\":";
       numbers(out, m.selectInto->targets);

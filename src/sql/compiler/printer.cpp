@@ -53,6 +53,7 @@ class Printer {
   bool pg() const { return dialect == Dialect::PostgreSQL; }
   bool h2() const { return dialect == Dialect::H2; }
   bool db2() const { return dialect == Dialect::Db2; }
+  bool firebird() const { return dialect == Dialect::Firebird; }
   bool oracle() const { return dialect == Dialect::Oracle; }
   bool mssql() const { return dialect == Dialect::SQLServer; }
   bool sqlite() const { return dialect == Dialect::SQLite; }
@@ -335,7 +336,7 @@ class Printer {
     if (postgresRegexMatchOperator(op) || postgresSimilarMatchOperator(op))
       return pg() && program.sourceProfile().extension == SqlExtension::None &&
              program.sourceDialect == dialect;
-    if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql();
+    if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql() || firebird();
     return operators.count(op);
   }
   static int portableBinaryPriority(std::string_view op) {
@@ -985,6 +986,8 @@ class Printer {
             const auto portable = portableBinaryPriority(value);
             return portable >= 4 ? portable + 1 : portable;
           }
+          if (firebird() && value == "CONCAT") return 6;
+          if (firebird() && value == "CONCAT") return 6;
           if (mysqlListBound && (value == "DIV" || value == "MOD"))
             return portableBinaryPriority("*");
           return portableBinaryPriority(value);
@@ -3695,9 +3698,10 @@ class Printer {
       fail("target does not support ALL for this set operator");
     auto operand = [&](QueryId id, bool right) {
       const auto &child = query(id);
+      const bool prefixLimit = firebird() && child.limitSyntax == LimitSyntax::FirebirdFirstSkip;
       bool grouped = !child.ctes.empty() || !child.orderBy.empty() ||
-                     child.offset || (child.limit && !mssql()) || !child.rowLocks.empty() ||
-                     child.sqlServerOutput.has_value();
+                     child.rowNumberRange || (!prefixLimit && (child.offset || (child.limit && !mssql()))) ||
+                     !child.rowLocks.empty() || child.sqlServerOutput.has_value();
       if (child.setOperation) {
         const auto priority = setPriority(child.setOperation->kind),
                    parent = setPriority(set.kind);
@@ -3853,6 +3857,7 @@ class Printer {
       return;
     }
     put("SELECT ");
+    firebirdSelectPrefix(q);
     if (q.distinct) {
       put("DISTINCT ");
       if (!q.distinctOn.empty()) {
@@ -4066,7 +4071,38 @@ class Printer {
       }
     }
   }
+  void firebirdSelectPrefix(const ModelStatement &q) {
+    if (!firebird() || q.limitSyntax != LimitSyntax::FirebirdFirstSkip) return;
+    const auto bound = [&](std::string_view keyword, ExprId id) {
+      if (!id) return;
+      const auto &value = q.expressions.at(id);
+      const bool parenthesize = value.kind != ExprKind::Parameter &&
+          (value.kind != ExprKind::Number || value.value.find_first_not_of("0123456789") != std::string::npos);
+      put(keyword);
+      if (parenthesize) put("(");
+      expr(q, id, ExpressionRoot::Delimited);
+      if (parenthesize) put(")");
+      put(" ");
+    };
+    bound("FIRST ", q.limit);
+    bound("SKIP ", q.offset);
+  }
   void pagination(const ModelStatement &q) {
+    if (q.rowNumberRange) {
+      if (!firebird()) fail("inclusive ROWS TO bounds require Firebird row-number semantics");
+      put(" ROWS ");
+      expr(q, q.rowNumberRange->first, ExpressionRoot::Delimited);
+      put(" TO ");
+      expr(q, q.rowNumberRange->last, ExpressionRoot::Delimited);
+      return;
+    }
+    if (firebird() && q.limitSyntax == LimitSyntax::FirebirdFirstSkip) return;
+    if (firebird() && q.limitSyntax == LimitSyntax::FirebirdRows) {
+      if (!q.limit || q.offset) fail("invalid Firebird ROWS count", DiagnosticCode::InvalidQueryShape);
+      put(" ROWS ");
+      expr(q, q.limit, ExpressionRoot::Delimited);
+      return;
+    }
     if (q.limitWithTies && (pg() || oracle() || h2())) {
       if (q.offset) {
         put(" OFFSET ");
@@ -4088,14 +4124,14 @@ class Printer {
         put(" OFFSET ");
         expr(q, q.offset);
       }
-    } else if (oracle() || mssql() || db2()) {
+    } else if (oracle() || mssql() || db2() || firebird()) {
       if (q.offset) {
         put(" OFFSET ");
         expr(q, q.offset);
         put(" ROWS");
       }
-      if (q.limit && (oracle() || db2() || q.offset)) {
-        put(db2() && !q.offset ? " FETCH FIRST " : " FETCH NEXT ");
+      if (q.limit && (oracle() || db2() || firebird() || q.offset)) {
+        put((db2() || firebird()) && !q.offset ? " FETCH FIRST " : " FETCH NEXT ");
         expr(q, q.limit);
         put(q.limitUnit == RowLimitUnit::Percent ? " PERCENT ROWS ONLY" : " ROWS ONLY");
       }
@@ -4282,7 +4318,10 @@ class Printer {
       relation(q, q.sourceFrom);
     }
     where(q);
-    if (mysql()) {
+    if (firebird()) {
+      order(q);
+      pagination(q);
+    } else if (mysql()) {
       order(q);
       if (q.limit) {
         put(" LIMIT ");
@@ -4333,7 +4372,10 @@ class Printer {
       }
     }
     where(q);
-    if (mysql()) {
+    if (firebird()) {
+      order(q);
+      pagination(q);
+    } else if (mysql()) {
       order(q);
       if (q.limit) {
         put(" LIMIT ");

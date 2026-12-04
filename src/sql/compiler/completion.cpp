@@ -9653,6 +9653,10 @@ class Completer {
       if (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
           dialect == Dialect::MySQL || dialect == Dialect::MariaDB)
         words.insert(words.end(), {"GRANT", "REVOKE"});
+      if (dialect == Dialect::Firebird)
+        words = {"SELECT", "WITH", "INSERT INTO", "UPDATE", "DELETE FROM",
+                 "CREATE TABLE", "CREATE VIEW", "CREATE INDEX", "CREATE SEQUENCE", "ALTER TABLE",
+                 "DROP", "COMMIT", "ROLLBACK"};
       if (dialect == Dialect::SQLServer) words.push_back("DENY");
       if (!routineHeader && (dialect == Dialect::MySQL || dialect == Dialect::MariaDB))
         words.push_back("SIGNAL");
