@@ -31,6 +31,28 @@ ExprId FirebirdParser::specializedValue() {
                {{context_.ast.intern(spelling), false, token.range}}, {}});
 }
 
+Statement FirebirdParser::callStatement() {
+  if (at("CALL")) fail("Firebird uses EXECUTE PROCEDURE", DiagnosticCode::UnsupportedSyntax);
+  Statement invocation;
+  invocation.kind = StatementKind::Call;
+  expect("EXECUTE");
+  expect("PROCEDURE");
+  invocation.routine = referencedName(NameCompletionKind::Procedure);
+  if (invocation.routine.size() > 2)
+    fail("Firebird procedure references use procedure or package.procedure", DiagnosticCode::InvalidQueryShape);
+  const bool grouped = eat("(");
+  if (grouped || (current().kind != TokenKind::End && !at(";"))) {
+    std::unordered_set<std::string> named;
+    do {
+      const auto value = callArgument(invocation.routine, invocation.arguments.size(), named, true);
+      requireScalar(value);
+      invocation.arguments.push_back(value);
+    } while (eat(","));
+  }
+  if (grouped) expect(")");
+  return invocation;
+}
+
 Parser::DmlGrammar FirebirdParser::dmlGrammar() const {
   DmlGrammar grammar;
   grammar.returning = true;

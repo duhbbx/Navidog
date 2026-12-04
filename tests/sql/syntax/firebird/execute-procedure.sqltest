@@ -1,0 +1,35 @@
+case invokes-procedure-without-arguments valid <<SQL
+EXECUTE PROCEDURE refresh_sales;
+SQL
+
+case invokes-public-package-member valid <<SQL
+EXECUTE PROCEDURE sales_tools.refresh_report(7, 'open');
+SQL
+
+case accepts-unparenthesized-inputs valid <<SQL
+EXECUTE PROCEDURE refresh_sales 7, 'open';
+SQL
+
+case rejects-empty-parentheses syntax-error ExpectedToken <<SQL
+EXECUTE PROCEDURE refresh_sales();
+SQL
+
+case rejects-standard-call unsupported <<SQL
+CALL refresh_sales(7);
+SQL
+
+case binds-local-outputs routine-valid <<SQL
+EXECUTE BLOCK RETURNS (n INTEGER, message_text VARCHAR(40)) AS
+BEGIN
+  EXECUTE PROCEDURE sales_tools.refresh_report(7) RETURNING_VALUES (:n, :message_text);
+  EXECUTE PROCEDURE refresh_sales :n RETURNING_VALUES message_text;
+  SUSPEND;
+END
+SQL
+
+case rejects-undeclared-output-variable routine-error UnknownColumn <<SQL
+EXECUTE BLOCK AS
+BEGIN
+  EXECUTE PROCEDURE refresh_sales RETURNING_VALUES (:missing_local);
+END
+SQL

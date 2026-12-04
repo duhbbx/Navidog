@@ -6329,7 +6329,19 @@ public:
       merge(q);
       break;
     case StatementKind::Call:
-      if (q.sqlServerExecute) {
+      if (program.sourceDialect == Dialect::Firebird || firebird()) {
+        if (!firebird() || program.sourceDialect != Dialect::Firebird)
+          fail("Firebird EXECUTE PROCEDURE requires a matching output parameter policy");
+        if (q.routine.empty() || q.routine.size() > 2)
+          fail("invalid Firebird procedure name", DiagnosticCode::InvalidQueryShape);
+        put("EXECUTE PROCEDURE ");
+        name(q.routine);
+        if (!q.arguments.empty()) {
+          put("(");
+          separated(q.arguments, [&](auto id) { expr(q, id); });
+          put(")");
+        }
+      } else if (q.sqlServerExecute) {
         if (!mssql() || program.sourceDialect != dialect)
           fail("EXECUTE requires SQL Server module and return-value semantics");
         const auto &execute = *q.sqlServerExecute;

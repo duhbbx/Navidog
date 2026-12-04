@@ -240,9 +240,11 @@ Statement Parser::statement(bool nested) {
     } else if (context_.dialect == Dialect::H2 && at("CALL") &&
                at("(", 2) && (at("TABLE", 1) || at("TABLE_DISTINCT", 1))) {
       s = h2CallTable();
-    } else if (at("CALL"))
+    } else if (callAhead()) {
+      if (context_.dialect == Dialect::Firebird && !ctes.empty())
+        fail("Firebird EXECUTE PROCEDURE is a standalone statement");
       s = callStatement();
-    else if (at("MERGE"))
+    } else if (at("MERGE"))
       s = context_.dialect == Dialect::H2 && !h2MergeUsingAhead() ? h2MergeInto() : merge();
     else if (at("INSERT"))
       s = insert();

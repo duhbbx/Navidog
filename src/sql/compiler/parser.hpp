@@ -562,7 +562,8 @@ protected:
   virtual ExprId limitValue();
 
 private:
-  Statement callStatement();
+  virtual bool callAhead() const { return at("CALL"); }
+  virtual Statement callStatement();
   Statement sqlServerExecuteStatement();
   Statement sqlServerUpdateStatistics();
   Statement sqlServerCreateStatistics();

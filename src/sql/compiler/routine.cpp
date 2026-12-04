@@ -2682,6 +2682,26 @@ class RoutineParser {
     into.origin.end = tokens[at - 1].range.end;
     at = start;
   }
+  void firebirdProcedureTargets(ProceduralAstNode &statement, std::size_t end) {
+    const auto start = at;
+    int parens = 0;
+    while (at < end && (parens || !is("RETURNING_VALUES"))) {
+      if (is("(")) ++parens;
+      else if (is(")")) --parens;
+      take();
+    }
+    if (at < end) {
+      auto &output = statement.firebirdReturningInto.emplace();
+      output.procedure = true;
+      output.origin.begin = take().range.begin;
+      const bool parenthesized = eat("(");
+      dynamicDestinationList(output.targets, "RETURNING_VALUES");
+      if (parenthesized) need(")");
+      if (at != end) fail("Firebird RETURNING_VALUES must end the procedure invocation");
+      output.origin.end = tokens[at - 1].range.end;
+    }
+    at = start;
+  }
   void preparedCompletion(std::size_t first,std::size_t end) {
     if (!completionSite) return;
     const auto keyword=structuralSpelling(tokens[first]);
@@ -2940,9 +2960,11 @@ class RoutineParser {
     const bool pgExecute = lexed.dialect == Dialect::PostgreSQL && is("EXECUTE") &&
                            !is(":=", 1) && !is("=", 1) && !is(".", 1);
     const bool oracleExecute = lexed.dialect == Dialect::Oracle && is("EXECUTE") && is("IMMEDIATE", 1);
+    const bool firebirdExecuteProcedure = firebird() && is("EXECUTE") && is("PROCEDURE", 1);
     if ((!plLoop && is("FOR")) || (!plLoop && (is("EXIT") || is("CONTINUE"))) ||
         (!plLoop && !my && is("LOOP")) || (!my && (is("REPEAT") || is("LEAVE") || is("ITERATE"))) ||
-        (!prepared && !tsqlExec && !pgExecute && !oracleExecute && (is("EXECUTE") || is("EXEC"))) || (!cursor && !tsqlCursor && (is("OPEN") || is("FETCH") || is("CLOSE"))) ||
+        (!prepared && !tsqlExec && !pgExecute && !oracleExecute && !firebirdExecuteProcedure &&
+         (is("EXECUTE") || is("EXEC"))) || (!cursor && !tsqlCursor && (is("OPEN") || is("FETCH") || is("CLOSE"))) ||
         (lexed.dialect != Dialect::PostgreSQL && is("RAISE") && !is(";", 1)) ||
         (!signal && (is("SIGNAL") || is("RESIGNAL"))) ||
         (!transaction && (is("COMMIT") || is("ROLLBACK"))))
@@ -3134,7 +3156,7 @@ class RoutineParser {
     } else if (is("SELECT") || is("INSERT") || is("UPDATE") || is("DELETE") ||
                (mysql(lexed.dialect) && is("REPLACE")) ||
                (out.ast.mysqlEvent && is("TRUNCATE")) ||
-               is("WITH") || is("CALL") || is("MERGE") ||
+               is("WITH") || is("CALL") || is("MERGE") || firebirdExecuteProcedure ||
                (lexed.dialect == Dialect::PostgreSQL &&
                 ((is("WAIT") && is("FOR", 1)) ||
                  ((is("REPACK") || is("REINDEX")) && !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
@@ -3149,7 +3171,9 @@ class RoutineParser {
       const auto end = at;
       if (prepared) preparedCompletion(first,end);
       at = first;
-      if (firebird() && (is("INSERT") || is("UPDATE") || is("DELETE") || is("MERGE")))
+      if (firebirdExecuteProcedure)
+        firebirdProcedureTargets(n, end);
+      else if (firebird() && (is("INSERT") || is("UPDATE") || is("DELETE") || is("MERGE")))
         firebirdReturningTargets(n, end);
       else
         selectTargets(n, first, end);
@@ -4438,7 +4462,8 @@ void lower(RoutineCompilation &out, const std::string &source,
     names.database = out.ast.name.front();
     names.schema.clear();
   }
-  if (!out.ast.name.empty() && !out.ast.oraclePackageBody && !out.ast.mysqlEvent) {
+  if (!out.ast.name.empty() && !out.ast.oraclePackageBody && !out.ast.mysqlEvent &&
+      !(out.ast.firebirdModule && out.ast.firebirdModule->trigger)) {
     auto declared = routineSignature(out.ast);
     declared.database = names.database;
     declared.schema = names.schema;
@@ -5670,6 +5695,15 @@ void lower(RoutineCompilation &out, const std::string &source,
                       "WHERE CURRENT OF requires an Oracle FOR UPDATE cursor"});
           }
         }
+        if (!completionAt && node.firebirdReturningInto && node.firebirdReturningInto->procedure &&
+            q.id == lowered.code.roots.front() && queryCatalog) {
+          const auto definitions = queryCatalog->findRoutines(context, q.routine, true);
+          if (definitions.size() == 1 && definitions.front().tableResult &&
+              definitions.front().tableResult->arityKnown &&
+              definitions.front().tableResult->columns.size() != node.firebirdReturningInto->targets.size())
+            report({DiagnosticCode::InvalidQueryShape, node.firebirdReturningInto->origin,
+                    "RETURNING_VALUES target count does not match the Firebird procedure outputs"});
+        }
         if (!completionAt && node.firebirdReturningInto && q.id == lowered.code.roots.front() &&
             !q.returning.empty() && std::none_of(q.returning.begin(), q.returning.end(), [&](const auto &projection) {
               return q.expressions.at(projection.expression).kind == ExprKind::Star;
@@ -6161,6 +6195,16 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
     result.sqlType = std::make_shared<const SqlType>(
         resolveDeclaredType(ast.result, ast.dialect, TypeUse::Signature).type);
     result.resultType = ast.result.arrayDimensions ? ValueType::Unknown : typeCategory(ast.result.name, ast.dialect);
+  }
+  if (ast.firebirdModule && result.procedure && !ast.firebirdModule->trigger) {
+    auto shape = std::make_shared<TableDefinition>();
+    shape->name = result.name;
+    for (const auto id : ast.firebirdModule->outputs) {
+      const auto &column = ast.symbols.at(id);
+      const auto type = resolveDeclaredType(column.type, ast.dialect, TypeUse::Signature).type;
+      shape->columns.push_back({column.name, valueCategory(type), std::make_shared<const SqlType>(type)});
+    }
+    result.tableResult = std::move(shape);
   }
   if (ast.postgresSetReturning) {
     auto shape = std::make_shared<TableDefinition>();
@@ -6875,7 +6919,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     if (n.postgresScalarQuery) out << ",\"postgresScalarQuery\":true";
     if (n.syntax.firebirdReturningInto) {
       const auto &into = *n.syntax.firebirdReturningInto;
-      out << ",\"firebirdReturningInto\":{\"origin\":["
+      out << ",\"firebirdReturningInto\":{\"procedure\":" << (into.procedure ? "true" : "false")
+          << ",\"origin\":["
           << into.origin.begin << ',' << into.origin.end << "],\"targets\":[";
       for (std::size_t j = 0; j < into.targets.size(); ++j) {
         if (j) out << ',';

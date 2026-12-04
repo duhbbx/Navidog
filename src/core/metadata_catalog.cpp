@@ -594,7 +594,8 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
       routine.packageName = o.packageName.toStdString();
       routine.oracleSqlMacro = o.oracleSqlMacro;
       const auto driver = snapshot_->driver;
-      if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == DatabaseKind::SQLServer) {
+      if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == DatabaseKind::SQLServer ||
+          driver == DatabaseKind::Firebird) {
         auto formals = std::make_shared<std::vector<RoutineFormalParameter>>();
         int defaults = std::max(0, o.maxArgs - o.minArgs - int(o.variadic));
         for (auto column = o.columns.crbegin(); column != o.columns.crend(); ++column) {
@@ -626,8 +627,9 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
             type->second->opaqueName.empty())
           routine.sqlType = type->second;
       }
-      if (!procedure && !o.resultColumns.isEmpty() &&
-          (o.routineKind == RoutineKind::TableFunction || usesNativePostgres(driver))) {
+      const bool firebirdProcedure = procedure && driver == DatabaseKind::Firebird;
+      if (firebirdProcedure || (!procedure && !o.resultColumns.isEmpty() &&
+          (o.routineKind == RoutineKind::TableFunction || usesNativePostgres(driver)))) {
         auto output = std::make_shared<TableDefinition>();
         output->database = routine.database;
         output->schema = routine.schema;
@@ -644,6 +646,14 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
       result.push_back(std::move(routine));
     }
   };
+  if (snapshot_->driver == DatabaseKind::Firebird) {
+    if (name.size() == 1)
+      append(indexKey(procedure ? "procedure" : "function", {}, normalized(name.back())));
+    else if (name.size() == 2)
+      append(packagedRoutineKey(procedure ? "package_procedure" : "package_function", {},
+                               normalized(name.front()), normalized(name.back())));
+    return result;
+  }
   if (snapshot_->routinesComplete)
     for (const auto &schema : resolvedSchemas(ctx, name))
       append(indexKey(procedure ? "procedure" : "function", normalized(schema),
@@ -665,6 +675,9 @@ bool MetadataCatalog::routineLookupComplete(
     scope.database = alternate->database.toStdString();
     return MetadataCatalog(std::move(alternate)).routineLookupComplete(scope, name, procedure);
   }
+  if (snapshot_ && snapshot_->driver == DatabaseKind::Firebird)
+    return snapshot_->usable() && snapshot_->routinesComplete && ctx.database == snapshot_->database.toStdString() &&
+           !name.empty() && name.size() <= 2 && (procedure || name.size() == 2);
   // An unqualified unknown function may be built in, an extension or a synonym.
   return snapshot_ && snapshot_->routinesComplete &&
          (procedure || name.size() > 1) && tableLookupComplete(ctx, name);

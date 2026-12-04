@@ -1078,11 +1078,12 @@ class RoutineEmitter {
       if (!sql.ok()) throw EmitFailure{sql.diagnostics.front()};
       if (const auto &into = statement.firebirdReturningInto) {
         if (!sql.sql.empty() && sql.sql.back() == ';') sql.sql.pop_back();
-        const char *separator = " INTO ";
+        const char *separator = into->procedure ? " RETURNING_VALUES (" : " INTO ";
         for (const auto &destination : into->targets) {
           sql.sql += separator + dynamicTarget(destination);
           separator = ", ";
         }
+        if (into->procedure) sql.sql += ')';
         sql.sql += ';';
       }
       line(sql.sql);

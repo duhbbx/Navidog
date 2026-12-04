@@ -46,6 +46,25 @@ qint64 affectedRows(isc_stmt_handle &statement) {
     return rows;
 }
 
+bool executesProcedure(const QByteArray &text) {
+    auto prefix = QByteArrayView(text).trimmed();
+    if (prefix.startsWith("\xef\xbb\xbf")) prefix = prefix.sliced(3).trimmed();
+    if (prefix.size() < 7 || (!prefix.startsWith("/*") && !prefix.startsWith("--") &&
+        prefix.first(7).compare("EXECUTE", Qt::CaseInsensitive) != 0)) return false;
+    const std::string_view sqlText(prefix.data(), std::size_t(prefix.size()));
+    const auto tokens = sql::lex(sqlText, sql::Dialect::Firebird).tokens;
+    unsigned word = 0;
+    for (const auto &token : tokens) {
+        if (token.kind == sql::TokenKind::Comment) continue;
+        if (token.kind != sql::TokenKind::Word) return false;
+        const QByteArrayView spelling(prefix.data() + token.begin, qsizetype(token.end - token.begin));
+        if (word++ == 0) {
+            if (spelling.compare("EXECUTE", Qt::CaseInsensitive) != 0) return false;
+        } else return spelling.compare("PROCEDURE", Qt::CaseInsensitive) == 0;
+    }
+    return false;
+}
+
 struct SqlDescriptor {
     std::vector<char> storage;
     XSQLDA *resize(int count) {
@@ -267,11 +286,18 @@ public:
                     v.sqldata = field.bytes.data();
                     v.sqlind = &field.indicator;
                 }
-                check(isc_dsql_execute(status, &transaction_, &statement, SQL_DIALECT_V6, input->sqld ? input : nullptr), status);
+                const bool procedureRow = output->sqld && executesProcedure(text);
+                const auto executeInput = input->sqld ? input : nullptr;
+                if (procedureRow)
+                    check(isc_dsql_execute2(status, &transaction_, &statement, SQL_DIALECT_V6, executeInput, output), status);
+                else
+                    check(isc_dsql_execute(status, &transaction_, &statement, SQL_DIALECT_V6, executeInput), status);
                 while (output->sqld && !cancel->load()) {
-                    const auto state = isc_dsql_fetch(status, &statement, SQL_DIALECT_V6, output);
-                    if (state == 100) break;
-                    check(state, status);
+                    if (!procedureRow) {
+                        const auto state = isc_dsql_fetch(status, &statement, SQL_DIALECT_V6, output);
+                        if (state == 100) break;
+                        check(state, status);
+                    }
                     if (out.rows.size() >= limits.maxRows) { out.truncated = true; break; }
                     QVector<QVariant> row;
                     row.reserve(output->sqld);
@@ -293,6 +319,7 @@ public:
                     }
                     if (!collector.add(std::move(row))) break;
                     if (preview_) preview_(out);
+                    if (procedureRow) break;
                 }
                 if (!cancel->load() && out.columns.isEmpty()) out.affectedRows = affectedRows(statement);
             }

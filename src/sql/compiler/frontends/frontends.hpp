@@ -167,6 +167,8 @@ public:
   using Parser::Parser;
 
 private:
+  bool callAhead() const override { return at("CALL") || (at("EXECUTE") && at("PROCEDURE", 1)); }
+  Statement callStatement() override;
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }
   ExprId specializedValue() override;

@@ -2058,6 +2058,28 @@ private slots:
         QCOMPARE(logRows.rows.size(), 1);
         QCOMPARE(logRows.rows[0][0].toInt(), 11);
 
+        const auto procedureName = name + "_ANSWER";
+        const auto procedure = executeRoutine(QStringLiteral(
+            "CREATE OR ALTER PROCEDURE %1 (seed_no INTEGER DEFAULT 41) "
+            "RETURNS (answer INTEGER, note_text VARCHAR(40)) AS "
+            "BEGIN answer = seed_no + 1; note_text = NULL; END").arg(procedureName));
+        QVERIFY2(procedure.error.isEmpty(), qPrintable(procedure.error));
+        const auto dropProcedure = qScopeGuard([&] {
+            db->execute("DROP PROCEDURE " + procedureName, {}, token);
+        });
+        const auto output = execute("EXECUTE PROCEDURE " + procedureName);
+        QCOMPARE(output.rows.size(), 1);
+        QCOMPARE(output.rows[0][0].toInt(), 42);
+        QVERIFY(output.rows[0][1].isNull());
+        const auto outputBound = db->executeBound("execute /* note */ procedure " + procedureName + " (?)",
+                                                  {59}, {}, token);
+        QVERIFY2(outputBound.error.isEmpty(), qPrintable(outputBound.error));
+        QCOMPARE(outputBound.rows.value(0).value(0).toInt(), 60);
+        const auto outputInBlock = executeRoutine(QStringLiteral(
+            "EXECUTE BLOCK RETURNS (n INTEGER, msg VARCHAR(40)) AS BEGIN "
+            "EXECUTE PROCEDURE %1(14) RETURNING_VALUES (:n, :msg); SUSPEND; END").arg(procedureName));
+        QVERIFY2(outputInBlock.error.isEmpty(), qPrintable(outputInBlock.error));
+        QCOMPARE(outputInBlock.rows.value(0).value(0).toInt(), 15);
 
         CatalogNode scope;
         scope.kind = "tables";
@@ -2071,8 +2093,23 @@ private slots:
         scope.object = name;
         const auto constraints = loadCatalog(*db, profile, scope, token);
         QVERIFY(std::any_of(constraints.nodes.cbegin(), constraints.nodes.cend(), [](const auto &n) { return n.detail == "PRIMARY KEY"; }));
+        scope.kind = "procedures";
+        scope.object.clear();
+        const auto procedures = loadCatalog(*db, profile, scope, token);
+        const auto listed = std::find_if(procedures.nodes.cbegin(), procedures.nodes.cend(), [&](const auto &node) {
+            return node.name == procedureName;
+        });
+        QVERIFY(listed != procedures.nodes.cend());
+        const auto children = loadCatalog(*db, profile, *listed, token);
+        QCOMPARE(children.nodes.size(), 1);
+        const auto parameters = loadCatalog(*db, profile, children.nodes[0], token);
+        QCOMPARE(parameters.nodes.size(), 3);
+        QCOMPARE(parameters.nodes[0].name, QStringLiteral("SEED_NO"));
+        QVERIFY(parameters.nodes[0].detail.startsWith("IN "));
+        QVERIFY(parameters.nodes[1].detail.startsWith("OUT "));
         const auto snapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile, {}, token));
         QVERIFY(snapshot->usable());
+        QVERIFY2(snapshot->routinesComplete, qPrintable(snapshot->objectWarning));
         const MetadataCatalog catalog(snapshot);
         const auto frontend = compilerProfileFor(profile.driver);
         QVERIFY(frontend);
@@ -2080,6 +2117,18 @@ private slots:
         const auto compile = [&](const QString &source) {
             return sql::compiler::compile(frontend->dialect, source.toStdString(), {}, &catalog, names);
         };
+        const auto signature = catalog.findRoutines(names, {procedureName.toStdString()}, true);
+        QCOMPARE(signature.size(), 1);
+        QCOMPARE(signature[0].minArguments, 0);
+        QCOMPARE(signature[0].maxArguments, 1);
+        QVERIFY(signature[0].tableResult && signature[0].tableResult->columns.size() == 2);
+        QVERIFY(compile("EXECUTE PROCEDURE " + procedureName)->ok());
+        QVERIFY(!compile("EXECUTE PROCEDURE " + procedureName + "(1, 2)")->ok());
+        QVERIFY(!compile("EXECUTE PROCEDURE " + procedureName + "_MISSING")->ok());
+        const auto wrongOutputWidth = sql::compiler::compileRoutine(language, QStringLiteral(
+            "EXECUTE BLOCK AS DECLARE n INTEGER; BEGIN "
+            "EXECUTE PROCEDURE %1 RETURNING_VALUES (:n); END").arg(procedureName).toStdString(), {}, &catalog, names);
+        QVERIFY(!wrongOutputWidth.ok());
         const auto paged = "SELECT FIRST 1 DISTINCT ID, AMOUNT FROM " + name + " ORDER BY ID";
         const auto compiled = compile(paged);
         QVERIFY(compiled->ok());
