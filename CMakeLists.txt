@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Navidog VERSION 0.56.73 LANGUAGES C CXX)
+project(Navidog VERSION 0.56.74 LANGUAGES C CXX)
 if(PROJECT_VERSION_PATCH GREATER_EQUAL 100)
     math(EXPR navidog_next_minor "${PROJECT_VERSION_MINOR} + ${PROJECT_VERSION_PATCH} / 100")
     math(EXPR navidog_next_patch "${PROJECT_VERSION_PATCH} % 100")
@@ -290,7 +290,7 @@ set(navidog_icon_resources
     resources/navigation-icons/navigation_icons.qrc
     resources/action-icons/action_icons.qrc)
 target_sources(navidog PRIVATE resources/branding/navidog.qrc ${navidog_icon_resources})
-target_sources(navidog PRIVATE apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp)
+target_sources(navidog PRIVATE apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp)
 set_property(TARGET navidog PROPERTY AUTORCC ON)
 if(CMAKE_CROSSCOMPILING AND NAVIDOG_HOST_MOC)
     set_property(TARGET navidog PROPERTY AUTORCC_EXECUTABLE "${NAVIDOG_HOST_QT_BIN}/rcc")
@@ -359,7 +359,7 @@ if(BUILD_TESTING AND NAVIDOG_BUILD_TESTS)
         apps/desktop/main_window.cpp apps/desktop/navigation_pane.cpp apps/desktop/navigation_actions.cpp apps/desktop/query_snippet_controller.cpp apps/desktop/database_tools.cpp apps/desktop/workspace_lifecycle.cpp apps/desktop/workspace_session_store.cpp apps/desktop/query_session_controller.cpp apps/desktop/query_safety_controller.cpp apps/desktop/query_parameter_dialog.cpp apps/desktop/editor_sql_tools.cpp apps/desktop/query_context_controller.cpp apps/desktop/context_select.cpp apps/desktop/quick_action_icons.cpp apps/desktop/metadata_controller.cpp apps/desktop/sql_formatting.cpp apps/desktop/sql_conversion.cpp apps/desktop/sql_optimization.cpp apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp apps/desktop/driver_manager_pane.cpp apps/desktop/operation_monitor.cpp apps/desktop/query_pane.cpp apps/desktop/neo4j_graph_view.cpp apps/desktop/query_messages.cpp apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/estimated_plan_view.cpp apps/desktop/objects_pane.cpp apps/desktop/objects_controller.cpp apps/desktop/statement_controller.cpp apps/desktop/source_pane.cpp apps/desktop/debug_controller.cpp apps/desktop/debug_pane.cpp apps/desktop/source_controller.cpp apps/desktop/object_dialogs.cpp apps/desktop/batch_object_controller.cpp apps/desktop/connection_controller.cpp apps/desktop/connection_transfer.cpp apps/desktop/connection_dialog.cpp apps/desktop/connection_options_editor.cpp apps/desktop/namespace_dialog.cpp apps/desktop/table_task_dialog.cpp apps/desktop/task_center.cpp apps/desktop/table_report_dialog.cpp apps/desktop/table_design_controller.cpp apps/desktop/table_pane.cpp apps/desktop/table_object_model.cpp apps/desktop/data_pane.cpp apps/desktop/editor.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/result_grid.cpp)
     target_include_directories(navidog-ui-tests PRIVATE apps/desktop)
     target_link_libraries(navidog-ui-tests PRIVATE navidog_core ${NAVIDOG_QT}::Widgets ${NAVIDOG_QT}::Test)
-    target_sources(navidog-ui-tests PRIVATE resources/branding/navidog.qrc apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp
+    target_sources(navidog-ui-tests PRIVATE resources/branding/navidog.qrc apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp
         ${navidog_er_sources} ${navidog_quick_entry_sources} ${navidog_icon_resources})
     set_property(TARGET navidog-ui-tests PROPERTY AUTORCC ON)
     if(CMAKE_CROSSCOMPILING AND NAVIDOG_HOST_MOC)

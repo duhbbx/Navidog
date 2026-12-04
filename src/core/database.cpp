@@ -598,6 +598,7 @@ QVector<DriverInfo> driverRegistry() {
     QVector<DriverInfo> drivers{
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
         {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting · 只读", {}, false, 9876},
+        {DatabaseKind::Ssh, "SSH", "libssh2 · 终端、SFTP、本地端口转发", {}, false, 22},
         {DatabaseKind::Nats, "NATS JetStream", "官方 NATS C SDK", {}, false, 4222},
         {DatabaseKind::Mqtt, "MQTT", "MQTT 3.1.1 TCP / TLS", {}, false, 1883},
         {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
@@ -662,7 +663,7 @@ QVector<DriverInfo> driverRegistry() {
     for (const auto &preset:manualJdbcProfiles())
         drivers << DriverInfo{preset.kind,QString::fromUtf8(preset.name),"JDBC · 自选厂商驱动",{},false,preset.port};
     for (auto& driver : drivers) {
-        driver.ready = compiled.contains(driver.id);
+        driver.ready = driver.id == DatabaseKind::Ssh ? sshAvailable() : compiled.contains(driver.id);
         driver.status = driver.ready ? "适配器已编译" : "此构建未包含适配器";
         if (driver.id == DatabaseKind::NebulaGraph)
             driver.status = driver.ready ? "NebulaGraph 3.8 客户端已就绪" : "当前安装未包含 NebulaGraph 客户端";
@@ -874,6 +875,7 @@ public:
 };
 }
 static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile& original,bool isolatedProcess){
+    if (original.driver == DatabaseKind::Ssh) fail("请在 SSH 工作区打开此连接");
     if(!versionBelongsTo(original.version,original.driver))fail("数据库版本与类型不匹配");auto p=resolveCredentials(original);validateConnectionOptions(p);
     auto lease=std::make_unique<SessionLease>(p);
     if(p.http.enabled){if(!p.advanced.initialSql.trimmed().isEmpty())fail("HTTP 隧道不支持跨请求保存初始会话设置");return std::make_unique<LeasedDatabase>(std::move(lease),connectHttpTunnel(p)); }

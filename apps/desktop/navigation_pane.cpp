@@ -669,6 +669,10 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     if (!data.isValid())
         return;
     const auto node = data.value<navidog::CatalogNode>();
+    if (node.kind == "connection" && !node.expandable) {
+        openConnection(item);
+        return;
+    }
     if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
     if (node.kind == "querySnippets" || node.kind == "snippetGroup") { item->setExpanded(!item->isExpanded()); return; }
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
@@ -1188,7 +1192,7 @@ void NavigationPane::updateConnectionTooltip(
         item->setToolTip(
             0, profile.name + " · " +
                    navidog::databaseKindName(profile.driver) + " · " +
-                   (service_.isConnected(profile.id) ? "已打开" : "已关闭") +
+                   (connectionOpen(profile.id) ? "已打开" : "已关闭") +
                    "\n" + profile.serverVersion + "\n" +
                    (profile.driver == navidog::DatabaseKind::SQLite
                         ? profile.database
@@ -1273,6 +1277,7 @@ void NavigationPane::rebuild() {
         auto *item = items.take(profile.id);
         navidog::CatalogNode node;
         node.name = profile.name;
+        node.expandable = profile.driver != navidog::DatabaseKind::Ssh;
         if (item) {
             if (parent)
                 parent->addChild(item);
@@ -1282,6 +1287,7 @@ void NavigationPane::rebuild() {
             item->setData(0, CatalogRole, QVariant::fromValue(node));
         } else
             item = addCatalogItem(parent, profile.id, node);
+        if (!node.expandable) item->setChildIndicatorPolicy(QTreeWidgetItem::DontShowIndicator);
         item->setIcon(0, navidog::ui::databaseIcon(profile.driver));
         item->setData(0, DatabaseArtworkRole, true);
     }
@@ -1320,7 +1326,7 @@ int NavigationPane::refreshConnectionStates(
     const QString &disconnectingProfile) {
     int opened = 0;
     for (const auto &p : profiles_) {
-        const bool connected = service_.isConnected(p.id);
+        const bool connected = connectionOpen(p.id);
         if (connected)
             ++opened;
         if (auto *item = connectionItem(p.id)) {
@@ -1350,9 +1356,23 @@ void NavigationPane::openConnection(QTreeWidgetItem *item) {
         item->data(0, CatalogRole).value<navidog::CatalogNode>().kind !=
             "connection")
         return;
+    if (!item->data(0, CatalogRole).value<navidog::CatalogNode>().expandable) {
+        emit sshRequested(item->data(0, ProfileRole).toString());
+        return;
+    }
     item->setExpanded(true);
     requestLoad(item);
 }
+
+bool NavigationPane::connectionOpen(const QString &id) const {
+    return openedSsh_.contains(id) || service_.isConnected(id);
+}
+
+void NavigationPane::setSshConnected(const QString &id, bool connected) {
+    if (connected) openedSsh_.insert(id);
+    else openedSsh_.remove(id);
+}
+
 QTreeWidgetItem *
 NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
                                const navidog::CatalogNode &node) {

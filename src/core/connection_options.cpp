@@ -28,6 +28,25 @@ void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a
     p.oracle.addressKind=OracleAddressKind(qBound(0,o["addressKind"].toInt(),2));p.oracle.role=OracleRole(qBound(0,o["role"].toInt(),2));p.oracle.clientDirectory=o["clientDirectory"].toString();p.oracle.configDirectory=o["configDirectory"].toString();p.oracle.externalAuthentication=o["externalAuthentication"].toBool();
 }
 void validateConnectionOptions(const ConnectionProfile& p){
+    if (p.driver == DatabaseKind::Ssh) {
+        const auto &ssh = p.ssh;
+        if (ssh.host.isEmpty() || ssh.user.isEmpty() || ssh.host.contains(QChar(0)) || ssh.user.contains(QChar(0)))
+            fail("请填写有效的 SSH 主机和用户名");
+        if (ssh.port < 1 || ssh.port > 65535) fail("SSH 端口无效");
+        if (p.advanced.connectTimeout < 1 || p.advanced.connectTimeout > 60) fail("SSH 连接超时应为 1–60 秒");
+        switch (ssh.authentication) {
+        case SshAuthentication::Password:
+        case SshAuthentication::Agent:
+            return;
+        case SshAuthentication::PublicKey:
+        case SshAuthentication::PasswordAndKey: {
+            const QFileInfo key(ssh.keyFile);
+            if (!key.isFile() || !key.isReadable()) fail("请选择可读取的 SSH 私钥文件");
+            return;
+        }
+        }
+        fail("SSH 验证方式无效");
+    }
     if (p.driver == DatabaseKind::SQLServer) {
         const auto driver = p.advanced.sqlServerOdbcDriver;
         if (driver != SqlServerOdbcDriver::Automatic && driver != SqlServerOdbcDriver::Driver18 &&

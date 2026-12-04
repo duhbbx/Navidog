@@ -1,4 +1,6 @@
 #include "task_center.hpp"
+#include "navidog/ssh_tunnel.hpp"
+#include <QInputDialog>
 #include "components.hpp"
 #include "debug_pane.hpp"
 #include "debug_controller.hpp"
@@ -123,6 +125,110 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void sshConnectionUsesDedicatedSettings() {
+        using namespace navidog;
+        QueryService service;
+        ConnectionDialog dialog({}, false, {}, service, nullptr, true);
+        dialog.show();
+        auto* search = dialog.findChild<QLineEdit*>("connectionTypeSearch");
+        QVERIFY(search);
+        search->setText("SSH");
+        auto* card = dialog.findChild<QToolButton*>("choose_ssh");
+        QVERIFY(card && card->isVisible());
+        QVERIFY(!card->icon().isNull());
+        card->click();
+        auto* next = dialog.findChild<QPushButton*>("connectionNext");
+        QVERIFY(next && next->isEnabled());
+        next->click();
+        auto* tabs = dialog.findChild<QTabWidget*>("connectionSettingsTabs");
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(tabs->tabText(0), QString("SSH"));
+        QVERIFY(dialog.findChild<QLineEdit*>("connectionName")->isVisible());
+        auto* host = dialog.findChild<QLineEdit*>("connection_sshHost");
+        auto* user = dialog.findChild<QLineEdit*>("connection_sshUser");
+        auto* port = dialog.findChild<QSpinBox*>("connection_sshPort");
+        QVERIFY(host && user && port);
+        host->setText("owned.example");
+        user->setText("fixture");
+        QCOMPARE(port->value(), 22);
+        QVERIFY(!dialog.findChild<QWidget*>("connection_useSsh")->isVisible());
+        QVERIFY(!dialog.findChild<QLineEdit*>("connectionPassword")->isVisible());
+        const auto profile = dialog.profile();
+        QCOMPARE(profile.driver, DatabaseKind::Ssh);
+        QCOMPARE(profile.host, QString("owned.example"));
+        QCOMPARE(profile.ssh.host, profile.host);
+        QCOMPARE(profile.ssh.user, QString("fixture"));
+        QCOMPARE(profile.port, 22);
+        QVERIFY(profile.ssh.enabled);
+        auto* auth = dialog.findChild<QComboBox*>("connection_sshAuthentication");
+        auth->setCurrentIndex(int(SshAuthentication::Agent));
+        QVERIFY(!dialog.findChild<QLineEdit*>("connection_sshPassword")->isVisible());
+        const auto actions = nodeActions("connection", false, DatabaseKind::Ssh);
+        QVERIFY(actions.contains(NodeAction::Connect));
+        QVERIFY(!actions.contains(NodeAction::NewQuery));
+        QVERIFY(!actions.contains(NodeAction::SearchDatabase));
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FORM_SCREENSHOT"))
+            QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_SSH_FORM_SCREENSHOT")));
+    }
+
+    void sshWorkspaceOpensFromSavedConnection() {
+        using namespace navidog;
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
+        if (!port || !sshAvailable()) QSKIP("需要临时 OpenSSH 服务器");
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        ConnectionProfile profile;
+        profile.id = "ssh-owned";
+        profile.name = "开发服务器";
+        profile.driver = DatabaseKind::Ssh;
+        profile.host = profile.ssh.host = "127.0.0.1";
+        profile.port = profile.ssh.port = port;
+        profile.user = profile.ssh.user = "navidog";
+        profile.ssh.enabled = true;
+        profile.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        ProfileStore(localStorePath(workspace.path())).save({profile});
+
+        MainWindow window(workspace.path());
+        window.resize(1250, 780);
+        window.show();
+        auto* navigation = window.findChild<NavigationPane*>("navigationPane");
+        QVERIFY(navigation);
+        auto* saved = navigation->connectionItem(profile.id);
+        QVERIFY(saved);
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->setTextValue(qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD"));
+            dialog->accept();
+        });
+        navigation->openConnection(saved);
+        auto* pane = window.findChild<QWidget*>("sshWorkspace");
+        QVERIFY(pane);
+        auto* tabs = pane->findChild<QTabWidget*>("sshWorkspaceTabs");
+        auto* terminal = pane->findChild<QPlainTextEdit*>("sshTerminal");
+        QVERIFY(tabs && terminal);
+        QTRY_VERIFY_WITH_TIMEOUT(navigation->connectionOpen(profile.id), 6000);
+        QTRY_VERIFY_WITH_TIMEOUT(terminal->toPlainText().contains("$"), 6000);
+        QTest::keyClicks(terminal, "printf 'navidog-%s' 'ssh-ready'");
+        QTest::keyClick(terminal, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(terminal->toPlainText().contains("navidog-ssh-ready"), 6000);
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_TERMINAL_SCREENSHOT"))
+            QVERIFY(pane->grab().save(qEnvironmentVariable("NAVIDOG_SSH_TERMINAL_SCREENSHOT")));
+        tabs->setCurrentIndex(1);
+        auto* files = pane->findChild<QTreeWidget*>("sftpFiles");
+        auto* path = pane->findChild<QLineEdit*>("sftpPath");
+        QVERIFY(files && path);
+        QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/home/navidog"), 6000);
+        QVERIFY(files->topLevelItemCount() > 0);
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FILES_SCREENSHOT"))
+            QVERIFY(pane->grab().save(qEnvironmentVariable("NAVIDOG_SSH_FILES_SCREENSHOT")));
+        auto* disconnect = pane->findChild<QToolButton*>("sshDisconnect");
+        QVERIFY(disconnect && disconnect->isEnabled());
+        disconnect->click();
+        QVERIFY(!navigation->connectionOpen(profile.id));
+        QVERIFY(path->text().isEmpty());
+    }
+
     void packagedDatabaseArtwork() {
         using K = navidog::DatabaseKind;
         QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),116);

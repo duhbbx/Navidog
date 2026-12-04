@@ -16,6 +16,7 @@
 #include <QUuid>
 #include "message_dialog.hpp"
 #include "navidog/secret_store.hpp"
+#include "navidog/ssh_tunnel.hpp"
 #include <QVBoxLayout>
 #include <functional>
 #include <utility>
@@ -56,7 +57,7 @@ using K=navidog::DatabaseKind;
 using namespace navidog::ui::connectionForm;
 enum class ConnectionCategory {
     All, Relational, Analytics, Domestic, Lightweight, Document, Graph,
-    TimeSeries, Messaging, Configuration, Custom
+    TimeSeries, Messaging, Configuration, Remote, Custom
 };
 
 constexpr std::pair<ConnectionCategory, const char*> connectionCategories[]{
@@ -70,12 +71,14 @@ constexpr std::pair<ConnectionCategory, const char*> connectionCategories[]{
     {ConnectionCategory::TimeSeries, "时序数据库"},
     {ConnectionCategory::Messaging, "消息队列"},
     {ConnectionCategory::Configuration, "注册与配置"},
+    {ConnectionCategory::Remote, "远程连接"},
     {ConnectionCategory::Custom, "自定义连接"}
 };
 
 ConnectionCategory connectionCategory(K kind) {
     using C = ConnectionCategory;
     switch (kind) {
+    case K::Ssh: return C::Remote;
     case K::RisingWave: case K::Materialize: case K::Cloudberry: case K::ClickHouse: case K::Databend: case K::DatabricksSql:
     case K::SapHana: case K::Teradata: case K::Vertica: case K::Exasol: case K::Doris:
     case K::SelectDb: case K::StarRocks: case K::Redshift: case K::Snowflake:
@@ -336,7 +339,7 @@ void ConnectionDialog::buildPicker() {
             K::Trino, K::PrestoSql, K::Databend, K::Kafka, K::ZooKeeper, K::CnosDb,
             K::Access, K::Tdengine, K::Ignite2, K::Ignite3, K::Hive, K::SparkSql,
             K::Cassandra, K::ScyllaDb, K::IoTDb, K::Neo4j, K::Iris, K::Cache, K::RocketMq,
-            K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Mqtt, K::Nats
+            K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Mqtt, K::Nats, K::Ssh
         };
         for (const auto &service : navidog::httpServiceInfos())
             result << service.kind;
@@ -865,6 +868,28 @@ void ConnectionDialog::chooseDriver(K kind) {
     }
 }
 void ConnectionDialog::updateDriver() {
+    const bool standaloneSsh = kind_ == K::Ssh;
+    auto moveField = [this, standaloneSsh](QWidget* field, QFormLayout* normal, const QString& label, int sshRow) {
+        auto* source = standaloneSsh ? normal : extra_->sshForm;
+        auto* target = standaloneSsh ? extra_->sshForm : normal;
+        if (!source->labelForField(field)) return;
+        auto row = source->takeRow(field);
+        delete row.labelItem->widget();
+        delete row.labelItem;
+        delete row.fieldItem;
+        if (standaloneSsh) target->insertRow(sshRow, label, field);
+        else if (field == name_) target->insertRow(0, label, field);
+        else {
+            int position = target->rowCount();
+            QFormLayout::ItemRole role;
+            target->getWidgetPosition(version_, &position, &role);
+            target->insertRow(position, label, field);
+        }
+    };
+    moveField(name_, general_, "名称", 0);
+    moveField(group_, extra_->advancedForm, "所属分组", 1);
+    name_->setPlaceholderText(standaloneSsh ? "例如：开发服务器" : "例如：本地开发库");
+    alignLabels(extra_->sshPage);
     const bool h2=kind_==K::H2, h2File=h2 && h2Mode_->currentIndex()==1;
     const bool local=navidog::isFileDatabase(kind_),dbTab=navidog::isMySqlFamily(kind_) ||
         navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer;
@@ -881,6 +906,19 @@ void ConnectionDialog::updateDriver() {
     badge_->setPixmap(navidog::ui::databaseIcon(kind_).pixmap(QSize(31, 31)));
     title_->setText(QString(editing_?"编辑连接（%1）":"新建连接（%1）").arg(navidog::databaseKindName(kind_)));
     while (tabs_->count()) tabs_->removeTab(0);
+    if (standaloneSsh) {
+        for (auto* page : {generalPage_, advancedPage_, sslPage_, databasePage_, extra_->httpPage})
+            page->hide();
+        tabs_->addTab(extra_->sshPage, icon("terminal"), "SSH");
+        tabs_->addTab(extra_->notesPage, icon("sticky-note"), "备注");
+        extra_->updateKind(kind_);
+        drivers_->hide();
+        driverReady_ = navidog::sshAvailable();
+        test_->setEnabled(!testing_ && driverReady_);
+        if (!testing_) setResult(driverReady_ ? QString{} : QStringLiteral("此构建未包含 SSH 支持"));
+        return;
+    }
+    drivers_->show();
     tabs_->addTab(generalPage_, icon("server"), "常规");
     tabs_->addTab(advancedPage_, icon("sliders-horizontal"), "高级");
     if (dbTab) tabs_->addTab(databasePage_, icon("database"), "数据库");
@@ -962,12 +1000,30 @@ navidog::ConnectionProfile ConnectionDialog::profile() const {
         profile.driver = K::Unknown;
         return profile;
     }
+    if (kind_ == K::Ssh) {
+        navidog::ConnectionProfile p;
+        p.driver = K::Ssh;
+        extra_->apply(p);
+        p.id = original_.id;
+        p.name = name_->text().trimmed();
+        p.groupId = group_->currentData().toString();
+        p.credentialStorePath = original_.credentialStorePath;
+        p.host = p.ssh.host;
+        p.port = p.ssh.port;
+        p.user = p.ssh.user;
+        p.tls = false;
+        p.credentialSource = p.ssh.savePassword || p.ssh.savePassphrase
+            ? navidog::CredentialSource::LocalEncrypted : navidog::CredentialSource::Prompt;
+        p.secretsLoaded = original_.secretsLoaded || p.ssh.password != original_.ssh.password ||
+            p.ssh.passphrase != original_.ssh.passphrase;
+        return p;
+    }
     auto p=original_;extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<navidog::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(navidog::isMySqlFamily(kind_) || navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=navidog::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=kind_==K::Access || kind_==K::RocketMq || (readOnly_->isEnabled() && readOnly_->isChecked());p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?navidog::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?navidog::CredentialSource::LocalEncrypted:navidog::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || navidog::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=navidog::DatabaseVersion::Unknown;p.serverVersion.clear();}if(navidog::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((navidog::usesJdbcCatalog(p.driver) && !navidog::isSpanner(p.driver)) || navidog::isRedisFamily(p.driver) || p.driver==K::Firebird)p.tls=false;if(navidog::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
 }
 bool ConnectionDialog::validate(bool requireName) {
     auto p=profile();QString error;QWidget* focus=nullptr;
-    if(requireName && p.name.isEmpty()){error="请填写连接名称。";focus=name_;}else if(kind_==K::Unknown){showPicker();return false;}else if(p.driver==K::SQLite && !p.http.enabled && !p.ssh.enabled && (database_->text().trimmed().isEmpty() || !QFileInfo(p.database).isFile())){error="请选择已存在的 SQLite 数据库文件。";focus=database_;}else if(!navidog::isFileDatabase(p.driver) && !p.h2File && p.host.isEmpty() && !navidog::isManualJdbc(p.driver) && !(p.driver==K::Oracle && p.oracle.addressKind==navidog::OracleAddressKind::TNS)){error="请填写主机。";focus=host_;}else if(p.driver==K::Oracle && p.database.isEmpty()){error="请填写 Oracle 服务名称。";focus=database_;}
-    if(error.isEmpty()){try{navidog::validateConnectionOptions(p);return true;}catch(const std::exception& e){error=QString::fromUtf8(e.what());}}tabs_->setCurrentWidget(p.driver==K::Dameng && error.contains(".keystore")?sslPage_:navidog::usesJdbcDriver(p.driver) && (navidog::isManualJdbc(p.driver) || error.contains("JDBC JAR"))?advancedPage_:generalPage_);setResult(error, "#a63d32");if(focus)focus->setFocus();return false;
+    if(requireName && p.name.isEmpty()){error="请填写连接名称。";focus=name_;}else if(kind_==K::Unknown){showPicker();return false;}else if(p.driver==K::Ssh){tabs_->setCurrentWidget(extra_->sshPage);}else if(p.driver==K::SQLite && !p.http.enabled && !p.ssh.enabled && (database_->text().trimmed().isEmpty() || !QFileInfo(p.database).isFile())){error="请选择已存在的 SQLite 数据库文件。";focus=database_;}else if(!navidog::isFileDatabase(p.driver) && !p.h2File && p.host.isEmpty() && !navidog::isManualJdbc(p.driver) && !(p.driver==K::Oracle && p.oracle.addressKind==navidog::OracleAddressKind::TNS)){error="请填写主机。";focus=host_;}else if(p.driver==K::Oracle && p.database.isEmpty()){error="请填写 Oracle 服务名称。";focus=database_;}
+    if(error.isEmpty()){try{navidog::validateConnectionOptions(p);return true;}catch(const std::exception& e){error=QString::fromUtf8(e.what());}}tabs_->setCurrentWidget(p.driver==K::Ssh?extra_->sshPage:p.driver==K::Dameng && error.contains(".keystore")?sslPage_:navidog::usesJdbcDriver(p.driver) && (navidog::isManualJdbc(p.driver) || error.contains("JDBC JAR"))?advancedPage_:generalPage_);setResult(error, "#a63d32");if(focus)focus->setFocus();return false;
 }
 void ConnectionDialog::setResult(const QString& text, const QString& color) {
     const auto style = color.isEmpty() ? QString{} : QString("color:%1").arg(color);
