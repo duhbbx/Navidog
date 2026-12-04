@@ -761,7 +761,19 @@ void trinoScalarArrayUnnestConversion() {
           std::string::npos, "Trino VARBINARY array conversion lost the outer join");
   require(good(trino, pg, "SELECT u.flag FROM UNNEST(ARRAY[TRUE,NULL]) AS u(flag);").sql.find("BOOLEAN[]") !=
           std::string::npos, "Trino single Boolean array could not use the native PostgreSQL row function");
-  bad(trino, pg, "SELECT * FROM UNNEST(ARRAY[ROW(1,2)]) AS u(a,b);");
+  const auto rows = good(trino, pg,
+      "SELECT u.a,u.b,u.n,u.pos FROM UNNEST(ARRAY[ROW(X'00FF',TRUE),NULL,ROW(X'',FALSE)], ARRAY[7,8,9,10]) "
+      "WITH ORDINALITY AS u(a,b,n,pos) ORDER BY u.pos;");
+  require(rows.sql.find("ROWS FROM") != std::string::npos && rows.sql.find("pg_catalog.decode") != std::string::npos &&
+          rows.sql.find("BOOLEAN[]") != std::string::npos && rows.sql.find("INTEGER[]") != std::string::npos &&
+          std::any_of(rows.changes.begin(), rows.changes.end(), [](const auto &change) {
+            return change.kind == ConversionChangeKind::ArrayUnnest && change.after.find("per ROW field") != std::string::npos;
+          }), "Trino ROW array conversion lost a field, an array type or ordinality");
+  require(good(trino, pg, "SELECT u.a FROM UNNEST(ARRAY[ROW(1),NULL,ROW(2)]) AS u(a);", presto).sql.find("unnest") !=
+          std::string::npos, "PrestoSQL single-field ROW array could not use native unnest");
+  bad(trino, pg, "SELECT * FROM UNNEST(ARRAY[ROW(1,'text')]) AS u(a,b);");
+  bad(trino, pg, "SELECT * FROM UNNEST(ARRAY[ROW(1,ROW(2,3))]) AS u(a,b);");
+  bad(trino, pg, "SELECT u.a FROM (SELECT 1 AS k) v CROSS JOIN UNNEST(ARRAY[ROW(v.k)]) AS u(a);");
   bad(trino, pg, "SELECT * FROM UNNEST(ARRAY[ARRAY[1]]) AS u(a);");
   bad(trino, pg, "SELECT * FROM UNNEST(MAP(ARRAY[1],ARRAY[2])) AS u(k,v);");
   bad(trino, pg, "SELECT * FROM UNNEST(ARRAY['a','b']) AS u(label);");

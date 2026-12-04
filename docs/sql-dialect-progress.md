@@ -11,7 +11,7 @@
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
 | 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时和 `EXPLAIN` 的计划选项。 | 待 Db2 LUW 实库验证。后续补可更新游标、SQL PL、原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
 | 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 范围、单表达式、系统和局部集合迭代及下标读写、PostgreSQL PL/pgSQL 过程及会话级名称绑定、MySQL `DO`、存储函数结果集限制、`SELECT … INTO` 和用户变量表达式赋值、SQL Server `EXEC … WITH RESULT SETS` 已接入。 | 后续补 Oracle 命名键构造器、集合方法和查询迭代源、MySQL 过程触发器和复合查询末尾的锁定子句，以及可静态确定的 T-SQL 动态语句结果形状。 |
-| 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数和二进制数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、复合元素及字符类型。 |
+| 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 已建立独立 profile，继承 PostgreSQL 基线，并覆盖 `ATTACH PARTITION … NOCHECK_CONSTRAINT` 及其会话开关。其他产品继续使用现有兼容前端。 | 验证 PolarDB 的原生执行。其他产品按各自版本和兼容模式验证语法差异。 |
 
 ## 当前覆盖
@@ -61,6 +61,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-04 · Trino 与 PrestoSQL 的 `ARRAY[ROW(…)]` 可将布尔、有符号整数和二进制字面量按字段展开为 PostgreSQL 的类型化数组。保留整个 `NULL` 记录、字段顺序、多数组补齐和序号。Trino 484、PrestoSQL 350 与 PostgreSQL 18.7 的对照结果一致，覆盖 32/64 位整数混用和空二进制值。动态字段、嵌套记录和字符字段仍有明确诊断。 [Trino UNNEST](https://trino.io/docs/current/sql/select.html#unnest) · [PrestoSQL 350 UNNEST](https://trinodb.github.io/docs.trino.io/350/sql/select.html#unnest)
 
 - 2026-12-04 · Trino 与 PrestoSQL 的一维 `VARBINARY` 字面量数组可转换为 PostgreSQL `BYTEA[]`。保留原始字节、空串、`NULL` 补齐和序号，转换报告记录十六进制解码。Trino 484、PrestoSQL 350 与 PostgreSQL 18.7 对照执行了一维单数组、多数组和外连接。语法检查区分 Trino 377 起可用的 Unicode 空白与早期版本的 ASCII 分隔符，并校验 `VARBINARY` 不支持长度限制。PostgreSQL 的单数组 `UNNEST` 也支持已确认的布尔与 `BYTEA` 类型。 [Trino VARBINARY](https://trino.io/docs/current/language/types.html#varbinary) · [PrestoSQL 350 类型](https://trinodb.github.io/docs.trino.io/350/language/types.html#varbinary) · [PostgreSQL 二进制函数](https://www.postgresql.org/docs/18/functions-binarystring.html)
 
