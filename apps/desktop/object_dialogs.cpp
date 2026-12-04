@@ -1,5 +1,7 @@
 #include "object_dialogs.hpp"
 #include "editor.hpp"
+#include "database_action_form.hpp"
+#include <QSet>
 #include <QDialogButtonBox>
 #include <QHeaderView>
 #include <QLabel>
@@ -8,16 +10,26 @@
 
 namespace navidog::ui {
 ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const CatalogNode& node,
-                                         QWidget* parent) : Dialog(parent) {
-    const auto name = node.name.isEmpty() ? node.object : node.name;
+                                         QWidget* parent)
+    : Dialog(parent), namespaceDetails_(node.kind == "schema" || node.kind == "database"),
+      objectName_(node.name.isEmpty() ? node.object : node.name) {
+    const auto& name = objectName_;
     setObjectName("objectPropertiesDialog");
     setWindowTitle(name + " · 属性");
     setAttribute(Qt::WA_DeleteOnClose);
-    resize(760, 475);
+    resize(namespaceDetails_ ? QSize(670, 398) : QSize(760, 475));
 
-    auto* layout = new QVBoxLayout(this);
-    auto* sections = new QTabWidget(this);
-    auto* grid = new ObjectGrid(sections);
+    QVBoxLayout* layout;
+    QTabWidget* sections = nullptr;
+    if (namespaceDetails_) {
+        setProperty("databaseAction", true);
+        layout = databaseActionForm::layout(*this, node.kind == "database" ? "数据库属性" : "Schema 属性", name);
+    } else {
+        layout = new QVBoxLayout(this);
+        sections = new QTabWidget(this);
+        layout->addWidget(sections, 1);
+    }
+    auto* grid = new ObjectGrid(sections ? static_cast<QWidget*>(sections) : this);
     grid->setObjectName("objectPropertiesGrid");
     properties_ = new QStandardItemModel(grid);
     properties_->setHorizontalHeaderLabels({"属性", "值"});
@@ -26,19 +38,31 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
     grid->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     grid->horizontalHeader()->setStretchLastSection(true);
     grid->verticalHeader()->hide();
-    properties_->appendRow({new QStandardItem("名称"), new QStandardItem(name)});
+    if (!namespaceDetails_) properties_->appendRow({new QStandardItem("名称"), new QStandardItem(name)});
     properties_->appendRow({new QStandardItem("对象类型"), new QStandardItem(catalogObjectTypeName(node.kind))});
-    sections->addTab(grid, "属性");
+    if (sections) {
+        sections->addTab(grid, "属性");
+    } else {
+        grid->horizontalHeader()->setMinimumSectionSize(156);
+        grid->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+        grid->setColumnWidth(0, 178);
+        grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        grid->verticalHeader()->setMinimumSectionSize(32);
+        grid->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        grid->setWordWrap(true);
+        grid->setAlternatingRowColors(true);
+        grid->setShowGrid(false);
+        databaseActionForm::panel(layout, "databaseActionPanel", 1)->addWidget(grid, 1);
+    }
 
     sql_ = new SqlReadOnlyView;
     sql_->setObjectName("objectPropertiesSql");
     sql_->setDatabaseKind(profile.driver);
     sql_->setPlaceholderText("正在读取对象定义…");
-    if (node.kind == "schema" || node.kind == "database") {
+    if (namespaceDetails_) {
         sql_->hide();
         sql_->setParent(this);
     } else sections->addTab(sql_->withActions(), "SQL 定义");
-    layout->addWidget(sections, 1);
 
     status_ = new QLabel("正在读取服务器目录…", this);
     status_->setObjectName("objectPropertiesStatus");
@@ -57,8 +81,28 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
 void ObjectDetailsDialog::showDetails(const CatalogObjectDetails& details) {
     if (!details.properties.isEmpty()) {
         properties_->removeRows(0, properties_->rowCount());
-        for (const auto& property : details.properties)
-            properties_->appendRow({new QStandardItem(property.first), new QStandardItem(property.second)});
+        static const QHash<QString, QString> labels{
+            {"default_character_set_name", "默认字符集"}, {"default_collation_name", "默认排序规则"},
+            {"owner", "所有者"}, {"encoding", "编码"}, {"datcollate", "排序规则"},
+            {"datctype", "字符分类"}, {"datconnlimit", "连接数上限"}, {"state_desc", "状态"},
+            {"collation_name", "排序规则"}, {"recovery_model_desc", "恢复模式"},
+            {"compatibility_level", "兼容级别"}, {"is_read_only", "只读"},
+            {"user_id", "用户 ID"}, {"created", "创建时间"}, {"schema_name", "Schema"},
+            {"nspname", "Schema"}, {"datname", "数据库"}, {"username", "用户名"}, {"name", "名称"}};
+        static const QSet<QString> identityKeys{"名称", "数据库", "schema", "schema_name", "datname", "nspname", "name", "username"};
+        for (const auto& property : details.properties) {
+            if (!namespaceDetails_) {
+                properties_->appendRow({new QStandardItem(property.first), new QStandardItem(property.second)});
+                continue;
+            }
+            const auto key = property.first.toLower();
+            if (identityKeys.contains(key) && (property.second == objectName_ || property.second == "—")) continue;
+            auto* label = new QStandardItem(labels.value(key, property.first));
+            label->setToolTip(property.first);
+            auto* value = new QStandardItem(property.second);
+            value->setToolTip(property.second);
+            properties_->appendRow({label, value});
+        }
     }
     sql_->setSourceSql(details.sql);
     sql_->setPlaceholderText("服务器目录未提供此对象的独立 SQL 定义");

@@ -80,6 +80,7 @@
 #include "navidog/driver_packages.hpp"
 #include "connection_controller.hpp"
 #include "namespace_dialog.hpp"
+#include "object_dialogs.hpp"
 #include "table_task_dialog.hpp"
 #include "table_report_dialog.hpp"
 #include <QGraphicsView>
@@ -4115,6 +4116,17 @@ private slots:
         using namespace navidog;
         NamespaceDropDialog dialog(DatabaseKind::PostgreSQL, NamespaceKind::Schema,
                                    "Owned Schema", "DROP SCHEMA \"Owned Schema\";", nullptr);
+        auto* preview = dialog.findChild<QPlainTextEdit*>("dropNamespaceSqlPreview");
+        QVERIFY(preview && preview->isReadOnly());
+        QCOMPARE(preview->lineWrapMode(), QPlainTextEdit::WidgetWidth);
+        const auto screenshots = qEnvironmentVariable("NAVIDOG_DATABASE_DIALOG_PREVIEW_DIR");
+        if (!screenshots.isEmpty()) {
+            NamespaceDropDialog database(DatabaseKind::MySQL, NamespaceKind::Database,
+                                         "workbench_dev", "DROP DATABASE `workbench_dev`;", nullptr);
+            database.show();
+            QApplication::processEvents();
+            QVERIFY(database.grab().save(QDir(screenshots).filePath("delete-database.png")));
+        }
         auto *name = dialog.findChild<QLineEdit *>("confirmNamespaceDrop");
         auto *drop = dialog.findChild<QPushButton *>("executeNamespaceDrop");
         QVERIFY(name && drop);
@@ -6310,15 +6322,55 @@ a
         verifyExport("dictionaryExportHtml", "html", "<!doctype html>");
         dictionaryDialog->close();
 
+        {
+            using namespace navidog;
+            ConnectionProfile mysql;
+            mysql.driver = DatabaseKind::MySQL;
+            CatalogNode fixture;
+            fixture.kind = "database";
+            fixture.name = fixture.database = "workbench_dev";
+            navidog::ui::ObjectDetailsDialog properties(mysql, fixture, &window);
+            CatalogObjectDetails details;
+            details.properties = {{"名称", fixture.name}, {"对象类型", "数据库"}, {"连接", "本地开发"},
+                                  {"数据库", fixture.name}, {"Schema", fixture.name}, {"SCHEMA_NAME", fixture.name},
+                                  {"DEFAULT_CHARACTER_SET_NAME", "utf8mb4"},
+                                  {"DEFAULT_COLLATION_NAME", "utf8mb4_unicode_ci"}};
+            properties.showDetails(details);
+            const auto* grid = properties.findChild<QTableView*>("objectPropertiesGrid");
+            QVERIFY(grid);
+            QCOMPARE(grid->model()->rowCount(), 4);
+            QCOMPARE(grid->model()->index(2, 0).data().toString(), QString("默认字符集"));
+            QCOMPARE(grid->model()->index(3, 1).data().toString(), QString("utf8mb4_unicode_ci"));
+            if (const auto screenshots = qEnvironmentVariable("NAVIDOG_DATABASE_DIALOG_PREVIEW_DIR"); !screenshots.isEmpty()) {
+                properties.show();
+                QApplication::processEvents();
+                QVERIFY(properties.grab().save(QDir(screenshots).filePath("database-properties.png")));
+            }
+        }
         QVERIFY(invoke("contextEditDatabase"));
         QTRY_VERIFY(window.findChild<QSpinBox *>("databasePropertyVersion"));
         auto *version = window.findChild<QSpinBox *>("databasePropertyVersion");
         QTRY_VERIFY(version->isEnabled());
-        version->setValue(17);
         auto *preview = window.findChild<QPlainTextEdit *>("databasePropertiesSql");
-        QVERIFY(preview->toPlainText().contains("user_version = 17"));
         auto *edit = window.findChild<QDialog *>("databasePropertiesEditor");
-        edit->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        QVERIFY(preview && edit);
+        auto* save=edit->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save);
+        QVERIFY(preview->toPlainText().isEmpty());
+        QVERIFY(!save->isEnabled());
+        QVERIFY(preview->width() > edit->width() * 0.8);
+        const int originalVersion = version->value();
+        version->setValue(17);
+        QVERIFY(preview->toPlainText().contains("user_version = 17"));
+        QVERIFY(save->isEnabled());
+        version->setValue(originalVersion);
+        QVERIFY(!save->isEnabled());
+        QVERIFY(preview->toPlainText().isEmpty());
+        version->setValue(17);
+        if (const auto screenshots = qEnvironmentVariable("NAVIDOG_DATABASE_DIALOG_PREVIEW_DIR"); !screenshots.isEmpty()) {
+            QApplication::processEvents();
+            QVERIFY(edit->grab().save(QDir(screenshots).filePath("edit-database.png")));
+        }
+        save->click();
         QTRY_VERIFY(!window.findChild<QDialog *>("databasePropertiesEditor"));
         navidog::ConnectionProfile sqlite;
         sqlite.database = directory.filePath("harbor-demo.db");

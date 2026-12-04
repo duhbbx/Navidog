@@ -6,6 +6,7 @@
 #include "query_pane.hpp"
 #include "query_session_controller.hpp"
 #include "database_job.hpp"
+#include "database_action_form.hpp"
 #include "dictionary_wizard.hpp"
 #include "workspace_pane.hpp"
 #include "navidog/database_tools.hpp"
@@ -563,48 +564,59 @@ void MainWindow::editDatabaseProperties(const QString& id, const navidog::Catalo
     const auto profile = databaseToolProfile(id, node);
     if (!profile || !navidog::supportsDatabaseEdit(profile->driver)) return;
     const auto driver = profile->driver;
-    auto *dialog = new navidog::ui::Dialog(this);
+    using namespace navidog::ui;
+    namespace appearance = databaseActionForm;
+    auto *dialog = new Dialog(this);
+    const auto name = siteName(*profile, node);
     dialog->setObjectName("databasePropertiesEditor");
-    dialog->setWindowTitle("编辑数据库 · " + siteName(*profile, node));
+    dialog->setProperty("databaseAction", true);
+    dialog->setWindowTitle("编辑数据库 · " + name);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->resize(640, 350);
-    auto *form = new QFormLayout(dialog);
-    auto *primary = new navidog::ui::Select;
-    primary->setEditable(true);
-    primary->setObjectName("databasePropertyPrimary");
-    auto *secondary = new navidog::ui::Select;
-    secondary->setEditable(true);
-    secondary->setObjectName("databasePropertyCharset");
-    auto *version = new navidog::ui::NumberInput;
+    dialog->setMinimumSize(545, 420);
+    dialog->resize(690, 510);
+    auto* layout = appearance::layout(*dialog, "编辑数据库", name);
+    auto* form = connectionForm::section(layout, "数据库设置", "sliders-horizontal");
+    const auto selector = [dialog](const char* name, const QString& label) {
+        auto* select = new Select(dialog);
+        select->setObjectName(name);
+        select->setAccessibleName(label);
+        select->setEditable(true);
+        select->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        QObject::connect(select, &QComboBox::currentTextChanged, select,
+                         [select](const QString& value) { select->setToolTip(value); });
+        return select;
+    };
+    const auto primaryLabel = driver == K::PostgreSQL ? QString("所有者") : QString("排序规则");
+    auto* primary = selector("databasePropertyPrimary", primaryLabel);
+    auto* secondary = selector("databasePropertyCharset", "默认字符集");
+    auto* version = new NumberInput(dialog);
     version->setRange(0, std::numeric_limits<int>::max());
     version->setObjectName("databasePropertyVersion");
-    if (driver == navidog::DatabaseKind::SQLite) {
+    if (driver == K::SQLite) {
         form->addRow("用户版本", version);
         primary->hide();
         secondary->hide();
-        primary->setParent(dialog);
-        secondary->setParent(dialog);
     } else {
-        form->addRow(driver == navidog::DatabaseKind::PostgreSQL ? "所有者" : "排序规则", primary);
-        if (navidog::isMySqlFamily(driver))
-            form->addRow("默认字符集", secondary);
-        else {
-            secondary->hide();
-            secondary->setParent(dialog);
-        }
+        if (navidog::isMySqlFamily(driver)) form->addRow("默认字符集", secondary);
+        else secondary->hide();
+        form->addRow(primaryLabel, primary);
         version->hide();
-        version->setParent(dialog);
     }
-    auto *status = new QLabel("正在读取数据库属性…");
-    status->setWordWrap(true);
-    form->addRow(status);
-    auto *preview = new SqlReadOnlyView;
-    preview->setDatabaseKind(driver);
-    preview->setObjectName("databasePropertiesSql");
-    form->addRow("SQL 预览", preview->withActions());
-    auto *buttons = new navidog::ui::FormButtons(dialog);
-    form->addRow(buttons);
-    auto *save = buttons->button(QDialogButtonBox::Save);
+    if (navidog::isMySqlFamily(driver))
+        form->addRow(appearance::message("修改数据库默认设置，现有表保留各自的字符集和排序规则。"));
+    auto* preview = appearance::sqlPreview(layout, driver, "databasePropertiesSql");
+    preview->setPlaceholderText("修改属性后显示将执行的 SQL。");
+    auto* status = appearance::message("正在读取数据库属性…");
+    status->setObjectName("databasePropertiesStatus");
+    auto* footer = new QHBoxLayout;
+    auto* buttons = new FormButtons(dialog);
+    footer->addWidget(status, 1);
+    footer->addWidget(buttons);
+    layout->addLayout(footer);
+    auto* save = buttons->button(QDialogButtonBox::Save);
+    save->setObjectName("databasePropertiesSave");
+    save->setText("保存修改");
+    connectionForm::buttonIcon(save, "check");
     save->setEnabled(false);
     primary->setEnabled(false);
     secondary->setEnabled(false);
@@ -628,31 +640,37 @@ void MainWindow::editDatabaseProperties(const QString& id, const navidog::Catalo
             secondary->addItems(options.charsets);
             secondary->setEditText(original->charset);
         }
+        primary->lineEdit()->setCursorPosition(0);
+        secondary->lineEdit()->setCursorPosition(0);
         version->setValue(original->userVersion);
         version->setEnabled(!profile.readOnly);
         primary->setEnabled(!profile.readOnly);
         secondary->setEnabled(!profile.readOnly);
-        status->setText(profile.readOnly ? "当前连接为只读" :
+        const auto notice = profile.readOnly ? QString("当前连接为只读") :
             !options.error.isEmpty() ? "无法读取候选项，可以直接输入：" + options.error :
-            driver == navidog::DatabaseKind::PostgreSQL ? "编码：" + original->charset :
-            navidog::isMySqlFamily(driver) ? "修改数据库默认设置，现有表保留各自的字符集和排序规则。" : QString{});
+            driver == K::PostgreSQL ? "编码：" + original->charset : QString{};
+        status->setText(notice);
+        if (profile.readOnly) preview->setPlaceholderText("当前连接为只读，没有可执行的修改。");
 
         const auto draft = [driver, primary, secondary, version] {
             navidog::DatabaseProperties value;
             value.charset = secondary->currentText().trimmed();
             value.collation = primary->currentText().trimmed();
-            if (driver == navidog::DatabaseKind::PostgreSQL) value.owner = value.collation;
+            if (driver == K::PostgreSQL) value.owner = value.collation;
             value.userVersion = version->value();
             return value;
         };
-        const auto update = [profile, node, original = *original, draft, preview, save] {
+        const auto update = [profile, node, original = *original, draft, preview, save, status, notice] {
             if (profile.readOnly) return;
+            status->setText(notice);
             try {
                 const auto text = navidog::alterDatabaseSql(profile, node, draft());
-                preview->setSourceSql(text);
-                save->setEnabled(text != navidog::alterDatabaseSql(profile, node, original));
+                const bool changed = text != navidog::alterDatabaseSql(profile, node, original);
+                preview->setSourceSql(changed ? text : QString{});
+                save->setEnabled(changed);
             } catch (const std::exception& e) {
-                preview->setSourceSql("-- " + QString::fromUtf8(e.what()).replace('\n', ' '));
+                preview->setSourceSql({});
+                status->setText(QString::fromUtf8(e.what()));
                 save->setEnabled(false);
             }
         };
@@ -675,11 +693,11 @@ void MainWindow::editDatabaseProperties(const QString& id, const navidog::Catalo
                 }, [this, dialog, profile, status, primary, secondary, version, update]
                    (std::optional<bool> applied, const QString& operationError) {
                     if (!applied) {
-                        status->setText(operationError);
                         primary->setEnabled(true);
                         secondary->setEnabled(true);
                         version->setEnabled(true);
                         update();
+                        status->setText(operationError);
                         return;
                     }
                     service_.invalidateMetadata(profile.id, profile.database);
