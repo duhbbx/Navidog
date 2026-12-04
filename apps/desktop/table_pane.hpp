@@ -12,6 +12,7 @@ class SqlEditor;
 class QLabel;
 class QToolButton;
 class QCheckBox;
+class QFrame;
 class TableColumnModel final : public QAbstractTableModel {
     Q_OBJECT
 public:
@@ -72,6 +73,10 @@ public:
     QJsonObject sessionState()const override;
     void restoreState(const QJsonObject&);
 private:
+    enum class Feedback { Info, Warning, Error };
+    QFrame* feedbackBar_;
+    QLabel* feedbackIcon_;
+    void setFeedback(const QString&, Feedback = Feedback::Info);
     navidog::ConnectionProfile profile;
     navidog::TableDefinition baseline;
     bool designInProgress_ = false, workspaceBusy_ = false, exclusiveOperation_ = false;

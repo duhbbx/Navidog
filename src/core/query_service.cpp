@@ -797,7 +797,7 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
         try {
             if(token->load())outcome.result.cancelled=true;
             else if (profile.driver == DatabaseKind::Ssh) {
-                const auto session = openSshSession(profile);
+                const auto session = openSshSession(profile, token);
                 outcome.serverVersion = session->serverBanner();
             } else {
                 auto db=connectDatabase(profile);
@@ -823,7 +823,7 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
                 if (profile.driver == DatabaseKind::QuestDb && outcome.result.error.isEmpty() && !outcome.result.rows.isEmpty())
                     outcome.serverVersion=outcome.result.rows.first().value(0).toString();
             }
-        }catch(const SshHostKeyError& e){outcome.result.error=QString::fromUtf8(e.what());outcome.sshHostKey=e.publicKey;outcome.sshFingerprint=e.fingerprint;outcome.sshHostKeyMismatch=e.mismatch;}catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());}
+        }catch(const SshHostKeyError& e){outcome.result.error=QString::fromUtf8(e.what());outcome.sshHostKey=e.publicKey;outcome.sshFingerprint=e.fingerprint;outcome.sshHostKeyMismatch=e.mismatch;outcome.sshHostKeyHop=e.hop;}catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());}
         outcome.result.cancelled=outcome.result.cancelled || token->load();outcome.result.elapsedMs=timer.elapsed();
         recordOperationTiming(TimedOperation::TestConnection, outcome.result.elapsedMs);
         QMetaObject::invokeMethod(this,[this,requestId,outcome]{busy_=false;emit connectionTestCompleted(requestId,outcome);},Qt::QueuedConnection);

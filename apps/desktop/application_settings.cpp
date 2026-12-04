@@ -75,6 +75,10 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     if (!exportDirectory.isUndefined() && !exportDirectory.isString())
         throw std::runtime_error("默认保存目录设置无效");
     s.exportDirectory = exportDirectory.toString();
+    s.sshDefaults = navidog::readSshSessionOptions(root.value("sshDefaults").toObject());
+    s.sshCursorStyle = SshCursorStyle(number("sshCursorStyle", int(SshCursorStyle::Remote),
+                                            int(SshCursorStyle::Remote), int(SshCursorStyle::Underline)));
+    s.sshCursorBlink = flag("sshCursorBlink", true);
     s.restoreWorkspace = flag("restoreWorkspace", true);
     s.automaticUpdateCheck = flag("automaticUpdateCheck", true);
     s.editorWordWrap = flag("editorWordWrap", false);
@@ -186,6 +190,9 @@ void saveApplicationSettings(const QString &path,
                      {"optimizerHep", s.optimizerHep},
                      {"version", 1},
                      {"restoreWorkspace", s.restoreWorkspace},
+                     {"sshDefaults", navidog::sshSessionOptionsJson(s.sshDefaults)},
+                     {"sshCursorStyle", int(s.sshCursorStyle)},
+                     {"sshCursorBlink", s.sshCursorBlink},
                      {"exportDirectory", s.exportDirectory},
                      {"automaticUpdateCheck", s.automaticUpdateCheck},
                      {"editorWordWrap", s.editorWordWrap},

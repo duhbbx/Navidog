@@ -210,7 +210,7 @@ class HttpServiceDatabase final : public Database {
             for (const auto &value : response.value("value").toArray())
                 if (resource.isEmpty() || value.toString() == resource) items.append(QJsonObject{{"name",value}});
         } else fail("此消息工作区支持资源列表和只读信息");
-        out.result.columns = {"资源", "信息", "下一页"};
+        out.result.columns = QStringList{"资源", "信息", "下一页"};
         for (int i = 0; i < items.size(); ++i) {
             if (i >= count) { out.result.truncated = true; break; }
             const auto entry = items.at(i).toObject();
@@ -260,7 +260,7 @@ class HttpServiceDatabase final : public Database {
         const auto items = QJsonDocument::fromJson(response.body).object().value(QString::fromLatin1(field));
         if (!items.isArray()) fail("Cosmos DB 资源响应无效");
         const auto next = QString::fromUtf8(response.header("x-ms-continuation"));
-        out.result.columns = {"ID", "资源", "下一页令牌"};
+        out.result.columns = QStringList{"ID", "资源", "下一页令牌"};
         for (const auto &item : items.toArray()) {
             const auto entry = item.toObject();
             if (!out.add({entry.value("id").toString(), documentText(out, entry), next.left(out.limits.maxCellBytes / 2)}))
@@ -279,7 +279,7 @@ class HttpServiceDatabase final : public Database {
         const auto op = command.value("operation").toString();
         if (op == "collections") {
             const auto entries = ravenCollections(cancel);
-            out.result.columns = {"集合", "文档数"};
+            out.result.columns = QStringList{"集合", "文档数"};
             for (auto it = entries.constBegin(); it != entries.constEnd(); ++it)
                 if (!out.add({it.key(), it.value().toVariant()})) break;
             return;
@@ -294,7 +294,7 @@ class HttpServiceDatabase final : public Database {
             QJsonObject{{"Query", "from '" + collection + "' limit " + QString::number(offset) + ", " + QString::number(count + 1)}}).object();
         if (!data.value("Results").isArray()) fail("RavenDB 文档查询响应无效");
         const auto items = data.value("Results").toArray();
-        out.result.columns = {"文档 ID", "文档"};
+        out.result.columns = QStringList{"文档 ID", "文档"};
         for (int i = 0; i < items.size(); ++i) {
             if (i >= count) { out.result.truncated = true; break; }
             const auto entry = items.at(i).toObject();
@@ -401,8 +401,8 @@ class HttpServiceDatabase final : public Database {
             sql += " ORDER BY META(doc).id LIMIT $limit OFFSET $offset";
         } else fail("支持 info、buckets、scopes、collections 和 documents");
         const auto rows = couchbaseRead(sql, bindings, cancel);
-        if (operation == "documents") out.result.columns = {"文档 ID", "文档"};
-        else out.result.columns = {"名称"};
+        if (operation == "documents") out.result.columns = QStringList{"文档 ID", "文档"};
+        else out.result.columns = QStringList{"名称"};
         for (int i = 0; i < rows.size(); ++i) {
             if (i >= count) { out.result.truncated = true; break; }
             const auto object = rows.at(i).toObject();
@@ -421,7 +421,7 @@ class HttpServiceDatabase final : public Database {
                                                     : "/_cat/indices?format=json&h=index,health,status,docs.count",
                                            cancel);
             if (!result.isArray()) fail("目录响应格式无效");
-            out.result.columns = {aliases ? "别名" : "索引", "属性"};
+            out.result.columns = QStringList{aliases ? "别名" : "索引", "属性"};
             for (const auto &value : result.array()) {
                 const auto object = value.toObject();
                 if (!addDocument(out, object.value(aliases ? "alias" : "index").toString(), object)) break;
@@ -437,7 +437,7 @@ class HttpServiceDatabase final : public Database {
         if (operation == "mapping") {
             const auto doc = readJson(path + "/_mapping", cancel);
             if (!doc.isObject()) fail("字段映射响应格式无效");
-            out.result.columns = {"索引", "字段映射"};
+            out.result.columns = QStringList{"索引", "字段映射"};
             const auto object = doc.object();
             for (auto it = object.constBegin(); it != object.constEnd(); ++it)
                 if (!addDocument(out, it.key(), it.value().toObject())) break;
@@ -458,7 +458,7 @@ class HttpServiceDatabase final : public Database {
         const auto result = readJson(path + "/_search", cancel, query);
         const auto payload = result.object();
         if (!payload.value("hits").toObject().value("hits").isArray()) fail("搜索响应格式无效");
-        out.result.columns = {"文档 ID", "结果"};
+        out.result.columns = QStringList{"文档 ID", "结果"};
         const auto hits = payload.value("hits").toObject().value("hits").toArray();
         for (int i = 0; i < hits.size(); ++i) {
             if (i >= count) {
@@ -589,8 +589,8 @@ public:
                 fail("当前连接支持查看服务信息，使用 {\"operation\":\"info\"}");
             const auto version = detect(cancel);
             if (version != version_) fail(QString(info_.name) + " 返回的服务版本已变更，请重新连接");
-            out.result.columns = {"服务","版本"};
-            out.result.columnTypes = {"TEXT","TEXT"};
+            out.result.columns = QStringList{"服务","版本"};
+            out.result.columnTypes = QStringList{"TEXT","TEXT"};
             out.add({QString(info_.name),version});
         } catch (const Interrupted &) {
             out.result.cancelled = true;

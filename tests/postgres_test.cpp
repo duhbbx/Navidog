@@ -1,3 +1,4 @@
+#include "navidog/bulk_tables.hpp"
 #include <algorithm>
 #include <QtTest>
 #include <QTemporaryDir>
@@ -62,6 +63,46 @@ private slots:
         QVERIFY(command(pgCtl_,{"-D",dir_.filePath("data"),"-l",dir_.filePath("server.log"),"-o","-c listen_addresses='' -c unix_socket_directories='"+dir_.path()+"' -p 55438","-w","start"}));
         started_=true; profile_.id="owned-pg-test"; profile_.name="Owned temporary PG"; profile_.driver=navidog::DatabaseKind::PostgreSQL;
         profile_.host=dir_.path(); profile_.port=55438; profile_.database="postgres"; profile_.user="navidog_test"; profile_.tls=false;
+    }
+    void bulkTablesPostgresPreservesCircularForeignKeysAndBlocksOtherSchemas() {
+        using namespace navidog;
+        const auto token=cancellation();
+        auto db=connectDatabase(profile_);
+        for (const auto& sql:QStringList{
+            "CREATE SCHEMA bulk_owned", "CREATE SCHEMA bulk_other",
+            "CREATE TABLE bulk_owned.a(id INTEGER PRIMARY KEY, b_id INTEGER)",
+            "CREATE TABLE bulk_owned.b(id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES bulk_owned.a(id))",
+            "ALTER TABLE bulk_owned.a ADD CONSTRAINT a_ref_b FOREIGN KEY(b_id) REFERENCES bulk_owned.b(id) ON DELETE RESTRICT",
+            "INSERT INTO bulk_owned.a VALUES(1,NULL)", "INSERT INTO bulk_owned.b VALUES(1,1)",
+            "UPDATE bulk_owned.a SET b_id=1",
+            "CREATE TABLE bulk_other.external_table(id INTEGER REFERENCES bulk_owned.a(id) ON DELETE CASCADE)"})
+            QVERIFY2(db->execute(sql,{},token).error.isEmpty(),qPrintable(sql));
+        CatalogNode scope; scope.kind="schema"; scope.database=profile_.database; scope.schema="bulk_owned";
+        auto catalog=inspectBulkTables(profile_,scope,token);
+        for (const auto action:{BulkTableAction::DeleteRows,BulkTableAction::Truncate,BulkTableAction::Drop})
+            QVERIFY(planBulkTables(profile_,catalog,action).blockers.join(' ').contains("external_table"));
+        QVERIFY(db->execute("DROP TABLE bulk_other.external_table",{},token).error.isEmpty());
+        catalog=inspectBulkTables(profile_,scope,token);
+        auto plan=planBulkTables(profile_,catalog,BulkTableAction::DeleteRows);
+        QVERIFY2(plan.blockers.isEmpty(),qPrintable(plan.blockers.join(' ')));
+        QCOMPARE(plan.temporaryConstraints.size(),2);
+        auto result=executeBulkTablePlan(profile_,scope,plan,{token,{}});
+        QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+        QCOMPARE(result.completed.size(),2);
+        bool constraintEnforced=false;
+        try { constraintEnforced=!db->execute("INSERT INTO bulk_owned.a VALUES(2,999)",{},token).error.isEmpty(); }
+        catch (const std::exception&) { constraintEnforced=true; }
+        QVERIFY(constraintEnforced);
+        auto truncate=planBulkTables(profile_,inspectBulkTables(profile_,scope,token),BulkTableAction::Truncate);
+        QVERIFY2(truncate.blockers.isEmpty(),qPrintable(truncate.blockers.join(' ')));
+        result=executeBulkTablePlan(profile_,scope,truncate,{token,{}});
+        QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+        QCOMPARE(result.completed.size(),2);
+        plan=planBulkTables(profile_,inspectBulkTables(profile_,scope,token),BulkTableAction::Drop);
+        QCOMPARE(plan.statements.size(),1);
+        result=executeBulkTablePlan(profile_,scope,plan,{token,{}});
+        QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+        QCOMPARE(result.completed.size(),2);
     }
     void connectionSearchIncludesOtherDatabasesCommentsAndData() {
         using namespace navidog;

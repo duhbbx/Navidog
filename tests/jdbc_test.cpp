@@ -1,3 +1,4 @@
+#include "navidog/bulk_tables.hpp"
 #include "navidog/query_parameters.hpp"
 #include "jdbc_bridge.hpp"
 #include "navidog/catalog.hpp"
@@ -585,6 +586,38 @@ private slots:
         request.schema="OTHER";request.scope=DatabaseSearchScope::Comments;request.text="h2_comment_marker";
         result=searchDatabaseObjects(profile,{},request,cache,false,token);
         QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().node.schema,QString("OTHER"));
+    }
+    void h2BulkClearRestoresCircularConstraints() {
+        const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if(jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        QTemporaryDir temp;
+        const auto path=temp.filePath("bulk");
+        const auto token=cancellation();
+        const JdbcConnectionSpec setup{jar,"org.h2.Driver","jdbc:h2:file:"+path,{{"user","sa"}},sql::Dialect::PostgreSQL,5,5};
+        auto create=connectJdbc(setup);
+        for (const auto& sql:QStringList{
+            "CREATE TABLE A(ID INT PRIMARY KEY, B_ID INT)",
+            "CREATE TABLE B(ID INT PRIMARY KEY, A_ID INT REFERENCES A(ID))",
+            "ALTER TABLE A ADD CONSTRAINT A_REF_B FOREIGN KEY(B_ID) REFERENCES B(ID)",
+            "INSERT INTO A VALUES(1,NULL)", "INSERT INTO B VALUES(1,1)", "UPDATE A SET B_ID=1"})
+            QVERIFY2(create->execute(sql,{},token).error.isEmpty(),qPrintable(sql));
+        create.reset();
+        ConnectionProfile profile;
+        profile.id="owned-h2-bulk";profile.driver=DatabaseKind::H2;profile.h2File=true;
+        profile.database=path+".mv.db";profile.user="sa";profile.jdbcDriverJar=jar;profile.tls=false;
+        CatalogNode scope;scope.kind="schema";scope.schema="PUBLIC";
+        const auto plan=planBulkTables(profile,inspectBulkTables(profile,scope,token),BulkTableAction::DeleteRows);
+        QVERIFY2(plan.blockers.isEmpty(),qPrintable(plan.blockers.join(' ')));
+        QCOMPARE(plan.sessionExternalConstraints.size(),2);
+        const auto cleared=executeBulkTablePlan(profile,scope,plan,{token,{}});
+        QVERIFY2(cleared.error.isEmpty(),qPrintable(cleared.error));
+        QCOMPARE(cleared.completed.size(),2);
+        auto db=connectDatabase(profile);
+        QCOMPARE(db->execute("SELECT COUNT(*) FROM A",{},token).rows[0][0].toInt(),0);
+        bool constraintEnforced=false;
+        try { constraintEnforced=!db->execute("INSERT INTO A VALUES(2,999)",{},token).error.isEmpty(); }
+        catch (const std::exception&) { constraintEnforced=true; }
+        QVERIFY(constraintEnforced);
     }
     void h2ConnectionCatalogAndAlter() {
         const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");

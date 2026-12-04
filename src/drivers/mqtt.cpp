@@ -115,8 +115,8 @@ public:
                 native::fail("当前仅支持 MQTT 连接测试和服务信息");
             if (exchange(QByteArray::fromHex("c000"),2,cancel,readMs_) != QByteArray::fromHex("d000"))
                 native::fail("MQTT 服务未返回 PINGRESP");
-            out.result.columns = {"协议","状态"};
-            out.result.columnTypes = {"TEXT","TEXT"};
+            out.result.columns = QStringList{"协议","状态"};
+            out.result.columnTypes = QStringList{"TEXT","TEXT"};
             out.add({serverVersion(),QString("已连接")});
         } catch (const Cancelled &) {
             out.result.cancelled = true;

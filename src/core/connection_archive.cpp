@@ -215,6 +215,9 @@ WorkspaceProfiles mergeConnectionArchive(WorkspaceProfiles current, WorkspacePro
     QSet<QString> names;
     for (const auto& connection : std::as_const(current.connections)) names.insert(connection.name.toCaseFolded());
     QHash<QString, int> nextSuffix;
+    QHash<QString, QString> importedIds;
+    for (const auto &connection : std::as_const(imported.connections))
+        importedIds.insert(connection.id, QUuid::createUuid().toString(QUuid::Id128));
     for (auto& connection : imported.connections) {
         const auto base = connection.name;
         auto& suffix = nextSuffix[base.toCaseFolded()];
@@ -222,10 +225,12 @@ WorkspaceProfiles mergeConnectionArchive(WorkspaceProfiles current, WorkspacePro
         while (names.contains(connection.name.toCaseFolded()))
             connection.name = base + " (" + QString::number(suffix++) + ")";
         names.insert(connection.name.toCaseFolded());
-        connection.id = QUuid::createUuid().toString(QUuid::Id128);
+        connection.id = importedIds.value(connection.id);
+        for (auto &jumpId : connection.ssh.jumpIds) jumpId = importedIds.value(jumpId);
         connection.groupId = groupIds.value(connection.groupId);
         connection.credentialStorePath = storePath;
         connection.advanced.autoConnect = false;
+        connection.ssh.runStartupCommand = false;
         current.connections.push_back(std::move(connection));
     }
     return current;

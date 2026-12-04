@@ -88,7 +88,7 @@ QVariant resultCell(const QJsonValue &value, const QJsonObject &field, Collector
     const auto maxChars = qMax(1,out.limits.maxCellBytes/2);
     if (text.size() > maxChars) {
         text.truncate(maxChars);
-        if (!text.isEmpty() && text.back().isHighSurrogate()) text.chop(1);
+        if (!text.isEmpty() && text.at(text.size() - 1).isHighSurrogate()) text.chop(1);
         out.result.cellTruncated = true;
     }
     return text;

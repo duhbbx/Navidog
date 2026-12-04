@@ -2,13 +2,14 @@
 #pragma once
 #include "catalog.hpp"
 #include "namespace_design.hpp"
+#include "bulk_tables.hpp"
 #include "database_tools.hpp"
 #include "source_design.hpp"
 #include "object_management.hpp"
 #include "server_accounts.hpp"
 namespace navidog {
-enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet };
-inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
+enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables };
+inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
         if (supportsObjectProperties(driver, kind)) actions << A::ObjectProperties;
@@ -22,9 +23,12 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
     }
     if(kind=="root") return {A::NewConnection,A::NewGroup,A::ImportConnections};
     if(kind=="group") return {A::NewConnection,A::NewGroup,A::Separator,A::RenameGroup,A::DeleteGroup};
-    if(kind=="connection" && driver==DatabaseKind::Ssh)
-        return {opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::DeleteConnection,
-                A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::MoveConnection};
+    if(kind=="connection" && driver==DatabaseKind::Ssh) {
+        QVector<A> actions{A::Connect};
+        if (opened) actions << A::Disconnect;
+        return actions << A::Separator << A::EditConnection << A::DeleteConnection <<
+            A::DuplicateConnection << A::RenameConnection << A::ExportConnection << A::MoveConnection;
+    }
     if(kind=="connection") {
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
@@ -270,4 +274,20 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
     if(kind=="note" || kind.isEmpty()) return {};
     return {A::CopyName};
 }
+inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
+    using A=NodeAction;
+    auto actions=baseNodeActions(kind,opened,driver);
+    if (!supportsBulkTables(driver,kind)) return actions;
+    const bool single=kind=="table" || kind=="mongoCollection" || kind=="cassandraTable";
+    actions.removeAll(A::TruncateTable);
+    if (single && actions.contains(A::DeleteRows)) return actions;
+    const auto refresh=actions.indexOf(A::Refresh);
+    auto index=refresh<0 ? int(actions.size()) : int(refresh);
+    if (index && actions[index-1]!=A::Separator) actions.insert(index++, A::Separator);
+    actions.insert(index++,A::ClearAllTables);
+    if (!single && !isRedisFamily(driver)) actions.insert(index++,A::DropAllTables);
+    if (index<actions.size() && actions[index]!=A::Separator) actions.insert(index,A::Separator);
+    return actions;
+}
+
 }

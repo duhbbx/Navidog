@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QFontInfo>
 #include <QGridLayout>
+#include <QListWidget>
 #include <QMouseEvent>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -592,6 +593,16 @@ void ConnectionDialog::buildSettings() {
     databaseLabel_->setBuddy(database_);
 
     extra_ = new ConnectionOptionsEditor(this);
+    extra_->setSshDefaults(sshDefaults_);
+    sshEnvironment_ = new navidog::ui::Select(extra_->sshPage);
+    sshEnvironment_->setObjectName("sshEnvironmentSelect");
+    sshEnvironment_->addItems({"按连接分组", "开发", "测试", "生产"});
+    extra_->sshForm->addRow("环境", sshEnvironment_);
+    editSshRoute_ = new navidog::ui::PushButton("配置跳板…", extra_->sshPage);
+    editSshRoute_->setObjectName("editSshRoute");
+    extra_->sshForm->addRow("跳板链路", editSshRoute_);
+    connect(editSshRoute_, &QPushButton::clicked, this, &ConnectionDialog::editSshRoute);
+    updateSshRouteLabel();
     for (auto* formPage : {extra_->advancedPage, extra_->sslPage, extra_->sshPage,
                            extra_->httpPage, extra_->notesPage}) formPage->hide();
     advancedPage_ = extra_->advancedPage;
@@ -738,12 +749,15 @@ void ConnectionDialog::buildSettings() {
     connect(test_, &QPushButton::clicked, this, [this] {
         if (testing_ || !validate(false)) return;
         auto candidate = profile();
+        const auto overrides = candidate.ssh.sessionOptions;
+        if (candidate.driver == K::Ssh && resolveSshRoute_ && !resolveSshRoute_(candidate, true)) return;
         const auto id = QUuid::createUuid().toString();
         if (!service_.testConnection(candidate, id)) {
             setResult("正在处理其他数据库操作，请稍后重试。");
             return;
         }
         testId_ = id;
+        candidate.ssh.sessionOptions = overrides;
         testedProfile_ = std::move(candidate);
         setTesting(true);
         setResult("正在测试连接…");
@@ -763,15 +777,19 @@ void ConnectionDialog::buildSettings() {
             return;
         }
         if (!outcome.sshHostKey.isEmpty()) {
+            const int hop = outcome.sshHostKeyHop;
+            const auto &host = hop >= 0 ? tested->sshJumps.at(hop) : tested->ssh;
             const auto warning = QString("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。%4")
-                .arg(tested->ssh.host).arg(tested->ssh.port).arg(outcome.sshFingerprint,
+                .arg(host.host).arg(host.port).arg(outcome.sshFingerprint,
                      outcome.sshHostKeyMismatch ? "已保存的密钥发生变化。是否替换并重新测试？"
                                                 : "是否信任此密钥并重新测试？");
             if (navidog::ui::MessageDialog::warning(this, "核对 SSH 主机密钥", warning,
                                      QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) {
-                extra_->hostKey = outcome.sshHostKey;
-                test_->click();
-                return;
+                if (hop < 0) extra_->hostKey = outcome.sshHostKey;
+                if (hop < 0 || (trustSshHop_ && trustSshHop_(tested->ssh.jumpIds.at(hop), outcome.sshHostKey))) {
+                    test_->click();
+                    return;
+                }
             }
         }
         if (outcome.result.error.isEmpty())
@@ -859,6 +877,9 @@ void ConnectionDialog::chooseDriver(K kind) {
         if(navidog::isAnalyticalMySql(kind))p.user="root";
         if(kind==K::DuckDb)p.tls=false;if((navidog::usesJdbcDriver(kind) && !navidog::isSpanner(kind)) || navidog::isRedisFamily(kind))p.tls=false;}
     kind_=kind;
+    sshJumpIds_ = p.ssh.jumpIds;
+    sshEnvironment_->setCurrentIndex(int(p.ssh.environment));
+    updateSshRouteLabel();
     {QSignalBlocker block(h2Mode_);h2Mode_->setCurrentIndex(p.h2File?1:0);}
     updateDriver();extra_->setProfile(p);mongoAuthDatabase_->setText(p.mongoAuthDatabase);name_->setText(p.name);host_->setText(p.host);port_->setValue(p.port);database_->setText(p.database);initialDatabase_->setText(p.database);user_->setText(p.user);password_->setText(p.password);version_->setCurrentIndex(qMax(0,version_->findData(QVariant::fromValue(p.version))));group_->setCurrentIndex(qMax(0,group_->findData(p.groupId)));tls_->setChecked(p.tls);readOnly_->setChecked(p.readOnly && readOnly_->isEnabled());passwordless_->setChecked(p.credentialSource==navidog::CredentialSource::Passwordless);password_->setEnabled(!passwordless_->isChecked());
     if (picker_) {
@@ -869,6 +890,8 @@ void ConnectionDialog::chooseDriver(K kind) {
 }
 void ConnectionDialog::updateDriver() {
     const bool standaloneSsh = kind_ == K::Ssh;
+    showRow(extra_->sshForm, sshEnvironment_, standaloneSsh);
+    showRow(extra_->sshForm, editSshRoute_, standaloneSsh);
     auto moveField = [this, standaloneSsh](QWidget* field, QFormLayout* normal, const QString& label, int sshRow) {
         auto* source = standaloneSsh ? normal : extra_->sshForm;
         auto* target = standaloneSsh ? extra_->sshForm : normal;
@@ -1004,6 +1027,8 @@ navidog::ConnectionProfile ConnectionDialog::profile() const {
         navidog::ConnectionProfile p;
         p.driver = K::Ssh;
         extra_->apply(p);
+        p.ssh.jumpIds = sshJumpIds_;
+        p.ssh.environment = navidog::SshEnvironment(sshEnvironment_->currentIndex());
         p.id = original_.id;
         p.name = name_->text().trimmed();
         p.groupId = group_->currentData().toString();
@@ -1019,6 +1044,86 @@ navidog::ConnectionProfile ConnectionDialog::profile() const {
         return p;
     }
     auto p=original_;extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<navidog::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(navidog::isMySqlFamily(kind_) || navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=navidog::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=kind_==K::Access || kind_==K::RocketMq || (readOnly_->isEnabled() && readOnly_->isChecked());p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?navidog::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?navidog::CredentialSource::LocalEncrypted:navidog::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || navidog::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=navidog::DatabaseVersion::Unknown;p.serverVersion.clear();}if(navidog::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((navidog::usesJdbcCatalog(p.driver) && !navidog::isSpanner(p.driver)) || navidog::isRedisFamily(p.driver) || p.driver==K::Firebird)p.tls=false;if(navidog::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
+}
+
+void ConnectionDialog::configureSshRoutes(const QVector<navidog::ConnectionProfile> &profiles, const QString &id,
+        std::function<bool(navidog::ConnectionProfile &, bool)> resolve,
+        std::function<bool(const QString &, const QString &)> trust) {
+    resolveSshRoute_ = std::move(resolve);
+    trustSshHop_ = std::move(trust);
+    for (const auto &candidate : profiles)
+        if (candidate.driver == K::Ssh && candidate.id != id)
+            sshRouteChoices_.insert(candidate.id, QString("%1  (%2@%3:%4)")
+                .arg(candidate.name, candidate.ssh.user, candidate.ssh.host).arg(candidate.ssh.port));
+    updateSshRouteLabel();
+}
+
+void ConnectionDialog::setSshDefaults(const navidog::SshSessionOptions &options) {
+    sshDefaults_ = options;
+    if (extra_) extra_->setSshDefaults(options);
+}
+
+void ConnectionDialog::updateSshRouteLabel() {
+    if (!editSshRoute_) return;
+    QStringList chain{QStringLiteral("本机")};
+    for (const auto &id : sshJumpIds_) chain << sshRouteChoices_.value(id, QStringLiteral("连接已移除"));
+    chain << QStringLiteral("目标主机");
+    const auto route = chain.join("  →  ");
+    editSshRoute_->setText(sshJumpIds_.isEmpty() ? QStringLiteral("直连 · 配置跳板…")
+        : QString("%1 层跳板 · 编辑链路…").arg(sshJumpIds_.size()));
+    editSshRoute_->setToolTip(Qt::convertFromPlainText(route));
+    editSshRoute_->setAccessibleDescription(route);
+}
+
+void ConnectionDialog::editSshRoute() {
+    using namespace navidog::ui;
+    Dialog dialog(this);
+    dialog.setWindowTitle("SSH 跳板链路");
+    dialog.resize(520, 380);
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel("本机 → 按下列顺序连接跳板 → 目标主机", &dialog));
+    auto *route = new QListWidget(&dialog);
+    route->setObjectName("sshJumpRoute");
+    route->setDragDropMode(QAbstractItemView::InternalMove);
+    layout->addWidget(route, 1);
+    auto *row = new QHBoxLayout;
+    auto *choices = new Select(&dialog);
+    for (auto entry = sshRouteChoices_.cbegin(); entry != sshRouteChoices_.cend(); ++entry)
+        choices->addItem(entry.value(), entry.key());
+    row->addWidget(choices, 1);
+    auto *add = new PushButton("添加跳板", &dialog);
+    auto *remove = new PushButton("移除", &dialog);
+    row->addWidget(add);
+    row->addWidget(remove);
+    layout->addLayout(row);
+    auto append = [&](const QString &id) {
+        auto *item = new QListWidgetItem(sshRouteChoices_.value(id, QStringLiteral("连接已移除")), route);
+        item->setData(Qt::UserRole, id);
+        route->setCurrentItem(item);
+    };
+    for (const auto &id : sshJumpIds_) append(id);
+    auto update = [&] {
+        bool available = choices->currentIndex() >= 0 && route->count() < navidog::maxSshJumpHosts;
+        for (int index = 0; index < route->count() && available; ++index)
+            if (route->item(index)->data(Qt::UserRole) == choices->currentData()) available = false;
+        add->setEnabled(available);
+        remove->setEnabled(route->currentRow() >= 0);
+    };
+    connect(choices, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
+    connect(route, &QListWidget::currentRowChanged, &dialog, update);
+    connect(add, &QPushButton::clicked, &dialog, [&] { append(choices->currentData().toString()); update(); });
+    connect(remove, &QPushButton::clicked, &dialog, [&] { delete route->takeItem(route->currentRow()); update(); });
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Save)->setText("保存链路");
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &Dialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &Dialog::reject);
+    layout->addWidget(buttons);
+    update();
+    if (dialog.exec() != QDialog::Accepted) return;
+    sshJumpIds_.clear();
+    for (int index = 0; index < route->count(); ++index) sshJumpIds_ << route->item(index)->data(Qt::UserRole).toString();
+    updateSshRouteLabel();
+    setResult({});
 }
 bool ConnectionDialog::validate(bool requireName) {
     auto p=profile();QString error;QWidget* focus=nullptr;

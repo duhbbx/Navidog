@@ -1,9 +1,11 @@
 #pragma once
 #include "navidog/query_safety.hpp"
+#include "navidog/connection_options.hpp"
 #include "navidog/sql/compiler/formatter.hpp"
 #include "navidog/sql/optimizer/optimizer.hpp"
 #include <QString>
 class QWidget;
+enum class SshCursorStyle { Remote, Block, Bar, Underline };
 struct ApplicationSettings {
   QString editorFontFamily; // Empty uses the default SQL font.
   QString exportDirectory; // Empty follows the operating system download directory.
@@ -14,6 +16,9 @@ struct ApplicationSettings {
   int completionMinPrefix = 1;
   int editorFontSize = 12, editorIndentWidth = 4, queryRowLimit = 1000;
   navidog::QuerySafetyPolicy querySafety;
+  navidog::SshSessionOptions sshDefaults;
+  SshCursorStyle sshCursorStyle = SshCursorStyle::Remote;
+  bool sshCursorBlink = true;
 
   int optimizerAssumedRows = 10000, optimizerMemoryMiB = 64,
       optimizerTimeMs = 2000, optimizerGroups = 2048, optimizerMemoMiB = 64;

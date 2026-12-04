@@ -30,6 +30,7 @@ class QMenu;
 class QCloseEvent;
 class QPaintEvent;
 class QueryPane;
+class SshPane;
 enum class QueryContextPart;
 class TablePane;
 class DataPane;
@@ -223,12 +224,17 @@ class MainWindow final : public QMainWindow {
     void syncConnections();
     void closeConnection(QTreeWidgetItem *);
     void openSshWorkspace(const QString &id);
+    SshPane *createSshPane(const QString &id, bool split, bool connectNow = true);
+    QList<SshPane*> sshPanes() const;
+    QString chooseSshConnection(const QString &current = {});
     void refreshConnectionStates();
     bool hasConnectionDrafts(const QString &) const;
     void addConnection();
     void editConnection();
     void handleConnectionSaved(const QString &id, bool edited, bool endpointChanged);
     void namespaceDialog(QTreeWidgetItem *, navidog::NamespaceKind);
+    bool bulkTableBusy_ = false;
+    void bulkTableDialog(const QString &, const navidog::CatalogNode &, bool drop);
     void tableTaskDialog(QTreeWidgetItem *, navidog::TableAction,
                          const QString &option = {}, bool withData = true, bool cascade = false);
     void pasteTable(QTreeWidgetItem *);

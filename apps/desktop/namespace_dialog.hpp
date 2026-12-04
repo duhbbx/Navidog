@@ -3,7 +3,6 @@
 #include "navidog/query_service.hpp"
 class QLabel;
 class SqlReadOnlyView;
-class QTabWidget;
 class NamespaceDialog final : public navidog::ui::Dialog {
   Q_OBJECT
 public:
@@ -34,7 +33,7 @@ private:
   QLabel *message_;
   void updatePreview();
   void loadOptions();
-  void updateCollations();
+  void updateCollations(bool resetIncompatible = false);
 };
 
 class NamespaceDropDialog final : public navidog::ui::Dialog {

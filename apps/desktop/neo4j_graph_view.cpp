@@ -12,7 +12,6 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <cmath>
-#include <numbers>
 
 namespace {
 constexpr int maxNodes = 96, maxRelationships = 160, maxScannedRows = 250;
@@ -80,7 +79,7 @@ QWidget *neo4jGraphView(const navidog::QueryResult &result,QWidget *parent) {
     }
     if (columns.isEmpty()) return nullptr;
     Graph graph;
-    const int rows = qMin(qsizetype(maxScannedRows),result.rows.size());
+    const int rows = qMin<qsizetype>(maxScannedRows,result.rows.size());
     for (int i=0;i<rows;++i)
         for (const auto column : columns) {
             const auto document = QJsonDocument::fromJson(result.rows[i].value(column).toString().toUtf8());
@@ -103,10 +102,11 @@ QWidget *neo4jGraphView(const navidog::QueryResult &result,QWidget *parent) {
 
     QMap<QString,QPointF> positions;
     constexpr qreal nodeRadius = 20;
+    constexpr double fullTurn = 6.2831853071795864769;
     const auto radius = qMax(65.0, double(graph.nodes.size())*13);
     int i = 0;
     for (auto it=graph.nodes.cbegin();it!=graph.nodes.cend();++it,++i) {
-        const auto theta = 2*std::numbers::pi*i/graph.nodes.size();
+        const auto theta = fullTurn*i/graph.nodes.size();
         positions.insert(it.key(),graph.nodes.size()==1 ? QPointF{} : QPointF(radius*std::cos(theta),radius*std::sin(theta)));
     }
     const auto color = view->palette().color(QPalette::Text);

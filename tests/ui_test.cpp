@@ -1,4 +1,7 @@
 #include "task_center.hpp"
+#include "ssh_terminal.hpp"
+#include "ssh_pane.hpp"
+#include "workspace_session_store.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include <QInputDialog>
 #include "components.hpp"
@@ -15,6 +18,7 @@
 #include <algorithm>
 #include <QtTest>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QToolButton>
@@ -40,6 +44,7 @@
 #include <QMenu>
 #include <QAction>
 #include <QComboBox>
+#include <QCompleter>
 #include <QInputDialog>
 #include <QInputMethodEvent>
 #include "message_dialog.hpp"
@@ -47,6 +52,7 @@
 #include <QPainter>
 #include <QStyleOptionViewItem>
 #include <QClipboard>
+#include <QTextLayout>
 #include "main_window.hpp"
 #include "export_paths.hpp"
 #include "metadata_controller.hpp"
@@ -137,6 +143,13 @@ private slots:
         auto* card = dialog.findChild<QToolButton*>("choose_ssh");
         QVERIFY(card && card->isVisible());
         QVERIFY(!card->icon().isNull());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        const auto retina = card->icon().pixmap(QSize(52, 52), 2.0);
+        QCOMPARE(retina.size(), QSize(104, 104));
+        QCOMPARE(retina.devicePixelRatio(), 2.0);
+#endif
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_CARD_SCREENSHOT"))
+            QVERIFY(card->grab().save(qEnvironmentVariable("NAVIDOG_SSH_CARD_SCREENSHOT")));
         card->click();
         auto* next = dialog.findChild<QPushButton*>("connectionNext");
         QVERIFY(next && next->isEnabled());
@@ -168,8 +181,206 @@ private slots:
         QVERIFY(actions.contains(NodeAction::Connect));
         QVERIFY(!actions.contains(NodeAction::NewQuery));
         QVERIFY(!actions.contains(NodeAction::SearchDatabase));
+        const SshSessionOptions defaults{73, 12, 45, true};
+        dialog.setSshDefaults(defaults);
+        auto *keepAlive = dialog.findChild<QSpinBox*>("connection_sshKeepAlive");
+        auto *overrides = dialog.findChild<QCheckBox*>("connection_sshOverrideDefaults");
+        auto *startup = dialog.findChild<QPlainTextEdit*>("connection_sshStartupCommand");
+        auto *runStartup = dialog.findChild<QCheckBox*>("connection_sshRunStartupCommand");
+        QVERIFY(keepAlive && overrides && startup && runStartup);
+        QCOMPARE(keepAlive->value(), 73);
+        QVERIFY(!keepAlive->isEnabled());
+        QVERIFY(!dialog.profile().ssh.sessionOptions.has_value());
+        overrides->setChecked(true);
+        QVERIFY(keepAlive->isEnabled());
+        keepAlive->setValue(0);
+        startup->setPlainText("cd /var/log");
+        runStartup->setChecked(true);
+        const auto saved = dialog.profile();
+        QVERIFY(saved.ssh.sessionOptions.has_value());
+        QCOMPARE(saved.ssh.sessionOptions->keepAliveSeconds, 0);
+        QCOMPARE(saved.ssh.sessionOptions->connectTimeout, 12);
+        QCOMPARE(saved.ssh.startupCommand, QString("cd /var/log"));
+        QVERIFY(saved.ssh.runStartupCommand);
+        ConnectionProfile restored;
+        restored.driver = DatabaseKind::Ssh;
+        readConnectionOptions(restored, connectionOptionsJson(saved));
+        QVERIFY(restored.ssh == saved.ssh);
+        overrides->setChecked(false);
+        QCOMPARE(keepAlive->value(), 73);
+        QVERIFY(!dialog.profile().ssh.sessionOptions.has_value());
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto preferences = loadApplicationSettings(dir.filePath("settings.json"));
+        preferences.sshDefaults = defaults;
+        preferences.sshCursorStyle = SshCursorStyle::Underline;
+        preferences.sshCursorBlink = false;
+        saveApplicationSettings(dir.filePath("settings.json"), preferences);
+        const auto loaded = loadApplicationSettings(dir.filePath("settings.json"));
+        QVERIFY(loaded.sshDefaults == defaults);
+        QCOMPARE(loaded.sshCursorStyle, SshCursorStyle::Underline);
+        QVERIFY(!loaded.sshCursorBlink);
         if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FORM_SCREENSHOT"))
             QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_SSH_FORM_SCREENSHOT")));
+    }
+
+    void sshTerminalComposesChineseWithoutEditingScrollback() {
+        SshTerminal terminal(nullptr);
+        terminal.resize(660, 360);
+        terminal.show();
+        QByteArray input;
+        terminal.setSender([&](QByteArray bytes) { input += bytes; });
+        QVERIFY(terminal.isReadOnly());
+        QVERIFY(terminal.testAttribute(Qt::WA_InputMethodEnabled));
+        QVERIFY(terminal.inputMethodQuery(Qt::ImEnabled).toBool());
+        terminal.output("fixture$ ");
+        const auto before = terminal.toPlainText();
+        const auto cursor = terminal.inputMethodQuery(Qt::ImCursorRectangle).toRect();
+        QInputMethodEvent compose("zhongwen", {{QInputMethodEvent::Cursor, 8, 1, {}}});
+        QCoreApplication::sendEvent(&terminal, &compose);
+        QVERIFY(input.isEmpty());
+        QCOMPARE(terminal.toPlainText(), before);
+        QVERIFY(terminal.inputMethodQuery(Qt::ImCursorRectangle).toRect().x() > cursor.x());
+        const auto chinese = QStringLiteral("中文输入");
+        QInputMethodEvent commit;
+        commit.setCommitString(chinese);
+        QCoreApplication::sendEvent(&terminal, &commit);
+        QCOMPARE(input, chinese.toUtf8());
+        QCOMPARE(terminal.toPlainText(), before);
+        terminal.output(input);
+        QVERIFY(terminal.toPlainText().endsWith(chinese));
+        terminal.setSender({});
+        QVERIFY(!terminal.inputMethodQuery(Qt::ImEnabled).toBool());
+    }
+
+    void sshTerminalRendersAnsiAndHandlesBackspace() {
+        SshTerminal terminal(nullptr);
+        terminal.resize(630, 360);
+        terminal.show();
+        terminal.activateWindow();
+        terminal.setFocus();
+        QByteArray input;
+        terminal.setSender([&](QByteArray bytes) { input += bytes; });
+        auto* cursorBlink = terminal.findChild<QTimer*>("sshCursorBlink");
+        QVERIFY(cursorBlink);
+        if (QApplication::cursorFlashTime() > 0) {
+            QSignalSpy tick(cursorBlink, &QTimer::timeout);
+            QTRY_VERIFY_WITH_TIMEOUT(!tick.isEmpty(), 2500);
+        }
+        terminal.setCursorAppearance(SshCursorStyle::Block, false);
+        QVERIFY(!cursorBlink->isActive());
+        terminal.output("\x1b[");
+        terminal.output("1;32mGreen\x1b[0m plain\r\n");
+        const auto green = terminal.document()->find("Green");
+        QCOMPARE(green.charFormat().foreground().color(), QColor("#277a47"));
+        QCOMPARE(green.charFormat().fontWeight(), int(QFont::Bold));
+        QVERIFY(!terminal.document()->find("plain").charFormat().hasProperty(QTextFormat::ForegroundBrush));
+        terminal.output("draftX\bY\x1b[K");
+        QCOMPARE(terminal.toPlainText(), QString("Green plain\ndraftY"));
+        QTest::keyClick(&terminal, Qt::Key_Backspace);
+        QCOMPARE(input, QByteArray(1, '\x7f'));
+        terminal.output("\r\x1b[2Knew");
+        QVERIFY(terminal.toPlainText().endsWith("\nnew"));
+    }
+
+    void sshTerminalReportsOnlyValidDirectoryHints() {
+        SshTerminal terminal(nullptr);
+        QList<QPair<QString, QString>> observed;
+        terminal.directoryReported = [&](const QString &host, const QString &path) { observed.append({host, path}); };
+        terminal.output("\x1b]7;file://example.test/spaced%20");
+        terminal.output("dir/%E4%B8%AD%E6%96%87\x1b\\");
+        QCOMPARE(observed.size(), 1);
+        QCOMPARE(observed.first().first, QString("example.test"));
+        QCOMPARE(observed.first().second, QString("/spaced dir/中文"));
+        terminal.output("\x1b]7;https://example.test/ignored\a\x1b]7;file:///bad%00name\a");
+        terminal.output("\x1b]7;file:///ignored?query\a\x1b]7;file://user@example.test/ignored\a");
+        terminal.output(QByteArray("\x1b]7;file:///") + QByteArray(9000, 'x') + "\a");
+        QCOMPARE(observed.size(), 1);
+        terminal.output("\x1b]7;file:///tmp\a");
+        QCOMPARE(observed.size(), 2);
+        QCOMPARE(observed.last().second, QString("/tmp"));
+        QByteArray input;
+        terminal.setSender([&](QByteArray text) { input += text; });
+        QVERIFY(!terminal.insertCommand("echo one\necho two", false));
+        QVERIFY(input.isEmpty());
+        QVERIFY(terminal.insertCommand("printf 你好", false));
+        QCOMPARE(input, QString("printf 你好").toUtf8());
+    }
+
+    void sshP1RestoresTwoHostsWithoutAutomaticLogin() {
+        using namespace navidog;
+        if (!sshAvailable()) QSKIP("此构建未包含 SSH");
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        ConnectionProfile first, second;
+        first.id = "ssh-p1-alpha";
+        first.name = "首个主机";
+        first.driver = DatabaseKind::Ssh;
+        first.ssh.enabled = true;
+        first.ssh.host = "127.0.0.1";
+        first.ssh.port = 1;
+        first.ssh.user = "p1";
+        first.ssh.runStartupCommand = true;
+        first.ssh.startupCommand = "printf should-not-run";
+        first.ssh.password = "local-fixture-only";
+        first.credentialStorePath = localStorePath(workspace.path());
+        second = first;
+        second.id = "ssh-p1-beta";
+        second.name = "第二个主机";
+        second.ssh.host = "127.0.0.2";
+        ProfileStore(first.credentialStorePath).save({first, second});
+        {
+            QMainWindow original;
+            QTabWidget tabs;
+            auto *pane = new SshPane(first, 1, {}, [] {}, {}, false, nullptr, false);
+            tabs.addTab(pane, pane->tabTitle(first.name));
+            auto *child = new SshPane(second, 1, {}, [] {}, {}, true, nullptr, false);
+            pane->addSplit(child, Qt::Vertical);
+            child->findChild<QTabWidget *>("sshWorkspaceTabs")->setCurrentIndex(1);
+            child->findChild<QCheckBox *>("sftpFollowTerminal")->setChecked(true);
+            WorkspaceSessionStore store(workspace.path());
+            store.save(original, tabs, true);
+            const auto state = store.load();
+            QVERIFY(state && state->tabs);
+            const auto serialized = QJsonDocument(*state->tabs).toJson();
+            QVERIFY(!serialized.contains("local-fixture-only"));
+            QVERIFY(!serialized.contains("should-not-run"));
+        }
+        MainWindow restored(workspace.path());
+        auto *tabs = restored.findChild<QTabWidget *>("queryTabs");
+        auto *pane = dynamic_cast<SshPane *>(tabs->currentWidget());
+        QVERIFY(pane);
+        QCOMPARE(pane->sessions().size(), 2);
+        auto *splitter = pane->findChild<QSplitter *>("sshSessionSplitter");
+        QCOMPARE(splitter->orientation(), Qt::Vertical);
+        auto *child = pane->sessions().last();
+        QCOMPARE(child->profileId, second.id);
+        QCOMPARE(child->findChild<QTabWidget *>("sshWorkspaceTabs")->currentIndex(), 1);
+        QVERIFY(child->findChild<QCheckBox *>("sftpFollowTerminal")->isChecked());
+        QVERIFY(!child->active() && !pane->active());
+        QVERIFY(pane->findChild<QLabel *>("sshStatus")->text().contains("布局已恢复"));
+        QString commandTarget, feedback;
+        int savedSnippets = -1;
+        QTimer::singleShot(0, &restored, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto close = qScopeGuard([&] { dialog->accept(); });
+            auto *input = dialog->findChild<QLineEdit *>("sshCommandInput");
+            QVERIFY(input);
+            commandTarget = dialog->findChild<QLabel *>("sshCommandTarget")->text();
+            auto *save = dialog->findChild<QToolButton *>("sshSaveCommand");
+            QVERIFY(save && save->isEnabled());
+            input->setText("ls -lah");
+            save->click();
+            feedback = dialog->findChild<QLabel *>("sshCommandFeedback")->text();
+            savedSnippets = dialog->findChild<QListWidget *>("sshCommandSnippets")->count();
+        });
+        splitter->widget(0)->findChild<QToolButton *>("sshCommands")->click();
+        QVERIFY2(commandTarget.contains(first.ssh.host), qPrintable(commandTarget));
+        QVERIFY2(feedback.isEmpty(), qPrintable(feedback));
+        QCOMPARE(savedSnippets, 1);
+        const auto stored = LocalStore(first.credentialStorePath).document("ssh-commands/" + first.id);
+        QVERIFY(stored && stored->contains("ls -lah"));
     }
 
     void sshWorkspaceOpensFromSavedConnection() {
@@ -187,6 +398,11 @@ private slots:
         profile.user = profile.ssh.user = "navidog";
         profile.ssh.enabled = true;
         profile.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        const auto key = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PRIVATE_KEY");
+        if (!key.isEmpty()) {
+            profile.ssh.authentication = SshAuthentication::PublicKey;
+            profile.ssh.keyFile = key;
+        }
         ProfileStore(localStorePath(workspace.path())).save({profile});
 
         MainWindow window(workspace.path());
@@ -196,43 +412,317 @@ private slots:
         QVERIFY(navigation);
         auto* saved = navigation->connectionItem(profile.id);
         QVERIFY(saved);
-        QTimer::singleShot(0, &window, [&] {
-            auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
-            if (!dialog) return;
-            dialog->setTextValue(qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD"));
-            dialog->accept();
-        });
+        auto handleCredential = [&] {
+            QTimer::singleShot(0, &window, [&] {
+                auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                dialog->setTextValue(key.isEmpty() ? qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD") :
+                    qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_KEY_PASSPHRASE"));
+                dialog->accept();
+            });
+        };
+        handleCredential();
         navigation->openConnection(saved);
-        auto* pane = window.findChild<QWidget*>("sshWorkspace");
+        auto* workspaceTabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* pane = dynamic_cast<SshPane*>(workspaceTabs->currentWidget());
         QVERIFY(pane);
         auto* tabs = pane->findChild<QTabWidget*>("sshWorkspaceTabs");
         auto* terminal = pane->findChild<QPlainTextEdit*>("sshTerminal");
         QVERIFY(tabs && terminal);
         QTRY_VERIFY_WITH_TIMEOUT(navigation->connectionOpen(profile.id), 6000);
         QTRY_VERIFY_WITH_TIMEOUT(terminal->toPlainText().contains("$"), 6000);
-        QTest::keyClicks(terminal, "printf 'navidog-%s' 'ssh-ready'");
+        QTest::keyClicks(terminal, "printf '\\033[32mnavidog-%s\\033[0m\\n' 'ssh-readx");
+        QTest::keyClick(terminal, Qt::Key_Backspace);
+        QTest::keyClicks(terminal, "y'");
         QTest::keyClick(terminal, Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(terminal->toPlainText().contains("navidog-ssh-ready"), 6000);
+        QCOMPARE(terminal->document()->find("navidog-ssh-ready").charFormat().foreground().color(),
+                 QColor("#277a47"));
         if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_TERMINAL_SCREENSHOT"))
             QVERIFY(pane->grab().save(qEnvironmentVariable("NAVIDOG_SSH_TERMINAL_SCREENSHOT")));
+
+        auto* bar = workspaceTabs->tabBar();
+        auto invokeMenu = [&](SshPane* target, const QString &actionName) {
+            QStringList actions;
+            QTimer::singleShot(0, &window, [&] {
+                auto* menu = bar->findChild<QMenu*>("sshWorkspaceTabMenu");
+                if (!menu) return;
+                for (auto* action : menu->actions()) actions << action->objectName();
+                auto* choice = menu->findChild<QAction*>(actionName);
+                menu->close();
+                if (!choice || !choice->isEnabled()) return;
+                if (actionName == "sshDuplicateSession") handleCredential();
+                choice->trigger();
+            });
+            const auto position = bar->tabRect(workspaceTabs->indexOf(target)).center();
+            QContextMenuEvent event(QContextMenuEvent::Mouse, position, bar->mapToGlobal(position));
+            QCoreApplication::sendEvent(bar, &event);
+            return actions;
+        };
+        const auto choices = invokeMenu(pane, "sshDuplicateSession");
+        QVERIFY(choices.contains("sshDuplicateSession"));
+        QVERIFY(choices.contains("sshDisconnectSession"));
+        QVERIFY(choices.contains("sshCloseSessionTab"));
+        auto* duplicate = dynamic_cast<SshPane*>(workspaceTabs->currentWidget());
+        QVERIFY(duplicate && duplicate != pane);
+        QCOMPARE(duplicate->profileId, pane->profileId);
+        QTRY_VERIFY_WITH_TIMEOUT(duplicate->connected(), 6000);
+        QVERIFY(pane->connected());
+        invokeMenu(duplicate, "sshDisconnectSession");
+        QVERIFY(!duplicate->connected());
+        QVERIFY(navigation->connectionOpen(profile.id));
+        QPointer<SshPane> closed(duplicate);
+        invokeMenu(duplicate, "sshCloseSessionTab");
+        QTRY_VERIFY(closed.isNull());
+
+        workspaceTabs->setCurrentWidget(pane);
         tabs->setCurrentIndex(1);
+        auto* folders = pane->findChild<QTreeWidget*>("sftpDirectoryTree");
         auto* files = pane->findChild<QTreeWidget*>("sftpFiles");
         auto* path = pane->findChild<QLineEdit*>("sftpPath");
-        QVERIFY(files && path);
+        QVERIFY(folders && files && path);
         QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/home/navidog"), 6000);
         QVERIFY(files->topLevelItemCount() > 0);
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FILES_SCREENSHOT"))
+        auto samples = folders->findItems("samples", Qt::MatchExactly | Qt::MatchRecursive);
+        if (!samples.isEmpty()) {
+            folders->setCurrentItem(samples.first());
+            QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/home/navidog/samples"), 6000);
+            QVERIFY(!files->findItems("example.txt", Qt::MatchExactly).isEmpty());
+        } else {
+            folders->setCurrentItem(folders->topLevelItem(0));
+            QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/"), 6000);
+        }
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FILES_SCREENSHOT")) {
+            QTemporaryDir local;
+            QVERIFY(local.isValid());
+            QFile example(local.filePath("local-notes.txt"));
+            QVERIFY(example.open(QIODevice::WriteOnly));
+            QCOMPARE(example.write("notes\n"), qint64(6));
+            example.close();
+            auto *localPath = pane->findChild<QLineEdit*>("sftpLocalPath");
+            localPath->setText(local.path());
+            QTest::keyClick(localPath, Qt::Key_Return);
+            QTest::qWait(100);
             QVERIFY(pane->grab().save(qEnvironmentVariable("NAVIDOG_SSH_FILES_SCREENSHOT")));
+        }
         auto* disconnect = pane->findChild<QToolButton*>("sshDisconnect");
         QVERIFY(disconnect && disconnect->isEnabled());
         disconnect->click();
         QVERIFY(!navigation->connectionOpen(profile.id));
         QVERIFY(path->text().isEmpty());
+        QCOMPARE(folders->topLevelItemCount(), 0);
+    }
+
+    void sshTerminalAlternateScreenAndSearch() {
+        SshTerminal terminal(nullptr);
+        terminal.resize(800, 450);
+        terminal.show();
+        terminal.output("Error 123\r\nerror abc\r\n");
+        terminal.setSearch("error [0-9]+", true, false);
+        QCOMPARE(terminal.findNext(), 1);
+        QCOMPARE(terminal.textCursor().selectedText(), QString("Error 123"));
+        terminal.setSearch({}, false, false);
+        terminal.output("\x1b[?1049h\x1b[2J\x1b[2;5H\x1b[38;2;11;22;33m");
+        terminal.output(QStringLiteral("终端 e\u0301").toUtf8());
+        QVERIFY(!terminal.toPlainText().contains("Error 123"));
+        QCOMPARE(terminal.document()->find("终端").charFormat().foreground().color(), QColor(11,22,33));
+        terminal.output("\x1b[?1049l");
+        QVERIFY(terminal.toPlainText().contains("Error 123"));
+        QVERIFY(!terminal.toPlainText().contains("终端"));
+        QByteArray input;
+        terminal.setSender([&](QByteArray bytes) { input += bytes; });
+        terminal.output("\x1b[?1000h\x1b[?1006h");
+        QTest::mouseClick(terminal.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(12,10));
+        QVERIFY(input.contains("\x1b[<0;"));
+    }
+
+    void sshConfigImportPreviewsAndKeepsJumpReferences() {
+        using namespace navidog;
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        QFile config(workspace.filePath("config"));
+        QVERIFY(config.open(QIODevice::WriteOnly));
+        config.write("Host edge\n  HostName edge.invalid\n  Port 2222\n  User ops\n"
+                     "Host inside\n  HostName inside.invalid\n  User dev\n  ProxyJump edge\n"
+                     "Host command-only\n  ProxyCommand echo unused\n"
+                     "Host *\n  User fallback\n");
+        config.close();
+        MainWindow window(workspace.path());
+        window.show();
+        auto *action = window.findChild<QAction*>("importOpenSshConfig");
+        QVERIFY(action);
+        bool reviewed = false;
+        QTimer timer;
+        connect(&timer, &QTimer::timeout, &window, [&] {
+            if (auto *picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                picker->selectFile(config.fileName());
+                QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
+            } else if (auto *preview = window.findChild<QDialog*>("openSshImportPreview")) {
+                const auto *list = preview->findChild<QListWidget*>();
+                reviewed = list && list->count() == 3;
+                preview->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            }
+        });
+        timer.start(25);
+        action->trigger();
+        QVERIFY(reviewed);
+        const auto saved = ProfileStore(localStorePath(workspace.path())).load();
+        const auto edge = std::find_if(saved.cbegin(), saved.cend(), [](const auto &p) { return p.name == "edge"; });
+        const auto inside = std::find_if(saved.cbegin(), saved.cend(), [](const auto &p) { return p.name == "inside"; });
+        QVERIFY(edge != saved.cend() && inside != saved.cend());
+        QCOMPARE(edge->ssh.port, 2222);
+        QCOMPARE(edge->ssh.user, QString("ops"));
+        QCOMPARE(inside->ssh.jumpIds, QStringList{edge->id});
+        QVERIFY(std::none_of(saved.cbegin(), saved.cend(), [](const auto &p) { return p.name == "command-only"; }));
+    }
+
+    void sshP0RoutedWorkspace() {
+        using namespace navidog;
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
+        const auto secondKey = qEnvironmentVariable("NAVIDOG_TEST_SSH_SECOND_KEY");
+        const auto targetKey = qEnvironmentVariable("NAVIDOG_TEST_SSH_TARGET_KEY");
+        if (!port || secondKey.isEmpty() || targetKey.isEmpty() || !sshAvailable())
+            QSKIP("需要隔离的两级 OpenSSH 跳板环境");
+        QTemporaryDir workspace, upload, download;
+        QVERIFY(workspace.isValid() && upload.isValid() && download.isValid());
+        ConnectionProfile first;
+        first.id = "ssh-p0-first";
+        first.name = "边缘跳板";
+        first.driver = DatabaseKind::Ssh;
+        first.host = first.ssh.host = "127.0.0.1";
+        first.port = first.ssh.port = port;
+        first.user = first.ssh.user = "navidog";
+        first.ssh.enabled = true;
+        first.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        first.ssh.authentication = SshAuthentication::PublicKey;
+        first.ssh.keyFile = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PRIVATE_KEY");
+        auto second = first;
+        second.id = "ssh-p0-second";
+        second.name = "内网跳板";
+        second.host = second.ssh.host = "second";
+        second.port = second.ssh.port = 2222;
+        second.ssh.hostKey = secondKey;
+        auto target = second;
+        target.id = "ssh-p0-target";
+        target.name = "隔离区服务器";
+        target.groupId = "prod-env";
+        target.host = target.ssh.host = "target";
+        target.ssh.hostKey = targetKey;
+        target.ssh.jumpIds = QStringList{first.id, second.id};
+        ProfileStore(localStorePath(workspace.path())).saveWorkspace({{first, second, target}, {{"prod-env", "生产环境"}}});
+        MainWindow window(workspace.path());
+        window.resize(1420, 880);
+        window.show();
+        auto *pickerAction = window.findChild<QAction*>("quickSshConnection");
+        QVERIFY(pickerAction);
+        auto choose = [&](const QString &host) {
+            QTimer::singleShot(0, &window, [&, host] {
+                auto *picker = window.findChild<QDialog*>("sshHostPicker");
+                if (!picker) return;
+                auto *search = picker->findChild<QLineEdit*>("sshHostSearch");
+                search->setText(host);
+                QTest::keyClick(search, Qt::Key_Return);
+            });
+        };
+        choose("target 生产");
+        pickerAction->trigger();
+        auto *workspaces = window.findChild<QTabWidget*>("queryTabs");
+        auto *pane = dynamic_cast<SshPane*>(workspaces->currentWidget());
+        QVERIFY(pane);
+        QTRY_VERIFY_WITH_TIMEOUT(pane->connected(), 10000);
+        QVERIFY(workspaces->tabText(workspaces->currentIndex()).contains("生产"));
+        auto *route = pane->findChild<QLabel*>("sshRoute");
+        QVERIFY(route->text().contains("navidog@second") && route->text().contains("navidog@target"));
+        auto *term = pane->findChild<QPlainTextEdit*>("sshTerminal");
+        auto send = [](QPlainTextEdit *terminal, const char *command) {
+            QTest::keyClicks(terminal, command);
+            QTest::keyClick(terminal, Qt::Key_Return);
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(term->toPlainText().contains("$"), 6000);
+        send(term, "vim -Nu NONE -i NONE -n samples/example.txt");
+        QTRY_VERIFY_WITH_TIMEOUT(term->toPlainText().contains("fixture-file"), 6000);
+        QTest::keyClick(term, Qt::Key_Escape);
+        send(term, ":q!");
+        QTRY_VERIFY_WITH_TIMEOUT(!term->toPlainText().contains("fixture-file"), 6000);
+        send(term, "htop");
+        QTRY_VERIFY_WITH_TIMEOUT(term->toPlainText().contains("Tasks:"), 6000);
+        QTest::keyClick(term, Qt::Key_F10);
+        QTRY_VERIFY_WITH_TIMEOUT(!term->toPlainText().contains("Tasks:"), 6000);
+        send(term, "tmux new-session 'echo navidog-split; read x'");
+        QTRY_VERIFY_WITH_TIMEOUT(term->toPlainText().contains("[0]"), 6000);
+        QTest::keyClick(term, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(term->toPlainText().contains("exited"), 6000);
+        auto *split = pane->findChild<QToolButton*>("sshSplit");
+        QVERIFY(split);
+        QTimer::singleShot(0, &window, [&] {
+            auto *menu = pane->findChild<QMenu*>();
+            if (!menu || menu->actions().isEmpty()) return;
+            choose("边缘跳板");
+            auto *action = menu->actions().first();
+            menu->close();
+            action->trigger();
+        });
+        split->click();
+        QCOMPARE(pane->sessions().size(), 2);
+        auto *secondPane = pane->sessions().last();
+        QTRY_VERIFY_WITH_TIMEOUT(secondPane->connected(), 10000);
+        secondPane->closeSplit();
+        QCOMPARE(pane->sessions().size(), 1);
+        QVERIFY(pane->connected());
+
+        auto *tabs = pane->findChild<QTabWidget*>("sshWorkspaceTabs");
+        tabs->setCurrentIndex(1);
+        auto *remotePath = pane->findChild<QLineEdit*>("sftpPath");
+        auto *localPath = pane->findChild<QLineEdit*>("sftpLocalPath");
+        auto *files = pane->findChild<QTreeWidget*>("sftpFiles");
+        QVERIFY(remotePath && localPath && files);
+        QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/navidog"), 6000);
+        pane->findChild<QCheckBox *>("sftpFollowTerminal")->setChecked(true);
+        auto *emulator = static_cast<SshTerminal *>(term);
+        emulator->output("\x1b]7;file://unrelated.test/tmp\a");
+        QCOMPARE(remotePath->text(), QString("/home/navidog"));
+        tabs->setCurrentIndex(0);
+        emulator->output("\x1b]7;file:///home/navidog/samples\a");
+        QCOMPARE(remotePath->text(), QString("/home/navidog"));
+        tabs->setCurrentIndex(1);
+        QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/navidog/samples"), 6000);
+        emulator->output("\x1b]7;file:///home/navidog\a");
+        QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/navidog"), 6000);
+        const auto filename = QUuid::createUuid().toString(QUuid::Id128) + ".txt";
+        QFile source(upload.filePath(filename));
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        QCOMPARE(source.write("ssh-p0-dual-pane\n"), qint64(17));
+        source.close();
+        auto confirm = [&] {
+            QTimer::singleShot(0, &window, [&] {
+                if (auto *dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                    dialog->button(QMessageBox::Ok)->click();
+            });
+        };
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(source.fileName())});
+        QDragEnterEvent enter(QPoint(5,5), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(files->viewport(), &enter);
+        QVERIFY(enter.isAccepted());
+        confirm();
+        QDropEvent drop(QPointF(files->viewport()->width()/2, files->viewport()->height()-4), Qt::CopyAction,
+                        &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(files->viewport(), &drop);
+        QTRY_VERIFY_WITH_TIMEOUT(!files->findItems(filename, Qt::MatchExactly).isEmpty(), 10000);
+        localPath->setText(download.path());
+        QTest::keyClick(localPath, Qt::Key_Return);
+        files->setCurrentItem(files->findItems(filename, Qt::MatchExactly).first());
+        confirm();
+        pane->findChild<QToolButton*>("sftpDownload")->click();
+        QFile downloaded(download.filePath(filename));
+        QTRY_VERIFY_WITH_TIMEOUT(downloaded.exists(), 10000);
+        QVERIFY(downloaded.open(QIODevice::ReadOnly));
+        QCOMPARE(downloaded.readAll(), QByteArray("ssh-p0-dual-pane\n"));
     }
 
     void packagedDatabaseArtwork() {
         using K = navidog::DatabaseKind;
-        QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),116);
+        QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),117);
         QVERIFY(QFile::exists(":/database-icons/LICENSE"));
         QVERIFY(QFile::exists(":/database-icons/NOTICE"));
         const auto verify = [](K kind,const QString &resource) {
@@ -241,6 +731,7 @@ private slots:
             QCOMPARE(navidog::ui::databaseIcon(kind).pixmap(48,48).toImage(),expected);
         };
         verify(K::MySQL,":/database-icons/mysql.png");
+        verify(K::Ssh,":/database-icons/ssh.png");
         verify(K::GBase8c,":/database-icons/gbase.png");
         verify(K::NebulaGraph,":/database-icons/nebula.png");
         verify(K::DynamoDb,":/database-icons/dynamodb.png");
@@ -3578,7 +4069,7 @@ private slots:
                     if (!passed) qWarning("Settings check failed: %s", detail);
                     saw &= passed;
                 };
-                check(dialog->windowTitle() == "设置" && categories->count() == 7 && pages->count() == 7 &&
+                check(dialog->windowTitle() == "设置" && categories->count() == 8 && pages->count() == 8 &&
                       tabs->count() == 4 && categories->currentRow() == 3 &&
                       !categories->item(3)->icon().pixmap(16, 16).isNull(), "initial format page and category icons");
                 dialog->resize(1120, 700);
@@ -3617,10 +4108,22 @@ private slots:
                 dialog->findChild<QSpinBox*>("settingsOptimizerAssumedRows")->setValue(33333);
                 dialog->findChild<QSpinBox*>("settingsOptimizerTimeMs")->setValue(1500);
                 dialog->findChild<QCheckBox*>("settingsOptimizerHep")->setChecked(false);
+                search->setText("保活间隔");
+                check(searchResults->count() == 1, "find SSH keepalive setting");
+                QTest::keyClick(search, Qt::Key_Return);
+                check(categories->currentItem()->text() == "SSH" && pages->currentIndex() == 7,
+                      "jump to SSH preferences");
+                dialog->findChild<QSpinBox*>("settingsSshKeepAlive")->setValue(55);
+                auto *cursor = dialog->findChild<QComboBox*>("settingsSshCursorStyle");
+                cursor->setCurrentIndex(cursor->findData(int(SshCursorStyle::Bar)));
+                dialog->findChild<QCheckBox*>("settingsSshCursorBlink")->setChecked(false);
             }
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
         });
         QVERIFY(editApplicationSettings(nullptr,path,navidog::sql::compiler::Dialect::PostgreSQL,"select a,b from t;",3));QVERIFY(saw);auto saved=loadApplicationSettings(path);QCOMPARE(saved.formatting.indentWidth,4u);QCOMPARE(saved.editorFontSize,16);QCOMPARE(saved.editorIndentWidth,2);QVERIFY(saved.editorWordWrap);QVERIFY(!saved.editorCompletion);QCOMPARE(saved.completionMinPrefix,3);QCOMPARE(saved.optimizerAssumedRows,33333);QVERIFY(!saved.optimizerHep);QVERIFY(!optimizationOptions(saved).heuristic.enabled);QCOMPARE(optimizationOptions(saved).maxTimeMs,std::size_t(1500));
+        QCOMPARE(saved.sshDefaults.keepAliveSeconds,55);
+        QCOMPARE(saved.sshCursorStyle,SshCursorStyle::Bar);
+        QVERIFY(!saved.sshCursorBlink);
         QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();file.close();
         QTimer::singleShot(0,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;dialog->findChild<QSpinBox*>("formatIndentWidth")->setValue(7);dialog->reject();});
         QVERIFY(!editApplicationSettings(nullptr,path,navidog::sql::compiler::Dialect::PostgreSQL,"select 1;"));QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),bytes);file.close();
@@ -4685,11 +5188,45 @@ a
                                                          "{{query: Shared}} {{snippet: Shared}}");
         QVERIFY(expanded.contains("SELECT 42"));
         QVERIFY(expanded.contains("WHERE active = 1"));
+
+        const QString longSql = "SELECT 42 AS answer\nFROM example\nWHERE active = 1;\n" +
+            QString("-- Preview sample\n").repeated(1000);
+        writeScriptDocument(readScriptDocument(file), file, longSql);
+        auto* card = pane->findChild<QFrame*>("querySqlPreview");
+        QVERIFY(card);
+        auto* sql = card->findChild<SqlReadOnlyView*>("querySqlPreviewEditor");
+        auto* copy = card->findChild<QToolButton*>("copyQueryPreview");
+        QVERIFY(sql && copy);
+        const auto previewColumn = grid->model()->columnCount() - 1;
+        const auto cell = grid->visualRect(grid->model()->index(0, previewColumn));
+        QVERIFY(grid->viewport()->rect().contains(cell.center()));
+        QTest::mouseMove(grid->viewport(), cell.center());
+        QTRY_VERIFY(card->isVisible());
+        QTRY_VERIFY(sql->toPlainText().startsWith("SELECT 42 AS answer"));
+        QVERIFY(sql->toPlainText().size() < longSql.size());
+        QVERIFY(!sql->document()->firstBlock().layout()->formats().isEmpty());
+        QVERIFY(sql->isReadOnly());
+        QTest::mouseMove(sql->viewport(), sql->viewport()->rect().center());
+        QTest::qWait(320);
+        QVERIFY(card->isVisible());
+        QVERIFY(copy->isEnabled());
+        QTest::mouseClick(copy, Qt::LeftButton);
+        QCOMPARE(QApplication::clipboard()->text(), longSql);
         const auto preview = qEnvironmentVariable("NAVIDOG_QUERY_LIBRARY_PREVIEW_PATH");
         if (!preview.isEmpty()) {
             QCoreApplication::processEvents();
             QVERIFY(window.grab().save(preview));
         }
+        search->setText("Active users");
+        QVERIFY(!card->isVisible());
+        const auto snippetCell = grid->visualRect(grid->model()->index(0, previewColumn));
+        QTest::mouseMove(grid->viewport(), QPoint(8, snippetCell.center().y()));
+        QTest::mouseMove(grid->viewport(), snippetCell.center());
+        QTRY_VERIFY(card->isVisible());
+        QCOMPARE(sql->toPlainText(), QString("WHERE active = 1"));
+        QTest::mouseClick(copy, Qt::LeftButton);
+        QCOMPARE(QApplication::clipboard()->text(), QString("WHERE active = 1"));
+        QCOMPARE(tabs->count(), tabCount);
         QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
     }
 
@@ -6239,7 +6776,9 @@ a
                 auto* dialog=window.findChild<NamespaceDialog*>("namespaceDialog");if(!dialog)return;
                 dialog->findChild<QLineEdit*>("namespaceName")->setText("Owned database");dialog->findChild<QLineEdit*>("namespaceFile")->setText(directory.filePath("created.db"));
                 auto* preview=dialog->findChild<QPlainTextEdit*>("namespaceSqlPreview");QVERIFY(preview->toPlainText().contains("created.db"));
-                if(!qEnvironmentVariableIsEmpty("NAVIDOG_NAMESPACE_SCREENSHOT")){dialog->findChild<QTabWidget*>("namespaceTabs")->setCurrentIndex(0);QVERIFY(dialog->grab().save(qEnvironmentVariable("NAVIDOG_NAMESPACE_SCREENSHOT")));}
+                QVERIFY(preview->isVisible());
+                if (!qEnvironmentVariableIsEmpty("NAVIDOG_NAMESPACE_SCREENSHOT"))
+                    QVERIFY(dialog->grab().save(qEnvironmentVariable("NAVIDOG_NAMESPACE_SCREENSHOT")));
                 auto* ok=dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);QVERIFY(ok->isEnabled());ok->click();created=true;
             });
             create->trigger();menu->close();
@@ -6249,6 +6788,68 @@ a
         navidog::QueryService service;navidog::ConnectionProfile p;NamespaceDialog failure(p,navidog::NamespaceKind::Database,service,&window);failure.findChild<QLineEdit*>("namespaceName")->setText("Existing");failure.findChild<QLineEdit*>("namespaceFile")->setText(found->database);failure.show();
         QTimer dismiss;connect(&dismiss,&QTimer::timeout,&failure,[]{if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget()))box->accept();});dismiss.start(20);
         failure.accept();QTRY_VERIFY_WITH_TIMEOUT(!service.busy(),3000);QVERIFY(failure.isVisible());QCOMPARE(failure.findChild<QLineEdit*>("namespaceName")->text(),QString("Existing"));QVERIFY(failure.findChild<QLabel*>("namespaceMessage")->text().contains("已存在"));
+    }
+    void namespaceDialogFiltersMySqlOptionsAndPreviewsSqlBelowForm() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MYSQL_UI_PORT");
+        if (port <= 0 || port > 65535)
+            QSKIP("Set NAVIDOG_TEST_MYSQL_UI_PORT to a disposable loopback MySQL instance");
+        navidog::ConnectionProfile profile;
+        profile.name = "本机 MySQL 测试";
+        profile.driver = navidog::DatabaseKind::MySQL;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "root";
+        profile.tls = false;
+        profile.credentialSource = navidog::CredentialSource::Passwordless;
+        navidog::QueryService service;
+        NamespaceDialog dialog(profile, navidog::NamespaceKind::Database, service);
+        auto* name = dialog.findChild<QLineEdit*>("namespaceName");
+        auto* charset = dialog.findChild<QComboBox*>("namespaceCharset");
+        auto* collation = dialog.findChild<QComboBox*>("namespaceCollation");
+        auto* preview = dialog.findChild<QPlainTextEdit*>("namespaceSqlPreview");
+        auto* create = dialog.findChild<QPushButton*>("executeNamespaceCreate");
+        dialog.show();
+        QVERIFY(preview->isVisible() && preview->isReadOnly());
+        QVERIFY(preview->mapTo(&dialog, QPoint{}).y() >
+                collation->mapTo(&dialog, QPoint{}).y() + collation->height());
+        QVERIFY(!create->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(charset->findText("utf8mb4") > 0, 5000);
+        name->setText("workbench_dev");
+
+        auto selectMatch = [](QComboBox* combo, const QString& query, const QString& expected) {
+            auto* input = combo->lineEdit();
+            auto* popup = combo->completer()->popup();
+            input->setFocus();
+            QTest::keyClicks(input, query);
+            QTRY_VERIFY(popup->isVisible());
+            QCOMPARE(popup->model()->rowCount(), 1);
+            const auto match = popup->model()->index(0, 0);
+            QCOMPARE(match.data().toString(), expected);
+            QTest::mouseClick(popup->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              popup->visualRect(match).center());
+            QCOMPARE(combo->currentText(), expected);
+        };
+        selectMatch(charset, "8MB4", "utf8mb4");
+        QCOMPARE(collation->findText("latin1_swedish_ci"), -1);
+        selectMatch(collation, "UNICODE_CI", "utf8mb4_unicode_ci");
+        QCOMPARE(preview->toPlainText(),
+                 QString("CREATE DATABASE `workbench_dev` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"));
+        QVERIFY(create->isEnabled());
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_MYSQL_NAMESPACE_SCREENSHOT"))
+            QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_MYSQL_NAMESPACE_SCREENSHOT")));
+
+        charset->setEditText("LAT");
+        QCOMPARE(collation->currentText(), QString("utf8mb4_unicode_ci"));
+        charset->setEditText("LATIN1");
+        QCOMPARE(collation->currentText(), QString("utf8mb4_unicode_ci"));
+        QVERIFY(QMetaObject::invokeMethod(charset->lineEdit(), "editingFinished"));
+        QVERIFY(collation->currentText().isEmpty());
+        QVERIFY(collation->findText("latin1_swedish_ci") > 0);
+        QCOMPARE(collation->findText("utf8mb4_unicode_ci"), -1);
+        QVERIFY(!preview->toPlainText().contains("COLLATE"));
+        charset->setCurrentIndex(0);
+        QVERIFY(collation->findText("utf8mb4_unicode_ci") > 0);
+        QCOMPARE(preview->toPlainText(), QString("CREATE DATABASE `workbench_dev`;"));
     }
     void namespaceMenusFollowDriverAndSeparateGroups() {
         QTemporaryDir directory;MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);
@@ -6264,9 +6865,47 @@ a
         navidog::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
         // Mark the parent loaded before expanding to avoid fixture network access.
         parent->setData(0,Qt::UserRole+3,true);parent->setExpanded(true);
-        inspect(database,{"打开数据库","---","编辑数据库…","新建数据库…","新建 Schema…","删除数据库…","数据库属性","---","新建查询","---","命令列","运行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在数据库中查找…","---","刷新","复制名称"},false);
+        inspect(database,{"打开数据库","---","编辑数据库…","新建数据库…","新建 Schema…","删除数据库…","数据库属性","---","新建查询","---","命令列","运行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在数据库中查找…","---","清空所有表数据…","删除所有表…","---","刷新","复制名称"},false);
         node.kind="schema";node.name=node.schema="draft";database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
-        inspect(database,{"打开 Schema","---","新建数据库…","新建 Schema…","删除 Schema…","级联删除Schema…","Schema 属性","---","新建查询","新建表…","新建对象","---","命令列","运行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在 Schema 中查找…","---","刷新","复制名称"},false);
+        inspect(database,{"打开 Schema","---","新建数据库…","新建 Schema…","删除 Schema…","级联删除Schema…","Schema 属性","---","新建查询","新建表…","新建对象","---","命令列","运行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在 Schema 中查找…","---","清空所有表数据…","删除所有表…","---","刷新","复制名称"},false);
+    }
+    void bulkTableMenusRequireExactConfirmation() {
+        QTemporaryDir directory;
+        MainWindow window(directory.path());
+        window.show();
+        auto* navigation=window.findChild<NavigationPane*>("navigationPane");
+        auto* tree=window.findChild<QTreeWidget*>("connectionTree");
+        auto* root=tree->topLevelItem(0);
+        root->setExpanded(true);
+        QTRY_VERIFY(root->childCount()>0);
+        auto* database=root->child(0);
+        for (const auto& name:{QString("contextClearAllTables"),QString("contextDropAllTables")}) {
+            QMenu menu;
+            navigation->populateContextMenu(&menu,database);
+            auto* action=menu.findChild<QAction*>(name);
+            QVERIFY(action && action->isEnabled());
+            bool checked=false;
+            QTimer respond;
+            connect(&respond,&QTimer::timeout,&window,[&]{
+                auto* dialog=window.findChild<QDialog*>("bulkTableConfirmation");
+                if (!dialog || !dialog->isVisible()) return;
+                const auto close=qScopeGuard([&]{dialog->reject();});
+                auto* input=dialog->findChild<QLineEdit*>("bulkTableConfirmName");
+                auto* execute=dialog->findChild<QPushButton*>("executeBulkTablePlan");
+                auto* method=dialog->findChild<QComboBox*>("bulkTableMethod");
+                QVERIFY(input && execute && method);
+                QVERIFY(!execute->isEnabled());
+                QCOMPARE(method->currentText(),QString("DELETE（默认）"));
+                input->setText("wrong");
+                QVERIFY(!execute->isEnabled());
+                input->setText("main");
+                QVERIFY(execute->isEnabled());
+                checked=true;
+            });
+            respond.start(10);
+            action->trigger();
+            QTRY_VERIFY(checked);
+        }
     }
     void databaseMenuRunsConsoleSearchAndDictionary() {
         QTemporaryDir directory;
@@ -6288,16 +6927,56 @@ a
             return true;
         };
         QVERIFY(invoke("contextDatabaseConsole"));
-        QTRY_VERIFY(window.findChild<QLineEdit *>("databaseConsoleInput"));
-        auto *command = window.findChild<QLineEdit *>("databaseConsoleInput");
+        QTRY_VERIFY(window.findChild<QPlainTextEdit *>("databaseConsoleInput"));
+        auto *command = window.findChild<QPlainTextEdit *>("databaseConsoleInput");
         QSignalSpy consoleFinished(&window, &MainWindow::queryFinished);
-        command->setText("SELECT 'session_marker' AS command_result");
+        const auto sql = QString("SELECT 'session_marker' AS command_result\n-- ") + QString(3000, 'x');
+        command->setPlainText(sql);
+        QTRY_VERIFY(!command->document()->firstBlock().layout()->formats().isEmpty());
         QTest::keyClick(command, Qt::Key_Return);
         auto *output = window.findChild<QPlainTextEdit *>("databaseConsoleOutput");
         QTRY_COMPARE(consoleFinished.count(), 1);
         QTRY_VERIFY(command->isEnabled());
         QVERIFY2(output->toPlainText().contains("\ncommand_result\nsession_marker\n"),
                  qPrintable(output->toPlainText()));
+        QVERIFY(output->height() > command->height());
+        QCOMPARE(logCopyTextAt(output->document()->firstBlock()), sql);
+        window.findChild<QToolButton *>("copyDatabaseConsoleSql")->click();
+        QCOMPARE(QApplication::clipboard()->text(), sql);
+        QTest::keyClick(command, Qt::Key_Up);
+        QCOMPARE(command->toPlainText(), sql);
+        QTest::keyClick(command, Qt::Key_Down);
+        QVERIFY(command->toPlainText().isEmpty());
+
+        bool errorDialogShown = false;
+        QTimer dismissErrorDialog;
+        connect(&dismissErrorDialog, &QTimer::timeout, &window, [&] {
+            if (auto* dialog = qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget())) {
+                errorDialogShown = true;
+                dialog->reject();
+            }
+        });
+        dismissErrorDialog.start(20);
+        command->setPlainText("SELECT * FROM console_table_does_not_exist");
+        QTest::keyClick(command, Qt::Key_Return);
+        QTRY_COMPARE(consoleFinished.count(), 2);
+        QTRY_VERIFY(command->isEnabled());
+        dismissErrorDialog.stop();
+        QVERIFY(!errorDialogShown);
+        const auto errorLine = output->document()->lastBlock();
+        const auto error = logCopyTextAt(errorLine);
+        QVERIFY(error.contains("console_table_does_not_exist"));
+        const auto errorFormats = errorLine.layout()->formats();
+        QVERIFY(!errorFormats.isEmpty());
+        QCOMPARE(errorFormats.first().format.foreground().color(), QColor("#a33231"));
+        window.findChild<QToolButton *>("copyDatabaseConsoleError")->click();
+        QCOMPARE(QApplication::clipboard()->text(), error);
+        const auto consoleScreenshot = qEnvironmentVariable("NAVIDOG_CONSOLE_SCREENSHOT");
+        if (!consoleScreenshot.isEmpty())
+            QVERIFY(window.findChild<QWidget *>("databaseConsole")->grab().save(consoleScreenshot));
+        window.findChild<QToolButton *>("clearDatabaseConsoleOutput")->click();
+        QVERIFY(output->toPlainText().isEmpty());
+        QVERIFY(!window.findChild<QToolButton *>("copyDatabaseConsoleError")->isEnabled());
 
         QVERIFY(invoke("contextDatabaseSearch"));
         QTRY_VERIFY(window.findChild<QLineEdit *>("databaseSearchTerm"));
@@ -6707,6 +7386,48 @@ a
         QVERIFY(!tabs->tabIcon(tabs->currentIndex()).isNull());
         QVERIFY(!tabs->currentWidget()->findChild<QToolButton*>("runQuery")->icon().isNull());
         auto* table=restored.findChild<QTableView*>("resultTable");QCOMPARE(table->model()->rowCount(),0);
+    }
+    void tableDesignerOptionsShowIconsAndDistinguishWarningsFromStatus() {
+        navidog::ConnectionProfile profile;
+        profile.name = "本机 MySQL 测试";
+        profile.driver = navidog::DatabaseKind::MySQL;
+        navidog::CatalogNode node;
+        node.database = "workbench_dev";
+        TablePane pane(profile, node, false);
+        pane.resize(1000, 540);
+        pane.show();
+        auto* options = pane.findChild<QWidget*>("tableOptionsPage");
+        QVERIFY(options);
+        pane.sections->setCurrentWidget(options);
+        for (int index = 0; index < pane.sections->count(); ++index)
+            QVERIFY(!pane.sections->tabIcon(index).isNull());
+        auto* engine = pane.findChild<QLineEdit*>("tableOption_engine");
+        auto* charset = pane.findChild<QLineEdit*>("tableOption_charset");
+        QVERIFY(engine && charset && engine->isVisible() && charset->isVisible());
+        QVERIFY(engine->mapTo(options, QPoint{}).y() < charset->mapTo(options, QPoint{}).y());
+        QCOMPARE(pane.message->text(), QString("请填写表名"));
+        QVERIFY(pane.message->property("alert").toBool());
+        QVERIFY(pane.findChild<QLabel*>("tableDesignFeedbackIcon")->isVisible());
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_TABLE_OPTIONS_SCREENSHOT"))
+            QVERIFY(pane.grab().save(qEnvironmentVariable("NAVIDOG_TABLE_OPTIONS_SCREENSHOT")));
+
+        pane.name->setText("owned_table");
+        engine->setText("InnoDB");
+        charset->setText("utf8mb4");
+        QVERIFY(pane.canSave());
+        QVERIFY(pane.sql->toPlainText().contains("utf8mb4"));
+        QVERIFY(pane.message->text().contains("DDL 会自动提交"));
+        QVERIFY(pane.message->property("alert").toBool());
+
+        pane.setDesignInProgress(true, "正在保存表结构…");
+        QCOMPARE(pane.message->text(), QString("正在保存表结构…"));
+        QVERIFY(!pane.message->property("alert").toBool());
+        pane.setDesignInProgress(false);
+        navidog::TableDesignResult result;
+        result.error = "服务器拒绝了本次操作。";
+        pane.applyDesignResult(result, true);
+        QCOMPARE(pane.message->text(), result.error);
+        QVERIFY(pane.message->property("alert").toBool());
     }
     void tableDesignerCreatesChangesAndRestoresDrafts() {
         QTemporaryDir directory;

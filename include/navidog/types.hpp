@@ -19,6 +19,7 @@ struct ConnectionProfile {
     AdvancedConnectionOptions advanced;
     SslConnectionOptions ssl;
     SshConnectionOptions ssh;
+    QVector<SshConnectionOptions> sshJumps; // Resolved runtime credentials in jump order.
     HttpConnectionOptions http;
     OracleConnectionOptions oracle;
     QString jdbcDriverJar, jdbcDriverClass, jdbcConnectionUrl, cacheJava, bigQueryLocation, bigQueryMaxBilled;
@@ -95,6 +96,7 @@ struct QueryOutcome {
     bool sessionClosed=false;
     QString sshHostKey,sshFingerprint;
     bool sshHostKeyMismatch=false;
+    int sshHostKeyHop=-1;
     QString serverVersion;
     DatabaseVersion detectedVersion = DatabaseVersion::Unknown;
     QueryResult result;

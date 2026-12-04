@@ -137,7 +137,7 @@ public:
             };
             if (operation == "watch") {
                 zkCheck(zoo_awexists(session.get(),encoded.constData(),watchEvent,&reply,stat,&reply));
-                c.result.columns = {"路径","事件"};
+                c.result.columns = QStringList{"路径","事件"};
                 if (wait(reply.ready,deadline,cancel)) {
                     if (reply.code != ZNONODE) zkCheck(reply.code);
                     if (wait(reply.watchReady,deadline,cancel)) c.add({path,eventName(reply.event.load())});
@@ -153,7 +153,7 @@ public:
                     }, &reply));
                 if (wait(reply.ready,deadline,cancel)) {
                     zkCheck(reply.code);
-                    c.result.columns = {"节点"};
+                    c.result.columns = QStringList{"节点"};
                     for (const auto &child : reply.children) if (!c.add({child})) break;
                 }
             } else if (operation == "acl") {
@@ -170,7 +170,7 @@ public:
                     }, &reply));
                 if (wait(reply.ready,deadline,cancel)) {
                     zkCheck(reply.code);
-                    c.result.columns = {"方案","主体","权限位"};
+                    c.result.columns = QStringList{"方案","主体","权限位"};
                     for (const auto &entry : reply.acl) if (!c.add(entry)) break;
                 }
             } else if (operation == "get") {
@@ -186,7 +186,7 @@ public:
                     }, &reply));
                 if (wait(reply.ready,deadline,cancel)) {
                     zkCheck(reply.code);
-                    c.result.columns = {"路径","数据","版本","子节点数"};
+                    c.result.columns = QStringList{"路径","数据","版本","子节点数"};
                     c.result.cellTruncated = reply.clipped;
                     c.add({path,reply.data.isNull() ? QVariant{} : QVariant(reply.data),
                            reply.stat.version,reply.stat.numChildren});
@@ -195,7 +195,7 @@ public:
                 zkCheck(zoo_aexists(session.get(),encoded.constData(),0,stat,&reply));
                 if (wait(reply.ready,deadline,cancel)) {
                     zkCheck(reply.code);
-                    c.result.columns = {"路径","版本","子节点数","数据长度","最后修改事务"};
+                    c.result.columns = QStringList{"路径","版本","子节点数","数据长度","最后修改事务"};
                     c.add({path,reply.stat.version,reply.stat.numChildren,reply.stat.dataLength,
                            QVariant::fromValue<qlonglong>(reply.stat.mzxid)});
                 }

@@ -276,9 +276,9 @@ public final class Bridge {
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576)
             throw new IOException("JDBC 元数据结果限制无效");
-        if (kind == 6 || kind == 7) {
+        if (kind == 6 || kind == 8) {
             request.checkCancelled();
-            boolean catalog = kind == 7;
+            boolean catalog = kind == 8;
             String current = catalog ? connection.getCatalog() : connection.getSchema();
             String name = cap(current, Math.min(maxCell / 2, Math.max(0, (maxBytes - 210) / 2)));
             response.data.writeInt(1);
@@ -299,6 +299,7 @@ public final class Bridge {
             case 1 -> metadata.getTables(null, schemaPattern, objectPattern, new String[]{"TABLE", "BASE TABLE", "VIEW", "MATERIALIZED VIEW"});
             case 2 -> metadata.getColumns(null, schemaPattern, objectPattern, null);
             case 3 -> metadata.getPrimaryKeys(null, schema, object);
+            case 7 -> metadata.getExportedKeys(connection.getCatalog(), schema, object);
             case 4 -> metadata.getFunctions(null, schemaPattern, objectPattern);
             case 5 -> metadata.getProcedures(null, schemaPattern, objectPattern);
             default -> throw new SQLException("未知 JDBC 元数据请求");

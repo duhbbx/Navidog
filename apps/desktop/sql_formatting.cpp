@@ -457,7 +457,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   const std::pair<const char*, Icon> sections[] = {
       {"常规", Icon::Settings}, {"SQL 编辑器", Icon::Query}, {"查询与结果", Icon::Tables},
       {"SQL 格式化", Icon::Format}, {"元数据", Icon::Database}, {"SQL 分析与优化", Icon::Bi},
-      {"SQL 执行安全", Icon::Protection}};
+      {"SQL 执行安全", Icon::Protection}, {"SSH", Icon::Terminal}};
   for (const auto& [title, icon] : sections)
     categories->addItem(new QListWidgetItem(navidog::ui::quickActionIcon(icon, false), title));
   side->addWidget(categories);
@@ -750,6 +750,43 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   for (auto *box : {safetyEnabled, safetyConfirm, safetyBeforeRun, safetyWhileEditing})
     QObject::connect(box, &QCheckBox::toggled, &dialog, updateSafety);
   updateSafety();
+
+  auto *ssh = formPage();
+  ssh->section("SSH 会话默认值");
+  const auto sshNumber = [&](const QString &label, const char *name, int value, int minimum, int maximum) {
+    auto *input = new navidog::ui::NumberInput;
+    input->setObjectName(name);
+    input->setRange(minimum, maximum);
+    input->setValue(value);
+    input->setSuffix(" 秒");
+    ssh->addRow(label, input);
+    return input;
+  };
+  auto *sshConnect = sshNumber("连接超时", "settingsSshConnectTimeout", settings.sshDefaults.connectTimeout, 1, 60);
+  auto *sshOperation = sshNumber("操作超时", "settingsSshOperationTimeout", settings.sshDefaults.operationTimeout, 1, 300);
+  auto *sshKeepAlive = sshNumber("保活间隔", "settingsSshKeepAlive", settings.sshDefaults.keepAliveSeconds, 0, 3600);
+  sshKeepAlive->setSpecialValueText("关闭");
+  sshKeepAlive->setToolTip("Keepalive。设为关闭时停止发送 SSH 保活消息。");
+  auto *sshCompression = new PreferenceSwitch("启用 SSH 压缩");
+  sshCompression->setObjectName("settingsSshCompression");
+  sshCompression->setChecked(settings.sshDefaults.compression);
+  ssh->addRow(sshCompression);
+  auto *sshNote = new QLabel("默认值用于新打开的 SSH 会话。每个连接可在自己的设置中覆盖这些值。");
+  sshNote->setWordWrap(true);
+  ssh->addNote(sshNote);
+  ssh->section("终端光标");
+  auto *sshCursor = new navidog::ui::Select;
+  sshCursor->setObjectName("settingsSshCursorStyle");
+  sshCursor->addItem("跟随远端", int(SshCursorStyle::Remote));
+  sshCursor->addItem("方块 (Block)", int(SshCursorStyle::Block));
+  sshCursor->addItem("竖线 (Line)", int(SshCursorStyle::Bar));
+  sshCursor->addItem("下划线 (Underline)", int(SshCursorStyle::Underline));
+  sshCursor->setCurrentIndex(sshCursor->findData(int(settings.sshCursorStyle)));
+  ssh->addRow("光标样式", sshCursor);
+  auto *sshBlink = new PreferenceSwitch("光标闪烁");
+  sshBlink->setObjectName("settingsSshCursorBlink");
+  sshBlink->setChecked(settings.sshCursorBlink);
+  ssh->addRow(sshBlink);
 
   auto *split = new navidog::ui::PreferencePreviewSplit;
   auto *formatOptions = new QWidget;
@@ -1108,6 +1145,9 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       settings.queryRowLimit = rowLimit->currentData().toInt();
       settings.resultsBeside = resultLayout->currentIndex() == 1;
       settings.autoMetadata = autoMetadata->isChecked();
+      settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};
+      settings.sshCursorStyle = SshCursorStyle(sshCursor->currentData().toInt());
+      settings.sshCursorBlink = sshBlink->isChecked();
       settings.querySafety = {safetyEnabled->isChecked(), safetyConfirm->isChecked(),
           safetyWarnings->isChecked(), safetyBeforeRun->isChecked(), safetyWhileEditing->isChecked(),
           safetyUnmeasured->isChecked(), safetyRows->value(), safetyPercent->value(), safetyTimeout->value()};

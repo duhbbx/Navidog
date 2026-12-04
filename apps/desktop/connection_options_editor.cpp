@@ -7,6 +7,7 @@
 #include "navidog/ssh_tunnel.hpp"
 #include "navidog/secret_store.hpp"
 #include "navidog/credentials.hpp"
+#include "ssh_key_dialog.hpp"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QScrollArea>
@@ -173,6 +174,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     auto* ssh = sshForm = section(sshColumn, "SSH 隧道", "terminal");
     sshHeading_ = ssh->parentWidget()->findChild<QLabel*>("connectionSectionTitle");
     auto* auth = sshAuthForm_ = section(sshColumn, "身份验证与主机密钥", "key-round");
+    auto* session = sshSessionForm_ = section(sshColumn, "会话与登录命令", "sliders-horizontal");
     check(ssh, "useSsh", "使用 SSH 隧道");
     auto* host = input(ssh, "sshHost", "主机");
     host->setPlaceholderText("主机名或 IP 地址");
@@ -192,13 +194,37 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     address->addWidget(port);
     ssh->addRow("主机与端口", endpoint);
     input(ssh, "sshUser", "用户名");
-    number(ssh, "sshTimeout", "连接超时（秒）", 1, 60);
+    auto *override = check(session, "sshOverrideDefaults", "使用此连接自己的会话设置");
+    number(session, "sshTimeout", "连接超时（秒）", 1, 60);
+    number(session, "sshOperationTimeout", "操作超时（秒）", 1, 300);
+    number(session, "sshKeepAlive", "保活间隔（秒）", 0, 3600)->setSpecialValueText("关闭");
+    check(session, "sshCompression", "启用 SSH 压缩");
+    connect(override, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!checked) showSshSessionOptions(sshDefaults_);
+    });
+    check(session, "sshRunStartupCommand", "首次打开会话时执行登录后命令");
+    sshStartup_ = new QPlainTextEdit;
+    sshStartup_->setObjectName("connection_sshStartupCommand");
+    sshStartup_->setFixedHeight(72);
+    sshStartup_->setPlaceholderText(QStringLiteral("例如 cd /var/log"));
+    sshStartup_->setToolTip("在远端 POSIX Shell 中执行，之后进入交互终端。请勿在命令中填写密码或令牌。");
+    session->addRow("登录后命令", sshStartup_);
+    connect(sshStartup_, &QPlainTextEdit::textChanged, this, [this] { notify(); });
     connect(text_["sshHost"], &QLineEdit::textEdited, this, [this] { resetHostKey(); });
     connect(number_["sshPort"], QOverload<int>::of(&QSpinBox::valueChanged), this, [this] { resetHostKey(); });
     select(auth, "sshAuthentication", "验证方法", {"密码", "公钥", "密码和公钥", "SSH Agent"});
     input(auth, "sshPassword", "密码", true);
     check(auth, "saveSshPassword", "保存密码");
     file(auth, "sshKey", "私钥");
+    auto *keys = new Button("SSH 密钥管理…", "connection_sshKeyManager", QuickActionIcon::Key);
+    rows_["sshKey"]->layout()->addWidget(keys);
+    connect(keys, &Button::clicked, this, [this] {
+        const auto path = chooseSshKey(rows_["sshKey"], text_["sshKey"]->text());
+        if (path.isEmpty() || path == text_["sshKey"]->text()) return;
+        text_["sshPassphrase"]->clear();
+        check_["saveSshPassphrase"]->setChecked(false);
+        text_["sshKey"]->setText(path);
+    });
     input(auth, "sshPassphrase", "密钥密码", true);
     check(auth, "saveSshPassphrase", "保存密钥密码");
     file(auth, "knownHosts", "known_hosts 文件")->setPlaceholderText("默认 ~/.ssh/known_hosts");
@@ -266,6 +292,16 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     connect(check_["useSsh"],&QCheckBox::toggled,this,[this](bool enabled){if(enabled)check_["useHttp"]->setChecked(false);});connect(check_["useHttp"],&QCheckBox::toggled,this,[this](bool enabled){if(enabled)check_["useSsh"]->setChecked(false);});
 }
 void ConnectionOptionsEditor::resetHostKey(){hostKey.clear();notify();}
+void ConnectionOptionsEditor::setSshDefaults(const navidog::SshSessionOptions &options) {
+    sshDefaults_ = options;
+    if (!check_["sshOverrideDefaults"]->isChecked()) showSshSessionOptions(options);
+}
+void ConnectionOptionsEditor::showSshSessionOptions(const navidog::SshSessionOptions &options) {
+    number_["sshTimeout"]->setValue(options.connectTimeout);
+    number_["sshOperationTimeout"]->setValue(options.operationTimeout);
+    number_["sshKeepAlive"]->setValue(options.keepAliveSeconds);
+    check_["sshCompression"]->setChecked(options.compression);
+}
 void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
     text_["jdbcDriverJar"]->setText(p.jdbcDriverJar);
     text_["jdbcDriverClass"]->setText(p.jdbcDriverClass);
@@ -304,7 +340,10 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
     text_["damengKeystoreDirectory"]->setText(s.damengKeystoreDirectory);
     text_["damengKeystorePassword"]->setText(s.damengKeystorePassword);
     check_["saveDamengKeystorePassword"]->setChecked(s.saveDamengKeystorePassword && navidog::hasRememberedSecrets(p));
-    number_["sshTimeout"]->setValue(qMin(60, a.connectTimeout));
+    check_["sshOverrideDefaults"]->setChecked(t.sessionOptions.has_value());
+    showSshSessionOptions(t.sessionOptions.value_or(sshDefaults_));
+    sshStartup_->setPlainText(t.startupCommand);
+    check_["sshRunStartupCommand"]->setChecked(t.runStartupCommand);
     check_["useSsh"]->setChecked(t.enabled);text_["sshHost"]->setText(t.host);number_["sshPort"]->setValue(t.port);text_["sshUser"]->setText(t.user);select_["sshAuthentication"]->setCurrentIndex(int(t.authentication));text_["sshPassword"]->setText(t.password);text_["sshKey"]->setText(t.keyFile);text_["sshPassphrase"]->setText(t.passphrase);text_["knownHosts"]->setText(t.knownHostsFile);check_["saveSshPassword"]->setChecked(t.savePassword && navidog::hasRememberedSecrets(p));check_["saveSshPassphrase"]->setChecked(t.savePassphrase && navidog::hasRememberedSecrets(p));hostKey=t.hostKey;
     check_["useHttp"]->setChecked(h.enabled);text_["httpUrl"]->setText(h.url);check_["httpAuthentication"]->setChecked(h.authentication);text_["httpUser"]->setText(h.user);text_["httpPassword"]->setText(h.password);check_["saveHttpPassword"]->setChecked(h.savePassword && navidog::hasRememberedSecrets(p));check_["httpBase64"]->setChecked(h.base64);check_["useProxy"]->setChecked(h.proxyEnabled);text_["proxyHost"]->setText(h.proxyHost);number_["proxyPort"]->setValue(h.proxyPort);text_["proxyUser"]->setText(h.proxyUser);text_["proxyPassword"]->setText(h.proxyPassword);
     oracleAddress->setCurrentIndex(p.oracle.addressKind==navidog::OracleAddressKind::TNS?1:0);serviceName->setChecked(p.oracle.addressKind!=navidog::OracleAddressKind::SID);sid->setChecked(p.oracle.addressKind==navidog::OracleAddressKind::SID);oracleRole->setCurrentIndex(int(p.oracle.role));externalAuthentication->setChecked(p.oracle.externalAuthentication);text_["oracleClient"]->setText(p.oracle.clientDirectory);text_["oracleConfig"]->setText(p.oracle.configDirectory);savePassword->setChecked(p.savePassword && navidog::hasRememberedSecrets(p));notes_->setPlainText(p.notes);updateEnabled();
@@ -338,7 +377,12 @@ void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
     auto& t=p.ssh;t.enabled=kind_==K::Ssh || check_["useSsh"]->isChecked();t.host=text_["sshHost"]->text().trimmed();t.port=number_["sshPort"]->value();t.user=text_["sshUser"]->text().trimmed();t.authentication=navidog::SshAuthentication(select_["sshAuthentication"]->currentIndex());t.password=text_["sshPassword"]->text();t.keyFile=text_["sshKey"]->text().trimmed();t.passphrase=text_["sshPassphrase"]->text();t.knownHostsFile=text_["knownHosts"]->text().trimmed();t.hostKey=hostKey;t.savePassword=check_["saveSshPassword"]->isChecked();t.savePassphrase=check_["saveSshPassphrase"]->isChecked();
     if (kind_ == K::Ssh) {
         a = {};
-        a.connectTimeout = number_["sshTimeout"]->value();
+        if (check_["sshOverrideDefaults"]->isChecked())
+            t.sessionOptions = navidog::SshSessionOptions{number_["sshKeepAlive"]->value(),number_["sshTimeout"]->value(),
+                number_["sshOperationTimeout"]->value(),check_["sshCompression"]->isChecked()};
+        else t.sessionOptions.reset();
+        t.startupCommand = sshStartup_->toPlainText();
+        t.runStartupCommand = check_["sshRunStartupCommand"]->isChecked() && !t.startupCommand.trimmed().isEmpty();
         const bool key = t.authentication == navidog::SshAuthentication::PublicKey ||
             t.authentication == navidog::SshAuthentication::PasswordAndKey;
         const bool password = t.authentication == navidog::SshAuthentication::Password ||
@@ -430,7 +474,10 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
     const bool standalone = kind_ == K::Ssh;
     sshHeading_->setText(standalone ? "连接地址" : "SSH 隧道");
     showRow(sshForm, check_["useSsh"], !standalone);
-    showRow(sshForm, number_["sshTimeout"], standalone);
+    sshSessionForm_->parentWidget()->setVisible(standalone);
+    const bool ownSshOptions = check_["sshOverrideDefaults"]->isChecked();
+    for (const auto key : {"sshTimeout", "sshOperationTimeout", "sshKeepAlive"}) number_[key]->setEnabled(ownSshOptions);
+    check_["sshCompression"]->setEnabled(ownSshOptions);
     if (kind_==K::SQLite) {
         showRow(behaviorForm_, rows_["readTimeout"], ssh);
         showRow(behaviorForm_, number_["connectTimeout"], ssh);

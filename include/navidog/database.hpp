@@ -6,7 +6,10 @@
 namespace navidog {
 struct CatalogNode;
 struct CatalogResult;
-enum class JdbcMetadata : quint8 { Schemas, Tables, Columns, PrimaryKeys, Functions, Procedures, CurrentSchema, CurrentCatalog };
+enum class JdbcMetadata : quint8 {
+    Schemas, Tables, Columns, PrimaryKeys, Functions, Procedures,
+    CurrentSchema = 6, ExportedKeys = 7, CurrentCatalog = 8
+};
 
 class Database {
 protected:

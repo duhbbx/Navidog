@@ -9,14 +9,43 @@
 #include <QDir>
 #include <QUrl>
 #include <QRegularExpression>
+#include <QJsonArray>
+#include <QSet>
 #include <stdexcept>
 namespace navidog {
 namespace {[[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}}
+QJsonObject sshSessionOptionsJson(const SshSessionOptions &options) {
+    return {{"keepAliveSeconds",options.keepAliveSeconds},{"connectTimeout",options.connectTimeout},
+            {"operationTimeout",options.operationTimeout},{"compression",options.compression}};
+}
+SshSessionOptions readSshSessionOptions(const QJsonObject &json) {
+    SshSessionOptions options;
+    options.keepAliveSeconds=qBound(0,json["keepAliveSeconds"].toInt(options.keepAliveSeconds),3600);
+    options.connectTimeout=qBound(1,json["connectTimeout"].toInt(options.connectTimeout),60);
+    options.operationTimeout=qBound(1,json["operationTimeout"].toInt(options.operationTimeout),300);
+    options.compression=json["compression"].toBool();
+    return options;
+}
+SshSessionOptions effectiveSshSessionOptions(const ConnectionProfile &profile) {
+    if (profile.ssh.sessionOptions) return *profile.ssh.sessionOptions;
+    const auto &legacy=profile.advanced;
+    return {legacy.keepAlive?legacy.keepAliveSeconds:30,legacy.connectTimeout,
+            qBound(1,legacy.readTimeout>0?legacy.readTimeout:30,300),false};
+}
+QString sshEnvironmentLabel(SshEnvironment environment){
+    switch (environment) {
+    case SshEnvironment::Development: return QStringLiteral("开发");
+    case SshEnvironment::Test: return QStringLiteral("测试");
+    case SshEnvironment::Production: return QStringLiteral("生产");
+    case SshEnvironment::Inherit: return {};
+    }
+    return {};
+}
 QString connectionCharset(const ConnectionProfile& p){if(!p.advanced.charset.isEmpty())return p.advanced.charset;return (isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver))?"utf8mb4":"UTF8";}
 QJsonObject connectionOptionsJson(const ConnectionProfile& p){const auto& a=p.advanced;const auto& s=p.ssl;const auto& t=p.ssh;const auto& h=p.http;const auto& o=p.oracle;
     return {{"notes",p.notes},{"jdbcDriverJar",p.jdbcDriverJar},{"jdbcDriverClass",p.jdbcDriverClass},{"jdbcConnectionUrl",p.jdbcConnectionUrl},{"cacheJava",p.cacheJava},{"bigQueryLocation",p.bigQueryLocation},{"bigQueryMaxBilled",p.bigQueryMaxBilled},{"mongoAuthDatabase",p.mongoAuthDatabase},{"databendWarehouse",p.databendWarehouse},{"kafkaSasl",p.kafkaSasl},{"cnosTenant",p.cnosTenant},{"tdWsLibrary",p.tdWsLibrary},{"hiveHttpPath",p.hiveHttpPath},{"hivePrincipal",p.hivePrincipal},{"hiveJava",p.hiveJava},{"hiveKrb5Config",p.hiveKrb5Config},{"cassandraConsistency",p.cassandraConsistency},{"h2File",p.h2File},{"iotdbTable",p.iotdbTable},{"savePassword",p.savePassword},{"advanced",QJsonObject{{"connectTimeout",a.connectTimeout},{"readTimeout",a.readTimeout},{"writeTimeout",a.writeTimeout},{"keepAlive",a.keepAlive},{"keepAliveSeconds",a.keepAliveSeconds},{"maxSessions",a.maxSessions},{"compression",a.compression},{"autoConnect",a.autoConnect},{"charset",a.charset},{"socketFile",a.socketFile},{"initialSql",a.initialSql},{"applicationName",a.applicationName},{"sqlServerOdbcDriver",int(a.sqlServerOdbcDriver)}}},
     {"ssl",QJsonObject{{"verification",int(s.verification)},{"caFile",s.caFile},{"certificateFile",s.certificateFile},{"keyFile",s.keyFile},{"ciphers",s.ciphers},{"tlsVersions",s.tlsVersions},{"serverName",s.serverName},{"walletDirectory",s.walletDirectory},{"serverDN",s.serverDN},{"damengKeystoreDirectory",s.damengKeystoreDirectory},{"saveDamengKeystorePassword",s.saveDamengKeystorePassword}}},
-    {"ssh",QJsonObject{{"enabled",t.enabled},{"host",t.host},{"port",t.port},{"user",t.user},{"authentication",int(t.authentication)},{"keyFile",t.keyFile},{"knownHostsFile",t.knownHostsFile},{"hostKey",t.hostKey},{"savePassword",t.savePassword},{"savePassphrase",t.savePassphrase}}},
+    {"ssh",QJsonObject{{"enabled",t.enabled},{"host",t.host},{"port",t.port},{"user",t.user},{"authentication",int(t.authentication)},{"keyFile",t.keyFile},{"knownHostsFile",t.knownHostsFile},{"hostKey",t.hostKey},{"savePassword",t.savePassword},{"savePassphrase",t.savePassphrase},{"jumpIds",QJsonArray::fromStringList(t.jumpIds)},{"environment",int(t.environment)},{"sessionOptions",t.sessionOptions ? QJsonValue(sshSessionOptionsJson(*t.sessionOptions)) : QJsonValue(QJsonValue::Null)},{"startupCommand",t.startupCommand},{"runStartupCommand",t.runStartupCommand}}},
     {"http",QJsonObject{{"enabled",h.enabled},{"url",h.url},{"authentication",h.authentication},{"user",h.user},{"savePassword",h.savePassword},{"base64",h.base64},{"proxyEnabled",h.proxyEnabled},{"proxyHost",h.proxyHost},{"proxyPort",h.proxyPort},{"proxyUser",h.proxyUser}}},
     {"oracle",QJsonObject{{"addressKind",int(o.addressKind)},{"role",int(o.role)},{"clientDirectory",o.clientDirectory},{"configDirectory",o.configDirectory},{"externalAuthentication",o.externalAuthentication}}}};
 }
@@ -24,16 +53,40 @@ void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a
     p.advanced.connectTimeout=qBound(1,a["connectTimeout"].toInt(5),600);p.advanced.readTimeout=qBound(0,a["readTimeout"].toInt(0),86400);p.advanced.writeTimeout=qBound(0,a["writeTimeout"].toInt(30),86400);p.advanced.keepAlive=a["keepAlive"].toBool();p.advanced.keepAliveSeconds=qBound(1,a["keepAliveSeconds"].toInt(240),86400);p.advanced.maxSessions=qBound(0,a["maxSessions"].toInt(),16);p.advanced.compression=a["compression"].toBool();p.advanced.autoConnect=a["autoConnect"].toBool();p.advanced.charset=a["charset"].toString();p.advanced.socketFile=a["socketFile"].toString();p.advanced.initialSql=a["initialSql"].toString();p.advanced.applicationName=a["applicationName"].toString("Navidog");p.advanced.sqlServerOdbcDriver=SqlServerOdbcDriver(a["sqlServerOdbcDriver"].toInt());
     const int fallback=p.driver==DatabaseKind::SQLServer || p.driver==DatabaseKind::Oracle?int(SslVerification::Identity):0;p.ssl.verification=SslVerification(qBound(0,s["verification"].toInt(fallback),2));p.ssl.caFile=s["caFile"].toString();p.ssl.certificateFile=s["certificateFile"].toString();p.ssl.keyFile=s["keyFile"].toString();p.ssl.ciphers=s["ciphers"].toString();p.ssl.tlsVersions=s["tlsVersions"].toString();p.ssl.serverName=s["serverName"].toString();p.ssl.walletDirectory=s["walletDirectory"].toString();p.ssl.serverDN=s["serverDN"].toString();p.ssl.damengKeystoreDirectory=s["damengKeystoreDirectory"].toString();p.ssl.saveDamengKeystorePassword=s["saveDamengKeystorePassword"].toBool();
     p.ssh.enabled=t["enabled"].toBool();p.ssh.host=t["host"].toString();p.ssh.port=qBound(1,t["port"].toInt(22),65535);p.ssh.user=t["user"].toString();p.ssh.authentication=SshAuthentication(qBound(0,t["authentication"].toInt(),3));p.ssh.keyFile=t["keyFile"].toString();p.ssh.knownHostsFile=t["knownHostsFile"].toString();p.ssh.hostKey=t["hostKey"].toString();p.ssh.savePassword=t["savePassword"].toBool();p.ssh.savePassphrase=t["savePassphrase"].toBool();
+    p.ssh.jumpIds.clear();
+    for (const auto &id : t["jumpIds"].toArray()) p.ssh.jumpIds << id.toString();
+    p.ssh.environment=SshEnvironment(qBound(0,t["environment"].toInt(),3));
+    p.ssh.sessionOptions.reset();
+    if (t["sessionOptions"].isObject()) p.ssh.sessionOptions=readSshSessionOptions(t["sessionOptions"].toObject());
+    else if (p.driver==DatabaseKind::Ssh && !t.contains("sessionOptions")) {
+        auto legacy=effectiveSshSessionOptions(p);
+        legacy.connectTimeout=qBound(1,legacy.connectTimeout,60);
+        legacy.keepAliveSeconds=qBound(0,legacy.keepAliveSeconds,3600);
+        if (!(legacy==SshSessionOptions{})) p.ssh.sessionOptions=legacy;
+    }
+    p.ssh.startupCommand=t["startupCommand"].toString();
+    p.ssh.runStartupCommand=t["runStartupCommand"].toBool();
     p.http.enabled=h["enabled"].toBool();p.http.url=h["url"].toString();p.http.authentication=h["authentication"].toBool();p.http.user=h["user"].toString();p.http.savePassword=h["savePassword"].toBool();p.http.base64=h["base64"].toBool();p.http.proxyEnabled=h["proxyEnabled"].toBool();p.http.proxyHost=h["proxyHost"].toString();p.http.proxyPort=qBound(1,h["proxyPort"].toInt(8080),65535);p.http.proxyUser=h["proxyUser"].toString();
     p.oracle.addressKind=OracleAddressKind(qBound(0,o["addressKind"].toInt(),2));p.oracle.role=OracleRole(qBound(0,o["role"].toInt(),2));p.oracle.clientDirectory=o["clientDirectory"].toString();p.oracle.configDirectory=o["configDirectory"].toString();p.oracle.externalAuthentication=o["externalAuthentication"].toBool();
 }
 void validateConnectionOptions(const ConnectionProfile& p){
     if (p.driver == DatabaseKind::Ssh) {
         const auto &ssh = p.ssh;
+        if (ssh.jumpIds.size() > maxSshJumpHosts) fail("SSH 最多允许 8 个跳板");
+        QSet<QString> visited;
+        for (const auto &id : ssh.jumpIds) {
+            if (id.isEmpty() || id == p.id || visited.contains(id)) fail("SSH 跳板链路包含重复连接");
+            visited.insert(id);
+        }
         if (ssh.host.isEmpty() || ssh.user.isEmpty() || ssh.host.contains(QChar(0)) || ssh.user.contains(QChar(0)))
             fail("请填写有效的 SSH 主机和用户名");
         if (ssh.port < 1 || ssh.port > 65535) fail("SSH 端口无效");
-        if (p.advanced.connectTimeout < 1 || p.advanced.connectTimeout > 60) fail("SSH 连接超时应为 1–60 秒");
+        const auto session=effectiveSshSessionOptions(p);
+        if (session.connectTimeout<1 || session.connectTimeout>60 || session.operationTimeout<1 ||
+            session.operationTimeout>300 || session.keepAliveSeconds<0 || session.keepAliveSeconds>3600)
+            fail("SSH 超时或保活间隔超出允许范围");
+        if (ssh.startupCommand.size()>maxSshStartupCommand || ssh.startupCommand.contains(QChar(0)))
+            fail("SSH 登录后命令无效或超过 4096 字符");
         switch (ssh.authentication) {
         case SshAuthentication::Password:
         case SshAuthentication::Agent:
