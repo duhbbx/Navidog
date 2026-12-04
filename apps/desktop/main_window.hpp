@@ -105,6 +105,7 @@ class MainWindow final : public QMainWindow {
                            std::function<void(QString)> resume = {}, int savedSection = -1);
     bool returnFromDriverManager(WorkspacePane*);
     void openDatabaseSearch(const QString &, const navidog::CatalogNode &);
+    void openDatabaseSearch(const QString &, const navidog::CatalogNode &, const QJsonObject& restoredState);
     void runDatabaseSqlFile(const QString &, const navidog::CatalogNode &);
     void dumpDatabaseSql(const QString &, const navidog::CatalogNode &,
                          bool withData);
@@ -179,6 +180,7 @@ class MainWindow final : public QMainWindow {
                           navidog::DatabaseVersion);
     void closeDatabase(QTreeWidgetItem *);
     void populateNavigationMenu(QMenu *, QTreeWidgetItem *);
+    void populateCatalogMenu(QMenu *, QTreeWidgetItem *, const std::function<void()> &refreshSearch);
     ObjectsPane *createObjectsPane(const navidog::ConnectionProfile &,
                                    const navidog::CatalogNode &);
     void openObjects(QTreeWidgetItem *, bool activate = true);
@@ -190,6 +192,7 @@ class MainWindow final : public QMainWindow {
     void newErProject();
     void openErProject();
     void importErProject(QTreeWidgetItem *context = nullptr);
+    void importErProject(const QString &profileId, const navidog::CatalogNode &);
     bool saveWorkspace();
     void openObject(QTreeWidgetItem *, bool definition);
     void

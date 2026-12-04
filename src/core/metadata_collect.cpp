@@ -30,15 +30,17 @@ QString literal(QString value, const ConnectionProfile &p) {
                                                 : "'") +
          value + "'";
 }
-QString stableKey(const QString &kind, const QString &schema,
-                  const QString &name) {
+} // namespace
+
+QString metadataObjectFingerprint(const QString &kind, const QString &schema,
+                                  const QString &identity) {
   return QString::fromLatin1(
-      QCryptographicHash::hash(QJsonDocument(QJsonArray{kind, schema, name})
+      QCryptographicHash::hash(QJsonDocument(QJsonArray{kind, schema, identity})
                                    .toJson(QJsonDocument::Compact),
                                QCryptographicHash::Sha256)
           .toHex());
 }
-} // namespace
+
 void metadata_detail::appendPostgresTypeMetadata(
     MetadataSnapshot &snapshot, const QString &schema,
     const std::function<QueryResult(const QString &, int)> &read) {
@@ -86,7 +88,7 @@ void metadata_detail::appendPostgresTypeMetadata(
       type.database = snapshot.database;
       type.schema = row[0].toString();
       type.name = row[1].toString();
-      type.key = stableKey(type.kind, type.schema, oid);
+      type.key = metadataObjectFingerprint(type.kind, type.schema, oid);
       type.type = row[3].toString() == "c" ? postgresComposite : postgresEnum;
       shapes.push_back(std::move(type));
       previousOid = oid;
@@ -115,7 +117,7 @@ void metadata_detail::appendPostgresTypeMetadata(
 }
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
-                                 const Cancellation &cancel, bool searchOnly) {
+                                 const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
   if (usesExtendedCatalog(p.driver))
     return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
   if (isTrinoFamily(p.driver))
@@ -285,12 +287,13 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   } else if (p.driver == DatabaseKind::SQLite) {
     out.caseSensitive = false;
     out.searchPath = QStringList{"main"};
-    tables = "SELECT 'main',name,type,name FROM main.sqlite_schema WHERE type "
-             "IN('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name";
+    const QString userTables = includeSystemObjects ? QString{} : " AND substr(lower(m.name),1,7)<>'sqlite_'";
+    tables = "SELECT 'main',m.name,m.type,m.name FROM main.sqlite_schema m WHERE m.type "
+             "IN('table','view')" + userTables + " ORDER BY m.name";
     columns =
         "SELECT 'main',m.name,c.cid+1,c.name,c.type,CASE WHEN c.\"notnull\"=1 AND c.hidden=0 THEN 1 ELSE 0 END FROM main.sqlite_schema m "
-        "JOIN pragma_table_xinfo(m.name) c WHERE m.type IN('table','view') AND "
-        "m.name NOT LIKE 'sqlite_%' ORDER BY m.name,c.cid";
+        "JOIN pragma_table_xinfo(m.name) c WHERE m.type IN('table','view')" +
+        userTables + " ORDER BY m.name,c.cid";
     routines = "SELECT 'main',name,'function','',name||':'||narg,CASE WHEN "
                "narg<0 THEN 0 ELSE narg END,CASE WHEN narg<0 THEN 2147483647 "
                "ELSE narg END,CASE WHEN narg<0 THEN 1 ELSE 0 END,type,flags FROM "
@@ -452,7 +455,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     o.name = row[1].toString();
     o.kind = row[2].toString();
     o.database = p.database;
-    o.key = stableKey(o.kind, o.schema, o.name);
+    o.key = metadataObjectFingerprint(o.kind, o.schema, o.name);
     if (usesNativePostgres(p.driver) && o.kind == "table" && row.size() >= 6) {
       o.noDescendantsKnown = row[4].toInt() == 1;
       o.primaryKey = metadata_detail::decodePrimaryKey(row[5].toString());
@@ -490,7 +493,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     o.kind = row[2].toString();
     o.type = row[3].toString();
     o.database = p.database;
-    o.key = stableKey(o.kind, o.schema, row[4].toString());
+    o.key = metadataObjectFingerprint(o.kind, o.schema, row[4].toString());
     o.minArgs = row[5].toInt();
     o.maxArgs = row[6].toInt();
     o.variadic = row[7].toBool();
@@ -527,7 +530,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     out.routinesComplete &= !rows.truncated && !rows.cellTruncated;
     for (const auto &row : rows.rows) {
       auto id =
-          stableKey(row[2].toString(), row[0].toString(), row[3].toString());
+          metadataObjectFingerprint(row[2].toString(), row[0].toString(), row[3].toString());
       auto found = routineIds.constFind(id);
       if (found == routineIds.cend())
         continue;
@@ -566,7 +569,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       QHash<QString, int> byName;
       if (lines) for (auto it = routineIds.cbegin(); it != routineIds.cend(); ++it) {
         const auto& object = out.objects[it.value()];
-        byName.insert(stableKey(object.kind, object.schema, object.name), it.value());
+        byName.insert(metadataObjectFingerprint(object.kind, object.schema, object.name), it.value());
       }
       QSet<int> oversized;
       for (const auto& row : result.rows) {
@@ -575,8 +578,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         int index = -1;
         if (routine) {
           const auto kind = row.value(2).toString();
-          index = lines ? byName.value(stableKey(kind, owner, name), -1)
-                        : routineIds.value(stableKey(kind, owner, row.value(3).toString()), -1);
+          index = lines ? byName.value(metadataObjectFingerprint(kind, owner, name), -1)
+                        : routineIds.value(metadataObjectFingerprint(kind, owner, row.value(3).toString()), -1);
         } else {
           index = relations.value({owner, name}, -1);
         }
@@ -593,7 +596,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       }
       if (lines && result.truncated && !result.rows.isEmpty()) {
         const auto& last = result.rows.back();
-        const auto index = byName.value(stableKey(last.value(2).toString(), last.value(0).toString(),
+        const auto index = byName.value(metadataObjectFingerprint(last.value(2).toString(), last.value(0).toString(),
                                                   last.value(1).toString()), -1);
         if (index >= 0) out.objects[index].definition.clear();
       }
@@ -653,7 +656,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   } else if(usesNativePostgres(p.driver)) {
     extraObjects="SELECT ''::text,datname::text,'database'::text,''::text,oid::text FROM pg_database WHERE datallowconn AND has_database_privilege(oid,'CONNECT') UNION ALL "
       "SELECT ''::text,nspname::text,'schema','',oid::text FROM pg_namespace WHERE nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp_%' AND has_schema_privilege(oid,'USAGE') UNION ALL "
-      "SELECT n.nspname,c.relname,CASE WHEN c.relkind='S' THEN 'sequence' ELSE 'index' END,'',c.oid::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('S','i','I') AND n.nspname NOT IN('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%' AND has_schema_privilege(n.oid,'USAGE') UNION ALL "
+      "SELECT n.nspname,c.relname,CASE WHEN c.relkind='S' THEN 'sequence' ELSE 'index' END,COALESCE(t.relname::text,''),c.oid::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_index i ON i.indexrelid=c.oid LEFT JOIN pg_class t ON t.oid=i.indrelid WHERE c.relkind IN('S','i','I') AND n.nspname NOT IN('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%' AND has_schema_privilege(n.oid,'USAGE') UNION ALL "
       "SELECT n.nspname,t.tgname,'trigger',c.relname,t.oid::text FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal AND has_schema_privilege(n.oid,'USAGE') AND has_table_privilege(c.oid,'TRIGGER') UNION ALL "
       "SELECT n.nspname,t.typname,'type','',t.oid::text FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE t.typtype IN('c','d','e','r','m') AND n.nspname NOT IN('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%' AND has_type_privilege(t.oid,'USAGE')";
   } else if(p.driver==DatabaseKind::SQLite) {
@@ -688,7 +691,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       for(const auto &row:rows.rows) {
         if(row.size()<5)throw std::runtime_error("invalid extra object metadata shape");
         MetadataObject o;o.schema=row[0].toString();o.name=row[1].toString();o.kind=row[2].toString();o.type=row[3].toString();o.database=p.database;
-        o.key=stableKey(o.kind,o.schema,row[4].toString());out.objects.push_back(std::move(o));
+        o.key=metadataObjectFingerprint(o.kind,o.schema,row[4].toString());out.objects.push_back(std::move(o));
       }
     } catch(const std::exception &) {out.objectWarning="其他对象目录未完成；已读取的表、字段和例程仍可使用";}
   } else if(!extraObjects.isEmpty())out.objectWarning="本轮其他对象候选读取已延后";
@@ -729,7 +732,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         object.database = p.database;
         object.schema = row[0].toString();
         object.name = row[1].toString();
-        object.key = stableKey(object.kind, object.schema, object.name);
+        object.key = metadataObjectFingerprint(object.kind, object.schema, object.name);
         MetadataOracleSynonym target{row[2].toString(), row[3].toString(), row[4].toInt() == 1};
         if (!rows.cellTruncated && !target.name.isEmpty() && (!target.schema.isEmpty() || target.remote))
           object.oracleSynonym = std::move(target);
@@ -762,7 +765,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         link.schema = row[0].toString();
         link.name = row[1].toString();
         link.type = "Oracle database link";
-        link.key = stableKey(link.kind, link.schema, link.name);
+        link.key = metadataObjectFingerprint(link.kind, link.schema, link.name);
         links.push_back(std::move(link));
       }
       out.objects += links;
@@ -796,7 +799,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
           object.database = p.database;
           object.name = row.front().toString();
           object.type = "OceanBase 表组";
-          object.key = stableKey(object.kind, {}, object.name);
+          object.key = metadataObjectFingerprint(object.kind, {}, object.name);
           groups.push_back(std::move(object));
         }
         if (!rows.cellTruncated) out.objects += groups;
@@ -834,7 +837,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
           QHash<int, QVector<MetadataColumn>> keys;
           for (const auto &row : found.rows) {
             if (row.size() != 4) throw std::runtime_error("unexpected SQL Server index key shape");
-            const auto id = indexes.constFind(stableKey("index", row[0].toString(), row[1].toString()));
+            const auto id = indexes.constFind(metadataObjectFingerprint("index", row[0].toString(), row[1].toString()));
             if (id == indexes.cend()) continue;
             auto &columns = keys[*id];
             const auto ordinal = row[2].toInt();
@@ -872,7 +875,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         object.name = row[1].toString();
         object.type = row[2].toString();
         object.kind = "statistic";
-        object.key = stableKey(object.kind, object.schema, row[3].toString());
+        object.key = metadataObjectFingerprint(object.kind, object.schema, row[3].toString());
         out.objects.push_back(std::move(object));
       }
     } catch (const std::exception &) {
@@ -949,7 +952,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
           object.name = row[1].toString();
           object.kind = row[2].toString();
           object.type = row[3].toString();
-          object.key = stableKey("package_member", object.schema, row[4].toString());
+          object.key = metadataObjectFingerprint("package_member", object.schema, row[4].toString());
           object.database = p.database;
           object.minArgs = row[5].toInt();
           object.maxArgs = row[6].toInt();
@@ -964,7 +967,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
           if (!formals.truncated && !formals.cellTruncated)
             for (const auto &row : formals.rows) {
               if (row.size() != 8) continue;
-              const auto found = membersById.constFind(stableKey("package_member", row[0].toString(), row[1].toString()));
+              const auto found = membersById.constFind(metadataObjectFingerprint("package_member", row[0].toString(), row[1].toString()));
               if (found == membersById.cend()) continue;
               MetadataColumn parameter{row[3].toString(), row[4].toString(), row[5].toString(), row[2].toInt()};
               parameter.input = row[6].toBool();
@@ -990,7 +993,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
           const auto kind = row[1].toString().isEmpty() ? "function" : "package_member";
           const auto value = row[3].toString();
           if (value == "TABLE" || value == "SCALAR")
-            macros.insert(stableKey(kind, row[0].toString(), row[2].toString()),
+            macros.insert(metadataObjectFingerprint(kind, row[0].toString(), row[2].toString()),
                           value == "TABLE" ? Kind::Table : Kind::Scalar);
         }
         for (auto &object : out.objects) {
@@ -1010,7 +1013,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       if (!result.truncated && !result.cellTruncated)
         for (const auto &row : result.rows) {
           if (row.size() != 5) continue;
-          const auto key = stableKey("function", row[0].toString(), row[1].toString());
+          const auto key = metadataObjectFingerprint("function", row[0].toString(), row[1].toString());
           const auto found = routineIds.constFind(key);
           if (found != routineIds.cend())
             out.objects[*found].resultColumns.push_back(
@@ -1043,7 +1046,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       if (!result.truncated && !result.cellTruncated)
         for (const auto &row : result.rows) {
           if (row.size() != 4) continue;
-          const auto routine = routineIds.constFind(stableKey("function", row[0].toString(), row[1].toString()));
+          const auto routine = routineIds.constFind(metadataObjectFingerprint("function", row[0].toString(), row[1].toString()));
           const auto relation = relations.constFind({row[2].toString(), row[3].toString()});
           if (routine == routineIds.cend() || relation == relations.cend()) continue;
           const auto &fields = out.objects[*relation].columns;
@@ -1078,7 +1081,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
           "WHERE o.type IN('IF','TF','FT') AND o.is_ms_shipped=0 ORDER BY o.object_id,c.column_id", 20000);
       if (!result.truncated && !result.cellTruncated)
         for (const auto &row : result.rows) {
-          const auto key = stableKey("function", row[0].toString(), row[1].toString());
+          const auto key = metadataObjectFingerprint("function", row[0].toString(), row[1].toString());
           const auto found = routineIds.constFind(key);
           if (found != routineIds.cend())
             out.objects[*found].resultColumns.push_back(

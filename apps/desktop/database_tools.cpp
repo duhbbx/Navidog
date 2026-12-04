@@ -10,24 +10,32 @@
 #include "database_action_form.hpp"
 #include "dictionary_wizard.hpp"
 #include "workspace_pane.hpp"
+#include "navidog/credentials.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/local_store.hpp"
+#include "navidog/secret_store.hpp"
 
+#include <QButtonGroup>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFontMetricsF>
 #include <QHeaderView>
 #include <QMimeData>
-#include <QScrollBar>
+#include <QRegularExpression>
+#include <QShowEvent>
 #include <QSplitter>
 #include "message_dialog.hpp"
+#include <QScrollArea>
 #include <QStandardItemModel>
-#include <QTextEdit>
 #include <QTextLayout>
+#include <QTextEdit>
+#include <QScrollBar>
+#include <QTimer>
 #include <QUuid>
 #include <algorithm>
 #include <limits>
@@ -516,28 +524,349 @@ private:
     QLabel *status_;
 };
 
+QVBoxLayout* searchOptionGroup(QWidget* group, const QString& title) {
+    group->setProperty("searchOptionGroup", true);
+    auto* layout = new QVBoxLayout(group);
+    layout->setContentsMargins(0, 12, 0, 4);
+    layout->setSpacing(8);
+    auto* heading = new QLabel(title, group);
+    heading->setProperty("searchOptionTitle", true);
+    layout->addWidget(heading);
+    group->setAccessibleName(title);
+    return layout;
+}
+
+class SearchChoices final : public QWidget {
+public:
+    SearchChoices(const QString& key, const QString& title, int columns, bool allowSelectAll = false)
+        : grid_(new QGridLayout), columns_(columns) {
+        setObjectName(key);
+        auto* layout = searchOptionGroup(this, title);
+        if (allowSelectAll) {
+            auto* header = new QHBoxLayout;
+            auto* heading = layout->takeAt(0);
+            header->addWidget(heading->widget());
+            delete heading;
+            header->addStretch();
+            all_ = new ui::CheckBox("全选", this);
+            all_->setObjectName(key + "_all");
+            header->addWidget(all_);
+            layout->addLayout(header);
+            connect(all_, &QCheckBox::toggled, this, [this](bool checked) {
+                for (const auto& [id, box] : checks_) {
+                    const QSignalBlocker blocked(box);
+                    box->setChecked(checked);
+                }
+                if (changed) changed();
+            });
+        }
+        grid_->setContentsMargins(0, 0, 0, 0);
+        grid_->setHorizontalSpacing(16);
+        grid_->setVerticalSpacing(8);
+        layout->addLayout(grid_);
+        for (int column = 0; column < columns_; ++column) grid_->setColumnStretch(column, 1);
+    }
+
+    void setChoices(const QList<QPair<QString, QString>>& items, const QStringList& checked) {
+        checks_.clear();
+        while (auto* item = grid_->takeAt(0)) {
+            delete item->widget();
+            delete item;
+        }
+        for (const auto& [key, title] : items) {
+            auto* box = new ui::CheckBox(title, this);
+            box->setObjectName(objectName() + "_" + key);
+            box->setChecked(checked.contains(key));
+            const int position = int(checks_.size());
+            grid_->addWidget(box, position / columns_, position % columns_);
+            checks_.append({key, box});
+            connect(box, &QCheckBox::toggled, this, [this] {
+                updateAllCheck();
+                if (changed) changed();
+            });
+        }
+        setVisible(!checks_.isEmpty());
+        updateAllCheck();
+    }
+
+    QStringList selected() const {
+        QStringList selected;
+        for (const auto& [key, box] : checks_)
+            if (box->isChecked() && box->isEnabled()) selected << key;
+        return selected;
+    }
+    bool allSelected() const { return selected().size() == checks_.size(); }
+    void setChoiceEnabled(const QString& key, bool enabled) {
+        for (const auto& [id, box] : checks_)
+            if (id == key) box->setEnabled(enabled);
+    }
+    std::function<void()> changed;
+
+private:
+    void updateAllCheck() {
+        if (!all_) return;
+        const QSignalBlocker blocked(all_);
+        all_->setChecked(allSelected());
+    }
+
+    QGridLayout* grid_;
+    int columns_;
+    QList<QPair<QString, ui::CheckBox*>> checks_;
+    ui::CheckBox* all_ = nullptr;
+};
+
+struct SearchNamespaces {
+    bool database = false;
+    bool schema = false;
+};
+
+SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
+    const auto kind = profile.driver;
+    if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird ||
+        (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
+        return {};
+    if (kind == K::DuckDb) return {false, true};
+    if (isFileDatabase(kind)) return {};
+    if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || isRedisFamily(kind) || isMongoFamily(kind))
+        return {true, false};
+    if (usesNativePostgres(kind) || kind == K::SQLServer || isTrinoFamily(kind))
+        return {true, !profile.http.enabled};
+    if (isInterSystems(kind) || isSpanner(kind) || isManualJdbc(kind)) return {};
+    return {!usesSchemaAtConnection(kind), usesSchemaAtConnection(kind) && !profile.http.enabled};
+}
+
+struct SearchNamespaceResult {
+    std::optional<QVector<CatalogNode>> databases, schemas;
+    QString error;
+    bool needsCredentials = false;
+};
+
+SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchNamespaces controls,
+                                           const QString& database, bool authenticated,
+                                           const Cancellation& cancel) {
+    SearchNamespaceResult result;
+    profile.advanced.initialSql.clear();
+    if (isFileDatabase(profile.driver)) profile.readOnly = true;
+    try {
+        if (!authenticated) {
+            useSessionCredentialsOnly(profile);
+            if (hasRememberedSecrets(profile) && !profile.secretsLoaded) loadConnectionSecrets(profile);
+            const bool missingDatabase = !isFileDatabase(profile.driver) && profile.password.isEmpty() &&
+                profile.credentialSource != CredentialSource::Passwordless &&
+                !(usesOracleSql(profile.driver) && profile.oracle.externalAuthentication);
+            const bool missingSsh = profile.ssh.enabled && profile.ssh.password.isEmpty() &&
+                (profile.ssh.authentication == SshAuthentication::Password ||
+                 profile.ssh.authentication == SshAuthentication::PasswordAndKey);
+            const bool missingHttp = profile.http.enabled && profile.http.authentication &&
+                profile.http.password.isEmpty();
+            const bool missingKeystore = profile.driver == K::Dameng && profile.tls &&
+                profile.ssl.damengKeystorePassword.isEmpty();
+            if (missingDatabase || missingSsh || missingHttp || missingKeystore ||
+                profile.credentialSource == CredentialSource::LocalDocker) {
+                result.needsCredentials = true;
+                return result;
+            }
+        }
+        if (cancel->load()) return result;
+        auto connection = connectDatabase(profile);
+        CatalogNode root;
+        root.database = profile.database;
+        if (isRedisFamily(profile.driver)) {
+            const auto info = connection->execute("INFO KEYSPACE", {256, 1024 * 1024, 65536}, cancel);
+            if (!info.error.isEmpty()) throw std::runtime_error(info.error.toStdString());
+            auto& nodes = result.databases.emplace();
+            const QRegularExpression pattern("(?:^|\\n)db([0-9]+):");
+            auto add = [&](const QString& name) {
+                CatalogNode node;
+                node.kind = "database";
+                node.database = node.name = name;
+                nodes.append(node);
+            };
+            if (profile.database.isEmpty()) add("0");
+            for (const auto& row : info.rows) for (const auto& cell : row) {
+                auto names = pattern.globalMatch(cell.toString());
+                while (names.hasNext()) add(names.next().captured(1));
+            }
+            return result;
+        }
+        auto catalog = loadCatalog(*connection, profile, root, cancel);
+        if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
+        if (controls.database) result.databases = catalog.nodes;
+        if (controls.schema) {
+            if (controls.database && !cancel->load()) {
+                root.kind = "database";
+                if (!database.isEmpty() && profile.database != database) {
+                    root.database = database;
+                    profile = scopeDatabase(std::move(profile), root);
+                    connection = connectDatabase(profile);
+                }
+                catalog = loadCatalog(*connection, profile, root, cancel);
+                if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
+            }
+            result.schemas = std::move(catalog.nodes);
+        }
+    } catch (const std::exception& e) {
+        result.error = QString::fromUtf8(e.what());
+    }
+    return result;
+}
+
+QStringList searchKinds(K driver, SearchNamespaces scope) {
+    if (isRedisFamily(driver)) return {"redisKey"};
+    if (isMongoFamily(driver)) return {"mongoCollection"};
+    if (isCommandDatabase(driver) || driver == K::Unknown || driver == K::Ssh) return {};
+    QStringList kinds{"table", "view"};
+    if (scope.database) kinds << "database";
+    if (scope.schema || driver == K::SQLite) kinds << "schema";
+    if (isMySqlFamily(driver) || driver == K::SQLite || driver == K::DuckDb || driver == K::Firebird ||
+        driver == K::SQLServer || usesNativePostgres(driver) || usesSchemaAtConnection(driver))
+        kinds << "index";
+    if (driver != K::SQLite && (supportsSourceDesign(driver, "function") || usesJdbcCatalog(driver) ||
+        usesExtendedCatalog(driver) || driver == K::SQLServer))
+        kinds << "function";
+    if (supportsSourceDesign(driver, "procedure")) kinds << "procedure";
+    if (supportsSourceDesign(driver, "trigger") || driver == K::Firebird) kinds << "trigger";
+    if (supportsSourceDesign(driver, "materializedView") || isAnalyticalMySql(driver)) kinds << "materializedView";
+    if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == K::DuckDb ||
+        driver == K::Firebird || driver == K::SQLServer)
+        kinds << "sequence" << "type";
+    if (driver == K::MariaDB) kinds << "sequence";
+    if (driver == K::DuckDb || driver == K::Firebird || driver == K::SQLServer) kinds << "constraint";
+    if (usesOracleSql(driver)) kinds << "synonym" << "package";
+    if (supportsSourceDesign(driver, "event")) kinds << "event";
+    return kinds;
+}
+
+constexpr int searchHighlightRole = Qt::UserRole + 1;
+
+class SearchResultDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        const auto highlights = index.data(searchHighlightRole).toList();
+        if (highlights.isEmpty()) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+
+        QStyleOptionViewItem item(option);
+        initStyleOption(&item, index);
+        const auto* style = item.widget ? item.widget->style() : QApplication::style();
+        const auto textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget)
+                              .adjusted(3, 0, -3, 0);
+        if (textRect.isEmpty()) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        const auto text = item.fontMetrics.elidedText(item.text, Qt::ElideRight, textRect.width());
+        const int visibleLength = int(text.size()) - (text != item.text && text.endsWith(QChar(0x2026)) ? 1 : 0);
+        item.text.clear();
+        style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
+
+        QVector<QTextLayout::FormatRange> formats;
+        QTextCharFormat highlight;
+        highlight.setBackground(QColor("#ffe2a7"));
+        highlight.setForeground(QColor("#543508"));
+        for (const auto& value : highlights) {
+            const auto range = value.toPoint();
+            if (range.x() < visibleLength)
+                formats.append({range.x(), qMin(range.y(), visibleLength - range.x()), highlight});
+        }
+        QTextLayout line(text, item.font);
+        line.setFormats(formats);
+        line.beginLayout();
+        auto row = line.createLine();
+        if (row.isValid()) row.setLineWidth(textRect.width());
+        line.endLayout();
+        if (!row.isValid()) return;
+
+        painter->save();
+        painter->setClipRect(textRect, Qt::IntersectClip);
+        const auto group = !item.state.testFlag(QStyle::State_Enabled) ? QPalette::Disabled
+            : item.state.testFlag(QStyle::State_Active) ? QPalette::Active : QPalette::Inactive;
+        const auto role = item.state.testFlag(QStyle::State_Selected) ? QPalette::HighlightedText : QPalette::Text;
+        painter->setPen(item.palette.color(group, role));
+        line.draw(painter, QPointF(textRect.left(), textRect.top() + (textRect.height() - row.height()) / 2));
+        painter->restore();
+    }
+};
+
+void applySearchHighlights(QStandardItem& item, const SearchHighlightRanges& highlights, int offset = 0) {
+    if (highlights.isEmpty()) return;
+    QVariantList ranges;
+    ranges.reserve(highlights.size());
+    for (const auto& [begin, length] : highlights) ranges.append(QPoint(begin + offset, length));
+    item.setData(ranges, searchHighlightRole);
+    item.setToolTip(item.text().toHtmlEscaped());
+}
+
 class DatabaseSearchPane final : public WorkspacePane {
 public:
     using ProfileLookup = std::function<std::optional<ConnectionProfile>(const QString&, const CatalogNode&, bool)>;
     using NamespaceLookup = std::function<QVector<CatalogNode>(const QString&)>;
     std::function<void(const QString&, const DatabaseSearchHit&)> openMatch;
+    std::function<void(const QString&, const DatabaseSearchHit&, const QPoint&)> showMatchMenu;
+    void refreshResults() { search(); }
 
     DatabaseSearchPane(const QVector<ConnectionProfile>& profiles, const QString& id,
-                       const CatalogNode& node, QString cachePath, ProfileLookup lookup, NamespaceLookup namespaces)
+                       const CatalogNode& node, const QJsonObject& state, QString cachePath,
+                       ProfileLookup lookup, NamespaceLookup namespaces)
         : lookup_(std::move(lookup)), namespaces_(std::move(namespaces)), cachePath_(std::move(cachePath)) {
         setObjectName("databaseSearchPane");
+        setStyleSheet(R"(
+            QWidget#databaseSearchPane { background:#f1f6fa; }
+            QFrame#connectionSection, QFrame#databaseSearchResultCard {
+                background:#ffffff; border:1px solid #d5e2ed; border-radius:8px;
+            }
+            QLabel#connectionSectionTitle { color:#204764; font-weight:600; }
+            QLabel#databaseSearchStatus, QLabel#databaseSearchNamespaceStatus { color:#46637b; }
+            QLineEdit#databaseSearchTerm, QFrame#connectionSection QComboBox {
+                background:#fcfdff; border:1px solid #becfdf; border-radius:6px;
+                min-height:22px; padding:5px 8px;
+            }
+            QFrame#connectionSection QComboBox { padding-right:24px; }
+            QWidget[searchOptionGroup="true"] { border-top:1px solid #e3ebf2; }
+            QLabel[searchOptionTitle="true"] { color:#204764; font-weight:600; }
+            QScrollArea#databaseSearchCriteria, QWidget#databaseSearchCriteriaContents {
+                background:#f1f6fa; border:0;
+            }
+            QSplitter#databaseSearchSplit::handle:horizontal {
+                background:#d5e2ed; border-left:4px solid #f1f6fa; border-right:4px solid #f1f6fa;
+            }
+            QSplitter#databaseSearchSplit::handle:horizontal:hover { background:#2277ad; }
+            QLineEdit#databaseSearchTerm:focus, QFrame#connectionSection QComboBox:focus { border-color:#2277ad; }
+        )");
         profileId = id;
         database = node.database;
         auto *layout = new QHBoxLayout(this);
-        auto *criteria = new QWidget;
-        criteria->setMaximumWidth(390);
-        auto *form = new QFormLayout(criteria);
+        layout->setContentsMargins(14, 12, 14, 12);
+        split_ = new QSplitter(Qt::Horizontal, this);
+        split_->setObjectName("databaseSearchSplit");
+        split_->setChildrenCollapsible(false);
+        split_->setHandleWidth(12);
+        layout->addWidget(split_);
+        criteriaScroll_ = new QScrollArea;
+        criteriaScroll_->setObjectName("databaseSearchCriteria");
+        criteriaScroll_->setWidgetResizable(true);
+        criteriaScroll_->setMinimumWidth(minCriteriaWidth);
+        criteriaScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto* criteria = new QWidget;
+        criteria->setObjectName("databaseSearchCriteriaContents");
+        criteriaScroll_->setWidget(criteria);
+        auto *criteriaColumn = new QVBoxLayout(criteria);
+        criteriaColumn->setContentsMargins(0, 0, 0, 0);
+        auto *form = ui::connectionForm::section(criteriaColumn, "搜索条件", "search");
+        form->setVerticalSpacing(10);
+        criteriaColumn->addStretch();
         connection_ = new ui::Select;
         connection_->setObjectName("databaseSearchConnection");
         for (const auto& profile : profiles) {
             if (profile.driver == DatabaseKind::Ssh) continue;
             connection_->addItem(ui::connectionListIcon(profile.driver), profile.name, profile.id);
             drivers_.insert(profile.id, profile.driver);
+            namespaceControls_.insert(profile.id, searchNamespaces(profile));
+            initialDatabases_.insert(profile.id, profile.database);
         }
         connection_->setCurrentIndex(connection_->findData(id));
         database_ = new ui::Select;
@@ -553,64 +882,146 @@ public:
         term_ = new ui::TextInput;
         term_->setObjectName("databaseSearchTerm");
         term_->setMaxLength(512);
-        scope_ = new ui::Select;
-        scope_->setObjectName("databaseSearchScope");
-        scope_->addItem("全部（数据、名称、字段、定义、注释）", int(DatabaseSearchScope::All));
-        scope_->addItem("表数据 / 文档 / 键值", int(DatabaseSearchScope::Data));
-        scope_->addItem("对象和字段名称", int(DatabaseSearchScope::ObjectNames));
-        scope_->addItem("对象定义（表、视图、函数、存储过程等）", int(DatabaseSearchScope::ObjectDefinitions));
-        scope_->addItem("表、字段和对象注释", int(DatabaseSearchScope::Comments));
-        mode_ = new ui::Select;
-        mode_->addItem("包含", int(DatabaseSearchMode::Contains));
-        mode_->addItem("开头匹配", int(DatabaseSearchMode::StartsWith));
-        mode_->addItem("完全匹配", int(DatabaseSearchMode::Exact));
+        term_->setPlaceholderText("输入要查找的内容");
+        scope_ = new SearchChoices("databaseSearchScope", "搜索内容", 2);
+        kinds_ = new SearchChoices("databaseSearchKinds", "对象类型", 2, true);
+        matchGroup_ = new QWidget;
+        matchGroup_->setObjectName("databaseSearchMatch");
+        auto* matchLayout = searchOptionGroup(matchGroup_, "匹配方式");
+        auto* matchGrid = new QGridLayout;
+        matchGrid->setHorizontalSpacing(16);
+        matchGrid->setVerticalSpacing(8);
+        matchGrid->setColumnStretch(0, 1);
+        matchGrid->setColumnStretch(1, 1);
+        matchLayout->addLayout(matchGrid);
+        modes_ = new QButtonGroup(matchGroup_);
+        int modePosition = 0;
+        const auto addMode = [&](DatabaseSearchMode mode, const QString& key, const QString& label) {
+            auto* button = new ui::RadioButton(label, matchGroup_);
+            button->setObjectName("databaseSearchMatch_" + key);
+            modes_->addButton(button, int(mode));
+            matchGrid->addWidget(button, modePosition / 2, modePosition % 2);
+            ++modePosition;
+            button->setChecked(mode == DatabaseSearchMode::Contains);
+            connect(button, &QRadioButton::toggled, this, [this](bool checked) {
+                if (checked) resetResults();
+            });
+        };
+        addMode(DatabaseSearchMode::Contains, "contains", "包含");
+        addMode(DatabaseSearchMode::StartsWith, "startsWith", "开头匹配");
+        addMode(DatabaseSearchMode::Exact, "exact", "完全匹配");
+        addMode(DatabaseSearchMode::WholeWord, "wholeWord", "全词匹配");
         form->addRow("连接", connection_);
         form->addRow("数据库", database_);
         form->addRow("Schema", schema_);
         databaseLabel_ = form->labelForField(database_);
         schemaLabel_ = form->labelForField(schema_);
         form->addRow("查找", term_);
-        form->addRow("范围", scope_);
-        form->addRow("匹配", mode_);
+        form->addRow(scope_);
+        form->addRow(kinds_);
+        form->addRow(matchGroup_);
+        excludeSystem_ = new ui::CheckBox("排除系统对象");
+        excludeSystem_->setObjectName("databaseSearchExcludeSystemObjects");
+        excludeSystem_->setToolTip("跳过当前数据库类型的系统库、系统 Schema 和内置对象");
+        excludeSystem_->setChecked(state.value("excludeSystemObjects").toBool(true));
+        form->addRow(excludeSystem_);
+        for (auto* field : {connection_, database_, schema_}) {
+            field->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            field->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        }
+        term_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         auto *buttons = new QHBoxLayout;
         search_ = new ui::Button("查找", "runDatabaseSearch");
+        ui::setButtonIcon(search_, ui::QuickActionIcon::Search, Qt::white);
         search_->setProperty("primary", true);
-        stop_ = new ui::Button("停止", "stopDatabaseSearch");
+        stop_ = new ui::Button("停止", "stopDatabaseSearch", ui::QuickActionIcon::Stop);
+        refreshNamespaces_ = new ui::Button("刷新目录", "refreshDatabaseSearchNamespaces", ui::QuickActionIcon::Refresh);
+        refreshNamespaces_->setToolTip("刷新数据库和 Schema 列表");
         buttons->addWidget(search_);
         buttons->addWidget(stop_);
+        buttons->addStretch();
+        buttons->addWidget(refreshNamespaces_);
         form->addRow(buttons);
+        namespaceStatus_ = new QLabel;
+        namespaceStatus_->setObjectName("databaseSearchNamespaceStatus");
+        namespaceStatus_->setTextFormat(Qt::PlainText);
+        namespaceStatus_->setWordWrap(true);
+        namespaceStatus_->hide();
+        form->addRow(namespaceStatus_);
 
-        auto *results = new QVBoxLayout;
+        auto *resultsCard = new QFrame;
+        resultsCard->setObjectName("databaseSearchResultCard");
+        auto *results = new QVBoxLayout(resultsCard);
+        results->setContentsMargins(10, 9, 10, 8);
+        results->setSpacing(7);
         status_ = new QLabel("输入查找内容开始搜索");
         status_->setObjectName("databaseSearchStatus");
         status_->setTextFormat(Qt::PlainText);
         status_->setWordWrap(true);
-        results->addWidget(status_);
+        auto* resultHeader = new QHBoxLayout;
+        resultHeader->setSpacing(9);
+        toggleCriteria_ = new ui::Button({}, "toggleDatabaseSearchCriteria", ui::QuickActionIcon::Sidebar);
+        resultHeader->addWidget(toggleCriteria_, 0, Qt::AlignTop);
+        resultHeader->addWidget(status_, 1);
+        results->addLayout(resultHeader);
         grid_ = new ui::ObjectGrid;
         grid_->setObjectName("databaseSearchResults");
         grid_->setSelectionBehavior(QAbstractItemView::SelectRows);
         grid_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        grid_->setAlternatingRowColors(true);
+        grid_->setIconSize(QSize(16, 16));
+        grid_->setItemDelegateForColumn(0, new SearchResultDelegate(grid_));
+        grid_->setItemDelegateForColumn(6, new SearchResultDelegate(grid_));
+        grid_->setContextMenuPolicy(Qt::CustomContextMenu);
+        grid_->verticalHeader()->setDefaultSectionSize(28);
+        grid_->verticalHeader()->hide();
         grid_->horizontalHeader()->setStretchLastSection(true);
         model_ = new QStandardItemModel(grid_);
         grid_->setModel(model_);
         resetResults();
         results->addWidget(grid_, 1);
-        layout->addWidget(criteria);
-        layout->addLayout(results, 1);
+        split_->addWidget(criteriaScroll_);
+        split_->addWidget(resultsCard);
+        split_->setStretchFactor(0, 0);
+        split_->setStretchFactor(1, 1);
+        criteriaWidth_ = qBound(minCriteriaWidth, state.value("criteriaWidth").toInt(380), 4096);
+        setCriteriaCollapsed(state.value("criteriaCollapsed").toBool());
+        connect(split_, &QSplitter::splitterMoved, this, [this] {
+            if (!criteriaScroll_->isHidden()) criteriaWidth_ = split_->sizes().front();
+        });
+        connect(toggleCriteria_, &QToolButton::clicked, this, [this] {
+            setCriteriaCollapsed(!criteriaScroll_->isHidden());
+        });
 
         loadScope(node.database, node.schema);
         updateControls();
         connect(connection_, QOverload<int>::of(&QComboBox::currentIndexChanged),
-                this, [this] { loadScope({}, {}); resetResults(); updateControls(); });
+                this, [this] {
+                    liveDatabases_.reset();
+                    liveSchemas_.reset();
+                    loadScope({}, {});
+                    resetResults();
+                    updateControls();
+                    refreshNamespaceChoices();
+                });
         connect(database_, &QComboBox::currentTextChanged, this, [this] {
             updateSchemas({});
             resetResults();
         });
+        const auto databaseCommitted = [this] {
+            if (namespaceControls_.value(profileId).schema) refreshNamespaceChoices();
+        };
+        connect(database_, QOverload<int>::of(&QComboBox::activated), this, databaseCommitted);
+        connect(database_->lineEdit(), &QLineEdit::editingFinished, this, databaseCommitted);
         connect(schema_, &QComboBox::currentTextChanged, this, &DatabaseSearchPane::resetResults);
-        connect(scope_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        connect(refreshNamespaces_, &QToolButton::clicked, this, [this] { refreshNamespaceChoices(true); });
+        scope_->changed = [this] { resetResults(); updateControls(); };
+        connect(excludeSystem_, &QCheckBox::toggled, this, &DatabaseSearchPane::resetResults);
+        kinds_->changed = [this] {
+            updateDataChoice();
             resetResults();
             updateControls();
-        });
+        };
         connect(term_, &QLineEdit::textChanged, this, [this] { updateControls(); });
         connect(term_, &QLineEdit::returnPressed, this, &DatabaseSearchPane::search);
         connect(search_, &QToolButton::clicked, this, &DatabaseSearchPane::search);
@@ -626,56 +1037,204 @@ public:
                 openMatch(connection_->currentData().toString(), hit);
             });
         });
+        connect(grid_, &QWidget::customContextMenuRequested, this, [this](const QPoint& point) {
+            const auto index = grid_->indexAt(point);
+            if (!index.isValid() || index.row() >= hits_.size() || !showMatchMenu) return;
+            grid_->selectRow(index.row());
+            showMatchMenu(connection_->currentData().toString(), hits_[index.row()],
+                          grid_->viewport()->mapToGlobal(point));
+        });
     }
 
-    ~DatabaseSearchPane() override { if (cancel_) cancel_->store(true); }
+    ~DatabaseSearchPane() override {
+        if (cancel_) cancel_->store(true);
+        if (namespaceCancel_) namespaceCancel_->store(true);
+    }
     QJsonObject sessionState() const override {
         return {{"kind","databaseSearch"},{"profileId",profileId},{"database",database},
-                {"schema",schema_->currentText()}};
+                {"schema",schema_->currentText()},{"criteriaWidth",criteriaWidth_},
+                {"criteriaCollapsed",criteriaScroll_->isHidden()},
+                {"excludeSystemObjects",excludeSystem_->isChecked()}};
+    }
+
+    void refreshNamespaceChoices(bool authenticate = false) {
+        const auto controls = namespaceControls_.value(profileId);
+        if (!controls.database && !controls.schema) {
+            if (namespaceCancel_) namespaceCancel_->store(true);
+            requestedNamespace_ = {};
+            namespaceNeedsCredentials_ = false;
+            setNamespaceStatus({});
+            return;
+        }
+        const auto key = qMakePair(profileId, namespaceDatabase());
+        if (!authenticate && key == requestedNamespace_) return;
+        const QPointer<DatabaseSearchPane> pane(this);
+        const auto profile = lookup_(profileId, {}, authenticate);
+        if (!pane || !profile) return;
+        if (namespaceCancel_) {
+            namespaceCancel_->store(true);
+            namespaceReloadPending_ = true;
+            return;
+        }
+        requestedNamespace_ = key;
+        namespaceNeedsCredentials_ = false;
+        const auto cancel = namespaceCancel_ = cancellation();
+        setNamespaceStatus("正在读取目录…");
+        updateControls();
+        runDatabaseJob(this, [profile = *profile, controls, key, authenticate, cancel] {
+            return readSearchNamespaces(profile, controls, key.second, authenticate, cancel);
+        }, [this, key, cancel](std::optional<SearchNamespaceResult> result, const QString& error) {
+            namespaceCancel_.reset();
+            if (!cancel->load() && profileId == key.first) {
+                if (result && result->databases) {
+                    liveDatabases_ = std::move(result->databases);
+                    updateDatabases(database_->currentText());
+                }
+                if (result && result->schemas && namespaceDatabase() == key.second) {
+                    liveSchemas_ = std::move(result->schemas);
+                    liveSchemaDatabase_ = key.second;
+                    updateSchemas(schema_->currentText());
+                }
+                const auto details = result ? result->error : error;
+                namespaceNeedsCredentials_ = result && result->needsCredentials;
+                if (namespaceNeedsCredentials_)
+                    setNamespaceStatus("连接需要验证，点击“刷新目录”后读取。");
+                else if (!details.isEmpty())
+                    setNamespaceStatus("目录读取失败，可重试。", details);
+                else
+                    setNamespaceStatus({});
+            }
+            updateControls();
+            if (std::exchange(namespaceReloadPending_, false)) {
+                requestedNamespace_ = {};
+                refreshNamespaceChoices();
+            }
+        });
+    }
+
+    void retryNamespaceChoices(const QStringList& connected) {
+        if (namespaceNeedsCredentials_ && connected.contains(profileId)) {
+            requestedNamespace_ = {};
+            refreshNamespaceChoices();
+        }
     }
 
 private:
+    void showEvent(QShowEvent* event) override {
+        WorkspacePane::showEvent(event);
+        if (!criteriaScroll_->isHidden()) applyCriteriaWidth();
+    }
+
+    void applyCriteriaWidth() {
+        split_->setSizes({criteriaWidth_, qMax(1, split_->width() - split_->handleWidth() - criteriaWidth_)});
+    }
+
+    void setCriteriaCollapsed(bool collapsed) {
+        criteriaScroll_->setVisible(!collapsed);
+        if (!collapsed) applyCriteriaWidth();
+        const QString label = collapsed ? "展开搜索条件" : "收起搜索条件";
+        toggleCriteria_->setText(collapsed ? "展开条件" : "收起条件");
+        toggleCriteria_->setToolTip(label);
+        toggleCriteria_->setAccessibleName(label);
+    }
+
+    QString namespaceDatabase() const {
+        const auto controls = namespaceControls_.value(profileId);
+        return controls.database && controls.schema ? database_->currentText().trimmed() : QString{};
+    }
+
+    void setNamespaceStatus(const QString& text, const QString& details = {}) {
+        namespaceStatus_->setText(text);
+        namespaceStatus_->setToolTip(details.toHtmlEscaped());
+        namespaceStatus_->setVisible(!text.isEmpty());
+    }
+
+    void updateDatabases(QString selected) {
+        const QSignalBlocker blocked(database_);
+        database_->clear();
+        database_->addItem(QString{});
+        const auto nodes = liveDatabases_ ? *liveDatabases_ : namespaces_(profileId);
+        for (const auto& node : nodes)
+            if (node.kind == "database" && !node.database.isEmpty() && database_->findText(node.database) < 0)
+                database_->addItem(node.database);
+        const auto initial = initialDatabases_.value(profileId);
+        if (!initial.isEmpty() && database_->findText(initial) < 0) database_->addItem(initial);
+        database_->setEditText(selected);
+    }
+
     void updateSchemas(const QString& selected) {
         const auto kind = drivers_.value(profileId);
         const QSignalBlocker blocked(schema_);
         schema_->clear();
         schema_->addItem(QString{});
-        for (const auto& node : namespaces_(profileId))
-            if (node.kind == "schema" && (usesSchemaAtConnection(kind) || database_->currentText().isEmpty() ||
+        const bool live = liveSchemas_ && liveSchemaDatabase_ == namespaceDatabase();
+        const auto nodes = live ? *liveSchemas_ : namespaces_(profileId);
+        for (const auto& node : nodes)
+            if (node.kind == "schema" && (live || usesSchemaAtConnection(kind) || database_->currentText().isEmpty() ||
                 node.database == database_->currentText()) && schema_->findText(node.schema) < 0)
                 schema_->addItem(node.schema);
         schema_->setEditText(selected);
         database = database_->currentText();
     }
 
+    void updateDataChoice() {
+        const auto kinds = kinds_->selected();
+        const auto relations = {"table", "view", "materializedView", "mongoCollection", "redisKey"};
+        scope_->setChoiceEnabled("data", std::any_of(relations.begin(), relations.end(),
+            [&](const char* relation) { return kinds.contains(relation); }));
+    }
+
     void loadScope(const QString& selected, const QString& schema) {
         profileId = connection_->currentData().toString();
-        {
-            const QSignalBlocker blocked(database_);
-            database_->clear();
-            database_->addItem(QString{});
-            for (const auto& node : namespaces_(profileId))
-                if (node.kind == "database") database_->addItem(node.database);
-            database_->setEditText(selected);
+        const auto namespaces = namespaceControls_.value(profileId);
+        updateDatabases(namespaces.database ? selected : QString{});
+        updateSchemas(namespaces.schema ? schema : QString{});
+        const auto driver = drivers_.value(profileId);
+        const auto supported = searchKinds(driver, namespaces);
+        QList<QPair<QString, QString>> types;
+        for (const auto& kind : supported) types.append({kind, searchObjectKind(kind)});
+        kinds_->setChoices(types, supported);
+
+        if (isRedisFamily(driver)) {
+            scope_->setChoices({{"names", "键名称"}, {"data", "键值"}}, {"names"});
+        } else if (isMongoFamily(driver)) {
+            scope_->setChoices({{"names", "集合名称"}, {"definitions", "集合与索引定义"},
+                                {"comments", "集合选项"}, {"data", "文档数据"}},
+                               {"names", "definitions", "comments"});
+        } else if (!supported.isEmpty()) {
+            scope_->setChoices({{"names", "对象和字段名称"}, {"definitions", "对象定义"},
+                                {"comments", "对象和字段注释"}, {"data", "表和视图数据"}},
+                               {"names", "definitions", "comments"});
+        } else {
+            scope_->setChoices({}, {});
         }
-        updateSchemas(schema);
+        updateDataChoice();
     }
 
     void resetResults() {
         hits_.clear();
         model_->clear();
         model_->setHorizontalHeaderLabels({"名称", "匹配数量", "类型", "数据库", "Schema", "命中范围", "摘要"});
+        const QList<int> widths{148, 76, 92, 110, 92, 104};
+        for (int column = 0; column < widths.size(); ++column)
+            grid_->setColumnWidth(column, widths[column]);
+        const auto namespaces = namespaceControls_.value(profileId);
+        grid_->setColumnHidden(3, !namespaces.database);
+        grid_->setColumnHidden(4, !namespaces.schema);
     }
 
     void updateControls() {
-        const auto kind = drivers_.value(profileId);
         const bool active = bool(cancel_);
         connection_->setEnabled(!active);
         term_->setEnabled(!active);
         scope_->setEnabled(!active);
-        mode_->setEnabled(!active);
-        const bool hasDatabase = !isFileDatabase(kind) && kind != K::Unknown && !usesSchemaAtConnection(kind);
-        const bool hasSchema = usesNativePostgres(kind) || kind == K::SQLServer || kind == K::DuckDb || usesSchemaAtConnection(kind);
+        kinds_->setEnabled(!active);
+        matchGroup_->setEnabled(!active);
+        excludeSystem_->setVisible(!isRedisFamily(drivers_.value(profileId)));
+        excludeSystem_->setEnabled(!active);
+        const auto [hasDatabase, hasSchema] = namespaceControls_.value(profileId);
+        refreshNamespaces_->setVisible(hasDatabase || hasSchema);
+        refreshNamespaces_->setEnabled(!active && !namespaceCancel_);
         database_->setVisible(hasDatabase);
         databaseLabel_->setVisible(hasDatabase);
         schema_->setVisible(hasSchema);
@@ -683,31 +1242,72 @@ private:
         database_->setEnabled(!active && hasDatabase);
         schema_->setEnabled(!active && hasSchema);
         database_->lineEdit()->setPlaceholderText("留空查找连接下所有数据库");
-        search_->setEnabled(!active && !profileId.isEmpty() && !term_->text().isEmpty());
+        search_->setEnabled(!active && !profileId.isEmpty() && !term_->text().isEmpty() &&
+                            !scope_->selected().isEmpty() && !kinds_->selected().isEmpty());
         stop_->setEnabled(active);
+    }
+
+    void appendHits(const QVector<DatabaseSearchHit>& hits, int from = 0) {
+        for (int i = from; i < hits.size(); ++i) {
+            const auto& hit = hits.at(i);
+            hits_.append(hit);
+            auto icon = ui::objectIcon(hit.node.kind);
+            if (icon.isNull()) icon = ui::quickActionIcon(ui::QuickActionIcon::Document, false);
+            const auto name = relationName(hit.node);
+            auto* nameItem = new QStandardItem(icon, name);
+            auto* summary = new QStandardItem(hit.matchPreview.text);
+            applySearchHighlights(*nameItem, hit.nameHighlights, int(name.size() - hit.node.object.size()));
+            applySearchHighlights(*summary, hit.matchPreview.highlights);
+            model_->appendRow({nameItem, new QStandardItem(QString::number(hit.matches)),
+                               new QStandardItem(searchObjectKind(hit.node.kind)), new QStandardItem(hit.node.database),
+                               new QStandardItem(hit.node.schema), new QStandardItem(hit.matchedIn), summary});
+        }
     }
 
     void search() {
         if (!search_->isEnabled()) return;
-        CatalogNode node;
-        const auto type = DatabaseSearchScope(scope_->currentData().toInt());
+        const auto selectedScopes = scope_->selected();
+        DatabaseSearchScopes scopes;
+        if (selectedScopes.contains("names")) scopes |= DatabaseSearchScope::ObjectNames;
+        if (selectedScopes.contains("definitions")) scopes |= DatabaseSearchScope::ObjectDefinitions;
+        if (selectedScopes.contains("comments")) scopes |= DatabaseSearchScope::Comments;
+        if (selectedScopes.contains("data")) scopes |= DatabaseSearchScope::Data;
         const auto kind = drivers_.value(profileId);
-        const bool objectSearch = type != DatabaseSearchScope::Data && type != DatabaseSearchScope::All && !isCommandDatabase(kind);
-        const auto databaseName = database_->isVisible() ? database_->currentText().trimmed() : QString{};
-        auto profile = lookup_(profileId, node, !objectSearch);
-        if (!profile) return;
+        const bool searchData = scopes.testFlag(DatabaseSearchScope::Data);
+        const bool requiresConnection = searchData || isCommandDatabase(kind);
+        const auto namespaces = namespaceControls_.value(profileId);
+        const auto databaseName = namespaces.database ? database_->currentText().trimmed() : QString{};
+        const QPointer<DatabaseSearchPane> pane(this);
+        auto profile = lookup_(profileId, {}, requiresConnection);
+        if (!profile || !pane) return;
         resetResults();
-        const DatabaseSearchRequest request{schema_->isEnabled() ? schema_->currentText() : QString{}, term_->text(),
-            type, DatabaseSearchMode(mode_->currentData().toInt())};
+        const DatabaseSearchRequest request{namespaces.schema ? schema_->currentText().trimmed() : QString{},
+            term_->text(), scopes, DatabaseSearchMode(modes_->checkedId()),
+            kinds_->allSelected() ? QStringList{} : kinds_->selected(), searchData, excludeSystem_->isChecked()};
         const auto cancel = cancel_ = cancellation();
-        const bool canRefresh = isFileDatabase(kind) || (kind == K::H2 && profile->h2File) || !profile->password.isEmpty() || profile->savePassword ||
-            profile->credentialSource == CredentialSource::Passwordless ||
+        const bool canRefresh = isFileDatabase(kind) || (kind == K::H2 && profile->h2File) ||
+            !profile->password.isEmpty() || profile->savePassword || profile->credentialSource == CredentialSource::Passwordless ||
             (usesOracleSql(kind) && profile->oracle.externalAuthentication);
         updateControls();
         status_->setText("正在读取目录和搜索…");
         runDatabaseJob(this, [profile = *profile, request, cancel, databaseName,
-                              canRefresh, cachePath = cachePath_] {
-            return searchDatabaseObjects(profile, databaseName, request, cachePath, canRefresh, cancel);
+                              canRefresh, pane, cachePath = cachePath_] {
+            QVector<DatabaseSearchHit> batch;
+            QElapsedTimer delivery;
+            const auto result = searchDatabaseObjects(profile, databaseName, request, cachePath, canRefresh, cancel,
+                [&](const DatabaseSearchHit& hit) {
+                    batch.append(hit);
+                    if (delivery.isValid() && batch.size() < 32 && delivery.elapsed() < 80) return;
+                    delivery.start();
+                    QMetaObject::invokeMethod(QCoreApplication::instance(), [pane, cancel, hits = std::move(batch)] {
+                        if (!pane || pane->cancel_ != cancel) return;
+                        pane->appendHits(hits);
+                        if (!cancel->load())
+                            pane->status_->setText(QString("正在搜索 · 已匹配 %1 个对象").arg(pane->hits_.size()));
+                    }, Qt::QueuedConnection);
+                    batch.clear();
+                });
+            return result;
         }, [this, cancel](std::optional<DatabaseSearchResult> result, const QString& error) {
             cancel_.reset();
             updateControls();
@@ -715,13 +1315,7 @@ private:
                 status_->setText(cancel->load() ? "搜索已停止" : error);
                 return;
             }
-            hits_ = std::move(result->hits);
-            for (const auto& hit : std::as_const(hits_)) {
-                model_->appendRow({new QStandardItem(relationName(hit.node)),
-                                   new QStandardItem(QString::number(hit.matches)), new QStandardItem(searchObjectKind(hit.node.kind)),
-                                   new QStandardItem(hit.node.database), new QStandardItem(hit.node.schema),
-                                   new QStandardItem(hit.matchedIn), new QStandardItem(hit.excerpt)});
-            }
+            appendHits(result->hits, hits_.size());
             auto summary = QString("%1 · 已检查 %2 个对象 · 匹配 %3 个 · 跳过 %4 个")
                 .arg(cancel->load() ? "已停止" : "搜索完成").arg(result->scanned)
                 .arg(hits_.size()).arg(result->skipped);
@@ -731,6 +1325,7 @@ private:
             status_->setText(summary);
             status_->setToolTip(result->warnings.join('\n'));
             grid_->resizeColumnToContents(0);
+            grid_->setColumnWidth(0, qBound(148, grid_->columnWidth(0), 260));
         });
     }
 
@@ -738,12 +1333,26 @@ private:
     NamespaceLookup namespaces_;
     QString cachePath_;
     QHash<QString, K> drivers_;
-    Cancellation cancel_;
+    QHash<QString, SearchNamespaces> namespaceControls_;
+    QHash<QString, QString> initialDatabases_;
+    std::optional<QVector<CatalogNode>> liveDatabases_, liveSchemas_;
+    QString liveSchemaDatabase_;
+    QPair<QString, QString> requestedNamespace_;
+    Cancellation cancel_, namespaceCancel_;
+    bool namespaceNeedsCredentials_ = false, namespaceReloadPending_ = false;
+    static constexpr int minCriteriaWidth = 340;
+    int criteriaWidth_ = 380;
+    QSplitter* split_;
+    QScrollArea* criteriaScroll_;
     QVector<DatabaseSearchHit> hits_;
-    ui::Select *connection_, *database_, *schema_, *scope_, *mode_;
+    ui::Select *connection_, *database_, *schema_;
+    SearchChoices *scope_, *kinds_;
+    ui::CheckBox* excludeSystem_;
+    QWidget* matchGroup_;
+    QButtonGroup* modes_;
     ui::TextInput *term_;
-    ui::Button *search_, *stop_;
-    QLabel *status_;
+    ui::Button *search_, *stop_, *toggleCriteria_, *refreshNamespaces_;
+    QLabel *status_, *namespaceStatus_;
     QWidget *databaseLabel_, *schemaLabel_;
     ui::ObjectGrid *grid_;
     QStandardItemModel *model_;
@@ -831,7 +1440,12 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
 }
 
 void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNode& node) {
-    auto *pane = new DatabaseSearchPane(profiles_, id, node, navidog::localStorePath(dataDirectory_),
+    openDatabaseSearch(id, node, {});
+}
+
+void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNode& node,
+                                    const QJsonObject& restoredState) {
+    auto *pane = new DatabaseSearchPane(profiles_, id, node, restoredState, navidog::localStorePath(dataDirectory_),
         [this](const QString& profile, const navidog::CatalogNode& scope, bool authenticate)
             -> std::optional<navidog::ConnectionProfile> {
             if (authenticate) return databaseToolProfile(profile, scope);
@@ -882,9 +1496,89 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             runCurrent();
         }
     };
+    const auto showMenu = [this, guarded = QPointer<DatabaseSearchPane>(pane)](
+                              const QString& profileId, const CatalogNode& target, const QPoint& position) {
+        if (!guarded || !guarded->isVisible() || guarded->profileId != profileId) return;
+        // The menu owns a snapshot of its target while the navigation tree may refresh.
+        QTreeWidgetItem table;
+        QTreeWidgetItem item;
+        if (target.kind == "index" && target.object != target.name) {
+            auto owner = target;
+            owner.kind = "table";
+            owner.name = owner.object;
+            owner.key.clear();
+            table.setData(0, Qt::UserRole, profileId);
+            table.setData(0, Qt::UserRole + 2, QVariant::fromValue(owner));
+            table.addChild(&item);
+        }
+        item.setData(0, Qt::UserRole, profileId);
+        item.setData(0, Qt::UserRole + 2, QVariant::fromValue(target));
+        ui::ContextMenu menu(this);
+        menu.setObjectName("databaseSearchContextMenu");
+        populateCatalogMenu(&menu, &item, [guarded] { if (guarded) guarded->refreshResults(); });
+        if (!menu.isEmpty()) menu.execAt(position, this);
+    };
+    pane->showMatchMenu = [this, pane = QPointer<DatabaseSearchPane>(pane), showMenu](const QString& id, const DatabaseSearchHit& hit,
+                                                 const QPoint& position) {
+        const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                          [&](const auto& p) { return p.id == id; });
+        if (profile == profiles_.cend()) return;
+        auto target = hit.node;
+        const bool overloaded = usesNativePostgres(profile->driver) && isRoutineObject(target.kind);
+        const auto matches = [target, overloaded, file = isFileDatabase(profile->driver),
+                              fingerprint = hit.objectFingerprint](const CatalogNode& candidate) {
+            if (candidate.kind != target.kind || candidate.name != target.name ||
+                (!file && candidate.database != target.database) ||
+                (!file && candidate.schema != target.schema))
+                return false;
+            if (overloaded)
+                return !candidate.key.isEmpty() &&
+                    metadataObjectFingerprint(candidate.kind, candidate.schema, candidate.key) == fingerprint;
+            if (!target.key.isEmpty())
+                return candidate.key == target.key;
+            if (!target.detail.isEmpty() && (target.kind == "index" || target.kind == "trigger"))
+                return candidate.object == target.detail || candidate.key == target.detail;
+            return candidate.object == target.object;
+        };
+        if (auto* existing = navigation_->findCatalogItem(id, matches)) {
+            showMenu(id, existing->data(0, Qt::UserRole + 2).value<CatalogNode>(), position);
+            return;
+        }
+        if (overloaded) {
+            auto scoped = databaseToolProfile(id, target);
+            if (!scoped || !pane) return;
+            scoped->advanced.initialSql.clear();
+            scoped->readOnly = true;
+            auto folder = target;
+            folder.kind = target.kind == "procedure" ? "procedures" : "functions";
+            folder.name.clear();
+            folder.object.clear();
+            runDatabaseJob(pane.data(), [scoped = *scoped, folder, matches]() -> CatalogNode {
+                auto db = connectDatabase(scoped);
+                const auto catalog = loadCatalog(*db, scoped, folder, cancellation());
+                if (!catalog.error.isEmpty())
+                    throw std::runtime_error(catalog.error.toUtf8().constData());
+                const auto found = std::find_if(catalog.nodes.cbegin(), catalog.nodes.cend(), matches);
+                if (found == catalog.nodes.cend())
+                    throw std::runtime_error("无法核对例程的签名，请刷新搜索结果。");
+                return *found;
+            }, [this, showMenu, id, position](std::optional<CatalogNode> result, const QString& error) {
+                if (result) showMenu(id, *result, position);
+                else status_->setText(error);
+            });
+            return;
+        }
+        if (target.kind == "index" && !target.detail.isEmpty() && !isMongoFamily(profile->driver))
+            target.object = target.detail;
+        if (target.kind == "trigger" && target.key.isEmpty())
+            target.key = target.detail;
+        showMenu(id, target, position);
+    };
     addWorkspaceTab(pane, "在数据库或 Schema 中查找",
                     navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Search, false));
     tabs_->setCurrentWidget(pane);
+    connect(&service_, &navidog::QueryService::connectionStatesChanged, pane, &DatabaseSearchPane::retryNamespaceChoices);
+    QTimer::singleShot(0, pane, [pane] { pane->refreshNamespaceChoices(); });
 }
 
 void MainWindow::showDatabaseDictionary(const QString& id, const navidog::CatalogNode& node) {
@@ -948,8 +1642,10 @@ void MainWindow::editDatabaseProperties(const QString& id, const navidog::Catalo
     layout->addLayout(footer);
     auto* save = buttons->button(QDialogButtonBox::Save);
     save->setObjectName("databasePropertiesSave");
+    save->setProperty("primary", false);
     save->setText("保存修改");
-    connectionForm::buttonIcon(save, "check");
+    save->setIcon(quickActionIcon(QuickActionIcon::Check, false, QColor("#245d89")));
+    save->setIconSize(QSize(16, 16));
     save->setEnabled(false);
     primary->setEnabled(false);
     secondary->setEnabled(false);

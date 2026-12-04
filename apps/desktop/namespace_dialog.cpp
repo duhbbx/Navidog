@@ -1,7 +1,6 @@
 #include "namespace_dialog.hpp"
 #include "database_action_form.hpp"
 #include "message_dialog.hpp"
-#include <QCompleter>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -53,10 +52,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     combo->addItem("");
     combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     combo->lineEdit()->setPlaceholderText(placeholder);
-    auto *suggestions = combo->completer();
-    suggestions->setCompletionMode(QCompleter::PopupCompletion);
-    suggestions->setFilterMode(Qt::MatchContains);
-    suggestions->setCaseSensitivity(Qt::CaseInsensitive);
+    combo->enableTextFilter();
     return combo;
   };
   owner_ = select("namespaceOwner", "默认");

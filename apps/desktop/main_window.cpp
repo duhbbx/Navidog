@@ -2499,7 +2499,7 @@ void MainWindow::restoreSession() {
             scope.schema = q["schema"].toString();
             scope.kind = scope.schema.isEmpty() ? "database" : "schema";
             if (kind == "databaseSearch")
-                openDatabaseSearch(id, scope);
+                openDatabaseSearch(id, scope, q);
             else
                 openDatabaseConsole(id, scope);
         } else if (kind == "serverAccounts") {

@@ -1120,7 +1120,7 @@ private slots:
             "CREATE VIEW item_view AS SELECT 'view_marker' AS marker",
             "CREATE TRIGGER item_trigger AFTER INSERT ON items BEGIN SELECT 'trigger_marker'; END"})
             QVERIFY2(db->executeDefinition(sql,{},token).error.isEmpty(),qPrintable(sql));
-        DatabaseSearchRequest request; QCOMPARE(request.scope,DatabaseSearchScope::All);
+        DatabaseSearchRequest request; QCOMPARE(request.scope,DatabaseSearchScopes(DatabaseSearchScope::All));
         request.text="%_needle";
         auto result=searchDatabaseObjects(profile,{},request,temp.filePath("cache.sqlite"),true,token);
         auto item=std::find_if(result.hits.cbegin(),result.hits.cend(),[](const auto& hit){return hit.node.object=="items";});
@@ -1137,6 +1137,55 @@ private slots:
         result=searchDatabase(profile,request,token); QVERIFY(result.hits.isEmpty());
         token->store(true);
         QVERIFY(searchDatabaseObjects(profile,{},request,{},true,token).hits.isEmpty());
+    }
+
+    void databaseSearchStreamsWholeWordMatchesForSelectedObjects() {
+        using namespace navidog;
+        QTemporaryDir temporary;
+        ConnectionProfile profile;
+        profile.database = temporary.filePath("word-search.sqlite");
+        QFile file(profile.database);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        const auto token = cancellation();
+        auto database = connectDatabase(profile);
+        for (const auto& sql : QStringList{
+                "CREATE TABLE items(value TEXT)",
+                "INSERT INTO items VALUES('maxGroups.'), ('my_maxGroups'), ('maxGroups2'), ('前maxGroups'), ('(MAXGROUPS)')",
+                "CREATE VIEW item_view AS SELECT 'maxGroups' AS value"}) {
+            const auto result = database->execute(sql, {}, token);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+        DatabaseSearchRequest request{{}, "maxGroups",
+            DatabaseSearchScope::ObjectDefinitions | DatabaseSearchScope::Data, DatabaseSearchMode::WholeWord,
+            {"table"}};
+        QVector<DatabaseSearchHit> streamed;
+        auto result = searchDatabaseObjects(profile, {}, request, {}, true, token,
+            [&](const DatabaseSearchHit& hit) { streamed << hit; });
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(streamed.size(), 1);
+        QCOMPARE(streamed.front().node.object, QString("items"));
+        QCOMPARE(streamed.front().matches, 2);
+        const auto& excerpt = streamed.front().matchPreview;
+        QCOMPARE(excerpt.text, QString("数据 · maxGroups."));
+        QCOMPARE(excerpt.highlights.size(), 1);
+        const auto [start, length] = excerpt.highlights.front();
+        QCOMPARE(excerpt.text.mid(start, length), QString("maxGroups"));
+
+        request.objectKinds = {"view"};
+        request.scope = DatabaseSearchScope::ObjectDefinitions | DatabaseSearchScope::ObjectNames;
+        result = searchDatabaseObjects(profile, {}, request, {}, true, token);
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(result.hits.front().node.kind, QString("view"));
+        QVERIFY(result.hits.front().matchedIn.contains("定义"));
+
+        request.objectKinds.clear();
+        request.text = "value";
+        streamed.clear();
+        result = searchDatabaseObjects(profile, {}, request, {}, true, token,
+            [&](const DatabaseSearchHit& hit) { streamed << hit; token->store(true); });
+        QCOMPARE(streamed.size(), 1);
+        QCOMPARE(result.hits.size(), 1);
     }
 
     void duckDbSearchCoversSchemasCommentsDefinitionsAndMacros() {
@@ -1248,6 +1297,72 @@ private slots:
         } catch (const std::runtime_error&) {}
         QVERIFY(searchDatabaseObjects(profile, {}, request, path, false, token).hits.isEmpty());
         QVERIFY(searchDatabaseObjects(profile, {}, request, path, true, token).hits.isEmpty());
+    }
+
+    void databaseSearchExcludesSystemObjectsAndReusesTheirMetadataWhenEnabled() {
+        using namespace navidog;
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto token = cancellation();
+        const auto path = temp.filePath("cache.sqlite");
+        ConnectionProfile sqlite;
+        sqlite.id = "owned-system-search";
+        sqlite.database = temp.filePath("fixture.sqlite");
+        { QFile file(sqlite.database); QVERIFY(file.open(QIODevice::WriteOnly)); }
+        auto db = connectDatabase(sqlite);
+        QVERIFY(db->execute("CREATE TABLE sqliteBusiness(id INTEGER PRIMARY KEY AUTOINCREMENT)", {}, token).error.isEmpty());
+        DatabaseSearchRequest request{{}, "sqlite", DatabaseSearchScope::ObjectNames, DatabaseSearchMode::StartsWith};
+        auto result = searchDatabaseObjects(sqlite, {}, request, path, true, token);
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(result.hits.front().node.name, QString("sqliteBusiness"));
+        QCOMPARE(result.refreshedScopes, 1);
+
+        request.excludeSystemObjects = false;
+        result = searchDatabaseObjects(sqlite, {}, request, path, true, token);
+        QCOMPARE(result.hits.size(), 2);
+        QVERIFY(std::any_of(result.hits.cbegin(), result.hits.cend(),
+                            [](const auto& hit) { return hit.node.name == "sqlite_sequence"; }));
+        QCOMPARE(result.refreshedScopes, 1);
+        result = searchDatabaseObjects(sqlite, {}, request, path, false, token);
+        QCOMPARE(result.hits.size(), 2);
+        QCOMPARE(result.cachedScopes, 1);
+
+        request.excludeSystemObjects = true;
+        result = searchDatabaseObjects(sqlite, {}, request, path, false, token);
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(result.cachedScopes, 1);
+
+        ConnectionProfile mysql;
+        mysql.driver = DatabaseKind::MySQL;
+        mysql.id = "owned-mysql-system-search";
+        mysql.database = "mysql_business";
+        MetadataStore cache(path);
+        for (const auto& database : {QString("mysql"), mysql.database}) {
+            MetadataSnapshot snapshot;
+            snapshot.driver = mysql.driver;
+            snapshot.profileId = mysql.id;
+            snapshot.identity = metadataIdentity(mysql);
+            snapshot.database = database;
+            snapshot.key = metadataKey(mysql, database, {}) + "-search";
+            snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            snapshot.tablesComplete = snapshot.columnsComplete = snapshot.routinesComplete = true;
+            snapshot.definitionsRead = true;
+            MetadataObject object;
+            object.key = object.name = "owned_record";
+            object.database = object.schema = database;
+            object.kind = "table";
+            snapshot.objects << object;
+            cache.replace(snapshot);
+        }
+        request.text = "owned_record";
+        result = searchDatabaseObjects(mysql, {}, request, path, false, token);
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(result.hits.front().node.database, mysql.database);
+        QCOMPARE(result.cachedScopes, 1);
+        QVERIFY(searchDatabaseObjects(mysql, "mysql", request, path, false, token).hits.isEmpty());
+        request.excludeSystemObjects = false;
+        QCOMPARE(searchDatabaseObjects(mysql, "mysql", request, path, false, token).hits.size(), 1);
+        QCOMPARE(searchDatabaseObjects(mysql, {}, request, path, false, token).hits.size(), 2);
     }
 
     void operationTimelineRecordsSlowOperationsAndBoundsHistory() {

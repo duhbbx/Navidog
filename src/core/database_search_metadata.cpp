@@ -8,13 +8,16 @@ namespace {
 using K = DatabaseKind;
 QString lit(const QString& value, K kind) { return literal(value, kind); }
 }
-MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema, const Cancellation& cancel) {
-    const auto& native = p;
+MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema,
+                         const Cancellation& cancel, bool includeSystemObjects) {
     MetadataSnapshot out;
     if ((p.driver == K::DuckDb || isDistributedPostgres(p.driver)) && schema.isEmpty()) {
-        const auto schemas = db.execute("SELECT schema_name FROM information_schema.schemata "
-            "WHERE schema_name NOT IN('information_schema','pg_catalog','crdb_internal') " +
-            QString(p.driver == K::DuckDb ? "AND catalog_name=current_database() " : "") + "ORDER BY schema_name", {4096, 1024*1024, 4096}, cancel);
+        const QString scope = p.driver == K::DuckDb && !includeSystemObjects
+            ? " AND catalog_name=current_database()" : QString{};
+        const QString userSchemas = includeSystemObjects ? QString{} :
+            " AND schema_name NOT IN('information_schema','pg_catalog','crdb_internal')";
+        const auto schemas = db.execute("SELECT DISTINCT schema_name FROM information_schema.schemata "
+            "WHERE 1=1" + scope + userSchemas + " ORDER BY schema_name", {4096, 1024*1024, 4096}, cancel);
         if (!schemas.error.isEmpty()) throw std::runtime_error(schemas.error.toStdString());
         out.tablesComplete = out.columnsComplete = out.routinesComplete = true;
         for (const auto& row : schemas.rows) {
@@ -26,7 +29,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             if (out.objects.size() > 20000) throw std::runtime_error("搜索对象超过 20000 个，请缩小 Schema 范围");
         }
         out.tablesComplete &= !schemas.truncated && !schemas.cellTruncated;
-    } else out = collectMetadata(db, native, schema, cancel, true);
+    } else out = collectMetadata(db, p, schema, cancel, true, includeSystemObjects);
     out.driver = p.driver;
     out.profileId = p.id;
     out.identity = metadataIdentity(p);
@@ -42,8 +45,10 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         out.routinesComplete = p.driver != K::DuckDb;
     }
     if (isDistributedPostgres(p.driver)) {
+        const QString userRoutines = includeSystemObjects ? QString{} :
+            " WHERE routine_schema NOT IN('pg_catalog','information_schema')";
         const auto routines=db.execute("SELECT routine_schema,routine_name,LOWER(routine_type),routine_definition,specific_name "
-            "FROM information_schema.routines WHERE routine_schema NOT IN('pg_catalog','information_schema')",
+            "FROM information_schema.routines" + userRoutines,
             {5000,2*1024*1024,65536},cancel);
         out.routinesComplete=routines.error.isEmpty()&&!routines.truncated&&!routines.cellTruncated&&!routines.cancelled;
         out.definitionsComplete &= out.routinesComplete;

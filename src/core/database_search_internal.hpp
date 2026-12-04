@@ -1,8 +1,21 @@
 #pragma once
 #include "navidog/database_tools.hpp"
 #include "navidog/metadata_cache.hpp"
+#include <QRegularExpression>
 namespace navidog::search_detail {
 QString literal(QString, DatabaseKind);
-MetadataSnapshot collect(Database&, const ConnectionProfile&, const QString&, const Cancellation&);
-DatabaseSearchResult commands(const ConnectionProfile&, const QString&, const DatabaseSearchRequest&, const Cancellation&);
+bool isSystemDatabase(DatabaseKind, const QString&);
+class TextMatcher {
+public:
+    explicit TextMatcher(const DatabaseSearchRequest&);
+    bool matches(const QString&) const;
+    SearchHighlightRanges ranges(const QString&) const;
+    DatabaseSearchSnippet snippet(const QString&, const QString& title) const;
+private:
+    QPair<int, int> next(const QString&, int from) const;
+    const DatabaseSearchRequest& request_;
+    QRegularExpression words_;
+};
+MetadataSnapshot collect(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool includeSystemObjects);
+DatabaseSearchResult commands(const ConnectionProfile&, const QString&, const DatabaseSearchRequest&, const Cancellation&, const DatabaseSearchHitSink&);
 }

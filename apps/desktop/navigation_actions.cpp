@@ -127,6 +127,11 @@ Icon nodeActionIcon(navidog::NodeAction action) {
 } // namespace
 
 void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *item) {
+  populateCatalogMenu(contextMenu, item, {});
+}
+
+void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
+                                    const std::function<void()> &refreshSearch) {
   auto &menu = *contextMenu;
   const bool group = NavigationPane::isConnectionGroup(item);
   const auto node =
@@ -240,13 +245,25 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       menu.addAction(removeAction_);
       break;
     case A::OpenDatabase:
-      added = menu.addAction(kind == "schema" ? "打开 Schema" : "打开数据库",
-                             this, [this, item] { navigation_->openDatabase(item); });
+    case A::CloseDatabase: {
+      const bool close = action == A::CloseDatabase;
+      auto *treeItem = refreshSearch ? navigation_->catalogItem(id, node) : item;
+      const QPersistentModelIndex target(navigation_->indexFor(treeItem));
+      const auto label = close ? (kind == "schema" ? "关闭 Schema" : "关闭数据库")
+                               : (kind == "schema" ? "打开 Schema" : "打开数据库");
+      added = menu.addAction(label, this, [this, target, close] {
+        if (auto *current = navigation_->itemFor(target)) {
+          if (close) closeDatabase(current);
+          else navigation_->openDatabase(current);
+        }
+      });
+      if (refreshSearch && !target.isValid()) {
+        added->setToolTip("请先在左侧导航载入这个节点");
+        added->setEnabled(false);
+        added = nullptr;
+      }
       break;
-    case A::CloseDatabase:
-      added = menu.addAction(kind == "schema" ? "关闭 Schema" : "关闭数据库",
-                             this, [this, item] { closeDatabase(item); });
-      break;
+    }
     case A::NewDatabase:
       added = menu.addAction("新建数据库…", this, [this, item] {
         namespaceDialog(item, navidog::NamespaceKind::Database);
@@ -393,7 +410,11 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       added = nullptr;
       break;
     case A::Refresh:
-      added = menu.addAction("刷新", this, [this, item] {
+      added = menu.addAction("刷新", this, [this, item, refreshSearch] {
+        if (refreshSearch) {
+          refreshSearch();
+          return;
+        }
         auto *target = item;
         if (target && !target->data(0, Qt::UserRole + 2)
                            .value<navidog::CatalogNode>()
@@ -601,6 +622,12 @@ void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *ite
       }
       break;
     case A::TableModel: {
+      if (refreshSearch) {
+        added = menu.addAction("逆向到 ER 图…", this, [this, id, node] {
+          QTimer::singleShot(0, this, [this, id, node] { importErProject(id, node); });
+        });
+        break;
+      }
       const QPersistentModelIndex index(navigation_->indexFor(item));
       added = menu.addAction("逆向到 ER 图…", this, [this, index] {
         QTimer::singleShot(0, this, [this, index] {
