@@ -4,7 +4,7 @@
 #include "navidog/profile_store.hpp"
 #include "navidog/secret_store.hpp"
 #include <QInputDialog>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QScopeGuard>
 #include <QTimer>
 #include <QUuid>
@@ -64,7 +64,7 @@ void ConnectionController::open(Mode mode, const QString &id, const QString &gro
         return;
     }
     if (service_.operationBusy() || service_.catalogBusy()) {
-        QMessageBox::information(owner_, "编辑连接",
+        navidog::ui::MessageDialog::information(owner_, "编辑连接",
             "当前正在读取或保存数据库对象，请等待完成或停止该操作后再编辑连接。");
         return;
     }
@@ -142,7 +142,7 @@ void ConnectionController::runDialog(const navidog::ConnectionProfile &original,
                 return other.id != profile.id && other.name.compare(profile.name, Qt::CaseInsensitive) == 0;
             });
         if (nameTaken) {
-            QMessageBox::information(dialog, "连接名称重复", "已有同名连接，请使用其他名称。");
+            navidog::ui::MessageDialog::information(dialog, "连接名称重复", "已有同名连接，请使用其他名称。");
             continue;
         }
 
@@ -159,7 +159,7 @@ void ConnectionController::runDialog(const navidog::ConnectionProfile &original,
         try {
             store_.saveWorkspace(updated);
         } catch (const std::exception &error) {
-            QMessageBox::warning(dialog, "无法保存", QString::fromUtf8(error.what()));
+            navidog::ui::MessageDialog::warning(dialog, "无法保存", QString::fromUtf8(error.what()));
             continue;
         }
         profiles_ = std::move(updated.connections);
@@ -205,6 +205,14 @@ bool ConnectionController::promptPassword(navidog::ConnectionProfile &p) {
             return false;
         p.ssh.password = password;
     }
+    if (p.driver == navidog::DatabaseKind::Ssh && p.ssh.passphrase.isEmpty() &&
+        (p.ssh.authentication == navidog::SshAuthentication::PublicKey ||
+         p.ssh.authentication == navidog::SshAuthentication::PasswordAndKey)) {
+        bool ok = false;
+        p.ssh.passphrase = QInputDialog::getText(owner_, "SSH 私钥密码",
+            "请输入私钥密码。私钥未加密时可留空。", QLineEdit::Password, {}, &ok);
+        if (!ok) return false;
+    }
     if (p.http.enabled && p.http.authentication && p.http.password.isEmpty()) {
         bool ok = false;
         auto password = QInputDialog::getText(owner_, "HTTP 验证", p.http.user,
@@ -221,7 +229,7 @@ bool ConnectionController::promptPassword(navidog::ConnectionProfile &p) {
             return false;
         p.ssl.damengKeystorePassword = password.isEmpty() ? QStringLiteral("changeit") : password;
     }
-    if (p.driver == navidog::DatabaseKind::SQLite ||
+    if (p.driver == navidog::DatabaseKind::Ssh || p.driver == navidog::DatabaseKind::SQLite ||
         p.credentialSource == navidog::CredentialSource::Passwordless ||
         (p.driver == navidog::DatabaseKind::Oracle &&
          p.oracle.externalAuthentication) ||

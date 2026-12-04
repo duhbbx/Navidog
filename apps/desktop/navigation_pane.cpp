@@ -1,5 +1,6 @@
 #include "navigation_pane.hpp"
 #include "components.hpp"
+#include "hover_details.hpp"
 #include "database_job.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/node_actions.hpp"
@@ -15,11 +16,12 @@
 #include <QMouseEvent>
 #include <QJsonArray>
 #include <QLabel>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QMimeData>
 #include <QResizeEvent>
 #include <QScopeGuard>
 #include <QScopedValueRollback>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
 #include <QTimer>
@@ -54,7 +56,7 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("database", {"database"});
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
-        add("folder", {"connectionGroup", "tableGroup", "querySnippets", "snippetGroup", "etcdDirectory"});
+        add("folder", {"connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory"});
         add("table", {"table", "tables", "mongoCollection", "mongoCollections", "tdChildren", "tdStables"});
         add("view", {"view", "views"});
         add("materialized-view", {"materializedView", "materializedViews"});
@@ -82,8 +84,10 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
 // Local snippets stay after catalog rows, including rows added by a refresh.
 int catalogInsertionRow(const QTreeWidgetItem *parent) {
     const int count = parent->childCount();
-    if (count && parent->child(count - 1)->data(0, CatalogRole).value<navidog::CatalogNode>().kind == "querySnippets")
-        return count - 1;
+    if (count) {
+        const auto kind = parent->child(count - 1)->data(0, CatalogRole).value<navidog::CatalogNode>().kind;
+        if (kind == "querySnippets" || kind == "queryLibrary") return count - 1;
+    }
     return count;
 }
 
@@ -494,14 +498,8 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     setObjectName("navigationPane");
     setMinimumWidth(210);
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(6, 6, 5, 5);
+    layout->setContentsMargins(6, 0, 5, 5);
     layout->setSpacing(4);
-    auto *header = new QHBoxLayout;
-    // auto *title = new QLabel("我的连接");
-    // title->setObjectName("sectionTitle");
-    // header->addWidget(title);
-    header->addStretch();
-    layout->addLayout(header);
 
     tree_->setObjectName("connectionTree");
     tree_->setHeaderHidden(true);
@@ -513,6 +511,56 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     tree_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     layout->addWidget(tree_, 1);
+    using HoverDetails = navidog::ui::HoverDetails;
+    auto* navigationDetails = new HoverDetails(*tree_->viewport(), HoverDetails::Placement::FollowCursor,
+        [this](const QPoint& point) -> HoverDetails::Content {
+            auto* item = tree_->itemAt(point);
+            if (!item) return {};
+            const auto node = item->data(0, CatalogRole).value<navidog::CatalogNode>();
+            const bool connection = node.kind == "connection";
+            const bool schema = node.kind == "schema";
+            if (!connection && !schema && node.kind != "database") return {};
+            const auto id = item->data(0, ProfileRole).toString();
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [&id](const auto& entry) { return entry.id == id; });
+            if (profile == profiles_.cend()) return {};
+
+            auto anchor = tree_->visualItemRect(item);
+            anchor.setLeft(0);
+            anchor.setRight(tree_->viewport()->width() - 1);
+            if (!connection) {
+                const QString status = namespaceOpen(item) ? "已打开" : "已关闭";
+                HoverDetails::Content content{anchor, item->icon(0), item->text(0),
+                    {{"类型", schema ? "Schema" : "数据库"}, {"连接", profile->name}, {"状态", status}}};
+                if (schema && !node.database.isEmpty())
+                    content.rows.insert(2, {"数据库", node.database});
+                const auto detail = item->toolTip(0);
+                if (!detail.isEmpty() && detail != status)
+                    content.rows.push_back({"详情", detail});
+                return content;
+            }
+            HoverDetails::Content content{anchor, navidog::ui::databaseIcon(profile->driver),
+                                          profile->name, {}};
+            auto& rows = content.rows;
+            rows.push_back({"类型", navidog::databaseKindName(profile->driver)});
+            rows.push_back({"状态", service_.isConnected(id) ? "已打开" : "已关闭"});
+            const bool file = navidog::isFileDatabase(profile->driver) || profile->h2File;
+            if (!file && !profile->host.isEmpty()) {
+                rows.push_back({"主机", profile->host});
+                if (profile->port > 0) rows.push_back({"端口", QString::number(profile->port)});
+            }
+            if (!profile->database.isEmpty())
+                rows.push_back({file ? "文件" : "数据库", profile->database});
+            if (!profile->user.isEmpty()) rows.push_back({"用户名", profile->user});
+            if (!profile->serverVersion.isEmpty()) rows.push_back({"服务端版本", profile->serverVersion});
+            return content;
+        });
+    for (auto* bar : {tree_->verticalScrollBar(), tree_->horizontalScrollBar()})
+        connect(bar, &QScrollBar::valueChanged, navigationDetails, &QWidget::hide);
+    connect(tree_->model(), &QAbstractItemModel::rowsRemoved, navigationDetails, &QWidget::hide);
+    connect(tree_->model(), &QAbstractItemModel::modelReset, navigationDetails, &QWidget::hide);
+    connect(tree_, &QTreeWidget::itemCollapsed, navigationDetails, &QWidget::hide);
+
 
     auto *cachedLayout = new QVBoxLayout(cachedResults_);
     cachedLayout->setContentsMargins(0, 0, 0, 0);
@@ -623,8 +671,15 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     if (!data.isValid())
         return;
     const auto node = data.value<navidog::CatalogNode>();
+    if (node.kind == "connection" && !node.expandable) {
+        openConnection(item);
+        return;
+    }
     if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
-    if (node.kind == "querySnippets" || node.kind == "snippetGroup") { item->setExpanded(!item->isExpanded()); return; }
+    if (node.kind == "querySnippets" || node.kind == "queryLibrary" || node.kind == "snippetGroup") {
+        emit queryLibraryRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);
+        return;
+    }
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
         QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "kafkaBrokers", "kafkaGroup",
                     "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup", "searchIndex", "searchAlias",
@@ -836,7 +891,7 @@ bool NavigationPane::persistConnectionLayout(
     try {
         profileStore_.saveWorkspace(workspace);
     } catch (const std::exception &e) {
-        QMessageBox::warning(this, "无法保存", QString::fromUtf8(e.what()));
+        navidog::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
         return false;
     }
     profiles_ = std::move(workspace.connections);
@@ -1005,7 +1060,7 @@ void NavigationPane::renameConnection(const QString &id) {
     if (std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
             return p.id != id && p.name.compare(name, Qt::CaseInsensitive) == 0;
         })) {
-        QMessageBox::information(this, "连接名称重复",
+        navidog::ui::MessageDialog::information(this, "连接名称重复",
                                  "已有同名连接，请使用其他名称。");
         return;
     }
@@ -1142,7 +1197,7 @@ void NavigationPane::updateConnectionTooltip(
         item->setToolTip(
             0, profile.name + " · " +
                    navidog::databaseKindName(profile.driver) + " · " +
-                   (service_.isConnected(profile.id) ? "已打开" : "已关闭") +
+                   (connectionOpen(profile.id) ? "已打开" : "已关闭") +
                    "\n" + profile.serverVersion + "\n" +
                    (profile.driver == navidog::DatabaseKind::SQLite
                         ? profile.database
@@ -1227,6 +1282,7 @@ void NavigationPane::rebuild() {
         auto *item = items.take(profile.id);
         navidog::CatalogNode node;
         node.name = profile.name;
+        node.expandable = profile.driver != navidog::DatabaseKind::Ssh;
         if (item) {
             if (parent)
                 parent->addChild(item);
@@ -1236,6 +1292,7 @@ void NavigationPane::rebuild() {
             item->setData(0, CatalogRole, QVariant::fromValue(node));
         } else
             item = addCatalogItem(parent, profile.id, node);
+        if (!node.expandable) item->setChildIndicatorPolicy(QTreeWidgetItem::DontShowIndicator);
         item->setIcon(0, navidog::ui::databaseIcon(profile.driver));
         item->setData(0, DatabaseArtworkRole, true);
     }
@@ -1274,7 +1331,7 @@ int NavigationPane::refreshConnectionStates(
     const QString &disconnectingProfile) {
     int opened = 0;
     for (const auto &p : profiles_) {
-        const bool connected = service_.isConnected(p.id);
+        const bool connected = connectionOpen(p.id);
         if (connected)
             ++opened;
         if (auto *item = connectionItem(p.id)) {
@@ -1304,9 +1361,23 @@ void NavigationPane::openConnection(QTreeWidgetItem *item) {
         item->data(0, CatalogRole).value<navidog::CatalogNode>().kind !=
             "connection")
         return;
+    if (!item->data(0, CatalogRole).value<navidog::CatalogNode>().expandable) {
+        emit sshRequested(item->data(0, ProfileRole).toString());
+        return;
+    }
     item->setExpanded(true);
     requestLoad(item);
 }
+
+bool NavigationPane::connectionOpen(const QString &id) const {
+    return openedSsh_.contains(id) || service_.isConnected(id);
+}
+
+void NavigationPane::setSshConnected(const QString &id, bool connected) {
+    if (connected) openedSsh_.insert(id);
+    else openedSsh_.remove(id);
+}
+
 QTreeWidgetItem *
 NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
                                const navidog::CatalogNode &node) {
@@ -1346,7 +1417,8 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
     if (!item || dialogOpen_ || !item->data(0, GroupRole).toString().isEmpty())
         return;
     auto node = item->data(0, CatalogRole).value<navidog::CatalogNode>();
-    if (node.kind == "querySnippets" || node.kind == "snippetGroup" || node.kind == "querySnippet") return;
+    if (node.kind == "queryLibrary" || node.kind == "querySnippets" ||
+        node.kind == "snippetGroup" || node.kind == "querySnippet") return;
     if (node.kind == "tableGroup") {
         if (refresh)
             expandCatalog(item->parent(), true, isolated);
@@ -1438,10 +1510,14 @@ void NavigationPane::reconcileCatalogChildren(
     const auto parentNode = parent->data(0,CatalogRole).value<navidog::CatalogNode>();
     const auto parentProfile = parent->data(0,ProfileRole).toString();
     const auto profile = std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto &p){return p.id == parentProfile;});
-    if (parentNode.kind == "database" && profile != profiles_.cend() && navidog::isMySqlFamily(profile->driver)) {
+    if ((parentNode.kind == "database" || parentNode.kind == "schema") && profile != profiles_.cend()) {
+        const bool canUseSnippets = parentNode.kind == "database" && navidog::isMySqlFamily(profile->driver);
         navidog::CatalogNode root;
-        root.kind = "querySnippets"; root.name = "查询片段"; root.database = parentNode.database;
-        root.expandable = true;
+        root.kind = canUseSnippets ? "querySnippets" : "queryLibrary";
+        root.name = "查询库";
+        root.database = parentNode.database;
+        root.schema = parentNode.schema;
+        root.expandable = canUseSnippets;
         children.append(root);
     }
     using Identity = decltype(childIdentity(navidog::CatalogNode{}));
@@ -1660,7 +1736,7 @@ void NavigationPane::manageTableGroup(const QString &id,
         if (name.isEmpty())
             return;
         if (name.size() > 64) {
-            QMessageBox::information(this, "名称过长", "组名最多 64 个字符。");
+            navidog::ui::MessageDialog::information(this, "名称过长", "组名最多 64 个字符。");
             return;
         }
     }
@@ -1670,7 +1746,7 @@ void NavigationPane::manageTableGroup(const QString &id,
     auto names = settings["groups"].toArray();
     auto members = settings["members"].toObject();
     if (naming && names.contains(name) && !(renaming && name == node.name)) {
-        QMessageBox::information(this, "名称重复", "该表组已存在。");
+        navidog::ui::MessageDialog::information(this, "名称重复", "该表组已存在。");
         return;
     }
 
@@ -2114,7 +2190,7 @@ void NavigationPane::refreshSnippetNodes() {
             exists = exists || database->child(i)->data(0,CatalogRole).value<navidog::CatalogNode>().kind == "querySnippets";
         if (!exists) {
             navidog::CatalogNode node;
-            node.kind="querySnippets";node.name="查询片段";
+            node.kind="querySnippets";node.name="查询库";
             node.database=database->data(0,CatalogRole).value<navidog::CatalogNode>().database;
             roots << addCatalogItem(database,database->data(0,ProfileRole).toString(),node);
         }

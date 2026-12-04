@@ -16,14 +16,22 @@
 #include <QTabWidget>
 #include <QTreeWidget>
 #include <QLineEdit>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QLabel>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QPushButton>
 #include <QTimer>
 #include <algorithm>
-SourcePane* MainWindow::createSourcePane(const navidog::ConnectionProfile& p,const navidog::CatalogNode& node,bool existing){auto* pane=new SourcePane(p,node,existing);pane->setSqlTools(*editorSqlTools_);auto index=addWorkspaceTab(pane,(existing?"设计 · ":"新建 · ")+node.object+(pane->dirty()?" *":""),navidog::ui::objectIcon(node.kind));tabs_->setCurrentIndex(index);connect(pane,&SourcePane::formatRequested,this,&MainWindow::formatCurrent);connect(pane,&SourcePane::saveRequested,this,[this,pane]{saveSource(pane);});connect(pane,&SourcePane::reloadRequested,this,[this,pane]{if(pane->dirty() && QMessageBox::question(this,"重新读取","放弃本地定义修改并重新读取？",QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Discard)return;loadSource(pane);});connect(pane,&SourcePane::stopRequested,this,[this]{service_.cancel();});connect(pane,&SourcePane::callRequested,this,[this,pane]{callSource(pane);});connect(pane,&SourcePane::debugRequested,this,[this,pane]{if(pane->debugging())return;auto target=databaseToolProfile(pane->profileId,pane->baseline.node);if(target)pane->startDebugger(*target);});connect(pane,&SourcePane::debugQueryRequested,this,[this,pane](const QString& sql){newQuery(sql,pane->profileId,pane->database);});connect(pane,&SourcePane::draftChanged,this,[this,pane]{auto index=tabs_->indexOf(pane);if(index>=0)tabs_->setTabText(index,(pane->baseline.exists?"设计 · ":"新建 · ")+pane->name->text()+(pane->dirty()?" *":""));});connect(pane,&SourcePane::mysqlTestCopyRequested,this,[this,pane]{chooseMySqlDebugCopy(pane);});pane->setBusy(service_.busy());metadata_->updateContext(*pane);return pane;}
+SourcePane* MainWindow::createSourcePane(const navidog::ConnectionProfile& p,const navidog::CatalogNode& node,bool existing){auto* pane=new SourcePane(p,node,existing);pane->setSqlTools(*editorSqlTools_);auto index=addWorkspaceTab(pane,(existing?"设计 · ":"新建 · ")+node.object+(pane->dirty()?" *":""),navidog::ui::objectIcon(node.kind));tabs_->setCurrentIndex(index);connect(pane,&SourcePane::formatRequested,this,&MainWindow::formatCurrent);connect(pane,&SourcePane::saveRequested,this,[this,pane]{saveSource(pane);});connect(pane, &SourcePane::reloadRequested, this, [this, pane] {
+        if (pane->dirty()) {
+            navidog::ui::MessageDialog dialog(QMessageBox::Question, "重新读取定义",
+                "重新读取会丢弃尚未保存的本地修改。", QMessageBox::Discard | QMessageBox::Cancel, this);
+            dialog.button(QMessageBox::Discard)->setText("放弃并重新读取");
+            if (dialog.exec() != QMessageBox::Discard) return;
+        }
+        loadSource(pane);
+    });connect(pane,&SourcePane::stopRequested,this,[this]{service_.cancel();});connect(pane,&SourcePane::callRequested,this,[this,pane]{callSource(pane);});connect(pane,&SourcePane::debugRequested,this,[this,pane]{if(pane->debugging())return;auto target=databaseToolProfile(pane->profileId,pane->baseline.node);if(target)pane->startDebugger(*target);});connect(pane,&SourcePane::debugQueryRequested,this,[this,pane](const QString& sql){newQuery(sql,pane->profileId,pane->database);});connect(pane,&SourcePane::draftChanged,this,[this,pane]{auto index=tabs_->indexOf(pane);if(index>=0)tabs_->setTabText(index,(pane->baseline.exists?"设计 · ":"新建 · ")+pane->name->text()+(pane->dirty()?" *":""));});connect(pane,&SourcePane::mysqlTestCopyRequested,this,[this,pane]{chooseMySqlDebugCopy(pane);});pane->setBusy(service_.busy());metadata_->updateContext(*pane);return pane;}
 void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
     if (!pane || !pane->debugger || pane->debugging() || !pane->loaded || pane->dirty())
         return;
@@ -149,14 +157,14 @@ void MainWindow::saveSource(SourcePane* pane) {
     }
     const QPointer<SourcePane> guarded(pane);
     if (pane->baseline.exists && navidog::isMySqlFamily(pane->profile.driver) && (navidog::isRoutineObject(node.kind) || node.kind=="trigger") &&
-        QMessageBox::question(this, node.kind=="trigger"?"重建触发器":"重建 MySQL 例程",
+        navidog::ui::MessageDialog::question(this, node.kind=="trigger"?"重建触发器":"重建 MySQL 例程",
             node.kind=="trigger"?"保存会先核对原定义和执行顺序，再删除并重建触发器。重建期间触发器会短暂不可用；失败时会尝试恢复原定义和顺序。继续保存？":
             "保存会先核对原定义和授权，再删除并重建例程。失败时会尝试恢复，重建期间例程会短暂不可用。继续保存？",
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     if(pane->baseline.exists && node.kind=="trigger" &&
        (pane->profile.driver==navidog::DatabaseKind::H2 || pane->profile.driver==navidog::DatabaseKind::Db2) &&
-       QMessageBox::question(this,"修改触发器",navidog::triggerDesignHint(pane->profile.driver)+"\n继续保存？",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
+       navidog::ui::MessageDialog::question(this,"修改触发器",navidog::triggerDesignHint(pane->profile.driver)+"\n继续保存？",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
     if (!guarded) return;
     const auto target = databaseToolProfile(pane->profileId, node);
     if (!target || !guarded || pane->property("closingWorkspace").toBool() ||

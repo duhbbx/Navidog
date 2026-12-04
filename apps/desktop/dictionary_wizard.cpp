@@ -17,7 +17,7 @@
 #include <QImageReader>
 #include <QInputDialog>
 #include <QJsonDocument>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QSplitter>
@@ -1208,7 +1208,7 @@ private:
             captureBeforeSave();
             LocalStore store(storePath_);
             auto saved = presets(store);
-            if (saved.contains(name) && QMessageBox::question(this,"覆盖配置","已存在同名方案，是否覆盖？",
+            if (saved.contains(name) && navidog::ui::MessageDialog::question(this,"覆盖配置","已存在同名方案，是否覆盖？",
                 QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel) != QMessageBox::Yes) return;
             auto config = dictionaryConfigurationJson(config_);
             store.transaction([&] {

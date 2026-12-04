@@ -8,7 +8,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QListWidget>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QPointer>
 #include <QRunnable>
 #include <QSaveFile>
@@ -508,7 +508,7 @@ public:
       auto bytes = output->toPlainText().toUtf8();
       if (!file.open(QIODevice::WriteOnly) ||
           file.write(bytes) != bytes.size() || !file.commit())
-        QMessageBox::warning(this, "导出失败", file.errorString());
+        navidog::ui::MessageDialog::warning(this, "导出失败", file.errorString());
     });
     connect(source, &QPlainTextEdit::textChanged, this,
             [this] { invalidate(); });

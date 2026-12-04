@@ -1,5 +1,9 @@
 #include "navidog/query_snippets.hpp"
 #include "navidog/sql.hpp"
+#include <QCryptographicHash>
+#include <QDir>
+#include <QHash>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -36,17 +40,29 @@ QuerySnippetLibrary decode(const std::optional<QByteArray> &bytes) {
         library.snippets << QuerySnippet{s["id"].toString(),s["profileId"].toString(),s["database"].toString(),
             s["groupId"].toString(),s["name"].toString(),s["description"].toString(),s["sql"].toString(),s["archived"].toBool()};
     }
+    const auto files = object["files"];
+    if (!files.isUndefined() && !files.isArray())
+        fail("查询文件分组格式无效，未覆盖原数据");
+    for (const auto &value : files.toArray()) {
+        const auto file = value.toObject();
+        library.files << QueryFileGroup{file["profileId"].toString(), file["database"].toString(),
+            file["schema"].toString(), file["fileName"].toString(), file["groupId"].toString()};
+    }
     library.validate();
     return library;
 }
 QByteArray encode(const QuerySnippetLibrary &library) {
-    QJsonArray groups, snippets;
+    QJsonArray groups, snippets, files;
     for (const auto &g : library.groups) groups << QJsonObject{{"id",g.id},{"profileId",g.profileId},
         {"database",g.database},{"parentId",g.parentId},{"name",g.name}};
     for (const auto &s : library.snippets) snippets << QJsonObject{{"id",s.id},{"profileId",s.profileId},
         {"database",s.database},{"groupId",s.groupId},{"name",s.name},{"description",s.description},
         {"sql",s.sql},{"archived",s.archived}};
-    return QJsonDocument(QJsonObject{{"version",1},{"groups",groups},{"snippets",snippets}}).toJson(QJsonDocument::Compact);
+    for (const auto &file : library.files)
+        files << QJsonObject{{"profileId",file.profileId},{"database",file.database},{"schema",file.schema},
+                            {"fileName",file.fileName},{"groupId",file.groupId}};
+    return QJsonDocument(QJsonObject{{"version",1},{"groups",groups},{"snippets",snippets},{"files",files}})
+        .toJson(QJsonDocument::Compact);
 }
 }
 const QuerySnippet *QuerySnippetLibrary::find(const QString &id) const {
@@ -80,10 +96,12 @@ QString QuerySnippetLibrary::groupPath(const QString &id) const {
 void QuerySnippetLibrary::validate() const {
     if (groups.size() > 2000 || snippets.size() > 5000) fail("查询片段库已超过数量上限");
     QSet<QString> ids, names;
+    QHash<QString, const QuerySnippetGroup*> groupsById;
     for (const auto &g : groups) {
-        if (g.id.isEmpty() || g.profileId.isEmpty() || g.database.isEmpty() || !validName(g.name) || ids.contains(g.id))
+        if (g.id.isEmpty() || g.profileId.isEmpty() || !validName(g.name) || ids.contains(g.id))
             fail("查询片段分组信息无效");
         ids.insert(g.id);
+        groupsById.insert(g.id, &g);
         groupDepth(g.id);
         for (const auto &other : groups) {
             if (other.id == g.id) continue;
@@ -107,6 +125,26 @@ void QuerySnippetLibrary::validate() const {
                 fail("片段所属分组无效");
         }
     }
+    if (files.size() > 10000) fail("已分组的查询文件超过数量上限");
+    QSet<QString> fileKeys;
+    QHash<QString, const QuerySnippetGroup*> byId;
+    for (const auto &group : groups) byId.insert(group.id, &group);
+    for (const auto &file : files) {
+        const auto* group = byId.value(file.groupId);
+        const auto key = queryLibraryDirectory({}, file.profileId, file.database, file.schema) + '/' + file.fileName;
+        if (!group || group->profileId != file.profileId || group->database != file.database ||
+            fileKeys.contains(key) || !file.fileName.endsWith(".sql", Qt::CaseInsensitive) ||
+            file.fileName.startsWith('.') || file.fileName.contains('/') ||
+            file.fileName.contains(QChar(92)) || file.fileName.contains(QChar::Null))
+            fail("查询文件所属分组或文件名无效");
+        fileKeys.insert(key);
+    }
+}
+QString queryLibraryDirectory(const QString &workspace, const QString &profile,
+                              const QString &database, const QString &schema) {
+    const auto scope = QJsonDocument(QJsonArray{profile, database, schema}).toJson(QJsonDocument::Compact);
+    const auto key = QCryptographicHash::hash(scope, QCryptographicHash::Sha256).toHex();
+    return QDir(workspace).filePath("queries/" + QString::fromLatin1(key));
 }
 QuerySnippetLibrary loadQuerySnippets(const QString &path) { return decode(LocalStore(path).document(documentKey)); }
 void updateQuerySnippets(const QString &path, const std::function<void(QuerySnippetLibrary &)> &change) {

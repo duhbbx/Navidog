@@ -141,7 +141,7 @@ class MainWindow final : public QMainWindow {
     void setupMenus();
     navidog::CatalogNode quickEntryContext(QString &profileId) const;
     void openQueryLibrary(const QString &id = {}, const QString &database = {},
-                          const QString &schema = {});
+                          const QString &schema = {}, const QString &group = {});
     void saveQueryInLibrary(QueryPane *);
     void browseServerObjects(bool events);
     void openMysqlEventList(const QString &id, const navidog::CatalogNode &context, bool readNow);
@@ -222,6 +222,7 @@ class MainWindow final : public QMainWindow {
     bool promptPassword(navidog::ConnectionProfile &);
     void syncConnections();
     void closeConnection(QTreeWidgetItem *);
+    void openSshWorkspace(const QString &id);
     void refreshConnectionStates();
     bool hasConnectionDrafts(const QString &) const;
     void addConnection();

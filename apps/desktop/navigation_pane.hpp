@@ -79,6 +79,8 @@ class NavigationPane final : public QWidget {
     void clearNamespace(QTreeWidgetItem *);
 
     void openConnection(QTreeWidgetItem *);
+    void setSshConnected(const QString &id, bool connected);
+    bool connectionOpen(const QString &id) const;
     void openDatabase(QTreeWidgetItem *);
     void requestLoad(QTreeWidgetItem *);
     void expandCatalog(QTreeWidgetItem *, bool refresh = false,
@@ -97,7 +99,10 @@ class NavigationPane final : public QWidget {
 
   signals:
     void selectionChanged();
+    void sshRequested(const QString &id);
     void snippetRequested(const QString &id);
+    void queryLibraryRequested(const QString &profile, const QString &database,
+                               const QString &schema, const QString &group);
     void treeRebuilt();
     void connectionRenamed(const QString &id, const QString &name);
     void objectsRequested(QTreeWidgetItem *item);
@@ -132,7 +137,7 @@ class NavigationPane final : public QWidget {
     bool cachedSearchRunning_ = false;
     QJsonObject &tableSettings_;
     SaveTableSettings saveTableSettings_;
-    QSet<QString> openedDatabases_;
+    QSet<QString> openedDatabases_, openedSsh_;
     QString catalogRequest_, refreshRequest_;
     QList<QPersistentModelIndex> pendingLoads_, refreshItems_;
     struct FolderNavigation {

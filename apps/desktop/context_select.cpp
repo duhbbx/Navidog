@@ -30,6 +30,30 @@ void copyName(const QModelIndex& index) {
     QApplication::clipboard()->setText(index.data(Qt::UserRole).toString());
 }
 
+class ContextOptionTree final : public QTreeView {
+public:
+    using QTreeView::QTreeView;
+
+protected:
+    void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override {
+        painter->fillRect(rect, palette().brush(QPalette::Base));
+        if (!model()->hasChildren(index)) return;
+        const int x = layoutDirection() == Qt::RightToLeft
+            ? rect.left() + indentation() / 2 : rect.right() - indentation() / 2;
+        const int y = rect.center().y();
+        const int direction = layoutDirection() == Qt::RightToLeft ? -1 : 1;
+        const QPolygonF chevron = isExpanded(index)
+            ? QPolygonF{QPointF(x - 3, y - 1), QPointF(x, y + 2), QPointF(x + 3, y - 1)}
+            : QPolygonF{QPointF(x - direction, y - 3), QPointF(x + 2 * direction, y),
+                        QPointF(x - direction, y + 3)};
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(QPen(QColor("#60788e"), 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter->drawPolyline(chevron);
+        painter->restore();
+    }
+};
+
 class ContextRowDelegate final : public QStyledItemDelegate {
 public:
     explicit ContextRowDelegate(ContextSelect* combo)
@@ -45,8 +69,9 @@ public:
                const QModelIndex& index) const override {
         QStyleOptionViewItem item(option);
         initStyleOption(&item, index);
+        const bool treeRow = index.data(ComboRowRole).isValid();
         const bool current = combo_->currentIndex() == comboRow(index) &&
-                             (index.data(ComboRowRole).isValid() || combo_->currentText() == item.text);
+                             (treeRow || combo_->currentText() == item.text);
         const bool enabled = item.state & QStyle::State_Enabled;
         const bool highlighted = item.state & (QStyle::State_MouseOver | QStyle::State_Selected);
         const QRect row = item.rect.adjusted(0, 1, 0, -1);
@@ -59,20 +84,23 @@ public:
             painter->drawRoundedRect(row, 6, 6);
         }
         if (current) {
-            painter->setBrush(QColor("#2475b9"));
-            painter->drawRoundedRect(QRectF(row.left() + 3, y - 8, 3, 16), 1.5, 1.5);
+            if (!treeRow) {
+                painter->setBrush(QColor("#2475b9"));
+                painter->drawRoundedRect(QRectF(row.left() + 3, y - 8, 3, 16), 1.5, 1.5);
+            }
             painter->setPen(QPen(QColor("#245f96"), 1.6, Qt::SolidLine,
                                  Qt::RoundCap, Qt::RoundJoin));
-            const int x = row.left() + 13;
+            const int x = treeRow ? row.right() - 19 : row.left() + 13;
             QPolygonF check;
             check << QPointF(x, y) << QPointF(x + 3, y + 3) << QPointF(x + 9, y - 3);
             painter->drawPolyline(check);
         }
-        int x = row.left() + 33;
+        int x = row.left() + (treeRow ? 6 : 33);
         if (!item.icon.isNull()) {
-            item.icon.paint(painter, QRect(x, y - 10, 20, 20), Qt::AlignCenter,
+            const int iconSize = treeRow ? 16 : 20;
+            item.icon.paint(painter, QRect(x, y - iconSize / 2, iconSize, iconSize), Qt::AlignCenter,
                             enabled ? QIcon::Normal : QIcon::Disabled);
-            x += 28;
+            x += iconSize + (treeRow ? 7 : 8);
         }
         if (current) item.font.setWeight(QFont::DemiBold);
         painter->setFont(item.font);
@@ -83,8 +111,8 @@ public:
             const auto center = copyButtonRect(row).center();
             copy.paint(painter, QRect(center.x() - 9, center.y() - 9, 18, 18));
         }
-        const QRect text(x, row.top(), qMax(0, row.right() - x - 7 - (showCopy ? copyWidth : 0)),
-                         row.height());
+        const int trailing = showCopy ? copyWidth : treeRow ? 24 : 0;
+        const QRect text(x, row.top(), qMax(0, row.right() - x - 7 - trailing), row.height());
         painter->drawText(text, Qt::AlignLeft | Qt::AlignVCenter,
                           QFontMetrics(item.font).elidedText(item.text, Qt::ElideMiddle, text.width()));
         painter->restore();
@@ -99,7 +127,7 @@ private:
 ContextSelect::ContextSelect(QWidget* parent, View view)
     : Select(parent), popup_(new QFrame(this, Qt::Popup | Qt::FramelessWindowHint)),
       search_(new TextInput(popup_)),
-      tree_(view == View::Tree ? new QTreeView(popup_) : nullptr),
+      tree_(view == View::Tree ? new ContextOptionTree(popup_) : nullptr),
       treeModel_(tree_ ? new QStandardItemModel(popup_) : nullptr),
       empty_(new QLabel("没有匹配的选项", popup_)), filter_(new QSortFilterProxyModel(popup_)) {
     auto* list = tree_ ? nullptr : new QListView(popup_);
@@ -128,7 +156,8 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
     if (tree_) {
         tree_->setObjectName("contextPickerTree");
         tree_->setHeaderHidden(true);
-        tree_->setIndentation(17);
+        tree_->setFrameShape(QFrame::NoFrame);
+        tree_->setIndentation(14);
         tree_->setUniformRowHeights(true);
         tree_->setExpandsOnDoubleClick(false);
         filter_->setRecursiveFilteringEnabled(true);

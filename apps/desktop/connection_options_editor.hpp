@@ -12,7 +12,7 @@ class ConnectionOptionsEditor final:public QObject {
 public:
     explicit ConnectionOptionsEditor(QWidget* parent);
     QWidget *advancedPage,*sslPage,*sshPage,*httpPage,*notesPage;
-    QFormLayout *advancedForm, *sessionForm;
+    QFormLayout *advancedForm, *sessionForm, *sshForm;
     navidog::ui::CheckBox *tls,*savePassword,*externalAuthentication;
     navidog::ui::Select *oracleAddress,*oracleRole;
     QRadioButton *serviceName,*sid;
@@ -34,7 +34,8 @@ private:
     QMap<QString,QWidget*> rows_;
     QPlainTextEdit *notes_;
     SqlEditor *initialSql_;
-    QFormLayout *behaviorForm_, *sslForm_;
+    QFormLayout *behaviorForm_, *sslForm_, *sshAuthForm_;
+    QLabel *sshHeading_;
     void optionalNumber(QFormLayout*, const QString& flag, const QString& key,
                         const QString& label, int minimum, int maximum);
     navidog::ui::TextInput* input(QFormLayout*,QString key,QString label,bool password=false);

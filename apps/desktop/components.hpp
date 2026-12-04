@@ -95,6 +95,7 @@ public:
 };
 inline QIcon databaseIcon(navidog::DatabaseKind kind){
     using K=navidog::DatabaseKind;
+    if (kind == K::Ssh) return quickActionIcon(QuickActionIcon::Terminal);
     auto artwork = navidog::databaseKindKey(kind);
     switch (kind) {
     case K::CustomJdbc: artwork = "jdbcx"; break;
@@ -712,7 +713,7 @@ inline void applyTheme(QWidget* widget) {
         QTabWidget::tab-bar { alignment:left; }
         QToolButton#closeWorkspaceTab { font-size:15px; min-width:14px; padding:0px 2px; margin:0px; }
         QWidget#globalToolbar { background:#f0f1f3; border-bottom:1px solid #cbd2d9; }
-        QWidget#globalToolbar QToolButton { border-radius:6px; min-width:54px; padding:4px 8px; }
+        QWidget#globalToolbar QToolButton { border-radius:6px; min-width:44px; padding:4px 6px; }
         QWidget#globalToolbar QToolButton[categorySelected="true"] { background:#deedf9; border-color:#bdd8ed; color:#194c79; }
         QWidget#globalToolbar QToolButton:hover { background:#e7eff6; border-color:#cadceb; }
         QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:9px; padding-right:22px; }
@@ -725,6 +726,10 @@ inline void applyTheme(QWidget* widget) {
         QToolButton#openModels::menu-indicator { subcontrol-position:right bottom; right:14px; bottom:6px; }
         QToolButton#queryToolbarMore { background:#f8fafc; border:1px solid #d6e2eb; }
         QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:#e7f0f8; border-color:#bcd5e9; }
+        QWidget#queryViewToolbar QToolButton, QWidget#queryTransactionToolbar QToolButton,
+        QWidget#queryToolbar QToolButton { padding:4px 5px; }
+        QWidget#queryToolbar QToolButton#runQuery { padding:4px 9px; }
+        QWidget#queryViewToolbar QToolButton[toolbarMenu="true"] { padding-right:21px; }
         QWidget#queryViewToolbar QToolButton:checked { background:#e6f0f9; border-color:#c8daea; }
         QToolButton[primary="true"] { background:#295f9b; color:white; }
         QToolButton[primary="true"]:disabled { background:#aebdca; }

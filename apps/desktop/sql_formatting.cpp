@@ -16,7 +16,7 @@
 #include <QFontDatabase>
 #include <QLabel>
 #include <QListWidget>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QMenu>
 #include <QPointer>
 #include <QRunnable>
@@ -434,7 +434,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   try {
     settings = loadApplicationSettings(globalConfig);
   } catch (const std::exception &e) {
-    QMessageBox::warning(parent, "无法读取设置", QString::fromUtf8(e.what()));
+    navidog::ui::MessageDialog::warning(parent, "无法读取设置", QString::fromUtf8(e.what()));
     return false;
   }
   auto *root = new QVBoxLayout(&dialog);
@@ -1127,7 +1127,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       saveApplicationSettings(globalConfig, settings);
       dialog.accept();
     } catch (const std::exception &e) {
-      QMessageBox::warning(&dialog, "设置未保存", QString::fromUtf8(e.what()));
+      navidog::ui::MessageDialog::warning(&dialog, "设置未保存", QString::fromUtf8(e.what()));
     }
   });
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);

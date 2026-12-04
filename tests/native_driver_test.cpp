@@ -10,7 +10,7 @@
 #include "navidog/query_plan.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/node_actions.hpp"
-#include "navidog/ssh_tunnel.hpp"
+#include "navidog/ssh_session.hpp"
 #include <QtTest>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -233,6 +233,112 @@ private slots:
         QCOMPARE(table.rows.first().first().toString(), QString("fixture"));
         QVERIFY(!db->serverVersion().isEmpty());
         QCOMPARE(databaseKindFromKey("scylladb"), DatabaseKind::ScyllaDb);
+    }
+
+    void sshStandaloneOwnedServer() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
+        if (!port || !sshAvailable()) QSKIP("需要临时 OpenSSH 服务器");
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Ssh;
+        profile.ssh.enabled = true;
+        profile.ssh.host = "127.0.0.1";
+        profile.ssh.port = port;
+        profile.ssh.user = "navidog";
+        profile.ssh.password = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD");
+        profile.ssh.knownHostsFile = local.filePath("empty-known_hosts");
+        QVERIFY_THROWS_EXCEPTION(SshHostKeyError, openSshSession(profile));
+        profile.ssh.hostKey = "ssh-ed25519 invalid";
+        try {
+            openSshSession(profile);
+            QFAIL("Changed host key was accepted");
+        } catch (const SshHostKeyError &error) {
+            QVERIFY(error.mismatch);
+            QVERIFY(error.fingerprint.startsWith("SHA256:"));
+        }
+        profile.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        auto session = openSshSession(profile);
+        QVERIFY(session->serverBanner().contains("OpenSSH"));
+        auto shell = openSshSession(profile);
+        shell->openShell(80, 26);
+        shell->resizeShell(100, 30);
+        shell->sendShell("printf 'shell-%s\\n' 'verified'\rexit 7\r");
+        QByteArray received;
+        bool finished = false;
+        QElapsedTimer timeout;
+        timeout.start();
+        while (!finished && timeout.elapsed() < 5000) {
+            const auto output = shell->pollShell();
+            received += output.bytes;
+            finished = output.finished;
+            if (finished) QCOMPARE(output.exitStatus, 7);
+            else QTest::qWait(20);
+        }
+        QVERIFY2(finished, received.constData());
+        QVERIFY(received.contains("shell-verified"));
+
+        const auto home = session->list(".");
+        const auto directory = home.path + "/navidog-" + QUuid::createUuid().toString(QUuid::Id128);
+        session->mkdir(directory);
+        const auto cleanup = qScopeGuard([&] {
+            try {
+                for (const auto &entry : session->list(directory).entries)
+                    session->remove(directory + '/' + entry.name, entry.directory);
+                session->remove(directory, true);
+            } catch (const std::exception &) {
+                // The fixture container is disposable if its connection has already dropped.
+            }
+        });
+        const auto original = directory + "/remote.bin";
+        const auto renamed = directory + "/renamed.bin";
+        const auto source = local.filePath("upload.bin");
+        const auto output = local.filePath("download.bin");
+        const auto content = QByteArray(100000, '\0') + QByteArray::fromHex("00ff7f");
+        {
+            QFile file(source);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(content), qint64(content.size()));
+        }
+        const auto cancelled = cancellation();
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+            session->upload(source, original, cancelled, [&](qint64){ cancelled->store(true); }));
+        QVERIFY(session->list(directory).entries.isEmpty());
+
+        const auto token = cancellation();
+        session->upload(source, original, token);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, session->upload(source, original, token));
+        session->rename(original, renamed);
+        QCOMPARE(session->list(directory).entries.first().name, QString("renamed.bin"));
+        session->download(renamed, output, token);
+        QFile downloaded(output);
+        QVERIFY(downloaded.open(QIODevice::ReadOnly));
+        QCOMPARE(downloaded.readAll(), content);
+        session->remove(renamed, false);
+        QVERIFY(session->list(directory).entries.isEmpty());
+
+        profile.host = "127.0.0.1";
+        const auto remotePort = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_REMOTE_PORT");
+        profile.port = remotePort ? remotePort : port;
+        auto tunnel = openSshTunnel(profile);
+        QVERIFY(tunnel->active());
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, openSshTunnel(profile, tunnel->port()));
+        QTcpSocket forwarded;
+        forwarded.connectToHost("127.0.0.1", static_cast<quint16>(tunnel->port()));
+        QVERIFY(forwarded.waitForConnected(3000));
+        QVERIFY(forwarded.bytesAvailable() > 0 || forwarded.waitForReadyRead(3000));
+        QVERIFY(forwarded.readAll().startsWith("SSH-2.0-OpenSSH"));
+
+        profile.ssh.password += "incorrect";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, openSshSession(profile));
+        profile.ssh.authentication = SshAuthentication::PublicKey;
+        profile.ssh.keyFile = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PRIVATE_KEY");
+        profile.ssh.passphrase = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_KEY_PASSPHRASE");
+        QVERIFY(openSshSession(profile)->serverBanner().contains("OpenSSH"));
+        if (!qEnvironmentVariableIsEmpty("SSH_AUTH_SOCK")) {
+            profile.ssh.authentication = SshAuthentication::Agent;
+            QVERIFY(openSshSession(profile)->serverBanner().contains("OpenSSH"));
+        }
     }
 
     void sqliteSshOwnedWorker() {

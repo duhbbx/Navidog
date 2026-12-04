@@ -2,7 +2,7 @@
 #include "table_pane.hpp"
 #include "navidog/query_service.hpp"
 
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QUuid>
 #include <utility>
 
@@ -31,7 +31,7 @@ void TableDesignController::reload() {
         return;
     }
     if (pane_.isLoaded() && pane_.dirty() &&
-        QMessageBox::question(pane_.window(), "重新读取表结构",
+        navidog::ui::MessageDialog::question(pane_.window(), "重新读取表结构",
                               "丢弃尚未保存的修改并重新读取？",
                               QMessageBox::Discard | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Discard)
@@ -51,7 +51,7 @@ void TableDesignController::save() {
         return;
     pane_.commitEditor();
     if (hasDataDraft_(pane_.profileId, pane_.tableNode())) {
-        QMessageBox::information(pane_.window(), "未提交的数据",
+        navidog::ui::MessageDialog::information(pane_.window(), "未提交的数据",
                                  "请先提交或放弃此表数据页中的修改，再保存表结构。");
         return;
     }

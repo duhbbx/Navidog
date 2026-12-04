@@ -1,10 +1,11 @@
 #include "namespace_dialog.hpp"
 #include "editor.hpp"
+#include "database_action_form.hpp"
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QPlainTextEdit>
 #include <QSignalBlocker>
 #include <QTabWidget>
@@ -249,7 +250,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
                 : result.error;
         message_->setText(error);
         updatePreview();
-        QMessageBox::warning(this, "创建失败", error);
+        navidog::ui::MessageDialog::warning(this, "创建失败", error);
       });
   updatePreview();
   name_->setFocus();
@@ -359,40 +360,55 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
   const auto object = database ? QString("数据库")
                       : driver == navidog::DatabaseKind::Oracle
                           ? QString("用户 / Schema") : QString("Schema");
+  using namespace navidog::ui;
+  namespace appearance = databaseActionForm;
+  const auto command = (cascade ? "级联删除" : "删除") + object;
   setObjectName("namespaceDropDialog");
-  setWindowTitle((cascade ? "级联删除 " : "删除 ") + object);
-  resize(580, 290);
+  setProperty("databaseAction", true);
+  setWindowTitle(command);
+  setMinimumSize(545, 400);
+  resize(650, 460);
 
-  auto *layout = new QVBoxLayout(this);
-  auto *warning = new QLabel(
+  auto *layout = appearance::layout(*this, command, name);
+  auto *warning = appearance::panel(layout, "databaseActionWarning");
+  warning->addWidget(appearance::message(
       database
-          ? QString("将永久删除数据库“%1”及其内容。此应用会关闭目标库会话并回滚未提交事务。"
-                    "本地标签和草稿会保留。").arg(name)
-          : cascade ? QString("将删除“%1”及其中的对象。数据库也会按方言规则处理其他 Schema 中的依赖。").arg(name)
-                    : QString("将删除“%1”。数据库会拒绝删除仍有对象或被依赖的 %2。").arg(name, object));
-  warning->setTextFormat(Qt::PlainText);
-  warning->setWordWrap(true);
-  layout->addWidget(warning);
+          ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"
+          : cascade ? "将删除此对象及其中的内容，也可能删除其他 Schema 中的依赖对象。"
+                    : "将删除此对象。数据库会拒绝删除仍有对象或被依赖的 Schema。",
+      "databaseActionWarningText"));
 
-  auto *preview = new SqlReadOnlyView;
-  preview->setObjectName("dropNamespaceSqlPreview");
-  preview->setDatabaseKind(driver);
+  auto *preview = appearance::sqlPreview(layout, driver, "dropNamespaceSqlPreview");
   preview->setSourceSql(sql);
-  preview->setMaximumHeight(95);
-  layout->addWidget(preview->withActions());
+  auto *confirmation = appearance::panel(layout);
+  auto *prompt = appearance::message("输入完整名称确认删除", "databaseActionSection");
+  prompt->setBuddy(confirmation_);
+  confirmation->addWidget(prompt);
   confirmation_->setObjectName("confirmNamespaceDrop");
-  confirmation_->setPlaceholderText("输入完整名称以确认");
-  layout->addWidget(confirmation_);
+  confirmation_->setAccessibleName(prompt->text());
+  confirmation_->setPlaceholderText(name);
+  confirmation->addWidget(confirmation_);
 
+  auto *footer = new QHBoxLayout;
+  auto *feedback = appearance::message({}, "databaseActionHint");
+  footer->addWidget(feedback, 1);
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
-  auto *drop = buttons->addButton("删除 " + object, QDialogButtonBox::AcceptRole);
+  auto *cancel = buttons->button(QDialogButtonBox::Cancel);
+  cancel->setText("取消");
+  cancel->setDefault(true);
+  auto *drop = buttons->addButton(command, QDialogButtonBox::AcceptRole);
   drop->setObjectName("executeNamespaceDrop");
+  drop->setAutoDefault(false);
   drop->setEnabled(false);
-  connect(confirmation_, &QLineEdit::textChanged, drop,
-          [drop, name](const QString &value) { drop->setEnabled(value == name); });
+  connect(confirmation_, &QLineEdit::textChanged, this, [drop, feedback, name](const QString &value) {
+    const bool match = value == name;
+    drop->setEnabled(match);
+    feedback->setText(value.isEmpty() || match ? QString{} : QString("名称不匹配"));
+  });
   connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-  layout->addWidget(buttons);
+  footer->addWidget(buttons);
+  layout->addLayout(footer);
   confirmation_->setFocus();
 }
 

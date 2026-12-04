@@ -7,7 +7,7 @@
 #include <QEventLoop>
 #include <QFormLayout>
 #include <QInputDialog>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QProgressDialog>
 #include <QSet>
 #include <QThread>
@@ -157,7 +157,7 @@ void ConnectionController::exportConnections(const QString& preferredId) {
         archiveOperation(owner_, "正在导出连接…", [&] { exportConnectionArchive(path, backup, password); });
         emit statusChanged(QString("已导出 %1 个连接").arg(backup.connections.size()));
     } catch (const std::exception& error) {
-        QMessageBox::warning(owner_, "导出连接失败", QString::fromUtf8(error.what()));
+        navidog::ui::MessageDialog::warning(owner_, "导出连接失败", QString::fromUtf8(error.what()));
     }
 }
 
@@ -187,6 +187,6 @@ void ConnectionController::importConnections() {
         emit connectionsImported(std::move(updated.groups));
         emit statusChanged(QString("已导入 %1 个连接").arg(count));
     } catch (const std::exception& error) {
-        QMessageBox::warning(owner_, "导入连接失败", QString::fromUtf8(error.what()));
+        navidog::ui::MessageDialog::warning(owner_, "导入连接失败", QString::fromUtf8(error.what()));
     }
 }

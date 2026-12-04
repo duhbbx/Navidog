@@ -17,7 +17,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QRunnable>
 #include <QSaveFile>
 #include <QSemaphore>
@@ -696,7 +696,7 @@ public:
       QSaveFile file(path);
       if (!file.open(QIODevice::WriteOnly) ||
           file.write(reportBytes) != reportBytes.size() || !file.commit())
-        QMessageBox::warning(this, "导出失败", file.errorString());
+        navidog::ui::MessageDialog::warning(this, "导出失败", file.errorString());
     });
     invalidate();
   }

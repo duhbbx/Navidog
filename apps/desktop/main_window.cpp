@@ -4,6 +4,7 @@
 #include "mysql_accounts_pane.hpp"
 #include "server_accounts_pane.hpp"
 #include "export_paths.hpp"
+#include "hover_details.hpp"
 #include "application_help.hpp"
 #include "components.hpp"
 #include "connection_controller.hpp"
@@ -24,6 +25,8 @@
 #include "quick_entry_bar.hpp"
 #include "result_model.hpp"
 #include "source_pane.hpp"
+#include "ssh_pane.hpp"
+#include "navidog/ssh_tunnel.hpp"
 #include "debug_pane.hpp"
 #include "sql_formatting.hpp"
 #include "startup_timing.hpp"
@@ -51,7 +54,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenuBar>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QMimeData>
 #include <QScopeGuard>
 #include <QShortcut>
@@ -163,6 +166,29 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         service_, *tabs_, profiles_, navidog::localStorePath(dataDirectory_),
         preferences_.autoMetadata);
     work->addWidget(tabs_);
+    using HoverDetails = navidog::ui::HoverDetails;
+    auto* tabBar = tabs_->tabBar();
+    auto* tabDetails = new HoverDetails(*tabBar, HoverDetails::Placement::Below,
+        [this, tabBar](const QPoint& point) -> HoverDetails::Content {
+            const int index = tabBar->tabAt(point);
+            const auto* pane = dynamic_cast<WorkspacePane*>(tabs_->widget(index));
+            if (!pane) return {};
+
+            HoverDetails::Content content{tabBar->tabRect(index), tabBar->tabIcon(index),
+                                          tabBar->tabText(index), {}};
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [pane](const auto& entry) { return entry.id == pane->profileId; });
+            auto& rows = content.rows;
+            if (profile != profiles_.cend()) rows.push_back({"连接", profile->name});
+            if (!pane->database.isEmpty()) rows.push_back({"数据库", pane->database});
+            if (const auto* query = dynamic_cast<const QueryPane*>(pane)) {
+                if (!query->schema.isEmpty()) rows.push_back({"Schema", query->schema});
+                if (!query->script.path.isEmpty()) rows.push_back({"文件", query->script.path});
+            }
+            return content;
+        });
+    connect(tabs_, &QTabWidget::currentChanged, tabDetails, &QWidget::hide);
+    connect(tabBar, &QTabBar::tabMoved, tabDetails, &QWidget::hide);
 
     // 添加到工作区域
     split->addWidget(workspace);
@@ -206,7 +232,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 const QSignalBlocker blocker(connection_);
                 connection_->clear();
                 for (const auto& profile : std::as_const(profiles_))
-                    connection_->addItem(profile.name, profile.id);
+                    if (profile.driver != navidog::DatabaseKind::Ssh)
+                        connection_->addItem(profile.name, profile.id);
                 connection_->setCurrentIndex(connection_->findData(current));
                 syncConnections();
                 navigation_->rebuild();
@@ -333,10 +360,12 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     }
     mark("table_view_settings");
     for (const auto &p : profiles_)
-        connection_->addItem(p.name, p.id);
+        if (p.driver != navidog::DatabaseKind::Ssh)
+            connection_->addItem(p.name, p.id);
     connection_->setCurrentIndex(connection_->findData("harbor-demo"));
     connect(navigation_, &NavigationPane::selectionChanged, this,
             &MainWindow::updateNodeActions);
+    connect(navigation_, &NavigationPane::sshRequested, this, &MainWindow::openSshWorkspace);
     connect(navigation_, &NavigationPane::treeRebuilt, this,
             &MainWindow::refreshConnectionStates);
     connect(navigation_, &NavigationPane::connectionRenamed, this,
@@ -402,6 +431,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &MainWindow::browseServerObjects);
     connect(quickEntries_, &QuickEntryBar::queryLibraryRequested, this,
             [this] { openQueryLibrary(); });
+    connect(navigation_, &NavigationPane::queryLibraryRequested, this, &MainWindow::openQueryLibrary);
     connect(quickEntries_, &QuickEntryBar::backupRequested, this,
             &MainWindow::showQuickBackup);
     connect(quickEntries_, &QuickEntryBar::automationRequested, this,
@@ -484,7 +514,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     startupConnections->setInterval(350);
     QStringList startupIds;
     for (const auto &p : profiles_)
-        if (p.advanced.autoConnect)
+        if (p.advanced.autoConnect && p.driver != navidog::DatabaseKind::Ssh)
             startupIds << p.id;
     connect(startupConnections, &QTimer::timeout, this,
             [this, startupConnections, ids = startupIds]() mutable {
@@ -646,6 +676,7 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
         case Kind::AlterTable: return Icon::EditTable;
         case Kind::ErModel: return Icon::Model;
         case Kind::DriverManager: return Icon::Plug;
+        case Kind::Ssh: return Icon::Terminal;
         case Kind::Query: return Icon::Query;
         }
         return Icon::Document;
@@ -685,6 +716,13 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
             database = pane->database;
             schema = pane->schema;
         }
+    }
+    if (std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
+        return p.id == id && p.driver == navidog::DatabaseKind::Ssh;
+    })) {
+        id = connection_->currentData().toString();
+        database.clear();
+        schema.clear();
     }
     auto *pane = new QueryPane(profiles_, kind);
     pane->setSqlTools(*editorSqlTools_);
@@ -773,17 +811,24 @@ void MainWindow::refreshConnectionStates() {
 }
 
 void MainWindow::closeConnection(QTreeWidgetItem *item) {
-    if (!item || service_.busy() || navigation_->dialogOpen() ||
+    if (!item || navigation_->dialogOpen() ||
         item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>().kind !=
             "connection")
         return;
     const auto id = item->data(0, Qt::UserRole).toString();
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto* pane = dynamic_cast<SshPane*>(tabs_->widget(i)); pane && pane->profileId == id) {
+            pane->disconnectHost();
+            return;
+        }
+    }
+    if (service_.busy()) return;
     const QPersistentModelIndex index(navigation_->indexFor(item));
     navigation_->setDialogOpen(true);
     const auto dialogClosed =
         qScopeGuard([this] { navigation_->setDialogOpen(false); });
     if (service_.isConnected(id) &&
-        QMessageBox::question(this, "关闭连接",
+        navidog::ui::MessageDialog::question(this, "关闭连接",
                               "关闭此连接的所有会话？未提交的 SQL "
                               "事务会回滚，查询文本和本地编辑草稿会保留。",
                               QMessageBox::Yes | QMessageBox::Cancel,
@@ -883,8 +928,9 @@ void MainWindow::syncConnections() {
             QSignalBlocker blocker(pane->connection);
             pane->connection->clear();
             for (const auto &profile : profiles_)
-                pane->connection->addItem(navidog::ui::connectionListIcon(profile.driver),
-                                          profile.name, profile.id);
+                if (profile.driver != navidog::DatabaseKind::Ssh)
+                    pane->connection->addItem(navidog::ui::connectionListIcon(profile.driver),
+                                              profile.name, profile.id);
             pane->connection->setCurrentIndex(
                 pane->connection->findData(pane->profileId));
         }
@@ -1000,6 +1046,42 @@ void MainWindow::addConnection() {
             return;
     connectionController_->create(navigation_->selectedConnectionGroup());
 }
+void MainWindow::openSshWorkspace(const QString &id) {
+    const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                    [&](const auto &p) { return p.id == id; });
+    if (entry == profiles_.cend() || entry->driver != navidog::DatabaseKind::Ssh) return;
+    if (!navidog::sshAvailable()) {
+        showError("无法打开 SSH 连接", "此构建未包含 SSH 支持。");
+        return;
+    }
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto* pane = dynamic_cast<SshPane*>(tabs_->widget(i)); pane && pane->profileId == id) {
+            tabs_->setCurrentWidget(pane);
+            if (!pane->active()) {
+                const auto profile = connectionController_->authenticatedProfile(id);
+                if (profile) pane->connectHost(*profile);
+            }
+            return;
+        }
+    }
+    const auto profile = connectionController_->authenticatedProfile(id);
+    if (!profile) return;
+    auto* pane = new SshPane(*profile, [this, id](const QString &key) {
+        auto found = std::find_if(profiles_.begin(), profiles_.end(), [&](const auto &p) { return p.id == id; });
+        if (found == profiles_.end()) return false;
+        const auto previous = found->ssh.hostKey;
+        found->ssh.hostKey = key;
+        if (saveWorkspace()) return true;
+        found->ssh.hostKey = previous;
+        return false;
+    }, [this, id](bool connected) {
+        navigation_->setSshConnected(id, connected);
+        refreshConnectionStates();
+    });
+    const int index = addWorkspaceTab(pane, profile->name);
+    tabs_->setCurrentIndex(index);
+}
+
 void MainWindow::editConnection() {
     auto *item = navigation_->currentItem();
     if (!item ||
@@ -1034,6 +1116,21 @@ void MainWindow::handleConnectionSaved(const QString &id, bool edited, bool endp
     if (profile == profiles_.cend())
         return;
     const auto name = profile->name;
+    if (profile->driver == navidog::DatabaseKind::Ssh) {
+        for (int i = tabs_->count() - 1; i >= 0; --i) {
+            if (auto* pane = dynamic_cast<SshPane*>(tabs_->widget(i)); pane && pane->profileId == id) {
+                if (endpointChanged) {
+                    pane->disconnectHost();
+                    disposeWorkspacePane(pane);
+                } else {
+                    tabs_->setTabText(i, name);
+                }
+            }
+        }
+        navigation_->rebuild();
+        navigation_->selectItem(navigation_->connectionItem(id), true);
+        return;
+    }
     if (endpointChanged) {
         metadata_->removeProfile(id);
         querySessions_->disconnectProfile(id);
@@ -1214,14 +1311,14 @@ void MainWindow::startPendingNamespaceDrop() {
 }
 bool MainWindow::saveTableSettings(const QJsonObject &settings) {
     if (!tableSettingsWritable_) {
-        QMessageBox::warning(
+        navidog::ui::MessageDialog::warning(
             this, "设置未保存",
             "原表视图设置文件无法读取；请先修复该文件，程序未覆盖它。");
         return false;
     }
     auto bytes = QJsonDocument(settings).toJson();
     if (bytes.size() > 4 * 1024 * 1024) {
-        QMessageBox::warning(this, "设置未保存", "表视图设置超过上限");
+        navidog::ui::MessageDialog::warning(this, "设置未保存", "表视图设置超过上限");
         return false;
     }
     try {
@@ -1229,7 +1326,7 @@ bool MainWindow::saveTableSettings(const QJsonObject &settings) {
         db.putDocument("table-views", bytes);
         return true;
     } catch (const std::exception &e) {
-        QMessageBox::warning(this, "设置未保存", QString::fromUtf8(e.what()));
+        navidog::ui::MessageDialog::warning(this, "设置未保存", QString::fromUtf8(e.what()));
         return false;
     }
 }
@@ -1241,7 +1338,7 @@ void MainWindow::saveTableView(QTreeWidgetItem *item) {
         item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
     auto *pane = dynamic_cast<DataPane *>(tabs_->currentWidget());
     if (!pane || !pane->isLoaded() || !pane->matchesTable(id, node)) {
-        QMessageBox::information(this, "保存配置",
+        navidog::ui::MessageDialog::information(this, "保存配置",
                                  "请先打开该表的数据页并应用筛选 / 排序。");
         return;
     }
@@ -1258,7 +1355,7 @@ void MainWindow::saveTableView(QTreeWidgetItem *item) {
     auto views = all[node.object].toArray();
     for (auto view : views)
         if (view.toObject()["name"].toString() == name) {
-            QMessageBox::information(this, "名称重复", "请使用新的配置名称。");
+            navidog::ui::MessageDialog::information(this, "名称重复", "请使用新的配置名称。");
             return;
         }
     auto view = pane->viewSettings();
@@ -1299,14 +1396,14 @@ void MainWindow::tableTaskDialog(QTreeWidgetItem *item,
             if (auto *pane = dynamic_cast<DataPane *>(tabs_->widget(i));
                 pane && pane->matchesTable(id, node, node.object.isEmpty()) &&
                 pane->dirty()) {
-                QMessageBox::information(this, "未提交编辑",
+                navidog::ui::MessageDialog::information(this, "未提交编辑",
                                          "请先处理该表的数据草稿。");
                 return;
             }
             if (auto *pane = dynamic_cast<TablePane *>(tabs_->widget(i));
                 pane && pane->matchesTable(id, node, node.object.isEmpty()) &&
                 pane->dirty()) {
-                QMessageBox::information(this, "未保存结构",
+                navidog::ui::MessageDialog::information(this, "未保存结构",
                                          "请先处理该表的结构草稿。");
                 return;
             }
@@ -1425,7 +1522,7 @@ void MainWindow::removeConnection() {
         return;
     }
     if (hasConnectionDrafts(id)) {
-        QMessageBox::information(this, "删除连接",
+        navidog::ui::MessageDialog::information(this, "删除连接",
                                  "请先处理此连接下的未提交事务和编辑草稿。");
         return;
     }
@@ -1434,7 +1531,7 @@ void MainWindow::removeConnection() {
         if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->widget(i));
             pane && pane->profileId == id)
             ++tabCount;
-    if (QMessageBox::question(
+    if (navidog::ui::MessageDialog::question(
             this, "删除连接",
             QString(
                 "删除连接“%"
@@ -1452,9 +1549,10 @@ void MainWindow::removeConnection() {
     try {
         store_.save(updated);
     } catch (const std::exception &e) {
-        QMessageBox::warning(this, "无法保存", QString::fromUtf8(e.what()));
+        navidog::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
         return;
     }
+    navigation_->setSshConnected(id, false);
     metadata_->removeProfile(id);
     querySessions_->disconnectProfile(id);
     navigation_->clearConnectionCatalog(item);
@@ -1593,7 +1691,7 @@ bool MainWindow::saveWorkspace() {
         store_.saveWorkspace({profiles_, navigation_->connectionGroups()});
         return true;
     } catch (const std::exception &e) {
-        QMessageBox::warning(this, "无法保存", QString::fromUtf8(e.what()));
+        navidog::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
         return false;
     }
 }
@@ -1609,7 +1707,7 @@ void MainWindow::closeDatabase(QTreeWidgetItem *item) {
         if (profile.id == id && profile.driver == navidog::DatabaseKind::SQLite)
             actualDatabase = profile.database;
     if (n.kind == "database" && querySessions_->hasActiveTransaction(id, &actualDatabase) &&
-        QMessageBox::question(
+        navidog::ui::MessageDialog::question(
             this, "关闭数据库",
             "该数据库的查询标签仍有未提交事务，关闭后将回滚。继续？",
             QMessageBox::Yes | QMessageBox::Cancel,
@@ -1633,7 +1731,7 @@ void MainWindow::updateNodeActions() {
     const bool idle = !service_.busy();
     const bool connected =
         connection &&
-        service_.isConnected(item->data(0, Qt::UserRole).toString());
+        navigation_->connectionOpen(item->data(0, Qt::UserRole).toString());
     quickEntries_->setNewConnectionEnabled(idle);
     removeConnectionButton_->setEnabled(
         idle && connection &&
@@ -2085,7 +2183,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     for (int i = 0; i < tabs_->count(); ++i)
         activeTransaction |= databaseConsoleHasTransaction(tabs_->widget(i));
     if (activeTransaction &&
-        QMessageBox::question(
+        navidog::ui::MessageDialog::question(
             this, "未提交事务",
             "退出会关闭查询会话，未提交事务将回滚。仍要退出？",
             QMessageBox::Yes | QMessageBox::Cancel,
@@ -2099,7 +2197,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
             pane && pane->dirty())
             dirty = true;
     if (dirty &&
-        QMessageBox::question(this, "未提交数据",
+        navidog::ui::MessageDialog::question(this, "未提交数据",
                               "数据页仍有未提交修改。丢弃这些修改并退出？",
                               QMessageBox::Discard | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Discard) {
@@ -2167,7 +2265,7 @@ void MainWindow::restoreSession() {
             openDriverManager(navidog::DatabaseKind::Unknown, {}, q["section"].toInt(-1));
         } else if (kind == "queryLibrary") {
             openQueryLibrary(id, q["database"].toString(),
-                             q["schema"].toString());
+                             q["schema"].toString(), q["group"].toString());
         } else if (kind == "databaseSearch" || kind == "databaseConsole") {
             navidog::CatalogNode scope;
             scope.database = q["database"].toString();

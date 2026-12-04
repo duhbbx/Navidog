@@ -15,7 +15,7 @@
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
-#include <QMessageBox>
+#include "message_dialog.hpp"
 #include <QProgressBar>
 #include <QFileInfo>
 #include <algorithm>
@@ -493,7 +493,7 @@ void TableTaskDialog::saveGenerationConfiguration() {
     if (!ok) return;
     navidog::LocalStore store(configurationStorePath_);
     if (!navidog::saveGenerationConfiguration(store, name, config)) {
-        if (QMessageBox::question(this, "覆盖配置", "已存在同名配置，是否覆盖？",
+        if (navidog::ui::MessageDialog::question(this, "覆盖配置", "已存在同名配置，是否覆盖？",
                                   QMessageBox::Yes | QMessageBox::Cancel,
                                   QMessageBox::Cancel) != QMessageBox::Yes) return;
         navidog::saveGenerationConfiguration(store, name, config, true);
@@ -570,7 +570,7 @@ void TableTaskDialog::finishRequest(const navidog::TableTaskResult& outcome) {
             (outcome.commitUnknown ? "\n提交结果未确认，请核对数据库后再操作。" : ""));
         if (tasks_ && !isVisible()) { QDialog::reject(); return; }
         updatePreview();
-        if (!tasks_ || estimated) QMessageBox::warning(this, "操作失败", message_->text());
+        if (!tasks_ || estimated) navidog::ui::MessageDialog::warning(this, "操作失败", message_->text());
         return;
     }
     message_->setText(outcome.report);
