@@ -81,7 +81,7 @@ Statement Parser::statement(bool nested) {
       fail("this dialect does not accept a leading WITH on DML",
            DiagnosticCode::UnsupportedSyntax);
     }
-    if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+    if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
         (at("CREATE") || at("ALTER") || at("DROP")) && at("EXTENSION", 1)) {
       if (!ctes.empty() || nested) fail("PostgreSQL extension changes require a standalone statement");
       s = postgresExtensionStatement();
@@ -121,11 +121,11 @@ Statement Parser::statement(bool nested) {
     } else if (dialectPreparedAhead()) {
       if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
       s = dialectPrepared();
-    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
                (at("PREPARE") || at("EXECUTE") || at("DEALLOCATE"))) {
       if (!ctes.empty()) fail("WITH cannot precede a prepared statement control");
       s = postgresPrepared();
-    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
                (at("DECLARE") || at("FETCH") || at("MOVE") || at("CLOSE"))) {
       if (!ctes.empty()) fail("WITH cannot precede cursor control");
       s = postgresCursor();
@@ -166,11 +166,11 @@ Statement Parser::statement(bool nested) {
                (at("CREATE") || at("DROP"))) {
       if (!ctes.empty()) fail("WITH cannot precede statistics DDL");
       s = at("CREATE") ? sqlServerCreateStatistics() : sqlServerDropStatistics();
-    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
                (at("CREATE") || at("ALTER") || at("DROP")) && (at("PUBLICATION", 1) || at("SUBSCRIPTION", 1))) {
       if (!ctes.empty() || nested) fail("PostgreSQL replication commands require a standalone statement");
       s = at("PUBLICATION", 1) ? postgresPublicationStatement() : postgresSubscriptionStatement();
-    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
                (at("CREATE") || at("ALTER") || at("DROP")) && at("STATISTICS", 1)) {
       if (!ctes.empty()) fail("WITH cannot precede PostgreSQL statistics commands");
       s = postgresStatisticsStatement();
@@ -198,11 +198,11 @@ Statement Parser::statement(bool nested) {
       if (!ctes.empty()) fail("WITH cannot precede a SQLite maintenance statement");
       s = sqliteMaintenanceStatement();
     } else if (at("REFRESH") &&
-               ((context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None) ||
+               ((context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension)) ||
                 hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews))) {
       if (!ctes.empty() || nested) fail("REFRESH MATERIALIZED VIEW requires a standalone statement");
       s = refreshMaterializedView();
-    } else if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
                (at("REPACK") || at("REINDEX") || at("WAIT"))) {
       if (!ctes.empty() || nested) fail("PostgreSQL maintenance commands require a standalone statement");
       s = postgresMaintenanceStatement();
@@ -220,7 +220,7 @@ Statement Parser::statement(bool nested) {
       s = mysqlHandler();
     } else if (at("LOCK") && (context_.dialect == Dialect::Oracle || context_.dialect == Dialect::Db2 ||
                             (context_.dialect == Dialect::PostgreSQL &&
-                             context_.options.extension == SqlExtension::None))) {
+                             usesCoreSqlGrammar(context_.options.extension)))) {
       if (!ctes.empty()) fail("WITH cannot precede a table lock statement");
       s = tableLockStatement();
     } else if (at("COPY")) {
@@ -233,7 +233,7 @@ Statement Parser::statement(bool nested) {
       if (!ctes.empty() || nested) fail("EXPLAIN is a standalone H2 statement");
       s = h2Explain();
     } else if (context_.dialect == Dialect::PostgreSQL && at("EXPLAIN") &&
-               context_.options.extension == SqlExtension::None) {
+               usesCoreSqlGrammar(context_.options.extension)) {
       if (!ctes.empty()) fail("WITH cannot precede EXPLAIN");
       s = postgresExplain();
     } else if (mysqlExplainAhead()) {
@@ -278,7 +278,7 @@ Statement Parser::statement(bool nested) {
     else if (at("DELETE"))
       s = deleteStatement();
     else if (context_.dialect == Dialect::PostgreSQL &&
-             context_.options.extension == SqlExtension::None && at("POLICY", 1) &&
+             usesCoreSqlGrammar(context_.options.extension) && at("POLICY", 1) &&
              (at("CREATE") || at("ALTER") || at("DROP"))) {
       if (!ctes.empty()) fail("WITH cannot precede a row policy statement");
       s = rowPolicyStatement();
@@ -666,7 +666,7 @@ void Parser::returning(Statement &s) {
       bool oldPostgres;
       ~RestoreOutputScope() { merge=oldMerge; postgres=oldPostgres; }
     } restore{mergeOutput_,mergeOutput_,postgresReturning_,postgresReturning_};
-    postgresReturning_ = context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None;
+    postgresReturning_ = context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension);
     mergeOutput_=(g.output || (postgresReturning_ && context_.options.postgresAtLeast(17))) && s.kind==StatementKind::Merge;
     const auto start=previous().range.begin;
     if (!g.output && !g.returning)
@@ -800,7 +800,7 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
   if (eat("WHERE")) {
     const auto dialect = context_.dialect;
     const bool positioned = dialect == Dialect::Oracle || dialect == Dialect::SQLServer || dialect == Dialect::Firebird ||
-        (dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None);
+        (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension));
     if (positioned && at("CURRENT") && (at("OF", 1) ||
         (nameCompletionProbe_ && tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset))) {
       const auto begin = take().range.begin;
@@ -1012,7 +1012,7 @@ RowLockStrength Parser::postgresRowLockStrength() {
   return RowLockStrength::Update;
 }
 IdentityOverride Parser::identityOverrideClause() {
-  if (!at("OVERRIDING") || context_.options.extension != SqlExtension::None ||
+  if (!at("OVERRIDING") || !usesCoreSqlGrammar(context_.options.extension) ||
       (context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::Firebird))
     return IdentityOverride::None;
   if (context_.dialect == Dialect::PostgreSQL && !context_.options.postgresAtLeast(10))
@@ -1233,7 +1233,7 @@ Statement Parser::update() {
     s.targetInTables = true;
   } else
     s.target = table(JoinKind::First,true,false,SqlServerHintSite::Update);
-  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+  if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
       at("FOR") && at("PORTION", 1)) fail("FOR PORTION OF is unavailable in PostgreSQL UPDATE");
   expect("SET");
   const bool oracle = context_.dialect == Dialect::Oracle;
@@ -1301,7 +1301,7 @@ Statement Parser::deleteStatement() {
       eat("FROM");
     if (g.mysql && at("(")) fail("DELETE requires a named target table");
     s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete);
-    if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+    if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
         at("FOR") && at("PORTION", 1)) fail("FOR PORTION OF is unavailable in PostgreSQL DELETE");
     const auto oracleDirect = featureStatus(context_.dialect, context_.options, SqlFeature::OracleDirectDelete);
     if (oracleDirect == FeatureStatus::Available && nameCompletionProbe_ &&

@@ -371,7 +371,7 @@ class Semantics {
     if (e.routineResolved) return;
     const auto count=e.argumentCount();
     if (c.dialect == Dialect::PostgreSQL && op->name == "RANDOM" && count &&
-        (count != 2 || c.options.extension != SqlExtension::None)) {
+        (count != 2 || !usesCoreSqlGrammar(c.options.extension))) {
       report(e, "invalid argument count for RANDOM", DiagnosticCode::RoutineArgumentCount);
       return;
     }
@@ -1664,7 +1664,7 @@ void validateTypedDialectSemantics(Compilation &c) {
   if (c.dialect == Dialect::SQLite) validateSqliteJsonWalks(c);
   if (c.dialect == Dialect::PostgreSQL) {
     validatePostgresJsonSemantics(c);
-    if (c.options.extension == SqlExtension::None) validatePostgresGeneratedColumns(c);
+    if (usesCoreSqlGrammar(c.options.extension)) validatePostgresGeneratedColumns(c);
   }
   if (c.dialect == Dialect::Oracle)
     for (const auto &query : c.model.queries) {

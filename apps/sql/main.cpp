@@ -393,6 +393,11 @@ int main(int argc, char **argv) {
     std::cerr << "Product version options require H2, Trino, Firebird, or a compatibility profile on the corresponding side of conversion\n";
     return 2;
   }
+  if (extension == SqlExtension::PolarDbPostgres && options.nativeProductVersion && !options.postgresMajor)
+    options.postgresMajor = options.nativeProductVersion->major;
+  if (convertDialect && convertDialect->extension == SqlExtension::PolarDbPostgres &&
+      targetLanguage.nativeProductVersion && !targetLanguage.postgresMajor)
+    targetLanguage.postgresMajor = targetLanguage.nativeProductVersion->major;
   if ((options.duckDbIntegerDivision && extension != SqlExtension::DuckDb) ||
       (targetLanguage.duckDbIntegerDivision &&
        (!convertDialect || convertDialect->extension != SqlExtension::DuckDb))) {

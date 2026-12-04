@@ -185,6 +185,8 @@ constexpr auto featureTable = [] {
     {F::PostgresTemporalConstraints, postgresVersion<18>},
     {F::WindowNullTreatment, postgresVersion<19>},
   });
+  table[index(D::PostgreSQL)][index(E::PolarDbPostgres)] = table[index(D::PostgreSQL)][index(E::None)];
+  registerFeatures({D::PostgreSQL, E::PolarDbPostgres}, {{F::PolarDbSkipPartitionConstraintValidation, postgresVersion<17>}});
   registerFeatures({D::Oracle, E::None}, {
     {F::AtTimeZone}, {F::AtLocalTimeZone},
     {F::StandardTrim},

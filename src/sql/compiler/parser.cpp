@@ -669,7 +669,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       }
     }
     const bool pgSimilar = context_.dialect == Dialect::PostgreSQL &&
-                           context_.options.extension == SqlExtension::None && at("SIMILAR", 1);
+                           usesCoreSqlGrammar(context_.options.extension) && at("SIMILAR", 1);
     const bool negated =
         at("NOT") &&
         (at("IN", 1) || at("BETWEEN", 1) || at("LIKE", 1) ||
@@ -711,7 +711,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             if (!negate) choices.emplace_back("NOT DISTINCT FROM");
           }
         }
-        if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None) {
+        if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension)) {
           if (completionNameAhead() && context_.options.postgresAtLeast(16))
             nameCompletionProbe_->postgresJsonPredicate = PostgresJsonPredicateCompletion::Operator;
           if (at("JSON")) {
@@ -1124,10 +1124,10 @@ ExprId Parser::primary() {
       (context_.dialect != Dialect::MySQL || context_.options.mySqlAtLeast(8, 0, 17)) &&
       at("MEMBER") && at("(", 1))
     fail("use MEMBER OF as an infix JSON predicate");
-  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+  if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
       at("JSON_TABLE") && at("(", 1))
     fail("PostgreSQL JSON_TABLE requires a relational source");
-  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+  if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
       at("(", 1) && (at("JSON_EXISTS") || at("JSON_VALUE") || at("JSON_QUERY"))) {
     const auto function = take();
     expect("(");
@@ -1194,7 +1194,7 @@ ExprId Parser::primary() {
     take();
     return node({ExprKind::MergeAction,token.range,{}, {}, {}});
   }
-  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+  if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
       at("MERGE_ACTION") && at("(", 1)) {
     if (!context_.options.postgresAtLeast(17))
       fail("MERGE_ACTION() requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
@@ -1541,7 +1541,7 @@ ExprId Parser::primary() {
         } windowArgument{oracleWindowValueArgument_, oracleWindowValueArgument_};
         oracleWindowValueArgument_ |= oracleInnerWindow;
         std::unordered_set<std::string> namedArguments;
-        const bool postgresSubstring = postgresSpecial && context_.options.extension == SqlExtension::None &&
+        const bool postgresSubstring = postgresSpecial && usesCoreSqlGrammar(context_.options.extension) &&
                                        nativeName == "SUBSTRING" && !distinct && !all;
         {
           struct RestoreSubstringDepth {
@@ -2027,7 +2027,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     const auto method = eat("SYSTEM") ? TableSamplingMethod::System : TableSamplingMethod::Bernoulli;
     if (method == TableSamplingMethod::Bernoulli && !eat("BERNOULLI"))
       fail("supported TABLESAMPLE methods are BERNOULLI and SYSTEM", DiagnosticCode::UnsupportedSyntax);
-    if (method == TableSamplingMethod::System && context_.options.extension != SqlExtension::None)
+    if (method == TableSamplingMethod::System && !usesCoreSqlGrammar(context_.options.extension))
       fail("SYSTEM sampling is only modeled for PostgreSQL", DiagnosticCode::UnsupportedSyntax);
     expect("(");
     const auto token=current();
@@ -2102,7 +2102,7 @@ QueryId Parser::nestedCteBody() {
   auto body=statement(true);
   if (body.kind!=StatementKind::Select && body.kind!=StatementKind::Insert &&
       body.kind!=StatementKind::Update && body.kind!=StatementKind::Delete &&
-      (body.kind!=StatementKind::Merge || context_.options.extension!=SqlExtension::None))
+      (body.kind!=StatementKind::Merge || !usesCoreSqlGrammar(context_.options.extension)))
     fail("PostgreSQL CTE body requires SELECT or a data-modifying statement",
          DiagnosticCode::UnsupportedSyntax);
   return storeQuery(std::move(body));

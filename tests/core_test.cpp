@@ -3709,7 +3709,10 @@ private slots:
         QVERIFY(duckdb && duckdb->dialect == Dialect::PostgreSQL && duckdb->extension == SqlExtension::DuckDb);
         const auto openGauss = compilerProfileFor(Kind::OpenGauss);
         QVERIFY(openGauss && openGauss->dialect == Dialect::PostgreSQL && openGauss->extension == SqlExtension::OpenGauss);
-        for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb, Kind::PolarDbPostgres}) {
+        const auto polar = compilerProfileFor(Kind::PolarDbPostgres);
+        QVERIFY(polar && polar->dialect == Dialect::PostgreSQL && polar->extension == SqlExtension::PolarDbPostgres);
+        QVERIFY(compilerPostgresMajor(Kind::PolarDbPostgres, DatabaseVersion::Auto, DatabaseVersion::PolarPostgres17) == 17);
+        for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb}) {
             const auto profile = compilerProfileFor(alias);
             QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);
         }

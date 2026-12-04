@@ -926,6 +926,10 @@ public:
       key("postgresPartitionLink");
       out << "{\"action\":" << int(link.action) << ",\"relation\":";
       list(link.relation);
+      if (link.polarSkipConstraintValidation) {
+        key("polarSkipConstraintValidation");
+        range(*link.polarSkipConstraintValidation);
+      }
       if (link.bounds) {
         const auto &bounds = *link.bounds;
         out << ",\"bounds\":{\"kind\":" << int(bounds.kind);

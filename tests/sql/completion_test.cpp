@@ -62,6 +62,21 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      CompletionOptions options;
+      options.language.extension = SqlExtension::PolarDbPostgres;
+      options.language.postgresMajor = 17;
+      const std::string attach = "ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOC";
+      expect(completeSql(Dialect::PostgreSQL, attach, attach.size(), nullptr, {}, options),
+             "NOCHECK_CONSTRAINT", CompletionKind::Keyword);
+      options.language.postgresMajor = 16;
+      check(!find(completeSql(Dialect::PostgreSQL, attach, attach.size(), nullptr, {}, options),
+                  "NOCHECK_CONSTRAINT", CompletionKind::Keyword), "old PolarDB suggested new partition validation grammar");
+      options.language.extension = SqlExtension::None;
+      options.language.postgresMajor = 17;
+      check(!find(completeSql(Dialect::PostgreSQL, attach, attach.size(), nullptr, {}, options),
+                  "NOCHECK_CONSTRAINT", CompletionKind::Keyword), "standard PostgreSQL suggested a PolarDB partition option");
+    }
+    {
       constexpr auto ms = Dialect::SQLServer;
       expect(complete(ms, "EXEC dbo.report WITH RESULT SETS NON|"), "NONE", CompletionKind::Keyword);
       expect(complete(ms, "EXEC dbo.report WITH RESULT SETS (AS FOR X|"), "XML", CompletionKind::Keyword);

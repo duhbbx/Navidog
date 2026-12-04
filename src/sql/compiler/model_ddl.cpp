@@ -415,6 +415,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     link->relation = qualified(in.postgresPartitionLink->relation);
     link->relationOrigin = in.postgresPartitionLink->relationOrigin;
     link->bounds = in.postgresPartitionLink->bounds;
+    link->polarSkipConstraintValidation = in.postgresPartitionLink->polarSkipConstraintValidation;
     if (link->bounds) {
       for (auto &datum : link->bounds->lower) datum.expression = id(datum.expression);
       for (auto &datum : link->bounds->upper) datum.expression = id(datum.expression);

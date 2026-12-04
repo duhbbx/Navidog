@@ -610,7 +610,7 @@ private:
   }
   void quoted(std::size_t start, char close, TokenKind kind, bool escapes) {
     ++i;
-    const bool postgresString = pg && c.options.extension == SqlExtension::None && close == '\'' &&
+    const bool postgresString = pg && usesCoreSqlGrammar(c.options.extension) && close == '\'' &&
         kind == TokenKind::String;
     std::string value;
     while (i < s.size()) {

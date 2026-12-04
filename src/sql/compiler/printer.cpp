@@ -339,7 +339,7 @@ class Printer {
       return sqlite() && program.sourceDialect==dialect;
     if (op == "NOT ILIKE") return pg();
     if (postgresRegexMatchOperator(op) || postgresSimilarMatchOperator(op))
-      return pg() && program.sourceProfile().extension == SqlExtension::None &&
+      return pg() && usesCoreSqlGrammar(program.sourceProfile().extension) &&
              program.sourceDialect == dialect;
     if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql() || firebird() || trino();
     return operators.count(op);
@@ -692,7 +692,7 @@ class Printer {
         child(e.operands.front());
         break;
       case ExprKind::PostgresMultiUnnest:
-        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+        if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) ||
             e.operands.size() < 2 || e.operands.size() > 64)
           fail("multiple-array UNNEST requires PostgreSQL row zip semantics");
         put("UNNEST(");
@@ -701,7 +701,7 @@ class Printer {
         break;
       case ExprKind::PostgresSubstring: {
         const bool range = e.value == "FROM FOR" || e.value == "SIMILAR";
-        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+        if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) ||
             (!range && e.value != "FROM" && e.value != "FOR") || e.operands.size() != (range ? 3 : 2))
           fail("keyword SUBSTRING requires PostgreSQL substring overloads");
         put("SUBSTRING(");
@@ -943,7 +943,7 @@ class Printer {
           fail("invalid binary arity", DiagnosticCode::InvalidQueryShape);
         const bool postgresOperators = hasFeatureGrammar(program.sourceProfile(), SqlFeature::PostgresJsonOperators);
         const bool postgresRangeOperator = program.sourceDialect == Dialect::PostgreSQL &&
-            program.sourceExtension == SqlExtension::None && postgresOverlapOrRangeOperator(e.value);
+            usesCoreSqlGrammar(program.sourceExtension) && postgresOverlapOrRangeOperator(e.value);
         const bool postgresNativeOperator = (postgresOperators && bool(postgresJsonOperator(e.value))) ||
             postgresRangeOperator;
         const auto &left = expression(q, e.operands[0]);
@@ -1162,7 +1162,7 @@ class Printer {
           break;
         }
         if (!pg() && program.sourceDialect == Dialect::PostgreSQL &&
-            program.sourceExtension == SqlExtension::None && (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+            usesCoreSqlGrammar(program.sourceExtension) && (!e.routineResolved || e.routineSchema == "pg_catalog")) {
           const auto op = builtinOperator(program.sourceDialect, e.name, e.nameQuoted, e.argumentCount());
           if (op && (op->name == "RANDOM_NORMAL" || (op->name == "RANDOM" && e.argumentCount() == 2)))
             fail("target cannot preserve PostgreSQL RANDOM distribution and bound types");
@@ -2659,7 +2659,7 @@ class Printer {
       const auto &unnest = t.trinoUnnest->syntax;
       const auto &elementTypes = t.trinoUnnest->postgresElementTypes;
       const bool postgresZip = !elementTypes.empty() && pg() &&
-          program.sourceDialect == Dialect::PostgreSQL && targetExtension == SqlExtension::None;
+          program.sourceDialect == Dialect::PostgreSQL && usesCoreSqlGrammar(targetExtension);
       const bool nativeUnnest = elementTypes.empty() && trino() && program.sourceDialect == Dialect::Trino;
       if (!nativeUnnest && !postgresZip)
         fail("Trino UNNEST requires native row-source semantics");
@@ -4786,7 +4786,7 @@ public:
     if (targetExtension == SqlExtension::PrestoSql && (q.kind == StatementKind::Update ||
         q.kind == StatementKind::Merge || q.kind == StatementKind::Truncate))
       fail("this statement is unavailable in PrestoSQL 350", DiagnosticCode::UnsupportedVersion);
-    if (active.empty() && targetExtension != SqlExtension::None) {
+    if (active.empty() && !usesCoreSqlGrammar(targetExtension)) {
       const DialectProfile target{dialect, targetExtension};
       const bool tableGroup = q.ddl && q.ddl->object == ObjectKind::TableGroup &&
           hasFeatureGrammar(target, SqlFeature::OceanBaseTableGroup) &&
@@ -5466,7 +5466,7 @@ public:
       break;
     }
     case StatementKind::PostgresSearchPath: {
-      if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresSearchPath)
+      if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresSearchPath)
         fail("search_path requires PostgreSQL session and namespace semantics");
       postgresSearchPathSetting(*q.postgresSearchPath);
       break;
@@ -5608,7 +5608,7 @@ public:
     case StatementKind::PostgresListen:
     case StatementKind::PostgresNotify:
     case StatementKind::PostgresUnlisten: {
-      if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+      if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) ||
           !q.postgresNotification)
         fail("the notification statement requires native PostgreSQL session semantics");
       const auto &notification = *q.postgresNotification;
@@ -5626,7 +5626,7 @@ public:
       break;
     }
     case StatementKind::PostgresRuntimeSetting: {
-      if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRuntimeSetting)
+      if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresRuntimeSetting)
         fail("the run-time setting requires native PostgreSQL session semantics");
       postgresParameterSetting(*q.postgresRuntimeSetting);
       break;
@@ -5996,7 +5996,7 @@ public:
       break;
     }
     case StatementKind::PostgresExtension: {
-      if (!pg() || program.sourceDialect != Dialect::PostgreSQL || program.sourceExtension != SqlExtension::None ||
+      if (!pg() || program.sourceDialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(program.sourceExtension) ||
           !q.postgresExtension || q.postgresExtension->names.empty())
         fail("extension deployment requires native PostgreSQL extension semantics");
       using Action = PgExtensionAction;
@@ -6653,7 +6653,7 @@ public:
         name(q.ddl->name);
         break;
       }
-      if (!pg() || program.sourceDialect != Dialect::PostgreSQL || program.sourceExtension != SqlExtension::None ||
+      if (!pg() || program.sourceDialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(program.sourceExtension) ||
           !q.ddl || !q.ddl->postgresRefresh || q.ddl->object != ObjectKind::MaterializedView)
         fail("REFRESH MATERIALIZED VIEW requires native PostgreSQL materialization semantics");
       const auto &refresh = *q.ddl->postgresRefresh;
@@ -7041,7 +7041,7 @@ void Printer::constraint(
   if (!k.yugabyteKeyOrder.empty())
     fail("target has no proven mapping for YugabyteDB primary key sharding");
   const auto &postgres = k.postgres;
-  if (postgres && (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None))
+  if (postgres && (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension)))
     fail("constraint options require native PostgreSQL semantics");
   const auto keyColumns = [&](const auto &columns, bool withoutOverlaps, bool period) {
     put(" (");
@@ -7811,7 +7811,7 @@ void Printer::postgresPartitionBounds(const ModelStatement &q, const PgPartition
   values(bounds.upper);
 }
 void Printer::postgresReindex(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresReindex)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresReindex)
     fail("REINDEX requires PostgreSQL index-storage and locking semantics");
   const auto &command = *q.postgresReindex;
   put("REINDEX");
@@ -7845,7 +7845,7 @@ void Printer::postgresReindex(const ModelStatement &q) {
 void Printer::postgresPublication(const ModelStatement &q) {
   using Action = PgPublicationAction;
   using Kind = PgPublicationMemberKind;
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresPublication)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresPublication)
     fail("publication SQL requires native PostgreSQL logical replication");
   const auto &command = *q.postgresPublication;
   if (command.names.empty()) fail("publication statement has no name");
@@ -7935,7 +7935,7 @@ void Printer::postgresPublication(const ModelStatement &q) {
 }
 void Printer::postgresSubscription(const ModelStatement &q) {
   using Action = PgSubscriptionAction;
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresSubscription)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresSubscription)
     fail("subscription SQL requires native PostgreSQL logical replication");
   const auto &command = *q.postgresSubscription;
   const auto action = command.action;
@@ -7993,7 +7993,7 @@ void Printer::postgresSubscription(const ModelStatement &q) {
   }
 }
 void Printer::postgresRepack(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRepack)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresRepack)
     fail("REPACK requires PostgreSQL storage and locking semantics");
   const auto &command = *q.postgresRepack;
   put("REPACK");
@@ -8027,7 +8027,7 @@ void Printer::postgresRepack(const ModelStatement &q) {
   }
 }
 void Printer::postgresWalWait(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresWalWait)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresWalWait)
     fail("WAIT FOR LSN requires the native PostgreSQL WAL protocol");
   const auto &command = *q.postgresWalWait;
   put("WAIT FOR LSN ");
@@ -8248,7 +8248,7 @@ void Printer::postgresParameterSetting(const PgRuntimeSetting &setting) {
 }
 
 void Printer::postgresEventTrigger(const ModelStatement &query) {
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) ||
       !query.postgresEventTrigger)
     fail("event triggers require PostgreSQL event and function semantics");
   using Action = PgEventTriggerAction;
@@ -8306,7 +8306,7 @@ void Printer::postgresEventTrigger(const ModelStatement &query) {
 
 void Printer::postgresForeignOptions(const std::vector<PgForeignOption> &options, bool leadingSpace) {
   if (options.empty()) return;
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension))
     fail("foreign-data options require the native wrapper validator");
   put(leadingSpace ? " OPTIONS (" : "OPTIONS (");
   separated(options, [&](const auto &option) {
@@ -8327,7 +8327,7 @@ void Printer::postgresForeignOptions(const std::vector<PgForeignOption> &options
 }
 
 void Printer::postgresForeignData(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresForeignData)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresForeignData)
     fail("foreign-data commands require PostgreSQL wrapper and connection semantics");
   using Action = PgForeignDataAction;
   using Object = PgForeignDataObject;
@@ -8420,7 +8420,7 @@ void Printer::postgresForeignData(const ModelStatement &q) {
 }
 
 void Printer::postgresRole(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresRole)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresRole)
     fail("role administration requires PostgreSQL cluster role and authentication semantics");
   using Action = PgRoleAction;
   const auto &role = *q.postgresRole;
@@ -8494,7 +8494,7 @@ void Printer::postgresRole(const ModelStatement &q) {
 }
 
 void Printer::postgresPrivilege(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.postgresPrivilege)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresPrivilege)
     fail("PostgreSQL privileges require native roles, ownership and grant semantics");
   const auto &change = *q.postgresPrivilege;
   const bool revoke = q.kind == StatementKind::Revoke;
@@ -8564,8 +8564,8 @@ void Printer::postgresPersistedSetting(const PgRoleSetting &setting) {
 void Printer::postgresNamespace(const ModelStatement &statement, const ModelDdl &ddl) {
   const auto &ns = *ddl.postgresNamespace;
   const bool openGauss = targetExtension == SqlExtension::OpenGauss && ddl.object == ObjectKind::Database;
-  if (!pg() || program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-      (targetExtension != SqlExtension::None && !openGauss))
+  const bool core = usesCoreSqlGrammar(program.sourceExtension) && usesCoreSqlGrammar(targetExtension);
+  if (!pg() || program.sourceDialect != dialect || (!core && !(openGauss && program.sourceExtension == targetExtension)))
     fail("PostgreSQL database and schema options require their native target");
   const auto object = ddl.object == ObjectKind::Schema ? "SCHEMA" : "DATABASE";
   const auto role = [&](const BasicPgRoleReference<std::string> &owner) {
@@ -9164,7 +9164,7 @@ void Printer::ddl(const ModelStatement &q) {
          program.sourceDialect != dialect || program.sourceExtension != targetExtension))
       fail("user-defined types require a source-compatible target");
     if (d.postgresForeignTable) {
-      if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
+      if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) ||
           d.object != ObjectKind::Table)
         fail("foreign tables require PostgreSQL remote table and constraint semantics");
       put("FOREIGN ");
@@ -9268,7 +9268,7 @@ void Printer::ddl(const ModelStatement &q) {
       }
       const auto link = d.postgresPartitionLink;
       if (link) {
-        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+        if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension))
           fail("partition ancestry requires native PostgreSQL semantics");
         if (link->action != PgPartitionLinkAction::CreateChild || !link->bounds)
           fail("invalid PostgreSQL partition child", DiagnosticCode::InvalidQueryShape);
@@ -9339,7 +9339,7 @@ void Printer::ddl(const ModelStatement &q) {
         postgresForeignOptions(foreign.options);
       }
       if (d.postgresPartition) {
-        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+        if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension))
           fail("table partition keys require the native PostgreSQL partitioning strategy");
         const auto &partition = *d.postgresPartition;
         if (partition.keys.empty()) fail("missing PostgreSQL partition keys", DiagnosticCode::InvalidQueryShape);
@@ -9584,7 +9584,7 @@ void Printer::ddl(const ModelStatement &q) {
       put("IF EXISTS ");
     }
     if (d.postgresAlterScope != PgAlterTableScope::Implicit &&
-        (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None))
+        (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension)))
       fail("ALTER TABLE inheritance scope requires native PostgreSQL");
     if (d.postgresAlterScope == PgAlterTableScope::Only) put("ONLY ");
     name(d.name);
@@ -9666,13 +9666,19 @@ void Printer::ddl(const ModelStatement &q) {
       return;
     }
     if (const auto &link = d.postgresPartitionLink) {
-      if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+      if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension))
         fail("attach and detach require native PostgreSQL partition semantics");
       if (link->action == PgPartitionLinkAction::CreateChild)
         fail("invalid PostgreSQL partition action", DiagnosticCode::InvalidQueryShape);
       put(link->action == PgPartitionLinkAction::Attach ? " ATTACH PARTITION " : " DETACH PARTITION ");
       name(link->relation);
       if (link->bounds) postgresPartitionBounds(q, *link->bounds);
+      if (link->polarSkipConstraintValidation) {
+        if (link->action != PgPartitionLinkAction::Attach || !link->bounds ||
+            !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::PolarDbSkipPartitionConstraintValidation))
+          fail("NOCHECK_CONSTRAINT requires PolarDB partition validation semantics");
+        put(" NOCHECK_CONSTRAINT");
+      }
       if (link->action == PgPartitionLinkAction::DetachConcurrently) put(" CONCURRENTLY");
       else if (link->action == PgPartitionLinkAction::FinalizeDetach) put(" FINALIZE");
       return;
@@ -9723,7 +9729,7 @@ void Printer::ddl(const ModelStatement &q) {
         break;
       case AlterKind::PostgresTriggerMode:
       case AlterKind::PostgresRuleMode:
-        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+        if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension))
           fail("trigger and rule firing modes require native PostgreSQL");
         switch (a.fireMode) {
         case PgTableFireMode::Origin: put("ENABLE "); break;
@@ -9740,7 +9746,7 @@ void Printer::ddl(const ModelStatement &q) {
         }
         break;
       case AlterKind::PostgresReplicaIdentity:
-        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+        if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension))
           fail("replica identity requires the PostgreSQL logical replication protocol");
         put("REPLICA IDENTITY ");
         switch (a.replicaIdentity) {
@@ -9857,7 +9863,7 @@ void Printer::ddl(const ModelStatement &q) {
         break;
       case AlterKind::SetGenerationExpression:
       case AlterKind::DropGenerationExpression:
-        if (!pg() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
+        if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension))
           fail("ALTER generation expression requires native PostgreSQL semantics");
         if (!a.name) fail("ALTER generation expression is missing its column");
         put("ALTER COLUMN ");

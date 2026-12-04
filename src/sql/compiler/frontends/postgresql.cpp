@@ -8,7 +8,7 @@
 #include <set>
 namespace navidog::sql::compiler {
 bool PostgreSQLParser::sessionStatementAhead() const {
-  if (context_.options.extension != SqlExtension::None) return false;
+  if (!usesCoreSqlGrammar(context_.options.extension)) return false;
   if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return true;
   if (!at("SET") && !at("SHOW") && !at("RESET"))
     return false;
@@ -922,7 +922,7 @@ ExprId PostgreSQLParser::paginationValue(bool restricted) {
   return value;
 }
 void PostgreSQLParser::selectPrefix(SelectStatement &s) {
-  if (s.distinct && at("ON") && context_.options.extension != SqlExtension::None)
+  if (s.distinct && at("ON") && !usesCoreSqlGrammar(context_.options.extension))
     fail("DISTINCT ON requires dialect-specific row selection rules", DiagnosticCode::UnsupportedSyntax);
   distinctOnClause(s);
 }
@@ -1004,7 +1004,7 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
   }
 }
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
-  if (context_.options.extension == SqlExtension::None) {
+  if (usesCoreSqlGrammar(context_.options.extension)) {
     if (current().kind == TokenKind::Symbol &&
         (postgresRegexMatchOperator(current().value) || postgresOverlapOrRangeOperator(current().value)))
       return {current().value, 70};

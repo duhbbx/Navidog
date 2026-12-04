@@ -34,9 +34,20 @@ inline sql::compiler::SqlExtension compilerExtensionFor(DatabaseKind kind) {
     return sql::compiler::SqlExtension::None;
 }
 inline std::optional<int> compilerPostgresMajor(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
-    if (kind != DatabaseKind::PostgreSQL) return {};
     using V = DatabaseVersion;
-    switch (selected == V::Auto || selected == V::Unknown ? detected : selected) {
+    const auto version = selected == V::Auto || selected == V::Unknown ? detected : selected;
+    if (kind == DatabaseKind::PolarDbPostgres) {
+        switch (version) {
+        case V::PolarPostgres11: return 11;
+        case V::PolarPostgres14: return 14;
+        case V::PolarPostgres15: return 15;
+        case V::PolarPostgres16: return 16;
+        case V::PolarPostgres17: return 17;
+        default: return {};
+        }
+    }
+    if (kind != DatabaseKind::PostgreSQL) return {};
+    switch (version) {
     case V::PostgreSQL12: return 12;
     case V::PostgreSQL13: return 13;
     case V::PostgreSQL14: return 14;

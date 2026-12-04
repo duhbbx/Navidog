@@ -17,7 +17,7 @@ std::optional<Diagnostic> rewritePostgresDistinctSelection(const ModelProgram &p
   const auto error = [&](std::string message, DiagnosticCode code = DiagnosticCode::UnsupportedSyntax) {
     return Diagnostic{code, query.origin, std::move(message)};
   };
-  if (program.sourceDialect != Dialect::PostgreSQL || program.sourceExtension != SqlExtension::None ||
+  if (program.sourceDialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(program.sourceExtension) ||
       (target != Dialect::Oracle && target != Dialect::SQLServer && target != Dialect::MySQL))
     return error("DISTINCT ON requires a verified target ranking rewrite");
   if (target == Dialect::MySQL && !language.mySqlAtLeast(8, 0))

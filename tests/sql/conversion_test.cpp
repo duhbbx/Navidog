@@ -148,6 +148,48 @@ void firebirdSessionEmission() {
   bad(fb, fb, "SELECT CAST(1 AS BIGINT) / 2 FROM RDB$DATABASE;", newer);
   bad(fb, fb, "SELECT SUM(CAST(1 AS BIGINT)) FROM RDB$DATABASE;", newer);
 }
+
+void polarDbPartitionAttach() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  const auto polar = parseDialectProfile("polardb-postgres");
+  require(polar && polar->dialect == pg && polar->extension == SqlExtension::PolarDbPostgres,
+          "PolarDB PostgreSQL did not retain its vendor grammar profile");
+  ConversionOptions native;
+  native.language.extension = polar->extension;
+  native.language.postgresMajor = 17;
+  native.targetLanguage = native.language;
+  const std::string attach = "alter table ops.events attach partition ops.january "
+      "for values from (1) to (2) nocheck_constraint;";
+  const auto parsed = compile(pg, attach, native.language);
+  require(parsed->ok() && parsed->model.front().ddl->postgresPartitionLink->polarSkipConstraintValidation,
+          "PolarDB partition validation option was not represented in the model");
+  const auto range = *parsed->model.front().ddl->postgresPartitionLink->polarSkipConstraintValidation;
+  require(attach.substr(range.begin, range.end - range.begin) == "nocheck_constraint" &&
+          dumpAST(*parsed).find("polarSkipConstraintValidation") != std::string::npos,
+          "PolarDB validation option lost its original token and AST range");
+  const auto converted = good(pg, pg, attach, native);
+  require(converted.sql.find("FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT") != std::string::npos,
+          "PolarDB generated SQL changed the partition constraint policy");
+  FormatOptions formatting;
+  formatting.language = native.language;
+  const auto formatted = formatSql(pg, attach, {}, formatting);
+  require(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("NOCHECK_CONSTRAINT") != std::string::npos &&
+          formatSql(pg, formatted.sql, {}, formatting).sql == formatted.sql,
+          "PolarDB partition format was invalid or unstable");
+  const auto standard = compile(pg, attach);
+  require(!standard->ok() && standard->diagnostics.front().range.begin == range.begin,
+          "standard PostgreSQL accepted the vendor option or reported the wrong source location");
+  native.targetLanguage->extension = SqlExtension::None;
+  bad(pg, pg, attach, native);
+  good(pg, pg, "ALTER TABLE ops.events ATTACH PARTITION ops.january FOR VALUES FROM (1) TO (2);", native);
+  native.targetLanguage->extension = polar->extension;
+  native.targetLanguage->postgresMajor = 16;
+  bad(pg, pg, attach, native);
+  native.targetLanguage->postgresMajor = 17;
+  good(pg, pg, "CREATE TABLE events (id int, payload jsonb); "
+      "SELECT DISTINCT ON (id) id FROM events WHERE payload ? 'kind' ORDER BY id; "
+      "EXPLAIN (FORMAT JSON) SELECT id FROM events;", native);
+}
 void trinoPreparedEmission() {
   constexpr auto trino = Dialect::Trino;
   const auto immediate = good(trino, trino,
@@ -706,6 +748,7 @@ int main() {
   try {
     firebirdRoutineEmission();
     firebirdSessionEmission();
+    polarDbPartitionAttach();
     postgresRoutineCompilationDirectives();
     mysqlDoEmission();
     sqlServerExecuteResultDefinitions();

@@ -2651,7 +2651,7 @@ class Completer {
     return true;
   }
   bool postgresReturningGrammar() {
-    if (dialect != Dialect::PostgreSQL || options.language.extension != SqlExtension::None ||
+    if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.language.extension) ||
         !options.language.postgresAtLeast(18) ||
         before.empty() || !qualifier.empty() || quotedPrefix || parameterPrefix) return false;
     std::size_t depth = 0;
@@ -2696,7 +2696,7 @@ class Completer {
     return true;
   }
   bool postgresIdentityOverrideGrammar() {
-    if (dialect != Dialect::PostgreSQL || options.language.extension != SqlExtension::None ||
+    if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.language.extension) ||
         !options.language.postgresAtLeast(10) ||
         before.empty() || quotedPrefix || parameterPrefix || !qualifier.empty()) return false;
     const auto word = [&](std::size_t i, std::string_view spelling) {
@@ -2735,7 +2735,7 @@ class Completer {
     return true;
   }
   bool postgresCteTraversalGrammar() {
-    if (dialect != Dialect::PostgreSQL || options.language.extension != SqlExtension::None ||
+    if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.language.extension) ||
         !options.language.postgresAtLeast(14) || before.size() < 5 || parameterPrefix || !qualifier.empty()) return false;
     const auto size = before.size();
     const auto word = [&](std::size_t i, std::string_view value) { return i < size && wordAt(before, i, value); };
@@ -3898,7 +3898,7 @@ class Completer {
     };
     if (!word(0,"ALTER") || !word(1,"TABLE") || parameterPrefix) return false;
     const bool pg=dialect==Dialect::PostgreSQL, ms=dialect==Dialect::SQLServer;
-    const bool nativePg = pg && options.language.extension == SqlExtension::None;
+    const bool nativePg = pg && usesCoreSqlGrammar(options.language.extension);
     const bool maria=dialect==Dialect::MariaDB, tidb=dialect==Dialect::TiDB;
     const bool tableGuard=pg || maria, dropGuard=tableGuard || ms || tidb;
     const bool family=mysql(dialect), ora=dialect==Dialect::Oracle, sqlite=dialect==Dialect::SQLite;
@@ -4019,7 +4019,7 @@ class Completer {
           return keywords({"TABLESPACE"});
       }
     }
-    if (pg && options.language.extension == SqlExtension::None) {
+    if (pg && usesCoreSqlGrammar(options.language.extension)) {
       auto suffix = action + 1;
       if (word(action, "NO")) {
         if (suffix == before.size()) return keywords({"FORCE ROW LEVEL SECURITY"});
@@ -4774,7 +4774,7 @@ class Completer {
     return false;
   }
   bool privilegeGrammar() {
-    const bool pg = dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None;
+    const bool pg = dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension);
     const bool ms = dialect == Dialect::SQLServer;
     const bool oracle = dialect == Dialect::Oracle;
     const bool my = dialect == Dialect::MySQL || dialect == Dialect::MariaDB;
@@ -5904,7 +5904,7 @@ class Completer {
         findWord("OF") != terms.end() &&
         (last == "OF" || isSymbol(end, ",") || (locksColumns && isSymbol(end, ".")));
     if ((quotedPrefix || !qualifier.empty()) && !lockTarget) return false;
-    const bool postgresSample = dialect == Dialect::PostgreSQL && extension == SqlExtension::None;
+    const bool postgresSample = dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(extension);
     const auto lockWaitChoices = [&](Wait mode) {
       std::vector<std::string> wait;
       if (mode >= Wait::Immediate) {
@@ -6397,7 +6397,7 @@ class Completer {
         offer(signature);
       }
     }
-    if (!offered && dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+    if (!offered && dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension) &&
         !site.procedure && (site.routine.size() == 1 ||
             (site.routine.size() == 2 && site.routine.front() == "pg_catalog"))) {
       const auto &routine = site.routine.back();
@@ -6995,7 +6995,7 @@ class Completer {
     return true;
   }
   bool postgresNotificationGrammar() {
-    if (dialect != Dialect::PostgreSQL || options.language.extension != SqlExtension::None ||
+    if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.language.extension) ||
         before.empty() || !qualifier.empty() || parameterPrefix) return false;
     const bool unlisten = wordAt(before, 0, "UNLISTEN");
     const bool notify = wordAt(before, 0, "NOTIFY");
@@ -7052,7 +7052,7 @@ class Completer {
     add("TIME ZONE", set ? "TIME ZONE " : "TIME ZONE", "PostgreSQL session time zone", CompletionKind::Keyword, 142);
   }
   bool postgresRoleGrammar() {
-    if (dialect != Dialect::PostgreSQL || options.language.extension != SqlExtension::None ||
+    if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.language.extension) ||
         parameterPrefix || !qualifier.empty() || before.empty()) return false;
     const bool alter = wordAt(before, 0, "ALTER");
     if (!alter && !wordAt(before, 0, "CREATE") && !wordAt(before, 0, "DROP")) return false;
@@ -7154,7 +7154,7 @@ class Completer {
       punctuationCompletion = true;
       return;
     }
-    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension) &&
         options.language.postgresAtLeast(10) && before.size() == 1 && qualifier.empty() && !quotedPrefix &&
         (wordAt(before, 0, "CREATE") || wordAt(before, 0, "ALTER") || wordAt(before, 0, "DROP"))) {
       add("PUBLICATION", "PUBLICATION ", "PostgreSQL replication publication", CompletionKind::Keyword, 145);
@@ -7244,7 +7244,7 @@ class Completer {
       add("DELAYED", "DELAYED ", ignored ? "deprecated; ignored by current MySQL" : "legacy queued insert",
           CompletionKind::Keyword, 95);
     }
-    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None) {
+    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension)) {
       if (nameSite.kind == NameCompletionKind::PostgresEventTriggerFunction) {
         functions(Invocation::EventTriggerFunction);
         expect = Expect::FixedKeywords;
@@ -7506,7 +7506,7 @@ class Completer {
       }
       return;
     }
-    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension) &&
         qualifier.empty() && !parameterPrefix && !before.empty() &&
         (wordAt(before, 0, "SET") || wordAt(before, 0, "RESET") || wordAt(before, 0, "SHOW"))) {
       if (nameSite.postgresSearchPathSchema) {
@@ -7625,7 +7625,7 @@ class Completer {
         (wordAt(before, 0, "CREATE") || wordAt(before, 0, "UPDATE") || wordAt(before, 0, "DROP")) &&
         qualifier.empty() && !parameterPrefix && !quotedPrefix)
       add("STATISTICS", "STATISTICS", "SQL Server optimizer statistics", CompletionKind::Keyword, 150);
-    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension) &&
         options.language.postgresAtLeast(10) && before.size() == 1 &&
         (wordAt(before, 0, "CREATE") || wordAt(before, 0, "ALTER") || wordAt(before, 0, "DROP")) &&
         qualifier.empty() && !parameterPrefix && !quotedPrefix)
@@ -8170,7 +8170,7 @@ class Completer {
         postgresReturningGrammar() || postgresIdentityOverrideGrammar() ||
         outputIntoGrammar() || writeColumnGrammar() || referenceColumnGrammar()) return;
     aliasClause = aliasClauseAtCursor();
-    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension) &&
         !quotedPrefix && qualifier.empty() && before.size() >= 2 &&
         wordAt(before, before.size() - 1, "DISTINCT") &&
         wordAt(before, before.size() - 2, "SELECT"))
@@ -9401,7 +9401,7 @@ class Completer {
       add("MATCH", opened ? "MATCH" : "MATCH() AGAINST ('')", "full-text relevance",
           CompletionKind::Function, 145, opened ? 5 : 6);
     }
-    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension) &&
         options.language.postgresAtLeast(17) && site == Invocation::Expression &&
         qualifier.empty() && !quotedPrefix)
       for (const auto *name : {"JSON_EXISTS", "JSON_VALUE", "JSON_QUERY"})
@@ -9595,7 +9595,7 @@ class Completer {
         }
       if (dialect == Dialect::Oracle && qualifier.empty() && !quotedPrefix)
         call("TABLE", "TABLE", "Oracle collection row source", CompletionKind::Function, 120);
-      if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None &&
+      if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension) &&
           options.language.postgresAtLeast(17) && qualifier.empty() && !quotedPrefix)
         call("JSON_TABLE", "JSON_TABLE", "PostgreSQL SQL/JSON row source", CompletionKind::Function, 120);
       if (dialect == Dialect::SQLServer && qualifier.empty() && !quotedPrefix)
@@ -9617,7 +9617,7 @@ class Completer {
       if (historicalTransaction && (builtin.name == "WITH_MIN_TIMESTAMP" || builtin.name == "WITH_MAX_STALENESS"))
         continue;
       if (dialect == Dialect::PostgreSQL && builtin.name == "RANDOM_NORMAL" &&
-          (options.language.extension != SqlExtension::None || !options.language.postgresAtLeast(16))) continue;
+          (!usesCoreSqlGrammar(options.language.extension) || !options.language.postgresAtLeast(16))) continue;
       if (dialect == Dialect::SQLServer) {
         if (builtin.name == "STRING_AGG" && (quotedPrefix ||
             featureStatus(dialect, options.language, SqlFeature::SqlServerStringAgg) != FeatureStatus::Available))
@@ -9745,7 +9745,7 @@ class Completer {
                      "ILIKE", "NOT ILIKE", "IS DISTINCT FROM",
                      "IS NOT DISTINCT FROM", "LANGUAGE plpgsql", "ELSIF"})
         words.push_back(w);
-    if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None)
+    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension))
       words.insert(words.end(), {"SIMILAR TO", "NOT SIMILAR TO"});
     if (mysql(dialect) && options.language.extension == SqlExtension::None && expect == Expect::Expression &&
         qualifier.empty() && !quotedPrefix && !parameterPrefix && !prefix.empty() && prefix.front() == '_') {
@@ -9863,7 +9863,7 @@ class Completer {
       if (dialect == Dialect::Oracle || (dialect == Dialect::PostgreSQL &&
                                        options.language.extension == SqlExtension::None))
         words.push_back("LOCK TABLE");
-      if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None)
+      if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension))
         words.insert(words.end(), {"CREATE POLICY", "ALTER POLICY", "DROP POLICY"});
       if (dialect!=Dialect::SQLite && dialect!=Dialect::TiDB && dialect!=Dialect::Firebird)
         words.push_back(dialect==Dialect::SQLServer?"EXEC":"CALL");
@@ -9873,7 +9873,7 @@ class Completer {
         words.push_back("RECOMMEND INDEX");
       if (dialect == Dialect::H2) words.insert(words.end(), {"MERGE INTO", "EXPLAIN"});
       if (mysql(dialect)) for(auto word:{"DELIMITER","SHOW","DESCRIBE","EXPLAIN"}) words.push_back(word);
-      if (dialect == Dialect::PostgreSQL && options.language.extension == SqlExtension::None) {
+      if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension)) {
         words.insert(words.end(), {"EXPLAIN", "LISTEN", "NOTIFY", "UNLISTEN", "REINDEX"});
         if (!routineHeader &&
             featureStatus(dialect, options.language, SqlFeature::PostgresRepack) == FeatureStatus::Available)
@@ -9973,7 +9973,7 @@ class Completer {
       if(mysql(dialect) || dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer)words.push_back("DATABASE");
       if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle || dialect==Dialect::SQLServer)for(auto w:{"SEQUENCE","TYPE"})words.push_back(w);
       if(dialect==Dialect::PostgreSQL || dialect==Dialect::Oracle)words.push_back("MATERIALIZED VIEW");
-      if(dialect==Dialect::PostgreSQL && options.language.extension==SqlExtension::None)
+      if(dialect==Dialect::PostgreSQL && usesCoreSqlGrammar(options.language.extension))
         words.push_back("EXTENSION");
       if(dialect==Dialect::Oracle || dialect==Dialect::SQLServer)words.push_back("SYNONYM");
       if(dialect==Dialect::Oracle)words.push_back("PACKAGE");

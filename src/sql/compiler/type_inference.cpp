@@ -2169,7 +2169,7 @@ class Inference {
         break;
       }
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle;
-      if (pg && c.options.extension == SqlExtension::None &&
+      if (pg && usesCoreSqlGrammar(c.options.extension) &&
           (postgresOverlapOrRangeOperator(e.value) ||
            ((e.value == "@>" || e.value == "<@") && (a.arrayDimensions || b.arrayDimensions)))) {
         type = postgresOverlapOrContainment(q, e, operands);
@@ -2707,7 +2707,7 @@ class Inference {
       }
       if (c.dialect == Dialect::PostgreSQL && op &&
           (!e.routineResolved || e.routineSchema == "pg_catalog")) {
-        if (c.options.extension == SqlExtension::None && (op->name == "RANDOM" || op->name == "RANDOM_NORMAL")) {
+        if (usesCoreSqlGrammar(c.options.extension) && (op->name == "RANDOM" || op->name == "RANDOM_NORMAL")) {
           type = postgresRandom(q, e, op->name, operands);
           break;
         }

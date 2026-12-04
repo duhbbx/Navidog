@@ -485,7 +485,7 @@ class Layout {
   bool queryTailStart(std::size_t i) const {
     if (i < tokens.size() && tokens[i].clickHouseInterpolation) return true;
     if (is(i, "QUALIFY") && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::Qualify)) return true;
-    if (options.language.extension != SqlExtension::None) return false;
+    if (!usesCoreSqlGrammar(options.language.extension)) return false;
     if (dialect == Dialect::SQLServer)
       return is(i, "FOR") && (next(i, "JSON") || next(i, "XML") || next(i, "BROWSE"));
     if (isMySqlDialect(dialect))
@@ -589,6 +589,7 @@ class Layout {
         "CLUSTERED", "NONCLUSTERED", "PLACEMENT", "POLICY", "ADMIN", "DDL", "JOBS"};
     const DialectProfile profile{dialect, options.language.extension};
     const bool distributedKeyword = (dialect == Dialect::TiDB && tidbKeywords.count(token.up)) ||
+        (token.up == "NOCHECK_CONSTRAINT" && hasFeatureGrammar(profile, SqlFeature::PolarDbSkipPartitionConstraintValidation)) ||
         (token.up == "TABLEGROUP" && hasFeatureGrammar(profile, SqlFeature::OceanBaseTableGroup)) ||
         (token.up == "TABLEGROUPS" && hasFeatureGrammar(profile, SqlFeature::OceanBaseShowTableGroups)) ||
         (token.up == "SHARDING" && featureStatus(dialect, options.language,

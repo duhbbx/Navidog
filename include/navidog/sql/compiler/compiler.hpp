@@ -91,8 +91,11 @@ struct Limits {
 };
 enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
-  OpenGauss, Dameng, PrestoSql, Count
+  OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Count
 };
+constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
+  return extension == SqlExtension::None || extension == SqlExtension::PolarDbPostgres;
+}
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -2975,6 +2978,7 @@ template<class Qualified> struct BasicPgPartitionLink {
   Qualified relation;
   SourceRange relationOrigin;
   std::optional<PgPartitionBounds> bounds;
+  std::optional<SourceRange> polarSkipConstraintValidation;
 };
 template<class Name, class Qualified> struct BasicDuckDbMacro {
   struct Parameter {

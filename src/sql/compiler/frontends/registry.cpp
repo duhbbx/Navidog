@@ -53,7 +53,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"gaussdb", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
     {"kingbase", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
     {"uxdb", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
-    {"polardb-postgres", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
+    {"polardb-postgres", {Dialect::PostgreSQL, SqlExtension::PolarDbPostgres}, makeParser<PostgreSQLParser>},
     {"polardb-mysql", {Dialect::MySQL, SqlExtension::None}, nullptr}
 };
 

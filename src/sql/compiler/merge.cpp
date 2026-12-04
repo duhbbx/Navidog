@@ -63,7 +63,7 @@ Statement Parser::h2MergeInto() {
 
 Statement Parser::merge() {
   const auto grammar = ddlGrammar();
-  const bool postgresModern = grammar.postgres && context_.options.extension == SqlExtension::None;
+  const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
   if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2)
     fail("MERGE is unavailable in this dialect baseline");
   Statement s;

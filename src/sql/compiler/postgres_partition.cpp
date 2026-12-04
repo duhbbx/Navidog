@@ -1,5 +1,6 @@
 #include "postgres_partition.hpp"
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -185,9 +186,22 @@ void Parser::postgresPartitionLink(DdlSyntax &ddl, bool creating) {
     }
   } else {
     link->bounds = postgresPartitionBounds();
-    if (link->action == PgPartitionLinkAction::Attach && at("WITHOUT"))
-      fail("PostgreSQL ATTACH PARTITION does not have a WITHOUT VALIDATION option");
+    if (link->action == PgPartitionLinkAction::Attach) {
+      const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::PolarDbSkipPartitionConstraintValidation);
+      if (completionNameAhead() && status == FeatureStatus::Available)
+        nameCompletionProbe_->keywords = {"NOCHECK_CONSTRAINT"};
+      if (at("NOCHECK_CONSTRAINT")) {
+        if (status == FeatureStatus::Unavailable)
+          fail("NOCHECK_CONSTRAINT requires the PolarDB PostgreSQL profile", DiagnosticCode::UnsupportedSyntax);
+        if (status == FeatureStatus::RequiresNewerVersion)
+          fail("NOCHECK_CONSTRAINT requires the verified PolarDB PostgreSQL 17 grammar", DiagnosticCode::UnsupportedVersion);
+        link->polarSkipConstraintValidation = take().range;
+      }
+      if (at("WITHOUT")) fail("PostgreSQL ATTACH PARTITION does not have a WITHOUT VALIDATION option");
+    }
   }
+  if (link->action != PgPartitionLinkAction::Attach && at("NOCHECK_CONSTRAINT"))
+    fail("NOCHECK_CONSTRAINT can only follow an ATTACH PARTITION bound");
   ddl.postgresPartitionLink = std::move(link);
 }
 

@@ -491,7 +491,7 @@ public:
         context.fail(native->origin, "PostgreSQL operator " + native->value + " requires server evaluation");
     }
     if (plan.program.sourceProfile().dialect == Dialect::PostgreSQL &&
-        plan.program.sourceProfile().extension == SqlExtension::None) {
+        usesCoreSqlGrammar(plan.program.sourceProfile().extension)) {
       for (const auto &expression : q.expressions)
         if (expression.kind == ExprKind::Binary && postgresOverlapOrRangeOperator(expression.value))
           context.fail(expression.origin, "PostgreSQL overlap and range operators require native overload resolution");

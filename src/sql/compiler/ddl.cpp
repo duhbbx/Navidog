@@ -545,7 +545,7 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   syntaxNode();
   BasicConstraint<NamePart, QualifiedName> constraint;
   BasicPgConstraintDetails<NamePart> postgres;
-  const bool nativePostgres = ddlGrammar().postgres && context_.options.extension == SqlExtension::None;
+  const bool nativePostgres = ddlGrammar().postgres && usesCoreSqlGrammar(context_.options.extension);
   constraint.origin.begin = current().range.begin;
   if (eat("CONSTRAINT")) {
     if (!(ddlGrammar().tidb && (at("PRIMARY") || at("UNIQUE") || at("FOREIGN") || at("CHECK"))))
@@ -1633,7 +1633,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   const bool bitmap = g.oracle && context_.options.extension == SqlExtension::None && eat("BITMAP");
   const auto bitmapOrigin = bitmap ? previous().range : SourceRange{};
   if (g.mysql && !d.unique) d.mysqlSpecialIndex = mysqlSpecialIndex();
-  const bool nativePostgres = context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None;
+  const bool nativePostgres = context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension);
   const bool foreignTable = nativePostgres && at("FOREIGN") && at("TABLE", 1);
   if (foreignTable) take();
   d.object = objectKind();
@@ -1656,7 +1656,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   }
   ifNotExists(d);
   if (context_.dialect == Dialect::PostgreSQL &&
-      ((context_.options.extension == SqlExtension::None &&
+      ((usesCoreSqlGrammar(context_.options.extension) &&
         (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) ||
        (context_.options.extension == SqlExtension::OpenGauss && d.object == ObjectKind::Database))) {
     postgresCreateNamespace(d);
@@ -1703,7 +1703,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   if (d.object == ObjectKind::Table) {
-    const bool nativePg = context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None;
+    const bool nativePg = context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension);
     const bool partitionChild = nativePg && at("PARTITION") && at("OF", 1);
     if (partitionChild) postgresPartitionLink(d, true);
     bool definitionList = false;
@@ -1954,7 +1954,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       fail("DROP TEMPORARY is MySQL-specific");
     d.temporary = true;
   }
-  const bool foreignTable = context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+  const bool foreignTable = context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
       at("FOREIGN") && at("TABLE", 1);
   if (foreignTable) {
     take();
@@ -1974,7 +1974,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       !(maria && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)))
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
   if (context_.dialect == Dialect::PostgreSQL &&
-      ((context_.options.extension == SqlExtension::None &&
+      ((usesCoreSqlGrammar(context_.options.extension) &&
         (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) ||
        (context_.options.extension == SqlExtension::OpenGauss && d.object == ObjectKind::Database))) {
     postgresAlterNamespace(d);
@@ -1985,7 +1985,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   const bool scopedAlter = context_.dialect == Dialect::PostgreSQL && d.object == ObjectKind::Table &&
-                           context_.options.extension == SqlExtension::None;
+                           usesCoreSqlGrammar(context_.options.extension);
   const bool only = scopedAlter && eat("ONLY");
   const bool wrapped = only && eat("(");
   const bool nativeOracleIndex = g.oracle && d.object == ObjectKind::Index &&
@@ -2044,7 +2044,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     if (mysqlAlterDirective(d)) continue;
     BasicAlterAction<NamePart, QualifiedName> action;
     action.origin.begin = current().range.begin;
-    const bool rowSecurity = g.postgres && context_.options.extension == SqlExtension::None &&
+    const bool rowSecurity = g.postgres && usesCoreSqlGrammar(context_.options.extension) &&
         (((at("ENABLE") || at("DISABLE") || at("FORCE")) && at("ROW", 1)) ||
          (at("NO") && at("FORCE", 1) && at("ROW", 2)));
     if (foreignTable && at("OPTIONS")) {
@@ -2449,7 +2449,7 @@ void Parser::dropDdl(DdlSyntax &d) {
     }
     return;
   }
-  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+  if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
       at("FOREIGN") && at("TABLE", 1)) {
     take();
     d.postgresForeignTable = std::make_shared<BasicPgForeignTable<NamePart, QualifiedName>>();
@@ -2465,7 +2465,7 @@ void Parser::dropDdl(DdlSyntax &d) {
     return;
   }
   if (context_.dialect == Dialect::PostgreSQL && d.object == ObjectKind::Database &&
-      (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::OpenGauss)) {
+      (usesCoreSqlGrammar(context_.options.extension) || context_.options.extension == SqlExtension::OpenGauss)) {
     postgresDropDatabase(d);
     return;
   }
@@ -2492,7 +2492,7 @@ void Parser::dropDdl(DdlSyntax &d) {
   do {
     syntaxNode();
     const bool postgresSchema = context_.dialect == Dialect::PostgreSQL &&
-        context_.options.extension == SqlExtension::None && d.object == ObjectKind::Schema;
+        usesCoreSqlGrammar(context_.options.extension) && d.object == ObjectKind::Schema;
     d.names.push_back(referencedName(postgresSchema ? NameCompletionKind::Schema : ddlNameCompletionKind(d.object)));
     if (postgresSchema && d.names.back().size() != 1) fail("PostgreSQL schema names are unqualified");
     if (d.postgresForeignTable && d.names.back().size() > 2)

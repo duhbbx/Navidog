@@ -151,7 +151,7 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
       checkAt = pos + 1024;
     }
     const auto ch = source[pos];
-    if (dialect == Dialect::PostgreSQL && options.extension == SqlExtension::None &&
+    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.extension) &&
         ch == '\\' && map.backslash) {
       const auto escape = decodePostgresStringEscape(source.substr(pos, map.payload.end - pos));
       if (!escape) return {};
@@ -162,7 +162,7 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
       if (pos + 1 >= map.payload.end) return {};
       const auto escaped = source[pos + 1];
       if (ch == map.quote && escaped != ch) {
-        if (dialect != Dialect::PostgreSQL || options.extension != SqlExtension::None) return {};
+        if (dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(options.extension)) return {};
         const auto next = postgresStringContinuation(source.substr(0, map.payload.end), pos + 1);
         if (!next) return {};
         map.escapes.push_back({pos, decoded, *next - pos + 1, 0});

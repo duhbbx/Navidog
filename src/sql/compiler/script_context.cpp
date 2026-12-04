@@ -3040,7 +3040,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return Diagnostic{DiagnosticCode::ResourceLimit, q.origin,
                       "script declaration column/action budget exceeded"};
   if (d->dialect == Dialect::PostgreSQL &&
-      ((program.sourceExtension == SqlExtension::None &&
+      ((usesCoreSqlGrammar(program.sourceExtension) &&
         (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema)) ||
        (program.sourceExtension == SqlExtension::OpenGauss && ddl.object == ObjectKind::Database)) &&
       (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop)) {
@@ -3239,7 +3239,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   const bool replacingView = q.kind == StatementKind::Alter && ddl.object == ObjectKind::View && q.source;
   if (q.kind == StatementKind::Create || replacingView) {
     const bool nativeOracleView = program.sourceDialect == Dialect::Oracle &&
-        program.sourceExtension == SqlExtension::None && ddl.object == ObjectKind::View;
+        usesCoreSqlGrammar(program.sourceExtension) && ddl.object == ObjectKind::View;
     const bool onPrebuilt = oracleView && oracleView->build == OracleMaterializedBuild::Prebuilt;
     if (replacingView) {
       const auto target = findTable(q.context, ddl.name);

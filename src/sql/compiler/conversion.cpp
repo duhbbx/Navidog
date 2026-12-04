@@ -1919,7 +1919,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.ddl && q.ddl->mysqlSpecialIndex && source != target)
       issue(errors, q.ddl->mysqlSpecialIndex->origin,
             "FULLTEXT and SPATIAL indexes need an explicit target access method and parser mapping");
-    if (q.postgresExtension && (source != target || targetLanguage.extension != SqlExtension::None))
+    if (q.postgresExtension && (source != target || !usesCoreSqlGrammar(targetLanguage.extension)))
       issue(errors, q.postgresExtension->origin, "PostgreSQL extension changes require native installation and ownership semantics");
     if (q.postgresExtension && q.postgresExtension->member && target == Dialect::PostgreSQL &&
         !targetLanguage.postgresAtLeast(11) &&
@@ -1927,7 +1927,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
          q.postgresExtension->member->kind == PgExtensionMemberKind::Routine))
       errors.push_back({DiagnosticCode::UnsupportedVersion, q.postgresExtension->member->origin,
                         "extension procedure and routine members require PostgreSQL 11 or later"});
-    if (q.ddl && q.ddl->postgresRefresh && (source != target || targetLanguage.extension != SqlExtension::None))
+    if (q.ddl && q.ddl->postgresRefresh && (source != target || !usesCoreSqlGrammar(targetLanguage.extension)))
       issue(errors, q.ddl->postgresRefresh->origin, "materialized view refresh requires matching concurrency and population semantics");
     if (q.mysqlSignal && source != target)
       issue(errors, q.mysqlSignal->origin, "SIGNAL requires an explicit target mapping for SQLSTATE severity and diagnostics");
@@ -2248,8 +2248,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.cockroachReturningNothing &&
         !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachReturningNothing))
       issue(errors, *q.cockroachReturningNothing, "RETURNING NOTHING needs native CockroachDB write output");
-    if (q.postgresExplain && (model.sourceExtension != SqlExtension::None ||
-                             targetLanguage.extension != SqlExtension::None)) {
+    if (q.postgresExplain && (!usesCoreSqlGrammar(model.sourceExtension) ||
+                             !usesCoreSqlGrammar(targetLanguage.extension))) {
       if (source != target || model.sourceExtension != targetLanguage.extension)
         issue(errors, q.origin, "EXPLAIN requires the original product's plan semantics");
       else if (model.sourceExtension == SqlExtension::YugabyteDb &&
@@ -2423,7 +2423,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     for (auto &t : q.tables) {
       if (t.trinoUnnest && target != Dialect::Trino) {
         const auto origin = t.trinoUnnest->syntax.origin;
-        if (target != Dialect::PostgreSQL || targetLanguage.extension != SqlExtension::None)
+        if (target != Dialect::PostgreSQL || !usesCoreSqlGrammar(targetLanguage.extension))
           issue(errors, origin, "Trino UNNEST requires a target with verified array and ordinality semantics");
         else if (!targetLanguage.postgresAtLeast(10))
           errors.push_back({DiagnosticCode::UnsupportedVersion, origin,
@@ -2459,7 +2459,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     std::set<ExprId> transferredWindowCalls, transferredWindows;
     const bool postgresOracleWindow = (source == Dialect::PostgreSQL && target == Dialect::Oracle) ||
                                       (source == Dialect::Oracle && target == Dialect::PostgreSQL);
-    if (postgresOracleWindow && model.sourceExtension == SqlExtension::None)
+    if (postgresOracleWindow && usesCoreSqlGrammar(model.sourceExtension))
       for (std::size_t i = 1; i < q.expressions.size(); ++i) {
         auto &window = q.expressions[i];
         if (window.kind != ExprKind::Window || !window.window || window.operands.empty() ||
@@ -2622,7 +2622,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           }
         }
         if (featureStatus(target, targetLanguage, feature) == FeatureStatus::Available) continue;
-        if (local && source == Dialect::PostgreSQL && model.sourceExtension == SqlExtension::None &&
+        if (local && source == Dialect::PostgreSQL && usesCoreSqlGrammar(model.sourceExtension) &&
             e.operands.size() == 1) {
           const auto &input = model.types.get(q.expressions.at(e.operands.front()).sqlType);
           const auto &result = model.types.get(e.sqlType);
@@ -2786,7 +2786,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           if (treatment.mode == WindowNullTreatment::Respect) {
             change(Change::WindowNullTreatment, treatment.origin, "RESPECT NULLS", "default window NULL treatment");
             e.windowNullTreatment.reset();
-          } else if (!postgresOracleWindow || model.sourceExtension != SqlExtension::None) {
+          } else if (!postgresOracleWindow || !usesCoreSqlGrammar(model.sourceExtension)) {
             const auto code = source == target && status == FeatureStatus::RequiresNewerVersion ?
                               DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax;
             errors.push_back({code, treatment.origin, "target would need an exact rewrite to skip NULL window values"});
@@ -2799,7 +2799,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if (position.direction == WindowValuePosition::First) {
           change(Change::WindowValuePosition, position.origin, "FROM FIRST", "default NTH_VALUE direction");
           e.windowValuePosition.reset();
-        } else if (!postgresOracleWindow || model.sourceExtension != SqlExtension::None) {
+        } else if (!postgresOracleWindow || !usesCoreSqlGrammar(model.sourceExtension)) {
           issue(errors, position.origin, "target needs an exact rewrite for NTH_VALUE from the end of the frame");
         }
       }
@@ -3315,7 +3315,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                           "guarded DDL requires an Oracle 19.28 or 23+ conversion target"});
-      if (source == target && target == Dialect::PostgreSQL && model.sourceExtension == SqlExtension::None) {
+      if (source == target && target == Dialect::PostgreSQL && usesCoreSqlGrammar(model.sourceExtension)) {
         const auto checkGeneration = [&](const auto &column) {
           if (!column.generated) return;
           const auto feature = column.stored ? SqlFeature::PostgresStoredGenerated : SqlFeature::PostgresVirtualGenerated;
@@ -3433,6 +3433,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       mappedName(d.likeTable,q.origin);
       if (d.postgresPartitionLink) {
         auto link = std::make_shared<BasicPgPartitionLink<std::vector<std::string>>>(*d.postgresPartitionLink);
+        if (link->polarSkipConstraintValidation) {
+          const auto status = featureStatus(target, targetLanguage, SqlFeature::PolarDbSkipPartitionConstraintValidation);
+          if (status != FeatureStatus::Available)
+            errors.push_back({status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                                           : DiagnosticCode::UnsupportedSyntax,
+                *link->polarSkipConstraintValidation, "NOCHECK_CONSTRAINT requires a compatible PolarDB target and validation policy"});
+        }
         mappedName(link->relation, link->relationOrigin);
         d.postgresPartitionLink = std::move(link);
       }
@@ -3579,7 +3586,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     issue(result.diagnostics, {}, "openGauss conversion across database products or compatibility modes requires explicit semantic mappings");
     return result;
   }
-  if (targetProfile.extension != SqlExtension::None &&
+  if (!usesCoreSqlGrammar(targetProfile.extension) &&
       !openGaussTarget && !damengTarget &&
       !(targetProfile.extension == SqlExtension::PrestoSql && source == Dialect::Trino) &&
       !(targetProfile.extension == SqlExtension::CockroachDb && options.language.extension == targetProfile.extension) &&
@@ -3677,7 +3684,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       };
       if (isRoutineStart({source, options.language.extension}, stream, cursor)) {
         const bool sameProduct = source == target && options.language.extension == targetProfile.extension;
-        if (targetProfile.extension != SqlExtension::None &&
+        if (!usesCoreSqlGrammar(targetProfile.extension) &&
             (!sameProduct || !hasFeatureGrammar(targetProfile, SqlFeature::NativeRoutineEmission))) {
           issue(result.diagnostics, stream[cursor].range,
                 "the target compatibility profile has no verified routine emitter");

@@ -3744,7 +3744,7 @@ public:
       const auto ddlShape=m.source && !ddl.tableIndexes.empty()?shapeForTables(m,visible):visibleShape;
       Visible generationScope = visible;
       auto generationShape = ddlShape;
-      const bool pgGeneration = c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None;
+      const bool pgGeneration = c.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(c.options.extension);
       if (pgGeneration && visible.size() == 1 &&
           std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
             return action.kind == AlterKind::SetGenerationExpression;
@@ -3995,7 +3995,7 @@ public:
       bind(m, timestamp, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       validateTiDbTimestamp(c, m, timestamp);
     }
-    if (c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None)
+    if (c.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(c.options.extension))
       validatePostgresGeneratedWrites(c, m, insertSourceWidth);
     if (c.options.extension == SqlExtension::Dameng)
       validateDamengIdentityWrites(m, s);
