@@ -33,24 +33,24 @@ constexpr FrontendRegistration frontends[] = {
 struct NamedProfile {
   std::string_view name;
   DialectProfile profile;
-  std::unique_ptr<Parser> (*create)(Compilation &) = nullptr;
+  std::unique_ptr<Parser> (*create)(Compilation &);
 };
 
 constexpr NamedProfile compatibleProfiles[] = {
     {"duckdb", {Dialect::PostgreSQL, SqlExtension::DuckDb}, makeParser<DuckDbParser>},
-    {"clickhouse", {Dialect::MySQL, SqlExtension::ClickHouse}},
+    {"clickhouse", {Dialect::MySQL, SqlExtension::ClickHouse}, nullptr},
     {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}, makeParser<CockroachParser>},
-    {"doris", {Dialect::MySQL, SqlExtension::Doris}},
-    {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}},
+    {"doris", {Dialect::MySQL, SqlExtension::Doris}, nullptr},
+    {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}, nullptr},
     {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}, makeParser<YugabyteParser>},
-    {"oceanbase-mysql", {Dialect::OceanBase}},
-    {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}},
+    {"oceanbase-mysql", {Dialect::OceanBase, SqlExtension::None}, nullptr},
+    {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}, nullptr},
     {"opengauss", {Dialect::PostgreSQL, SqlExtension::OpenGauss}, makeParser<OpenGaussParser>},
-    {"gaussdb", {Dialect::PostgreSQL}},
-    {"kingbase", {Dialect::PostgreSQL}},
-    {"uxdb", {Dialect::PostgreSQL}},
-    {"polardb-postgres", {Dialect::PostgreSQL}},
-    {"polardb-mysql", {Dialect::MySQL}}
+    {"gaussdb", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
+    {"kingbase", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
+    {"uxdb", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
+    {"polardb-postgres", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
+    {"polardb-mysql", {Dialect::MySQL, SqlExtension::None}, nullptr}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

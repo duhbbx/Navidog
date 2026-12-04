@@ -15,11 +15,13 @@ using Option = PgSubscriptionOption;
 enum class Value { Boolean, Slot, SyncCommit, Streaming, Origin, Integer, Duration };
 enum OptionUse { Creation = 1, Change = 2, EditPublications = 4, RefreshPublications = 8 };
 struct Definition {
+  constexpr Definition(Option option, std::string_view name, int since, int uses, Value value = Value::Boolean)
+      : option(option), name(name), since(since), uses(uses), value(value) {}
   Option option;
   std::string_view name;
   int since;
   int uses;
-  Value value = Value::Boolean;
+  Value value;
 };
 constexpr std::array options{
     Definition{Option::Connect, "connect", 10, Creation},

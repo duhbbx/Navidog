@@ -75,8 +75,10 @@ bool sqlServerVersion(const LanguageOptions &options) {
 }
 
 struct FeatureRequirement {
+  constexpr FeatureRequirement(SqlFeature feature, VersionRequirement version = anyVersion)
+      : feature(feature), version(version) {}
   SqlFeature feature;
-  VersionRequirement version = anyVersion;
+  VersionRequirement version;
 };
 
 template<class Enum>
@@ -98,7 +100,7 @@ constexpr auto featureTable = [] {
     }
   };
 
-  registerFeatures({D::MySQL}, {
+  registerFeatures({D::MySQL, E::None}, {
     {F::MySqlUtcCast, mysqlVersion<8, 0, 22>},
     {F::StandardTrim},
     {F::InvisibleColumns, mysqlVersion<8, 0, 23>},
@@ -116,7 +118,7 @@ constexpr auto featureTable = [] {
     {F::WindowNullTreatment, mysqlVersion<8, 0>},
     {F::WindowValuePosition, mysqlVersion<8, 0>},
   });
-  registerFeatures({D::MariaDB}, {
+  registerFeatures({D::MariaDB, E::None}, {
     {F::MariaDbSequences, mariaDbVersion<10, 3>},
     {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
     {F::MariaDbRowAndAnchoredTypes, mariaDbVersion<10, 3>},
@@ -130,7 +132,7 @@ constexpr auto featureTable = [] {
     {F::MySqlAlterIndex},
     {F::MySqlIndexVisibility, mariaDbVersion<10, 6>},
   });
-  registerFeatures({D::TiDB}, {
+  registerFeatures({D::TiDB, E::None}, {
     {F::MySqlOnlineDdl, tiDbVersion<3>},
     {F::MySqlAlterIndex},
     {F::MySqlExpressionIndex},
@@ -141,14 +143,14 @@ constexpr auto featureTable = [] {
     {F::TiDbPartialIndex, tiDbVersion<8, 5, 7>},
     {F::TiDbIndexAdvisor, tiDbVersion<8, 5>},
   });
-  const auto oceanBaseTableGroups = {
+  const std::initializer_list<FeatureRequirement> oceanBaseTableGroups = {
     FeatureRequirement{F::OceanBaseTableGroup},
     FeatureRequirement{F::OceanBaseTableGroupSharding, oceanBaseVersion<4, 2>},
     FeatureRequirement{F::OceanBaseTableGroupCatalog, oceanBaseVersion<4, 0>},
   };
-  registerFeatures({D::OceanBase}, oceanBaseTableGroups);
+  registerFeatures({D::OceanBase, E::None}, oceanBaseTableGroups);
   registerFeatures({D::Oracle, E::OceanBaseOracle}, oceanBaseTableGroups);
-  registerFeatures({D::OceanBase}, {
+  registerFeatures({D::OceanBase, E::None}, {
     {F::StandardTrim},
     {F::RoutineSqlBody},
     {F::MySqlAlterIndex},
@@ -156,7 +158,7 @@ constexpr auto featureTable = [] {
     {F::MySqlIndexVisibility},
     {F::OceanBaseShowTableGroups},
   });
-  registerFeatures({D::PostgreSQL}, {
+  registerFeatures({D::PostgreSQL, E::None}, {
     {F::AtTimeZone}, {F::AtLocalTimeZone, postgresVersion<17>},
     {F::StandardTrim},
     {F::PostgresTrimList},
@@ -180,7 +182,7 @@ constexpr auto featureTable = [] {
     {F::PostgresTemporalConstraints, postgresVersion<18>},
     {F::WindowNullTreatment, postgresVersion<19>},
   });
-  registerFeatures({D::Oracle}, {
+  registerFeatures({D::Oracle, E::None}, {
     {F::AtTimeZone}, {F::AtLocalTimeZone},
     {F::StandardTrim},
     {F::OracleTableMacro, oracleTableMacroVersion},
@@ -197,7 +199,7 @@ constexpr auto featureTable = [] {
     {F::OracleGroupingAll, oracle26ai},
     {F::OracleExtendedRowLockWait, oracle26ai},
   });
-  registerFeatures({D::SQLServer}, {
+  registerFeatures({D::SQLServer, E::None}, {
     {F::AtTimeZone, sqlServerVersion<13>},
     {F::StandardTrim, sqlServerVersion<14>},
     {F::SqlServerTrimDirection, sqlServerVersion<16, 160>},
@@ -233,8 +235,8 @@ constexpr auto featureTable = [] {
     {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>},
     {F::OpenGaussDuplicateKey}, {F::OpenGaussOnConflict, openGaussVersion<7>}
   });
-  registerFeatures({D::H2}, {{F::AtTimeZone, nativeProductVersion<1, 4, 200>},
-                             {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
+  registerFeatures({D::H2, E::None}, {{F::AtTimeZone, nativeProductVersion<1, 4, 200>},
+                                     {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {
     {F::AtTimeZone}, {F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList},
   });

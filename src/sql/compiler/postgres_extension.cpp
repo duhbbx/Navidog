@@ -7,10 +7,13 @@ namespace {
 using Action = PgExtensionAction;
 using Kind = PgExtensionMemberKind;
 struct Member {
+  constexpr Member(Kind kind, std::string_view words, unsigned maximumParts,
+                   NameCompletionKind completion = NameCompletionKind::None)
+      : kind(kind), words(words), maximumParts(maximumParts), completion(completion) {}
   Kind kind;
   std::string_view words;
   unsigned maximumParts;
-  NameCompletionKind completion = NameCompletionKind::None;
+  NameCompletionKind completion;
 };
 constexpr Member members[]{
     {Kind::MaterializedView, "MATERIALIZED VIEW", 3, NameCompletionKind::MaterializedView},
