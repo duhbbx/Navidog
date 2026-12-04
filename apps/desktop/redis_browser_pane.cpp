@@ -4,6 +4,7 @@
 #include "components.hpp"
 #include "navidog/query_service.hpp"
 #include "navidog/redis_commands.hpp"
+#include "query_session_controller.hpp"
 #include "result_model.hpp"
 
 #include <QDialogButtonBox>
@@ -22,7 +23,6 @@
 #include <QTableView>
 #include <QTimer>
 #include <QTreeWidget>
-#include <QUuid>
 #include <algorithm>
 #include <utility>
 
@@ -83,7 +83,7 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
                                    navidog::QueryService &service, ResolveProfile resolve,
                                    std::function<void(QVector<QByteArray>)> openConsole, QWidget *parent)
     : WorkspacePane(parent), service_(service), resolveProfile_(std::move(resolve)),
-      sessionId_(QUuid::createUuid().toString(QUuid::WithoutBraces)) {
+      sessionId_(QuerySessionController::createLocalResultSessionId()) {
     profileId = profile.id;
     targetTitle_ = profile.name;
     readOnly_ = profile.readOnly;

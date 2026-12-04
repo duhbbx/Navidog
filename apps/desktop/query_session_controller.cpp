@@ -9,10 +9,13 @@
 #include <QRunnable>
 #include <QScopeGuard>
 #include <QTabWidget>
+#include <QUuid>
 #include <algorithm>
 #include <utility>
 
 namespace {
+const auto localResultSessionPrefix = QStringLiteral("local-result:");
+
 navidog::ImpactQueryTrace previewMessages(QPointer<QueryPane> pane, bool live) {
     return [pane, live](int index, navidog::ImpactQueryKind kind, const QString& sql) {
         if (!pane) return;
@@ -391,8 +394,12 @@ bool QuerySessionController::runWithInlineErrors(const navidog::ConnectionProfil
     return true;
 }
 
+QString QuerySessionController::createLocalResultSessionId() {
+    return localResultSessionPrefix + QUuid::createUuid().toString(QUuid::Id128);
+}
+
 void QuerySessionController::complete(const navidog::QueryOutcome &outcome) {
-    if (!pending_.contains(outcome.sessionId) && !inlineErrorSessions_.contains(outcome.sessionId)) {
+    if (outcome.sessionId.startsWith(localResultSessionPrefix)) {
         if (!outcome.serverVersion.isEmpty())
             emit serverInfoReceived(outcome.profileId, outcome.serverVersion, outcome.detectedVersion);
         return;

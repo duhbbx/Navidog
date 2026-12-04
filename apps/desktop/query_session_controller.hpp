@@ -33,6 +33,7 @@ public:
                            const QVector<navidog::ConnectionProfile> &,
                            QTabWidget &, WorkspaceAccess, const navidog::QuerySafetyPolicy&, QWidget *owner);
     ~QuerySessionController() override;
+    static QString createLocalResultSessionId();
     void bind(QueryPane &);
     void run(QueryPane &, const QString &sql, int documentStart = -1);
     bool runWithInlineErrors(const navidog::ConnectionProfile&, const QString&, navidog::QueryLimits,

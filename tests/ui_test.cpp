@@ -16,6 +16,7 @@
 #include "navidog/query_snippets.hpp"
 #include "navidog/node_actions.hpp"
 #include "query_snippet_controller.hpp"
+#include "query_session_controller.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
 #include <algorithm>
@@ -5931,6 +5932,12 @@ a
         MainWindow window(dir.path());
         window.show();
         auto* service = window.findChild<navidog::QueryService*>();
+        navidog::QueryOutcome localError;
+        localError.sessionId = QuerySessionController::createLocalResultSessionId();
+        localError.result.error = "owned Redis workspace failure";
+        service->completed(localError);
+        QVERIFY(!window.findChild<QDialog*>("databaseErrorDialog"));
+
         navidog::QueryOutcome error;
         error.result.error = "owned catalog failure\nSQLSTATE: XX000\nHint: <plain text>";
         service->completed(error);

@@ -2,6 +2,7 @@
 #include "components.hpp"
 #include "editor_completion.hpp"
 #include "navidog/redis_commands.hpp"
+#include "query_session_controller.hpp"
 #include "result_model.hpp"
 
 #include <QFontDatabase>
@@ -11,15 +12,12 @@
 #include <QScrollBar>
 #include <QTableView>
 #include <QTextCursor>
-#include <QUuid>
 #include <algorithm>
 #include <utility>
 
 namespace {
 using navidog::ui::Button;
 using Icon = navidog::ui::QuickActionIcon;
-
-QString sessionId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 
 QLabel *plainLabel(const QString &text = {}) {
     auto *label = new QLabel(text);
@@ -171,7 +169,7 @@ RedisWorkspaceTools::RedisWorkspaceTools(QWidget *details, const navidog::Connec
       readOnly_(profile.readOnly), consoleDatabase_(database_) {
     setObjectName("redisWorkspaceTools");
     setDocumentMode(true);
-    for (auto &id : sessions_) id = sessionId();
+    for (auto &id : sessions_) id = QuerySessionController::createLocalResultSessionId();
     addTab(details, navidog::ui::quickActionIcon(Icon::Key, false), "键详情");
     createConsole(profile, std::move(openExternal));
     createPubSub();
@@ -185,7 +183,7 @@ void RedisWorkspaceTools::disconnectSessions() {
     disconnectPubSub();
     for (const auto lane : {Console, SlowLog}) {
         if (service_) service_->disconnectSession(profileId_, database_, sessions_[lane]);
-        sessions_[lane] = sessionId();
+        sessions_[lane] = QuerySessionController::createLocalResultSessionId();
         busy_[lane] = false;
     }
 }
@@ -409,7 +407,7 @@ void RedisWorkspaceTools::disconnectPubSub() {
     pubTimer_.stop();
     queuedPubSub_.reset();
     if (service_) service_->disconnectSession(profileId_, database_, sessions_[PubSub]);
-    sessions_[PubSub] = sessionId();
+    sessions_[PubSub] = QuerySessionController::createLocalResultSessionId();
     busy_[PubSub] = false;
     pubConnected_ = false;
     pubStatus_->setText("未连接");
