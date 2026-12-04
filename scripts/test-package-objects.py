@@ -21,12 +21,17 @@ def main():
     parser.add_argument("--dameng-jar", type=Path)
     parser.add_argument("--mariadb-image", default="mariadb:11.4",
                         help="MariaDB image to provision for version-specific package checks")
+    parser.add_argument("--ui", action="store_true",
+                        help="Also exercise the package recovery UI on the owned MariaDB fixture")
     parser.add_argument("--build", type=Path, default=ROOT / "build")
     parser.add_argument("--opengauss-jar", type=Path, default=Path("/tmp/navidog-opengauss-jdbc.jar"))
     args = parser.parse_args()
     binary = args.build.resolve() / "navidog-package-tests"
     if not binary.is_file():
         parser.error("Build navidog-package-tests first")
+    ui_binary = args.build.resolve() / "navidog-ui-tests"
+    if args.ui and not ui_binary.is_file():
+        parser.error("Build navidog-ui-tests for --ui")
     failures = []
     for engine in args.engines:
         name = "navidog-packages-owned-" + secrets.token_hex(6)
@@ -126,6 +131,13 @@ def main():
             print((result.stdout + result.stderr).replace(password, "[redacted]"), flush=True)
             if result.returncode:
                 failures.append(engine)
+            elif args.ui and engine == "mariadb":
+                ui_env = dict(env, QT_QPA_PLATFORM="offscreen")
+                result = subprocess.run([str(ui_binary), "ownedPackageRecoveryUi"],
+                                        env=ui_env, capture_output=True, text=True, timeout=180)
+                print((result.stdout + result.stderr).replace(password, "[redacted]"), flush=True)
+                if result.returncode:
+                    failures.append(engine + " UI")
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
             print(f"{engine}: {type(error).__name__}: " + str(error).replace(password, "[redacted]"), flush=True)
             logs = docker("logs", "--tail", "20", name)

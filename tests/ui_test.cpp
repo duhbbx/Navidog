@@ -176,6 +176,73 @@ private slots:
             QVERIFY(!pane.definitionOnly());p.readOnly=true;pane.setContext(p,f);QVERIFY(!create->isEnabled());QVERIFY(!remove->isEnabled());
         }
     }
+    void ownedPackageRecoveryUi() {
+        using namespace navidog;
+        const auto port=qEnvironmentVariableIntValue("NAVIDOG_PACKAGE_TEST_PORT");
+        if(port<=0 || port>65535 || qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_OWNED")!="1" ||
+           qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND")!="mariadb")
+            QSKIP("Use scripts/test-package-objects.py mariadb --ui for an owned fixture");
+        ConnectionProfile p;p.id="owned-package-ui";p.name="Owned package UI";p.driver=DatabaseKind::MariaDB;
+        p.host="127.0.0.1";p.port=port;p.user=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_USER");
+        p.password=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_PASSWORD");p.database=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_DATABASE");
+        p.tls=false;p.advanced.connectTimeout=3;p.advanced.readTimeout=10;
+        CatalogNode n;n.kind="packageSpec";n.object=n.name="NDG_UI_"+QUuid::createUuid().toString(QUuid::Id128).left(10);n.database=n.schema=p.database;
+        const auto name=quoteIdentifier(n.schema,p.driver)+"."+quoteIdentifier(n.object,p.driver);
+        const auto head="CREATE PACKAGE "+name+" AS FUNCTION score(p INT) RETURN INT; END;";
+        const auto body="CREATE PACKAGE BODY "+name+" AS FUNCTION score(p INT) RETURN INT AS BEGIN RETURN p+1; END; END;";
+        const auto created=applySourceChanges(p,{},n,head,false,cancellation());QVERIFY2(created.applied,qPrintable(created.error));
+        auto b=n;b.kind="packageBody";
+        const auto implemented=applySourceChanges(p,{},b,body,false,cancellation());QVERIFY2(implemented.applied,qPrintable(implemented.error));
+        QTemporaryDir own;QVERIFY(own.isValid());auto stored=p;stored.password.clear();
+        ProfileStore(localStorePath(own.path())).save({stored});
+        int errors=0;
+        QTimer modal;
+        connect(&modal,&QTimer::timeout,&modal,[&]{
+            if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());input && input->textEchoMode()==QLineEdit::Password){input->setTextValue(p.password);input->accept();}
+            else if(auto* error=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget())){++errors;error->accept();}
+        });modal.start(15);
+        {
+            MainWindow window(own.path());window.resize(1300,800);window.show();
+            auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* nav=window.findChild<NavigationPane*>("navigationPane");
+            auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* service=window.findChild<QueryService*>();QVERIFY(tree && nav && tabs && service);
+            QTreeWidgetItem* root=nullptr;
+            for(int i=0;i<tree->topLevelItemCount();++i)if(tree->topLevelItem(i)->data(0,Qt::UserRole).toString()==p.id)root=tree->topLevelItem(i);
+            QVERIFY(root);root->setData(0,Qt::UserRole+3,true);root->setExpanded(true);
+            auto add=[&](const CatalogNode& node){auto* item=new QTreeWidgetItem(root,{node.kind});item->setData(0,Qt::UserRole,p.id);item->setData(0,Qt::UserRole+2,QVariant::fromValue(node));return item;};
+            auto* headerItem=add(n);auto* bodyItem=add(b);
+            auto open=[&](QTreeWidgetItem* item){QMenu menu;nav->populateContextMenu(&menu,item);for(auto* action:menu.actions())if(action->text()=="设计 / 编辑定义…"){QVERIFY(action->isEnabled());action->trigger();return;}QFAIL("Missing package source action");};
+            open(bodyItem);
+            QTRY_VERIFY_WITH_TIMEOUT(qobject_cast<SourcePane*>(tabs->currentWidget()) && qobject_cast<SourcePane*>(tabs->currentWidget())->loaded && !service->busy(),15000);
+            auto* bodyPane=qobject_cast<SourcePane*>(tabs->currentWidget());QVERIFY(bodyPane);QCOMPARE(bodyPane->node.kind,QString("packageBody"));
+            bodyPane->editor->appendPlainText("-- retained UI implementation change");const auto local=bodyPane->editor->toPlainText();
+            open(headerItem);
+            QTRY_VERIFY_WITH_TIMEOUT(qobject_cast<SourcePane*>(tabs->currentWidget()) && qobject_cast<SourcePane*>(tabs->currentWidget())->loaded && !service->busy(),15000);
+            auto* headerPane=qobject_cast<SourcePane*>(tabs->currentWidget());QVERIFY(headerPane && headerPane!=bodyPane);
+            headerPane->editor->appendPlainText("-- revised UI specification");headerPane->save->click();
+            QTRY_VERIFY_WITH_TIMEOUT(!headerPane->saving && !service->busy() && !bodyPane->baseline.exists,15000);
+            QCOMPARE(errors,0);QCOMPARE(bodyPane->editor->toPlainText(),local);QVERIFY(bodyPane->save->isEnabled());QVERIFY(bodyPane->name->isReadOnly());
+            QCOMPARE(window.findChildren<SourcePane*>().size(),2);
+            const auto capture=qEnvironmentVariable("NAVIDOG_PACKAGE_UI_SCREENSHOT");
+            if(!capture.isEmpty()){tabs->setCurrentWidget(bodyPane);QVERIFY(window.grab().save(capture));}
+            const auto invalid="CREATE PACKAGE BODY "+name+" AS FUNCTION score(p INT) RETURN INT AS BEGIN RETURN +; END; END;";
+            bodyPane->editor->setPlainText(invalid);bodyPane->save->click();
+            QTRY_VERIFY_WITH_TIMEOUT(!bodyPane->saving && !service->busy(),15000);
+            auto* failure=window.findChild<QDialog*>("databaseErrorDialog");QVERIFY(failure);QTRY_VERIFY(failure->isVisible());
+            QVERIFY(bodyPane->message->text().contains("syntax",Qt::CaseInsensitive));failure->close();
+            QVERIFY(!bodyPane->needsReload);QVERIFY(!bodyPane->baseline.exists);
+            bodyPane->editor->setPlainText(local);QVERIFY(bodyPane->save->isEnabled());bodyPane->save->click();
+            QTRY_VERIFY_WITH_TIMEOUT(!bodyPane->saving && bodyPane->baseline.exists && !service->busy(),15000);
+            QCOMPARE(errors,0);
+            auto db=connectDatabase(p);const auto called=db->execute("SELECT "+name+".`score`(7)",{},cancellation());
+            QVERIFY2(called.error.isEmpty(),qPrintable(called.error));QCOMPARE(called.rows.value(0).value(0).toInt(),8);
+            window.close();QVERIFY(!window.isVisible());
+        }
+        modal.stop();
+        for(const auto& profile:ProfileStore(localStorePath(own.path())).load())QVERIFY(profile.password.isEmpty());
+        QFile storage(localStorePath(own.path()));QVERIFY(storage.open(QIODevice::ReadOnly));QVERIFY(!storage.readAll().contains(p.password.toUtf8()));
+        auto db=connectDatabase(p);const auto before=readPackageDefinition(*db,p,n,cancellation());
+        const auto removed=applySourceChanges(p,before,n,{},true,cancellation());QVERIFY2(removed.applied,qPrintable(removed.error));
+    }
     void packageBodyRecoveryRetainsLocalEditsAndCreationContext() {
         using namespace navidog;
         ConnectionProfile p;p.id="owned-package-recovery";p.driver=DatabaseKind::MariaDB;p.database="app";

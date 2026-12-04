@@ -62,6 +62,7 @@ python3 scripts/test-package-objects.py mariadb firebird firebird3 opengauss ora
 python3 scripts/test-package-objects.py dameng --dameng-jar /path/to/DmJdbcDriver18.jar
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:10.6
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:13.0
+python3 scripts/test-package-objects.py mariadb --ui
 ```
 
 集成脚本仅新建带测试标签的临时容器。凭据在内存中生成，不读取现有连接配置或现有数据库，结束时删除自己的容器。
