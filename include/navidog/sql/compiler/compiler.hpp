@@ -303,7 +303,8 @@ enum class ExprKind {
   MariaDbTriggerPredicate, // Native INSERTING, UPDATING or DELETING in a trigger body.
   OracleAssociativeIterator,
   OracleIteratorQuery,
-  OracleIteratorDynamicQuery // SQL text followed by positional input binds.
+  OracleIteratorDynamicQuery, // SQL text followed by positional input binds.
+  OracleIteratorCursor
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -426,6 +427,7 @@ const char *intervalFieldName(IntervalField);
 const char *intervalUnitName(IntervalUnit);
 template<class Qualified> struct BasicTypeSpec;
 struct OracleAssociativeIteration;
+struct OracleIteratorCursorBinding;
 struct Projection;
 struct ModelProjection;
 enum class DuckDbColumnSelectionKind { Star, Names, Regex, Computed, Lambda };
@@ -523,6 +525,7 @@ struct Expr {
   std::shared_ptr<const QualifiedName> oracleSequenceDatabaseLink = {};
   bool openGaussIncomingValue = false;
   std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
+  std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
   std::uint32_t oracleIteratorSymbol = 0;
 };
 template<class Name> struct WildcardReplacement {
@@ -3622,6 +3625,14 @@ struct RoutineFormalParameter {
   bool sqlServerReadOnly = false;
   std::shared_ptr<const TableDefinition> sqlServerTableType = {};
 };
+struct OracleIteratorCursorBinding {
+  std::vector<std::string> name;
+  std::uint32_t cursor = 0, variable = 0;
+  bool weak = false;
+  std::shared_ptr<const TableDefinition> row;
+  std::shared_ptr<const std::vector<RoutineFormalParameter>> parameters;
+  std::uint32_t recordType = 0;
+};
 struct RoutineDefinition {
   std::string database, schema, name;
   std::size_t minArguments = 0, maxArguments = 0;
@@ -3672,6 +3683,7 @@ struct NameResolutionContext {
   std::vector<ExternalSymbol> locals = {}; // Bound by the enclosing procedural scope.
   LocalNamePolicy localPolicy = LocalNamePolicy::PreferLocals;
   std::vector<RoutineDefinition> routines = {};
+  std::shared_ptr<const std::vector<OracleIteratorCursorBinding>> oracleIteratorCursors = {};
   SemanticEnvironment environment=SemanticEnvironment::Sql;
   std::shared_ptr<const std::vector<SqlType>> postgresPreparedParameters = {};
   std::shared_ptr<const LocalTables> sqlServerTables = {};
@@ -3933,6 +3945,7 @@ struct ModelExpression {
   std::shared_ptr<const std::vector<std::string>> oracleSequenceDatabaseLink = {};
   bool openGaussIncomingValue = false;
   std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
+  std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
   std::uint32_t oracleIteratorSymbol = 0;
   std::size_t argumentCount() const {
     if (mySqlJsonValue || postgresJson) return 2;

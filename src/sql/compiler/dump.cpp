@@ -179,6 +179,9 @@ void aggregateInputOrderJson(std::ostream &out,
 template<class Expression>
 void oracleIteratorJson(std::ostream &out, const Compilation &c, const Expression &expression) {
   if (expression.oracleIteratorSymbol) out << ",\"oracleIteratorSymbol\":" << expression.oracleIteratorSymbol;
+  if (const auto &cursor = expression.oracleIteratorCursor)
+    out << ",\"oracleIteratorCursor\":{\"cursor\":" << cursor->cursor << ",\"variable\":" << cursor->variable
+        << ",\"weak\":" << (cursor->weak ? "true" : "false") << '}';
   const auto &iterator = expression.oracleAssociativeIteration;
   if (!iterator) return;
   const auto association = iterator->association == OracleIteratorAssociation::ExplicitIndex ? "index" :
@@ -413,6 +416,8 @@ const char *kind(ExprKind k) {
     return "oracleIteratorQuery";
   case ExprKind::OracleIteratorDynamicQuery:
     return "oracleIteratorDynamicQuery";
+  case ExprKind::OracleIteratorCursor:
+    return "oracleIteratorCursor";
   case ExprKind::OutputArgument:
     return "outputArgument";
   case ExprKind::BinaryLiteral:

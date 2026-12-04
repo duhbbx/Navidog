@@ -1257,6 +1257,8 @@ public:
       }
       out.duckDbLambdaSymbol = e.duckDbLambdaSymbol;
       out.oracleAssociativeIteration = e.oracleAssociativeIteration;
+      out.oracleIteratorCursor = e.oracleIteratorCursor;
+      if (out.oracleIteratorCursor) out.oracleIteratorRow = out.oracleIteratorCursor->row;
       out.oracleIteratorSymbol = e.oracleIteratorSymbol;
       out.type = literalType(out);
       if (s.mySqlQueryGroup && out.kind == ExprKind::Name && out.name.size() > 1)

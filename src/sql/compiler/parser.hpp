@@ -272,6 +272,10 @@ struct NameCompletionProbe {
   std::shared_ptr<const TableDefinition> oracleIteratorRecord = {};
   SourceRange oracleIteratorQuerySource;
   std::vector<std::string> oracleIteratorRecordPath = {};
+  std::shared_ptr<const std::vector<OracleIteratorCursorBinding>> oracleIteratorCursors = {};
+  std::vector<std::string> oracleIteratorCursorParameters = {};
+  bool oracleIteratorCursorAssociationPresent = false;
+  bool oracleIteratorAllowsWeakCursor = false, oracleIteratorAllowsNamedCursor = false;
   bool duckDbColumnLambdaBody = false;
   std::optional<DuckDbLambdaFunction> duckDbLambdaArgument;
   std::optional<TiDbRecoveryAction> tiDbHistoricalName = {};

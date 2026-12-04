@@ -7782,6 +7782,27 @@ class Completer {
       }
       return;
     }
+    if (nameSite.oracleIteratorCursors && !parameterPrefix) {
+      std::size_t offered = 0;
+      for (const auto &cursor : *nameSite.oracleIteratorCursors) {
+        stop();
+        if ((cursor.weak && !nameSite.oracleIteratorAllowsWeakCursor) ||
+            (cursor.cursor && !nameSite.oracleIteratorAllowsNamedCursor) ||
+            cursor.name.size() != qualifier.size() + 1 ||
+            !std::equal(qualifier.begin(), qualifier.end(), cursor.name.begin())) continue;
+        if (offered++ >= options.maxCatalogEntries) { result.truncated = true; break; }
+        const auto &name = cursor.name.back();
+        add(name, spelling(name, quotedPrefix), cursor.variable ? "PL/SQL REF CURSOR" : "PL/SQL cursor",
+            CompletionKind::Cursor, 184);
+      }
+    }
+    if (qualifier.empty() && !parameterPrefix)
+      for (const auto &name : nameSite.oracleIteratorCursorParameters) {
+        stop();
+        auto insertion = spelling(name, quotedPrefix);
+        if (!nameSite.oracleIteratorCursorAssociationPresent) insertion += " => ";
+        add(name, insertion, "PL/SQL cursor parameter", CompletionKind::RoutineParameter, 186);
+      }
     if (!nameSite.oracleIteratorLocals.empty() && qualifier.empty() && !parameterPrefix) {
       punctuationCompletion = true;
       for (const auto &name : nameSite.oracleIteratorLocals)
@@ -9308,6 +9329,8 @@ class Completer {
           label = "$" + std::to_string(ordinal);
         }
         if (!shadowed.insert(key(label)).second)
+          continue;
+        if (nameSite.oracleIteratorCursors && oracleRefcursor(symbol))
           continue;
         if (symbol.id == routineSite.unreadableIterationIndex)
           continue;

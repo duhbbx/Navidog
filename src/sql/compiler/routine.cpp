@@ -40,6 +40,11 @@ struct Failure {};
 bool oracleIterationNumeric(ValueType type) {
   return type == ValueType::Integer || type == ValueType::Decimal;
 }
+bool containsOracleIteratorClause(std::string_view sql) {
+  constexpr std::string_view keyword = "FOR";
+  return std::search(sql.begin(), sql.end(), keyword.begin(), keyword.end(),
+      [](char input, char word) { return input == word || input == word + ('a' - 'A'); }) != sql.end();
+}
 std::optional<Diagnostic> unavailableRoutine(Dialect dialect, const LanguageOptions &options,
                                              std::size_t sourceBytes) {
   if (hasFeatureGrammar({dialect, options.extension}, SqlFeature::RoutineSqlBody)) return {};
@@ -2328,7 +2333,8 @@ class RoutineParser {
                  DiagnosticCode::InvalidQueryShape);
         control.kind = *collection;
         if (!control.reverse) cursorCompletion(true, control.kind == ForIterationKind::Indices);
-        if (oracleStaticIterationQueryAhead() || oracleDynamicIterationAhead() || oracleIterationRefCursorAhead(at))
+        if (oracleStaticIterationQueryAhead() || oracleDynamicIterationAhead() || oracleIterationRefCursorAhead(at) ||
+            oracleNamedCursorAhead(at))
           cursorSource(control, reverse);
         else control.first = expressionNode(ProceduralKind::IterationCollection, stepEnd, {"WHILE", "WHEN", "LOOP"});
       } else if (oracle && (oracleStaticIterationQueryAhead() || oracleDynamicIterationAhead() ||
@@ -6518,6 +6524,9 @@ void lower(RoutineCompilation &out, const std::string &source,
       return anchoredType(*shape.result, shape.resultSymbol).second;
     return {};
   };
+  const bool oracleIteratorCursorSupport = out.ast.dialect == Dialect::Oracle &&
+      out.ast.extension == SqlExtension::None && opts.oracleAtLeast(21) &&
+      (out.ast.cursors.size() > 1 || std::any_of(out.ast.symbols.begin(), out.ast.symbols.end(), oracleRefcursor));
   if (!completionAt && catalog && catalog->current())
     for (OracleRefCursorTypeId id = 1; id < out.ast.oracleRefCursorTypes.size(); ++id) {
       if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
@@ -6545,12 +6554,24 @@ void lower(RoutineCompilation &out, const std::string &source,
         neededCursors.insert(cursor);
     }
   }
-  if (completionAt && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL))
+  bool completingAssociativeCursor = false;
+  if (completionAt && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL)) {
     for (const auto &node : out.ast.nodes) {
       if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
       if (node.cursor && node.cursor->cursor && activeLoop(node, *completionAt))
         neededCursors.insert(node.cursor->cursor);
+      if (oracleIteratorCursorSupport && node.expression.begin <= *completionAt && *completionAt < node.expression.end)
+        completingAssociativeCursor |= containsOracleIteratorClause(
+            std::string_view(source).substr(node.expression.begin, node.expression.end - node.expression.begin));
     }
+    if (completingAssociativeCursor)
+      for (const auto &cursor : out.ast.cursors) {
+        if (!cursor.id || cursor.origin.end > *completionAt) continue;
+        const auto &scope = out.ast.scopes.at(cursor.scope).origin;
+        if (*completionAt >= scope.begin && (scope.end <= scope.begin || *completionAt <= scope.end))
+          neededCursors.insert(cursor.id);
+      }
+  }
   std::vector<std::pair<std::size_t, std::shared_ptr<const NameResolutionContext::LocalTables>>> tableScopes;
   if (out.ast.dialect == Dialect::SQLServer) {
     names.dialect = Dialect::SQLServer;
@@ -6638,6 +6659,67 @@ void lower(RoutineCompilation &out, const std::string &source,
       return record->columns.size();
     }
     return {};
+  };
+  std::map<ProceduralCursorId, std::shared_ptr<const std::vector<RoutineFormalParameter>>> iteratorCursorFormals;
+  const auto oracleIteratorCursorContext = [&](ProceduralScopeId scope, std::size_t offset) {
+    auto bindings = std::make_shared<std::vector<OracleIteratorCursorBinding>>();
+    std::set<std::string> namesSeen, labelsSeen;
+    for (; scope; scope = out.ast.scopes.at(scope).parent) {
+      const auto &block = out.ast.scopes.at(scope);
+      const bool qualified = !block.label.empty() && labelsSeen.insert(block.label).second;
+      const auto add = [&](const std::string &name, OracleIteratorCursorBinding binding) {
+        if (!charge(sizeof(binding) + name.size() + block.label.size(), block.origin)) throw CompilationAborted{};
+        if (qualified) {
+          binding.name = {block.label, name};
+          bindings->push_back(binding);
+        }
+        if (namesSeen.insert(name).second) {
+          binding.name = {name};
+          bindings->push_back(std::move(binding));
+        }
+      };
+      for (const auto id : block.cursors) {
+        if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+        const auto &cursor = out.ast.cursors.at(id);
+        if (cursor.origin.end > offset) continue;
+        auto &formals = iteratorCursorFormals[id];
+        if (!formals) {
+          auto list = std::make_shared<std::vector<RoutineFormalParameter>>();
+          for (const auto &parameter : cursor.parameters) {
+            const auto &symbol = out.ast.symbols.at(parameter.symbol);
+            list->push_back({symbol.name, parameter.initializer != 0});
+          }
+          formals = std::move(list);
+        }
+        const auto row = cursorOutputs.find(id);
+        add(cursor.name, {{}, id, 0, false, row == cursorOutputs.end() ? nullptr : row->second, formals});
+      }
+      for (const auto id : block.symbols) {
+        if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+        const auto &symbol = out.ast.symbols.at(id);
+        if (!routineSymbolVisible(symbol, offset)) continue;
+        if (!oracleRefcursor(symbol)) {
+          namesSeen.insert(symbol.name);
+          continue;
+        }
+        const auto type = symbol.oracleRefCursorType;
+        bool weak = true;
+        OracleRecordTypeId recordType = 0;
+        std::shared_ptr<const TableDefinition> row;
+        if (type) {
+          const auto &shape = oracleRefShape(type);
+          weak = !shape.result;
+          recordType = shape.resultRecord;
+          row = initialRefShape(type);
+          if (shape.resultCursor) {
+            const auto result = cursorOutputs.find(shape.resultCursor);
+            if (result != cursorOutputs.end()) row = result->second;
+          }
+        }
+        add(symbol.name, {{}, 0, id, weak, std::move(row), {}, recordType});
+      }
+    }
+    return bindings;
   };
   std::set<ProceduralCursorId> forUpdate;
   const auto checkCursorFields = [&](const TableDefinition &output, SourceRange origin) {
@@ -6963,6 +7045,8 @@ void lower(RoutineCompilation &out, const std::string &source,
       context.firebirdPsql = bool(out.ast.firebirdModule);
       context.firebirdDmlTrigger = firebirdTrigger && !firebirdTrigger->databaseEvent;
       context.oraclePlSql = out.ast.dialect == Dialect::Oracle && out.ast.extension == SqlExtension::None;
+      if (oracleIteratorCursorSupport && scalar && containsOracleIteratorClause(text))
+        context.oracleIteratorCursors = oracleIteratorCursorContext(node.scope, node.expression.begin);
       context.oracleBulkSelect = context.oraclePlSql && node.kind == ProceduralKind::Sql;
       context.mySqlTriggerRows = mySqlTriggerRows;
       context.damengTrigger = damengTrigger ? triggerCondition ? DamengTriggerContext::Condition
@@ -7116,7 +7200,8 @@ void lower(RoutineCompilation &out, const std::string &source,
             expressionProbe.sqlServerXmlWriteMethod ||
             !expressionProbe.keywords.empty() || !expressionProbe.expressionKeywords.empty() ||
             !expressionProbe.sqlServerExecKeywords.empty() || !expressionProbe.oracleIteratorLocals.empty() ||
-            expressionProbe.oracleIteratorRecord) {
+            expressionProbe.oracleIteratorRecord || expressionProbe.oracleIteratorCursors ||
+            !expressionProbe.oracleIteratorCursorParameters.empty()) {
           if (auto &receiver = expressionProbe.sqlServerMethodReceiver) {
             receiver->begin = node.expression.begin + (receiver->begin - prefix.size());
             receiver->end = node.expression.begin + (receiver->end - prefix.size());

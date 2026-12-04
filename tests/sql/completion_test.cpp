@@ -4971,6 +4971,17 @@ int main() {
       expect(completeOracle(iteratedRecords + "FOR rowdata rec_t IN (EXE", 21), "EXECUTE IMMEDIATE", CompletionKind::Keyword);
       expect(completeOracle(iteratedRecords + "FOR rowdata rec_t IN (EXECUTE IMMEDIATE 'SELECT 1, ''t'' FROM dual') "
               "INDEX rowdata.co", 21), "CODE", CompletionKind::Column);
+      const std::string iteratorCursor = "DECLARE TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; "
+          "CURSOR catalog_cursor(amount NUMBER) IS SELECT amount code, 'name' title FROM dual; "
+          "weak_cursor SYS_REFCURSOR; ids ids_t; BEGIN ids := ids_t(";
+      expect(completeOracle(iteratorCursor + "FOR rowdata IN catalog_cur", 21), "CATALOG_CURSOR", CompletionKind::Cursor);
+      expect(completeOracle(iteratorCursor + "FOR rowdata IN catalog_cursor(am", 21),
+             "AMOUNT", CompletionKind::RoutineParameter);
+      expect(completeOracle(iteratorCursor + "FOR rowdata IN catalog_cursor(5) INDEX rowdata.co", 21),
+             "CODE", CompletionKind::Column);
+      check(!find(completeOracle(iteratorCursor + "FOR rowdata IN weak_cur", 21), "WEAK_CURSOR", CompletionKind::Cursor),
+            "a first weak cursor source was offered before the iterand type");
+      expect(completeOracle(iteratorCursor + "FOR rowdata NUMBER IN weak_cur", 21), "WEAK_CURSOR", CompletionKind::Cursor);
       const std::string bulk = "DECLARE TYPE keys_type IS TABLE OF PLS_INTEGER; selected_keys keys_type; "
                                "row_ids SYS.ODCINUMBERLIST; selected_count NUMBER; BEGIN ";
       expect(completeOracle(bulk + "FORA", 19), "FORALL", CompletionKind::Keyword);

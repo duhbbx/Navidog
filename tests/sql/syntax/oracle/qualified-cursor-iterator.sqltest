@@ -1,0 +1,115 @@
+case associative-named-cursor-uses-result-record routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ CURSOR src(p NUMBER) IS SELECT p id, 'text' label FROM dual; n scores_t;
+BEGIN n := scores_t(FOR r IN src(p => 5) INDEX r.id => LENGTH(r.label)); END;
+SQL
+
+case associative-named-cursor-supports-default-formal routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ CURSOR src(p NUMBER DEFAULT 5) IS SELECT p id FROM dual; n scores_t;
+BEGIN n := scores_t(FOR r IN src INDEX r.id => r.id); END;
+SQL
+
+case associative-named-cursor-with-values-and-pairs routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ CURSOR src IS SELECT 5 id FROM dual; n scores_t;
+BEGIN
+  n := scores_t(FOR r IN VALUES OF src INDEX r.id => r.id);
+  n := scores_t(FOR k, r IN PAIRS OF src INDEX k => r.id);
+END;
+SQL
+
+case standalone-loop-supports-named-cursor-collection-control routine-valid version=21 <<SQL
+DECLARE CURSOR src IS SELECT 5 id FROM dual; total NUMBER := 0;
+BEGIN FOR r IN VALUES OF src LOOP total := total+r.id; END LOOP; END;
+SQL
+
+case associative-named-cursor-rowtype-fields routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ CURSOR src IS SELECT 5 id, 'value' label FROM dual;
+ n scores_t;
+BEGIN n := scores_t(FOR r src%ROWTYPE IN src INDEX r.id => LENGTH(r.label)); END;
+SQL
+
+case associative-named-cursor-scope-qualification routine-valid version=21 <<SQL
+<<outer_block>>
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ CURSOR src IS SELECT 5 id FROM dual; n scores_t;
+BEGIN
+  DECLARE CURSOR src IS SELECT 17 score FROM dual;
+  BEGIN
+    n := scores_t(FOR r IN outer_block.src INDEX r.id => r.id);
+    n := scores_t(FOR r IN src INDEX r.score => r.score);
+  END;
+END outer_block;
+SQL
+
+case associative-qualified-strong-ref-cursor-values routine-valid version=21 <<SQL
+DECLARE
+  TYPE rows_t IS RECORD(id NUMBER, label VARCHAR2(25));
+  TYPE ref_t IS REF CURSOR RETURN rows_t;
+  TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  result_cursor ref_t; n scores_t;
+BEGIN
+  OPEN result_cursor FOR SELECT 9 id, 'value' label FROM dual;
+  n := scores_t(FOR r IN VALUES OF result_cursor INDEX r.id => LENGTH(r.label));
+END;
+SQL
+
+case associative-qualified-strong-ref-cursor-keys routine-valid version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER); TYPE ref_t IS REF CURSOR RETURN row_t;
+ TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; cur ref_t; n scores_t;
+BEGIN OPEN cur FOR SELECT 9 id FROM dual; n := scores_t(FOR k IN INDICES OF cur INDEX k => k*10); END;
+SQL
+
+case associative-ref-cursor-parenthesized-source routine-valid version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER); TYPE ref_t IS REF CURSOR RETURN row_t;
+ TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; cur ref_t; n scores_t;
+BEGIN OPEN cur FOR SELECT 9 id FROM dual; n := scores_t(FOR r IN (cur) INDEX r.id => r.id); END;
+SQL
+
+case associative-sys-ref-cursor-can-use-explicit-scalar routine-valid version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; cur SYS_REFCURSOR; n scores_t;
+BEGIN OPEN cur FOR SELECT 9 id FROM dual; n := scores_t(FOR r NUMBER IN cur INDEX r => r*10); END;
+SQL
+
+case associative-named-cursor-requires-nondefaulted-argument routine-error RoutineArgumentCount version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ CURSOR src(p NUMBER) IS SELECT p id FROM dual; n scores_t;
+BEGIN n := scores_t(FOR r IN src INDEX r.id => r.id); END;
+SQL
+
+case associative-named-cursor-rejects-unknown-named-argument routine-error RoutineArgumentName version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ CURSOR src(p NUMBER) IS SELECT p id FROM dual; n scores_t;
+BEGIN n := scores_t(FOR r IN src(no_parameter => 3) INDEX r.id => r.id); END;
+SQL
+
+case associative-named-cursor-rejects-parenthesized-name routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ CURSOR src IS SELECT 5 id FROM dual; n scores_t;
+BEGIN n := scores_t(FOR r IN (src) INDEX r.id => r.id); END;
+SQL
+
+case associative-named-cursor-rejects-unknown-field routine-error UnknownColumn version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ CURSOR src IS SELECT 5 id FROM dual; n scores_t;
+BEGIN n := scores_t(FOR r IN src INDEX r.missing => r.id); END;
+SQL
+
+case associative-weak-cursor-source-needs-explicit-type routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; cur SYS_REFCURSOR; n scores_t;
+BEGIN OPEN cur FOR SELECT 9 id FROM dual; n := scores_t(FOR r IN cur SEQUENCE => 7); END;
+SQL
+
+case associative-weak-cursor-indices-are-unavailable routine-error UnsupportedSyntax version=21 <<SQL
+DECLARE TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; cur SYS_REFCURSOR; n scores_t;
+BEGIN OPEN cur FOR SELECT 9 id FROM dual; n := scores_t(FOR k IN INDICES OF cur INDEX k => 7); END;
+SQL
+
+case associative-strong-cursor-requires-nominal-record routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER); TYPE other_t IS RECORD(id NUMBER);
+ TYPE ref_t IS REF CURSOR RETURN row_t; TYPE scores_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+ cur ref_t; n scores_t;
+BEGIN OPEN cur FOR SELECT 9 id FROM dual; n := scores_t(FOR r other_t IN cur INDEX r.id => r.id); END;
+SQL

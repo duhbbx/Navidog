@@ -8,6 +8,10 @@ std::shared_ptr<const TableDefinition> oracleIteratorDeclaredRecord(const NameRe
 std::vector<Diagnostic> oracleIteratorLiteralDiagnostics(const ModelExpression &, std::size_t binds,
     std::optional<std::size_t> expectedWidth, const LanguageOptions &, const CatalogSnapshot *, NameResolutionContext);
 std::vector<Diagnostic> oracleAssociativeIteratorLiteralDiagnostics(const Compilation &, const CatalogSnapshot *);
+inline bool isOracleIteratorQuerySource(const ModelExpression &source) {
+  return source.kind == ExprKind::OracleIteratorQuery || source.kind == ExprKind::OracleIteratorDynamicQuery ||
+      source.kind == ExprKind::OracleIteratorCursor;
+}
 bool oracleIterationStepIsNonPositive(const ModelStatement &, ExprId, const SqlType *);
 void validateOracleAssociativeIteration(Compilation &, const ModelStatement &, const ModelExpression &,
                                         const SqlType *indexType = nullptr);

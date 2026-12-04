@@ -672,7 +672,7 @@ class Printer {
         fail("Oracle SQL macro expansion requires its native dialect");
       if ((e.oracleAssociativeConstructor || e.kind == ExprKind::OracleAssociativeChoice ||
            e.oracleAssociativeIteration || e.kind == ExprKind::OracleIteratorQuery ||
-           e.kind == ExprKind::OracleIteratorDynamicQuery || e.oracleIteratorSymbol) &&
+           e.kind == ExprKind::OracleIteratorDynamicQuery || e.oracleIteratorCursor || e.oracleIteratorSymbol) &&
           (!oracle() || program.sourceDialect != Dialect::Oracle ||
            program.sourceExtension != SqlExtension::None || targetExtension != SqlExtension::None))
         fail("associative-array qualified expressions require native Oracle PL/SQL");
@@ -1227,7 +1227,27 @@ class Printer {
           if (binding.writable) put(*binding.writable ? " MUTABLE" : " IMMUTABLE");
           if (binding.declaredType) {
             put(" ");
-            type(*binding.declaredType);
+            const auto &declared = *binding.declaredType;
+            if (declared.anchor == TypeAnchor::RowType) {
+              const auto cursors = q.context.oracleIteratorCursors;
+              const auto cursor = cursors ? std::find_if(cursors->begin(), cursors->end(), [&](const auto &entry) {
+                return entry.variable && entry.name == declared.name;
+              }) : std::vector<OracleIteratorCursorBinding>::const_iterator{};
+              if (cursors && cursor != cursors->end() && cursor->variable < options.localNames.size() &&
+                  !options.localNames[cursor->variable].name.empty()) {
+                const auto &local = options.localNames[cursor->variable];
+                if (!local.scope.empty()) {
+                  identifier(local.scope);
+                  put(".");
+                }
+                identifier(local.name);
+              } else {
+                name(declared.name);
+              }
+              put("%ROWTYPE");
+            } else {
+              type(declared);
+            }
           }
         };
         put("FOR ");
@@ -1954,6 +1974,20 @@ class Printer {
           text(i == 2 ? " USING IN " : ", IN ");
         }
         child(e.operands.front());
+        break;
+      case ExprKind::OracleIteratorCursor:
+        if (!e.oracleIteratorCursor) fail("unbound Oracle iterator cursor", DiagnosticCode::InvalidQueryShape);
+        if (e.oracleIteratorCursor->variable) {
+          if (e.operands.size() != 1) fail("invalid Oracle REF CURSOR iterator", DiagnosticCode::InvalidQueryShape);
+          child(e.operands.front());
+        } else {
+          name(e.name);
+          if (!e.operands.empty()) {
+            put("(");
+            text(")");
+            operands(e);
+          }
+        }
         break;
       case ExprKind::Quantified: {
         if (sqlite() || (e.query?e.operands.size()!=1:!pg() || e.operands.size()!=2))

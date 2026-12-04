@@ -10,8 +10,13 @@
 namespace navidog::sql::compiler {
 std::shared_ptr<const TableDefinition> oracleIteratorDeclaredRecord(const NameResolutionContext &names,
     const BasicTypeSpec<std::vector<std::string>> &type) {
-  if (type.name.empty() || type.name.size() > 2 || type.anchor != TypeAnchor::None ||
+  if (type.name.empty() || type.name.size() > 2 ||
       type.arrayDimensions || !type.arguments.empty() || !type.modifiers.empty()) return {};
+  if (type.anchor == TypeAnchor::RowType && names.oracleIteratorCursors) {
+    for (const auto &cursor : *names.oracleIteratorCursors)
+      if (!cursor.weak && cursor.name == type.name) return cursor.row;
+  }
+  if (type.anchor != TypeAnchor::None) return {};
   for (const auto &routine : names.routines)
     if (oracleLocalRoutineMatches(routine, type.name)) return routine.oracleResultRecord;
   return {};
@@ -74,6 +79,22 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
     offer({"IN"});
     if (!at("IN") && !at(",")) {
       auto syntax = lowerTypeSpec(context_, typeSpec());
+      if (eat("%")) {
+        if (syntax.name.size() > 2 || !syntax.arguments.empty() || !syntax.modifiers.empty() ||
+            syntax.arrayDimensions || syntax.intervalType || syntax.lengthSemantics)
+          fail("an Oracle %ROWTYPE iterand requires a plain table or cursor name");
+        offer({"ROWTYPE"});
+        expect("ROWTYPE");
+        syntax.anchor = TypeAnchor::RowType;
+        syntax.origin.end = previous().range.end;
+        if (context_.names.oracleIteratorCursors)
+          for (const auto &cursor : *context_.names.oracleIteratorCursors)
+            if (cursor.name == syntax.name && cursor.weak) {
+              context_.report(DiagnosticCode::InvalidQueryShape, syntax.origin,
+                              "a weak Oracle REF CURSOR does not have a %ROWTYPE");
+              throw ParseFailure{};
+            }
+      }
       const auto resolved = resolveDeclaredType(syntax, context_.model.sourceProfile(), TypeUse::Declaration);
       if (!resolved.error.empty()) {
         context_.report(DiagnosticCode::InvalidQueryShape, syntax.origin, resolved.error);
@@ -162,6 +183,92 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
       throw ParseFailure{};
     }
   };
+  const auto &cursorContext = context_.names.oracleIteratorCursors;
+  const auto cursorAhead = [&]() -> std::shared_ptr<const OracleIteratorCursorBinding> {
+    if (!cursorContext) return {};
+    const auto identifier = [&](std::size_t offset) {
+      if (offset >= tokens_.size()) return std::string{};
+      const auto &token = tokens_.at(offset);
+      return token.kind == TokenKind::Word || token.kind == TokenKind::Identifier ?
+          canonicalIdentifier(Dialect::Oracle, token.value, token.kind == TokenKind::Identifier) : std::string{};
+    };
+    const auto first = cursor_ + (at("(") ? 1 : 0);
+    std::vector<std::string> name{identifier(first)};
+    if (name.front().empty()) return {};
+    if (at(".", first + 1 - cursor_)) {
+      name.push_back(identifier(first + 2));
+      if (name.back().empty()) return {};
+    } else if (std::any_of(oracleIteratorScopes_.rbegin(), oracleIteratorScopes_.rend(),
+                          [&](const auto &scope) { return scope.binding->name == name.front(); })) {
+      return {};
+    }
+    for (const auto &cursor : *cursorContext) {
+      checkStop(context_);
+      if (cursor.name == name) return {cursorContext, &cursor};
+    }
+    return {};
+  };
+  const auto cursorInput = [&](std::shared_ptr<const OracleIteratorCursorBinding> cursor) {
+    Expr input;
+    input.kind = ExprKind::OracleIteratorCursor;
+    input.range.begin = current().range.begin;
+    const bool parenthesized = eat("(");
+    input.name = qualifiedName();
+    if (cursor->variable) {
+      input.operands.push_back(node({ExprKind::Name, {input.name.front().range.begin, input.name.back().range.end},
+                                     {}, input.name, {}}));
+    } else {
+      if (parenthesized) fail("an explicit Oracle cursor must be named directly in this iterator", DiagnosticCode::InvalidQueryShape);
+      static const std::vector<RoutineFormalParameter> noParameters;
+      const auto &formals = cursor->parameters ? *cursor->parameters : noParameters;
+      std::vector<bool> assigned(formals.size());
+      std::unordered_set<std::string> usedNames;
+      if (eat("(") && !eat(")")) {
+        do {
+          if (completionNameAhead()) {
+            auto &site = *nameCompletionProbe_;
+            site.oracleIteratorCursorAssociationPresent = at("=>", 1);
+            for (std::size_t i = 0; i < formals.size(); ++i)
+              if (!assigned[i]) site.oracleIteratorCursorParameters.push_back(formals[i].name);
+          }
+          const auto position = input.operands.size();
+          const auto argument = callArgument(input.name, position, usedNames, false);
+          const auto &value = context_.ast.expression(argument);
+          auto index = position;
+          if (value.kind == ExprKind::NamedArgument) {
+            const auto &part = value.name.front();
+            const auto name = canonicalIdentifier(Dialect::Oracle, context_.ast.identifier(part.identifier), part.quoted);
+            const auto formal = std::find_if(formals.begin(), formals.end(),
+                [&](const auto &candidate) { return candidate.name == name; });
+            if (formal == formals.end()) {
+              context_.report(DiagnosticCode::RoutineArgumentName, part.range, "unknown Oracle cursor parameter: " + name);
+              throw ParseFailure{};
+            }
+            index = static_cast<std::size_t>(formal - formals.begin());
+          }
+          if (index >= assigned.size() || assigned[index]) {
+            context_.report(index >= assigned.size() ? DiagnosticCode::RoutineArgumentCount : DiagnosticCode::RoutineArgumentName,
+                            value.range, index >= assigned.size() ? "too many Oracle cursor arguments" :
+                                "Oracle cursor parameter is supplied more than once");
+            throw ParseFailure{};
+          }
+          assigned[index] = true;
+          input.operands.push_back(argument);
+        } while (eat(","));
+        expect(")");
+      }
+      for (std::size_t i = 0; i < formals.size(); ++i)
+        if (!assigned[i] && !formals[i].hasDefault) {
+          context_.report(DiagnosticCode::RoutineArgumentCount, input.name.back().range,
+                          "missing Oracle cursor parameter: " + formals[i].name);
+          throw ParseFailure{};
+        }
+    }
+    if (parenthesized) expect(")");
+    input.range.end = previous().range.end;
+    input.oracleIteratorCursor = std::move(cursor);
+    return node(std::move(input));
+  };
   do {
     if (iteration->controls.size() >= context_.options.limits.nesting)
       fail("associative array iteration control limit exceeded", DiagnosticCode::ResourceLimit);
@@ -175,6 +282,14 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
     }
     control.repeat = !at("..", 1) && eat("REPEAT");
     collect(control);
+    const bool knownIterandType = iteration->controls.size() > 1 || oracleIteratorScopes_.back().binding->declaredType;
+    if (cursorContext && !control.reverse && !control.repeat &&
+        (completionNameAhead() || (at("(") && nameCompletionProbe_ &&
+         nameCompletionProbe_->offset == tokens_.at(cursor_ + 1).range.begin))) {
+      nameCompletionProbe_->oracleIteratorCursors = cursorContext;
+      nameCompletionProbe_->oracleIteratorAllowsWeakCursor = knownIterandType && control.source != OracleIteratorSource::Indices;
+      nameCompletionProbe_->oracleIteratorAllowsNamedCursor = !at("(");
+    }
     if (at("(") && nameCompletionProbe_ && nameCompletionProbe_->offset == tokens_.at(cursor_ + 1).range.begin &&
         control.source != OracleIteratorSource::Indices &&
         (iteration->controls.size() > 1 || oracleIteratorScopes_.back().binding->declaredType)) {
@@ -183,8 +298,21 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
       nameCompletionProbe_->keywordPunctuation = true;
     }
     const bool dynamicQuery = at("(") && at("EXECUTE", 1);
-    const bool querySource = at("(") && (at("SELECT", 1) || at("WITH", 1) || dynamicQuery);
-    if (querySource) {
+    const bool inlineQuery = at("(") && (at("SELECT", 1) || at("WITH", 1) || dynamicQuery);
+    auto cursor = inlineQuery ? nullptr : cursorAhead();
+    if (cursor) {
+      if (control.reverse || control.repeat)
+        fail("Oracle cursor iteration cannot use REVERSE or REPEAT", DiagnosticCode::InvalidQueryShape);
+      if (cursor->weak && control.source == OracleIteratorSource::Indices)
+        fail("INDICES OF requires a static row shape for this Oracle cursor source", DiagnosticCode::UnsupportedSyntax);
+      if (cursor->weak && !knownIterandType)
+        fail("the first weak Oracle REF CURSOR control requires an explicit row or scalar type", DiagnosticCode::InvalidQueryShape);
+      if (iteration->controls.size() == 1 && control.source != OracleIteratorSource::Indices &&
+          !oracleIteratorScopes_.back().record)
+        oracleIteratorScopes_.back().record = cursor->row;
+      control.first = operands.size();
+      operands.push_back(cursorInput(cursor));
+    } else if (inlineQuery) {
       if (control.reverse || control.repeat)
         fail("Oracle cursor iteration cannot use REVERSE or REPEAT", DiagnosticCode::InvalidQueryShape);
       const auto open = take();
@@ -230,7 +358,7 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
     } else {
       control.first = append();
     }
-    if (querySource) {
+    if (inlineQuery || cursor) {
       if (at("..") || at("BY")) fail("a query iterator source does not have a numeric range");
     } else if (control.source != OracleIteratorSource::Scalar) {
       if (nameCompletionProbe_ && iteration->controls.size() == 1 && control.source != OracleIteratorSource::Indices)
@@ -340,7 +468,7 @@ void validateOracleAssociativeIteration(Compilation &compiled, const ModelStatem
     if (binding.declaredType) return resolveDeclaredType(*binding.declaredType, Dialect::Oracle).type;
     const auto &first = iteration.controls.front();
     const auto &input = operand(first.first);
-    if (input.kind == ExprKind::OracleIteratorQuery || input.kind == ExprKind::OracleIteratorDynamicQuery)
+    if (isOracleIteratorQuerySource(input))
       return !value && isIndex(first.source) ? oracleCollectionIntegerIndex() : SqlType{};
     if (first.source == OracleIteratorSource::Scalar) return oracleCollectionIntegerIndex();
     const auto &collection = input.oracleCollectionValue;
@@ -381,16 +509,18 @@ void validateOracleAssociativeIteration(Compilation &compiled, const ModelStatem
     checkPredicate(control.stoppingPredicate);
     checkPredicate(control.filter);
     const auto &source = operand(control.first);
-    if (source.kind == ExprKind::OracleIteratorDynamicQuery) {
-      const auto &text = query.expressions.at(source.operands.front());
-      const auto &type = compiled.model.types.get(text.sqlType);
-      if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null && valueCategory(type) != ValueType::String)
-        compiled.report(DiagnosticCode::InvalidQueryShape, text.origin, "dynamic Oracle iterator requires a character SQL value");
+    if (source.kind == ExprKind::OracleIteratorDynamicQuery || (source.oracleIteratorCursor && source.oracleIteratorCursor->weak)) {
+      if (!source.oracleIteratorCursor) {
+        const auto &text = query.expressions.at(source.operands.front());
+        const auto &type = compiled.model.types.get(text.sqlType);
+        if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null && valueCategory(type) != ValueType::String)
+          compiled.report(DiagnosticCode::InvalidQueryShape, text.origin, "dynamic Oracle iterator requires a character SQL value");
+      }
       if (isIndex(control.source)) checkAssignment(primaryType, oracleCollectionIntegerIndex(), source.origin);
       if (iteration.association == OracleIteratorAssociation::IterandIndex && (declaredRecord || inferredRecord))
         compiled.report(DiagnosticCode::InvalidQueryShape, rowBinding->origin,
                         "an Oracle record cannot be an associative array index; use INDEX or SEQUENCE");
-    } else if (source.kind == ExprKind::OracleIteratorQuery) {
+    } else if (isOracleIteratorQuerySource(source)) {
       if (isIndex(control.source)) checkAssignment(primaryType, oracleCollectionIntegerIndex(), source.origin);
       if (control.source == OracleIteratorSource::Indices) continue;
       const auto &type = iteration.valueIterand ? secondaryType : primaryType;
@@ -403,6 +533,12 @@ void validateOracleAssociativeIteration(Compilation &compiled, const ModelStatem
       const auto &expected = declaredRecord ? declaredRecord : inferredRecord;
       const auto &actual = source.oracleIteratorRow;
       if (!expected || !actual || expected == actual) continue;
+      if (source.oracleIteratorCursor && source.oracleIteratorCursor->recordType && declaredRecord &&
+          rowBinding->declaredType->anchor == TypeAnchor::None) {
+        compiled.report(DiagnosticCode::InvalidQueryShape, rowBinding->origin,
+                        "a strong REF CURSOR iterand must use the cursor's declared record type");
+        continue;
+      }
       if (expected->arityKnown && actual->arityKnown && expected->columns.size() != actual->columns.size()) {
         compiled.report(DiagnosticCode::InvalidQueryShape, source.origin,
                         "cursor row width does not match the Oracle iterand record");
@@ -519,7 +655,7 @@ std::vector<Diagnostic> oracleAssociativeIteratorLiteralDiagnostics(const Compil
           if (!collection->elementCollection && collection->element.family != TypeFamily::Unknown) return 1;
           return {};
         }
-        return first.source == OracleIteratorSource::Scalar && source.kind != ExprKind::OracleIteratorDynamicQuery ?
+        return first.source == OracleIteratorSource::Scalar && !isOracleIteratorQuerySource(source) ?
             std::optional<std::size_t>(1) : std::nullopt;
       };
       for (const auto &control : iterator.controls) {

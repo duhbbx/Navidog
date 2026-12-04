@@ -1730,7 +1730,7 @@ class Inference {
         if (source.expression) {
           expression(source.query, source.expression, depth + 1);
           const auto &iterationSource = c.model.queries.at(source.query - 1).expressions.at(source.expression);
-          if (iterationSource.kind == ExprKind::OracleIteratorQuery || iterationSource.kind == ExprKind::OracleIteratorDynamicQuery) {
+          if (isOracleIteratorQuerySource(iterationSource)) {
             if (source.index) type = oracleCollectionIntegerIndex();
             else if (!record && !source.declared) record = iterationSource.oracleIteratorRow;
           } else if (const auto &collection = iterationSource.oracleCollectionValue) {
@@ -3763,9 +3763,7 @@ public:
             source.query = q.id;
             source.index = index;
             const auto input = choice.operands.at(first.first);
-            const auto kind = q.expressions.at(input).kind;
-            if (first.source != OracleIteratorSource::Scalar || kind == ExprKind::OracleIteratorQuery ||
-                kind == ExprKind::OracleIteratorDynamicQuery)
+            if (first.source != OracleIteratorSource::Scalar || isOracleIteratorQuerySource(q.expressions.at(input)))
               source.expression = input;
             if (binding.declaredType) {
               source.declared = resolveDeclaredType(*binding.declaredType, Dialect::Oracle).type;
