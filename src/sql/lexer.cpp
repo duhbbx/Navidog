@@ -23,7 +23,8 @@ LexResult lex(std::string_view s, Dialect dialect) {
         } else if (s[i] == '/' && i + 1 < s.size() && s[i + 1] == '*') {
             i += 2; int depth = 1;
             while (i < s.size() && depth) {
-                if ((dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer) && s.substr(i, 2) == "/*") { ++depth; i += 2; }
+                if ((dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer || dialect == Dialect::Firebird) &&
+                    s.substr(i, 2) == "/*") { ++depth; i += 2; }
                 else if (s.substr(i, 2) == "*/") { --depth; i += 2; }
                 else ++i;
             }
@@ -56,7 +57,8 @@ LexResult lex(std::string_view s, Dialect dialect) {
             }
             if (!closed) out.diagnostics.push_back({start, "引号未闭合"});
             emit(opening == '\'' || (opening == '"' && dialect == Dialect::MySQL) ? TokenKind::String : TokenKind::Identifier, start);
-        } else if (dialect == Dialect::Oracle && (s[i] == 'q' || s[i] == 'Q') && i + 2 < s.size() && s[i+1] == '\'') {
+        } else if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) &&
+                   (s[i] == 'q' || s[i] == 'Q') && i + 2 < s.size() && s[i+1] == '\'') {
             const char opening = s[i+2];
             const char closing = opening == '[' ? ']' : opening == '{' ? '}' : opening == '(' ? ')' : opening == '<' ? '>' : opening;
             i += 3; bool closed = false;
@@ -64,7 +66,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
                 if (s[i] == closing && s[i+1] == '\'') { i += 2; closed = true; break; }
                 ++i;
             }
-            if (!closed) { i = s.size(); out.diagnostics.push_back({start, "Oracle q 引号未闭合"}); }
+            if (!closed) { i = s.size(); out.diagnostics.push_back({start, "替代引号字符串未闭合"}); }
             emit(TokenKind::String, start);
         } else if (wordStart(s[i])) {
             while (i < s.size() && wordPart(s[i])) ++i;

@@ -27,6 +27,11 @@ bool postgresAtomicStart(std::string_view source, const std::vector<Token> &toke
     return eat("FUNCTION") || eat("PROCEDURE");
 }
 bool white(std::string_view text){return std::all_of(text.begin(),text.end(),[](unsigned char c){return std::isspace(c);});}
+std::string_view trim(std::string_view text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+    return text;
+}
 std::vector<std::string> prefix(std::string_view source,Dialect dialect){auto parsed=lex(source,dialect);std::vector<std::string> words;for(auto token:parsed.tokens){if(token.kind==TokenKind::Comment)continue;words.push_back(upper(source.substr(token.begin,token.end-token.begin)));if(words.size()==12)break;}return words;}
 }
 bool isCompoundDefinition(std::string_view source,Dialect dialect) {
@@ -34,6 +39,8 @@ bool isCompoundDefinition(std::string_view source,Dialect dialect) {
     if (words.empty()) return false;
     const auto& operation = words.front();
     if (dialect == Dialect::PostgreSQL && operation == "DO") return true;
+    if (dialect == Dialect::Firebird && operation == "EXECUTE" && words.size() > 1 && words[1] == "BLOCK")
+        return true;
     if (dialect == Dialect::Oracle) {
         if (operation == "BEGIN" || operation == "DECLARE") return true;
         if (words.size() > 5 && words[0] == "<" && words[1] == "<" &&
@@ -41,14 +48,17 @@ bool isCompoundDefinition(std::string_view source,Dialect dialect) {
             (words[5] == "BEGIN" || words[5] == "DECLARE")) return true;
     }
     const bool alterMySqlEvent = dialect == Dialect::MySQL && operation == "ALTER";
-    if (operation != "CREATE" && !(dialect == Dialect::SQLServer && operation == "ALTER") && !alterMySqlEvent)
+    const bool firebirdDefinition = dialect == Dialect::Firebird && (operation == "ALTER" || operation == "RECREATE");
+    if (operation != "CREATE" && !(dialect == Dialect::SQLServer && operation == "ALTER") &&
+        !alterMySqlEvent && !firebirdDefinition)
         return false;
     for (std::size_t i = 1; i < words.size(); ++i) {
         const auto& kind = words[i];
         if (dialect == Dialect::MySQL && kind == "EVENT") return true;
         if (kind == "PROCEDURE" || (dialect == Dialect::SQLServer && kind == "PROC") ||
             kind == "FUNCTION" || kind == "TRIGGER" ||
-            (dialect == Dialect::Oracle && (kind == "PACKAGE" || kind == "TYPE"))) return !alterMySqlEvent;
+            ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) && kind == "PACKAGE") ||
+            (dialect == Dialect::Oracle && kind == "TYPE")) return !alterMySqlEvent;
         if (kind == "TABLE" || kind == "VIEW" || kind == "INDEX" || kind == "DATABASE" || kind == "SCHEMA")
             return false;
     }
@@ -79,6 +89,28 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
         bool atLine=leading;if(source[i]=='\n')leading=true;else if(!std::isspace(static_cast<unsigned char>(source[i])))leading=false;
         while(index<parsed.tokens.size() && parsed.tokens[index].end<=i)++index;
         if(index<parsed.tokens.size() && parsed.tokens[index].begin==i){auto token=parsed.tokens[index];if(token.kind==TokenKind::Comment || token.kind==TokenKind::String || token.kind==TokenKind::Identifier){i=token.end;continue;}}
+        if (dialect == Dialect::Firebird && index + 1 < parsed.tokens.size() && parsed.tokens[index].begin == i) {
+            const auto &set = parsed.tokens[index];
+            const auto &term = parsed.tokens[index + 1];
+            if (set.kind == TokenKind::Word && term.kind == TokenKind::Word &&
+                upper(source.substr(set.begin, set.end - set.begin)) == "SET" &&
+                upper(source.substr(term.begin, term.end - term.begin)) == "TERM") {
+                if (content(start, i)) throw std::runtime_error("SET TERM 前的 Firebird 语句缺少结束符");
+                const auto end = source.find(delimiter, term.end);
+                if (end == std::string_view::npos) throw std::runtime_error("SET TERM 缺少当前结束符");
+                const auto next = trim(source.substr(term.end, end - term.end));
+                if (next.empty() || next.size() > 16 ||
+                    std::any_of(next.begin(), next.end(), [](unsigned char ch) {
+                        return std::isspace(ch) || std::iscntrl(ch) || ch == '\'' || ch == '"';
+                    }) ||
+                    next.find("/*") != std::string_view::npos || next.find("--") != std::string_view::npos)
+                    throw std::runtime_error("Firebird SET TERM 结束符无效");
+                i = end + delimiter.size();
+                start = i;
+                delimiter = std::string(next);
+                continue;
+            }
+        }
         if(atLine && (source[i]=='/' || source[i]=='D' || source[i]=='d' || source[i]=='G' || source[i]=='g')){auto lineEnd=source.find('\n',i);if(lineEnd==std::string_view::npos)lineEnd=source.size();auto line=source.substr(i,lineEnd-i);auto word=upper(line);
             if(dialect==Dialect::MySQL && word.rfind("DELIMITER",0)==0 && line.size()>9 && std::isspace(static_cast<unsigned char>(line[9]))){if(content(start,i))throw std::runtime_error("DELIMITER 前的 SQL 缺少结束符");auto value=line.substr(10);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.front())))value.remove_prefix(1);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))value.remove_suffix(1);if(value.empty() || value.size()>16 || value.find_first_of(" \t\r\n'\"`")!=std::string_view::npos)throw std::runtime_error("DELIMITER 结束符无效");delimiter=std::string(value);start=lineEnd;i=lineEnd;continue;}
             bool slash=dialect==Dialect::Oracle && !line.empty() && line[0]=='/' && white(line.substr(1));bool go=dialect==Dialect::SQLServer && word.size()>=2 && word.substr(0,2)=="GO" && white(line.substr(2));if(slash || go){append(i);start=lineEnd;i=lineEnd;continue;}

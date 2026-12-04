@@ -2,6 +2,10 @@ catalog ledger <<SQL
 CREATE TABLE events (id INTEGER NOT NULL PRIMARY KEY, amount DECIMAL(18,2), label VARCHAR(30), first INT, skip INT);
 SQL
 
+case alternative-quote-with-statement-delimiters valid catalog=ledger <<SQL
+SELECT q'{It's a ^ quoted ; value}' FROM events /* outer /* inner */ tail */;
+SQL
+
 case first-skip-before-distinct valid catalog=ledger <<SQL
 SELECT FIRST 2 SKIP 1 DISTINCT Id FROM Events ORDER BY Id;
 SQL

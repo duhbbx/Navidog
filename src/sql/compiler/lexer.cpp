@@ -106,7 +106,7 @@ public:
         i += 2;
         std::size_t depth = 1;
         while (i < s.size() && depth) {
-          if (s.compare(i, 2, "/*") == 0 && (pg || mssql)) {
+          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || c.dialect == Dialect::Firebird)) {
             ++depth;
             i += 2;
           } else if (s.compare(i, 2, "*/") == 0) {
@@ -150,7 +150,8 @@ public:
           continue;
         }
       }
-      if (oracle && (s[i] == 'q' || s[i] == 'Q') && i + 2 < s.size() &&
+      if ((oracle || c.dialect == Dialect::Firebird) &&
+          (s[i] == 'q' || s[i] == 'Q') && i + 2 < s.size() &&
           s[i + 1] == '\'') {
         char open = s[i + 2];
         const char close = oracleAlternativeQuoteCloser(open);

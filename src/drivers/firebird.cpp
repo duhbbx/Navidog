@@ -144,7 +144,7 @@ public:
         return out;
     }
     QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
-        native::validate(sql, sql::Dialect::SQLite);
+        native::validate(sql, sql::Dialect::Firebird);
         native::Collector collector(limits);
         auto &result = collector.result;
         if (cancel->load()) { result.cancelled = true; return result; }
@@ -203,7 +203,7 @@ public:
     }
     QueryResult executeBound(const QString &sql, const QVector<QVariant> &parameters,
                              QueryLimits limits, const Cancellation &cancel) override {
-        native::validate(sql, sql::Dialect::SQLite);
+        native::validate(sql, sql::Dialect::Firebird, definitionMode_);
         native::Collector collector(limits);
         auto &out = collector.result;
         if (cancel->load()) { out.cancelled = true; return out; }

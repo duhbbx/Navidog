@@ -1613,6 +1613,19 @@ private slots:
         const auto unicode = db->executeBound("SELECT CAST(? AS VARCHAR(28)) FROM RDB$DATABASE", {QString("测试")}, {}, token);
         QVERIFY2(unicode.error.isEmpty(), qPrintable(unicode.error));
         QCOMPARE(unicode.rows.value(0).value(0).toString(), QString("测试"));
+        const std::string script = "SET TERM ^;\nEXECUTE BLOCK RETURNS (V VARCHAR(80)) AS "
+            "BEGIN V=q'{It's a ^ quoted ; value}'; SUSPEND; END^\n"
+            "SET TERM ;^\nSELECT 17 /* outer /* ; */ inner */ FROM RDB$DATABASE;";
+        const auto dialect = scriptDialect(profile.driver);
+        const auto spans = sql::splitStatements(script, dialect);
+        QCOMPARE(spans.size(), std::size_t(2));
+        QVERIFY(spans.front().compound);
+        const auto block = sql::statementSource(script, spans.front(), dialect);
+        const auto executedBlock = db->executeDefinition(QString::fromUtf8(block.data(), int(block.size())), {}, token);
+        QVERIFY2(executedBlock.error.isEmpty(), qPrintable(executedBlock.error));
+        QCOMPARE(executedBlock.rows.value(0).value(0).toString(), QString("It's a ^ quoted ; value"));
+        const auto next = sql::statementSource(script, spans.back(), dialect);
+        QCOMPARE(execute(QString::fromUtf8(next.data(), int(next.size()))).rows.value(0).value(0).toInt(), 17);
         CatalogNode scope;
         scope.kind = "tables";
         scope.database = profile.database;

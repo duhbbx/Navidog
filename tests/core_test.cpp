@@ -2567,6 +2567,26 @@ private slots:
         const std::string procedure="CREATE PROC p @p INTEGER AS BEGIN SELECT @p; SELECT @p+1; END;\nGO\nSELECT 1;";
         auto batches=sql::splitStatements(procedure,sql::Dialect::SQLServer);QCOMPARE(batches.size(),std::size_t(2));QVERIFY(batches[0].compound);
     }
+    void firebirdScriptTerminatorsPreserveCompoundStatements() {
+        using namespace navidog;
+        constexpr auto firebird = sql::Dialect::Firebird;
+        QCOMPARE(scriptDialect(DatabaseKind::Firebird), firebird);
+        const std::string source = "SET TERM ^;\n"
+            "EXECUTE BLOCK RETURNS (V VARCHAR(80)) AS\n"
+            "BEGIN\n V = q'{It's a ^ quoted ; value}'; SUSPEND;\nEND^\n"
+            "SET TERM ; ^\nSELECT 1 /* outer /* nested ; */ comment */ FROM RDB$DATABASE;";
+        const auto batches = sql::splitStatements(source, firebird);
+        QCOMPARE(batches.size(), std::size_t(2));
+        QVERIFY(batches[0].compound);
+        const auto block = sql::statementSource(source, batches[0], firebird);
+        QVERIFY(block.find("It's a ^ quoted ; value") != std::string_view::npos);
+        QVERIFY(block.find("SET TERM") == std::string_view::npos);
+        QVERIFY(block.back() != '^');
+        QVERIFY(!batches[1].compound);
+        QCOMPARE(sql::statementSource(source, batches[1], firebird),
+                 std::string_view("\nSELECT 1 /* outer /* nested ; */ comment */ FROM RDB$DATABASE"));
+        QVERIFY_EXCEPTION_THROWN(sql::splitStatements("SET TERM without_current_terminator", firebird), std::runtime_error);
+    }
     void queryScriptAnalysisCarriesHypotheticalDeclarationsForward(){
         using namespace navidog;auto p=profile_;p.driver=DatabaseKind::PostgreSQL;
         const std::string source="CREATE TABLE analysis_owned(id INTEGER); SELECT missing FROM analysis_owned;";
