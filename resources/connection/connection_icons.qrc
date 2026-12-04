@@ -1,0 +1,27 @@
+<RCC>
+    <qresource prefix="/connection">
+        <file>icons/arrow-left.png</file>
+        <file>icons/arrow-right.png</file>
+        <file>icons/check.png</file>
+        <file>icons/chevron-down.png</file>
+        <file>icons/chevron-up.png</file>
+        <file>icons/database.png</file>
+        <file>icons/eye.png</file>
+        <file>icons/eye-off.png</file>
+        <file>icons/file-code.png</file>
+        <file>icons/folder-open.png</file>
+        <file>icons/globe.png</file>
+        <file>icons/key-round.png</file>
+        <file>icons/network.png</file>
+        <file>icons/plug-zap.png</file>
+        <file>icons/search.png</file>
+        <file>icons/server.png</file>
+        <file>icons/settings-2.png</file>
+        <file>icons/shield-check.png</file>
+        <file>icons/sliders-horizontal.png</file>
+        <file>icons/sticky-note.png</file>
+        <file>icons/terminal.png</file>
+        <file>icons/timer.png</file>
+        <file>icons/user-round.png</file>
+    </qresource>
+</RCC>

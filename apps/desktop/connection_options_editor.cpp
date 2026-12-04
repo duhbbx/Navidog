@@ -1,6 +1,7 @@
 #include "navidog/database_sql.hpp"
 #include "editor.hpp"
 #include "connection_options_editor.hpp"
+#include "connection_form.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include "navidog/secret_store.hpp"
 #include "navidog/credentials.hpp"
@@ -17,45 +18,199 @@
 #include "navidog/http_tunnel.hpp"
 namespace {
 using K=navidog::DatabaseKind;
-QWidget* formPage(QFormLayout*& form,QWidget* parent,bool scroll=false){auto* page=new QWidget(parent);auto* outer=new QVBoxLayout(page);outer->setContentsMargins(24,20,24,10);auto* content=new QWidget;auto* column=new QVBoxLayout(content);column->setContentsMargins(0,0,0,0);auto* fields=new QWidget;fields->setMaximumWidth(690);fields->setMinimumWidth(520);form=new QFormLayout(fields);form->setLabelAlignment(Qt::AlignRight|Qt::AlignVCenter);form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);form->setSpacing(10);auto* center=new QHBoxLayout;center->addStretch();center->addWidget(fields,1);center->addStretch();column->addLayout(center);column->addStretch();if(scroll){auto* area=new QScrollArea;area->setWidgetResizable(true);area->setFrameShape(QFrame::NoFrame);area->setWidget(content);outer->addWidget(area);}else outer->addWidget(content);return page;}
+using namespace navidog::ui;
+using namespace navidog::ui::connectionForm;
+
 }
 void ConnectionOptionsEditor::notify(){if(changed)changed();}
 void ConnectionOptionsEditor::setJdbcDriverJar(const QString& path) { text_["jdbcDriverJar"]->setText(path); }
 void ConnectionOptionsEditor::watch(QWidget* widget){if(auto* e=qobject_cast<QLineEdit*>(widget))connect(e,&QLineEdit::textChanged,this,[this]{notify();});else if(auto* c=qobject_cast<QComboBox*>(widget))connect(c,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{updateEnabled();notify();});else if(auto* s=qobject_cast<QSpinBox*>(widget))connect(s,QOverload<int>::of(&QSpinBox::valueChanged),this,[this]{notify();});else if(auto* b=qobject_cast<QCheckBox*>(widget))connect(b,&QCheckBox::toggled,this,[this]{updateEnabled();notify();});}
-navidog::ui::TextInput* ConnectionOptionsEditor::input(QFormLayout* form,QString key,QString label,bool password){auto* edit=new navidog::ui::TextInput;edit->setObjectName("connection_"+key);if(password)edit->setEchoMode(QLineEdit::Password);text_[key]=edit;form->addRow(label,edit);watch(edit);return edit;}
-navidog::ui::TextInput* ConnectionOptionsEditor::file(QFormLayout* form,QString key,QString label,bool directory){auto* row=new QWidget;auto* layout=new QHBoxLayout(row);layout->setContentsMargins(0,0,0,0);layout->setSpacing(4);auto* edit=new navidog::ui::TextInput;edit->setObjectName("connection_"+key);text_[key]=edit;layout->addWidget(edit,1);auto* browse=new navidog::ui::PushButton("…");browse->setFixedWidth(34);layout->addWidget(browse);form->addRow(label,row);rows_[key]=row;watch(edit);connect(browse,&QPushButton::clicked,this,[edit,directory,row]{auto path=directory?QFileDialog::getExistingDirectory(row,"选择文件夹",edit->text()):QFileDialog::getOpenFileName(row,"选择文件",edit->text());if(!path.isEmpty())edit->setText(path);});return edit;}
+TextInput* ConnectionOptionsEditor::input(QFormLayout* form, QString key, QString label, bool password) {
+    TextInput* edit = password ? static_cast<TextInput*>(new PasswordInput) : new TextInput;
+    edit->setObjectName("connection_" + key);
+    text_[key] = edit;
+    form->addRow(label, edit);
+    watch(edit);
+    return edit;
+}
+
+TextInput* ConnectionOptionsEditor::file(QFormLayout* form, QString key, QString label, bool directory) {
+    auto* row = new QWidget;
+    auto* layout = inlineRow(row);
+    auto* edit = new TextInput;
+    edit->setObjectName("connection_" + key);
+    edit->setAccessibleName(label);
+    text_[key] = edit;
+    layout->addWidget(edit, 1);
+    auto* browse = new PushButton;
+    browse->setProperty("connectionIconOnly", true);
+    browse->setToolTip(directory ? "选择文件夹" : "选择文件");
+    browse->setAccessibleName(browse->toolTip());
+    buttonIcon(browse, "folder-open");
+    layout->addWidget(browse);
+    auto* caption = new QLabel(label);
+    caption->setBuddy(edit);
+    form->addRow(caption, row);
+    rows_[key] = row;
+    watch(edit);
+    connect(browse, &QPushButton::clicked, this, [edit, directory, row] {
+        const auto path = directory ? QFileDialog::getExistingDirectory(row, "选择文件夹", edit->text())
+                                    : QFileDialog::getOpenFileName(row, "选择文件", edit->text());
+        if (!path.isEmpty()) edit->setText(path);
+    });
+    return edit;
+}
+
 navidog::ui::CheckBox* ConnectionOptionsEditor::check(QFormLayout* form,QString key,QString label){auto* value=new navidog::ui::CheckBox(label);value->setObjectName("connection_"+key);check_[key]=value;form->addRow(value);watch(value);return value;}
 navidog::ui::NumberInput* ConnectionOptionsEditor::number(QFormLayout* form,QString key,QString label,int min,int max){auto* value=new navidog::ui::NumberInput;value->setObjectName("connection_"+key);value->setRange(min,max);value->setMaximumWidth(110);number_[key]=value;form->addRow(label,value);watch(value);return value;}
 navidog::ui::Select* ConnectionOptionsEditor::select(QFormLayout* form,QString key,QString label,const QStringList& values,bool editable){auto* value=new navidog::ui::Select;value->setObjectName("connection_"+key);value->setEditable(editable);value->addItems(values);select_[key]=value;form->addRow(label,value);watch(value);return value;}
-ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent):QObject(parent){
-    advancedPage=formPage(advancedForm,parent,true);
-    select(advancedForm,"charset","客户端字符集：",{"utf8mb4"},true);
-    check(advancedForm,"keepAlive","保持连接间隔（秒）");number(advancedForm,"keepAliveSeconds","",1,86400);
-    number(advancedForm,"connectTimeout","连接超时（秒）：",1,600);
-    check(advancedForm,"readTimeoutEnabled","读取 / 查询超时（秒）");number(advancedForm,"readTimeout","",1,86400);
-    check(advancedForm,"writeTimeoutEnabled","写入超时（秒）");number(advancedForm,"writeTimeout","",1,86400);
-    check(advancedForm,"compression","使用压缩");check(advancedForm,"autoConnect","自动连接");
-    check(advancedForm,"useSocket","使用 Socket 文件");file(advancedForm,"socket","Socket 文件：");
-    check(advancedForm,"limitSessions","限制连接会话");number(advancedForm,"maxSessions","",1,16);
-    input(advancedForm,"applicationName","应用名称：");
-    file(advancedForm,"jdbcDriverJar","JDBC 驱动 JAR：")->setPlaceholderText("选择数据库官方 JDBC JAR");
-    file(advancedForm,"oracleClient","Oracle 客户端：",true);file(advancedForm,"oracleConfig","TNS 配置目录：",true);
-    initialSql_=new SqlEditor;initialSql_->setSqlToolsEnabled(false,false);initialSql_->setObjectName("connectionInitialSql");initialSql_->setMaximumHeight(82);initialSql_->setPlaceholderText("建立连接后执行的 SQL");advancedForm->addRow("初始查询：",initialSql_);connect(initialSql_,&QPlainTextEdit::textChanged,this,[this]{notify();});
-    QFormLayout* ssl;sslPage=formPage(ssl,parent,true);tls=check(ssl,"useTls","使用 SSL");
-    file(ssl,"sslKey","客户端密钥：");file(ssl,"sslCertificate","客户端证书：");file(ssl,"sslCA","CA 证书：");select(ssl,"sslVerification","服务器验证：",{"加密连接","验证 CA 证书","验证 CA 和服务器主机名"});
-    input(ssl,"sslServerName","服务器主机名：")->setPlaceholderText("默认使用数据库主机名");input(ssl,"sslCiphers","指定密码（Cipher）：")->setToolTip("TLS 密码套件列表，例如 ECDHE-RSA-AES256-GCM-SHA384");input(ssl,"tlsVersions","TLS 版本：")->setPlaceholderText("例如 TLSv1.2,TLSv1.3");file(ssl,"oracleWallet","Oracle 钱包目录：",true);input(ssl,"oracleServerDN","服务器证书 DN：");
-    auto* damengDirectory = file(ssl,"damengKeystoreDirectory","证书目录：",true);
-    damengDirectory->setPlaceholderText("包含 .keystore 的目录");
-    input(ssl,"damengKeystorePassword","密钥库密码：",true)->setPlaceholderText("留空使用达梦默认密码");
-    check(ssl,"saveDamengKeystorePassword","记住密钥库密码（本机加密）");
+void ConnectionOptionsEditor::optionalNumber(QFormLayout* form, const QString& flag, const QString& key,
+                                              const QString& label, int minimum, int maximum) {
+    auto* row = new QWidget;
+    rows_[key] = row;
+    auto* layout = inlineRow(row);
+    auto* enabled = new CheckBox("启用");
+    enabled->setObjectName("connection_" + flag);
+    enabled->setAccessibleName(label);
+    check_[flag] = enabled;
+    layout->addWidget(enabled);
+    auto* value = new NumberInput;
+    value->setObjectName("connection_" + key);
+    value->setAccessibleName(label + "数值");
+    value->setRange(minimum, maximum);
+    value->setMaximumWidth(121);
+    number_[key] = value;
+    layout->addWidget(value);
+    layout->addStretch();
+    auto* caption = new QLabel(label);
+    caption->setBuddy(enabled);
+    form->addRow(caption, row);
+    watch(enabled);
+    watch(value);
+}
+
+ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(parent) {
+    QVBoxLayout* advancedColumn;
+    advancedPage = page(advancedColumn, parent);
+    behaviorForm_ = section(advancedColumn, "连接行为", "timer");
+    advancedForm = section(advancedColumn, "驱动与配置", "sliders-horizontal");
+    sessionForm = section(advancedColumn, "会话设置", "terminal");
+    auto* behavior = behaviorForm_;
+    number(behavior, "connectTimeout", "连接超时（秒）", 1, 600);
+    optionalNumber(behavior, "readTimeoutEnabled", "readTimeout", "读取 / 查询超时（秒）", 1, 86400);
+    optionalNumber(behavior, "writeTimeoutEnabled", "writeTimeout", "写入超时（秒）", 1, 86400);
+    optionalNumber(behavior, "keepAlive", "keepAliveSeconds", "保持连接间隔（秒）", 1, 86400);
+    optionalNumber(behavior, "limitSessions", "maxSessions", "连接会话上限", 1, 16);
+    check(behavior, "autoConnect", "自动连接");
+    check(behavior, "compression", "使用压缩");
+    check(behavior, "useSocket", "使用 Socket 文件");
+    file(behavior, "socket", "Socket 文件");
+
+    select(advancedForm, "charset", "客户端字符集", {"utf8mb4"}, true);
+    file(advancedForm, "jdbcDriverJar", "JDBC 驱动 JAR")->setPlaceholderText("选择数据库官方 JDBC JAR");
+    file(advancedForm, "oracleClient", "Oracle 客户端", true);
+    file(advancedForm, "oracleConfig", "TNS 配置目录", true);
+    input(sessionForm, "applicationName", "应用名称");
+    initialSql_ = new SqlEditor;
+    initialSql_->setSqlToolsEnabled(false, false);
+    initialSql_->setObjectName("connectionInitialSql");
+    initialSql_->setFixedHeight(82);
+    initialSql_->setPlaceholderText("建立连接后执行的 SQL");
+    sessionForm->addRow("初始查询", initialSql_);
+    connect(initialSql_, &QPlainTextEdit::textChanged, this, [this] { notify(); });
+
+    QVBoxLayout* sslColumn;
+    sslPage = page(sslColumn, parent);
+    auto* ssl = sslForm_ = section(sslColumn, "传输加密", "shield-check");
+    tls = check(ssl, "useTls", "使用 SSL");
+    select(ssl, "sslVerification", "服务器验证", {"加密连接", "验证 CA 证书", "验证 CA 和服务器主机名"});
+    file(ssl, "sslCA", "CA 证书");
+    file(ssl, "sslCertificate", "客户端证书");
+    file(ssl, "sslKey", "客户端密钥");
+    input(ssl, "sslServerName", "服务器主机名")->setPlaceholderText("默认使用数据库主机名");
+    input(ssl, "sslCiphers", "TLS 密码套件")->setToolTip("例如 ECDHE-RSA-AES256-GCM-SHA384");
+    input(ssl, "tlsVersions", "TLS 版本")->setPlaceholderText("例如 TLSv1.2,TLSv1.3");
+    file(ssl, "oracleWallet", "Oracle 钱包目录", true);
+    input(ssl, "oracleServerDN", "服务器证书 DN");
+    file(ssl, "damengKeystoreDirectory", "证书目录", true)->setPlaceholderText("包含 .keystore 的目录");
+    input(ssl, "damengKeystorePassword", "密钥库密码", true)->setPlaceholderText("留空使用达梦默认密码");
+    check(ssl, "saveDamengKeystorePassword", "记住密钥库密码（本机加密）");
     auto* damengTlsHelp = new QLabel("达梦服务器需启用认证并加密的 SSL 模式（ENABLE_ENCRYPT 为 1 或 5）。SSL 可以和 SSH 隧道一起使用。");
     damengTlsHelp->setWordWrap(true);
+    damengTlsHelp->setObjectName("connectionHint");
     ssl->addRow(damengTlsHelp);
     rows_["damengTlsHelp"] = damengTlsHelp;
-    QFormLayout* ssh;sshPage=formPage(ssh,parent,true);check(ssh,"useSsh","使用 SSH 隧道");input(ssh,"sshHost","主机：");number(ssh,"sshPort","端口：",1,65535);input(ssh,"sshUser","用户名：");select(ssh,"sshAuthentication","验证方法：",{"密码","公钥","密码和公钥","SSH Agent"});input(ssh,"sshPassword","密码：",true);check(ssh,"saveSshPassword","保存密码");file(ssh,"sshKey","私钥：");input(ssh,"sshPassphrase","密钥密码：",true);check(ssh,"saveSshPassphrase","保存密钥密码");file(ssh,"knownHosts","known_hosts 文件：");auto* clearKey=new navidog::ui::PushButton("清除已保存的主机密钥");clearKey->setObjectName("clearSshHostKey");ssh->addRow(clearKey);connect(clearKey,&QPushButton::clicked,this,[this]{resetHostKey();});
-    QFormLayout* http;httpPage=formPage(http,parent,true);check(http,"useHttp","使用 HTTP 隧道");input(http,"httpUrl","隧道网址：");check(http,"httpAuthentication","使用验证");input(http,"httpUser","用户名：");input(http,"httpPassword","密码：",true);check(http,"saveHttpPassword","保存密码");check(http,"httpBase64","用 base64 编码传出查询");auto* script=new navidog::ui::PushButton("导出隧道脚本…");script->setObjectName("exportHttpTunnelScript");http->addRow(script);auto* bridgeHelp=new QLabel("上传到启用 PDO 的 PHP 8+ 服务器，并配置 NAVIDOG_TUNNEL_USER、NAVIDOG_TUNNEL_PASSWORD、NAVIDOG_DB_HOSTS。此隧道每次请求使用独立会话；交互式事务和表设计请使用直连或 SSH。");bridgeHelp->setWordWrap(true);http->addRow(bridgeHelp);connect(script,&QPushButton::clicked,this,[this,parent]{auto path=navidog::ui::chooseExportFile(parent,"导出 Navidog HTTP 隧道脚本",outputContext ? outputContext() : navidog::ui::ExportContext{},"HTTP隧道脚本","PHP (*.php)");if(path.isEmpty())return;try{QSaveFile file(path);auto bytes=navidog::httpTunnelScript();if(!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit())throw std::runtime_error("无法保存隧道脚本");}catch(const std::exception& e){QMessageBox::warning(parent,"导出失败",QString::fromUtf8(e.what()));}});
-    check(http,"useProxy","使用 HTTP 代理");input(http,"proxyHost","代理主机：");number(http,"proxyPort","代理端口：",1,65535);input(http,"proxyUser","代理用户名：");input(http,"proxyPassword","代理密码：",true);
-    notesPage=new QWidget(parent);auto* notesLayout=new QVBoxLayout(notesPage);notesLayout->setContentsMargins(16,16,16,16);notes_=new navidog::ui::MultiLineInput;notes_->setObjectName("connectionNotes");notes_->setPlaceholderText("输入连接备注…");notesLayout->addWidget(notes_);connect(notes_,&QPlainTextEdit::textChanged,this,[this]{notify();});
+
+    QVBoxLayout* sshColumn;
+    sshPage = page(sshColumn, parent);
+    auto* ssh = section(sshColumn, "SSH 隧道", "terminal");
+    auto* auth = section(sshColumn, "身份验证与主机密钥", "key-round");
+    check(ssh, "useSsh", "使用 SSH 隧道");
+    input(ssh, "sshHost", "主机");
+    number(ssh, "sshPort", "端口", 1, 65535);
+    input(ssh, "sshUser", "用户名");
+    select(auth, "sshAuthentication", "验证方法", {"密码", "公钥", "密码和公钥", "SSH Agent"});
+    input(auth, "sshPassword", "密码", true);
+    check(auth, "saveSshPassword", "保存密码");
+    file(auth, "sshKey", "私钥");
+    input(auth, "sshPassphrase", "密钥密码", true);
+    check(auth, "saveSshPassphrase", "保存密钥密码");
+    file(auth, "knownHosts", "known_hosts 文件");
+    auto* clearKey = new PushButton("清除已保存的主机密钥");
+    clearKey->setObjectName("clearSshHostKey");
+    buttonIcon(clearKey, "key-round");
+    auth->addRow(QString{}, clearKey);
+    connect(clearKey, &QPushButton::clicked, this, [this] { resetHostKey(); });
+
+    QVBoxLayout* httpColumn;
+    httpPage = page(httpColumn, parent);
+    auto* http = section(httpColumn, "HTTP 隧道", "globe");
+    auto* proxy = section(httpColumn, "HTTP 代理", "network");
+    check(http, "useHttp", "使用 HTTP 隧道");
+    input(http, "httpUrl", "隧道网址")->setPlaceholderText("https://example.com/navidog-tunnel.php");
+    check(http, "httpAuthentication", "使用验证");
+    input(http, "httpUser", "用户名");
+    input(http, "httpPassword", "密码", true);
+    check(http, "saveHttpPassword", "保存密码");
+    check(http, "httpBase64", "用 base64 编码传出查询");
+    auto* script = new PushButton("导出隧道脚本…");
+    script->setObjectName("exportHttpTunnelScript");
+    buttonIcon(script, "file-code");
+    http->addRow(QString{}, script);
+    auto* bridgeHelp = new QLabel("将脚本上传到启用 PDO 的 PHP 8+ 服务器，并配置 NAVIDOG_TUNNEL_USER、NAVIDOG_TUNNEL_PASSWORD、NAVIDOG_DB_HOSTS。交互式事务和表设计请使用直连或 SSH。");
+    bridgeHelp->setWordWrap(true);
+    bridgeHelp->setObjectName("connectionHint");
+    http->addRow(bridgeHelp);
+    connect(script, &QPushButton::clicked, this, [this, parent] {
+        const auto path = chooseExportFile(parent, "导出 Navidog HTTP 隧道脚本",
+            outputContext ? outputContext() : ExportContext{}, "HTTP隧道脚本", "PHP (*.php)");
+        if (path.isEmpty()) return;
+        try {
+            QSaveFile file(path);
+            const auto bytes = navidog::httpTunnelScript();
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+                throw std::runtime_error("无法保存隧道脚本");
+        } catch (const std::exception& error) {
+            QMessageBox::warning(parent, "导出失败", QString::fromUtf8(error.what()));
+        }
+    });
+    check(proxy, "useProxy", "使用 HTTP 代理");
+    input(proxy, "proxyHost", "代理主机");
+    number(proxy, "proxyPort", "代理端口", 1, 65535);
+    input(proxy, "proxyUser", "代理用户名");
+    input(proxy, "proxyPassword", "代理密码", true);
+
+    QVBoxLayout* notesColumn;
+    notesPage = page(notesColumn, parent);
+    notesColumn->setAlignment({});
+    auto* notesForm = section(notesColumn, "连接备注", "sticky-note");
+    notes_ = new MultiLineInput;
+    notes_->setObjectName("connectionNotes");
+    notes_->setAccessibleName("连接备注");
+    notes_->setPlaceholderText("记录用途、环境或维护人。请勿填写密码。");
+    notes_->setMinimumHeight(270);
+    notesForm->addRow(notes_);
+    connect(notes_, &QPlainTextEdit::textChanged, this, [this] { notify(); });
     savePassword=new navidog::ui::CheckBox("记住密码（本机加密）");savePassword->setObjectName("saveConnectionPassword");savePassword->setEnabled(navidog::localSecretStoreAvailable());watch(savePassword);
 
     oracleAddress=new navidog::ui::Select;oracleAddress->setObjectName("oracleAddressKind");oracleAddress->addItems({"基本","TNS"});watch(oracleAddress);
@@ -94,22 +249,32 @@ void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
 }
 void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     initialSql_->setHighlightDialect(navidog::compilerDialectFor(kind).value_or(navidog::sql::compiler::Dialect::PostgreSQL));
-    const bool mysql=navidog::isMySqlFamily(kind),pg=navidog::usesNativePostgres(kind),oracle=kind==K::Oracle,obOracle=kind==K::OceanBaseOracle,local=kind==K::SQLite;auto visible=[&](QFormLayout* form,QWidget* field,bool show){field->setVisible(show);if(auto* label=form->labelForField(field))label->setVisible(show);};
-    for(auto key:{"keepAlive","readTimeoutEnabled","writeTimeoutEnabled","autoConnect","limitSessions"})visible(advancedForm,check_[key],!local && (QString(key)!="keepAlive" || pg || mysql) && (QString(key)!="writeTimeoutEnabled" || pg || mysql || obOracle));
-    for(auto key:{"connectTimeout","keepAliveSeconds","readTimeout","writeTimeout","maxSessions"})visible(advancedForm,number_[key],!local && (QString(key)!="keepAliveSeconds" || pg || mysql) && (QString(key)!="writeTimeout" || pg || mysql || obOracle));
-    visible(advancedForm,rows_["jdbcDriverJar"],navidog::usesJdbcDriver(kind));
-    visible(advancedForm,check_["compression"],mysql);visible(advancedForm,check_["useSocket"],mysql);visible(advancedForm,rows_["socket"],mysql);visible(advancedForm,rows_["oracleClient"],oracle);visible(advancedForm,rows_["oracleConfig"],oracle);visible(advancedForm,text_["applicationName"],pg || kind==K::SQLServer);visible(advancedForm,select_["charset"],mysql || pg || oracle);
+    const bool mysql = navidog::isMySqlFamily(kind), pg = navidog::usesNativePostgres(kind);
+    const bool oracle = kind == K::Oracle, obOracle = kind == K::OceanBaseOracle;
+    const bool local = kind == K::SQLite;
+    behaviorForm_->parentWidget()->setVisible(!local);
+    showRow(behaviorForm_, rows_["keepAliveSeconds"], pg || mysql);
+    showRow(behaviorForm_, rows_["writeTimeout"], pg || mysql || obOracle);
+    showRow(behaviorForm_, check_["compression"], mysql);
+    showRow(behaviorForm_, check_["useSocket"], mysql);
+    showRow(behaviorForm_, rows_["socket"], mysql);
+    showRow(advancedForm, rows_["jdbcDriverJar"], navidog::usesJdbcDriver(kind));
+    showRow(advancedForm, rows_["oracleClient"], oracle);
+    showRow(advancedForm, rows_["oracleConfig"], oracle);
+    showRow(advancedForm, select_["charset"], mysql || pg || oracle);
+    showRow(sessionForm, text_["applicationName"], pg || kind == K::SQLServer);
     auto* charset=select_["charset"];auto previous=charset->currentText();{QSignalBlocker block(charset);charset->clear();charset->addItems(mysql?QStringList{"utf8mb4","utf8mb3","latin1","gbk","gb18030","big5","sjis","ascii"}:pg?QStringList{"UTF8","LATIN1","WIN1252","GBK","GB18030","BIG5","SJIS"}:QStringList{"UTF8"});if(charset->findText(previous)>=0)charset->setCurrentText(previous);charset->setEditable(mysql || pg);}
-    auto* ssl=qobject_cast<QFormLayout*>(text_["sslCiphers"]->parentWidget()->layout());
+    auto* ssl = sslForm_;
     const bool dameng = kind == K::Dameng;
-    visible(ssl,rows_["damengKeystoreDirectory"],dameng);
-    visible(ssl,text_["damengKeystorePassword"],dameng);
-    visible(ssl,check_["saveDamengKeystorePassword"],dameng);
-    visible(ssl,rows_["damengTlsHelp"],dameng);
-    visible(ssl,select_["sslVerification"],!dameng);
-    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];row->setVisible(!oracle && !dameng && kind!=K::SQLServer);if(auto* form=qobject_cast<QFormLayout*>(row->parentWidget()->layout()))if(auto* label=form->labelForField(row))label->setVisible(!oracle && !dameng && kind!=K::SQLServer);}
-    for(auto key:{"oracleWallet"}){auto* row=rows_[key];row->setVisible(oracle);if(auto* form=qobject_cast<QFormLayout*>(row->parentWidget()->layout()))if(auto* label=form->labelForField(row))label->setVisible(oracle);}
-    for(auto key:{"sslCiphers","tlsVersions","sslServerName","oracleServerDN"}){auto* field=text_[key];bool show=QString(key)=="sslCiphers"?mysql || obOracle:QString(key)=="tlsVersions"?mysql || pg || obOracle:QString(key)=="oracleServerDN"?oracle:!oracle && !obOracle;visible(ssl,field,show && !dameng);}
+    showRow(ssl,rows_["damengKeystoreDirectory"],dameng);
+    showRow(ssl,text_["damengKeystorePassword"],dameng);
+    showRow(ssl,check_["saveDamengKeystorePassword"],dameng);
+    showRow(ssl,rows_["damengTlsHelp"],dameng);
+    showRow(ssl,select_["sslVerification"],!dameng);
+    for (auto key : {"sslKey", "sslCertificate", "sslCA"})
+        showRow(ssl, rows_[key], !oracle && !dameng && kind != K::SQLServer);
+    showRow(ssl, rows_["oracleWallet"], oracle);
+    for(auto key:{"sslCiphers","tlsVersions","sslServerName","oracleServerDN"}){auto* field=text_[key];bool show=QString(key)=="sslCiphers"?mysql || obOracle:QString(key)=="tlsVersions"?mysql || pg || obOracle:QString(key)=="oracleServerDN"?oracle:!oracle && !obOracle;showRow(ssl,field,show && !dameng);}
     updateEnabled();
 }
 void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.contains("useProxy"))return;bool ssh=check_["useSsh"]->isChecked(),http=check_["useHttp"]->isChecked();check_["useSsh"]->setEnabled(kind_!=K::SQLite && navidog::sshAvailable() && !http);check_["useHttp"]->setEnabled((navidog::isMySqlFamily(kind_) || navidog::usesNativePostgres(kind_) || kind_==K::SQLite) && !ssh);

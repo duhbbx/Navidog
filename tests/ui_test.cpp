@@ -263,6 +263,67 @@ private slots:
         QCOMPARE(restoredDraft->draft().groupId, QString("g3"));
     }
 
+    void connectionFormLayoutPreservesFieldsAndMasksPasswords() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.name = "本地开发库";
+        profile.driver = DatabaseKind::MySQL;
+        profile.host = "127.0.0.1";
+        profile.port = 3306;
+        profile.user = "dev";
+        profile.database = "workbench_dev";
+        profile.advanced.connectTimeout = 10;
+        profile.advanced.readTimeout = 30;
+        profile.notes = "本地开发数据。";
+        QueryService service;
+        ConnectionDialog dialog(profile, false, {}, service);
+        dialog.show();
+        auto* tabs = dialog.findChild<QTabWidget*>("connectionSettingsTabs");
+        auto* host = dialog.findChild<QLineEdit*>("connectionHost");
+        auto* port = dialog.findChild<QSpinBox*>("connectionPort");
+        auto* password = dialog.findChild<QLineEdit*>("connectionPassword");
+        QVERIFY(tabs && host && port && password);
+        QCOMPARE(host->parentWidget(), port->parentWidget());
+        QCOMPARE(host->accessibleName(), QString("主机"));
+        QCOMPARE(port->accessibleName(), QString("端口"));
+        for (int i = 0; i < tabs->count(); ++i) {
+            QVERIFY(!tabs->tabIcon(i).isNull());
+            QVERIFY(qobject_cast<QScrollArea*>(tabs->widget(i)));
+        }
+
+        const auto preview = qEnvironmentVariable("NAVIDOG_CONNECTION_FORM_PREVIEW_DIR");
+        const auto capture = [&](const char* file) {
+            QCoreApplication::processEvents();
+            return preview.isEmpty() || dialog.grab().save(QDir(preview).filePath(file));
+        };
+        QVERIFY(capture("connection-general.png"));
+        password->setText("temporary-ui-test-value");
+        QCOMPARE(password->echoMode(), QLineEdit::Password);
+        QVERIFY(!password->actions().isEmpty());
+        password->actions().constFirst()->trigger();
+        QCOMPARE(password->echoMode(), QLineEdit::Normal);
+        tabs->setCurrentIndex(1);
+        QCOMPARE(password->echoMode(), QLineEdit::Password);
+        auto* readEnabled = dialog.findChild<QCheckBox*>("connection_readTimeoutEnabled");
+        auto* readTimeout = dialog.findChild<QSpinBox*>("connection_readTimeout");
+        QVERIFY(readEnabled && readTimeout);
+        QCOMPARE(readEnabled->parentWidget(), readTimeout->parentWidget());
+        QCOMPARE(readTimeout->value(), 30);
+        QVERIFY(capture("connection-advanced.png"));
+        readEnabled->setChecked(false);
+        QVERIFY(!readTimeout->isEnabled());
+        QCOMPARE(dialog.profile().advanced.readTimeout, 0);
+        tabs->setCurrentIndex(tabs->count() - 1);
+        auto* notes = dialog.findChild<QPlainTextEdit*>("connectionNotes");
+        QVERIFY(notes && notes->isVisible());
+        QCOMPARE(notes->toPlainText(), profile.notes);
+        QVERIFY(capture("connection-notes.png"));
+        QCOMPARE(dialog.profile().database, profile.database);
+        QCOMPARE(dialog.profile().host, profile.host);
+        QCOMPARE(dialog.profile().password, QString("temporary-ui-test-value"));
+        QCOMPARE(service.sessionCount(), 0);
+    }
+
     void driverManagerFiltersAndFocusesConnectionDriver() {
         using namespace navidog;
         QTemporaryDir directory;

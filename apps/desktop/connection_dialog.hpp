@@ -34,13 +34,13 @@ private:
     navidog::ui::PushButton *browse_,*test_,*back_,*next_=nullptr;
     navidog::ui::FormButtons* buttons_;
     QLabel *title_,*driverNote_,*databaseLabel_,*result_;
-    QWidget *generalPage_,*advancedPage_,*databasePage_,*sslPage_,*path_;
+    QWidget *generalPage_,*advancedPage_,*databasePage_,*sslPage_,*path_,*endpoint_;
     ConnectionOptionsEditor* extra_;
     QWidget* oracleIdentity_;
     QStackedWidget* pages_;
     QWidget *picker_=nullptr,*settings_=nullptr;
     QTabWidget* tabs_;
-    QFormLayout* general_;
+    QFormLayout *general_, *credentials_;
     void buildPicker();
     void buildSettings();
     void chooseDriver(navidog::DatabaseKind);
@@ -49,4 +49,5 @@ private:
     void showPicker();
     bool validate(bool requireName=true);
     void setTesting(bool);
+    void setResult(const QString&);
 };
