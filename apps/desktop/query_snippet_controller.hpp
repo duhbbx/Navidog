@@ -7,8 +7,10 @@
 class NavigationPane;
 class QueryPane;
 class SqlEditor;
+class SqlEditorArea;
+class QBoxLayout;
 class QLabel;
-namespace navidog::ui { class TextInput; class Select; }
+namespace navidog::ui { class TextInput; class ContextSelect; }
 class QMenu;
 class QWidget;
 namespace navidog { enum class NodeAction; }
@@ -18,24 +20,30 @@ class QuerySnippetPane final : public WorkspacePane {
     Q_OBJECT
 public:
     QuerySnippetPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft,
-                     const navidog::QuerySnippetLibrary &library);
+                     const navidog::QuerySnippetLibrary &library, bool outlineOpen);
     QJsonObject sessionState() const override;
     QString tabTitle() const;
     bool dirty() const;
     const navidog::QuerySnippet &baseline() const { return baseline_; }
     navidog::QuerySnippet draft() const;
     void updateGroups(const navidog::QuerySnippetLibrary &);
+    void selectGroup(const QString &);
     void showSaveError(const QString &);
     void markSaved(navidog::QuerySnippet);
     void focusEditor();
 signals:
     void changed();
     void saveRequested();
+    void newGroupRequested();
+protected:
+    void resizeEvent(QResizeEvent *) override;
 private:
     navidog::QuerySnippet baseline_;
     navidog::ui::TextInput *name_, *description_;
-    navidog::ui::Select *groups_;
+    navidog::ui::ContextSelect *groups_;
     SqlEditor *editor_;
+    SqlEditorArea *editorArea_;
+    QBoxLayout *metadata_;
     QLabel *feedback_;
 };
 
@@ -60,11 +68,12 @@ private:
     QVector<QPointer<QueryPane>> panes_;
     void reload();
     void refreshCompletions();
-    void openPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft);
+    void openPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft, bool outlineOpen = true);
     void save(QuerySnippetPane &);
     void edit(const QString &profile, const QString &database, const QString &group = {},
               const QString &sql = {}, const QString &id = {});
-    void group(const QString &profile, const QString &database, const QString &parent, bool rename);
+    QString createGroup(const QString &profile, const QString &database, const QString &parent);
+    void renameGroup(const QString &id);
     void archived(const QString &profile, const QString &database);
     void archive(const QString &id, bool value);
     void exportSql(const QString &id);

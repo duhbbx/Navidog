@@ -220,14 +220,38 @@ private slots:
         QVERIFY(feedback->text().contains("唯一"));
         QCOMPARE(tabs->currentWidget(), snippet);
         name->setText("team_join");
-        groups->setCurrentIndex(groups->findData("g3"));
+        auto *newGroup = snippet->findChild<QToolButton *>("newSnippetPaneGroup");
+        QVERIFY(newGroup && !newGroup->icon().isNull());
+        bool choseParent = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto *input = dialog->findChild<QLineEdit *>("newSnippetGroupName");
+            auto *parents = dialog->findChild<QComboBox *>("newSnippetGroupParent");
+            auto *buttons = dialog->findChild<QDialogButtonBox *>();
+            if (!input || !parents || !buttons) {
+                dialog->reject();
+                return;
+            }
+            choseParent = parents->findData("g2") >= 0 && parents->findData("g3") < 0;
+            parents->setCurrentIndex(parents->findData("g2"));
+            input->setText("团队查询");
+            buttons->button(QDialogButtonBox::Ok)->click();
+            if (dialog->isVisible()) dialog->reject();
+        });
+        newGroup->click();
+        QVERIFY(choseParent);
+        const auto teamGroup = groups->currentData().toString();
+        QCOMPARE(groups->currentText(), QString("业务分析 / 用户 / 团队查询"));
+        QVERIFY(find("snippetGroup", teamGroup));
+        QCOMPARE(snippet->draft().sql, selectedSql);
         save->click();
         QVERIFY(!snippet->dirty());
         QCOMPARE(tabs->tabText(tabs->indexOf(snippet)), QString("team_join · 查询片段"));
         tabs->setCurrentWidget(pane);
         auto library=loadQuerySnippets(path);QCOMPARE(library.snippets.size(),3);
         const auto created=std::find_if(library.snippets.cbegin(),library.snippets.cend(),[](const auto &s){return s.name=="team_join";});
-        QVERIFY(created!=library.snippets.cend());QCOMPARE(created->groupId,QString("g3"));
+        QVERIFY(created!=library.snippets.cend());QCOMPARE(created->groupId,teamGroup);
         QCOMPARE(created->sql, selectedSql);
         CatalogNode createdNode;
         createdNode.kind = "querySnippet";
@@ -278,10 +302,25 @@ private slots:
         QCOMPARE(draft->draft().groupId, QString("g3"));
         QVERIFY(draft->draft().sql.isEmpty());
         draft->findChild<QLineEdit *>("snippetName")->setText("unfinished_filter");
-        draft->findChild<SqlEditor *>("snippetSql")->setPlainText("WHERE active = 1");
+        auto *draftEditor = draft->findChild<SqlEditor *>("snippetSql");
+        auto *outline = draft->findChild<QToolButton *>("toggleSnippetOutline");
+        auto *outlineTree = draft->findChild<QTreeWidget *>("sqlOutlineTree");
+        QVERIFY(outline && outlineTree && outline->isChecked() && !outline->icon().isNull());
+        draftEditor->setPlainText("-- 示例 CTE\nWITH active AS (SELECT 1 AS id)\nSELECT id FROM active;");
+        QTRY_VERIFY_WITH_TIMEOUT(outlineTree->isEnabled() && outlineTree->topLevelItemCount() == 1, 4500);
+        outlineTree->expandAll();
+        QTreeWidgetItemIterator outlineNode(outlineTree);
+        while (*outlineNode && !(*outlineNode)->text(0).contains("active", Qt::CaseInsensitive)) ++outlineNode;
+        QVERIFY(*outlineNode);
+        QMetaObject::invokeMethod(outlineTree, "itemActivated", Qt::DirectConnection,
+                                  Q_ARG(QTreeWidgetItem *, *outlineNode), Q_ARG(int, 0));
+        QVERIFY(draftEditor->textCursor().selectedText().contains("active"));
         QVERIFY(draft->dirty());
         if (const auto screenshot = qEnvironmentVariable("NAVIDOG_SNIPPET_PANE_SCREENSHOT"); !screenshot.isEmpty())
-            window.grab().save(screenshot);
+            QVERIFY(window.grab().save(screenshot));
+        outline->click();
+        QVERIFY(!outlineTree->isVisible());
+        draftEditor->setPlainText("WHERE active = 1");
         QVERIFY(window.close());
         MainWindow restored(directory.path());
         auto *restoredTabs = restored.findChild<QTabWidget *>("queryTabs");
@@ -290,6 +329,7 @@ private slots:
         QCOMPARE(restoredDraft->draft().name, QString("unfinished_filter"));
         QCOMPARE(restoredDraft->draft().sql, QString("WHERE active = 1"));
         QCOMPARE(restoredDraft->draft().groupId, QString("g3"));
+        QVERIFY(!restoredDraft->findChild<QToolButton *>("toggleSnippetOutline")->isChecked());
     }
 
     void driverManagerFiltersAndFocusesConnectionDriver() {

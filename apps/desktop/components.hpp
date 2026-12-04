@@ -730,6 +730,12 @@ inline void applyTheme(QWidget* widget) {
         QLabel#sectionTitle { font-weight:600; }
         QWidget#appHeader { background:#ffffff; border-bottom:1px solid #dce4ed; }
         QWidget#queryViewToolbar, QWidget#objectsToolbar, QWidget#queryToolbar, QWidget#tableToolbar, QWidget#dataToolbar, QWidget#dataFilterToolbar, QWidget#resultHeader { background:#f2f4f6; border-bottom:1px solid #dce4ed; }
+        QWidget#snippetMetadata { background:#f8fafc; border-bottom:1px solid #dce4ed; }
+        QWidget#snippetEditorToolbar { background:#f2f5f8; border-bottom:1px solid #dce4ed; }
+        QWidget#snippetDatabaseScope { background:#edf3f8; border:1px solid #d6e2ec; border-radius:5px; }
+        QLabel#snippetFieldLabel { font-weight:600; color:#385671; }
+        QLabel#snippetEditorHint { color:#586e83; border-bottom:1px solid #e0e8ef; }
+        QWidget#snippetEditorToolbar QToolButton:checked { background:#e0effb; border-color:#bdd6ed; color:#245c92; }
         QFrame#objectBrowserDetails { background:#f2f6fa; border-left:1px solid #d9e4ee; }
         QLabel#objectInspectorName { font-size:15px; font-weight:650; color:#244462; }
         QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:#536d85; }
