@@ -876,9 +876,10 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         identity(p, n);
         out.nodes << part(n, false);
         auto b = part(n, true);
+        b.detail.clear();
         QString sql;
         if (oracle(p.driver))
-            sql = "SELECT object_name FROM " + oracleObjects(p.driver) +
+            sql = "SELECT object_name,status FROM " + oracleObjects(p.driver) +
                   " WHERE " + oracleScope(p.driver) + "=" +
                   lit(n.schema, p.driver) +
                   " AND object_name=" + lit(n.object, p.driver) +
@@ -892,23 +893,44 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                   lit(n.schema, p.driver) +
                   " AND procname=" + lit(n.object, p.driver) +
                   " AND isproc='p' AND type=2";
-        else
+        else if (p.driver == K::Firebird)
+            sql = "SELECT RDB$VALID_BODY_FLAG FROM RDB$PACKAGES WHERE "
+                  "RDB$PACKAGE_NAME=" +
+                  lit(n.object, p.driver) +
+                  " AND RDB$PACKAGE_BODY_SOURCE IS NOT NULL";
+        else if (postgresPackages(p.driver)) {
+            const auto bodyColumn =
+                p.driver == K::Kingbase || p.driver == K::UxDb
+                    ? QString("pkgbodysrc")
+                    : QString("pkgbodydeclsrc");
+            auto predicate =
+                "LENGTH(TRIM(COALESCE(p." + bodyColumn + ",'')))>0";
+            if (p.driver != K::UxDb)
+                predicate +=
+                    " OR LENGTH(TRIM(COALESCE(p." +
+                    QString(p.driver == K::Kingbase ? "pkginitsrc"
+                                                    : "pkgbodyinitsrc") +
+                    ",'')))>0";
+            sql = "SELECT CASE WHEN " + predicate +
+                  " THEN 1 ELSE 0 END AS navidog_body_exists FROM " +
+                  postgresPackageTable(p.driver) + " p JOIN " +
+                  postgresNamespaceTable(p.driver) +
+                  " n ON n.oid=p.pkgnamespace WHERE n.nspname=" +
+                  lit(n.schema, p.driver) +
+                  " AND p.pkgname=" + lit(n.object, p.driver);
+        } else
             sql = packageDefinitionSql(p, b);
         const auto r = read(db, sql, cancel, {2, 8 * 1024 * 1024, 1024 * 1024});
         bool exists = !r.rows.isEmpty();
-        if (exists && p.driver == K::Firebird)
-            exists =
-                !r.rows[0].value(column(r, "RDB$PACKAGE_BODY_SOURCE")).isNull();
+        if (exists && oracle(p.driver))
+            b.detail = value(r, r.rows[0], "status");
+        if (exists && p.driver == K::Firebird && !r.rows[0].value(0).isNull())
+            b.detail =
+                truth(r.rows[0].value(0).toString()) ? "VALID" : "INVALID";
         if (exists && p.driver == K::XuguDb)
             exists = !value(r, r.rows[0], "BODY").trimmed().isEmpty();
-        if (exists && postgresPackages(p.driver)) {
-            exists = false;
-            for (const auto &c : r.columns)
-                if (c.startsWith("pkgbody", Qt::CaseInsensitive) &&
-                    c.endsWith("src", Qt::CaseInsensitive) &&
-                    !value(r, r.rows[0], c).trimmed().isEmpty())
-                    exists = true;
-        }
+        if (exists && postgresPackages(p.driver))
+            exists = truth(value(r, r.rows[0], "navidog_body_exists"));
         if (exists)
             out.nodes << b;
         return out;

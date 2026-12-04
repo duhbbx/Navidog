@@ -734,7 +734,7 @@ class PackageTest : public QObject {
                      {"PROCEDURE run(p IN NUMBER) AS BEGIN NULL; END;\n"},
                      {"END;"}});
             if (s.contains("object_type='PACKAGE BODY'"))
-                return rows({"OBJECT_NAME"}, {{"API"}});
+                return rows({"OBJECT_NAME", "STATUS"}, {{"API", "INVALID"}});
             return rows({"OBJECT_NAME", "STATUS"}, {{"API", "VALID"}});
         };
         auto p = profile();
@@ -752,6 +752,8 @@ class PackageTest : public QObject {
         QCOMPARE(parts.nodes.size(), 2);
         QCOMPARE(parts.nodes[0].kind, QString("packageSpec"));
         QCOMPARE(parts.nodes[1].kind, QString("packageBody"));
+        QCOMPARE(parts.nodes[0].detail, QString("VALID"));
+        QCOMPARE(parts.nodes[1].detail, QString("INVALID"));
         for (const auto &n : parts.nodes) {
             QCOMPARE(n.object, QString("API"));
             QCOMPARE(n.schema, QString("APP"));
@@ -853,6 +855,8 @@ class PackageTest : public QObject {
             "run(p INT) AS BEGIN NULL; END; BEGIN marker:=42; END \"API\";");
         Fixture db;
         db.reader = [original, implementation](const QString &s) {
+            if (s.contains("AS navidog_body_exists"))
+                return rows({"navidog_body_exists"}, {{1}});
             if (s.contains("pg_class"))
                 return rows({"oid"}, {{7}});
             if (s.startsWith("SELECT source"))
@@ -1011,6 +1015,46 @@ class PackageTest : public QObject {
             sql::splitStatements(script.toStdString(), scriptDialect(p.driver));
         QCOMPARE(spans.size(), size_t(2));
         QVERIFY(spans[0].compound && spans[1].compound);
+    }
+    void packageExpansionReadsBodyPresenceWithoutCopyingSource() {
+        for (const auto kind : {DatabaseKind::OpenGauss, DatabaseKind::GaussDb,
+                                DatabaseKind::Kingbase, DatabaseKind::UxDb,
+                                DatabaseKind::Vastbase}) {
+            Fixture db;
+            auto root = node();
+            root.detail = "head status";
+            bool exists = true;
+            db.reader = [&](const QString &query) {
+                if (!query.startsWith("SELECT CASE WHEN"))
+                    throw std::runtime_error(
+                        "Expansion must only read body presence");
+                return rows({"navidog_body_exists"}, {{exists ? 1 : 0}});
+            };
+            const auto parts =
+                loadPackageCatalog(db, profile(kind), root, cancellation());
+            QCOMPARE(parts.nodes.size(), 2);
+            QVERIFY(parts.nodes[1].detail.isEmpty());
+            const auto query = db.queries.last();
+            QVERIFY(!query.contains("SELECT p.*"));
+            QVERIFY(!query.contains("pg_vastbase_source"));
+            exists = false;
+            QCOMPARE(loadPackageCatalog(db, profile(kind), root, cancellation())
+                         .nodes.size(),
+                     1);
+        }
+        Fixture db;
+        db.reader = [](const QString &query) {
+            if (!query.contains("RDB$PACKAGE_BODY_SOURCE IS NOT NULL"))
+                throw std::runtime_error(
+                    "Body presence must be checked on the server");
+            return rows({"RDB$VALID_BODY_FLAG"}, {{0}});
+        };
+        auto root = node();
+        root.schema.clear();
+        const auto parts = loadPackageCatalog(
+            db, profile(DatabaseKind::Firebird), root, cancellation());
+        QCOMPARE(parts.nodes.size(), 2);
+        QCOMPARE(parts.nodes[1].detail, QString("INVALID"));
     }
     void scriptTerminatorsSurviveTrailingComments() {
         for (const auto kind : {DatabaseKind::Oracle, DatabaseKind::MariaDB,
