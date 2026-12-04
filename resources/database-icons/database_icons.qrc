@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/database-icons">
+        <file alias="ssh.png">png/ssh.png</file>
         <file alias="artemis.png">png/artemis.png</file>
         <file alias="cosmosdb.png">png/cosmosdb.png</file>
         <file alias="documentdb.png">png/documentdb.png</file>

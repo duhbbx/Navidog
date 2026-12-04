@@ -1,0 +1,9 @@
+<!-- Terminal glyph from Lucide 1.67.0 (ISC). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <rect x="1" y="1" width="30" height="30" rx="8" fill="#e1f2ed"/>
+  <g transform="translate(4 4)" fill="none" stroke="#107f78"
+     stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 19h8"/>
+    <path d="m4 17 6-6-6-6"/>
+  </g>
+</svg>
