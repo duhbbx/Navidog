@@ -15,7 +15,9 @@ namespace {
 class CatalogDatabase final : public Database {
   public:
     QStringList statements;
-    QString increment = "1", current = "10", sequenceName = "order.id";
+    QString increment = "1", current = "10", sequenceName = "order.id",
+            version = "test";
+    QueryResult sequenceMetadata;
     bool denied = false, truncate = false, unhealthy = false;
     QueryResult execute(const QString &sql, QueryLimits,
                         const Cancellation &) override {
@@ -35,6 +37,8 @@ class CatalogDatabase final : public Database {
             r.columns = {"sequence_name"};
             r.rows = {{sequenceName}, {sequenceName}};
         } else {
+            if (!sequenceMetadata.columns.isEmpty())
+                return sequenceMetadata;
             r.columns = {"start_value",   "increment",    "minimum_value",
                          "maximum_value", "cycle_option", "cache_size",
                          "current_value"};
@@ -55,7 +59,7 @@ class CatalogDatabase final : public Database {
         return r;
     }
     QStringList tables() override { return {}; }
-    QString serverVersion() override { return "test"; }
+    QString serverVersion() override { return version; }
     bool healthy() const override { return !unhealthy; }
 };
 ConnectionProfile profile(DatabaseKind kind = DatabaseKind::PostgreSQL) {
@@ -132,6 +136,55 @@ class SequenceTest final : public QObject {
         const auto d = readSequenceDefinition(db, p, n, cancellation());
         QCOMPARE(d.node.database, "app");
         QVERIFY(db.statements.back().contains("sys_databases"));
+    }
+    void vendorMetadataPreservesSpecialSequenceOptions() {
+        CatalogDatabase db;
+        db.sequenceMetadata.columns = {
+            "INCREMENT_BY", "SCALE_FLAG", "EXTEND_FLAG", "SHARDED_FLAG",
+            "SESSION_FLAG", "KEEP_VALUE", "LAST_NUMBER"};
+        db.sequenceMetadata.rows = {
+            {"1", "Y", "Y", "N", "N", "Y", "1234567890123456789012345678"}};
+        auto p = profile(DatabaseKind::Oracle);
+        auto d = readSequenceDefinition(db, p, node(), cancellation());
+        QVERIFY(d.sql.contains("SCALE EXTEND"));
+        QVERIFY(!d.sql.contains("NOSHARD"));
+        QVERIFY(d.sql.contains("KEEP"));
+        QVERIFY(d.sql.contains("START WITH 1234567890123456789012345678"));
+        QVERIFY(!sequenceEditSql(d).contains("START WITH"));
+        QVERIFY(sequenceEditSql(d).contains("SCALE EXTEND"));
+        db.sequenceMetadata.rows[0][4] = "Y";
+        d = readSequenceDefinition(db, p, node(), cancellation());
+        QVERIFY(d.sql.contains("SESSION"));
+        QVERIFY(!d.sql.contains("START WITH"));
+        db.sequenceMetadata.columns = {"start_value", "increment", "is_cached",
+                                       "cache_size"};
+        db.sequenceMetadata.rows = {{"1", "1", false, QVariant{}}};
+        p.driver = DatabaseKind::SQLServer;
+        d = readSequenceDefinition(db, p, node(), cancellation());
+        QVERIFY(d.sql.contains("NO CACHE"));
+        QVERIFY(sequenceEditSql(d).contains("NO CACHE"));
+        db.sequenceMetadata.columns = {"START", "INCREMENT", "ORDER", "CACHE"};
+        db.sequenceMetadata.rows = {{"1", "1", "N", "0"}};
+        p.driver = DatabaseKind::Db2;
+        d = readSequenceDefinition(db, p, node(), cancellation());
+        QVERIFY(d.sql.contains("NO ORDER"));
+        QVERIFY(!d.sql.contains("NOORDER"));
+        db.sequenceMetadata.columns = {"start_value", "increment",
+                                       "maximum_value", "data_type"};
+        db.sequenceMetadata.rows = {
+            {"1", "1", "9223372036854775807", "BIGINT"}};
+        p.driver = DatabaseKind::OpenGauss;
+        db.version = "openGauss 5.0.1";
+        d = readSequenceDefinition(db, p, node(), cancellation());
+        QVERIFY(!d.sql.contains("AS BIGINT"));
+        QVERIFY(d.creationContext["maxValueOnly"].toBool());
+        QVERIFY(sequenceEditSql(d).contains("MAXVALUE"));
+        QVERIFY(!sequenceEditSql(d).contains("INCREMENT"));
+        QVERIFY(!supportsSequenceRename(p.driver));
+        db.version = "openGauss 7.0.0";
+        d = readSequenceDefinition(db, p, node(), cancellation());
+        QVERIFY(!d.creationContext["maxValueOnly"].toBool());
+        QVERIFY(sequenceEditSql(d).contains("INCREMENT BY 1"));
     }
     void exactIdentityAndSingleStatementValidation() {
         const auto p = profile();
@@ -335,6 +388,22 @@ class SequenceTest final : public QObject {
             << QString("databend") << QString("NAVIDOG_SEQUENCE_DATABEND_PORT");
         QTest::newRow("firebird")
             << QString("firebird") << QString("NAVIDOG_SEQUENCE_FIREBIRD_PORT");
+        QTest::newRow("firebird3")
+            << QString("firebird")
+            << QString("NAVIDOG_SEQUENCE_FIREBIRD3_PORT");
+        QTest::newRow("oracle")
+            << QString("oracle") << QString("NAVIDOG_SEQUENCE_ORACLE_PORT");
+        QTest::newRow("sqlserver")
+            << QString("sqlserver")
+            << QString("NAVIDOG_SEQUENCE_SQLSERVER_PORT");
+        QTest::newRow("opengauss")
+            << QString("opengauss")
+            << QString("NAVIDOG_SEQUENCE_OPENGAUSS_PORT");
+        QTest::newRow("yugabyte") << QString("yugabytedb")
+                                  << QString("NAVIDOG_SEQUENCE_YUGABYTE_PORT");
+        QTest::newRow("oceanbase")
+            << QString("oceanbase")
+            << QString("NAVIDOG_SEQUENCE_OCEANBASE_PORT");
     }
     void ownedNetworkLifecycle() {
         QFETCH(QString, key);
@@ -362,8 +431,18 @@ class SequenceTest final : public QObject {
                              ? "/var/lib/firebird/data/navidog_sequences.fdb"
                          : key == "cockroachdb" ? "defaultdb"
                                                 : "";
+            p.user = qEnvironmentVariable("NAVIDOG_SEQUENCE_TEST_USER", p.user);
+            p.database = qEnvironmentVariable("NAVIDOG_SEQUENCE_TEST_DATABASE",
+                                              p.database);
+            p.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_SEQUENCE_TEST_JAR");
+            p.oracle.clientDirectory =
+                qEnvironmentVariable("NAVIDOG_ORACLE_CLIENT_DIR");
+            p.advanced.connectTimeout = 5;
+            p.advanced.readTimeout = 15;
             const auto token = cancellation();
             auto db = connectDatabase(p);
+            qInfo().noquote()
+                << "Owned sequence service:" << key << db->serverVersion();
             if (key == "tidb") {
                 const auto result =
                     db->execute("CREATE DATABASE navidog_sequences", {}, token);
@@ -375,7 +454,13 @@ class SequenceTest final : public QObject {
             auto n = node();
             n.database = p.database;
             n.schema = "public";
-            if (key == "tidb")
+            if (key == "oracle")
+                n.schema = p.user.toUpper();
+            if (key == "sqlserver")
+                n.schema = "dbo";
+            if (key == "firebird")
+                n.schema.clear();
+            if (key == "tidb" || key == "oceanbase")
                 n.name = n.object = "owned_sequence";
             phase = "create";
             auto created = applySequenceChanges(
@@ -397,27 +482,43 @@ class SequenceTest final : public QObject {
                     ? "SELECT nextval(" + sequenceQualifiedName(p, n) + ")"
                     : "SELECT NEXT VALUE FOR " + sequenceQualifiedName(p, n);
             const auto pgNext = "SELECT nextval('public.\"order.id\"')";
-            const auto sql = usesNativePostgres(p.driver) ? pgNext : next;
+            const auto sql = usesNativePostgres(p.driver) || key == "opengauss"
+                                 ? pgNext
+                             : key == "oracle" || key == "oceanbase"
+                                 ? "SELECT " + sequenceQualifiedName(p, n) +
+                                       ".NEXTVAL FROM dual"
+                             : key == "firebird" ? next + " FROM RDB$DATABASE"
+                                                 : next;
             phase = "initial next value";
             const auto first = db->execute(sql, {}, token);
             QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
-            QCOMPARE(first.rows.front().front().toString(), "1");
+            // Firebird 3 stores START WITH as the current value. Firebird 4+
+            // follows the SQL standard and returns START WITH on the first use.
+            QCOMPARE(first.rows.front().front().toString(),
+                     key == "firebird" && db->serverVersion().startsWith("3.")
+                         ? "2"
+                         : "1");
             phase = "alter";
             if (supportsSequenceAlter(p.driver)) {
                 auto draft = sequenceEditSql(baseline);
-                draft.replace(
-                    QRegularExpression("INCREMENT\\s+BY\\s+[+-]?[0-9]+"),
-                    "INCREMENT BY 7");
-                QVERIFY(draft.contains("INCREMENT BY 7"));
+                const bool maxOnly =
+                    baseline.creationContext["maxValueOnly"].toBool();
+                draft.replace(QRegularExpression(
+                                  maxOnly ? "MAXVALUE\\s+[+-]?[0-9]+"
+                                          : "INCREMENT\\s+BY\\s+[+-]?[0-9]+"),
+                              maxOnly ? "MAXVALUE 9000000000000000000"
+                                      : "INCREMENT BY 7");
+                QVERIFY(draft.contains(maxOnly ? "MAXVALUE 9000000000000000000"
+                                               : "INCREMENT BY 7"));
                 const auto altered = applySequenceChanges(*db, p, baseline, n,
                                                           draft, false, token);
                 QVERIFY2(altered.applied, qPrintable(altered.error));
                 QVERIFY2(altered.refreshError.isEmpty(),
                          qPrintable(altered.refreshError));
                 QCOMPARE(altered.definition.creationContext["parameters"]
-                             .toObject()["increment"]
+                             .toObject()[maxOnly ? "max" : "increment"]
                              .toString(),
-                         "7");
+                         maxOnly ? "9000000000000000000" : "7");
                 baseline = altered.definition;
             }
             phase = "metadata and next values";
@@ -430,11 +531,26 @@ class SequenceTest final : public QObject {
             const auto third = db->execute(sql, {}, token);
             QVERIFY2(third.error.isEmpty(), qPrintable(third.error));
             QCOMPARE(third.rows.front().front().toLongLong() - value,
-                     supportsSequenceAlter(p.driver) ? 7 : 1);
+                     supportsSequenceAlter(p.driver) &&
+                             !baseline.creationContext["maxValueOnly"].toBool()
+                         ? 7
+                         : 1);
+            if (key == "oracle") {
+                auto foreign = n;
+                foreign.schema = "NAVIDOG_SEQUENCE_OTHER";
+                const auto rejected =
+                    changeCatalogObject(p, foreign, CatalogObjectChange::Rename,
+                                        token, "wrong_owner");
+                QVERIFY(!rejected.applied);
+                QVERIFY(rejected.error.contains("Schema"));
+                QVERIFY(readSequenceDefinition(*db, p, n, token).exists);
+            }
             if (supportsSequenceRename(p.driver)) {
-                const auto renamed = db->execute(
-                    sequenceRenameSql(p, n, "renamed.sequence"), {}, token);
+                const auto renamed =
+                    changeCatalogObject(p, n, CatalogObjectChange::Rename,
+                                        token, "renamed.sequence");
                 QVERIFY2(renamed.error.isEmpty(), qPrintable(renamed.error));
+                QVERIFY(renamed.applied);
                 n.name = n.object = "renamed.sequence";
                 baseline = readSequenceDefinition(*db, p, n, token);
             }
@@ -443,6 +559,32 @@ class SequenceTest final : public QObject {
                 applySequenceChanges(*db, p, baseline, n, {}, true, token);
             QVERIFY2(dropped.applied, qPrintable(dropped.error));
             QVERIFY(loadCatalog(*db, p, folder, token).nodes.isEmpty());
+            if (key == "oracle") {
+                phase = "Oracle special sequence options";
+                for (const auto &option :
+                     QStringList{"SCALE EXTEND", "SESSION", "KEEP"}) {
+                    auto sql = sequenceTemplate(p, n);
+                    sql.chop(1);
+                    sql += " " + option + ";";
+                    auto created =
+                        applySequenceChanges(*db, p, {}, n, sql, false, token);
+                    QVERIFY2(created.applied, qPrintable(created.error));
+                    QVERIFY2(created.refreshError.isEmpty(),
+                             qPrintable(created.refreshError));
+                    QVERIFY(created.definition.sql.contains(option));
+                    auto draft = sequenceEditSql(created.definition);
+                    draft.replace("INCREMENT BY 1", "INCREMENT BY 7");
+                    auto altered = applySequenceChanges(
+                        *db, p, created.definition, n, draft, false, token);
+                    QVERIFY2(altered.applied, qPrintable(altered.error));
+                    QVERIFY2(altered.refreshError.isEmpty(),
+                             qPrintable(altered.refreshError));
+                    QVERIFY(altered.definition.sql.contains(option));
+                    QVERIFY(applySequenceChanges(*db, p, altered.definition, n,
+                                                 {}, true, token)
+                                .applied);
+                }
+            }
         } catch (const std::exception &error) {
             QFAIL(qPrintable(phase + ": " + QString::fromUtf8(error.what())));
         }

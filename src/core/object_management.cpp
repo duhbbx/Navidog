@@ -438,11 +438,11 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if (cancel->load()) { result.cancelled = true; return result; }
         auto db = connectDatabase(profile);
         if (change != Change::Compile) verifyRoutineIdentity(*db, profile, node, cancel);
-        if (change==Change::Rename && profile.driver==K::Oracle && node.kind=="view") {
+        if (change==Change::Rename && profile.driver==K::Oracle && (node.kind=="view" || node.kind=="sequence")) {
             const auto scope = read(*db, "SELECT SYS_CONTEXT('USERENV','SESSION_USER'),"
                 "SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual", cancel, 2);
             if (scope.rows.size()!=1 || scope.rows[0][0].toString()!=node.schema || scope.rows[0][1].toString()!=node.schema)
-                fail("请用视图所属 Schema 的账号连接，在该 Schema 下重命名");
+                fail("请用对象所属 Schema 的账号连接，在该 Schema 下重命名");
         }
         if(change==Change::EnableTrigger || change==Change::DisableTrigger){
             const auto d=readTriggerDefinition(*db,profile,node,cancel);

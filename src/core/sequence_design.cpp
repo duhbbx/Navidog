@@ -338,7 +338,8 @@ Target target(const QString &text, K k) {
     }
     return out;
 }
-QJsonObject parameters(const QueryResult &r, const QVector<QVariant> &row) {
+QJsonObject parameters(const ConnectionProfile &p, const QueryResult &r,
+                       const QVector<QVariant> &row) {
     QJsonObject out;
     const QList<QPair<QString, QStringList>> numeric{
         {"start",
@@ -367,6 +368,21 @@ QJsonObject parameters(const QueryResult &r, const QVector<QVariant> &row) {
         r, row, {"order_flag", "is_ordered", "ordered", "is_order", "order"}));
     if (!order.isEmpty())
         out["order"] = order;
+    if (p.driver == K::SQLServer &&
+        boolean(field(r, row, {"is_cached"})) == "false")
+        out["cache"] = "0";
+    if (p.driver == K::Oracle) {
+        for (const auto &item :
+             QVector<QPair<QString, QString>>{{"scale", "scale_flag"},
+                                              {"extend", "extend_flag"},
+                                              {"shard", "sharded_flag"},
+                                              {"session", "session_flag"},
+                                              {"keep", "keep_value"}}) {
+            const auto value = boolean(field(r, row, {item.second}));
+            if (!value.isEmpty())
+                out[item.first] = value;
+        }
+    }
     auto type = field(r, row, {"data_type"}).toUpper();
     if (type == "NUMERIC" || type == "DECIMAL") {
         const auto precision =
@@ -392,7 +408,9 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
     };
     if (!alter && params.contains("type") &&
         (f == Family::Postgres || f == Family::H2 || f == Family::SqlServer ||
-         f == Family::Db2))
+         f == Family::Db2) &&
+        p.driver != K::OpenGauss && p.driver != K::GaussDb &&
+        p.driver != K::GBase8c)
         out << "AS " + params["type"].toString();
     if (!alter)
         add("start", f == Family::Databend ? "START = " : "START WITH ");
@@ -429,7 +447,25 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
     if ((f == Family::Oracle || f == Family::Snowflake || f == Family::Db2 ||
          f == Family::Informix) &&
         params.contains("order"))
-        out << (params["order"] == "true" ? "ORDER" : "NOORDER");
+        out << (params["order"] == "true" ? "ORDER"
+                : f == Family::Db2        ? "NO ORDER"
+                                          : "NOORDER");
+    if (p.driver == K::Oracle) {
+        for (const auto &key : QStringList{"scale", "shard"}) {
+            // A false catalog flag does not establish that this edition can
+            // execute its NO... clause (Oracle Free rejects NOSHARD).
+            if (params[key] != "true")
+                continue;
+            auto clause = key.toUpper();
+            if (params.contains("extend"))
+                clause += params["extend"] == "true" ? " EXTEND" : " NOEXTEND";
+            out << clause;
+        }
+        if (params["session"] == "true")
+            out << "SESSION";
+        if (params["keep"] == "true")
+            out << "KEEP";
+    }
     if (p.driver == K::TdSql) {
         for (auto &clause : out) {
             for (const auto &keyword :
@@ -459,6 +495,8 @@ bool supportsSequenceAlter(K k) {
            k != K::Phoenix && k != K::TdSql;
 }
 bool supportsSequenceRename(K k) {
+    if (k == K::OpenGauss || k == K::GaussDb || k == K::GBase8c)
+        return false;
     const auto f = family(k);
     return f == Family::Postgres || k == K::Oracle || k == K::SQLServer ||
            f == Family::Snowflake;
@@ -533,7 +571,8 @@ QString sequenceListSql(const ConnectionProfile &p, const CatalogNode &n) {
                "database_name=current_database() AND schema_name=" +
                s + " ORDER BY sequence_name";
     case Family::Firebird:
-        return "SELECT TRIM(RDB$GENERATOR_NAME) FROM RDB$GENERATORS WHERE "
+        return "SELECT TRIM(TRAILING FROM RDB$GENERATOR_NAME) FROM "
+               "RDB$GENERATORS WHERE "
                "COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY 1";
     case Family::Informix:
         return "SELECT t.tabname FROM syssequences q JOIN systables t ON "
@@ -620,7 +659,8 @@ QString sequenceDetailsSql(const ConnectionProfile &p, const CatalogNode &n) {
                "database_name=current_database() AND schema_name=" +
                s + " AND sequence_name=" + name;
     case Family::Firebird:
-        return "SELECT * FROM RDB$GENERATORS WHERE TRIM(RDB$GENERATOR_NAME)=" +
+        return "SELECT * FROM RDB$GENERATORS WHERE TRIM(TRAILING FROM "
+               "RDB$GENERATOR_NAME)=" +
                name + " AND COALESCE(RDB$SYSTEM_FLAG,0)=0";
     case Family::Informix:
         return "SELECT q.* FROM syssequences q JOIN systables t ON "
@@ -728,7 +768,7 @@ SourceDefinition readSequenceDefinition(Database &db,
     SourceDefinition out;
     out.exists = true;
     out.node = n;
-    auto params = parameters(r, r.rows.front());
+    auto params = parameters(p, r, r.rows.front());
     if (family(p.driver) == Family::Postgres) {
         try {
             const auto cache =
@@ -810,25 +850,38 @@ SourceDefinition readSequenceDefinition(Database &db,
         if (family(p.driver) == Family::Oracle ||
             family(p.driver) == Family::OceanMySql) {
             const auto allocated = field(r, r.rows.front(), {"last_number"});
-            if (!allocated.isEmpty())
+            if (!allocated.isEmpty() && params["session"] != "true")
                 createParams["start"] = number(allocated);
         }
         ddl = command(p, "CREATE") + sequenceQualifiedName(p, n) +
               options(p, createParams, false) + ";";
     }
     out.sql = ddl;
+    auto editParams = params;
+    const auto version = detectVersion(p.driver, db.serverVersion());
+    const bool maxValueOnly =
+        (p.driver == K::OpenGauss || p.driver == K::GaussDb ||
+         p.driver == K::GBase8c) &&
+        version != DatabaseVersion::OpenGauss7;
+    if (maxValueOnly) {
+        editParams = {};
+        if (params.contains("max"))
+            editParams["max"] = params["max"];
+    }
     auto edit = command(p, "ALTER") + sequenceQualifiedName(p, n) +
-                options(p, params, true);
+                options(p, editParams, true);
     if (isSpanner(p.driver))
         edit = "ALTER SEQUENCE " + sequenceQualifiedName(p, n) +
                "\n  -- 填写 SET OPTIONS (...) 或 SKIP RANGE / RESTART COUNTER "
                "WITH 参数";
     // An empty option list is intentional: the user chooses a change; do
     // not infer an increment or reset a sequence from a current value.
-    if (options(p, params, true).isEmpty() && !isSpanner(p.driver))
+    if (options(p, editParams, true).isEmpty() && !isSpanner(p.driver))
         edit += "\n  -- 在此填写要修改的序列参数";
-    out.creationContext = {
-        {"parameters", params}, {"properties", props}, {"editSql", edit + ";"}};
+    out.creationContext = {{"parameters", params},
+                           {"properties", props},
+                           {"editSql", edit + ";"},
+                           {"maxValueOnly", maxValueOnly}};
     return out;
 }
 QString sequenceTemplate(const ConnectionProfile &p, const CatalogNode &n) {
