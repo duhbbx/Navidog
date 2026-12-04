@@ -311,6 +311,7 @@ struct ProceduralAstNode {
   std::optional<PostgresDynamicInto> postgresDynamicInto;
   std::optional<OracleDynamicSql> oracleDynamicSql;
   std::optional<FirebirdReturningInto> firebirdReturningInto;
+  bool firebirdProcedureCall = false;
   std::optional<FirebirdForSelect> firebirdForSelect;
   std::optional<ProceduralQueryFor> queryFor;
   std::uint32_t arrayForSource = 0;

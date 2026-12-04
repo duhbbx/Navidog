@@ -3171,9 +3171,10 @@ class RoutineParser {
       const auto end = at;
       if (prepared) preparedCompletion(first,end);
       at = first;
-      if (firebirdExecuteProcedure)
+      if (firebirdExecuteProcedure) {
+        n.firebirdProcedureCall = true;
         firebirdProcedureTargets(n, end);
-      else if (firebird() && (is("INSERT") || is("UPDATE") || is("DELETE") || is("MERGE")))
+      } else if (firebird() && (is("INSERT") || is("UPDATE") || is("DELETE") || is("MERGE")))
         firebirdReturningTargets(n, end);
       else
         selectTargets(n, first, end);
@@ -4475,7 +4476,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   }
   bool stableCatalog = true;
   for (const auto &node : out.ast.nodes)
-    if (node.kind == ProceduralKind::Sql &&
+    if (node.kind == ProceduralKind::Sql && !node.firebirdProcedureCall &&
         node.sqlServerOperation != SqlServerScalarOperator::XmlModify &&
         node.expression.end > node.expression.begin) {
       const auto text = asciiUpper(
@@ -5695,12 +5696,18 @@ void lower(RoutineCompilation &out, const std::string &source,
                       "WHERE CURRENT OF requires an Oracle FOR UPDATE cursor"});
           }
         }
-        if (!completionAt && node.firebirdReturningInto && node.firebirdReturningInto->procedure &&
-            q.id == lowered.code.roots.front() && queryCatalog) {
-          const auto definitions = queryCatalog->findRoutines(context, q.routine, true);
-          if (definitions.size() == 1 && definitions.front().tableResult &&
-              definitions.front().tableResult->arityKnown &&
-              definitions.front().tableResult->columns.size() != node.firebirdReturningInto->targets.size())
+        if (!completionAt && node.firebirdProcedureCall && node.firebirdReturningInto &&
+            q.id == lowered.code.roots.front() && !q.routine.empty()) {
+          const auto package = q.routine.size() == 2 ? q.routine.front() : std::string{};
+          std::shared_ptr<const TableDefinition> output;
+          for (const auto &definition : context.routines)
+            if (definition.procedure && definition.name == q.routine.back() && definition.packageName == package)
+              output = definition.tableResult;
+          if (!output && queryCatalog) {
+            const auto definitions = queryCatalog->findRoutines(context, q.routine, true);
+            if (definitions.size() == 1) output = definitions.front().tableResult;
+          }
+          if (output && output->arityKnown && output->columns.size() != node.firebirdReturningInto->targets.size())
             report({DiagnosticCode::InvalidQueryShape, node.firebirdReturningInto->origin,
                     "RETURNING_VALUES target count does not match the Firebird procedure outputs"});
         }
