@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 已验证 `tests/sql/syntax` 下的 **6,557 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 已验证 `tests/sql/syntax` 下的 **6,564 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -23,7 +23,7 @@
 | MySQL | 962 | DML、窗口函数、复合查询锁定读、双层排序与分页、括号和集合运算中的 `WITH` 作用域、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
 | PostgreSQL | 1,136 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM` |
 | PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
-| Oracle | 960 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、记录、游标、局部集合类型、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 扩展迭代器，以及从数值范围、集合、静态和动态查询、显式游标和 REF CURSOR 构造关联数组 |
+| Oracle | 967 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、记录、游标及限定名 `%ROWTYPE`、局部集合类型、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 扩展迭代器，以及从数值范围、集合、静态和动态查询、显式游标和 REF CURSOR 构造关联数组 |
 | SQL Server | 873 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、`WHILE` 与循环跳转、`EXEC … WITH RESULT SETS`、动态参数绑定与分支、循环和异常处理结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | MariaDB | 457 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、复合触发器、多事件触发及更新列过滤、`DO` 与函数结果集约束 |
@@ -61,6 +61,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · Oracle 的 `块标签.游标%ROWTYPE` 绑定到指定作用域，保留强 REF CURSOR 返回记录，回写时随块标签重命名。游标返回的字段类型和精度传给链式 `%TYPE`，补全只显示实际游标字段。新增 7 条用例。Oracle Free 23.26.1 的 3 组原文、格式化和 IR 回写结果一致，另验证了缺失字段、显式游标误用 `%TYPE` 和标量遮蔽三类错误。 [Oracle %ROWTYPE](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/ROWTYPE-attribute.html)
 
 - 2026-12-05 · MySQL 括号与集合运算中的 `WITH` 保留原生绑定。同一查询表达式的后续 `WITH` 替换当前列表，派生表和标量子查询持有各自的作用域，补全按实际可见名称和字段提示。保留同方言回写中的括号、排序与分页，拒绝未验证作用域等价的跨方言转换及本地优化改写。新增 16 条用例。MySQL 8.0.30、8.0.31、8.0.36 和 8.4.11 通过 102 组用例与版本组合的原文、格式化和 IR 回写执行对照。限定列名的外层排序在部分版本有不同的原生绑定，仍需细化版本规则。 [MySQL WITH](https://dev.mysql.com/doc/refman/8.4/en/with.html) · [括号查询表达式](https://dev.mysql.com/doc/refman/8.4/en/parenthesized-query-expressions.html)
 

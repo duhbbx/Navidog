@@ -2431,6 +2431,19 @@ int main() {
                       "TYPE ref_t IS REF CURSOR RETURN source_rows%ROWTYPE; "
                       "c ref_t; r c%ROWTYPE; BEGIN log_qty(r.order_k|); END;"),
              "ORDER_KEY", CompletionKind::Column);
+      const std::string qualifiedCursor = "<<outer_scope>> DECLARE "
+          "CURSOR source_rows IS SELECT id AS outer_key FROM inventory; BEGIN DECLARE "
+          "CURSOR source_rows IS SELECT id AS shadow_key FROM inventory; ";
+      expect(oracleAt(qualifiedCursor + "r outer_scope.source_r|%ROWTYPE; BEGIN NULL; END; END;"),
+             "SOURCE_ROWS", CompletionKind::Cursor);
+      const auto suffix = oracleAt(qualifiedCursor + "r outer_scope.source_rows%|; BEGIN NULL; END; END;");
+      expect(suffix, "ROWTYPE", CompletionKind::Keyword);
+      check(!find(suffix, "TYPE", CompletionKind::Keyword), "explicit cursor was offered as a %TYPE anchor");
+      const auto fields = oracleAt(qualifiedCursor +
+          "r outer_scope.source_rows%ROWTYPE; copy_id r.|%TYPE; BEGIN NULL; END; END;");
+      expect(fields, "OUTER_KEY", CompletionKind::Column);
+      check(!find(fields, "SHADOW_KEY", CompletionKind::Column),
+            "qualified Oracle cursor row completion used the shadowing cursor");
       const auto weakReturn = oracleAt("DECLARE TYPE ref_t IS REF CURSOR; weak_c ref_t; "
           "TYPE another_t IS REF CURSOR RETURN weak_|; BEGIN NULL; END;");
       check(!find(weakReturn, "WEAK_C", CompletionKind::Cursor), "weak cursors do not have a return row");

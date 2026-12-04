@@ -132,7 +132,7 @@ class RoutineEmitter {
     return quote(label) + "." + quote(type.name);
   }
   std::string type(const BasicTypeSpec<std::vector<std::string>> &t, ProceduralSymbolId source = 0,
-                   const std::vector<std::string> &sourceFields = {}) {
+                   const std::vector<std::string> &sourceFields = {}, ProceduralCursorId cursor = 0) {
     if (mssql() && t.name == std::vector<std::string>{"CURSOR"}) return "CURSOR";
     if (t.anchor != TypeAnchor::None) {
       if (firebird() && ast().firebirdModule) {
@@ -146,6 +146,8 @@ class RoutineEmitter {
         const auto prefix = t.anchor == TypeAnchor::RowType ? "ROW TYPE OF " : "TYPE OF ";
         return prefix + (source ? variable(source) : qualified(t.name));
       }
+      if (oracle() && !source && cursor && t.anchor == TypeAnchor::RowType)
+        return scopedOracleType(ast().cursors.at(cursor), t.name.size() > 1) + "%ROWTYPE";
       std::string result = source ? variable(source, t.name.size() > 1 + sourceFields.size())
                                   : qualified(t.name);
       for (const auto &member : sourceFields) result += "." + quote(member);
@@ -748,7 +750,7 @@ class RoutineEmitter {
       if (symbol.oracleCollectionType)
         return scopedOracleType(ast().oracleCollectionTypes.at(symbol.oracleCollectionType), symbol.type.name.size() > 1);
     }
-    return type(symbol.type, symbol.typeSource, symbol.typeSourceFields);
+    return type(symbol.type, symbol.typeSource, symbol.typeSourceFields, symbol.typeCursor);
   }
   void declaration(const ProceduralSymbol &symbol,
                    const ProceduralModelNode *initializer) {
@@ -1386,7 +1388,7 @@ class RoutineEmitter {
         declaration += " RETURN " + scopedOracleType(
             ast().oracleRecordTypes.at(definition.resultRecord), definition.result->name.size() > 1);
       else if (definition.result)
-        declaration += " RETURN " + type(*definition.result, definition.resultSymbol);
+        declaration += " RETURN " + type(*definition.result, definition.resultSymbol, {}, definition.resultCursor);
       line(declaration + ";");
       break;
     }
@@ -1399,7 +1401,7 @@ class RoutineEmitter {
         auto row = quote(field.name) + " ";
         row += field.recordType && field.type.anchor == TypeAnchor::None
             ? scopedOracleType(ast().oracleRecordTypes.at(field.recordType), field.type.name.size() > 1)
-            : type(field.type, field.typeSource, field.typeSourceFields);
+            : type(field.type, field.typeSource, field.typeSourceFields, field.typeCursor);
         if (field.notNull) row += " NOT NULL";
         if (field.initializer) row += " := " + scalar(model.nodes.at(field.initializer));
         if (i + 1 < definition.fields.size()) row += ",";
@@ -1941,7 +1943,7 @@ class RoutineEmitter {
         header += variable(id, false);
         if (symbol.oracleIterandMutable)
           header += *symbol.oracleIterandMutable ? " MUTABLE" : " IMMUTABLE";
-        if (explicitType) header += " " + type(symbol.type, symbol.typeSource, symbol.typeSourceFields);
+        if (explicitType) header += " " + type(symbol.type, symbol.typeSource, symbol.typeSourceFields, symbol.typeCursor);
       };
       iterand(n.target, n.explicitIterandType);
       if (n.secondaryIterand) {

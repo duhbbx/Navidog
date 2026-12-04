@@ -2623,6 +2623,28 @@ int main() {
       require(emitted.sql.find("IS REF CURSOR RETURN") != std::string::npos &&
               compileRoutine(oracle, emitted.sql).ok(), "strong cursor must round-trip");
       bad(oracle, Dialect::PostgreSQL, strong);
+      const std::string qualified = "<<outer_scope>> DECLARE "
+          "CURSOR source_cursor IS SELECT CAST(1 AS NUMBER(4)) AS item_id FROM SYS.DUAL; BEGIN "
+          "DECLARE CURSOR source_cursor IS SELECT 'shadow' AS shadow_id FROM SYS.DUAL; "
+          "r outer_scope.source_cursor%ROWTYPE; amount r.item_id%TYPE := 2; copied amount%TYPE; "
+          "BEGIN copied := amount; r.item_id := copied; END; END;";
+      const auto anchored = compileRoutine(oracle, qualified);
+      require(anchored.ok() && anchored.ast.symbols[1].typeCursor == 1 &&
+                  anchored.records.at(1)->columns.front().name == "ITEM_ID" &&
+                  anchored.ast.symbols[2].typeSource == 1 && anchored.ast.symbols[3].typeSource == 2,
+              "qualified cursor row or chained field anchor did not bind to the outer cursor");
+      const auto chained = std::any_of(anchored.model.nodes.begin(), anchored.model.nodes.end(), [&](const auto &node) {
+        if (node.syntax.kind != ProceduralKind::Assign || node.syntax.target != 1 || node.code.empty()) return false;
+        const auto &q = node.code.front();
+        const auto &expr = q.expressions.at(q.projections.front().expression);
+        return expr.localSymbol == 3 && node.code.types.get(expr.sqlType).precision == 4;
+      });
+      require(chained, "cursor field anchors did not carry the described precision into the routine body");
+      const auto anchorReplay = good(oracle, oracle, qualified);
+      const auto rebound = compileRoutine(oracle, anchorReplay.sql);
+      require(rebound.ok() && rebound.ast.symbols[1].typeCursor == 1 &&
+                  rebound.records.at(1)->columns.front().name == "ITEM_ID",
+              "the alpha-renamed anchor did not round-trip to the same cursor");
       const std::string record = "DECLARE TYPE entry_data IS RECORD (quantity NUMBER NOT NULL := 4,"
           " item_id NUMBER); row_value entry_data; saved row_value.quantity%TYPE := 9; "
           "BEGIN row_value.quantity := saved + row_value.quantity; END;";

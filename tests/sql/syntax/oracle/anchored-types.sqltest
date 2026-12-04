@@ -24,3 +24,83 @@ BEGIN
 END;
 /
 SQL
+case rowtype-qualified-cursor-with-shadow routine-valid <<SQL
+<<outer_scope>>
+DECLARE
+  CURSOR input_cursor IS SELECT CAST(1 AS NUMBER(4)) AS outer_id FROM DUAL;
+BEGIN
+  DECLARE
+    CURSOR input_cursor IS SELECT 'shadow' AS wrong_id FROM DUAL;
+    selected outer_scope.input_cursor%ROWTYPE;
+    field_copy selected.outer_id%TYPE := 7;
+  BEGIN
+    selected.outer_id := field_copy;
+  END;
+END;
+SQL
+
+case qualified-explicit-cursor-as-strong-cursor-result routine-valid <<SQL
+<<outer_scope>>
+DECLARE
+  CURSOR input_cursor IS SELECT 1 AS outer_id FROM DUAL;
+BEGIN
+  DECLARE
+    TYPE saved_cursor IS REF CURSOR RETURN outer_scope.input_cursor%ROWTYPE;
+    cursor_value saved_cursor;
+    selected cursor_value%ROWTYPE;
+  BEGIN
+    OPEN cursor_value FOR SELECT 4 FROM DUAL;
+    FETCH cursor_value INTO selected;
+    CLOSE cursor_value;
+    selected.outer_id := 7;
+  END;
+END;
+SQL
+
+case rowtype-local-scalar-hides-cursor routine-error InvalidQueryShape <<SQL
+DECLARE
+  CURSOR shared_name IS SELECT 1 AS id FROM DUAL;
+BEGIN
+  DECLARE
+    shared_name NUMBER;
+    row_value shared_name%ROWTYPE;
+  BEGIN NULL; END;
+END;
+SQL
+
+case explicit-cursor-field-is-not-type-anchor routine-error InvalidQueryShape <<SQL
+DECLARE
+  CURSOR source_cursor IS SELECT 1 AS id FROM DUAL;
+  field_copy source_cursor.id%TYPE;
+BEGIN NULL; END;
+SQL
+
+case record-field-binds-after-cursor-description routine-valid <<SQL
+DECLARE
+  CURSOR source_cursor IS SELECT CAST(1 AS NUMBER(4)) AS id FROM DUAL;
+  rec source_cursor%ROWTYPE;
+  field_copy rec.id%TYPE := 3;
+  second_copy field_copy%TYPE := field_copy;
+BEGIN rec.id := second_copy; END;
+SQL
+
+case record-field-missing-after-cursor-description routine-error UnknownColumn <<SQL
+DECLARE
+  CURSOR source_cursor IS SELECT 1 AS id FROM DUAL;
+  rec source_cursor%ROWTYPE;
+  field_copy rec.bad_id%TYPE;
+BEGIN NULL; END;
+SQL
+
+case qualified-cursor-record-has-only-outer-cursor-fields routine-error UnknownColumn <<SQL
+<<outer_scope>>
+DECLARE
+  CURSOR source_cursor IS SELECT 1 AS real_id FROM DUAL;
+BEGIN
+  DECLARE
+    CURSOR source_cursor IS SELECT 2 AS shadow_id FROM DUAL;
+    rec outer_scope.source_cursor%ROWTYPE;
+    bad_field rec.shadow_id%TYPE;
+  BEGIN NULL; END;
+END;
+SQL

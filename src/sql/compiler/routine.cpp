@@ -543,24 +543,25 @@ class RoutineParser {
         if (!result.arguments.empty() || !result.modifiers.empty() || result.intervalType ||
             result.arrayDimensions || result.lengthSemantics)
           failAt(result.origin, "an anchored declaration requires a plain reference name", DiagnosticCode::ExpectedToken);
+        const auto local = !localAllowed ? 0 : result.name.size() == 1 ? find(result.name.front()) :
+            result.name.size() == 2 ? qualifiedLocal(result.name[0], result.name[1]) : 0;
+        const auto cursor = !oracle || local ? 0 : result.name.size() == 1 ? oracleVisibleCursor(result.name.front()) :
+            result.name.size() == 2 ? oracleVisibleCursor(result.name[1], result.name[0]) : 0;
         if (completionSite && completionSite->offset == token().range.begin) {
           completionSite->anchorSuffix = true;
           completionSite->anchorCanBeRow = rowAllowed && result.name.size() <= 2;
+          if (oracle && cursor) completionSite->anchorCanBeColumn = false;
+          if (oracle && local)
+            completionSite->anchorCanBeRow = out.ast.symbols[local].oracleRefCursorType &&
+                out.ast.oracleRefCursorTypes[out.ast.symbols[local].oracleRefCursorType].result.has_value();
           if (oracle && completionSite->oracleRefCursorReturn) {
-            const auto id = result.name.size() == 1 ? find(result.name.front()) :
-                result.name.size() == 2 ? qualifiedLocal(result.name[0], result.name[1]) : 0;
-            completionSite->anchorCanBeColumn = id && out.ast.symbols[id].record;
-            if (id && !(out.ast.symbols[id].oracleRefCursorType &&
-                        out.ast.oracleRefCursorTypes[out.ast.symbols[id].oracleRefCursorType].result))
-              completionSite->anchorCanBeRow = false;
+            completionSite->anchorCanBeColumn = local && out.ast.symbols[local].record;
           }
         }
         if (eat("TYPE")) {
           result.anchor = TypeAnchor::Type;
           if (localAllowed) {
-            if (result.name.size() == 1) typeSource = find(result.name.front());
-            else if (result.name.size() == 2)
-              typeSource = qualifiedLocal(result.name[0], result.name[1]);
+            typeSource = local;
             if (oracle && sourceFields && !typeSource && result.name.size() >= 2) {
               const auto scoped = result.name.size() >= 3 ? qualifiedLocal(result.name[0], result.name[1]) : 0;
               const auto owner = scoped ? scoped : find(result.name[0]);
@@ -570,6 +571,11 @@ class RoutineParser {
               }
             }
           }
+          if (oracle && !typeSource &&
+              (cursor || oracleVisibleCursor(result.name.front()) ||
+               (result.name.size() > 2 && oracleVisibleCursor(result.name[1], result.name[0]))))
+            failAt(result.origin, "%TYPE needs a variable or record field; an explicit cursor has %ROWTYPE",
+                   DiagnosticCode::InvalidQueryShape);
           if (result.name.size() == 1 && !typeSource)
             recordDiagnostic(out, lexed.options.limits.diagnostics,
                 {DiagnosticCode::UnknownColumn, result.origin,
@@ -580,19 +586,16 @@ class RoutineParser {
             failAt(result.origin, "%ROWTYPE requires a table or view in a local declaration", DiagnosticCode::ExpectedToken);
           result.anchor = TypeAnchor::RowType;
           if (oracle && rowCursor) {
-            if (result.name.size() == 1) {
-              const auto variable = find(result.name.front());
-              if (variable && oracleRefcursor(out.ast.symbols[variable])) typeSource = variable;
-              else if (!variable) *rowCursor = findCursor(result.name.front());
-            } else if (const auto variable = qualifiedLocal(result.name[0], result.name[1]);
-                       variable && oracleRefcursor(out.ast.symbols[variable])) {
-              typeSource = variable;
-            }
-            if (typeSource) {
-              const auto typeId = out.ast.symbols[typeSource].oracleRefCursorType;
+            *rowCursor = cursor;
+            if (local) {
+              if (!oracleRefcursor(out.ast.symbols[local]))
+                failAt(result.origin, "%ROWTYPE requires a table, view or cursor; this name is a local variable",
+                       DiagnosticCode::InvalidQueryShape);
+              const auto typeId = out.ast.symbols[local].oracleRefCursorType;
               if (!typeId || !out.ast.oracleRefCursorTypes[typeId].result)
                 failAt(result.origin, "a weak cursor variable does not have a %ROWTYPE",
                        DiagnosticCode::InvalidQueryShape);
+              typeSource = local;
             }
           }
         }
@@ -6091,7 +6094,7 @@ void lower(RoutineCompilation &out, const std::string &source,
          (type.family != TypeFamily::Unknown && !oracleIterationNumeric(valueCategory(type)))))
       report({DiagnosticCode::InvalidQueryShape, syntax.origin, "Oracle range iterand must have a numeric type"});
     symbolTypes[symbol.id] = std::make_shared<const SqlType>(std::move(type));
-    if (symbol.record) out.records.emplace(symbol.id, std::move(record));
+    if (symbol.record) out.records.insert_or_assign(symbol.id, std::move(record));
   };
   for (std::size_t i = 1; i < out.ast.symbols.size(); ++i) {
     if ((i & 127u) == 0 && opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
@@ -6558,12 +6561,36 @@ void lower(RoutineCompilation &out, const std::string &source,
                 "table or view not found in REF CURSOR return row: " + type.name.back()});
     }
   std::map<ProceduralCursorId, std::vector<ProceduralSymbolId>> cursorRecords;
+  std::map<ProceduralCursorId, std::vector<ProceduralSymbolId>> cursorAnchors;
+  std::vector<ProceduralCursorId> symbolCursor;
+  std::vector<bool> resolvedRefRows;
+  if (out.ast.dialect == Dialect::Oracle) {
+    symbolCursor.resize(out.ast.symbols.size());
+    resolvedRefRows.resize(out.ast.symbols.size());
+  }
   std::set<ProceduralCursorId> neededCursors;
-  for (const auto &symbol : out.ast.symbols) {
+  for (auto &symbol : out.ast.symbols) {
     auto cursor = symbol.typeCursor;
     if (symbol.oracleCursorRowType) {
       cursor = oracleRefShape(symbol.oracleCursorRowType).resultCursor;
-      if (!cursor) out.records[symbol.id] = initialRefShape(symbol.oracleCursorRowType);
+      if (!cursor) {
+        out.records[symbol.id] = initialRefShape(symbol.oracleCursorRowType);
+        resolvedRefRows[symbol.id] = true;
+      }
+    }
+    if (!symbolCursor.empty()) {
+      if (cursor) {
+        symbolCursor[symbol.id] = cursor;
+      } else if (symbol.typeSource && !symbol.oracleCursorRowType) {
+        const auto source = symbol.typeSource;
+        if (const auto dependency = symbolCursor[source]) {
+          symbolCursor[symbol.id] = dependency;
+          cursorAnchors[dependency].push_back(symbol.id);
+        } else if (resolvedRefRows[source]) {
+          bindType(symbol);
+          resolvedRefRows[symbol.id] = true;
+        }
+      }
     }
     if (!cursor) continue;
     cursorRecords[cursor].push_back(symbol.id);
@@ -7626,6 +7653,9 @@ void lower(RoutineCompilation &out, const std::string &source,
           if (const auto related = cursorRecords.find(node.cursor->cursor); related != cursorRecords.end())
             for (auto symbol : related->second)
               out.records[symbol] = c->queryOutput;
+          if (const auto related = cursorAnchors.find(node.cursor->cursor); related != cursorAnchors.end())
+            for (auto symbol : related->second)
+              bindType(out.ast.symbols.at(symbol));
         }
       }
       if (!completionAt && (out.ast.function || mySqlTrigger) && node.kind == ProceduralKind::Sql &&
