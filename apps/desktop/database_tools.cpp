@@ -920,6 +920,11 @@ public:
         form->addRow(scope_);
         form->addRow(kinds_);
         form->addRow(matchGroup_);
+        excludeSystem_ = new ui::CheckBox("排除系统对象");
+        excludeSystem_->setObjectName("databaseSearchExcludeSystemObjects");
+        excludeSystem_->setToolTip("跳过当前数据库类型的系统库、系统 Schema 和内置对象");
+        excludeSystem_->setChecked(state.value("excludeSystemObjects").toBool(true));
+        form->addRow(excludeSystem_);
         for (auto* field : {connection_, database_, schema_}) {
             field->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
             field->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -1011,6 +1016,7 @@ public:
         connect(schema_, &QComboBox::currentTextChanged, this, &DatabaseSearchPane::resetResults);
         connect(refreshNamespaces_, &QToolButton::clicked, this, [this] { refreshNamespaceChoices(true); });
         scope_->changed = [this] { resetResults(); updateControls(); };
+        connect(excludeSystem_, &QCheckBox::toggled, this, &DatabaseSearchPane::resetResults);
         kinds_->changed = [this] {
             updateDataChoice();
             resetResults();
@@ -1047,7 +1053,8 @@ public:
     QJsonObject sessionState() const override {
         return {{"kind","databaseSearch"},{"profileId",profileId},{"database",database},
                 {"schema",schema_->currentText()},{"criteriaWidth",criteriaWidth_},
-                {"criteriaCollapsed",criteriaScroll_->isHidden()}};
+                {"criteriaCollapsed",criteriaScroll_->isHidden()},
+                {"excludeSystemObjects",excludeSystem_->isChecked()}};
     }
 
     void refreshNamespaceChoices(bool authenticate = false) {
@@ -1223,6 +1230,8 @@ private:
         scope_->setEnabled(!active);
         kinds_->setEnabled(!active);
         matchGroup_->setEnabled(!active);
+        excludeSystem_->setVisible(!isRedisFamily(drivers_.value(profileId)));
+        excludeSystem_->setEnabled(!active);
         const auto [hasDatabase, hasSchema] = namespaceControls_.value(profileId);
         refreshNamespaces_->setVisible(hasDatabase || hasSchema);
         refreshNamespaces_->setEnabled(!active && !namespaceCancel_);
@@ -1274,7 +1283,7 @@ private:
         resetResults();
         const DatabaseSearchRequest request{namespaces.schema ? schema_->currentText().trimmed() : QString{},
             term_->text(), scopes, DatabaseSearchMode(modes_->checkedId()),
-            kinds_->allSelected() ? QStringList{} : kinds_->selected(), searchData};
+            kinds_->allSelected() ? QStringList{} : kinds_->selected(), searchData, excludeSystem_->isChecked()};
         const auto cancel = cancel_ = cancellation();
         const bool canRefresh = isFileDatabase(kind) || (kind == K::H2 && profile->h2File) ||
             !profile->password.isEmpty() || profile->savePassword || profile->credentialSource == CredentialSource::Passwordless ||
@@ -1338,6 +1347,7 @@ private:
     QVector<DatabaseSearchHit> hits_;
     ui::Select *connection_, *database_, *schema_;
     SearchChoices *scope_, *kinds_;
+    ui::CheckBox* excludeSystem_;
     QWidget* matchGroup_;
     QButtonGroup* modes_;
     ui::TextInput *term_;

@@ -7106,8 +7106,13 @@ a
         auto* database = restored.findChild<QComboBox*>("databaseSearchDatabase");
         auto* schema = restored.findChild<QComboBox*>("databaseSearchSchema");
         auto* status = restored.findChild<QLabel*>("databaseSearchNamespaceStatus");
-        QVERIFY(criteria && toggle && split && database && schema && status);
+        auto* excludeSystem = restored.findChild<QCheckBox*>("databaseSearchExcludeSystemObjects");
+        auto* term = restored.findChild<QLineEdit*>("databaseSearchTerm");
+        auto* search = restored.findChild<QToolButton*>("runDatabaseSearch");
+        auto* results = restored.findChild<QTableView*>("databaseSearchResults");
+        QVERIFY(criteria && toggle && split && database && schema && status && excludeSystem && term && search && results);
         QVERIFY(criteria->isHidden());
+        QVERIFY(excludeSystem->isChecked());
         auto* tree = restored.findChild<QTreeWidget*>("connectionTree");
         QVERIFY(tree);
         for (int row = 0; row < tree->topLevelItemCount(); ++row)
@@ -7124,6 +7129,22 @@ a
         QVERIFY(QMetaObject::invokeMethod(database, "activated", Q_ARG(int, database->currentIndex())));
         QTRY_VERIFY_WITH_TIMEOUT(schema->findText("public") >= 0, 8000);
         QCOMPARE(schema->findText("owned_live_schema"), -1);
+
+        schema->setEditText({});
+        term->setText("pg_class");
+        auto* searchStatus = restored.findChild<QLabel*>("databaseSearchStatus");
+        QVERIFY(searchStatus);
+        search->click();
+        QTRY_VERIFY_WITH_TIMEOUT(search->isEnabled(), 12000);
+        QCOMPARE(results->model()->rowCount(), 0);
+        excludeSystem->click();
+        QVERIFY(!excludeSystem->isChecked());
+        search->click();
+        QTRY_VERIFY_WITH_TIMEOUT(search->isEnabled(), 12000);
+        const auto hit = results->model()->match(results->model()->index(0, 0), Qt::DisplayRole,
+                                                QString("pg_catalog.pg_class"), 1, Qt::MatchExactly);
+        QVERIFY2(!hit.isEmpty(), qPrintable(searchStatus->text()));
+        QCOMPARE(hit.front().siblingAtColumn(4).data().toString(), QString("pg_catalog"));
     }
 
     void databaseMenuRunsConsoleWithCompletion() {
@@ -7360,7 +7381,9 @@ a
         auto* data = scope->findChild<QCheckBox*>("databaseSearchScope_data");
         auto* names = scope->findChild<QCheckBox*>("databaseSearchScope_names");
         auto* definitions = scope->findChild<QCheckBox*>("databaseSearchScope_definitions");
-        QVERIFY(data && names && definitions);
+        auto* excludeSystem = window.findChild<QCheckBox*>("databaseSearchExcludeSystemObjects");
+        QVERIFY(data && names && definitions && excludeSystem);
+        QVERIFY(excludeSystem->isVisible() && excludeSystem->isChecked());
         QVERIFY(!data->isChecked() && names->isChecked() && definitions->isChecked());
 
         auto* runSearch = window.findChild<QToolButton*>("runDatabaseSearch");

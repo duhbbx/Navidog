@@ -1270,6 +1270,72 @@ private slots:
         QVERIFY(searchDatabaseObjects(profile, {}, request, path, true, token).hits.isEmpty());
     }
 
+    void databaseSearchExcludesSystemObjectsAndReusesTheirMetadataWhenEnabled() {
+        using namespace navidog;
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto token = cancellation();
+        const auto path = temp.filePath("cache.sqlite");
+        ConnectionProfile sqlite;
+        sqlite.id = "owned-system-search";
+        sqlite.database = temp.filePath("fixture.sqlite");
+        { QFile file(sqlite.database); QVERIFY(file.open(QIODevice::WriteOnly)); }
+        auto db = connectDatabase(sqlite);
+        QVERIFY(db->execute("CREATE TABLE sqliteBusiness(id INTEGER PRIMARY KEY AUTOINCREMENT)", {}, token).error.isEmpty());
+        DatabaseSearchRequest request{{}, "sqlite", DatabaseSearchScope::ObjectNames, DatabaseSearchMode::StartsWith};
+        auto result = searchDatabaseObjects(sqlite, {}, request, path, true, token);
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(result.hits.front().node.name, QString("sqliteBusiness"));
+        QCOMPARE(result.refreshedScopes, 1);
+
+        request.excludeSystemObjects = false;
+        result = searchDatabaseObjects(sqlite, {}, request, path, true, token);
+        QCOMPARE(result.hits.size(), 2);
+        QVERIFY(std::any_of(result.hits.cbegin(), result.hits.cend(),
+                            [](const auto& hit) { return hit.node.name == "sqlite_sequence"; }));
+        QCOMPARE(result.refreshedScopes, 1);
+        result = searchDatabaseObjects(sqlite, {}, request, path, false, token);
+        QCOMPARE(result.hits.size(), 2);
+        QCOMPARE(result.cachedScopes, 1);
+
+        request.excludeSystemObjects = true;
+        result = searchDatabaseObjects(sqlite, {}, request, path, false, token);
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(result.cachedScopes, 1);
+
+        ConnectionProfile mysql;
+        mysql.driver = DatabaseKind::MySQL;
+        mysql.id = "owned-mysql-system-search";
+        mysql.database = "mysql_business";
+        MetadataStore cache(path);
+        for (const auto& database : {QString("mysql"), mysql.database}) {
+            MetadataSnapshot snapshot;
+            snapshot.driver = mysql.driver;
+            snapshot.profileId = mysql.id;
+            snapshot.identity = metadataIdentity(mysql);
+            snapshot.database = database;
+            snapshot.key = metadataKey(mysql, database, {}) + "-search";
+            snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            snapshot.tablesComplete = snapshot.columnsComplete = snapshot.routinesComplete = true;
+            snapshot.definitionsRead = true;
+            MetadataObject object;
+            object.key = object.name = "owned_record";
+            object.database = object.schema = database;
+            object.kind = "table";
+            snapshot.objects << object;
+            cache.replace(snapshot);
+        }
+        request.text = "owned_record";
+        result = searchDatabaseObjects(mysql, {}, request, path, false, token);
+        QCOMPARE(result.hits.size(), 1);
+        QCOMPARE(result.hits.front().node.database, mysql.database);
+        QCOMPARE(result.cachedScopes, 1);
+        QVERIFY(searchDatabaseObjects(mysql, "mysql", request, path, false, token).hits.isEmpty());
+        request.excludeSystemObjects = false;
+        QCOMPARE(searchDatabaseObjects(mysql, "mysql", request, path, false, token).hits.size(), 1);
+        QCOMPARE(searchDatabaseObjects(mysql, {}, request, path, false, token).hits.size(), 2);
+    }
+
     void operationTimelineRecordsSlowOperationsAndBoundsHistory() {
         using navidog::TimedOperation;
         const auto before = navidog::operationLogSnapshot();

@@ -106,7 +106,8 @@ QString metadataDatabase(const ConnectionProfile &, const QString &selected);
 QString metadataKey(const ConnectionProfile &, const QString &database,
                     const QString &schema);
 MetadataSnapshot collectMetadata(Database &, const ConnectionProfile &,
-                                 const QString &schema, const Cancellation &, bool searchOnly = false);
+                                 const QString &schema, const Cancellation &, bool searchOnly = false,
+                                 bool includeSystemObjects = false);
 // Each instance belongs to its caller's worker thread. SQLite handles never
 // cross threads.
 class MetadataStore {

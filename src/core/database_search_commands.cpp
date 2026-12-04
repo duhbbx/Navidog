@@ -81,6 +81,7 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
     qint64 bytes=0;
     for(const auto& database:databases) {
         if(cancel->load())break;
+        if (request.excludeSystemObjects && isSystemDatabase(profile.driver, database)) continue;
         target.database=database;
         try {
             auto db=connectDatabase(target);
@@ -128,6 +129,7 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                     if(cancel->load())break;
                     const auto info=QJsonDocument::fromJson(row.value(0).toString().toUtf8()).object();
                     const auto name=info["name"].toString();if(name.isEmpty())continue;
+                    if (request.excludeSystemObjects && name.startsWith("system.")) continue;
                     ++out.scanned;
                     qint64 count=0;QStringList matched;
                     const auto nameHighlights = names ? matcher.ranges(name) : SearchHighlightRanges{};

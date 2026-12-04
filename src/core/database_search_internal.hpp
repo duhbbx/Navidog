@@ -4,6 +4,7 @@
 #include <QRegularExpression>
 namespace navidog::search_detail {
 QString literal(QString, DatabaseKind);
+bool isSystemDatabase(DatabaseKind, const QString&);
 class TextMatcher {
 public:
     explicit TextMatcher(const DatabaseSearchRequest&);
@@ -15,6 +16,6 @@ private:
     const DatabaseSearchRequest& request_;
     QRegularExpression words_;
 };
-MetadataSnapshot collect(Database&, const ConnectionProfile&, const QString&, const Cancellation&);
+MetadataSnapshot collect(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool includeSystemObjects);
 DatabaseSearchResult commands(const ConnectionProfile&, const QString&, const DatabaseSearchRequest&, const Cancellation&, const DatabaseSearchHitSink&);
 }

@@ -117,7 +117,7 @@ void metadata_detail::appendPostgresTypeMetadata(
 }
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
-                                 const Cancellation &cancel, bool searchOnly) {
+                                 const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
   if (usesExtendedCatalog(p.driver))
     return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
   if (usesJdbcCatalog(p.driver))
@@ -285,12 +285,13 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   } else if (p.driver == DatabaseKind::SQLite) {
     out.caseSensitive = false;
     out.searchPath = QStringList{"main"};
-    tables = "SELECT 'main',name,type,name FROM main.sqlite_schema WHERE type "
-             "IN('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name";
+    const QString userTables = includeSystemObjects ? QString{} : " AND substr(lower(m.name),1,7)<>'sqlite_'";
+    tables = "SELECT 'main',m.name,m.type,m.name FROM main.sqlite_schema m WHERE m.type "
+             "IN('table','view')" + userTables + " ORDER BY m.name";
     columns =
         "SELECT 'main',m.name,c.cid+1,c.name,c.type,CASE WHEN c.\"notnull\"=1 AND c.hidden=0 THEN 1 ELSE 0 END FROM main.sqlite_schema m "
-        "JOIN pragma_table_xinfo(m.name) c WHERE m.type IN('table','view') AND "
-        "m.name NOT LIKE 'sqlite_%' ORDER BY m.name,c.cid";
+        "JOIN pragma_table_xinfo(m.name) c WHERE m.type IN('table','view')" +
+        userTables + " ORDER BY m.name,c.cid";
     routines = "SELECT 'main',name,'function','',name||':'||narg,CASE WHEN "
                "narg<0 THEN 0 ELSE narg END,CASE WHEN narg<0 THEN 2147483647 "
                "ELSE narg END,CASE WHEN narg<0 THEN 1 ELSE 0 END,type,flags FROM "

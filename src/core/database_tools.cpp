@@ -7,6 +7,7 @@
 
 #include <QRegularExpression>
 #include <QMap>
+#include <QSet>
 #include <algorithm>
 
 namespace navidog {
@@ -111,9 +112,45 @@ QString optionName(const QString& value) {
     require(valid.match(value).hasMatch(), "字符集或排序规则名称无效");
     return value;
 }
+
+bool isSystemSchema(K driver, const QString& schema) {
+    if (usesPostgresCompatibleSql(driver)) {
+        return schema == "information_schema" || schema == "pg_catalog" || schema == "pg_toast" ||
+            schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||
+            (driver == K::CockroachDb && schema == "crdb_internal");
+    }
+    if (usesOracleSql(driver)) {
+        static const QSet<QString> owners{"SYS", "SYSTEM", "OUTLN", "XDB", "MDSYS", "CTXSYS",
+            "ORDSYS", "DBSNMP", "AUDSYS", "GSMADMIN_INTERNAL", "OJVMSYS", "WMSYS", "LBACSYS"};
+        return owners.contains(schema);
+    }
+    const auto name = schema.toCaseFolded();
+    if (driver == K::SQLServer) return name == "sys" || name == "information_schema";
+    if (driver == K::Dameng) return name == "sys" || name == "sysdba" || name == "sysauditor" || name == "syssso";
+    if (driver == K::Db2) {
+        return name == "syscat" || name == "sysstat" || name == "sysibm" ||
+            name == "sysibmadm" || name == "sysibmts" || name == "sysproc" || name == "sysfun";
+    }
+    if (driver == K::DuckDb) return name == "information_schema" || name == "pg_catalog";
+    return (driver == K::H2 || isTrinoFamily(driver)) && name == "information_schema";
+}
 }
 
 namespace search_detail {
+bool isSystemDatabase(K driver, const QString& database) {
+    const auto name = database.toCaseFolded();
+    if (isMySqlFamily(driver) || isAnalyticalMySql(driver))
+        return name == "mysql" || name == "sys" || name == "information_schema" || name == "performance_schema";
+    if (driver == K::SQLServer)
+        return name == "master" || name == "model" || name == "msdb" || name == "tempdb";
+    if (usesNativePostgres(driver))
+        return database == "template0" || database == "template1" || (driver == K::CockroachDb && database == "system");
+    if (driver == K::ClickHouse) return name == "system" || name == "information_schema";
+    if (isTrinoFamily(driver)) return name == "system";
+    if (isMongoFamily(driver)) return name == "admin" || name == "config" || name == "local";
+    return false;
+}
+
 TextMatcher::TextMatcher(const DatabaseSearchRequest& request) : request_(request) {
     if (request_.mode == DatabaseSearchMode::WholeWord) {
         const auto word = QStringLiteral(R"([\p{L}\p{M}\p{N}_])");
@@ -312,6 +349,13 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool sqlite = isFileDatabase(profile.driver);
     const bool service = usesSchemaAtConnection(profile.driver);
     const auto schemaFilter = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
+    if (request.excludeSystemObjects &&
+        (search_detail::isSystemDatabase(profile.driver, database) || isSystemSchema(profile.driver, schemaFilter)))
+        return out;
+    // Older snapshots for these drivers omit system objects during collection.
+    // Keep them usable with the default filter and use a distinct snapshot for the expanded inventory.
+    const bool includeSystemCatalog = !request.excludeSystemObjects &&
+        (profile.driver == K::SQLite || profile.driver == K::DuckDb || isDistributedPostgres(profile.driver));
     using Scope = QPair<QString, QString>;
     QMap<Scope, QStringList> candidates;
     const auto addScope = [&](const QString& db, const QString& schema) {
@@ -351,7 +395,6 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 if (namespaces.truncated) warn("连接目录已达到读取上限");
                 for (const auto& node : namespaces.nodes) {
                     if (node.kind != "database") continue;
-                    if (usesNativePostgres(profile.driver) && node.database.startsWith("template")) continue;
                     if (!candidates.contains({node.database, {}})) addScope(node.database, {});
                 }
             }
@@ -367,13 +410,18 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     constexpr int hitLimit = 2000;
     for (const auto& scope : scopes) {
         if (cancel->load()) break;
+        if (request.excludeSystemObjects &&
+            (search_detail::isSystemDatabase(profile.driver, scope.first) || isSystemSchema(profile.driver, scope.second)))
+            continue;
         const auto name = oracle ? scope.second : sqlite ? profile.name : scope.first;
         MetadataSnapshotPtr snapshot;
         target.database = scope.first;
         if (cache) try {
             for (const auto& variant : candidates.value(scope)) {
                 const auto key = metadataKey(target, target.database, variant);
-                for (const auto& candidate : {key, key + "-search"}) {
+                QStringList keys{key + "-search-system"};
+                if (!includeSystemCatalog) keys << key << key + "-search";
+                for (const auto& candidate : keys) {
                     auto read = cache->load(candidate);
                     const auto now = QDateTime::currentMSecsSinceEpoch();
                     if (!read || !read->definitionsRead || (commentsSearch && !read->commentsRead && canRefresh) || read->invalidated || read->refreshedMs > now ||
@@ -387,8 +435,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             try {
                 const auto generation = cache ? cache->generation(profile.id) : -1;
                 auto db = connectDatabase(target);
-                auto fresh = search_detail::collect(*db, target, scope.second, cancel);
-                fresh.key += "-search";
+                auto fresh = search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
+                fresh.key += includeSystemCatalog ? "-search-system" : "-search";
                 snapshot = std::make_shared<const MetadataSnapshot>(std::move(fresh));
                 ++out.refreshedScopes;
                 if (cache) try { cache->replace(*snapshot, generation); }
@@ -412,9 +460,9 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             const auto owner = object.kind == "schema" ? object.name : object.schema;
             if (!schemaFilter.isEmpty() && owner != schemaFilter) continue;
             if (oracle && owner != scope.second) continue;
-            if (wholeConnection && usesPostgresCompatibleSql(profile.driver) &&
-                (object.schema == "pg_catalog" || object.schema == "information_schema")) continue;
             if (profile.driver == K::SQLite && routine) continue; // Built-in SQLite functions have no database object identity.
+            if (request.excludeSystemObjects && (isSystemSchema(profile.driver, owner) ||
+                (profile.driver == K::SQLite && object.name.startsWith("sqlite_", Qt::CaseInsensitive)))) continue;
             ++out.scanned;
             CatalogNode node;
             node.kind = object.kind;
