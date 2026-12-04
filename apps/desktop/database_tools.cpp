@@ -52,6 +52,10 @@ QString siteName(const ConnectionProfile& profile, const CatalogNode& node) {
 }
 
 QString relationName(const CatalogNode& node) {
+    if (node.kind == "column") {
+        const auto prefix = node.schema.isEmpty() || node.schema == "main" ? QString{} : node.schema + ".";
+        return prefix + node.object + "." + node.name;
+    }
     if (node.kind == "schema" || node.kind == "database" || node.schema.isEmpty() || node.schema == "main")
         return node.object;
     return node.schema + "." + node.object;
@@ -59,7 +63,7 @@ QString relationName(const CatalogNode& node) {
 
 QString searchObjectKind(const QString& kind) {
     static const QHash<QString, QString> labels{
-        {"table", "表"}, {"view", "视图"}, {"materializedView", "物化视图"}, {"function", "函数"},
+        {"table", "表"}, {"view", "视图"}, {"column", "字段"}, {"materializedView", "物化视图"}, {"function", "函数"},
         {"procedure", "存储过程"}, {"database", "数据库"}, {"schema", "Schema"}, {"index", "索引"},
         {"constraint", "约束"}, {"sequence", "序列"}, {"trigger", "触发器"}, {"event", "事件"}, {"type", "类型"},
         {"synonym", "同义词"}, {"package", "包"}, {"redisKey", "键"}, {"mongoCollection", "集合"}};
@@ -597,10 +601,6 @@ public:
         return selected;
     }
     bool allSelected() const { return selected().size() == checks_.size(); }
-    void setChoiceEnabled(const QString& key, bool enabled) {
-        for (const auto& [id, box] : checks_)
-            if (id == key) box->setEnabled(enabled);
-    }
     std::function<void()> changed;
 
 private:
@@ -716,7 +716,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (isRedisFamily(driver)) return {"redisKey"};
     if (isMongoFamily(driver)) return {"mongoCollection"};
     if (isCommandDatabase(driver) || driver == K::Unknown || driver == K::Ssh) return {};
-    QStringList kinds{"table", "view"};
+    QStringList kinds{"table", "view", "column"};
     if (scope.database) kinds << "database";
     if (scope.schema || driver == K::SQLite) kinds << "schema";
     if (isMySqlFamily(driver) || driver == K::SQLite || driver == K::DuckDb || driver == K::Firebird ||
@@ -1020,11 +1020,7 @@ public:
         connect(refreshNamespaces_, &QToolButton::clicked, this, [this] { refreshNamespaceChoices(true); });
         scope_->changed = [this] { resetResults(); updateControls(); };
         connect(excludeSystem_, &QCheckBox::toggled, this, &DatabaseSearchPane::resetResults);
-        kinds_->changed = [this] {
-            updateDataChoice();
-            resetResults();
-            updateControls();
-        };
+        kinds_->changed = [this] { resetResults(); updateControls(); };
         connect(term_, &QLineEdit::textChanged, this, [this] { updateControls(); });
         connect(term_, &QLineEdit::returnPressed, this, &DatabaseSearchPane::search);
         connect(search_, &QToolButton::clicked, this, &DatabaseSearchPane::search);
@@ -1196,13 +1192,6 @@ private:
         database = database_->currentText();
     }
 
-    void updateDataChoice() {
-        const auto kinds = kinds_->selected();
-        const auto relations = {"table", "view", "materializedView", "mongoCollection", "redisKey"};
-        scope_->setChoiceEnabled("data", std::any_of(relations.begin(), relations.end(),
-            [&](const char* relation) { return kinds.contains(relation); }));
-    }
-
     void loadScope(const QString& selected, const QString& schema) {
         profileId = connection_->currentData().toString();
         const auto namespaces = namespaceControls_.value(profileId);
@@ -1212,22 +1201,10 @@ private:
         const auto supported = searchKinds(driver, namespaces);
         QList<QPair<QString, QString>> types;
         for (const auto& kind : supported) types.append({kind, searchObjectKind(kind)});
-        kinds_->setChoices(types, supported);
-
-        if (isRedisFamily(driver)) {
-            scope_->setChoices({{"names", "键名称"}, {"data", "键值"}}, {"names"});
-        } else if (isMongoFamily(driver)) {
-            scope_->setChoices({{"names", "集合名称"}, {"definitions", "集合与索引定义"},
-                                {"comments", "集合选项"}, {"data", "文档数据"}},
-                               {"names", "definitions", "comments"});
-        } else if (!supported.isEmpty()) {
-            scope_->setChoices({{"names", "对象和字段名称"}, {"definitions", "对象定义"},
-                                {"comments", "对象和字段注释"}, {"data", "表和视图数据"}},
-                               {"names", "definitions", "comments"});
-        } else {
-            scope_->setChoices({}, {});
-        }
-        updateDataChoice();
+        auto defaultKinds = supported;
+        defaultKinds.removeAll("column");
+        kinds_->setChoices(types, defaultKinds);
+        scope_->setChoices({{"names", "名称"}, {"comments", "注释"}}, {"names", "comments"});
     }
 
     void resetResults() {
@@ -1275,7 +1252,7 @@ private:
             const auto name = relationName(hit.node);
             auto* nameItem = new QStandardItem(icon, name);
             auto* summary = new QStandardItem(hit.matchPreview.text);
-            applySearchHighlights(*nameItem, hit.nameHighlights, int(name.size() - hit.node.object.size()));
+            applySearchHighlights(*nameItem, hit.nameHighlights, int(name.size() - hit.node.name.size()));
             applySearchHighlights(*summary, hit.matchPreview.highlights);
             model_->appendRow({nameItem, new QStandardItem(QString::number(hit.matches)),
                                new QStandardItem(searchObjectKind(hit.node.kind)), new QStandardItem(hit.node.database),
@@ -1288,21 +1265,17 @@ private:
         const auto selectedScopes = scope_->selected();
         DatabaseSearchScopes scopes;
         if (selectedScopes.contains("names")) scopes |= DatabaseSearchScope::ObjectNames;
-        if (selectedScopes.contains("definitions")) scopes |= DatabaseSearchScope::ObjectDefinitions;
         if (selectedScopes.contains("comments")) scopes |= DatabaseSearchScope::Comments;
-        if (selectedScopes.contains("data")) scopes |= DatabaseSearchScope::Data;
         const auto kind = drivers_.value(profileId);
-        const bool searchData = scopes.testFlag(DatabaseSearchScope::Data);
-        const bool requiresConnection = searchData || isCommandDatabase(kind);
         const auto namespaces = namespaceControls_.value(profileId);
         const auto databaseName = namespaces.database ? database_->currentText().trimmed() : QString{};
         const QPointer<DatabaseSearchPane> pane(this);
-        auto profile = lookup_(profileId, {}, requiresConnection);
+        auto profile = lookup_(profileId, {}, isCommandDatabase(kind));
         if (!profile || !pane) return;
         resetResults();
         const DatabaseSearchRequest request{namespaces.schema ? schema_->currentText().trimmed() : QString{},
             term_->text(), scopes, DatabaseSearchMode(modes_->checkedId()),
-            kinds_->allSelected() ? QStringList{} : kinds_->selected(), searchData, excludeSystem_->isChecked()};
+            kinds_->selected(), false, excludeSystem_->isChecked(), true};
         const auto cancel = cancel_ = cancellation();
         const bool canRefresh = isFileDatabase(kind) || (kind == K::H2 && profile->h2File) ||
             !profile->password.isEmpty() || profile->savePassword || profile->credentialSource == CredentialSource::Passwordless ||
@@ -1491,8 +1464,9 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             }
             if (hit.definition.isEmpty()) {
                 const auto location = QStringList{relation.database, relation.schema}.join(" / ");
-                const auto member = relation.detail.isEmpty() ? QString{} : "\n所属对象  " + relation.detail;
-                auto *details = new QLabel(searchObjectKind(relation.kind) + "  " + relation.object + "\n" +
+                const auto member = relation.detail.isEmpty() ? QString{} :
+                    (relation.kind == "column" ? "\n字段类型  " : "\n所属对象  ") + relation.detail;
+                auto *details = new QLabel(searchObjectKind(relation.kind) + "  " + relationName(relation) + "\n" +
                                            location + member, dialog);
                 details->setTextFormat(Qt::PlainText);
                 layout->addWidget(details);
@@ -1521,11 +1495,14 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
         // The menu owns a snapshot of its target while the navigation tree may refresh.
         QTreeWidgetItem table;
         QTreeWidgetItem item;
-        if (target.kind == "index" && target.object != target.name) {
+        if ((target.kind == "index" && target.object != target.name) ||
+            (target.kind == "column" && target.tableProperties.value("parentKind").toString() == "table")) {
             auto owner = target;
             owner.kind = "table";
             owner.name = owner.object;
             owner.key.clear();
+            owner.detail.clear();
+            owner.tableProperties.clear();
             table.setData(0, Qt::UserRole, profileId);
             table.setData(0, Qt::UserRole + 2, QVariant::fromValue(owner));
             table.addChild(&item);
@@ -1560,7 +1537,9 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             return candidate.object == target.object;
         };
         if (auto* existing = navigation_->findCatalogItem(id, matches)) {
-            showMenu(id, existing->data(0, Qt::UserRole + 2).value<CatalogNode>(), position);
+            auto resolved = existing->data(0, Qt::UserRole + 2).value<CatalogNode>();
+            if (target.kind == "column") resolved.tableProperties.insert("parentKind", target.tableProperties.value("parentKind"));
+            showMenu(id, resolved, position);
             return;
         }
         if (overloaded) {

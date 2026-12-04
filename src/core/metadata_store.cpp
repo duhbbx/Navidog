@@ -216,6 +216,9 @@ MetadataStore::MetadataStore(const QString &path)
           "CREATE TABLE IF NOT EXISTS search_comments(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "content TEXT NOT NULL CHECK(length(content)<=65536),PRIMARY KEY(scope,object_key),"
           "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS search_member_comments(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
+          "content TEXT NOT NULL CHECK(length(content)<=65536),PRIMARY KEY(scope,object_key,ordinal),"
+          "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS metadata_generations(profile_id TEXT PRIMARY KEY,generation INTEGER NOT NULL);"
           "PRAGMA user_version=1;");
   for (const auto &suffix : {QString{}, QString("-wal"), QString("-shm")})
@@ -335,10 +338,11 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
   }
   Stmt members(
       d->db,
-      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage,i.ordinal IS NOT NULL "
+      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage,i.ordinal IS NOT NULL,s.content "
       "FROM members m LEFT JOIN member_constraints c ON c.scope=m.scope AND c.object_key=m.object_key AND c.ordinal=m.ordinal "
       "LEFT JOIN member_generation g ON g.scope=m.scope AND g.object_key=m.object_key AND g.ordinal=m.ordinal "
       "LEFT JOIN invisible_members i ON i.scope=m.scope AND i.object_key=m.object_key AND i.ordinal=m.ordinal "
+      "LEFT JOIN search_member_comments s ON s.scope=m.scope AND s.object_key=m.object_key AND s.ordinal=m.ordinal "
       "WHERE m.scope=? ORDER BY m.object_key,m.ordinal");
   members.bind(1, key);
   int count = 0;
@@ -362,7 +366,8 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
     else if (storage == "virtual")
       c.postgresGenerated = sql::compiler::PostgresGeneratedStorage::Virtual;
     c.hidden = members.number(10) == 1;
-    loadedBytes += 2LL * (c.name.size() + c.type.size() + c.mode.size());
+    c.comments = members.text(11);
+    loadedBytes += 2LL * (c.name.size() + c.type.size() + c.mode.size() + c.comments.size());
     if (loadedBytes > 16 * 1024 * 1024)
       throw std::runtime_error("metadata cache snapshot byte limit exceeded");
     out->objects[*found].columns << c;
@@ -577,6 +582,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
       comments.done();
     }
     Stmt comment(d->db, "INSERT INTO search_comments VALUES(?,?,?)");
+    Stmt memberComment(d->db, "INSERT INTO search_member_comments VALUES(?,?,?,?)");
     Stmt object(d->db, "INSERT INTO objects VALUES(?,?,?,?,?,?,?,?,?,?)"),
         member(d->db, "INSERT INTO members VALUES(?,?,?,?,?,?,?,?,?)"),
         resultColumn(d->db, "INSERT INTO routine_result_columns VALUES(?,?,?,?,?)"),
@@ -674,7 +680,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
       for (const auto &c : o.columns) {
         if (++count > 100000)
           throw std::runtime_error("metadata cache member limit exceeded");
-        bytes += (c.name.size() + c.type.size() + c.mode.size()) * 2;
+        bytes += 2LL * (c.name.size() + c.type.size() + c.mode.size() + c.comments.size());
         if (bytes > 16 * 1024 * 1024)
           throw std::runtime_error(
               "metadata cache snapshot byte limit exceeded");
@@ -688,6 +694,13 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         member.bind(8, c.hasDefault);
         member.bind(9, c.variadic);
         member.done();
+        if (!c.comments.isEmpty()) {
+          memberComment.bind(1, s.key);
+          memberComment.bind(2, o.key);
+          memberComment.bind(3, c.ordinal);
+          memberComment.bind(4, c.comments);
+          memberComment.done();
+        }
         if (c.hidden) {
           invisibleMember.bind(1, s.key);
           invisibleMember.bind(2, o.key);

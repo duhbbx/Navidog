@@ -1220,6 +1220,12 @@ private slots:
             QCOMPARE(all.hits.size(),2); QCOMPARE(all.cachedScopes,2);
             const auto filtered=searchDatabaseObjects(profile,"second",request,path,false,token);
             QCOMPARE(filtered.hits.size(),1); QCOMPARE(filtered.hits.front().node.database,QString("second"));
+            auto separated = request;
+            separated.separateFields = true;
+            separated.scope |= DatabaseSearchScope::ObjectNames;
+            QVERIFY(searchDatabaseObjects(profile, {}, separated, path, false, token).hits.isEmpty());
+            separated.text = "items";
+            QCOMPARE(searchDatabaseObjects(profile, {}, separated, path, false, token).hits.size(), 2);
             cache.invalidate(profile.id,"second");
             QCOMPARE(searchDatabaseObjects(profile,{},request,path,false,token).hits.size(),1);
         }

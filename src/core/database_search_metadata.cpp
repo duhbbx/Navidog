@@ -2,6 +2,7 @@
 #include "table_design_internal.hpp"
 #include <QHash>
 #include <QSet>
+#include <algorithm>
 
 namespace navidog::search_detail {
 namespace {
@@ -138,17 +139,23 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
                     if (!kinds.isEmpty() && !kinds.contains(object.kind)) continue;
                     const auto member = row.value(2).toString();
                     if (definition && !member.isEmpty() && member != object.kind && member != object.key) continue;
-                    auto& dest = definition ? object.definition : object.comments;
+                    auto* dest = definition ? &object.definition : &object.comments;
+                    if (!definition && !member.isEmpty()) {
+                        const auto column = std::find_if(object.columns.begin(), object.columns.end(),
+                            [&](const auto& item) { return item.name == member; });
+                        if (column == object.columns.end()) continue;
+                        dest = &column->comments;
+                    }
                     const auto text = content;
                     const auto cost = 2LL * text.size();
-                    if (dest.toUtf8().size()+text.toUtf8().size()+1 > 65536 || bytes+cost > 8*1024*1024) {
+                    if (dest->toUtf8().size()+text.toUtf8().size()+1 > 65536 || bytes+cost > 8*1024*1024) {
                         if (definition) out.definitionsComplete = false;
                         else out.commentsComplete = false;
                         continue;
                     }
                     bytes += cost;
-                    if (!definition || lines) dest += (dest.isEmpty() ? QString{} : "\n") + text;
-                    else dest = text;
+                    if (!definition || lines) *dest += (dest->isEmpty() ? QString{} : "\n") + text;
+                    else *dest = text;
                 }
             }
         } catch (const std::exception&) {

@@ -328,6 +328,9 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool namesSearch = request.scope.testFlag(DatabaseSearchScope::ObjectNames);
     const bool definitionsSearch = request.scope.testFlag(DatabaseSearchScope::ObjectDefinitions);
     const bool commentsSearch = request.scope.testFlag(DatabaseSearchScope::Comments);
+    const bool fieldsSearch = request.separateFields && request.objectKinds.contains("column") &&
+        (namesSearch || commentsSearch);
+    const bool needsSeparateComments = request.separateFields && commentsSearch;
     const search_detail::TextMatcher matcher(request);
     DatabaseSearchResult out;
     const auto warn = [&](const QString& message) {
@@ -408,6 +411,29 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     qint64 resultBytes = 0;
     if (dataSearch && !canRefresh) warn("数据搜索需要打开连接，当前仅搜索已缓存的对象");
     constexpr int hitLimit = 2000;
+    const auto publish = [&](DatabaseSearchHit hit) {
+        const auto& node = hit.node;
+        resultBytes += 2LL * (hit.definition.size() + hit.previewSql.size() + hit.excerpt.size() + node.name.size() +
+            node.object.size() + node.schema.size() + node.database.size() + hit.matchPreview.text.size()) +
+            qsizetype(sizeof(QPair<int, int>)) * (hit.nameHighlights.size() + hit.matchPreview.highlights.size());
+        if (out.hits.size() >= hitLimit || resultBytes > 8*1024*1024) {
+            warn("结果达到显示上限，请缩小搜索范围");
+            return false;
+        }
+        out.hits.push_back(std::move(hit));
+        if (onHit) onHit(out.hits.back());
+        return true;
+    };
+    const auto matchComment = [&](const QString& comments) {
+        auto snippet = matcher.snippet(comments, "注释");
+        if (snippet.text.isEmpty() && comments.contains('\n')) {
+            for (const auto& line : comments.split('\n')) {
+                snippet = matcher.snippet(line, "注释");
+                if (!snippet.text.isEmpty()) break;
+            }
+        }
+        return snippet;
+    };
     for (const auto& scope : scopes) {
         if (cancel->load()) break;
         if (request.excludeSystemObjects &&
@@ -415,17 +441,26 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             continue;
         const auto name = oracle ? scope.second : sqlite ? profile.name : scope.first;
         MetadataSnapshotPtr snapshot;
+        MetadataSnapshotPtr namesOnlySnapshot;
         target.database = scope.first;
         if (cache) try {
             for (const auto& variant : candidates.value(scope)) {
                 const auto key = metadataKey(target, target.database, variant);
-                QStringList keys{key + "-search-system"};
+                QStringList keys{key + "-search-system-fields"};
+                if (!includeSystemCatalog) keys << key + "-search-fields";
+                keys << key + "-search-system";
                 if (!includeSystemCatalog) keys << key << key + "-search";
                 for (const auto& candidate : keys) {
                     auto read = cache->load(candidate);
                     const auto now = QDateTime::currentMSecsSinceEpoch();
-                    if (!read || !read->definitionsRead || (commentsSearch && !read->commentsRead && canRefresh) || read->invalidated || read->refreshedMs > now ||
+                    if (!read || !read->definitionsRead || read->invalidated || read->refreshedMs > now ||
                         now - read->refreshedMs >= MetadataSnapshot::ttlMs) continue;
+                    if (needsSeparateComments && !candidate.endsWith("-fields")) {
+                        if (namesSearch && (!namesOnlySnapshot || read->refreshedMs > namesOnlySnapshot->refreshedMs))
+                            namesOnlySnapshot = std::move(read);
+                        continue;
+                    }
+                    if (commentsSearch && !read->commentsRead && canRefresh) continue;
                     if (!snapshot || read->refreshedMs > snapshot->refreshedMs) snapshot = std::move(read);
                 }
             }
@@ -437,11 +472,18 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 auto db = connectDatabase(target);
                 auto fresh = search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
                 fresh.key += includeSystemCatalog ? "-search-system" : "-search";
+                if (request.separateFields) fresh.key += "-fields";
                 snapshot = std::make_shared<const MetadataSnapshot>(std::move(fresh));
                 ++out.refreshedScopes;
                 if (cache) try { cache->replace(*snapshot, generation); }
                     catch (const std::exception&) { warn(name + " · 缓存未保存"); }
             } catch (const std::exception& e) { warn(name + " · " + QString::fromUtf8(e.what())); }
+        }
+        const bool namesOnly = !snapshot && bool(namesOnlySnapshot);
+        if (namesOnly) {
+            snapshot = std::move(namesOnlySnapshot);
+            ++out.cachedScopes;
+            warn(name + " · 本地缓存需要更新注释，当前按名称查找");
         }
         if (!snapshot) continue;
         if (!snapshot->tablesComplete || !snapshot->routinesComplete || !snapshot->columnsComplete ||
@@ -455,7 +497,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             const bool relation = object.kind == "table" || object.kind == "view" || object.kind == "materializedView";
             const bool routine = object.kind == "function" || object.kind == "procedure";
             if (request.scope == DatabaseSearchScope::Data && !relation) continue;
-            if (!request.objectKinds.isEmpty() && !request.objectKinds.contains(object.kind)) continue;
+            const bool matchObject = request.objectKinds.isEmpty() || request.objectKinds.contains(object.kind);
+            if (!matchObject && !(fieldsSearch && relation)) continue;
             if (object.kind == "database" && object.name != scope.first) continue;
             const auto owner = object.kind == "schema" ? object.name : object.schema;
             if (!schemaFilter.isEmpty() && owner != schemaFilter) continue;
@@ -463,13 +506,37 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (profile.driver == K::SQLite && routine) continue; // Built-in SQLite functions have no database object identity.
             if (request.excludeSystemObjects && (isSystemSchema(profile.driver, owner) ||
                 (profile.driver == K::SQLite && object.name.startsWith("sqlite_", Qt::CaseInsensitive)))) continue;
-            ++out.scanned;
             CatalogNode node;
             node.kind = object.kind;
             node.name = node.object = object.name;
             node.database = sqlite || service ? QString{} : object.database;
             node.schema = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) ? QString{} : owner;
             if (!relation && !routine) node.detail = object.type;
+            if (fieldsSearch && relation) {
+                for (const auto& field : object.columns) {
+                    if (cancel->load()) break;
+                    ++out.scanned;
+                    auto nameRanges = namesSearch ? matcher.ranges(field.name) : SearchHighlightRanges{};
+                    auto comment = commentsSearch && !namesOnly ? matchComment(field.comments) : DatabaseSearchSnippet{};
+                    const bool nameMatched = !nameRanges.isEmpty();
+                    const bool commentMatched = !comment.text.isEmpty();
+                    if (!nameMatched && !commentMatched) continue;
+                    auto column = node;
+                    column.kind = "column";
+                    column.name = field.name;
+                    column.detail = field.type;
+                    column.expandable = false;
+                    column.tableProperties.insert("parentKind", object.kind);
+                    QStringList reasons;
+                    if (nameMatched) reasons << "名称";
+                    if (commentMatched) reasons << "注释";
+                    if (!publish({column, reasons.size(), {}, {}, reasons.join("、"),
+                                  commentMatched ? field.comments.left(4096) : QString{}, {},
+                                  std::move(nameRanges), std::move(comment)})) return out;
+                }
+            }
+            if (!matchObject || cancel->load()) continue;
+            ++out.scanned;
             QStringList matched;
             qint64 matches = 0;
             SearchHighlightRanges nameHighlights;
@@ -477,27 +544,30 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (namesSearch) {
                 nameHighlights = matcher.ranges(object.name);
                 qint64 names = nameHighlights.isEmpty() ? 0 : 1;
-                if (relation) {
+                if (relation && !request.separateFields) {
                     for (const auto& column : object.columns) {
                         if (!matcher.matches(column.name)) continue;
                         ++names;
                         if (matchPreview.text.isEmpty()) matchPreview = matcher.snippet(column.name, "字段");
                     }
                 }
-                if (names) { matches += names; matched << "名称 / 字段"; }
+                if (names) { matches += names; matched << (request.separateFields ? "名称" : "名称 / 字段"); }
             }
             if (definitionsSearch && matcher.matches(object.definition)) {
                 ++matches; matched << "定义";
                 if (matchPreview.text.isEmpty()) matchPreview = matcher.snippet(object.definition, "定义");
             }
-            if (commentsSearch && !object.comments.isEmpty()) {
-                auto comment = matcher.snippet(object.comments, "注释");
-                if (comment.text.isEmpty()) {
-                    for (const auto& line : object.comments.split('\n')) {
-                        comment = matcher.snippet(line, "注释");
-                        if (!comment.text.isEmpty()) break;
+            QString comments;
+            if (commentsSearch && !namesOnly) {
+                comments = object.comments;
+                if (relation && !request.separateFields) {
+                    for (const auto& field : object.columns) {
+                        if (field.comments.isEmpty() || comments.size() + field.comments.size() >= 65536) continue;
+                        if (!comments.isEmpty()) comments += '\n';
+                        comments += field.comments;
                     }
                 }
+                auto comment = matchComment(comments);
                 if (!comment.text.isEmpty()) {
                     ++matches; matched << "注释";
                     if (matchPreview.text.isEmpty()) matchPreview = std::move(comment);
@@ -577,17 +647,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 }
             }
             if (!matches || cancel->load()) continue;
-            const auto excerpt = matched.contains("注释") ? object.comments.left(4096) : QString{};
+            const auto excerpt = matched.contains("注释") ? comments.left(4096) : QString{};
             const auto definition = preview.isEmpty() ? object.definition : QString{};
-            resultBytes += 2LL * (definition.size()+preview.size()+excerpt.size()+object.name.size()+
-                object.schema.size()+object.database.size()+matchPreview.text.size()) +
-                qsizetype(sizeof(QPair<int, int>)) * (nameHighlights.size()+matchPreview.highlights.size());
-            if (out.hits.size() >= hitLimit || resultBytes > 8*1024*1024) {
-                warn("结果达到显示上限，请缩小搜索范围"); return out;
-            }
-            out.hits.push_back({node,matches,preview,definition,matched.join("、"),excerpt,object.key,
-                                std::move(nameHighlights),std::move(matchPreview)});
-            if (onHit) onHit(out.hits.back());
+            if (!publish({node,matches,preview,definition,matched.join("、"),excerpt,object.key,
+                          std::move(nameHighlights),std::move(matchPreview)})) return out;
         }
     }
     if (!out.cachedScopes && !out.refreshedScopes && !cancel->load() && !canRefresh)
