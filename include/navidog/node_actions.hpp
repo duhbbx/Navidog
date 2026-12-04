@@ -21,9 +21,12 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
     }
     if(kind=="root") return {A::NewConnection,A::NewGroup,A::ImportConnections};
     if(kind=="group") return {A::NewConnection,A::NewGroup,A::Separator,A::RenameGroup,A::DeleteGroup};
-    if(kind=="connection" && driver==DatabaseKind::Ssh)
-        return {opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::DeleteConnection,
-                A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::MoveConnection};
+    if(kind=="connection" && driver==DatabaseKind::Ssh) {
+        QVector<A> actions{A::Connect};
+        if (opened) actions << A::Disconnect;
+        return actions << A::Separator << A::EditConnection << A::DeleteConnection <<
+            A::DuplicateConnection << A::RenameConnection << A::ExportConnection << A::MoveConnection;
+    }
     if(kind=="connection") {
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;

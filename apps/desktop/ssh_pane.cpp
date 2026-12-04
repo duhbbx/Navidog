@@ -1,34 +1,25 @@
 #include "ssh_pane.hpp"
+#include "ssh_terminal.hpp"
 #include "components.hpp"
 #include "navidog/ssh_session.hpp"
-#include <QApplication>
-#include <QClipboard>
-#include <QContextMenuEvent>
-#include <QTextBlock>
 #include <algorithm>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFontDatabase>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QInputDialog>
-#include <QKeyEvent>
 #include <QLocale>
 #include <QMessageBox>
-#include <QPlainTextEdit>
+#include <QSet>
+#include <QSignalBlocker>
+#include <QSplitter>
 #include <QThread>
 #include <QTimer>
 #include <QTreeWidget>
 #include <map>
-
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-#include <QStringDecoder>
-#else
-#include <QTextCodec>
-#endif
 
 Q_DECLARE_METATYPE(navidog::SftpDirectory)
 
@@ -39,197 +30,6 @@ using navidog::ui::TextInput;
 using Icon = navidog::ui::QuickActionIcon;
 using Profile = navidog::ConnectionProfile;
 using Session = navidog::SshSession;
-
-class ShellView final : public QPlainTextEdit {
-public:
-    explicit ShellView(QWidget* parent) : QPlainTextEdit(parent) {
-        setObjectName("sshTerminal");
-        setAccessibleName("SSH 终端");
-        setReadOnly(true);
-        setAttribute(Qt::WA_InputMethodEnabled, true);
-        setUndoRedoEnabled(false);
-        const auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-        setFont(fixed);
-        setStyleSheet(QString("QPlainTextEdit#sshTerminal { font-family: \"%1\"; padding: 6px; }")
-                      .arg(fixed.family()));
-        setMaximumBlockCount(6000);
-        setLineWrapMode(QPlainTextEdit::NoWrap);
-        position_ = QTextCursor(document());
-    }
-
-    std::function<void(QByteArray)> send;
-    std::function<void(int, int)> resized;
-
-    QSize cells() const {
-        const auto metrics = fontMetrics();
-        return {qMax(1, viewport()->width() / qMax(1, metrics.horizontalAdvance('M'))),
-                qMax(1, viewport()->height() / qMax(1, metrics.lineSpacing()))};
-    }
-
-    void output(const QByteArray &bytes) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-        const QString decoded = decoder_(bytes);
-#else
-        const QString decoded = decoder_->toUnicode(bytes);
-#endif
-        QTextCursor cursor(position_);
-        cursor.beginEditBlock();
-        QString text;
-        auto flush = [&] {
-            if (text.isEmpty()) return;
-            // CR and backspace let line-oriented tools update their current line.
-            if (cursor.positionInBlock() < cursor.block().length() - 1) {
-                const int replace = qMin(int(text.size()), cursor.block().length() - 1 - cursor.positionInBlock());
-                cursor.setPosition(cursor.position() + replace, QTextCursor::KeepAnchor);
-            }
-            cursor.insertText(text);
-            text.clear();
-        };
-        for (const auto ch : decoded) {
-            if (escape_ == Escape::Start) {
-                escape_ = ch == '[' ? Escape::Csi : ch == ']' || ch == 'P' || ch == '_' ||
-                    ch == '^' || ch == 'X' ? Escape::String :
-                    ch.unicode() >= 0x20 && ch.unicode() <= 0x2f ? Escape::Intermediate : Escape::None;
-                continue;
-            }
-            if (escape_ == Escape::String || escape_ == Escape::StringEnd) {
-                if (ch == QChar(7) || (escape_ == Escape::StringEnd && ch == '\\')) escape_ = Escape::None;
-                else escape_ = ch == QChar(27) ? Escape::StringEnd : Escape::String;
-                continue;
-            }
-            if (escape_ == Escape::Csi || escape_ == Escape::Intermediate) {
-                const int finalByte = escape_ == Escape::Csi ? 0x40 : 0x30;
-                if (ch.unicode() >= finalByte && ch.unicode() <= 0x7e) {
-                    if (escape_ == Escape::Csi && ch == 'K') {
-                        cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-                        cursor.removeSelectedText();
-                    }
-                    escape_ = Escape::None;
-                }
-                continue;
-            }
-            if (ch.unicode() >= 0x20 && !ch.isPrint() && !ch.isSpace() &&
-                ch.category() != QChar::Other_Format && !ch.isSurrogate()) continue;
-            if (ch.unicode() >= 0x20 || ch == '\t') {
-                text += ch;
-                // Long lines must be bounded even when a process never emits a newline.
-                if (cursor.positionInBlock() + text.size() >= 16384) {
-                    flush();
-                    cursor.insertBlock();
-                }
-                continue;
-            }
-            flush();
-            if (ch == '\n') {
-                cursor.movePosition(QTextCursor::EndOfBlock);
-                cursor.insertBlock();
-            } else if (ch == '\r') cursor.movePosition(QTextCursor::StartOfBlock);
-            else if (ch == '\b' && cursor.positionInBlock() > 0) cursor.movePosition(QTextCursor::PreviousCharacter);
-            else if (ch == QChar(27)) escape_ = Escape::Start;
-        }
-        flush();
-        cursor.endEditBlock();
-        position_ = cursor;
-        constexpr int maximumCharacters = 1024 * 1024;
-        if (document()->characterCount() > maximumCharacters) {
-            QTextCursor trim(document());
-            trim.setPosition(document()->characterCount() - maximumCharacters);
-            trim.movePosition(QTextCursor::Start, QTextCursor::KeepAnchor);
-            trim.removeSelectedText();
-        }
-        if (!textCursor().hasSelection()) {
-            setTextCursor(position_);
-            ensureCursorVisible();
-        }
-    }
-
-    void reset() {
-        clear();
-        position_ = QTextCursor(document());
-        escape_ = Escape::None;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-        decoder_.resetState();
-#else
-        decoder_.reset(QTextCodec::codecForName("UTF-8")->makeDecoder());
-#endif
-    }
-
-protected:
-    void resizeEvent(QResizeEvent* event) override {
-        QPlainTextEdit::resizeEvent(event);
-        const auto size = cells();
-        if (resized) resized(size.width(), size.height());
-    }
-
-    void keyPressEvent(QKeyEvent* event) override {
-        if (!send) { QPlainTextEdit::keyPressEvent(event); return; }
-        if (event->matches(QKeySequence::Copy) && textCursor().hasSelection()) { copy(); return; }
-        if (event->matches(QKeySequence::Paste)) { pasteText(); return; }
-        if (event->matches(QKeySequence::SelectAll)) { selectAll(); return; }
-        QByteArray data;
-#ifdef Q_OS_MAC
-        const bool control = event->modifiers().testFlag(Qt::MetaModifier);
-#else
-        const bool control = event->modifiers().testFlag(Qt::ControlModifier);
-#endif
-        if (control && event->key() >= Qt::Key_A && event->key() <= Qt::Key_Z)
-            data += char(event->key() - Qt::Key_A + 1);
-        else {
-            switch (event->key()) {
-            case Qt::Key_Return: case Qt::Key_Enter: data = "\r"; break;
-            case Qt::Key_Backspace: data = "\x7f"; break;
-            case Qt::Key_Tab: data = "\t"; break;
-            case Qt::Key_Escape: data = "\x1b"; break;
-            case Qt::Key_Up: data = "\x1b[A"; break;
-            case Qt::Key_Down: data = "\x1b[B"; break;
-            case Qt::Key_Right: data = "\x1b[C"; break;
-            case Qt::Key_Left: data = "\x1b[D"; break;
-            case Qt::Key_Home: data = "\x1b[H"; break;
-            case Qt::Key_End: data = "\x1b[F"; break;
-            case Qt::Key_Delete: data = "\x1b[3~"; break;
-            default:
-                if (!control && !(event->modifiers() & Qt::ControlModifier))
-                    data = event->text().toUtf8();
-                break;
-            }
-        }
-        if (!data.isEmpty()) send(std::move(data));
-        event->accept();
-    }
-
-    void inputMethodEvent(QInputMethodEvent* event) override {
-        if (send && !event->commitString().isEmpty()) send(event->commitString().toUtf8());
-        else QPlainTextEdit::inputMethodEvent(event);
-    }
-
-    void contextMenuEvent(QContextMenuEvent* event) override {
-        QMenu menu;
-        auto* copyAction = menu.addAction("复制");
-        copyAction->setEnabled(textCursor().hasSelection());
-        QObject::connect(copyAction, &QAction::triggered, this, &QPlainTextEdit::copy);
-        auto* pasteAction = menu.addAction("粘贴到终端");
-        pasteAction->setEnabled(bool(send));
-        QObject::connect(pasteAction, &QAction::triggered, this, [this]{ pasteText(); });
-        menu.exec(event->globalPos());
-    }
-
-private:
-    void pasteText() {
-        auto text = QApplication::clipboard()->text();
-        text.replace("\r\n", "\n");
-        text.replace('\n', '\r');
-        if (send) send(text.toUtf8());
-    }
-
-    enum class Escape { None, Start, Csi, Intermediate, String, StringEnd };
-    Escape escape_ = Escape::None;
-    QTextCursor position_;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    QStringDecoder decoder_{QStringDecoder::Utf8};
-#else
-    std::unique_ptr<QTextDecoder> decoder_{QTextCodec::codecForName("UTF-8")->makeDecoder()};
-#endif
-};
 
 class Worker final : public QObject {
     Q_OBJECT
@@ -409,7 +209,7 @@ QString readName(QWidget* owner, const QString &title, const QString &initial = 
 
 class SshPane::State {
 public:
-    State(SshPane* pane, TrustHostKey trust, std::function<void(bool)> status)
+    State(SshPane* pane, TrustHostKey trust, std::function<void()> status)
         : pane_(pane), trust_(std::move(trust)), statusChanged_(std::move(status)) {
         qRegisterMetaType<navidog::SftpDirectory>();
         auto* root = new QVBoxLayout(pane_);
@@ -429,14 +229,14 @@ public:
         titles->addWidget(host_);
         titles->addWidget(status_);
         header->addLayout(titles, 1);
-        reconnect_ = button(header, "重连", "sshReconnect", Icon::Refresh, [this] { start(profile_); });
+        reconnect_ = button(header, "重连", "sshReconnect", Icon::Refresh, [this] { reconnect(); });
         disconnect_ = button(header, "断开", "sshDisconnect", Icon::Disconnect, [this] { stop("已断开"); });
         root->addLayout(header);
 
         tabs_ = new QTabWidget;
         tabs_->setObjectName("sshWorkspaceTabs");
         tabs_->setDocumentMode(true);
-        terminal_ = new ShellView(tabs_);
+        terminal_ = new SshTerminal(tabs_);
         tabs_->addTab(terminal_, navidog::ui::quickActionIcon(Icon::Terminal, false), "终端");
         buildFiles();
         buildForwards();
@@ -471,7 +271,7 @@ public:
             waiting_ = false;
             online_ = true;
             status_->setText(banner.isEmpty() ? QStringLiteral("已连接") : QString("已连接 · %1").arg(banner));
-            statusChanged_(true);
+            statusChanged_();
             wireFiles();
             updateActions();
             if (tabs_->currentIndex() == 1) list(".");
@@ -500,9 +300,9 @@ public:
         });
         QObject::connect(worker, &Worker::shellReady, pane_, [this, generation] {
             if (generation != generation_) return;
-            terminal_->send = [this](QByteArray bytes) {
+            terminal_->setSender([this](QByteArray bytes) {
                 call(shell_, [bytes = std::move(bytes)](Worker* worker) { worker->send(bytes); });
-            };
+            });
             if (tabs_->currentIndex() == 0) terminal_->setFocus(Qt::OtherFocusReason);
         });
         QObject::connect(worker, &Worker::shellOutput, pane_, [this, generation](const QByteArray &bytes) {
@@ -515,7 +315,7 @@ public:
         });
         QObject::connect(worker, &Worker::shellEnded, pane_, [this, generation](const QString &message) {
             if (generation != generation_) return;
-            terminal_->send = {};
+            terminal_->setSender({});
             notice_->setText(message);
         });
         call(shell_, [size = terminal_->cells()](Worker* worker) { worker->connectShell(size); });
@@ -525,17 +325,23 @@ public:
         const bool notify = online_;
         release();
         online_ = waiting_ = busy_ = false;
-        terminal_->send = {};
+        terminal_->setSender({});
         status_->setText(status);
         directory_.clear();
         remotePath_->clear();
         filesTree_->clear();
+        {
+            const QSignalBlocker block(folders_);
+            folders_->clear();
+        }
         forwardsTree_->clear();
         updateActions();
-        if (notify) statusChanged_(false);
+        if (notify) statusChanged_();
     }
 
     bool active() const { return online_ || waiting_; }
+    bool connected() const { return online_; }
+    void reconnect() { start(profile_); }
 
 private:
     static QLabel* label(const QString &name) {
@@ -596,14 +402,86 @@ private:
         tools->addStretch();
         cancel_ = button(tools, "取消传输", "sftpCancel", Icon::Stop, [this] { if (transfer_) transfer_->store(true); });
         layout->addLayout(tools);
+        auto* split = new QSplitter(Qt::Horizontal);
+        split->setChildrenCollapsible(false);
+        folders_ = tree("sftpDirectoryTree", {"远程目录"});
+        folders_->setAccessibleName("SFTP 远程目录树");
+        folders_->setRootIsDecorated(true);
+        folders_->setMinimumWidth(140);
         filesTree_ = tree("sftpFiles", {"名称", "大小", "修改时间"});
-        layout->addWidget(filesTree_, 1);
+        split->addWidget(folders_);
+        split->addWidget(filesTree_);
+        split->setStretchFactor(1, 1);
+        split->setSizes({210, 720});
+        layout->addWidget(split, 1);
+        QObject::connect(folders_, &QTreeWidget::currentItemChanged, pane_, [this](QTreeWidgetItem* item) {
+            if (!item) return;
+            const auto path = item->data(0, Qt::UserRole).toString();
+            if (path != directory_) list(path);
+        });
+        QObject::connect(folders_, &QTreeWidget::itemExpanded, pane_, [this](QTreeWidgetItem* item) {
+            const auto path = item->data(0, Qt::UserRole).toString();
+            if (path != directory_ && !item->data(0, Qt::UserRole + 1).toBool()) list(path);
+        });
         QObject::connect(filesTree_, &QTreeWidget::itemSelectionChanged, pane_, [this]{ updateActions(); });
         QObject::connect(filesTree_, &QTreeWidget::itemActivated, pane_, [this](QTreeWidgetItem* item){
             if (item->data(0, Qt::UserRole + 1).toBool() || item->data(0, Qt::UserRole + 2).toBool())
                 list(childPath(directory_, item->data(0, Qt::UserRole).toString()));
         });
         tabs_->addTab(page, navidog::ui::quickActionIcon(Icon::Folder, false), "SFTP 文件");
+    }
+
+    static QTreeWidgetItem* newDirectory(const QString &name, const QString &path) {
+        auto* item = new QTreeWidgetItem({name});
+        item->setData(0, Qt::UserRole, path);
+        item->setIcon(0, navidog::ui::quickActionIcon(Icon::Folder, false));
+        item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+        return item;
+    }
+
+    QTreeWidgetItem* directoryItem(const QString &path) {
+        auto* item = folders_->topLevelItem(0);
+        if (!item) {
+            item = newDirectory("/", "/");
+            folders_->addTopLevelItem(item);
+        }
+        QString absolute = "/";
+        for (const auto &segment : path.split('/', Qt::SkipEmptyParts)) {
+            absolute = childPath(absolute, segment);
+            QTreeWidgetItem* child = nullptr;
+            for (int i = 0; i < item->childCount(); ++i)
+                if (item->child(i)->data(0, Qt::UserRole).toString() == absolute) {
+                    child = item->child(i);
+                    break;
+                }
+            if (!child) {
+                child = newDirectory(segment, absolute);
+                item->addChild(child);
+            }
+            item->setExpanded(true);
+            item = child;
+        }
+        return item;
+    }
+
+    void updateDirectoryTree(const navidog::SftpDirectory &result) {
+        const QSignalBlocker block(folders_);
+        auto* item = directoryItem(result.path);
+        QSet<QString> names;
+        for (const auto &entry : result.entries)
+            if (entry.directory) names.insert(entry.name);
+        for (int i = item->childCount() - 1; i >= 0; --i) {
+            const auto name = item->child(i)->text(0);
+            if (!names.remove(name) && !result.truncated) delete item->takeChild(i);
+        }
+        for (const auto &name : names)
+            item->addChild(newDirectory(name, childPath(result.path, name)));
+        item->sortChildren(0, Qt::AscendingOrder);
+        item->setData(0, Qt::UserRole + 1, true);
+        item->setChildIndicatorPolicy(QTreeWidgetItem::DontShowIndicatorWhenChildless);
+        item->setExpanded(true);
+        folders_->setCurrentItem(item);
+        folders_->scrollToItem(item);
     }
 
     void buildForwards() {
@@ -672,6 +550,7 @@ private:
             if (generation != generation_) return;
             directory_ = result.path;
             remotePath_->setText(directory_);
+            updateDirectoryTree(result);
             filesTree_->clear();
             auto entries = result.entries;
             std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
@@ -693,7 +572,13 @@ private:
         });
         QObject::connect(worker, &Worker::jobDone, pane_, [this, generation](const QString &message) {
             if (generation != generation_) return;
-            if (!message.isEmpty()) notice_->setText(message);
+            if (!message.isEmpty()) {
+                notice_->setText(message);
+                if (!directory_.isEmpty()) {
+                    const QSignalBlocker block(folders_);
+                    folders_->setCurrentItem(directoryItem(directory_));
+                }
+            }
             else if (transfer_) notice_->setText("传输完成");
             transfer_.reset();
             setBusy(false);
@@ -804,6 +689,7 @@ private:
         reconnect_->setEnabled(!waiting_);
         disconnect_->setEnabled(waiting_ || online_);
         remotePath_->setEnabled(ready);
+        folders_->setEnabled(ready);
         refresh_->setEnabled(ready);
         up_->setEnabled(listing && directory_ != "/");
         upload_->setEnabled(listing);
@@ -826,7 +712,7 @@ private:
 
     SshPane* pane_;
     TrustHostKey trust_;
-    std::function<void(bool)> statusChanged_;
+    std::function<void()> statusChanged_;
     Profile profile_;
     WorkerThread shell_, files_;
     int generation_ = 0;
@@ -834,25 +720,31 @@ private:
     navidog::Cancellation transfer_;
     QString directory_;
     QTabWidget* tabs_;
-    ShellView* terminal_;
+    SshTerminal* terminal_;
     QLabel *host_, *status_, *notice_;
     TextInput* remotePath_;
-    QTreeWidget *filesTree_, *forwardsTree_;
+    QTreeWidget *folders_, *filesTree_, *forwardsTree_;
     Button *reconnect_, *disconnect_, *up_, *refresh_, *upload_, *download_, *mkdir_, *rename_, *remove_,
            *cancel_, *addForward_, *stopForward_;
 };
 
-SshPane::SshPane(Profile profile, TrustHostKey trust, std::function<void(bool)> onStatus, QWidget* parent)
-    : WorkspacePane(parent), state_(std::make_unique<State>(this, std::move(trust), std::move(onStatus))) {
+SshPane::SshPane(Profile profile, int sessionNumber, TrustHostKey trust,
+                 std::function<void()> onStatus, QWidget* parent)
+    : WorkspacePane(parent), sessionNumber_(sessionNumber),
+      state_(std::make_unique<State>(this, std::move(trust), std::move(onStatus))) {
     setObjectName("sshWorkspace");
     kind = navidog::WorkspaceTabKind::Ssh;
     profileId = profile.id;
-    connectHost(std::move(profile));
+    state_->start(std::move(profile));
 }
 
 SshPane::~SshPane() = default;
-void SshPane::connectHost(Profile profile) { state_->start(std::move(profile)); }
 void SshPane::disconnectHost() { state_->stop("已断开"); }
+void SshPane::reconnectHost() { state_->reconnect(); }
+bool SshPane::connected() const { return state_->connected(); }
 bool SshPane::active() const { return state_->active(); }
+QString SshPane::tabTitle(const QString &profileName) const {
+    return sessionNumber_ == 1 ? profileName : QString("%1 (%2)").arg(profileName).arg(sessionNumber_);
+}
 
 #include "ssh_pane.moc"

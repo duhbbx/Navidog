@@ -239,8 +239,12 @@ public:
         if (!shell_) fail("无法打开 SSH 终端：" + lastError(session_));
         checked(libssh2_channel_handle_extended_data2(shell_, LIBSSH2_CHANNEL_EXTENDED_DATA_MERGE),
                 "无法合并终端输出");
-        checked(libssh2_channel_request_pty_ex(shell_, "dumb", 4, nullptr, 0,
-                qMax(1, columns), qMax(1, rows), 0, 0), "服务器未分配 SSH 伪终端");
+        constexpr char terminal[] = "xterm-256color";
+        // RFC 4254 VERASE followed by the TTY_OP_END opcode.
+        constexpr char modes[] = {3, 0, 0, 0, 127, 0};
+        checked(libssh2_channel_request_pty_ex(shell_, terminal, sizeof(terminal) - 1,
+                modes, sizeof(modes), qMax(1, columns), qMax(1, rows), 0, 0),
+                "服务器未分配 SSH 伪终端");
         checked(libssh2_channel_shell(shell_), "无法启动远程 Shell");
         libssh2_session_set_blocking(session_, 0);
     }

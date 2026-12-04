@@ -189,6 +189,32 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         });
     connect(tabs_, &QTabWidget::currentChanged, tabDetails, &QWidget::hide);
     connect(tabBar, &QTabBar::tabMoved, tabDetails, &QWidget::hide);
+    tabBar->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(tabBar, &QTabBar::customContextMenuRequested, this, [this, tabBar, tabDetails](const QPoint &point) {
+        QPointer<SshPane> pane(dynamic_cast<SshPane*>(tabs_->widget(tabBar->tabAt(point))));
+        if (!pane) return;
+        tabDetails->hide();
+        using Icon = navidog::ui::QuickActionIcon;
+        QMenu menu(tabBar);
+        menu.setObjectName("sshWorkspaceTabMenu");
+        navidog::ui::addIconAction(menu, Icon::Copy, "复制会话", this, [this, id = pane->profileId] {
+            openSshWorkspace(id);
+        })->setObjectName("sshDuplicateSession");
+        auto* reconnect = navidog::ui::addIconAction(menu, Icon::Refresh, "重连", this, [pane] {
+            if (pane) pane->reconnectHost();
+        });
+        reconnect->setEnabled(!pane->active());
+        auto* disconnect = navidog::ui::addIconAction(menu, Icon::Disconnect, "断开连接", this, [pane] {
+            if (pane) pane->disconnectHost();
+        });
+        disconnect->setObjectName("sshDisconnectSession");
+        disconnect->setEnabled(pane->active());
+        menu.addSeparator();
+        navidog::ui::addIconAction(menu, Icon::Close, "关闭标签页", this, [this, pane] {
+            if (pane) requestCloseWorkspaceTab(pane);
+        })->setObjectName("sshCloseSessionTab");
+        menu.exec(tabBar->mapToGlobal(point));
+    });
 
     // 添加到工作区域
     split->addWidget(workspace);
@@ -815,12 +841,14 @@ void MainWindow::closeConnection(QTreeWidgetItem *item) {
             "connection")
         return;
     const auto id = item->data(0, Qt::UserRole).toString();
+    bool ssh = false;
     for (int i = 0; i < tabs_->count(); ++i) {
         if (auto* pane = dynamic_cast<SshPane*>(tabs_->widget(i)); pane && pane->profileId == id) {
             pane->disconnectHost();
-            return;
+            ssh = true;
         }
     }
+    if (ssh) return;
     if (service_.busy()) return;
     const QPersistentModelIndex index(navigation_->indexFor(item));
     navigation_->setDialogOpen(true);
@@ -1053,19 +1081,15 @@ void MainWindow::openSshWorkspace(const QString &id) {
         showError("无法打开 SSH 连接", "此构建未包含 SSH 支持。");
         return;
     }
-    for (int i = 0; i < tabs_->count(); ++i) {
-        if (auto* pane = dynamic_cast<SshPane*>(tabs_->widget(i)); pane && pane->profileId == id) {
-            tabs_->setCurrentWidget(pane);
-            if (!pane->active()) {
-                const auto profile = connectionController_->authenticatedProfile(id);
-                if (profile) pane->connectHost(*profile);
-            }
-            return;
-        }
-    }
     const auto profile = connectionController_->authenticatedProfile(id);
     if (!profile) return;
-    auto* pane = new SshPane(*profile, [this, id](const QString &key) {
+    QSet<int> usedNumbers;
+    for (int i = 0; i < tabs_->count(); ++i)
+        if (auto* pane = dynamic_cast<SshPane*>(tabs_->widget(i)); pane && pane->profileId == id)
+            usedNumbers.insert(pane->sessionNumber());
+    int session = 1;
+    while (usedNumbers.contains(session)) ++session;
+    auto* pane = new SshPane(*profile, session, [this, id](const QString &key) {
         auto found = std::find_if(profiles_.begin(), profiles_.end(), [&](const auto &p) { return p.id == id; });
         if (found == profiles_.end()) return false;
         const auto previous = found->ssh.hostKey;
@@ -1073,11 +1097,19 @@ void MainWindow::openSshWorkspace(const QString &id) {
         if (saveWorkspace()) return true;
         found->ssh.hostKey = previous;
         return false;
-    }, [this, id](bool connected) {
+    }, [this, id] {
+        bool connected = false;
+        for (int i = 0; i < tabs_->count(); ++i) {
+            const auto* pane = dynamic_cast<const SshPane*>(tabs_->widget(i));
+            if (pane && pane->profileId == id && pane->connected()) {
+                connected = true;
+                break;
+            }
+        }
         navigation_->setSshConnected(id, connected);
         refreshConnectionStates();
     });
-    const int index = addWorkspaceTab(pane, profile->name);
+    const int index = addWorkspaceTab(pane, pane->tabTitle(profile->name));
     tabs_->setCurrentIndex(index);
 }
 
@@ -1119,10 +1151,9 @@ void MainWindow::handleConnectionSaved(const QString &id, bool edited, bool endp
         for (int i = tabs_->count() - 1; i >= 0; --i) {
             if (auto* pane = dynamic_cast<SshPane*>(tabs_->widget(i)); pane && pane->profileId == id) {
                 if (endpointChanged) {
-                    pane->disconnectHost();
                     disposeWorkspacePane(pane);
                 } else {
-                    tabs_->setTabText(i, name);
+                    tabs_->setTabText(i, pane->tabTitle(name));
                 }
             }
         }
@@ -1731,6 +1762,11 @@ void MainWindow::updateNodeActions() {
     const bool connected =
         connection &&
         navigation_->connectionOpen(item->data(0, Qt::UserRole).toString());
+    const auto p =
+        std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
+            return item && p.id == item->data(0, Qt::UserRole).toString();
+        });
+    const bool ssh = p != profiles_.cend() && p->driver == navidog::DatabaseKind::Ssh;
     quickEntries_->setNewConnectionEnabled(idle);
     removeConnectionButton_->setEnabled(
         idle && connection &&
@@ -1743,25 +1779,25 @@ void MainWindow::updateNodeActions() {
         removeAction_->setEnabled(idle && connection &&
                                   item->data(0, Qt::UserRole).toString() !=
                                       "harbor-demo");
-    if (connectAction_)
-        connectAction_->setEnabled(idle && connection && !connected);
+    if (connectAction_) {
+        connectAction_->setText(ssh ? "新建 SSH 会话" : "打开连接");
+        connectAction_->setEnabled(connection && (ssh || (idle && !connected)));
+    }
     if (editConnectionAction_)
         editConnectionAction_->setEnabled(
             connection && !service_.operationBusy() &&
             !service_.catalogBusy() && !workspaceCloseFlow_ &&
             pendingCloseTabs_.isEmpty() && pendingEditAfterClose_.isEmpty());
-    if (disconnectAction_)
-        disconnectAction_->setEnabled(idle && connection && connected);
+    if (disconnectAction_) {
+        disconnectAction_->setText(ssh ? "断开所有 SSH 会话" : "关闭连接");
+        disconnectAction_->setEnabled((idle || ssh) && connection && connected);
+    }
     if (refreshAction_)
         refreshAction_->setEnabled(idle && item && !group && node.expandable);
     const bool create =
         item && (node.kind == "schema" || node.kind == "tables" ||
                  node.kind == "tableGroup" || node.kind == "table" ||
                  node.kind == "database");
-    auto p =
-        std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
-            return item && p.id == item->data(0, Qt::UserRole).toString();
-        });
     const bool writable = idle && p != profiles_.cend() && !p->readOnly &&
                           p->driver != navidog::DatabaseKind::Dameng &&
                           !navidog::usesExtendedCatalog(p->driver);

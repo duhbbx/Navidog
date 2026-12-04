@@ -3,6 +3,8 @@
 #include "navidog/credentials.hpp"
 #include "navidog/profile_store.hpp"
 #include "navidog/secret_store.hpp"
+#include <QFile>
+#include <QFileInfo>
 #include <QInputDialog>
 #include "message_dialog.hpp"
 #include <QScopeGuard>
@@ -10,6 +12,22 @@
 #include <QUuid>
 #include <algorithm>
 #include <utility>
+
+namespace {
+bool unencryptedOpenSshKey(const QString &path) {
+    QFile key(path);
+    if (!QFileInfo(key).isFile() || !key.open(QIODevice::ReadOnly) ||
+        key.readLine(64).trimmed() != "-----BEGIN OPENSSH PRIVATE KEY-----")
+        return false;
+    // The OpenSSH header is followed by a length-prefixed cipher name.
+    auto encoded = key.readLine(96).trimmed();
+    auto header = QByteArray::fromBase64(encoded.left(32));
+    const bool unencrypted = header.startsWith(QByteArrayLiteral("openssh-key-v1\0\0\0\0\x04" "none"));
+    encoded.fill('\0');
+    header.fill('\0');
+    return unencrypted;
+}
+}
 
 ConnectionController::ConnectionController(
     navidog::QueryService &service, const navidog::ProfileStore &store,
@@ -207,7 +225,8 @@ bool ConnectionController::promptPassword(navidog::ConnectionProfile &p) {
     }
     if (p.driver == navidog::DatabaseKind::Ssh && p.ssh.passphrase.isEmpty() &&
         (p.ssh.authentication == navidog::SshAuthentication::PublicKey ||
-         p.ssh.authentication == navidog::SshAuthentication::PasswordAndKey)) {
+         p.ssh.authentication == navidog::SshAuthentication::PasswordAndKey) &&
+        !unencryptedOpenSshKey(p.ssh.keyFile)) {
         bool ok = false;
         p.ssh.passphrase = QInputDialog::getText(owner_, "SSH 私钥密码",
             "请输入私钥密码。私钥未加密时可留空。", QLineEdit::Password, {}, &ok);

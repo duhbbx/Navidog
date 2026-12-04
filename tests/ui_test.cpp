@@ -1,4 +1,6 @@
 #include "task_center.hpp"
+#include "ssh_terminal.hpp"
+#include "ssh_pane.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include <QInputDialog>
 #include "components.hpp"
@@ -179,6 +181,26 @@ private slots:
             QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_SSH_FORM_SCREENSHOT")));
     }
 
+    void sshTerminalRendersAnsiAndHandlesBackspace() {
+        SshTerminal terminal(nullptr);
+        terminal.resize(630, 360);
+        terminal.show();
+        QByteArray input;
+        terminal.setSender([&](QByteArray bytes) { input += bytes; });
+        terminal.output("\x1b[");
+        terminal.output("1;32mGreen\x1b[0m plain\r\n");
+        const auto green = terminal.document()->find("Green");
+        QCOMPARE(green.charFormat().foreground().color(), QColor("#277a47"));
+        QCOMPARE(green.charFormat().fontWeight(), int(QFont::Bold));
+        QVERIFY(!terminal.document()->find("plain").charFormat().hasProperty(QTextFormat::ForegroundBrush));
+        terminal.output("draftX\bY\x1b[K");
+        QCOMPARE(terminal.toPlainText(), QString("Green plain\ndraftY"));
+        QTest::keyClick(&terminal, Qt::Key_Backspace);
+        QCOMPARE(input, QByteArray(1, '\x7f'));
+        terminal.output("\r\x1b[2Knew");
+        QVERIFY(terminal.toPlainText().endsWith("\nnew"));
+    }
+
     void sshWorkspaceOpensFromSavedConnection() {
         using namespace navidog;
         const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
@@ -194,6 +216,11 @@ private slots:
         profile.user = profile.ssh.user = "navidog";
         profile.ssh.enabled = true;
         profile.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        const auto key = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PRIVATE_KEY");
+        if (!key.isEmpty()) {
+            profile.ssh.authentication = SshAuthentication::PublicKey;
+            profile.ssh.keyFile = key;
+        }
         ProfileStore(localStorePath(workspace.path())).save({profile});
 
         MainWindow window(workspace.path());
@@ -203,31 +230,86 @@ private slots:
         QVERIFY(navigation);
         auto* saved = navigation->connectionItem(profile.id);
         QVERIFY(saved);
-        QTimer::singleShot(0, &window, [&] {
-            auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
-            if (!dialog) return;
-            dialog->setTextValue(qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD"));
-            dialog->accept();
-        });
+        auto handleCredential = [&] {
+            QTimer::singleShot(0, &window, [&] {
+                auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                dialog->setTextValue(key.isEmpty() ? qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD") :
+                    qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_KEY_PASSPHRASE"));
+                dialog->accept();
+            });
+        };
+        handleCredential();
         navigation->openConnection(saved);
-        auto* pane = window.findChild<QWidget*>("sshWorkspace");
+        auto* workspaceTabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* pane = dynamic_cast<SshPane*>(workspaceTabs->currentWidget());
         QVERIFY(pane);
         auto* tabs = pane->findChild<QTabWidget*>("sshWorkspaceTabs");
         auto* terminal = pane->findChild<QPlainTextEdit*>("sshTerminal");
         QVERIFY(tabs && terminal);
         QTRY_VERIFY_WITH_TIMEOUT(navigation->connectionOpen(profile.id), 6000);
         QTRY_VERIFY_WITH_TIMEOUT(terminal->toPlainText().contains("$"), 6000);
-        QTest::keyClicks(terminal, "printf 'navidog-%s' 'ssh-ready'");
+        QTest::keyClicks(terminal, "printf '\\033[32mnavidog-%s\\033[0m\\n' 'ssh-readx");
+        QTest::keyClick(terminal, Qt::Key_Backspace);
+        QTest::keyClicks(terminal, "y'");
         QTest::keyClick(terminal, Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(terminal->toPlainText().contains("navidog-ssh-ready"), 6000);
+        QCOMPARE(terminal->document()->find("navidog-ssh-ready").charFormat().foreground().color(),
+                 QColor("#277a47"));
         if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_TERMINAL_SCREENSHOT"))
             QVERIFY(pane->grab().save(qEnvironmentVariable("NAVIDOG_SSH_TERMINAL_SCREENSHOT")));
+
+        auto* bar = workspaceTabs->tabBar();
+        auto invokeMenu = [&](SshPane* target, const QString &actionName) {
+            QStringList actions;
+            QTimer::singleShot(0, &window, [&] {
+                auto* menu = bar->findChild<QMenu*>("sshWorkspaceTabMenu");
+                if (!menu) return;
+                for (auto* action : menu->actions()) actions << action->objectName();
+                auto* choice = menu->findChild<QAction*>(actionName);
+                menu->close();
+                if (!choice || !choice->isEnabled()) return;
+                if (actionName == "sshDuplicateSession") handleCredential();
+                choice->trigger();
+            });
+            const auto position = bar->tabRect(workspaceTabs->indexOf(target)).center();
+            QContextMenuEvent event(QContextMenuEvent::Mouse, position, bar->mapToGlobal(position));
+            QCoreApplication::sendEvent(bar, &event);
+            return actions;
+        };
+        const auto choices = invokeMenu(pane, "sshDuplicateSession");
+        QVERIFY(choices.contains("sshDuplicateSession"));
+        QVERIFY(choices.contains("sshDisconnectSession"));
+        QVERIFY(choices.contains("sshCloseSessionTab"));
+        auto* duplicate = dynamic_cast<SshPane*>(workspaceTabs->currentWidget());
+        QVERIFY(duplicate && duplicate != pane);
+        QCOMPARE(duplicate->profileId, pane->profileId);
+        QTRY_VERIFY_WITH_TIMEOUT(duplicate->connected(), 6000);
+        QVERIFY(pane->connected());
+        invokeMenu(duplicate, "sshDisconnectSession");
+        QVERIFY(!duplicate->connected());
+        QVERIFY(navigation->connectionOpen(profile.id));
+        QPointer<SshPane> closed(duplicate);
+        invokeMenu(duplicate, "sshCloseSessionTab");
+        QTRY_VERIFY(closed.isNull());
+
+        workspaceTabs->setCurrentWidget(pane);
         tabs->setCurrentIndex(1);
+        auto* folders = pane->findChild<QTreeWidget*>("sftpDirectoryTree");
         auto* files = pane->findChild<QTreeWidget*>("sftpFiles");
         auto* path = pane->findChild<QLineEdit*>("sftpPath");
-        QVERIFY(files && path);
+        QVERIFY(folders && files && path);
         QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/home/navidog"), 6000);
         QVERIFY(files->topLevelItemCount() > 0);
+        auto samples = folders->findItems("samples", Qt::MatchExactly | Qt::MatchRecursive);
+        if (!samples.isEmpty()) {
+            folders->setCurrentItem(samples.first());
+            QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/home/navidog/samples"), 6000);
+            QVERIFY(!files->findItems("example.txt", Qt::MatchExactly).isEmpty());
+        } else {
+            folders->setCurrentItem(folders->topLevelItem(0));
+            QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/"), 6000);
+        }
         if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FILES_SCREENSHOT"))
             QVERIFY(pane->grab().save(qEnvironmentVariable("NAVIDOG_SSH_FILES_SCREENSHOT")));
         auto* disconnect = pane->findChild<QToolButton*>("sshDisconnect");
@@ -235,6 +317,7 @@ private slots:
         disconnect->click();
         QVERIFY(!navigation->connectionOpen(profile.id));
         QVERIFY(path->text().isEmpty());
+        QCOMPARE(folders->topLevelItemCount(), 0);
     }
 
     void packagedDatabaseArtwork() {
