@@ -140,6 +140,7 @@ private:
   void pagination(SelectStatement &) override;
   ExprId postfix(ExprId) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool nameToken() const override;
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
 };

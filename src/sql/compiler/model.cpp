@@ -4605,6 +4605,7 @@ private:
       return row;
     }
     if (trinoMapConstructor(value)) {
+      if (!value.operands.empty() && value.operands.size() != 2) return {};
       auto shape = std::make_shared<StructuredSqlType>();
       shape->kind = StructuredTypeKind::Map;
       for (const auto operand : value.operands) {
@@ -5556,10 +5557,10 @@ private:
     definition.complete = definition.arityKnown &&
         std::all_of(definition.columns.begin(), definition.columns.end(),
                     [](const auto &column) { return !column.name.empty(); });
-    if (exact) {
+    if (exact && c.dialect != Dialect::Trino) {
       std::set<std::string> names;
       for (const auto &alias : aliases)
-        if (!names.insert(c.dialect == Dialect::MySQL || c.dialect == Dialect::Trino ? asciiUpper(alias) : alias).second) {
+        if (!names.insert(c.dialect == Dialect::MySQL ? asciiUpper(alias) : alias).second) {
           c.report(DiagnosticCode::DuplicateAlias, origin, "duplicate derived column alias: " + alias);
           break;
         }

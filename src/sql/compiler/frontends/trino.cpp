@@ -102,6 +102,10 @@ bool TrinoParser::dialectRowSourceAhead() const {
   return at("UNNEST") && at("(", 1);
 }
 
+bool TrinoParser::nameToken() const {
+  return !at("UNNEST") && Parser::nameToken();
+}
+
 TableSource TrinoParser::dialectRowSource() {
   const auto begin = take().range.begin;
   expect("(");
@@ -137,9 +141,7 @@ TableSource TrinoParser::dialectRowSource() {
 
 bool trinoMapConstructor(const ModelExpression &expression) {
   return expression.kind == ExprKind::Call && expression.name.size() == 1 &&
-      (expression.nameQuoted.empty() || !expression.nameQuoted.front()) &&
-      asciiUpper(expression.name.front()) == "MAP" &&
-      (expression.operands.empty() || expression.operands.size() == 2);
+      asciiUpper(expression.name.front()) == "MAP";
 }
 
 SqlType trinoOrdinalityType() {

@@ -62,6 +62,20 @@ void expect(const CompletionResult &r, const std::string &label,
 int main() {
   try {
     {
+      constexpr auto trino = Dialect::Trino;
+      const auto source = complete(trino, "SELECT * FROM UNN|");
+      const auto *unnest = find(source, "UNNEST", CompletionKind::Function);
+      check(unnest && unnest->insertText == "UNNEST()", "Trino FROM omitted the UNNEST row source");
+      expect(complete(trino, "SELECT u.sc| FROM UNNEST(ARRAY[1]) AS u(score)"),
+             "score", CompletionKind::Column);
+      const auto argument = complete(trino,
+          "SELECT * FROM (VALUES ARRAY[1]) AS v(existing_scores) CROSS JOIN UNNEST(v.ex|) AS u(expanded_score)");
+      expect(argument, "existing_scores", CompletionKind::Column);
+      check(!find(argument, "expanded_score", CompletionKind::Column), "Trino UNNEST exposed its own outputs in its arguments");
+      expect(complete(trino, "SELECT * FROM UNNEST(ARRAY[1]) WI|"),
+             "WITH ORDINALITY", CompletionKind::Keyword);
+    }
+    {
       constexpr auto tsql = Dialect::SQLServer;
       auto root = complete(tsql, "SELECT sys.hierarchyid::Ge|");
       expect(root, "GetRoot", CompletionKind::Function);

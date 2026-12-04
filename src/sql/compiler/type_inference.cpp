@@ -2396,11 +2396,21 @@ class Inference {
     case ExprKind::Call: {
       if (e.oracleMacroOperand) break;
       if (c.dialect == Dialect::Trino && trinoMapConstructor(e)) {
+        if (!operands.empty() && operands.size() != 2) {
+          c.report(DiagnosticCode::RoutineArgumentCount, e.origin,
+                   "Trino MAP accepts no arguments or two arrays");
+          break;
+        }
         auto map = std::make_shared<StructuredSqlType>();
         map->kind = StructuredTypeKind::Map;
         for (auto item : operands) {
           if (item.arrayDimensions) --item.arrayDimensions;
-          else item = {};
+          else {
+            if (item.family != TypeFamily::Unknown && item.family != TypeFamily::Null)
+              c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                       "Trino MAP requires arrays of keys and values");
+            item = {};
+          }
           map->fields.push_back(std::move(item));
         }
         map->fields.resize(2);

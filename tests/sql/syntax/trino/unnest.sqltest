@@ -84,3 +84,23 @@ SQL
 case unnamed-ordinality-not-a-real-column-name semantic-error <<SQL
 SELECT ordinality FROM UNNEST(ARRAY[3]) WITH ORDINALITY;
 SQL
+
+case unnest-is-not-a-scalar-function unsupported <<SQL
+SELECT UNNEST(ARRAY[1]);
+SQL
+
+case map-constructor-must-receive-an-array-of-values semantic-error <<SQL
+SELECT * FROM UNNEST(MAP(ARRAY[1]));
+SQL
+
+case map-constructor-checks-known-array-types semantic-error <<SQL
+SELECT * FROM UNNEST(MAP(17, 'value'));
+SQL
+
+case repeated-aliases-can-be-projected-with-star valid <<SQL
+SELECT * FROM UNNEST(ARRAY[1], ARRAY[2]) AS t(x, X);
+SQL
+
+case matching-unnest-aliases-are-ambiguous semantic-error AmbiguousColumn <<SQL
+SELECT X FROM UNNEST(ARRAY[1], ARRAY[2]) AS t(x, X);
+SQL
