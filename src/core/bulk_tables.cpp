@@ -268,7 +268,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
-    if (isRedisFamily(k)) return node=="redisKeys";
+    if (isRedisFamily(k)) return false;
     if (isMongoFamily(k)) return node=="database" || node=="mongoCollection";
     if (!sqlTableEngine(k) || (isCommandDatabase(k) && k!=K::Rqlite && k!=K::CloudflareD1 && k!=K::Turso)) return false;
     return node=="database" || node=="schema" || node=="tables" || node=="table" ||
@@ -314,8 +314,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         out.affected<<std::move(affected);
     };
     if (isRedisFamily(k)) {
-        out.notes<<"FLUSHDB 删除当前逻辑库的所有键，其他逻辑库不在操作范围。";
-        add("FLUSHDB",out.tables);
+        out.blockers<<"Redis 工作台已禁用清库命令";
         return out;
     }
     if (isMongoFamily(k)) {

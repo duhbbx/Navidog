@@ -7,6 +7,7 @@ struct CatalogNode {
   QString kind = "connection", name, database, schema, object, key, detail;
   bool expandable = true;
   QVariantMap tableProperties;
+  QString comment;
 };
 struct CatalogTableField {
   enum class Format { Text, Number, Bytes };
@@ -26,6 +27,7 @@ struct CatalogResult {
 };
 CatalogResult loadCatalog(Database &, const ConnectionProfile &,
                           const CatalogNode &, const Cancellation &);
+bool isSystemCatalogNode(DatabaseKind, const CatalogNode &);
 QString quoteIdentifier(QString, navidog::DatabaseKind driver);
 QString previewSql(const ConnectionProfile &, const CatalogNode &);
 QString definitionSql(const ConnectionProfile &, const CatalogNode &);

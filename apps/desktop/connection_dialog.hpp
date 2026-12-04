@@ -38,6 +38,10 @@ private:
     navidog::ui::Select *version_,*group_,*oceanBaseMode_,*h2Mode_;
     navidog::ui::NumberInput* port_;
     navidog::ui::CheckBox *tls_,*readOnly_,*passwordless_;
+    navidog::ui::Button *redisUri_;
+    navidog::ui::Select *redisMode_;
+    navidog::ui::TextInput *redisMaster_, *redisSeeds_, *redisSentinelUser_, *redisSentinelPassword_;
+    navidog::ui::CheckBox *redisSentinelAuth_;
     navidog::ui::PushButton *browse_,*test_,*back_,*save_,*drivers_,*next_=nullptr;
     QLabel *badge_,*title_,*driverNote_,*databaseLabel_;
     ConnectionStatusLabel* result_;

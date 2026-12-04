@@ -98,13 +98,15 @@ Rows query(Database& db, JdbcMetadata kind, const QString& schema, const QString
 
 CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, const CatalogNode& parent, const Cancellation& cancel) {
     CatalogResult out;
-    auto add = [&](const QString& kind, const QString& name, const QString& detail = {}, bool expandable = true) {
+    auto add = [&](const QString& kind, const QString& name, const QString& detail = {},
+                   bool expandable = true, const QString& comment = {}) {
         if (name.isEmpty())
             return;
         auto node = parent;
         node.kind = kind;
         node.name = name;
         node.detail = detail;
+        node.comment = comment;
         node.expandable = expandable;
         if (kind == "schema")
             node.schema = name;
@@ -148,7 +150,8 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             const auto nativeType = rows.get(row, "TABLE_TYPE").toString();
             const auto type = tableType(nativeType);
             if ((type == "table" && parent.kind == "tables") || (type == "view" && parent.kind == "views"))
-                add(type, rows.get(row, "TABLE_NAME").toString(), nativeType);
+                add(type, rows.get(row, "TABLE_NAME").toString(), nativeType, true,
+                    rows.get(row, "REMARKS").toString());
         }
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");
@@ -160,13 +163,14 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     } else if (parent.kind == "columns") {
         const auto rows = load(JdbcMetadata::Columns);
         for (const auto& row : rows.result.rows)
-            add("column", rows.get(row, "COLUMN_NAME").toString(), columnType(rows, row), false);
+            add("column", rows.get(row, "COLUMN_NAME").toString(), columnType(rows, row), false,
+                rows.get(row, "REMARKS").toString());
     } else if (parent.kind == "functions" || parent.kind == "procedures") {
         const bool functions = parent.kind == "functions";
         const auto rows = load(functions ? JdbcMetadata::Functions : JdbcMetadata::Procedures);
         for (const auto& row : rows.result.rows) {
             const auto name = rows.get(row, functions ? "FUNCTION_NAME" : "PROCEDURE_NAME").toString();
-            add(functions ? "function" : "procedure", name, {}, false);
+            add(functions ? "function" : "procedure", name, {}, false, rows.get(row, "REMARKS").toString());
         }
     }
     return out;

@@ -79,6 +79,11 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.sshCursorStyle = SshCursorStyle(number("sshCursorStyle", int(SshCursorStyle::Remote),
                                             int(SshCursorStyle::Remote), int(SshCursorStyle::Underline)));
     s.sshCursorBlink = flag("sshCursorBlink", true);
+    auto &navigation = s.objectNavigation;
+    navigation.showSystemObjects = flag("navigationShowSystemObjects", navigation.showSystemObjects);
+    navigation.showColumns = flag("navigationShowColumns", navigation.showColumns);
+    navigation.showCounts = flag("navigationShowCounts", navigation.showCounts);
+    navigation.showComments = flag("navigationShowComments", navigation.showComments);
     s.restoreWorkspace = flag("restoreWorkspace", true);
     s.automaticUpdateCheck = flag("automaticUpdateCheck", true);
     s.editorWordWrap = flag("editorWordWrap", false);
@@ -205,6 +210,10 @@ void saveApplicationSettings(const QString &path,
                      {"optimizerHep", s.optimizerHep},
                      {"version", 1},
                      {"restoreWorkspace", s.restoreWorkspace},
+                     {"navigationShowSystemObjects", s.objectNavigation.showSystemObjects},
+                     {"navigationShowColumns", s.objectNavigation.showColumns},
+                     {"navigationShowCounts", s.objectNavigation.showCounts},
+                     {"navigationShowComments", s.objectNavigation.showComments},
                      {"sshDefaults", navidog::sshSessionOptionsJson(s.sshDefaults)},
                      {"sshCursorStyle", int(s.sshCursorStyle)},
                      {"sshCursorBlink", s.sshCursorBlink},

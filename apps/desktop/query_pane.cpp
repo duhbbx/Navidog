@@ -234,6 +234,7 @@ void QueryPane::toggleAutoCommit(bool enabled) {
 void QueryPane::setConnectionCapabilities(navidog::DatabaseKind driver,
                                           bool transactionsSupported) {
     statementDriver_ = driver;
+    if (!navidog::isRedisFamily(driver)) redisSessionDatabase->hide();
     messages->setDatabaseKind(driver);
     transactionsSupported_ = transactionsSupported;
 }
@@ -397,6 +398,9 @@ bool QueryPane::hasActiveTransaction() const {
 void QueryPane::resetSession() {
     sessionId = QUuid::createUuid().toString(QUuid::Id128);
     sessionDatabase.clear();
+    redisSessionDatabase->clear();
+    redisSessionDatabase->hide();
+    editor->setRedisKeys({});
     sessionContextChanged = false;
     transactionState = navidog::TransactionState::Idle;
     executing = false;
@@ -599,6 +603,16 @@ void QueryPane::applyOutcome(const navidog::QueryOutcome &outcome,
                              const navidog::ConnectionProfile *profile,
                              const QueryMessageSource& source) {
     executing = false;
+    if (outcome.sessionClosed) {
+        redisSessionDatabase->clear();
+        redisSessionDatabase->hide();
+        editor->setRedisKeys({});
+    } else if (const auto db = outcome.result.redisSelectedDatabase) {
+        if (redisSessionDatabase->text() != QString("会话 db%1").arg(*db))
+            editor->setRedisKeys({});
+        redisSessionDatabase->setText(QString("会话 db%1").arg(*db));
+        redisSessionDatabase->show();
+    }
     sessionContextChanged |= outcome.sessionContextChanged;
     if (outcome.analyzedOnly) {
         showResults(outcome);

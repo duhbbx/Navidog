@@ -20,29 +20,56 @@ QString scopeName(const ConnectionProfile& profile, const CatalogNode& node) {
     return (usesPostgresCompatibleSql(profile.driver) || profile.driver == DatabaseKind::DuckDb) ?
         node.schema : (node.database.isEmpty() ? profile.database : node.database);
 }
-QString tableListSql(DatabaseKind kind, const QString& scope) {
+QString tableListSql(DatabaseKind kind, const QString& scope, bool includeComments = false) {
     const auto match = literal(scope, kind);
     if (kind == DatabaseKind::Firebird)
-        return "SELECT TRIM(RDB$RELATION_NAME), CASE WHEN RDB$VIEW_BLR IS NULL THEN 'TABLE' ELSE 'VIEW' END "
-               "FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY 1";
+        return QString("SELECT TRIM(RDB$RELATION_NAME), CASE WHEN RDB$VIEW_BLR IS NULL THEN 'TABLE' ELSE 'VIEW' END") +
+               (includeComments ? ", NULL, CAST(SUBSTRING(RDB$DESCRIPTION FROM 1 FOR 2000) AS VARCHAR(2000))" : "") +
+               " FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY 1";
     if (kind == DatabaseKind::ClickHouse)
-        return "SELECT name, if(positionCaseInsensitive(engine,'view') > 0, 'VIEW', 'TABLE'), engine "
-               "FROM system.tables WHERE database = " + match + " ORDER BY name";
+        return QString("SELECT name, if(positionCaseInsensitive(engine,'view') > 0, 'VIEW', 'TABLE'), engine") +
+               (includeComments ? ", comment" : "") +
+               " FROM system.tables WHERE database = " + match + " ORDER BY name";
+    if (includeComments && kind == DatabaseKind::DuckDb)
+        return "SELECT table_name, 'TABLE', NULL, comment FROM duckdb_tables() "
+               "WHERE database_name=current_database() AND NOT internal AND schema_name=" + match +
+               " UNION ALL SELECT view_name, 'VIEW', NULL, comment FROM duckdb_views() "
+               "WHERE database_name=current_database() AND NOT internal AND schema_name=" + match + " ORDER BY 1";
+    if (includeComments && isDistributedPostgres(kind))
+        return "SELECT t.table_name, t.table_type, NULL, obj_description(c.oid,'pg_class') "
+               "FROM information_schema.tables t JOIN pg_catalog.pg_namespace s ON s.nspname=t.table_schema "
+               "JOIN pg_catalog.pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name "
+               "WHERE t.table_schema=" + match + " ORDER BY t.table_name";
     const QString catalogFilter = kind == DatabaseKind::DuckDb ? " AND table_catalog = current_database()" : "";
     return "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = " +
         match + catalogFilter + " ORDER BY table_name";
 }
-QString columnsSql(DatabaseKind kind, const QString& scope, const QString& object = {}) {
+QString columnsSql(DatabaseKind kind, const QString& scope, const QString& object = {},
+                   bool includeComments = false) {
     const auto name = literal(scope, kind);
     if (kind == DatabaseKind::Firebird)
-        return "SELECT TRIM(r.RDB$RELATION_NAME), TRIM(r.RDB$FIELD_NAME), TRIM(t.RDB$TYPE_NAME), r.RDB$FIELD_POSITION+1 "
-               "FROM RDB$RELATION_FIELDS r JOIN RDB$RELATIONS a ON a.RDB$RELATION_NAME=r.RDB$RELATION_NAME "
+        return QString("SELECT TRIM(r.RDB$RELATION_NAME), TRIM(r.RDB$FIELD_NAME), "
+                       "TRIM(t.RDB$TYPE_NAME), r.RDB$FIELD_POSITION+1") +
+               (includeComments ? ", CAST(SUBSTRING(r.RDB$DESCRIPTION FROM 1 FOR 2000) AS VARCHAR(2000))" : "") +
+               " FROM RDB$RELATION_FIELDS r JOIN RDB$RELATIONS a ON a.RDB$RELATION_NAME=r.RDB$RELATION_NAME "
                "JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME=r.RDB$FIELD_SOURCE LEFT JOIN RDB$TYPES t "
                "ON t.RDB$TYPE=f.RDB$FIELD_TYPE AND t.RDB$FIELD_NAME='RDB$FIELD_TYPE' WHERE COALESCE(a.RDB$SYSTEM_FLAG,0)=0" +
                (object.isEmpty() ? QString{} : " AND r.RDB$RELATION_NAME=" + literal(object, kind)) + " ORDER BY 1,4";
     if (kind == DatabaseKind::ClickHouse)
-        return "SELECT table, name, type, position FROM system.columns WHERE database = " + name +
+        return QString("SELECT table, name, type, position") + (includeComments ? ", comment" : "") +
+            " FROM system.columns WHERE database = " + name +
             (object.isEmpty() ? QString{} : " AND table = " + literal(object, kind)) + " ORDER BY table, position";
+    if (includeComments && kind == DatabaseKind::DuckDb)
+        return "SELECT table_name, column_name, data_type, column_index, comment FROM duckdb_columns() "
+               "WHERE database_name=current_database() AND schema_name=" + name +
+               " AND table_name=" + literal(object, kind) + " ORDER BY column_index";
+    if (includeComments && isDistributedPostgres(kind))
+        return "SELECT t.table_name, t.column_name, t.data_type, t.ordinal_position, "
+               "col_description(c.oid,t.ordinal_position) FROM information_schema.columns t "
+               "JOIN pg_catalog.pg_namespace s ON s.nspname=t.table_schema "
+               "JOIN pg_catalog.pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name "
+               "WHERE t.table_schema=" + name + " AND t.table_name=" + literal(object, kind) +
+               " ORDER BY t.ordinal_position";
     const QString catalogFilter = kind == DatabaseKind::DuckDb ? " AND table_catalog = current_database()" : "";
     return "SELECT table_name, column_name, data_type, ordinal_position FROM information_schema.columns "
         "WHERE table_schema = " + name + catalogFilter +
@@ -102,20 +129,28 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
                                   const Cancellation& cancel) {
     const auto kind = profile.driver;
     CatalogResult result;
-    auto add = [&](const QString& type, const QString& name, const QString& detail = {}, bool expandable = true) {
+    auto add = [&](const QString& type, const QString& name, const QString& detail = {},
+                   bool expandable = true, const QString& comment = {}) {
         if (name.isEmpty()) return;
         auto node = parent;
         node.kind = type;
         node.name = name;
         node.detail = detail;
+        node.comment = comment;
         node.expandable = expandable;
         if (type == "database") { node.database = name; node.schema.clear(); }
         else if (type == "schema") { node.schema = name; if (node.database.isEmpty()) node.database = profile.database; }
         else if (type == "table" || type == "view" || type == "mongoCollection") node.object = name;
         result.nodes << std::move(node);
     };
-    auto rows = [&](const QString& sql) {
-        const auto query = checked(db, sql, 10000, cancel);
+    auto rows = [&](const QString& sql, const QString& fallback = {}) {
+        auto query = db.execute(sql, {10000, 8 * 1024 * 1024, 8192}, cancel);
+        // Compatibility servers can expose the object catalog without its comment fields.
+        if (!query.error.isEmpty() && !query.cancelled && !cancel->load() &&
+            !fallback.isEmpty() && sql != fallback)
+            query = checked(db, fallback, 10000, cancel);
+        else if (!query.error.isEmpty())
+            throw std::runtime_error(query.error.toStdString());
         result.cancelled |= query.cancelled;
         result.truncated |= query.truncated || query.cellTruncated;
         return query.rows;
@@ -129,16 +164,17 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             add("views", "视图");
             add("sequences", "序列");
         } else if (node == "tables" || node == "views") {
-            for (const auto &row : rows(tableListSql(kind, {}))) {
+            for (const auto &row : rows(tableListSql(kind, {}, true), tableListSql(kind, {}))) {
                 const bool view = row.value(1).toString() == "VIEW";
-                if (view == (node == "views")) add(view ? "view" : "table", row.value(0).toString());
+                if (view == (node == "views"))
+                    add(view ? "view" : "table", row.value(0).toString(), {}, true, row.value(3).toString());
             }
         } else if (node == "table" || node == "view") {
             add("columns", "字段");
             if (node == "table") add("constraints", "约束");
         } else if (node == "columns") {
-            for (const auto &row : rows(columnsSql(kind, {}, parent.object)))
-                add("column", row.value(1).toString(), row.value(2).toString(), false);
+            for (const auto &row : rows(columnsSql(kind, {}, parent.object, true), columnsSql(kind, {}, parent.object)))
+                add("column", row.value(1).toString(), row.value(2).toString(), false, row.value(4).toString());
         } else if (node == "constraints") {
             for (const auto &row : rows("SELECT TRIM(RDB$CONSTRAINT_NAME), TRIM(RDB$CONSTRAINT_TYPE) "
                     "FROM RDB$RELATION_CONSTRAINTS WHERE RDB$RELATION_NAME=" + object + " ORDER BY 1"))
@@ -184,10 +220,11 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         add("views", "视图");
         if(supportsCrossDatabaseTriggers(kind))add("triggers","触发器");
     } else if (node == "tables" || node == "views") {
-        for (const auto& row : rows(tableListSql(kind, scopeName(profile,parent)))) {
+        const auto scope = scopeName(profile, parent);
+        for (const auto& row : rows(tableListSql(kind, scope, true), tableListSql(kind, scope))) {
             const auto view = row.value(1).toString().contains("VIEW", Qt::CaseInsensitive);
             if (view == (node == "views"))
-                add(view ? "view" : "table", row.value(0).toString(), row.value(2).toString());
+                add(view ? "view" : "table", row.value(0).toString(), row.value(2).toString(), true, row.value(3).toString());
         }
     } else if (node == "table" || node == "view") {
         add("columns", "字段");
@@ -208,9 +245,12 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
     } else if (node == "constraints") {
         for (const auto& row : rows(constraintSql(profile,parent,false)))
             add("constraint", row.value(0).toString(), row.value(1).toString(), false);
-    } else if (node == "columns")
-        for (const auto& row : rows(columnsSql(kind, scopeName(profile,parent), parent.object)))
-            add("column", row.value(1).toString(), row.value(2).toString(), false);
+    } else if (node == "columns") {
+        const auto scope = scopeName(profile, parent);
+        for (const auto& row : rows(columnsSql(kind, scope, parent.object, true),
+                                    columnsSql(kind, scope, parent.object)))
+            add("column", row.value(1).toString(), row.value(2).toString(), false, row.value(4).toString());
+    }
     return result;
 }
 QString extendedPreview(const ConnectionProfile& p, const CatalogNode& node) {

@@ -35,6 +35,7 @@ enum class QueryContextPart;
 class TablePane;
 class DataPane;
 class WorkspacePane;
+class RedisBrowserPane;
 class SourcePane;
 class SqlEditor;
 class ObjectsPane;
@@ -228,6 +229,7 @@ class MainWindow final : public QMainWindow {
     void syncConnections();
     void closeConnection(QTreeWidgetItem *);
     void openSshWorkspace(const QString &id);
+    RedisBrowserPane *openRedisBrowser(const QString &id, const QString &database = {}, bool scan = true);
     SshPane *createSshPane(const QString &id, bool split, bool connectNow = true);
     QList<SshPane*> sshPanes() const;
     QString chooseSshConnection(const QString &current = {});

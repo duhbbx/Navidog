@@ -107,6 +107,7 @@ public:
     void setDiagnosticContext(navidog::DatabaseKind, const QString& database={}, const QString& schema={},
                               bool calciteExtensions=false, navidog::sql::compiler::ServerVersionOptions versions = {});
     void setMetadataSyncState(const QString&);
+    void setRedisKeys(QVector<QByteArray>);
     void setMetadataSnapshot(navidog::MetadataSnapshotPtr,
                              QVector<navidog::MetadataSnapshotPtr> related = {});
     void setQuerySafetyPolicy(const navidog::QuerySafetyPolicy&);

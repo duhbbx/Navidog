@@ -43,7 +43,8 @@ enum ItemRole {
     PreFilterExpansionRole,
     MutedIconRole,
     NavigationOrderRole,
-    DatabaseArtworkRole
+    DatabaseArtworkRole,
+    CatalogTruncatedRole
 };
 
 QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
@@ -414,6 +415,7 @@ class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegat
     void initStyleOption(QStyleOptionViewItem *option,
                          const QModelIndex &index) const override {
         QStyledItemDelegate::initStyleOption(option, index);
+        option->text += index.data(Qt::AccessibleDescriptionRole).toString();
         if (!index.data(MutedIconRole).toBool() || option->icon.isNull())
             return;
 
@@ -675,6 +677,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         openConnection(item);
         return;
     }
+    if (node.kind == "redisKeys") { emit objectsRequested(item); return; }
     if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
     if (node.kind == "querySnippets" || node.kind == "queryLibrary" || node.kind == "snippetGroup") {
         emit queryLibraryRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);
@@ -1314,6 +1317,7 @@ void NavigationPane::clearConnectionCatalog(QTreeWidgetItem *item) {
     item->setExpanded(false);
     qDeleteAll(item->takeChildren());
     item->setData(0, LoadedRole, false);
+    item->setData(0, Qt::AccessibleDescriptionRole, QVariant{});
     item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
     const QPersistentModelIndex index(tree_->indexFromItem(item));
     pendingLoads_.removeAll(index);
@@ -1490,6 +1494,7 @@ void NavigationPane::clearNamespace(QTreeWidgetItem *item) {
     font.setBold(false);
     item->setFont(0, font);
     item->setToolTip(0, "已关闭");
+    applyFilter(search_->text(), false);
 }
 
 namespace {
@@ -1541,8 +1546,10 @@ void NavigationPane::reconcileCatalogChildren(
         auto *child = entry->second;
         const auto previous =
             child->data(0, CatalogRole).value<navidog::CatalogNode>();
-        if (previous.detail != node.detail) {
+        if (previous.comment != node.comment || previous.detail != node.detail ||
+            previous.tableProperties != node.tableProperties)
             child->setData(0, CatalogRole, QVariant::fromValue(node));
+        if (previous.detail != node.detail) {
             child->setToolTip(0, node.detail);
             if (node.kind == "column")
                 child->setText(0, node.name + (node.detail.isEmpty()
@@ -1720,6 +1727,7 @@ void NavigationPane::renderTableFolder(
         if (group.kind != "tableGroup" || !groups.contains(group.name))
             continue;
         item->setData(0, LoadedRole, true);
+        item->setData(0, CatalogTruncatedRole, truncated);
         reconcileCatalogChildren(item, groups.value(group.name), truncated);
     }
 }
@@ -1855,7 +1863,8 @@ void NavigationPane::regroupTables(const QString &id,
             };
         collect(folder);
         qDeleteAll(folder->takeChildren());
-        renderTableFolder(folder, nodes);
+        renderTableFolder(folder, nodes, folder->data(0, CatalogTruncatedRole).toBool());
+        applyFilter(search_->text(), false);
         tree_->setCurrentItem(folder);
         return;
     }
@@ -1902,11 +1911,13 @@ void NavigationPane::applyCatalogResult(const QString &request,
             note->setToolTip(0, result.error);
             emit statusChanged(result.cancelled ? "对象加载已停止"
                                                 : "对象加载失败");
+            applyFilter(search_->text(), false);
             if (!result.cancelled)
                 emit errorOccurred("对象加载失败", result.error);
             return;
         }
         item->setData(0, LoadedRole, true);
+        item->setData(0, CatalogTruncatedRole, result.truncated);
         auto loadedNode =
             item->data(0, CatalogRole).value<navidog::CatalogNode>();
         if (loadedNode.kind == "database" || loadedNode.kind == "schema") {
@@ -1924,7 +1935,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
             reconcileCatalogChildren(item, result.nodes, result.truncated);
         if (result.truncated) {
             auto *more =
-                new QTreeWidgetItem({"仅显示前 1000 项，请使用查询筛选"});
+                new QTreeWidgetItem({"已达到对象读取上限，列表可能不完整"});
             item->insertChild(catalogInsertionRow(item), more);
             more->setFlags(Qt::ItemIsEnabled);
         }
@@ -1933,8 +1944,8 @@ void NavigationPane::applyCatalogResult(const QString &request,
         if (!background)
             emit statusChanged(
                 QString("已加载 %1 个对象").arg(result.nodes.size()));
-        emit catalogLoaded(profileId, loadedNode, result);
         applyFilter(search_->text(), false);
+        emit catalogLoaded(profileId, loadedNode, result);
         if (!requestedFolder.isEmpty() && item->isExpanded() &&
             !item->isHidden() && !openNavigationFolder(item, requestedFolder))
             emit statusChanged(
@@ -1990,11 +2001,46 @@ bool NavigationPane::openNavigationFolder(QTreeWidgetItem *parent,
     return false;
 }
 
+void NavigationPane::setObjectNavigationSettings(const ObjectNavigationSettings &settings) {
+    const auto visibilityChanged = settings.showSystemObjects != objectNavigation_.showSystemObjects ||
+                                   settings.showColumns != objectNavigation_.showColumns;
+    objectNavigation_ = settings;
+    applyFilter(search_->text(), false);
+    if (!visibilityChanged)
+        return;
+    auto *current = tree_->currentItem();
+    auto *visible = current;
+    for (auto *ancestor = current; ancestor; ancestor = ancestor->parent())
+        if (ancestor->isHidden())
+            visible = ancestor->parent();
+    if (visible != current)
+        tree_->setCurrentItem(visible);
+    scheduleCachedSearch();
+}
+
 void NavigationPane::applyFilter(const QString &text, bool revealMatches) {
     // Expanding search matches must never open a new database connection.
     const QSignalBlocker block(tree_);
+    QHash<QString, navidog::DatabaseKind> drivers;
+    if (!objectNavigation_.showSystemObjects)
+        for (const auto &profile : profiles_)
+            drivers.insert(profile.id, profile.driver);
+
+    const auto allowed = [&](QTreeWidgetItem *item, const navidog::CatalogNode &node) {
+        if (!objectNavigation_.showColumns && (node.kind == "columns" || node.kind == "column"))
+            return false;
+        const auto driver = drivers.constFind(item->data(0, ProfileRole).toString());
+        return driver == drivers.cend() || node.kind == "connection" ||
+               !navidog::isSystemCatalogNode(driver.value(), node);
+    };
     std::function<bool(QTreeWidgetItem *, bool)> filter =
         [&](QTreeWidgetItem *item, bool ancestorMatch) {
+            const auto data = item->data(0, CatalogRole);
+            const auto node = data.value<navidog::CatalogNode>();
+            if (data.isValid() && !allowed(item, node)) {
+                item->setHidden(true);
+                return false;
+            }
             if (!text.isEmpty() &&
                 !item->data(0, PreFilterExpansionRole).isValid())
                 item->setData(0, PreFilterExpansionRole, item->isExpanded());
@@ -2002,8 +2048,46 @@ void NavigationPane::applyFilter(const QString &text, bool revealMatches) {
                 text.isEmpty() || ancestorMatch ||
                 item->text(0).contains(text, Qt::CaseInsensitive);
             bool visible = match, childVisible = false;
-            for (int i = 0; i < item->childCount(); ++i)
-                childVisible = filter(item->child(i), match) || childVisible;
+            const bool connectionGroup = item->data(0, GroupRole).isValid();
+            const bool countChildren = objectNavigation_.showCounts &&
+                (connectionGroup || item->data(0, LoadedRole).toBool());
+            int count = 0;
+            for (int i = 0; i < item->childCount(); ++i) {
+                auto *child = item->child(i);
+                childVisible = filter(child, match) || childVisible;
+                if (!countChildren)
+                    continue;
+                const auto childData = child->data(0, CatalogRole);
+                if (!childData.isValid())
+                    continue;
+                const auto entry = childData.value<navidog::CatalogNode>();
+                if (!allowed(child, entry) || entry.kind == "note" ||
+                    entry.kind == "queryLibrary" || entry.kind == "querySnippets")
+                    continue;
+                if (node.kind == "tables" && entry.kind == "tableGroup") {
+                    for (int j = 0; j < child->childCount(); ++j) {
+                        auto *table = child->child(j);
+                        const auto tableNode = table->data(0, CatalogRole).value<navidog::CatalogNode>();
+                        if (tableNode.kind == "table" && allowed(table, tableNode))
+                            ++count;
+                    }
+                } else if (!connectionGroup || entry.kind == "connection") {
+                    ++count;
+                }
+            }
+            QString suffix;
+            if (countChildren)
+                suffix = QString("  (%1%2)").arg(count).arg(
+                    item->data(0, CatalogTruncatedRole).toBool() ? "+" : "");
+            if (objectNavigation_.showComments && data.isValid()) {
+                auto comment = node.comment.simplified();
+                if (comment.isEmpty())
+                    comment = node.tableProperties.value("TABLE_COMMENT").toString().simplified();
+                if (!comment.isEmpty())
+                    suffix += "  ·  " + (comment.size() <= 240 ? comment : comment.left(240) + "…");
+            }
+            if (item->data(0, Qt::AccessibleDescriptionRole).toString() != suffix)
+                item->setData(0, Qt::AccessibleDescriptionRole, suffix);
             visible |= childVisible;
             item->setHidden(!visible);
             if (text.isEmpty()) {
@@ -2105,12 +2189,22 @@ void NavigationPane::searchCachedObjects() {
             if (!connection)
                 continue;
             const auto node = connection->data(0, CatalogRole).value<navidog::CatalogNode>();
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [&](const auto &p) { return p.id == entry.first; });
+            if (profile == profiles_.cend())
+                continue;
             auto *group = new QTreeWidgetItem(cachedTree_, {connection->text(0)});
             group->setIcon(0, connection->icon(0));
             group->setData(0, DatabaseArtworkRole, true);
             for (const auto &match : entry.second) {
                 if (count == displayLimit)
                     break;
+                if (!objectNavigation_.showColumns && match.kind == "column")
+                    continue;
+                if (!objectNavigation_.showSystemObjects &&
+                    navidog::isSystemCatalogNode(profile->driver, {match.kind, match.name,
+                        match.database, match.schema, match.parent.isEmpty() ? match.name : match.parent}))
+                    continue;
                 QStringList context;
                 if (!match.database.isEmpty() && match.database != node.database &&
                     match.kind != "database")

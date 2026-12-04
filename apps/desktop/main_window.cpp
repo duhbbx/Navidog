@@ -26,6 +26,7 @@
 #include "result_model.hpp"
 #include "source_pane.hpp"
 #include "ssh_pane.hpp"
+#include "redis_browser_pane.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include "debug_pane.hpp"
 #include "sql_formatting.hpp"
@@ -146,6 +147,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             return promptPassword(profile);
         },
         split);
+    navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
     split->addWidget(navigation_);
     removeConnectionButton_ = button("删除", "removeConnection");
     removeConnectionButton_->setParent(navigation_);
@@ -1078,6 +1080,33 @@ void MainWindow::addConnection() {
             return;
     connectionController_->create(navigation_->selectedConnectionGroup());
 }
+RedisBrowserPane *MainWindow::openRedisBrowser(const QString &id, const QString &database, bool scan) {
+    const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
+        return profile.id == id && navidog::isRedisFamily(profile.driver);
+    });
+    if (entry == profiles_.cend()) return nullptr;
+    auto profile = *entry;
+    profile.ssh.environment = connectionController_->sshEnvironment(profile);
+    if (profile.ssh.environment == navidog::SshEnvironment::Production) profile.readOnly = true;
+    if (!database.isEmpty()) profile.database = database;
+    const auto db = profile.database.isEmpty() ? QStringLiteral("0") : profile.database;
+    auto *pane = new RedisBrowserPane(profile, service_,
+        [this, id] { return connectionController_->authenticatedProfile(id); },
+        [this, id, db](QVector<QByteArray> keys) {
+            newQuery("PING", id, db);
+            if (auto *query = qobject_cast<QueryPane *>(tabs_->currentWidget());
+                query && query->profileId == id && query->database == db)
+                query->editor->setRedisKeys(std::move(keys));
+        }, tabs_);
+    const auto index = addWorkspaceTab(pane, QString("%1 · db%2 键").arg(entry->name, db),
+                                        navidog::ui::databaseIcon(entry->driver));
+    if (scan) {
+        tabs_->setCurrentIndex(index);
+        pane->startScan();
+    }
+    return pane;
+}
+
 void MainWindow::openSshWorkspace(const QString &id) {
     auto *pane = createSshPane(id, false);
     if (!pane) return;
@@ -1842,6 +1871,7 @@ void MainWindow::showSettings(int category) {
                                 dialect, sample, category)) {
         preferences_ =
             loadApplicationSettings(navidog::localStorePath(dataDirectory_));
+        navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
         connectionController_->setSshDefaults(preferences_.sshDefaults);
         for (auto *ssh : sshPanes()) ssh->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
         navidog::ui::setExportDirectory(*this, preferences_.exportDirectory);
@@ -2467,7 +2497,9 @@ void MainWindow::restoreSession() {
             std::none_of(profiles_.begin(), profiles_.end(),
                          [&](auto &p) { return p.id == id; }))
             continue;
-        if (kind == "ssh") {
+        if (kind == "redisBrowser") {
+            if (auto *pane = openRedisBrowser(id, q["database"].toString(), false)) pane->restoreView(q);
+        } else if (kind == "ssh") {
             auto *pane = createSshPane(id, false, false);
             if (!pane) continue;
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),

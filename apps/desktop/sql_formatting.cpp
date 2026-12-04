@@ -457,7 +457,8 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   const std::pair<const char*, Icon> sections[] = {
       {"常规", Icon::Settings}, {"SQL 编辑器", Icon::Query}, {"查询与结果", Icon::Tables},
       {"SQL 格式化", Icon::Format}, {"元数据", Icon::Database}, {"SQL 分析与优化", Icon::Bi},
-      {"SQL 执行安全", Icon::Protection}, {"SSH", Icon::Terminal}, {"数据库命令行", Icon::Terminal}};
+      {"SQL 执行安全", Icon::Protection}, {"SSH", Icon::Terminal}, {"数据库命令行", Icon::Terminal},
+      {"对象导航", Icon::Folder}};
   for (const auto& [title, icon] : sections)
     categories->addItem(new QListWidgetItem(navidog::ui::quickActionIcon(icon, false), title));
   side->addWidget(categories);
@@ -816,6 +817,25 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *consoleNote = new QLabel("输出包含执行过的命令、结果和错误。达到保留上限后，最早的输出会被清除。");
   consoleNote->setWordWrap(true);
   console->addNote(consoleNote);
+
+  auto *navigation = formPage();
+  navigation->section("导航树");
+  const auto navigationSwitch = [navigation](const QString &label, const char *name, bool checked) {
+    auto *option = new PreferenceSwitch(label);
+    option->setObjectName(name);
+    option->setChecked(checked);
+    navigation->addRow(option);
+    return option;
+  };
+  const auto &navigationSettings = settings.objectNavigation;
+  auto *showSystemObjects = navigationSwitch("显示系统对象", "settingsNavigationShowSystemObjects",
+                                              navigationSettings.showSystemObjects);
+  auto *showColumns = navigationSwitch("显示字段", "settingsNavigationShowColumns",
+                                         navigationSettings.showColumns);
+  auto *showCounts = navigationSwitch("显示对象数量", "settingsNavigationShowCounts",
+                                        navigationSettings.showCounts);
+  auto *showComments = navigationSwitch("显示对象注释", "settingsNavigationShowComments",
+                                          navigationSettings.showComments);
 
   auto *split = new navidog::ui::PreferencePreviewSplit;
   auto *formatOptions = new QWidget;
@@ -1177,6 +1197,8 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};
       settings.sshCursorStyle = SshCursorStyle(sshCursor->currentData().toInt());
       settings.sshCursorBlink = sshBlink->isChecked();
+      settings.objectNavigation = {showSystemObjects->isChecked(), showColumns->isChecked(),
+                                   showCounts->isChecked(), showComments->isChecked()};
       settings.databaseConsole = {consoleInputFont->value(), consoleOutputFont->value(),
                                   consoleInputLines->value(), consoleResultRows->value(),
                                   consoleRetainedLines->value()};
