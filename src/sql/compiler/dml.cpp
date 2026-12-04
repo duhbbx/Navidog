@@ -474,7 +474,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
     const auto extension = context_.options.extension;
     const bool star = context_.ast.expression(e).kind == ExprKind::Star;
     const bool starRocks = extension == SqlExtension::StarRocks;
-    const bool doris = extension == SqlExtension::Doris;
+    const bool doris = isDorisGrammar(extension);
     const bool duckDb = extension == SqlExtension::DuckDb;
     if (selectList && star && duckDb) duckDbWildcardModifiers(projection);
     while (selectList && star && !duckDb) {

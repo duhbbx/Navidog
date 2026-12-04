@@ -1,0 +1,71 @@
+catalog metrics <<SQL
+CREATE TABLE metrics(ts TIMESTAMPTZ NOT NULL, reading INTEGER, device TEXT);
+SQL
+
+case continuous-grouped-by-call valid <<SQL
+CREATE MATERIALIZED VIEW sensor_hour
+WITH (timescaledb.continuous) AS
+SELECT time_bucket(INTERVAL '1 hour', ts) AS bucket, AVG(reading) AS reading
+FROM metrics GROUP BY time_bucket(INTERVAL '1 hour', ts) WITH NO DATA;
+SQL
+
+case settings-and-ordinal valid <<SQL
+CREATE MATERIALIZED VIEW sensor_hour(bucket, reading)
+WITH (timescaledb.continuous = true, timescaledb.materialized_only = false,
+      timescaledb.create_group_indexes = false) AS
+SELECT time_bucket(INTERVAL '1 hour', ts), AVG(reading)
+FROM metrics GROUP BY 1 WITH NO DATA;
+SQL
+
+case alias-as-group-key valid <<SQL
+CREATE MATERIALIZED VIEW sensor_hour WITH (timescaledb.continuous) AS
+SELECT time_bucket(INTERVAL '1 hour', ts) AS bucket, AVG(reading)
+FROM metrics GROUP BY bucket WITH NO DATA;
+SQL
+
+case quoted-options-and-postgres-booleans valid <<SQL
+CREATE MATERIALIZED VIEW sensor_hour WITH ("timescaledb"."continuous" = 'yes',
+  timescaledb.materialized_only = 0) AS
+SELECT time_bucket(INTERVAL '1 hour', ts) AS bucket FROM metrics GROUP BY bucket WITH NO DATA;
+SQL
+
+case unmodeled-option unsupported <<SQL
+CREATE MATERIALIZED VIEW sensor_hour WITH (timescaledb.continuous,
+  timescaledb.chunk_interval = '1 day') AS
+SELECT time_bucket(INTERVAL '1 hour', ts) AS bucket FROM metrics GROUP BY bucket WITH NO DATA;
+SQL
+
+case no-bucket semantic-error InvalidQueryShape <<SQL
+CREATE MATERIALIZED VIEW sensor_hour WITH (timescaledb.continuous) AS
+SELECT ts, AVG(reading) FROM metrics GROUP BY ts WITH NO DATA;
+SQL
+
+case wrong-source-column semantic-error UnknownColumn catalog=metrics <<SQL
+CREATE MATERIALIZED VIEW sensor_hour WITH (timescaledb.continuous) AS
+SELECT ts, SUM(unknown_reading) FROM metrics GROUP BY ts WITH NO DATA;
+SQL
+
+case missing-continuous-switch syntax-error InvalidQueryShape <<SQL
+CREATE MATERIALIZED VIEW sensor_hour WITH (timescaledb.materialized_only = true)
+AS SELECT ts FROM metrics WITH NO DATA;
+SQL
+
+case false-continuous-switch syntax-error InvalidQueryShape <<SQL
+CREATE MATERIALIZED VIEW sensor_hour WITH (timescaledb.continuous = false)
+AS SELECT ts FROM metrics WITH NO DATA;
+SQL
+
+case duplicate-option syntax-error InvalidQueryShape <<SQL
+CREATE MATERIALIZED VIEW sensor_hour
+WITH (timescaledb.continuous, timescaledb.materialized_only = false,
+      timescaledb.materialized_only = true)
+AS SELECT ts FROM metrics WITH NO DATA;
+SQL
+
+case ordinary-materialized-view valid catalog=metrics <<SQL
+CREATE MATERIALIZED VIEW sensor_hour AS SELECT ts FROM metrics WITH NO DATA;
+SQL
+
+case postgres-insert-returning valid catalog=metrics <<SQL
+INSERT INTO metrics(ts, reading) VALUES (CURRENT_TIMESTAMP, 1) RETURNING reading;
+SQL

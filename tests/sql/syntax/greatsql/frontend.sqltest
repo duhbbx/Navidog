@@ -1,0 +1,15 @@
+catalog inventory <<SQL
+CREATE TABLE `inventory`(id BIGINT PRIMARY KEY, qty INT, payload JSON);
+SQL
+
+case mysql-insert-upsert valid catalog=inventory <<SQL
+INSERT INTO `inventory`(id, qty) VALUES (1, 10) ON DUPLICATE KEY UPDATE qty = 10;
+SQL
+
+case mysql-quoted-identifier-and-window valid catalog=inventory <<SQL
+SELECT `id`, ROW_NUMBER() OVER (ORDER BY qty DESC) AS rank_no FROM `inventory`;
+SQL
+
+case catalog-column-check semantic-error UnknownColumn catalog=inventory <<SQL
+SELECT missing_qty FROM `inventory`;
+SQL

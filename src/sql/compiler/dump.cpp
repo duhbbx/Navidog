@@ -860,6 +860,13 @@ void sqliteJsonWalkJson(std::ostream &out, const std::optional<SqliteJsonWalk> &
   }
   out << "]}";
 }
+void doltRevisionJson(std::ostream &out, const std::optional<DoltTableRevision> &revision) {
+  if (!revision) return;
+  out << ",\"doltRevision\":{\"expression\":" << revision->expression
+      << ",\"range\":[" << revision->origin.begin << ',' << revision->origin.end << ']';
+  if (revision->ignoredOnCte) out << ",\"ignoredOnCte\":true";
+  out << '}';
+}
 void tiDbSnapshotJson(std::ostream &out, const std::optional<TiDbSnapshot> &snapshot) {
   if (!snapshot) return;
   out << ",\"tiDbSnapshot\":{\"timestamp\":" << snapshot->timestamp
@@ -3792,6 +3799,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
     oracleFlashbackJson(out, t.oracleFlashback);
     tiDbSnapshotJson(out, t.tiDbSnapshot);
+    doltRevisionJson(out, t.doltRevision);
     postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
     sqlServerTableFunctionJson(out, c, t.sqlServerFunction, [&](const auto &n) { names(out, c, {n}); });
     pivotJson(out, t.pivot, [&](const auto &n) { names(out, c, {n}); },
@@ -4277,6 +4285,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
       oracleFlashbackJson(out, t.oracleFlashback);
       tiDbSnapshotJson(out, t.tiDbSnapshot);
+      doltRevisionJson(out, t.doltRevision);
       postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { out << json(n); });
       sqlServerTableFunctionJson(out, c, t.sqlServerFunction, [&](const auto &n) { out << json(n); });
       pivotJson(out, t.pivot, [&](const auto &n) { out << json(n); },

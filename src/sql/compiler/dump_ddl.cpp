@@ -1167,6 +1167,13 @@ public:
     value(d.unique);
     key("withNoData");
     value(d.withNoData);
+    if (const auto &settings = d.timescaleContinuousAggregate) {
+      key("timescaleContinuousAggregate");
+      out << "{\"continuous\":true";
+      if (settings->materializedOnly) { key("materializedOnly"); value(*settings->materializedOnly); }
+      if (settings->createGroupIndexes) { key("createGroupIndexes"); value(*settings->createGroupIndexes); }
+      out << ",\"range\":[" << settings->origin.begin << ',' << settings->origin.end << "]}";
+    }
     key("purge");
     value(d.purge);
     key("truncateOnly");

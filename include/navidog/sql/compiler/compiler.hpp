@@ -91,10 +91,21 @@ struct Limits {
 };
 enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
-  OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Count
+  OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
+  TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
-  return extension == SqlExtension::None || extension == SqlExtension::PolarDbPostgres;
+  switch (extension) {
+  case SqlExtension::None:
+  case SqlExtension::PolarDbPostgres:
+  case SqlExtension::GreatSql:
+  case SqlExtension::PolarDbMySql:
+  case SqlExtension::TimescaleDb:
+  case SqlExtension::Turso:
+  case SqlExtension::CloudflareD1:
+  case SqlExtension::Rqlite: return true;
+  default: return false;
+  }
 }
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -109,8 +120,11 @@ constexpr bool supportsQualify(SqlExtension extension) {
 constexpr bool supportsQualify(Dialect dialect, SqlExtension extension) {
   return dialect == Dialect::H2 || supportsQualify(extension);
 }
+constexpr bool isDorisGrammar(SqlExtension extension) {
+  return extension == SqlExtension::Doris || extension == SqlExtension::SelectDb;
+}
 constexpr bool isOlapExtension(SqlExtension extension) {
-  return extension == SqlExtension::Doris || extension == SqlExtension::StarRocks;
+  return isDorisGrammar(extension) || extension == SqlExtension::StarRocks;
 }
 struct MySqlVersion {
   int major = 0;
@@ -761,6 +775,11 @@ struct FirebirdProcedureSource {
   std::vector<ExprId> arguments;
   SourceRange origin;
 };
+struct DoltTableRevision {
+  ExprId expression = 0;
+  SourceRange origin;
+  bool ignoredOnCte = false;
+};
 struct TableSource {
   QualifiedName name;
   bool sqlServerTableVariable = false;
@@ -776,6 +795,7 @@ struct TableSource {
   std::optional<OracleFlashback> oracleFlashback = {};
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
+  std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
   std::shared_ptr<const JsonTableSyntax> jsonTable;
@@ -3187,6 +3207,11 @@ struct SqlServerMemoryOptimization {
   bool enabled = false;
   SourceRange origin;
 };
+struct TimescaleContinuousAggregate {
+  std::optional<bool> materializedOnly;
+  std::optional<bool> createGroupIndexes;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -3226,6 +3251,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::string engine, characterSet, collation, tablespace, onCommit, viewCheck;
   std::optional<MySqlViewOptions> mysqlViewOptions;
   std::shared_ptr<const BasicOracleView<Name>> oracleView;
+  std::shared_ptr<const TimescaleContinuousAggregate> timescaleContinuousAggregate;
   std::shared_ptr<const BasicPgNamespace<Name>> postgresNamespace;
   std::shared_ptr<const std::vector<PostgresEnumLabel>> postgresEnumLabels;
   std::shared_ptr<const BasicPgTypeAlter<Name, Qualified>> postgresTypeAlter;
@@ -4037,6 +4063,7 @@ struct ModelTable {
   std::optional<OracleFlashback> oracleFlashback = {};
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
+  std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
   std::shared_ptr<const ModelJsonTable> jsonTable;

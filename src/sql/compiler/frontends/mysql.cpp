@@ -316,6 +316,29 @@ RowLockSyntax MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
   }
   return lock;
 }
+void DoltParser::lockingRead(SelectStatement &select) {
+  if (!at("FOR") && !at("LOCK")) return;
+  auto clause = rowLockPrefix(false, false);
+  if (!clause.legacyShare && eat("NOWAIT")) clause.wait = RowLockWait::NoWait;
+  else if (!clause.legacyShare && eat("SKIP")) {
+    expect("LOCKED");
+    clause.wait = RowLockWait::SkipLocked;
+  }
+  clause.origin.end = previous().range.end;
+  select.rowLocks.push_back(std::move(clause));
+}
+
+void DoltParser::tableRevision(TableSource &source, bool readable) {
+  if (!at("AS") || !at("OF", 1)) return;
+  if (!readable)
+    fail("Dolt history is read-only", DiagnosticCode::InvalidQueryShape);
+  const auto begin = take().range.begin;
+  expect("OF");
+  const auto revision = expression();
+  requireScalar(revision);
+  source.doltRevision = DoltTableRevision{revision, {begin, previous().range.end}};
+}
+
 void MySQLParser::lockingRead(SelectStatement &s) {
   using Wait = RowLockWaitGrammar;
   const auto grammar = rowLockGrammar(context_.dialect, context_.options);

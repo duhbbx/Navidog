@@ -36,6 +36,75 @@ const ModelExpression &projection(const Compilation &c, std::size_t index = 0) {
   return c.model.at(0).expressions.at(
       c.model.at(0).projections.at(index).expression);
 }
+void compatibleProductFrontends() {
+  for (const auto *product : {"dolt", "greatsql", "polardb-mysql", "selectdb",
+                              "timescaledb", "turso", "cloudflare-d1", "rqlite"}) {
+    const auto profile = parseDialectProfile(product);
+    CHECK(profile && profile->extension != SqlExtension::None);
+    CHECK(dialectProfileName(*profile) == product);
+  }
+  LanguageOptions language;
+  language.extension = SqlExtension::Dolt;
+  const std::string source = "SELECT a.id FROM orders AS OF 'release' AS a "
+      "JOIN orders AS OF 'main' AS b ON a.id = b.id;";
+  const auto snapshot = compile(Dialect::MySQL, source, language);
+  success(*snapshot);
+  const auto &query = snapshot->model.at(snapshot->model.roots.front() - 1);
+  CHECK(query.tables.size() == 2);
+  CHECK(query.tables[0].doltRevision && query.tables[1].doltRevision);
+  const auto &left = *query.tables[0].doltRevision;
+  const auto &right = *query.tables[1].doltRevision;
+  CHECK(query.expressions.at(left.expression).value == "release" && !left.ignoredOnCte);
+  CHECK(query.expressions.at(right.expression).value == "main" && !right.ignoredOnCte);
+  CHECK(snapshot->source.slice(left.origin) == "AS OF 'release'");
+  CHECK(!query.catalogChecked);
+  CHECK(dumpModel(*snapshot).find("\"doltRevision\"") != std::string::npos);
+  CHECK(!compile(Dialect::MySQL, source)->ok());
+
+  const auto cte = compile(Dialect::MySQL,
+      "WITH v AS (SELECT 1 AS id) SELECT id FROM v AS OF 'absent';", language);
+  success(*cte);
+  const auto &read = cte->model.at(cte->model.roots.front() - 1).tables.front();
+  CHECK(read.query && read.doltRevision && read.doltRevision->ignoredOnCte);
+  CHECK(read.definition && read.definition->columns.front().name == "id");
+
+  language.extension = SqlExtension::TimescaleDb;
+  const auto aggregate = compile(Dialect::PostgreSQL,
+      "CREATE MATERIALIZED VIEW totals WITH (timescaledb.continuous, timescaledb.materialized_only = false) "
+      "AS SELECT time_bucket(INTERVAL '1 hour', ts) AS bucket, SUM(value) FROM readings "
+      "GROUP BY bucket WITH NO DATA;", language);
+  success(*aggregate);
+  const auto &root = aggregate->model.at(aggregate->model.roots.front() - 1);
+  CHECK(root.ddl);
+  const auto &view = *root.ddl;
+  CHECK(view.withNoData && view.timescaleContinuousAggregate &&
+        view.timescaleContinuousAggregate->materializedOnly == false);
+  CHECK(dumpModel(*aggregate).find("\"timescaleContinuousAggregate\"") != std::string::npos);
+  const auto bucket = compile(Dialect::PostgreSQL,
+      "SELECT time_bucket(INTERVAL '1 hour', TIMESTAMPTZ '2026-01-01 01:30:00+00'), "
+      "time_bucket(10::bigint, 27::integer);", language);
+  success(*bucket);
+  const auto bucketTime = bucket->model.types.get(projection(*bucket).sqlType);
+  const auto bucketIndex = bucket->model.types.get(projection(*bucket, 1).sqlType);
+  CHECK(bucketTime.family == TypeFamily::Timestamp && bucketTime.timeZone == TimeZoneKind::With);
+  CHECK(bucketIndex.family == TypeFamily::Integer && bucketIndex.bits == 64);
+
+  language.extension = SqlExtension::Turso;
+  const auto vector = compile(Dialect::SQLite,
+      "SELECT vector32('[1,0,0]'), vector_distance_cos(vector('[1,0,0]'), vector('[1,0,0]'));", language);
+  success(*vector);
+  CHECK(vector->model.types.get(projection(*vector).sqlType).family == TypeFamily::Binary);
+  CHECK(vector->model.types.get(projection(*vector, 1).sqlType).family == TypeFamily::Floating);
+
+  language.extension = SqlExtension::CloudflareD1;
+  const auto d1 = compile(Dialect::SQLite, "SELECT ?2, '?3';", language);
+  success(*d1);
+  CHECK(d1->tokens.at(1).kind == TokenKind::Parameter && d1->tokens.at(1).value == "?2");
+  CHECK(d1->tokens.at(3).kind == TokenKind::String);
+  const auto named = compile(Dialect::SQLite, "SELECT :named;", language);
+  CHECK(has(*named, DiagnosticCode::UnsupportedSyntax));
+  CHECK(named->source.slice(named->diagnostics.front().range) == ":named");
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9449,6 +9518,7 @@ int main() {
       {"sqlserver", sqlserver},
       {"sqlite", sqlite},
       {"scope and catalog", scopes},
+      {"vendor profiles carry native syntax and resolved types into IR", compatibleProductFrontends},
       {"TiDB native grammar, escape bytes and default expressions",tidbNativeGrammarEdges},
       {"TiDB historical DDL recovery is separate from live table binding", tiDbRecovery},
       {"MySQL-family native function spacing and IGNORE_SPACE",mysqlNativeFunctionSpacing},

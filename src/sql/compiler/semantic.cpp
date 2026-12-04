@@ -681,7 +681,7 @@ class Semantics {
     if (layout.distribution == OlapDistribution::Random &&
         layout.key != OlapKeyKind::Unspecified && layout.key != OlapKeyKind::Duplicate)
       error(layout.distributionOrigin, "random distribution requires a DUPLICATE KEY table");
-    const bool doris = c.options.extension == SqlExtension::Doris;
+    const bool doris = isDorisGrammar(c.options.extension);
     if (doris && !layout.sortColumns.empty() && layout.key != OlapKeyKind::Unique)
       error(layout.sortOrigin, "Doris table ORDER BY requires UNIQUE KEY");
     if (d.definitions.empty()) return;
@@ -1685,11 +1685,51 @@ void validateMySqlReadNesting(Compilation &c, const std::vector<QueryId> &bindin
                "this query exceeds MySQL's maximum of 63 nested SELECT levels");
   }
 }
+void validateTimescaleContinuousAggregates(Compilation &c) {
+  for (const auto &statement : c.model.queries) {
+    checkStop(c);
+    if (!statement.ddl || !statement.ddl->timescaleContinuousAggregate || !statement.source) continue;
+    const auto &query = c.model.at(statement.source - 1);
+    const auto isBucket = [&](ExprId id) {
+      const auto &value = query.expressions.at(id);
+      if (value.kind != ExprKind::Call || value.name.empty()) return false;
+      const auto name = asciiUpper(value.name.back());
+      return name == "TIME_BUCKET" || name == "TIME_BUCKET_NG";
+    };
+    std::set<std::string_view> bucketAliases;
+    for (const auto &projection : query.projections)
+      if (!projection.alias.empty() && isBucket(projection.expression))
+        bucketAliases.insert(projection.alias);
+    const bool bucket = std::any_of(query.groupBy.begin(), query.groupBy.end(), [&](const auto id) {
+      const auto &group = query.expressions.at(id);
+      if (group.outputColumn && *group.outputColumn < query.projections.size())
+        return isBucket(query.projections[*group.outputColumn].expression);
+      if (!group.binding && group.kind == ExprKind::Name && group.name.size() == 1)
+        return bucketAliases.count(group.name.front()) != 0;
+      return isBucket(id);
+    });
+    if (!bucket)
+      c.report(DiagnosticCode::InvalidQueryShape, statement.ddl->timescaleContinuousAggregate->origin,
+               "a TimescaleDB continuous aggregate needs a time bucket in GROUP BY");
+  }
+}
+void validateDoltHistoricalWrites(Compilation &c) {
+  for (const auto &statement : c.model.queries) {
+    checkStop(c);
+    if (!statement.targetTable || *statement.targetTable >= statement.tables.size()) continue;
+    const auto &target = statement.tables[*statement.targetTable];
+    if (target.doltRevision && !target.doltRevision->ignoredOnCte)
+      c.report(DiagnosticCode::InvalidQueryShape, target.doltRevision->origin,
+               "Dolt history is read-only");
+  }
+}
 } // namespace
 void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingOrder) {
   Semantics(c).run();
   validateGroupingSemantics(c);
   validateMySqlReadNesting(c, bindingOrder);
+  if (c.options.extension == SqlExtension::TimescaleDb) validateTimescaleContinuousAggregates(c);
+  if (c.options.extension == SqlExtension::Dolt) validateDoltHistoricalWrites(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   validateCockroachHistoricalReads(c);

@@ -1,0 +1,16 @@
+catalog items <<SQL
+CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT);
+SQL
+
+case sqlite-query valid catalog=items <<SQL
+WITH names AS (SELECT id, label FROM items WHERE id >= ?1)
+SELECT label FROM names ORDER BY id;
+SQL
+
+case sqlite-pragma valid <<SQL
+PRAGMA table_info(items);
+SQL
+
+case catalog-column-check semantic-error UnknownColumn catalog=items <<SQL
+SELECT missing FROM items;
+SQL

@@ -257,6 +257,9 @@ public:
           ++i;
         if (i == start + 1)
           error(start, "expected parameter name");
+        else if (c.options.extension == SqlExtension::CloudflareD1)
+          c.report(DiagnosticCode::UnsupportedSyntax, {start, i},
+                   "Cloudflare D1 bindings require ? or ?NNN parameters");
         else
           emit(TokenKind::Parameter, start);
         continue;

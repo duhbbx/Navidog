@@ -3815,6 +3815,22 @@ private slots:
         const auto polar = compilerProfileFor(Kind::PolarDbPostgres);
         QVERIFY(polar && polar->dialect == Dialect::PostgreSQL && polar->extension == SqlExtension::PolarDbPostgres);
         QVERIFY(compilerPostgresMajor(Kind::PolarDbPostgres, DatabaseVersion::Auto, DatabaseVersion::PolarPostgres17) == 17);
+        for (const auto kind : {Kind::Dolt, Kind::GreatSql, Kind::PolarDbMySql, Kind::SelectDb,
+                                Kind::TimescaleDb, Kind::Turso, Kind::CloudflareD1, Kind::Rqlite}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile);
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+        }
+        QVERIFY(compilerMySqlVersion(Kind::PolarDbMySql, DatabaseVersion::PolarMySql5,
+                                    DatabaseVersion::Unknown, {}) == (MySqlVersion{5, 7, {}}));
+        QVERIFY(compilerMySqlVersion(Kind::GreatSql, DatabaseVersion::Auto,
+                                    DatabaseVersion::Unknown, "8.4.4-5") == (MySqlVersion{8, 4, 4}));
+        const auto timescale = compilerServerVersions(Kind::TimescaleDb, DatabaseVersion::Auto,
+            DatabaseVersion::Unknown, "2.32.2");
+        QVERIFY(timescale.nativeProductVersion && timescale.nativeProductVersion->couldMeet(2, 32, 2));
+        QVERIFY(!timescale.postgresMajor);
+        QCOMPARE(scriptDialect(Kind::Dolt), sql::Dialect::MySQL);
+        QCOMPARE(scriptDialect(Kind::Turso), sql::Dialect::SQLite);
         for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb}) {
             const auto profile = compilerProfileFor(alias);
             QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);

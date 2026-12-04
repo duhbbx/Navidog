@@ -43,6 +43,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"clickhouse", {Dialect::MySQL, SqlExtension::ClickHouse}, nullptr},
     {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}, makeParser<CockroachParser>},
     {"doris", {Dialect::MySQL, SqlExtension::Doris}, nullptr},
+    {"selectdb", {Dialect::MySQL, SqlExtension::SelectDb}, nullptr},
     {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}, nullptr},
     {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}, makeParser<YugabyteParser>},
     {"oceanbase-mysql", {Dialect::OceanBase, SqlExtension::None}, nullptr},
@@ -54,7 +55,15 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"kingbase", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
     {"uxdb", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
     {"polardb-postgres", {Dialect::PostgreSQL, SqlExtension::PolarDbPostgres}, makeParser<PostgreSQLParser>},
-    {"polardb-mysql", {Dialect::MySQL, SqlExtension::None}, nullptr}
+    {"polardb-mysql", {Dialect::MySQL, SqlExtension::PolarDbMySql}, nullptr},
+    {"greatsql", {Dialect::MySQL, SqlExtension::GreatSql}, nullptr},
+    {"dolt", {Dialect::MySQL, SqlExtension::Dolt}, makeParser<DoltParser>},
+    {"timescaledb", {Dialect::PostgreSQL, SqlExtension::TimescaleDb}, makeParser<TimescaleDbParser>},
+    {"turso", {Dialect::SQLite, SqlExtension::Turso}, nullptr},
+    {"cloudflare-d1", {Dialect::SQLite, SqlExtension::CloudflareD1}, makeParser<CloudflareD1Parser>},
+    {"rqlite", {Dialect::SQLite, SqlExtension::Rqlite}, nullptr},
+    {"custom-mysql", {Dialect::MySQL, SqlExtension::None}, nullptr},
+    {"custom-postgres", {Dialect::PostgreSQL, SqlExtension::None}, nullptr}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

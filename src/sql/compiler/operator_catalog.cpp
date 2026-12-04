@@ -287,8 +287,8 @@ const std::unordered_map<std::string, Entries> &registry() {
         info.nativeParameters = std::make_shared<const std::vector<SqlType>>(std::move(parameters));
       if (!formals.empty())
         info.nativeFormals = std::make_shared<const std::vector<RoutineFormalParameter>>(std::move(formals));
-      info.fixedResult = valueCategory(*result);
-      insert(std::move(info), mask(profile.dialect), true);
+      if (result) info.fixedResult = valueCategory(*result);
+      insert(std::move(info), mask(profile.dialect), profile.extension != SqlExtension::TimescaleDb);
     };
     SqlType stamp;
     stamp.family = TypeFamily::Timestamp;
@@ -307,6 +307,17 @@ const std::unordered_map<std::string, Entries> &registry() {
     constexpr auto volatileCall = FunctionVolatility::Volatile;
     constexpr DialectProfile cockroach{Dialect::PostgreSQL, SqlExtension::CockroachDb};
     constexpr DialectProfile openGauss{Dialect::PostgreSQL, SqlExtension::OpenGauss};
+    constexpr DialectProfile timescale{Dialect::PostgreSQL, SqlExtension::TimescaleDb};
+    constexpr DialectProfile turso{Dialect::SQLite, SqlExtension::Turso};
+    addProfile(timescale, "TIME_BUCKET", scalar, 2, 5, FunctionVolatility::Immutable, {}, true);
+    const auto binary = nativeType(TypeFamily::Binary);
+    const auto real = nativeType(TypeFamily::Floating);
+    for (const auto name : {"VECTOR", "VECTOR32", "VECTOR64"})
+      addProfile(turso, name, scalar, 1, 1, FunctionVolatility::Immutable, binary, false);
+    addProfile(turso, "VECTOR_EXTRACT", scalar, 1, 1, FunctionVolatility::Immutable,
+               nativeType(TypeFamily::String), false);
+    addProfile(turso, "VECTOR_DISTANCE_COS", scalar, 2, 2, FunctionVolatility::Immutable, real, false);
+    addProfile(turso, "VECTOR_DISTANCE_L2", scalar, 2, 2, FunctionVolatility::Immutable, real, false);
     addProfile(cockroach, "FOLLOWER_READ_TIMESTAMP", scalar, 0, 0, volatileCall, timestamp, true);
     addProfile(cockroach, "WITH_MAX_STALENESS", scalar, 1, 2, volatileCall, timestamp, true, {interval, boolean});
     addProfile(cockroach, "WITH_MIN_TIMESTAMP", scalar, 1, 2, volatileCall, timestamp, true, {*timestamp, boolean});

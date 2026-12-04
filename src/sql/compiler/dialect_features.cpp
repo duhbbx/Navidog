@@ -289,7 +289,11 @@ VersionRequirement featureVersion(DialectProfile profile, SqlFeature feature) {
   if (dialect >= featureTable.size() || extension >= featureTable.front().size() ||
       index(feature) >= index(SqlFeature::Count))
     return nullptr;
-  return featureTable[dialect][extension][index(feature)];
+  const auto required = featureTable[dialect][extension][index(feature)];
+  // PolarDB PostgreSQL has an explicit feature set with its own release gates.
+  if (required || !usesCoreSqlGrammar(profile.extension) || profile.extension == SqlExtension::PolarDbPostgres)
+    return required;
+  return featureTable[dialect][index(SqlExtension::None)][index(feature)];
 }
 
 } // namespace
@@ -307,7 +311,7 @@ RowLockGrammar rowLockGrammar(Dialect dialect, const LanguageOptions &options) {
     if (hasFeatureGrammar({dialect, options.extension}, SqlFeature::PostgresRowLocks))
       return {Targets::Relations, Wait::Immediate, Wait::Immediate, Wait::Unavailable, true, false, true};
   }
-  if (options.extension != SqlExtension::None) return {};
+  if (!usesCoreSqlGrammar(options.extension)) return {};
   switch (dialect) {
   case Dialect::MySQL:
     if (featureStatus(dialect, options, SqlFeature::MySqlEnhancedRowLocks) == FeatureStatus::Available)

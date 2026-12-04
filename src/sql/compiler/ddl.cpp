@@ -1166,7 +1166,7 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
       value.distribution = OlapDistribution::Random;
     }
     if (eat("BUCKETS")) {
-      value.automaticBuckets = extension == SqlExtension::Doris && eat("AUTO");
+      value.automaticBuckets = isDorisGrammar(extension) && eat("AUTO");
       if (!value.automaticBuckets) value.buckets = positiveCount();
     }
     value.distributionOrigin = {begin, previous().range.end};
@@ -1548,6 +1548,7 @@ void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
     oracleViewDefinition(s, d);
     return;
   }
+  if (d.object == ObjectKind::MaterializedView && s.kind == StatementKind::Create) materializedViewOptions(d);
   const auto words = [&](std::initializer_list<std::string_view> choices) {
     if (!nameCompletionProbe_ || nameCompletionProbe_->offset != current().range.begin) return;
     for (auto choice : choices) nameCompletionProbe_->keywords.emplace_back(choice);

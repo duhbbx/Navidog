@@ -1843,6 +1843,16 @@ public:
       out.condition = explicitLateral ? 0 : ids[t.condition];
       const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink
           ? ctes.find(cteKey(out.name.front())) : nullptr;
+      if (t.doltRevision) {
+        out.doltRevision = t.doltRevision;
+        auto &revision = *out.doltRevision;
+        revision.expression = ids.at(revision.expression);
+        revision.ignoredOnCte = cte != nullptr;
+        if (!cte) {
+          m.catalogChecked = false;
+          bind(m, revision.expression, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
+        }
+      }
       if (t.sqliteJsonWalk) {
         if (cte ||
             (catalog && catalog->tableLookupComplete(names, out.name) && catalog->findTable(names, out.name)))
@@ -2166,7 +2176,8 @@ public:
         // The local catalog, including its negative lookups, has no authority
         // over a remote relation's columns or existence.
         m.catalogChecked = false;
-      } else if (!out.tiDbSnapshot && !tiDbHistoricalRead(m.context.tiDbReadContext) && !m.context.cockroachHistoricalRead) {
+      } else if (!out.tiDbSnapshot && !out.doltRevision && !tiDbHistoricalRead(m.context.tiDbReadContext) &&
+                 !m.context.cockroachHistoricalRead) {
         // Historical rows can have a different schema from today's catalog.
         std::optional<TableDefinition> definition;
         if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {
@@ -4817,6 +4828,7 @@ private:
       if (t.firebirdProcedure)
         work.insert(work.end(), t.firebirdProcedure->arguments.begin(), t.firebirdProcedure->arguments.end());
       if (t.tiDbSnapshot) work.push_back(t.tiDbSnapshot->timestamp);
+      if (t.doltRevision) work.push_back(t.doltRevision->expression);
       if (t.oracleFlashback) {
         if (t.oracleFlashback->asOf) work.push_back(t.oracleFlashback->asOf->value);
         if (t.oracleFlashback->versions) {
@@ -7773,7 +7785,7 @@ private:
             lastExcludedStar = e.origin;
           continue;
         }
-        const bool doris = c.options.extension == SqlExtension::Doris &&
+        const bool doris = isDorisGrammar(c.options.extension) &&
                           (!p.excludedColumns.empty() || !p.replacements.empty());
         auto modifiers = doris ? dorisWildcardColumns(m, p, joined, diagnoseExclusions) : DorisWildcardColumns{};
         const auto omittedSlot = [&](std::size_t table, std::size_t column) {
@@ -8446,7 +8458,7 @@ private:
       if (procedure || !call || c.options.extension == SqlExtension::None) return {};
       const auto builtin = builtinOperator(c.model.sourceProfile(), name, call->nameQuoted, arguments);
       if (!builtin || builtin->nativeProfile == SqlExtension::None) return {};
-      if (c.dialect != Dialect::PostgreSQL) return builtin->fixedResult;
+      if (c.dialect != Dialect::PostgreSQL || !builtin->nativeResult) return builtin->fixedResult;
       const bool catalogFirst = name.size() == 2 || postgresCatalogOperatorsFirst(names);
       if (catalogFirst &&
           arguments >= builtin->minArguments && arguments <= builtin->maxArguments) {

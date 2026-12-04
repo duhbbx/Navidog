@@ -451,8 +451,9 @@ void Parser::groupingClause(Statement &s) {
   };
   Sets expanded{{}};
   do {expanded=product(expanded,element(0));}while(eat(","));
-  if(eat("WITH")) {
-    expect("ROLLUP");
+  if(at("WITH") && at("ROLLUP", 1)) {
+    take();
+    take();
     if(!family)fail("WITH ROLLUP is a MySQL-family grouping modifier",DiagnosticCode::UnsupportedSyntax);
     if(advanced || expanded.size()!=1 || expanded.front().empty())fail("WITH ROLLUP requires a plain grouping list");
     advanced=true;auto all=expanded.front();expanded.clear();
@@ -2196,6 +2197,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     source.inheritance = TableInheritance::IncludeDescendants;
   if (hintSite == SqlServerHintSite::Merge) sqlServerTableHints(source, hintSite);
   oracleFlashbackClause(source, rowSource);
+  tableRevision(source, rowSource);
   if (rowSource) tiDbTableSnapshot(source, true);
   if (context_.dialect!=Dialect::PostgreSQL || !at("TABLESAMPLE"))
     if (context_.dialect!=Dialect::Oracle || !at("MATCH_RECOGNIZE"))

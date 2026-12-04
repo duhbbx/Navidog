@@ -4505,7 +4505,7 @@ class Completer {
     if ((word(last, "DUPLICATE") || word(last, "AGGREGATE") || word(last, "UNIQUE") ||
         (extension == SqlExtension::StarRocks && word(last, "PRIMARY"))))
       return offer({"KEY"});
-    if (extension == SqlExtension::Doris && word(last, "BUCKETS")) return offer({"AUTO"});
+    if (isDorisGrammar(extension) && word(last, "BUCKETS")) return offer({"AUTO"});
 
     const auto definition = compile(dialect, source.substr(base, before[last].range.end - base),
                                     options.language, catalog, names);
@@ -4528,7 +4528,7 @@ class Completer {
     if ((!layout || layout->sortColumns.empty()) &&
         ((extension == SqlExtension::StarRocks && layout &&
           layout->distribution != OlapDistribution::Unspecified) ||
-         (extension == SqlExtension::Doris && layout && layout->key == OlapKeyKind::Unique &&
+         (isDorisGrammar(extension) && layout && layout->key == OlapKeyKind::Unique &&
           layout->keyOrigin.end == before[last].range.end)))
       choices.push_back("ORDER BY");
     choices.push_back("PROPERTIES");
@@ -5550,7 +5550,7 @@ class Completer {
     return {};
   }
   void locateDorisReplacement() {
-    if (options.language.extension != SqlExtension::Doris || parameterPrefix || !qualifier.empty() ||
+    if (!isDorisGrammar(options.language.extension) || parameterPrefix || !qualifier.empty() ||
         before.empty() || !wordAt(before, before.size() - 1, "AS")) return;
     const auto open = openingParenthesis(before.size());
     if (!open || !*open || !wordAt(before, *open - 1, "REPLACE")) return;
@@ -5562,7 +5562,7 @@ class Completer {
   void locateWildcardExclusion() {
     const auto extension = options.language.extension;
     const bool starRocks = extension == SqlExtension::StarRocks;
-    const bool doris = extension == SqlExtension::Doris;
+    const bool doris = isDorisGrammar(extension);
     if (parameterPrefix || (!doris && !qualifier.empty()) || before.size() < 2) return;
     const auto modifierAt = [&](std::size_t index) {
       return (starRocks && wordAt(before, index, "EXCLUDE")) ||
@@ -5872,7 +5872,7 @@ class Completer {
     columnListDetail = dorisReplacementStar ? "column replaced in the wildcard" : "column to exclude from the wildcard";
     expect = Expect::ColumnList;
     punctuationCompletion = true;
-    if (options.language.extension == SqlExtension::Doris) {
+    if (isDorisGrammar(options.language.extension)) {
       dorisWildcardColumns(selected);
       return true;
     }
@@ -6122,7 +6122,7 @@ class Completer {
         choices.push_back("EXCLUDE");
       if (wildcard && (extension == SqlExtension::ClickHouse || isOlapExtension(extension)))
         choices.push_back("EXCEPT");
-      if (wildcard && extension == SqlExtension::Doris) choices.push_back("REPLACE");
+      if (wildcard && isDorisGrammar(extension)) choices.push_back("REPLACE");
       if (!wildcard && previous != "AS")
         choices.push_back("AS");
     } else if (clause == "JOIN") {
@@ -6267,7 +6267,7 @@ class Completer {
     return true;
   }
   bool dorisWildcardContinuation() {
-    if (options.language.extension != SqlExtension::Doris || before.empty() || quotedPrefix ||
+    if (!isDorisGrammar(options.language.extension) || before.empty() || quotedPrefix ||
         parameterPrefix || !qualifier.empty() || !isSymbol(before.back(), ")")) return false;
     const auto opening = openingParenthesis(before.size() - 1);
     if (!opening || *opening < 2) return false;

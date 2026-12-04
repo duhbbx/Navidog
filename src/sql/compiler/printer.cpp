@@ -3200,6 +3200,8 @@ class Printer {
         expr(q, flashback.asOf->value);
       }
     }
+    if (t.doltRevision)
+      fail("Dolt table revisions require the original versioned row source");
     if (t.rowMatch) rowMatch(*t.rowMatch);
     std::string inputAlias=t.alias;
     if (t.pivot) inputAlias=t.pivot->inputAlias.value_or(std::string{});
@@ -9862,6 +9864,8 @@ void Printer::ddl(const ModelStatement &q) {
     }
     case ObjectKind::View:
     case ObjectKind::MaterializedView:
+      if (d.timescaleContinuousAggregate)
+        fail("TimescaleDB continuous aggregates require native hypertable metadata");
       if (mssql()) {
         if (d.name.empty() || d.name.size()>2 || d.name.back().find('#')==0)
           fail("SQL Server view name requires a non-temporary name with at most a schema qualifier");

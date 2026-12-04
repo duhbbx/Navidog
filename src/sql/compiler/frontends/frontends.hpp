@@ -21,6 +21,14 @@ protected:
   int precedence(std::string_view op) const override;
   bool contextualIdentifier(std::string_view word) const override { return word=="QUICK"; }
 };
+class DoltParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  void lockingRead(SelectStatement &) override;
+  void tableRevision(TableSource &, bool readable) override;
+};
 class PostgreSQLParser : public Parser {
 public:
   using Parser::Parser;
@@ -79,6 +87,13 @@ public:
 
 private:
   std::pair<std::string, int> binaryOperator() const override;
+};
+class TimescaleDbParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  void materializedViewOptions(DdlSyntax &) override;
 };
 class OpenGaussParser final : public PostgreSQLParser {
 public:
@@ -274,7 +289,7 @@ private:
   Statement dialectExplain() override;
   ExprId limitValue() override;
 };
-class SQLiteParser final : public Parser {
+class SQLiteParser : public Parser {
 public:
   using Parser::Parser;
 
@@ -288,6 +303,13 @@ private:
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;
+};
+class CloudflareD1Parser final : public SQLiteParser {
+public:
+  using SQLiteParser::SQLiteParser;
+
+private:
+  void validateDialectStatement(const Statement &) override;
 };
 class SQLServerParser final : public Parser {
 public:

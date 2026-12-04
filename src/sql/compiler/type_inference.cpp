@@ -2793,6 +2793,28 @@ class Inference {
         break;
       }
       const auto op=builtinOperator(c.model.sourceProfile(),e.name,e.nameQuoted,e.argumentCount());
+      if (op && op->nativeProfile == SqlExtension::TimescaleDb && !e.routineResolved &&
+          e.name.size() == 1 && e.argumentCount() == 2 &&
+          std::none_of(e.operands.begin(), e.operands.end(), [&](const auto id) {
+            return q.expressions.at(id).kind == ExprKind::NamedArgument;
+          })) {
+        const auto &width = child(0);
+        const auto &axis = child(1);
+        const auto &widthExpression = q.expressions.at(e.operands.front());
+        const bool unknownWidth = width.family == TypeFamily::Unknown || width.family == TypeFamily::Null ||
+            widthExpression.kind == ExprKind::String;
+        const bool timeAxis = axis.family == TypeFamily::Date || axis.family == TypeFamily::Timestamp;
+        const bool integerAxis = axis.family == TypeFamily::Integer;
+        if (!axis.arrayDimensions && !width.arrayDimensions &&
+            ((timeAxis && (unknownWidth || width.family == TypeFamily::Interval)) ||
+             (integerAxis && (unknownWidth || width.family == TypeFamily::Integer)))) {
+          type = axis;
+          if (integerAxis && width.family == TypeFamily::Integer && width.bits > axis.bits)
+            type.bits = width.bits;
+          if (width.nullability != Nullability::NotNull) type.nullability = Nullability::Nullable;
+          break;
+        }
+      }
       if (op && op->nativeResult && (!e.routineResolved || e.routineSchema == "pg_catalog") &&
           (e.name.size() == 2 || postgresCatalogOperatorsFirst(q.context))) {
         if (op->nativeParameters) {

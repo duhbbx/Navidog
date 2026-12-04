@@ -605,6 +605,7 @@ protected:
   RowLockStrength postgresRowLockStrength();
   virtual void queryTail(SelectStatement &s) { pagination(s); lockingRead(s); }
   virtual bool tableAliasWithAS() const { return true; }
+  virtual void tableRevision(TableSource &, bool) {}
   virtual bool dialectRowSourceAhead() const { return false; }
   virtual TableSource dialectRowSource();
   virtual Statement update();
@@ -753,6 +754,7 @@ private:
   BasicPgRoleReference<NamePart> postgresNamespaceOwner();
   PgRoleSetting postgresStoredSetting();
   void viewDefinition(Statement &, DdlSyntax &);
+  virtual void materializedViewOptions(DdlSyntax &) {}
   void sqlServerAlterIndex(DdlSyntax &);
   void dropDdl(DdlSyntax &);
   std::optional<ObjectKind> routineDdlObject();

@@ -512,6 +512,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.unlogged = in.unlogged;
   out.unique = in.unique;
   out.withNoData = in.withNoData;
+  out.timescaleContinuousAggregate = in.timescaleContinuousAggregate;
   out.purge = in.purge;
   out.truncateOnly = in.truncateOnly;
   out.truncateDescendants = in.truncateDescendants;

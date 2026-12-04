@@ -12,9 +12,11 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
         return sql::Dialect::Firebird;
     if (isTrinoFamily(kind))
         return sql::Dialect::Trino;
-    if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j || kind == DatabaseKind::Spanner || kind == DatabaseKind::BigQuery || isHiveThrift(kind))
+    if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::Dolt ||
+        kind == DatabaseKind::GreatSql || kind == DatabaseKind::SelectDb || kind == DatabaseKind::CustomMySql ||
+        kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j || kind == DatabaseKind::Spanner || kind == DatabaseKind::BigQuery || isHiveThrift(kind))
         return sql::Dialect::MySQL;
-    if (usesPostgresCompatibleSql(kind) || isStreamingSql(kind) || kind == DatabaseKind::SpannerPostgres || isCqlFamily(kind) || kind == DatabaseKind::CnosDb || kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 || kind == DatabaseKind::DuckDb)
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres || isStreamingSql(kind) || kind == DatabaseKind::SpannerPostgres || isCqlFamily(kind) || kind == DatabaseKind::CnosDb || kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;
     if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::Db2)
         return sql::Dialect::Oracle;
@@ -79,9 +81,17 @@ inline std::optional<std::pair<int, int>> compilerMariaDbVersion(
 }
 inline std::optional<sql::compiler::MySqlVersion> compilerMySqlVersion(
         DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
-    if (kind != DatabaseKind::MySQL) return {};
     using V = DatabaseVersion;
     using Version = sql::compiler::MySqlVersion;
+    if (kind == DatabaseKind::PolarDbMySql) {
+        const auto version = selected == V::Auto || selected == V::Unknown ? detected : selected;
+        if (version == V::PolarMySql5) return Version{5, 7, {}};
+        if (version == V::PolarMySql8) return Version{8, 0, {}};
+        return {};
+    }
+    if (kind == DatabaseKind::GreatSql)
+        return sql::compiler::parseMySqlVersion(raw.trimmed().toStdString());
+    if (kind != DatabaseKind::MySQL) return {};
     const bool otherProduct = raw.contains("MariaDB", Qt::CaseInsensitive) ||
                               raw.contains("TiDB", Qt::CaseInsensitive) ||
                               raw.contains("OceanBase", Qt::CaseInsensitive);
@@ -177,6 +187,8 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
     DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
     sql::compiler::ServerVersionOptions result;
     result.postgresMajor = compilerPostgresMajor(kind, selected, detected);
+    if (kind == DatabaseKind::TimescaleDb)
+        result.nativeProductVersion = sql::compiler::parseEngineVersion(raw.trimmed().toStdString());
     result.mysqlLegacyLockPriority = compilerMysqlLegacyLockPriority(kind, selected, detected);
     result.oracleMajor = compilerOracleMajor(kind, selected, detected);
     result.sqlServerMajor = compilerSqlServerMajor(kind, selected, detected);
