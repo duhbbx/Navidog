@@ -261,7 +261,7 @@ protected:
         if (!canTransfer || !canTransfer()) return;
         const auto items = selectedItems();
         if (items.isEmpty() || std::any_of(items.cbegin(), items.cend(), [](const auto *item) {
-                return item->data(0, Qt::UserRole + 1).toBool() || item->data(0, Qt::UserRole + 2).toBool();
+                return item->data(0, Qt::UserRole + 1).toBool();
             })) return;
         QDrag drag(this);
         auto *mime = new QMimeData;
@@ -645,6 +645,8 @@ private:
             if (!item->isSelected()) filesTree_->setCurrentItem(item);
             navidog::ui::ContextMenu menu(filesTree_);
             menu.addAction("下载到本地目录…", download_, &QToolButton::click)->setEnabled(download_->isEnabled());
+            menu.addAction("另存为…", pane_, [this] { downloadAs(); })
+                ->setEnabled(download_->isEnabled() && filesTree_->selectedItems().size() == 1);
             menu.addAction("重命名…", rename_, &QToolButton::click)->setEnabled(rename_->isEnabled());
             menu.addAction("删除…", remove_, &QToolButton::click)->setEnabled(remove_->isEnabled());
             menu.execAt(filesTree_->viewport()->mapToGlobal(point), filesTree_);
@@ -942,7 +944,7 @@ private:
         QSet<QString> names;
         for (const auto &path : paths) {
             const QFileInfo file(path);
-            if (!file.isFile() || file.isSymLink() || names.contains(file.fileName())) {
+            if (!file.isFile() || names.contains(file.fileName())) {
                 notice_->setText("请选择名称各异的普通本地文件。"); return;
             }
             names.insert(file.fileName());
@@ -955,6 +957,16 @@ private:
 
     void download() { downloadFiles(localDirectory_); }
 
+    void downloadAs() {
+        if (!filesTree_->canTransfer() || filesTree_->selectedItems().size() != 1) return;
+        const auto *item = filesTree_->selectedItems().first();
+        const auto name = item->data(0, Qt::UserRole).toString();
+        const auto source = childPath(directory_, name);
+        const auto size = item->data(0, Qt::UserRole + 3).toLongLong();
+        const auto target = QFileDialog::getSaveFileName(pane_, "另存远程文件", QDir(localDirectory_).filePath(name));
+        if (!target.isEmpty()) runTransfer({{source, target, size, QFileInfo::exists(target)}}, false);
+    }
+
     void downloadFiles(const QString &directory) {
         if (!filesTree_->canTransfer() || !QFileInfo(directory).isDir()) return;
         QVector<TransferFile> files;
@@ -963,7 +975,7 @@ private:
         bool overwrite = false;
         for (const auto *item : items) {
             const auto name = item->data(0, Qt::UserRole).toString();
-            if (item->data(0, Qt::UserRole + 1).toBool() || item->data(0, Qt::UserRole + 2).toBool() ||
+            if (item->data(0, Qt::UserRole + 1).toBool() ||
                 name.isEmpty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') || name.contains(':')) {
                 notice_->setText("请选择可保存到本机的普通文件。"); return;
             }
@@ -1054,7 +1066,7 @@ private:
         up_->setEnabled(listing && directory_ != "/");
         upload_->setEnabled(listing);
         download_->setEnabled(listing && !files.isEmpty() && std::all_of(files.cbegin(), files.cend(), [](const auto *file) {
-            return !file->data(0, Qt::UserRole + 1).toBool() && !file->data(0, Qt::UserRole + 2).toBool();
+            return !file->data(0, Qt::UserRole + 1).toBool();
         }));
         mkdir_->setEnabled(listing);
         rename_->setEnabled(listing && item && files.size() == 1);
