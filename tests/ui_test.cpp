@@ -3,6 +3,8 @@
 #include "ssh_pane.hpp"
 #include "redis_browser_pane.hpp"
 #include "redis_tools_dialog.hpp"
+#include "redis_workspace_tools.hpp"
+#include "redis_value_formats.hpp"
 #include "navidog/database.hpp"
 #include "workspace_session_store.hpp"
 #include "navidog/ssh_tunnel.hpp"
@@ -203,6 +205,7 @@ private slots:
         QTRY_COMPARE(zeroKeys->findItems("nav:zero", Qt::MatchExactly | Qt::MatchRecursive).size(), 1);
         QTRY_COMPARE(eightKeys->findItems("nav:eight", Qt::MatchExactly | Qt::MatchRecursive).size(), 1);
         QVERIFY(zeroKeys->findItems("nav:eight", Qt::MatchExactly | Qt::MatchRecursive).isEmpty());
+        QCOMPARE(eightKeys->findItems("nav:eight", Qt::MatchExactly | Qt::MatchRecursive).first()->text(1), QString("STRING"));
 
         auto *json = eightBrowser->findChild<QToolButton *>("redisFormatJson");
         QVERIFY(json);
@@ -212,10 +215,26 @@ private slots:
         if (!qEnvironmentVariableIsEmpty("NAVIDOG_REDIS_NAVIGATION_SCREENSHOT"))
             QVERIFY(window.grab().save(qEnvironmentVariable("NAVIDOG_REDIS_NAVIGATION_SCREENSHOT")));
         tree->itemDoubleClicked(eight->child(0), 0);
-        auto *query = qobject_cast<QueryPane *>(tabs->currentWidget());
+        auto *query = dynamic_cast<RedisConsolePane *>(tabs->currentWidget());
         QVERIFY(query);
         QCOMPARE(query->database, QString("8"));
-        QCOMPARE(tabs->tabText(tabs->currentIndex()), QString("db8 · 查询"));
+        QCOMPARE(tabs->tabText(tabs->currentIndex()), QString("db8 · 命令行"));
+        QVERIFY(!query->findChild<SqlEditor *>());
+        auto *standalone = query->findChild<QLineEdit *>("redisInlineInput");
+        auto *standaloneOutput = query->findChild<QPlainTextEdit *>("redisInlineConsole");
+        auto *standaloneRun = query->findChild<QAbstractButton *>("redisInlineRun");
+        QVERIFY(standalone && standaloneOutput && standaloneRun);
+        standalone->setText("PING");
+        standaloneRun->click();
+        QTRY_VERIFY(standaloneOutput->toPlainText().contains("PONG"));
+        if (!qEnvironmentVariableIsEmpty("NAVIDOG_REDIS_CONSOLE_SCREENSHOT"))
+            QVERIFY(window.grab().save(qEnvironmentVariable("NAVIDOG_REDIS_CONSOLE_SCREENSHOT")));
+        QTest::keyClick(standalone, Qt::Key_Up);
+        QCOMPARE(standalone->text(), QString("PING"));
+        standalone->setText("GET nav:eight");
+        QCOMPARE(query->sessionState()["commandDraft"].toString(), QString("GET nav:eight"));
+        standalone->setText("AUTH private");
+        QVERIFY(query->sessionState()["commandDraft"].toString().isEmpty());
         tabs->setCurrentWidget(eightBrowser);
         auto *detail = eightBrowser->findChild<QTableView *>("redisKeyDetails");
         QVERIFY(detail);
@@ -264,10 +283,41 @@ private slots:
         QVERIFY(run);
         run->click();
         QTRY_VERIFY(output->toPlainText().contains("{\"ready\":true}"));
-        input->setText("SELECT 0");
+        input->setFocus();
+        QTest::keyClicks(input, "SELE");
+        QTRY_VERIFY(popup->isVisible());
+        QCOMPARE(popup->currentItem()->text(), QString("SELECT"));
+        QTest::keyClick(input, Qt::Key_Return);
+        QCOMPARE(input->text().trimmed(), QString("SELECT"));
+        QTest::keyClicks(input, "0");
         run->click();
-        QTRY_COMPARE(prompt->text(), QString("db0>"));
+        QTRY_VERIFY(output->toPlainText().contains("固定在当前逻辑库 db8"));
+        QCOMPARE(prompt->text(), QString("db8>"));
         QCOMPARE(eightBrowser->database, QString("8"));
+        for (const auto &command : {QStringLiteral("FLUSHDB"), QStringLiteral("fLuShAlL aSyNc")}) {
+            input->setText(command);
+            bool prompted = false;
+            bool defaultedToCancel = false;
+            QString message;
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = qobject_cast<navidog::ui::MessageDialog *>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                prompted = true;
+                message = dialog->text();
+                auto *cancel = dialog->button(QMessageBox::Cancel);
+                defaultedToCancel = cancel->isDefault();
+                cancel->click();
+            });
+            run->click();
+            QVERIFY(prompted);
+            QVERIFY(defaultedToCancel);
+            QVERIFY(message.contains(command.section(' ', 0, 0).toUpper()));
+            QVERIFY(message.contains(command == "FLUSHDB" ? "db8" : "所有逻辑库"));
+            QVERIFY(output->toPlainText().contains("已取消清库"));
+        }
+        input->setText("EXISTS nav:eight");
+        run->click();
+        QTRY_VERIFY(output->toPlainText().trimmed().endsWith("\n1"));
 
         work->setCurrentIndex(2);
         auto *pubConnect = work->findChild<QAbstractButton *>("redisPubConnect");
@@ -298,6 +348,43 @@ private slots:
         slow->click();
         QTRY_COMPARE(slowRows->model()->columnCount(), 6);
         QVERIFY(slowRows->model()->rowCount() > 0);
+    }
+
+    void redisValueFormatsUseOriginalBytes() {
+        using namespace navidog::ui;
+        const auto data = QByteArray::fromHex("0080ff");
+        const auto hex = formatRedisValue(data, RedisDecoding::None, RedisValueFormat::Hex);
+        QVERIFY(hex.error.isEmpty());
+        QVERIFY(hex.text.contains("00 80 ff"));
+        const auto base64 = formatRedisValue(data, RedisDecoding::None, RedisValueFormat::Base64);
+        QCOMPARE(base64.text, QString("AID/"));
+        const auto packed = formatRedisValue(QByteArray::fromHex("81a17801"), RedisDecoding::MessagePack,
+                                             RedisValueFormat::Json);
+        QVERIFY(packed.error.isEmpty());
+        QVERIFY(packed.text.contains("\"x\": 1"));
+        const auto javaJson = formatRedisValue(
+            QByteArray::fromHex("efbbbf") + "{\"number\":9223372036854775807L,\"label\":\"8L\",\"items\":[-2L]}",
+            RedisDecoding::None, RedisValueFormat::Json);
+        QVERIFY2(javaJson.error.isEmpty(), qPrintable(javaJson.error));
+        QVERIFY(javaJson.text.contains("\"number\": 9223372036854775807"));
+        QVERIFY(javaJson.text.contains("\"label\": \"8L\""));
+        QVERIFY(javaJson.text.contains("-2"));
+        const auto nestedJson = formatRedisValue("\"{\\\"value\\\":1}\"", RedisDecoding::None, RedisValueFormat::Json);
+        QVERIFY(nestedJson.text.contains("\"value\": 1"));
+        QVERIFY(!formatRedisValue("{\"value\":trueL}", RedisDecoding::None, RedisValueFormat::Json).error.isEmpty());
+        if (redisCompressionAvailable()) {
+            const auto compressed = QByteArray::fromHex("789cab564a54b232ac0500082a0209");
+            QCOMPARE(formatRedisValue(compressed, RedisDecoding::Zlib, RedisValueFormat::Utf8).text,
+                     QString("{\"a\":1}"));
+        }
+        QCOMPARE(formatRedisValue("a:1:{i:0;s:1:\"x\";}", RedisDecoding::PhpSerialize, RedisValueFormat::Utf8).text,
+                 QString("[\"x\"]"));
+        QCOMPARE(formatRedisValue(QByteArray::fromHex("80044b012e"), RedisDecoding::Pickle, RedisValueFormat::Utf8).text,
+                 QString("1"));
+        QCOMPARE(formatRedisValue(QByteArray::fromHex("aced000574000161"), RedisDecoding::JavaSerialized, RedisValueFormat::Utf8).text,
+                 QString("\"a\""));
+        QVERIFY(!formatRedisValue("<!DOCTYPE x><x/>", RedisDecoding::None, RedisValueFormat::Xml).error.isEmpty());
+        QVERIFY(!formatRedisValue("not gzip", RedisDecoding::Gzip, RedisValueFormat::Utf8).error.isEmpty());
     }
 
     void redisP0BrowserScansAndPreviewsOwnedKeys() {
@@ -341,6 +428,33 @@ private slots:
         QCOMPARE(tree->topLevelItem(0)->text(0), QString("view:"));
         QCOMPARE(tree->topLevelItem(0)->child(0)->text(0), QString("p0:"));
         QCOMPARE(pane.sessionState()["pattern"].toString(), QString("view:p0:*"));
+
+        QVERIFY(database->execute("SET view:other:keep 1", {}, cancellation()).error.isEmpty());
+        pattern->setText("view:*");
+        pane.startScan();
+        QTRY_COMPARE(tree->findItems("other:", Qt::MatchExactly | Qt::MatchRecursive).size(), 1);
+        auto *root = tree->topLevelItem(0);
+        root->setExpanded(true);
+        auto *prefix = tree->findItems("p0:", Qt::MatchExactly | Qt::MatchRecursive).value(0);
+        QVERIFY(prefix && !prefix->icon(3).isNull() && !prefix->icon(4).isNull());
+        QVERIFY(database->execute("DEL view:p0:json", {}, cancellation()).error.isEmpty());
+        QVERIFY(database->execute("SET view:p0:fresh 1", {}, cancellation()).error.isEmpty());
+        const auto hit = [&](int column) {
+            const auto rootIndex = tree->model()->index(0, 0);
+            const auto prefixIndex = tree->model()->index(root->indexOfChild(prefix), column, rootIndex);
+            return tree->visualRect(prefixIndex).center();
+        };
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, hit(4));
+        QTRY_COMPARE(tree->findItems("fresh", Qt::MatchExactly | Qt::MatchRecursive).size(), 1);
+        QCOMPARE(tree->findItems("other:", Qt::MatchExactly | Qt::MatchRecursive).size(), 1);
+        QVERIFY(tree->findItems("json", Qt::MatchExactly | Qt::MatchRecursive).isEmpty());
+        root = tree->topLevelItem(0);
+        prefix = tree->findItems("p0:", Qt::MatchExactly | Qt::MatchRecursive).value(0);
+        QVERIFY(root && prefix && root->isExpanded());
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, hit(3));
+        QTRY_COMPARE(pattern->text(), QString("view:p0:*"));
+        QTRY_COMPARE(tree->findItems("fresh", Qt::MatchExactly | Qt::MatchRecursive).size(), 1);
+        QVERIFY(tree->findItems("other:", Qt::MatchExactly | Qt::MatchRecursive).isEmpty());
         if (!qEnvironmentVariableIsEmpty("NAVIDOG_REDIS_P0_SCREENSHOT"))
             QVERIFY(pane.grab().save(qEnvironmentVariable("NAVIDOG_REDIS_P0_SCREENSHOT")));
         pane.disconnect();

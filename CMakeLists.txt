@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Navidog VERSION 0.57.0 LANGUAGES C CXX)
+project(Navidog VERSION 0.57.1 LANGUAGES C CXX)
 if(PROJECT_VERSION_PATCH GREATER_EQUAL 100)
     math(EXPR navidog_next_minor "${PROJECT_VERSION_MINOR} + ${PROJECT_VERSION_PATCH} / 100")
     math(EXPR navidog_next_patch "${PROJECT_VERSION_PATCH} % 100")
@@ -299,13 +299,18 @@ if(APPLE)
 endif()
 # The runtime icon must exist on macOS too; an empty QIcon replaces the native
 # application icon with the generic process icon in system UI.
+find_package(ZLIB QUIET)
+if(TARGET ZLIB::ZLIB)
+    set_property(SOURCE apps/desktop/redis_value_formats.cpp APPEND PROPERTY COMPILE_DEFINITIONS NAVIDOG_REDIS_ZLIB)
+    target_link_libraries(navidog PRIVATE ZLIB::ZLIB)
+endif()
 set(navidog_icon_resources
     resources/connection/connection_icons.qrc
     resources/database-icons/database_icons.qrc
     resources/navigation-icons/navigation_icons.qrc
     resources/action-icons/action_icons.qrc)
 target_sources(navidog PRIVATE resources/branding/navidog.qrc ${navidog_icon_resources})
-target_sources(navidog PRIVATE apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp apps/desktop/ssh_key_dialog.cpp apps/desktop/redis_browser_pane.cpp apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_workspace_tools.cpp)
+target_sources(navidog PRIVATE apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp apps/desktop/ssh_key_dialog.cpp apps/desktop/redis_browser_pane.cpp apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_workspace_tools.cpp apps/desktop/redis_value_formats.cpp)
 set_property(TARGET navidog PROPERTY AUTORCC ON)
 if(CMAKE_CROSSCOMPILING AND NAVIDOG_HOST_MOC)
     set_property(TARGET navidog PROPERTY AUTORCC_EXECUTABLE "${NAVIDOG_HOST_QT_BIN}/rcc")
@@ -375,7 +380,10 @@ if(BUILD_TESTING AND NAVIDOG_BUILD_TESTS)
     target_include_directories(navidog-ui-tests PRIVATE apps/desktop)
     target_link_libraries(navidog-ui-tests PRIVATE navidog_core ${NAVIDOG_QT}::Widgets ${NAVIDOG_QT}::Test)
     target_link_libraries(navidog-ui-tests PRIVATE navidog_vterm)
-    target_sources(navidog-ui-tests PRIVATE resources/branding/navidog.qrc apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp apps/desktop/ssh_key_dialog.cpp apps/desktop/redis_browser_pane.cpp apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_workspace_tools.cpp
+    if(TARGET ZLIB::ZLIB)
+        target_link_libraries(navidog-ui-tests PRIVATE ZLIB::ZLIB)
+    endif()
+    target_sources(navidog-ui-tests PRIVATE resources/branding/navidog.qrc apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_terminal.cpp apps/desktop/ssh_key_dialog.cpp apps/desktop/redis_browser_pane.cpp apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_workspace_tools.cpp apps/desktop/redis_value_formats.cpp
         ${navidog_er_sources} ${navidog_quick_entry_sources} ${navidog_icon_resources})
     set_property(TARGET navidog-ui-tests PROPERTY AUTORCC ON)
     if(CMAKE_CROSSCOMPILING AND NAVIDOG_HOST_MOC)

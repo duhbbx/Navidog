@@ -2,10 +2,13 @@
 #include "components.hpp"
 #include "editor_completion.hpp"
 #include "navidog/redis_commands.hpp"
+#include "message_dialog.hpp"
 #include "query_session_controller.hpp"
 #include "result_model.hpp"
 
+#include <QDialogButtonBox>
 #include <QFontDatabase>
+#include <QTabBar>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QListWidget>
@@ -18,6 +21,14 @@
 namespace {
 using navidog::ui::Button;
 using Icon = navidog::ui::QuickActionIcon;
+
+bool sensitiveRedisCommand(const QString &command) {
+    const auto parsed = navidog::parseRedisCommand(command);
+    const auto verb = parsed.arguments.value(0).toUpper();
+    const auto subcommand = parsed.arguments.value(1).toUpper();
+    return verb == "AUTH" || verb == "HELLO" || (verb == "ACL" && subcommand == "SETUSER") ||
+           (verb == "CONFIG" && subcommand == "SET") || verb == "MIGRATE";
+}
 
 QLabel *plainLabel(const QString &text = {}) {
     auto *label = new QLabel(text);
@@ -104,6 +115,14 @@ public:
 
     std::function<void()> execute;
     std::function<void(const QString &)> showHint;
+    void remember(const QString &command) {
+        if (!sensitiveRedisCommand(command) && (history_.isEmpty() || history_.last() != command)) {
+            history_ << command;
+            if (history_.size() > 100) history_.removeFirst();
+        }
+        historyPosition_ = history_.size();
+        historyDraft_.clear();
+    }
     void setRedisKeys(QVector<QByteArray> keys) { completion_.setRedisKeys(std::move(keys)); }
 
 protected:
@@ -136,6 +155,13 @@ protected:
                     return;
                 }
             }
+            if ((key == Qt::Key_Up || key == Qt::Key_Down) && modifiers == Qt::NoModifier && !history_.isEmpty()) {
+                if (historyPosition_ == history_.size()) historyDraft_ = text();
+                const int delta = key == Qt::Key_Up ? -1 : 1;
+                historyPosition_ = qBound(0, historyPosition_ + delta, int(history_.size()));
+                setText(historyPosition_ == history_.size() ? historyDraft_ : history_.at(historyPosition_));
+                return;
+            }
             if (enter && execute) {
                 execute();
                 return;
@@ -159,6 +185,9 @@ private:
     SqlCompletionController completion_;
     QListWidget *suggestions_;
     QVector<EditorCompletionItem> candidates_;
+    QStringList history_;
+    QString historyDraft_;
+    int historyPosition_ = 0;
 };
 
 RedisWorkspaceTools::RedisWorkspaceTools(QWidget *details, const navidog::ConnectionProfile &profile,
@@ -166,21 +195,24 @@ RedisWorkspaceTools::RedisWorkspaceTools(QWidget *details, const navidog::Connec
                                          std::function<void(QVector<QByteArray>)> openExternal, QWidget *parent)
     : QTabWidget(parent), service_(&service), resolve_(std::move(resolve)), profileId_(profile.id),
       database_(profile.database.isEmpty() ? QStringLiteral("0") : profile.database),
-      readOnly_(profile.readOnly), consoleDatabase_(database_) {
+      readOnly_(profile.readOnly), standalone_(!details) {
     setObjectName("redisWorkspaceTools");
     setDocumentMode(true);
     for (auto &id : sessions_) id = QuerySessionController::createLocalResultSessionId();
-    addTab(details, navidog::ui::quickActionIcon(Icon::Key, false), "键详情");
+    if (details) addTab(details, navidog::ui::quickActionIcon(Icon::Key, false), "键详情");
     createConsole(profile, std::move(openExternal));
-    createPubSub();
-    createSlowLog();
+    if (standalone_) tabBar()->hide();
+    else {
+        createPubSub();
+        createSlowLog();
+    }
     connect(&service, &navidog::QueryService::completed, this, &RedisWorkspaceTools::completed);
 }
 
 RedisWorkspaceTools::~RedisWorkspaceTools() { disconnectSessions(); }
 
 void RedisWorkspaceTools::disconnectSessions() {
-    disconnectPubSub();
+    if (!standalone_) disconnectPubSub();
     for (const auto lane : {Console, SlowLog}) {
         if (service_) service_->disconnectSession(profileId_, database_, sessions_[lane]);
         sessions_[lane] = QuerySessionController::createLocalResultSessionId();
@@ -189,25 +221,45 @@ void RedisWorkspaceTools::disconnectSessions() {
 }
 
 void RedisWorkspaceTools::openConsole() {
-    setCurrentIndex(1);
+    setCurrentIndex(standalone_ ? 0 : 1);
     input_->setFocus();
+}
+
+void RedisWorkspaceTools::runConsole() {
+    sendConsole();
+}
+
+void RedisWorkspaceTools::setCommandDraft(const QString &draft) {
+    if (!draft.contains('\n')) input_->setText(draft);
+}
+
+QString RedisWorkspaceTools::commandDraft() const {
+    const auto command = input_->text();
+    return sensitiveRedisCommand(command) ? QString{} : command;
 }
 
 void RedisWorkspaceTools::setKeys(QVector<QByteArray> keys) {
     if (keys_ == keys) return;
     keys_ = std::move(keys);
-    if (consoleDatabase_ == database_) input_->setRedisKeys(keys_);
+    input_->setRedisKeys(keys_);
 }
 
 bool RedisWorkspaceTools::submit(Lane lane, const QString &command, std::optional<Request> request) {
     if (!service_ || busy_[lane]) return false;
     const auto target = resolve_();
     if (!target) return false;
-    auto profile = *target;
+    return submitResolved(lane, *target, command, std::move(request));
+}
+
+bool RedisWorkspaceTools::submitResolved(Lane lane, navidog::ConnectionProfile profile, const QString &command,
+                                         std::optional<Request> request, bool confirmedFlush) {
+    if (!service_ || busy_[lane]) return false;
     profile.database = database_;
+    profile.readOnly |= readOnly_;
     profile.advanced.initialSql.clear();
     navidog::QueryExecutionOptions options;
     options.sessionId = sessions_[lane];
+    options.confirmedRedisFlush = confirmedFlush;
     options.redisOperation = std::move(request);
     navidog::QueryLimits limits;
     limits.maxRows = lane == SlowLog ? 500 : 128;
@@ -227,9 +279,32 @@ void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profil
     navidog::ui::compactToolbarRow(actions, 0, 0, 0);
     if (readOnly_) actions->addWidget(plainLabel("只读"));
     actions->addStretch();
-    auto *external = new Button("独立标签", "redisExternalConsole", Icon::NewQuery);
-    connect(external, &Button::clicked, this, [this, openExternal = std::move(openExternal)] { openExternal(keys_); });
-    actions->addWidget(external);
+    if (openExternal) {
+        auto *external = new Button("独立标签", "redisExternalConsole", Icon::NewQuery);
+        connect(external, &Button::clicked, this, [this, openExternal = std::move(openExternal)] { openExternal(keys_); });
+        actions->addWidget(external);
+    }
+    if (standalone_) {
+        auto *batch = new Button("多条命令", "redisConsoleBatch", Icon::Run);
+        connect(batch, &Button::clicked, this, [this] {
+            if (busy_[Console]) return;
+            navidog::ui::Dialog dialog(this);
+            dialog.setWindowTitle("运行 Redis 命令");
+            dialog.resize(580, 330);
+            auto *layout = new QVBoxLayout(&dialog);
+            auto *script = new navidog::ui::MultiLineInput;
+            script->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+            script->setPlaceholderText("每行一条 Redis 命令");
+            layout->addWidget(script, 1);
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+            buttons->button(QDialogButtonBox::Ok)->setText("运行");
+            layout->addWidget(buttons);
+            connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            if (dialog.exec() == QDialog::Accepted) executeCommands(script->toPlainText().trimmed());
+        });
+        actions->addWidget(batch);
+    }
     auto *clear = new Button("清屏", "redisClearConsole", Icon::Erase);
     actions->addWidget(clear);
     layout->addLayout(actions);
@@ -244,10 +319,10 @@ void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profil
     connect(clear, &Button::clicked, console_, &QPlainTextEdit::clear);
 
     auto *entry = new QHBoxLayout;
-    prompt_ = plainLabel(QString("db%1>").arg(consoleDatabase_));
-    prompt_->setObjectName("redisInlinePrompt");
-    prompt_->setFont(console_->font());
-    entry->addWidget(prompt_);
+    auto *prompt = plainLabel(QString("db%1>").arg(database_));
+    prompt->setObjectName("redisInlinePrompt");
+    prompt->setFont(console_->font());
+    entry->addWidget(prompt);
     auto *editor = new RedisConsoleInput(profile, database_, page);
     input_ = editor;
     editor->execute = [this] { sendConsole(); };
@@ -274,23 +349,69 @@ void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profil
 }
 
 void RedisWorkspaceTools::sendConsole() {
+    executeCommands(input_->text().trimmed());
+}
+
+void RedisWorkspaceTools::executeCommands(const QString &command) {
     if (busy_[Console]) return;
-    const auto command = input_->text().trimmed();
     if (command.isEmpty()) return;
     if (command.toUtf8().size() > 65536) {
         appendConsole("命令超过 64 KiB", QColor("#ffc0a9"));
         return;
     }
-    if (!submit(Console, command)) {
+    using Command = navidog::RedisConsoleCommand;
+    const auto lines = command.split('\n');
+    bool flushDatabase = false;
+    bool flushInstance = false;
+    for (const auto &line : lines) {
+        const auto parsed = navidog::parseRedisCommand(line);
+        if (!parsed.error.isEmpty()) {
+            appendConsole(parsed.error, QColor("#ffc0a9"));
+            return;
+        }
+        switch (navidog::classifyRedisConsoleCommand(parsed)) {
+        case Command::FlushDatabase: flushDatabase = true; break;
+        case Command::FlushInstance: flushInstance = true; break;
+        case Command::SwitchDatabase:
+        case Command::Ordinary: break;
+        }
+    }
+    const auto target = resolve_();
+    if (!target) return;
+    const bool needsConfirmation = flushDatabase || flushInstance;
+    if (needsConfirmation) {
+        if (readOnly_ || target->readOnly) {
+            appendConsole("Redis 只读连接不能执行清库。", QColor("#ffc0a9"));
+            return;
+        }
+        QStringList commands;
+        if (flushDatabase) commands << "FLUSHDB";
+        if (flushInstance) commands << "FLUSHALL";
+        const auto node = target->redis.mode == navidog::RedisMode::Cluster
+            ? QStringLiteral("集群命令连接所在节点的")
+            : target->redis.mode == navidog::RedisMode::Sentinel ? QStringLiteral("当前主节点的") : QString{};
+        const auto scope = flushInstance ? QString("清空%1所有逻辑库的键。").arg(node)
+                                         : QString("清空%1db%2 中的所有键。").arg(node, database_);
+        const auto message = QString("%1（%2:%3）\n%4 将%5\n此操作无法撤销。")
+            .arg(target->name, target->host).arg(target->port).arg(commands.join("、"), scope);
+        if (navidog::ui::MessageDialog::warning(this, "确认 Redis 清库", message,
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) {
+            appendConsole("已取消清库，命令未发送。");
+            return;
+        }
+    }
+    if (!submitResolved(Console, *target, command, {}, needsConfirmation)) {
         appendConsole("连接暂不可用，请稍后重试", QColor("#ffc0a9"));
         return;
     }
     QStringList transcript;
-    for (const auto &line : command.split('\n')) {
+    for (const auto &line : lines) {
+        if (line.trimmed().isEmpty()) continue;
         const auto parsed = navidog::parseRedisCommand(line);
         const auto verb = parsed.arguments.value(0).toUpper();
-        const auto shown = verb == "AUTH" ? QString("AUTH ••••") : line;
-        transcript << QString("db%1> %2").arg(consoleDatabase_, shown);
+        const auto shown = sensitiveRedisCommand(line) ? QString::fromLatin1(verb) + " ••••" : line;
+        if (lines.size() == 1) input_->remember(line);
+        transcript << QString("db%1> %2").arg(database_, shown);
     }
     appendConsole(transcript.join('\n'), QColor("#91dfcc"));
     input_->clear();
@@ -471,10 +592,6 @@ void RedisWorkspaceTools::completed(const navidog::QueryOutcome &outcome) {
         input_->setReadOnly(false);
         consoleRun_->setEnabled(true);
         consoleStop_->setEnabled(false);
-        if (outcome.sessionClosed) consoleDatabase_ = database_;
-        else if (result.redisSelectedDatabase) consoleDatabase_ = QString::number(*result.redisSelectedDatabase);
-        prompt_->setText(QString("db%1>").arg(consoleDatabase_));
-        input_->setRedisKeys(consoleDatabase_ == database_ ? keys_ : QVector<QByteArray>{});
         for (const auto &part : outcome.results) {
             if (!part.error.isEmpty()) continue;
             for (const auto &row : part.rows) {
@@ -486,7 +603,7 @@ void RedisWorkspaceTools::completed(const navidog::QueryOutcome &outcome) {
             appendConsole(result.cancelled ? QStringLiteral("已停止") : result.error, QColor("#ffc0a9"));
         else if (result.truncated)
             appendConsole("已达到输出上限");
-        if (currentIndex() == 1) input_->setFocus();
+        if (currentIndex() == (standalone_ ? 0 : 1)) input_->setFocus();
         return;
     }
     if (lane == SlowLog) {
@@ -521,3 +638,28 @@ void RedisWorkspaceTools::completed(const navidog::QueryOutcome &outcome) {
     if (const auto queued = std::exchange(queuedPubSub_, std::nullopt))
         requestPubSub(queued->operation, queued->field, queued->value, queued->number == 1);
 }
+
+
+RedisConsolePane::RedisConsolePane(const navidog::ConnectionProfile &profile, navidog::QueryService &service,
+                                   RedisWorkspaceTools::Resolve resolve, QWidget *parent)
+    : WorkspacePane(parent) {
+    setObjectName("redisConsolePane");
+    kind = navidog::WorkspaceTabKind::RedisConsole;
+    profileId = profile.id;
+    database = profile.database.isEmpty() ? QStringLiteral("0") : profile.database;
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(12, 8, 12, 8);
+    tools_ = new RedisWorkspaceTools(nullptr, profile, service, std::move(resolve), {}, this);
+    layout->addWidget(tools_);
+}
+
+QJsonObject RedisConsolePane::sessionState() const {
+    return {{"kind", "redisConsole"}, {"profileId", profileId}, {"database", database},
+            {"commandDraft", tools_->commandDraft()}};
+}
+
+void RedisConsolePane::focusCommand() { tools_->openConsole(); }
+void RedisConsolePane::runCommand() { tools_->runConsole(); }
+void RedisConsolePane::setDraft(const QString &draft) { tools_->setCommandDraft(draft); }
+void RedisConsolePane::setKeys(QVector<QByteArray> keys) { tools_->setKeys(std::move(keys)); }
+void RedisConsolePane::disconnect() { tools_->disconnectSessions(); }

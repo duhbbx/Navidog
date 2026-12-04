@@ -180,6 +180,15 @@ public:
         return readReply(QDeadlineTimer(readTimeoutMs_));
     }
 
+    std::vector<Reply> pipeline(const QVector<QVector<QByteArray>> &commands) {
+        for (const auto &arguments : commands) send(arguments);
+        QDeadlineTimer deadline(readTimeoutMs_);
+        std::vector<Reply> replies;
+        replies.reserve(commands.size());
+        for (qsizetype i = 0; i < commands.size(); ++i) replies.push_back(readReply(deadline));
+        return replies;
+    }
+
     Reply readReply(QDeadlineTimer readDeadline, const Cancellation &cancel = {}) {
         for (;;) {
             void *parsed = nullptr;
@@ -675,7 +684,8 @@ public:
                           const Cancellation& cancel) override {
         QueryResult result;
         if (cancel->load()) { result.cancelled = true; return result; }
-        if (request.pattern.size() > 4096) fail("Redis 匹配模式超过 4096 字节");
+        if (request.pattern.size() > 4096 || request.valueContains.size() > 4096)
+            fail("Redis 匹配模式超过 4096 字节");
         auto cursor = request.cursor;
         int shard = 0;
         QByteArray identity;
@@ -702,8 +712,16 @@ public:
 
         QVector<QByteArray> arguments{"SCAN", cursor, "COUNT", "64"};
         if (!request.pattern.isEmpty()) arguments << "MATCH" << request.pattern;
-        auto reply = profile_.redis.mode == RedisMode::Cluster ? node(masters_.at(shard)).command(arguments)
-                                                              : command(arguments);
+        const bool cluster = profile_.redis.mode == RedisMode::Cluster;
+        auto &wire = cluster ? node(masters_.at(shard)) : *primary_;
+        const bool searchValues = request.scope != RedisScanRequest::Scope::Key && !request.valueContains.isEmpty();
+        const bool inspectKeys = request.includeMetadata || request.persistentOnly || !request.type.isEmpty() || searchValues;
+        QVector<QVector<QByteArray>> commands{arguments};
+        if (request.includeMetadata) commands << QVector<QByteArray>{"DBSIZE"};
+        const auto initial = wire.pipeline(commands);
+        const auto &reply = initial.front();
+        if (initial.size() > 1 && !cluster && initial[1]->type == REDIS_REPLY_INTEGER)
+            result.redisKeyCount = initial[1]->integer;
         if (reply->type == REDIS_REPLY_ERROR) fail(QString::fromUtf8(replyBytes(*reply)));
         if (cancel->load()) { result.cancelled = true; return result; }
         if (reply->type != REDIS_REPLY_ARRAY || reply->elements != 2 ||
@@ -711,18 +729,56 @@ public:
             fail("Redis SCAN 返回了意外的结果");
 
         const auto& keys = *reply->element[1];
-        for (size_t index = 0; index < keys.elements; ++index) {
-            const auto& item = *keys.element[index];
-            if (item.type != REDIS_REPLY_STRING) fail("Redis SCAN 返回了非字符串键");
-            if (item.len > size_t(qMax(0, limits.maxCellBytes))) {
-                result.cellTruncated = true;
-                continue;
+        constexpr size_t batch = 32;
+        for (size_t offset = 0; offset < keys.elements; offset += batch) {
+            if (cancel->load()) { result.cancelled = true; return result; }
+            QVector<QByteArray> names;
+            commands.clear();
+            for (size_t index = offset; index < qMin(keys.elements, offset + batch); ++index) {
+                const auto &item = *keys.element[index];
+                if (item.type != REDIS_REPLY_STRING) fail("Redis SCAN 返回了非字符串键");
+                if (item.len > size_t(qMax(0, limits.maxCellBytes))) {
+                    result.cellTruncated = true;
+                    continue;
+                }
+                names << replyBytes(item);
+                if (inspectKeys) {
+                    const auto &key = names.last();
+                    commands << QVector<QByteArray>{"TYPE", key} << QVector<QByteArray>{"PTTL", key};
+                    if (searchValues) commands << QVector<QByteArray>{"GETRANGE", key, "0", "4095"};
+                }
             }
-            const auto cost = qint64(item.len) * 3 + 64;
-            if (result.rows.size() >= limits.maxRows || cost > limits.maxBytes - result.cachedBytes)
-                fail("单次扫描结果超过浏览预算，请缩小匹配范围");
-            result.rows << QVector<QVariant>{replyBytes(item)};
-            result.cachedBytes += cost;
+            const auto details = wire.pipeline(commands);
+            for (qsizetype index = 0; index < names.size(); ++index) {
+                const auto &key = names[index];
+                QVector<QVariant> fields{key};
+                if (inspectKeys) {
+                    const size_t base = size_t(index) * (searchValues ? 3 : 2);
+                    const auto &typeReply = *details[base];
+                    const auto &ttlReply = *details[base + 1];
+                    const bool hasType = typeReply.type == REDIS_REPLY_STATUS || typeReply.type == REDIS_REPLY_STRING;
+                    const auto type = hasType ? replyBytes(typeReply) : QByteArray{};
+                    const auto ttl = ttlReply.type == REDIS_REPLY_INTEGER ? QVariant(qlonglong(ttlReply.integer)) : QVariant{};
+                    if (type == "none" || (ttl.isValid() && ttl.toLongLong() == -2) ||
+                        (!request.type.isEmpty() && type != request.type) ||
+                        (request.persistentOnly && (!ttl.isValid() || ttl.toLongLong() != -1)))
+                        continue;
+                    if (searchValues) {
+                        const auto &value = *details[base + 2];
+                        const bool keyMatches = request.scope == RedisScanRequest::Scope::KeyOrValue &&
+                                                key.contains(request.valueContains);
+                        if (!keyMatches && (value.type != REDIS_REPLY_STRING ||
+                                            !replyBytes(value).contains(request.valueContains)))
+                            continue;
+                    }
+                    fields << QString::fromLatin1(type) << ttl;
+                }
+                const auto cost = qint64(key.size()) * 3 + 128;
+                if (result.rows.size() >= limits.maxRows || cost > limits.maxBytes - result.cachedBytes)
+                    fail("单次扫描结果超过浏览预算，请缩小匹配范围");
+                result.rows << std::move(fields);
+                result.cachedBytes += cost;
+            }
         }
         auto next = replyBytes(*reply->element[0]);
         if (next == "0" && profile_.redis.mode == RedisMode::Cluster && shard + 1 < masters_.size())
@@ -806,6 +862,13 @@ public:
         const auto ttl = command({"PTTL", key});
         if (ttl->type == REDIS_REPLY_INTEGER) result.redisTtlMs = ttl->integer;
         if (result.redisTtlMs == -2) { result.error = "此键已不存在，请刷新键列表"; return result; }
+        static const QHash<QByteArray, QByteArray> sizeCommands{
+            {"string", "STRLEN"}, {"list", "LLEN"}, {"hash", "HLEN"}, {"set", "SCARD"},
+            {"zset", "ZCARD"}, {"stream", "XLEN"}};
+        if (const auto verb = sizeCommands.value(type); !verb.isEmpty()) {
+            const auto size = command({verb, key}, key);
+            if (size->type == REDIS_REPLY_INTEGER) result.redisValueLength = size->integer;
+        }
 
         const int count = qBound(1, limits.maxRows, 100);
         const auto countArg = QByteArray::number(count);
@@ -813,7 +876,9 @@ public:
         const auto separator = cursor.indexOf(':');
         const auto serverCursor = separator < 0 ? cursor : cursor.left(separator);
         if (page.streamGroups && type != "stream") { result.error = "此键已不是 Stream"; return result; }
-        const int cellLimit = qBound(1, limits.maxCellBytes, 1024 * 1024);
+        const int cellLimit = type == "string" && page.stringPreviewBytes > 0
+            ? qBound(1, page.stringPreviewBytes, 256 * 1024)
+            : qBound(1, limits.maxCellBytes, 1024 * 1024);
         const auto offset = [&] {
             bool numeric = false;
             const auto index = cursor.toLongLong(&numeric);
@@ -883,10 +948,9 @@ public:
         };
         if (type == "string") {
             if (value->type != REDIS_REPLY_STRING) fail("Redis 字符串预览结果无效");
-            const auto length = command({"STRLEN", key});
+            result.redisRawValue = replyBytes(*value);
             const auto next = start + qint64(value->len);
-            const auto more = length->type == REDIS_REPLY_INTEGER ? length->integer > next
-                                                                 : value->len >= size_t(cellLimit);
+            const auto more = result.redisValueLength ? *result.redisValueLength > next : value->len >= size_t(cellLimit);
             if (row({cell(*value)}) && more) {
                 result.redisNextCursor = QByteArray::number(next);
                 result.truncated = true;
@@ -959,18 +1023,22 @@ public:
                 if (!ok || index % stride) fail("Redis 集合预览位置无效");
             }
             for (; index < entries->elements; index += stride) {
+                const auto &member = *entries->element[index];
+                if (!page.memberContains.isEmpty() && !replyBytes(member).contains(page.memberContains)) continue;
                 QVector<QVariant> fields;
                 if (type == "list") fields << start + qlonglong(index);
-                fields << cell(*entries->element[index]);
+                fields << cell(member);
                 if (stride == 2) fields << cell(*entries->element[index + 1]);
                 if (!row(std::move(fields))) break;
+                result.redisMembers << (member.len <= size_t(cellLimit)
+                    ? std::optional<QByteArray>{replyBytes(member)} : std::nullopt);
             }
             if (hasScanCursor) {
                 if (index < entries->elements && !result.rows.isEmpty())
                     result.redisNextCursor = serverCursor + ':' + QByteArray::number(qulonglong(index));
                 else if (next != "0") result.redisNextCursor = next;
-            } else if (!result.rows.isEmpty() && (result.truncated || entries->elements / stride >= size_t(count))) {
-                result.redisNextCursor = QByteArray::number(start + result.rows.size());
+            } else if (index && (result.truncated || entries->elements / stride >= size_t(count))) {
+                result.redisNextCursor = QByteArray::number(start + qint64(index / stride));
             }
         }
         result.truncated |= !result.redisNextCursor.isEmpty();
@@ -994,6 +1062,25 @@ public:
             return pubSub(request, limits, cancel);
         if (request.operation == Op::Snapshot) return snapshot(request, limits, cancel);
         if (readOnly_) { result.error = "Redis 只读连接不能修改数据"; return result; }
+        if (request.operation == Op::FlushDatabase || request.operation == Op::FlushInstance) {
+            if (inMulti_) { result.error = "请先结束当前 Redis 事务，再执行清库"; return result; }
+            QVector<QByteArray> arguments{request.operation == Op::FlushDatabase ? "FLUSHDB" : "FLUSHALL"};
+            if (!request.value.isEmpty()) {
+                const auto mode = request.value.toUpper();
+                if (mode != "SYNC" && mode != "ASYNC") {
+                    result.error = "清库命令只接受可选参数 SYNC 或 ASYNC";
+                    return result;
+                }
+                arguments << mode;
+            }
+            const auto reply = command(arguments);
+            if (reply->type == REDIS_REPLY_ERROR) result.error = QString::fromUtf8(replyBytes(*reply));
+            else {
+                result.columns = QStringList{"位置", "返回值"};
+                append(result, limits, *reply);
+            }
+            return result;
+        }
         return applyChanges(request, limits, cancel);
     }
 
@@ -1083,14 +1170,39 @@ private:
         using Op = RedisOperation;
         QueryResult result;
         result.columns = QStringList{"键", "结果", "详情"};
+        if (request.field.size() > 65536 || request.value.size() > 1024 * 1024 || request.score.size() > 64)
+            fail("Redis 编辑值超过大小限制");
+        if (request.operation == Op::Create) {
+            if (request.keys.size() != 1 || request.keys.first().isEmpty() || request.keys.first().size() > 4096)
+                fail("请输入 1–4096 字节的 Redis 键名");
+            static const QByteArray create =
+                "if redis.call('EXISTS',KEYS[1]) ~= 0 then return 0 end; "
+                "local kind=ARGV[1]; local key=KEYS[1]; "
+                "if kind=='0' then redis.call('SET',key,ARGV[3]); "
+                "elseif kind=='1' then redis.call('HSET',key,ARGV[2],ARGV[3]); "
+                "elseif kind=='2' then redis.call('RPUSH',key,ARGV[3]); "
+                "elseif kind=='3' then redis.call('SADD',key,ARGV[3]); "
+                "elseif kind=='4' then redis.call('ZADD',key,ARGV[4],ARGV[3]); "
+                "elseif kind=='5' then redis.call('XADD',key,'*',ARGV[2],ARGV[3]); "
+                "else return redis.error_reply('Unknown key type') end; return 1";
+            const auto &key = request.keys.first();
+            const auto reply = command({"EVAL", create, "1", key, QByteArray::number(int(request.editKind)),
+                                        request.field, request.value, request.score}, key);
+            if (reply->type == REDIS_REPLY_ERROR) fail(QString::fromUtf8(replyBytes(*reply)));
+            result.affectedRows = reply->type == REDIS_REPLY_INTEGER && reply->integer == 1 ? 1 : 0;
+            addRow(result, limits, {displayKey(key), result.affectedRows ? "已创建" : "已跳过",
+                                    result.affectedRows ? "" : "同名键已存在"});
+            return result;
+        }
         if (request.operation != Op::Edit && request.operation != Op::Expire &&
-            request.operation != Op::Remove && request.operation != Op::Restore) {
+            request.operation != Op::Remove && request.operation != Op::Restore && request.operation != Op::RemoveMember) {
             result.error = "不支持的 Redis 修改操作";
             return result;
         }
         if (request.entries.isEmpty() || request.entries.size() > 200)
             fail("请选择 1–200 个经过预览的 Redis 键");
-        if (request.operation == Op::Edit && request.entries.size() != 1) fail("每次只能编辑一个键");
+        if ((request.operation == Op::Edit || request.operation == Op::RemoveMember) && request.entries.size() != 1)
+            fail("每次只能编辑一个键");
         if (request.operation == Op::Expire && request.number != -1 &&
             (request.number < 1 || request.number > 365LL * 24 * 60 * 60 * 1000))
             fail("TTL 应为 1 毫秒至 365 天，或选择保留永久");
@@ -1103,8 +1215,6 @@ private:
                 fail("Redis 变更清单包含重复键、无效数据或超过 8 MiB");
             seen.insert(entry.key);
         }
-        if (request.field.size() > 65536 || request.value.size() > 1024 * 1024 || request.score.size() > 64)
-            fail("Redis 编辑值超过大小限制");
 
         static const QByteArray compare =
             "local current = redis.call('DUMP', KEYS[1]); "
@@ -1131,8 +1241,15 @@ private:
                                             : "redis.call('PEXPIRE',KEYS[1],ARGV[3]); ";
         } else if (request.operation == Op::Remove) {
             mutation = "redis.call('UNLINK',KEYS[1]); ";
+        } else if (request.operation == Op::RemoveMember) {
+            switch (request.editKind) {
+            case RedisEditKind::HashField: mutation = "return redis.call('HDEL',KEYS[1],ARGV[3]); "; break;
+            case RedisEditKind::SetMember: mutation = "return redis.call('SREM',KEYS[1],ARGV[3]); "; break;
+            case RedisEditKind::SortedMember: mutation = "return redis.call('ZREM',KEYS[1],ARGV[3]); "; break;
+            default: fail("此 Redis 类型不支持按成员删除");
+            }
         }
-        const auto script = compare + mutation + "return 1";
+        const auto script = compare + mutation + (request.operation == Op::RemoveMember ? "" : "return 1");
         bool connectionLost = false;
         for (const auto &entry : request.entries) {
             if (cancel->load()) break;

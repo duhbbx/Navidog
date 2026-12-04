@@ -27,6 +27,7 @@
 #include "source_pane.hpp"
 #include "ssh_pane.hpp"
 #include "redis_browser_pane.hpp"
+#include "redis_workspace_tools.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include "debug_pane.hpp"
 #include "sql_formatting.hpp"
@@ -709,6 +710,8 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
         case Kind::ErModel: return Icon::Model;
         case Kind::DriverManager: return Icon::Plug;
         case Kind::Ssh: return Icon::Terminal;
+        case Kind::RedisConsole: return Icon::Terminal;
+        case Kind::RedisBrowser: return Icon::Key;
         case Kind::Query: return Icon::Query;
         }
         return Icon::Document;
@@ -726,7 +729,7 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
 void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                           const QString &explicitDatabase,
                           navidog::WorkspaceTabKind kind,
-                          const QString &explicitSchema) {
+                          const QString &explicitSchema, bool forceSqlEditor) {
     auto id = explicitProfile.isEmpty() ? connection_->currentData().toString()
                                         : explicitProfile;
     QString database = explicitDatabase, schema = explicitSchema;
@@ -756,6 +759,9 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         database.clear();
         schema.clear();
     }
+    if (!forceSqlEditor && kind == navidog::WorkspaceTabKind::Query && sql.isEmpty() &&
+        openRedisConsole(id, database, sql))
+        return;
     auto *pane = new QueryPane(profiles_, kind);
     pane->setSqlTools(*editorSqlTools_);
     pane->limit->setCurrentIndex(
@@ -834,6 +840,8 @@ void MainWindow::analyzeCurrent() {
 void MainWindow::runCurrent() {
     if (auto *pane = currentPane())
         querySessions_->runEditor(*pane);
+    else if (auto *console = dynamic_cast<RedisConsolePane *>(tabs_->currentWidget()))
+        console->runCommand();
 }
 
 void MainWindow::refreshConnectionStates() {
@@ -1097,10 +1105,7 @@ RedisBrowserPane *MainWindow::openRedisBrowser(const QString &id, const QString 
     auto *pane = new RedisBrowserPane(profile, service_,
         [this, id] { return connectionController_->authenticatedProfile(id); },
         [this, id, db](QVector<QByteArray> keys) {
-            newQuery("PING", id, db);
-            if (auto *query = qobject_cast<QueryPane *>(tabs_->currentWidget());
-                query && query->profileId == id && query->database == db)
-                query->editor->setRedisKeys(std::move(keys));
+            if (auto *console = openRedisConsole(id, db)) console->setKeys(std::move(keys));
         }, tabs_);
     const auto index = addWorkspaceTab(pane, QString("%1 · db%2 键").arg(entry->name, db),
                                         navidog::ui::databaseIcon(entry->driver));
@@ -1108,6 +1113,23 @@ RedisBrowserPane *MainWindow::openRedisBrowser(const QString &id, const QString 
         tabs_->setCurrentIndex(index);
         pane->startScan();
     }
+    return pane;
+}
+
+RedisConsolePane *MainWindow::openRedisConsole(const QString &id, const QString &database, const QString &draft) {
+    const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
+        return profile.id == id && navidog::isRedisFamily(profile.driver);
+    });
+    if (entry == profiles_.cend()) return nullptr;
+    auto profile = *entry;
+    if (!database.isEmpty()) profile.database = database;
+    if (connectionController_->sshEnvironment(profile) == navidog::SshEnvironment::Production)
+        profile.readOnly = true;
+    auto *pane = new RedisConsolePane(profile, service_,
+        [this, id] { return connectionController_->authenticatedProfile(id); }, tabs_);
+    pane->setDraft(draft);
+    tabs_->setCurrentIndex(addWorkspaceTab(pane, QString("db%1 · 命令行").arg(pane->database)));
+    pane->focusCommand();
     return pane;
 }
 
@@ -2503,6 +2525,8 @@ void MainWindow::restoreSession() {
             continue;
         if (kind == "redisBrowser") {
             if (auto *pane = openRedisBrowser(id, q["database"].toString(), false)) pane->restoreView(q);
+        } else if (kind == "redisConsole") {
+            if (!openRedisConsole(id, q["database"].toString(), q["commandDraft"].toString())) continue;
         } else if (kind == "ssh") {
             auto *pane = createSshPane(id, false, false);
             if (!pane) continue;
@@ -2591,12 +2615,15 @@ void MainWindow::restoreSession() {
             pane->restoreState(q);
         } else {
             const auto sql = q["sql"].toString();
+            if (kind == "query" && !q["externalSql"].toBool() && q["file"].toObject()["path"].toString().isEmpty() &&
+                !sql.contains('\n') && openRedisConsole(id, q["database"].toString(), sql))
+                continue;
             newQuery(sql, id, q["database"].toString(),
                      kind == "preview" ? navidog::WorkspaceTabKind::Preview
                      : kind == "definition"
                          ? navidog::WorkspaceTabKind::Definition
                          : navidog::WorkspaceTabKind::Query,
-                     q["schema"].toString());
+                     q["schema"].toString(), true);
             auto *pane = currentPane();
             if (sql.isEmpty())
                 pane->editor->clear();
@@ -2635,7 +2662,7 @@ void MainWindow::openSqlFile() {
         if (auto *query = dynamic_cast<QueryPane *>(current))
             schema = query->schema;
     }
-    newQuery({}, id, database, navidog::WorkspaceTabKind::Query, schema);
+    newQuery({}, id, database, navidog::WorkspaceTabKind::Query, schema, true);
     currentPane()->openScriptFile(path);
 }
 void MainWindow::saveCurrentDocument(bool saveAs) {

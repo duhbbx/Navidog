@@ -9,6 +9,7 @@
 #include "debug_pane.hpp"
 #include "ssh_pane.hpp"
 #include "redis_browser_pane.hpp"
+#include "redis_workspace_tools.hpp"
 #include "er_pane.hpp"
 #include "event_workspace.hpp"
 #include <QAbstractButton>
@@ -104,6 +105,7 @@ void MainWindow::disposeWorkspacePane(WorkspacePane* pane) {
     if(auto* data=dynamic_cast<DataPane*>(pane))data->cancelLoad();
     if(auto* ssh=dynamic_cast<SshPane*>(pane))ssh->disconnectHost();
     if(auto* redis=dynamic_cast<RedisBrowserPane*>(pane))redis->disconnect();
+    if(auto* console=dynamic_cast<RedisConsolePane*>(pane))console->disconnect();
     if(auto* source=dynamic_cast<SourcePane*>(pane);source && source->loading && sourcePane_==source) {
         sourcePane_.clear();
         service_.cancel();

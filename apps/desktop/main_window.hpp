@@ -36,6 +36,7 @@ class TablePane;
 class DataPane;
 class WorkspacePane;
 class RedisBrowserPane;
+class RedisConsolePane;
 class SourcePane;
 class SqlEditor;
 class ObjectsPane;
@@ -200,7 +201,7 @@ class MainWindow final : public QMainWindow {
     newQuery(const QString &sql = {}, const QString &profileId = {},
              const QString &database = {},
              navidog::WorkspaceTabKind kind = navidog::WorkspaceTabKind::Query,
-             const QString &schema = {});
+             const QString &schema = {}, bool forceSqlEditor = false);
     void openTableDesigner(QTreeWidgetItem *, bool existing);
     TablePane *createTablePane(const navidog::ConnectionProfile &,
                                const navidog::CatalogNode &, bool existing);
@@ -230,6 +231,7 @@ class MainWindow final : public QMainWindow {
     void closeConnection(QTreeWidgetItem *);
     void openSshWorkspace(const QString &id);
     RedisBrowserPane *openRedisBrowser(const QString &id, const QString &database = {}, bool scan = true);
+    RedisConsolePane *openRedisConsole(const QString &id, const QString &database, const QString &draft = {});
     SshPane *createSshPane(const QString &id, bool split, bool connectNow = true);
     QList<SshPane*> sshPanes() const;
     QString chooseSshConnection(const QString &current = {});

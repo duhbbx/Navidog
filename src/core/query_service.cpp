@@ -114,6 +114,31 @@ public:
                 if (options.explain || options.analyzeOnly || options.transaction!=TransactionAction::None)
                     throw std::runtime_error("Redis 使用命令控制台");
                 if (cancel->load()) return cancelledBeforeExecution();
+                if (options.redisOperation && !options.confirmedRedisFlush &&
+                    (options.redisOperation->operation == RedisOperation::FlushDatabase ||
+                     options.redisOperation->operation == RedisOperation::FlushInstance)) {
+                    outcome.result.error = "清库命令需要在 Redis 命令台确认";
+                    return outcome;
+                }
+                const auto lines = script.split('\n');
+                const bool runsCommands = !options.redisOperation && !options.redisScan && !options.redisKey;
+                if (runsCommands) {
+                    for (const auto &line : lines) {
+                        const auto parsed = parseRedisCommand(line);
+                        const auto command = classifyRedisConsoleCommand(parsed);
+                        if (command == RedisConsoleCommand::SwitchDatabase) {
+                            const auto database = profile.database.isEmpty() ? QStringLiteral("0") : profile.database;
+                            outcome.result.error = QString("Redis 命令台固定在当前逻辑库 db%1，请从导航树打开目标库的命令台").arg(database);
+                            return outcome;
+                        }
+                        if (command == RedisConsoleCommand::FlushDatabase || command == RedisConsoleCommand::FlushInstance) {
+                            if (!parsed.error.isEmpty()) outcome.result.error = parsed.error;
+                            else if (profile.readOnly) outcome.result.error = "Redis 只读连接不能执行清库";
+                            else if (!options.confirmedRedisFlush) outcome.result.error = "清库命令需要在 Redis 命令台确认";
+                            if (!outcome.result.error.isEmpty()) return outcome;
+                        }
+                    }
+                }
                 auto& active=session(profile,options.sessionId);
                 if(connected)connected();
                 outcome.serverVersion=active.db->serverVersion();
@@ -127,8 +152,7 @@ public:
                     outcome.results << outcome.result;
                 } else {
                     int sourceEnd = 0;
-                    std::optional<int> redisDatabase;
-                    for(const auto& line:script.split('\n')) {
+                    for(const auto& line:lines) {
                         const int sourceBegin = sourceEnd;
                         sourceEnd = sourceBegin + int(line.size()) + 1;
                         if(cancel->load())break;
@@ -142,12 +166,19 @@ public:
                         if (options.traceStatements)
                             outcome.statementTrace << QueryStatementTrace{outcome.attemptedStatements - 1,
                                 sourceBegin, sourceEnd - 1, queryTraceText(line)};
-                        outcome.result=active.db->execute(line,limits,cancel);
-                        if (outcome.result.redisSelectedDatabase)
-                            redisDatabase = outcome.result.redisSelectedDatabase;
+                        const auto command = classifyRedisConsoleCommand(parsed);
+                        if (command == RedisConsoleCommand::FlushDatabase || command == RedisConsoleCommand::FlushInstance) {
+                            RedisOperationRequest flush;
+                            flush.operation = command == RedisConsoleCommand::FlushDatabase
+                                ? RedisOperation::FlushDatabase : RedisOperation::FlushInstance;
+                            flush.value = parsed.arguments.value(1);
+                            outcome.result = active.db->redisOperation(flush, limits, cancel);
+                        } else {
+                            outcome.result = active.db->execute(line, limits, cancel);
+                        }
                         if (!parsed.arguments.isEmpty()) {
                             const auto verb = parsed.arguments.front().toUpper();
-                            if (verb == "SELECT" || verb == "MULTI" || verb == "WATCH")
+                            if (verb == "MULTI" || verb == "WATCH")
                                 outcome.sessionContextChanged = true;
                         }
                         limits.maxBytes-=outcome.result.cachedBytes;
@@ -155,7 +186,6 @@ public:
                         ++outcome.executedStatements;
                         if(!outcome.result.error.isEmpty() || outcome.result.cancelled)break;
                     }
-                    outcome.result.redisSelectedDatabase = redisDatabase;
                 }
             } catch(const std::exception& error) {
                 outcome.result.error=QString::fromUtf8(error.what());

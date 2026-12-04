@@ -1,6 +1,7 @@
 #pragma once
 
 #include "navidog/query_service.hpp"
+#include "workspace_pane.hpp"
 
 #include <QColor>
 #include <QPointer>
@@ -23,6 +24,9 @@ public:
     ~RedisWorkspaceTools() override;
 
     void openConsole();
+    void runConsole();
+    void setCommandDraft(const QString &);
+    QString commandDraft() const;
     void setKeys(QVector<QByteArray>);
     void disconnectSessions();
 
@@ -32,9 +36,11 @@ private:
     enum Lane { Console, PubSub, SlowLog, LaneCount };
 
     bool submit(Lane, const QString & = {}, std::optional<Request> = {});
+    bool submitResolved(Lane, navidog::ConnectionProfile, const QString &, std::optional<Request>, bool confirmedFlush = false);
     void completed(const navidog::QueryOutcome &);
     void createConsole(const navidog::ConnectionProfile &, std::function<void(QVector<QByteArray>)>);
     void sendConsole();
+    void executeCommands(const QString &);
     void appendConsole(const QString &, const QColor & = {});
     void createPubSub();
     void requestPubSub(Operation, QByteArray channel = {}, QByteArray payload = {}, bool pattern = false);
@@ -46,13 +52,13 @@ private:
     const Resolve resolve_;
     const QString profileId_, database_;
     const bool readOnly_;
+    const bool standalone_;
     std::array<QString, LaneCount> sessions_;
     std::array<bool, LaneCount> busy_{};
-    QString consoleDatabase_;
     QVector<QByteArray> keys_;
     RedisConsoleInput *input_;
     QPlainTextEdit *console_;
-    QLabel *prompt_, *pubStatus_, *slowStatus_;
+    QLabel *pubStatus_, *slowStatus_;
     navidog::ui::Button *consoleRun_, *consoleStop_, *pubConnect_, *subscribe_, *subscribePattern_, *publish_, *slowRun_;
     navidog::ui::TextInput *channel_, *pattern_, *publishChannel_, *message_;
     navidog::ui::NumberInput *slowCount_;
@@ -62,4 +68,18 @@ private:
     std::optional<Request> queuedPubSub_;
     Operation currentPubOp_ = Operation::PubSubRead;
     bool pubConnected_ = false;
+};
+
+class RedisConsolePane final : public WorkspacePane {
+public:
+    RedisConsolePane(const navidog::ConnectionProfile &, navidog::QueryService &,
+                     RedisWorkspaceTools::Resolve, QWidget *parent);
+    QJsonObject sessionState() const override;
+    void focusCommand();
+    void runCommand();
+    void setDraft(const QString &);
+    void setKeys(QVector<QByteArray>);
+    void disconnect();
+private:
+    RedisWorkspaceTools *tools_;
 };

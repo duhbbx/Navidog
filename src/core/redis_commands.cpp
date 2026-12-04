@@ -58,6 +58,11 @@ RedisCommand parseRedisCommand(const QString& line) {
         };
         const auto name = command.arguments.first().toUpper();
         const auto count = command.arguments.size() - 1;
+        if (name == "FLUSHDB" || name == "FLUSHALL") {
+            const auto mode = command.arguments.value(1).toUpper();
+            if (count > 1 || (count == 1 && mode != "SYNC" && mode != "ASYNC"))
+                command.error = "清库命令只接受可选参数 SYNC 或 ASYNC";
+        }
         for (const auto& arity : common)
             if (name == arity.name && (count < arity.min || (arity.max >= 0 && count > arity.max))) {
                 command.error = "Redis 命令参数数量不正确";
@@ -65,6 +70,14 @@ RedisCommand parseRedisCommand(const QString& line) {
             }
     }
     return command;
+}
+
+RedisConsoleCommand classifyRedisConsoleCommand(const RedisCommand &command) {
+    const auto verb = command.arguments.value(0).toUpper();
+    if (verb == "SELECT" || verb == "RESET") return RedisConsoleCommand::SwitchDatabase;
+    if (verb == "FLUSHDB") return RedisConsoleCommand::FlushDatabase;
+    if (verb == "FLUSHALL") return RedisConsoleCommand::FlushInstance;
+    return RedisConsoleCommand::Ordinary;
 }
 
 QStringList redisCommandNames() {

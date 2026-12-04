@@ -142,6 +142,76 @@ private slots:
         check(*restricted, readonly);
     }
 
+    void redisBrowserFiltersAndEditsOwned() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_LOGICAL_DB_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis 浏览实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Redis;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "6";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        for (const auto &command : QStringList{
+                 "SET view:permanent needle", "SET view:expires needle PX 60000",
+                 "ZADD view:scores 1 alpha 2 beta 3 bravo", "SET view:raw \"\\x00\\xff\""}) {
+            const auto result = db->execute(command, {}, token);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+
+        RedisScanRequest scan;
+        scan.pattern = "view:*";
+        scan.scope = RedisScanRequest::Scope::Value;
+        scan.valueContains = "needle";
+        scan.type = "string";
+        scan.persistentOnly = true;
+        scan.includeMetadata = true;
+        const auto keys = db->redisScan(scan, {}, token);
+        QCOMPARE(keys.rows.size(), 1);
+        QCOMPARE(keys.rows.first().value(0).toByteArray(), QByteArray("view:permanent"));
+        QCOMPARE(keys.rows.first().value(1).toString(), QString("string"));
+        QCOMPARE(keys.rows.first().value(2).toLongLong(), -1);
+        QVERIFY(keys.redisKeyCount && *keys.redisKeyCount >= 4);
+        const auto raw = db->redisPreview("view:raw", {}, token);
+        QCOMPARE(raw.redisRawValue, QByteArray::fromHex("00ff"));
+        QCOMPARE(raw.redisValueLength, std::optional<qint64>(2));
+        const auto largeJson = QByteArray("{\"text\":\"") + QByteArray(80 * 1024, 'x') + "\"}";
+        const auto stored = db->execute("SET view:large " + quoteRedisArgument(largeJson), {}, token);
+        QVERIFY2(stored.error.isEmpty(), qPrintable(stored.error));
+        QVERIFY(db->redisPreview("view:large", {}, token).truncated);
+        RedisValuePage jsonPage;
+        jsonPage.stringPreviewBytes = 256 * 1024;
+        const auto completeValue = db->redisPreview("view:large", {}, token, jsonPage);
+        QCOMPARE(completeValue.redisRawValue, largeJson);
+        QVERIFY(!completeValue.truncated);
+
+        RedisValuePage page;
+        page.memberContains = "br";
+        const auto members = db->redisPreview("view:scores", {}, token, page);
+        QCOMPARE(members.rows.size(), 1);
+        QCOMPARE(members.redisMembers.first(), std::optional<QByteArray>("bravo"));
+        QCOMPARE(members.redisValueLength, std::optional<qint64>(3));
+
+        RedisOperationRequest request;
+        request.operation = RedisOperation::Create;
+        request.editKind = RedisEditKind::SortedMember;
+        request.keys = {"view:new"};
+        request.value = "member";
+        request.score = "5";
+        QCOMPARE(db->redisOperation(request, {}, token).affectedRows, 1);
+        QCOMPARE(db->redisOperation(request, {}, token).affectedRows, 0);
+        request.operation = RedisOperation::Snapshot;
+        const auto snapshot = db->redisOperation(request, {}, token);
+        QCOMPARE(snapshot.redisSnapshots.size(), 1);
+        request.operation = RedisOperation::RemoveMember;
+        request.entries = snapshot.redisSnapshots;
+        request.field = "member";
+        QCOMPARE(db->redisOperation(request, {}, token).affectedRows, 1);
+        QVERIFY(!db->redisPreview("view:new", {}, token).error.isEmpty());
+    }
+
     void redisWorkspacePubSubAndSlowLogOwned() {
         const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_LOGICAL_DB_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis 工作区实例");
@@ -268,15 +338,72 @@ private slots:
         QueryExecutionOptions options;
         options.sessionId = "redis-select-database";
         profile.readOnly = false;
-        QVERIFY(sessions.run(profile, "SELECT 5\nSET p123:lane scoped", {}, options));
+        QVERIFY(sessions.run(profile, "SET p123:lane scoped\nSELECT 5", {}, options));
         QTRY_COMPARE(completed.size(), 1);
         const auto outcome = qvariant_cast<QueryOutcome>(completed.takeFirst().first());
-        QCOMPARE(outcome.result.redisSelectedDatabase.value_or(-1), 5);
+        QVERIFY(outcome.result.error.contains("当前逻辑库"));
+        QCOMPARE(outcome.executedStatements, 0);
         options.sessionId = "redis-second-console";
         QVERIFY(sessions.run(profile, "EXISTS p123:lane", {}, options));
         QTRY_COMPARE(completed.size(), 1);
         const auto isolated = qvariant_cast<QueryOutcome>(completed.takeFirst().first());
         QCOMPARE(isolated.result.rows.first().last().toLongLong(), 0);
+    }
+
+    void redisConsoleFlushRequiresConfirmationOwned() {
+        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_FLUSH_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要专用临时 Redis 清库实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Redis;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "8";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        auto db8 = connectDatabase(profile);
+        auto profile0 = profile;
+        profile0.database = "0";
+        auto db0 = connectDatabase(profile0);
+        const auto token = cancellation();
+        QVERIFY(db8->execute("SET nav:db8 owned", {}, token).error.isEmpty());
+        QVERIFY(db0->execute("SET nav:db0 owned", {}, token).error.isEmpty());
+
+        QueryService service;
+        QSignalSpy completed(&service, &QueryService::completed);
+        QueryExecutionOptions options;
+        options.sessionId = "owned-flush-confirmation";
+        QVERIFY(service.run(profile, "SET nav:preflight written\nfLuShDb", {}, options));
+        QTRY_COMPARE(completed.size(), 1);
+        const auto unapproved = qvariant_cast<QueryOutcome>(completed.takeFirst().first());
+        QVERIFY(unapproved.result.error.contains("确认"));
+        QCOMPARE(unapproved.executedStatements, 0);
+        const auto keyExists = [&](Database &db, const QString &key) {
+            return db.execute("EXISTS " + key, {}, token).rows.value(0).value(1).toLongLong();
+        };
+        QCOMPARE(keyExists(*db8, "nav:preflight"), 0);
+        QCOMPARE(keyExists(*db8, "nav:db8"), 1);
+        QVERIFY(service.run(profile, "RESET", {}, options));
+        QTRY_COMPARE(completed.size(), 1);
+        QVERIFY(qvariant_cast<QueryOutcome>(completed.takeFirst().first()).result.error.contains("当前逻辑库"));
+
+        options.confirmedRedisFlush = true;
+        QVERIFY(service.run(profile, "FLUSHDB SYNC", {}, options));
+        QTRY_COMPARE(completed.size(), 1);
+        QVERIFY(qvariant_cast<QueryOutcome>(completed.takeFirst().first()).result.error.isEmpty());
+        QCOMPARE(keyExists(*db8, "nav:db8"), 0);
+        QCOMPARE(keyExists(*db0, "nav:db0"), 1);
+
+        auto readOnly = profile;
+        readOnly.readOnly = true;
+        QVERIFY(service.run(readOnly, "FLUSHALL", {}, options));
+        QTRY_COMPARE(completed.size(), 1);
+        QVERIFY(qvariant_cast<QueryOutcome>(completed.takeFirst().first()).result.error.contains("只读"));
+        QCOMPARE(keyExists(*db0, "nav:db0"), 1);
+
+        QVERIFY(service.run(profile, "FLUSHALL ASYNC", {}, options));
+        QTRY_COMPARE(completed.size(), 1);
+        QVERIFY(qvariant_cast<QueryOutcome>(completed.takeFirst().first()).result.error.isEmpty());
+        QCOMPARE(keyExists(*db0, "nav:db0"), 0);
     }
 
     void redisP1OwnedCluster() {

@@ -62,16 +62,24 @@ struct BoundQueryStatement {
 struct RedisScanRequest {
     QByteArray cursor = "0";
     QByteArray pattern;
+    enum class Scope { Key, Value, KeyOrValue };
+    Scope scope = Scope::Key;
+    QByteArray valueContains, type;
+    bool persistentOnly = false;
+    bool includeMetadata = false;
 };
 struct RedisValuePage {
     QByteArray cursor;
     QByteArray minimumScore, maximumScore;
     bool descending = false;
     bool streamGroups = false;
+    QByteArray memberContains;
+    int stringPreviewBytes = 0;
 };
 enum class RedisOperation {
     Snapshot, Edit, Expire, Remove, Restore, Info, Topology, Analyze, Monitor,
-    SlowLog, PubSubOpen, PubSubSubscribe, PubSubRead, PubSubPublish
+    SlowLog, PubSubOpen, PubSubSubscribe, PubSubRead, PubSubPublish, Create, RemoveMember,
+    FlushDatabase, FlushInstance
 };
 enum class RedisEditKind { String, HashField, ListItem, SetMember, SortedMember, StreamEntry };
 struct RedisKeySnapshot {
@@ -98,6 +106,7 @@ struct QueryExecutionOptions {
     QVector<BoundQueryStatement> bindings;
     bool traceStatements = false;
     bool trackSessionDatabase = false;
+    bool confirmedRedisFlush = false;
 };
 struct QueryLimits {
     int maxRows = 1000;
@@ -117,6 +126,9 @@ struct QueryResult {
     std::optional<qint64> redisTtlMs;
     std::optional<int> redisSelectedDatabase;
     QVector<RedisKeySnapshot> redisSnapshots;
+    QByteArray redisRawValue;
+    QVector<std::optional<QByteArray>> redisMembers;
+    std::optional<qint64> redisValueLength, redisKeyCount;
     qint64 affectedRows = 0, elapsedMs = 0, cachedBytes = 0;
     bool truncated = false, cancelled = false, cellTruncated = false;
 };

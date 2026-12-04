@@ -735,7 +735,7 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
                 if (auto* query = dynamic_cast<QueryPane*>(tabs_->widget(i)); query && !canonical.isEmpty() && query->script.path == canonical) {
                     tabs_->setCurrentIndex(i); return;
                 }
-            newQuery({}, id, db, navidog::WorkspaceTabKind::Query, schema);
+            newQuery({}, id, db, navidog::WorkspaceTabKind::Query, schema, true);
             currentPane()->openScriptFile(canonical.isEmpty() ? path : canonical);
         } catch (const std::exception& e) { showError("打开查询失败", QString::fromUtf8(e.what())); }
     };
