@@ -774,6 +774,19 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *sshNote = new QLabel("默认值用于新打开的 SSH 会话。每个连接可在自己的设置中覆盖这些值。");
   sshNote->setWordWrap(true);
   ssh->addNote(sshNote);
+  ssh->section("终端光标");
+  auto *sshCursor = new navidog::ui::Select;
+  sshCursor->setObjectName("settingsSshCursorStyle");
+  sshCursor->addItem("跟随远端", int(SshCursorStyle::Remote));
+  sshCursor->addItem("方块 (Block)", int(SshCursorStyle::Block));
+  sshCursor->addItem("竖线 (Line)", int(SshCursorStyle::Bar));
+  sshCursor->addItem("下划线 (Underline)", int(SshCursorStyle::Underline));
+  sshCursor->setCurrentIndex(sshCursor->findData(int(settings.sshCursorStyle)));
+  ssh->addRow("光标样式", sshCursor);
+  auto *sshBlink = new PreferenceSwitch("光标闪烁");
+  sshBlink->setObjectName("settingsSshCursorBlink");
+  sshBlink->setChecked(settings.sshCursorBlink);
+  ssh->addRow(sshBlink);
 
   auto *split = new navidog::ui::PreferencePreviewSplit;
   auto *formatOptions = new QWidget;
@@ -1133,6 +1146,8 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       settings.resultsBeside = resultLayout->currentIndex() == 1;
       settings.autoMetadata = autoMetadata->isChecked();
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};
+      settings.sshCursorStyle = SshCursorStyle(sshCursor->currentData().toInt());
+      settings.sshCursorBlink = sshBlink->isChecked();
       settings.querySafety = {safetyEnabled->isChecked(), safetyConfirm->isChecked(),
           safetyWarnings->isChecked(), safetyBeforeRun->isChecked(), safetyWhileEditing->isChecked(),
           safetyUnmeasured->isChecked(), safetyRows->value(), safetyPercent->value(), safetyTimeout->value()};

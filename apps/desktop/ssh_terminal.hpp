@@ -5,6 +5,8 @@
 #include <functional>
 #include <memory>
 
+enum class SshCursorStyle;
+
 class SshTerminal final : public QPlainTextEdit {
 public:
     explicit SshTerminal(QWidget* parent);
@@ -16,6 +18,7 @@ public:
     void output(const QByteArray &bytes);
     void reset();
     void setSender(std::function<void(QByteArray)> send);
+    void setCursorAppearance(SshCursorStyle, bool blinking);
     void setSearch(QString text, bool regularExpression, bool caseSensitive);
     int findNext(bool backwards = false);
     QVariant inputMethodQuery(Qt::InputMethodQuery) const override;
@@ -48,6 +51,8 @@ private:
     QString searchText_;
     QString preedit_;
     int preeditCursor_ = 0;
+    SshCursorStyle cursorStyle_{};
+    bool blinkEnabled_ = true;
     QList<QTextEdit::ExtraSelection> matches_;
     QTimer blink_, highlightTimer_;
     std::function<void(QByteArray)> send_;

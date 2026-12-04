@@ -211,8 +211,13 @@ private slots:
         QVERIFY(dir.isValid());
         auto preferences = loadApplicationSettings(dir.filePath("settings.json"));
         preferences.sshDefaults = defaults;
+        preferences.sshCursorStyle = SshCursorStyle::Underline;
+        preferences.sshCursorBlink = false;
         saveApplicationSettings(dir.filePath("settings.json"), preferences);
-        QVERIFY(loadApplicationSettings(dir.filePath("settings.json")).sshDefaults == defaults);
+        const auto loaded = loadApplicationSettings(dir.filePath("settings.json"));
+        QVERIFY(loaded.sshDefaults == defaults);
+        QCOMPARE(loaded.sshCursorStyle, SshCursorStyle::Underline);
+        QVERIFY(!loaded.sshCursorBlink);
         if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FORM_SCREENSHOT"))
             QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_SSH_FORM_SCREENSHOT")));
     }
@@ -260,6 +265,8 @@ private slots:
             QSignalSpy tick(cursorBlink, &QTimer::timeout);
             QTRY_VERIFY_WITH_TIMEOUT(!tick.isEmpty(), 2500);
         }
+        terminal.setCursorAppearance(SshCursorStyle::Block, false);
+        QVERIFY(!cursorBlink->isActive());
         terminal.output("\x1b[");
         terminal.output("1;32mGreen\x1b[0m plain\r\n");
         const auto green = terminal.document()->find("Green");

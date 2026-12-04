@@ -1,4 +1,5 @@
 #include "ssh_terminal.hpp"
+#include "application_settings.hpp"
 
 #include <QApplication>
 #include <QClipboard>
@@ -244,6 +245,12 @@ void SshTerminal::setSender(std::function<void(QByteArray)> send) {
     restartBlink();
 }
 
+void SshTerminal::setCursorAppearance(SshCursorStyle style, bool blinking) {
+    cursorStyle_ = style;
+    blinkEnabled_ = blinking;
+    restartBlink();
+}
+
 QVariant SshTerminal::inputMethodQuery(Qt::InputMethodQuery query) const {
     switch (query) {
     case Qt::ImEnabled: return bool(send_);
@@ -263,7 +270,7 @@ QVariant SshTerminal::inputMethodQuery(Qt::InputMethodQuery query) const {
 void SshTerminal::restartBlink() {
     cursorOn_ = true;
     const int period = QApplication::cursorFlashTime();
-    if (send_ && hasFocus() && emulator_->cursorVisible && emulator_->cursorBlink && period > 0)
+    if (send_ && hasFocus() && emulator_->cursorVisible && blinkEnabled_ && emulator_->cursorBlink && period > 0)
         blink_.start(qMax(120, period / 2));
     else
         blink_.stop();
@@ -463,7 +470,14 @@ void SshTerminal::paintEvent(QPaintEvent* event) {
     }
     if (!cursorOn_ || !emulator_->cursorVisible || textCursor().hasSelection()) return;
     const int width = fontMetrics().horizontalAdvance('M');
-    switch (emulator_->cursorShape) {
+    int shape = emulator_->cursorShape;
+    switch (cursorStyle_) {
+    case SshCursorStyle::Remote: break;
+    case SshCursorStyle::Block: shape = VTERM_PROP_CURSORSHAPE_BLOCK; break;
+    case SshCursorStyle::Bar: shape = VTERM_PROP_CURSORSHAPE_BAR_LEFT; break;
+    case SshCursorStyle::Underline: shape = VTERM_PROP_CURSORSHAPE_UNDERLINE; break;
+    }
+    switch (shape) {
     case VTERM_PROP_CURSORSHAPE_BLOCK:
         caret.setWidth(width);
         painter.fillRect(caret, QColor(palette().text().color().red(), palette().text().color().green(), palette().text().color().blue(), 100));

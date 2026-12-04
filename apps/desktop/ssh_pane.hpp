@@ -5,6 +5,7 @@
 #include <functional>
 
 class QSplitter;
+enum class SshCursorStyle;
 
 class SshPane final : public WorkspacePane {
 public:
@@ -18,6 +19,7 @@ public:
     void disconnectHost();
     void disconnectSession();
     void reconnectHost();
+    void setCursorAppearance(SshCursorStyle, bool blinking);
     bool connected() const;
     bool active() const;
     int sessionNumber() const { return sessionNumber_; }

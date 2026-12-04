@@ -1160,6 +1160,7 @@ SshPane *MainWindow::createSshPane(const QString &id, bool split) {
             else child->deleteLater();
         }
     }, split);
+    pane->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
     QSettings settings;
     const auto key = sshSettingsPrefix(dataDirectory_) + "/recent";
     auto recent = settings.value(key).toStringList();
@@ -1839,6 +1840,7 @@ void MainWindow::showSettings(int category) {
         preferences_ =
             loadApplicationSettings(navidog::localStorePath(dataDirectory_));
         connectionController_->setSshDefaults(preferences_.sshDefaults);
+        for (auto *ssh : sshPanes()) ssh->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
         navidog::ui::setExportDirectory(*this, preferences_.exportDirectory);
         applyEditorSettings();
         metadata_->setAutoRefreshEnabled(preferences_.autoMetadata);

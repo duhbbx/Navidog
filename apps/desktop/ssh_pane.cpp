@@ -469,6 +469,7 @@ public:
     bool usesProfile(const QString &id) const { return profile_.id == id || profile_.ssh.jumpIds.contains(id); }
     navidog::SshEnvironment profileEnvironment() const { return profile_.ssh.environment; }
     void focusTerminal() { tabs_->setCurrentIndex(0); terminal_->setFocus(Qt::ShortcutFocusReason); }
+    void setCursorAppearance(SshCursorStyle style, bool blinking) { terminal_->setCursorAppearance(style, blinking); }
 
 private:
     static QString endpoint(const navidog::SshConnectionOptions &options) {
@@ -1153,6 +1154,7 @@ SshPane::~SshPane() = default;
 void SshPane::disconnectHost() { for (auto *session : sessions()) session->disconnectSession(); }
 void SshPane::disconnectSession() { state_->stop("已断开"); }
 void SshPane::reconnectHost() { state_->reconnect(); }
+void SshPane::setCursorAppearance(SshCursorStyle style, bool blinking) { state_->setCursorAppearance(style, blinking); }
 bool SshPane::connected() const { return state_->connected(); }
 bool SshPane::active() const { return state_->active(); }
 bool SshPane::usesProfile(const QString &id) const { return state_->usesProfile(id); }
