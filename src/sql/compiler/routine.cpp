@@ -6949,7 +6949,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       if (!completionAt && opts.checkEmbeddedSql && c->ok()) {
         std::vector<Diagnostic> warnings;
-        checkStatementSqlLiterals(*c, warnings);
+        checkStatementSqlLiterals(*c, warnings, queryCatalog);
         if ((node.dynamicSqlArguments || node.oracleDynamicSql || node.firebirdDynamicSql) &&
             c->model.roots.size() == 1) {
           const auto &query = c->model.at(c->model.roots.front() - 1);

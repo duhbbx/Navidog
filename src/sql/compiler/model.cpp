@@ -4153,6 +4153,34 @@ public:
       return {};
     return std::make_shared<const TableDefinition>(output(statement));
   }
+  std::shared_ptr<const SqlServerBatchAnalysis> sqlServerBatchResults() {
+    auto batch = std::make_shared<SqlServerBatchAnalysis>();
+    batch->resultCountKnown = true;
+    for (const auto root : c.model.roots) {
+      checkStop(c);
+      const auto &query = c.model.at(root - 1);
+      const auto noResult = [&] {
+        if (query.sqlServerSet) {
+          const auto &options = query.sqlServerSet->options;
+          return std::none_of(options.begin(), options.end(), [](const auto option) {
+            return option == SqlServerSetOption::FmtOnly || option == SqlServerSetOption::StatisticsXml ||
+                   option == SqlServerSetOption::StatisticsProfile;
+          });
+        }
+        return query.sqlServerAssignsFromSelect() || query.kind == StatementKind::SqlServerDeclareScalar ||
+               query.kind == StatementKind::SqlServerAssignScalar ||
+               query.kind == StatementKind::DeclareTableVariable;
+      };
+      if (noResult()) continue;
+      if ((query.kind != StatementKind::Select && query.returning.empty()) ||
+          (query.kind == StatementKind::Select && query.target)) {
+        batch->resultCountKnown = false;
+        break;
+      }
+      if (auto columns = queryOutput(root)) batch->resultSets.push_back(std::move(columns));
+    }
+    return batch;
+  }
   std::shared_ptr<const std::vector<MySqlExpressionWrite>> takeMySqlExpressionWrites() {
     if (mysqlExpressionWrites.empty()) return {};
     mysqlWrittenNames.clear();
@@ -7571,7 +7599,8 @@ private:
             if (!col.bindings.empty() &&
                 omittedSlot(col.bindings.front().table, col.bindings.front().column)) continue;
             result.columns.push_back({col.name,col.type});
-            if (returning && col.bindings.size() == 1) {
+            if ((returning || (c.dialect == Dialect::SQLServer && m.tables.size() == 1)) &&
+                col.bindings.size() == 1) {
               const auto &binding=col.bindings.front();
               const auto &definition=m.tables.at(binding.table).definition;
               if (definition && binding.column<definition->columns.size())
@@ -7681,6 +7710,12 @@ private:
         if (name.empty())
           result.complete = false;
         auto sqlType = e.sqlType ? std::make_shared<const SqlType>(c.model.types.get(e.sqlType)) : nullptr;
+        if (c.dialect == Dialect::SQLServer && c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::Batch &&
+            e.kind == ExprKind::Null) {
+          auto type = catalogTypeFromText(Dialect::SQLServer, "int").value_or(SqlType{});
+          type.nullability = Nullability::Nullable;
+          sqlType = std::make_shared<const SqlType>(std::move(type));
+        }
         if (!sqlType && c.dialect == Dialect::Trino) {
           auto type = trinoEarlyType(m, p.expression);
           if (type.arrayDimensions || type.structured) sqlType = std::make_shared<const SqlType>(std::move(type));
@@ -8730,6 +8765,9 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   ScriptContext script(c.dialect, catalog, names);
   std::vector<QueryId> bindingOrder;
   Lowering lower(c, &script, names, bindingOrder);
+  const bool describeEmbedded = c.dialect == Dialect::SQLServer &&
+      c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::EmbeddedBatches;
+  auto remainingEmbeddedBytes = std::min<std::size_t>(c.options.limits.sourceBytes, 192 * 1024);
   for (const auto &statement : c.statements) {
     const auto errors = c.diagnostics.size();
     const auto root = lower.run(statement);
@@ -8746,6 +8784,11 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       c.selectArity = lower.selectArity(root);
     if (c.dialect == Dialect::TiDB && c.diagnostics.size() == errors)
       validateTiDbTtlAmount(c, c.model.at(root - 1));
+    if (describeEmbedded && c.diagnostics.size() == errors) {
+      auto &query = c.model.queries.at(root - 1);
+      if (query.sqlServerExecute)
+        query.sqlServerExecute->embeddedBatch = analyzeSqlServerDynamicBatch(c, query, &script, remainingEmbeddedBytes);
+    }
     if (c.diagnostics.size() == errors)
       if (auto error = script.observe(c.model, root)) {
         c.report(error->code, error->range, error->message);
@@ -8795,5 +8838,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   }
   if (c.options.describeQueryOutput && c.model.roots.size() == 1 && c.diagnostics.empty())
     c.queryOutput = lower.queryOutput(c.model.roots.front());
+  if (c.dialect == Dialect::SQLServer && c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::Batch &&
+      c.diagnostics.empty())
+    c.sqlServerBatch = lower.sqlServerBatchResults();
 }
 } // namespace navidog::sql::compiler

@@ -997,7 +997,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       }
       if (c->ok()) {
         std::vector<Diagnostic> warnings;
-        checkStatementSqlLiterals(*c, warnings);
+        checkStatementSqlLiterals(*c, warnings, activeCatalog);
         shift(warnings, begin);
         for (auto &warning : warnings)
           if (result.runtimeDiagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))

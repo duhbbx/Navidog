@@ -1,4 +1,5 @@
 #include "sql_literal.hpp"
+#include "sqlserver_dynamic.hpp"
 #include "parser.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
@@ -291,14 +292,12 @@ void SqlLiteralMap::appendEncoded(std::string &out, std::string_view text) const
   }
 }
 
-namespace {
-bool isCheckedCommand(const Token &token) {
+bool isCheckedSqlLiteralHead(const Token &token) {
   if (token.kind != TokenKind::Word) return false;
   const auto word = asciiUpper(token.value);
   return word == "SELECT" || word == "TABLE" || word == "VALUES" || word == "WITH" ||
          word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "MERGE" ||
          word == "REPLACE";
-}
 }
 
 void checkSqlLiteral(Dialect dialect, const LanguageOptions &options, std::string_view source,
@@ -313,7 +312,7 @@ void checkSqlLiteral(Dialect dialect, const LanguageOptions &options, std::strin
   auto parsed = compile(dialect, expression.value, language);
   const auto first = std::find_if(parsed->tokens.begin(), parsed->tokens.end(),
                                  [](const auto &token) { return token.kind != TokenKind::Comment; });
-  if (first == parsed->tokens.end() || !isCheckedCommand(*first)) return;
+  if (first == parsed->tokens.end() || !isCheckedSqlLiteralHead(*first)) return;
   const auto map = SqlLiteralMap::create(dialect, options, source, expression.origin,
                                         expression.value.size());
   if (!map) return;
@@ -332,13 +331,15 @@ void checkSqlLiteral(Dialect dialect, const LanguageOptions &options, std::strin
     add(parsed->statements[1].range, "PREPARE accepts one SQL statement");
 }
 
-void checkStatementSqlLiterals(const Compilation &outer, std::vector<Diagnostic> &warnings) {
+void checkStatementSqlLiterals(const Compilation &outer, std::vector<Diagnostic> &warnings,
+                               const CatalogSnapshot *catalog) {
   if (!outer.options.checkEmbeddedSql) return;
   const auto check = [&](const ModelStatement &statement, ExprId id, bool single) {
     if (id)
       checkSqlLiteral(outer.dialect, outer.options, outer.source.text(),
                       statement.expressions.at(id), warnings, single);
   };
+  auto remainingBytes = std::min<std::size_t>(outer.options.limits.sourceBytes, 192 * 1024);
   for (const auto id : outer.model.roots) {
     const auto &root = outer.model.at(id - 1);
     if (root.prepared && root.prepared->action == PreparedAction::Prepare)
@@ -346,12 +347,13 @@ void checkStatementSqlLiterals(const Compilation &outer, std::vector<Diagnostic>
     if (root.tiDbIndexAdvisor)
       check(root, root.tiDbIndexAdvisor->queryText, false);
     if (const auto &execute = root.sqlServerExecute) {
-      if (execute->spExecuteSql)
-        check(root, execute->spExecuteSql->statement, false);
-      if (const auto &command = execute->dynamic)
-        if (!command->linkedServer && command->principalKind == SqlServerExecutionPrincipal::None &&
-            command->command.size() == 1 && root.arguments.empty())
-          check(root, command->command.front(), false);
+      const auto batch = execute->embeddedBatch ? execute->embeddedBatch
+          : analyzeSqlServerDynamicBatch(outer, root, catalog, remainingBytes);
+      if (batch)
+        for (const auto &advisory : batch->advisories) {
+          if (warnings.size() >= outer.options.limits.diagnostics) break;
+          warnings.push_back(advisory);
+        }
     }
   }
 }

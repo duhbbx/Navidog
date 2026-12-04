@@ -2910,6 +2910,35 @@ void sqlServerExecuteJson(std::ostream &out, const Compilation &c,
     }
     out << '}';
   }
+  if (const auto &batch = execute->embeddedBatch) {
+    out << ",\"embeddedBatch\":{\"resultCountKnown\":" << (batch->resultCountKnown ? "true" : "false")
+        << ",\"resultSets\":[";
+    for (std::size_t i = 0; i < batch->resultSets.size(); ++i) {
+      if (i) out << ',';
+      const auto &set = *batch->resultSets[i];
+      out << "{\"arityKnown\":" << (set.arityKnown ? "true" : "false") << ",\"columns\":[";
+      for (std::size_t j = 0; j < set.columns.size(); ++j) {
+        if (j) out << ',';
+        const auto &column = set.columns[j];
+        out << "{\"name\":" << json(column.name) << ",\"valueType\":" << static_cast<int>(column.type);
+        if (column.sqlType) {
+          out << ",\"type\":";
+          sqlTypeJson(out, *column.sqlType);
+        }
+        out << '}';
+      }
+      out << "]}";
+    }
+    out << "],\"advisories\":[";
+    for (std::size_t i = 0; i < batch->advisories.size(); ++i) {
+      if (i) out << ',';
+      const auto &advisory = batch->advisories[i];
+      out << "{\"message\":" << json(advisory.message) << ",\"range\":";
+      range(out, advisory.range);
+      out << '}';
+    }
+    out << "]}";
+  }
   out << '}';
 }
 void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {

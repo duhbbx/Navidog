@@ -165,6 +165,7 @@ struct ServerVersionOptions {
   }
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }
 };
+enum class SqlServerResultAnalysis { None, Batch, EmbeddedBatches };
 struct LanguageOptions : ServerVersionOptions {
   SqlExtension extension = SqlExtension::None;
   Limits limits;
@@ -179,6 +180,7 @@ struct LanguageOptions : ServerVersionOptions {
   std::optional<bool> duckDbIntegerDivision; // Effective integer_division setting, when known.
   bool calciteExtensions = false;
   bool describeSelectArity = false, describeQueryOutput = false;
+  SqlServerResultAnalysis sqlServerResultAnalysis = SqlServerResultAnalysis::None;
   bool checkEmbeddedSql = false; // Runtime advisory on directly quoted SQL text.
   // MySQL/MariaDB/TiDB native function-token lookup skips whitespace in this mode.
   bool mysqlIgnoreSpace = false;
@@ -3258,6 +3260,7 @@ struct SqlServerSpExecuteSql {
   std::vector<SqlServerDynamicBinding> bindings;
   bool parametersKnown = false;
 };
+struct SqlServerBatchAnalysis;
 struct SqlServerExecute {
   ExprId returnStatus = 0, moduleVariable = 0;
   std::optional<SqlServerDynamicExecute> dynamic;
@@ -3266,6 +3269,7 @@ struct SqlServerExecute {
   SqlServerResultSets resultSets = SqlServerResultSets::Default;
   std::shared_ptr<const std::vector<SqlServerResultDefinition>> resultDefinitions;
   SourceRange resultSetsOrigin;
+  std::shared_ptr<const SqlServerBatchAnalysis> embeddedBatch;
 };
 enum class TiDbRecoveryAction { RecoverTable, RecoverJob, FlashbackTable, FlashbackDatabase };
 const char *tiDbRecoveryName(TiDbRecoveryAction);
@@ -4169,6 +4173,11 @@ struct ModelProgram {
   auto begin() const { return queries.begin(); }
   auto end() const { return queries.end(); }
 };
+struct SqlServerBatchAnalysis {
+  std::vector<std::shared_ptr<const TableDefinition>> resultSets;
+  bool resultCountKnown = false;
+  std::vector<Diagnostic> advisories;
+};
 struct Compilation {
   Compilation(Dialect dialect, std::string sql, LanguageOptions options,
               std::string file);
@@ -4186,6 +4195,7 @@ struct Compilation {
   std::vector<Diagnostic> diagnostics;
   std::optional<std::size_t> selectArity;
   std::shared_ptr<const TableDefinition> queryOutput;
+  std::shared_ptr<const SqlServerBatchAnalysis> sqlServerBatch;
   bool syntaxValid = false;
   bool ok() const { return syntaxValid && diagnostics.empty(); }
   void report(DiagnosticCode code, SourceRange range, std::string message);

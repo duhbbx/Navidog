@@ -1,6 +1,7 @@
 #include "sqlserver_dynamic.hpp"
 
 #include "parser.hpp"
+#include "sql_literal.hpp"
 #include <algorithm>
 #include <unordered_map>
 
@@ -128,4 +129,111 @@ void bindSqlServerDynamicParameters(Compilation &compiled, ModelStatement &call)
   }
   system.bindings = std::move(bindings);
 }
+
+std::shared_ptr<const SqlServerBatchAnalysis> analyzeSqlServerDynamicBatch(
+    const Compilation &outer, const ModelStatement &call, const CatalogSnapshot *catalog,
+    std::size_t &remainingBytes) {
+  const auto &execute = *call.sqlServerExecute;
+  const auto &system = execute.spExecuteSql;
+  ExprId command = system ? system->statement : 0;
+  if (const auto &dynamic = execute.dynamic) {
+    if (!dynamic->linkedServer && dynamic->principalKind == SqlServerExecutionPrincipal::None &&
+        dynamic->command.size() == 1 && call.arguments.empty())
+      command = dynamic->command.front();
+  }
+  if (!command) return {};
+  const auto &literal = call.expressions.at(command);
+  if (literal.kind != ExprKind::String || literal.value.size() > 64 * 1024 ||
+      literal.value.size() > remainingBytes ||
+      (outer.options.shouldStop && outer.options.shouldStop()))
+    return {};
+  remainingBytes -= literal.value.size();
+
+  auto names = call.context;
+  names.clearLocalSymbols();
+  names.environment = SemanticEnvironment::Sql;
+  names.sqlServerScalars.reset();
+  names.sqlServerTables.reset();
+  names.sqlServerScalarsComplete = names.sqlServerTablesComplete = !system || system->parametersKnown;
+  if (system && call.routine.size() == 3 && names.database != call.routine.front()) {
+    names.database = call.routine.front();
+    names.schema.clear();
+    names.routines.clear();
+  }
+  if (system && system->parametersKnown) {
+    auto scalars = std::make_shared<std::vector<SqlServerLocalScalar>>();
+    auto tables = std::make_shared<NameResolutionContext::LocalTables>();
+    for (const auto &parameter : system->parameters) {
+      if (outer.options.shouldStop && outer.options.shouldStop()) return {};
+      if (parameter.readOnly) {
+        auto table = std::make_shared<TableDefinition>();
+        table->name = parameter.name;
+        table->complete = table->arityKnown = false;
+        tables->push_back({std::move(table), {}});
+      } else {
+        scalars->push_back({{parameter.name, {}}, parameter.type});
+      }
+    }
+    names.sqlServerScalars = std::move(scalars);
+    names.sqlServerTables = std::move(tables);
+  }
+
+  auto language = outer.options;
+  language.sqlServerResultAnalysis = SqlServerResultAnalysis::Batch;
+  language.checkEmbeddedSql = false;
+  language.describeSelectArity = language.describeQueryOutput = false;
+  language.limits.sourceBytes = std::min<std::size_t>(language.limits.sourceBytes, 64 * 1024);
+  language.limits.nodes = std::min<std::size_t>(language.limits.nodes, 12000);
+  language.limits.diagnostics = std::min<std::size_t>(language.limits.diagnostics, 8);
+  language.limits.statements = std::min<std::size_t>(language.limits.statements, 32);
+  const auto inner = compile(Dialect::SQLServer, literal.value, language, catalog, std::move(names),
+                             "<SQL Server dynamic batch>");
+  if (outer.options.shouldStop && outer.options.shouldStop()) return {};
+
+  auto batch = std::make_shared<SqlServerBatchAnalysis>();
+  if ((!system || system->parametersKnown) && inner->sqlServerBatch)
+    *batch = *inner->sqlServerBatch;
+
+  const auto add = [&](SourceRange range, std::string message) {
+    if (batch->advisories.size() < language.limits.diagnostics)
+      batch->advisories.push_back({DiagnosticCode::DynamicSqlRuntime, range, std::move(message)});
+  };
+  if (!inner->diagnostics.empty()) {
+    const auto first = std::find_if(inner->tokens.begin(), inner->tokens.end(), [](const Token &token) {
+      return token.kind != TokenKind::Comment;
+    });
+    const bool describeSyntax = first != inner->tokens.end() && isCheckedSqlLiteralHead(*first);
+    const auto map = SqlLiteralMap::create(Dialect::SQLServer, outer.options, outer.source.text(),
+                                           literal.origin, literal.value.size());
+    if (map) {
+      for (const auto &issue : inner->diagnostics) {
+        const auto code = issue.code;
+        const bool syntax = code == DiagnosticCode::ExpectedToken || code == DiagnosticCode::LexicalError ||
+                            code == DiagnosticCode::InvalidEncoding;
+        const bool semantic = code == DiagnosticCode::UnknownColumn || code == DiagnosticCode::UnknownTable ||
+            code == DiagnosticCode::AmbiguousColumn || code == DiagnosticCode::InvalidQueryShape ||
+            code == DiagnosticCode::DuplicateAlias || code == DiagnosticCode::RoutineArgumentCount ||
+            code == DiagnosticCode::RoutineArgumentName;
+        if ((syntax && describeSyntax) || (semantic && inner->syntaxValid))
+          if (const auto range = map->sourceRange(issue.range)) add(*range, issue.message);
+      }
+    }
+  }
+  if (execute.resultSets == SqlServerResultSets::None && !batch->resultSets.empty())
+    add(execute.resultSetsOrigin, "the dynamic batch returns a result set despite WITH RESULT SETS NONE");
+  if (execute.resultDefinitions) {
+    const auto &expected = *execute.resultDefinitions;
+    const auto count = batch->resultSets.size();
+    if (batch->resultCountKnown && count != expected.size())
+      add(execute.resultSetsOrigin, "the dynamic batch result set count does not match WITH RESULT SETS");
+    for (std::size_t i = 0; i < std::min(expected.size(), count); ++i) {
+      const auto *columns = std::get_if<std::vector<SqlServerResultColumn>>(&expected[i].shape);
+      const auto &actual = *batch->resultSets[i];
+      if (columns && actual.arityKnown && actual.columns.size() != columns->size())
+        add(expected[i].origin, "the dynamic result set column count does not match this definition");
+    }
+  }
+  return batch;
+}
+
 } // namespace navidog::sql::compiler

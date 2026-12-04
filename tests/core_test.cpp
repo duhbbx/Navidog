@@ -2877,6 +2877,25 @@ private slots:
         QVERIFY(trigger.generatedSql.contains("BEFORE UPDATE"));
         QCOMPARE(analysis.statements[1].state, SqlAnalysisState::Parsed);
     }
+    void queryAnalysisShowsSqlServerDynamicResultColumns() {
+        using namespace navidog;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::SQLServer;
+        const std::string source = "EXEC sys.sp_executesql N'SELECT @count AS item_count;', N'@count int', 4;";
+        const auto spans = sql::splitStatements(source, sql::Dialect::SQLServer);
+        const auto result = analyzeQueryScript(profile, "dbo", source, spans, cancellation());
+        QCOMPARE(result.statements.size(), 1);
+        const auto &item = result.statements.front();
+        QVERIFY2(item.state == SqlAnalysisState::Parsed, qPrintable(item.detail));
+        const auto query = item.unifiedAst["queries"].toArray().first().toObject();
+        const auto batch = query["sqlServerExecute"].toObject()["embeddedBatch"].toObject();
+        QVERIFY(batch["resultCountKnown"].toBool());
+        const auto sets = batch["resultSets"].toArray();
+        QCOMPARE(sets.size(), 1);
+        const auto columns = sets.first().toObject()["columns"].toArray();
+        QCOMPARE(columns.size(), 1);
+        QCOMPARE(columns.first().toObject()["name"].toString(), QString("item_count"));
+    }
     void routineQueryAnalysisExposesScopesBindingsAndNestedSqlWithoutConnecting(){
         using namespace navidog;
         const QVector<QPair<DatabaseKind,QString>> cases={

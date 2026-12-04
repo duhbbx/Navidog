@@ -1910,6 +1910,21 @@ class Inference {
         if (c.options.extension == SqlExtension::OpenGauss && e.value.empty() && !c.options.openGaussMode)
           type.nullability = Nullability::Unknown;
       }
+      else if (c.dialect == Dialect::SQLServer) {
+        type.family = TypeFamily::VarCharacter;
+        type.nationalCharacter = e.unicodeString;
+        type.lengthUnit = e.unicodeString ? LengthUnit::Utf16CodeUnits : LengthUnit::Bytes;
+        if (e.unicodeString) {
+          std::size_t units = 0;
+          for (const unsigned char byte : e.value)
+            if ((byte & 0xc0) != 0x80) units += byte < 0xf0 ? 1 : 2;
+          if (units > 4000) type.flavor = "max";
+          else type.length = std::max<std::size_t>(1, units);
+        } else if (std::all_of(e.value.begin(), e.value.end(), [](unsigned char byte) { return byte < 0x80; })) {
+          if (e.value.size() > 8000) type.flavor = "max";
+          else type.length = std::max<std::size_t>(1, e.value.size());
+        }
+      }
       else if (c.dialect == Dialect::H2) {
         type.family = TypeFamily::VarCharacter;
         type.lengthUnit = LengthUnit::Characters;
@@ -1923,6 +1938,7 @@ class Inference {
         const auto &binding = (*q.context.sqlServerScalars)[*e.sqlServerScalar];
         if (binding.type) {
           type = *binding.type;
+          if (type.nullability == Nullability::Unknown) type.nullability = Nullability::Nullable;
           e.type = valueCategory(type);
         }
       }

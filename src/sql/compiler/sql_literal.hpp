@@ -50,6 +50,8 @@ private:
 void checkSqlLiteral(Dialect, const LanguageOptions &, std::string_view source,
                      const ModelExpression &, std::vector<Diagnostic> &,
                      bool requiresSingleStatement = false);
-void checkStatementSqlLiterals(const Compilation &, std::vector<Diagnostic> &);
+bool isCheckedSqlLiteralHead(const Token &);
+void checkStatementSqlLiterals(const Compilation &, std::vector<Diagnostic> &,
+                               const CatalogSnapshot *catalog = nullptr);
 
 } // namespace navidog::sql::compiler

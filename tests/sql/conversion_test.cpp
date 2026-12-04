@@ -939,6 +939,43 @@ int main() {
                   missing->source.slice(missing->diagnostics.front().range) == "@amount",
               "missing sp_executesql argument did not point to its declaration");
     }
+    {
+      constexpr auto engine = Dialect::SQLServer;
+      LanguageOptions language;
+      language.sqlServerResultAnalysis = SqlServerResultAnalysis::EmbeddedBatches;
+      const auto described = compile(engine,
+          "EXEC sys.sp_executesql N'SET NOCOUNT ON; DECLARE @local smallint = 4; "
+          "SELECT @local AS local_value, @input AS supplied, N''🐶'' AS icon, NULL AS empty_value; "
+          "SELECT 5 AS next_value', "
+          "N'@input decimal(10,2)', @input=7;", language);
+      require(described->ok(), "the valid dynamic batch did not compile");
+      const auto &batch = described->model.front().sqlServerExecute->embeddedBatch;
+      require(batch && batch->advisories.empty() && batch->resultCountKnown && batch->resultSets.size() == 2,
+              "the dynamic SQL description lost known result sets");
+      const auto &first = batch->resultSets[0]->columns;
+      require(first.size() == 4 && first[0].name == "local_value" && first[0].sqlType &&
+                  first[0].sqlType->family == TypeFamily::Integer && first[0].sqlType->bits == 16 &&
+                  first[0].sqlType->nullability == Nullability::Nullable,
+              "the dynamic batch did not resolve the inner scalar's type");
+      require(first[1].name == "supplied" && first[1].sqlType &&
+                  first[1].sqlType->family == TypeFamily::Decimal && first[1].sqlType->scale == 2 &&
+                  first[1].sqlType->precision == 10 && first[1].sqlType->nullability == Nullability::Nullable,
+              "the dynamic batch did not inherit the formal parameter's declared type");
+      require(first[2].sqlType && first[2].sqlType->length == 2 &&
+                  first[2].sqlType->lengthUnit == LengthUnit::Utf16CodeUnits &&
+                  first[2].sqlType->nationalCharacter == true &&
+                  first[3].sqlType && first[3].sqlType->bits == 32,
+              "the dynamic result changed Unicode literal length or the bare NULL result type");
+      require(batch->resultSets[1]->columns.front().name == "next_value" &&
+                  dumpModel(*described).find("\"embeddedBatch\"") != std::string::npos,
+              "the model did not publish dynamic result metadata");
+      const auto uncertain = compile(engine,
+          "EXEC (N'SELECT 1 AS known; EXEC dbo.runtime_command; SELECT 2 AS not_proven');", language);
+      require(uncertain->ok() && uncertain->model.front().sqlServerExecute->embeddedBatch &&
+                  !uncertain->model.front().sqlServerExecute->embeddedBatch->resultCountKnown &&
+                  uncertain->model.front().sqlServerExecute->embeddedBatch->resultSets.size() == 1,
+              "the model asserted later result sets across a runtime call");
+    }
     trinoScalarArrayUnnestConversion();
     db2MergeEmission();
     {
@@ -3135,6 +3172,35 @@ END;
         require(checkSqlScript(dialect, source).runtimeDiagnostics.empty(),
                 "ordinary check changed when embedded SQL diagnostics were not requested");
       }
+      constexpr auto engine = Dialect::SQLServer;
+      const std::string noLeak = "DECLARE @outer_only int = 7; "
+          "EXEC sys.sp_executesql N'SELECT N''前😀'', @outer_only';";
+      const auto scoped = checkSqlScript(engine, noLeak, options);
+      require(scoped.ok() && scoped.runtimeDiagnostics.size() == 1 &&
+                  scoped.runtimeDiagnostics.front().range.begin == noLeak.rfind("@outer_only"),
+              "dynamic SQL saw a caller variable or lost the payload's source map");
+      const auto width = checkSqlScript(engine,
+          "EXEC (N'SELECT 1 AS id, 2 AS count') WITH RESULT SETS ((id int));", options);
+      require(width.ok() && width.runtimeDiagnostics.size() == 1 &&
+                  width.runtimeDiagnostics.front().message.find("column count") != std::string::npos,
+              "a proven result column count mismatch did not receive an advisory");
+      const auto count = checkSqlScript(engine,
+          "EXEC (N'SELECT 1 AS id; SELECT 2 AS id') WITH RESULT SETS ((id int));", options);
+      require(count.ok() && count.runtimeDiagnostics.size() == 1 &&
+                  count.runtimeDiagnostics.front().message.find("result set count") != std::string::npos,
+              "a proven result set count mismatch did not receive an advisory");
+      const auto noResult = checkSqlScript(engine,
+          "EXEC (N'DECLARE @local int; SET @local=1; SELECT @local=2') WITH RESULT SETS NONE;", options);
+      require(noResult.ok() && noResult.runtimeDiagnostics.empty(),
+              "local assignment was incorrectly described as a result set");
+      const auto unsupplied = checkSqlScript(engine,
+          "EXEC (N'SELECT 1 AS id') WITH RESULT SETS NONE;", options);
+      require(unsupplied.ok() && unsupplied.runtimeDiagnostics.size() == 1,
+              "WITH RESULT SETS NONE rejected a row-producing batch without an advisory");
+      const auto unknown = checkSqlScript(engine,
+          "EXEC (N'IF 1=1 SELECT 2') WITH RESULT SETS NONE;", options);
+      require(unknown.ok() && unknown.runtimeDiagnostics.empty(),
+              "control flow outside the analysis baseline was assumed to return a particular shape");
       const auto multiple = checkSqlScript(Dialect::MySQL, "PREPARE q FROM 'SELECT 1; SELECT 2';", options);
       require(multiple.ok() && multiple.runtimeDiagnostics.size() == 1 &&
               multiple.runtimeDiagnostics.front().message.find("one SQL statement") != std::string::npos,
