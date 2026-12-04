@@ -90,7 +90,8 @@ CatalogNode child(const CatalogNode &parent, QString kind, QString name,
     node.schema = name;
     node.object.clear();
   } else if (kind == "table" || kind == "materializedView" || kind == "view" || kind == "function" ||
-             kind == "procedure" || kind == "sequence" || kind == "iotdbDevice" || kind == "neoLabel" || kind == "neoType")
+             kind == "procedure" || kind == "sequence" || kind == "iotdbDevice" || kind == "neoLabel" || kind == "neoType" ||
+             kind == "timescaleHypertable" || kind == "timescaleAggregate")
     node.object = name;
   return node;
 }
@@ -683,9 +684,75 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
-  if (nativeWireProfile(p.driver)) {
+  if (isStreamingSql(p.driver)) {
+    const auto schema = quoteIdentifier(node.schema, p.driver);
+    if (node.kind == "streamSchemas" || node.kind == "connection") return "SHOW SCHEMAS";
+    if (node.kind == "streamTables") return "SHOW TABLES FROM " + schema;
+    if (node.kind == "streamViews") return "SHOW MATERIALIZED VIEWS FROM " + schema;
+    if (node.kind == "streamSources") return "SHOW SOURCES FROM " + schema;
+    if (node.kind == "streamSinks") return "SHOW SINKS FROM " + schema;
+    if (node.kind == "streamSource") return "SHOW CREATE SOURCE " + qualified(p, node);
+    if (node.kind == "streamSink") return "SHOW CREATE SINK " + qualified(p, node);
+    return "SELECT * FROM " + qualified(p, node) + " LIMIT 100";
+  }
+  if (p.driver == DatabaseKind::TimescaleDb) {
+    if (node.kind == "timescaleHypertables")
+      return "SELECT hypertable_name, num_chunks FROM timescaledb_information.hypertables WHERE hypertable_schema = " +
+             sqlLiteral(node.schema, p) + " ORDER BY hypertable_name";
+    if (node.kind == "timescaleAggregates")
+      return "SELECT view_name FROM timescaledb_information.continuous_aggregates WHERE view_schema = " +
+             sqlLiteral(node.schema, p) + " ORDER BY view_name";
+    if (node.kind == "timescaleChunks")
+      return "SELECT chunk_schema, chunk_name FROM timescaledb_information.chunks WHERE hypertable_schema = " +
+             sqlLiteral(node.schema, p) + " AND hypertable_name = " + sqlLiteral(node.object, p) + " ORDER BY chunk_name";
+  }
+  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb) {
     if (p.driver==DatabaseKind::ManticoreSearch) return "SHOW STATUS LIKE 'version'";
     return p.driver==DatabaseKind::QuestDb ? "SELECT build()" : "SELECT version()";
+  }
+  if (isHttpMessageBrowser(p.driver) && !node.key.isEmpty()) {
+    QJsonObject request{{"operation",node.key}};
+    if (node.kind == "messageResource") request["resource"] = node.object;
+    if (node.kind == "serviceBusTopic") request = {{"operation","subscriptions"},{"topic",node.object.section('/',-1)}};
+    if (node.kind == "serviceBusSubscription") request = {{"operation","subscriptions"},{"topic",node.schema.section('/',-1)},{"resource",node.object}};
+    return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));
+  }
+  if (p.driver == DatabaseKind::Nats) {
+    if (node.kind == "natsStreams") return R"({"operation":"streams"})";
+    if (node.kind == "natsStream" || node.kind == "natsConsumer")
+      return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","consumers"},{"stream",node.object}}).toJson(QJsonDocument::Compact));
+    return R"({"operation":"info"})";
+  }
+  if (p.driver == DatabaseKind::CosmosDb || p.driver == DatabaseKind::RavenDb) {
+    QJsonObject request{{"operation","info"}};
+    if (node.kind == "cosmosDatabases") request["operation"] = "databases";
+    else if (node.kind == "cosmosDatabase") request = {{"operation","containers"},{"database",node.database}};
+    else if (node.kind == "cosmosContainer") request = {{"operation","documents"},{"database",node.database},{"container",node.object}};
+    else if (node.kind == "ravenCollections") request["operation"] = "collections";
+    else if (node.kind == "ravenCollection") request = {{"operation","documents"},{"collection",node.object}};
+    return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));
+  }
+  if (p.driver == DatabaseKind::Firestore) {
+    if (node.kind == "firestoreCollections") return R"({"operation":"collections"})";
+    if (node.kind == "firestoreCollection")
+      return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","documents"},{"collection",node.object}}).toJson(QJsonDocument::Compact));
+    return R"({"operation":"info"})";
+  }
+  if (p.driver == DatabaseKind::Couchbase) {
+    QJsonObject command;
+    if (node.kind == "couchbaseBuckets") command["operation"] = "buckets";
+    else if (node.kind == "couchbaseBucket") command = {{"operation","scopes"},{"bucket",node.database}};
+    else if (node.kind == "couchbaseScope") command = {{"operation","collections"},{"bucket",node.database},{"scope",node.schema}};
+    else if (node.kind == "couchbaseCollection")
+      command = {{"operation","documents"},{"bucket",node.database},{"scope",node.schema},{"collection",node.object}};
+    else command["operation"] = "info";
+    return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact));
+  }
+  if (isSearchService(p.driver)) {
+    if (node.kind == "searchIndexes") return R"({"operation":"indices"})";
+    if (node.kind == "searchAliases") return R"({"operation":"aliases"})";
+    if (node.kind == "searchIndex" || node.kind == "searchAlias")
+      return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","search"},{"index",node.object}}).toJson(QJsonDocument::Compact));
   }
   if (isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return R"({"operation":"info"})";
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
@@ -714,12 +781,12 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
     return "SELECT * FROM " + (p.iotdbTable ? analyticalObjectName(node,p.driver) : iotdbTreePath(node.object)) + " LIMIT 100";
   if (p.driver==DatabaseKind::CnosDb) return "SELECT * FROM " + quoteIdentifier(node.object,p.driver) + " LIMIT 100";
   if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend || p.driver==DatabaseKind::Tdengine) return "SELECT * FROM " + analyticalObjectName(node,p.driver) + " LIMIT 100";
-  if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb)
+  if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver))
     return extendedPreview(p,node);
-  if (p.driver == DatabaseKind::Redis)
+  if (isRedisFamily(p.driver))
     return "TYPE " + quoteRedisArgument(QByteArray::fromBase64(node.key.toLatin1()));
   auto name = qualified(p, node);
-  if (p.driver == DatabaseKind::Ignite2 || p.driver == DatabaseKind::Cassandra || isHiveThrift(p.driver))
+  if (p.driver == DatabaseKind::Ignite2 || isCqlFamily(p.driver) || isHiveThrift(p.driver))
     return "SELECT * FROM " + name + " LIMIT 100";
   if (isSpanner(p.driver)) return "SELECT * FROM " + name + " LIMIT 100";
   if (p.driver == DatabaseKind::Access || isInterSystems(p.driver))
@@ -731,19 +798,21 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (isSearchService(p.driver) && (n.kind == "searchIndex" || n.kind == "searchAlias"))
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","mapping"},{"index",n.object}}).toJson(QJsonDocument::Compact));
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
   if (p.driver == DatabaseKind::IoTDb)
     return p.iotdbTable ? "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver) : "SHOW TIMESERIES " + iotdbTreePath(n.object) + ".*";
   if (p.driver==DatabaseKind::CnosDb) return "DESCRIBE TABLE " + quoteIdentifier(n.object,p.driver);
   if (p.driver==DatabaseKind::Tdengine) return "SHOW CREATE TABLE "+analyticalObjectName(n,p.driver);
-  if (p.driver == DatabaseKind::Cassandra)
+  if (isCqlFamily(p.driver))
     return "SELECT column_name, type, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name=" +
            sqlLiteral(n.schema,p) + " AND table_name=" + sqlLiteral(n.object,p);
   if (isHiveThrift(p.driver)) return "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver);
   if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
     return QString(n.kind == "view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
-  if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb ||
+  if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver) ||
       p.driver == DatabaseKind::OpenGauss)
     return extendedDefinition(p,n);
   auto literal = [&p](QString s) { return sqlLiteral(s, p); };
@@ -844,24 +913,51 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::RocketMq) return loadRocketMqCatalog(db,n,cancel);
-  if (nativeWireProfile(p.driver)) {
+  if (isStreamingSql(p.driver)) {
+    CatalogResult out;
+    if (cancel->load()) { out.cancelled = true; return out; }
+    if (n.kind == "streamSchema") {
+      out.nodes << child(n,"streamTables","表") << child(n,"streamViews","物化视图")
+                << child(n,"streamSources","Sources") << child(n,"streamSinks","Sinks");
+      return out;
+    }
+    QString next;
+    if (n.kind == "connection") next = "streamSchema";
+    else if (n.kind == "streamTables") next = "streamTable";
+    else if (n.kind == "streamViews") next = "streamView";
+    else if (n.kind == "streamSources") next = "streamSource";
+    else if (n.kind == "streamSinks") next = "streamSink";
+    else return out;
+    const auto result = db.execute(previewSql(p,n),{500,2*1024*1024,8192},cancel);
+    out.error = result.error;
+    out.cancelled = result.cancelled;
+    out.truncated = result.truncated;
+    for (const auto &row : result.rows) {
+      auto node = child(n,next,row.value(0).toString(), next == "streamSchema");
+      if (next == "streamSchema") node.schema = node.name;
+      else node.object = node.name;
+      out.nodes << node;
+    }
+    return out;
+  }
+  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb) {
     CatalogResult result;
     result.cancelled = cancel->load();
     if (!result.cancelled && n.kind == "connection")
       result.nodes << child(n,"nativeWireInfo","服务信息",false,db.serverVersion());
     return result;
   }
-  if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return db.nativeCatalog(n,cancel);
+  if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || p.driver == DatabaseKind::Nats || isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return db.nativeCatalog(n,cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
-  if (p.driver == DatabaseKind::Cassandra) return loadCassandraCatalog(db,n,cancel);
+  if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,n,cancel);
   if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::ZooKeeper) return loadZooKeeperCatalog(db,p,n,cancel);
   if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend || p.driver==DatabaseKind::CnosDb) return loadAnalyticalCatalog(db,p,n,cancel);
-  if (p.driver == DatabaseKind::Redis) {
+  if (isRedisFamily(p.driver)) {
     CatalogResult out;
     if (n.kind == "connection") out.nodes << child(n, "redisKeys", "键");
     else if (n.kind == "redisKeys") {
@@ -883,7 +979,7 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
     }
     return out;
   }
-  if (usesExtendedCatalog(p.driver) || p.driver == DatabaseKind::MongoDb ||
+  if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver) ||
       (p.driver == DatabaseKind::OpenGauss && (n.kind == "indexes" || n.kind == "constraints")))
     return loadExtendedCatalog(db,p,n,cancel);
   if ((p.driver==DatabaseKind::OpenGauss || p.driver==DatabaseKind::GaussDb) &&
@@ -925,6 +1021,25 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
   };
   auto sch = literal(n.schema), obj = literal(n.object),
        database = literal(n.database);
+  if (p.driver == DatabaseKind::TimescaleDb) {
+    if (n.kind == "connection") {
+      query("SELECT current_database()", "database");
+      return out;
+    }
+    if (n.kind == "timescaleHypertables") {
+      query(previewSql(p,n), "timescaleHypertable");
+      return out;
+    }
+    if (n.kind == "timescaleAggregates") {
+      query(previewSql(p,n), "timescaleAggregate", false);
+      return out;
+    }
+    if (n.kind == "timescaleHypertable") {
+      folder("timescaleChunks", "Chunks");
+      return out;
+    }
+    if (n.kind == "timescaleChunks") return out;
+  }
   if (n.kind == "connection") {
     if (p.driver == navidog::DatabaseKind::SQLite) {
       auto node = child(n, "database", "main");
@@ -961,6 +1076,10 @@ CatalogResult loadCatalog(Database &db, const ConnectionProfile &p,
     else if (p.driver == navidog::DatabaseKind::SQLServer)
       query("SELECT name FROM sys.schemas ORDER BY name", "schema");
   } else if (n.kind == "schema") {
+    if (p.driver == DatabaseKind::TimescaleDb) {
+      folder("timescaleHypertables", "Hypertables");
+      folder("timescaleAggregates", "Continuous aggregates");
+    }
     folder("tables", "表");
     folder("views", "视图");
     folder("functions", "函数");

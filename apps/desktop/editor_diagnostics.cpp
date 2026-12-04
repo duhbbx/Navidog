@@ -153,7 +153,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     out.status = text.trimmed().isEmpty() ? "等待 Cypher 查询" : "Cypher 语法由 Neo4j 校验";
     return out;
   }
-  if (kind == navidog::DatabaseKind::MongoDb) {
+  if (navidog::isMongoFamily(kind)) {
     const auto document = navidog::parseDocumentCommand(text);
     if (!document.error.isEmpty() && !text.isEmpty()) {
       const auto start = qBound(0, document.position, int(text.size())-1);
@@ -163,7 +163,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
         : out.diagnostics.isEmpty() ? "JSON 和常用命令结构已检查" : "MongoDB 命令有错误";
     return out;
   }
-  if (kind == navidog::DatabaseKind::Redis) {
+  if (navidog::isRedisFamily(kind)) {
     int start = 0;
     for (const auto& line : text.split('\n')) {
       if (cancel->load() || out.diagnostics.size() >= 100) break;

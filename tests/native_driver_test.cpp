@@ -23,6 +23,214 @@ using namespace navidog;
 class NativeDriverTest final : public QObject {
     Q_OBJECT
 private slots:
+    void valkeyOwnedAcl() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_VALKEY_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Valkey)) QSKIP("需要自建 Valkey ACL 测试实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Valkey;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "viewer";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_VALKEY_PASSWORD");
+        profile.tls = false;
+        const auto cancel = cancellation();
+        auto db = connectDatabase(profile);
+        QVERIFY(!db->serverVersion().isEmpty());
+        CatalogNode root;
+        root.kind = "connection";
+        const auto folders = loadCatalog(*db, profile, root, cancel);
+        QCOMPARE(folders.nodes.size(), 1);
+        const auto keys = loadCatalog(*db, profile, folders.nodes.first(), cancel);
+        QVERIFY(!keys.nodes.isEmpty());
+        const auto data = db->redisPreview("navidog:owned", {}, cancel);
+        QVERIFY2(data.error.isEmpty(), qPrintable(data.error));
+        QVERIFY(!data.rows.isEmpty());
+        QCOMPARE(data.rows.first().last().toString(), QString("fixture"));
+        const auto ttl = db->execute("TTL navidog:owned", {}, cancel);
+        QVERIFY(ttl.error.isEmpty() && !ttl.rows.isEmpty());
+        QVERIFY(ttl.rows.first().last().toLongLong() > 0);
+        QVERIFY(!db->execute("SET navidog:owned changed", {}, cancel).error.isEmpty());
+        profile.password += "wrong";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(profile));
+    }
+
+    void openSearchOwnedCatalogAndPaging() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_OPENSEARCH_PORT");
+        if (!port) QSKIP("需要自建 OpenSearch 测试实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OpenSearch;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        const auto cancel = cancellation();
+        CatalogNode root;
+        root.kind = "connection";
+        const auto folders = loadCatalog(*db, profile, root, cancel);
+        QCOMPARE(folders.nodes.size(), 3);
+        const auto indexes = loadCatalog(*db, profile, folders.nodes.at(1), cancel);
+        QVERIFY2(indexes.error.isEmpty(), qPrintable(indexes.error));
+        const auto owned = std::find_if(indexes.nodes.cbegin(), indexes.nodes.cend(),
+                                        [](const auto &node) { return node.name == "owned"; });
+        QVERIFY(owned != indexes.nodes.cend());
+        const auto aliases = loadCatalog(*db, profile, folders.nodes.at(2), cancel);
+        QVERIFY2(aliases.error.isEmpty() && aliases.nodes.size() == 1, qPrintable(aliases.error));
+        QCOMPARE(aliases.nodes.first().name, QString("owned-alias"));
+        const auto mapping = db->execute(definitionSql(profile, *owned), {}, cancel);
+        QVERIFY2(mapping.error.isEmpty() && !mapping.rows.isEmpty(), qPrintable(mapping.error));
+        QVERIFY(mapping.rows.first().last().toString().contains("rank"));
+        QueryLimits limits;
+        limits.maxRows = 1;
+        const auto first = db->execute(R"({"operation":"search","index":"owned","body":{"sort":["rank"]}})", limits, cancel);
+        QVERIFY2(first.error.isEmpty() && first.rows.size() == 1 && first.truncated, qPrintable(first.error));
+        QCOMPARE(first.rows.first().first().toString(), QString("one"));
+        const auto next = db->execute(R"({"operation":"search","index":"owned","body":{"sort":["rank"],"search_after":[1]}})", limits, cancel);
+        QVERIFY2(next.error.isEmpty() && next.rows.size() == 1, qPrintable(next.error));
+        QCOMPARE(next.rows.first().first().toString(), QString("two"));
+        QVERIFY(!db->execute(R"({"operation":"search","index":"*"})", {}, cancel).error.isEmpty());
+    }
+
+    void natsOwnedPreviewKeepsConsumerPosition() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_NATS_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::Nats)) QSKIP("需要自建 NATS JetStream 测试实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Nats;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.tls = false;
+        const auto cancel = cancellation();
+        auto db = connectDatabase(profile);
+        CatalogNode root;
+        root.kind = "connection";
+        const auto folders = loadCatalog(*db, profile, root, cancel);
+        QCOMPARE(folders.nodes.size(), 1);
+        const auto streams = loadCatalog(*db, profile, folders.nodes.first(), cancel);
+        QVERIFY2(streams.error.isEmpty() && streams.nodes.size() == 1, qPrintable(streams.error));
+        QCOMPARE(streams.nodes.first().name, QString("OWNED"));
+        const auto command = previewSql(profile, streams.nodes.first());
+        const auto before = db->execute(command, {}, cancel);
+        QVERIFY2(before.error.isEmpty() && before.rows.size() == 1, qPrintable(before.error));
+        QCOMPARE(before.rows.first().first().toString(), QString("viewer"));
+        const auto result = db->execute(R"({"operation":"preview","stream":"OWNED","sequence":"1"})", {}, cancel);
+        QVERIFY2(result.error.isEmpty() && result.rows.size() == 1, qPrintable(result.error));
+        QCOMPARE(result.rows.first().last().toByteArray(), QByteArray("fixture"));
+        QCOMPARE(db->execute(command, {}, cancel).rows, before.rows);
+        QVERIFY(!db->execute(R"({"operation":"purge","stream":"OWNED"})", {}, cancel).error.isEmpty());
+    }
+
+    void couchbaseOwnedDocuments() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_COUCHBASE_PORT");
+        if (!port) QSKIP("需要自建 Couchbase Query Service");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Couchbase;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.tls = false;
+        profile.user = "navidog";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_COUCHBASE_PASSWORD");
+        const auto cancel = cancellation();
+        auto db = connectDatabase(profile);
+        CatalogNode root;
+        root.kind = "connection";
+        const auto folder = loadCatalog(*db, profile, root, cancel);
+        QCOMPARE(folder.nodes.size(), 2);
+        const auto buckets = loadCatalog(*db, profile, folder.nodes.at(1), cancel);
+        QVERIFY2(buckets.error.isEmpty() && buckets.nodes.size() == 1, qPrintable(buckets.error));
+        const auto scopes = loadCatalog(*db, profile, buckets.nodes.first(), cancel);
+        QVERIFY2(scopes.error.isEmpty(), qPrintable(scopes.error));
+        const auto owned = std::find_if(scopes.nodes.cbegin(), scopes.nodes.cend(),
+                                        [](const auto &node) { return node.name == "owned"; });
+        QVERIFY(owned != scopes.nodes.cend());
+        const auto collections = loadCatalog(*db, profile, *owned, cancel);
+        QVERIFY2(collections.error.isEmpty() && collections.nodes.size() == 1, qPrintable(collections.error));
+        const auto result = db->execute(previewSql(profile, collections.nodes.first()), {}, cancel);
+        QVERIFY2(result.error.isEmpty() && result.rows.size() == 1, qPrintable(result.error));
+        QCOMPARE(result.rows.first().first().toString(), QString("one"));
+        QVERIFY(result.rows.first().last().toString().contains("fixture"));
+        QVERIFY(!db->execute(R"({"operation":"delete","bucket":"fixture"})", {}, cancel).error.isEmpty());
+        profile.password += "wrong";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(profile));
+    }
+
+    void additionalHttpBrowsersUseBoundedReadPaths();
+
+    void timescaleOwnedHypertable() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TIMESCALE_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::TimescaleDb)) QSKIP("需要自建 TimescaleDB 实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::TimescaleDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "navidog";
+        profile.user = "postgres";
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        QVERIFY(!db->serverVersion().isEmpty());
+        const auto cancel = cancellation();
+        CatalogNode root;
+        root.kind = "connection";
+        const auto databases = loadCatalog(*db, profile, root, cancel);
+        QCOMPARE(databases.nodes.size(), 1);
+        QCOMPARE(databases.nodes.first().name, QString("navidog"));
+        CatalogNode schema;
+        schema.kind = "schema";
+        schema.database = "navidog";
+        schema.schema = "public";
+        const auto folders = loadCatalog(*db, profile, schema, cancel);
+        const auto types = std::find_if(folders.nodes.cbegin(), folders.nodes.cend(),
+                                        [](const auto &node) { return node.kind == "timescaleHypertables"; });
+        QVERIFY(types != folders.nodes.cend());
+        const auto listed = loadCatalog(*db, profile, *types, cancel);
+        QVERIFY2(listed.error.isEmpty() && listed.nodes.size() == 1, qPrintable(listed.error));
+        QCOMPARE(listed.nodes.first().name, QString("owned"));
+        const auto data = db->execute(previewSql(profile, listed.nodes.first()), {}, cancel);
+        QVERIFY2(data.error.isEmpty() && data.rows.size() == 1, qPrintable(data.error));
+        QCOMPARE(data.rows.first().last().toInt(), 7);
+    }
+
+    void documentDbOwnedCompatibleWireReadOnly() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_DOCUMENTDB_COMPAT_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::DocumentDb)) QSKIP("需要自建 MongoDB 兼容路径测试实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::DocumentDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "owned";
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        const auto cancel = cancellation();
+        CatalogNode root;
+        root.kind = "connection";
+        const auto databases = loadCatalog(*db, profile, root, cancel);
+        const auto database = std::find_if(databases.nodes.cbegin(), databases.nodes.cend(),
+                                           [](const auto &node) { return node.name == "owned"; });
+        QVERIFY(database != databases.nodes.cend());
+        const auto collections = loadCatalog(*db, profile, *database, cancel);
+        QVERIFY2(collections.error.isEmpty() && collections.nodes.size() == 1, qPrintable(collections.error));
+        const auto data = db->execute(previewSql(profile,collections.nodes.first()), {}, cancel);
+        QVERIFY2(data.error.isEmpty() && data.rows.size() == 1, qPrintable(data.error));
+        QVERIFY(data.rows.first().first().toString().contains("fixture"));
+        QVERIFY(!db->execute(R"({"delete":"docs","deletes":[{"q":{},"limit":0}]})", {}, cancel).error.isEmpty());
+    }
+
+    void scyllaOwnedCql() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SCYLLA_PORT");
+        if (!port || !availableDrivers().contains(DatabaseKind::ScyllaDb)) QSKIP("需要自建 ScyllaDB 实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::ScyllaDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "owned";
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        const auto cancel = cancellation();
+        const auto table = db->execute("SELECT value FROM owned.events WHERE id=1 LIMIT 1", {}, cancel);
+        QVERIFY2(table.error.isEmpty() && table.rows.size() == 1, qPrintable(table.error));
+        QCOMPARE(table.rows.first().first().toString(), QString("fixture"));
+        QVERIFY(!db->serverVersion().isEmpty());
+        QCOMPARE(databaseKindFromKey("scylladb"), DatabaseKind::ScyllaDb);
+    }
+
     void sqliteSshOwnedWorker() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLITE_SSH_PORT");
         if (!port || !sshAvailable()) QSKIP("需要临时 SSH 服务器及 SQLite Worker");
@@ -1649,5 +1857,99 @@ private slots:
         execute("DROP SEQUENCE " + name + "_SEQ");
     }
 };
+void NativeDriverTest::additionalHttpBrowsersUseBoundedReadPaths() {
+    struct Fixture {
+        DatabaseKind driver;
+        const char *database;
+        const char *operation;
+        const char *path;
+        const char *response;
+        const char *name;
+    };
+    const Fixture fixtures[] = {
+        {DatabaseKind::Firestore,"navidog-owned","collections",":listCollectionIds ",
+            R"({"collectionIds":["owned"]})","owned"},
+        {DatabaseKind::CosmosDb,"","databases","GET /dbs ",
+            R"({"Databases":[{"id":"owned"}]})","owned"},
+        {DatabaseKind::RavenDb,"owned","collections","GET /databases/owned/collections/stats ",
+            R"({"Collections":{"owned":1}})","owned"},
+        {DatabaseKind::Artemis,"owned","queues","/QueueNames ",
+            R"({"status":200,"value":["owned"]})","owned"},
+        {DatabaseKind::Sqs,"us-east-1","queues","POST / ",
+            R"({"QueueUrls":["http://localhost/123/owned"]})","http://localhost/123/owned"},
+        {DatabaseKind::ServiceBus,"sub-id/group/owned","queues","/queues?api-version=2024-01-01",
+            R"({"value":[{"name":"owned"}]})","owned"},
+        {DatabaseKind::PubSub,"navidog-owned","topics","GET /v1/projects/navidog-owned/topics?pageSize=",
+            R"({"topics":[{"name":"projects/navidog-owned/topics/owned"}]})","projects/navidog-owned/topics/owned"}
+    };
+    for (const auto &fixture : fixtures) {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        int expectedCalls = 0;
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            const auto raw = std::make_shared<QByteArray>();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket, raw] {
+                *raw += socket->readAll();
+                const auto end = raw->indexOf("\r\n\r\n");
+                if (end < 0) return;
+                const auto header = raw->left(end);
+                const auto firstLine = header.split('\n').value(0).trimmed();
+                static const QRegularExpression length(R"(content-length:\s*(\d+))", QRegularExpression::CaseInsensitiveOption);
+                const auto content = raw->mid(end + 4);
+                if (content.size() < length.match(QString::fromLatin1(header)).captured(1).toInt()) return;
+                const auto lower = header.toLower();
+                bool expected = firstLine.contains(fixture.path);
+                if (fixture.driver == DatabaseKind::Sqs) {
+                    expected &= lower.contains("x-amz-target: amazonsqs.listqueues") &&
+                                lower.contains("/sqs/aws4_request") &&
+                                QJsonDocument::fromJson(content).object().value("MaxResults").toInt() <= 100;
+                } else if (fixture.driver == DatabaseKind::Firestore) {
+                    expected &= firstLine.startsWith("POST ") &&
+                                QJsonDocument::fromJson(content).object().value("pageSize").toInt() <= 200;
+                } else if (fixture.driver == DatabaseKind::CosmosDb) {
+                    expected &= lower.contains("authorization: type%3daad") && lower.contains("x-ms-max-item-count:");
+                } else if (fixture.driver == DatabaseKind::ServiceBus) {
+                    expected &= lower.contains("authorization: bearer fixture") && firstLine.contains("$top=");
+                }
+                if (expected) ++expectedCalls;
+                const QByteArray body = expected ? QByteArray(fixture.response) : QByteArray("{}");
+                socket->write(QByteArray(expected ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found") +
+                              "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
+                              QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        ConnectionProfile profile;
+        profile.driver = fixture.driver;
+        profile.host = "127.0.0.1";
+        profile.port = server.serverPort();
+        profile.database = QString::fromLatin1(fixture.database);
+        profile.tls = false;
+        if (fixture.driver == DatabaseKind::Sqs) profile.user = "OWNEDKEY";
+        if (fixture.driver == DatabaseKind::Sqs || fixture.driver == DatabaseKind::ServiceBus ||
+            fixture.driver == DatabaseKind::CosmosDb)
+            profile.password = "fixture";
+        const auto cancel = cancellation();
+        auto db = connectDatabase(profile);
+        CatalogNode root;
+        root.kind = "connection";
+        const auto folders = loadCatalog(*db, profile, root, cancel);
+        QVERIFY2(folders.nodes.size() >= 2, qPrintable(databaseKindName(profile.driver)));
+        const auto list = loadCatalog(*db, profile, folders.nodes.at(1), cancel);
+        QVERIFY2(list.error.isEmpty() && list.nodes.size() == 1, qPrintable(list.error));
+        const auto command = QJsonDocument(QJsonObject{{"operation",QString::fromLatin1(fixture.operation)}}).toJson();
+        QueryLimits limits;
+        limits.maxRows = 2;
+        const auto result = db->execute(QString::fromUtf8(command), limits, cancel);
+        QVERIFY2(result.error.isEmpty() && result.rows.size() == 1, qPrintable(result.error));
+        QCOMPARE(result.rows.first().first().toString(), QString::fromLatin1(fixture.name));
+        QCOMPARE(expectedCalls, 3);
+        QVERIFY(!db->execute(R"({"operation":"delete"})", {}, cancel).error.isEmpty());
+        QCOMPARE(expectedCalls, 3);
+    }
+}
+
 QTEST_GUILESS_MAIN(NativeDriverTest)
 #include "native_driver_test.moc"

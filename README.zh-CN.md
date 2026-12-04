@@ -35,7 +35,7 @@ Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以�
 
 在 **工具 → 驱动与运行时** 中可以查看当前构建内置的适配器。Windows 7 和 8 兼容包内置 SQLite。具体功能取决于构建选项、数据库版本、权限和方言覆盖范围。
 
-[驱动接入路线图](docs/product-roadmap.md)
+[驱动接入路线图](docs/product-roadmap.md) · [0.56.71 驱动接入更新说明](docs/release-0.56.71.md)
 
 ## 下载与构建
 

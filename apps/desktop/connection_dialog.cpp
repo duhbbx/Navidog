@@ -74,7 +74,7 @@ constexpr std::pair<ConnectionCategory, const char*> connectionCategories[]{
 ConnectionCategory connectionCategory(K kind) {
     using C = ConnectionCategory;
     switch (kind) {
-    case K::Cloudberry: case K::ClickHouse: case K::Databend: case K::DatabricksSql:
+    case K::RisingWave: case K::Materialize: case K::Cloudberry: case K::ClickHouse: case K::Databend: case K::DatabricksSql:
     case K::SapHana: case K::Teradata: case K::Vertica: case K::Exasol: case K::Doris:
     case K::SelectDb: case K::StarRocks: case K::Redshift: case K::Snowflake:
     case K::Trino: case K::PrestoSql: case K::Hive: case K::Kyuubi: case K::Impala:
@@ -91,17 +91,18 @@ ConnectionCategory connectionCategory(K kind) {
     case K::SQLite: case K::Rqlite: case K::Turso: case K::CloudflareD1: case K::DuckDb:
     case K::Access: case K::H2: case K::H2Legacy:
         return C::Lightweight;
-    case K::Redis: case K::MongoDb: case K::DynamoDb: case K::Elasticsearch:
-    case K::Easysearch: case K::Solr: case K::CouchDb: case K::Meilisearch:
-    case K::HBase: case K::ManticoreSearch: case K::Cassandra:
+    case K::Redis: case K::Valkey: case K::DocumentDb: case K::MongoDb: case K::DynamoDb: case K::Elasticsearch:
+    case K::Easysearch: case K::OpenSearch: case K::Solr: case K::Couchbase: case K::Firestore: case K::CosmosDb: case K::RavenDb: case K::CouchDb: case K::Meilisearch:
+    case K::HBase: case K::ManticoreSearch: case K::ScyllaDb: case K::Cassandra:
         return C::Document;
     case K::Qdrant: case K::Milvus: case K::Weaviate: case K::ChromaDb:
     case K::Neo4j: case K::NebulaGraph:
         return C::Graph;
-    case K::QuestDb: case K::Tdengine: case K::CnosDb: case K::IoTDb:
+    case K::TimescaleDb: case K::QuestDb: case K::Tdengine: case K::CnosDb: case K::IoTDb:
     case K::InfluxDb: case K::InfluxDb3: case K::VictoriaMetrics:
         return C::TimeSeries;
-    case K::Pulsar: case K::Kafka: case K::RocketMq: case K::RabbitMq: case K::Mqtt:
+    case K::Pulsar: case K::Kafka: case K::RocketMq: case K::RabbitMq: case K::Mqtt: case K::Nats:
+    case K::Artemis: case K::Sqs: case K::ServiceBus: case K::PubSub:
         return C::Messaging;
     case K::Etcd: case K::EtcdV2: case K::ZooKeeper: case K::Nacos: case K::Consul:
         return C::Configuration;
@@ -312,14 +313,14 @@ void ConnectionDialog::buildPicker() {
     static const auto kinds = [] {
         QVector<K> result{
             K::MySQL, K::PostgreSQL, K::SQLServer, K::Oracle, K::SQLite, K::OceanBase,
-            K::MariaDB, K::TiDB, K::Dameng, K::H2, K::Kingbase, K::UxDb, K::Redis,
+            K::MariaDB, K::TiDB, K::Dameng, K::H2, K::Kingbase, K::UxDb, K::Redis, K::Valkey,
             K::PolarDbMySql, K::PolarDbPostgres, K::GaussDb, K::Db2, K::DuckDb,
-            K::ClickHouse, K::MongoDb, K::OpenGauss, K::Doris, K::StarRocks,
+            K::ClickHouse, K::MongoDb, K::DocumentDb, K::OpenGauss, K::Doris, K::StarRocks,
             K::CockroachDb, K::YugabyteDb, K::Firebird, K::RabbitMq, K::Etcd, K::EtcdV2,
             K::Trino, K::PrestoSql, K::Databend, K::Kafka, K::ZooKeeper, K::CnosDb,
             K::Access, K::Tdengine, K::Ignite2, K::Ignite3, K::Hive, K::SparkSql,
-            K::Cassandra, K::IoTDb, K::Neo4j, K::Iris, K::Cache, K::RocketMq,
-            K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Mqtt
+            K::Cassandra, K::ScyllaDb, K::IoTDb, K::Neo4j, K::Iris, K::Cache, K::RocketMq,
+            K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Mqtt, K::Nats
         };
         for (const auto &service : navidog::httpServiceInfos())
             result << service.kind;
@@ -799,7 +800,7 @@ void ConnectionDialog::chooseDriver(K kind) {
     } else if(!drafts_.contains(int(kind)) && kind!=original_.driver){p.driver=kind;p.database.clear();p.password.clear();p.advanced={};p.ssl={};p.ssh={};p.http={};p.oracle={};p.jdbcDriverJar.clear();p.cacheJava.clear();p.h2File=false;p.iotdbTable=false;p.mongoAuthDatabase.clear();p.databendWarehouse.clear();p.kafkaSasl.clear();p.cnosTenant.clear();p.tdWsLibrary.clear();p.hiveHttpPath.clear();p.hivePrincipal.clear();p.hiveJava.clear();p.hiveKrb5Config.clear();p.cassandraConsistency.clear();p.savePassword=false;if(kind==K::SQLServer || kind==K::Oracle)p.ssl.verification=navidog::SslVerification::Identity;p.version=navidog::DatabaseVersion::Auto;p.user=(kind==K::MySQL || kind==K::MariaDB || kind==K::TiDB)?"root":navidog::usesNativePostgres(kind)?"postgres":kind==K::H2?"sa":"";p.credentialSource=navidog::CredentialSource::Prompt;for(const auto& d:navidog::driverRegistry())if(d.id==kind)p.port=d.defaultPort?d.defaultPort:5432;if(navidog::usesNativePostgres(kind))p.database="postgres";if(kind==K::Oracle)p.database="ORCL";
         if(kind==K::ClickHouse){p.user="default";p.database="default";p.tls=false;}
         if(kind==K::RocketMq){p.tls=false;p.readOnly=true;p.credentialSource=navidog::CredentialSource::Passwordless;}
-        if(kind==K::Kafka || kind==K::ZooKeeper || kind==K::Cassandra)p.tls=false;
+        if(kind==K::Kafka || kind==K::ZooKeeper || navidog::isCqlFamily(kind))p.tls=false;
         if(navidog::isHiveThrift(kind))p.database="default";
         if(kind==K::Ignite2 || kind==K::Ignite3){p.database="PUBLIC";p.tls=false;}
         if(kind==K::BigQuery){p.host="bigquery.googleapis.com";p.tls=true;}
@@ -824,13 +825,14 @@ void ConnectionDialog::chooseDriver(K kind) {
         if(kind==K::Access){p.tls=false;p.readOnly=true;p.credentialSource=navidog::CredentialSource::Passwordless;}
         if(kind==K::CnosDb){p.user="root";p.database="public";p.tls=false;}
         if(kind==K::Databend){p.user="root";p.database="default";p.tls=false;}
+        if(kind==K::DocumentDb)p.tls=true;
         if(kind==K::MongoDb || kind==K::RabbitMq || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind))p.tls=false;
         if(kind==K::Firebird){p.user="SYSDBA";p.tls=false;}
         if(kind==K::CockroachDb){p.user="root";p.database="defaultdb";}
         if(kind==K::YugabyteDb){p.user="yugabyte";p.database="yugabyte";}
         if(kind==K::OpenGauss)p.database="postgres";
         if(navidog::isAnalyticalMySql(kind))p.user="root";
-        if(kind==K::DuckDb)p.tls=false;if((navidog::usesJdbcDriver(kind) && !navidog::isSpanner(kind)) || kind==K::Redis)p.tls=false;}
+        if(kind==K::DuckDb)p.tls=false;if((navidog::usesJdbcDriver(kind) && !navidog::isSpanner(kind)) || navidog::isRedisFamily(kind))p.tls=false;}
     kind_=kind;
     {QSignalBlocker block(h2Mode_);h2Mode_->setCurrentIndex(p.h2File?1:0);}
     updateDriver();extra_->setProfile(p);mongoAuthDatabase_->setText(p.mongoAuthDatabase);name_->setText(p.name);host_->setText(p.host);port_->setValue(p.port);database_->setText(p.database);initialDatabase_->setText(p.database);user_->setText(p.user);password_->setText(p.password);version_->setCurrentIndex(qMax(0,version_->findData(QVariant::fromValue(p.version))));group_->setCurrentIndex(qMax(0,group_->findData(p.groupId)));tls_->setChecked(p.tls);readOnly_->setChecked(p.readOnly && readOnly_->isEnabled());passwordless_->setChecked(p.credentialSource==navidog::CredentialSource::Passwordless);password_->setEnabled(!passwordless_->isChecked());
@@ -844,8 +846,8 @@ void ConnectionDialog::updateDriver() {
     const bool h2=kind_==K::H2, h2File=h2 && h2Mode_->currentIndex()==1;
     const bool local=navidog::isFileDatabase(kind_),dbTab=navidog::isMySqlFamily(kind_) ||
         navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer;
-    mongoAuthDatabase_->setVisible(kind_==K::MongoDb);
-    extra_->advancedForm->labelForField(mongoAuthDatabase_)->setVisible(kind_==K::MongoDb);
+    mongoAuthDatabase_->setVisible(navidog::isMongoFamily(kind_));
+    extra_->advancedForm->labelForField(mongoAuthDatabase_)->setVisible(navidog::isMongoFamily(kind_));
     {
         QSignalBlocker block(oceanBaseMode_);
         oceanBaseMode_->setCurrentIndex(kind_==K::OceanBaseOracle?1:0);
@@ -860,7 +862,7 @@ void ConnectionDialog::updateDriver() {
     tabs_->addTab(generalPage_, icon("server"), "常规");
     tabs_->addTab(advancedPage_, icon("sliders-horizontal"), "高级");
     if (dbTab) tabs_->addTab(databasePage_, icon("database"), "数据库");
-    if (!navidog::isManualJdbc(kind_) && !local && kind_!=K::Redis && kind_!=K::Firebird && kind_!=K::ZooKeeper && kind_!=K::RocketMq && kind_!=K::Ignite3 && kind_!=K::IoTDb && (!navidog::usesJdbcCatalog(kind_) || navidog::isSpanner(kind_)) && !navidog::isHiveThrift(kind_))
+    if (!navidog::isManualJdbc(kind_) && !local && !navidog::isRedisFamily(kind_) && kind_!=K::Firebird && kind_!=K::ZooKeeper && kind_!=K::RocketMq && kind_!=K::Ignite3 && kind_!=K::IoTDb && (!navidog::usesJdbcCatalog(kind_) || navidog::isSpanner(kind_)) && !navidog::isHiveThrift(kind_))
         tabs_->addTab(sslPage_, icon("shield-check"), "SSL");
     if (!navidog::isManualJdbc(kind_) && (kind_==K::SQLite || !local) && !h2File && kind_!=K::Kafka && kind_!=K::RocketMq && !navidog::isSpanner(kind_) && kind_!=K::BigQuery) tabs_->addTab(extra_->sshPage, icon("terminal"), "SSH");
     if (navidog::isMySqlFamily(kind_) || navidog::usesNativePostgres(kind_) || kind_ == K::SQLite)
@@ -872,18 +874,18 @@ void ConnectionDialog::updateDriver() {
     const bool httpToken = httpService && httpService->auth != navidog::HttpServiceAuth::Basic &&
         httpService->auth != navidog::HttpServiceAuth::Dynamo && httpService->auth != navidog::HttpServiceAuth::Nacos &&
         httpService->auth != navidog::HttpServiceAuth::Influx;
-    const bool hasCredentials = !local && kind_ != K::RocketMq && !navidog::isSpanner(kind_);
+    const bool hasCredentials = !local && kind_ != K::RocketMq && kind_ != K::RavenDb && !navidog::isSpanner(kind_);
     showRow(general_, endpoint_, !local && !h2File && !navidog::isManualJdbc(kind_));
     credentials_->parentWidget()->setVisible(hasCredentials);
     if (auto* label = qobject_cast<QLabel*>(credentials_->labelForField(user_)))
-        label->setText(kind_ == K::DynamoDb ? "Access Key ID：" : "用户名：");
+        label->setText((kind_ == K::DynamoDb || kind_ == K::Sqs) ? "Access Key ID：" : "用户名：");
     showRow(credentials_, user_, kind_ != K::BigQuery && !httpToken);
     if (auto* label = qobject_cast<QLabel*>(credentials_->labelForField(password_)))
-        label->setText(kind_==K::BigQuery?"OAuth 访问令牌：":kind_==K::DynamoDb?"Secret Access Key：":
+        label->setText(kind_==K::BigQuery?"OAuth 访问令牌：":(kind_==K::DynamoDb || kind_==K::Sqs)?"Secret Access Key：":
                        kind_==K::InfluxDb?"密码或令牌：":httpToken?"API 密钥或令牌：":"密码：");
-    const bool initialPath=!dbTab && (!httpService || httpService->resourceLabel) && kind_!=K::Mqtt && !navidog::isManualJdbc(kind_) && !(kind_==K::OceanBaseOracle || kind_==K::Dameng || kind_==K::RabbitMq || kind_==K::Kafka || kind_==K::RocketMq);
+    const bool initialPath=!dbTab && (!httpService || httpService->resourceLabel) && kind_!=K::Mqtt && kind_!=K::Nats && !navidog::isManualJdbc(kind_) && !(kind_==K::OceanBaseOracle || kind_==K::Dameng || kind_==K::RabbitMq || kind_==K::Kafka || kind_==K::RocketMq);
     port_->setToolTip(kind_==K::RocketMq ? "NameServer 端口，默认 9876。需要连通返回的 Broker 地址。" : kind_==K::RabbitMq ? "Management HTTP 端口，默认 15672。HTTPS 请填写管理端监听端口。" : QString{});
-    showRow(general_, path_, initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText(httpService && httpService->resourceLabel?QString::fromUtf8(httpService->resourceLabel):(local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":kind_==K::Redis?"数据库编号：":(kind_==K::Ignite2 || kind_==K::Ignite3 || navidog::isHiveThrift(kind_))?"初始 Schema：":kind_==K::NebulaGraph?"初始图空间：":kind_==K::BigQuery?"项目与数据集：":navidog::isSpanner(kind_)?"数据库资源：":navidog::isInterSystems(kind_)?"Namespace：":kind_==K::Cassandra?"初始 Keyspace：":kind_==K::ZooKeeper?"起始节点：":navidog::isEtcd(kind_)?"起始键前缀：":navidog::isTrinoFamily(kind_)?"初始 Catalog：":"初始数据库：");database_->setPlaceholderText(h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":kind_==K::Access?"选择现有 MDB 或 ACCDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":kind_==K::Redis?"默认 0":kind_==K::IoTDb?"可选，树模型使用完整路径":kind_==K::BigQuery?"项目，或项目.数据集":navidog::isSpanner(kind_)?"projects/项目/instances/实例/databases/数据库":navidog::isInterSystems(kind_)?"例如 USER 或 %SYS":kind_==K::Cassandra?"可选，留空浏览所有 Keyspace":kind_==K::ZooKeeper?"默认 /，请输入绝对 znode 路径":navidog::isEtcd(kind_)?"留空浏览根，或输入前缀":navidog::isTrinoFamily(kind_)?"可选，例如 tpch":kind_==K::Firebird?"服务端数据库别名或文件路径":navidog::isHiveThrift(kind_)?"默认 default":navidog::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
+    showRow(general_, path_, initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText(httpService && httpService->resourceLabel?QString::fromUtf8(httpService->resourceLabel):(local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":navidog::isRedisFamily(kind_)?"数据库编号：":(kind_==K::Ignite2 || kind_==K::Ignite3 || navidog::isHiveThrift(kind_))?"初始 Schema：":kind_==K::NebulaGraph?"初始图空间：":kind_==K::BigQuery?"项目与数据集：":navidog::isSpanner(kind_)?"数据库资源：":navidog::isInterSystems(kind_)?"Namespace：":navidog::isCqlFamily(kind_)?"初始 Keyspace：":kind_==K::ZooKeeper?"起始节点：":navidog::isEtcd(kind_)?"起始键前缀：":navidog::isTrinoFamily(kind_)?"初始 Catalog：":"初始数据库：");database_->setPlaceholderText(h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":kind_==K::Access?"选择现有 MDB 或 ACCDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":navidog::isRedisFamily(kind_)?"默认 0":kind_==K::IoTDb?"可选，树模型使用完整路径":kind_==K::BigQuery?"项目，或项目.数据集":navidog::isSpanner(kind_)?"projects/项目/instances/实例/databases/数据库":navidog::isInterSystems(kind_)?"例如 USER 或 %SYS":navidog::isCqlFamily(kind_)?"可选，留空浏览所有 Keyspace":kind_==K::ZooKeeper?"默认 /，请输入绝对 znode 路径":navidog::isEtcd(kind_)?"留空浏览根，或输入前缀":navidog::isTrinoFamily(kind_)?"可选，例如 tpch":kind_==K::Firebird?"服务端数据库别名或文件路径":navidog::isHiveThrift(kind_)?"默认 default":navidog::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
     readOnly_->setText(kind_==K::Neo4j?"只读路由":"只读连接");
     readOnly_->setEnabled(kind_==K::Neo4j || (!navidog::isManualJdbc(kind_) && !navidog::nativeWireProfile(kind_) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !navidog::isTrinoFamily(kind_) && !navidog::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !navidog::isCommandDatabase(kind_) && kind_!=K::ClickHouse));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
     if(kind_==K::Access || kind_==K::RocketMq)readOnly_->setChecked(true);
@@ -938,7 +940,7 @@ navidog::ConnectionProfile ConnectionDialog::profile() const {
         profile.driver = K::Unknown;
         return profile;
     }
-    auto p=original_;extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<navidog::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(navidog::isMySqlFamily(kind_) || navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=kind_==K::MongoDb?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=kind_==K::Access || kind_==K::RocketMq || (readOnly_->isEnabled() && readOnly_->isChecked());p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?navidog::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?navidog::CredentialSource::LocalEncrypted:navidog::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || navidog::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=navidog::DatabaseVersion::Unknown;p.serverVersion.clear();}if(navidog::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((navidog::usesJdbcCatalog(p.driver) && !navidog::isSpanner(p.driver)) || p.driver==K::Redis || p.driver==K::Firebird)p.tls=false;if(navidog::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
+    auto p=original_;extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<navidog::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(navidog::isMySqlFamily(kind_) || navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=navidog::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=kind_==K::Access || kind_==K::RocketMq || (readOnly_->isEnabled() && readOnly_->isChecked());p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?navidog::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?navidog::CredentialSource::LocalEncrypted:navidog::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || navidog::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=navidog::DatabaseVersion::Unknown;p.serverVersion.clear();}if(navidog::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((navidog::usesJdbcCatalog(p.driver) && !navidog::isSpanner(p.driver)) || navidog::isRedisFamily(p.driver) || p.driver==K::Firebird)p.tls=false;if(navidog::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
 }
 bool ConnectionDialog::validate(bool requireName) {
     auto p=profile();QString error;QWidget* focus=nullptr;

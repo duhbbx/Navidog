@@ -3,12 +3,16 @@
 #include "collector.hpp"
 #include "http_json.hpp"
 #include "http_service_probes.hpp"
+#include "dynamo_sigv4.hpp"
 
 #include <QHostAddress>
+#include <QDateTime>
+#include <QLocale>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 
 namespace navidog {
 namespace {
@@ -21,14 +25,30 @@ const QVector<HttpServiceInfo> services{
     {K::Qdrant,"qdrant","Qdrant",6333,Auth::ApiKey,"https://api.qdrant.tech/api-reference/"},
     {K::Weaviate,"weaviate","Weaviate",8080,Auth::Bearer,"https://docs.weaviate.io/weaviate/api/rest"},
     {K::ChromaDb,"chromadb","ChromaDB",8000,Auth::ChromaToken,"https://docs.trychroma.com/reference/chroma-server"},
+    {K::CosmosDb,"cosmosdb","Azure Cosmos DB for NoSQL",443,Auth::Bearer,
+     "https://learn.microsoft.com/en-us/rest/api/cosmos-db/"},
+    {K::RavenDb,"ravendb","RavenDB",8080,Auth::Basic,
+     "https://docs.ravendb.net/7.2/client-api/rest-api/queries/query-the-database","数据库："},
+    {K::Firestore,"firestore","Google Cloud Firestore",443,Auth::Bearer,
+     "https://firebase.google.com/docs/firestore/reference/rest","项目 ID / 数据库 ID："},
+    {K::Couchbase,"couchbase","Couchbase",8093,Auth::Basic,"https://docs.couchbase.com/server/current/n1ql/n1ql-rest-api/index.html"},
     {K::CouchDb,"couchdb","Apache CouchDB",5984,Auth::Basic,"https://docs.couchdb.org/en/stable/api/server/common.html"},
     {K::Meilisearch,"meilisearch","Meilisearch",7700,Auth::Bearer,"https://www.meilisearch.com/docs/reference/api/version"},
     {K::Elasticsearch,"elasticsearch","Elasticsearch",9200,Auth::Basic,"https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-info"},
+    {K::OpenSearch,"opensearch","OpenSearch",9200,Auth::Basic,"https://docs.opensearch.org/latest/api-reference/"},
     {K::Easysearch,"easysearch","Easysearch",9200,Auth::Basic,"https://docs.easysearch.cc/"},
     {K::Solr,"solr","Apache Solr",8983,Auth::Basic,"https://solr.apache.org/guide/solr/latest/deployment-guide/system-info-handler.html"},
     {K::HBase,"hbase","Apache HBase REST",8080,Auth::Basic,"https://hbase.apache.org/book.html#_rest"},
     {K::Milvus,"milvus","Milvus",19530,Auth::Bearer,"https://milvus.io/api-reference/restful/","数据库："},
     {K::Pulsar,"pulsar","Apache Pulsar",8080,Auth::Bearer,"https://pulsar.apache.org/admin-rest-api/"},
+    {K::Artemis,"artemis","Apache ActiveMQ Artemis",8161,Auth::Basic,
+     "https://artemis.apache.org/components/artemis/documentation/latest/management.html","Broker 名称："},
+    {K::Sqs,"sqs","Amazon SQS",443,Auth::Dynamo,
+     "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/","AWS 区域："},
+    {K::ServiceBus,"service-bus","Azure Service Bus",443,Auth::Bearer,
+     "https://learn.microsoft.com/en-us/rest/api/servicebus/","订阅 ID / 资源组 / 命名空间："},
+    {K::PubSub,"pubsub","Google Cloud Pub/Sub",443,Auth::Bearer,
+     "https://docs.cloud.google.com/pubsub/docs/reference/rest","项目 ID："},
     {K::Consul,"consul","Consul",8500,Auth::ConsulToken,"https://developer.hashicorp.com/consul/api-docs/agent"},
     {K::VictoriaMetrics,"victoriametrics","VictoriaMetrics",8428,Auth::Basic,"https://docs.victoriametrics.com/victoriametrics/"},
     {K::Nacos,"nacos","Nacos",8848,Auth::Nacos,"https://nacos.io/en/docs/latest/manual/admin/admin-api/"},
@@ -69,8 +89,416 @@ class HttpServiceDatabase final : public Database {
         return document.object();
     }
 
-    QString detect(const Cancellation &cancel) {
+    QJsonDocument readJson(const QByteArray &path, const Cancellation &cancel,
+                             const std::optional<QJsonObject> &body = {}) {
+        QByteArray bytes;
+        if (body) {
+            auto headers = headers_;
+            headers << qMakePair(QByteArray("Content-Type"), QByteArray("application/json"));
+            const auto response = transport_.request("POST", path, QJsonDocument(*body).toJson(QJsonDocument::Compact),
+                                                     headers, cancel, timeout_);
+            if (response.cancelled) throw Interrupted{};
+            if (response.status != 200) fail(QString("请求失败，服务返回 HTTP %1").arg(response.status));
+            bytes = response.body;
+        } else {
+            bytes = get(path, cancel);
+        }
+        const auto doc = QJsonDocument::fromJson(bytes);
+        if (doc.isNull()) fail("服务返回了无效的 JSON");
+        return doc;
+    }
+
+    static QString documentText(native::Collector &out, const QJsonObject &value) {
+        auto text = QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact));
+        const auto maxCharacters = out.limits.maxCellBytes / int(sizeof(QChar));
+        if (text.size() > maxCharacters) {
+            text.truncate(maxCharacters);
+            out.result.cellTruncated = true;
+        }
+        return text;
+    }
+
+    static bool addDocument(native::Collector &out, QVariant id, const QJsonObject &value) {
+        return out.add({std::move(id), documentText(out, value)});
+    }
+
+    static QByteArray resourceId(const QString &name) {
+        if (name.isEmpty() || name == "." || name == ".." || name.toUtf8().size() > 255 ||
+            name.contains('/') || name.contains('\\') || name.contains(QChar(0)))
+            fail("资源名称无效");
+        return QUrl::toPercentEncoding(name);
+    }
+
+    QList<QPair<QString,QString>> messageGroups() const {
         switch (info_.kind) {
+        case K::Sqs: return {{"queues","队列"}};
+        case K::Artemis: return {{"queues","队列"},{"addresses","地址"}};
+        case K::ServiceBus: return {{"queues","队列"},{"topics","主题"}};
+        case K::PubSub: return {{"topics","主题"},{"subscriptions","订阅"}};
+        default: return {};
+        }
+    }
+
+    void messageOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
+        const auto op = command.value("operation").toString();
+        const auto resource = command.value("resource").toString();
+        const auto topic = command.value("topic").toString();
+        const auto count = qMin(100, out.limits.maxRows);
+        const auto token = command.value("pageToken").toString();
+        if (token.size() > 4096) fail("分页令牌过长");
+        QJsonArray items;
+        QString next;
+        QString idKey = "name";
+        if (info_.kind == K::Sqs && op == "queues") {
+            QJsonObject request;
+            auto target = QByteArray("AmazonSQS.ListQueues");
+            if (resource.isEmpty()) {
+                request["MaxResults"] = count;
+                if (!token.isEmpty()) request["NextToken"] = token;
+            } else {
+                const auto queueUrl = QUrl(resource, QUrl::StrictMode);
+                if (!queueUrl.isValid() || queueUrl.host().isEmpty() || resource.size() > 2048)
+                    fail("SQS Queue URL 无效");
+                target = "AmazonSQS.GetQueueAttributes";
+                request = {{"QueueUrl", resource}, {"AttributeNames", QJsonArray{"All"}}};
+            }
+            const auto payload = QJsonDocument(request).toJson(QJsonDocument::Compact);
+            const auto response = transport_.request("POST", "/", payload, native::awsJsonHeaders(profile_, payload,"sqs",target),
+                                                       cancel, timeout_);
+            if (response.cancelled) throw Interrupted{};
+            if (response.status != 200) fail(QString("SQS 返回 HTTP %1").arg(response.status));
+            const auto data = QJsonDocument::fromJson(response.body).object();
+            if (!resource.isEmpty()) items.append(QJsonObject{{"name", resource}, {"attributes",data.value("Attributes")}});
+            else {
+                for (const auto &url : data.value("QueueUrls").toArray()) items.append(QJsonObject{{"name",url}});
+                next = data.value("NextToken").toString();
+            }
+        } else if (info_.kind == K::PubSub && (op == "topics" || op == "subscriptions")) {
+            auto path = "/v1/projects/" + resourceId(profile_.database) + "/" + op.toLatin1();
+            if (resource.isEmpty()) {
+                path += "?pageSize=" + QByteArray::number(count);
+                if (!token.isEmpty()) path += "&pageToken=" + QUrl::toPercentEncoding(token);
+                const auto response = readJson(path,cancel).object();
+                items = response.value(op).toArray();
+                next = response.value("nextPageToken").toString();
+            } else items.append(readJson(path + "/" + resourceId(resource.section('/', -1)),cancel).object());
+        } else if (info_.kind == K::ServiceBus &&
+                   (op == "topics" || op == "queues" || (op == "subscriptions" && !topic.isEmpty()))) {
+            const auto parts = profile_.database.split('/');
+            auto path = "/subscriptions/" + resourceId(parts.value(0)) + "/resourceGroups/" + resourceId(parts.value(1)) +
+                "/providers/Microsoft.ServiceBus/namespaces/" + resourceId(parts.value(2));
+            if (op == "subscriptions") path += "/topics/" + resourceId(topic) + "/subscriptions";
+            else path += "/" + op.toLatin1();
+            if (!resource.isEmpty()) path += "/" + resourceId(resource.section('/', -1));
+            path += "?api-version=2024-01-01";
+            if (resource.isEmpty())
+                path += "&$top=" + QByteArray::number(count) + "&$skip=" + QByteArray::number(qMax(0,command.value("offset").toInt()));
+            const auto response = readJson(path,cancel).object();
+            if (resource.isEmpty()) {
+                items = response.value("value").toArray();
+                if (!response.value("nextLink").toString().isEmpty())
+                    next = QString::number(qint64(qMax(0, command.value("offset").toInt())) + items.size());
+            } else items.append(response);
+        } else if (info_.kind == K::Artemis && (op == "queues" || op == "addresses")) {
+            const auto broker = profile_.database.isEmpty() ? QString("0.0.0.0") : profile_.database;
+            static const QRegularExpression safeBroker("^[A-Za-z0-9_.-]{1,128}$");
+            if (!safeBroker.match(broker).hasMatch()) fail("Artemis Broker 名称无效");
+            const auto target = "/console/jolokia/read/" + QUrl::toPercentEncoding("org.apache.activemq.artemis:broker=\"" + broker + "\"") +
+                                (op == "queues" ? "/QueueNames" : "/AddressNames");
+            const auto response = readJson(target,cancel).object();
+            if (response.value("status").toInt() != 200 || !response.value("value").isArray()) fail("Artemis 管理接口未返回资源列表");
+            for (const auto &value : response.value("value").toArray())
+                if (resource.isEmpty() || value.toString() == resource) items.append(QJsonObject{{"name",value}});
+        } else fail("此消息工作区支持资源列表和只读信息");
+        out.result.columns = {"资源", "信息", "下一页"};
+        for (int i = 0; i < items.size(); ++i) {
+            if (i >= count) { out.result.truncated = true; break; }
+            const auto entry = items.at(i).toObject();
+            if (!out.add({entry.value(idKey).toString(), documentText(out, entry), next.left(out.limits.maxCellBytes / 2)})) break;
+        }
+        out.result.truncated |= !next.isEmpty();
+    }
+
+    void cosmosOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
+        const auto op = command.value("operation").toString();
+        const bool documents = op == "documents";
+        QByteArray path = "/dbs", field = "Databases";
+        if (op == "containers" || documents) {
+            path += "/" + resourceId(command.value("database").toString()) + "/colls";
+            field = "DocumentCollections";
+        }
+        if (documents) {
+            path += "/" + resourceId(command.value("container").toString()) + "/docs";
+            field = "Documents";
+        }
+        if (op != "databases" && op != "containers" && !documents)
+            fail("支持 info、databases、containers 和 documents");
+        const auto token = command.value("continuation").toString().toUtf8();
+        if (token.size() > 8192 || token.contains('\r') || token.contains('\n') || token.contains('\0'))
+            fail("Cosmos DB continuation token 格式无效");
+        auto headers = headers_;
+        headers << qMakePair(QByteArray("x-ms-version"), QByteArray("2018-12-31"));
+        const auto date = QLocale::c().toString(QDateTime::currentDateTimeUtc(), "ddd, dd MMM yyyy HH:mm:ss 'GMT'").toLatin1();
+        headers << qMakePair(QByteArray("x-ms-date"), date);
+        headers << qMakePair(QByteArray("x-ms-max-item-count"), QByteArray::number(qMin(200, out.limits.maxRows)));
+        if (!token.isEmpty()) headers << qMakePair(QByteArray("x-ms-continuation"), token);
+        QByteArray body;
+        if (documents) {
+            headers << qMakePair(QByteArray("Content-Type"), QByteArray("application/query+json"));
+            headers << qMakePair(QByteArray("x-ms-documentdb-isquery"), QByteArray("true"));
+            const auto partitionKey = command.value("partitionKey");
+            if (partitionKey.isArray())
+                headers << qMakePair(QByteArray("x-ms-documentdb-partitionkey"), QJsonDocument(partitionKey.toArray()).toJson(QJsonDocument::Compact));
+            else
+                headers << qMakePair(QByteArray("x-ms-documentdb-query-enablecrosspartition"), QByteArray("true"));
+            body = R"({"query":"SELECT * FROM c","parameters":[]})";
+        }
+        const auto response = transport_.request(documents ? "POST" : "GET", path, body, headers, cancel, timeout_);
+        if (response.cancelled) throw Interrupted{};
+        if (response.status == 429) fail("Cosmos DB 请求超过服务配额，请稍候重试");
+        if (response.status != 200) fail(QString("Cosmos DB 返回 HTTP %1").arg(response.status));
+        const auto items = QJsonDocument::fromJson(response.body).object().value(QString::fromLatin1(field));
+        if (!items.isArray()) fail("Cosmos DB 资源响应无效");
+        const auto next = QString::fromUtf8(response.header("x-ms-continuation"));
+        out.result.columns = {"ID", "资源", "下一页令牌"};
+        for (const auto &item : items.toArray()) {
+            const auto entry = item.toObject();
+            if (!out.add({entry.value("id").toString(), documentText(out, entry), next.left(out.limits.maxCellBytes / 2)}))
+                break;
+        }
+        out.result.truncated |= !next.isEmpty();
+    }
+
+    QJsonObject ravenCollections(const Cancellation &cancel) {
+        const auto data = readJson("/databases/" + resourceId(profile_.database) + "/collections/stats", cancel).object();
+        if (!data.value("Collections").isObject()) fail("RavenDB 集合目录响应无效");
+        return data.value("Collections").toObject();
+    }
+
+    void ravenOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
+        const auto op = command.value("operation").toString();
+        if (op == "collections") {
+            const auto entries = ravenCollections(cancel);
+            out.result.columns = {"集合", "文档数"};
+            for (auto it = entries.constBegin(); it != entries.constEnd(); ++it)
+                if (!out.add({it.key(), it.value().toVariant()})) break;
+            return;
+        }
+        if (op != "documents") fail("支持 info、collections 和 documents");
+        static const QRegularExpression collectionName("^[A-Za-z0-9_.-]{1,128}$");
+        const auto collection = command.value("collection").toString();
+        const auto offset = command.value("offset").toInt();
+        if (offset < 0 || !collectionName.match(collection).hasMatch()) fail("请选择有效的集合和分页偏移量");
+        const auto count = qMin(200, out.limits.maxRows);
+        const auto data = readJson("/databases/" + resourceId(profile_.database) + "/queries", cancel,
+            QJsonObject{{"Query", "from '" + collection + "' limit " + QString::number(offset) + ", " + QString::number(count + 1)}}).object();
+        if (!data.value("Results").isArray()) fail("RavenDB 文档查询响应无效");
+        const auto items = data.value("Results").toArray();
+        out.result.columns = {"文档 ID", "文档"};
+        for (int i = 0; i < items.size(); ++i) {
+            if (i >= count) { out.result.truncated = true; break; }
+            const auto entry = items.at(i).toObject();
+            if (!addDocument(out, entry.value("@metadata").toObject().value("@id").toString(), entry)) break;
+        }
+    }
+
+    QByteArray firestoreRoot() const {
+        const auto project = profile_.database.section('/', 0, 0);
+        auto database = profile_.database.section('/', 1, 1);
+        if (database.isEmpty()) database = "(default)";
+        return "/v1/projects/" + QUrl::toPercentEncoding(project) + "/databases/" +
+               QUrl::toPercentEncoding(database) + "/documents";
+    }
+
+    QJsonObject firestoreCollections(int count, const QString &token, const Cancellation &cancel) {
+        QJsonObject request{{"pageSize", count}};
+        if (!token.isEmpty()) request.insert("pageToken", token);
+        const auto doc = readJson(firestoreRoot() + ":listCollectionIds", cancel, request);
+        if (!doc.isObject() || doc.object().contains("error")) fail("Firestore 集合目录响应无效");
+        return doc.object();
+    }
+
+    void firestoreOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
+        const auto operation = command.value("operation").toString();
+        const auto token = command.value("pageToken").toString();
+        if (token.size() > 4096) fail("Firestore 分页令牌过长");
+        const auto count = qMin(200, out.limits.maxRows);
+        QJsonObject response;
+        bool collections = operation == "collections";
+        if (collections) response = firestoreCollections(count, token, cancel);
+        else if (operation == "documents") {
+            const auto collection = command.value("collection").toString();
+            if (collection.isEmpty() || collection == "." || collection == ".." || collection.contains('/') ||
+                collection.contains(QChar(0)) || collection.toUtf8().size() > 1500)
+                fail("请输入有效的 Firestore 顶层集合 ID");
+            auto endpoint = firestoreRoot() + "/" + QUrl::toPercentEncoding(collection) + "?pageSize=" + QByteArray::number(count);
+            if (!token.isEmpty()) endpoint += "&pageToken=" + QUrl::toPercentEncoding(token);
+            const auto doc = readJson(endpoint, cancel);
+            if (!doc.isObject() || doc.object().contains("error")) fail("Firestore 文档响应无效");
+            response = doc.object();
+        } else fail("支持 info、collections 和 documents");
+        const auto next = response.value("nextPageToken").toString();
+        const bool documents = !collections;
+        out.result.columns = collections ? QStringList{"集合", "下一页令牌"} : QStringList{"文档", "字段", "下一页令牌"};
+        const auto values = response.value(collections ? "collectionIds" : "documents").toArray();
+        for (const auto &value : values) {
+            const auto document = value.toObject();
+            QVector<QVariant> row;
+            if (documents) {
+                row << document.value("name").toString().section('/', -1);
+                row << documentText(out, document.value("fields").toObject());
+            } else row << value.toString();
+            row << next.left(out.limits.maxCellBytes / 2);
+            if (!out.add(std::move(row))) break;
+        }
+        out.result.truncated |= !next.isEmpty();
+    }
+
+    QJsonArray couchbaseRead(const QString &sql, QJsonObject bindings, const Cancellation &cancel) {
+        bindings.insert("statement", sql);
+        bindings.insert("readonly", true);
+        bindings.insert("timeout", QString::number(timeout_) + "ms");
+        const auto result = readJson("/query/service", cancel, bindings).object();
+        if (result.value("status").toString() != "success" || !result.value("results").isArray())
+            fail("Couchbase 查询失败，请检查 SQL++ 服务和目录读取权限");
+        return result.value("results").toArray();
+    }
+
+    void couchbaseOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
+        const auto operation = command.value("operation").toString();
+        const auto count = qMin(200, out.limits.maxRows);
+        const auto offset = command.value("offset").toInt();
+        if (offset < 0) fail("分页偏移量不可为负值");
+        QJsonObject bindings{{"$limit", count + 1}, {"$offset", offset}};
+        const auto bucket = command.value("bucket").toString();
+        const auto scope = command.value("scope").toString();
+        QString sql;
+        if (operation == "buckets") {
+            sql = "SELECT name FROM system:buckets ORDER BY name LIMIT $limit OFFSET $offset";
+        } else if (operation == "scopes") {
+            if (bucket.isEmpty()) fail("请选择 Couchbase bucket");
+            bindings.insert("$bucket", bucket);
+            sql = "SELECT s.name FROM system:all_scopes AS s WHERE s.`bucket` = $bucket ORDER BY s.name LIMIT $limit OFFSET $offset";
+        } else if (operation == "collections") {
+            if (bucket.isEmpty() || scope.isEmpty()) fail("请选择 Couchbase bucket 和 scope");
+            bindings.insert("$bucket", bucket);
+            bindings.insert("$scope", scope);
+            sql = "SELECT k.name FROM system:all_keyspaces AS k WHERE k.`bucket` = $bucket AND k.`scope` = $scope "
+                  "ORDER BY k.name LIMIT $limit OFFSET $offset";
+        } else if (operation == "documents") {
+            QStringList parts{bucket, scope, command.value("collection").toString()};
+            static const QRegularExpression safeName("^[A-Za-z0-9_%.-]{1,251}$");
+            for (auto &part : parts) {
+                if (!safeName.match(part).hasMatch()) fail("请选择有效的 Couchbase bucket、scope 和 collection");
+                part = "`" + part + "`";
+            }
+            sql = "SELECT META(doc).id AS id, doc AS document FROM " + parts.join('.') + " AS doc";
+            const auto id = command.value("id").toString();
+            if (!id.isEmpty()) {
+                bindings.insert("$id", id);
+                sql += " USE KEYS $id";
+            }
+            sql += " ORDER BY META(doc).id LIMIT $limit OFFSET $offset";
+        } else fail("支持 info、buckets、scopes、collections 和 documents");
+        const auto rows = couchbaseRead(sql, bindings, cancel);
+        if (operation == "documents") out.result.columns = {"文档 ID", "文档"};
+        else out.result.columns = {"名称"};
+        for (int i = 0; i < rows.size(); ++i) {
+            if (i >= count) { out.result.truncated = true; break; }
+            const auto object = rows.at(i).toObject();
+            const bool added = operation == "documents"
+                ? addDocument(out, object.value("id").toString(), object.value("document").toObject())
+                : out.add({object.value("name").toString()});
+            if (!added) break;
+        }
+    }
+
+    void searchOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
+        const auto operation = command.value("operation").toString();
+        if (operation == "indices" || operation == "aliases") {
+            const bool aliases = operation == "aliases";
+            const auto result = readJson(aliases ? "/_cat/aliases?format=json&h=alias,index"
+                                                    : "/_cat/indices?format=json&h=index,health,status,docs.count",
+                                           cancel);
+            if (!result.isArray()) fail("目录响应格式无效");
+            out.result.columns = {aliases ? "别名" : "索引", "属性"};
+            for (const auto &value : result.array()) {
+                const auto object = value.toObject();
+                if (!addDocument(out, object.value(aliases ? "alias" : "index").toString(), object)) break;
+            }
+            return;
+        }
+
+        const auto name = command.value("index").toString();
+        static const QRegularExpression indexName(R"(^[\p{L}\p{N}_.-]{1,255}$)");
+        if (name == "." || name == ".." || !indexName.match(name).hasMatch())
+            fail("请选择一个具体的索引或别名");
+        const auto path = "/" + QUrl::toPercentEncoding(name);
+        if (operation == "mapping") {
+            const auto doc = readJson(path + "/_mapping", cancel);
+            if (!doc.isObject()) fail("字段映射响应格式无效");
+            out.result.columns = {"索引", "字段映射"};
+            const auto object = doc.object();
+            for (auto it = object.constBegin(); it != object.constEnd(); ++it)
+                if (!addDocument(out, it.key(), it.value().toObject())) break;
+            return;
+        }
+        if (operation != "search") fail("支持 info、indices、aliases、mapping 和 search");
+        const auto requested = command.value("body");
+        if (!requested.isUndefined() && !requested.isObject()) fail("搜索 body 必须为 JSON 对象");
+        const auto input = requested.toObject();
+        QJsonObject query;
+        for (const auto &key : {"query", "_source", "sort", "search_after"})
+            if (input.contains(key)) query.insert(key, input.value(key));
+        if (input.contains("search_after") && (!input.value("search_after").isArray() || !input.contains("sort")))
+            fail("search_after 需要排序及上一页的排序值");
+        const auto count = qMin(200, out.limits.maxRows);
+        query["size"] = count + 1;
+        query["track_total_hits"] = false;
+        const auto result = readJson(path + "/_search", cancel, query);
+        const auto payload = result.object();
+        if (!payload.value("hits").toObject().value("hits").isArray()) fail("搜索响应格式无效");
+        out.result.columns = {"文档 ID", "结果"};
+        const auto hits = payload.value("hits").toObject().value("hits").toArray();
+        for (int i = 0; i < hits.size(); ++i) {
+            if (i >= count) {
+                out.result.truncated = true;
+                break;
+            }
+            const auto hit = hits.at(i).toObject();
+            if (!addDocument(out, hit.value("_id").toString(), hit)) break;
+        }
+        out.result.truncated |= payload.value("timed_out").toBool() ||
+                                payload.value("_shards").toObject().value("failed").toInt() > 0;
+    }
+
+    QString detect(const Cancellation &cancel) {
+        if (isHttpMessageBrowser(info_.kind)) {
+            native::Collector probe({1, 4096, 512});
+            messageOperation(QJsonObject{{"operation", messageGroups().first().first}}, probe, cancel);
+            return info_.key;
+        }
+        switch (info_.kind) {
+        case K::CosmosDb: {
+            native::Collector probe({1, 4096, 512});
+            cosmosOperation(QJsonObject{{"operation","databases"}}, probe, cancel);
+            return "CosmosDB";
+        }
+        case K::RavenDb:
+            ravenCollections(cancel);
+            return "RavenDB";
+        case K::Firestore:
+            firestoreCollections(1, {}, cancel);
+            return "Firestore";
+        case K::Couchbase: {
+            const auto results = couchbaseRead("SELECT VERSION() AS release", {}, cancel);
+            return results.isEmpty() ? QString{} : results.first().toObject().value("release").toString();
+        }
+        case K::OpenSearch: {
+            const auto version = json("/", cancel).value("version").toObject();
+            return version.value("distribution").toString() == "opensearch"
+                ? version.value("number").toString() : QString{};
+        }
         case K::Rqlite:
             return json("/status",cancel).value("build").toObject().value("version").toString();
         case K::Qdrant: {
@@ -108,12 +536,14 @@ public:
     explicit HttpServiceDatabase(const ConnectionProfile &profile)
         : info_(*httpServiceInfo(profile.driver)), profile_(profile), transport_(profile), user_(profile.user),
           timeout_(1000 * profile.advanced.connectTimeout) {
+        if (info_.kind == K::CosmosDb && !profile.password.isEmpty())
+            headers_ << qMakePair(QByteArray("Authorization"), QUrl::toPercentEncoding("type=aad&ver=1.0&sig=" + profile.password));
         if (info_.auth == Auth::Basic && !user_.isEmpty())
             headers_ << qMakePair(QByteArray("Authorization"),native::HttpJsonTransport::basicAuth(user_,profile.password));
         if (!profile.password.isEmpty()) {
             const auto password = profile.password.toUtf8();
             if (info_.auth == Auth::ApiKey) headers_ << qMakePair(QByteArray("api-key"),password);
-            if (info_.auth == Auth::Bearer || info_.auth == Auth::Influx)
+            if ((info_.auth == Auth::Bearer && info_.kind != K::CosmosDb) || info_.auth == Auth::Influx)
                 headers_ << qMakePair(QByteArray("Authorization"),(info_.auth == Auth::Influx ? "Token " : "Bearer ") + password);
             if (info_.auth == Auth::ChromaToken) headers_ << qMakePair(QByteArray("X-Chroma-Token"),password);
             if (info_.auth == Auth::ConsulToken) headers_ << qMakePair(QByteArray("X-Consul-Token"),password);
@@ -131,6 +561,30 @@ public:
         try {
             if (cancel->load()) throw Interrupted{};
             const auto command = QJsonDocument::fromJson(script.toUtf8()).object();
+            if (isHttpMessageBrowser(info_.kind) && command.value("operation").toString() != "info") {
+                messageOperation(command, out, cancel);
+                return std::move(out.result);
+            }
+            if (info_.kind == K::CosmosDb && command.value("operation").toString() != "info") {
+                cosmosOperation(command, out, cancel);
+                return std::move(out.result);
+            }
+            if (info_.kind == K::RavenDb && command.value("operation").toString() != "info") {
+                ravenOperation(command, out, cancel);
+                return std::move(out.result);
+            }
+            if (info_.kind == K::Firestore && command.value("operation").toString() != "info") {
+                firestoreOperation(command, out, cancel);
+                return std::move(out.result);
+            }
+            if (info_.kind == K::Couchbase && command.value("operation").toString() != "info") {
+                couchbaseOperation(command, out, cancel);
+                return std::move(out.result);
+            }
+            if (isSearchService(info_.kind) && command.value("operation").toString() != "info") {
+                searchOperation(command, out, cancel);
+                return std::move(out.result);
+            }
             if (command.size() != 1 || command.value("operation").toString() != "info")
                 fail("当前连接支持查看服务信息，使用 {\"operation\":\"info\"}");
             const auto version = detect(cancel);
@@ -155,6 +609,134 @@ public:
             node.detail = version_;
             node.expandable = false;
             out.nodes << node;
+            if (isHttpMessageBrowser(info_.kind)) {
+                for (const auto &group : messageGroups()) {
+                    node.kind = "messageGroup";
+                    node.name = group.second;
+                    node.key = group.first;
+                    node.detail.clear();
+                    node.expandable = true;
+                    out.nodes << node;
+                }
+            }
+            if (info_.kind == K::CosmosDb || info_.kind == K::RavenDb) {
+                node.kind = info_.kind == K::CosmosDb ? "cosmosDatabases" : "ravenCollections";
+                node.name = info_.kind == K::CosmosDb ? "数据库" : "集合";
+                node.detail.clear();
+                node.expandable = true;
+                out.nodes << node;
+            }
+            if (info_.kind == K::Firestore) {
+                node.kind = "firestoreCollections";
+                node.name = "集合";
+                node.detail.clear();
+                node.expandable = true;
+                out.nodes << node;
+            }
+            if (info_.kind == K::Couchbase) {
+                node.kind = "couchbaseBuckets";
+                node.name = "Buckets";
+                node.detail.clear();
+                node.expandable = true;
+                out.nodes << node;
+            }
+            if (isSearchService(info_.kind)) {
+                for (const auto &entry : {qMakePair(QString("searchIndexes"),QString("索引")),
+                                          qMakePair(QString("searchAliases"),QString("别名"))}) {
+                    node.kind = entry.first;
+                    node.name = entry.second;
+                    node.detail.clear();
+                    node.expandable = true;
+                    out.nodes << node;
+                }
+            }
+        }
+        if (!out.cancelled && (parent.kind == "messageGroup" || parent.kind == "serviceBusTopic")) {
+            const auto entries = execute(previewSql(profile_, parent), {}, cancel);
+            out.cancelled = entries.cancelled;
+            out.error = entries.error;
+            out.truncated = entries.truncated;
+            for (const auto &row : entries.rows) {
+                auto node = parent;
+                node.object = row.value(0).toString();
+                if (node.object.isEmpty()) continue;
+                node.name = node.object.section('/', -1);
+                node.kind = "messageResource";
+                node.expandable = false;
+                if (info_.kind == K::ServiceBus && parent.key == "topics" && parent.kind == "messageGroup") {
+                    node.kind = "serviceBusTopic";
+                    node.expandable = true;
+                } else if (parent.kind == "serviceBusTopic") {
+                    node.kind = "serviceBusSubscription";
+                    node.schema = parent.object;
+                    node.key = "subscriptions";
+                }
+                out.nodes << node;
+            }
+        }
+        if (!out.cancelled && (parent.kind == "cosmosDatabases" || parent.kind == "cosmosDatabase" ||
+                              parent.kind == "ravenCollections" || parent.kind == "firestoreCollections")) {
+            const auto entries = execute(previewSql(profile_, parent), {}, cancel);
+            out.cancelled = entries.cancelled;
+            out.error = entries.error;
+            out.truncated = entries.truncated;
+            for (const auto &row : entries.rows) {
+                auto node = parent;
+                node.name = node.object = row.value(0).toString();
+                if (node.name.isEmpty()) continue;
+                node.kind = "firestoreCollection";
+                if (parent.kind == "ravenCollections") node.kind = "ravenCollection";
+                else if (parent.kind == "cosmosDatabases") {
+                    node.kind = "cosmosDatabase";
+                    node.database = node.name;
+                } else if (parent.kind == "cosmosDatabase") node.kind = "cosmosContainer";
+                node.expandable = node.kind == "cosmosDatabase";
+                out.nodes << std::move(node);
+            }
+        }
+        if (info_.kind == K::Couchbase && !out.cancelled &&
+            (parent.kind == "couchbaseBuckets" || parent.kind == "couchbaseBucket" || parent.kind == "couchbaseScope")) {
+            const auto entries = execute(previewSql(profile_, parent), {}, cancel);
+            out.cancelled = entries.cancelled;
+            out.error = entries.error;
+            out.truncated = entries.truncated;
+            for (const auto &row : entries.rows) {
+                auto node = parent;
+                node.name = row.value(0).toString();
+                if (node.name.isEmpty()) continue;
+                if (parent.kind == "couchbaseBuckets") {
+                    node.kind = "couchbaseBucket";
+                    node.database = node.name;
+                } else if (parent.kind == "couchbaseBucket") {
+                    node.kind = "couchbaseScope";
+                    node.schema = node.name;
+                } else {
+                    node.kind = "couchbaseCollection";
+                    node.object = node.name;
+                }
+                node.expandable = node.kind != "couchbaseCollection";
+                out.nodes << std::move(node);
+            }
+        }
+        if (isSearchService(info_.kind) && !out.cancelled &&
+            (parent.kind == "searchIndexes" || parent.kind == "searchAliases")) {
+            const bool aliases = parent.kind == "searchAliases";
+            const auto command = aliases ? R"({"operation":"aliases"})" : R"({"operation":"indices"})";
+            const auto entries = execute(QString::fromLatin1(command), {}, cancel);
+            out.cancelled = entries.cancelled;
+            out.error = entries.error;
+            out.truncated = entries.truncated;
+            QSet<QString> seen;
+            for (const auto &row : entries.rows) {
+                const auto name = row.value(0).toString();
+                if (name.isEmpty() || seen.contains(name)) continue;
+                seen.insert(name);
+                auto node = parent;
+                node.kind = aliases ? "searchAlias" : "searchIndex";
+                node.name = node.object = name;
+                node.expandable = false;
+                out.nodes << std::move(node);
+            }
         }
         return out;
     }
@@ -185,7 +767,7 @@ void validateHttpService(const ConnectionProfile &profile) {
         fail("请填写账户 ID / 数据库 ID");
     if ((profile.driver == K::CloudflareD1 || profile.driver == K::Salesforce) && profile.password.isEmpty())
         fail("请填写服务 API 访问令牌");
-    if (profile.driver == K::DynamoDb) {
+    if (profile.driver == K::DynamoDb || profile.driver == K::Sqs) {
         const auto region = profile.database.isEmpty() ? QString("us-east-1") : profile.database;
         if (!QRegularExpression(R"(^[a-z0-9]+(?:-[a-z0-9]+)+$)").match(region).hasMatch() || region.size() > 64)
             fail("请填写有效的 AWS 区域");
@@ -193,9 +775,30 @@ void validateHttpService(const ConnectionProfile &profile) {
             fail("请填写 AWS Access Key ID 与 Secret Access Key");
     }
     const bool local = QHostAddress(profile.host).isLoopback() || profile.host.compare("localhost",Qt::CaseInsensitive) == 0;
+    if (profile.driver == K::ServiceBus && ((!profile.tls && !local) || profile.password.isEmpty() || profile.database.split('/').size() != 3))
+        fail("Service Bus 需要 HTTPS、Azure ARM 令牌及订阅 ID / 资源组 / 命名空间");
+    if (profile.driver == K::PubSub && !QRegularExpression("^[a-z][a-z0-9-]{2,62}$").match(profile.database).hasMatch())
+        fail("请填写有效的 Google Cloud Pub/Sub 项目 ID");
+    if (profile.driver == K::PubSub && !local && profile.password.isEmpty())
+        fail("Google Cloud Pub/Sub 云端连接需要 OAuth 访问令牌");
+    if (profile.driver == K::CosmosDb && ((!profile.tls && !local) || profile.password.isEmpty()))
+        fail("Cosmos DB 需要 HTTPS 和 Azure OAuth 访问令牌");
+    if (profile.driver == K::RavenDb && profile.database.trimmed().isEmpty())
+        fail("请输入要浏览的 RavenDB 数据库名称");
+    if (profile.driver == K::RavenDb && profile.ssl.certificateFile.isEmpty() != profile.ssl.keyFile.isEmpty())
+        fail("请同时选择 RavenDB 客户端证书及私钥");
+    if (profile.driver == K::Firestore) {
+        const auto parts = profile.database.split('/');
+        static const QRegularExpression project("^[a-z][a-z0-9-]{2,62}$");
+        static const QRegularExpression database(R"(^(\(default\)|[a-z0-9][a-z0-9-]{1,62})$)");
+        if (parts.size() > 2 || !project.match(parts.first()).hasMatch() ||
+            (parts.size() == 2 && !database.match(parts.last()).hasMatch()))
+            fail("请填写 Firestore 项目 ID 或项目 ID / 数据库 ID");
+        if (!local && profile.password.isEmpty()) fail("Firestore 云端连接需要 OAuth 访问令牌");
+    }
     if (!profile.tls && !profile.ssh.enabled && !local && (!profile.user.isEmpty() || !profile.password.isEmpty()))
         fail("远程服务的凭据需要 HTTPS 或 SSH 隧道");
-    if (profile.tls && (!profile.ssl.keyFile.isEmpty() || !profile.ssl.certificateFile.isEmpty() ||
+    if (profile.tls && ((profile.driver != K::RavenDb && (!profile.ssl.keyFile.isEmpty() || !profile.ssl.certificateFile.isEmpty())) ||
                         !profile.ssl.ciphers.isEmpty() || !profile.ssl.tlsVersions.isEmpty()))
         fail("此 HTTPS 连接使用服务器名称及 CA 验证");
 }

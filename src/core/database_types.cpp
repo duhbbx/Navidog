@@ -89,7 +89,7 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch,K::Mqtt};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch,K::Mqtt,K::Valkey,K::Nats,K::DocumentDb,K::ScyllaDb};
 }
 QString databaseKindKey(K kind) {
     if (const auto service=httpServiceInfo(kind)) return QString::fromLatin1(service->key);
@@ -99,6 +99,7 @@ QString databaseKindKey(K kind) {
     case K::Rqlite: case K::Qdrant: case K::Weaviate: case K::ChromaDb: case K::CouchDb: case K::Meilisearch:
         return QString::fromLatin1(httpServiceInfo(kind)->key);
     case K::Mqtt:return "mqtt";
+    case K::Nats:return "nats";
     case K::Databend:return "databend";
     case K::CnosDb:return "cnosdb";
     case K::Access:return "access";
@@ -129,6 +130,8 @@ QString databaseKindKey(K kind) {
     case K::ClickHouse:return "clickhouse";
     case K::OpenGauss:return "opengauss";
     case K::MongoDb:return "mongodb";
+    case K::DocumentDb:return "documentdb";
+    case K::ScyllaDb:return "scylladb";
     case K::Doris:return "doris";
     case K::StarRocks:return "starrocks";
     case K::CockroachDb:return "cockroachdb";
@@ -137,6 +140,7 @@ QString databaseKindKey(K kind) {
     case K::Kingbase:return "kingbase";
     case K::UxDb:return "uxdb";
     case K::Redis:return "redis";
+    case K::Valkey:return "valkey";
     case K::PolarDbMySql:return "polardb-mysql";
     case K::PolarDbPostgres:return "polardb-postgres";
     case K::GaussDb:return "gaussdb";
@@ -158,6 +162,7 @@ QString databaseKindName(K kind) {
     case K::Rqlite: case K::Qdrant: case K::Weaviate: case K::ChromaDb: case K::CouchDb: case K::Meilisearch:
         return QString::fromLatin1(httpServiceInfo(kind)->name);
     case K::Mqtt:return "MQTT";
+    case K::Nats:return "NATS JetStream";
     case K::Databend:return "Databend";
     case K::CnosDb:return "CnosDB";
     case K::Access:return "Microsoft Access";
@@ -186,6 +191,8 @@ QString databaseKindName(K kind) {
     case K::ClickHouse:return "ClickHouse";
     case K::OpenGauss:return "openGauss";
     case K::MongoDb:return "MongoDB";
+    case K::DocumentDb:return "Amazon DocumentDB";
+    case K::ScyllaDb:return "ScyllaDB";
     case K::Doris:return "Apache Doris";
     case K::StarRocks:return "StarRocks";
     case K::CockroachDb:return "CockroachDB";
@@ -194,6 +201,7 @@ QString databaseKindName(K kind) {
     case K::Kingbase:return "金仓 KingbaseES";
     case K::UxDb:return "优炫 UXDB";
     case K::Redis:return "Redis";
+    case K::Valkey:return "Valkey";
     case K::PolarDbMySql:return "PolarDB MySQL";
     case K::PolarDbPostgres:return "PolarDB PostgreSQL";
     case K::GaussDb:return "华为 GaussDB";

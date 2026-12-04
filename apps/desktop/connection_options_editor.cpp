@@ -301,7 +301,7 @@ void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
     p.hiveJava=navidog::isHiveThrift(kind_)?text_["hiveJava"]->text().trimmed():QString{};
     p.hiveKrb5Config=navidog::isHiveThrift(kind_)?text_["hiveKrb5Config"]->text().trimmed():QString{};
     p.iotdbTable=kind_==K::IoTDb && select_["iotdbModel"]->currentIndex()==1;
-    p.cassandraConsistency=kind_==K::Cassandra?select_["cassandraConsistency"]->currentText():QString{};
+    p.cassandraConsistency=navidog::isCqlFamily(kind_)?select_["cassandraConsistency"]->currentText():QString{};
     auto& a=p.advanced;
     a.sqlServerOdbcDriver=kind_==K::SQLServer?navidog::SqlServerOdbcDriver(select_["sqlServerOdbcDriver"]->currentIndex()):navidog::SqlServerOdbcDriver::Automatic;
     a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=navidog::connectionCharset(p))a.charset=charset;a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();
@@ -364,7 +364,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm,rows_["hiveJava"],navidog::isHiveThrift(kind));
     showRow(advancedForm,rows_["hiveKrb5Config"],navidog::isHiveThrift(kind));
     showRow(advancedForm,select_["iotdbModel"],kind==K::IoTDb);
-    showRow(advancedForm,select_["cassandraConsistency"],kind==K::Cassandra);
+    showRow(advancedForm,select_["cassandraConsistency"],navidog::isCqlFamily(kind));
     auto* charset=select_["charset"];auto previous=charset->currentText();{QSignalBlocker block(charset);charset->clear();charset->addItems(mysql?QStringList{"utf8mb4","utf8mb3","latin1","gbk","gb18030","big5","sjis","ascii"}:pg?QStringList{"UTF8","LATIN1","WIN1252","GBK","GB18030","BIG5","SJIS"}:QStringList{"UTF8"});if(charset->findText(previous)>=0)charset->setCurrentText(previous);charset->setEditable(mysql || pg);}
     auto* ssl = sslForm_;
     const bool dameng = kind == K::Dameng;
@@ -374,14 +374,19 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(ssl,text_["damengKeystorePassword"],dameng);
     showRow(ssl,check_["saveDamengKeystorePassword"],dameng);
     showRow(ssl,rows_["damengTlsHelp"],dameng);
-    const bool httpVerification = navidog::isHttpMetadataService(kind) || kind==K::Mqtt || kind==K::NebulaGraph || kind==K::BigQuery || kind==K::Neo4j || kind==K::Cassandra || kind==K::RabbitMq || kind==K::Databend || kind==K::CnosDb || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind);
+    const bool httpVerification = navidog::isHttpMetadataService(kind) || kind==K::Mqtt || kind==K::Nats || kind==K::NebulaGraph || kind==K::BigQuery || kind==K::Neo4j || navidog::isCqlFamily(kind) || kind==K::RabbitMq || kind==K::Databend || kind==K::CnosDb || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind);
     if (auto* label=qobject_cast<QLabel*>(ssl->labelForField(rows_["sslCA"])))
         label->setText(navidog::isTrinoFamily(kind)?"Java 信任库：":"CA 证书：");
-    showRow(ssl,select_["sslVerification"],!dameng && !spanner && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && kind!=K::Cassandra);
-    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];showRow(ssl,row,!oracle && !dameng && !spanner && kind!=K::SQLServer && kind!=K::Tdengine && kind!=K::Neo4j && ((!httpVerification && kind!=K::Cassandra) || QString(key)=="sslCA"));}
+    showRow(ssl,select_["sslVerification"],!dameng && !spanner && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && !navidog::isCqlFamily(kind));
+    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];showRow(ssl,row,!oracle && !dameng && !spanner && kind!=K::SQLServer && kind!=K::Tdengine && kind!=K::Neo4j && ((!httpVerification && !navidog::isCqlFamily(kind)) || kind==K::RavenDb || QString(key)=="sslCA"));}
     showRow(ssl, rows_["oracleWallet"], oracle);
     showRow(ssl, select_["tlsVersions"], (mysql || pg || obOracle) && !spanner);
-    for(auto key:{"sslCiphers","sslServerName","oracleServerDN"}){auto* field=text_[key];bool show=QString(key)=="sslCiphers"?mysql || obOracle:QString(key)=="oracleServerDN"?oracle:!oracle && !obOracle;showRow(ssl,field,show && !dameng && !spanner && kind!=K::Neo4j && kind!=K::Kafka && kind!=K::Tdengine && kind!=K::Cassandra && !((navidog::isTrinoFamily(kind) || kind==K::Cassandra || kind==K::NebulaGraph) && QString(key)=="sslServerName"));}
+    const bool showSslTextFields = !dameng && !spanner && kind != K::Neo4j && kind != K::Kafka &&
+        kind != K::Tdengine && !navidog::isCqlFamily(kind);
+    showRow(ssl, text_["sslCiphers"], showSslTextFields && (mysql || obOracle));
+    showRow(ssl, text_["sslServerName"],
+        showSslTextFields && !oracle && !obOracle && !navidog::isTrinoFamily(kind) && kind != K::NebulaGraph);
+    showRow(ssl, text_["oracleServerDN"], showSslTextFields && oracle);
     updateEnabled();
 }
 void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.contains("useProxy"))return;bool ssh=check_["useSsh"]->isChecked(),http=check_["useHttp"]->isChecked();check_["useSsh"]->setEnabled(kind_!=K::Access && navidog::sshAvailable() && !http);check_["useHttp"]->setEnabled((navidog::isMySqlFamily(kind_) || navidog::usesNativePostgres(kind_) || kind_==K::SQLite) && !ssh);

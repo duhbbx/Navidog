@@ -11,7 +11,7 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     CustomMySql, Dolt, GoldenDb, TdSql, GreatSql, SelectDb, ManticoreSearch, CustomPostgres,
     Cloudberry, OpenTenBase, GBase8c, KwDb, HighGo, Vastbase, QuestDb,
     Elasticsearch, Easysearch, Solr, HBase, Milvus, Pulsar, Consul, VictoriaMetrics, Nacos, InfluxDb, InfluxDb3,
-    Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt };
+    Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt, Valkey, OpenSearch, Nats, Couchbase, Firestore, DocumentDb, ScyllaDb, CosmosDb, RavenDb, TimescaleDb, RisingWave, Materialize, Artemis, Sqs, ServiceBus, PubSub };
 constexpr bool isMySqlFamily(DatabaseKind kind){return kind==DatabaseKind::MySQL || kind==DatabaseKind::OceanBase || kind==DatabaseKind::MariaDB || kind==DatabaseKind::TiDB || kind==DatabaseKind::PolarDbMySql;}
 constexpr bool isAnalyticalMySql(DatabaseKind kind) {
     return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;
@@ -28,17 +28,34 @@ constexpr bool isEtcd(DatabaseKind kind) {
 constexpr bool isGraphDatabase(DatabaseKind kind) {
     return kind == DatabaseKind::Neo4j || kind == DatabaseKind::NebulaGraph;
 }
+constexpr bool isSearchService(DatabaseKind kind) {
+    return kind == DatabaseKind::Elasticsearch || kind == DatabaseKind::Easysearch || kind == DatabaseKind::OpenSearch;
+}
+constexpr bool isHttpMessageBrowser(DatabaseKind kind) {
+    return kind == DatabaseKind::Artemis || kind == DatabaseKind::Sqs ||
+        kind == DatabaseKind::ServiceBus || kind == DatabaseKind::PubSub;
+}
 constexpr bool isHttpMetadataService(DatabaseKind kind) {
-    return kind == DatabaseKind::Rqlite || kind == DatabaseKind::Qdrant || kind == DatabaseKind::Weaviate ||
+    return isHttpMessageBrowser(kind) || kind == DatabaseKind::Rqlite || kind == DatabaseKind::Qdrant || kind == DatabaseKind::Weaviate ||
         kind == DatabaseKind::ChromaDb || kind == DatabaseKind::CouchDb || kind == DatabaseKind::Meilisearch ||
-        kind == DatabaseKind::Elasticsearch || kind == DatabaseKind::Easysearch || kind == DatabaseKind::Solr ||
+        isSearchService(kind) || kind == DatabaseKind::Couchbase || kind == DatabaseKind::Firestore ||
+        kind == DatabaseKind::CosmosDb || kind == DatabaseKind::RavenDb || kind == DatabaseKind::Solr ||
         kind == DatabaseKind::HBase || kind == DatabaseKind::Milvus || kind == DatabaseKind::Pulsar ||
         kind == DatabaseKind::Consul || kind == DatabaseKind::VictoriaMetrics || kind == DatabaseKind::Nacos ||
         kind == DatabaseKind::InfluxDb || kind == DatabaseKind::InfluxDb3 || kind == DatabaseKind::Turso ||
         kind == DatabaseKind::CloudflareD1 || kind == DatabaseKind::DynamoDb || kind == DatabaseKind::Salesforce;
 }
+constexpr bool isRedisFamily(DatabaseKind kind) {
+    return kind == DatabaseKind::Redis || kind == DatabaseKind::Valkey;
+}
+constexpr bool isMongoFamily(DatabaseKind kind) {
+    return kind == DatabaseKind::MongoDb || kind == DatabaseKind::DocumentDb;
+}
+constexpr bool isCqlFamily(DatabaseKind kind) {
+    return kind == DatabaseKind::Cassandra || kind == DatabaseKind::ScyllaDb;
+}
 constexpr bool isCommandDatabase(DatabaseKind kind) {
-    return kind == DatabaseKind::Redis || kind == DatabaseKind::MongoDb || kind == DatabaseKind::RabbitMq || kind == DatabaseKind::Kafka ||
+    return isRedisFamily(kind) || isMongoFamily(kind) || kind == DatabaseKind::RabbitMq || kind == DatabaseKind::Kafka || kind == DatabaseKind::Nats ||
         kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind) || isHttpMetadataService(kind) || kind == DatabaseKind::Mqtt;
 }
 constexpr bool usesExtendedCatalog(DatabaseKind kind) {
@@ -51,8 +68,11 @@ constexpr bool isOceanBase(DatabaseKind kind) {
 constexpr bool usesOracleSql(DatabaseKind kind) {
     return kind == DatabaseKind::Oracle || kind == DatabaseKind::OceanBaseOracle;
 }
+constexpr bool isStreamingSql(DatabaseKind kind) {
+    return kind == DatabaseKind::RisingWave || kind == DatabaseKind::Materialize;
+}
 constexpr bool usesNativePostgres(DatabaseKind kind) {
-    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::PolarDbPostgres ||
+    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::PolarDbPostgres || kind == DatabaseKind::TimescaleDb ||
         isDistributedPostgres(kind);
 }
 constexpr bool usesPostgresCompatibleSql(DatabaseKind kind) {
@@ -110,7 +130,7 @@ constexpr bool usesJdbcDriver(DatabaseKind kind) {
     return isManualJdbc(kind) || usesJdbcCatalog(kind) || kind == DatabaseKind::Dameng || isTrinoFamily(kind) || isHiveThrift(kind) || kind == DatabaseKind::Access || kind == DatabaseKind::Neo4j;
 }
 constexpr bool usesSchemaAtConnection(DatabaseKind kind) {
-    return usesOracleSql(kind) || kind == DatabaseKind::Dameng || usesJdbcCatalog(kind) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind) || kind == DatabaseKind::Cassandra || kind == DatabaseKind::BigQuery;
+    return usesOracleSql(kind) || kind == DatabaseKind::Dameng || usesJdbcCatalog(kind) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind) || isCqlFamily(kind) || kind == DatabaseKind::BigQuery;
 }
 // Version families are stable identifiers. Exact patch/build stays in serverVersion.
 enum class DatabaseVersion {

@@ -19,7 +19,10 @@ const QVector<NativeWireProfile> profiles{
     {K::KwDb,K::PostgreSQL,"kwdb","KWDB",26257,"root","defaultdb"},
     {K::HighGo,K::PostgreSQL,"highgo","瀚高 HighGo",5866,"highgo","highgo"},
     {K::Vastbase,K::PostgreSQL,"vastbase","海量 Vastbase",5432,"vastbase","postgres"},
-    {K::QuestDb,K::PostgreSQL,"questdb","QuestDB",8812,"admin","qdb"}
+    {K::QuestDb,K::PostgreSQL,"questdb","QuestDB",8812,"admin","qdb"},
+    {K::TimescaleDb,K::PostgreSQL,"timescaledb","TimescaleDB",5432,"postgres","postgres"},
+    {K::RisingWave,K::PostgreSQL,"risingwave","RisingWave",4566,"root","dev"},
+    {K::Materialize,K::PostgreSQL,"materialize","Materialize",6875,"materialize","materialize"}
 };
 }
 
