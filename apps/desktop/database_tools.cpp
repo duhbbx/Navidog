@@ -23,6 +23,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFontMetricsF>
 #include <QHeaderView>
 #include <QMimeData>
 #include <QRegularExpression>
@@ -33,7 +34,6 @@
 #include <QStandardItemModel>
 #include <QTextLayout>
 #include <QTextEdit>
-#include <QFontMetricsF>
 #include <QScrollBar>
 #include <QTimer>
 #include <QUuid>

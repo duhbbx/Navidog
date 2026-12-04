@@ -103,8 +103,8 @@
 #include <QFontMetrics>
 #include <QRegularExpression>
 #include <QTextBlock>
-#include <QTextLayout>
 #include <QAbstractTextDocumentLayout>
+#include <QTextLayout>
 #include <QTextBrowser>
 #include <QTextEdit>
 
