@@ -592,16 +592,16 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
         readKey(page);
     });
     connect(filterScores, &Button::clicked, this, [this] { readKey(memberPage()); });
-    connect(scope_, &QComboBox::currentIndexChanged, this, [this](int index) {
+    connect(scope_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
         fuzzy_->setEnabled(index == 0);
         patternInput_->setPlaceholderText(index == 0 ? "匹配模式，如 user:*" : "输入要搜索的内容");
         updateControls();
     });
-    connect(keyType_, &QComboBox::currentIndexChanged, this, [this] { updateControls(); });
+    connect(keyType_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateControls(); });
     connect(fuzzy_, &QCheckBox::toggled, this, [this] { updateControls(); });
     connect(persistentOnly_, &QCheckBox::toggled, this, [this] { updateControls(); });
-    connect(decoding_, &QComboBox::currentIndexChanged, this, [this] { renderValue(); });
-    connect(valueFormat_, &QComboBox::currentIndexChanged, this, [this, highlight](int index) {
+    connect(decoding_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { renderValue(); });
+    connect(valueFormat_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, highlight](int index) {
         const auto format = navidog::ui::RedisValueFormat(index);
         const bool json = format == navidog::ui::RedisValueFormat::Json ||
                           format == navidog::ui::RedisValueFormat::UnicodeJson;
@@ -1165,7 +1165,7 @@ void RedisBrowserPane::createKey() {
         buttons->button(QDialogButtonBox::Save)->setEnabled(!key->text().isEmpty() &&
             (!needsField || !field->text().isEmpty()) && (kind != 4 || validScore));
     };
-    connect(type, &QComboBox::currentIndexChanged, &dialog, refresh);
+    connect(type, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refresh);
     for (auto *input : {key, field, score}) connect(input, &QLineEdit::textChanged, &dialog, refresh);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);

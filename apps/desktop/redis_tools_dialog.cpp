@@ -450,7 +450,7 @@ private:
         connect(&checker_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) setBusy(false, "无法启动 redis-check-rdb");
         });
-        connect(&checker_, &QProcess::finished, this, [this, restore, path = info.absoluteFilePath()](int code, QProcess::ExitStatus state) {
+        connect(&checker_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this, restore, path = info.absoluteFilePath()](int code, QProcess::ExitStatus state) {
             QueryResult result;
             result.columns = QStringList{"RDB 检查输出"};
             for (const auto &line : QString::fromUtf8(checkOutput_).split('\n', Qt::SkipEmptyParts))
@@ -556,7 +556,7 @@ private:
             disposeScratch();
             setBusy(false, "无法启动本地 Redis 临时实例");
         });
-        connect(&scratch_, &QProcess::finished, this, [this] {
+        connect(&scratch_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this] {
             if (!scratchDir_) return;
             disposeScratch();
             setBusy(false, "本地 Redis 无法装载 RDB。请确认文件只包含 db0 且格式受本机 Redis 支持。");
