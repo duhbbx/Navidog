@@ -3896,6 +3896,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << ",\"localSymbol\":" << e.localSymbol;
       if (e.sqlServerScalar) out << ",\"sqlServerScalar\":" << *e.sqlServerScalar;
       if (e.oracleRecordConstructor) out << ",\"oracleRecordConstructor\":" << e.oracleRecordConstructor;
+      if (e.oracleCollectionSubscript) out << ",\"oracleCollectionSubscript\":true";
       if (e.oracleRecordOthers) out << ",\"oracleRecordOthers\":true";
       if (e.localRecordMember)
         out << ",\"localRecordField\":" << json(e.name.back());

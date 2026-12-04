@@ -488,6 +488,8 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
     routineNodes(out, node->children, ast, entry.queryFor->source, offset, depth + 1);
   if (entry.arrayForSource)
     routineNodes(out, node->children, ast, entry.arrayForSource, offset, depth + 1);
+  if (entry.oracleCollectionIndex)
+    out.add(node->children, "INDEX", shifted(ast.nodes.at(entry.oracleCollectionIndex).origin, offset), depth + 1);
   for (const auto &control : entry.iterationControls) {
     const auto addControl = [&](std::string_view label, std::uint32_t id) {
       if (id) out.add(node->children, std::string(label), shifted(ast.nodes.at(id).origin, offset), depth + 1);

@@ -183,6 +183,12 @@ class RoutineEmitter {
       return node.sessionVariable;
     }
     auto destination = variable(node.target, node.targetField.has_value());
+    if (node.oracleCollectionIndex) {
+      const auto &index = model.nodes.at(node.oracleCollectionIndex);
+      if (!oracle() || targetProfile().extension != SqlExtension::None)
+        fail(index.syntax.origin, "collection assignment requires native Oracle PL/SQL");
+      destination += "(" + scalar(index) + ")";
+    }
     if (node.targetField) destination += "." + quote(*node.targetField);
     for (const auto &field : node.targetFieldPath) destination += "." + quote(field);
     return destination;
@@ -527,7 +533,8 @@ class RoutineEmitter {
           }
           for (std::size_t i = 1; i < q.expressions.size(); ++i) {
             const auto &e = q.expressions[i];
-            if (e.localSymbol && e.name.size() == 1 && (valuesScope.empty() || !valuesScope[i]))
+            if (e.localSymbol && !e.oracleCollectionSubscript && e.name.size() == 1 &&
+                (valuesScope.empty() || !valuesScope[i]))
               fail(e.origin, "column/variable ambiguity needs catalog-backed procedural "
                              "resolution; qualify variables with a block/routine label");
           }
@@ -1794,6 +1801,8 @@ class RoutineEmitter {
       fail(n.origin, "a schedule expression is emitted by its enclosing event");
     case ProceduralKind::CursorExpression:
       fail(n.origin, "cursor argument is emitted by the enclosing cursor operation");
+    case ProceduralKind::OracleCollectionIndex:
+      fail(n.origin, "collection index is emitted by the enclosing assignment");
     case ProceduralKind::RangeBound:
     case ProceduralKind::RangeStep:
     case ProceduralKind::RangePredicate:

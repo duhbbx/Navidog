@@ -4360,6 +4360,21 @@ END;
                   localNative.sql.find("VARRAY(5) OF NUMBER(8, 2) NOT NULL") != std::string::npos &&
                   !convertSql(ora, pg, localCollection, modern).ok(),
               "Oracle local collection constraints changed during generation");
+
+      const std::string indexed = "CREATE FUNCTION indexed_owned RETURN NUMBER AS "
+          "TYPE counts_type IS TABLE OF NUMBER INDEX BY VARCHAR2(15); counts counts_type; "
+          "BEGIN counts('dog') := 5; counts('fox') := counts('dog') + 4; RETURN counts('fox'); END;";
+      const auto indexedRoutine = compileRoutine(ora, indexed, modern.language);
+      const auto indexAssignment = std::find_if(indexedRoutine.model.nodes.begin(), indexedRoutine.model.nodes.end(),
+          [](const auto &node) { return node.syntax.oracleCollectionIndex && !node.code.empty(); });
+      require(indexedRoutine.ok() && indexAssignment != indexedRoutine.model.nodes.end() &&
+                  dumpRoutineModel(indexedRoutine).find(R"("oracleCollectionSubscript":true)") != std::string::npos,
+              "Oracle collection element assignment or bound read was lost");
+      const auto indexedNative = convertSql(ora, ora, indexed, modern);
+      require(indexedNative.ok() && indexedNative.targetValidated &&
+                  indexedNative.sql.find("('dog') := 5") != std::string::npos &&
+                  indexedNative.sql.find("('dog') + 4") != std::string::npos,
+              "Oracle native lowering lost a collection index or its assignment order");
     }
     require(!compileRoutine(pg,"CREATE FUNCTION f() RETURNS INTEGER LANGUAGE plpgsql AS $$ "
                                "BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; RETURN i; END; $$;").ok(),

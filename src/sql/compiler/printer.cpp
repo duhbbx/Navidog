@@ -597,6 +597,9 @@ class Printer {
         }
         if (e.localSymbol >= options.localNames.size())
           fail("unbound procedural symbol in target backend", DiagnosticCode::InvalidQueryShape);
+        if (e.oracleCollectionSubscript && (!oracle() || targetExtension != SqlExtension::None ||
+                                           e.operands.size() != 1))
+          fail("collection subscripts require native Oracle PL/SQL");
         const auto &local = options.localNames[e.localSymbol];
         if (local.positional && pg()) {
           put("$" + std::to_string(local.positional));
@@ -635,6 +638,11 @@ class Printer {
               else identifier(e.name[i]);
             }
           }
+        }
+        if (e.oracleCollectionSubscript) {
+          put("(");
+          text(")");
+          child(e.operands.front());
         }
         continue;
       }

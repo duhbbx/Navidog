@@ -3475,6 +3475,10 @@ ProceduralRecordField findProceduralRecordField(std::shared_ptr<const TableDefin
     std::vector<std::string>::const_iterator, std::vector<std::string>::const_iterator,
     bool caseInsensitive = false);
 ValueType typeCategory(const std::vector<std::string> &,Dialect);
+struct OracleCollectionBinding {
+  SqlType index, element;
+  std::shared_ptr<const TableDefinition> elementRecord;
+};
 struct ExternalSymbol {
   std::vector<std::string> name;
   std::uint32_t symbol = 0;
@@ -3484,6 +3488,7 @@ struct ExternalSymbol {
   std::shared_ptr<const TableDefinition> recordDefinition = {};
   bool preserveUnresolvedSpelling = false;
   bool writable = true;
+  std::shared_ptr<const OracleCollectionBinding> oracleCollection = {};
 };
 enum class RoutineKind { Unknown, Scalar, Aggregate, Window, Procedure, TableFunction, TriggerFunction, EventTriggerFunction };
 enum class OracleMacroOperandKind { Scalar, Relation, ColumnNames };
@@ -3730,6 +3735,7 @@ struct ModelExpression {
   std::optional<std::size_t> sqlServerScalar; // Index into the statement's batch scope.
   bool localRecordMember = false;
   std::uint32_t oracleRecordConstructor = 0;
+  bool oracleCollectionSubscript = false;
   bool oracleRecordOthers = false;
   std::uint8_t localRecordMembers = 0; // Trailing name components owned by the record, excluding its qualifier.
   std::shared_ptr<const TableDefinition> localRecord = {}; // Bound record shape for a field or .* expression.

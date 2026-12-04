@@ -12,6 +12,7 @@
 #include "mysql_signal.hpp"
 #include "mysql_privileges.hpp"
 #include "oracle_grouping.hpp"
+#include "oracle_collection.hpp"
 #include "oracle_index.hpp"
 #include "oracle_partition.hpp"
 #include "oracle_privileges.hpp"
@@ -5889,6 +5890,21 @@ private:
     }
     return localBindings->find(names.locals, name, record);
   }
+  bool bindOracleCollectionSubscript(const ModelSelect &query, ModelExpression &call) {
+    if (c.dialect != Dialect::Oracle || c.options.extension != SqlExtension::None)
+      return false;
+    const auto *source = localBinding(call.name);
+    if (!source || !source->symbol || !source->oracleCollection) return false;
+    if (call.operands.size() != 1 || query.expressions.at(call.operands.front()).kind == ExprKind::NamedArgument) {
+      c.report(DiagnosticCode::InvalidQueryShape, call.origin, "a collection subscript requires one positional index");
+      return true;
+    }
+    call.localSymbol = source->symbol;
+    call.oracleCollectionSubscript = true;
+    call.routineType = std::shared_ptr<const SqlType>(source->oracleCollection, &source->oracleCollection->element);
+    call.type = valueCategory(*call.routineType);
+    return true;
+  }
   QueryId lowerDuckDbMacroBody(const BasicDuckDbMacro<std::string, std::vector<std::string>> &macro,
                               const Statement &body, const Ctes &ctes, const Frames &outer) {
     struct RestoreLocalScope {
@@ -8452,7 +8468,8 @@ private:
         e.routineKind = RoutineKind::Scalar;
         e.routineResolved = true;
       } else if (e.kind == ExprKind::Call && !columnMethod && e.value != "KEYWORD" && !e.openGaussIncomingValue &&
-                 !e.oracleListAgg && !e.mysqlGroupConcat && !e.duckDbColumns) {
+                 !e.oracleListAgg && !e.mysqlGroupConcat && !e.duckDbColumns &&
+                 !bindOracleCollectionSubscript(m, e)) {
         std::shared_ptr<const std::vector<RoutineFormalParameter>> macroFormals;
         e.type = validateRoutine(e.name, e.argumentCount(), false, e.origin, &e, namedActuals(m, e.operands),
                                  false, &m, rowSourceCall && id == root,
@@ -8528,6 +8545,31 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   }
   validateModelSemantics(c, bindingOrder);
   inferSqlTypes(c, bindingOrder);
+  if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {
+    std::size_t visited = 0;
+    for (const auto &query : c.model.queries) {
+      if (query.context.localSymbols().empty()) continue;
+      std::optional<std::unordered_map<std::uint32_t, const SqlType *>> collectionKeys;
+      for (const auto &value : query.expressions) {
+        if ((++visited & 255u) == 0) checkStop(c);
+        if (!value.oracleCollectionSubscript) continue;
+        if (!collectionKeys) {
+          auto &keys = collectionKeys.emplace();
+          for (const auto &symbol : query.context.localSymbols()) {
+            if ((++visited & 255u) == 0) checkStop(c);
+            if (symbol.oracleCollection)
+              keys.try_emplace(symbol.symbol, &symbol.oracleCollection->index);
+          }
+        }
+        const auto key = collectionKeys->find(value.localSymbol);
+        const auto &index = query.expressions.at(value.operands.front());
+        if (key != collectionKeys->end() &&
+            incompatibleOracleCollectionKey(*key->second, c.model.types.get(index.sqlType)))
+          c.report(DiagnosticCode::InvalidQueryShape, index.origin,
+                   "index expression is incompatible with the Oracle collection index type");
+      }
+    }
+  }
   if (c.options.describeQueryOutput && c.model.roots.size() == 1 && c.diagnostics.empty())
     c.queryOutput = lower.queryOutput(c.model.roots.front());
 }

@@ -2,6 +2,7 @@
 #include "conversion_internal.hpp"
 #include "firebird_context.hpp"
 #include "local_scope.hpp"
+#include "oracle_collection.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
@@ -33,16 +34,24 @@ const char *firebirdDatabaseEventName(FirebirdDatabaseEvent event) {
 }
 namespace {
 struct Failure {};
-const SqlType *oracleSystemCollectionElement(const std::vector<std::string> &name) {
-  if (name.empty() || name.size() > 2 || (name.size() == 2 && name.front() != "SYS")) return nullptr;
-  static const std::map<std::string, SqlType> elements = {
-    {"ODCIDATELIST", catalogTypeFromText(Dialect::Oracle, "DATE").value_or(SqlType{})},
-    {"ODCINUMBERLIST", catalogTypeFromText(Dialect::Oracle, "NUMBER").value_or(SqlType{})},
-    {"ODCIRAWLIST", catalogTypeFromText(Dialect::Oracle, "RAW(2000)").value_or(SqlType{})},
-    {"ODCIVARCHAR2LIST", catalogTypeFromText(Dialect::Oracle, "VARCHAR2(4000)").value_or(SqlType{})}
+const SqlType &oracleCollectionIntegerIndex() {
+  static const auto index = catalogTypeFromText(Dialect::Oracle, "PLS_INTEGER").value_or(SqlType{});
+  return index;
+}
+std::shared_ptr<const OracleCollectionBinding> oracleSystemCollection(const std::vector<std::string> &name) {
+  if (name.empty() || name.size() > 2 || (name.size() == 2 && name.front() != "SYS")) return {};
+  const auto shape = [](std::string_view element) {
+    return std::make_shared<const OracleCollectionBinding>(OracleCollectionBinding{
+        oracleCollectionIntegerIndex(), catalogTypeFromText(Dialect::Oracle, std::string(element)).value_or(SqlType{}), {}});
   };
-  const auto item = elements.find(name.back());
-  return item == elements.end() ? nullptr : &item->second;
+  static const std::map<std::string, std::shared_ptr<const OracleCollectionBinding>> collections = {
+    {"ODCIDATELIST", shape("DATE")},
+    {"ODCINUMBERLIST", shape("NUMBER")},
+    {"ODCIRAWLIST", shape("RAW(2000)")},
+    {"ODCIVARCHAR2LIST", shape("VARCHAR2(4000)")}
+  };
+  const auto item = collections.find(name.back());
+  return item == collections.end() ? nullptr : item->second;
 }
 bool oracleIterationNumeric(ValueType type) {
   return type == ValueType::Integer || type == ValueType::Decimal;
@@ -3568,7 +3577,7 @@ class RoutineParser {
         selectTargets(n, first, end);
       at = end;
       if (!eventBody || token().kind != TokenKind::End) statementEnd();
-    } else if (oracleProcedureInvocation(n)) {
+    } else if (oracleCollectionWrite(n) || oracleProcedureInvocation(n)) {
       // Its arguments are bound with the enclosing procedural scope.
     } else if (my && eat("SET")) {
       return mysqlSetAssignments(std::move(n), eventBody);
@@ -3594,6 +3603,48 @@ class RoutineParser {
     }
     n.origin.end = tokens[at - 1].range.end;
     return node(std::move(n));
+  }
+  bool oracleCollectionWrite(ProceduralAstNode &n) {
+    if (lexed.dialect != Dialect::Oracle || lexed.options.extension != SqlExtension::None) return false;
+    const auto isName = [&](std::size_t index) {
+      return token(index).kind == TokenKind::Word || token(index).kind == TokenKind::Identifier;
+    };
+    const bool qualified = is(".", 1) && isName(2);
+    if (!isName(0) || !is("(", qualified ? 3 : 1)) return false;
+    const auto spelling = [&](std::size_t index) {
+      const auto &part = token(index);
+      return canonicalIdentifier(lexed.dialect, part.value, part.kind == TokenKind::Identifier);
+    };
+    const auto id = qualified ? qualifiedLocal(spelling(0), spelling(2)) : find(spelling(0));
+    if (!id) return false;
+    const auto &target = out.ast.symbols.at(id);
+    const auto *declared = &target;
+    while (!declared->oracleCollectionType && declared->typeSource && declared->typeSourceFields.empty())
+      declared = &out.ast.symbols.at(declared->typeSource);
+    if (!declared->oracleCollectionType && !oracleSystemCollection(declared->type.name)) return false;
+    const auto destination = token().range;
+    take();
+    if (qualified) {
+      need(".");
+      take();
+    }
+    need("(");
+    ProceduralAstNode index;
+    index.kind = ProceduralKind::OracleCollectionIndex;
+    index.scope = scope;
+    index.target = id;
+    index.origin = index.expression = expressionUntil({",", ")"});
+    if (is(",")) fail("a collection subscript requires one index", DiagnosticCode::InvalidQueryShape);
+    need(")");
+    need(":=");
+    if (!routineSymbolWritable({lexed.dialect, lexed.options.extension}, target))
+      failAt(destination, "assignment cannot write to a read-only collection", DiagnosticCode::InvalidQueryShape);
+    n.kind = ProceduralKind::Assign;
+    n.target = id;
+    n.oracleCollectionIndex = node(std::move(index));
+    n.expression = statementExpression(true);
+    statementEnd(true);
+    return true;
   }
   bool postgresArgumentMode(ProceduralSymbol &parameter) {
     if (eat("INOUT")) parameter.mode = ParameterMode::InOut;
@@ -5470,15 +5521,11 @@ void lower(RoutineCompilation &out, const std::string &source,
     if ((i & 127u) == 0 && opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
     bindType(out.ast.symbols[i]);
   }
-  static const auto oracleIntegerIndex = catalogTypeFromText(Dialect::Oracle, "PLS_INTEGER").value_or(SqlType{});
-  struct BoundOracleCollection {
-    SqlType index, element;
-    std::shared_ptr<const TableDefinition> elementRecord;
-  };
-  std::vector<BoundOracleCollection> collectionTypes(out.ast.oracleCollectionTypes.size());
+  std::vector<std::shared_ptr<const OracleCollectionBinding>> collectionTypes(out.ast.oracleCollectionTypes.size());
   for (OracleCollectionTypeId id = 1; id < out.ast.oracleCollectionTypes.size(); ++id) {
     const auto &syntax = out.ast.oracleCollectionTypes.at(id);
-    auto &bound = collectionTypes.at(id);
+    auto owner = std::make_shared<OracleCollectionBinding>();
+    auto &bound = *owner;
     const auto binding = [&](const auto &type, auto source, const auto &fields) {
       return type.anchor == TypeAnchor::None ? resolveDeclaredType(type, Dialect::Oracle).type :
                                               anchoredType(type, source, fields).first;
@@ -5486,7 +5533,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     bound.element = binding(syntax.element, syntax.elementSource, syntax.elementSourceFields);
     if (syntax.elementRecord) bound.elementRecord = recordShape(recordShape, syntax.elementRecord);
     bound.index = syntax.index ? binding(*syntax.index, syntax.indexSource, syntax.indexSourceFields) :
-                                oracleIntegerIndex;
+                                oracleCollectionIntegerIndex();
     if (syntax.index && syntax.index->anchor == TypeAnchor::None &&
         (syntax.index->name == std::vector<std::string>{"LONG"} ||
          syntax.index->name == std::vector<std::string>{"STRING"}))
@@ -5500,10 +5547,18 @@ void lower(RoutineCompilation &out, const std::string &source,
         report({DiagnosticCode::InvalidQueryShape, syntax.index->origin,
                 "INDEX BY %TYPE must resolve to a supported string type or PL/SQL integer"});
     }
+    collectionTypes.at(id) = std::move(owner);
   }
+  const auto collectionBinding = [&](const ProceduralSymbol &symbol) -> std::shared_ptr<const OracleCollectionBinding> {
+    if (symbol.oracleCollectionType) return collectionTypes.at(symbol.oracleCollectionType);
+    if (out.ast.dialect != Dialect::Oracle || out.ast.extension != SqlExtension::None) return {};
+    const auto &typed = symbolTypes.at(symbol.id);
+    if (typed && !typed->opaqueName.empty()) return oracleSystemCollection(typed->opaqueName);
+    return oracleSystemCollection(symbol.type.name);
+  };
   const auto collectionTypeOf = [&](const ModelExpression &value, ProceduralScopeId scope,
                                     std::size_t offset) -> OracleCollectionTypeId {
-    if (value.localSymbol && !value.localRecordMember)
+    if (value.localSymbol && !value.localRecordMember && !value.oracleCollectionSubscript)
       return out.ast.symbols.at(value.localSymbol).oracleCollectionType;
     if (value.kind != ExprKind::Call || value.name.empty() || value.name.size() > 2) return 0;
     for (; scope; scope = out.ast.scopes.at(scope).parent) {
@@ -5971,14 +6026,17 @@ void lower(RoutineCompilation &out, const std::string &source,
             const auto valueType = valueCategory(*typed);
             const bool record = symbol.record;
             const auto recordDefinition = record ? proceduralRecordType(out, node.scope, id) : nullptr;
+            const auto collection = collectionBinding(symbol);
+            const bool writable = routineSymbolWritable({out.ast.dialect, out.ast.extension}, symbol);
             if (!spelling.empty() && visible.insert(spelling).second)
               context.locals.push_back({{spelling}, id, valueType, typed, record, recordDefinition,
                                         cursorQuery && symbol.kind == SymbolKind::CursorParameter,
-                                        routineSymbolWritable({out.ast.dialect, out.ast.extension}, symbol)});
+                                        writable, collection});
             if (triggerCondition && damengRow(id) && (spelling == ":OLD" || spelling == ":NEW"))
               context.locals.push_back({{spelling.substr(1)}, id, valueType, typed, record, recordDefinition});
             if (!symbol.name.empty() && !label.empty() && visibleQualified.emplace(label, symbol.name).second)
-              context.locals.push_back({{label, symbol.name}, id, valueType, typed, record, recordDefinition});
+              context.locals.push_back({{label, symbol.name}, id, valueType, typed, record, recordDefinition,
+                                        false, writable, collection});
             if (const auto position = positional.find(id); position != positional.end()) {
               if (!charge(sizeof(ExternalSymbol) + sizeof(std::string) + position->second.size(), node.origin))
                 return;
@@ -6095,6 +6153,16 @@ void lower(RoutineCompilation &out, const std::string &source,
           report({DiagnosticCode::InvalidQueryShape, node.expression,
                   "Dameng trigger WHEN requires one Boolean expression without subqueries"});
       }
+      if (!completionAt && node.kind == ProceduralKind::OracleCollectionIndex && c->ok()) {
+        const auto shape = collectionBinding(out.ast.symbols.at(node.target));
+        const auto &query = c->model.front();
+        if (shape && query.projections.size() == 1) {
+          const auto &index = query.expressions.at(query.projections.front().expression);
+          if (incompatibleOracleCollectionKey(shape->index, c->model.types.get(index.sqlType)))
+            report({DiagnosticCode::InvalidQueryShape, node.expression,
+                    "index expression is incompatible with the Oracle collection index type"});
+        }
+      }
       if (node.kind == ProceduralKind::IterationCollection && c->ok()) {
         const auto parent = collectionSources.find(static_cast<std::uint32_t>(&node - out.ast.nodes.data()));
         if (parent != collectionSources.end() && c->model.roots.size() == 1) {
@@ -6109,19 +6177,17 @@ void lower(RoutineCompilation &out, const std::string &source,
                 (value.localSymbol == loop.target ||
                  (loop.secondaryIterand && value.localSymbol == loop.secondaryIterand->symbol));
             const auto local = collectionTypeOf(value, node.scope, node.expression.begin);
-            const auto *element = local ? &collectionTypes.at(local).element :
-                                          oracleSystemCollectionElement(valueType.opaqueName);
-            if (!element && value.kind == ExprKind::Call)
-              element = oracleSystemCollectionElement(value.name);
-            if (!element && value.localSymbol && !value.localRecordMember)
-              element = oracleSystemCollectionElement(out.ast.symbols.at(value.localSymbol).type.name);
-            if (selfSource || (!element && (valueType.family != TypeFamily::Unknown || value.localRecord))) {
+            auto shape = local ? collectionTypes.at(local) : oracleSystemCollection(valueType.opaqueName);
+            if (!shape && value.kind == ExprKind::Call)
+              shape = oracleSystemCollection(value.name);
+            if (!shape && value.localSymbol && !value.localRecordMember && !value.oracleCollectionSubscript)
+              shape = collectionBinding(out.ast.symbols.at(value.localSymbol));
+            if (selfSource || (!shape && (valueType.family != TypeFamily::Unknown || value.localRecord))) {
               if (!completionAt)
                 report({DiagnosticCode::InvalidQueryShape, node.expression, selfSource
                     ? "a collection iteration source cannot be its own uninitialized iterand"
                     : "Oracle collection iteration requires a collection expression"});
-            } else if (element) {
-              const auto &indexType = local ? collectionTypes.at(local).index : oracleIntegerIndex;
+            } else if (shape) {
               const auto bindIterand = [&](ProceduralSymbolId id, bool explicitType, const SqlType &inferred,
                                            bool elementIterand) {
                 if (firstControl && !explicitType) {
@@ -6133,7 +6199,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                     if (definition.elementRecord) {
                       symbol.record = true;
                       symbol.oracleRecordType = definition.elementRecord;
-                      out.records[id] = collectionTypes.at(local).elementRecord;
+                      out.records[id] = shape->elementRecord;
                     }
                   }
                 }
@@ -6151,10 +6217,10 @@ void lower(RoutineCompilation &out, const std::string &source,
                           "Oracle collection element or index type is incompatible with the iterand"});
               };
               bindIterand(loop.target, loop.explicitIterandType,
-                          control.kind == ForIterationKind::Values ? *element : indexType,
+                          control.kind == ForIterationKind::Values ? shape->element : shape->index,
                           control.kind == ForIterationKind::Values);
               if (loop.secondaryIterand)
-                bindIterand(loop.secondaryIterand->symbol, loop.secondaryIterand->explicitType, *element, true);
+                bindIterand(loop.secondaryIterand->symbol, loop.secondaryIterand->explicitType, shape->element, true);
             }
           } else if (!completionAt) {
             report({DiagnosticCode::InvalidQueryShape, node.expression, "expected one Oracle collection expression"});
@@ -6219,7 +6285,7 @@ void lower(RoutineCompilation &out, const std::string &source,
               value.oracleRecordConstructor != destination.oracleRecordType)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "record constructor type differs from the destination's declared type"});
-          if (destination.oracleCollectionType)
+          if (destination.oracleCollectionType && !node.oracleCollectionIndex)
             if (const auto valueCollection = collectionTypeOf(value, node.scope, node.expression.begin);
                 valueCollection && valueCollection != destination.oracleCollectionType)
               report({DiagnosticCode::InvalidQueryShape, node.expression,
@@ -8075,6 +8141,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     if (n.syntax.oracleRefCursor) out << ",\"refCursorType\":" << n.syntax.oracleRefCursor;
     if (n.syntax.oracleRecord) out << ",\"oracleRecordType\":" << n.syntax.oracleRecord;
     if (n.syntax.oracleCollection) out << ",\"oracleCollectionType\":" << n.syntax.oracleCollection;
+    if (n.syntax.oracleCollectionIndex) out << ",\"oracleCollectionIndex\":" << n.syntax.oracleCollectionIndex;
     if (n.syntax.oracleSubprogram) {
       const auto &local = c.ast.oracleSubprograms.at(n.syntax.oracleSubprogram);
       out << ",\"localSubprogram\":{\"name\":";
