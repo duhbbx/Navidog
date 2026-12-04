@@ -1593,6 +1593,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.mysqlFileOutput->origin, "MySQL file output requires explicit target path, file and encoding semantics");
     if (q.postgresNotification && source != target)
       issue(errors, q.origin, "PostgreSQL notifications require a native channel and transaction delivery model");
+    if (q.postgresRuntimeSetting && q.postgresRuntimeSetting->polarPartitionValidation) {
+      const auto status = featureStatus(target, targetLanguage, SqlFeature::PolarDbSkipPartitionConstraintValidation);
+      if (status != FeatureStatus::Available)
+        errors.push_back({status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                                       : DiagnosticCode::UnsupportedSyntax,
+            q.postgresRuntimeSetting->parameterOrigin, "this partition validation parameter requires a compatible PolarDB target"});
+    }
     if (q.postgresRole && source != target)
       issue(errors, q.origin, "PostgreSQL roles require explicit target account, membership and authentication mappings");
     if (q.oracleStorage) {

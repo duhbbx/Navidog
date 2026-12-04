@@ -68,6 +68,10 @@ int main() {
       const std::string attach = "ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOC";
       expect(completeSql(Dialect::PostgreSQL, attach, attach.size(), nullptr, {}, options),
              "NOCHECK_CONSTRAINT", CompletionKind::Keyword);
+      const std::string setting = "SET polar_enable_skip_partition_constraint_check TO O";
+      const auto settings = completeSql(Dialect::PostgreSQL, setting, setting.size(), nullptr, {}, options);
+      expect(settings, "ON", CompletionKind::Keyword);
+      expect(settings, "OFF", CompletionKind::Keyword);
       options.language.postgresMajor = 16;
       check(!find(completeSql(Dialect::PostgreSQL, attach, attach.size(), nullptr, {}, options),
                   "NOCHECK_CONSTRAINT", CompletionKind::Keyword), "old PolarDB suggested new partition validation grammar");

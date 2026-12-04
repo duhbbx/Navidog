@@ -85,12 +85,14 @@ struct ScriptContext::Impl {
   LocalNamePolicy pgDefaultRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
   LocalNamePolicy pgSessionRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
   LocalNamePolicy pgEffectiveRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
+  std::optional<bool> polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation;
   bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
     std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits, duckDbMacroEdits;
     std::size_t routines, bytes, cursorGeneration;
     PgPathState pgSessionPath, pgEffectivePath;
     LocalNamePolicy pgSessionRoutinePolicy, pgEffectiveRoutinePolicy;
+    std::optional<bool> polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation;
     bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited;
   };
   struct Savepoint {
@@ -152,6 +154,7 @@ struct ScriptContext::Impl {
             pgForeignImportUndo.size(), duckDbMacroUndo.size(),
             routines.size(), bytes, cursorGeneration,
             pgSessionPath, pgEffectivePath, pgSessionRoutinePolicy, pgEffectiveRoutinePolicy,
+            polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation,
             pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
   }
   void begin(bool fromSavepoint = false) {
@@ -178,6 +181,8 @@ struct ScriptContext::Impl {
     pgEffectivePath = std::move(state.pgEffectivePath);
     pgSessionRoutinePolicy = state.pgSessionRoutinePolicy;
     pgEffectiveRoutinePolicy = state.pgEffectiveRoutinePolicy;
+    polarSessionSkipPartitionValidation = state.polarSessionSkipPartitionValidation;
+    polarEffectiveSkipPartitionValidation = state.polarEffectiveSkipPartitionValidation;
     pgSessionPrincipalUnknown = state.pgSessionPrincipalUnknown;
     pgEffectivePrincipalUnknown = state.pgEffectivePrincipalUnknown;
     inherited = state.inherited;
@@ -197,6 +202,7 @@ struct ScriptContext::Impl {
   void finish() {
     pgEffectivePath = pgSessionPath;
     pgEffectiveRoutinePolicy = pgSessionRoutinePolicy;
+    polarEffectiveSkipPartitionValidation = polarSessionSkipPartitionValidation;
     pgEffectivePrincipalUnknown = pgSessionPrincipalUnknown;
     transactionStart.reset();
     savepoints.clear();
@@ -688,8 +694,10 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
       d->names.cockroachTransactionTimestamp = parent->namesAtStatement({}).cockroachTransactionTimestamp;
       d->pgDefaultRoutinePolicy = parent->d->pgDefaultRoutinePolicy;
       d->names.postgresRoutineNamePolicy = parent->d->pgEffectiveRoutinePolicy;
+      d->names.polarSkipPartitionValidation = parent->d->polarEffectiveSkipPartitionValidation;
     }
     d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy = d->names.postgresRoutineNamePolicy;
+    d->polarSessionSkipPartitionValidation = d->polarEffectiveSkipPartitionValidation = d->names.polarSkipPartitionValidation;
     d->pgSessionPath = d->pgEffectivePath = {d->names.postgresSearchPath, d->names.postgresSearchPathUnknown};
   }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
@@ -718,6 +726,8 @@ void ScriptContext::invalidate() {
   d->names.trinoRoutinePath.reset();
   d->names.damengIdentityInsert.reset();
   d->names.firebirdDecFloat = {};
+  d->polarSessionSkipPartitionValidation.reset();
+  d->polarEffectiveSkipPartitionValidation.reset();
   d->oracleGroupByPosition.reset();
   d->oracleTablespaces.clear();
   d->names.tiDbReadContext = TiDbReadContext::Current;
@@ -759,6 +769,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->dialect == Dialect::PostgreSQL) {
     result.cockroachTransactionTimestamp = d->names.cockroachTransactionTimestamp;
     result.postgresRoutineNamePolicy = d->pgEffectiveRoutinePolicy;
+    result.polarSkipPartitionValidation = d->polarEffectiveSkipPartitionValidation;
     result.postgresSearchPath = d->pgEffectivePath.entries;
     result.postgresSearchPathUnknown = d->pgEffectivePath.unknown ||
         (d->pgEffectivePrincipalUnknown && !result.postgresSearchPath);
@@ -2198,10 +2209,16 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (setting->action == PgSettingAction::Reset && setting->form == PgSettingForm::All) {
       d->pgSessionPath = d->pgEffectivePath = Impl::PgPathState{{}, true};
       d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy = d->pgDefaultRoutinePolicy;
+      d->polarSessionSkipPartitionValidation.reset();
+      d->polarEffectiveSkipPartitionValidation.reset();
     }
     if (const auto &policy = setting->routineNamePolicy) {
       d->pgEffectiveRoutinePolicy = policy->value.value_or(d->pgDefaultRoutinePolicy);
       if (!local) d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy;
+    }
+    if (const auto &policy = setting->polarPartitionValidation) {
+      d->polarEffectiveSkipPartitionValidation = policy->skip;
+      if (!local) d->polarSessionSkipPartitionValidation = policy->skip;
     }
     if (setting->parameter.size() == 1) {
       const auto parameter = asciiUpper(setting->parameter.front());
@@ -2961,6 +2978,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (!q.ddl)
     return {};
   const auto &ddl = *q.ddl;
+  if (ddl.postgresPartitionLink && ddl.postgresPartitionLink->polarSkipConstraintValidation &&
+      d->polarEffectiveSkipPartitionValidation == false)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, *ddl.postgresPartitionLink->polarSkipConstraintValidation,
+                      "NOCHECK_CONSTRAINT requires polar_enable_skip_partition_constraint_check to be enabled"};
   if (ddl.object == ObjectKind::Type) return d->observePostgresType(q, *this);
   if (ddl.duckDbMacro) return d->observeDuckDbMacro(program, q);
   constexpr auto tableGroup = CatalogObjectKind::TableGroup;

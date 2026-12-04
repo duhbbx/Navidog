@@ -9,6 +9,7 @@
 #include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "parser.hpp"
+#include "polardb_postgres.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_keywords.hpp"
 #include "sqlserver_session.hpp"
@@ -7049,6 +7050,10 @@ class Completer {
     for (const std::string parameter : {"search_path", "application_name", "client_encoding", "datestyle", "enable_seqscan",
          "idle_in_transaction_session_timeout", "jit", "lock_timeout", "standard_conforming_strings", "statement_timeout", "work_mem"})
       add(parameter, parameter + (set ? " TO " : ""), "PostgreSQL run-time parameter", CompletionKind::Keyword, 142);
+    if (featureStatus(dialect, options.language, SqlFeature::PolarDbSkipPartitionConstraintValidation) == FeatureStatus::Available) {
+      const std::string parameter(polarSkipPartitionValidationParameter);
+      add(parameter, parameter + (set ? " TO " : ""), "PolarDB partition constraint validation", CompletionKind::Keyword, 142);
+    }
     add("TIME ZONE", set ? "TIME ZONE " : "TIME ZONE", "PostgreSQL session time zone", CompletionKind::Keyword, 142);
   }
   bool postgresRoleGrammar() {

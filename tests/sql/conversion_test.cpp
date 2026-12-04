@@ -179,8 +179,20 @@ void polarDbPartitionAttach() {
   const auto standard = compile(pg, attach);
   require(!standard->ok() && standard->diagnostics.front().range.begin == range.begin,
           "standard PostgreSQL accepted the vendor option or reported the wrong source location");
+  const std::string enable = "SET polar_enable_skip_partition_constraint_check TO on;";
+  const auto enabled = good(pg, pg, enable + " " + attach, native);
+  require(enabled.sql.find("NOCHECK_CONSTRAINT") != std::string::npos &&
+          enabled.sql.find("polar_enable_skip_partition_constraint_check") != std::string::npos,
+          "PolarDB conversion lost the session prerequisite of unchecked attachment");
+  const std::string disabled = "SET polar_enable_skip_partition_constraint_check TO off; " + attach;
+  const auto rejected = convertSql(pg, pg, disabled, native);
+  require(!rejected.ok() && rejected.sql.empty() && !rejected.diagnostics.empty() &&
+          rejected.diagnostics.front().code == DiagnosticCode::InvalidQueryShape &&
+          rejected.diagnostics.front().range.begin == disabled.find("nocheck_constraint"),
+          "PolarDB conversion ignored the effective disabled validation switch or lost the source token");
   native.targetLanguage->extension = SqlExtension::None;
   bad(pg, pg, attach, native);
+  bad(pg, pg, enable, native);
   good(pg, pg, "ALTER TABLE ops.events ATTACH PARTITION ops.january FOR VALUES FROM (1) TO (2);", native);
   native.targetLanguage->extension = polar->extension;
   native.targetLanguage->postgresMajor = 16;

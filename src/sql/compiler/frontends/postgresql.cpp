@@ -2,11 +2,34 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "../postgresql_keywords.hpp"
+#include "../polardb_postgres.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <set>
 namespace navidog::sql::compiler {
+namespace {
+
+std::optional<bool> partitionValidationSwitch(const PgSettingValue &value) {
+  const auto text = std::string_view(value.value);
+  if (value.kind == PgSettingValueKind::Number && !text.empty()) {
+    auto digits = text;
+    if (digits.front() == '+') digits.remove_prefix(1);
+    int number = 0;
+    const auto *end = digits.data() + digits.size();
+    const auto parsed = std::from_chars(digits.data(), end, number);
+    if (parsed.ec == std::errc{} && parsed.ptr == end && (number == 0 || number == 1)) return number == 1;
+  }
+  if (value.kind != PgSettingValueKind::Text || text.empty()) return {};
+  const auto word = asciiUpper(text);
+  const auto prefix = [&](std::string_view choice) { return choice.substr(0, word.size()) == word; };
+  if (word == "1" || word == "ON" || prefix("TRUE") || prefix("YES")) return true;
+  if (word == "0" || prefix("FALSE") || prefix("NO") || (word.size() > 1 && prefix("OFF"))) return false;
+  return {};
+}
+
+} // namespace
+
 bool PostgreSQLParser::sessionStatementAhead() const {
   if (!usesCoreSqlGrammar(context_.options.extension)) return false;
   if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return true;
@@ -90,6 +113,10 @@ Statement PostgreSQLParser::sessionStatement() {
        (parameters.size() == 1 && parameters.front() == "plpgsql.variable_conflict"));
   if (variableConflict && setting->action != PgSettingAction::Show)
     setting->routineNamePolicy.emplace();
+  if (setting->form == PgSettingForm::Parameter && parameters.size() == 1 &&
+      parameters.front() == polarSkipPartitionValidationParameter &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::PolarDbSkipPartitionConstraintValidation) == FeatureStatus::Available)
+    setting->polarPartitionValidation.emplace();
   if (!set) return statement;
   const bool zone = setting->form == PgSettingForm::TimeZone;
   if (!zone && !namesAlias && !principalAlias && !eat("TO") && !eat("=")) {
@@ -103,7 +130,8 @@ Statement PostgreSQLParser::sessionStatement() {
                          : std::vector<std::string>{"DEFAULT"};
     if (!zone && !namesAlias && !principalAlias && setting->parameter.size() == 1) {
       const auto &parameter = setting->parameter.front();
-      if (parameter == "jit" || parameter == "enable_seqscan" || parameter == "standard_conforming_strings")
+      if (parameter == "jit" || parameter == "enable_seqscan" || parameter == "standard_conforming_strings" ||
+          setting->polarPartitionValidation)
         nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), {"ON", "OFF"});
     }
     if (variableConflict)
@@ -136,11 +164,11 @@ Statement PostgreSQLParser::sessionStatement() {
       setting->values.push_back(runtimeSettingValue(zone));
     } while (!zone && eat(","));
   }
+  const auto reportPolicy = [&](SourceRange where, const char *message) {
+    if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+      analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, where, message});
+  };
   if (variableConflict) {
-    const auto reportPolicy = [&](SourceRange where, const char *message) {
-      if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
-        analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, where, message});
-    };
     if (setting->values.size() != 1) {
       reportPolicy(setting->values.at(1).origin, "plpgsql.variable_conflict accepts one value");
     } else {
@@ -154,6 +182,15 @@ Statement PostgreSQLParser::sessionStatement() {
         setting->routineNamePolicy->value = LocalNamePolicy::ErrorOnConflict;
       else if (value.kind != PgSettingValueKind::Default)
         reportPolicy(value.origin, "plpgsql.variable_conflict requires error, use_variable, use_column or DEFAULT");
+    }
+  }
+  if (auto &policy = setting->polarPartitionValidation) {
+    if (setting->values.size() != 1) {
+      reportPolicy(setting->values.at(1).origin, "PolarDB partition constraint policy accepts one Boolean value");
+    } else if (const auto &value = setting->values.front(); value.kind != PgSettingValueKind::Default) {
+      policy->skip = partitionValidationSwitch(value);
+      if (!policy->skip)
+        reportPolicy(value.origin, "PolarDB partition constraint policy requires a Boolean value or DEFAULT");
     }
   }
   if (context_.options.postgresMajor && context_.options.postgresAtLeast(19) &&

@@ -1921,6 +1921,11 @@ void postgresRuntimeSettingJson(std::ostream &out, const PgRuntimeSetting *setti
   strings(out, setting->parameter);
   out << ",\"range\":";
   range(out, setting->parameterOrigin);
+  if (setting->polarPartitionValidation) {
+    out << ",\"polarSkipPartitionValidation\":";
+    if (const auto skip = setting->polarPartitionValidation->skip) out << (*skip ? "true" : "false");
+    else out << "null";
+  }
   out << ",\"values\":[";
   bool comma = false;
   for (const auto &value : setting->values) {
@@ -4094,6 +4099,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     if (m.groupByAll) out << ",\"groupByAll\":true";
     if (m.oracleGroupingKeysResolved) out << ",\"oracleGroupingKeysResolved\":true";
     if (m.context.oracleGroupByPositionEnabled) out << ",\"oracleGroupByPositionEnabled\":true";
+    if (m.context.polarSkipPartitionValidation)
+      out << ",\"effectivePolarSkipPartitionValidation\":" << (*m.context.polarSkipPartitionValidation ? "true" : "false");
     if (m.groupQuantifier)
       out << ",\"groupQuantifier\":" << json(m.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct")
           << ",\"groupingSetMultiplicityResolved\":" << (m.groupingSetMultiplicityResolved ? "true" : "false");

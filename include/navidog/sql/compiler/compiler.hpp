@@ -1150,12 +1150,16 @@ struct PgRuntimeSetting {
   struct RoutineNamePolicy {
     std::optional<LocalNamePolicy> value; // DEFAULT or RESET restores the starting policy.
   };
+  struct PolarPartitionValidation {
+    std::optional<bool> skip; // DEFAULT, RESET and SHOW carry no Boolean assignment.
+  };
   PgSettingAction action = PgSettingAction::Set;
   PgSettingForm form = PgSettingForm::Parameter;
   std::vector<std::string> parameter;
   SourceRange parameterOrigin;
   std::vector<PgSettingValue> values;
   std::optional<RoutineNamePolicy> routineNamePolicy;
+  std::optional<PolarPartitionValidation> polarPartitionValidation;
 };
 template <class Name> struct BasicPgNotification {
   std::optional<Name> channel; // Absent for UNLISTEN *.
@@ -3552,6 +3556,7 @@ struct NameResolutionContext {
   // A null pointer means the session setting is unknown.
   std::shared_ptr<const BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert = {};
   LocalNamePolicy postgresRoutineNamePolicy = LocalNamePolicy::ErrorOnConflict;
+  std::optional<bool> polarSkipPartitionValidation;
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
 };

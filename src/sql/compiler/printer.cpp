@@ -5628,6 +5628,9 @@ public:
     case StatementKind::PostgresRuntimeSetting: {
       if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresRuntimeSetting)
         fail("the run-time setting requires native PostgreSQL session semantics");
+      if (q.postgresRuntimeSetting->polarPartitionValidation &&
+          !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::PolarDbSkipPartitionConstraintValidation))
+        fail("this partition validation parameter requires a compatible PolarDB target");
       postgresParameterSetting(*q.postgresRuntimeSetting);
       break;
     }
