@@ -5,7 +5,7 @@
 
 namespace navidog::sql::compiler {
 namespace {
-enum class PathState { Active, Returned, Broken, Continued, Unknown };
+enum class PathState { Active, Returned, Broken, Continued, Thrown, Unknown };
 struct ResultShape {
   std::shared_ptr<const TableDefinition> output;
   std::optional<Diagnostic> conflict = {};
@@ -136,11 +136,17 @@ class Description {
     result.results.insert(result.results.end(), effect.results.begin(), effect.results.end());
     return result;
   }
-  void loop(const ProceduralAstNode &node, Paths &paths) {
+  void joinEffects(Paths &paths, const Path &prefix, const Paths &effects, SourceRange branch) {
+    Paths candidates;
+    candidates.reserve(effects.size());
+    for (const auto &effect : effects) candidates.push_back(applyEffect(prefix, effect, branch));
+    join(paths, std::move(candidates), branch);
+  }
+  void loop(const ProceduralAstNode &node, Paths &paths, bool guarded) {
     // Compute one possible iteration once. The condition may be false initially
     // or after an iteration, so the incoming zero-iteration paths stay live.
     Paths iteration(1);
-    visit(node.children, iteration);
+    visit(node.children, iteration, guarded);
     const SourceRange branch{node.origin.begin, node.origin.begin + 5};
     for (auto &effect : iteration) {
       if (effect.state == PathState::Broken) {
@@ -154,19 +160,39 @@ class Description {
     Paths alternatives;
     for (const auto &prefix : paths) {
       if (prefix.state != PathState::Active) continue;
-      Paths effects;
-      effects.reserve(iteration.size());
-      for (const auto &effect : iteration) effects.push_back(applyEffect(prefix, effect, branch));
-      join(alternatives, std::move(effects), branch);
+      joinEffects(alternatives, prefix, iteration, branch);
     }
     join(paths, std::move(alternatives), branch);
   }
-  void visit(const std::vector<std::uint32_t> &nodes, Paths &paths) {
+  void tryCatch(const ProceduralAstNode &node, Paths &paths, bool guarded) {
+    const SourceRange branch{node.origin.begin, node.origin.begin + 5};
+    Paths attempted(1), handler(1);
+    visit(node.children, attempted, true);
+    visit(node.otherwise, handler, guarded);
+    // SQL Server describes the CATCH even when it cannot prove that a TRY
+    // statement will raise an error. An explicit THROW also carries any
+    // result sets emitted before it into the handler.
+    Paths outcomes = handler, completed;
+    for (auto &effect : attempted) {
+      if (effect.state == PathState::Thrown)
+        joinEffects(outcomes, effect, handler, branch);
+      else
+        completed.push_back(std::move(effect));
+    }
+    join(outcomes, std::move(completed), branch);
+    Paths after;
+    for (auto &path : paths)
+      if (path.state != PathState::Active) after.push_back(std::move(path));
+    for (const auto &path : paths)
+      if (path.state == PathState::Active) joinEffects(after, path, outcomes, branch);
+    paths = std::move(after);
+  }
+  void visit(const std::vector<std::uint32_t> &nodes, Paths &paths, bool guarded = false) {
     for (const auto child : nodes) {
       charge(paths.size());
       const auto &node = batch.procedure.ast.nodes.at(child);
       if (node.kind == ProceduralKind::Block) {
-        visit(node.children, paths);
+        visit(node.children, paths, guarded);
         continue;
       }
       if (node.kind == ProceduralKind::If) {
@@ -177,22 +203,31 @@ class Description {
           path.branch = branch;
           alternative.push_back(path);
         }
-        visit(node.children, paths);
-        visit(node.otherwise, alternative);
+        visit(node.children, paths, guarded);
+        visit(node.otherwise, alternative, guarded);
         join(paths, std::move(alternative), branch);
         continue;
       }
       if (node.kind == ProceduralKind::While) {
-        loop(node, paths);
+        loop(node, paths, guarded);
+        continue;
+      }
+      if (node.kind == ProceduralKind::TsqlTryCatch) {
+        tryCatch(node, paths, guarded);
         continue;
       }
       if (node.kind == ProceduralKind::Declare || node.kind == ProceduralKind::Assign ||
           node.kind == ProceduralKind::SqlServerTableDeclaration || node.kind == ProceduralKind::SetNoCountOn ||
           node.kind == ProceduralKind::SetNoCountOff) continue;
+      Paths interrupted;
       for (auto &path : paths) {
         if (path.state != PathState::Active) continue;
-        if (node.kind == ProceduralKind::Return || node.kind == ProceduralKind::TsqlThrow) {
+        if (node.kind == ProceduralKind::Return) {
           path.state = PathState::Returned;
+          continue;
+        }
+        if (node.kind == ProceduralKind::TsqlThrow || node.kind == ProceduralKind::Rethrow) {
+          path.state = PathState::Thrown;
           continue;
         }
         if (node.kind == ProceduralKind::Exit || node.kind == ProceduralKind::Continue) {
@@ -213,12 +248,18 @@ class Description {
             if (path.results.size() + leaf->resultSets.size() > options.limits.statements)
               throw DescriptionLimit{};
             for (const auto &shape : leaf->resultSets) path.results.push_back({shape});
+            if (guarded && !leaf->resultSets.empty()) {
+              // An error may arrive after the server starts a result set.
+              charge(path.results.size() + 1);
+              interrupted.push_back({PathState::Thrown, path.results, node.origin});
+            }
             if (leaf->resultCountKnown) continue;
           }
         }
         // Runtime calls and session changes can alter the later descriptors.
         path.state = PathState::Unknown;
       }
+      if (!interrupted.empty()) join(paths, std::move(interrupted), node.origin);
     }
   }
 

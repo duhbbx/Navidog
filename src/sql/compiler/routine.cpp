@@ -7233,6 +7233,15 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       if (sqlServerLeafResults && c->ok() && c->sqlServerBatch)
         sqlServerLeafResults->at(&node - out.ast.nodes.data()) = c->sqlServerBatch;
+      if (out.ast.dialect == Dialect::SQLServer && c->syntaxValid && !completionAt && !sqlServerLeafResults) {
+        const auto available = node.expression.end - node.expression.begin;
+        for (const auto range : c->identifierRanges) {
+          if (range.begin < prefix.size() || range.end > prefix.size() + available) continue;
+          if (!charge(sizeof(SourceRange), node.origin)) return;
+          out.sqlServerIdentifiers.push_back({node.expression.begin + range.begin - prefix.size(),
+                                               node.expression.begin + range.end - prefix.size()});
+        }
+      }
       if (out.ast.dialect == Dialect::PostgreSQL && c->ok()) {
         for (const auto id : c->model.roots) {
           const auto &statement = c->model.queries.at(id - 1);

@@ -107,3 +107,45 @@ BEGIN
   WHILE 1 = 0 BEGIN EXIT; END;
 END;
 SQL
+
+case catch-rethrow-to-enclosing-handler routine-valid <<SQL
+CREATE PROCEDURE dbo.read_error AS
+BEGIN TRY
+  BEGIN TRY
+    THROW 50001, N'bad input', 3;
+  END TRY
+  BEGIN CATCH
+    THROW;
+  END CATCH;
+END TRY
+BEGIN CATCH
+  SELECT ERROR_NUMBER() AS error_no, ERROR_STATE() AS state_no,
+    ERROR_MESSAGE() AS message, ERROR_PROCEDURE() AS routine_name;
+END CATCH;
+SQL
+
+case catch-jump-to-enclosing-while routine-valid <<SQL
+CREATE PROCEDURE dbo.retry_work @attempts int AS
+BEGIN
+  WHILE @attempts > 0
+  BEGIN TRY
+    SET @attempts -= 1;
+    IF @attempts > 0 THROW 50002, N'retry', 1;
+    BREAK;
+  END TRY
+  BEGIN CATCH
+    CONTINUE;
+  END CATCH;
+  SELECT @attempts AS remaining;
+END;
+SQL
+
+case bare-throw-in-try-without-handler routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.reject_rethrow AS
+BEGIN TRY
+  THROW;
+END TRY
+BEGIN CATCH
+  SELECT ERROR_NUMBER();
+END CATCH;
+SQL

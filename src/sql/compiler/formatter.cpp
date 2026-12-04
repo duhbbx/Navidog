@@ -1398,8 +1398,11 @@ public:
         routineBase = indent;
         state.ddl = t.up;
       }
-      if (routine && (t.is("AS") || t.is("IS")) &&
-          (dialect == Dialect::Oracle || dialect == Dialect::SQLServer) &&
+      const bool sqlServerBodyStart = dialect == Dialect::SQLServer && t.is("AS") &&
+          (state.ddl == "PROCEDURE" || state.ddl == "PROC" || state.ddl == "FUNCTION" || state.ddl == "TRIGGER") &&
+          !is(previousCodeToken(i), "EXECUTE");
+      if (routine && (sqlServerBodyStart ||
+                      (dialect == Dialect::Oracle && (t.is("AS") || t.is("IS")))) &&
           !(options.language.extension == SqlExtension::Dameng && state.ddl == "TRIGGER" && blocks.empty()) &&
           top()) {
         newLine(routineBase);
@@ -1599,9 +1602,11 @@ FormatResult runFormat(Dialect dialect, std::string source,
                  (dialect == Dialect::Oracle && (token.is("DECLARE") || token.is("BEGIN"))) ||
                  (language.extension == SqlExtension::Dameng && token.is("TRIGGER"));
         });
+    std::vector<SourceRange> routineIdentifiers;
     if (routineHeader) {
-      const auto script = checkSqlScript(dialect, source, language);
+      auto script = checkSqlScript(dialect, source, language);
       result.syntaxSupported = script.routines != 0 && script.ok();
+      routineIdentifiers = std::move(script.sqlServerRoutineIdentifiers);
       for (const auto range : script.oracleSqlMacroAttributes) markContextualKeywords(range);
       for (const auto range : script.oracleReturningModifiers) markContextualKeywords(range);
       for (const auto header : script.oracleForallHeaders) {
@@ -1674,6 +1679,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
       }
     }
     std::unordered_set<std::size_t> names;
+    for (auto range : routineIdentifiers)
+      names.insert(range.begin);
     for (auto range : ast->identifierRanges)
       names.insert(range.begin);
     for(ExprId id=1;id<=ast->ast.size();++id) {

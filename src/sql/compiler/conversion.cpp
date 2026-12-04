@@ -958,6 +958,8 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       ++result.routines;
       auto routine = compileRoutinePrefix(dialect, normalized.substr(begin),
                                           options, activeCatalog, context.namesAtStatement(names));
+      for (const auto range : routine.sqlServerIdentifiers)
+        result.sqlServerRoutineIdentifiers.push_back({begin + range.begin, begin + range.end});
       recordMacro(routine.ast.oracleSqlMacro);
       if (const auto &package = routine.ast.oraclePackageBody)
         for (const auto &declaration : package->declarations)

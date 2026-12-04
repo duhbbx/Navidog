@@ -1202,6 +1202,53 @@ int main() {
                   replay.sql.find("BREAK;") != std::string::npos &&
                   checkSqlScript(Dialect::SQLServer, replay.sql).ok(),
               "T-SQL loop controls were lost in native generation");
+      conflict("BEGIN TRY SELECT 1 AS id; END TRY "
+               "BEGIN CATCH SELECT 2 AS id, 3 AS extra; END CATCH;", "column counts");
+      conflict("BEGIN TRY SELECT 1 AS id; THROW 50001, N'x', 1; END TRY "
+               "BEGIN CATCH SELECT CAST(2 AS bigint) AS id; END CATCH;", "incompatible types");
+      const auto caught = describe("BEGIN TRY THROW 50001, N'x', 1; SELECT 1 AS unreachable, 2 AS extra; "
+          "END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS error_no, ERROR_MESSAGE() AS message, "
+          "ERROR_PROCEDURE() AS module; END CATCH;");
+      require(caught->resultCountKnown && caught->advisories.empty() && caught->resultSets.size() == 1 &&
+                  caught->resultSets.front()->columns.size() == 3,
+              "CATCH did not replace statements after THROW on the exceptional path");
+      const auto &errorNo = caught->resultSets.front()->columns[0].sqlType;
+      const auto &message = caught->resultSets.front()->columns[1].sqlType;
+      const auto &module = caught->resultSets.front()->columns[2].sqlType;
+      require(errorNo && errorNo->family == TypeFamily::Integer && errorNo->bits == 32 &&
+                  errorNo->nullability == Nullability::Nullable &&
+                  message && message->nationalCharacter == true && message->length == 4000 &&
+                  message->lengthUnit == LengthUnit::Utf16CodeUnits &&
+                  message->nullability == Nullability::Nullable &&
+                  module && module->nationalCharacter == true && module->length == 128,
+              "T-SQL exception information lost its native result types");
+      const auto rethrown = describe("BEGIN TRY BEGIN TRY THROW 50001, N'x', 1; END TRY "
+          "BEGIN CATCH THROW; END CATCH; SELECT 1 AS unreachable, 1 AS extra; END TRY "
+          "BEGIN CATCH SELECT 2 AS id; END CATCH;");
+      require(rethrown->resultCountKnown && rethrown->advisories.empty() &&
+                  rethrown->resultSets.size() == 1 && rethrown->resultSets[0]->columns[0].name == "id",
+              "an inner CATCH rethrow did not reach the enclosing CATCH");
+      const auto stopped = describe("BEGIN TRY THROW 50001, N'x', 1; END TRY "
+                                    "BEGIN CATCH RETURN; END CATCH; SELECT 1 AS unreachable;");
+      require(stopped->resultCountKnown && stopped->advisories.empty() && stopped->resultSets.empty(),
+              "RETURN from CATCH left following SQL reachable");
+      const auto partial = describe("BEGIN TRY SELECT 1 AS id; END TRY BEGIN CATCH SELECT 2 AS id; END CATCH;");
+      require(!partial->resultCountKnown && partial->advisories.empty() && !partial->resultSets.empty() &&
+                  partial->resultSets[0]->columns[0].name == "id",
+              "a possibly interrupted result was counted as unconditional");
+      const auto preserved = describe("SELECT 1 AS first_result; BEGIN TRY SELECT 2 AS id; END TRY "
+                                      "BEGIN CATCH SELECT 3 AS id, 4 AS extra; END CATCH;");
+      require(!preserved->resultCountKnown && preserved->advisories.size() == 1 &&
+                  preserved->resultSets.size() == 1 &&
+                  preserved->resultSets[0]->columns[0].name == "first_result",
+              "a later TRY/CATCH conflict erased an already emitted result descriptor");
+      const auto formatted = formatSql(Dialect::SQLServer,
+          "CREATE PROCEDURE dbo.catch_info AS BEGIN TRY THROW 50001, N'bad value', 1; "
+          "END TRY BEGIN CATCH SELECT ERROR_MESSAGE() AS message, ERROR_STATE() AS state; END CATCH;");
+      require(formatted.ok() && formatted.syntaxSupported &&
+                  formatted.sql.find("AS message") != std::string::npos &&
+                  formatted.sql.find("AS state") != std::string::npos,
+              "formatting a T-SQL handler recased or split its result aliases");
     }
     trinoScalarArrayUnnestConversion();
     db2MergeEmission();

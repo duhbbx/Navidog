@@ -2882,6 +2882,26 @@ class Inference {
         break;
       }
       if (e.aggregateInputOrder) operands.resize(e.argumentCount());
+      if (c.dialect == Dialect::SQLServer && op && !e.routineResolved && operands.empty()) {
+        const auto &name = op->name;
+        if (name == "ERROR_NUMBER" || name == "ERROR_SEVERITY" ||
+            name == "ERROR_STATE" || name == "ERROR_LINE") {
+          type = {};
+          type.family = TypeFamily::Integer;
+          type.bits = 32;
+          type.nullability = Nullability::Nullable;
+          break;
+        }
+        if (name == "ERROR_MESSAGE" || name == "ERROR_PROCEDURE") {
+          type = {};
+          type.family = TypeFamily::VarCharacter;
+          type.nationalCharacter = true;
+          type.length = name == "ERROR_MESSAGE" ? 4000 : 128;
+          type.lengthUnit = LengthUnit::Utf16CodeUnits;
+          type.nullability = Nullability::Nullable;
+          break;
+        }
+      }
       if (c.dialect == Dialect::SQLServer && op && op->name == "STRING_AGG" &&
           !e.routineResolved && operands.size() == 2) {
         const auto isCharacter = [](const SqlType &value) {

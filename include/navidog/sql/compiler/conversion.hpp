@@ -566,6 +566,7 @@ struct RoutineModel {
 struct RoutineCompilation {
   RoutineAst ast;
   RoutineModel model;
+  std::vector<SourceRange> sqlServerIdentifiers;
   std::map<ProceduralSymbolId, std::shared_ptr<const TableDefinition>> records;
   std::shared_ptr<const NameResolutionContext::LocalTables> sqlServerLocalTables;
   std::map<ProceduralScopeId, std::pair<ProceduralSymbolId, std::shared_ptr<const TableDefinition>>> queryLoopRecords;
@@ -583,6 +584,7 @@ RoutineCompilation compileRoutine(Dialect, std::string, LanguageOptions = {},
 struct ScriptCheckResult {
   std::vector<Diagnostic> diagnostics;
   std::vector<Diagnostic> runtimeDiagnostics;
+  std::vector<SourceRange> sqlServerRoutineIdentifiers;
   std::vector<SourceRange> oracleSqlMacroAttributes;
   std::vector<SourceRange> oracleForallHeaders; // Each range ends at the embedded statement start.
   std::vector<SourceRange> oracleReturningModifiers;
