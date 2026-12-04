@@ -183,3 +183,118 @@ BEGIN
   var_state.snapshot.qty := copied.qty;
 END;
 SQL
+
+catalog nonnull_column <<SQL
+CREATE TABLE inventory (item_id NUMBER(4) NOT NULL);
+SQL
+
+case explicit-variable-not-null-default-and-local-anchor routine-valid <<SQL
+DECLARE
+  qty NUMBER NOT NULL DEFAULT 8;
+  copied qty%TYPE := 7;
+BEGIN
+  copied := copied + qty;
+END;
+SQL
+
+case explicit-not-null-without-initializer routine-error InvalidQueryShape <<SQL
+DECLARE
+  qty NUMBER NOT NULL;
+BEGIN NULL; END;
+SQL
+
+case anchored-variable-inherits-not-null-but-not-default routine-error InvalidQueryShape <<SQL
+DECLARE
+  qty NUMBER NOT NULL := 8;
+  copied qty%TYPE;
+BEGIN NULL; END;
+SQL
+
+case anchored-variable-literal-null-is-invalid routine-error InvalidQueryShape <<SQL
+DECLARE
+  qty NUMBER NOT NULL := 8;
+  copied qty%TYPE := NULL;
+BEGIN NULL; END;
+SQL
+
+case null-result-from-a-typed-expression-is-left-to-runtime routine-valid <<SQL
+DECLARE
+  qty NUMBER NOT NULL := CAST(NULL AS NUMBER);
+BEGIN NULL; END;
+SQL
+
+case not-null-variable-rejects-an-untyped-null-assignment routine-error InvalidQueryShape <<SQL
+DECLARE
+  qty NUMBER NOT NULL := 8;
+BEGIN
+  qty := NULL;
+END;
+SQL
+
+case record-field-not-null-propagates-to-local-type routine-error InvalidQueryShape <<SQL
+DECLARE
+  TYPE stock_t IS RECORD (qty NUMBER NOT NULL := 1);
+  stock stock_t;
+  copied stock.qty%TYPE;
+BEGIN NULL; END;
+SQL
+
+case record-field-anchor-needs-its-own-initializer routine-error InvalidQueryShape <<SQL
+DECLARE
+  TYPE stock_t IS RECORD (qty NUMBER NOT NULL := 1);
+  stock stock_t;
+  TYPE snapshot_t IS RECORD (qty stock.qty%TYPE);
+BEGIN NULL; END;
+SQL
+
+case nested-not-null-fields-reject-untyped-null routine-error InvalidQueryShape <<SQL
+DECLARE
+  TYPE stock_t IS RECORD (qty NUMBER NOT NULL := 1);
+  TYPE snapshot_t IS RECORD (stock stock_t);
+  snapshot snapshot_t;
+BEGIN
+  snapshot.stock.qty := NULL;
+END;
+SQL
+
+case ref-cursor-based-on-local-record-keeps-field-constraints routine-error InvalidQueryShape <<SQL
+DECLARE
+  TYPE stock_t IS RECORD (qty NUMBER NOT NULL := 1);
+  TYPE rows_t IS REF CURSOR RETURN stock_t;
+  rows_cursor rows_t;
+  snapshot rows_cursor%ROWTYPE;
+  copied snapshot.qty%TYPE;
+BEGIN NULL; END;
+SQL
+
+case database-column-nullability-is-not-inherited routine-valid catalog=nonnull_column <<SQL
+DECLARE
+  copied inventory.item_id%TYPE;
+  snapshot inventory%ROWTYPE;
+  copied_again snapshot.item_id%TYPE;
+BEGIN
+  copied := NULL;
+  snapshot.item_id := NULL;
+  copied_again := NULL;
+END;
+SQL
+
+case cursor-query-nullability-is-not-a-local-constraint routine-valid <<SQL
+DECLARE
+  CURSOR cur IS SELECT CAST(1 AS NUMBER(4)) AS item_id FROM DUAL;
+  snapshot cur%ROWTYPE;
+  copied snapshot.item_id%TYPE;
+BEGIN
+  snapshot.item_id := NULL;
+  copied := NULL;
+END;
+SQL
+
+case anchored-formal-does-not-need-an-initializer routine-valid <<SQL
+DECLARE
+  qty NUMBER NOT NULL := 1;
+  PROCEDURE write_qty(v qty%TYPE) IS BEGIN DBMS_OUTPUT.PUT_LINE(v); END;
+BEGIN
+  write_qty(2);
+END;
+SQL

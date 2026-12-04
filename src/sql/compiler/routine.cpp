@@ -704,6 +704,15 @@ class RoutineParser {
     v.record = v.mariaDbRowType || (v.typeSourceFields.empty() && recordType(v.type, v.typeSource));
     resolveOracleVariableType(v);
     if (v.typeSource && v.record) v.typeCursor = out.ast.symbols[v.typeSource].typeCursor;
+    if (lexed.dialect == Dialect::Oracle) {
+      oracleTypeKeywords({"NOT NULL", "DEFAULT"});
+      if (eat("NOT")) {
+        oracleTypeKeywords({"NULL"});
+        need("NULL");
+        v.oracleNotNull = true;
+        oracleTypeKeywords({"DEFAULT"});
+      }
+    }
     if (eat("DEFAULT") || eat(":=") || eat("="))
       v.initializer = statementExpression(true);
     const bool completingOracleInitializer = lexed.dialect == Dialect::Oracle && completionSite &&
@@ -5856,6 +5865,30 @@ void lower(RoutineCompilation &out, const std::string &source,
   std::map<ProceduralCursorId, std::shared_ptr<const TableDefinition>> cursorOutputs;
   std::map<std::vector<std::string>, std::shared_ptr<const TableDefinition>> anchorTables;
   std::set<std::size_t> reportedAnchorErrors;
+  std::unordered_map<std::shared_ptr<const TableDefinition>, std::shared_ptr<const TableDefinition>> oracleRows;
+  const auto oracleRowType = [&](std::shared_ptr<const TableDefinition> shape, SourceRange origin) {
+    if (!shape || out.ast.dialect != Dialect::Oracle) return shape;
+    if (const auto found = oracleRows.find(shape); found != oracleRows.end()) return found->second;
+    const auto nonNull = [](const ColumnDefinition &column) {
+      return column.nonNullKnown || (column.sqlType && column.sqlType->nullability == Nullability::NotNull);
+    };
+    if (std::none_of(shape->columns.begin(), shape->columns.end(), nonNull)) return shape;
+    std::size_t bytes = sizeof(TableDefinition) + shape->columns.size() * sizeof(ColumnDefinition);
+    for (const auto &column : shape->columns) bytes += column.name.size();
+    if (!charge(bytes, origin)) throw CompilationAborted{};
+    auto row = std::make_shared<TableDefinition>(*shape);
+    for (auto &column : row->columns) {
+      if (!nonNull(column)) continue;
+      column.nonNullKnown = false;
+      if (column.sqlType) {
+        if (!charge(sizeof(SqlType), origin)) throw CompilationAborted{};
+        auto type = *column.sqlType;
+        type.nullability = Nullability::Nullable;
+        column.sqlType = std::make_shared<const SqlType>(std::move(type));
+      }
+    }
+    return oracleRows.emplace(std::move(shape), std::move(row)).first->second;
+  };
   const auto anchorTable = [&](const std::vector<std::string> &owner, SourceRange origin) {
     auto [entry, inserted] = anchorTables.try_emplace(owner);
     if (inserted && anchorCatalog) {
@@ -5890,7 +5923,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                   "record field not found in %TYPE reference: " + sourceFields.back()});
       }
     } else if (syntax.anchor == TypeAnchor::RowType) {
-      record = anchorTable(syntax.name, syntax.origin);
+      record = oracleRowType(anchorTable(syntax.name, syntax.origin), syntax.origin);
       result.opaqueName = syntax.name;
       if (mariaDb && !record && !completionAt && anchorCatalog && anchorCatalog->tableLookupComplete(names, syntax.name))
         anchorDiagnostic({DiagnosticCode::UnknownTable, syntax.origin,
@@ -5911,7 +5944,8 @@ void lower(RoutineCompilation &out, const std::string &source,
         anchorDiagnostic({DiagnosticCode::UnknownTable, syntax.origin,
                           "table or view not found for TYPE OF: " + owner.back()});
     }
-    result.nullability = Nullability::Unknown;
+    if (out.ast.dialect != Dialect::Oracle || !sourceId || syntax.anchor != TypeAnchor::Type)
+      result.nullability = Nullability::Unknown;
     if (syntax.arrayDimensions && !result.arrayDimensions) result.arrayDimensions = syntax.arrayDimensions;
     return std::make_pair(std::move(result), std::move(record));
   };
@@ -5925,6 +5959,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     collectionTypes[id] = std::make_shared<OracleCollectionBinding>();
   }
   std::vector<std::shared_ptr<const TableDefinition>> oracleRecordShapes(out.ast.oracleRecordTypes.size());
+  std::set<std::uint32_t> nonNullFieldDefaults;
   const auto recordShape = [&](auto &&self, OracleRecordTypeId id,
                                std::size_t depth = 0) -> std::shared_ptr<const TableDefinition> {
     if (depth > opts.limits.nesting) {
@@ -5965,12 +6000,19 @@ void lower(RoutineCompilation &out, const std::string &source,
         const auto result = cursorOutputs.find(field.typeCursor);
         nested.emplace(field.name, result == cursorOutputs.end() ? nullptr : result->second);
       }
-      type.nullability = field.notNull ? Nullability::NotNull : Nullability::Nullable;
+      const bool notNull = field.notNull || type.nullability == Nullability::NotNull;
+      if (notNull) {
+        if (field.initializer) nonNullFieldDefaults.insert(field.initializer);
+        else if (!completionAt && reportedAnchorErrors.insert(field.type.origin.begin).second)
+          report({DiagnosticCode::InvalidQueryShape, field.type.origin,
+                  "a NOT NULL record field requires an initializer"});
+      }
+      type.nullability = notNull ? Nullability::NotNull : Nullability::Nullable;
       const auto category = valueCategory(type);
       bytes += field.name.size() + typeSyntaxBytes(field.type);
       auto collection = field.collectionType ? std::shared_ptr<const OracleCollectionBinding>{collectionTypes.at(field.collectionType)}
                                              : oracleSystemCollection(type.opaqueName);
-      shape.columns.push_back({field.name, category, std::make_shared<const SqlType>(std::move(type)), field.notNull});
+      shape.columns.push_back({field.name, category, std::make_shared<const SqlType>(std::move(type)), notNull});
       shape.columns.back().oracleCollection = std::move(collection);
     }
     if (!charge(bytes, definition.origin)) throw CompilationAborted{};
@@ -6109,6 +6151,12 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (mariaDb && symbol.record)
       mariaDbAnchoredRows[symbol.id] = syntax.anchor == TypeAnchor::RowType ||
           (symbol.typeSource && mariaDbAnchoredRows[symbol.typeSource]);
+    if (out.ast.dialect == Dialect::Oracle && symbol.kind == SymbolKind::Variable) {
+      if (symbol.oracleNotNull) type.nullability = Nullability::NotNull;
+      if (type.nullability == Nullability::NotNull && symbol.initializer.begin == symbol.initializer.end &&
+          !completionAt && reportedAnchorErrors.insert(syntax.origin.begin).second)
+        report({DiagnosticCode::InvalidQueryShape, syntax.origin, "a NOT NULL variable requires an initializer"});
+    }
     if (!rangeIterands.empty() && rangeIterands.at(symbol.id) &&
         (type.arrayDimensions || syntax.anchor == TypeAnchor::RowType || record ||
          (type.family != TypeFamily::Unknown && !oracleIterationNumeric(valueCategory(type)))))
@@ -7365,6 +7413,27 @@ void lower(RoutineCompilation &out, const std::string &source,
                                                node.expression.begin + range.end - prefix.size()});
         }
       }
+      if (out.ast.dialect == Dialect::Oracle && !completionAt && c->ok() &&
+          (node.kind == ProceduralKind::Declare || node.kind == ProceduralKind::Assign ||
+           node.kind == ProceduralKind::OracleRecordFieldDefault) && c->model.roots.size() == 1) {
+        const auto &query = c->model.front();
+        if (query.projections.size() == 1 &&
+            query.expressions.at(query.projections.front().expression).kind == ExprKind::Null) {
+          bool notNull = nonNullFieldDefaults.count(&node - out.ast.nodes.data()) != 0;
+          if (node.target && node.targetField && !node.oracleAssignmentTarget) {
+            auto path = node.targetFieldPath;
+            path.insert(path.begin(), *node.targetField);
+            const auto row = proceduralRecordType(out, node.scope, node.target);
+            const auto field = findProceduralRecordField(row, path.begin(), path.end());
+            notNull = field.column && field.column->nonNullKnown;
+          } else if (node.target && !node.oracleAssignmentTarget && !node.oracleCollectionIndex) {
+            const auto &type = symbolTypes.at(node.target);
+            notNull = type && type->nullability == Nullability::NotNull;
+          }
+          if (notNull)
+            report({DiagnosticCode::InvalidQueryShape, node.expression, "NULL cannot be assigned to a NOT NULL declaration"});
+        }
+      }
       if (out.ast.dialect == Dialect::PostgreSQL && c->ok()) {
         for (const auto id : c->model.roots) {
           const auto &statement = c->model.queries.at(id - 1);
@@ -7744,12 +7813,13 @@ void lower(RoutineCompilation &out, const std::string &source,
           auto bytes = sizeof(TableDefinition) + c->queryOutput->columns.size() * sizeof(ColumnDefinition);
           for (const auto &column : c->queryOutput->columns) bytes += column.name.size();
           if (!charge(bytes, node.origin)) return;
-          cursorOutputs.emplace(node.cursor->cursor, c->queryOutput);
+          const auto row = oracleRowType(c->queryOutput, node.origin);
+          cursorOutputs.emplace(node.cursor->cursor, row);
           if (c->selectArity) cursorWidths.emplace(node.cursor->cursor, *c->selectArity);
           const auto related = cursorRecords.find(node.cursor->cursor);
           if (related != cursorRecords.end())
             for (auto symbol : related->second)
-              out.records[symbol] = c->queryOutput;
+              out.records[symbol] = row;
           const auto types = cursorTypeUsers.find(node.cursor->cursor);
           const std::vector<std::size_t> noTypes;
           const std::vector<ProceduralSymbolId> noRecords;
@@ -9073,7 +9143,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     if (s.oracleCursorRowType) out << ",\"refCursorRowType\":" << s.oracleCursorRowType;
     if (s.oracleRecordType) out << ",\"oracleRecordType\":" << s.oracleRecordType;
     if (s.oracleCollectionType) out << ",\"oracleCollectionType\":" << s.oracleCollectionType;
-    if (s.firebirdNotNull) out << ",\"notNull\":true";
+    if (s.firebirdNotNull || s.oracleNotNull) out << ",\"notNull\":true";
     if (s.firebirdCollation) {
       out << ",\"collation\":";
       quoted(*s.firebirdCollation);

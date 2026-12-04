@@ -2659,6 +2659,18 @@ int main() {
       const auto collectionAgain = compileRoutine(oracle, collectionSql.sql);
       require(collectionAgain.ok() && collectionAgain.ast.oracleCollectionTypes[1].elementCursor == 1,
               "round-trip lost the cursor identity for a collection element");
+      const std::string nonNull = "DECLARE qty NUMBER NOT NULL DEFAULT 8; copied qty%TYPE := 7; "
+          "BEGIN copied := qty; END;";
+      const auto nonNullParsed = compileRoutine(oracle, nonNull);
+      require(nonNullParsed.ok() && nonNullParsed.ast.symbols[1].oracleNotNull &&
+                  !nonNullParsed.ast.symbols[2].oracleNotNull &&
+                  nonNullParsed.ast.symbols[2].typeSource == 1,
+              "explicit and inherited Oracle variable constraints were merged in the syntax model");
+      const auto nonNullSql = good(oracle, oracle, nonNull);
+      require(nonNullSql.sql.find("NUMBER NOT NULL :=") != std::string::npos &&
+                  compileRoutine(oracle, nonNullSql.sql).ok(),
+              "native output dropped the variable constraint or its initializer");
+      bad(oracle, Dialect::PostgreSQL, nonNull);
       const std::string record = "DECLARE TYPE entry_data IS RECORD (quantity NUMBER NOT NULL := 4,"
           " item_id NUMBER); row_value entry_data; saved row_value.quantity%TYPE := 9; "
           "BEGIN row_value.quantity := saved + row_value.quantity; END;";

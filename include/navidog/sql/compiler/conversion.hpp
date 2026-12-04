@@ -214,6 +214,7 @@ struct ProceduralSymbol {
   OracleCollectionTypeId oracleCollectionType = 0;
   std::vector<std::string> typeSourceFields;
   std::shared_ptr<const MariaDbRowType> mariaDbRowType;
+  bool oracleNotNull = false;
   bool firebirdNotNull = false;
   std::optional<std::string> firebirdCollation;
   std::optional<bool> oracleIterandMutable;

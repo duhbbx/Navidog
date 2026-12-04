@@ -758,6 +758,10 @@ class RoutineEmitter {
       fail(symbol.origin, "PL/SQL constants require a target constant representation");
     std::string value = variable(symbol.id, false) + (symbol.constant ? " CONSTANT " : " ") +
         declarationType(symbol);
+    if (symbol.oracleNotNull) {
+      if (!oracle()) fail(symbol.origin, "PL/SQL NOT NULL requires a target variable constraint mapping");
+      value += " NOT NULL";
+    }
     if (initializer && !initializer->code.empty())
       value += (mysql()   ? " DEFAULT "
                 : mssql() ? " = "

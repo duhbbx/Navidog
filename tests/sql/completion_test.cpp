@@ -2462,6 +2462,8 @@ int main() {
              "AVAILABLE_QTY", CompletionKind::Column);
       expect(oracleAt("DECLARE TYPE row_t IS RECORD (item NUMBER NOT NU| := 1); BEGIN NULL; END;"),
              "NULL", CompletionKind::Keyword);
+      expect(oracleAt("DECLARE quantity NUMBER NO| := 1; BEGIN NULL; END;"), "NOT NULL", CompletionKind::Keyword);
+      expect(oracleAt("DECLARE quantity NUMBER NOT NU| := 1; BEGIN NULL; END;"), "NULL", CompletionKind::Keyword);
       expect(oracleAt("DECLARE minimum_qty NUMBER; TYPE row_t IS RECORD (item NUMBER DEFAULT minimum_q|); "
                       "BEGIN NULL; END;"), "MINIMUM_QTY", CompletionKind::Variable);
       expect(oracleAt("DECLARE TYPE row_t IS RECORD (item NUMBER := normalize_q|(1)); BEGIN NULL; END;"),
