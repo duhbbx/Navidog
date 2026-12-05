@@ -46,7 +46,7 @@ JavaLaunchDialog::JavaLaunchDialog(QWidget* parent) : Dialog(parent) {
     auto* parameters = form::panel(content, "databaseActionPanel", 1);
     parameters->addWidget(navidog::ui::connectionForm::iconHeading(
         "file-code", "额外 JVM 参数", "databaseActionSection"));
-    parameters->addWidget(form::message("每行一个完整参数，含空格的值无需额外引号。堆大小请在上方设置。"));
+    parameters->addWidget(form::message("每行一个完整参数，含空格的值无需额外引号。堆大小请在上方设置；日志请输出到 stderr 或文件（如 -Xlog:gc:stderr）。"));
     options_ = new navidog::ui::MultiLineInput;
     options_->setObjectName("javaVmOptions");
     options_->setAccessibleName("额外 JVM 参数");

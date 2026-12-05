@@ -121,7 +121,7 @@ private slots:
         JavaLaunchSettings settings;
         settings.initialHeapMiB = 32;
         settings.maximumHeapMiB = 128;
-        settings.vmOptions = {"-XX:+UseG1GC", "-Dnavidog.owned.marker=first marker"};
+        settings.vmOptions = {"-XX:+UseG1GC", "-Xlog:gc:stderr", "-Dnavidog.owned.marker=first marker"};
         settings.environment = {{"NAVIDOG_OWNED_VALUE", "first env"}};
         settings.removedEnvironment = {"NAVIDOG_OWNED_REMOVE"};
         QVERIFY(saveJavaLaunchSettings(settings));

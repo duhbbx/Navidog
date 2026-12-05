@@ -102,10 +102,10 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   scope_->setMaximumWidth(190);
   tools->addWidget(connection_);
   tools->addWidget(scope_);
-  connect(connection_, &QComboBox::activated, this, [this](int index) {
+  connect(connection_, qOverload<int>(&QComboBox::activated), this, [this](int index) {
     emit connectionRequested(connection_->itemData(index).toString());
   });
-  connect(scope_, &QComboBox::activated, this, [this](int index) {
+  connect(scope_, qOverload<int>(&QComboBox::activated), this, [this](int index) {
     const auto node = scope_->itemData(index).value<navidog::CatalogNode>();
     if (!node.kind.isEmpty()) emit scopeRequested(node);
   });
