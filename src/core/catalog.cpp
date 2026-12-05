@@ -917,7 +917,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if(n.kind=="view" && p.driver==DatabaseKind::SQLite)
     return "SELECT sql FROM "+quoteIdentifier(n.schema.isEmpty()?QString("main"):n.schema,p.driver)+
         ".sqlite_schema WHERE type='view' AND name="+sqlLiteral(n.object,p);
-  if(n.kind=="view") {
+  if(n.kind=="view" || (p.driver == DatabaseKind::Db2 && n.kind == "materializedView")) {
     const auto schema=sqlLiteral(n.schema,p), name=sqlLiteral(n.object,p);
     if(p.driver==DatabaseKind::H2)
       return "SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA="+schema+" AND TABLE_NAME="+name;

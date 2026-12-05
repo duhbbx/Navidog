@@ -11,6 +11,7 @@
 #include "navidog/tablespaces.hpp"
 #include "navidog/server_accounts.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
+#include "navidog/db2_materialized_query.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/query_parameters.hpp"
@@ -3120,6 +3121,130 @@ private slots:
         QVERIFY2(ddl.error.isEmpty(), qPrintable(ddl.error));
         changed = applyTablespace(p, node, request, token);
         QVERIFY2(changed.applied, qPrintable(changed.error));
+    }
+
+    void ownedDb2MaterializedQueryTables() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2")
+            QSKIP("需要专用 Db2 LUW 测试实例及官方 JDBC 驱动");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Db2;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.jdbcDriverJar = jar;
+        profile.tls = false;
+        const auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto run = [&](const QString& sql) {
+            const auto result = db->executeDefinition(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+        const auto schemaName = run("VALUES CURRENT SCHEMA").rows.front().front().toString().trimmed();
+        const auto qualified = [&](const QString& name) {
+            return quoteIdentifier(schemaName, profile.driver) + '.' + quoteIdentifier(name, profile.driver);
+        };
+        const auto base = "NDG_MQT_BASE_" + suffix, delayed = "NDG_MQT_DELAYED_" + suffix;
+        const auto immediate = "NDG_MQT_IMMEDIATE_" + suffix, user = "NDG_MQT_USER_" + suffix;
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& name : {immediate, delayed, user, base}) {
+                try { run("DROP TABLE " + qualified(name)); } catch (const std::exception&) {}
+            }
+        });
+        run("CREATE TABLE " + qualified(base) + "(ID INTEGER NOT NULL PRIMARY KEY, GROUP_ID INTEGER NOT NULL, SCORE INTEGER)");
+        run("INSERT INTO " + qualified(base) + " VALUES (1,9,50),(2,9,60)");
+        CatalogNode schema{"schema", schemaName, profile.database, schemaName};
+        auto folder = schema;
+        folder.kind = "materializedViews";
+        const auto children = loadCatalog(*db, profile, schema, token);
+        QVERIFY2(children.error.isEmpty(), qPrintable(children.error));
+        QVERIFY(std::any_of(children.nodes.cbegin(), children.nodes.cend(), [](const auto& node) {
+            return node.kind == "materializedViews";
+        }));
+        QVERIFY(nodeActions(folder, true, profile.driver).contains(NodeAction::NewDb2Mqt));
+
+        const auto find = [&](const QString& wanted) {
+            const auto listing = loadCatalog(*db, profile, folder, token);
+            if (!listing.error.isEmpty()) throw std::runtime_error(listing.error.toStdString());
+            for (const auto& item : listing.nodes) if (item.name == wanted) return item;
+            return CatalogNode{};
+        };
+        Db2MqtRequest create;
+        create.name = delayed;
+        create.fullselect = "SELECT ID,GROUP_ID,SCORE FROM " + qualified(base) + "; -- trailing comment";
+        create.comment = "owned 'snapshot'";
+        auto unsafe = create;
+        unsafe.fullselect = "SELECT ID FROM FINAL TABLE (DELETE FROM " + qualified(base) + ")";
+        QVERIFY(!applyDb2Mqt(profile, folder, unsafe, token).applied);
+        auto result = applyDb2Mqt(profile, folder, create, token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        auto snapshot = find(delayed);
+        QVERIFY(!snapshot.key.isEmpty());
+        QCOMPARE(snapshot.tableProperties.value("db2Refresh").toString(), QString("D"));
+        QVERIFY(nodeActions(snapshot, true, profile.driver).contains(NodeAction::RefreshDb2Mqt));
+        QVERIFY(nodeActions(snapshot, true, profile.driver).contains(NodeAction::DropDb2Mqt));
+        auto ordinary = folder;
+        ordinary.kind = "tables";
+        const auto tables = loadCatalog(*db, profile, ordinary, token);
+        QVERIFY2(tables.error.isEmpty(), qPrintable(tables.error));
+        QVERIFY(std::none_of(tables.nodes.cbegin(), tables.nodes.cend(), [&](const auto& node) { return node.name == delayed; }));
+
+        auto definition = readCatalogObjectDetails(*db, profile, snapshot, token);
+        QVERIFY2(definition.error.isEmpty(), qPrintable(definition.error));
+        QVERIFY(definition.sql.contains("CREATE TABLE"));
+        QCOMPARE(definition.settings.value("comment").toString(), create.comment);
+        DataPageRequest page{.node = snapshot, .pageSize = 25};
+        const auto loaded = readDataPage(profile, page, token);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QCOMPARE(loaded.result.rows.size(), 2);
+        QVERIFY(!loaded.editable);
+        run("INSERT INTO " + qualified(base) + " VALUES (3,9,70)");
+        QCOMPARE(run("SELECT COUNT(*) FROM " + qualified(delayed)).rows[0][0].toInt(), 2);
+        Db2MqtRequest refresh{.action = Db2MqtAction::Refresh};
+        result = applyDb2Mqt(profile, snapshot, refresh, token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QCOMPARE(run("SELECT COUNT(*) FROM " + qualified(delayed)).rows[0][0].toInt(), 3);
+
+        definition = readCatalogObjectDetails(*db, profile, snapshot, token);
+        QVERIFY2(definition.error.isEmpty(), qPrintable(definition.error));
+        Db2MqtRequest edit{.action = Db2MqtAction::Edit, .comment = "edited 'snapshot'",
+            .expectedAlterTime = definition.settings.value("alterTime").toString(),
+            .expectedComment = create.comment};
+        result = applyDb2Mqt(profile, snapshot, edit, token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QCOMPARE(find(delayed).key, snapshot.key);
+        QCOMPARE(find(delayed).comment, edit.comment);
+        QVERIFY(!applyDb2Mqt(profile, snapshot, edit, token).applied);
+
+        create.name = immediate;
+        create.fullselect = "SELECT GROUP_ID,COUNT_BIG(*) AS ROW_COUNT FROM " + qualified(base) + " GROUP BY GROUP_ID";
+        create.immediate = true;
+        create.comment.clear();
+        result = applyDb2Mqt(profile, folder, create, token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        run("INSERT INTO " + qualified(base) + " VALUES (4,9,80)");
+        QCOMPARE(run("SELECT ROW_COUNT FROM " + qualified(immediate)).rows[0][0].toInt(), 4);
+
+        run("CREATE TABLE " + qualified(user) + " AS (SELECT ID FROM " + qualified(base) +
+            ") DATA INITIALLY DEFERRED REFRESH DEFERRED MAINTAINED BY USER DISABLE QUERY OPTIMIZATION ORGANIZE BY ROW");
+        const auto managed = find(user);
+        QVERIFY(!managed.key.isEmpty());
+        QVERIFY(!nodeActions(managed, true, profile.driver).contains(NodeAction::RefreshDb2Mqt));
+        QVERIFY(!applyDb2Mqt(profile, managed, refresh, token).applied);
+
+        Db2MqtRequest drop{.action = Db2MqtAction::Drop};
+        auto stale = snapshot;
+        stale.key += "wrong";
+        QVERIFY(!applyDb2Mqt(profile, stale, drop, token).applied);
+        result = applyDb2Mqt(profile, snapshot, drop, token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QVERIFY(find(delayed).key.isEmpty());
     }
 
     void ownedDb2TableMove() {

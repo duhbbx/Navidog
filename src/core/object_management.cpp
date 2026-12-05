@@ -1,6 +1,7 @@
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/sqlserver_indexed_views.hpp"
+#include "navidog/db2_materialized_query.hpp"
 #include "navidog/document_commands.hpp"
 #include "navidog/standard_routines.hpp"
 #include "navidog/databend_routines.hpp"
@@ -441,6 +442,7 @@ QString catalogObjectTypeName(const QString& kind) {
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
+    if (driver == K::Db2 && kind == "materializedView") return true;
     if (kind == "tablespace")
         return tablespaceFamily(driver) != TablespaceFamily::Unsupported;
     if(kind=="materializedView" && supportsMaterializedViewRefresh(driver))return true;
@@ -671,6 +673,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if (profile.driver == K::Db2 && node.kind == "materializedView")
+            return readDb2Mqt(db, profile, node, cancel);
         if (profile.driver == K::MongoDb && (node.kind == "mongoCollection" || node.kind == "index"))
             return readMongoCollectionDetails(db, profile, node, cancel);
         if(profile.driver==K::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View") {

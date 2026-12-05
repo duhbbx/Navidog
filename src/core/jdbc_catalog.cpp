@@ -1,4 +1,5 @@
 #include "navidog/trigger_design.hpp"
+#include "navidog/db2_materialized_query.hpp"
 #include "jdbc_catalog.hpp"
 #include <QHash>
 #include <QSet>
@@ -167,6 +168,10 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
         if (profile.driver == DatabaseKind::OpenGauss)
             add("materializedViews", "物化视图");
+        else if (profile.driver == DatabaseKind::Db2)
+            add("materializedViews", "物化查询表");
+    } else if (parent.kind == "materializedViews" && profile.driver == DatabaseKind::Db2) {
+        return loadDb2Mqts(db, parent, cancel);
     } else if (parent.kind == "materializedViews" && profile.driver == DatabaseKind::OpenGauss) {
         const auto objects = db.executeBound(
             "SELECT c.relname, c.oid::text, CASE WHEN m.ivm THEN 1 ELSE 0 END, CASE WHEN m.needrefresh THEN 1 ELSE 0 END, obj_description(c.oid,'pg_class') "
@@ -188,19 +193,35 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             node.tableProperties["needsRefresh"] = row[3];
         }
     } else if (parent.kind == "tables" || parent.kind == "views") {
+        QSet<QString> queryTables;
+        if (profile.driver == DatabaseKind::Db2) {
+            // JCC can describe materialized query tables with an ordinary table type.
+            const auto objects = db.executeBound(
+                "SELECT TABNAME FROM SYSCAT.TABLES WHERE TYPE='S' AND TABSCHEMA=?",
+                {parent.schema}, {10000, 2 * 1024 * 1024, 1024}, cancel);
+            out.cancelled = objects.cancelled || cancel->load();
+            if (out.cancelled) return out;
+            out.error = objects.error;
+            if (out.error.isEmpty() && (objects.truncated || objects.cellTruncated))
+                out.error = "物化查询表目录超过可区分上限。";
+            if (!out.error.isEmpty()) return out;
+            for (const auto& row : objects.rows) queryTables.insert(row.value(0).toString());
+        }
         const auto rows = load(JdbcMetadata::Tables);
         for (const auto& row : rows.result.rows) {
             if (isSpanner(profile.driver) && parent.schema.isEmpty() && !rows.get(row,"TABLE_SCHEM").toString().isEmpty())
                 continue;
             const auto nativeType = rows.get(row, "TABLE_TYPE").toString();
-            if (profile.driver == DatabaseKind::OpenGauss && nativeType.contains("MATERIALIZED", Qt::CaseInsensitive))
+            if (queryTables.contains(rows.get(row, "TABLE_NAME").toString()) ||
+                (profile.driver == DatabaseKind::OpenGauss && nativeType.contains("MATERIALIZED", Qt::CaseInsensitive)))
                 continue;
             const auto type = tableType(nativeType);
             if ((type == "table" && parent.kind == "tables") || (type == "view" && parent.kind == "views"))
                 add(type, rows.get(row, "TABLE_NAME").toString(), nativeType, true,
                     rows.get(row, "REMARKS").toString());
         }
-    } else if (parent.kind == "materializedView" && profile.driver == DatabaseKind::OpenGauss) {
+    } else if (parent.kind == "materializedView" &&
+               (profile.driver == DatabaseKind::OpenGauss || profile.driver == DatabaseKind::Db2)) {
         add("columns", "字段");
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");

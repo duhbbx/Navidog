@@ -87,6 +87,10 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::ServerAccounts: return Icon::Users;
   case A::NewSqlServerIndexedView: return Icon::Views;
   case A::BuildSqlServerIndexedView: return Icon::Key;
+  case A::NewDb2Mqt: return Icon::Views;
+  case A::EditDb2Mqt: return Icon::Edit;
+  case A::RefreshDb2Mqt: return Icon::Refresh;
+  case A::DropDb2Mqt: return Icon::Remove;
   case A::NewDatabase: return Icon::Database;
   case A::NewSchema:
   case A::NewCqlView:
@@ -180,6 +184,21 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
   for (auto action : navidog::nodeActions(actionNode, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
+    case A::NewDb2Mqt:
+    case A::EditDb2Mqt:
+    case A::RefreshDb2Mqt:
+    case A::DropDb2Mqt: {
+      using Command = navidog::Db2MqtAction;
+      const auto command = action == A::NewDb2Mqt ? Command::Create : action == A::EditDb2Mqt ? Command::Edit
+          : action == A::RefreshDb2Mqt ? Command::Refresh : Command::Drop;
+      const auto title = command == Command::Create ? "新建物化查询表" : command == Command::Edit ? "编辑物化查询表属性"
+          : command == Command::Refresh ? "刷新物化查询表" : "删除物化查询表";
+      added = menu.addAction(title, this, [this, id, node, command] { db2MqtDialog(id, node, command); });
+      added->setObjectName(command == Command::Create ? "contextNewDb2Mqt" : command == Command::Edit ? "contextEditDb2Mqt"
+          : command == Command::Refresh ? "contextRefreshDb2Mqt" : "contextDropDb2Mqt");
+      added->setEnabled(idle && sourceWritable);
+      break;
+    }
     case A::NewSqlServerIndexedView:
     case A::BuildSqlServerIndexedView: {
       const bool existing = action == A::BuildSqlServerIndexedView;

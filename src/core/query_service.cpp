@@ -3,6 +3,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/operation_timing.hpp"
 #include "navidog/query_service.hpp"
+#include "navidog/db2_materialized_query.hpp"
 #include "navidog/database.hpp"
 #include "navidog/ssh_session.hpp"
 #include "navidog/sql.hpp"
@@ -1179,6 +1180,22 @@ bool QueryService::createIndexedView(const ConnectionProfile& profile, const Cat
         QMetaObject::invokeMethod(this, [this, id, profile, result] {
             busy_ = false;
             invalidateMetadata(profile.id, profile.database);
+            emit objectChangeCompleted(id, result);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
+bool QueryService::changeDb2Mqt(const ConnectionProfile& profile, const CatalogNode& node,
+                               const Db2MqtRequest& request, const QString& id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, request, id, token] {
+        const auto result = applyDb2Mqt(profile, node, request, token);
+        QMetaObject::invokeMethod(this, [this, id, profile, result] {
+            busy_ = false;
+            if (result.applied || result.cancelled) invalidateMetadata(profile.id, profile.database);
             emit objectChangeCompleted(id, result);
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);

@@ -14,6 +14,7 @@
 #include <utility>
 
 namespace navidog::ui { class TaskCenter; }
+namespace navidog { enum class Db2MqtAction; }
 class ApplicationHelp;
 class ConnectionController;
 class EditorSqlTools;
@@ -261,6 +262,7 @@ class MainWindow final : public QMainWindow {
     void cqlIndexDialog(const QString&, const navidog::CatalogNode&, bool drop);
     void tablespaceDialog(const QString &id, const navidog::CatalogNode &, navidog::TablespaceAction);
     void db2TableMoveDialog(const QString &id, const navidog::CatalogNode &);
+    void db2MqtDialog(const QString &id, const navidog::CatalogNode &, navidog::Db2MqtAction);
     void sqlServerIndexedViewDialog(const QString &id, const navidog::CatalogNode &, bool existing);
     bool bulkTableBusy_ = false;
     void bulkTableDialog(const QString &, const navidog::CatalogNode &, bool drop);
