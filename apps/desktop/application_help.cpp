@@ -340,17 +340,17 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner,
       checker_(QCoreApplication::applicationVersion(), QUrl(latestReleaseApi),
                navidog::localStorePath(dataDirectory_)) {
     checkAction_ = navidog::ui::addIconAction(
-        *menu, navidog::ui::QuickActionIcon::Refresh, "检查更新…", this,
+        *menu, navidog::ui::QuickActionIcon::Refresh, "检查更新", this,
         [this] { checkForUpdates(true); });
     checkAction_->setObjectName("menuCheckForUpdates");
     connect(&checker_, &ReleaseChecker::finished, this,
             &ApplicationHelp::showUpdateResult);
     navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Document,
-                               "查看启动日志…", this,
+                               "查看启动日志", this,
                                [this] { showTimingLog(false); })
         ->setObjectName("menuStartupLog");
     navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Events,
-                               "查看运行耗时日志…", this,
+                               "查看运行耗时日志", this,
                                [this] { showTimingLog(true); })
         ->setObjectName("menuOperationLog");
     menu->addSeparator();
@@ -472,13 +472,13 @@ void ApplicationHelp::checkForUpdates(bool manual) {
         return;
     }
     manualCheck_ |= manual;
-    checkAction_->setText("正在检查更新…");
+    checkAction_->setText("正在检查更新");
     checker_.check();
 }
 
 void ApplicationHelp::showUpdateResult(const ReleaseCheckResult &result) {
     const bool manual = std::exchange(manualCheck_, false);
-    checkAction_->setText("检查更新…");
+    checkAction_->setText("检查更新");
     if (!manual && (result.releasePage.isEmpty() ||
                     result.releasePage == lastOfferedRelease_))
         return;

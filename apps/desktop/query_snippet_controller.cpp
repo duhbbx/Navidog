@@ -581,21 +581,21 @@ void QuerySnippetController::populate(QMenu &menu, navidog::NodeAction action, c
     using A = navidog::NodeAction;
     const auto groupId = node.kind == "snippetGroup" ? node.key : QString{};
     switch(action) {
-    case A::NewSnippet: menu.addAction("新建查询片段…",this,[this,profile,node,groupId]{edit(profile,node.database,groupId);}); break;
+    case A::NewSnippet: menu.addAction("新建查询片段",this,[this,profile,node,groupId]{edit(profile,node.database,groupId);}); break;
     case A::NewSnippetGroup: {
-        auto *added = menu.addAction("新建子分组…",this,[this,profile,node,groupId]{createGroup(profile,node.database,groupId);});
+        auto *added = menu.addAction("新建子分组",this,[this,profile,node,groupId]{createGroup(profile,node.database,groupId);});
         try {added->setEnabled(library_.groupDepth(groupId)<3);}catch(...){added->setEnabled(false);} break;
     }
-    case A::RenameSnippetGroup:menu.addAction("重命名分组…",this,[this,groupId]{renameGroup(groupId);});break;
+    case A::RenameSnippetGroup:menu.addAction("重命名分组",this,[this,groupId]{renameGroup(groupId);});break;
     case A::RemoveSnippetGroup:
         menu.addAction("删除空分组", this, [this, groupId] { removeGroup(groupId); });
         break;
-    case A::EditSnippet:menu.addAction("编辑片段…",this,[this,profile,node,groupId]{edit(profile,node.database,{}, {},node.key);});break;
+    case A::EditSnippet:menu.addAction("编辑片段",this,[this,profile,node,groupId]{edit(profile,node.database,{}, {},node.key);});break;
     case A::OpenSnippet:menu.addAction("新建查询（载入片段 SQL）",this,[this,profile,node,groupId]{open(node.key);});break;
     case A::ReferenceSnippet:menu.addAction("新建查询（引用片段）",this,[this,profile,node,groupId]{emit queryRequested("{{snippet: "+node.name+"}}",profile,node.database);});break;
     case A::ArchiveSnippet:menu.addAction("归档片段",this,[this,profile,node,groupId]{archive(node.key,true);});break;
-    case A::ArchivedSnippets:menu.addAction("已归档片段…",this,[this,profile,node,groupId]{archived(profile,node.database);});break;
-    case A::ExportSnippet:menu.addAction("导出 SQL…",this,[this,profile,node,groupId]{exportSql(node.key);});break;
+    case A::ArchivedSnippets:menu.addAction("已归档片段",this,[this,profile,node,groupId]{archived(profile,node.database);});break;
+    case A::ExportSnippet:menu.addAction("导出 SQL",this,[this,profile,node,groupId]{exportSql(node.key);});break;
     default:break;
     }
 }

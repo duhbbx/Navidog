@@ -880,7 +880,7 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
     using navidog::ui::addIconAction;
     using navidog::ui::addIconMenu;
     if (action == A::NewGroup) {
-        menu.addAction("新建分组…", this, &NavigationPane::addConnectionGroup)
+        menu.addAction("新建分组", this, &NavigationPane::addConnectionGroup)
             ->setEnabled(enabled);
         return;
     }
@@ -892,7 +892,7 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
     const auto node = item->data(0, CatalogRole).value<navidog::CatalogNode>();
     switch (action) {
     case A::RenameGroup:
-        menu.addAction("重命名分组…", this,
+        menu.addAction("重命名分组", this,
                        [this, groupId] { renameConnectionGroup(groupId); })
             ->setEnabled(enabled);
         break;
@@ -909,7 +909,7 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
             return;
         auto *manage = menu.addMenu("管理组");
         manage->setEnabled(enabled);
-        addIconAction(*manage, Icon::NewFolder, "新建组…", this, &NavigationPane::addConnectionGroup);
+        addIconAction(*manage, Icon::NewFolder, "新建组", this, &NavigationPane::addConnectionGroup);
         auto *move = addIconMenu(*manage, Icon::Folder, "移动到分组");
         for (const auto &group : groups_) {
             auto *target = addIconAction(*move, Icon::Folder, group.name, this,
@@ -928,7 +928,7 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
     case A::ManageTableGroup: {
         auto *manage = menu.addMenu("管理组");
         manage->setEnabled(enabled);
-        addIconAction(*manage, Icon::NewFolder, "新建组…", this, [this, id, node] {
+        addIconAction(*manage, Icon::NewFolder, "新建组", this, [this, id, node] {
             manageTableGroup(id, node, TableGroupAction::Create);
         });
         auto *move = addIconMenu(*manage, Icon::Folder, "添加到组");
@@ -952,7 +952,7 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
         break;
     }
     case A::RenameTableGroup:
-        menu.addAction("重命名组…", this,
+        menu.addAction("重命名组", this,
                        [this, id, node] {
                            manageTableGroup(id, node, TableGroupAction::Rename);
                        })

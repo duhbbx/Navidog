@@ -599,7 +599,7 @@ void SshTerminal::contextMenuEvent(QContextMenuEvent* event) {
     auto *pasteAction = menu.addAction("粘贴到终端");
     pasteAction->setEnabled(bool(send_));
     connect(pasteAction, &QAction::triggered, this, [this] { pasteText(); });
-    auto *findAction = menu.addAction("查找…");
+    auto *findAction = menu.addAction("查找");
     connect(findAction, &QAction::triggered, this, [this] { if (searchRequested) searchRequested(); });
     menu.exec(event->globalPos());
 }

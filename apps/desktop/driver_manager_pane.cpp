@@ -712,7 +712,7 @@ class DriverManagerPane final : public WorkspacePane {
         javaSource_->addItem("自定义路径", int(JavaRuntimeSource::Custom));
         javaHeader->addWidget(javaSource_);
         javaHeader->addStretch();
-        javaLaunch_ = new PushButton("启动配置…", javaPanel_);
+        javaLaunch_ = new PushButton("启动配置", javaPanel_);
         javaLaunch_->setObjectName("configureJavaLaunch");
         javaLaunch_->setAutoDefault(false);
         javaHeader->addWidget(javaLaunch_);
@@ -731,7 +731,7 @@ class DriverManagerPane final : public WorkspacePane {
         javaPath_->setAccessibleName("Java 安装路径");
         javaPath_->setPlaceholderText("Java 可执行文件或安装目录");
         location->addWidget(javaPath_, 1);
-        auto* browse = new PushButton("浏览…", javaPathRow_);
+        auto* browse = new PushButton("浏览", javaPathRow_);
         browse->setAutoDefault(false);
         location->addWidget(browse);
         java->addWidget(javaPathRow_);
@@ -857,7 +857,7 @@ class DriverManagerPane final : public WorkspacePane {
         detailCopy->addWidget(detailName_);
         detailCopy->addWidget(detailText_);
         detail->addLayout(detailCopy, 1);
-        localJar_ = new PushButton("为此连接选择 JAR…", details_);
+        localJar_ = new PushButton("为此连接选择 JAR", details_);
         localJar_->setObjectName("chooseConnectionDriverJar");
         localJar_->setAutoDefault(false);
         action_ = new PushButton(details_);

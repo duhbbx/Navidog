@@ -72,11 +72,11 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
     if (navidog::supportsObjectBatchDrop(driver,kind)) {
         const bool writable=!profile->readOnly && !profile->http.enabled && !service_.busy();
         menu->addSeparator();
-        auto* drop=navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Remove, "批量删除…",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,false); });
+        auto* drop=navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Remove, "批量删除",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,false); });
         drop->setObjectName("contextBatchDrop");
         drop->setEnabled(writable);
         if (navidog::supportsObjectCascade(driver,kind)) {
-            auto* cascade=navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Remove, "批量级联删除…",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,true); });
+            auto* cascade=navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Remove, "批量级联删除",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,true); });
             cascade->setObjectName("contextBatchCascadeDrop");
             cascade->setEnabled(writable);
         }

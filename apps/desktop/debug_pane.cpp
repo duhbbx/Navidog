@@ -222,7 +222,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     connect(watchView_, &QWidget::customContextMenuRequested, this,
             [this](QPoint point) {
                 navidog::ui::ContextMenu menu(this);
-                navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Add, "添加监视…", this, &DebugPane::addWatch);
+                navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Add, "添加监视", this, &DebugPane::addWatch);
                 menu.execAt(watchView_->viewport()->mapToGlobal(point),
                             watchView_);
             });
@@ -287,7 +287,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
                 if (!index.isValid())
                     return;
                 navidog::ui::ContextMenu menu(this);
-                navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Edit, "编辑条件 / 命中次数…", this,
+                navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Edit, "编辑条件 / 命中次数", this,
                                [this, index] { editBreakpoint(index.row()); });
                 navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Remove, "删除所选断点", this, [this] {
                     if (controller_->busy())
@@ -1199,7 +1199,7 @@ void DebugPane::showAssistance() {
     }
     for (int action = 0; action < 5; ++action) {
         auto *button = new navidog::ui::Button(
-            QStringList{"插入调试输出…", "创建调试日志表…", "插入日志写入…",
+            QStringList{"插入调试输出", "创建调试日志表", "插入日志写入",
                         "查看调试轨迹",
                         capabilities_.backend ==
                                 navidog::DebugBackend::SqlServerExternal

@@ -2254,31 +2254,31 @@ void MainWindow::setupMenus() {
     using navidog::ui::addIconAction;
     auto *file = menuBar()->addMenu("文件");
     newConnectionAction_ =
-        addIconAction(*file, Icon::Connection, "新建连接…", this, &MainWindow::addConnection);
+        addIconAction(*file, Icon::Connection, "新建连接", this, &MainWindow::addConnection);
     newConnectionAction_->setObjectName("menuNewConnection");
-    addIconAction(*file, Icon::NewFolder, "新建连接分组…", navigation_,
+    addIconAction(*file, Icon::NewFolder, "新建连接分组", navigation_,
                     &NavigationPane::addConnectionGroup)
         ->setObjectName("menuNewGroup");
-    addIconAction(*file, Icon::Import, "导入连接…", connectionController_, &ConnectionController::importConnections)
+    addIconAction(*file, Icon::Import, "导入连接", connectionController_, &ConnectionController::importConnections)
         ->setObjectName("menuImportConnections");
-    addIconAction(*file, Icon::Export, "导出连接…", connectionController_, [this] { connectionController_->exportConnections(); })
+    addIconAction(*file, Icon::Export, "导出连接", connectionController_, [this] { connectionController_->exportConnections(); })
         ->setObjectName("menuExportConnections");
     file->addSeparator();
     addIconAction(*file, Icon::NewQuery, "新建查询", this, [this] { newQuery(); });
     auto *openSql =
-        addIconAction(*file, Icon::Open, "打开 SQL 文件…", this, &MainWindow::openSqlFile);
+        addIconAction(*file, Icon::Open, "打开 SQL 文件", this, &MainWindow::openSqlFile);
     openSql->setObjectName("menuOpenSql");
     openSql->setShortcut(QKeySequence::Open);
     auto *saveSql =
         addIconAction(*file, Icon::Save, "保存", this, [this] { saveCurrentDocument(); });
     saveSql->setObjectName("menuSaveDocument");
     saveSql->setShortcut(QKeySequence::Save);
-    auto *saveAs = addIconAction(*file, Icon::SaveAs, "SQL 另存为…", this,
+    auto *saveAs = addIconAction(*file, Icon::SaveAs, "SQL 另存为", this,
                                    [this] { saveCurrentDocument(true); });
     saveAs->setObjectName("menuSaveSqlAs");
     saveAs->setShortcut(QKeySequence::SaveAs);
     exportAction_ =
-        addIconAction(*file, Icon::Export, "导出查询结果…", this, &MainWindow::exportCurrent);
+        addIconAction(*file, Icon::Export, "导出查询结果", this, &MainWindow::exportCurrent);
     file->addSeparator();
     auto *closeWindow = addIconAction(*file, Icon::Close, "关闭窗口", this, &QWidget::close);
     closeWindow->setShortcut(QKeySequence("Ctrl+Shift+W"));
@@ -2300,13 +2300,13 @@ void MainWindow::setupMenus() {
         auto *widget = tabs_->currentWidget();
         return widget ? widget->findChild<SqlEditor *>() : nullptr;
     };
-    auto *find = addIconAction(*edit, Icon::Search, "查找…", this, [searchEditor] {
+    auto *find = addIconAction(*edit, Icon::Search, "查找", this, [searchEditor] {
         if (auto *editor = searchEditor())
             editor->showFind();
     });
     find->setObjectName("menuFindSql");
     find->setShortcut(QKeySequence::Find);
-    auto *replace = addIconAction(*edit, Icon::Compare, "替换…", this, [searchEditor] {
+    auto *replace = addIconAction(*edit, Icon::Compare, "替换", this, [searchEditor] {
         if (auto *editor = searchEditor())
             editor->showFind(true);
     });
@@ -2350,7 +2350,7 @@ void MainWindow::setupMenus() {
     });
     comment->setObjectName("menuCommentSql");
     comment->setShortcut(QKeySequence("Ctrl+/"));
-    auto *goLine = addIconAction(*edit, Icon::Locate, "转到行…", this, [searchEditor] {
+    auto *goLine = addIconAction(*edit, Icon::Locate, "转到行", this, [searchEditor] {
         if (auto *editor = searchEditor())
             editor->goToLine();
     });
@@ -2387,39 +2387,39 @@ void MainWindow::setupMenus() {
     });
     refreshAction_->setShortcut(QKeySequence("Ctrl+R"));
     auto *connections = menuBar()->addMenu("连接");
-    auto *quickSsh = addIconAction(*connections, Icon::Terminal, "快速连接 SSH…", this, [this] {
+    auto *quickSsh = addIconAction(*connections, Icon::Terminal, "快速连接 SSH", this, [this] {
         const auto id = chooseSshConnection();
         if (!id.isEmpty()) openSshWorkspace(id);
     });
     quickSsh->setObjectName("quickSshConnection");
     quickSsh->setShortcut(QKeySequence("Ctrl+Shift+K"));
-    addIconAction(*connections, Icon::Import, "导入 OpenSSH 配置…", connectionController_,
+    addIconAction(*connections, Icon::Import, "导入 OpenSSH 配置", connectionController_,
                   &ConnectionController::importOpenSshConfig)->setObjectName("importOpenSshConfig");
     connectAction_ = addIconAction(*connections, Icon::Plug, "打开连接", this, [this] {
         navigation_->openConnection(navigation_->currentItem());
     });
     connectAction_->setObjectName("menuOpenConnection");
     editConnectionAction_ =
-        addIconAction(*connections, Icon::Edit, "编辑连接…", this, &MainWindow::editConnection);
+        addIconAction(*connections, Icon::Edit, "编辑连接", this, &MainWindow::editConnection);
     editConnectionAction_->setObjectName("menuEditConnection");
     disconnectAction_ = addIconAction(*connections, Icon::Disconnect, "关闭连接", this, [this] {
         closeConnection(navigation_->currentItem());
     });
     disconnectAction_->setObjectName("menuCloseConnection");
     connections->addSeparator();
-    renameAction_ = addIconAction(*connections, Icon::Edit, "重命名…", navigation_,
+    renameAction_ = addIconAction(*connections, Icon::Edit, "重命名", navigation_,
                                            &NavigationPane::renameSelection);
     renameAction_->setObjectName("menuRenameConnection");
     renameAction_->setShortcut(QKeySequence("F2"));
-    removeAction_ = addIconAction(*connections, Icon::Remove, "删除连接…", this,
+    removeAction_ = addIconAction(*connections, Icon::Remove, "删除连接", this,
                                            &MainWindow::removeConnection);
     removeAction_->setObjectName("menuDeleteConnection");
     auto *table = menuBar()->addMenu("表");
-    newTableAction_ = addIconAction(*table, Icon::NewTable, "新建表…", this, [this] {
+    newTableAction_ = addIconAction(*table, Icon::NewTable, "新建表", this, [this] {
         openTableDesigner(navigation_->currentItem(), false);
     });
     newTableAction_->setObjectName("menuNewTable");
-    alterTableAction_ = addIconAction(*table, Icon::EditTable, "修改表…", this, [this] {
+    alterTableAction_ = addIconAction(*table, Icon::EditTable, "修改表", this, [this] {
         openTableDesigner(navigation_->currentItem(), true);
     });
     alterTableAction_->setObjectName("menuAlterTable");
@@ -2432,13 +2432,13 @@ void MainWindow::setupMenus() {
     runAction_ = addIconAction(*query, Icon::Run, "运行", this, &MainWindow::runCurrent);
     addIconAction(*query, Icon::Folder, "查询库", this, [this] { openQueryLibrary(); })
         ->setObjectName("menuQueryLibrary");
-    addIconAction(*query, Icon::Save, "保存到查询库…", this,
+    addIconAction(*query, Icon::Save, "保存到查询库", this,
                     [this] { saveQueryInLibrary(currentPane()); })
         ->setObjectName("menuSaveQueryInLibrary");
-    addIconAction(*query, Icon::SaveAs, "将选中 SQL 另存为片段…",this,[this] {
+    addIconAction(*query, Icon::SaveAs, "将选中 SQL 另存为片段",this,[this] {
         if (auto *editor = snippetActionEditor()) emit editor->saveSnippetRequested();
     })->setObjectName("menuSaveQuerySnippet");
-    addIconAction(*query, Icon::Link, "插入片段引用…",this,[this] {
+    addIconAction(*query, Icon::Link, "插入片段引用",this,[this] {
         if (auto *editor = snippetActionEditor()) emit editor->insertSnippetRequested();
     })->setObjectName("menuInsertQuerySnippet");
     addIconAction(*query, Icon::Bi, "解释当前语句", this, [this] {
@@ -2452,11 +2452,11 @@ void MainWindow::setupMenus() {
                             querySessions_->cancel(*pane);
                     })
         ->setObjectName("menuStopCurrentQuery");
-    addIconAction(*query, Icon::Compare, "转换 SQL…", this, [this] {
+    addIconAction(*query, Icon::Compare, "转换 SQL", this, [this] {
         if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->currentWidget()))
             pane->openSqlTool(EditorSqlTool::Convert);
     })->setObjectName("menuConvertSql");
-    addIconAction(*query, Icon::Settings, "本地优化…", this, [this] {
+    addIconAction(*query, Icon::Settings, "本地优化", this, [this] {
         if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->currentWidget()))
             pane->openSqlTool(EditorSqlTool::Optimize);
     })->setObjectName("menuOptimizeSql");
@@ -2465,20 +2465,21 @@ void MainWindow::setupMenus() {
     formatAction_->setShortcut(QKeySequence("Ctrl+Shift+F"));
     auto *tools = menuBar()->addMenu("工具");
     auto *settings =
-        addIconAction(*tools, Icon::Settings, "设置…", this, [this] { showSettings(); });
+        addIconAction(*tools, Icon::Settings, "设置", this, [this] { showSettings(); });
     settings->setObjectName("applicationSettingsAction");
-    settings->setMenuRole(QAction::PreferencesRole);
+    // Keep the explicit label: macOS rewrites PreferencesRole to "Preferences...".
+    settings->setMenuRole(QAction::NoRole);
     settings->setShortcut(QKeySequence("Ctrl+,"));
     tools->addSeparator();
     addIconAction(*tools, Icon::Plug, "驱动与运行时", this, [this] { openDriverManager(); })
         ->setObjectName("menuDriverStatus");
     updateNodeActions();
     auto *modeling = menuBar()->addMenu("建模");
-    auto *newModel = addIconAction(*modeling, Icon::NewQuery, "新建 ER 模型…", this, &MainWindow::newErProject);
+    auto *newModel = addIconAction(*modeling, Icon::NewQuery, "新建 ER 模型", this, &MainWindow::newErProject);
     newModel->setObjectName("menuNewErModel");
-    auto *openModel = addIconAction(*modeling, Icon::Open, "打开 ER 模型…", this, &MainWindow::openErProject);
+    auto *openModel = addIconAction(*modeling, Icon::Open, "打开 ER 模型", this, &MainWindow::openErProject);
     openModel->setObjectName("menuOpenErModel");
-    auto *reverseModel = addIconAction(*modeling, Icon::Import, "从数据库逆向导入…", this,
+    auto *reverseModel = addIconAction(*modeling, Icon::Import, "从数据库逆向导入", this,
         [this] { importErProject(navigation_->currentItem()); });
     reverseModel->setObjectName("menuReverseErModel");
     quickEntries_->setModelActions({newModel, openModel, reverseModel});

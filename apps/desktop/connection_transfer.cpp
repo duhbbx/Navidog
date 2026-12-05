@@ -76,7 +76,7 @@ public:
         credentials->hide();
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
         auto* save = buttons->button(QDialogButtonBox::Save);
-        save->setText("导出…");
+        save->setText("导出");
         save->setProperty("primary", true);
         buttons->button(QDialogButtonBox::Cancel)->setText("取消");
         layout->addWidget(buttons);

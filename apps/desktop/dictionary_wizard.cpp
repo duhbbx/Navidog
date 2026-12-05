@@ -204,12 +204,12 @@ public:
         auto* controls = new QHBoxLayout(bottom);
         controls->setContentsMargins(16,9,16,9);
         save_ = menuButton("保存配置","dictionarySaveConfiguration", [this](QMenu* menu) {
-            menu->addAction("保存为本地方案…",this,[this] { savePreset(); });
-            menu->addAction("另存为配置文件…",this,[this] { saveConfigurationFile(); });
+            menu->addAction("保存为本地方案",this,[this] { savePreset(); });
+            menu->addAction("另存为配置文件",this,[this] { saveConfigurationFile(); });
         });
         load_ = menuButton("加载配置","dictionaryLoadConfiguration", [this](QMenu* menu) {
-            menu->addAction("选择本地方案…",this,[this] { loadPreset(); });
-            menu->addAction("从配置文件加载…",this,[this] { loadConfigurationFile(); });
+            menu->addAction("选择本地方案",this,[this] { loadPreset(); });
+            menu->addAction("从配置文件加载",this,[this] { loadConfigurationFile(); });
         });
         controls->addWidget(save_);
         controls->addWidget(load_);
@@ -761,7 +761,7 @@ private:
     }
 
     Button* fontButton(DictionaryFont DictionaryLayout::* member) {
-        auto* button = new Button("字体…");
+        auto* button = new Button("字体");
         setControls_.push_back([this,button,member] {
             const auto& font = config_.layout.*member;
             button->setText(QString("%1 · %2 pt").arg(font.family.isEmpty() ? "默认字体" : font.family).arg(font.size));
@@ -813,7 +813,7 @@ private:
         auto* container = new QWidget;
         auto* layout = new QHBoxLayout(container);
         layout->setContentsMargins(0,0,0,0);
-        auto* choose = new Button("选择图片…");
+        auto* choose = new Button("选择图片");
         auto* clear = new Button("移除");
         layout->addWidget(choose);
         layout->addWidget(clear);
@@ -822,7 +822,7 @@ private:
         setControls_.push_back([this,choose,clear,member] {
             const auto& img = config_.layout.*member;
             clear->setEnabled(!img.isNull());
-            choose->setText(img.isNull() ? "选择图片…" : QString("更换图片 · %1×%2").arg(img.width()).arg(img.height()));
+            choose->setText(img.isNull() ? "选择图片" : QString("更换图片 · %1×%2").arg(img.width()).arg(img.height()));
         });
         connect(choose,&Button::clicked,this,[this,member] {
             action([&] {

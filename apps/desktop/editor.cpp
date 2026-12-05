@@ -847,21 +847,21 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   addFoldActions(menu, *event);
   if (property("querySnippetActions").toBool() && navidog::isMySqlFamily(diagnosticKind_) && !isReadOnly()) {
     menu.addSeparator();
-    auto *save = navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Save, "将选中 SQL 另存为片段…",this,&SqlEditor::saveSnippetRequested);
+    auto *save = navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Save, "将选中 SQL 另存为片段",this,&SqlEditor::saveSnippetRequested);
     save->setObjectName("saveSelectionAsSnippet");
     save->setEnabled(textCursor().hasSelection() && hasBoundedSqlSelection());
-    navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Link, "插入片段引用…",this,&SqlEditor::insertSnippetRequested)->setObjectName("insertSnippetReference");
+    navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Link, "插入片段引用",this,&SqlEditor::insertSnippetRequested)->setObjectName("insertSnippetReference");
   }
   if (conversionEnabled_ || optimizationEnabled_) menu.addSeparator();
   if (conversionEnabled_) {
-    auto *action=navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Compare, "SQL 转换…");
+    auto *action=navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Compare, "SQL 转换");
     action->setObjectName("editorConvertSql");
     connect(action,&QAction::triggered,this,[this]{
       QTimer::singleShot(0,this,[this]{emit conversionRequested();});
     });
   }
   if (optimizationEnabled_) {
-    auto *action=navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Settings, "SQL 本地分析 / 优化…");
+    auto *action=navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Settings, "SQL 本地分析 / 优化");
     action->setObjectName("editorOptimizeSql");
     connect(action,&QAction::triggered,this,[this]{
       QTimer::singleShot(0,this,[this]{emit optimizationRequested();});
@@ -870,7 +870,7 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   if (debugGutter_) {
     menu.addSeparator();
     if (!property("debugWatchUnavailable").toBool())
-      navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Add, "添加监视…", this, &SqlEditor::debugWatchRequested);
+      navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Add, "添加监视", this, &SqlEditor::debugWatchRequested);
     auto* breakpoint = navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Debug, "切换当前行断点");
     connect(breakpoint, &QAction::triggered, this, [this] {
       emit debugBreakpointRequested(textCursor().blockNumber()+1, false);
@@ -878,7 +878,7 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   }
   if (debugAssistance_) {
     using Icon = navidog::ui::QuickActionIcon;
-    const QStringList labels{"插入调试 SELECT / 输出…", "创建调试日志表…", "插入日志写入…", "分段执行选区…"};
+    const QStringList labels{"插入调试 SELECT / 输出", "创建调试日志表", "插入日志写入", "分段执行选区"};
     const Icon icons[]{Icon::Debug, Icon::NewTable, Icon::Edit, Icon::Run};
     menu.addSeparator();
     for (int action = 0; action < labels.size(); ++action)

@@ -1205,7 +1205,7 @@ void RedisBrowserPane::showMemberMenu(const QPoint &point) {
     });
     menu.addAction("复制单元格", this, [cell] { QApplication::clipboard()->setText(cell); });
     if (!readOnly_ && member && zset) {
-        menu.addAction("编辑分数…", this, [this, member, score] {
+        menu.addAction("编辑分数", this, [this, member, score] {
             navidog::ui::Dialog dialog(this);
             dialog.setWindowTitle("编辑 ZSet 成员");
             auto *layout = new QFormLayout(&dialog);
@@ -1227,7 +1227,7 @@ void RedisBrowserPane::showMemberMenu(const QPoint &point) {
         });
     }
     if (!readOnly_ && member && removable) {
-        menu.addAction("删除成员…", this, [this, member] {
+        menu.addAction("删除成员", this, [this, member] {
             if (navidog::ui::MessageDialog::question(this, "删除 Redis 成员",
                     QString("删除成员 %1？").arg(keyLabel(*member)), QMessageBox::Yes | QMessageBox::Cancel,
                     QMessageBox::Cancel) == QMessageBox::Yes)
@@ -1272,18 +1272,18 @@ void RedisBrowserPane::showMaintenance() {
     const auto active = item ? item->data(0, keyRole) : QVariant{};
     const auto selected = selected_ && active.isValid() && active.toByteArray() == *selected_
         ? QVector<QByteArray>{*selected_} : QVector<QByteArray>{};
-    auto *edit = menu.addAction("编辑所选键…", this, [this, selected] { previewChange(Op::Edit, selected); });
+    auto *edit = menu.addAction("编辑所选键", this, [this, selected] { previewChange(Op::Edit, selected); });
     edit->setEnabled(!selected.isEmpty() && QStringList{"string", "hash", "list", "set", "zset", "stream"}.contains(selectedType_));
-    menu.addAction("修改所选键 TTL…", this, [this, selected] { previewChange(Op::Expire, selected); })
+    menu.addAction("修改所选键 TTL", this, [this, selected] { previewChange(Op::Expire, selected); })
         ->setEnabled(!selected.isEmpty());
-    menu.addAction("删除所选键…", this, [this, selected] { previewChange(Op::Remove, selected); })
+    menu.addAction("删除所选键", this, [this, selected] { previewChange(Op::Remove, selected); })
         ->setEnabled(!selected.isEmpty());
 
     const auto marked = selectedKeys();
     if (marked.size() > 1 && marked.size() <= mutationKeyLimit) {
         menu.addSeparator();
-        menu.addAction("批量修改所选 TTL…", this, [this, marked] { previewChange(Op::Expire, marked); });
-        menu.addAction("删除所选键…", this, [this, marked] { previewChange(Op::Remove, marked); });
+        menu.addAction("批量修改所选 TTL", this, [this, marked] { previewChange(Op::Expire, marked); });
+        menu.addAction("删除所选键", this, [this, marked] { previewChange(Op::Remove, marked); });
     }
     const auto prefix = pattern_.endsWith('*') ? pattern_.chopped(1) : QByteArray{};
     const bool completePrefix = scanOptions_.scope == navidog::RedisScanRequest::Scope::Key &&
@@ -1294,8 +1294,8 @@ void RedisBrowserPane::showMaintenance() {
     if (completePrefix) {
         const auto frozen = keys_;
         menu.addSeparator();
-        menu.addAction("批量修改此前缀 TTL…", this, [this, frozen] { previewChange(Op::Expire, frozen); });
-        menu.addAction("删除此前缀的键…", this, [this, frozen] { previewChange(Op::Remove, frozen); });
+        menu.addAction("批量修改此前缀 TTL", this, [this, frozen] { previewChange(Op::Expire, frozen); });
+        menu.addAction("删除此前缀的键", this, [this, frozen] { previewChange(Op::Remove, frozen); });
     }
     menu.exec(maintenance_->mapToGlobal(QPoint(0, maintenance_->height())));
 }

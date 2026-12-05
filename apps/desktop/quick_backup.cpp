@@ -520,7 +520,7 @@ void MainWindow::showQuickAutomation() {
     auto* folder = new navidog::ui::TextInput;
     folder->setObjectName("automationBackupFolder");
     folder->setText(quickBackupSchedule_["directory"].toString(navidog::ui::exportDirectory(this)));
-    auto* choose = new navidog::ui::PushButton("选择…");
+    auto* choose = new navidog::ui::PushButton("选择");
     folderRow->addWidget(folder, 1); folderRow->addWidget(choose);
     form->addRow("备份目录", folderRow);
     auto* interval = new navidog::ui::NumberInput;

@@ -624,7 +624,7 @@ public:
     footer->addStretch();
     copy = new navidog::ui::Button("复制报告", "copyOptimizationReport");
     exportReport =
-        new navidog::ui::Button("导出报告…", "exportOptimizationReport");
+        new navidog::ui::Button("导出报告", "exportOptimizationReport");
     auto *close = new navidog::ui::Button("关闭", "closeOptimization");
     footer->addWidget(copy);
     footer->addWidget(exportReport);

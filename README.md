@@ -2,9 +2,11 @@
 
 <img src="resources/branding/navidog.png" alt="Navidog app icon" width="112" height="112">
 
-[简体中文](README.zh-CN.md) · [Roadmap](ROADMAP.md) · [Build guide](BUILDING.md) · [Apache 2.0](LICENSE)
+[简体中文](README.zh-CN.md) · [Roadmap](ROADMAP.md) · [Build guide](BUILDING.md) · [UI conventions](docs/ui-conventions.md) · [Apache 2.0](LICENSE)
 
 Navidog is a native database workbench built with C++ and Qt Widgets. Manage connections, edit and run SQL, inspect execution plans, and design relational schemas in one desktop app.
+
+[0.57.22 Action labels without ellipses](docs/release-0.57.22.md)
 
 [0.57.20 Quiet SQL formatting](docs/release-0.57.20.md)
 
