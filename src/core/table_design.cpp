@@ -167,8 +167,9 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     }
     if(usesJdbcCatalog(p.driver)){
         auto target = node;
-        if ((usesPostgresTableDesignJdbc(p.driver) || p.driver==K::Db2) && target.schema.isEmpty()) {
-            const auto sql = p.driver==K::Db2 ? "VALUES CURRENT SCHEMA" : "SELECT current_schema()";
+        if ((usesPostgresTableDesignJdbc(p.driver) || p.driver == K::Db2 || p.driver == K::H2) && target.schema.isEmpty()) {
+            const auto sql = p.driver == K::Db2 ? "VALUES CURRENT SCHEMA"
+                : p.driver == K::H2 ? "SELECT CURRENT_SCHEMA" : "SELECT current_schema()";
             target.schema = checked(db, sql, cancel).rows.value(0).value(0).toString();
             if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         }

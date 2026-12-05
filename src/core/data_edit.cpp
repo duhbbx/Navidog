@@ -7,11 +7,13 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool mysqlEditing(K kind){return kind==K::MySQL || kind==K::MariaDB;}
+bool usesDriverEditTransaction(K kind) { return kind == K::Firebird || kind == K::H2; }
+bool explicitNullsLast(K kind) { return kind == K::DuckDb || kind == K::H2; }
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
 bool isNull(const QVariant& v){return !v.isValid() || v.isNull();}
 QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
-    if (k == K::SQLServer || k == K::Firebird)
+    if (k == K::SQLServer || usesDriverEditTransaction(k))
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -58,16 +60,28 @@ QString firebirdEditRestriction(Database& db, const QString& name, const Cancell
     return {};
 }
 
+QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancellation& cancel) {
+    const auto result = check(db, "SELECT STORAGE_TYPE FROM INFORMATION_SCHEMA.TABLES "
+        "WHERE TABLE_SCHEMA=? AND TABLE_NAME=?", {table.schema, table.object}, cancel);
+    const auto storage = result.rows.value(0).value(0).toString();
+    if (result.rows.size() != 1 || (storage != "MEMORY" && storage != "CACHED"))
+        return "仅 H2 本地存储的普通表支持事务编辑";
+    return {};
+}
+
+void driverEditTransaction(Database& db, TransactionAction action, const Cancellation& cancel) {
+    const auto result = db.transaction(action, cancel);
+    if (result.cancelled)
+        fail("操作已停止");
+    if (!result.error.isEmpty())
+        fail(result.error);
+}
+
 void finishEditTransaction(Database& db, K kind, TransactionAction action, const Cancellation& cancel) {
-    if (kind == K::Firebird) {
-        const auto result = db.transaction(action, cancel);
-        if (result.cancelled)
-            fail("操作已停止");
-        if (!result.error.isEmpty())
-            fail(result.error);
-    } else {
+    if (usesDriverEditTransaction(kind))
+        driverEditTransaction(db, action, cancel);
+    else
         check(db, action == TransactionAction::Commit ? "COMMIT" : "ROLLBACK", {}, cancel);
-    }
 }
 
 QString sqlServerPageSql(const QStringList& columns, const QString& from, const QStringList& order,
@@ -94,7 +108,7 @@ QString sqlServerPageSql(const QStringList& columns, const QString& from, const 
 }
 bool supportsDataEditing(DatabaseKind kind) {
     return kind == K::SQLite || kind == K::DuckDb || usesNativePostgres(kind) ||
-        mysqlEditing(kind) || kind == K::Oracle || kind == K::SQLServer || kind == K::Firebird;
+        mysqlEditing(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
 QVector<int> primaryKeyColumns(const TableDefinition& d){QVector<int> out;for(int i=0;i<d.columns.size();++i)if(d.columns[i].primaryKey)out<<i;std::stable_sort(out.begin(),out.end(),[&](int a,int b){return d.columns[a].primaryKey<d.columns[b].primaryKey;});return out;}
 QVector<int> dataPageCursorColumns(const TableDefinition &schema, const DataPageRequest &request) {
@@ -180,6 +194,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             } else if (k == K::Firebird && node.kind == "table") {
                 restriction = firebirdEditRestriction(*db, node.object, cancel);
+            } else if (k == K::H2 && node.kind == "table") {
+                restriction = h2EditRestriction(*db, definition.node, cancel);
             }
             cached.schema = std::move(definition);
             cached.requestedNode = node;
@@ -209,7 +225,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 if (k == K::SQLServer)
                     text.replace("[", "![");
                 const QString type = mysqlEditing(k) ? "CHAR" : k == K::Oracle ? "VARCHAR2(4000)"
-                    : k == K::SQLServer ? "NVARCHAR(MAX)" : k == K::Firebird ? "VARCHAR(8191)" : "TEXT";
+                    : k == K::SQLServer ? "NVARCHAR(MAX)" : k == K::Firebird ? "VARCHAR(8191)" : k == K::H2 ? "VARCHAR" : "TEXT";
                 predicates << "CAST(" + col + " AS " + type + ") LIKE " +
                     bind(args, "%" + text + "%", k) + " ESCAPE '!'";
                 break;
@@ -235,7 +251,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     const auto &value = request.afterKey[j];
                     const bool nullableSort = key == request.sortColumn && !keys.contains(key) &&
                         out.schema.columns[key].nullable;
-                    const bool nullsLast = nullableSort && (k == K::DuckDb ||
+                    const bool nullsLast = nullableSort && (explicitNullsLast(k) ||
                         (usesNativePostgres(k) || k == K::Oracle ? !descending(key) : descending(key)));
                     if (isNull(value)) {
                         if (!nullableSort)
@@ -259,7 +275,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         QStringList order;
         if (request.sortColumn >= 0) {
             auto sort = columns[request.sortColumn] + (request.descending ? " DESC" : " ASC");
-            if (k == K::DuckDb)
+            if (explicitNullsLast(k))
                 sort += " NULLS LAST";
             order << sort;
         }
@@ -283,7 +299,11 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             const auto offset=out.keyset?0:request.offset;auto upper=bind(args,offset+request.pageSize+1,k);
             if(offset){QString alias="__NAVIDOG_PAGE_ROW";while(columns.contains(quoteIdentifier(alias,k)))alias+="_";alias=quoteIdentifier(alias,k);sql="SELECT * FROM (SELECT q.*, ROWNUM "+alias+" FROM ("+sql+") q WHERE ROWNUM <= "+upper+") WHERE "+alias+" > "+bind(args,offset,k);oracleOffset=true;}
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
-        }else{sql+=" LIMIT "+bind(args,request.pageSize+1,k);if(!out.keyset && request.offset)sql+=" OFFSET "+bind(args,request.offset,k);}
+        } else {
+            sql += " LIMIT " + bind(args, request.pageSize + 1, k);
+            if (!out.keyset && request.offset)
+                sql += " OFFSET " + bind(args, request.offset, k);
+        }
         QueryLimits limits;limits.maxRows=request.pageSize+1;out.result=check(*db,sql,args,cancel,limits);if(oracleOffset){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows)row.removeLast();}
         out.hasMore=out.result.rows.size()>request.pageSize || out.result.truncated;
         if(out.result.rows.size()>request.pageSize)out.result.rows.removeLast();
@@ -316,14 +336,13 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             check(*db, "BEGIN TRANSACTION", {}, cancel);
             transaction = true;
             check(*db, "CREATE TABLE #navidog_edit_rows (operation_no INT NOT NULL PRIMARY KEY)", {}, cancel);
-        } else if (p.driver == K::Firebird) {
-            const auto started = db->transaction(TransactionAction::Begin, cancel);
-            if (started.cancelled)
-                fail("操作已停止");
-            if (!started.error.isEmpty())
-                fail(started.error);
+        } else if (usesDriverEditTransaction(p.driver)) {
+            if (p.driver == K::H2)
+                check(*db, "SET LOCK_TIMEOUT 5000", {}, cancel);
+            driverEditTransaction(*db, TransactionAction::Begin, cancel);
             transaction = true;
-            const auto restriction = firebirdEditRestriction(*db, schema.node.object, cancel);
+            const auto restriction = p.driver == K::H2 ? h2EditRestriction(*db, schema.node, cancel)
+                : firebirdEditRestriction(*db, schema.node.object, cancel);
             if (!restriction.isEmpty())
                 fail(restriction);
         } else {
@@ -358,7 +377,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
                 const QString rowLock = p.driver == K::Oracle ? " FOR UPDATE NOWAIT"
                     : p.driver == K::Firebird ? " WITH LOCK"
-                    : (usesNativePostgres(p.driver) || mysqlEditing(p.driver)) ? " FOR UPDATE" : "";
+                    : (usesNativePostgres(p.driver) || mysqlEditing(p.driver) || p.driver == K::H2) ? " FOR UPDATE" : "";
                 auto sql = "SELECT " + cols.join(", ") + " FROM " + table + lock + " WHERE " + where + rowLock;
                 QueryLimits limit;limit.maxRows=2;auto current=check(*db,sql,args,cancel,limit);
                 if(current.truncated || current.cellTruncated || current.rows.size()!=1)fail("记录已被删除或无法唯一定位；本批修改未提交");
