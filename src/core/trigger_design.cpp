@@ -287,6 +287,7 @@ QString oracleErrors(Database &db, const ConnectionProfile &p, const CatalogNode
 }
 } // namespace
 bool usesPostgresTriggers(K k) {
+    if(k==K::IvorySql)return false;
     return usesPostgresCompatibleSql(k) || routineSqlKind(k)==K::PostgreSQL;
 }
 bool usesOracleTriggers(K k) {

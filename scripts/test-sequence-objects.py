@@ -25,6 +25,7 @@ def docker(*args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=Path("build"))
+    parser.add_argument("--routine-binary",type=Path,help="Also run routine lifecycles in the newly created compatible fixture")
     engines = ["postgres", "mariadb", "tidb", "cockroach", "databend", "firebird", "firebird3",
                "oracle", "sqlserver", "opengauss", "yugabyte", "oceanbase", "greatsql", "doltgres", "polardbx", "polardbx-standard", "doltgres-protocol"]
     parser.add_argument("--engines", nargs="+", default=engines, choices=engines)
@@ -226,6 +227,8 @@ def main():
                 raise RuntimeError("Owned Sequence Engine user setup failed")
             if engine == "polardbx" and not service_sql("CREATE DATABASE navidog_sequences MODE=DRDS;\nCREATE USER 'navidog_sequence_owner'@'%' IDENTIFIED BY '" + password + "';\nGRANT ALL PRIVILEGES ON navidog_sequences.* TO 'navidog_sequence_owner'@'%';\n"):
                 raise RuntimeError("Owned PolarDB-X user setup failed")
+            if args.routine_binary and engine=="polardbx-standard" and not service_sql("GRANT ALL PRIVILEGES ON *.* TO 'navidog_sequence_owner'@'%' WITH GRANT OPTION;\n"):
+                raise RuntimeError("Owned routine test privileges could not be initialized")
             env[variable] = str(port)
             log = build / f"sequence-{engine}.txt"
             result = subprocess.run([str(binary), f"ownedNetworkLifecycle:{engine}", "-o", f"{log},txt"],
@@ -238,6 +241,14 @@ def main():
                 if result.stdout:
                     print(result.stdout, flush=True)
                 failures.append(engine)
+            if args.routine_binary and engine in ("polardbx-standard", "databend"):
+                routine_env=dict(env,NAVIDOG_ROUTINE_FIXTURE="disposable",NAVIDOG_ROUTINE_KIND="polardbx-standard" if engine=="polardbx-standard" else "databend",NAVIDOG_ROUTINE_PORT=str(port))
+                for field in ("USER","PASSWORD","DATABASE"):
+                    routine_env["NAVIDOG_ROUTINE_"+field]=env.get("NAVIDOG_SEQUENCE_TEST_"+field,"")
+                if engine=="databend":routine_env.update(NAVIDOG_ROUTINE_USER="navidog_sequence_owner",NAVIDOG_ROUTINE_DATABASE="default")
+                executed=subprocess.run([str(args.routine_binary.resolve()),"disposableServerRoutineLifecycle"],env=routine_env,capture_output=True,text=True,timeout=180)
+                print((executed.stdout+executed.stderr).replace(password,"[redacted]"),flush=True)
+                if executed.returncode:failures.append(engine+" routines")
         except (subprocess.SubprocessError, OSError, RuntimeError, ValueError) as error:
             print(f"{engine}: {type(error).__name__}; inspect its test report for details", flush=True)
             detail = error.output if isinstance(error, subprocess.CalledProcessError) else str(error)

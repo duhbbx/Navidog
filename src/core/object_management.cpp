@@ -1,3 +1,6 @@
+#include "navidog/standard_routines.hpp"
+#include "navidog/databend_routines.hpp"
+#include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/package_members.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/vendor_routines.hpp"
@@ -98,11 +101,13 @@ void verifyRoutineIdentity(Database& db, const ConnectionProfile& original, cons
     if(original.driver==K::Doltgres && routine(node.kind)) {
         const auto d=readSourceDefinition(db,original,node,cancel);if(d.node.detail!=node.detail)fail("例程参数签名已变化，请刷新后重新选择");return;
     }
-    if(usesVendorRoutines(profile.driver) && routine(node.kind)){readVendorRoutine(db,profile,node,cancel);return;}
+    if(usesVendorRoutines(profile.driver) && routine(node.kind)){const auto d=readVendorRoutine(db,profile,node,cancel);if((profile.driver==K::Informix || profile.driver==K::GBase8s) && d.creationContext["owner"].toString()!=d.creationContext["sessionUser"].toString())fail("请以例程所属用户连接后修改");return;}
     if(profile.driver==K::Redshift && routine(node.kind)) {
         const auto d=readRedshiftRoutine(db,original,node,cancel);
         if(node.detail!=d.node.detail)fail("例程参数签名已变化，请刷新后重新选择");return;
     }
+    if(profile.driver==K::Databend && routine(node.kind)){readDatabendRoutine(db,original,node,cancel);return;}
+    if(usesStandardRoutines(profile.driver) && routine(node.kind)){readStandardRoutine(db,profile,node,cancel);return;}
     if(profile.driver==K::Db2 && routine(node.kind)) {
         readRoutineDefinition(db,original,node,cancel);return;
     }
@@ -315,7 +320,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
     if(driver==K::Oscar && kind=="trigger")return false;
-    if((driver==K::SunDb || driver==K::Oscar) && routine(kind))return true;
+    if((driver==K::SunDb || driver==K::Oscar || driver==K::XuguDb) && routine(kind))return true;
     if(isPackageObject(kind))return supportsPackageCompile(driver);
     if(driver==K::Iris && (routine(kind) || kind=="trigger"))return true;
     if(driver==K::SapHana && kind=="procedure")return true;
@@ -369,12 +374,13 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         (kind == K::SQLServer && (schema == "sys" || schema == "information_schema")))
         fail("此菜单只操作用户对象");
     if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
+    if(change==Change::Rename && original.driver==K::IvorySql && routine(node.kind)){renameSql(profile,node,newName);auto sql=sourceDropSql(original,node);sql.replace(0,4,"ALTER");return sql+" RENAME TO "+quoteIdentifier(node.tableProperties.value("ivoryCaseSwitch",true).toBool()?ivorySqlIdentifierCase(newName):newName,K::PostgreSQL);}
     if (change == Change::Rename) {if(!supportsObjectRename(original.driver,node.kind))fail("此对象不支持重命名");return renameSql(profile,node,newName);}
     if (change == Change::Compile) {
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
         if(original.driver==K::Iris)fail("IRIS 类编译通过官方源码接口执行，没有对应的 ALTER COMPILE SQL");
-        if(routine(node.kind) && (original.driver==K::SapHana || original.driver==K::SunDb || original.driver==K::Oscar))return vendorRoutineCompileSql(original,node);
+        if(routine(node.kind) && (original.driver==K::SapHana || original.driver==K::SunDb || original.driver==K::Oscar || original.driver==K::XuguDb))return vendorRoutineCompileSql(original,node);
         if(routine(node.kind) && usesGaussRoutines(original.driver))
             return "ALTER "+node.kind.toUpper()+" "+tableQualifiedName(profile,node)+" COMPILE";
         if (!supportsObjectCompile(kind, node.kind) || node.schema.isEmpty()) fail("此对象不支持独立编译");
@@ -388,7 +394,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (cascade && !supportsObjectCascade(kind, node.kind)) fail("此对象不支持级联删除");
     QString sql;
     if (node.kind == "table") sql = "DROP TABLE " + tableQualifiedName(profile, node);
-    else if (supportsSourceDesign(kind, node.kind)) sql = sourceDropSql(profile, node);
+    else if (supportsSourceDesign(kind, node.kind)) sql = sourceDropSql(original, node);
     else fail("此对象不支持删除");
     if (cascade) sql += kind == K::Oracle ? " CASCADE CONSTRAINTS" : " CASCADE";
     return sql;
@@ -495,7 +501,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 {"qualifier","创建 Schema"},{"path","SQL PATH"},{"created","创建时间"},{"altered","最近 DDL"},{"security","SQL SECURITY"},{"defaultSchema","默认 Schema"},{"signature","参数类型签名"},{"scope","作用域"}};
             for(auto it=labels.cbegin();it!=labels.cend();++it)add(props,it.value(),d.creationContext[it.key()].toString());
             for(const auto& arg:d.parameters)add(props,arg.name,arg.detail);
-            details.warning=routineDesignHint(profile.driver);return details;
+            details.warning=d.creationContext["readOnlyDefinition"].toBool()?d.creationContext["readOnlyReason"].toString():routineDesignHint(profile.driver);return details;
         }
         if(node.kind=="sequence") {
             const auto d=readSequenceDefinition(db,profile,node,cancel);details.sql=d.sql;
@@ -639,6 +645,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             read(*db,triggerStateSql(profile,d,change==Change::EnableTrigger),cancel);
         }else read(*db, sql, cancel);
         result.applied = true;
+        if(change==Change::Compile && profile.driver==K::XuguDb && routine(node.kind)){const auto d=readVendorRoutine(*db,profile,node,cancel);if(d.creationContext["status"].toString().compare("T",Qt::CaseInsensitive)!=0)result.error="服务器重新编译后例程仍处于无效状态";return result;}
         if(change==Change::Compile && profile.driver==K::SapHana) {
             const auto d=readVendorRoutine(*db,profile,node,cancel);
             if(d.creationContext["status"].toString().compare("TRUE",Qt::CaseInsensitive)!=0)result.error="服务器编译后例程仍处于无效状态";

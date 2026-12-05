@@ -80,7 +80,7 @@ class DatabendDatabase final : public Database {
     }
 
     QueryResult run(const QString &sql, QueryLimits limits, const Cancellation &cancel, int timeout) {
-        native::validate(sql,sql::Dialect::MySQL);
+        native::validate(sql,sql::Dialect::Databend);
         native::Collector collector(limits);
         auto &out = collector.result;
         if (cancel->load()) { out.cancelled = true; return out; }

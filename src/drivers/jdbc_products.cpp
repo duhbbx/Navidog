@@ -58,10 +58,13 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
             spec.properties["UID"] = p.user.isEmpty() ? QString("token") : p.user;
             spec.properties["PWD"] = p.password;
         }
+        if(p.driver==DatabaseKind::Derby && spec.url.startsWith("jdbc:derby://",Qt::CaseInsensitive) && !spec.url.contains("retrieveMessageText=",Qt::CaseInsensitive))
+            spec.properties["retrieveMessageText"]="false";
         spec.scriptDialect = scriptDialect(p.driver);
         spec.connectTimeout = p.advanced.connectTimeout;
         spec.readTimeout = p.advanced.readTimeout;
-        spec.supportsTransactions = p.driver==DatabaseKind::Redshift;
+        spec.supportsTransactions = p.driver==DatabaseKind::Redshift || p.driver==DatabaseKind::MogDb ||
+            p.driver==DatabaseKind::Informix || p.driver==DatabaseKind::GBase8s || p.driver==DatabaseKind::HsqlDb || p.driver==DatabaseKind::Derby;
         return connectJdbc(spec);
     }
     const VendorDriver* vendor = nullptr;

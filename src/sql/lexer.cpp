@@ -40,7 +40,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
             }
             if (depth) out.diagnostics.push_back({start, "注释缺少结束符 */"});
             emit(TokenKind::Comment, start);
-        } else if ((dialect == Dialect::PostgreSQL || dialect == Dialect::Trino) && s[i] == '$') {
+        } else if ((dialect == Dialect::PostgreSQL || dialect == Dialect::Trino || dialect == Dialect::Databend) && s[i] == '$') {
             auto end = i + 1;
             while (end < s.size() && (wordStart(s[end]) || (end > i + 1 && std::isdigit(static_cast<unsigned char>(s[end]))))) ++end;
             if (end < s.size() && s[end] == '$') {
@@ -51,7 +51,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
                 emit(TokenKind::String, start);
             } else { ++i; emit(TokenKind::Symbol, start); }
         } else if (s[i] == '\'' || s[i] == '"' ||
-                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL) && s[i] == '`') ||
+                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || dialect == Dialect::Databend) && s[i] == '`') ||
                    ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer) && s[i] == '[')) {
             const char opening = s[i++], closing = opening == '[' ? ']' : opening;
             bool closed = false;
@@ -59,7 +59,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
                 (s[start - 1] == 'e' || s[start - 1] == 'E') &&
                 (start == 1 || !wordPart(s[start - 2]));
             while (i < s.size()) {
-                if (s[i] == '\\' && (dialect == Dialect::MySQL || pgEscape) && i + 1 < s.size()) { i += 2; continue; }
+                if (s[i] == '\\' && (dialect == Dialect::MySQL || (dialect == Dialect::Databend && opening == '\'') || pgEscape) && i + 1 < s.size()) { i += 2; continue; }
                 if (s[i++] == closing) {
                     if ((opening != '[' || dialect == Dialect::SQLServer) && i < s.size() && s[i] == closing) { ++i; continue; }
                     closed = true; break;

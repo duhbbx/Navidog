@@ -1,6 +1,9 @@
 #include "navidog/package_members.hpp"
+#include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/vendor_routines.hpp"
+#include "navidog/standard_routines.hpp"
+#include "navidog/databend_routines.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
@@ -159,10 +162,12 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     if(isPackageObject(definition.node.kind))fail("请选择包中具体的函数或过程编写调用 SQL");
     if((original.driver==K::H2 || original.driver==K::H2Legacy) && definition.creationContext.value("overloads").toInt()>1)
         fail("此 H2 ALIAS 含多个 Java 重载，请按定义选择参数个数后手动编写调用");
+    if(original.driver==K::Databend)return databendRoutineCallSql(definition);
+    if(usesStandardRoutines(original.driver))return standardRoutineCallSql(original,definition);
     if(usesVendorRoutines(original.driver))return vendorRoutineCallSql(original,definition);
     auto p=original;if(isRoutineObject(definition.node.kind) || (definition.node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);
 
-    auto n=definition.node;if(p.driver==K::DuckDb && definition.creationContext["overloads"].toInt()>1)fail("此宏包含多个重载，请按完整定义选择参数签名并编写调用");if(n.kind=="trigger")fail("触发器由表的 INSERT / UPDATE / DELETE 自动触发，不能直接调用");auto name=qualified(p,n);QStringList args,setup,outputs,declarations,implicit;int count=0;QString returnType;
+    auto n=definition.node;if(p.driver==K::DuckDb && definition.creationContext["overloads"].toInt()>1)fail("此宏包含多个重载，请按完整定义选择参数签名并编写调用");if(n.kind=="trigger")fail("触发器由表的 INSERT / UPDATE / DELETE 自动触发，不能直接调用");auto name=original.driver==K::IvorySql?ivorySqlRoutineTarget(n,definition.creationContext.value("ivoryCaseSwitch").toBool()):qualified(p,n);QStringList args,setup,outputs,declarations,implicit;int count=0;QString returnType;
     auto comment=[](QString value){return value.replace("*/","* /").replace('\n',' ').replace('\r',' ');};
     auto oracleType=[](QString type){if(type=="VARCHAR2" || type=="VARCHAR" || type=="LONG")return QString("VARCHAR2(32767)");if(type=="NVARCHAR2")return QString("NVARCHAR2(16383)");if(type=="CHAR")return QString("CHAR(32767)");if(type=="NCHAR")return QString("NCHAR(16383)");if(type=="RAW" || type=="LONG RAW")return QString("RAW(32767)");if(type=="REF CURSOR")return QString("SYS_REFCURSOR");if(type=="PL/SQL BOOLEAN")return QString("BOOLEAN");if(type.startsWith("PL/SQL"))fail("目录未提供可声明的完整参数类型，请按定义手动编写调用");return type;};
     bool oracleBlock=n.kind=="procedure",hasOutput=false;
@@ -194,7 +199,7 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     if((isRoutineObject(n.kind) || n.kind=="trigger") && !supportsSourceDesign(original.driver,n.kind))fail("此数据库不支持此对象的定义编辑");
     if(isRoutineObject(n.kind) && hasSpecializedRoutineDesign(original.driver))return routineDropSql(original,n);
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);
-if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?"MATERIALIZED VIEW":n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
+if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?ivorySqlRoutineTarget(n,n.tableProperties.value("ivoryCaseSwitch",true).toBool()):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?"MATERIALIZED VIEW":n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
     if(isPackageMember(node))return readPackageMember(db,original,node,cancel);
     if(isPackageObject(node.kind))return readPackageDefinition(db,original,node,cancel);
@@ -268,7 +273,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         for(const auto& row:source.rows)out.debugSql+=row[0].toString();
         if(out.debugSql.toUtf8().size()>1024*1024)fail("调试源码超过 1 MB 上限");
     }
-    if(isRoutineObject(node.kind)){auto n=node;n.kind="parameters";auto parameters=loadCatalog(db,original,n,cancel);if(!parameters.error.isEmpty())fail(parameters.error);if(parameters.truncated)fail("例程参数超过读取上限");out.parameters=parameters.nodes;if(original.driver==K::Doltgres)out.node.detail=routineInputTypeSignature(out.parameters);}return out;
+    if(isRoutineObject(node.kind)){auto n=node;n.kind="parameters";auto parameters=loadCatalog(db,original,n,cancel);if(!parameters.error.isEmpty())fail(parameters.error);if(parameters.truncated)fail("例程参数超过读取上限");out.parameters=parameters.nodes;if(original.driver==K::Doltgres)out.node.detail=routineInputTypeSignature(out.parameters);if(original.driver==K::IvorySql){const bool mode=ivorySqlInterchangesCase(db,cancel);out.creationContext["ivoryCaseSwitch"]=mode;out.node.tableProperties["ivoryCaseSwitch"]=mode;}}return out;
 }
 SourceDesignResult applySourceChanges(const ConnectionProfile& original,const SourceDefinition& before,const CatalogNode& node,const QString& sql,bool remove,const Cancellation& cancel){
     if(isPackageMember(node))return applyPackageMember(original,before,node,sql,remove,cancel);
@@ -291,7 +296,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             const auto definition=bytes.mid(span.begin,span.end-span.begin);
             const auto found=target(definition,p.driver);
             if(node.kind=="view" && found.ifNotExists)fail("保存对象请移除 IF NOT EXISTS，以免误认或跳过已有对象");
-            auto schema=mysql(p.driver)?(node.database.isEmpty()?p.database:node.database):node.schema;if(found.kind!=node.kind || found.name!=node.object || (!found.schema.isEmpty() && found.schema!=schema))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");
+            auto schema=mysql(p.driver)?(node.database.isEmpty()?p.database:node.database):node.schema;const auto matches=[&](const QString& a,const QString& b){return a==b || (original.driver==K::IvorySql && a==ivorySqlIdentifierCase(b));};if(found.kind!=node.kind || !matches(found.name,node.object) || (!found.schema.isEmpty() && !matches(found.schema,schema)))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");
             const std::string_view view(definition.constData(),definition.size());
             if(!span.compound && !sql::isCompoundDefinition(view,dialect(p.driver))){std::string error;if(!sql::isSingleStatement(view,dialect(p.driver),error))fail(QString::fromStdString(error));}
             statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")));
@@ -299,6 +304,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(original.driver==K::YugabyteDb && before.exists && !remove && isRoutineObject(node.kind) && pgParameterDeclarations(statement)!=pgParameterDeclarations(before.sql))
             fail("YugabyteDB 已有例程需保留参数名称、类型和模式；请新建重载后再迁移调用。定义未提交。此数据库默认不支持事务块内回滚 DDL。");
         db=connectDatabase(connection);
+        if(original.driver==K::IvorySql && isRoutineObject(node.kind) && !remove){const auto found=target(statement.toUtf8(),K::PostgreSQL);auto bytes=statement.toUtf8();bytes.replace(found.begin,found.end-found.begin,ivorySqlRoutineTarget(node,ivorySqlInterchangesCase(*db,cancel)).toUtf8());statement=QString::fromUtf8(bytes);}
         const auto transact=[&](TransactionAction action,const Cancellation& token){
             const auto r=db->transaction(action,token);if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);
         };

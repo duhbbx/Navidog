@@ -90,6 +90,7 @@ bool isCompoundDefinition(std::string_view source,Dialect dialect) {
     if (words.empty()) return false;
     const auto& operation = words.front();
     if (dialect == Dialect::PostgreSQL && operation == "DO") return true;
+    if(dialect==Dialect::PostgreSQL && operation=="ALTER" && words.size()>2 && words[1]=="SPECIFIC" && words[2]=="ROUTINE")return true;
     if (dialect == Dialect::Firebird)
         return firebirdModulePrefix([&](std::size_t i) -> std::string_view { return i < words.size() ? words[i] : std::string_view{}; });
     if (dialect == Dialect::Oracle) {

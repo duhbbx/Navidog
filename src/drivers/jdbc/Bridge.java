@@ -5,6 +5,7 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.sql.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -37,8 +38,17 @@ public final class Bridge {
         LoadedDriver loaded = drivers.get(key);
         if (loaded != null) return loaded;
         if (drivers.size() >= 16) throw new IOException("已达到 JDBC 驱动加载数量上限");
-        URLClassLoader loader = new URLClassLoader(
-            new URL[]{key.jar().toUri().toURL()}, Bridge.class.getClassLoader());
+        var urls = new ArrayList<URL>();
+        urls.add(key.jar().toUri().toURL());
+        if (key.name().startsWith("org.apache.derby.")) {
+            // The network client deserializes SYSALIASES.ALIASINFO using the
+            // matching engine classes supplied in the official Derby lib directory.
+            for (String dependency : List.of("derby.jar", "derbyshared.jar", "derbytools.jar")) {
+                Path path = key.jar().getParent().resolve(dependency);
+                if (!path.equals(key.jar()) && Files.isRegularFile(path)) urls.add(path.toUri().toURL());
+            }
+        }
+        URLClassLoader loader = new URLClassLoader(urls.toArray(URL[]::new), Bridge.class.getClassLoader());
         try {
             if ("org.h2.Driver".equals(key.name())) System.setProperty("h2.bindAddress", "127.0.0.1");
             Driver driver = (Driver) Class.forName(key.name(), true, loader).getDeclaredConstructor().newInstance();
