@@ -38,6 +38,8 @@ public:
   std::vector<std::string> sqlServerCursorNames(bool globalOnly, std::size_t limit) const;
   void sqlServerBatchBoundary();
   void endPinotRequest();
+  std::optional<bool> cubridSerialPresence(const NameResolutionContext &,
+                                          const std::vector<std::string> &) const;
   void applyLanguageOptions(LanguageOptions &) const;
   NameResolutionContext namesAtStatement(NameResolutionContext) const;
   bool current() const override;

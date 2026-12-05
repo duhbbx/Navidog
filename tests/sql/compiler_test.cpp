@@ -1190,6 +1190,34 @@ void flinkFrontend() {
   CHECK(read.expressions.at(read.projections.at(1).expression).binding);
   CHECK(dumpModel(*compiled).find("\"notEnforced\":true") != std::string::npos);
 }
+void cubridSerialAndQueryModel() {
+  const auto result = compile(Dialect::Cubrid,
+      "CREATE SERIAL sales.batch START WITH 9999999999999999999999 "
+      "INCREMENT BY 2 CACHE 5; "
+      "CREATE TABLE route (id INT, qty INT); "
+      "SELECT sales.batch.NEXT_VALUE, SERIAL_CURRENT_VALUE(sales.batch), id "
+      "FROM route USING INDEX NONE ORDER BY id LIMIT 2, 4 FOR UPDATE;");
+  success(*result);
+  const auto &serial = *result->model.front().ddl;
+  CHECK(serial.cubridSerial.has_value());
+  CHECK(serial.name == (std::vector<std::string>{"sales", "batch"}));
+  CHECK(serial.sequenceOptions.size() == 3);
+  const auto &query = result->model.at(result->model.roots.back() - 1);
+  const auto &value = query.expressions.at(query.projections.front().expression);
+  CHECK(value.kind == ExprKind::SequenceValue && value.value == "NEXT");
+  CHECK(result->model.types.get(value.sqlType).precision == 38);
+  CHECK(query.cubridIndexHints->mode == decltype(query.cubridIndexHints->mode)::None);
+  CHECK(query.limitSyntax == LimitSyntax::CommaLimit && query.rowLocks.size() == 1);
+  CHECK(dumpAST(*result).find("\"cubridSerial\":") != std::string::npos);
+  CHECK(dumpModel(*result).find("\"cubridIndexHints\":") != std::string::npos);
+
+  LanguageOptions options;
+  options.cubridAnsiQuotes = false;
+  const auto text = compile(Dialect::Cubrid, "SELECT \"literal\";", options);
+  success(*text);
+  const auto &queryWithText = text->model.front();
+  CHECK(queryWithText.expressions.at(queryWithText.projections.front().expression).kind == ExprKind::String);
+}
 void pinotTableModel() {
   const auto result = compile(Dialect::Pinot,
       "CREATE TABLE analytics.Events (id LONG NOT NULL, tags STRING DIMENSION ARRAY, "
@@ -10689,6 +10717,7 @@ int main() {
       {"CQL keyspace state shadows stale catalog relations and resolves USE", cqlKeyspaceCatalogModel},
       {"Pinot query settings apply to one request and reach the model", pinotRequestOptionsModel},
       {"Pinot table types, column roles and physical table names are modeled", pinotTableModel},
+      {"CUBRID serial values, paging and query hints reach the model", cubridSerialAndQueryModel},
       {"Druid ingestion retains overwrite intervals and script datasource columns", druidIngestionModel},
       {"CQL secondary index IR preserves selectors and Scylla local partition keys", cqlIndexModel},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},

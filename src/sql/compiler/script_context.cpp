@@ -1135,6 +1135,17 @@ ScriptContext::postgresPathRelation(const NameResolutionContext &ctx, const std:
     if (consider(entry.name)) break;
   return {std::move(table), complete};
 }
+std::optional<bool> ScriptContext::cubridSerialPresence(
+    const NameResolutionContext &context, const std::vector<std::string> &name) const {
+  const auto key = d->objectKey(CatalogObjectKind::Sequence, context, name, {});
+  for (auto scope = d.get(); scope; ) {
+    if (const auto entry = scope->objects.find(key); entry != scope->objects.end())
+      return entry->second.has_value();
+    const auto *parent = scope->inherited ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
+    scope = parent && parent->d->dialect == Dialect::Cubrid ? parent->d.get() : nullptr;
+  }
+  return {};
+}
 std::optional<SqlType> ScriptContext::findMariaDbSequenceType(const NameResolutionContext &ctx,
     const std::vector<std::string> &name) const {
   if (d->dialect != Dialect::MariaDB || name.empty() || name.size() > 2) return {};

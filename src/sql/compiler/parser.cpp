@@ -381,6 +381,7 @@ void Parser::groupingClause(Statement &s) {
   const auto maxRefs=std::min<std::size_t>(65536,context_.options.limits.groupingReferences);
   bool advanced=false;
   const bool family=isMySqlDialect(context_.dialect);
+  const bool cubrid=context_.dialect==Dialect::Cubrid;
 
   auto bound=[&](const Sets &sets){
     checkStop(context_);std::size_t refs=0;
@@ -402,6 +403,7 @@ void Parser::groupingClause(Statement &s) {
     if(depth>=context_.options.limits.nesting)fail("grouping nesting limit exceeded",DiagnosticCode::ResourceLimit);
     checkStop(context_);
     if(at("GROUPING") && at("SETS",1)) {
+      if(cubrid) fail("CUBRID groups with WITH ROLLUP", DiagnosticCode::UnsupportedSyntax);
       if(family)fail("GROUPING SETS is unavailable in the MySQL-family grammar baseline",DiagnosticCode::UnsupportedSyntax);
       advanced=true;take();take();expect("(");Sets out;
       if(at(")"))fail("GROUPING SETS requires at least one grouping set");
@@ -409,6 +411,7 @@ void Parser::groupingClause(Statement &s) {
       expect(")");return out;
     }
     if((at("ROLLUP") || at("CUBE")) && at("(",1)) {
+      if(cubrid) fail("CUBRID groups with WITH ROLLUP", DiagnosticCode::UnsupportedSyntax);
       if(family && at("CUBE"))fail("CUBE is unavailable in the MySQL-family grammar baseline",DiagnosticCode::UnsupportedSyntax);
       advanced=true;const bool cube=eat("CUBE");if(!cube)expect("ROLLUP");expect("(");
       if(at(")"))fail("ROLLUP/CUBE requires a grouping element");
@@ -455,7 +458,7 @@ void Parser::groupingClause(Statement &s) {
   if(at("WITH") && at("ROLLUP", 1)) {
     take();
     take();
-    if(!family)fail("WITH ROLLUP is a MySQL-family grouping modifier",DiagnosticCode::UnsupportedSyntax);
+    if(!family && !cubrid)fail("WITH ROLLUP is unavailable in this SQL dialect",DiagnosticCode::UnsupportedSyntax);
     if(advanced || expanded.size()!=1 || expanded.front().empty())fail("WITH ROLLUP requires a plain grouping list");
     advanced=true;auto all=expanded.front();expanded.clear();
     for(;;){expanded.push_back(all);if(all.empty())break;all.pop_back();bound(expanded);}
@@ -2424,7 +2427,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     } else {
       expect("SELECT");
       selectBeforeQuantifier(s);
-      s.distinct = eat("DISTINCT") || (context_.options.extension == SqlExtension::Dameng && eat("UNIQUE"));
+      s.distinct = s.distinct || eat("DISTINCT") || (context_.options.extension == SqlExtension::Dameng && eat("UNIQUE"));
       if (!s.distinct) eat("ALL");
       s.fixedJoinOrder = dmlGrammar().mysql && eat("STRAIGHT_JOIN");
       selectPrefix(s);

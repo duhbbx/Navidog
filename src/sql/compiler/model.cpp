@@ -752,6 +752,14 @@ public:
     m.tableQuery = s.tableQuery;
     m.valuesQuery = s.valuesQuery;
     m.db2Read = s.db2Read;
+    if (s.cubridIndexHints) {
+      auto &hints = m.cubridIndexHints.emplace();
+      hints.origin = s.cubridIndexHints->origin;
+      if (s.cubridIndexHints->mode == BasicCubridIndexHints<QualifiedName>::Mode::None)
+        hints.mode = decltype(hints.mode)::None;
+      for (const auto &index : s.cubridIndexHints->indexes)
+        hints.indexes.push_back(qualified(c, index));
+    }
     m.db2WriteIsolation = s.db2WriteIsolation;
     for (const auto &lock : s.rowLocks) {
       ModelRowLock out{lock.strength, lock.wait, {}, lock.legacyShare, lock.origin,
@@ -1223,7 +1231,7 @@ public:
       if (e.duckDbLambdaBodyName)
         for (const auto &part : e.name) out.name.push_back(c.ast.identifier(part.identifier));
       else out.name = qualified(c, e.name);
-      if (out.kind == ExprKind::SequenceValue && catalog && c.options.mariaDbAtLeast(11, 5)) {
+      if (out.kind == ExprKind::SequenceValue && c.dialect == Dialect::MariaDB && catalog && c.options.mariaDbAtLeast(11, 5)) {
         std::optional<bool> storageUnsigned;
         if (const auto found = mariaDbSequenceTypes.find(out.name); found != mariaDbSequenceTypes.end()) {
           storageUnsigned = found->second;
@@ -9725,6 +9733,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
     const auto errors = c.diagnostics.size();
     const auto root = lower.run(statement);
     c.model.roots.push_back(root);
+    if (c.dialect == Dialect::Cubrid && c.diagnostics.size() == errors)
+      validateCubrid(c, root, script);
     if (c.dialect == Dialect::Pinot) {
       if (c.diagnostics.size() == errors) validatePinotRequest(c, root);
       if (c.diagnostics.size() != errors) script.endPinotRequest();

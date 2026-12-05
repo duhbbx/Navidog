@@ -1,0 +1,195 @@
+catalog cubrid_inventory <<SQL
+CREATE TABLE stock (id INTEGER, sku VARCHAR(32), qty INTEGER);
+CREATE TABLE routes (id INTEGER, stock_id INTEGER);
+SQL
+case cubrid-identifier-case-insensitive-and-backtick valid catalog=cubrid_inventory <<SQL
+SELECT `ID`, [sku], "QTY" FROM STOCK;
+SQL
+case cubrid-identifier-hash-inside-word valid <<SQL
+CREATE TABLE stage (cost# INT);
+SELECT cost# FROM stage;
+SQL
+case cubrid-identifier-column-not-found semantic-error UnknownColumn catalog=cubrid_inventory <<SQL
+SELECT different FROM Stock;
+SQL
+case cubrid-identifier-table-not-found semantic-error UnknownTable catalog=cubrid_inventory <<SQL
+SELECT * FROM missing_stock;
+SQL
+case cubrid-positional-binding valid catalog=cubrid_inventory <<SQL
+SELECT * FROM stock WHERE id = ?;
+SQL
+case cubrid-comment-line-preserves-statement valid <<SQL
+SELECT 1 -- native comment
+       + 2;
+SQL
+case cubrid-unique-select-quantifier valid catalog=cubrid_inventory <<SQL
+SELECT UNIQUE sku FROM stock;
+SQL
+case cubrid-distinctrow-select-quantifier valid catalog=cubrid_inventory <<SQL
+SELECT DISTINCTROW sku FROM stock;
+SQL
+case cubrid-cannot-repeat-quantifier unsupported catalog=cubrid_inventory <<SQL
+SELECT DISTINCTROW DISTINCT sku FROM stock;
+SQL
+case cubrid-limit-count valid catalog=cubrid_inventory <<SQL
+SELECT id FROM stock ORDER BY id DESC LIMIT 10;
+SQL
+case cubrid-limit-comma-style valid catalog=cubrid_inventory <<SQL
+SELECT id FROM stock ORDER BY id DESC LIMIT 3, 10;
+SQL
+case cubrid-limit-row-counter-projection-valid valid catalog=cubrid_inventory <<SQL
+SELECT ROWNUM, id FROM stock LIMIT 10;
+SQL
+case cubrid-limit-row-counter-predicate-clash semantic-error InvalidQueryShape catalog=cubrid_inventory <<SQL
+SELECT id FROM stock WHERE ROWNUM <= 15 LIMIT 10;
+SQL
+case cubrid-limit-inst-num-predicate-clash semantic-error InvalidQueryShape catalog=cubrid_inventory <<SQL
+SELECT id FROM stock WHERE INST_NUM() <= 15 LIMIT 10;
+SQL
+case cubrid-limit-nested-row-counter-its-own-scope valid catalog=cubrid_inventory <<SQL
+SELECT r.id FROM (SELECT id FROM stock WHERE ROWNUM < 15) r LIMIT 10;
+SQL
+case cubrid-using-index-none-before-order valid catalog=cubrid_inventory <<SQL
+SELECT id FROM stock USING INDEX NONE ORDER BY id LIMIT 10;
+SQL
+case cubrid-using-index-named-and-qualified valid catalog=cubrid_inventory <<SQL
+SELECT s.id FROM stock s USING INDEX s.idx_id, s.idx_qty ORDER BY s.id;
+SQL
+case cubrid-using-index-empty-list syntax-error ExpectedToken catalog=cubrid_inventory <<SQL
+SELECT id FROM stock USING INDEX;
+SQL
+case cubrid-lock-update-with-limit valid catalog=cubrid_inventory <<SQL
+SELECT id FROM stock ORDER BY id LIMIT 10 FOR UPDATE;
+SQL
+case cubrid-lock-select-alias-valid valid catalog=cubrid_inventory <<SQL
+SELECT s.id FROM stock s JOIN routes r ON r.stock_id = s.id FOR UPDATE OF s;
+SQL
+case cubrid-lock-select-missing-alias semantic-error InvalidQueryShape catalog=cubrid_inventory <<SQL
+SELECT s.id FROM stock s JOIN routes r ON r.stock_id = s.id FOR UPDATE OF absent;
+SQL
+case cubrid-lock-distinct-semantic-error semantic-error InvalidQueryShape catalog=cubrid_inventory <<SQL
+SELECT DISTINCT sku FROM stock FOR UPDATE;
+SQL
+case cubrid-lock-group-by-semantic-error semantic-error InvalidQueryShape catalog=cubrid_inventory <<SQL
+SELECT sku, SUM(qty) FROM stock GROUP BY sku FOR UPDATE;
+SQL
+case cubrid-lock-aggregate-semantic-error semantic-error InvalidQueryShape catalog=cubrid_inventory <<SQL
+SELECT SUM(qty) FROM stock FOR UPDATE;
+SQL
+case cubrid-lock-in-subquery-semantic-error semantic-error InvalidQueryShape catalog=cubrid_inventory <<SQL
+SELECT s.id FROM (SELECT id FROM stock FOR UPDATE) s;
+SQL
+case cubrid-lock-set-operation-semantic-error semantic-error InvalidQueryShape catalog=cubrid_inventory <<SQL
+SELECT id FROM stock UNION ALL SELECT id FROM routes FOR UPDATE;
+SQL
+case cubrid-lock-share-invalid syntax-error ExpectedToken catalog=cubrid_inventory <<SQL
+SELECT id FROM stock FOR SHARE;
+SQL
+case cubrid-basic-join-and-binding valid catalog=cubrid_inventory <<SQL
+SELECT s.sku, r.id FROM stock s JOIN routes r ON r.stock_id = s.id WHERE s.qty > 1;
+SQL
+case cubrid-basic-multirow-insert valid catalog=cubrid_inventory <<SQL
+INSERT INTO stock (id,sku,qty) VALUES (1,'a',1), (2,'b',2);
+SQL
+case cubrid-basic-update valid catalog=cubrid_inventory <<SQL
+UPDATE stock SET qty=qty+1 WHERE id=1;
+SQL
+case cubrid-basic-delete valid catalog=cubrid_inventory <<SQL
+DELETE FROM stock WHERE id=1;
+SQL
+
+case cubrid-serial-create-and-current-value valid <<SQL
+CREATE SERIAL batch_no;
+SELECT batch_no.CURRENT_VALUE;
+SQL
+case cubrid-serial-options-and-quoted-object valid <<SQL
+CREATE SERIAL "Run No" START WITH 5 INCREMENT BY 2 MINVALUE 1 MAXVALUE 100 CYCLE CACHE 5 COMMENT 'job numbers';
+SELECT [Run No].NEXTVAL;
+SQL
+case cubrid-serial-create-qualified-and-case-insensitive valid <<SQL
+CREATE SERIAL dba.job_no;
+SELECT DBA.JOB_NO.CURRVAL;
+SQL
+case cubrid-serial-counted-function valid <<SQL
+CREATE SERIAL seq_start START WITH 101 INCREMENT BY 2;
+SELECT SERIAL_CURRENT_VALUE(seq_start), SERIAL_NEXT_VALUE(seq_start, 5);
+SQL
+case cubrid-serial-counted-function-expects-count syntax-error ExpectedToken <<SQL
+SELECT SERIAL_NEXT_VALUE(seq_start);
+SQL
+case cubrid-serial-current-function-disallows-count syntax-error ExpectedToken <<SQL
+SELECT SERIAL_CURRENT_VALUE(seq_start, 5);
+SQL
+case cubrid-serial-signed-large-bounds valid <<SQL
+CREATE SERIAL seq_small MINVALUE -1000000000000000000000000000000000000
+  MAXVALUE 10000000000000000000000000000000000000 START WITH -10 INCREMENT BY -2;
+SQL
+case cubrid-serial-rejects-oversized-bound semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL seq_wide MAXVALUE 10000000000000000000000000000000000001;
+SQL
+case cubrid-serial-rejects-zero-increment semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL seq_zero INCREMENT BY 0;
+SQL
+case cubrid-serial-rejects-invalid-min-max semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL seq_bound MINVALUE 3 MAXVALUE 2;
+SQL
+case cubrid-serial-rejects-start-outside-explicit-bounds semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL seq_out START WITH -1 MINVALUE 0 MAXVALUE 80;
+SQL
+case cubrid-serial-rejects-duplicate-option-category syntax-error ExpectedToken <<SQL
+CREATE SERIAL seq_cache CACHE 10 NOCACHE;
+SQL
+case cubrid-serial-requires-with-and-by syntax-error ExpectedToken <<SQL
+CREATE SERIAL seq_no START 1;
+SQL
+case cubrid-serial-schema-depth-invalid syntax-error ExpectedToken <<SQL
+CREATE SERIAL server.dba.seq_a;
+SQL
+case cubrid-serial-nocache-nocycle-automatic-bounds valid <<SQL
+CREATE SERIAL seq_default NOMINVALUE NOMAXVALUE NOCACHE NOCYCLE;
+SQL
+case cubrid-serial-alter-and-drop valid <<SQL
+CREATE SERIAL seq_update START WITH 1;
+ALTER SERIAL seq_update START WITH 3 INCREMENT BY 2 COMMENT 'altered';
+SELECT seq_update.NEXT_VALUE;
+DROP SERIAL seq_update;
+SQL
+case cubrid-serial-dropped-object-cannot-be-used semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL seq_drop;
+DROP SERIAL seq_drop;
+SELECT seq_drop.NEXT_VALUE;
+SQL
+case cubrid-serial-drop-if-exists-tolerates-dropped valid <<SQL
+CREATE SERIAL seq_drop;
+DROP SERIAL seq_drop;
+DROP SERIAL IF EXISTS seq_drop;
+SQL
+case cubrid-serial-duplicate-create-semantic-error semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL seq_duplicate;
+CREATE SERIAL SEQ_DUPLICATE;
+SQL
+case cubrid-serial-recreate-after-drop valid <<SQL
+CREATE SERIAL seq_replacement;
+DROP SERIAL seq_replacement;
+CREATE SERIAL seq_replacement START WITH 20;
+SELECT SERIAL_CURRENT_VALUE(seq_replacement);
+SQL
+case cubrid-sql-standard-create-sequence-unavailable unsupported <<SQL
+CREATE SEQUENCE q START WITH 5;
+SQL
+
+case cubrid-group-by-suffix-rollup valid catalog=cubrid_inventory <<SQL
+SELECT sku, SUM(qty) FROM stock GROUP BY sku WITH ROLLUP;
+SQL
+case cubrid-group-by-prefix-rollup-invalid unsupported catalog=cubrid_inventory <<SQL
+SELECT sku, SUM(qty) FROM stock GROUP BY ROLLUP(sku);
+SQL
+case cubrid-limit-explicit-offset-valid valid catalog=cubrid_inventory <<SQL
+SELECT sku FROM stock ORDER BY id LIMIT 10 OFFSET 5;
+SQL
+case cubrid-limit-fromless-query-semantic-error semantic-error InvalidQueryShape <<SQL
+SELECT 1 LIMIT 1;
+SQL
+case cubrid-quoted-identifier-dot-invalid syntax-error LexicalError <<SQL
+SELECT "name.with.dot" FROM stock;
+SQL

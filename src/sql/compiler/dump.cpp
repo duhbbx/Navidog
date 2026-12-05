@@ -3747,6 +3747,21 @@ void pinotOptionsJson(std::ostream &out, std::string_view name,
   }
   out << ']';
 }
+template<class Spec, class WriteName>
+void cubridIndexHintsJson(std::ostream &out, const std::optional<Spec> &hints, WriteName writeName) {
+  if (!hints) return;
+  out << ",\"cubridIndexHints\":{\"mode\":" << json(hints->mode == Spec::Mode::None ? "none" : "named")
+      << ",\"range\":";
+  range(out, hints->origin);
+  out << ",\"indexes\":[";
+  bool comma = false;
+  for (const auto &name : hints->indexes) {
+    if (comma) out << ',';
+    comma = true;
+    writeName(name);
+  }
+  out << "]}";
+}
 void druidIngestionJson(std::ostream &out, const std::optional<DruidIngestion> &ingestion) {
   if (!ingestion) return;
   const auto &load = *ingestion;
@@ -3884,6 +3899,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                   [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
   pinotOptionsJson(out, "pinotOptions", s.pinotOptions);
+  cubridIndexHintsJson(out, s.cubridIndexHints, [&](const auto &name) { names(out, c, name); });
   druidIngestionJson(out, s.druidIngestion);
   multiInsertJson(out, s.oracleMultiInsert, s.source,
       [&](const auto &n) { names(out, c, n); }, [&](const auto &columns) { names(out, c, columns); });
@@ -4261,6 +4277,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     pinotOptionsJson(out, "pinotOptions", m.pinotOptions);
     pinotOptionsJson(out, "pinotEffectiveOptions", m.pinotEffectiveOptions);
     if (m.pinotMultiStage) out << ",\"pinotMultiStage\":" << (*m.pinotMultiStage ? "true" : "false");
+    cubridIndexHintsJson(out, m.cubridIndexHints, [&](const auto &name) { strings(out, name); });
     druidIngestionJson(out, m.druidIngestion);
     multiInsertJson(out, m.oracleMultiInsert, m.source,
         [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });

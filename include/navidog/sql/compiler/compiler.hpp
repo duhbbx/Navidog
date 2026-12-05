@@ -62,6 +62,7 @@ enum class Dialect {
   Drill,
   Druid,
   Pinot,
+  Cubrid,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -184,7 +185,7 @@ constexpr bool isMppSql(Dialect dialect) {
 constexpr bool caseInsensitiveIdentifiers(Dialect dialect) {
   return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::QuestDb ||
          dialect == Dialect::Tdengine || dialect == Dialect::IoTDbTable ||
-         dialect == Dialect::Access || isInterSystemsSql(dialect);
+         dialect == Dialect::Access || dialect == Dialect::Cubrid || isInterSystemsSql(dialect);
 }
 constexpr bool isDataFusionSql(Dialect dialect) {
   return dialect == Dialect::CnosDb || dialect == Dialect::InfluxDb3;
@@ -212,7 +213,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
          profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill || profile.dialect == Dialect::Druid ||
-         profile.dialect == Dialect::Pinot ||
+         profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid ||
          profile.extension == SqlExtension::SynapseDedicated || isFireboltFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -316,6 +317,8 @@ struct LanguageOptions : ServerVersionOptions {
   bool mysqlIgnoreSpace = false;
   bool sqlServerQuotedIdentifier = true;
   bool ydbAnsiLexer = false;
+  bool cubridAnsiQuotes = true;
+  bool cubridBackslashEscapes = false;
   DrillIdentifierQuote drillIdentifierQuote = DrillIdentifierQuote::Backtick;
   // Effective SQL Server ANSI_NULLS mode, when known by the caller or script.
   std::optional<bool> sqlServerAnsiNulls;
@@ -4234,6 +4237,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicVirtualTable<Name>> virtualTable;
   std::shared_ptr<const SqlServerAlterIndex> sqlServerAlterIndex;
   std::vector<std::pair<SequenceOptionKind, ExprId>> sequenceOptions;
+  std::optional<SourceRange> cubridSerial;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
@@ -4340,6 +4344,12 @@ struct PinotQueryOption {
   SourceRange origin, valueOrigin;
 };
 using PinotQueryOptions = std::vector<PinotQueryOption>;
+template<class Qualified> struct BasicCubridIndexHints {
+  enum class Mode { Named, None };
+  Mode mode = Mode::Named;
+  std::vector<Qualified> indexes;
+  SourceRange origin;
+};
 enum class DruidOverwriteMode { Append, All, Filter };
 enum class DruidGranularitySyntax { Identifier, Literal, Floor, TimeFloor };
 struct DruidTimeInterval {
@@ -4496,6 +4506,7 @@ struct Statement {
   std::shared_ptr<const SparkPartitioning> sparkPartitioning;
   RowLimit limit;
   std::vector<RowLockSyntax> rowLocks;
+  std::optional<BasicCubridIndexHints<QualifiedName>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
@@ -5285,6 +5296,7 @@ struct ModelStatement {
   RowLimitUnit limitUnit = RowLimitUnit::Rows;
   std::optional<RowNumberRange> rowNumberRange;
   std::vector<ModelRowLock> rowLocks;
+  std::optional<BasicCubridIndexHints<std::vector<std::string>>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;

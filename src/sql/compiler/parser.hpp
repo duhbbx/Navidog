@@ -7,6 +7,7 @@
 
 namespace navidog::sql::compiler {
 struct SqlServerJsonSyntax;
+class ScriptContext;
 enum class SqlServerMethodOwner;
 void lex(Compilation &compilation, bool opaqueComments = false,
          bool recoverSymbols = false);
@@ -93,6 +94,7 @@ void validateCqlSemantics(Compilation &);
 void validateDruidIngestion(Compilation &, ModelStatement &, const ModelStatement &, const TableDefinition &);
 void validateDruidOverwrite(Compilation &, ModelStatement &);
 void validatePinotRequest(Compilation &, QueryId root);
+void validateCubrid(Compilation &, QueryId root, const ScriptContext &);
 void validatePinotTable(Compilation &, const ModelStatement &);
 TypeResolution resolvePinotType(const BasicTypeSpec<std::vector<std::string>> &, TypeUse);
 void validateCqlIndex(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);

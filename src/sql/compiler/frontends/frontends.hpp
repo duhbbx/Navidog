@@ -170,6 +170,23 @@ private:
   void tableLayout(DdlSyntax &);
   ExprId storageParameter();
 };
+class CubridParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  std::optional<Statement> dialectStatement() override;
+  void selectBeforeQuantifier(SelectStatement &) override;
+  void beforeSelectOrder(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  void lockingRead(SelectStatement &) override;
+  bool customAliasBoundary() const override;
+  ExprId specializedValue() override;
+  void serialOptions(DdlSyntax &);
+  void validateDialectStatement(const Statement &) override;
+};
 class PinotParser final : public Parser {
 public:
   using Parser::Parser;

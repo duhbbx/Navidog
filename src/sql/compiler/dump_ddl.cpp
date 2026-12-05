@@ -2477,6 +2477,7 @@ public:
       key("range"); range(layout.origin);
       out << '}';
     }
+    if (d.cubridSerial) { key("cubridSerial"); range(*d.cubridSerial); }
     if (d.pinotTable) {
       const auto &table = *d.pinotTable;
       key("pinotTable"); out << "{\"externalOptions\":";

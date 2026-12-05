@@ -122,6 +122,7 @@ public:
     const bool firebolt = isFireboltFamily(c.options.extension);
     const bool drill = c.dialect == Dialect::Drill;
     const bool pinot = c.dialect == Dialect::Pinot;
+    const bool cubrid = c.dialect == Dialect::Cubrid;
     const bool snowflake = c.dialect == Dialect::Snowflake;
     const bool impala = c.dialect == Dialect::Impala;
     const bool databend = c.dialect == Dialect::Databend;
@@ -353,7 +354,7 @@ public:
       if (s[i] == '\'') {
         quoted(start, '\'', TokenKind::String,
                monetDb || (ydb && !c.options.ydbAnsiLexer) || snowflake || databend ||
-               (mysql && !c.options.mysqlNoBackslashEscapes));
+               (cubrid && c.options.cubridBackslashEscapes) || (mysql && !c.options.mysqlNoBackslashEscapes));
         continue;
       }
       if (databend && s[i] == '`') {
@@ -387,19 +388,21 @@ public:
         continue;
       }
       if (s[i] == '"') {
-        const bool identifier = ydb ? c.options.ydbAnsiLexer : mssql ? c.options.sqlServerQuotedIdentifier :
+        const bool identifier = cubrid ? c.options.cubridAnsiQuotes :
+            ydb ? c.options.ydbAnsiLexer : mssql ? c.options.sqlServerQuotedIdentifier :
             c.dialect != Dialect::Access && c.dialect != Dialect::IoTDbTree &&
                 (!mysql || c.options.mysqlAnsiQuotes);
         quoted(start, '"',
                identifier ? TokenKind::Identifier : TokenKind::String,
-               (ydb && !identifier) || (mysql && !identifier && !c.options.mysqlNoBackslashEscapes));
+               (ydb && !identifier) || (cubrid && !identifier && c.options.cubridBackslashEscapes) ||
+               (mysql && !identifier && !c.options.mysqlNoBackslashEscapes));
         continue;
       }
-      if (s[i] == '`' && (mysql || sqlite || flink || ydb || c.dialect == Dialect::IoTDbTree)) {
+      if (s[i] == '`' && (mysql || sqlite || flink || ydb || cubrid || c.dialect == Dialect::IoTDbTree)) {
         quoted(start, '`', TokenKind::Identifier, ydb && !c.options.ydbAnsiLexer);
         continue;
       }
-      if (s[i] == '[' && (mssql || sqlite || c.dialect == Dialect::Access)) {
+      if (s[i] == '[' && (mssql || sqlite || cubrid || c.dialect == Dialect::Access)) {
         quoted(start, ']', TokenKind::Identifier, false);
         continue;
       }
@@ -482,7 +485,7 @@ public:
                            c.dialect == Dialect::Kylin || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
                            c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
                            isIgniteSql(c.dialect) || isInterSystemsSql(c.dialect) || c.dialect == Dialect::Access ||
-                           isEmbeddedJavaSql(c.dialect) || cql || monetDb || crate || drill || c.dialect == Dialect::Druid || pinot ||
+                           isEmbeddedJavaSql(c.dialect) || cql || monetDb || crate || drill || c.dialect == Dialect::Druid || pinot || cubrid ||
                            (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
@@ -644,8 +647,8 @@ public:
       }
       if (alpha(s[i]) || (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
         ++i;
-        while (i < s.size() && word(s[i]) &&
-               (!(ydb || crate || firebolt) || static_cast<unsigned char>(s[i]) < 128) &&
+        while (i < s.size() && (word(s[i]) || (cubrid && s[i] == '#')) &&
+               (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt) || static_cast<unsigned char>(s[i]) < 128) &&
                (!(ydb || firebolt) || s[i] != '$'))
           ++i;
         emit(TokenKind::Word, start);
@@ -1035,6 +1038,9 @@ private:
           else emit(kind, start, std::move(canonical));
         } else if (kind == TokenKind::Identifier && value.empty() && !(mssql && close == '"'))
           error(start, "empty quoted identifier");
+        else if (kind == TokenKind::Identifier && c.dialect == Dialect::Cubrid &&
+                 value.find_first_of(".[]") != std::string::npos)
+          error(start, "CUBRID quoted identifiers cannot contain dots or square brackets");
         else
           emit(kind, start, std::move(value));
         return;

@@ -1872,8 +1872,16 @@ class Inference {
       type.nullability=Nullability::NotNull;
       break;
     case ExprKind::SequenceValue:
-      type = mariaDbSequenceResultType(c.options, c.model.types.get(e.sqlType).unsignedInteger);
-      e.type = ValueType::Integer;
+      if (c.dialect == Dialect::Cubrid) {
+        type.family = TypeFamily::Decimal;
+        type.precision = 38;
+        type.scale = 0;
+        type.nullability = Nullability::NotNull;
+        e.type = ValueType::Decimal;
+      } else {
+        type = mariaDbSequenceResultType(c.options, c.model.types.get(e.sqlType).unsignedInteger);
+        e.type = ValueType::Integer;
+      }
       e.routineVolatility = FunctionVolatility::Volatile;
       break;
     case ExprKind::PostgresMultiUnnest:
