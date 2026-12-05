@@ -142,6 +142,8 @@ bool protectedSchema(DatabaseKind kind, const QString& name) {
     if (isCqlFamily(kind)) return isSystemKeyspace(name);
     if (kind == DatabaseKind::Db2) return upper.startsWith("SYS") || upper == "NULLID" || upper == "SQLJ";
     if (kind == DatabaseKind::H2) return upper == "INFORMATION_SCHEMA" || upper == "PUBLIC";
+    if (kind == DatabaseKind::DuckDb)
+        return upper == "MAIN" || upper == "INFORMATION_SCHEMA" || upper == "PG_CATALOG";
     if (kind == DatabaseKind::Dameng)
         return QStringList{"SYS", "SYSDBA", "SYSSSO", "SYSAUDITOR", "SYSDBO", "CTISYS", "SYSGEO", "SYSJOB", "SYSBM", "SYSMAIL"}.contains(upper);
     return false;
@@ -170,6 +172,11 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         return "DROP KEYSPACE " + quoteIdentifier(name, profile.driver) + ";";
     }
     identifier(name,profile.driver);
+    if (kind == NamespaceKind::Schema && profile.driver == DatabaseKind::DuckDb) {
+        require(!protectedSchema(profile.driver, name), "此入口只操作用户 Schema。");
+        require(!profile.database.isEmpty(), "请先选择 DuckDB 数据库文件。");
+        return "DROP SCHEMA " + quoteIdentifier(name, profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
+    }
     if (kind == NamespaceKind::Schema && supportsRestrictedSchemaDdl(profile.driver)) {
         require(!protectedSchema(profile.driver, name), "此入口只操作用户 Schema。");
         require(!cascade || supportsObjectCascade(profile.driver, "schema"), "此数据库不支持级联删除 Schema。");
@@ -195,6 +202,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         if(cancel->load()){result.cancelled=true;return result;}
         auto administration=profile;
         if (isCqlFamily(profile.driver)) administration.database.clear();
+        if (profile.driver == DatabaseKind::DuckDb) administration.advanced.initialSql.clear();
         if(kind==NamespaceKind::Database) {
             if(profile.driver==DatabaseKind::SQLServer)administration.database="master";
             else if(profile.driver==DatabaseKind::MongoDb)administration.database=name;

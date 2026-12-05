@@ -477,7 +477,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       dump->setObjectName("contextDumpDatabaseSql");
       dump->setEnabled(quickBackup_.isEmpty());
       for (bool withData : {true, false}) {
-        if (withData && (driver == navidog::DatabaseKind::SQLServer || driver == navidog::DatabaseKind::Oracle)) continue;
+        if (withData && (driver == navidog::DatabaseKind::SQLServer || driver == navidog::DatabaseKind::Oracle ||
+                         driver == navidog::DatabaseKind::DuckDb)) continue;
         addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] {
           QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); });
         })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");

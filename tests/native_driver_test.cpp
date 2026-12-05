@@ -1,3 +1,4 @@
+#include "navidog/sql_file_task.hpp"
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/cql_table_design.hpp"
@@ -12,6 +13,7 @@
 #include "navidog/tablespaces.hpp"
 #include "navidog/server_accounts.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
+#include "navidog/duckdb_schema_export.hpp"
 #include "navidog/db2_materialized_query.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/metadata_cache.hpp"
@@ -5616,6 +5618,87 @@ private slots:
         const auto view = reader.read(profile, request, token);
         QVERIFY2(view.error.isEmpty(), qPrintable(view.error));
         QVERIFY(!view.editable);
+    }
+
+    void duckDbSchemaOperations() {
+#ifndef NAVIDOG_TEST_HAS_DUCKDB
+        QSKIP("需要 DuckDB SDK");
+#else
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        ConnectionProfile source, target;
+        source.driver = target.driver = DatabaseKind::DuckDb;
+        source.database = folder.filePath("owned-source.duckdb");
+        target.database = folder.filePath("owned-target.duckdb");
+        for (const auto& file : {source.database, target.database}) {
+            duckdb_database created = nullptr;
+            QCOMPARE(duckdb_open(file.toUtf8().constData(), &created), DuckDBSuccess);
+            duckdb_close(&created);
+        }
+        const auto token = cancellation();
+        const auto sourceDb = connectDatabase(source);
+        const auto targetDb = connectDatabase(target);
+        const auto run = [&](Database& db, const QString& statement) {
+            const auto result = db.executeDefinition(statement, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        for (const auto& statement : QStringList{
+             "CREATE SCHEMA audit_schema", "CREATE SCHEMA unaffected",
+             "CREATE TABLE unaffected.keep(id INTEGER)", "INSERT INTO unaffected.keep VALUES (7)",
+             "CREATE TYPE audit_schema.status AS ENUM ('new','done')",
+             "CREATE SEQUENCE audit_schema.source_seq START 10",
+             "CREATE TABLE audit_schema.parent(id INTEGER PRIMARY KEY DEFAULT nextval('audit_schema.source_seq'),"
+             " label audit_schema.status NOT NULL DEFAULT 'new')",
+             "CREATE TABLE audit_schema.child(id INT PRIMARY KEY, parent_id INT REFERENCES audit_schema.parent(id))",
+             "CREATE INDEX label_idx ON audit_schema.parent(label)",
+             "CREATE VIEW audit_schema.a_summary AS SELECT id FROM audit_schema.parent",
+             "CREATE VIEW audit_schema.z_details AS SELECT id,label FROM audit_schema.parent",
+             "CREATE OR REPLACE VIEW audit_schema.a_summary AS WITH c AS (SELECT * FROM audit_schema.z_details) SELECT id FROM c",
+             "COMMENT ON TABLE audit_schema.parent IS 'a table''s comment'",
+             "COMMENT ON COLUMN audit_schema.child.parent_id IS 'parent link'",
+             "COMMENT ON VIEW audit_schema.a_summary IS 'ordered view'",
+             "INSERT INTO audit_schema.parent VALUES (99,'done')"})
+            run(*sourceDb, statement);
+
+        const auto current = run(*sourceDb, "SELECT current_database()").rows.front().front().toString();
+        const CatalogNode scope{"schema", "audit_schema", current, "audit_schema"};
+        QVERIFY(nodeActions(scope, true, source.driver).contains(NodeAction::DropCascade));
+        QVERIFY(nodeActions(scope, true, source.driver).contains(NodeAction::DumpDatabaseSql));
+        const auto output = folder.filePath("audit-schema.sql");
+        const auto error = exportDuckDbSchemaSql(source, scope, output, {token, {}});
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QFile script(output);
+        QVERIFY(script.open(QIODevice::ReadOnly));
+        const auto content = script.readAll();
+        QVERIFY(!content.contains("unaffected"));
+        QVERIFY(!content.contains("VALUES (99"));
+        QVERIFY(!exportDuckDbSchemaSql(source, scope, output, {token, {}}).isEmpty());
+        auto wrong = scope;
+        wrong.database = "unrelated";
+        const auto unused = folder.filePath("refused.sql");
+        QVERIFY(!exportDuckDbSchemaSql(source, wrong, unused, {token, {}}).isEmpty());
+        QVERIFY(!QFileInfo::exists(unused));
+
+        const auto replay = executeSqlFileTask(target, SqlFileTask{{output}}, {token, {}});
+        QVERIFY2(replay.error.isEmpty(), qPrintable(replay.error));
+        QCOMPARE(run(*targetDb, "SELECT COUNT(*) FROM audit_schema.a_summary").rows.front().front().toInt(), 0);
+        run(*targetDb, "INSERT INTO audit_schema.parent DEFAULT VALUES");
+        run(*targetDb, "INSERT INTO audit_schema.child VALUES (1,10)");
+        QCOMPARE(run(*targetDb, "SELECT id FROM audit_schema.a_summary").rows.front().front().toInt(), 10);
+        QCOMPARE(run(*targetDb, "SELECT comment FROM duckdb_tables() WHERE schema_name='audit_schema' AND table_name='parent'")
+                     .rows.front().front().toString(), QString("a table's comment"));
+        QCOMPARE(run(*targetDb, "SELECT comment FROM duckdb_columns() WHERE schema_name='audit_schema' "
+                                "AND table_name='child' AND column_name='parent_id'").rows.front().front().toString(),
+                 QString("parent link"));
+        QVERIFY(!dropNamespace(source, NamespaceKind::Schema, "main", token, true).applied);
+        QVERIFY(!dropNamespace(source, NamespaceKind::Schema, "audit_schema", token, false).applied);
+        const auto drop = dropNamespace(source, NamespaceKind::Schema, "audit_schema", token, true);
+        QVERIFY2(drop.applied, qPrintable(drop.error));
+        QCOMPARE(run(*sourceDb, "SELECT COUNT(*) FROM duckdb_schemas() WHERE schema_name='audit_schema'")
+                     .rows.front().front().toInt(), 0);
+        QCOMPARE(run(*sourceDb, "SELECT id FROM unaffected.keep").rows.front().front().toInt(), 7);
+#endif
     }
 
     void duckDbCatalogReturnsCommentsOnTheirOwnObjects() {

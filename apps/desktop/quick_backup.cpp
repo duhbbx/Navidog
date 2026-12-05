@@ -7,6 +7,7 @@
 #include "navidog/local_store.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
+#include "navidog/duckdb_schema_export.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -245,18 +246,20 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     if (!quickBackup_.isEmpty()) { status_->setText("已有一项备份或转储正在运行"); return; }
     auto target = databaseToolProfile(id, node);
     if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema")) return;
-    if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::Oracle) {
+    if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::Oracle ||
+        target->driver == DatabaseKind::DuckDb) {
         if (withData || target->http.enabled) return;
-        const bool oracle = target->driver == DatabaseKind::Oracle;
-        const QString subject = oracle ? "Oracle Schema 结构" : "SQL Server 结构";
+        const QString subject = target->driver == DatabaseKind::Oracle ? "Oracle Schema 结构"
+            : target->driver == DatabaseKind::DuckDb ? "DuckDB Schema 结构" : "SQL Server 结构";
         const QString title = "导出 " + subject;
         const auto destination = navidog::ui::chooseExportFile(this, title,
             navidog::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
             subject, "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
         if (!destination.isEmpty())
-            startBackupOperation([profile = *target, node, destination, oracle](const navidog::TaskContext& task) {
-                return oracle ? navidog::exportOracleSchemaSql(profile, node, destination, task)
-                              : navidog::exportSqlServerSchemaSql(profile, node, destination, task);
+            startBackupOperation([profile = *target, node, destination](const navidog::TaskContext& task) {
+                if (profile.driver == DatabaseKind::Oracle) return navidog::exportOracleSchemaSql(profile, node, destination, task);
+                if (profile.driver == DatabaseKind::DuckDb) return navidog::exportDuckDbSchemaSql(profile, node, destination, task);
+                return navidog::exportSqlServerSchemaSql(profile, node, destination, task);
             }, title, destination, false, target->id + "/" + target->database);
         return;
     }

@@ -1558,7 +1558,8 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
         return;
     auto target = *it;
     if (kind == navidog::NamespaceKind::Schema &&
-        target.driver != navidog::DatabaseKind::Oracle && !node.database.isEmpty())
+        target.driver != navidog::DatabaseKind::Oracle && target.driver != navidog::DatabaseKind::DuckDb &&
+        !node.database.isEmpty())
         target.database = node.database;
     NamespaceDialog dialog(target, kind, service_, this);
     const bool accepted = dialog.exec() == QDialog::Accepted;
@@ -1641,7 +1642,8 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
         return;
     const auto name = database ? node.database : node.schema;
     auto profile = *saved;
-    if (!database && profile.driver != navidog::DatabaseKind::Oracle && !node.database.isEmpty())
+    if (!database && profile.driver != navidog::DatabaseKind::Oracle &&
+        profile.driver != navidog::DatabaseKind::DuckDb && !node.database.isEmpty())
         profile.database = node.database;
     QString sql;
     try {
@@ -1659,7 +1661,8 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
         !promptPassword(*saved))
         return;
     profile = *saved;
-    if (!database && profile.driver != navidog::DatabaseKind::Oracle && !node.database.isEmpty())
+    if (!database && profile.driver != navidog::DatabaseKind::Oracle &&
+        profile.driver != navidog::DatabaseKind::DuckDb && !node.database.isEmpty())
         profile.database = node.database;
     namespaceDeletion_ =
         NamespaceDeletion{profile, kind, name, QUuid::createUuid().toString(), false, cascade};
