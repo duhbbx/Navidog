@@ -90,6 +90,12 @@ TypeResolution resolveSapIqType(const BasicTypeSpec<std::vector<std::string>> &s
     return parsed.ec == std::errc{} && parsed.ptr == end ? std::optional{integer} : std::nullopt;
   };
   SqlType type;
+  if (!unsignedType && !longType && name == "BIT") {
+    if (!syntax.arguments.empty()) return {{}, "SAP IQ BIT takes no length arguments"};
+    type.family = TypeFamily::Boolean;
+    type.flavor = "BIT";
+    return {std::move(type), {}};
+  }
   if (longType || name == "CLOB" || name == "BLOB" || name == "TEXT" || name == "IMAGE") {
     if (!syntax.arguments.empty()) return {{}, "SAP IQ large object types take no length arguments"};
     const bool binary = name == "BINARY" || name == "BLOB" || name == "IMAGE";

@@ -2918,6 +2918,11 @@ public:
             c.report(DiagnosticCode::UnknownTable, {host.front().range.begin, host.back().range.end},
                      "ALTER INDEX target table or view not found");
           }
+          if (ddl.sapIqIndex && !definition && catalog->current() && catalog->tableLookupComplete(names, local.name)) {
+            const auto &host = s.ddl->indexedTable;
+            c.report(DiagnosticCode::UnknownTable, {host.front().range.begin, host.back().range.end},
+                     "SAP IQ index target table not found");
+          }
           if (s.kind == StatementKind::Create && ddl.object == ObjectKind::Index &&
               c.dialect == Dialect::PostgreSQL && catalog->current()) {
             const auto &host = s.ddl->indexedTable;
@@ -4821,6 +4826,7 @@ public:
         bindDdl(key.expression, true);
         bindDdl(key.prefixLength, false);
       }
+      if (ddl.sapIqIndex) validateSapIqIndex(c, m);
       if (ddl.oracleDomainIndex) {
         for (const auto column : ddl.oracleDomainIndex->filterColumns) bindDdl(column, true);
         for (const auto &order : ddl.oracleDomainIndex->orderColumns) bindDdl(order.column, true);

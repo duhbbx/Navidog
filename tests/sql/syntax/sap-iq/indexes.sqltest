@@ -1,0 +1,119 @@
+catalog events <<SQL
+CREATE TABLE owner.events (id INT NOT NULL, label VARCHAR(90), alias_name VARCHAR(90), memo VARCHAR(4096), other_memo VARCHAR(4096), word_text LONG VARCHAR, hash_blob LONG BINARY, metric DECIMAL(48,6), metric_second DECIMAL(48,6), metric_different DECIMAL(48,7), event_day DATE, event_time TIME, created TIMESTAMP, flag BIT);
+CREATE GLOBAL TEMPORARY TABLE owner.tmp_events (id INT) ON COMMIT PRESERVE ROWS;
+SQL
+case sap-iq-default-index-is-hg valid catalog=events <<SQL
+CREATE INDEX by_event_id ON owner.events (id);
+SQL
+case sap-iq-unique-composite-hg-guarded valid catalog=events <<SQL
+CREATE UNIQUE HG INDEX IF NOT EXISTS lookup_event ON owner.events (id, label) IN iq_archive NOTIFY 100;
+SQL
+case sap-iq-high-non-group-on-numeric valid catalog=events <<SQL
+CREATE HNG INDEX metric_ranges ON owner.events (metric);
+SQL
+case sap-iq-compare-with-matching-types valid catalog=events <<SQL
+CREATE CMP INDEX compare_names ON owner.events (events.label, events.alias_name) ON iq_secondary;
+SQL
+case sap-iq-compare-wide-character-matching-types valid catalog=events <<SQL
+CREATE CMP INDEX compare_memos ON owner.events (memo, other_memo);
+SQL
+case sap-iq-compare-decimal-precision-scale-valid valid catalog=events <<SQL
+CREATE CMP INDEX compare_metrics ON owner.events (metric, metric_second);
+SQL
+case sap-iq-compare-different-scales-rejected semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE CMP INDEX compare_metrics ON owner.events (metric, metric_different);
+SQL
+case sap-iq-compare-distinct-key-required semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE CMP INDEX compare_metrics ON owner.events (metric, events.metric);
+SQL
+case sap-iq-compare-needs-two-keys syntax-error InvalidQueryShape catalog=events <<SQL
+CREATE CMP INDEX compare_metrics ON owner.events (metric);
+SQL
+case sap-iq-high-non-group-needs-one-key syntax-error InvalidQueryShape catalog=events <<SQL
+CREATE HNG INDEX ranges ON owner.events (id, metric);
+SQL
+case sap-iq-unique-only-hg syntax-error InvalidQueryShape catalog=events <<SQL
+CREATE UNIQUE CMP INDEX compare_metrics ON owner.events (metric, metric_second);
+SQL
+case sap-iq-date-index-valid valid catalog=events <<SQL
+CREATE DATE INDEX event_days ON owner.events (event_day);
+SQL
+case sap-iq-time-index-valid valid catalog=events <<SQL
+CREATE TIME INDEX event_times ON owner.events (event_time);
+SQL
+case sap-iq-dttm-index-valid valid catalog=events <<SQL
+CREATE DTTM INDEX event_created ON owner.events (created);
+SQL
+case sap-iq-date-index-rejects-timestamp semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE DATE INDEX event_days ON owner.events (created);
+SQL
+case sap-iq-time-index-rejects-int semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE TIME INDEX event_times ON owner.events (id);
+SQL
+case sap-iq-hg-rejects-bit semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE HG INDEX event_flags ON owner.events (flag);
+SQL
+case sap-iq-wd-index-options-valid valid catalog=events <<SQL
+CREATE WD INDEX words ON owner.events (word_text) IN idxspace NOTIFY 0 DELIMITED BY ' ,;\x09' LIMIT 100;
+SQL
+case sap-iq-wd-last-option-wins valid catalog=events <<SQL
+CREATE WD INDEX words ON owner.events (word_text) LIMIT 100 DELIMITED BY ' ' LIMIT 20 DELIMITED BY ', ';
+SQL
+case sap-iq-wd-limit-is-independent-of-keyword-setting valid catalog=events <<SQL
+CREATE WD INDEX words ON owner.events (label) LIMIT 255;
+SQL
+case sap-iq-wd-width-zero-rejected syntax-error InvalidQueryShape catalog=events <<SQL
+CREATE WD INDEX words ON owner.events (label) LIMIT 0;
+SQL
+case sap-iq-wd-width-256-rejected syntax-error InvalidQueryShape catalog=events <<SQL
+CREATE WD INDEX words ON owner.events (label) LIMIT 256;
+SQL
+case sap-iq-wd-rejects-binary semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE WD INDEX phrases ON owner.events (hash_blob);
+SQL
+case sap-iq-hg-does-not-take-word-options syntax-error InvalidQueryShape catalog=events <<SQL
+CREATE HG INDEX by_label ON owner.events (label) DELIMITED BY ',';
+SQL
+case sap-iq-text-on-binary-valid valid catalog=events <<SQL
+CREATE TEXT INDEX phrases ON owner.events (hash_blob);
+SQL
+case sap-iq-hg-allows-one-4096-byte-key valid catalog=events <<SQL
+CREATE HG INDEX by_text_segment ON owner.events (memo, id);
+SQL
+case sap-iq-hg-composite-too-many-wide-keys semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE HG INDEX by_text_segment ON owner.events (memo, other_memo);
+SQL
+case sap-iq-index-target-binding semantic-error UnknownTable catalog=events <<SQL
+CREATE HG INDEX by_event ON owner.missing (id);
+SQL
+case sap-iq-index-column-binding semantic-error UnknownColumn catalog=events <<SQL
+CREATE HG INDEX by_event ON owner.events (absent_column);
+SQL
+case sap-iq-index-on-view-rejected semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE VIEW owner.events_view AS SELECT id, label FROM owner.events;
+CREATE HG INDEX on_view ON owner.events_view (id);
+SQL
+case sap-iq-index-owner-cannot-be-written syntax-error ExpectedToken catalog=events <<SQL
+CREATE HG INDEX owner.by_event ON owner.events (id);
+SQL
+case sap-iq-index-order-specifier-unavailable syntax-error ExpectedToken catalog=events <<SQL
+CREATE INDEX ordered ON owner.events (id DESC);
+SQL
+case sap-iq-index-temporary-placement-valid valid catalog=events <<SQL
+CREATE HG INDEX temp_id ON owner.tmp_events (id) IN IQ_SYSTEM_TEMP;
+SQL
+case sap-iq-index-temporary-in-main-invalid semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE HG INDEX temp_id ON owner.tmp_events (id) IN IQ_SYSTEM_MAIN;
+SQL
+case sap-iq-index-persistent-in-temp-invalid semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE HG INDEX events_id ON owner.events (id) ON IQ_SYSTEM_TEMP;
+SQL
+case sap-iq-legacy-lf-index-valid valid catalog=events version=16.0.11 <<SQL
+CREATE LF INDEX values_low ON owner.events (id);
+SQL
+case sap-iq-legacy-lf-index-requires-old-version syntax-error UnsupportedVersion catalog=events version=16.2.0 <<SQL
+CREATE LF INDEX values_low ON owner.events (id);
+SQL
+case sap-iq-drop-qualified-index-valid valid <<SQL
+DROP INDEX IF EXISTS owner.events.index_name;
+SQL

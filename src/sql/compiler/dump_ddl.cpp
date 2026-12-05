@@ -1742,6 +1742,20 @@ public:
       range(d.sapAseSelectInto->origin);
       out << '}';
     }
+    if (d.sapIqIndex) {
+      const auto &index = *d.sapIqIndex;
+      key("sapIqIndex");
+      out << "{\"kind\":";
+      value(std::string(sapIqIndexKindName(index.kind)));
+      key("explicitKind");
+      value(index.explicitKind);
+      if (index.notifyRows) { key("notifyRows"); out << *index.notifyRows; }
+      if (index.delimiters) { key("delimiters"); value(*index.delimiters); }
+      if (index.wordLimit) { key("wordLimit"); out << *index.wordLimit; }
+      key("range");
+      range(index.origin);
+      out << '}';
+    }
     if (d.sapIqRlvStore) {
       key("sapIqRlvStore");
       value(*d.sapIqRlvStore);

@@ -347,6 +347,31 @@ void sapIqTypesAndStorage() {
   CHECK(dumpAST(*compiled).find("\"sapIqCardinality\":{\"distinctValues\":40000000") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"sapIqRlvStore\":false") != std::string::npos);
 }
+void sapIqIndexDescriptor() {
+  LanguageOptions options;
+  options.extension = SqlExtension::SapIq;
+  const auto compiled = compile(Dialect::SqlAnywhere, R"sql(
+    CREATE TABLE owner.products (sku INTEGER, label VARCHAR(128));
+    CREATE WD INDEX words ON owner.products (label) IN [keyword store]
+      NOTIFY 0 DELIMITED BY ' .' LIMIT 80 DELIMITED BY ', ' LIMIT 20;
+    CREATE UNIQUE INDEX product_sku ON owner.products (sku);
+  )sql", options);
+  success(*compiled);
+  const auto &word = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(word.ddl && word.ddl->sapIqIndex);
+  const auto &index = *word.ddl->sapIqIndex;
+  CHECK(index.kind == SapIqIndexKind::Word && index.explicitKind);
+  CHECK(index.notifyRows == 0 && index.wordLimit == 20 && index.delimiters == ", ");
+  CHECK(word.ddl->tablespace == "keyword store");
+  CHECK(compiled->source.slice(index.origin).find("WD INDEX words") == 0);
+  const auto &column = word.expressions.at(word.ddl->keys.front().expression);
+  CHECK(column.binding && column.binding->column == 1);
+  const auto &implicit = *compiled->model.at(compiled->model.roots.back() - 1).ddl;
+  CHECK(implicit.unique && implicit.sapIqIndex && implicit.sapIqIndex->kind == SapIqIndexKind::HighGroup);
+  CHECK(!implicit.sapIqIndex->explicitKind);
+  CHECK(dumpAST(*compiled).find("\"sapIqIndex\":{\"kind\":\"WD\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"wordLimit\":20") != std::string::npos);
+}
 void yellowbrickPartitionLayout() {
   LanguageOptions options;
   options.extension = SqlExtension::Yellowbrick;
@@ -11401,6 +11426,7 @@ int main() {
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
       {"SAP ASE SELECT INTO binds native types in the script catalog", sapAseSelectIntoAndTypes},
       {"SAP IQ preserves native type facets, dbspaces and cardinality", sapIqTypesAndStorage},
+      {"SAP IQ indexes bind keys and preserve method-specific options", sapIqIndexDescriptor},
       {"Yellowbrick CTAS binds distribution, storage types and advisory constraints", yellowbrickTableLayout},
       {"Yellowbrick partition AST and IR retain temporal ranges and hash buckets", yellowbrickPartitionLayout},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},

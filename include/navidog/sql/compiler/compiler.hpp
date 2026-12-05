@@ -4353,6 +4353,17 @@ struct SqlAnywhereTemporaryTable {
         ? SqlAnywhereCommitRows::Preserve : SqlAnywhereCommitRows::Delete);
   }
 };
+enum class SapIqIndexKind { Compare, Date, DateTime, HighGroup, HighNonGroup, LowFast, Text, Time, Word };
+std::string_view sapIqIndexKindName(SapIqIndexKind);
+struct SapIqIndex {
+  SapIqIndexKind kind = SapIqIndexKind::HighGroup;
+  bool explicitKind = false;
+  std::optional<std::uint64_t> notifyRows;
+  std::optional<std::string> delimiters;
+  std::optional<std::uint16_t> wordLimit;
+  SourceRange origin;
+};
+
 template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicCqlLayout<Name>> cqlLayout;
   std::optional<CqlKeyspaceSpec> cqlKeyspace;
@@ -4461,6 +4472,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicAthenaPartitionChange<Name>> athenaPartitionChange;
   std::optional<SapAseTableLock> sapAseTableLock;
   std::optional<bool> sapIqRlvStore;
+  std::optional<SapIqIndex> sapIqIndex;
   std::optional<BasicSapAseSelectInto<Name>> sapAseSelectInto;
   std::shared_ptr<const BasicYellowbrickLayout<Name>> yellowbrickLayout;
   std::optional<BasicOlapLayout<Name>> olap;
