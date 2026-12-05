@@ -4487,6 +4487,64 @@ private slots:
             QVERIFY(tabs.isTabVisible(i));
     }
 
+    void workspaceOverflowShowsCountAndUnsavedStatus() {
+        navidog::ui::WorkspaceTabs tabs;
+        navidog::ui::applyTheme(&tabs);
+        WorkspaceTabSettings settings;
+        settings.keepEditedVisible = false;
+        tabs.applyPreferences(settings);
+        tabs.resize(360, 300);
+        tabs.show();
+        auto* overflow = tabs.findChild<QToolButton*>("workspaceTabPicker");
+        QVERIFY(overflow);
+        QCOMPARE(overflow->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+
+        for (int i = 0; i < 18; ++i)
+            tabs.insertWorkspace(new QWidget, {}, QString("Query draft number %1").arg(i, 2, 10, QChar('0')));
+        tabs.setCurrentIndex(tabs.count() - 1);
+        tabs.setTabText(tabs.currentIndex(), "Visible draft *");
+        const auto foldedCount = [&] {
+            int folded = 0;
+            for (int i = 0; i < tabs.count(); ++i)
+                folded += !tabs.isTabVisible(i);
+            return folded;
+        };
+        QTRY_VERIFY(foldedCount() >= 10);
+        QTRY_COMPARE(overflow->text(), QString::number(foldedCount()));
+        QTRY_VERIFY(overflow->width() >= overflow->sizeHint().width());
+        QVERIFY(!overflow->toolTip().contains("未保存"));
+
+        int dirtyIndex = 0;
+        while (tabs.isTabVisible(dirtyIndex))
+            ++dirtyIndex;
+        const auto title = tabs.tabText(dirtyIndex);
+        tabs.setTabText(dirtyIndex, title + " *");
+        overflow->click();
+        auto* search = tabs.findChild<QLineEdit*>("workspaceTabSearch");
+        auto* choices = tabs.findChild<QTreeWidget*>("workspaceTabChoices");
+        QVERIFY(search && choices);
+        QCOMPARE(choices->topLevelItemCount(), foldedCount());
+        search->setText(title + " *");
+        QCOMPARE(choices->topLevelItemCount(), 1);
+        QCOMPARE(choices->topLevelItem(0)->text(0), title + " *");
+        QVERIFY(choices->topLevelItem(0)->toolTip(0).endsWith("未保存修改"));
+        QTRY_COMPARE(overflow->text(), QString::number(foldedCount()));
+
+        search->setText(title);
+        QCOMPARE(choices->topLevelItemCount(), 1);
+        tabs.setTabText(dirtyIndex, title);
+        QTRY_COMPARE(choices->topLevelItem(0)->text(0), title);
+        QVERIFY(!choices->topLevelItem(0)->toolTip(0).contains("未保存"));
+        search->clear();
+        const int beforeClose = foldedCount();
+        auto* foldedPane = tabs.widget(dirtyIndex);
+        tabs.removeTab(dirtyIndex);
+        delete foldedPane;
+        QTRY_VERIFY(foldedCount() < beforeClose);
+        QTRY_COMPARE(overflow->text(), QString::number(foldedCount()));
+        QTRY_COMPARE(choices->topLevelItemCount(), foldedCount());
+    }
+
     void workspaceTabsPersistSettingsAndPinnedTitles() {
         using navidog::ui::WorkspaceTabs;
         struct DraftPage final : WorkspacePane {
