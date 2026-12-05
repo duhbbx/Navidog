@@ -535,7 +535,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
         if (writes)
             writeTools_ << item;
     }
-    if (navidog::isCqlFamily(driver_)) {
+    if (navidog::isCqlFamily(driver_) && (node.kind != "table" || p.readOnly || p.http.enabled)) {
         for (auto* write : {add, remove, commit, discard}) {
             write->hide();
             toolbarButtons.removeAll(write);

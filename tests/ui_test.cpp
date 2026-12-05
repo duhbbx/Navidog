@@ -10853,6 +10853,31 @@ a
         navidog::ProfileStore store(dir.filePath("navidog.sqlite"));store.save({profile});MainWindow window(dir.path());auto saved=store.load();auto it=std::find_if(saved.begin(),saved.end(),[](auto p){return p.id=="old-docker";});QVERIFY(it!=saved.end());QCOMPARE(it->credentialSource,navidog::CredentialSource::Prompt);QVERIFY(it->credentialContainer.isEmpty());
         for(auto* label:window.findChildren<QLabel*>())QVERIFY(!label->text().contains("密码仅在本次会话"));
     }
+    void cqlDataPaneShowsWriteControlsOnlyForWritableTables() {
+        using namespace navidog;
+        QueryService service;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::ScyllaDb;
+        const auto resolver = [] { return std::optional<ConnectionProfile>{}; };
+        const CatalogNode table{"table","records",{},"fixture","records"};
+        DataPane editable(profile,table,service,resolver);
+        auto view = table;
+        view.kind = "view";
+        DataPane readOnlyView(profile,view,service,resolver);
+        profile.readOnly = true;
+        DataPane readOnlyTable(profile,table,service,resolver);
+        editable.resize(2000,650);
+        editable.show();
+        for (const auto* name : {"insertDataRow","deleteDataRow","commitData","discardData"}) {
+            auto* control = editable.findChild<QToolButton*>(name);
+            QVERIFY(control);
+            QTRY_VERIFY(control->isVisibleTo(&editable));
+            QVERIFY(!control->isEnabled());
+            QVERIFY(readOnlyView.findChild<QToolButton*>(name)->isHidden());
+            QVERIFY(readOnlyTable.findChild<QToolButton*>(name)->isHidden());
+        }
+    }
+
     void cqlGridAllowsOneDraftAndKeepsExistingPrimaryKeysFixed() {
         using namespace navidog;
         DataPageResult page;
