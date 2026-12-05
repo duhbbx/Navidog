@@ -1753,6 +1753,89 @@ void validateWarehouseQualify(Compilation &c) {
                "QUALIFY requires a window function in the SELECT list or predicate");
   }
 }
+void validateRedshift(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.qualify && query.tables.size() == 1 && query.tables.front().alias.empty() &&
+        !query.where && query.groupBy.empty() && !query.having)
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions[query.qualify].origin,
+               "Redshift requires a relation alias when QUALIFY follows FROM directly");
+    if (!query.ddl || !query.ddl->redshiftLayout) continue;
+    const auto &ddl = *query.ddl;
+    const auto &layout = *ddl.redshiftLayout;
+    if (layout.distribution && (*layout.distribution == RedshiftDistribution::Key) !=
+        layout.distributionKey.has_value())
+      c.report(DiagnosticCode::InvalidQueryShape, layout.origin,
+               "DISTSTYLE KEY and DISTKEY must be used together when DISTSTYLE is explicit");
+    std::unordered_set<std::string> declared, sortKeys;
+    for (const auto &column : ddl.definitions) declared.insert(column.name);
+    const auto checkColumn = [&](const std::string &key) {
+      if (!declared.empty() && !declared.count(key))
+        c.report(DiagnosticCode::UnknownColumn, layout.origin, "unknown Redshift table layout column: " + key);
+    };
+    if (layout.distributionKey) checkColumn(*layout.distributionKey);
+    for (const auto &key : layout.sortKeys) {
+      checkColumn(key);
+      if (!sortKeys.insert(key).second)
+        c.report(DiagnosticCode::InvalidQueryShape, layout.origin, "duplicate Redshift sort key: " + key);
+    }
+  }
+}
+void validateSpannerPostgres(Compilation &c) {
+  using Action = ConflictClause::Action;
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind == StatementKind::Create && query.ddl && query.ddl->object == ObjectKind::Table) {
+      const auto primary = [](const auto &constraints) {
+        return std::any_of(constraints.begin(), constraints.end(),
+                           [](const auto &constraint) { return constraint.kind == ConstraintKind::PrimaryKey; });
+      };
+      const auto &ddl = *query.ddl;
+      if (!primary(ddl.constraints) && std::none_of(ddl.definitions.begin(), ddl.definitions.end(),
+              [&](const auto &column) { return primary(column.constraints); }))
+        c.report(DiagnosticCode::InvalidQueryShape, query.origin, "Spanner CREATE TABLE requires a primary key");
+    }
+    const auto *table = query.targetTable ? query.tables[*query.targetTable].definition.get() : nullptr;
+    if (query.kind == StatementKind::Update && table && table->primaryKeyKnown)
+      for (const auto &assignment : query.assignments)
+        for (const auto id : assignment.targets) {
+          const auto &column = query.expressions.at(id);
+          if (!column.name.empty() &&
+              std::find(table->primaryKey.begin(), table->primaryKey.end(), column.name.back()) != table->primaryKey.end())
+            c.report(DiagnosticCode::InvalidQueryShape, column.origin, "Spanner cannot update primary-key columns");
+        }
+    if (query.conflicts.empty()) continue;
+    const auto &conflict = query.conflicts.front();
+    if (table && table->primaryKeyKnown && !table->primaryKey.empty() && !conflict.targets.empty()) {
+      const std::set<std::string> key(table->primaryKey.begin(), table->primaryKey.end());
+      std::set<std::string> selected;
+      for (const auto &target : conflict.targets) {
+        const auto &name = query.expressions.at(target.expression).name;
+        if (!name.empty()) selected.insert(name.back());
+      }
+      if (selected != key || selected.size() != conflict.targets.size())
+        c.report(DiagnosticCode::InvalidQueryShape, conflict.origin,
+                 "Spanner ON CONFLICT must target all primary-key columns");
+    }
+    if (conflict.action != Action::Update) continue;
+    std::set<std::string> assigned;
+    for (const auto &assignment : conflict.assignments) {
+      if (assignment.targets.empty()) continue;
+      const auto &input = query.expressions.at(assignment.value);
+      const auto &target = query.expressions.at(assignment.targets.front());
+      const bool sameExcluded = assignment.targets.size() == 1 && !target.name.empty() &&
+          input.kind == ExprKind::Name && input.name.size() == 2 &&
+          input.name.front() == "excluded" && input.name.back() == target.name.back();
+      if (!sameExcluded)
+        c.report(DiagnosticCode::InvalidQueryShape, input.origin,
+                 "Spanner ON CONFLICT assignments must use the same column of EXCLUDED");
+      if (!target.name.empty()) assigned.insert(target.name.back());
+    }
+    if (!query.columns.empty() && assigned != std::set<std::string>(query.columns.begin(), query.columns.end()))
+      c.report(DiagnosticCode::InvalidQueryShape, conflict.origin,
+               "Spanner ON CONFLICT DO UPDATE must assign every inserted column");
+  }
+}
 } // namespace
 void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingOrder) {
   Semantics(c).run();
@@ -1760,7 +1843,9 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   validateMySqlReadNesting(c, bindingOrder);
   if (c.options.extension == SqlExtension::TimescaleDb) validateTimescaleContinuousAggregates(c);
   if (c.options.extension == SqlExtension::Dolt) validateDoltHistoricalWrites(c);
-  if (isWarehouseSql(c.dialect)) validateWarehouseQualify(c);
+  if (isWarehouseSql(c.dialect) || c.dialect == Dialect::Snowflake) validateWarehouseQualify(c);
+  if (c.options.extension == SqlExtension::Redshift) validateRedshift(c);
+  if (c.options.extension == SqlExtension::SpannerPostgres) validateSpannerPostgres(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   validateCockroachHistoricalReads(c);

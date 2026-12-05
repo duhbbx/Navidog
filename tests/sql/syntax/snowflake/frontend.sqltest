@@ -1,0 +1,65 @@
+catalog events <<SQL
+CREATE TABLE warehouse.public.events (event_id NUMBER(38,0), payload VARIANT, "Case ID" INT, created TIMESTAMP_NTZ);
+SQL
+case case-sensitive-name-and-case-insensitive-reference valid catalog=events <<SQL
+SELECT E.Event_Id, e."Case ID" FROM warehouse.PUBLIC.Events AS e;
+SQL
+case wrong-quoted-case semantic-error UnknownColumn catalog=events <<SQL
+SELECT e."case id" FROM warehouse.public.events e;
+SQL
+case semi-structured-path-and-cast valid catalog=events <<SQL
+SELECT e.payload:Metrics."daily total"[0]::NUMBER(18,2) AS total
+FROM warehouse.public.events e;
+SQL
+case bracket-path-valid valid catalog=events <<SQL
+SELECT payload['Metrics']['daily total'][0] FROM warehouse.public.events;
+SQL
+case path-missing-receiver semantic-error UnknownColumn catalog=events <<SQL
+SELECT absent:Key FROM warehouse.public.events;
+SQL
+case path-scalar-receiver semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT event_id:Key FROM warehouse.public.events;
+SQL
+case invalid-key-syntax syntax-error <<SQL
+SELECT payload:;
+SQL
+case qualify-window-alias valid catalog=events <<SQL
+SELECT event_id, ROW_NUMBER() OVER (ORDER BY created DESC) AS rn
+FROM warehouse.public.events QUALIFY rn = 1;
+SQL
+case qualify-needs-window semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT event_id FROM warehouse.public.events QUALIFY event_id > 1;
+SQL
+case qualify-unknown-column semantic-error UnknownColumn catalog=events <<SQL
+SELECT ROW_NUMBER() OVER (ORDER BY event_id) AS rn
+FROM warehouse.public.events QUALIFY missing = 1;
+SQL
+case dollar-quoted-and-escaped-string valid <<SQL
+SELECT $$literal \d+;
+-- still inside the string$$ AS message, 'it\'s fine' AS message2, ? AS binding;
+SQL
+case unterminated-dollar-string syntax-error <<SQL
+SELECT $$unfinished;
+SQL
+case select-top valid catalog=events <<SQL
+SELECT TOP 3 event_id FROM warehouse.public.events ORDER BY event_id;
+SQL
+case fetch-slice valid catalog=events <<SQL
+SELECT event_id FROM warehouse.public.events ORDER BY event_id OFFSET 1 ROW FETCH FIRST 2 ROWS ONLY;
+SQL
+case fetch-optional-keywords valid catalog=events <<SQL
+SELECT event_id FROM warehouse.public.events ORDER BY event_id OFFSET 1 FETCH 2;
+SQL
+case limit-and-top-conflict syntax-error InvalidQueryShape <<SQL
+SELECT TOP 3 9 AS n LIMIT 5;
+SQL
+case native-types valid <<SQL
+CREATE TABLE types_list (variant_value VARIANT, a ARRAY, info OBJECT, n NUMBER(38,12),
+                         observed_at TIMESTAMP_TZ(6), local_time TIMESTAMP_LTZ, raw_local TIMESTAMP_NTZ(0));
+SQL
+case number-precision-overflow semantic-error <<SQL
+CREATE TABLE invalid_numbers (n NUMBER(39,1));
+SQL
+case invalid-timestamp-precision semantic-error <<SQL
+CREATE TABLE invalid_dates (t TIMESTAMP_TZ(10));
+SQL

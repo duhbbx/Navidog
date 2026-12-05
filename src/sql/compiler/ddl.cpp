@@ -1229,7 +1229,7 @@ void Parser::tableOptions(DdlSyntax &d) {
   const auto g = ddlGrammar();
   bool afterComma = false;
   while (true) {
-    if (vendorTableOption(d) || distributionOption(d) || tiDbTtlOption(d)) {
+    if (customTableOption(d) || vendorTableOption(d) || distributionOption(d) || tiDbTtlOption(d)) {
       // The option was recorded with its source range.
     } else if (g.mysql && eat("ENGINE")) {
       eat("=");

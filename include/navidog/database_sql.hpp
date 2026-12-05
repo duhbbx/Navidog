@@ -16,6 +16,8 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
         return sql::Dialect::SparkSql;
     if (kind == DatabaseKind::BigQuery || kind == DatabaseKind::Spanner)
         return sql::Dialect::GoogleSql;
+    if (kind == DatabaseKind::Snowflake)
+        return sql::Dialect::Snowflake;
     if (kind == DatabaseKind::Firebird)
         return sql::Dialect::Firebird;
     if (isTrinoFamily(kind))

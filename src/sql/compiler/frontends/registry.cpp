@@ -31,7 +31,8 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::Firebird, "firebird", makeParser<FirebirdParser>},
     {Dialect::Trino, "trino", makeParser<TrinoParser>},
     {Dialect::SparkSql, "sparksql", makeParser<SparkSqlParser>},
-    {Dialect::GoogleSql, "googlesql", makeParser<GoogleSqlParser>}
+    {Dialect::GoogleSql, "googlesql", makeParser<GoogleSqlParser>},
+    {Dialect::Snowflake, "snowflake", makeParser<SnowflakeParser>}
 };
 
 struct NamedProfile {
@@ -69,7 +70,9 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"hive", {Dialect::SparkSql, SqlExtension::Hive}, nullptr},
     {"databricks-sql", {Dialect::SparkSql, SqlExtension::DatabricksSql}, nullptr},
     {"bigquery", {Dialect::GoogleSql, SqlExtension::BigQuery}, nullptr},
-    {"spanner", {Dialect::GoogleSql, SqlExtension::Spanner}, nullptr}
+    {"spanner", {Dialect::GoogleSql, SqlExtension::Spanner}, nullptr},
+    {"spanner-postgresql", {Dialect::PostgreSQL, SqlExtension::SpannerPostgres}, makeParser<SpannerPostgresParser>},
+    {"redshift", {Dialect::PostgreSQL, SqlExtension::Redshift}, makeParser<RedshiftParser>}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

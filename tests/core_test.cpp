@@ -4033,6 +4033,16 @@ private slots:
                  std::size_t{2});
         QCOMPARE(sql::splitStatements("SELECT `a;b` FROM t; SELECT 2;", scriptDialect(Kind::SparkSql)).size(),
                  std::size_t{2});
+        for (const auto kind : {Kind::SpannerPostgres, Kind::Redshift, Kind::Snowflake}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile);
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+            const bool snowflake = kind == Kind::Snowflake;
+            QCOMPARE(profile->dialect, snowflake ? Dialect::Snowflake : Dialect::PostgreSQL);
+            QCOMPARE(scriptDialect(kind), snowflake ? sql::Dialect::Snowflake : sql::Dialect::PostgreSQL);
+        }
+        QCOMPARE(sql::splitStatements("SELECT $$a;b\nc$$; SELECT 'it\\'s; fine';", scriptDialect(Kind::Snowflake)).size(),
+                 std::size_t{2});
         for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb}) {
             const auto profile = compilerProfileFor(alias);
             QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);

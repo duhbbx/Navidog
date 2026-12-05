@@ -137,8 +137,9 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
                   const std::unordered_map<ExprId, ExprId> &ids) {
   auto id = [&](ExprId e) { return ids.at(e); };
   auto name = [&](const NamePart &p) {
+    const bool preserveQuotedCase = p.quoted && c.options.extension != SqlExtension::Redshift;
     return canonicalIdentifier(c.dialect, c.ast.identifier(p.identifier),
-                               p.quoted);
+                               preserveQuotedCase);
   };
   auto qualified = [&](const QualifiedName &parts) {
     std::vector<std::string> result;
@@ -670,6 +671,23 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     for (auto column : source.keyColumns) layout.keyColumns.push_back(name(column));
     for (auto column : source.distributionColumns) layout.distributionColumns.push_back(name(column));
     for (auto column : source.sortColumns) layout.sortColumns.push_back(name(column));
+  }
+  if (in.redshiftLayout) {
+    const auto &source = *in.redshiftLayout;
+    auto layout = std::make_shared<BasicRedshiftLayout<std::string>>();
+    layout->distribution = source.distribution;
+    layout->sortStyle = source.sortStyle;
+    if (source.distributionKey) layout->distributionKey = name(*source.distributionKey);
+    for (const auto &key : source.sortKeys) layout->sortKeys.push_back(name(key));
+    layout->backup = source.backup;
+    layout->automaticEncoding = source.automaticEncoding;
+    layout->origin = source.origin;
+    out.redshiftLayout = std::move(layout);
+  }
+  if (in.spannerInterleave) {
+    const auto &source = *in.spannerInterleave;
+    out.spannerInterleave = BasicSpannerInterleave<std::vector<std::string>>{
+        qualified(source.parent), source.enforceParent, source.onDelete, source.origin};
   }
   out.distribution = in.distribution;
   for (const auto &member : in.oceanBaseTableGroupMembers)

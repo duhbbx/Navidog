@@ -2608,6 +2608,16 @@ class Inference {
     }
     case ExprKind::Subscript: {
       type=child(0);
+      if (c.dialect == Dialect::Snowflake) {
+        if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null)
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "Snowflake path access requires a VARIANT, OBJECT or ARRAY value");
+        type = {};
+        type.opaqueName = {"VARIANT"};
+        type.flavor = "snowflake-semi-structured";
+        type.nullability = Nullability::Nullable;
+        break;
+      }
       type.nullability=Nullability::Nullable;
       if (c.options.extension == SqlExtension::DuckDb && type.arrayDimensions) {
         for (const auto axis : e.value)

@@ -584,6 +584,7 @@ protected:
   virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
+  virtual bool customTableOption(DdlSyntax &) { return false; }
   std::optional<BasicRoutineIdentity<NamePart, QualifiedName>> routineIdentity(const QualifiedName &, ObjectKind);
   virtual void validateColumnType(const BasicTypeSpec<QualifiedName> &) {}
   Statement statement(bool nested = false);

@@ -141,6 +141,56 @@ void warehouseSqlFrontends() {
   CHECK(widened.family == TypeFamily::Floating && widened.bits == 64 && widened.arrayDimensions == 1);
   CHECK(google->source.slice(read.expressions.at(array.operands.back()).origin) == "r'\\d+'");
 }
+void cloudSqlFrontends() {
+  const auto redshift = parseDialectProfile("redshift");
+  const auto spanner = parseDialectProfile("spanner-postgresql");
+  const auto snowflake = parseDialectProfile("snowflake");
+  CHECK(redshift && redshift->dialect == Dialect::PostgreSQL && redshift->extension == SqlExtension::Redshift);
+  CHECK(spanner && spanner->dialect == Dialect::PostgreSQL && spanner->extension == SqlExtension::SpannerPostgres);
+  CHECK(snowflake && snowflake->dialect == Dialect::Snowflake);
+
+  LanguageOptions options;
+  options.extension = redshift->extension;
+  const auto layout = compile(redshift->dialect,
+      "CREATE TABLE orders (Order_Id BIGINT, \"Account\" BIGINT) BACKUP NO "
+      "DISTSTYLE KEY DISTKEY (\"Account\") INTERLEAVED SORTKEY (Order_Id) ENCODE AUTO;", options);
+  success(*layout);
+  const auto &redshiftDdl = layout->model.at(0).ddl;
+  CHECK(redshiftDdl && redshiftDdl->redshiftLayout);
+  const auto &keys = *redshiftDdl->redshiftLayout;
+  CHECK(keys.distribution == RedshiftDistribution::Key && keys.distributionKey == "account");
+  CHECK(keys.sortStyle == RedshiftSortStyle::Interleaved && keys.sortKeys == std::vector<std::string>{"order_id"});
+  CHECK(keys.backup == false && keys.automaticEncoding);
+  CHECK(layout->source.slice(keys.origin) == "BACKUP NO DISTSTYLE KEY DISTKEY (\"Account\") INTERLEAVED SORTKEY (Order_Id) ENCODE AUTO");
+  CHECK(dumpAST(*layout).find("\"sortStyle\":\"INTERLEAVED\"") != std::string::npos);
+  CHECK(dumpModel(*layout).find("\"sortStyle\":\"INTERLEAVED\"") != std::string::npos);
+
+  options.extension = spanner->extension;
+  const auto interleaved = compile(spanner->dialect,
+      "CREATE TABLE child (id BIGINT PRIMARY KEY) INTERLEAVE IN PARENT public.parent ON DELETE CASCADE;", options);
+  success(*interleaved);
+  const auto &parent = interleaved->model.at(0).ddl->spannerInterleave;
+  CHECK(parent && parent->enforceParent && parent->onDelete == ReferenceAction::Cascade);
+  CHECK((parent->parent == std::vector<std::string>{"public", "parent"}));
+  CHECK(dumpModel(*interleaved).find("\"spannerInterleave\"") != std::string::npos);
+
+  const auto path = compile(snowflake->dialect,
+      "SELECT e.payload:Metrics.\"daily total\"[0] AS Amount, $$a;\\d+$$ AS message, "
+      "CAST(1 AS NUMBER(18,2)) AS n FROM events AS e;");
+  success(*path);
+  const auto &query = path->model.at(0);
+  const auto &index = projection(*path);
+  CHECK(index.kind == ExprKind::Subscript && index.value == "[]");
+  const auto &secondKey = query.expressions.at(index.operands.front());
+  const auto &firstKey = query.expressions.at(secondKey.operands.front());
+  CHECK(secondKey.value == "." && query.expressions.at(secondKey.operands.back()).value == "daily total");
+  CHECK(firstKey.value == ":" && query.expressions.at(firstKey.operands.back()).value == "Metrics");
+  CHECK((query.expressions.at(firstKey.operands.front()).name == std::vector<std::string>{"E", "PAYLOAD"}));
+  CHECK(path->model.types.get(index.sqlType).opaqueName == std::vector<std::string>{"VARIANT"});
+  CHECK(projection(*path, 1).value == "a;\\d+");
+  const auto &number = path->model.types.get(projection(*path, 2).sqlType);
+  CHECK(number.family == TypeFamily::Decimal && number.precision == 18 && number.scale == 2);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9477,6 +9527,7 @@ int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
       {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
+      {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

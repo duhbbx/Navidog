@@ -41,6 +41,7 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::SQLite: return View::SQLite;
   case sc::Dialect::SparkSql: return View::SparkSql;
   case sc::Dialect::GoogleSql: return View::GoogleSql;
+  case sc::Dialect::Snowflake: return View::Snowflake;
   case sc::Dialect::H2:
   case sc::Dialect::PostgreSQL: return View::PostgreSQL;
   }

@@ -2155,7 +2155,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         (context_.dialect==Dialect::PostgreSQL && context_.options.calciteExtensions);
     if (!source.alias && context_.dialect != Dialect::SQLite && context_.dialect != Dialect::Oracle &&
         context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::H2 && context_.dialect != Dialect::Trino &&
-        !isWarehouseSql(context_.dialect) &&
+        !isWarehouseSql(context_.dialect) && context_.dialect != Dialect::Snowflake &&
         !(aliasAfterTransform && (pivotAhead() || unpivotAhead())))
       fail("derived tables require an alias in this supported subset");
     if (at("(")) {

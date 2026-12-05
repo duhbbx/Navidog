@@ -228,8 +228,9 @@ std::vector<std::size_t> relationLeaves(const ModelStatement &query, RelationId 
 }
 namespace {
 std::string identifier(const Compilation &c, const NamePart &name) {
+  const bool preserveQuotedCase = name.quoted && c.options.extension != SqlExtension::Redshift;
   return canonicalIdentifier(c.dialect, c.ast.identifier(name.identifier),
-                             name.quoted);
+                             preserveQuotedCase);
 }
 std::vector<std::string> qualified(const Compilation &c,
                                    const QualifiedName &name) {
@@ -2427,6 +2428,41 @@ public:
       if (s.ddl->postgresNamespace && !s.ddl->postgresNamespace->elements.empty())
         lowerPostgresSchemaElements(*s.ddl->postgresNamespace, *m.ddl);
       const auto &ddl = *m.ddl;
+      if (ddl.spannerInterleave && catalog && catalog->current()) {
+        const auto &interleave = *ddl.spannerInterleave;
+        const auto parent = catalog->findTable(names, interleave.parent);
+        if (!parent && catalog->tableLookupComplete(names, interleave.parent))
+          c.report(DiagnosticCode::UnknownTable, interleave.origin, "Spanner interleave parent is not in the catalog");
+        if (parent && parent->primaryKeyKnown && !parent->primaryKey.empty()) {
+          std::vector<std::string> childKey;
+          for (const auto &constraint : ddl.constraints)
+            if (constraint.kind == ConstraintKind::PrimaryKey) childKey = constraint.columns;
+          for (const auto &column : ddl.definitions)
+            for (const auto &constraint : column.constraints)
+              if (constraint.kind == ConstraintKind::PrimaryKey) childKey.push_back(column.name);
+          if (childKey.size() < parent->primaryKey.size() ||
+              !std::equal(parent->primaryKey.begin(), parent->primaryKey.end(), childKey.begin()))
+            c.report(DiagnosticCode::InvalidQueryShape, interleave.origin,
+                     "Spanner child primary key must start with the parent primary-key columns in order");
+          else for (const auto &key : parent->primaryKey) {
+            checkStop(c);
+            const auto parentColumn = std::find_if(parent->columns.begin(), parent->columns.end(),
+                [&](const auto &column) { return column.name == key; });
+            const auto childColumn = std::find_if(ddl.definitions.begin(), ddl.definitions.end(),
+                [&](const auto &column) { return column.name == key; });
+            if (parentColumn == parent->columns.end() || !parentColumn->sqlType ||
+                parentColumn->sqlType->family == TypeFamily::Unknown || childColumn == ddl.definitions.end()) continue;
+            const auto resolved = resolveDeclaredType(childColumn->type, c.model.sourceProfile(), TypeUse::Declaration);
+            const auto &source = *parentColumn->sqlType;
+            const auto &target = resolved.type;
+            if (target.family != TypeFamily::Unknown && (source.family != target.family ||
+                source.arrayDimensions != target.arrayDimensions ||
+                (source.bits && target.bits && source.bits != target.bits)))
+              c.report(DiagnosticCode::InvalidQueryShape, interleave.origin,
+                       "Spanner child and parent primary-key columns have different types: " + key);
+          }
+        }
+      }
       if (c.dialect == Dialect::Trino && ddl.object == ObjectKind::MaterializedView &&
           s.kind != StatementKind::Create && catalog && catalog->current()) {
         const auto &parts = s.ddl->name;
@@ -3479,7 +3515,8 @@ public:
       bind(m, m.hierarchy->connectBy, visible, false, ctes, outer, pendingQueries, visibleShape);
     }
     bind(m, m.qualify, visible, true, ctes, outer, pendingQueries, visibleShape,
-         1, false, c.dialect == Dialect::H2 || isWarehouseSql(c.dialect));
+         1, false, c.dialect == Dialect::H2 || isWarehouseSql(c.dialect) ||
+             c.dialect == Dialect::Snowflake || c.options.extension == SqlExtension::Redshift);
     bind(m, m.systemTime, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
     if (m.limitBy) {
       bind(m, m.limitBy->count, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
@@ -3489,7 +3526,7 @@ public:
     }
     const bool mysqlAliases = isMySqlDialect(c.dialect);
     const bool expressionAliases = mysqlAliases || c.dialect == Dialect::SQLite ||
-        c.dialect == Dialect::SparkSql || c.dialect == Dialect::GoogleSql;
+        isWarehouseSql(c.dialect) || c.dialect == Dialect::Snowflake;
     const bool oracleGroupingAliases =
         featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
     const bool oracleGroupingPositions = m.context.oracleGroupByPositionEnabled &&

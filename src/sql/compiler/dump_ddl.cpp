@@ -1473,6 +1473,50 @@ public:
       }
       out << '}';
     }
+    if (d.redshiftLayout) {
+      const auto &layout = *d.redshiftLayout;
+      key("redshiftLayout");
+      out << "{\"range\":";
+      range(layout.origin);
+      if (layout.distribution) {
+        key("distribution");
+        switch (*layout.distribution) {
+        case RedshiftDistribution::Auto: value(std::string("AUTO")); break;
+        case RedshiftDistribution::Even: value(std::string("EVEN")); break;
+        case RedshiftDistribution::Key: value(std::string("KEY")); break;
+        case RedshiftDistribution::All: value(std::string("ALL")); break;
+        }
+      }
+      if (layout.distributionKey) { key("distributionKey"); value(*layout.distributionKey); }
+      if (layout.sortStyle) {
+        key("sortStyle");
+        switch (*layout.sortStyle) {
+        case RedshiftSortStyle::Auto: value(std::string("AUTO")); break;
+        case RedshiftSortStyle::Compound: value(std::string("COMPOUND")); break;
+        case RedshiftSortStyle::Interleaved: value(std::string("INTERLEAVED")); break;
+        }
+        key("sortKeys");
+        list(layout.sortKeys);
+      }
+      if (layout.backup) { key("backup"); out << (*layout.backup ? "true" : "false"); }
+      key("automaticEncoding");
+      out << (layout.automaticEncoding ? "true" : "false") << '}';
+    }
+    if (d.spannerInterleave) {
+      const auto &interleave = *d.spannerInterleave;
+      key("spannerInterleave");
+      out << "{\"parent\":";
+      list(interleave.parent);
+      key("enforceParent");
+      out << (interleave.enforceParent ? "true" : "false");
+      if (interleave.onDelete) {
+        key("onDelete");
+        value(std::string(*interleave.onDelete == ReferenceAction::Cascade ? "CASCADE" : "NO ACTION"));
+      }
+      key("range");
+      range(interleave.origin);
+      out << '}';
+    }
     if (d.tabletCount) {
       key("tabletCount");
       out << *d.tabletCount;

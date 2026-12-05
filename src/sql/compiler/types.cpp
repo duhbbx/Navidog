@@ -345,15 +345,47 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   const bool postgresType = name=="BYTEA" || name=="TIMESTAMPTZ" || name=="TIMETZ" ||
       ((name=="INT2" || name=="INT4" || name=="INT8") && dialect!=Dialect::TiDB);
   if((postgresType && dialect!=Dialect::PostgreSQL) ||
-     ((name=="VARCHAR2" || name=="NVARCHAR2" || name=="NUMBER" || name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && dialect!=Dialect::Oracle) ||
+     ((name=="VARCHAR2" || name=="NVARCHAR2" || (name=="NUMBER" && dialect!=Dialect::Snowflake) ||
+       name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && dialect!=Dialect::Oracle) ||
      ((name=="DATETIME2" || name=="DATETIMEOFFSET") && dialect!=Dialect::SQLServer) ||
-     (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2 && dialect!=Dialect::Trino) ||
+     (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2 && dialect!=Dialect::Trino && dialect!=Dialect::Snowflake) ||
      (name=="MEDIUMINT" && !mysql(dialect))) {opaque();return result;}
   if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) {opaque();return result;}
   auto has=[&](const char *modifier){return std::find(syntax.modifiers.begin(),syntax.modifiers.end(),modifier)!=syntax.modifiers.end();};
   auto arg=[&](std::size_t index)->std::optional<int>{return index<syntax.arguments.size() && syntax.arguments[index].kind==TokenKind::Number?integer(syntax.arguments[index].value):std::nullopt;};
   auto error=[&](std::string text){if(result.error.empty())result.error=std::move(text);};
   auto count=[&](std::size_t max){if(syntax.arguments.size()>max)error("too many arguments for type "+name);};
+  if (dialect == Dialect::Snowflake) {
+    if (name == "VARIANT" || name == "OBJECT" || name == "ARRAY") {
+      count(0);
+      opaque();
+      type.flavor = "snowflake-semi-structured";
+      return result;
+    }
+    const bool numeric = name == "NUMBER" || name == "NUMERIC" || name == "DECIMAL" || name == "DEC";
+    const bool integral = name == "INT" || name == "INTEGER" || name == "BIGINT" || name == "SMALLINT" ||
+                          name == "TINYINT" || name == "BYTEINT";
+    if (numeric || integral) {
+      count(numeric ? 2 : 0);
+      type.family = TypeFamily::Decimal;
+      type.precision = syntax.arguments.empty() ? std::optional<int>(38) : arg(0);
+      type.scale = syntax.arguments.size() < 2 ? std::optional<int>(0) : arg(1);
+      if (!type.precision || *type.precision < 1 || *type.precision > 38 || !type.scale ||
+          *type.scale < 0 || *type.scale > 37 || *type.scale > *type.precision)
+        error("invalid Snowflake NUMBER precision or scale");
+      return result;
+    }
+    if (name == "TIMESTAMP_NTZ" || name == "TIMESTAMP_LTZ" || name == "TIMESTAMP_TZ") {
+      count(1);
+      type.family = TypeFamily::Timestamp;
+      type.timeZone = name == "TIMESTAMP_NTZ" ? TimeZoneKind::Without :
+                      name == "TIMESTAMP_LTZ" ? TimeZoneKind::Local : TimeZoneKind::With;
+      type.precision = syntax.arguments.empty() ? std::optional<int>(9) : arg(0);
+      if (!type.precision || *type.precision < 0 || *type.precision > 9)
+        error("Snowflake timestamp precision must be between 0 and 9");
+      return result;
+    }
+  }
   if (dialect == Dialect::GoogleSql) {
     if (name == "INT64" || name == "FLOAT64") {
       count(0);

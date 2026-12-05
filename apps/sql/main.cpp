@@ -248,7 +248,7 @@ int main(int argc, char **argv) {
                  "mysql|postgresql|oracle|sqlite|sqlserver|mariadb|oceanbase|tidb|"
                  "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss|h2|db2|firebird|dameng|trino|"
                  "dolt|greatsql|polardb-mysql|selectdb|timescaledb|turso|cloudflare-d1|rqlite|"
-                 "sparksql|hive|databricks-sql|googlesql|bigquery|spanner "
+                 "sparksql|hive|databricks-sql|googlesql|bigquery|spanner|spanner-postgresql|redshift|snowflake "
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "

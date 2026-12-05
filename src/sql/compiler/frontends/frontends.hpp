@@ -95,6 +95,26 @@ public:
 private:
   void materializedViewOptions(DdlSyntax &) override;
 };
+class RedshiftParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  void validateDialectStatement(const Statement &) override;
+  void selectBeforeQuantifier(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
+  bool customTableOption(DdlSyntax &) override;
+};
+class SpannerPostgresParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  bool customTableOption(DdlSyntax &) override;
+  void validateDialectStatement(const Statement &) override;
+};
 class OpenGaussParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;
@@ -208,6 +228,18 @@ private:
   bool nameToken() const override;
   void pagination(SelectStatement &) override;
   void tableRevision(TableSource &, bool) override;
+};
+class SnowflakeParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nullOrdering() const override { return true; }
+  void selectPrefix(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  ExprId postfix(ExprId) override;
 };
 class FirebirdParser final : public Parser {
 public:

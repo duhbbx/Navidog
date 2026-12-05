@@ -69,6 +69,7 @@ public:
   void run() {
     const bool google = c.dialect == Dialect::GoogleSql;
     const bool spark = c.dialect == Dialect::SparkSql;
+    const bool snowflake = c.dialect == Dialect::Snowflake;
     while (i < s.size() && c.diagnostics.empty()) {
       checkStop(c);
       if (space(s[i]) || (pg && s[i] == '\v')) {
@@ -132,7 +133,7 @@ public:
           emit(TokenKind::Comment, start);
         continue;
       }
-      if (pg && s[i] == '$') {
+      if (s[i] == '$' && (pg || (snowflake && s.compare(i, 2, "$$") == 0))) {
         if (i + 1 < s.size() && digit(s[i + 1])) {
           i += 2;
           while (i < s.size() && digit(s[i]))
@@ -197,7 +198,7 @@ public:
       }
       if (s[i] == '\'') {
         quoted(start, '\'', TokenKind::String,
-               mysql && !c.options.mysqlNoBackslashEscapes);
+               snowflake || (mysql && !c.options.mysqlNoBackslashEscapes));
         continue;
       }
       if (s[i] == '"') {
@@ -285,7 +286,7 @@ public:
       }
       if (s[i] == '?' && (mysql || sqlite || c.dialect == Dialect::Firebird ||
                            c.dialect == Dialect::Trino || c.dialect == Dialect::Db2 ||
-                           c.options.extension == SqlExtension::Dameng || google ||
+                           c.options.extension == SqlExtension::Dameng || google || snowflake ||
                            (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
@@ -456,7 +457,7 @@ public:
       }
       if (combined)
         continue;
-      if ((oracle && s[i] == '@') || ((pg || google || spark || c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird) &&
+      if ((oracle && s[i] == '@') || ((pg || google || spark || snowflake || c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird) &&
           (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
@@ -813,7 +814,7 @@ private:
           value += '\b';
           break;
         case 'f':
-          if (pg)
+          if (pg || c.dialect == Dialect::Snowflake)
             value += '\f';
           else
             value += ch;
@@ -839,7 +840,7 @@ private:
           value += ch;
           break;
         default:
-          if (pg && (digit(ch) || ch == 'x' || ch == 'u' || ch == 'U')) {
+          if ((pg || c.dialect == Dialect::Snowflake) && (digit(ch) || ch == 'x' || ch == 'u' || ch == 'U')) {
             error(start,
                   "numeric and Unicode escape strings are not supported yet");
             return;

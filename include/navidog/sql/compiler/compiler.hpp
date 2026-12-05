@@ -30,7 +30,8 @@ enum class Dialect {
   Firebird,
   Trino,
   SparkSql,
-  GoogleSql
+  GoogleSql,
+  Snowflake
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
@@ -98,7 +99,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -114,6 +115,10 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   }
 }
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
+constexpr bool analysisOnlyProfile(DialectProfile profile) {
+  return isWarehouseSql(profile.dialect) || profile.dialect == Dialect::Snowflake ||
+         profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres;
+}
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
 enum class OpenGaussMode { Oracle, MySql, Teradata, PostgreSql };
@@ -122,10 +127,10 @@ std::string_view openGaussModeName(OpenGaussMode mode);
 constexpr bool supportsQualify(SqlExtension extension) {
   return extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse ||
          extension == SqlExtension::StarRocks || extension == SqlExtension::DatabricksSql ||
-         extension == SqlExtension::BigQuery;
+         extension == SqlExtension::BigQuery || extension == SqlExtension::Redshift;
 }
 constexpr bool supportsQualify(Dialect dialect, SqlExtension extension) {
-  return dialect == Dialect::H2 || supportsQualify(extension);
+  return dialect == Dialect::H2 || dialect == Dialect::Snowflake || supportsQualify(extension);
 }
 constexpr bool isDorisGrammar(SqlExtension extension) {
   return extension == SqlExtension::Doris || extension == SqlExtension::SelectDb;
@@ -3225,6 +3230,23 @@ struct TimescaleContinuousAggregate {
   std::optional<bool> createGroupIndexes;
   SourceRange origin;
 };
+enum class RedshiftDistribution { Auto, Even, Key, All };
+enum class RedshiftSortStyle { Auto, Compound, Interleaved };
+template <class Name> struct BasicRedshiftLayout {
+  std::optional<RedshiftDistribution> distribution;
+  std::optional<RedshiftSortStyle> sortStyle;
+  std::optional<Name> distributionKey;
+  std::vector<Name> sortKeys;
+  std::optional<bool> backup;
+  bool automaticEncoding = false;
+  SourceRange origin;
+};
+template <class Qualified> struct BasicSpannerInterleave {
+  Qualified parent;
+  bool enforceParent = false;
+  std::optional<ReferenceAction> onDelete;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -3277,6 +3299,8 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<std::uint64_t> damengAutoIncrementStart = {};
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::optional<BasicOlapLayout<Name>> olap;
+  std::shared_ptr<const BasicRedshiftLayout<Name>> redshiftLayout;
+  std::optional<BasicSpannerInterleave<Qualified>> spannerInterleave;
   std::optional<std::uint32_t> tabletCount;
   std::vector<YugabyteSplitPoint> yugabyteSplitPoints;
   SourceRange yugabyteSplitOrigin;

@@ -118,7 +118,7 @@ std::string asciiUpper(std::string_view s) {
 std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
   if (quoted)
     return value;
-  if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird)
+  if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird || d == Dialect::Snowflake)
     return asciiUpper(value);
   if (d == Dialect::PostgreSQL)
     for (char &c : value)

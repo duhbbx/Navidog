@@ -1,0 +1,54 @@
+catalog sales <<SQL
+CREATE TABLE sales (order_id bigint, customer_id bigint, amount numeric(12,2), info SUPER, "Sales Code" varchar(10));
+SQL
+case default-case-folding-of-delimited-name valid catalog=sales <<SQL
+SELECT "UPS"."sales CODE" FROM sales AS "Ups";
+SQL
+case qualify-window-alias valid catalog=sales <<SQL
+SELECT s.order_id, ROW_NUMBER() OVER (PARTITION BY s.customer_id ORDER BY s.amount DESC) AS rn
+FROM sales AS s QUALIFY rn = 1;
+SQL
+case qualify-with-inline-window valid catalog=sales <<SQL
+SELECT order_id FROM sales WHERE amount > 1
+QUALIFY ROW_NUMBER() OVER (ORDER BY amount DESC) <= 2;
+SQL
+case qualify-directly-after-unaliased-from semantic-error InvalidQueryShape catalog=sales <<SQL
+SELECT order_id FROM sales QUALIFY ROW_NUMBER() OVER (ORDER BY amount DESC) <= 2;
+SQL
+case qualify-missing-column semantic-error UnknownColumn catalog=sales <<SQL
+SELECT s.order_id FROM sales s QUALIFY ROW_NUMBER() OVER (ORDER BY absent DESC) <= 2;
+SQL
+case top-and-order valid catalog=sales <<SQL
+SELECT TOP 4 DISTINCT order_id FROM sales ORDER BY order_id DESC;
+SQL
+case pagination-without-limit valid catalog=sales <<SQL
+SELECT order_id FROM sales ORDER BY order_id OFFSET 2;
+SQL
+case conflicting-row-limits syntax-error InvalidQueryShape catalog=sales <<SQL
+SELECT TOP 2 order_id FROM sales LIMIT 3;
+SQL
+case distkey-and-interleaved-sort valid <<SQL
+CREATE TABLE sales (order_id bigint, customer_id bigint, amount numeric(12,2), info SUPER)
+BACKUP NO DISTSTYLE KEY DISTKEY (customer_id) INTERLEAVED SORTKEY (order_id, amount) ENCODE AUTO;
+SQL
+case sortkey-auto valid <<SQL
+CREATE TABLE sales (order_id bigint) DISTSTYLE AUTO SORTKEY AUTO;
+SQL
+case duplicate-sortkey-clause syntax-error <<SQL
+CREATE TABLE sales (order_id bigint) SORTKEY (order_id) SORTKEY AUTO;
+SQL
+case distkey-unknown-column semantic-error UnknownColumn <<SQL
+CREATE TABLE sales (order_id bigint) DISTKEY (missing);
+SQL
+case sortkey-unknown-column semantic-error UnknownColumn <<SQL
+CREATE TABLE sales (order_id bigint) COMPOUND SORTKEY (missing);
+SQL
+case diststyle-key-needs-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE sales (order_id bigint) DISTSTYLE KEY;
+SQL
+case diststyle-even-disallows-distribution-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE sales (order_id bigint) DISTSTYLE EVEN DISTKEY (order_id);
+SQL
+case duplicate-sort-columns semantic-error InvalidQueryShape <<SQL
+CREATE TABLE sales (order_id bigint) SORTKEY (order_id, order_id);
+SQL
