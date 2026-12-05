@@ -1,6 +1,7 @@
 package app.navidog.jdbc;
 
 import java.io.*;
+import java.math.BigDecimal;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -17,7 +18,7 @@ public final class Bridge {
     private static final int MAX_COLUMNS = 4096;
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
-    private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12;
+    private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, DAMENG_CALL = 13;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -170,6 +171,7 @@ public final class Bridge {
                             case IRIS_SOURCE -> irisSource(request, connection, data, response);
                             case DB2_SCHEMA_DDL -> db2SchemaDdl(request, connection, data, response);
                             case DB2_DROP_SCHEMA -> db2DropSchema(request, connection, data, response);
+                            case DAMENG_CALL -> damengCall(request, connection, data, response);
                             default -> throw new IOException("未知 JDBC 操作");
                         }
                     } finally {
@@ -635,6 +637,152 @@ public final class Bridge {
         }
     }
 
+    private record CallOutput(int index, String name, String typeName, int type) {}
+
+    private static void damengCall(Request request, Connection connection, DataInputStream in, Bytes response)
+        throws SQLException, IOException {
+        String sql = readText(in);
+        int maxRows = in.readInt(), maxBytes = in.readInt(), maxCell = in.readInt();
+        int timeout = in.readInt(), count = in.readInt();
+        if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
+            maxCell < 1 || maxCell > 1048576 || count < 0 || count > 256)
+            throw new IOException("达梦例程结果限制或参数数量无效");
+        try (CallableStatement statement = connection.prepareCall(sql)) {
+            request.statement = statement;
+            if (timeout > 0) statement.setQueryTimeout(timeout);
+            List<CallOutput> outputs = new ArrayList<>();
+            for (int index = 1; index <= count; ++index) {
+                String name = readText(in), typeName = readText(in);
+                int type = in.readInt();
+                boolean input = in.readBoolean(), output = in.readBoolean(), hasValue = in.readBoolean();
+                if (hasValue && !input) throw new IOException("输出参数不能带输入值");
+                if (output) {
+                    statement.registerOutParameter(index, type);
+                    outputs.add(new CallOutput(index, name, typeName, type));
+                }
+                if (!input) continue;
+                if (!hasValue) statement.setNull(index, type);
+                else if (in.readBoolean()) {
+                    byte[] value = readBytes(in);
+                    if (type == Types.BLOB)
+                        statement.setBinaryStream(index, new ByteArrayInputStream(value), value.length);
+                    else statement.setBytes(index, value);
+                } else {
+                    String value = readText(in);
+                    if (type == Types.CLOB || type == Types.NCLOB)
+                        statement.setCharacterStream(index, new StringReader(value), value.length());
+                    else if (type == Types.DECIMAL) statement.setBigDecimal(index, new BigDecimal(value));
+                    else statement.setObject(index, value, type);
+                }
+            }
+            request.checkCancelled();
+            boolean hasRows = statement.execute();
+            List<Part> parts = new ArrayList<>();
+            long affected = 0;
+            int remaining = maxBytes;
+            List<CallOutput> scalars = new ArrayList<>();
+            for (CallOutput arg : outputs) {
+                request.checkCancelled();
+                if (arg.type() == Types.REF_CURSOR) {
+                    if (parts.size() >= 63) throw new SQLException("达梦游标数量超过结果集上限");
+                    Object value = statement.getObject(arg.index());
+                    if (value == null) continue;
+                    if (!(value instanceof ResultSet rows)) throw new SQLException("达梦返回了无效的游标");
+                    try (rows) {
+                        Part result = collect(request, rows, maxRows, remaining, maxCell);
+                        remaining -= result.cachedBytes();
+                        parts.add(result);
+                    }
+                } else scalars.add(arg);
+            }
+            if (!scalars.isEmpty()) {
+                Part scalar = damengScalarOutputs(statement, scalars, maxCell, remaining);
+                remaining -= scalar.cachedBytes();
+                parts.add(0, scalar);
+            }
+            for (int index = 0; index < 64 && parts.size() < 63; ++index) {
+                request.checkCancelled();
+                if (hasRows) {
+                    try (ResultSet rows = statement.getResultSet()) {
+                        Part result = collect(request, rows, maxRows, remaining, maxCell);
+                        remaining -= result.cachedBytes();
+                        parts.add(result);
+                    }
+                } else {
+                    int changed = statement.getUpdateCount();
+                    if (changed < 0) break;
+                    affected += changed;
+                }
+                try {
+                    hasRows = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
+                } catch (SQLFeatureNotSupportedException unsupported) {
+                    break;
+                }
+            }
+            response.data.writeInt(Math.max(1, parts.size()));
+            if (parts.isEmpty()) updateCount(affected).bytes().writeTo(response);
+            else for (Part part : parts) part.bytes().writeTo(response);
+        } finally {
+            request.statement = null;
+        }
+    }
+
+    private static Part damengScalarOutputs(CallableStatement statement, List<CallOutput> outputs,
+                                            int maxCell, int budget) throws SQLException, IOException {
+        Bytes result = new Bytes();
+        result.data.writeInt(outputs.size());
+        int cached = 64;
+        for (CallOutput arg : outputs) {
+            writeText(result.data, arg.name());
+            writeText(result.data, arg.typeName());
+            cached += 96 + 2 * (arg.name().length() + arg.typeName().length());
+        }
+        Bytes values = new Bytes();
+        boolean clipped = false;
+        for (CallOutput arg : outputs) {
+            if (cached > budget) break;
+            Cell cell;
+            int index = arg.index();
+            if (arg.type() == Types.BLOB) {
+                Blob blob = statement.getBlob(index);
+                if (blob == null) cell = new Cell(null, null, false);
+                else {
+                    try (InputStream stream = blob.getBinaryStream()) {
+                        byte[] input = stream.readNBytes(maxCell + 1);
+                        boolean tooLong = input.length > maxCell;
+                        cell = new Cell(null, tooLong ? Arrays.copyOf(input, maxCell) : input, tooLong);
+                    } finally { blob.free(); }
+                }
+            } else if (arg.type() == Types.VARBINARY || arg.type() == Types.BINARY ||
+                       arg.type() == Types.LONGVARBINARY) {
+                byte[] input = statement.getBytes(index);
+                boolean tooLong = input != null && input.length > maxCell;
+                cell = new Cell(null, tooLong ? Arrays.copyOf(input, maxCell) : input, tooLong);
+            } else if (arg.type() == Types.CLOB || arg.type() == Types.NCLOB) {
+                Clob clob = statement.getClob(index);
+                if (clob == null) cell = new Cell(null,null,false);
+                else {
+                    try {
+                        int limit = Math.max(1, maxCell / 2);
+                        cell = boundedText(clob.getSubString(1, (int)Math.min(clob.length(), limit + 1)), limit);
+                    } finally { clob.free(); }
+                }
+            } else cell = boundedText(statement.getString(index), Math.max(1, maxCell / 2));
+            cached += cell.size();
+            clipped |= cell.clipped();
+            cell.write(values.data);
+        }
+        if (cached > budget) {
+            result.data.writeInt(0);
+            finish(result, 0, 0, true, false);
+            return new Part(result, 0);
+        }
+        result.data.writeInt(1);
+        values.writeTo(result);
+        finish(result, 0, cached, false, clipped);
+        return new Part(result, cached);
+    }
+
     private static void writeDamengPlanText(Statement statement, Bytes response, int maxBytes, int maxCell)
         throws SQLException, IOException {
         final String plan;
@@ -665,6 +813,21 @@ public final class Bridge {
             case 3 -> statement.setBoolean(index, in.readBoolean());
             case 4 -> statement.setLong(index, in.readLong());
             case 5 -> statement.setDouble(index, in.readDouble());
+            case 6 -> {
+                try {
+                    statement.setBigDecimal(index, new BigDecimal(new String(readBytes(in), StandardCharsets.UTF_8)));
+                } catch (NumberFormatException error) {
+                    throw new SQLException("无效的十进制参数", error);
+                }
+            }
+            case 7 -> {
+                byte[] bytes = readBytes(in);
+                statement.setBinaryStream(index, new ByteArrayInputStream(bytes), bytes.length);
+            }
+            case 8 -> {
+                String text = readText(in);
+                statement.setCharacterStream(index, new StringReader(text), text.length());
+            }
             default -> throw new IOException("无效 JDBC 参数类型");
         }
     }

@@ -14,7 +14,8 @@ enum class DebugBackend {
     Oracle,
     OpenGauss,
     MySqlTestCopy,
-    SqlServerExternal
+    SqlServerExternal,
+    Dameng
 };
 enum class DebugState {
     Idle,

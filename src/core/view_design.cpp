@@ -84,7 +84,7 @@ QString viewAlterStatement(const ConnectionProfile& p,const QString& definition,
 }
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
     return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || usesOracleSql(k) ||
-        k==K::Trino || k==K::OpenGauss || k==K::ClickHouse;
+        k==K::Trino || k==K::OpenGauss || k==K::Dameng || k==K::ClickHouse;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
     return n.kind == "materializedView" && !QUuid(n.key).isNull();

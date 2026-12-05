@@ -334,25 +334,6 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::CopyName};
         }
     }
-    if(driver==DatabaseKind::Dameng) {
-        if(kind=="schema")
-            return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,
-                    A::NewSchema,A::DropNamespace,A::DropCascade,A::Separator,A::NewQuery,A::NewTable,A::DatabaseConsole,
-                    A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
-        if(kind=="tables")
-            return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
-        if(kind=="table")
-            return {A::Preview,A::AlterTable,A::Definition,A::Separator,A::Refresh,A::CopyName};
-        if(kind=="view")
-            return {A::Preview,A::Definition,A::Separator,A::Refresh,A::CopyName};
-        if(kind=="sequence") return {A::Definition,A::CopyName};
-        if(kind=="function" || kind=="procedure")
-            return {A::Definition,A::Separator,A::Refresh,A::CopyName};
-        if(QStringList{"views","functions","procedures","sequences"}.contains(kind))
-            return {A::Refresh,A::CopyName};
-        if(!QStringList{"columns","column","indexes","index","primaryKey","foreignKeys","foreignKey","checks","check"}.contains(kind))
-            return {A::CopyName};
-    }
     if(kind=="database" || kind=="schema") {
         QVector<A> a={opened?A::CloseDatabase:A::OpenDatabase,A::Separator};
         const auto target=kind=="database"?NamespaceKind::Database:NamespaceKind::Schema;
@@ -552,7 +533,7 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     }
     if(isPackageMember(n))for(auto a:{NodeAction::NewSource,NodeAction::DropSource,NodeAction::DropCascade,NodeAction::DebugSource})actions.removeAll(a);
     if (!supportsObjectRename(driver, n)) actions.removeAll(NodeAction::RenameObject);
-    if (usesOracleSql(driver) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
+    if ((usesOracleSql(driver) || driver == DatabaseKind::Dameng) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
         ConnectionProfile profile;
         profile.driver = driver;
         if (tablespaceActions(profile, n).contains(TablespaceAction::MoveIndex)) {

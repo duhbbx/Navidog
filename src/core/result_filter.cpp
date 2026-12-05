@@ -22,12 +22,16 @@ enum class CachedType { RowId, Number, Text, LobText, Boolean, Opaque };
 
 CachedType oracleType(const QString& spelling) {
     const auto type = spelling.trimmed().toUpper();
-    if (type == "NUMBER" || type.startsWith("NUMBER(") || type == "INTEGER" || type == "FLOAT" ||
-        type == "BINARY_FLOAT" || type == "BINARY_DOUBLE")
+    const auto base = type.section('(', 0, 0).trimmed();
+    static const QSet<QString> numericTypes{"NUMBER", "NUMERIC", "DECIMAL", "DEC", "TINYINT",
+        "SMALLINT", "INT", "INTEGER", "BIGINT", "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT",
+        "BINARY_FLOAT", "BINARY_DOUBLE"};
+    if (numericTypes.contains(base))
         return CachedType::Number;
-    if (type == "BOOLEAN") return CachedType::Boolean;
-    if (type == "CLOB" || type == "NCLOB") return CachedType::LobText;
-    if (type == "BLOB" || type.startsWith("RAW") || type == "LONG RAW" || type == "BFILE" ||
+    if (type == "BOOLEAN" || type == "BIT") return CachedType::Boolean;
+    if (type == "CLOB" || type == "NCLOB" || type == "TEXT") return CachedType::LobText;
+    if (type == "BLOB" || type == "IMAGE" || base == "BINARY" || base == "VARBINARY" ||
+        type.startsWith("RAW") || type == "LONG RAW" || type == "BFILE" ||
         type.startsWith("ORACLE TYPE") || type == "VECTOR" || type == "REF CURSOR")
         return CachedType::Opaque;
     return CachedType::Text;
@@ -116,7 +120,7 @@ QString localOraclePredicate(const QString& expression, const QHash<QString,QStr
 }
 }
 
-bool supportsCachedSqlWhere(DatabaseKind driver) { return usesOracleSql(driver); }
+bool supportsCachedSqlWhere(DatabaseKind driver) { return usesOracleSql(driver) || driver == DatabaseKind::Dameng; }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
                                const Cancellation& cancel) {

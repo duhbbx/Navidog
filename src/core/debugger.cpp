@@ -1,5 +1,6 @@
 #include "navidog/debugger.hpp"
 #include "mysql_routine_debugger.hpp"
+#include "dameng_debugger.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sql.hpp"
 #include <QDateTime>
@@ -200,6 +201,10 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
         c.context = true;
         c.summary = "需 DBE_PLDEBUGGER 和 "
                     "gs_role_pldebugger；受服务器版本和部署模式限制。";
+    } else if (k == K::Dameng) {
+        c.level = DebugLevel::Limited;
+        c.backend = DebugBackend::Dameng;
+        c.summary = "使用官方 dmdbg 登录独立调试会话。服务端需已初始化调试系统包。";
     } else if (k == K::SQLServer) {
         if (version.contains("Azure", Qt::CaseInsensitive)) {
             c.summary = "Azure SQL 不提供交互式 T-SQL "
@@ -757,6 +762,7 @@ struct DebugSession::Impl {
     ConnectionProfile profile;
     Factory factory;
     std::unique_ptr<MySqlRoutineDebugger> mysql;
+    std::unique_ptr<DamengDebugger> dameng;
     std::unique_ptr<Database> control;
     DebugCapabilities capabilities;
     DebugStart start;
@@ -1521,6 +1527,10 @@ DebugCapabilities DebugSession::inspect(const CatalogNode &n,
     }
     d.mysql.reset();
     auto local = debugCapabilities(d.profile.driver, d.profile.serverVersion);
+    if (local.backend == DebugBackend::Dameng) {
+        if (!d.dameng) d.dameng = std::make_unique<DamengDebugger>(d.profile);
+        return d.dameng->inspect(n,cancel);
+    }
     if (local.backend == DebugBackend::None) {
         // L3 must not open a connection merely to rediscover a known
         // limitation.
@@ -1542,6 +1552,7 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
     if (d.mysql)
         return d.mysql->start(start, std::move(breakpoints), cancel,
                               targetCancel);
+    if (d.dameng) return d.dameng->start(start,breakpoints,expressions,cancel,targetCancel);
     if (d.attached || d.target.joinable())
         fail("请先结束当前调试会话");
     if (!d.control || !d.capabilities.ready)
@@ -1856,6 +1867,7 @@ DebugSnapshot DebugSession::advance(DebugCommand command,
     auto &d = *impl_;
     if (d.mysql)
         return d.mysql->advance(command, cancel);
+    if (d.dameng) return d.dameng->advance(command,cancel);
     if (!d.attached || d.snapshot.state != DebugState::Paused)
         fail("只有暂停的活动会话可以继续");
     try {
@@ -1955,6 +1967,7 @@ DebugSnapshot DebugSession::refresh(int frame,
     auto &d = *impl_;
     if (d.mysql)
         return d.mysql->refresh(std::move(breakpoints));
+    if (d.dameng) return d.dameng->refresh(frame,breakpoints,expressions,cancel);
     if (d.snapshot.state != DebugState::Paused || !d.attached)
         fail("调试未暂停");
     if (expressions.size() > 128)
@@ -1968,6 +1981,7 @@ DebugSnapshot DebugSession::stop() {
     auto &d = *impl_;
     if (d.mysql)
         return d.mysql->stop();
+    if (d.dameng) return d.dameng->stop();
     d.snapshot.state = DebugState::Stopped;
     d.cleanup(true);
     for (auto &v : d.snapshot.variables)
@@ -1983,6 +1997,7 @@ std::optional<DebugSnapshot> DebugSession::heartbeat() {
         if (snapshot.state != DebugState::Paused)
             return snapshot;
     }
+    if (d.dameng) return d.dameng->heartbeat();
     if (d.attached && d.snapshot.state == DebugState::Paused &&
         d.capabilities.backend == DebugBackend::Oracle)
         checked(*d.control, "BEGIN DBMS_DEBUG.PING; END;", cancellation());

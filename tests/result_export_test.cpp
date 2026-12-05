@@ -1,5 +1,9 @@
 #include "navidog/result_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
+#include "navidog/dameng_schema_export.hpp"
+#include "navidog/dameng_routine_call.hpp"
+#include "navidog/server_accounts.hpp"
+#include "navidog/table_actions.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/result_filter.hpp"
@@ -73,6 +77,55 @@ public:
     QString serverVersion() override { return "offline fixture"; }
 };
 
+class DamengCatalog final : public Database {
+public:
+    QStringList calls;
+    bool failRead = false;
+    bool cascade = false;
+    int fetched = 0, closed = 0, objectId = 81;
+
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "DM8 offline fixture"; }
+    QueryResult execute(const QString& sql, QueryLimits limits,const Cancellation& cancel) override {
+        return executeBound(sql,{},limits,cancel);
+    }
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+        calls << sql;
+        if (sql.startsWith("SET SCHEMA")) return {};
+        if (sql.contains("SF_GET_SESSION_PARA_VALUE")) return mockRows({{cascade ? 1 : 0}});
+        if (sql.contains("SF_SET_SESSION_PARA_VALUE")) { cascade = true; return mockRows({{1}}); }
+        if (sql.startsWith("SELECT t.owner,t.table_name FROM SYS.ALL_TABLES") &&
+            args == QVector<QVariant>{"Table","Owner"}) return mockRows({{"Owner","Table"}});
+        if (sql.startsWith("SELECT o.object_id FROM SYS.ALL_OBJECTS") &&
+            args == QVector<QVariant>{"Owner","Table"}) return mockRows({{objectId}});
+        if (sql.contains("SCHEMA_EXPORT")) return mockRows({{42}});
+        if (sql.contains("SET_FILTER") && args == QVector<QVariant>{42,"Owner"}) return {};
+        if (sql.contains("ADD_TRANSFORM") && args == QVector<QVariant>{42}) return mockRows({{42}});
+        if (sql.contains("SET_COUNT") && args == QVector<QVariant>{42}) return {};
+        if (sql.contains("FETCH_CLOB") && args == QVector<QVariant>{42}) {
+            if (fetched++ == 0) return mockRows({{"CREATE TABLE \"Owner\".\"Table\" (ID INT)"}});
+            if (failRead) throw std::runtime_error("dm metadata fetch failed");
+            if (fetched == 2) return mockRows({{"CREATE PROCEDURE \"Owner\".\"Run\" AS BEGIN NULL; END;"}});
+            return mockRows({{QVariant{}}});
+        }
+        if (sql.contains("CLOSE") && args == QVector<QVariant>{42}) { ++closed; return {}; }
+        throw std::runtime_error("Unexpected SQL in the offline Dameng fixture");
+    }
+    QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& table,QueryLimits,
+                             const Cancellation&) override {
+        if (schema != "Owner" || table != "Table") throw std::runtime_error("Unexpected JDBC table");
+        QueryResult result;
+        if (kind == JdbcMetadata::Columns) {
+            result.columns={"COLUMN_NAME","TYPE_NAME","DATA_TYPE","NULLABLE"};
+            result.rows={{"ID","INTEGER",4,0},{"LABEL","VARCHAR",12,1}};
+        } else if (kind == JdbcMetadata::PrimaryKeys) {
+            result.columns={"COLUMN_NAME","KEY_SEQ","PK_NAME"};
+            result.rows={{"ID",1,"PK_ID"}};
+        } else throw std::runtime_error("Unexpected JDBC catalog operation");
+        return result;
+    }
+};
+
 class OracleQuerySourceCatalog final : public Database {
 public:
     int objectId = 19;
@@ -123,7 +176,7 @@ private slots:
         const auto& schema = source->editableSnapshot->table;
         QCOMPARE(schema.node.tableProperties.value("queryEditIdentity").toString(), QString("INSTANCE/4/19"));
         catalog.objectId = 23;
-        const auto replacement = oracleQueryTableIdentity(catalog, schema.node, token);
+        const auto replacement = queryEditTableIdentity(catalog, schema.node, token);
         QVERIFY(replacement != schema.node.tableProperties.value("queryEditIdentity").toString());
 
         original.cellTruncated = true;
@@ -149,7 +202,7 @@ private slots:
         const auto& node = resolved->editableSnapshot->table.node;
         QCOMPARE(node.tableProperties.value("queryEditIdentity").toString(), QString("oceanbase/19"));
         catalog.objectId = 23;
-        QCOMPARE(oracleQueryTableIdentity(catalog, node, token, profile.driver), QString("oceanbase/23"));
+        QCOMPARE(queryEditTableIdentity(catalog, node, token, profile.driver), QString("oceanbase/23"));
         original.cellTruncated = true;
         resolved = queryDataSource(catalog, profile, query, token, &original);
         QVERIFY(resolved && !resolved->editableSnapshot);
@@ -203,6 +256,123 @@ private slots:
         const auto preview = namespaceSql(profile, user);
         QVERIFY(preview.contains("DEFAULT TABLESPACE \"App Space\""));
         QVERIFY(!preview.contains(user.password));
+    }
+    void damengQueryEditAndExportKeepExactTypes() {
+        DamengCatalog db;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Dameng;
+        const auto token = cancellation();
+        QueryResult rows;
+        rows.columns = {"ID","LABEL"};
+        rows.rows = {{8,"previous"}};
+        const auto simple = QStringLiteral("SELECT * FROM \"Owner\".\"Table\"");
+        const auto resolved = queryDataSource(db,profile,simple,token,&rows);
+        QVERIFY(resolved && resolved->editableSnapshot);
+        const auto& node = resolved->editableSnapshot->table.node;
+        QCOMPARE(node.tableProperties.value("queryEditIdentity").toString(),QString("dameng/81"));
+        db.objectId = 93;
+        QCOMPARE(queryEditTableIdentity(db,node,token,profile.driver),QString("dameng/93"));
+
+        QueryResult values;
+        values.columns = {"amount","flag","payload","text"};
+        values.columnTypes = {"DECIMAL(38,6)","BIT","BLOB","CLOB"};
+        const QString number = "90071992547409930.012345";
+        values.rows = {{number,"true",QByteArray::fromHex("1234"),QString("A'B")}};
+        const auto sql = exportResult(values,ResultExportFormat::Sql,profile.driver,"Table");
+        QVERIFY(sql.contains(number.toUtf8()));
+        QVERIFY(sql.contains("WRITEAPPEND(navidog_blob_3, 2, 0x1234)"));
+        QVERIFY(sql.contains("LENGTH('A''B')"));
+        QCOMPARE(filterCachedResult(values,profile.driver,"amount > 5 AND flag = TRUE",token),(QVector<int>{0}));
+        TableColumn field;
+        field.type = "DECIMAL(38,6)";
+        QVector<QVariant> bindings;
+        QCOMPARE(bindDataColumn(bindings,number,profile.driver,field),QString("?"));
+        QCOMPARE(bindings.front().value<OracleInput>().bytes,number.toUtf8());
+    }
+    void damengSchemaExportClosesItsMetadataHandleOnSuccessAndFailure() {
+        DamengCatalog catalog;
+        QBuffer output;
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        const TaskContext task{cancellation(),{}};
+        QVERIFY(supportsDatabaseSqlDump(DatabaseKind::Dameng,true));
+        QVERIFY(!supportsDatabaseSqlDump(DatabaseKind::Dameng,true,true));
+        writeDamengSchemaSql(catalog,"Owner",output,task);
+        QCOMPARE(catalog.closed,1);
+        QVERIFY(output.data().contains("CREATE TABLE \"Owner\".\"Table\" (ID INT);"));
+        QVERIFY(output.data().contains("END;\n/"));
+        DamengCatalog failure;
+        failure.failRead=true;
+        QVERIFY_EXCEPTION_THROWN(writeDamengSchemaSql(failure,"Owner",output,task),std::runtime_error);
+        QCOMPARE(failure.closed,1);
+        prepareDamengCascade(catalog,task.cancel);
+        QVERIFY(catalog.cascade);
+    }
+    void damengFileAndIndexCommandsUseNativeDdl() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Dameng;
+        CatalogNode node;
+        node.kind="tablespace";
+        node.name=node.object="APPS";
+        node.detail="PERMANENT";
+        node.tableProperties={{"status","ONLINE"},{"files",2},{"fileLimit",128}};
+        TablespaceRequest request;
+        request.action=TablespaceAction::ResizeFile;
+        request.location="/server/data/APPS1.DBF";
+        request.fileIdentity="file/1";
+        request.sizeMiB=200;
+        QCOMPARE(tablespaceSql(profile,node,request),QString("ALTER TABLESPACE \"APPS\" RESIZE DATAFILE '/server/data/APPS1.DBF' TO 200"));
+        request.action=TablespaceAction::RenameFile;
+        request.newFilePath="/server/data/APPS2.DBF";
+        QVERIFY_EXCEPTION_THROWN(tablespaceSql(profile,node,request),std::runtime_error);
+        node.tableProperties["status"]="OFFLINE";
+        QVERIFY(tablespaceSql(profile,node,request).endsWith("TO '/server/data/APPS2.DBF'"));
+        CatalogNode index;
+        index.kind="index";
+        index.name="ITEM_NAME";
+        index.schema="APP";
+        index.object="ITEM";
+        request.action=TablespaceAction::MoveIndex;
+        request.name="APPS";
+        request.indexOwner="APP";
+        request.indexIdentity="41";
+        request.indexDefinition="CREATE UNIQUE INDEX \"APP\".\"ITEM_NAME\" ON \"APP\".\"ITEM\"(UPPER(NAME)) STORAGE(ON \"MAIN\", CLUSTERBTR);";
+        request.expectedIndexTablespace="MAIN";
+        const auto ddl = tablespaceSql(profile,index,request);
+        QVERIFY(ddl.startsWith("CREATE OR REPLACE UNIQUE INDEX"));
+        QVERIFY(ddl.endsWith("STORAGE(ON \"APPS\", CLUSTERBTR)"));
+        ServerAccountChange user;
+        user.principal.name="APP";
+        user.password="not-in-preview";
+        user.defaultTablespace="APPS";
+        user.defaultIndexTablespace="APPS_INDEX";
+        user.tablespaceQuotaMiB=256;
+        const auto preview = previewServerAccountChange(profile,user);
+        QVERIFY(preview.endsWith("DEFAULT TABLESPACE \"APPS\" DEFAULT INDEX TABLESPACE \"APPS_INDEX\" QUOTA 256M ON \"APPS\""));
+        QVERIFY(!preview.contains(user.password));
+    }
+    void damengRoutinePlansKeepOutputParametersAndOmitDefaults() {
+        SourceDefinition source;
+        source.exists=true;
+        source.node.kind="function";
+        source.node.schema="APP";
+        source.node.object="LOOKUP";
+        source.node.tableProperties["packageName"]="API";
+        CatalogNode returned, input, output, optional;
+        returned.name="RETURN"; returned.detail="RETURN DECIMAL(32,12)";
+        input.name="P_ID"; input.detail="IN BIGINT";
+        output.name="ROWS_OUT"; output.detail="OUT SYS_REFCURSOR";
+        optional.name="P_LABEL"; optional.detail="IN VARCHAR(50)";
+        optional.tableProperties["defaulted"]=true;
+        source.parameters={input,output,optional,returned};
+        const auto call = damengRoutineCall(source,{{0,{DamengArgumentMode::Value,"9007199254740993"}},
+            {2,{DamengArgumentMode::Default,{}}}});
+        QCOMPARE(call.sql,QString("{? = call \"APP\".\"API\".\"LOOKUP\"(?, ?)}"));
+        QCOMPARE(call.parameters.size(),3);
+        QVERIFY(call.parameters[0].output);
+        QCOMPARE(call.parameters[1].value.toString(),QString("9007199254740993"));
+        QCOMPARE(call.parameters[2].type,2012);
+        QVERIFY(call.parameters[2].output);
+        QVERIFY(!call.parameters[2].input);
     }
     void oracleCachedRowsPreserveTypesAndLargeObjects() {
         QueryResult result;

@@ -12,6 +12,7 @@
 #include <QRunnable>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QSpinBox>
 #include <QStandardItemModel>
 #include <QThreadPool>
 #include <QTimer>
@@ -601,11 +602,56 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             form->addRow("密码",secret);
             form->addRow("确认密码",again);
         }
+        QComboBox *dataSpace=nullptr, *indexSpace=nullptr, *quotaMode=nullptr;
+        QSpinBox *quotaValue=nullptr;
+        if (action==A::Create && user && previewProfile_.driver==DatabaseKind::Dameng) {
+            dataSpace=new Select(&dialog);
+            indexSpace=new Select(&dialog);
+            dataSpace->setObjectName("damengAccountDefaultTablespace");
+            indexSpace->setObjectName("damengAccountDefaultIndexTablespace");
+            for (auto* combo : {dataSpace,indexSpace}) {
+                combo->addItem("服务器默认");
+                combo->setEnabled(false);
+            }
+            form->addRow("默认数据表空间",dataSpace);
+            form->addRow("默认索引表空间",indexSpace);
+            quotaMode=new Select(&dialog);
+            quotaMode->setObjectName("damengAccountQuotaMode");
+            quotaMode->addItems(QStringList{"服务器默认","禁止分配","不限","固定配额"});
+            form->addRow("表空间配额",quotaMode);
+            quotaValue=new QSpinBox(&dialog);
+            quotaValue->setObjectName("damengAccountQuotaSize");
+            quotaValue->setRange(1,1048576);
+            quotaValue->setValue(64);
+            quotaValue->setSuffix(" MiB");
+            quotaValue->setEnabled(false);
+            form->addRow("配额大小",quotaValue);
+            connect(quotaMode,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,
+                    [quotaValue](int index){ quotaValue->setEnabled(index==3); });
+            message->setText("正在读取表空间…");
+            dispatch([](Database& db,const Profile& profile,const Cancellation& token) {
+                Result result;
+                try { result.choices=damengAccountTablespaces(db,profile,token); }
+                catch (const std::exception& error) { result.notice=QString::fromUtf8(error.what()); }
+                return result;
+            }, [target=QPointer<QDialog>(&dialog),dataSpace,indexSpace,message](const Result& result) {
+                if (!target) return;
+                message->setText(result.notice);
+                for (auto* combo : {dataSpace,indexSpace}) {
+                    for (const auto& space : result.choices) combo->addItem(space,space);
+                    combo->setEnabled(!result.choices.isEmpty());
+                }
+            });
+        }
         form->addRow(message);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
         form->addRow(buttons);
         connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {
+            if (dataSpace && busy_) {
+                message->setText("请等待表空间目录读取完成。");
+                return;
+            }
             if (action!=A::Password && name->text().trimmed().isEmpty()) {
                 message->setText("请输入名称。"); return;
             }
@@ -615,6 +661,22 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             }
             if (engine_==E::SqlServer && !secret->text().isEmpty() && !extra->text().trimmed().isEmpty()) {
                 message->setText("请选择关联登录或包含用户密码中的一项。"); return;
+            }
+            if (dataSpace) {
+                change.defaultTablespace=dataSpace->currentData().toString();
+                change.defaultIndexTablespace=indexSpace->currentData().toString();
+                switch (quotaMode->currentIndex()) {
+                case 1: change.tablespaceQuotaMiB=0; break;
+                case 2: change.tablespaceQuotaMiB=-1; break;
+                case 3:
+                    if (change.defaultTablespace.isEmpty()) {
+                        message->setText("固定配额需要选择默认数据表空间。");
+                        return;
+                    }
+                    change.tablespaceQuotaMiB=quotaValue->value();
+                    break;
+                default: change.tablespaceQuotaMiB.reset();
+                }
             }
             dialog.accept();
         });

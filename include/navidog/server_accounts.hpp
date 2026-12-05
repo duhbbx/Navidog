@@ -42,6 +42,8 @@ struct ServerAccountChange {
     QString expectedDatabase;
     bool option = false;
     AccountRealm realm = AccountRealm::Database;
+    QString defaultTablespace, defaultIndexTablespace;
+    std::optional<int> tablespaceQuotaMiB;
 };
 
 AccountEngine accountEngine(DatabaseKind, AccountRealm = AccountRealm::Database);
@@ -58,6 +60,7 @@ QStringList serverAccountSchemas(Database &, const ConnectionProfile &, const Ca
 QStringList serverAccountObjects(Database &, const ConnectionProfile &, AccountScope, const QString &, const Cancellation &);
 ServerAccountCatalog readServerAccounts(Database &, const ConnectionProfile &, const Cancellation &, AccountRealm = AccountRealm::Database);
 ServerAccountDetails readServerAccountDetails(Database &, const ConnectionProfile &, const ServerPrincipal &, const Cancellation &, AccountRealm = AccountRealm::Database);
+QStringList damengAccountTablespaces(Database&, const ConnectionProfile&, const Cancellation&);
 QString previewServerAccountChange(const ConnectionProfile &, const ServerAccountChange &);
 void applyServerAccountChange(Database &, const ConnectionProfile &, const ServerAccountChange &, const Cancellation &);
 

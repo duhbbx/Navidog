@@ -9,7 +9,7 @@ enum class IndexStorageKind { Index, Partition, Subpartition };
 enum class TablespaceAction {
     Create, Rename, SetOwner, SetComment, Drop, Online, Offline, ReadOnly, ReadWrite,
     AddFile, Encrypt, Decrypt, DropWithContents, ConfigureFileGrowth, SetDatabaseDefault,
-    SetLogging, SetForceLogging, ResizeFile, DropFile, SetDatabaseTemporaryDefault, MoveIndex
+    SetLogging, SetForceLogging, ResizeFile, DropFile, SetDatabaseTemporaryDefault, MoveIndex, RenameFile, SetFileLimit
 };
 struct TablespaceRequest {
     TablespaceAction action = TablespaceAction::Create;
@@ -17,8 +17,9 @@ struct TablespaceRequest {
     int sizeMiB = 64;
     bool temporary = false, bigfile = false, relative = false;
     Db2TablespaceType db2Type = Db2TablespaceType::Regular;
-    QString fileIdentity, expectedDefault, expectedDatabase, confirmation;
-    QString indexOwner, indexIdentity, indexSegment, expectedIndexTablespace;
+    QString fileIdentity, newFilePath, expectedDefault, expectedDatabase, confirmation;
+    int fileLimit = 0;
+    QString indexOwner, indexIdentity, indexSegment, expectedIndexTablespace, indexDefinition;
     IndexStorageKind indexStorageKind = IndexStorageKind::Index;
     bool autoExtend = false, enableSetting = false;
     int growthStepKiB = 1024, growthLimitMiB = 128;

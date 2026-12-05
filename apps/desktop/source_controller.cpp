@@ -1,5 +1,8 @@
 #include "navidog/package_design.hpp"
 #include "navidog/routine_design.hpp"
+#include "navidog/dameng_routine_call.hpp"
+#include "result_grid.hpp"
+#include "result_model.hpp"
 #include "database_job.hpp"
 #include "database_action_form.hpp"
 #include <QRegularExpression>
@@ -441,6 +444,7 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
             choice->addItem("快速（FAST）", "FAST");
             choice->addItem("完全（COMPLETE）", "COMPLETE");
             choice->addItem("强制（FORCE）", "FORCE");
+            if (profile->driver == navidog::DatabaseKind::Dameng) choice->addItem("从不刷新", "NEVER");
         } else if (property == Change::SetMaterializedViewRefreshMode) {
             choice->addItem("按需（ON DEMAND）", "DEMAND");
             choice->addItem("提交时（ON COMMIT）", "COMMIT");
@@ -635,6 +639,159 @@ void MainWindow::dropSource(QTreeWidgetItem* item) {
         item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>(), navidog::CatalogObjectChange::Drop);
 }
 namespace {
+void showDamengRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connection,
+                          const navidog::SourceDefinition& definition) {
+    namespace ui = navidog::ui;
+    using Mode = navidog::DamengArgumentMode;
+    ui::Dialog dialog(parent);
+    dialog.setObjectName("damengRoutineCall");
+    dialog.setWindowTitle("调用 " + definition.node.schema + "." + definition.node.object);
+    dialog.resize(800, 620);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* note = new QLabel("调用使用独立会话并自动提交。文本无需加引号，二进制值使用十六进制。");
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    auto* form = new QWidget;
+    auto* fields = new QFormLayout(form);
+    struct Input { ui::Select* mode; ui::TextInput* value; };
+    QHash<int,Input> inputs;
+    for (int row = 0; row < definition.parameters.size(); ++row) {
+        const auto& parameter = definition.parameters[row];
+        auto* label = new QLabel(parameter.name + " · " + parameter.detail);
+        label->setTextFormat(Qt::PlainText);
+        if (!navidog::damengRoutineInput(parameter)) {
+            fields->addRow(label,new QLabel("输出参数"));
+            continue;
+        }
+        auto* controls = new QWidget;
+        auto* inputLayout = new QHBoxLayout(controls);
+        inputLayout->setContentsMargins(0,0,0,0);
+        auto* mode = new ui::Select;
+        mode->addItem("值",int(Mode::Value));
+        mode->addItem("NULL",int(Mode::Null));
+        if (parameter.tableProperties.value("defaulted").toBool()) {
+            mode->addItem("默认值",int(Mode::Default));
+            mode->setCurrentIndex(2);
+        } else mode->setCurrentIndex(1);
+        auto* value = new ui::TextInput;
+        value->setAccessibleName(parameter.name);
+        value->setEnabled(false);
+        inputLayout->addWidget(mode);
+        inputLayout->addWidget(value,1);
+        fields->addRow(label,controls);
+        inputs.insert(row,{mode,value});
+    }
+    auto* scroll = new QScrollArea;
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(form);
+    scroll->setMaximumHeight(225);
+    scroll->setVisible(!definition.parameters.isEmpty());
+    layout->addWidget(scroll);
+    auto* preview = new SqlEditor;
+    preview->setReadOnly(true);
+    preview->setSqlToolsEnabled(false,false);
+    preview->setHighlightDialect(navidog::sql::compiler::Dialect::Oracle);
+    preview->setMaximumHeight(100);
+    layout->addWidget(preview);
+    auto* results = new QTabWidget;
+    results->setObjectName("damengRoutineResults");
+    results->hide();
+    layout->addWidget(results,1);
+    auto* status = new QLabel;
+    status->setTextFormat(Qt::PlainText);
+    status->setWordWrap(true);
+    status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(status);
+    layout->addStretch();
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    auto* run = buttons->addButton("执行调用",QDialogButtonBox::ActionRole);
+    auto* stop = buttons->addButton("停止",QDialogButtonBox::ActionRole);
+    run->setAutoDefault(false);
+    stop->setAutoDefault(false);
+    stop->setEnabled(false);
+    layout->addWidget(buttons);
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+
+    QHash<int,navidog::DamengArgument> current;
+    navidog::Cancellation token;
+    const auto update = [&] {
+        for (auto it = inputs.cbegin(); it != inputs.cend(); ++it) {
+            const auto mode = Mode(it->mode->currentData().toInt());
+            it->value->setEnabled(mode == Mode::Value && !token);
+            current.insert(it.key(),{mode,it->value->text()});
+        }
+        try {
+            preview->setPlainText(navidog::damengRoutineCall(definition,current).sql);
+            if (!token) status->clear();
+            run->setEnabled(!token);
+        } catch (const std::exception& e) {
+            preview->clear();
+            status->setText(QString::fromUtf8(e.what()));
+            run->setEnabled(false);
+        }
+    };
+    for (const auto& input : inputs) {
+        QObject::connect(input.mode,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,update);
+        QObject::connect(input.value,&QLineEdit::textChanged,&dialog,update);
+    }
+    QObject::connect(stop,&QPushButton::clicked,&dialog,[&] {
+        if (token) token->store(true);
+        stop->setEnabled(false);
+        status->setText("正在停止调用…");
+    });
+    QObject::connect(run,&QPushButton::clicked,&dialog,[&] {
+        if (token) return;
+        token=navidog::cancellation();
+        run->setEnabled(false);
+        stop->setEnabled(true);
+        form->setEnabled(false);
+        status->setText("正在执行达梦例程…");
+        while (results->count()) {
+            auto* page=results->widget(0);
+            results->removeTab(0);
+            page->deleteLater();
+        }
+        results->hide();
+        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token] {
+            return navidog::executeDamengRoutine(connection,definition,parameters,cancel);
+        },[&](std::optional<navidog::QueryResult> result,const QString& error) {
+            const bool cancelled=token && token->load();
+            token.reset();
+            form->setEnabled(true);
+            stop->setEnabled(false);
+            update();
+            if (cancelled || (result && result->cancelled)) {
+                status->setText("调用已停止，请核对例程的执行结果。");
+                return;
+            }
+            if (!result || !result->error.isEmpty()) {
+                status->setText(result ? result->error : error);
+                return;
+            }
+            bool clipped = false;
+            const auto append = [&](navidog::QueryResult part) {
+                clipped |= part.truncated || part.cellTruncated;
+                if (part.columns.isEmpty()) return;
+                auto* grid = new ui::ObjectGrid;
+                auto* model = new ResultModel(grid);
+                model->setResult(std::move(part));
+                grid->setModel(model);
+                ui::configureResultGrid(grid);
+                results->addTab(grid,"结果 " + QString::number(results->count()+1));
+            };
+            auto more = std::move(result->moreResults);
+            append(std::move(*result));
+            for (auto& part : more) append(std::move(part));
+            results->setVisible(results->count() > 0);
+            status->setText(clipped ? "调用完成，部分结果超过缓存上限。" : "调用完成。");
+        });
+    });
+    update();
+    dialog.exec();
+    if (token) token->store(true);
+}
+
 QString prepareOracleCall(QWidget* parent, const navidog::ConnectionProfile& profile,
                           const navidog::SourceDefinition& routine) {
     namespace ui = navidog::ui;
@@ -726,6 +883,16 @@ void MainWindow::callSource(SourcePane* pane) {
         item.setData(0, Qt::UserRole, pane->profileId);
         item.setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
         openObject(&item, false);
+        return;
+    }
+    if (pane->profile.driver == navidog::DatabaseKind::Dameng) {
+        if (auto target = databaseToolProfile(pane->profileId,node)) {
+            if (target->readOnly || target->http.enabled) {
+                showError("无法调用达梦例程","例程调用需要可写的 JDBC 连接。");
+                return;
+            }
+            showDamengRoutineCall(this,*target,pane->baseline);
+        }
         return;
     }
     try {

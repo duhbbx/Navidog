@@ -49,8 +49,18 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
             fail("此列类型不支持按值比较，请使用自定义 WHERE");
         return "CAST(" + marker + " AS " + column.type + ")";
     }
-    if (!usesOracleSql(k) || isNull(value)) return marker;
-    const auto type=column.type.toUpper();
+    if ((!usesOracleSql(k) && k != K::Dameng) || isNull(value)) return marker;
+    const auto type = column.type.trimmed().toUpper();
+    if (k == K::Dameng) {
+        const auto base = type.section('(', 0, 0).trimmed();
+        if (QStringList{"NUMBER", "NUMERIC", "DECIMAL", "BIGINT"}.contains(base))
+            args.last() = QVariant::fromValue(OracleInput{OracleInputKind::Number, value.toByteArray()});
+        else if (base == "BLOB" || base == "IMAGE")
+            args.last() = QVariant::fromValue(OracleInput{OracleInputKind::Blob, value.toByteArray()});
+        else if (base == "CLOB" || base == "TEXT")
+            args.last() = QVariant::fromValue(OracleInput{OracleInputKind::Clob, value.toByteArray()});
+        return marker;
+    }
     if(type=="DATE")return "TO_DATE("+marker+(value.toString().size()==10 ? ", 'YYYY-MM-DD')" : ", 'YYYY-MM-DD HH24:MI:SS')");
     if(type.startsWith("TIMESTAMP")){if(type.contains("WITH TIME ZONE"))return "TO_TIMESTAMP_TZ("+marker+", 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')";return "TO_TIMESTAMP("+marker+", 'YYYY-MM-DD HH24:MI:SS.FF9')";}
     if (type == "NUMBER" || type.startsWith("NUMBER("))
@@ -701,7 +711,7 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
         return h2EditRestriction(db, table, cancel);
     if (kind == K::OceanBaseOracle) {
         if (isSystemCatalogNode(kind, table)) return "系统表只读";
-        return oracleQueryTableIdentity(db, table, cancel, kind).isEmpty()
+        return queryEditTableIdentity(db, table, cancel, kind).isEmpty()
             ? QString("仅 OceanBase 的普通持久表支持事务编辑") : QString{};
     }
     if (kind == K::OpenGauss) {
@@ -1221,8 +1231,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 fail(restriction);
         }
         const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
-        if (usesOracleSql(p.driver) && !queryEditIdentity.isEmpty() &&
-            oracleQueryTableIdentity(*db, schema.node, cancel, p.driver) != queryEditIdentity)
+        if (supportsCachedQueryEditing(p.driver) && !queryEditIdentity.isEmpty() &&
+            queryEditTableIdentity(*db, schema.node, cancel, p.driver) != queryEditIdentity)
             fail("结果来源表已改变，请重新运行查询再编辑");
         const auto currentSchema = readTableDefinition(*db, p, schema.node, cancel, false);
         if (currentSchema.columns != schema.columns ||

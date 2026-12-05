@@ -6,14 +6,15 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 #include <cmath>
 #include <stdexcept>
 namespace navidog {
 namespace {
 [[noreturn]] void fail(const QString& message){throw std::runtime_error(message.toStdString());}
 QString text(const QVariant& value){return value.userType()==QMetaType::QByteArray?QString::fromLatin1(value.toByteArray().toHex()):value.toString();}
-QString literal(const QVariant& value,DatabaseKind kind){if(!value.isValid() || value.isNull())return "NULL";if(value.userType()==QMetaType::QByteArray){auto bytes=value.toByteArray();auto hex=QString::fromLatin1(bytes.toHex());if(kind==DatabaseKind::PostgreSQL)return "decode('"+hex+"','hex')";if(kind==DatabaseKind::SQLServer)return "0x"+hex;if(kind==DatabaseKind::Oracle){if(bytes.size()>2000)fail("Oracle SQL 导出二进制单元格超过 2000 字节，请使用 JSON / CSV 或数据库原生导出");return "HEXTORAW('"+hex+"')";}return "X'"+hex+"'";}
-    if(value.userType()==QMetaType::Bool)return kind==DatabaseKind::PostgreSQL?(value.toBool()?"TRUE":"FALSE"):(value.toBool()?"1":"0");if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::UInt || value.userType()==QMetaType::ULongLong)return value.toString();if(value.userType()==QMetaType::Double){if(!std::isfinite(value.toDouble()))fail("SQL 导出不支持非有限浮点数");return QString::number(value.toDouble(),'g',17);}auto s=value.toString();if(s.contains(QChar(0)))fail("SQL 文本中含空字符，请使用二进制 / JSON 导出");if(navidog::isMySqlFamily(kind))return "CONVERT(X'"+QString::fromLatin1(s.toUtf8().toHex())+"' USING utf8mb4)";if(kind==DatabaseKind::Oracle && s.toUtf8().size()>4000)fail("Oracle SQL 导出文本单元格超过 4000 字节，请使用 JSON / CSV 或数据库原生导出");if(kind==DatabaseKind::PostgreSQL)s.replace("\\","\\\\");s.replace("'","''");return (kind==DatabaseKind::PostgreSQL?"E'":kind==DatabaseKind::SQLServer?"N'":"'")+s+"'";}
+QString literal(const QVariant& value,DatabaseKind kind){if(!value.isValid() || value.isNull())return "NULL";if(value.userType()==QMetaType::QByteArray){auto bytes=value.toByteArray();auto hex=QString::fromLatin1(bytes.toHex());if(kind==DatabaseKind::PostgreSQL)return "decode('"+hex+"','hex')";if(kind==DatabaseKind::SQLServer || kind==DatabaseKind::Dameng)return "0x"+hex;if(usesOracleSql(kind)){if(bytes.size()>2000)fail("Oracle SQL 导出二进制单元格超过 2000 字节，请使用 JSON / CSV 或数据库原生导出");return "HEXTORAW('"+hex+"')";}return "X'"+hex+"'";}
+    if(value.userType()==QMetaType::Bool)return kind==DatabaseKind::PostgreSQL?(value.toBool()?"TRUE":"FALSE"):(value.toBool()?"1":"0");if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::UInt || value.userType()==QMetaType::ULongLong)return value.toString();if(value.userType()==QMetaType::Double){if(!std::isfinite(value.toDouble()))fail("SQL 导出不支持非有限浮点数");return QString::number(value.toDouble(),'g',17);}auto s=value.toString();if(s.contains(QChar(0)))fail("SQL 文本中含空字符，请使用二进制 / JSON 导出");if(navidog::isMySqlFamily(kind))return "CONVERT(X'"+QString::fromLatin1(s.toUtf8().toHex())+"' USING utf8mb4)";if(usesOracleSql(kind) && s.toUtf8().size()>4000)fail("Oracle SQL 导出文本单元格超过 4000 字节，请使用 JSON / CSV 或数据库原生导出");if(kind==DatabaseKind::PostgreSQL)s.replace("\\","\\\\");s.replace("'","''");return (kind==DatabaseKind::PostgreSQL?"E'":kind==DatabaseKind::SQLServer?"N'":"'")+s+"'";}
 QString oracleString(QString value) {
     if (value.contains(QChar(0))) fail("Oracle SQL 文本含空字符，请使用 JSON 导出");
     value.replace("'", "''");
@@ -33,58 +34,79 @@ QString oracleLobText(const QString& text, bool national) {
     return parts.join(" || ");
 }
 
-QString oracleCachedRow(const QString& prefix, const QVector<QVariant>& row, const QStringList& types) {
+QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, const QStringList& types, DatabaseKind kind) {
+    const bool dameng = kind == DatabaseKind::Dameng;
     static const QRegularExpression number(R"(^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$)");
     static const QRegularExpression date(R"(^[0-9]{4}-[0-9]{2}-[0-9]{2}(?: [0-9]{2}:[0-9]{2}:[0-9]{2})?$)");
     static const QRegularExpression timestamp(R"(^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?: [+-][0-9]{2}:[0-9]{2})?$)");
+    static const QSet<QString> numericTypes{"NUMBER", "NUMERIC", "DECIMAL", "DEC", "TINYINT",
+        "SMALLINT", "INT", "INTEGER", "BIGINT", "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT",
+        "BINARY_FLOAT", "BINARY_DOUBLE", "PLS_INTEGER", "BINARY_INTEGER"};
     QStringList fields, declarations, prepare, release;
     for (int col = 0; col < row.size(); ++col) {
         const auto& value = row[col];
         const auto type = types.value(col).trimmed().toUpper();
+        const auto base = type.section('(', 0, 0).trimmed();
         if (!value.isValid() || value.isNull()) {
             fields << "NULL";
             continue;
         }
         const auto data = value.toString();
-        if (type == "BLOB" && value.userType() == QMetaType::QByteArray) {
+        if ((type == "BLOB" || (dameng && type == "IMAGE")) && value.userType() == QMetaType::QByteArray) {
             const auto bytes = value.toByteArray();
             if (bytes.isEmpty()) fields << "EMPTY_BLOB()";
-            else if (bytes.size() <= 2000) fields << "TO_BLOB(HEXTORAW('" + QString::fromLatin1(bytes.toHex()) + "'))";
+            else if (!dameng && bytes.size() <= 2000) fields << "TO_BLOB(HEXTORAW('" + QString::fromLatin1(bytes.toHex()) + "'))";
             else {
                 const auto lob = "navidog_blob_" + QString::number(col + 1);
                 declarations << "  " + lob + " BLOB;";
-                prepare << "  SYS.DBMS_LOB.CREATETEMPORARY(" + lob + ", TRUE, SYS.DBMS_LOB.CALL);";
+                prepare << "  SYS.DBMS_LOB.CREATETEMPORARY(" + lob + ", TRUE" +
+                    (dameng ? QString{} : QString(", SYS.DBMS_LOB.CALL")) + ");";
                 for (qsizetype start = 0; start < bytes.size(); start += 2000) {
                     const auto chunk = bytes.mid(start, 2000);
+                    const auto hex = QString::fromLatin1(chunk.toHex());
+                    const auto binary = dameng ? "0x" + hex : "HEXTORAW('" + hex + "')";
                     prepare << "  SYS.DBMS_LOB.WRITEAPPEND(" + lob + ", " + QString::number(chunk.size()) +
-                        ", HEXTORAW('" + QString::fromLatin1(chunk.toHex()) + "'));";
+                        ", " + binary + ");";
                 }
                 release << "  SYS.DBMS_LOB.FREETEMPORARY(" + lob + ");";
                 fields << lob;
             }
-        } else if (type == "CLOB" || type == "NCLOB") {
+        } else if (dameng && (type == "CLOB" || type == "TEXT") && !data.isEmpty()) {
+            const auto lob = "navidog_clob_" + QString::number(col + 1);
+            declarations << "  " + lob + " CLOB;";
+            prepare << "  SYS.DBMS_LOB.CREATETEMPORARY(" + lob + ", TRUE);";
+            for (qsizetype start = 0; start < data.size();) {
+                auto count = qMin<qsizetype>(1000,data.size()-start);
+                if (start + count < data.size() && data[start+count-1].isHighSurrogate()) --count;
+                const auto chunk = oracleString(data.mid(start,count));
+                prepare << "  SYS.DBMS_LOB.WRITEAPPEND(" + lob + ", LENGTH(" + chunk + "), " + chunk + ");";
+                start += count;
+            }
+            release << "  SYS.DBMS_LOB.FREETEMPORARY(" + lob + ");";
+            fields << lob;
+        } else if (type == "CLOB" || type == "NCLOB" || (dameng && type == "TEXT")) {
             fields << oracleLobText(data, type == "NCLOB");
         } else if (type == "DATE") {
             if (!date.match(data).hasMatch()) fail("Oracle DATE 缓存格式无法生成精确 SQL");
             fields << (data.size() == 10 ? "DATE " + oracleString(data) : "CAST(TIMESTAMP " + oracleString(data) + " AS DATE)");
-        } else if (type.startsWith("TIMESTAMP")) {
+        } else if (type.startsWith("TIMESTAMP") || (dameng && type.startsWith("DATETIME"))) {
             if (!timestamp.match(data).hasMatch()) fail("Oracle TIMESTAMP 缓存格式无法生成精确 SQL");
             fields << "TIMESTAMP " + oracleString(data);
-        } else if (type == "NUMBER" || type.startsWith("NUMBER(") || type == "BINARY_FLOAT" || type == "BINARY_DOUBLE" ||
-                   type == "PLS_INTEGER" || type == "BINARY_INTEGER" || type == "INTEGER" || type == "FLOAT") {
-            if (!number.match(data).hasMatch()) fail("Oracle 数字缓存格式无法生成精确 SQL");
-            fields << data + (type == "BINARY_FLOAT" ? "f" : type == "BINARY_DOUBLE" ? "d" : "");
-        } else if (type == "BOOLEAN") {
+        } else if (numericTypes.contains(base)) {
+            if (!number.match(data).hasMatch()) fail("数字缓存格式无法生成精确 SQL");
+            fields << data + (!dameng && type == "BINARY_FLOAT" ? "f" : !dameng && type == "BINARY_DOUBLE" ? "d" : "");
+        } else if (type == "BOOLEAN" || (dameng && type == "BIT")) {
             const auto v = data.toUpper();
             if (v != "TRUE" && v != "FALSE" && v != "1" && v != "0") fail("Oracle BOOLEAN 缓存格式无法生成精确 SQL");
-            fields << (v == "TRUE" || v == "1" ? "TRUE" : "FALSE");
+            const bool enabled = v == "TRUE" || v == "1";
+            fields << (type == "BIT" ? (enabled ? "1" : "0") : (enabled ? "TRUE" : "FALSE"));
         } else if (type == "INTERVAL DAY TO SECOND" || type == "INTERVAL YEAR TO MONTH") {
             fields << (type == "INTERVAL DAY TO SECOND" ? "TO_DSINTERVAL(" : "TO_YMINTERVAL(") + oracleString(data) + ")";
         } else if (type == "NCHAR" || type == "NVARCHAR2" || type.startsWith("NCHAR(") || type.startsWith("NVARCHAR2(")) {
             if (data.toUtf8().size() > 4000) fail("Oracle SQL 导出国家字符列超过 4000 字节");
             fields << "N" + oracleString(data);
         } else {
-            fields << literal(value, DatabaseKind::Oracle);
+            fields << literal(value, kind);
         }
     }
     const auto insert = prefix + fields.join(", ") + ");";
@@ -147,8 +169,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             }
             if (done) write(",\n");
             write(QJsonDocument(values).toJson(QJsonDocument::Compact));
-        } else if (format == ResultExportFormat::Sql && usesOracleSql(kind)) {
-            write(oracleCachedRow(prefix, row, result.columnTypes).toUtf8());
+        } else if (format == ResultExportFormat::Sql && (usesOracleSql(kind) || kind == DatabaseKind::Dameng)) {
+            write(typedInsertRow(prefix, row, result.columnTypes, kind).toUtf8());
         } else {
             QStringList fields;
             for (const auto& value : row)

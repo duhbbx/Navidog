@@ -1,4 +1,5 @@
 #include "server_accounts_internal.hpp"
+#include "navidog/tablespaces.hpp"
 
 namespace navidog {
 using E = AccountEngine;
@@ -181,7 +182,24 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
         return (action==A::Create ? "CREATE USER "+name+" PASSWORD " : "ALTER USER "+name+" SET PASSWORD ")+password;
     if (engine==E::ClickHouse)
         return (action==A::Create ? "CREATE USER "+name : "ALTER USER "+name)+" IDENTIFIED WITH sha256_password BY "+password;
-    return (action==A::Create ? "CREATE USER "+name : "ALTER USER "+name)+" IDENTIFIED BY "+password;
+    auto statement = (action==A::Create ? "CREATE USER "+name : "ALTER USER "+name)+" IDENTIFIED BY "+password;
+    if (p.driver == DatabaseKind::Dameng && action == A::Create) {
+        if (!change.defaultTablespace.isEmpty())
+            statement += " DEFAULT TABLESPACE " + identifier(change.defaultTablespace, p.driver);
+        if (!change.defaultIndexTablespace.isEmpty())
+            statement += " DEFAULT INDEX TABLESPACE " + identifier(change.defaultIndexTablespace, p.driver);
+        if (change.tablespaceQuotaMiB) {
+            const auto quota = *change.tablespaceQuotaMiB;
+            if (quota < -1 || quota > 1048576) fail("表空间配额超出范围。");
+            if (quota == -1) statement += " QUOTA UNLIMITED";
+            else if (quota == 0) statement += " QUOTA 0";
+            else {
+                if (change.defaultTablespace.isEmpty()) fail("设置固定配额前请选择默认数据表空间。");
+                statement += " QUOTA " + QString::number(quota) + "M ON " + identifier(change.defaultTablespace, p.driver);
+            }
+        }
+    }
+    return statement;
 }
 
 void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
@@ -222,6 +240,22 @@ QString previewServerAccountChange(const ConnectionProfile &p, const ServerAccou
     return build(p,change,true);
 }
 
+QStringList damengAccountTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
+    if (profile.driver != DatabaseKind::Dameng) return {};
+    const auto result = loadTablespaces(db, profile, cancel);
+    if (result.cancelled || cancel->load()) fail("读取已停止。");
+    if (!result.error.isEmpty()) fail(result.error);
+    if (result.truncated) fail("未能完整读取达梦表空间。");
+    QStringList names;
+    for (const auto& space : result.nodes) {
+        if (space.detail == "PERMANENT" && space.tableProperties.value("status").toString() == "ONLINE" &&
+            !QStringList{"SYSTEM", "RLOG", "ROLL", "TEMP", "HMAIN"}.contains(space.object))
+            names << space.object;
+    }
+    names.removeDuplicates();
+    return names;
+}
+
 void applyServerAccountChange(Database &db, const ConnectionProfile &p, const ServerAccountChange &change,
                               const Cancellation &cancel) {
     if (p.readOnly || p.http.enabled)
@@ -259,6 +293,12 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         const bool exists=!rows.rows.value(0).value(1).isNull();
         if ((change.action==A::Create)==exists)
             fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
+    }
+    if (p.driver == DatabaseKind::Dameng && change.action == A::Create && change.principal.kind == P::User &&
+        (!change.defaultTablespace.isEmpty() || !change.defaultIndexTablespace.isEmpty())) {
+        const auto spaces = damengAccountTablespaces(db, p, cancel);
+        for (const auto& name : {change.defaultTablespace, change.defaultIndexTablespace})
+            if (!name.isEmpty() && !spaces.contains(name)) fail("所选表空间已不可用，请刷新后重新选择。");
     }
     const auto command=build(scoped,change,false,mysqlLiteral);
     try {

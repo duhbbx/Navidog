@@ -1,3 +1,4 @@
+#include "navidog/dameng_routine_call.hpp"
 #include "debug_pane.hpp"
 #include "components.hpp"
 #include "debug_controller.hpp"
@@ -676,12 +677,14 @@ void DebugPane::start() {
     paramView->setModel(params);
     paramView->header()->setStretchLastSection(true);
     const bool oracle = profile_.driver == navidog::DatabaseKind::Oracle;
+    const bool dameng = capabilities_.backend == navidog::DebugBackend::Dameng;
+    if (dameng) mode->removeItem(1);
     for (int index = 0; index < definition_.parameters.size(); ++index) {
         const auto& p = definition_.parameters[index];
         if (p.name != "RETURN") {
-            const bool input = !oracle || navidog::oracleRoutineInput(p);
+            const bool input = dameng ? navidog::damengRoutineInput(p) : !oracle || navidog::oracleRoutineInput(p);
             auto *value = new QStandardItem(input
-                ? (oracle && p.tableProperties.value("defaulted").toBool() ? QString("DEFAULT") : QString("NULL"))
+                ? ((oracle || dameng) && p.tableProperties.value("defaulted").toBool() ? QString("DEFAULT") : QString("NULL"))
                 : QString("调用后返回"));
             value->setEditable(input);
             if (input) value->setData(index, Qt::UserRole);
@@ -710,13 +713,14 @@ void DebugPane::start() {
                                                              : "SELECT ") +
                 quote(definition_.node.schema) + "." +
                 quote(definition_.node.object) + "(" + args.join(", ") + ");";
-        } else if (oracle) {
+        } else if (oracle || dameng) {
             QHash<int, QString> inputs;
             for (int row = 0; row < params->rowCount(); ++row) {
                 const auto* value = params->item(row, 2);
                 if (value->isEditable()) inputs.insert(value->data(Qt::UserRole).toInt(), value->text());
             }
-            templateSql = navidog::oracleRoutineCallSql(profile_, definition_, inputs);
+            templateSql = dameng ? navidog::damengDebugCallSql(definition_, inputs)
+                                  : navidog::oracleRoutineCallSql(profile_, definition_, inputs);
         } else
             templateSql = navidog::sourceCallSql(profile_, definition_);
     } catch (...) {
@@ -737,14 +741,15 @@ void DebugPane::start() {
             [=, this](QStandardItem *item) {
                 if (item->column() != 2)
                     return;
-                if (oracle) {
+                if (oracle || dameng) {
                     QHash<int, QString> inputs;
                     for (int row = 0; row < params->rowCount(); ++row) {
                         const auto* value = params->item(row, 2);
                         if (value->isEditable()) inputs.insert(value->data(Qt::UserRole).toInt(), value->text());
                     }
                     try {
-                        invocation->setPlainText(navidog::oracleRoutineCallSql(profile_, definition_, inputs));
+                        invocation->setPlainText(dameng ? navidog::damengDebugCallSql(definition_, inputs)
+                                                       : navidog::oracleRoutineCallSql(profile_, definition_, inputs));
                         invocationError->hide();
                     } catch (const std::exception& error) {
                         invocation->clear();
@@ -781,7 +786,8 @@ void DebugPane::start() {
     layout->addWidget(attach);
     layout->addWidget(port);
     auto *help =
-        new QLabel("直接调试使用独立目标连接，完成或停止后回滚未提交事务。例程"
+        new QLabel(dameng ? "dmdbg 在独立会话执行调用。例程可以提交事务，监视支持变量、成员和数组下标。" :
+                   "直接调试使用独立目标连接，完成或停止后回滚未提交事务。例程"
                    "内显式提交、DDL "
                    "隐式提交等已提交操作无法撤销。监视中的函数在控制连接执行。"
                    "上下文调试会暂停调用者，事务提交由原调用者决定。");
@@ -1044,7 +1050,8 @@ void DebugPane::toggleBreakpoint(int line, bool disable) {
 }
 void DebugPane::editBreakpoint(int row) {
     if (controller_->busy() || row < 0 || row >= breakpoints_.size() ||
-        capabilities_.backend == navidog::DebugBackend::MySqlTestCopy)
+        capabilities_.backend == navidog::DebugBackend::MySqlTestCopy ||
+        capabilities_.backend == navidog::DebugBackend::Dameng)
         return;
     navidog::ui::Dialog dialog(this);
     dialog.setWindowTitle("断点条件");

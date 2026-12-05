@@ -21,7 +21,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, DamengCall };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -376,6 +376,34 @@ public:
                              QueryLimits limits, const Cancellation& token) override {
         return executeQuery(query, parameters, limits, token, Operation::Query);
     }
+    QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args,
+                                QueryLimits limits, const Cancellation& token) override {
+        if (!dameng_ || !autoCommit_) fail("达梦例程调用需要独立的 JDBC 会话。");
+        if (sql.isEmpty() || sql.size() > 65536 || sql.contains(QChar::Null) || args.size() > 256 ||
+            limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
+            limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576)
+            fail("达梦例程参数或结果缓存超出限制。");
+        QByteArray data;
+        QDataStream out(&data, QIODevice::WriteOnly);
+        configure(out);
+        out << sql << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, 48 * 1024 * 1024))
+            << qint32(limits.maxCellBytes) << qint32(readTimeout_) << quint32(args.size());
+        for (const auto& arg : args) {
+            const bool hasValue = arg.value.isValid() && !arg.value.isNull();
+            out << arg.name << arg.typeName << qint32(arg.type) << arg.input << arg.output << hasValue;
+            if (hasValue) {
+                const auto binary = arg.value.userType() == QMetaType::QByteArray;
+                out << binary;
+                if (binary) out << arg.value.toByteArray();
+                else out << arg.value.toString();
+            }
+            if (data.size() > maxFrame - 9) fail("达梦例程参数超过大小上限。");
+        }
+        QueryResult result;
+        result.cancelled = !exchange(Operation::DamengCall, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
+            token, [&](QDataStream& in) { readResult(in, result, limits.maxRows); });
+        return result;
+    }
     QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &token) override {
         if (!dameng_) return Database::readPreparedPlan(sql, limits, token);
         return executeQuery("EXPLAIN " + sql, {}, limits, token, Operation::DamengPlanText);
@@ -444,6 +472,14 @@ private:
         for (const auto& param : parameters) {
             if (!param.isValid() || param.isNull()) {
                 out << quint8(0);
+            } else if (param.userType() == qMetaTypeId<OracleInput>()) {
+                const auto input = param.value<OracleInput>();
+                if (input.kind == OracleInputKind::Number)
+                    out << quint8(6) << input.bytes;
+                else if (input.kind == OracleInputKind::Blob)
+                    out << quint8(7) << input.bytes;
+                else
+                    out << quint8(8) << QString::fromUtf8(input.bytes);
             } else if (param.userType() == QMetaType::QByteArray) {
                 out << quint8(2) << param.toByteArray();
             } else if (param.userType() == QMetaType::Bool) {

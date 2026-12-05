@@ -40,6 +40,7 @@ QString catalogObjectChangeSql(const ConnectionProfile&, const CatalogNode&, Cat
 CatalogObjectDetails readCatalogObjectDetails(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile&, const CatalogNode&, CatalogObjectChange,
                                               const Cancellation&, const QString& newName = {});
+void prepareDamengCascade(Database&, const Cancellation&);
 QStringList catalogBatchDropSql(const ConnectionProfile&, const QVector<CatalogNode>&, bool cascade);
 struct CatalogBatchDropResult {
     QVector<CatalogNode> removed;

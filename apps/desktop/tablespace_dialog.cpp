@@ -72,10 +72,18 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
     }
     if (action == Action::SetDatabaseTemporaryDefault)
         return "Oracle 会把使用原默认临时表空间的用户转到所选表空间。";
+    if (action == Action::RenameFile)
+        return "重命名后可对照服务器文件位置，再将表空间联机。";
+    if (action == Action::DropFile && family == Family::Dameng)
+        return "达梦会校验文件能否移除。成功后服务器数据文件将删除。";
+    if (action == Action::ResizeFile && family == Family::Dameng)
+        return "达梦会检查新大小能否容纳已分配的数据页。";
     if (action == Action::DropFile)
         return "Oracle 只允许移除可删除的空文件，成功后同时删除服务器上的文件。";
     if (action == Action::ResizeFile)
         return "缩小文件时，Oracle 会检查新大小是否覆盖已分配的区。";
+    if (action == Action::MoveIndex && family == Family::Dameng)
+        return "达梦会在所选表空间替换索引。重建期间，相关表的写入可能需要等待。";
     if (action == Action::MoveIndex)
         return family == Family::OceanBaseOracle
             ? "将索引关联到所选逻辑表空间。"
@@ -110,7 +118,8 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     const bool configureGrowth = action == Action::ConfigureFileGrowth;
     const bool resizeFile = action == Action::ResizeFile;
     const bool dropFile = action == Action::DropFile;
-    const bool selectFile = configureGrowth || resizeFile || dropFile;
+    const bool renameFile = action == Action::RenameFile;
+    const bool selectFile = configureGrowth || resizeFile || dropFile || renameFile;
     const bool setLogging = action == Action::SetLogging || action == Action::SetForceLogging;
     const bool drop = action == Action::Drop || action == Action::DropWithContents || dropFile;
     TablespaceDialog dialog(this);
@@ -149,6 +158,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     }
     auto* location = (create && family != Family::Db2 && family != Family::OceanBaseOracle) || action == Action::AddFile
         ? input(family == Family::PostgreSql ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
+    auto* newFilePath = renameFile ? input("新服务器路径", "tablespaceNewFilePath") : nullptr;
     if (location && type) location->setPlaceholderText("可由 Oracle 管理");
     auto* encryption = family == Family::OceanBaseOracle && (create || action == Action::Encrypt)
         ? new ui::Select(form) : nullptr;
@@ -173,6 +183,13 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         size->setValue(64);
         size->setSuffix(" MiB");
         fields->addRow(resizeFile ? "新文件大小" : "初始大小", size);
+    }
+    auto* fileLimit = action == Action::SetFileLimit ? new QSpinBox(form) : nullptr;
+    if (fileLimit) {
+        fileLimit->setObjectName("tablespaceFileLimit");
+        fileLimit->setRange(std::max(64, node.tableProperties.value("files").toInt()),8191);
+        fileLimit->setValue(node.tableProperties.value("fileLimit").toInt());
+        fields->addRow("文件数量上限", fileLimit);
     }
     auto* defaultSpace = action == Action::SetDatabaseDefault || action == Action::SetDatabaseTemporaryDefault
         ? appearance::message("正在读取…") : nullptr;
@@ -262,6 +279,8 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         feedback->hide();
         request.name = destination ? destination->currentData().toString() : name ? name->text().trimmed() : QString{};
         request.location = location ? location->text().trimmed() : QString{};
+        request.newFilePath = newFilePath ? newFilePath->text().trimmed() : QString{};
+        request.fileLimit = fileLimit ? fileLimit->value() : 0;
         request.owner = owner ? owner->text().trimmed() : QString{};
         request.comment = comment ? comment->toPlainText() : QString{};
         request.encryption = encryption ? encryption->currentData().toString() : QString{};
@@ -273,6 +292,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             request.indexIdentity = selected.value("identity").toString();
             request.indexSegment = selected.value("name").toString();
             request.expectedIndexTablespace = selected.value("space").toString();
+            request.indexDefinition = selected.value("definition").toString();
         }
         request.sizeMiB = size ? size->value() : 64;
         request.temporary = type && family == Family::Oracle && type->currentIndex() == 1;
@@ -311,6 +331,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             const bool changed = (action != Action::Rename || request.name != node.object) &&
                 (action != Action::SetOwner || request.owner != node.tableProperties["owner"].toString()) &&
                 (action != Action::SetComment || request.comment != node.comment) &&
+                (!fileLimit || request.fileLimit != node.tableProperties.value("fileLimit").toInt()) &&
                 (!setLogging || request.enableSetting != oldLogging);
             apply->setEnabled(changed && growthChanged && (!confirmation ||
                 request.confirmation == (dropFile ? request.location : node.object)));
@@ -320,7 +341,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             apply->setEnabled(false);
         }
     };
-    for (auto* control : {name, owner, location, confirmation}) {
+    for (auto* control : {name, owner, location, newFilePath, confirmation}) {
         if (control) connect(control, &QLineEdit::textChanged, &dialog, rebuild);
     }
     if (destination) connect(destination, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
@@ -328,6 +349,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     if (comment) connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
     if (relative) connect(relative, &QCheckBox::toggled, &dialog, rebuild);
     if (size) connect(size, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
+    if (fileLimit) connect(fileLimit, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
     if (type) connect(type, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (bigfile) connect(bigfile, &QCheckBox::toggled, &dialog, rebuild);
     if (logging) connect(logging, &QCheckBox::toggled, &dialog, rebuild);

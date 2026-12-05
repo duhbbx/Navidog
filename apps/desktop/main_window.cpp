@@ -3,6 +3,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/sequence_design.hpp"
 #include "main_window.hpp"
+#include "navidog/query_data_source.hpp"
 #include "query_snippet_controller.hpp"
 #include "mysql_accounts_pane.hpp"
 #include "server_accounts_pane.hpp"
@@ -867,7 +868,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                     return;
                 if (source.editableSnapshot) {
                     auto authenticated = connectionController_->authenticatedProfile(pane->profileId);
-                    if (!authenticated || authenticated->readOnly || !navidog::usesOracleSql(authenticated->driver))
+                    if (!authenticated || authenticated->readOnly || !navidog::supportsCachedQueryEditing(authenticated->driver))
                         return;
                     const auto& table = source.editableSnapshot->table;
                     const auto target = navidog::scopeDatabase(std::move(*authenticated), table.node);

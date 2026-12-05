@@ -1,5 +1,6 @@
 #include "navidog/tablespaces.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/sql.hpp"
 #include <algorithm>
 
 #include <QRegularExpression>
@@ -33,6 +34,52 @@ QString literal(QString value, Family family) {
         value.replace("\\", "\\\\");
     value.replace("'", "''");
     return (family == Family::PostgreSql ? "E'" : "'") + value + "'";
+}
+
+QString damengIndexPlacement(const QString& definition, const QString& target, const ConnectionProfile& profile) {
+    const auto bytes = definition.trimmed().toUtf8();
+    const std::string_view source(bytes.constData(), bytes.size());
+    std::string error;
+    if (!sql::isSingleStatement(source, sql::Dialect::Oracle, error))
+        fail("达梦索引定义必须是单条完整的 CREATE INDEX 语句。");
+    const auto lexed = sql::lex(source, sql::Dialect::Oracle);
+    QVector<sql::Token> tokens;
+    for (const auto& token : lexed.tokens)
+        if (token.kind != sql::TokenKind::Comment) tokens << token;
+    const auto value = [&](qsizetype index) {
+        const auto& token = tokens.at(index);
+        return QString::fromUtf8(bytes.mid(token.begin, token.end - token.begin));
+    };
+    const auto keyword = [&](qsizetype index, const char* word) {
+        return index < tokens.size() && tokens.at(index).kind == sql::TokenKind::Word &&
+            value(index).compare(QLatin1String(word), Qt::CaseInsensitive) == 0;
+    };
+    if (!keyword(0,"CREATE") || !(keyword(1,"INDEX") || (keyword(1,"UNIQUE") && keyword(2,"INDEX"))))
+        fail("仅支持可通过 CREATE OR REPLACE 原位重建的达梦二级索引。");
+    qsizetype begin = -1, end = -1;
+    int depth = 0;
+    for (qsizetype index = 2; index < tokens.size(); ++index) {
+        const auto token = value(index);
+        if (depth == 0 && (keyword(index,"ONLINE") || keyword(index,"UNUSABLE") || keyword(index,"NOSORT")))
+            fail("此索引选项与达梦 CREATE OR REPLACE 不兼容。");
+        if (depth == 0 && keyword(index,"STORAGE")) {
+            if (index + 3 >= tokens.size() || value(index+1) != "(" || !keyword(index+2,"ON") || begin >= 0)
+                fail("无法确认达梦索引的存储位置。");
+            const auto& space = tokens[index+3];
+            if (space.kind != sql::TokenKind::Identifier && space.kind != sql::TokenKind::Word)
+                fail("无法确认达梦索引的表空间。");
+            begin = space.begin;
+            end = space.end;
+        }
+        if (token == "(") ++depth;
+        else if (token == ")") --depth;
+    }
+    if (begin < 0 || depth != 0) fail("索引定义缺少可识别的存储子句。");
+    auto replacement = bytes;
+    replacement.replace(begin, end - begin, identifier(target, profile).toUtf8());
+    replacement.insert(tokens.front().end, " OR REPLACE");
+    if (replacement.endsWith(';')) replacement.chop(1);
+    return QString::fromUtf8(replacement);
 }
 
 QVersionNumber mysqlVersion(const QString& version) {
@@ -203,16 +250,21 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
             spaces.nodes << node;
         }
     } else if (family == Family::Dameng) {
-        result = read(db, QString("SELECT DISTINCT NAME, ID, TYPE$, STATUS$, TOTAL_SIZE, FILE_NUM "
-            "FROM SYS.V$TABLESPACE") + (one ? " WHERE NAME=?" : "") + " ORDER BY NAME",
-            cancel, args, limit);
+        const auto filter = QString(" FROM SYS.V$TABLESPACE") + (one ? " WHERE NAME=?" : "") + " ORDER BY NAME";
+        const auto fields = QString("SELECT DISTINCT NAME, ID, TYPE$, STATUS$, TOTAL_SIZE, FILE_NUM");
+        try {
+            result = read(db, fields + ", FILE_LIMIT" + filter, cancel, args, limit);
+        } catch (const std::exception& error) {
+            if (cancel->load() || !QString::fromUtf8(error.what()).contains("FILE_LIMIT", Qt::CaseInsensitive)) throw;
+            result = read(db, fields + filter, cancel, args, limit);
+        }
         for (const auto& row : result.rows) {
             const auto name = row[0].toString();
             const QString type = row[2].toInt() == 2 ? "TEMPORARY" : "PERMANENT";
             const auto status = row[3].toInt();
             const auto states = QStringList{"ONLINE", "OFFLINE", "RES_OFFLINE", "CORRUPT"};
             spaces.nodes << item(name, row[1].toString(), type, {
-                {"status", states.value(status)}, {"pages", row[4]}, {"files", row[5]}
+                {"status", states.value(status)}, {"pages", row[4]}, {"files", row[5]}, {"fileLimit",row.value(6)}
             });
         }
     } else if (family == Family::Db2) {
@@ -356,7 +408,7 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         return {Action::Create};
     if (node.kind == "database" && supportsDatabaseTablespaceMove(profile.driver) && !node.database.isEmpty() &&
         node.database != "template0" && node.database != "template1") return {Action::SetDatabaseDefault};
-    if ((family == Family::Oracle || family == Family::OceanBaseOracle) &&
+    if ((family == Family::Oracle || family == Family::OceanBaseOracle || family == Family::Dameng) &&
         node.kind == "index" && !node.schema.isEmpty() &&
         !node.object.isEmpty() && !node.name.isEmpty() && !protectedSchema(profile.driver, node.schema))
         return {Action::MoveIndex};
@@ -392,9 +444,15 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         const auto status = node.tableProperties.value("status").toString();
         if (status == "ONLINE") {
             result << Action::Offline << Action::AddFile;
-            if (node.detail == "PERMANENT") result << Action::ConfigureFileGrowth;
-        } else if (status == "OFFLINE" || status == "RES_OFFLINE")
+            if (node.detail == "PERMANENT") {
+                result << Action::ConfigureFileGrowth << Action::ResizeFile;
+                if (node.tableProperties.value("files").toInt() > 1) result << Action::DropFile;
+                if (node.tableProperties.value("fileLimit").toInt() >= 64) result << Action::SetFileLimit;
+            }
+        } else if (status == "OFFLINE" || status == "RES_OFFLINE") {
             result << Action::Online;
+            if (status == "OFFLINE") result << Action::RenameFile;
+        }
         return result;
     }
     QVector<Action> result;
@@ -424,6 +482,8 @@ QString tablespaceActionName(TablespaceAction action) {
     case Action::SetLogging: return "设置默认日志模式";
     case Action::SetForceLogging: return "设置强制日志";
     case Action::ResizeFile: return "调整文件大小";
+    case Action::RenameFile: return "重命名数据文件";
+    case Action::SetFileLimit: return "修改数据文件数量上限";
     case Action::DropFile: return "删除空文件";
     case Action::MoveIndex: return "设置索引表空间";
     case Action::Encrypt: return "启用加密";
@@ -441,6 +501,12 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             request.name == request.expectedIndexTablespace)
             fail("请选择索引段和不同的目标表空间。");
         if (protectedSchema(profile.driver, request.indexOwner)) fail("此菜单只操作用户索引。");
+        if (family == Family::Dameng) {
+            if (request.indexStorageKind != IndexStorageKind::Index || !request.indexSegment.isEmpty() ||
+                request.expectedIndexTablespace.isEmpty() || request.indexDefinition.isEmpty())
+                fail("请选择完整的达梦索引和目标表空间。");
+            return damengIndexPlacement(request.indexDefinition, request.name, profile);
+        }
         if (family == Family::OceanBaseOracle) {
             if (request.indexStorageKind != IndexStorageKind::Index || !request.indexSegment.isEmpty())
                 fail("OceanBase 按索引设置表空间。");
@@ -537,7 +603,12 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     case Action::ReadWrite: return alter + " READ WRITE";
     case Action::AddFile:
         return alter + (node.detail == "TEMPORARY" ? " ADD TEMPFILE " : " ADD DATAFILE ") + location() + fileSize();
+    case Action::SetFileLimit:
+        if (request.fileLimit < std::max(64, node.tableProperties.value("files").toInt()) || request.fileLimit > 8191)
+            fail("文件数量上限必须在 64 到 8191 之间，且不小于当前文件数。");
+        return alter + " FILE LIMIT " + QString::number(request.fileLimit);
     case Action::ResizeFile:
+    case Action::RenameFile:
     case Action::DropFile:
     case Action::ConfigureFileGrowth: {
         if (request.fileIdentity.isEmpty() || request.location.isEmpty() || request.location.size() > 2048)
@@ -551,8 +622,16 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             if (request.confirmation != request.location) fail("请输入完整服务器文件路径以确认删除。");
             return alter + " DROP" + fileType + path;
         }
+        if (request.action == Action::RenameFile) {
+            if (request.newFilePath.trimmed().isEmpty() || request.newFilePath.size() > 2048 ||
+                request.newFilePath == request.location)
+                fail("请填写不同的服务器数据文件路径。");
+            return alter + " RENAME DATAFILE " + path + " TO " + literal(request.newFilePath, family);
+        }
         if (request.action == Action::ResizeFile) {
             if (request.sizeMiB < 1 || request.sizeMiB > 67108864) fail("请选择有效的文件大小。");
+            if (family == Family::Dameng)
+                return alter + " RESIZE DATAFILE " + path + " TO " + QString::number(request.sizeMiB);
             return storage + " RESIZE " + QString::number(request.sizeMiB) + "M";
         }
         if (!request.autoExtend) return storage + " AUTOEXTEND OFF";
@@ -672,6 +751,7 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
             add("状态", fields["status"]);
             add("总页数", fields["pages"]);
             add("文件数", fields["files"]);
+            if (fields["fileLimit"].isValid()) add("文件数量上限", fields["fileLimit"]);
         } else {
             add("文件大小（字节）", fields["bytes"]);
             add("已分配（字节）", fields["allocated"]);
@@ -717,6 +797,38 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
     CatalogObjectDetails result;
     try {
         if (!tablespaceActions(profile, node).contains(Action::MoveIndex)) fail("请选择支持该操作的用户索引。");
+        if (profile.driver == DatabaseKind::Dameng) {
+            const auto indexes = read(db, "SELECT i.owner,i.tablespace_name,o.object_id, "
+                "SYS.DBMS_METADATA.GET_DDL('INDEX',i.index_name,i.owner) "
+                "FROM SYS.ALL_INDEXES i JOIN SYS.ALL_OBJECTS o ON o.owner=i.owner AND o.object_name=i.index_name "
+                "AND o.object_type='INDEX' WHERE i.table_owner=? AND i.table_name=? AND i.index_name=? "
+                "AND i.generated='N' AND i.temporary='N' AND i.partitioned='NO' AND i.visibility='VISIBLE' "
+                "AND i.status='VALID' AND i.index_type IN ('NORMAL','FUNCTION-BASED NORMAL') "
+                "AND NOT EXISTS (SELECT 1 FROM SYS.ALL_CONSTRAINTS c "
+                "WHERE c.index_owner=i.owner AND c.index_name=i.index_name)",
+                cancel, {node.schema,node.object,node.name}, 2);
+            if (indexes.rows.size() != 1 || indexes.truncated || indexes.cellTruncated)
+                fail("仅支持迁移可完整读取、未绑定约束的普通达梦索引。");
+            const auto& index = indexes.rows.front();
+            const auto owner = index.value(0).toString();
+            const auto space = index.value(1).toString();
+            const auto identity = index.value(2).toString();
+            const auto definition = index.value(3).toString();
+            if (owner != node.schema || protectedSchema(profile.driver, owner) || space.isEmpty() || identity.isEmpty())
+                fail("索引元数据无法核对。");
+            damengIndexPlacement(definition, space, profile);
+            const auto catalog = spaces(db, profile, cancel);
+            if (catalog.truncated) fail("未能完整读取目标表空间列表。");
+            QStringList targets;
+            for (const auto& candidate : catalog.nodes)
+                if ((!reserved(candidate, Family::Dameng) || candidate.object == "MAIN") &&
+                    candidate.detail == "PERMANENT" && candidate.tableProperties.value("status").toString() == "ONLINE")
+                    targets << candidate.object;
+            const QVariantList entries{QVariantMap{{"kind",int(IndexStorageKind::Index)}, {"space",space},
+                {"identity",identity}, {"definition",definition}}};
+            result.settings = {{"owner",owner}, {"indexSegments",entries}, {"databaseTablespaces",targets}};
+            return result;
+        }
         const bool oceanBase = profile.driver == DatabaseKind::OceanBaseOracle;
         const auto indexes = read(db, QString("SELECT i.owner,i.tablespace_name,i.partitioned,i.index_type,i.temporary,o.object_id "
             "FROM all_indexes i JOIN all_objects o ON o.owner=i.owner AND o.object_name=i.index_name "
@@ -798,7 +910,8 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
                 return entry.value("kind").toInt() == int(request.indexStorageKind) &&
                     entry.value("name").toString() == request.indexSegment &&
                     entry.value("space").toString() == request.expectedIndexTablespace &&
-                    entry.value("identity").toString() == request.indexIdentity;
+                    entry.value("identity").toString() == request.indexIdentity &&
+                    entry.value("definition").toString() == request.indexDefinition;
             };
             if (details.settings.value("owner").toString() != request.indexOwner ||
                 !std::any_of(segments.cbegin(), segments.cend(), matches) ||
@@ -825,7 +938,11 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
                 fail("日志设置已变化，请刷新表空间目录后重试。");
             if ((current == enabled) == request.enableSetting) fail("此日志设置已经生效。");
         }
-        if (request.action == Action::ConfigureFileGrowth || request.action == Action::ResizeFile || request.action == Action::DropFile) {
+        if (request.action == Action::SetFileLimit &&
+            actionTarget.tableProperties.value("fileLimit") != node.tableProperties.value("fileLimit"))
+            fail("表空间文件数量上限已变化，请刷新目录后重试。");
+        if (request.action == Action::ConfigureFileGrowth || request.action == Action::ResizeFile ||
+            request.action == Action::RenameFile || request.action == Action::DropFile) {
             const auto files = storageFiles(*db, target, actionTarget, cancel);
             const auto file = std::find_if(files.rows.cbegin(), files.rows.cend(), [&](const auto& entry) {
                 return entry.value(0).toString() == request.location && growthSnapshotKey(entry) == request.fileIdentity;

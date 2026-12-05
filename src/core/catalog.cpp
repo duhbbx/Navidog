@@ -1495,6 +1495,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     if (p.driver == DatabaseKind::Dameng && n.kind == "sequences")
       query("SELECT sequence_name FROM all_sequences WHERE sequence_owner=" + sch + " ORDER BY sequence_name",
             "sequence", false);
+    else if (n.kind == "materializedViews" && p.driver == DatabaseKind::Dameng)
+      query("SELECT object_name,status,object_id FROM sys.all_objects WHERE owner=" + sch +
+            " AND object_type='MATERIALIZED VIEW' ORDER BY object_name", "materializedView");
     else if (n.kind == "materializedViews" && p.driver == DatabaseKind::OceanBaseOracle)
       query("SELECT object_name,status,object_id FROM sys.all_objects WHERE owner=" + sch +
             " AND object_type='MATERIALIZED VIEW' AND subobject_name IS NULL ORDER BY object_name",
@@ -1516,7 +1519,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "LEFT JOIN all_tab_comments cm ON cm.owner=o.owner AND cm.table_name=o.object_name "
             "WHERE o.owner=" + sch + " AND o.object_type=" +
                 literal(n.kind == "tables" ? "TABLE" : "VIEW") +
-                (n.kind != "tables" ? "" : p.driver == DatabaseKind::OceanBaseOracle ?
+                (n.kind != "tables" ? "" : p.driver == DatabaseKind::Dameng ?
+                    " AND SUBSTR(o.object_name,1,6) NOT IN ('MTAB$_','MLOG$_')" :
+                    p.driver == DatabaseKind::OceanBaseOracle ?
                     " AND NOT EXISTS (SELECT 1 FROM sys.all_objects m WHERE m.owner=o.owner AND m.object_name=o.object_name AND m.object_type='MATERIALIZED VIEW')" :
                     supportsSourceDesign(p.driver,"materializedView") ?
                     " AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner=o.owner AND m.mview_name=o.object_name)" : "") +
@@ -1550,12 +1555,12 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "REPLACE(type_owner,'\"','\"\"') || '\".\"' || "
             "REPLACE(type_name,'\"','\"\"') || '\"' || CASE WHEN type_subname "
             "IS NULL THEN '' ELSE '.\"' || REPLACE(type_subname,'\"','\"\"') "
-            "|| '\"' END END" + QString(usesOracleSql(p.driver) ? ", defaulted" : "") +
+            "|| '\"' END END" + QString(usesOracleSql(p.driver) || p.driver == DatabaseKind::Dameng ? ", defaulted" : "") +
                 " FROM all_arguments WHERE owner=" +
                 sch + " AND object_name=" + obj +
                 " AND package_name IS NULL AND data_level=0 ORDER BY sequence",
             "parameter", false);
-      if (usesOracleSql(p.driver))
+      if (usesOracleSql(p.driver) || p.driver == DatabaseKind::Dameng)
         for (auto& parameter : out.nodes) {
           parameter.tableProperties["defaulted"] = parameter.key == "Y";
           parameter.key.clear();

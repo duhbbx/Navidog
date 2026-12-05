@@ -1,7 +1,9 @@
 #include "navidog/debugger.hpp"
 #include <QJsonDocument>
+#include <QFile>
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QtTest>
 #include <chrono>
 #include <future>
@@ -281,6 +283,101 @@ class DebuggerTest : public QObject {
         QVERIFY(!connected);
         QVERIFY(!c.ready);
         QVERIFY(!c.checks.isEmpty());
+    }
+    void damengDmdbgTransportKeepsCredentialsOffTheCommandLine() {
+#ifdef Q_OS_WIN
+        QSKIP("The disconnected dmdbg fixture uses a POSIX shell.");
+#endif
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile fake(dir.filePath("dmdbg"));
+        QVERIFY(fake.open(QIODevice::WriteOnly));
+        const QByteArray script = R"DMDBG(#!/bin/sh
+[ "$#" -eq 0 ] || exit 4
+printf 'dmdbg V8\nDBG> '
+IFS= read -r command
+[ "$command" = LOGIN ] || exit 5
+printf 'server:'
+IFS= read -r server
+printf 'user name:'
+IFS= read -r user
+printf 'password:'
+IFS= read -r secret
+printf 'ssl path:'
+IFS= read -r ssl
+printf 'ssl password:'
+IFS= read -r ssl_password
+[ "$server" = example.invalid:5236 ] && [ "$user" = APP ] &&
+  [ "$secret" = test-debug-credential ] && [ -z "$ssl" ] && [ -z "$ssl_password" ] || exit 6
+printf 'login time used:1(ms)\nDBG> '
+i=11
+rollback=0
+while IFS= read -r command; do
+  case "$command" in
+    'SQL CALL "APP"."RUN_TEST"();') ;;
+    'SQL ROLLBACK;') rollback=1 ;;
+    'B APP.RUN_TEST:11') printf 'Breakpoint 1 at APP.RUN_TEST, line 11@{NULL;}\n' ;;
+    'R') if [ "$rollback" -eq 1 ]; then printf '0 rows affected\n'; else
+        printf 'Breakpoint 1, APP.RUN_TEST line: 11@{NULL;}\n'; fi ;;
+    'BT') printf '#0 APP.RUN_TEST() line: %s@{NULL;}\n#1 @dbg_main line: 1@{CALL RUN_TEST();}\n' "$i" ;;
+    'UP') printf '#1 @dbg_main line: 1@{CALL RUN_TEST();}\n' ;;
+    'DOWN') printf '#0 APP.RUN_TEST() line: %s@{NULL;}\n' "$i" ;;
+    'P local_value') printf '$1 = 23\n' ;;
+    'N') i=12; printf 'APP.RUN_TEST line: 12@{NULL;}\n' ;;
+    'C') printf '1 rows affected\n' ;;
+    'KILL') ;;
+    'Q') exit 0 ;;
+    *) printf 'Unknown command\n' ;;
+  esac
+  printf 'DBG> '
+done
+)DMDBG";
+        QCOMPARE(fake.write(script),qint64(script.size()));
+        fake.close();
+        QVERIFY(fake.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto previous = qgetenv("PATH");
+        const auto restore = qScopeGuard([&]{qputenv("PATH",previous);});
+        qputenv("PATH",dir.path().toUtf8() + ":" + previous);
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Dameng;
+        profile.host="example.invalid";
+        profile.port=5236;
+        profile.tls=false;
+        profile.user="APP";
+        profile.password="test-debug-credential";
+        bool connected=false;
+        DebugSession session(profile,[&](const auto&)->std::unique_ptr<Database>{
+            connected=true;
+            throw std::runtime_error("Real database factory must remain unused.");
+        });
+        DebugStart start;
+        auto& node=start.definition.node;
+        node.kind="procedure";
+        node.name=node.object="RUN_TEST";
+        node.schema="APP";
+        node.key="77";
+        start.definition.exists=true;
+        start.definition.sql="CREATE PROCEDURE RUN_TEST AS DECLARE local_value INT; BEGIN NULL; END;";
+        start.invocation="CALL \"APP\".\"RUN_TEST\"();";
+        const auto check=session.inspect(node,cancellation());
+        QCOMPARE(check.backend,DebugBackend::Dameng);
+        QVERIFY(check.ready);
+        DebugBreakpoint point;
+        point.line=11;
+        point.routine=node.object;
+        point.schema=node.schema;
+        const QVector<DebugBreakpoint> points{point};
+        auto state=session.start(start,points,{"local_value"},cancellation(),cancellation());
+        QVERIFY2(state.state==DebugState::Paused,qPrintable(state.error));
+        QCOMPARE(state.line,11);
+        QCOMPARE(state.frames.size(),2);
+        QCOMPARE(state.watches.front().value,QString("23"));
+        const auto outer=session.refresh(1,points,{},cancellation());
+        QCOMPARE(outer.selectedFrame,1);
+        const auto next=session.advance(DebugCommand::StepOver,cancellation());
+        QCOMPARE(next.line,12);
+        QCOMPARE(session.advance(DebugCommand::Continue,cancellation()).state,DebugState::Finished);
+        QVERIFY(!connected);
     }
     void breakpointRoundTrip() {
         DebugBreakpoint b;

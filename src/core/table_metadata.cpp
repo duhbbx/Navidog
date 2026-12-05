@@ -98,8 +98,11 @@ void damengDetails(Database& db, TableDefinition& d, const Cancellation& cancel)
         return result.front().front().toString().trimmed();
     };
     d.rawSql = ddl("TABLE", d.node.object);
-    const auto storage = query("SELECT TABLESPACE_NAME FROM SYS.ALL_TABLES" + filter);
-    if (storage.size() == 1) d.tablespace = storage.front().value(0).toString();
+    const auto storage = query("SELECT TABLESPACE_NAME,PARTITIONED FROM SYS.ALL_TABLES" + filter);
+    if (storage.size() == 1) {
+        d.tablespace = storage.front().value(0).toString();
+        d.node.tableProperties["partitionedTable"] = storage.front().value(1).toString() == "YES";
+    }
     for (const auto& row : query("SELECT COMMENTS FROM SYS.ALL_TAB_COMMENTS" + filter))
         d.comment = row[0].toString();
     QMap<QString, QString> comments;

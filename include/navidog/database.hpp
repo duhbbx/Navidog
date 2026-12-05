@@ -21,6 +21,13 @@ struct IrisSourceRequest {
     IrisSourceAction action=IrisSourceAction::ReadMethod;
     QString className,memberName,expectedBody,body;
 };
+struct JdbcCallParameter {
+    QString name, typeName;
+    int type = 0; // java.sql.Types
+    bool input = false, output = false;
+    QVariant value;
+};
+
 struct CqlPage {
     QueryResult result;
     QByteArray nextState;
@@ -36,6 +43,10 @@ public:
     virtual QueryResult execute(const QString&, QueryLimits, const Cancellation&) = 0;
     virtual QueryResult executeBound(const QString&,const QVector<QVariant>&,QueryLimits,const Cancellation&) {
         throw std::runtime_error("此驱动尚未实现参数绑定");
+    }
+    virtual QueryResult executeJdbcCall(const QString&, const QVector<JdbcCallParameter>&, QueryLimits,
+                                        const Cancellation&) {
+        throw std::runtime_error("此驱动没有 JDBC 例程调用接口");
     }
     virtual QueryResult readPreparedPlan(const QString&, QueryLimits, const Cancellation&) {
         throw std::runtime_error("此驱动未提供预编译执行计划");

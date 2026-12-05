@@ -612,7 +612,7 @@ bool supportsSequenceRename(K k) {
         return false;
     const auto f = family(k);
     return f == Family::Postgres || usesOracleSql(k) || k == K::SQLServer ||
-           f == Family::Snowflake;
+           k == K::Dameng || f == Family::Snowflake;
 }
 bool supportsSequenceCascade(K k) {
     return family(k) == Family::Postgres || k == K::DuckDb || k == K::HsqlDb;

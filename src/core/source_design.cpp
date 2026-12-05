@@ -173,7 +173,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::OceanBase || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
-        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || kind==K::ClickHouse;
+        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || kind==K::Dameng || kind==K::ClickHouse;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -400,6 +400,19 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
 
     if(node.kind=="sequence")return readSequenceDefinition(db,p,node,cancel);
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return readTriggerDefinition(db,p,node,cancel);
+    if (p.driver == K::Dameng && node.kind == "materializedView") {
+        const auto sql = "SELECT DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW'," +
+            literal(node.object, p.driver) + "," + literal(node.schema, p.driver) + ") FROM SYS.SYSDUAL";
+        const auto result = checked(db, sql, cancel, {2, 4 * 1024 * 1024, 1024 * 1024});
+        const auto definition = result.rows.value(0).value(0).toString().trimmed();
+        if (result.truncated || result.cellTruncated || result.rows.size() != 1 || definition.isEmpty())
+            fail("未能完整读取达梦物化视图的定义");
+        SourceDefinition source;
+        source.node = node;
+        source.sql = definition;
+        source.exists = true;
+        return source;
+    }
     if (usesOracleSql(p.driver) && node.kind == "materializedView")
         return readOracleMaterializedView(db, p, node, cancel);
     if(original.driver==K::Dameng && isRoutineObject(node.kind)) {
