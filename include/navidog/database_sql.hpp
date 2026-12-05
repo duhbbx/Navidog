@@ -8,9 +8,9 @@ namespace navidog {
 void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
-    if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::PolarDbX)
+    if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)
         return sql::Dialect::MySQL;
-    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
+    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby)
         return sql::Dialect::PostgreSQL;
     if (isHiveThrift(kind) || kind == DatabaseKind::DatabricksSql)
         return sql::Dialect::SparkSql;
@@ -36,7 +36,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
     return sql::Dialect::SQLite;
 }
 inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind) {
-    if (kind == DatabaseKind::PolarDbX)
+    if (kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard)
         return sql::compiler::parseDialectProfile("mysql");
     if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
         return sql::compiler::parseDialectProfile("postgresql");

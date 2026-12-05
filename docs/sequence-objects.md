@@ -26,6 +26,9 @@ An existing sequence is never dropped and recreated during editing. Saving rejec
 | GreatSQL | GreatSQL | information_schema.SEQUENCES with DB/NAME/CACHE_NUM fields |
 | PolarDB-X | Distributed CN / DRDS | SHOW SEQUENCES; SIMPLE/NEW/GROUP/TIME metadata |
 | DoltgreSQL | DoltgreSQL | pg_sequence / pg_class / pg_namespace / pg_type |
+| PolarDB-X Standard Edition | Sequence Engine, MySQL 8.0 kernel | information_schema.tables ENGINE=Sequence; non-consuming original table scan |
+| HSQLDB / HyperSQL | HyperSQL 2.x | information_schema.sequences |
+| Apache Derby | Derby 10.x | SYS.SYSSEQUENCES / SYS.SYSSCHEMAS; structural columns only |
 | Microsoft SQL Server | 2012 and later | sys.sequences and sys.schemas |
 | IBM | Db2 LUW, Informix, GBase 8s | SYSCAT.SEQUENCES or syssequences joined to systables |
 | Local SQL | H2 including Legacy, DuckDB, Firebird | INFORMATION_SCHEMA.SEQUENCES, duckdb_sequences(), RDB$GENERATORS |
@@ -35,7 +38,7 @@ An existing sequence is never dropped and recreated during editing. Saving rejec
 | Distributed variants | TDSQL MySQL, GoldenDB | Vendor SHOW sequence commands |
 | Google Cloud | Spanner GoogleSQL and PostgreSQL | INFORMATION_SCHEMA.SEQUENCES and SEQUENCE_OPTIONS; bit-reversed positive sequences |
 
-DuckDB, Databend, Phoenix, TDSQL, and DoltgreSQL do not expose ALTER through this designer. H2 and DoltgreSQL do not expose sequence rename. openGauss, GaussDB and GBase 8c do not expose rename through this designer. For older or unrecognized Gauss-family server versions, generated ALTER drafts contain only MAXVALUE; openGauss 7 uses the newer parameter syntax when `SELECT version()` confirms its version. JDBC's PostgreSQL compatibility version alone is not sufficient. Unsupported manually entered options remain subject to server validation. SQL Server 2008 has no sequence folder. Other unsupported products do not receive a sequence folder. GBase 8a remains excluded pending authoritative version-specific catalog verification.
+DuckDB, Databend, Phoenix, TDSQL, DoltgreSQL, Derby and PolarDB-X Standard Edition do not expose ALTER through this designer. H2, HSQLDB, Derby, DoltgreSQL and PolarDB-X Standard Edition do not expose sequence rename. openGauss, GaussDB and GBase 8c do not expose rename through this designer. For older or unrecognized Gauss-family server versions, generated ALTER drafts contain only MAXVALUE; openGauss 7 uses the newer parameter syntax when `SELECT version()` confirms its version. JDBC's PostgreSQL compatibility version alone is not sufficient. Unsupported manually entered options remain subject to server validation. SQL Server 2008 has no sequence folder. Other unsupported products do not receive a sequence folder. GBase 8a remains excluded pending authoritative version-specific catalog verification.
 
 Drivers, vendor JARs, runtime components and database permissions remain prerequisites. A registered adapter does not establish compatibility with every server version. Catalog failures are shown as errors rather than empty successful lists. Vendor database versions and licensed services without a test instance require service-side validation before claiming production compatibility.
 
@@ -49,11 +52,40 @@ GreatSQL sequences use a dedicated dictionary layout rather than the MariaDB or 
 
 PolarDB-X's default new-object template explicitly creates a SIMPLE sequence, avoiding the database mode's implicit choice of GROUP or NEW. Users may choose CREATE GROUP, CREATE TIME or, in AUTO-mode databases, CREATE NEW in the definition editor. Generated DDL preserves the reported type and available GROUP unit settings. TYPE=TIME definitions are read-only; GROUP has no default ALTER parameters because changing its start must be intentional. VALUE and other allocation progress are excluded from edit-conflict checks. Type conversion with CHANGE TO is rejected by the definition editor.
 
-PolarDB-X metadata and DDL operate in the selected database. Before reading or writing, the adapter verifies SELECT DATABASE() against the requested scope, preventing an identically named sequence in another database from being used accidentally. The dedicated preset targets distributed CN/DRDS endpoints; the Standard Edition storage-engine sequence interface is not enabled through this preset.
+PolarDB-X metadata and DDL operate in the selected database. Before reading or writing, the adapter verifies SELECT DATABASE() against the requested scope, preventing an identically named sequence in another database from being used accidentally. The dedicated preset targets distributed CN/DRDS endpoints; the Standard Edition storage-engine sequence interface uses the separate `polardbx-standard` preset.
 
 DoltgreSQL 1.4 supports sequence creation and deletion, with CACHE limited to 1. Its parameter ALTER and sequence rename paths are unsupported in the upstream implementation; these actions are disabled in the designer. The adapter does not replace an existing sequence to emulate a parameter edit.
 
+## Additional engines (0.57.15)
+
+`polardbx-standard` is a distinct native MySQL connection. Its Sequence Engine objects are discovered by ENGINE=Sequence, then checked again before reading the persistent sequence row with a normal SELECT * FROM the quoted database/object. This scan does not evaluate NEXTVAL or CURRVAL expressions. Allocation progress (`currval`, `nextval`, `round`) remains visible in properties and is excluded from conflict parameters and recreated definitions; cache size remains part of the definition. NUMBER and TIMESTAMP definitions retain their type; a zero increment identifies the latter in the kernel's row format. SHOW CREATE TABLE describes the backing columns and is not used as sequence recreation DDL. The inspected upstream kernel exposes CREATE and DROP but no ALTER SEQUENCE, so existing definitions are read-only. Rename/cascade are not offered.
+
+HSQLDB / HyperSQL and Apache Derby have independent manual JDBC presets (`hsqldb`, `derby`). Select official driver JARs, enter the JDBC URL and use separate credential fields. Neither preset claims a full vendor SQL compiler profile. HSQLDB's catalog NEXT_VALUE is informational and never emitted as START/RESTART; the designer supports parameter ALTER and RESTRICT/CASCADE deletion. Derby selects structural columns only from SYS.SYSSEQUENCES, never CURRENTVALUE, and requires RESTRICT on deletion; parameter ALTER, rename and cascade remain disabled. Schema/name quoting and unquoted uppercase folding follow their identifiers. HSQLDB SYSTEM_LOBS sequences remain protected from writes. Read-only sequence workspaces display CREATE definitions instead of unusable ALTER drafts.
+
+For Derby 10.17, use Java 21 or later. Select derbytools.jar with derbyclient.jar and derbyshared.jar in the same directory for the default network ClientDriver; for an embedded connection choose org.apache.derby.jdbc.EmbeddedDriver and keep derby.jar and derbyshared.jar alongside derbytools.jar. Derby's official JAR manifests resolve these companion files. HSQLDB 2.7.4 uses org.hsqldb.jdbc.JDBCDriver. The default Derby network security mechanism requires a non-empty password in the separate credential field, even when the local test server has authentication disabled.
+
+The JDBC lifecycle checks can be reproduced with:
+
+```sh
+python3 scripts/test-sequence-jdbc.py --jar-dir /path/to/official-jars --java /path/to/java
+```
+
+The directory must contain hsqldb.jar and Derby's derby.jar, derbyshared.jar, derbytools.jar, derbyclient.jar and derbynet.jar. The runner creates a temporary loopback Network Server and tests HSQLDB memory, Derby embedded memory and Derby network memory databases, then stops the server and removes its temporary home. It does not use saved connections. The container runner's `--engines polardbx-standard` selects the pinned official native engine fixture; this validates the kernel, not every managed-cloud release.
+
+### GBase 8a audit
+
+The vendor's V953 product manual (2024-02-01 edition, downloaded from the official CDN on 2026-12-05) was checked across all 1,795 PDF pages. Its DDL chapter 5.1.8 documents AUTO_INCREMENT in section 5.1.8.8 (printed page 1061 onward); it does not establish independent CREATE/ALTER/DROP SEQUENCE syntax or a sequence catalog. The JDBC manual identifies com.gbase.jdbc.Driver, now supplied by the preset, and the SQL splitter uses MySQL lexical rules. GBase 8a sequence menus remain disabled. This is an evidence boundary, not a claim that every future/private edition lacks sequences. GBase 8s / 8c adapters must not be substituted, and ordinary AUTO_INCREMENT columns must not be exposed as standalone sequences.
+
 ## References
+
+- [PolarDB-X Standard Edition Sequence Engine](https://www.alibabacloud.com/help/en/polardb/polardb-for-xscale/sequence-engine)
+- [PolarDB-X original scans and allocation paths](https://github.com/polardb/polardbx-engine/blob/polardbx-8.0.42/sql/ha_sequence.cc)
+- [PolarDB-X timestamp row format](https://github.com/polardb/polardbx-engine/blob/polardbx-8.0.42/sql/sequence_common.cc)
+- [HSQLDB sequence definitions and metadata](https://hsqldb.org/doc/guide/databaseobjects-chapt.html)
+- [Derby sequence catalog](https://db.apache.org/derby/docs/10.17/ref/rrefsistabssyssequences.html)
+- [Derby DROP SEQUENCE requires RESTRICT](https://db.apache.org/derby/docs/10.17/ref/rrefsqljdropsequence.html)
+- [GBase 8a V953 product manual](https://cdn.gbase.cn/products/30/WYp0qy85K9ciqDMnYt463/GBase%208a%20MPP%20Cluster%E4%BA%A7%E5%93%81%E6%89%8B%E5%86%8C_V953.pdf)
+- [GBase 8a official JDBC manual](https://cdn.gbase.cn/products/30/DOCUMENT/GBase%208a%20%E7%A8%8B%E5%BA%8F%E5%91%98%E6%89%8B%E5%86%8CJDBC%E7%AF%87.pdf)
 
 - [GreatSQL sequence syntax and dictionary](https://greatsql.cn/docs/8.0.32-25/5-enhance/sql-compat/5-3-easyuse-ora-syntax-sequence.html)
 - [PolarDB-X sequence types](https://doc.polardbx.com/en/dev-guide/topics/create-sequence.html)
@@ -75,6 +107,15 @@ DoltgreSQL 1.4 supports sequence creation and deletion, with CACHE limited to 1.
 - [XuguDB sequence dictionary](https://help.xugudb.com/content/reference/system-dictionary/system-heap-table/schema-objects/sys_sequences)
 
 ## Validation
+
+### 0.57.15 additions
+
+- The core, sequence and UI CTest groups passed together (3/3, 89.82 seconds) on the final production changes. The native/JDBC preset registry, namespace/type contracts, protected HSQLDB SYSTEM_LOBS objects, read-only definitions and UI behavior are included.
+- HSQLDB 2.7.4 passed creation, listing, metadata/CREATE round trips, non-consuming reads, the generated parameter ALTER draft and RESTRICT deletion against an owned in-memory database.
+- Apache Derby 10.17.1.0 passed creation, listing, typed metadata/CREATE round trips, non-consuming reads and RESTRICT deletion in both embedded memory and loopback Network Server memory databases. The network run used the preset's default ClientDriver and a generated, memory-only test password. A real Derby JDBC syntax failure drove client-terminator removal before execution.
+- The official PolarDB-X engine image `v2.5.0_8.4.21-20260918` (arm64 digest `sha256:04570ffd8a6bc32b8dc5d4a67472d7f52af1377d7a61fe97651c0adaf8a154df`) reports `8.0.42-X-Cluster-8.4.21-20260830`. Its owned service passed NUMBER create/list/properties, non-consuming reads, generated CREATE round trips and deletion, plus TIMESTAMP definition round trips and deletion. Consensus was disabled for this disposable standalone fixture. These results validate the native kernel, not all managed-cloud Standard Edition versions.
+- GBase 8a was audited against the official V953 product and JDBC documentation. No independent sequence adapter was enabled without verified DDL/catalog definitions; this does not add GBase 8a to the live-service compatibility count.
+- Test service containers and the Derby Network Server were stopped/removed after use. No saved connection or existing user database was contacted. This follow-up updates code and tests; no application package was installed.
 
 ### 0.57.7 additions
 

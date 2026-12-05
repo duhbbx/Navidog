@@ -36,7 +36,10 @@ enum class Family {
     TdSql,
     Golden,
     Great,
-    PolarX
+    PolarX,
+    PolarEngine,
+    Hsql,
+    Derby
 };
 
 [[noreturn]] void fail(const QString &s) {
@@ -116,6 +119,12 @@ Family family(K k) {
         return Family::Great;
     case K::PolarDbX:
         return Family::PolarX;
+    case K::PolarDbXStandard:
+        return Family::PolarEngine;
+    case K::HsqlDb:
+        return Family::Hsql;
+    case K::Derby:
+        return Family::Derby;
     default:
         return Family::None;
     }
@@ -124,7 +133,8 @@ bool databaseScope(K k) {
     const auto f = family(k);
     return f == Family::Maria || f == Family::TiDB || f == Family::OceanMySql ||
            f == Family::TdSql || f == Family::Golden ||
-           f == Family::Transwarp || f == Family::Great || f == Family::PolarX;
+           f == Family::Transwarp || f == Family::Great ||
+           f == Family::PolarX || f == Family::PolarEngine;
 }
 bool globalScope(K k) { return k == K::Databend || k == K::Firebird; }
 QString scope(const ConnectionProfile &p, const CatalogNode &n) {
@@ -270,7 +280,8 @@ void writable(const ConnectionProfile &p, const CatalogNode &n) {
     const auto s = scope(p, n).toLower();
     if (s == "information_schema" || s == "pg_catalog" || s.startsWith("pg_") ||
         s == "sys" || s == "system" || s == "mysql" || s == "oceanbase" ||
-        s == "performance_schema")
+        s == "performance_schema" ||
+        (p.driver == K::HsqlDb && s == "system_lobs"))
         fail("此菜单只操作用户序列");
 }
 
@@ -330,7 +341,8 @@ Target target(const QString &text, K k) {
             else if (family(k) == Family::Oracle || family(k) == Family::H2 ||
                      family(k) == Family::Db2 ||
                      family(k) == Family::Firebird ||
-                     family(k) == Family::Hana ||
+                     family(k) == Family::Hana || family(k) == Family::Hsql ||
+                     family(k) == Family::Derby ||
                      family(k) == Family::Snowflake)
                 name = name.toUpper();
         } else
@@ -415,6 +427,13 @@ QJsonObject parameters(const ConnectionProfile &p, const QueryResult &r,
                 out[key] = number(value);
         }
     }
+    if (p.driver == K::PolarDbXStandard) {
+        for (const auto &key :
+             QStringList{"start", "increment", "min", "max", "cache", "cycle"})
+            if (!out.contains(key))
+                fail("无法完整读取 Sequence Engine 参数，请核对服务器版本");
+        out["sequenceType"] = out["increment"] == "0" ? "TIMESTAMP" : "NUMBER";
+    }
     if (p.driver == K::SQLServer &&
         boolean(field(r, row, {"is_cached"})) == "false")
         out["cache"] = "0";
@@ -459,6 +478,11 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
         if (!value.isEmpty())
             out << QString::fromLatin1(clause) + number(value);
     };
+    if (f == Family::PolarEngine && params["sequenceType"] == "TIMESTAMP") {
+        add("cache", "CACHE ");
+        out << "TIMESTAMP";
+        return "\n  " + out.join("\n  ");
+    }
     if (f == Family::PolarX) {
         const auto type = params["sequenceType"].toString("SIMPLE");
         if (type == "TIME")
@@ -480,7 +504,7 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
     }
     if (!alter && params.contains("type") &&
         (f == Family::Postgres || f == Family::H2 || f == Family::SqlServer ||
-         f == Family::Db2) &&
+         f == Family::Db2 || f == Family::Hsql || f == Family::Derby) &&
         p.driver != K::OpenGauss && p.driver != K::GaussDb &&
         p.driver != K::GBase8c)
         out << "AS " + params["type"].toString();
@@ -498,14 +522,15 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
         add("max", "MAXVALUE ");
     }
     if (f != Family::Firebird && f != Family::Duck && f != Family::Databend &&
-        f != Family::Snowflake) {
+        f != Family::Snowflake && f != Family::Hsql && f != Family::Derby) {
         const auto cache = params["cache"].toString();
         if (!cache.isEmpty()) {
             if (cache == "0")
                 out << (f == Family::Oracle || f == Family::Maria ||
                                 f == Family::TiDB || f == Family::OceanMySql ||
                                 f == Family::Informix ||
-                                f == Family::Transwarp || f == Family::Great
+                                f == Family::Transwarp || f == Family::Great ||
+                                f == Family::PolarEngine
                             ? "NOCACHE"
                             : "NO CACHE");
             else
@@ -517,7 +542,8 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
         const bool compact = f == Family::Oracle || f == Family::Maria ||
                              f == Family::TiDB || f == Family::OceanMySql ||
                              f == Family::Informix || f == Family::Transwarp ||
-                             f == Family::Xugu || f == Family::Great;
+                             f == Family::Xugu || f == Family::Great ||
+                             f == Family::PolarEngine;
         out << (params["cycle"] == "true" ? "CYCLE"
                 : compact                 ? "NOCYCLE"
                                           : "NO CYCLE");
@@ -576,7 +602,8 @@ bool supportsSequences(const ConnectionProfile &p) {
 }
 bool supportsSequenceAlter(K k) {
     return supportsSequences(k) && k != K::DuckDb && k != K::Databend &&
-           k != K::Phoenix && k != K::TdSql && k != K::Doltgres;
+           k != K::Phoenix && k != K::TdSql && k != K::Doltgres &&
+           k != K::Derby && k != K::PolarDbXStandard;
 }
 bool supportsSequenceRename(K k) {
     if (k == K::OpenGauss || k == K::GaussDb || k == K::GBase8c ||
@@ -587,7 +614,7 @@ bool supportsSequenceRename(K k) {
            f == Family::Snowflake;
 }
 bool supportsSequenceCascade(K k) {
-    return family(k) == Family::Postgres || k == K::DuckDb;
+    return family(k) == Family::Postgres || k == K::DuckDb || k == K::HsqlDb;
 }
 bool sequenceFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
     if (!supportsSequences(p))
@@ -622,6 +649,16 @@ QString sequenceListSql(const ConnectionProfile &p, const CatalogNode &n) {
                "n.nspname=" +
                s + " ORDER BY c.relname";
     switch (family(p.driver)) {
+    case Family::PolarEngine:
+        return "SELECT table_name AS sequence_name FROM "
+               "information_schema.tables "
+               "WHERE table_schema=" +
+               s + " AND engine='Sequence' ORDER BY table_name";
+    case Family::Derby:
+        return "SELECT q.SEQUENCENAME AS sequence_name FROM SYS.SYSSEQUENCES q "
+               "JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=q.SCHEMAID WHERE "
+               "s.SCHEMANAME=" +
+               s + " ORDER BY q.SEQUENCENAME";
     case Family::Great:
         return "SELECT name AS sequence_name FROM information_schema.sequences "
                "WHERE db=" +
@@ -630,6 +667,7 @@ QString sequenceListSql(const ConnectionProfile &p, const CatalogNode &n) {
         return "SHOW SEQUENCES";
     case Family::Postgres:
     case Family::H2:
+    case Family::Hsql:
     case Family::Standard:
     case Family::Spanner:
         return "SELECT sequence_name FROM information_schema.sequences WHERE "
@@ -725,6 +763,17 @@ QString sequenceDetailsSql(const ConnectionProfile &p, const CatalogNode &n) {
                "n.nspname=" +
                s + " AND c.relname=" + name;
     switch (family(p.driver)) {
+    case Family::PolarEngine:
+        // A normal FROM scan reads the persistent row without allocating a
+        // value. Do not select NEXTVAL as an expression or call its function.
+        return "SELECT * FROM " + sequenceQualifiedName(p, n);
+    case Family::Derby:
+        return "SELECT CAST(q.SEQUENCEDATATYPE AS VARCHAR(128)) AS data_type,"
+               "q.STARTVALUE AS start_value,q.MINIMUMVALUE AS minimum_value,"
+               "q.MAXIMUMVALUE AS maximum_value,q.INCREMENT AS increment,"
+               "q.CYCLEOPTION AS cycle_option FROM SYS.SYSSEQUENCES q JOIN "
+               "SYS.SYSSCHEMAS s ON s.SCHEMAID=q.SCHEMAID WHERE s.SCHEMANAME=" +
+               s + " AND q.SEQUENCENAME=" + name;
     case Family::Great:
         return "SELECT * FROM information_schema.sequences WHERE db=" + s +
                " AND name=" + name;
@@ -732,6 +781,7 @@ QString sequenceDetailsSql(const ConnectionProfile &p, const CatalogNode &n) {
         return "SHOW SEQUENCES";
     case Family::Postgres:
     case Family::H2:
+    case Family::Hsql:
     case Family::Standard:
     case Family::Spanner:
         return "SELECT * FROM information_schema.sequences WHERE "
@@ -839,10 +889,10 @@ CatalogResult loadSequenceCatalog(Database &db, const ConnectionProfile &p,
             auto node = parent;
             node.kind = "sequence";
             node.name = node.object = name;
-            if (p.driver == K::PolarDbX)
-                node.detail = field(rows, row, {"type"});
             node.key.clear();
             node.detail.clear();
+            if (p.driver == K::PolarDbX)
+                node.detail = field(rows, row, {"type"});
             node.comment.clear();
             node.tableProperties.clear();
             node.expandable = false;
@@ -859,6 +909,18 @@ SourceDefinition readSequenceDefinition(Database &db,
                                         const CatalogNode &requested,
                                         const Cancellation &cancel) {
     const auto n = resolvedSequenceNode(db, p, requested, cancel);
+    if (p.driver == K::PolarDbXStandard) {
+        const auto engine = read(
+            db,
+            "SELECT engine FROM information_schema.tables WHERE table_schema=" +
+                literal(scope(p, n), p.driver) +
+                " AND table_name=" + literal(n.object, p.driver),
+            cancel);
+        if (engine.rows.size() != 1 ||
+            engine.rows.front().value(0).toString().compare(
+                "Sequence", Qt::CaseInsensitive))
+            fail("此对象不是 Sequence Engine 序列，请刷新目录");
+    }
     auto r = read(db, sequenceDetailsSql(p, n), cancel,
                   (p.driver == K::TdSql || p.driver == K::PolarDbX ||
                    family(p.driver) == Family::Transwarp)
@@ -1016,13 +1078,14 @@ SourceDefinition readSequenceDefinition(Database &db,
     // not infer an increment or reset a sequence from a current value.
     if (options(p, editParams, true).isEmpty() && !isSpanner(p.driver))
         edit += "\n  -- 在此填写要修改的序列参数";
-    out.creationContext = {
-        {"parameters", params},
-        {"properties", props},
-        {"editSql", edit + ";"},
-        {"maxValueOnly", maxValueOnly},
-        {"alterSupported",
-         p.driver != K::PolarDbX || params["sequenceType"] != "TIME"}};
+    const bool alterSupported =
+        supportsSequenceAlter(p.driver) &&
+        (p.driver != K::PolarDbX || params["sequenceType"] != "TIME");
+    out.creationContext = {{"parameters", params},
+                           {"properties", props},
+                           {"editSql", alterSupported ? edit + ";" : ddl},
+                           {"maxValueOnly", maxValueOnly},
+                           {"alterSupported", alterSupported}};
     return out;
 }
 QString sequenceTemplate(const ConnectionProfile &p, const CatalogNode &n) {
@@ -1055,7 +1118,9 @@ QString sequenceDropSql(const ConnectionProfile &p, const CatalogNode &n,
     if (cascade && !supportsSequenceCascade(p.driver))
         fail("此连接不支持序列级联删除");
     return command(p, "DROP") + sequenceQualifiedName(p, n) +
-           (cascade ? " CASCADE" : "");
+           (cascade                                         ? " CASCADE"
+            : p.driver == K::Derby || p.driver == K::HsqlDb ? " RESTRICT"
+                                                            : "");
 }
 QString sequenceRenameSql(const ConnectionProfile &p, const CatalogNode &n,
                           const QString &newName) {
@@ -1114,7 +1179,19 @@ QString sequenceChangeSql(const ConnectionProfile &p,
         !(t.names.size() == 1 && t.names.back() == n.object))
         fail("SQL 中的序列名称与当前编辑对象不一致");
     // Always qualify even an unqualified input to avoid search_path drift.
-    return rewriteSequenceTarget(sql, p, n);
+    const auto rewritten = rewriteSequenceTarget(sql, p, n);
+    if (p.driver == K::Derby) {
+        // JDBC expects server SQL without the client script terminator.
+        const auto bytes = rewritten.toUtf8();
+        const auto source = std::string_view(bytes.constData(), bytes.size());
+        const auto spans = sql::splitStatements(source, dialect(p.driver));
+        if (spans.size() != 1)
+            fail("序列编辑器一次只能保存一条语句");
+        const auto statement =
+            sql::statementSource(source, spans.front(), dialect(p.driver));
+        return QString::fromUtf8(statement.data(), int(statement.size()));
+    }
+    return rewritten;
 }
 SourceDesignResult applySequenceChanges(Database &db,
                                         const ConnectionProfile &p,
