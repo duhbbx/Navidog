@@ -120,23 +120,24 @@ constexpr auto featureTable = [] {
     {F::WindowNullTreatment, mysqlVersion<8, 0>},
     {F::WindowValuePosition, mysqlVersion<8, 0>},
   });
-  registerFeatures({D::MariaDB, E::None}, {
-    {F::MySqlDo},
-    {F::MariaDbSequences, mariaDbVersion<10, 3>},
-    {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
-    {F::MariaDbRowAndAnchoredTypes, mariaDbVersion<10, 3>},
-    {F::MariaDbRowAndAnchoredResults, mariaDbVersion<11, 7>},
-    {F::MariaDbTriggerUpdateColumns, mariaDbVersion<11, 8>},
-    {F::MariaDbTriggerEvents, mariaDbVersion<12, 0>},
-    {F::InvisibleColumns, mariaDbVersion<10, 3>},
-    {F::StandardTrim},
-    {F::RoutineSqlBody},
-    {F::MySqlSpecialIndex},
-    {F::MySqlFullTextSearch},
-    {F::MySqlOnlineDdl},
-    {F::MySqlAlterIndex},
-    {F::MySqlIndexVisibility, mariaDbVersion<10, 6>},
-  });
+  for (const auto mode : {E::None, E::MariaDbOracle})
+    registerFeatures({D::MariaDB, mode}, {
+      {F::MySqlDo},
+      {F::MariaDbSequences, mariaDbVersion<10, 3>},
+      {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
+      {F::MariaDbRowAndAnchoredTypes, mariaDbVersion<10, 3>},
+      {F::MariaDbRowAndAnchoredResults, mariaDbVersion<11, 7>},
+      {F::MariaDbTriggerUpdateColumns, mariaDbVersion<11, 8>},
+      {F::MariaDbTriggerEvents, mariaDbVersion<12, 0>},
+      {F::InvisibleColumns, mariaDbVersion<10, 3>},
+      {F::StandardTrim},
+      {F::RoutineSqlBody},
+      {F::MySqlSpecialIndex},
+      {F::MySqlFullTextSearch},
+      {F::MySqlOnlineDdl},
+      {F::MySqlAlterIndex},
+      {F::MySqlIndexVisibility, mariaDbVersion<10, 6>},
+    });
   registerFeatures({D::TiDB, E::None}, {
     {F::MySqlDo},
     {F::MySqlOnlineDdl, tiDbVersion<3>},

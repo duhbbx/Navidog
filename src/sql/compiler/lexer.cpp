@@ -410,7 +410,7 @@ public:
             cubrid ? c.options.cubridAnsiQuotes :
             ydb ? c.options.ydbAnsiLexer : mssql ? c.options.tsqlQuotedIdentifier() :
             c.dialect != Dialect::Access && c.dialect != Dialect::IoTDbTree &&
-                (!mysql || c.options.mysqlAnsiQuotes);
+                (!mysql || c.options.mysqlAnsiIdentifiers());
         quoted(start, '"',
                identifier ? TokenKind::Identifier : TokenKind::String,
                (ydb && !identifier) || (cubrid && !identifier && c.options.cubridBackslashEscapes) ||
@@ -437,7 +437,7 @@ public:
         const auto nameStart = i;
         if (!system && i < s.size() && (s[i] == '`' || s[i] == '\'' || s[i] == '"')) {
           const auto delimiter = s[i];
-          const bool string = delimiter == '\'' || (delimiter == '"' && !c.options.mysqlAnsiQuotes);
+          const bool string = delimiter == '\'' || (delimiter == '"' && !c.options.mysqlAnsiIdentifiers());
           quoted(start, delimiter, TokenKind::Variable, string && !c.options.mysqlNoBackslashEscapes);
           continue;
         }

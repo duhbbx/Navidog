@@ -995,8 +995,111 @@ std::optional<TypeResolution> sapAseType(const BasicTypeSpec<std::vector<std::st
 
 } // namespace
 
+namespace {
+
+constexpr std::uint64_t mariaDbStorageWidth = 4294967295ULL;
+
+std::optional<std::uint64_t> mariaDbWidth(const TypeArgument &argument) {
+  std::uint64_t size = 0;
+  const auto *end = argument.value.data() + argument.value.size();
+  const auto parsed = std::from_chars(argument.value.data(), end, size);
+  if (argument.kind != TokenKind::Number || parsed.ec != std::errc{} || parsed.ptr != end ||
+      size > mariaDbStorageWidth) return {};
+  return size;
+}
+
+SqlType mariaDbLargeObject(bool binary, std::uint64_t minimumBytes) {
+  SqlType type;
+  type.family = binary ? TypeFamily::VarBinary : TypeFamily::VarCharacter;
+  type.lengthUnit = LengthUnit::Bytes;
+  if (minimumBytes && minimumBytes <= 255) {
+    type.flavor = binary ? "TINYBLOB" : "TINYTEXT";
+    type.length = 255;
+  } else if (minimumBytes <= 65535) {
+    type.flavor = binary ? "BLOB" : "TEXT";
+    type.length = 65535;
+  } else if (minimumBytes <= 16777215) {
+    type.flavor = binary ? "MEDIUMBLOB" : "MEDIUMTEXT";
+    type.length = 16777215;
+  } else {
+    type.flavor = binary ? "LONGBLOB" : "LONGTEXT";
+    type.length = mariaDbStorageWidth;
+  }
+  return type;
+}
+
+std::optional<TypeResolution> mariaDbOracleType(
+    const BasicTypeSpec<std::vector<std::string>> &syntax, bool oracleMode, TypeUse use) {
+  if (syntax.name.size() != 1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front()))
+    return {};
+  const auto name = upper(syntax.name.front());
+  const bool oracleAlias = name == "NUMBER" || name == "VARCHAR2" || name == "RAW" || name == "CLOB";
+  if (!oracleMode) {
+    if (oracleAlias)
+      return TypeResolution{{}, name + " requires MariaDB Oracle mode"};
+    return {};
+  }
+  if (name == "NVARCHAR2" || name == "NCLOB" || name == "BFILE" || name == "BINARY_FLOAT" ||
+      name == "BINARY_DOUBLE" || name == "PLS_INTEGER" || name == "BINARY_INTEGER" || name == "SIMPLE_INTEGER")
+    return TypeResolution{{}, "MariaDB Oracle mode does not have type " + name};
+  if (use == TypeUse::Cast && (name == "NUMBER" || name == "RAW" || name == "CLOB" || name == "BLOB"))
+    return TypeResolution{{}, "MariaDB Oracle mode does not support " + name + " as a CAST target"};
+  if (name == "DATE") {
+    if (use == TypeUse::Cast || use == TypeUse::Literal) return {};
+    if (!syntax.arguments.empty())
+      return TypeResolution{{}, "MariaDB Oracle mode DATE does not accept a precision"};
+    auto canonical = syntax;
+    canonical.name.front() = "DATETIME";
+    return resolveDeclaredType(canonical, Dialect::MariaDB, use);
+  }
+  if (name == "NUMBER") {
+    auto canonical = syntax;
+    canonical.name.front() = syntax.arguments.empty() ? "DOUBLE" : "DECIMAL";
+    if (!syntax.arguments.empty() && integer(syntax.arguments.front().value) == 0) {
+      if (syntax.arguments.size() > 1 && integer(syntax.arguments[1].value) != 0)
+        return TypeResolution{{}, "MariaDB NUMBER scale cannot exceed its declared precision"};
+      canonical.arguments.front().value = "10";
+    }
+    auto result = resolveDeclaredType(canonical, Dialect::MariaDB, use);
+    if (syntax.arguments.empty()) {
+      result.type.unsignedInteger = std::find(syntax.modifiers.begin(), syntax.modifiers.end(), "UNSIGNED") != syntax.modifiers.end() ||
+          std::find(syntax.modifiers.begin(), syntax.modifiers.end(), "ZEROFILL") != syntax.modifiers.end();
+    }
+    return result;
+  }
+  if (name == "VARCHAR2" || name == "RAW") {
+    if (syntax.arguments.empty() && (use == TypeUse::Declaration || use == TypeUse::Cast))
+      return TypeResolution{{}, name + " requires a length in this MariaDB type position"};
+    if (syntax.lengthSemantics)
+      return TypeResolution{{}, name + " does not use Oracle BYTE or CHAR length qualifiers in MariaDB"};
+    if (syntax.arguments.size() == 1 && use != TypeUse::Cast) {
+      const auto width = mariaDbWidth(syntax.arguments.front());
+      if (!width) return TypeResolution{{}, "MariaDB " + name + " width must be between 0 and 4294967295"};
+      // ORACLE alone does not enable strict mode. Wide declarations can
+      // select a LOB storage class instead of failing the VARCHAR limit.
+      if (*width > 65535) return TypeResolution{mariaDbLargeObject(name == "RAW", *width), {}};
+    }
+    auto canonical = syntax;
+    canonical.name.front() = name == "RAW" ? "VARBINARY" : "VARCHAR";
+    return resolveDeclaredType(canonical, Dialect::MariaDB, use);
+  }
+  if (name == "CLOB" || name == "BLOB") {
+    if (syntax.arguments.size() > (name == "BLOB" ? 1u : 0u))
+      return TypeResolution{{}, name + " has too many type arguments in MariaDB Oracle mode"};
+    const auto width = syntax.arguments.empty() ? std::optional<std::uint64_t>{mariaDbStorageWidth}
+                                                 : mariaDbWidth(syntax.arguments.front());
+    if (!width) return TypeResolution{{}, "MariaDB BLOB size must be between 0 and 4294967295 bytes"};
+    return TypeResolution{mariaDbLargeObject(name == "BLOB", *width), {}};
+  }
+  return {};
+}
+
+} // namespace
+
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.dialect == Dialect::MariaDB)
+    if (auto type = mariaDbOracleType(syntax, profile.extension == SqlExtension::MariaDbOracle, use)) return *type;
   if (profile.extension == SqlExtension::Babelfish && !syntax.name.empty() &&
       (syntax.name.size() == 1 || (syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS"))) {
     const auto name = upper(syntax.name.back());

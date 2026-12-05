@@ -1495,15 +1495,24 @@ private:
   void layoutOptions(BasicSynapseTable<NamePart> &);
 };
 // Distinct product frontends share the supported MySQL-compatible grammar.
-// MariaDB extensions and OceanBase Oracle mode are deliberately not advertised.
-class MariaDBParser final : public MySQLParser {
+class MariaDBParser : public MySQLParser {
 public:
   explicit MariaDBParser(Compilation &);
-private:
+protected:
   ExprId specializedValue() override;
   void sequenceOptions(DdlSyntax &, bool alter) override;
   DmlGrammar dmlGrammar() const override;
   int precedence(std::string_view op) const override;
+};
+class MariaDbOracleParser final : public MariaDBParser {
+public:
+  using MariaDBParser::MariaDBParser;
+
+private:
+  std::pair<std::string, int> binaryOperator() const override;
+  ExprId specializedValue() override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void afterSelectFrom(SelectStatement &) override;
 };
 class OceanBaseParser final : public MySQLParser {
 public:

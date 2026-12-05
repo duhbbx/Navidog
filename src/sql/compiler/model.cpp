@@ -433,6 +433,16 @@ public:
           declaration.origin, declaration.nameOrigin};
     }
     m.mySqlQueryGroup = s.mySqlQueryGroup;
+    m.mariaDbDual = s.mariaDbDual;
+    if (m.mariaDbDual) {
+      for (const auto &projection : s.projections) {
+        const auto &value = c.ast.expression(projection.expression);
+        if (value.kind == ExprKind::Star) {
+          c.report(DiagnosticCode::InvalidQueryShape, value.range, "MariaDB DUAL does not expose table columns");
+          break;
+        }
+      }
+    }
     m.iotDbRead = s.iotDbRead;
     m.iotDbAlignedWrite = s.iotDbAlignedWrite;
     if (s.iotDbCommand) {

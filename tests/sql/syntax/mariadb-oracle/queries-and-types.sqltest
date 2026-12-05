@@ -1,0 +1,246 @@
+case maria-ora-ansi-column-quoted valid <<SQL
+SELECT "Number Total" FROM (SELECT 2 AS "Number Total") AS q;
+SQL
+case maria-ora-backtick-still-valid valid <<SQL
+SELECT `v` FROM (SELECT 2 AS `v`) q;
+SQL
+case maria-ora-ansi-quote-escaped-identifier valid <<SQL
+SELECT "a""b" FROM (SELECT 2 AS "a""b") q;
+SQL
+case maria-ora-qualified-ansi-identifiers valid <<SQL
+CREATE TABLE "columns_db" ("date time" DATE);
+SELECT "date time" FROM "columns_db";
+SQL
+case maria-ora-quoting-keeps-strings-single valid <<SQL
+SELECT 'Quoted "contents"', 'a''b', '';
+SQL
+case maria-ora-dual-rowless-sql valid <<SQL
+SELECT 21 FROM DUAL;
+SQL
+case maria-ora-dual-case-insensitivity valid <<SQL
+SELECT 21 FROM dual WHERE 1 = 1 ORDER BY 1 LIMIT 1;
+SQL
+case maria-ora-dual-count-is-legal valid <<SQL
+SELECT COUNT(*) FROM DUAL;
+SQL
+case maria-ora-quoted-dual-is-physical valid <<SQL
+CREATE TABLE "dual" (value_id INT);
+SELECT value_id FROM "dual";
+SQL
+case maria-ora-dual-plus-mysql-first-order valid <<SQL
+SELECT 4 FROM DUAL LIMIT 1;
+SQL
+case maria-ora-pipe-precedence-additive-left valid <<SQL
+SELECT 1||2-3 FROM DUAL;
+SQL
+case maria-ora-pipe-precedence-additive-right valid <<SQL
+SELECT 5||2*3, 2*3||4, 1+2||3;
+SQL
+case maria-ora-pipe-comparison valid <<SQL
+SELECT 'ab'||'c' = 'abc';
+SQL
+case maria-ora-pipe-null valid <<SQL
+SELECT NULL||NULL, 'x'||NULL, NULL||'x', ''||NULL;
+SQL
+case maria-ora-ordinary-or-unchanged valid <<SQL
+SELECT 1 OR 0, 1 XOR 0, 1 && 0;
+SQL
+case maria-ora-escaped-string-still-supported valid <<SQL
+SELECT 'hello\nworld';
+SQL
+case maria-ora-empty-string-not-null-mode valid <<SQL
+SELECT '' IS NULL, COALESCE('', 'fallback');
+SQL
+case maria-ora-minus-set valid <<SQL
+SELECT 1 MINUS SELECT 2;
+SQL
+case maria-ora-minus-all-set valid <<SQL
+SELECT 1 MINUS ALL SELECT 2;
+SQL
+case maria-ora-minus-distinct-set valid <<SQL
+SELECT 1 FROM DUAL MINUS DISTINCT SELECT 2;
+SQL
+case maria-ora-mixed-set-same-level valid <<SQL
+SELECT 1 UNION SELECT 2 INTERSECT SELECT 2;
+SQL
+case maria-ora-mixed-set-parenthesized valid <<SQL
+SELECT 1 UNION (SELECT 2 INTERSECT SELECT 2);
+SQL
+case maria-ora-mysql-set-still-available valid <<SQL
+SELECT 1 EXCEPT ALL SELECT 2;
+SQL
+case maria-ora-number-bare-and-precise valid <<SQL
+CREATE TABLE ora_number (n NUMBER, m NUMBER(10), p NUMBER(65,38));
+SQL
+case maria-ora-number-zero-size-native-default valid <<SQL
+CREATE TABLE ora_num0 (n NUMBER(0), m NUMBER(0,0));
+SQL
+case maria-ora-number-unsigned-or-zerofill valid <<SQL
+CREATE TABLE ora_num_signs(n NUMBER UNSIGNED, m NUMBER(5,2) ZEROFILL);
+SQL
+case maria-ora-varchar2-and-raw-declarations valid <<SQL
+CREATE TABLE ora_str (h VARCHAR2(65), b RAW(20));
+SQL
+case maria-ora-varchar2-and-raw-empty-width valid <<SQL
+CREATE TABLE ora_empty (h VARCHAR2(0), b RAW(0));
+SQL
+case maria-ora-varchar2-charset-attributes valid <<SQL
+CREATE TABLE ora_charset (h VARCHAR2(125) CHARACTER SET latin1 COLLATE latin1_swedish_ci);
+SQL
+case maria-ora-clob-and-blob-length-classes valid <<SQL
+CREATE TABLE ora_lobs (c CLOB, b BLOB, bt BLOB(255), bm BLOB(65537));
+SQL
+case maria-ora-blob-optional-explicit-zero valid <<SQL
+CREATE TABLE ora_b0 (b BLOB(0), l BLOB(4294967295));
+SQL
+case maria-ora-date-declaration-datetime valid <<SQL
+CREATE TABLE ora_date (occurred DATE NOT NULL DEFAULT SYSDATE);
+SQL
+case maria-ora-date-cast-keeps-date valid <<SQL
+SELECT CAST('2024-02-01 05:06:07' AS DATE);
+SQL
+case maria-ora-varchar2-cast valid <<SQL
+SELECT CAST('abcd' AS VARCHAR2(5)), CAST('abcd' AS VARCHAR2(0));
+SQL
+case maria-ora-standard-numeric-cast valid <<SQL
+SELECT CAST(42.125 AS DECIMAL(5,2));
+SQL
+case maria-ora-case-when-aliases valid <<SQL
+SELECT NVL(NULL, 25), NVL2('set', 42, -42), DECODE(5, 5, 'one', 'other');
+SQL
+case maria-ora-decode-null-keys valid <<SQL
+SELECT DECODE(NULL,NULL,'same','diff'), DECODE(20,10,'A',20,'B',30,'C');
+SQL
+case maria-ora-concat-function-ignores-null valid <<SQL
+SELECT CONCAT(NULL, 'example', NULL), CONCAT(NULL, NULL);
+SQL
+case maria-ora-sysdate-integer-micros-argument valid <<SQL
+SELECT SYSDATE, SYSDATE(), SYSDATE(5);
+SQL
+case maria-ora-declarations-bind-ordinary-dml valid <<SQL
+CREATE TABLE employees (id NUMBER(6), name VARCHAR2(20), start_date DATE);
+INSERT INTO employees VALUES (1, 'Ada', '2021-10-01 10:12:00');
+UPDATE employees SET name = name||' S' WHERE id = 1;
+SELECT name, start_date FROM employees;
+SQL
+case maria-ora-alias-declarations-update-shape valid <<SQL
+CREATE TABLE ora_decl (c INT);
+ALTER TABLE ora_decl ADD COLUMN long_name VARCHAR2(20);
+SELECT long_name FROM ora_decl;
+SQL
+case maria-ora-maria-sequence-available valid <<SQL
+CREATE SEQUENCE seq_ora START WITH 10;
+SELECT NEXTVAL(seq_ora);
+SQL
+case maria-ora-maria-lateral-rowless-source valid <<SQL
+SELECT q.answer FROM (SELECT 7 AS answer FROM DUAL) AS q;
+SQL
+case maria-ora-maria-emulation-mode-required-only-externally valid <<SQL
+SET SESSION SQL_MODE = 'ORACLE';
+SELECT 1 MINUS SELECT 2;
+SQL
+case maria-ora-dual-no-alias syntax-error ExpectedToken <<SQL
+SELECT 1 FROM DUAL AS p;
+SQL
+case maria-ora-dual-no-join syntax-error ExpectedToken <<SQL
+SELECT 1 FROM dual JOIN real_table t ON 1=1;
+SQL
+case maria-ora-does-not-support-oracle-number-star syntax-error ExpectedToken <<SQL
+CREATE TABLE ora_bad (n NUMBER(*,2));
+SQL
+case maria-ora-does-not-support-oracle-negative-scale syntax-error ExpectedToken <<SQL
+CREATE TABLE ora_bad (n NUMBER(8,-2));
+SQL
+case maria-ora-does-not-support-oracle-byte-length syntax-error ExpectedToken <<SQL
+CREATE TABLE ora_bad (c VARCHAR2(20 BYTE));
+SQL
+case maria-ora-does-not-support-oracle-char-length syntax-error ExpectedToken <<SQL
+CREATE TABLE ora_bad (c VARCHAR2(20 CHAR));
+SQL
+case maria-ora-dual-no-star semantic-error InvalidQueryShape <<SQL
+SELECT * FROM DUAL;
+SQL
+case maria-ora-number-max-precision semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (n NUMBER(66));
+SQL
+case maria-ora-number-max-scale semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (n NUMBER(65,39));
+SQL
+case maria-ora-number-scale-exceeds-precision semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (n NUMBER(4,5));
+SQL
+case maria-ora-number-zero-precision-with-nonzero-scale semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (n NUMBER(0,2));
+SQL
+case maria-ora-varchar2-too-long semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (c VARCHAR2(4294967296) CHARACTER SET latin1);
+SQL
+case maria-ora-raw-too-long semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (c RAW(4294967296));
+SQL
+case maria-ora-missing-varchar2-size semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (c VARCHAR2);
+SQL
+case maria-ora-missing-raw-size semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (c RAW);
+SQL
+case maria-ora-unsupported-clob-width semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (c CLOB(10));
+SQL
+case maria-ora-unsupported-bfile-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (c BFILE);
+SQL
+case maria-ora-unsupported-nvarchar2 semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (n NVARCHAR2(20));
+SQL
+case maria-ora-unsupported-nclob semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (c NCLOB);
+SQL
+case maria-ora-unsupported-binary-float semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (c BINARY_FLOAT);
+SQL
+case maria-ora-unsupported-binary-double semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (c BINARY_DOUBLE);
+SQL
+case maria-ora-unsupported-pls-integer-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (c PLS_INTEGER);
+SQL
+case maria-ora-unsigned-blob-width-overflow semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (b BLOB(4294967296));
+SQL
+case maria-ora-date-no-precision semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_bad (d DATE(3));
+SQL
+case maria-ora-cast-number-invalid-target semantic-error InvalidQueryShape <<SQL
+SELECT CAST(2 AS NUMBER(7,2));
+SQL
+case maria-ora-cast-raw-invalid-target semantic-error InvalidQueryShape <<SQL
+SELECT CAST('a' AS RAW(10));
+SQL
+case maria-ora-cast-clob-invalid-target semantic-error InvalidQueryShape <<SQL
+SELECT CAST('a' AS CLOB);
+SQL
+case maria-ora-cast-varchar2-requires-size semantic-error InvalidQueryShape <<SQL
+SELECT CAST('a' AS VARCHAR2);
+SQL
+case maria-ora-decode-invalid-arity semantic-error RoutineArgumentCount <<SQL
+SELECT DECODE(1,2);
+SQL
+case maria-ora-nvl-invalid-arity semantic-error RoutineArgumentCount <<SQL
+SELECT NVL(1,2,3);
+SQL
+case maria-ora-nvl2-invalid-arity semantic-error RoutineArgumentCount <<SQL
+SELECT NVL2(1,2);
+SQL
+case maria-ora-minus-version-unsupported syntax-error UnsupportedVersion version=10.5 <<SQL
+SELECT 1 MINUS SELECT 2;
+SQL
+case maria-ora-minus-version-first valid version=10.6 <<SQL
+SELECT 1 MINUS SELECT 2;
+SQL
+case maria-ora-varchar2-widens-to-text-in-oracle-mode valid <<SQL
+CREATE TABLE ora_wide (c VARCHAR2(65536) CHARACTER SET latin1);
+SQL
+case maria-ora-raw-widens-to-blob-in-oracle-mode valid <<SQL
+CREATE TABLE ora_wide (c RAW(16777216));
+SQL

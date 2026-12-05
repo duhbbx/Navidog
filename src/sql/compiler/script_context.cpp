@@ -4700,7 +4700,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
             isTimesTenFamily(program.sourceExtension) || program.sourceExtension == SqlExtension::Athena ||
             program.sourceExtension == SqlExtension::SapAse || program.sourceExtension == SqlExtension::Yellowbrick ||
             program.sourceExtension == SqlExtension::Babelfish || program.sourceExtension == SqlExtension::SapIq ||
-            program.sourceExtension == SqlExtension::AuroraDsql || isDb2ForI(program.sourceExtension))
+            program.sourceExtension == SqlExtension::AuroraDsql || program.sourceExtension == SqlExtension::MariaDbOracle ||
+            isDb2ForI(program.sourceExtension))
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {
@@ -5229,8 +5230,8 @@ std::optional<Diagnostic> applyTableAlterations(
   const auto dialect = profile.dialect;
   const auto declarationProfile = profile.extension == SqlExtension::SapAse ||
       profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish ||
-      profile.extension == SqlExtension::SapIq || profile.extension == SqlExtension::AuroraDsql
-      ? profile : DialectProfile{dialect};
+      profile.extension == SqlExtension::SapIq || profile.extension == SqlExtension::AuroraDsql ||
+      profile.extension == SqlExtension::MariaDbOracle ? profile : DialectProfile{dialect};
   if (profile.extension == SqlExtension::AuroraDsql) {
     if (auto error = applyAuroraDsqlTableChanges(table, ddl)) return error;
     const bool metadataOnly = !ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),

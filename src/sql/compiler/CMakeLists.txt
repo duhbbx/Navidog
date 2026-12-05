@@ -21,7 +21,7 @@ add_library(navidog_sql_frontend STATIC
     yugabyte_layout.cpp frontends/yugabyte.cpp
     mysql_online_ddl.cpp mysql_file_transfer.cpp
     tidb_index.cpp tidb_index_advisor.cpp tidb_ttl.cpp
-    frontends/mariadb.cpp frontends/oceanbase.cpp frontends/tidb.cpp frontends/duckdb.cpp frontends/opengauss.cpp frontends/timescale.cpp
+    frontends/mariadb.cpp frontends/mariadb_oracle.cpp frontends/oceanbase.cpp frontends/tidb.cpp frontends/duckdb.cpp frontends/opengauss.cpp frontends/timescale.cpp
     cockroach_explain.cpp cockroach_snapshot.cpp frontends/cockroach.cpp)
 target_include_directories(navidog_sql_frontend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../../../include")
 target_compile_features(navidog_sql_frontend PUBLIC cxx_std_17)

@@ -962,7 +962,8 @@ bool Parser::valuesQueryAhead(std::size_t ahead) const {
 }
 int Parser::setPrecedence() const {
   if (at("INTERSECT"))
-    return intersectBindsTighter(context_.dialect) ? 20 : 10;
+    return context_.options.extension != SqlExtension::MariaDbOracle &&
+        intersectBindsTighter(context_.dialect) ? 20 : 10;
   if (at("UNION") || at("EXCEPT") || at("MINUS"))
     return 10;
   return 0;
@@ -983,8 +984,14 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
       indicate("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (dialect == Dialect::Firebird && op != "UNION")
       indicate("Firebird set queries support UNION only", DiagnosticCode::ExpectedToken);
-    if (op == "MINUS" && dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase)
-      indicate("MINUS set operator requires Oracle, H2 or OceanBase", DiagnosticCode::UnsupportedSyntax);
+    if (op == "MINUS") {
+      if (profile.extension == SqlExtension::MariaDbOracle) {
+        if (!context_.options.mariaDbAtLeast(10, 6))
+          indicate("MINUS in MariaDB Oracle mode requires MariaDB 10.6 or later", DiagnosticCode::UnsupportedVersion);
+      } else if (dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase) {
+        indicate("MINUS set operator is not enabled in this SQL dialect", DiagnosticCode::UnsupportedSyntax);
+      }
+    }
     if (op == "EXCEPT" && dialect == Dialect::Oracle && profile.extension != SqlExtension::Dameng &&
         oracleModern != FeatureStatus::Available)
       indicate("Oracle EXCEPT requires native Oracle 21c or later; use MINUS for distinct results",

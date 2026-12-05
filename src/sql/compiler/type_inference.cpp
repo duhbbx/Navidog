@@ -301,6 +301,21 @@ SqlType mysqlNumericLiteral(std::string_view spelling, bool negative = false) {
   return type;
 }
 
+SqlType mariaDbOracleConcatType(const std::vector<SqlType> &operands) {
+  SqlType type;
+  type.family = TypeFamily::VarCharacter;
+  type.lengthUnit = LengthUnit::Characters;
+  type.nullability = Nullability::Nullable;
+  for (const auto &operand : operands) {
+    if (operand.family == TypeFamily::Binary || operand.family == TypeFamily::VarBinary || operand.family == TypeFamily::Bytes) {
+      type.family = TypeFamily::VarBinary;
+      type.lengthUnit = LengthUnit::Bytes;
+    }
+    if (operand.nullability == Nullability::NotNull) type.nullability = Nullability::NotNull;
+  }
+  return type;
+}
+
 bool mysqlArithmeticNumeric(const SqlType &type) {
   return !type.arrayDimensions && !type.sqliteAffinity && type.opaqueName.empty() &&
       type.flavor.empty() && (type.family == TypeFamily::Integer ||
@@ -997,7 +1012,8 @@ class Inference {
       const auto &syntax=q.ddl->definitions[i];
       const bool spanner = c.options.extension == SqlExtension::Spanner;
       const bool auroraDsql = c.options.extension == SqlExtension::AuroraDsql;
-      auto column=declaredColumn(syntax, spanner || auroraDsql ? c.model.sourceProfile() : DialectProfile{c.dialect});
+      const bool nativeType = spanner || auroraDsql || c.options.extension == SqlExtension::MariaDbOracle;
+      auto column=declaredColumn(syntax, nativeType ? c.model.sourceProfile() : DialectProfile{c.dialect});
       auto type=*column.sqlType;
       for(const auto &key:q.ddl->constraints)if(!spanner && key.kind==ConstraintKind::PrimaryKey &&
           std::find(key.columns.begin(),key.columns.end(),syntax.name)!=key.columns.end()) {
@@ -2830,6 +2846,10 @@ class Inference {
     }
     case ExprKind::Binary: {
       const auto a=child(0),b=child(1);
+      if (c.options.extension == SqlExtension::MariaDbOracle && e.value == "CONCAT") {
+        type = mariaDbOracleConcatType(operands);
+        break;
+      }
       if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVectorDistance(e.value)) {
         const auto dimensions = [&](SqlType input, ExprId id) -> std::optional<std::uint64_t> {
           const auto &expr = q.expressions.at(id);
@@ -4008,10 +4028,19 @@ class Inference {
           type.unsignedInteger = false;
         }
         if(c.dialect==Dialect::SQLServer && (name=="COUNT" || name=="COUNT_BIG"))type.nullability=Nullability::Unknown;
-      } else if(name=="COALESCE") {
-
+      } else if(name=="COALESCE" || (c.dialect == Dialect::MariaDB && name=="NVL")) {
         type=commonResult(operands, e.origin);
         for(const auto &operand:operands)if(operand.nullability==Nullability::NotNull){type.nullability=Nullability::NotNull;break;}
+      } else if (c.dialect == Dialect::MariaDB && name == "NVL2" && operands.size() == 3) {
+        type = commonResult({operands[1], operands[2]}, e.origin);
+      } else if (c.options.extension == SqlExtension::MariaDbOracle && name == "CONCAT") {
+        type = mariaDbOracleConcatType(operands);
+      } else if (c.options.extension == SqlExtension::MariaDbOracle && name == "DECODE" && operands.size() >= 3) {
+        std::vector<SqlType> results;
+        for (std::size_t i = 2; i < operands.size(); i += 2) results.push_back(operands[i]);
+        if (operands.size() % 2 == 0) results.push_back(operands.back());
+        else results.push_back(categoryType(ValueType::Null, Nullability::Nullable));
+        type = commonResult(results, e.origin);
       } else if (pg && (name=="GREATEST" || name=="LEAST")) {
 
         type=commonResult(operands, e.origin);

@@ -142,7 +142,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -233,6 +233,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Babelfish || profile.extension == SqlExtension::AuroraDsql ||
          profile.extension == SqlExtension::Vitess || isDb2ForI(profile.extension) ||
          profile.extension == SqlExtension::Db2ForZos ||
+         profile.extension == SqlExtension::MariaDbOracle ||
          profile.dialect == Dialect::CouchbaseSql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
@@ -362,7 +363,10 @@ struct LanguageOptions : ServerVersionOptions {
     if (mySqlVersion->minor != minor) return mySqlVersion->minor > minor;
     return !mySqlVersion->patch || *mySqlVersion->patch >= patch;
   }
+  bool mysqlAnsiIdentifiers() const { return mysqlAnsiQuotes || extension == SqlExtension::MariaDbOracle; }
   bool mariaDbAtLeast(int major, int minor = 0) const {
+    if (!mariaDbVersion && extension == SqlExtension::MariaDbOracle && nativeProductVersion)
+      return nativeProductVersion->couldMeet(major, minor);
     return mariaDbVersion.value_or(std::pair<int, int>{11, 4}) >= std::pair<int, int>{major, minor};
   }
   bool sqlServerAtLeast(int version) const { return !sqlServerMajor || *sqlServerMajor >= version; }
@@ -5140,6 +5144,7 @@ struct Statement {
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
   std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {};
+  std::optional<SourceRange> mariaDbDual;
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   std::optional<PreparedSyntax> prepared;
@@ -6001,6 +6006,7 @@ struct ModelStatement {
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
   std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {};
+  std::optional<SourceRange> mariaDbDual;
   std::shared_ptr<const std::vector<MySqlExpressionWrite>> mysqlExpressionWrites = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;

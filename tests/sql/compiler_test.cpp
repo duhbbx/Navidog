@@ -1025,6 +1025,71 @@ void db2zTablePlacement() {
   CHECK(dumpAST(*compiled).find("\"db2zTable\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"restrictOnDrop\":{\"value\":false") != std::string::npos);
 }
+void mariaDbOracleQueryProfile() {
+  const auto profile = parseDialectProfile("mariadb-oracle");
+  CHECK(profile && profile->dialect == Dialect::MariaDB && profile->extension == SqlExtension::MariaDbOracle);
+  CHECK(parseDialectProfile("mariadb-oracle-mode") == profile);
+  CHECK(analysisOnlyProfile(*profile));
+  LanguageOptions options;
+  options.extension = profile->extension;
+  auto compiled = compile(profile->dialect,
+      R"sql(SELECT 1||2-3 AS "answer", 'x'||NULL, NULL||NULL, '' IS NULL FROM DUAL;)sql", options);
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(query.tables.empty() && query.mariaDbDual && compiled->source.slice(*query.mariaDbDual) == "DUAL");
+  CHECK(query.projections.front().alias == "answer");
+  const auto &difference = projection(*compiled);
+  CHECK(difference.kind == ExprKind::Binary && difference.value == "-");
+  CHECK(query.expressions.at(difference.operands.front()).value == "CONCAT");
+  const auto &concatText = compiled->model.types.get(projection(*compiled, 1).sqlType);
+  CHECK(concatText.family == TypeFamily::VarCharacter && concatText.nullability == Nullability::NotNull);
+  CHECK(compiled->model.types.get(projection(*compiled, 2).sqlType).nullability == Nullability::Nullable);
+
+  compiled = compile(profile->dialect, "SELECT 1 UNION SELECT 2 INTERSECT SELECT 2;", options);
+  success(*compiled);
+  const auto &set = *compiled->model.at(compiled->model.roots.front() - 1).setOperation;
+  CHECK(set.kind == SetKind::Intersect);
+  CHECK(compiled->model.at(set.left - 1).setOperation->kind == SetKind::Union);
+  compiled = compile(profile->dialect, "SELECT 1 MINUS ALL SELECT 2;", options);
+  success(*compiled);
+  const auto &minus = *compiled->model.at(compiled->model.roots.front() - 1).setOperation;
+  CHECK(minus.kind == SetKind::Except && minus.all);
+
+  auto base = compile(Dialect::MariaDB, R"sql(SELECT "answer", 1||2;)sql");
+  success(*base);
+  CHECK(projection(*base).kind == ExprKind::String);
+  CHECK(projection(*base, 1).value == "OR");
+  options.nativeProductVersion = EngineVersion{10, 5};
+  CHECK(has(*compile(profile->dialect, "SELECT 1 MINUS SELECT 2;", options), DiagnosticCode::UnsupportedVersion));
+}
+
+void mariaDbOracleDeclaredTypes() {
+  const auto profile = *parseDialectProfile("mariadb-oracle");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto compiled = compile(profile.dialect, R"sql(
+    CREATE TABLE tt (n NUMBER, n2 NUMBER(65,38), ts DATE, v VARCHAR2(16),
+                     bin RAW(4), big_text CLOB, big_blob BLOB, tiny BLOB(100),
+                     wide RAW(65536), empty_width NUMBER(0,0));
+    ALTER TABLE tt ADD COLUMN modified_at DATE;
+    SELECT n, n2, ts, v, bin, big_text, big_blob, tiny, wide, empty_width, CAST(ts AS DATE), modified_at FROM tt;
+  )sql", options);
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
+  const auto type = [&](std::size_t i) -> const SqlType & {
+    return compiled->model.types.get(query.expressions.at(query.projections.at(i).expression).sqlType);
+  };
+  CHECK(type(0).family == TypeFamily::Floating && type(0).bits == 64);
+  CHECK(type(1).family == TypeFamily::Decimal && type(1).precision == 65 && type(1).scale == 38);
+  CHECK(type(2).family == TypeFamily::Timestamp && type(2).flavor == "datetime");
+  CHECK(type(3).family == TypeFamily::VarCharacter && type(3).length == 16);
+  CHECK(type(4).family == TypeFamily::VarBinary && type(4).length == 4);
+  CHECK(type(5).flavor == "LONGTEXT" && type(6).flavor == "LONGBLOB");
+  CHECK(type(7).flavor == "TINYBLOB" && type(8).flavor == "MEDIUMBLOB");
+  CHECK(type(9).precision == 10 && type(9).scale == 0);
+  CHECK(type(10).family == TypeFamily::Date);
+  CHECK(type(11).family == TypeFamily::Timestamp && type(11).flavor == "datetime");
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -12226,6 +12291,8 @@ int main() {
       {"Db2 for z/OS physical storage structure and canonical names", db2zStorageProfile},
       {"Db2 for z/OS table space allocation and range partitions", db2zTableSpaceProfile},
       {"Db2 for z/OS table placement is separate from SQL schema binding", db2zTablePlacement},
+      {"MariaDB Oracle mode lexical and set operator semantics", mariaDbOracleQueryProfile},
+      {"MariaDB Oracle mode declares native storage types", mariaDbOracleDeclaredTypes},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

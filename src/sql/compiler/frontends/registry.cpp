@@ -88,6 +88,8 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}, nullptr},
     {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}, makeParser<YugabyteParser>},
     {"oceanbase-mysql", {Dialect::OceanBase, SqlExtension::None}, nullptr},
+    {"mariadb-oracle", {Dialect::MariaDB, SqlExtension::MariaDbOracle}, makeParser<MariaDbOracleParser>},
+    {"mariadb-oracle-mode", {Dialect::MariaDB, SqlExtension::MariaDbOracle}, makeParser<MariaDbOracleParser>},
     {"oceanbase-oracle", {Dialect::Oracle, SqlExtension::OceanBaseOracle}, makeParser<OceanBaseOracleParser>},
     {"dameng", {Dialect::Oracle, SqlExtension::Dameng}, makeParser<DamengParser>},
     {"prestosql", {Dialect::Trino, SqlExtension::PrestoSql}, makeParser<PrestoSqlParser>},

@@ -4571,6 +4571,10 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
   db2zStorageJson(out, s.db2zStorage);
+  if (s.mariaDbDual) {
+    out << ",\"mariaDbDual\":";
+    range(out, *s.mariaDbDual);
+  }
   if (s.db2iLabel)
     db2iLabelJson(out, *s.db2iLabel, [&](const auto &q) { names(out, c, q); },
                  [&](const auto &name) { namePartJson(out, c, name); });
@@ -4985,6 +4989,10 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
     db2zStorageJson(out, m.db2zStorage);
+    if (m.mariaDbDual) {
+      out << ",\"mariaDbDual\":";
+      range(out, *m.mariaDbDual);
+    }
     if (m.db2iLabel)
       db2iLabelJson(out, *m.db2iLabel, [&](const auto &q) { strings(out, q); },
                    [&](const auto &name) { out << json(name); });

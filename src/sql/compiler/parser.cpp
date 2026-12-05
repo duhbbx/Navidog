@@ -941,7 +941,8 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       const bool comparison=op=="=" || op=="<>" || op=="<" || op==">" ||
           op=="<=" || op==">=" || op=="NULL_SAFE_EQUAL";
       const bool predicate=op=="LIKE" || op=="REGEXP";
-      const auto maximum=comparison?3:predicate && context_.dialect==Dialect::MariaDB?2:op=="CONCAT"?0:1;
+      const bool simpleConcat = op == "CONCAT" && context_.options.extension != SqlExtension::MariaDbOracle;
+      const auto maximum = comparison ? 3 : predicate && context_.dialect == Dialect::MariaDB ? 2 : simpleConcat ? 0 : 1;
       if (mysqlExpressionLevel(left)>maximum)
         fail("this operator operand requires parentheses in this dialect");
     }

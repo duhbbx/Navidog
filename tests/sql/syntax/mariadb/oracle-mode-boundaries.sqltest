@@ -1,0 +1,15 @@
+case mariadb-native-number-requires-mode semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_off (n NUMBER);
+SQL
+case mariadb-native-varchar2-requires-mode semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_off (n VARCHAR2(16));
+SQL
+case mariadb-native-raw-requires-mode semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_off (n RAW(5));
+SQL
+case mariadb-native-clob-requires-mode semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ora_off (n CLOB);
+SQL
+case mariadb-native-nvl-available valid <<SQL
+SELECT NVL(NULL,1), NVL2(NULL,1,2);
+SQL

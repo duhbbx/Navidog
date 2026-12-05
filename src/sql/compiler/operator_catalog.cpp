@@ -236,9 +236,11 @@ const std::unordered_map<std::string, Entries> &registry() {
     for(auto name:{"LEFT","RIGHT"})add(name,scalar,PG|MY|SS|FB,2,2,ValueType::String);
     add("IFNULL",scalar,MY|SQ,2,2,ValueType::Unknown,false,true);
     add("IF",scalar,MY,3,3,ValueType::Unknown,false,true);
-    add("NVL",scalar,ORA,2,2,ValueType::Unknown,false,true);
-    add("NVL2",scalar,ORA,3,3);
+    add("NVL",scalar,ORA|mask(Dialect::MariaDB),2,2,ValueType::Unknown,false,true);
+    add("NVL2",scalar,ORA|mask(Dialect::MariaDB),3,3);
     add("DECODE",scalar,ORA,3,many);
+    add("DECODE",scalar,mask(Dialect::MariaDB),2,2,ValueType::Binary);
+    add("SYSDATE",scalar,mask(Dialect::MariaDB),0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Volatile);
     add("SYS_CONNECT_BY_PATH",scalar,ORA,2,2,ValueType::String,false,false,false,
         FunctionVolatility::Stable);
     add("ISNULL",scalar,SS,2,2,ValueType::Unknown,true);
@@ -405,6 +407,9 @@ const std::unordered_map<std::string, Entries> &registry() {
     addProfile(openGauss, "WORKING_VERSION_NUM", scalar, 0, 0, volatileCall, int32, true);
     addProfile(openGauss, "INSTR", scalar, 2, 4, FunctionVolatility::Immutable, int32, true,
                {*text, *text, *int32, *int32});
+
+    constexpr DialectProfile mariaOracle{Dialect::MariaDB, SqlExtension::MariaDbOracle};
+    addProfile(mariaOracle, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
 
     constexpr DialectProfile dameng{Dialect::Oracle, SqlExtension::Dameng};
     auto nullableInteger = *integer;

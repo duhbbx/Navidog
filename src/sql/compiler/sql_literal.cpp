@@ -265,7 +265,7 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
   map.size = decodedSize;
   std::size_t opening = 1, closing = 1;
   const auto initial = text.front();
-  if (initial == '\'' || (initial == '"' && mysql && !options.mysqlAnsiQuotes)) {
+  if (initial == '\'' || (initial == '"' && mysql && !options.mysqlAnsiIdentifiers())) {
     map.quote = initial;
     map.backslash = mysql && !options.mysqlNoBackslashEscapes;
   } else if (dialect == Dialect::PostgreSQL && initial == '$') {
