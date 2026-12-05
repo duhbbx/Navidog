@@ -3725,6 +3725,38 @@ void explainJson(std::ostream &out, const std::shared_ptr<const PostgresExplain>
   }
   out << "]}";
 }
+void druidIngestionJson(std::ostream &out, const std::optional<DruidIngestion> &ingestion) {
+  if (!ingestion) return;
+  const auto &load = *ingestion;
+  constexpr const char *modes[]{"append", "all", "filter"};
+  constexpr const char *styles[]{"identifier", "literal", "floor", "time-floor"};
+  out << ",\"druidIngestion\":{\"overwrite\":"
+      << json(modes[static_cast<std::size_t>(load.overwrite)])
+      << ",\"overwriteWhere\":" << load.overwriteWhere
+      << ",\"granularity\":" << json(load.granularity)
+      << ",\"granularitySyntax\":" << json(styles[static_cast<std::size_t>(load.granularitySyntax)])
+      << ",\"range\":";
+  range(out, load.origin);
+  out << ",\"partitionRange\":";
+  range(out, load.partitionOrigin);
+  if (load.overwrite != DruidOverwriteMode::Append) {
+    out << ",\"overwriteRange\":";
+    range(out, load.overwriteOrigin);
+  }
+  if (!load.clusteredBy.empty()) {
+    out << ",\"clusterRange\":";
+    range(out, load.clusterOrigin);
+  }
+  out << ",\"clusteredBy\":[";
+  bool comma = false;
+  for (const auto &key : load.clusteredBy) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"expr\":" << key.expression << ",\"descending\":" << (key.descending ? "true" : "false")
+        << ",\"explicitAscending\":" << (key.explicitAscending ? "true" : "false") << '}';
+  }
+  out << "]}";
+}
 template<class Spec, class WriteName, class WriteColumn>
 void multiInsertJson(std::ostream &out, const std::shared_ptr<const Spec> &insert, QueryId source,
                      WriteName writeName, WriteColumn writeColumns) {
@@ -3819,6 +3851,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   tiDbRecoveryJson(out, s.tiDbRecovery, [&](const auto &n) { names(out, c, n); },
                   [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
+  druidIngestionJson(out, s.druidIngestion);
   multiInsertJson(out, s.oracleMultiInsert, s.source,
       [&](const auto &n) { names(out, c, n); }, [&](const auto &columns) { names(out, c, columns); });
   h2ExplainJson(out, s.h2Explain, s.source);
@@ -4192,6 +4225,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     tiDbRecoveryJson(out, m.tiDbRecovery, [&](const auto &n) { strings(out, n); },
                     [&](const auto &n) { out << json(n); });
     currentOfJson(out, m.currentOf, [&](const auto &n) { out << json(n); });
+    druidIngestionJson(out, m.druidIngestion);
     multiInsertJson(out, m.oracleMultiInsert, m.source,
         [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });
     h2ExplainJson(out, m.h2Explain, m.source);

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,441 条用例全部通过**，本批新增 57 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,487 条用例全部通过**，本批新增 46 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -48,6 +48,7 @@
 | 36 | Azure Synapse 专用 SQL 池 | T-SQL 词法和独立建表前端，保留分布方式、存储索引、CTAS、范围边界和非强制键。支持数据库级分布开关、CTAS 查询提示和脚本内表重命名。 | 补 COPY INTO 和实际专用 SQL 池验收。 |
 | 37 | Firebolt、Firebolt Core | 共享词法与建表前端，Core 提供独立配置。支持主索引、分区、列级压缩、CTAS 部分列改名、外键类型和咨询性唯一约束。Core 已实测。 | 补生成列依赖与写入限制、STRUCT、统计列，托管版和桌面 HTTP 验收。 |
 | 38 | Greenplum、Apache Cloudberry | 增加 Greenplum 独立入口，共享分布、追加优化存储、列压缩和 CTAS 规则。绑定分布键并核对唯一约束覆盖，IR 标记不强制执行的外键。 | 补传统分区、更多表级选项和两个集群的直接验收。 |
+| 39 | Apache Druid | 独立词法和本地前端。保留摄取语句、时间分区、聚簇项和覆盖条件，按摄取列名更新脚本目录。已对照 Druid 39.0.0 官方解析器。 | 补覆盖区间对齐、VALUES 来源、SET 查询上下文、EXTERN 和服务端任务验收。 |
 
 ## 待接入的 SQL 前端
 
@@ -80,6 +81,7 @@
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
 | 已接入基础 | IoTDB 树模型 | 待覆盖项见第 20 项，同时保留表模型连接配置。 |
+| 已接入本地编译 | Apache Druid | 覆盖范围见第 39 项。桌面连接和任务执行待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -118,6 +120,7 @@
 | Firebolt Core | 43 | 运行环境特性、主索引、表与列压缩、CTAS 输出列、外键与咨询性唯一约束的目录绑定 |
 | Azure Synapse 专用 SQL 池 | 58 | Hash、Round Robin、Replicate、行存与列存索引、分区常量、CTAS 列绑定和 MAXDOP、非强制主键与唯一键、临时表、数据库兼容级别和 RENAME OBJECT |
 | Apache Drill | 49 | 文件路径、反引号、工作区、查询构造、分区 CTAS、输出别名、零基下标、元数据行过滤及诊断 |
+| Apache Druid | 46 | ANSI 引号与大小写、参数、摄取、时间分区、聚簇列、覆盖谓词和查询目录 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
 | MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
@@ -421,3 +424,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Cassandra 新增 42 条，ScyllaDB 新增 18 条。词法支持键空间属性映射，IR 保留副本策略、配置与 Tablets。脚本跟踪 `USE`，删除键空间会隐藏目录快照里的旧表，重建后可继续声明新表。对照 Cassandra 4.1.9 和 ScyllaDB 6.2.3 验证常用场景。ScyllaDB 2026.4 的默认副本配置按官方文档加本地回归。 [Cassandra CQL DDL](https://cassandra.apache.org/doc/4.1/cassandra/cql/ddl.html) [ScyllaDB CQL DDL](https://docs.scylladb.com/manual/stable/cql/ddl.html)
 
 - 2026-12-05 · Cassandra 新增 39 条，ScyllaDB 新增 18 条。集合索引保留 `KEYS`、`VALUES`、`ENTRIES`、`FULL`。ScyllaDB 本地二级索引匹配完整分区键和顺序。Cassandra SAI 检查版本和文本选项的目标类型。原生对照 Cassandra 4.1.9、5.0.9 和 ScyllaDB 6.2.3。 [Cassandra 二级索引](https://cassandra.apache.org/doc/latest/cassandra/developing/cql/indexes.html) [ScyllaDB 本地二级索引](https://docs.scylladb.com/manual/stable/features/local-secondary-indexes.html)
+
+- 2026-12-05 · Apache Druid 新增 46 条。支持数据源摄取、时间分区、按名称绑定的聚簇列、`REPLACE OVERWRITE` 和 `EXPLAIN PLAN FOR`，保留源码范围和脚本目录。对照 Druid 39.0.0 的 SQL 解析器及独立区间验证入口。全服务端任务、区间对齐和扩展行源待补。 [SQL 摄取语法](https://druid.apache.org/docs/latest/multi-stage-query/reference/) [Druid 39](https://druid.apache.org/downloads/)

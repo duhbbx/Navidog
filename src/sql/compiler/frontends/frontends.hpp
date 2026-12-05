@@ -170,6 +170,20 @@ private:
   void tableLayout(DdlSyntax &);
   ExprId storageParameter();
 };
+class DruidParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  std::optional<Statement> dialectStatement() override;
+  bool customAliasBoundary() const override;
+  void pagination(SelectStatement &) override;
+  Statement ingestionStatement();
+  void validateDialectStatement(const Statement &) override;
+  void partitionGranularity(DruidIngestion &);
+};
 class DrillParser final : public Parser {
 public:
   using Parser::Parser;

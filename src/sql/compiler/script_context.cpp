@@ -755,7 +755,7 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
     d->ivorySessionMode = d->ivoryEffectiveMode = d->names.ivorySqlMode;
   }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
-  d->insensitive = dialect != Dialect::Cassandra &&
+  d->insensitive = dialect != Dialect::Cassandra && dialect != Dialect::Druid &&
       (caseInsensitiveIdentifiers(dialect) ||
        (base ? base->relationNameEquals("A", "a") : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite)));
 }
@@ -3302,6 +3302,39 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       }
     }
     return {};
+  }
+  if (q.druidIngestion && q.source && q.targetReference && !q.targetReference->name.empty()) {
+    const auto &reference = q.targetReference->name;
+    const auto identity = d->key(q.context, reference);
+    auto table = d->output(program, q.source);
+    const auto previous = findTable(q.context, reference);
+    if (previous && previous->kindKnown && previous->kind != ObjectKind::Table)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Druid ingestion target must be a datasource"};
+    if (q.druidIngestion->overwrite != DruidOverwriteMode::All) {
+      if (previous) {
+        std::unordered_set<std::string_view> loaded;
+        for (const auto &column : table.columns) loaded.insert(column.name);
+        std::vector<ColumnDefinition> retained;
+        for (const auto &column : previous->columns)
+          if (!loaded.count(column.name)) retained.push_back(column);
+        table.columns.insert(table.columns.end(), retained.begin(), retained.end());
+        table.complete &= previous->complete;
+        table.arityKnown &= previous->arityKnown;
+      } else if (!tableLookupComplete(q.context, reference)) {
+        table.complete = false;
+        table.arityKnown = false;
+      }
+    }
+    if (std::none_of(table.columns.begin(), table.columns.end(), [](const auto &column) { return column.name == "__time"; })) {
+      SqlType timestamp;
+      timestamp.family = TypeFamily::Timestamp;
+      ColumnDefinition time{"__time", valueCategory(timestamp), std::make_shared<const SqlType>(std::move(timestamp))};
+      table.columns.insert(table.columns.begin(), std::move(time));
+    }
+    table.database = identity.database;
+    table.schema = identity.schema;
+    table.name = identity.name;
+    return d->put(identity, {State::Present, std::move(table)}, q.origin);
   }
   if (!q.ddl)
     return {};

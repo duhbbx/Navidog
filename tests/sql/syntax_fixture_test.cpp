@@ -148,7 +148,7 @@ void loadCatalog(sql::Dialect dialect, const sql::LanguageOptions &options, cons
   // Read-only query frontends need a separate declaration dialect to seed
   // fixture catalogs. H2 and PostgreSQL supply the respective identifier rules.
   const auto declarationDialect = dialect == sql::Dialect::Kylin ? sql::Dialect::H2 :
-      dialect == sql::Dialect::InfluxDb3 ? sql::Dialect::PostgreSQL : dialect;
+      (dialect == sql::Dialect::InfluxDb3 || dialect == sql::Dialect::Druid) ? sql::Dialect::PostgreSQL : dialect;
   auto schema = sql::compile(declarationDialect, block.text, options);
   if (!schema->ok()) {
     std::ostringstream error;
@@ -220,6 +220,7 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
   case Dialect::Tdengine:
   case Dialect::IoTDbTable:
   case Dialect::Cassandra:
+  case Dialect::Druid:
   case Dialect::GoogleSql: options.nativeProductVersion = parsed; break;
   case Dialect::Oracle:
     options.oracleMajor = parsed->major;

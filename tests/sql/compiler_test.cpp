@@ -1190,6 +1190,24 @@ void flinkFrontend() {
   CHECK(read.expressions.at(read.projections.at(1).expression).binding);
   CHECK(dumpModel(*compiled).find("\"notEnforced\":true") != std::string::npos);
 }
+void druidIngestionModel() {
+  const auto result = compile(Dialect::Druid,
+      "INSERT INTO events SELECT TIMESTAMP '2026-12-01 00:00:00' AS __time, 1 AS n "
+      "PARTITIONED BY TIME_FLOOR(__time, 'P1D') CLUSTERED BY n; "
+      "REPLACE INTO events OVERWRITE WHERE __time >= TIMESTAMP '2026-12-01 00:00:00' "
+      "AND __time < TIMESTAMP '2026-12-02 00:00:00' SELECT __time, n AS item FROM events "
+      "PARTITIONED BY DAY CLUSTERED BY 2; SELECT n,item FROM events;");
+  success(*result);
+  const auto &first = result->model.front();
+  const auto &load = *first.druidIngestion;
+  CHECK(load.overwrite == DruidOverwriteMode::Append && load.granularitySyntax == DruidGranularitySyntax::TimeFloor);
+  CHECK(load.granularity == "P1D" && load.clusteredBy.size() == 1);
+  CHECK(first.targetReference->name.front() == "events");
+  const auto &replace = result->model.at(result->model.roots.at(1) - 1);
+  CHECK(replace.replaceExisting && replace.druidIngestion->overwrite == DruidOverwriteMode::Filter);
+  CHECK(replace.expressions.at(replace.druidIngestion->overwriteWhere).value == "AND");
+  CHECK(dumpModel(*result).find("\"granularity\":\"P1D\"") != std::string::npos);
+}
 void cqlKeyspaceCatalogModel() {
   MemoryCatalog catalog;
   catalog.objects.push_back({CatalogObjectKind::Schema, "", "", "legacy"});
@@ -10628,6 +10646,7 @@ int main() {
       {"Flink streaming table attributes survive lowering", flinkFrontend},
       {"Cassandra and Scylla preserve CQL primary keys, TTL and read controls", cqlFrontends},
       {"CQL keyspace state shadows stale catalog relations and resolves USE", cqlKeyspaceCatalogModel},
+      {"Druid ingestion retains overwrite intervals and script datasource columns", druidIngestionModel},
       {"CQL secondary index IR preserves selectors and Scylla local partition keys", cqlIndexModel},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},

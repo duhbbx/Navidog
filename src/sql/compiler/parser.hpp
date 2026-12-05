@@ -90,6 +90,7 @@ void validateSunDbLayouts(Compilation &);
 void validateVastbaseLayouts(Compilation &);
 void validateFlinkLayouts(Compilation &);
 void validateCqlSemantics(Compilation &);
+void validateDruidIngestion(Compilation &, const ModelStatement &, const ModelStatement &, const TableDefinition &);
 void validateCqlIndex(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateOscarIndexNames(Compilation &);
 void validateManticore(Compilation &);

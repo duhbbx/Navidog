@@ -60,6 +60,7 @@ enum class Dialect {
   MonetDb,
   Ydb,
   Drill,
+  Druid,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -209,7 +210,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::HighGoMySql || profile.extension == SqlExtension::SingleStore ||
          profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
-         profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill ||
+         profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill || profile.dialect == Dialect::Druid ||
          profile.extension == SqlExtension::SynapseDedicated || isFireboltFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -4309,6 +4310,16 @@ template<class Names, class Name> struct BasicTiDbRecovery {
 };
 using TiDbRecoverySyntax = BasicTiDbRecovery<QualifiedName, NamePart>;
 using ModelTiDbRecovery = BasicTiDbRecovery<std::vector<std::string>, std::string>;
+enum class DruidOverwriteMode { Append, All, Filter };
+enum class DruidGranularitySyntax { Identifier, Literal, Floor, TimeFloor };
+struct DruidIngestion {
+  DruidOverwriteMode overwrite = DruidOverwriteMode::Append;
+  DruidGranularitySyntax granularitySyntax = DruidGranularitySyntax::Identifier;
+  std::string granularity;
+  ExprId overwriteWhere = 0;
+  std::vector<OrderItem> clusteredBy;
+  SourceRange origin, partitionOrigin, overwriteOrigin, clusterOrigin;
+};
 struct Statement {
   StatementKind kind = StatementKind::Select;
   std::optional<DdlSyntax> ddl;
@@ -4344,6 +4355,7 @@ struct Statement {
   std::shared_ptr<const SqlServerCursorSyntax> sqlServerCursor;
   std::optional<CurrentOfSyntax> currentOf;
   std::shared_ptr<const OracleMultiInsert> oracleMultiInsert;
+  std::optional<DruidIngestion> druidIngestion;
   std::shared_ptr<const TriggerSyntax> trigger;
   std::shared_ptr<const PackageSyntax> package;
   std::shared_ptr<const CopySyntax> copy;
@@ -5113,6 +5125,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelSqlServerCursor> sqlServerCursor;
   std::optional<ModelCurrentOf> currentOf;
   std::shared_ptr<const ModelOracleMultiInsert> oracleMultiInsert;
+  std::optional<DruidIngestion> druidIngestion;
   std::shared_ptr<const ModelTrigger> trigger;
   std::shared_ptr<const ModelPackage> package;
   std::shared_ptr<const ModelCopy> copy;

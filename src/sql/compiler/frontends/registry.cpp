@@ -60,7 +60,8 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::Cassandra, "cassandra", makeParser<CqlParser>},
     {Dialect::MonetDb, "monetdb", makeParser<MonetDbParser>},
     {Dialect::Ydb, "ydb", makeParser<YdbParser>},
-    {Dialect::Drill, "drill", makeParser<DrillParser>}
+    {Dialect::Drill, "drill", makeParser<DrillParser>},
+    {Dialect::Druid, "druid", makeParser<DruidParser>}
 };
 
 struct NamedProfile {

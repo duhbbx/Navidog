@@ -1,0 +1,159 @@
+catalog druid_input <<SQL
+CREATE TABLE druid.source_events (__time TIMESTAMP, message TEXT, group_id INTEGER, "Country" TEXT);
+CREATE TABLE druid.preserved (__time TIMESTAMP, old_detail TEXT);
+SQL
+case druid-select-case-and-quoted-names valid catalog=druid_input <<SQL
+SELECT group_id, "Country" AS CountryAlias FROM druid.source_events WHERE group_id = 4;
+SQL
+case druid-select-unquoted-name-keeps-case valid catalog=druid_input <<SQL
+SELECT Country FROM druid.source_events;
+SQL
+case druid-case-sensitive-column-reference semantic-error UnknownColumn catalog=druid_input <<SQL
+SELECT country FROM druid.source_events;
+SQL
+case druid-positional-parameter valid catalog=druid_input <<SQL
+SELECT group_id FROM druid.source_events WHERE group_id = ?;
+SQL
+case druid-ingest-creates-datasource-by-name valid catalog=druid_input <<SQL
+INSERT INTO druid.daily SELECT __time, group_id FROM source_events
+PARTITIONED BY DAY CLUSTERED BY group_id;
+SELECT group_id, __time FROM daily;
+SQL
+case druid-ingest-dash-name-valid valid catalog=druid_input <<SQL
+INSERT INTO "Event-Archive" SELECT __time, "Country" FROM source_events PARTITIONED BY HOUR;
+SELECT "Country" FROM "Event-Archive";
+SQL
+case druid-ingest-target-schema-restricted syntax-error ExpectedToken <<SQL
+INSERT INTO lookup.staging SELECT 1 AS id PARTITIONED BY ALL;
+SQL
+case druid-ingest-time-unit-floor-valid valid catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,group_id FROM source_events PARTITIONED BY FLOOR(__time TO HOUR);
+SQL
+case druid-ingest-time-floor-string-valid valid catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,group_id FROM source_events PARTITIONED BY TIME_FLOOR("__time", 'PT15M');
+SQL
+case druid-ingest-floor-accepts-standard-quarter valid catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,group_id FROM source_events PARTITIONED BY FLOOR(__time TO QUARTER);
+SQL
+case druid-ingest-time-floor-rejects-nonstandard-period semantic-error InvalidQueryShape catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,group_id FROM source_events PARTITIONED BY TIME_FLOOR(__time, 'P2D');
+SQL
+case druid-ingest-time-floor-requires-time-column semantic-error InvalidQueryShape catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,group_id FROM source_events PARTITIONED BY TIME_FLOOR(group_id, 'P1D');
+SQL
+case druid-ingest-time-floor-case-sensitive semantic-error InvalidQueryShape catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time FROM source_events PARTITIONED BY FLOOR("__TIME" TO DAY);
+SQL
+case druid-ingest-time-floor-requires-literal-period syntax-error ExpectedToken <<SQL
+INSERT INTO daily SELECT 1 AS a PARTITIONED BY TIME_FLOOR(__time, period);
+SQL
+case druid-ingest-granularity-literal valid version=39.0 catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,msg.message FROM source_events AS msg PARTITIONED BY 'PT1H';
+SQL
+case druid-ingest-granularity-identifier valid catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,message FROM source_events PARTITIONED BY PT8H;
+SQL
+case druid-ingest-granularity-literal-version-25 semantic-error UnsupportedVersion version=25.0 catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,message FROM source_events PARTITIONED BY 'DAY';
+SQL
+case druid-ingest-requires-partitioning syntax-error ExpectedToken <<SQL
+INSERT INTO daily SELECT TIMESTAMP '2026-12-01 00:00:00' AS __time, 1 AS id;
+SQL
+case druid-ingest-granularity-not-arbitrary semantic-error InvalidQueryShape catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,message FROM source_events PARTITIONED BY every_hour;
+SQL
+case druid-ingest-without-time-allowed-for-all valid <<SQL
+INSERT INTO daily SELECT 1 AS id PARTITIONED BY ALL TIME;
+SELECT __time, id FROM daily;
+SQL
+case druid-ingest-no-time-column-for-day semantic-error InvalidQueryShape <<SQL
+INSERT INTO daily SELECT 1 AS id PARTITIONED BY DAY;
+SQL
+case druid-ingest-outer-limit-all-time-valid valid catalog=druid_input <<SQL
+INSERT INTO daily SELECT message FROM source_events LIMIT 1 OFFSET 1 PARTITIONED BY ALL;
+SQL
+case druid-ingest-outer-limit-needs-all semantic-error InvalidQueryShape catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,message FROM source_events LIMIT 1 PARTITIONED BY DAY;
+SQL
+case druid-ingest-inner-limit-time-valid valid catalog=druid_input <<SQL
+INSERT INTO daily SELECT limited.__time, limited.message FROM (SELECT __time,message FROM source_events LIMIT 1) AS limited
+PARTITIONED BY DAY;
+SQL
+case druid-ingest-order-by-direct-syntax-is-forbidden semantic-error InvalidQueryShape catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,message FROM source_events ORDER BY message PARTITIONED BY DAY;
+SQL
+case druid-ingest-cluster-by-position valid catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,message FROM source_events PARTITIONED BY DAY CLUSTERED BY 2;
+SQL
+case druid-ingest-cluster-by-null-input-name semantic-error UnknownColumn catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,message FROM source_events PARTITIONED BY DAY CLUSTERED BY missing;
+SQL
+case druid-ingest-cluster-by-position-out-of-bounds semantic-error InvalidQueryShape catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,message FROM source_events PARTITIONED BY DAY CLUSTERED BY 3;
+SQL
+case druid-ingest-cluster-by-descending-forbidden semantic-error InvalidQueryShape catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,message FROM source_events PARTITIONED BY DAY CLUSTERED BY message DESC;
+SQL
+case druid-ingest-cluster-by-derived-expression valid catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time,message FROM source_events PARTITIONED BY DAY CLUSTERED BY LENGTH(message);
+SQL
+case druid-ingest-duplicate-output-symbol semantic-error DuplicateAlias catalog=druid_input <<SQL
+INSERT INTO daily SELECT __time, message AS tag, group_id AS tag FROM source_events PARTITIONED BY DAY;
+SQL
+case druid-replace-overwrite-all-creates-new-datasource valid catalog=druid_input <<SQL
+REPLACE INTO daily OVERWRITE ALL SELECT __time,message FROM source_events PARTITIONED BY DAY;
+SELECT message FROM daily;
+SQL
+case druid-replace-overwrite-filter-time-only valid catalog=druid_input <<SQL
+REPLACE INTO daily OVERWRITE WHERE __time >= TIMESTAMP '2026-11-01 00:00:00' AND __time < TIMESTAMP '2026-12-01 00:00:00'
+SELECT __time,group_id FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-replace-overwrite-filter-rejects-other-column semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO daily OVERWRITE WHERE published >= TIMESTAMP '2026-11-01 00:00:00'
+SELECT __time,group_id FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-replace-overwrite-filter-rejects-text-value semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO daily OVERWRITE WHERE __time >= '2026-11-01'
+SELECT __time,group_id FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-replace-overwrite-filter-rejects-reversed-operand semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO daily OVERWRITE WHERE TIMESTAMP '2026-11-01 00:00:00' <= __time
+SELECT __time,group_id FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-replace-overwrite-filter-no-equality semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO daily OVERWRITE WHERE __time = TIMESTAMP '2026-11-01 00:00:00'
+SELECT __time,group_id FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-replace-overwrite-filter-between-valid valid catalog=druid_input <<SQL
+REPLACE INTO daily OVERWRITE WHERE __time BETWEEN TIMESTAMP '2026-11-01 00:00:00.000' AND TIMESTAMP '2026-11-30 23:59:59.999'
+SELECT __time FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-replace-overwrite-required syntax-error ExpectedToken <<SQL
+REPLACE INTO daily SELECT 1 AS id PARTITIONED BY ALL;
+SQL
+case druid-ingestion-with-cte valid catalog=druid_input <<SQL
+INSERT INTO daily WITH chosen AS (SELECT __time,group_id FROM source_events WHERE group_id=3)
+SELECT __time,group_id FROM chosen PARTITIONED BY DAY CLUSTERED BY group_id;
+SQL
+case druid-ingestion-inserts-by-name-remain-visible valid catalog=druid_input <<SQL
+INSERT INTO preserved SELECT __time,group_id FROM source_events PARTITIONED BY DAY;
+SELECT old_detail,group_id FROM preserved;
+SQL
+case druid-replace-all-updates-datasource-shape semantic-error UnknownColumn catalog=druid_input <<SQL
+REPLACE INTO preserved OVERWRITE ALL SELECT __time,group_id FROM source_events PARTITIONED BY DAY;
+SELECT old_detail FROM preserved;
+SQL
+case druid-replace-filter-keeps-other-partitions-schema valid catalog=druid_input <<SQL
+REPLACE INTO preserved OVERWRITE WHERE __time >= TIMESTAMP '2026-11-01 00:00:00' AND __time < TIMESTAMP '2026-12-01 00:00:00'
+SELECT __time,group_id FROM source_events PARTITIONED BY MONTH;
+SELECT old_detail,group_id FROM preserved;
+SQL
+case druid-explain-select-valid valid catalog=druid_input <<SQL
+EXPLAIN PLAN FOR SELECT message FROM source_events WHERE group_id = 42;
+SQL
+case druid-explain-ingest-valid valid catalog=druid_input <<SQL
+EXPLAIN PLAN FOR INSERT INTO daily SELECT __time,message FROM source_events PARTITIONED BY DAY;
+SQL
+case druid-unavailable-generic-create-table unsupported <<SQL
+CREATE TABLE staging (id INT);
+SQL

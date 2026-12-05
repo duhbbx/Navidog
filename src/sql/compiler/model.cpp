@@ -1776,7 +1776,7 @@ public:
       if (prepared.action == PreparedAction::Execute || immediate)
         m.transactionEffect = TransactionEffect::Dynamic;
     }
-    if (s.target) {
+    if (s.target && !s.druidIngestion) {
       const auto targetName = qualified(c, s.target->name);
       for (std::size_t i = 0; i < tables.size(); ++i) {
         const auto tableName = qualified(c, tables[i].name);
@@ -3486,6 +3486,14 @@ public:
       }
       names.postgresPreparedParameters = outerParameters;
     }
+    if (s.druidIngestion && m.source) {
+      m.druidIngestion = *s.druidIngestion;
+      auto &ingestion = *m.druidIngestion;
+      ingestion.overwriteWhere = ids.at(ingestion.overwriteWhere);
+      for (auto &key : ingestion.clusteredBy) key.expression = ids.at(key.expression);
+      const auto &input = c.model.queries.at(m.source - 1);
+      validateDruidIngestion(c, m, input, output(input));
+    }
     if (s.oracleMultiInsert) {
       auto insert = std::make_shared<ModelOracleMultiInsert>();
       insert->first = s.oracleMultiInsert->first;
@@ -3620,7 +3628,7 @@ public:
                    "unknown LOAD DATA target column: " + m.columns[i]);
       }
     }
-    if (m.kind == StatementKind::Insert || m.h2MergeKeys) {
+    if ((m.kind == StatementKind::Insert && !m.druidIngestion) || m.h2MergeKeys) {
       const auto *definition = m.target ? m.target->definition.get() : nullptr;
       const auto label = m.h2MergeKeys ? "MERGE" : m.firebirdUpsert ? "UPDATE OR INSERT" : "INSERT";
       validateTargetColumns(m.columns, s.columns, definition, label);
@@ -5417,6 +5425,10 @@ private:
     if (s.questDbSample)
       for (const auto &fill : s.questDbSample->fill) work.push_back(fill.value);
     work.push_back(s.systemTime);
+    if (s.druidIngestion) {
+      work.push_back(s.druidIngestion->overwriteWhere);
+      for (const auto &key : s.druidIngestion->clusteredBy) work.push_back(key.expression);
+    }
     if (s.cqlRead) work.push_back(s.cqlRead->perPartitionLimit);
     if (s.cqlWrite) {
       work.push_back(s.cqlWrite->ttl);
@@ -9698,6 +9710,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
                      const NameResolutionContext &initialNames) {
   auto names = initialNames;
   if (c.options.extension == SqlExtension::HighGoMySql) names.separateMySqlSchema = true;
+  if (c.dialect == Dialect::Druid && names.schema.empty()) names.schema = "druid";
   ScriptContext script(c.dialect, catalog, names);
   std::vector<QueryId> bindingOrder;
   Lowering lower(c, &script, names, bindingOrder);
