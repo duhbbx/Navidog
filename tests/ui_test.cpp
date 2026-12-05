@@ -10828,6 +10828,56 @@ a
         QCOMPARE(restored.viewSettings()["filterExpression"].toString(), QString("id = 2"));
     }
 
+    void queryResultOpensFreshScopedTableDataWithItsFilter() {
+        QTemporaryDir directory;
+        MainWindow window(directory.path());
+        window.resize(1100, 760);
+        window.show();
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* service = window.findChild<navidog::QueryService*>();
+        QVERIFY(tabs && service);
+        auto* pane = qobject_cast<QueryPane*>(tabs->currentWidget());
+        QVERIFY(pane);
+        auto* source = pane->findChild<QToolButton*>("queryEditSourceTable");
+        QVERIFY(source && source->isHidden());
+        QSignalSpy finished(service, &navidog::QueryService::completed);
+        const auto run = [&](const QString& sql) {
+            pane->editor->setPlainText(sql);
+            pane->run->click();
+        };
+        run("SELECT * FROM main.orders WHERE id IN (1, 2) AND (id > 1);");
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(pane->model->rowCount(), 1);
+        QVERIFY(source->isVisible());
+        QVERIFY(source->isEnabled());
+        QVERIFY(source->toolTip().contains("orders"));
+
+        // Editing the SQL text after the run does not change the displayed result's target.
+        pane->editor->setPlainText("SELECT * FROM customers;");
+        source->click();
+        auto* data = qobject_cast<DataPane*>(tabs->currentWidget());
+        QVERIFY(data);
+        QCOMPARE(data->tableNode().object, QString("orders"));
+        QCOMPARE(data->tableNode().schema, QString("main"));
+        QTRY_VERIFY(data->isLoaded());
+        QCOMPARE(data->cachedRows().rows.size(), 1);
+        QCOMPARE(data->cachedRows().rows.front().front().toInt(), 2);
+        QCOMPARE(data->viewSettings()["filterExpression"].toString(), QString("id IN (1, 2) AND (id > 1)"));
+
+        tabs->setCurrentWidget(pane);
+        run("SELECT * FROM orders JOIN customers ON customers.id = orders.customer_id;");
+        QTRY_COMPARE(finished.size(), 2);
+        QVERIFY(source->isHidden());
+        run("SELECT * FROM orders WHERE abs(id) = 1;");
+        QTRY_COMPARE(finished.size(), 3);
+        QVERIFY(source->isHidden());
+        run("CREATE TEMP TABLE orders(id INTEGER PRIMARY KEY);");
+        QTRY_COMPARE(finished.size(), 4);
+        run("SELECT * FROM orders;");
+        QTRY_COMPARE(finished.size(), 5);
+        QVERIFY(source->isHidden());
+    }
+
     void dataPaneObjectToolsStayScopedToItsTable() {
         QTemporaryDir directory;
         MainWindow window(directory.path());

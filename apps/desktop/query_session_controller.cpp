@@ -259,6 +259,8 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     options.schema = pane.schema;
     options.bindings = std::move(bindings);
     options.traceStatements = mode == Mode::Run;
+    options.trackResultSource = pane.kind == navidog::WorkspaceTabKind::Query &&
+        !pane.sessionContextChanged && !target.readOnly;
     if (const auto redisKey = pane.property("redisPreviewKey"); redisKey.isValid())
         options.redisKey = QByteArray::fromBase64(redisKey.toString().toLatin1());
     if (mode == Mode::Run && action == navidog::TransactionAction::None && safetyPolicy_.enabled &&

@@ -1,0 +1,173 @@
+#include "navidog/query_data_source.hpp"
+#include "navidog/data_edit.hpp"
+#include "navidog/database_sql.hpp"
+#include "navidog/sql.hpp"
+#include <QSet>
+
+namespace navidog {
+namespace {
+struct Relation {
+    QStringList names;
+    QStringList identifiers;
+    QString filter;
+};
+
+bool portableFilter(const QByteArray& bytes, const std::vector<sql::Token>& tokens,
+                    std::size_t begin, std::size_t end) {
+    // Do not replay user functions, session variables, dialect-specific escapes,
+    // or clauses that change which rows the original statement returns.
+    static const QSet<QByteArray> clauses{
+        "GROUP", "HAVING", "WINDOW", "QUALIFY", "ORDER", "LIMIT", "OFFSET",
+        "FETCH", "FOR", "LOCK", "OPTION", "PROCEDURE", "COLLATE"
+    };
+    for (std::size_t i = begin; i < end; ++i) {
+        const auto& token = tokens[i];
+        const auto raw = bytes.mid(token.begin, token.end - token.begin);
+        if (raw.contains('\\'))
+            return false;
+        if (token.kind == sql::TokenKind::Word && clauses.contains(raw.toUpper()))
+            return false;
+        if (token.kind != sql::TokenKind::Symbol)
+            continue;
+        if ((raw.size() != 1 || !QByteArray("().,=<>!+-").contains(raw.front())))
+            return false;
+        if (raw == "(" && i > begin) {
+            const auto& previous = tokens[i - 1];
+            if (previous.kind == sql::TokenKind::Identifier)
+                return false;
+            if (previous.kind == sql::TokenKind::Word) {
+                const auto word = bytes.mid(previous.begin, previous.end - previous.begin).toUpper();
+                if (word != "IN" && word != "NOT" && word != "AND" && word != "OR")
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind) {
+    const auto bytes = text.toUtf8();
+    if (bytes.isEmpty() || bytes.size() >= 4096 || bytes.contains('\0'))
+        return {};
+    const auto lexed = sql::lex({bytes.constData(), std::size_t(bytes.size())}, scriptDialect(kind));
+    const auto& tokens = lexed.tokens;
+    if (!lexed.diagnostics.empty() || tokens.size() < 4)
+        return {};
+    const auto raw = [&](std::size_t i) {
+        return bytes.mid(tokens[i].begin, tokens[i].end - tokens[i].begin);
+    };
+    if (raw(0).toUpper() != "SELECT" || raw(1) != "*" || raw(2).toUpper() != "FROM")
+        return {};
+    std::size_t end = tokens.size();
+    if (raw(end - 1) == ";") --end;
+    Relation relation;
+    std::size_t i = 3;
+    while (i < end) {
+        const auto part = raw(i);
+        if (tokens[i].kind != sql::TokenKind::Identifier && tokens[i].kind != sql::TokenKind::Word)
+            return {};
+        auto identifier = QString::fromUtf8(part);
+        auto name = identifier;
+        if (tokens[i].kind == sql::TokenKind::Identifier) {
+            const QChar close = identifier.startsWith('[') ? QChar(']') : identifier.front();
+            name = identifier.mid(1, identifier.size() - 2);
+            name.replace(QString(2, close), QString(close));
+        }
+        if (name.isEmpty() || part.contains('\\') || name.startsWith('#') || relation.names.size() == 2)
+            return {};
+        relation.names << name;
+        relation.identifiers << identifier;
+        ++i;
+        if (i == end || raw(i) != ".") break;
+        if (++i == end) return {};
+    }
+    if (i == end)
+        return relation;
+    if (raw(i).toUpper() != "WHERE" || ++i == end || !portableFilter(bytes, tokens, i, end))
+        return {};
+    relation.filter = dataWhereExpression(kind,
+        QString::fromUtf8(bytes.mid(tokens[i].begin, tokens[end - 1].end - tokens[i].begin)));
+    return relation;
+}
+}
+
+std::optional<QueryDataSource> queryDataSource(Database& database, const ConnectionProfile& profile,
+                                               const QString& text, const Cancellation& cancel) {
+    using K = DatabaseKind;
+    const auto kind = profile.driver;
+    if (profile.readOnly || cancel->load() ||
+        (kind != K::SQLite && kind != K::SQLServer && kind != K::MySQL && kind != K::MariaDB && kind != K::TiDB &&
+         !usesNativePostgres(kind)))
+        return {};
+    try {
+        const auto relation = simpleSelect(text, kind);
+        if (!relation)
+            return {};
+        const auto name = relation->names.last();
+        const auto owned = relation->names.size() == 2;
+        const auto target = relation->identifiers.join('.');
+        constexpr QueryLimits limits{2, 16384, 4096};
+        if (kind == K::SQLite) {
+            if (name.startsWith("sqlite_", Qt::CaseInsensitive) || name.compare("harbor_meta", Qt::CaseInsensitive) == 0 ||
+                (owned && relation->names.first().compare("main", Qt::CaseInsensitive) != 0))
+                return {};
+            const auto match = database.executeBound(
+                "SELECT schema, name, type FROM pragma_table_list() "
+                "WHERE name = ? COLLATE NOCASE AND schema IN ('main', 'temp') "
+                "AND (schema = 'main' OR ? = 0) ORDER BY schema = 'temp' DESC LIMIT 1",
+                {name, owned ? 1 : 0}, limits, cancel);
+            if (!match.error.isEmpty() || match.cancelled || match.rows.size() != 1)
+                return {};
+            const auto& row = match.rows.front();
+            if (row.value(0).toString() != "main" || row.value(2).toString() != "table")
+                return {};
+            return QueryDataSource{"main", "main", row.value(1).toString(), relation->filter};
+        }
+        if (kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB) {
+            QString db;
+            if (owned) {
+                db = relation->names.first();
+            } else {
+                const auto current = database.execute("SELECT DATABASE()", limits, cancel);
+                if (!current.error.isEmpty() || current.cancelled || current.rows.size() != 1)
+                    return {};
+                db = current.rows.front().value(0).toString();
+            }
+            if (db.isEmpty())
+                return {};
+            // SHOW CREATE sees the same temporary-table shadowing as the SELECT.
+            const auto definition = database.execute("SHOW CREATE TABLE " + target, limits, cancel);
+            if (!definition.error.isEmpty() || definition.cancelled || definition.rows.size() != 1 ||
+                definition.columns.value(1) != "Create Table")
+                return {};
+            const auto& row = definition.rows.front();
+            if (!row.value(1).toString().startsWith("CREATE TABLE ", Qt::CaseInsensitive) ||
+                row.value(0).toString().isEmpty())
+                return {};
+            return QueryDataSource{db, {}, row.value(0).toString(), relation->filter};
+        }
+        const auto match = kind == K::SQLServer
+            ? database.executeBound(
+                "SELECT DB_NAME(), SCHEMA_NAME(t.schema_id), t.name FROM sys.tables t "
+                "WHERE t.object_id = OBJECT_ID(CAST(? AS nvarchar(776)), 'U') AND t.is_ms_shipped = 0",
+                {target}, limits, cancel)
+            : database.executeBound(
+                "SELECT pg_catalog.current_database(), n.nspname, c.relname FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.oid = pg_catalog.to_regclass($1) AND c.relkind IN ('r','p') "
+                "AND c.relpersistence <> 't' AND n.nspname NOT IN ('pg_catalog','information_schema')",
+                {target}, limits, cancel);
+        if (!match.error.isEmpty() || match.cancelled || match.rows.size() != 1)
+            return {};
+        const auto& row = match.rows.front();
+        QueryDataSource source{row.value(0).toString(), row.value(1).toString(),
+                               row.value(2).toString(), relation->filter};
+        if (source.database.isEmpty() || source.schema.isEmpty() || source.object.isEmpty())
+            return {};
+        return source;
+    } catch (const std::exception&) {
+        // Missing catalog privileges or old server versions only remove the shortcut.
+        return {};
+    }
+}
+}

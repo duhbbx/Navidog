@@ -6,6 +6,7 @@
 #include "navidog/sql.hpp"
 #include "navidog/query_plan.hpp"
 #include "navidog/query_context.hpp"
+#include "navidog/query_data_source.hpp"
 #include "navidog/query_analysis.hpp"
 #include "navidog/redis_commands.hpp"
 #include "navidog/document_commands.hpp"
@@ -373,6 +374,13 @@ public:
                 }
             }
             outcome.transactionState=active.db->transactionState();
+            if (options.trackResultSource && options.autoCommit && options.bindings.isEmpty() &&
+                outcome.transactionState == TransactionState::Idle && !outcome.sessionContextChanged &&
+                !outcome.explained && !outcome.analyzedOnly && outcome.result.error.isEmpty() &&
+                !outcome.result.cancelled && outcome.executedStatements == 1 &&
+                outcome.statements.size() == 1 && outcome.results.size() == 1 &&
+                !outcome.result.columns.isEmpty())
+                outcome.dataSource = queryDataSource(*active.db, profile, outcome.statements.front(), cancel);
             if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
         }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(!it->second.db->healthy()){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}
         if(cancel->load()){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}

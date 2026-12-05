@@ -8,7 +8,9 @@
 namespace navidog {
 namespace {
 using K=DatabaseKind;
-bool mysqlEditing(K kind){return kind==K::MySQL || kind==K::MariaDB;}
+bool mysqlEditing(K kind) {
+    return kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB;
+}
 bool usesDriverEditTransaction(K kind) {
     return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind == K::Dameng;
 }
@@ -111,6 +113,28 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
     default: fail("筛选方式无效");
     }
     return column + comparison + bindColumn(args, value, kind, info);
+}
+
+QString mysqlEditRestriction(Database& db, const ConnectionProfile& profile, const CatalogNode& table,
+                             const Cancellation& cancel) {
+    const auto schema = table.database.isEmpty() ? profile.database : table.database;
+    const auto storage = check(db, "SELECT engine, table_type FROM information_schema.tables "
+        "WHERE table_schema=?1 AND table_name=?2", {schema, table.object}, cancel);
+    if (storage.rows.size() != 1 || storage.rows[0][1].toString() != "BASE TABLE" ||
+        storage.rows[0][0].toString().compare("InnoDB", Qt::CaseInsensitive) != 0)
+        return "当前表不支持事务编辑";
+    const auto definition = db.execute("SHOW CREATE TABLE " + tableQualifiedName(profile, table),
+                                       {1, 16384, 4096}, cancel);
+    if (definition.cancelled)
+        fail("操作已停止");
+    if (!definition.error.isEmpty())
+        return "无法验证当前表是否支持事务编辑";
+    // INFORMATION_SCHEMA can still resolve the persistent table if a
+    // connection initialization script shadows it with a temporary table.
+    if (definition.rows.size() != 1 ||
+        !definition.rows.front().value(1).toString().startsWith("CREATE TABLE ", Qt::CaseInsensitive))
+        return "仅普通持久表支持事务编辑";
+    return {};
 }
 
 QString sqlServerEditRestriction(Database& db, const QString& table, const Cancellation& cancel) {
@@ -321,11 +345,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 fail("该表不在当前 DuckDB Catalog 中");
             QString restriction;
             if (mysqlEditing(k) && node.kind == "table") {
-                const auto engine = check(*db, "SELECT engine FROM information_schema.tables WHERE table_schema=?1 AND table_name=?2",
-                    {node.database.isEmpty() ? p.database : node.database, node.object}, cancel);
-                if (engine.rows.size() != 1 ||
-                    engine.rows[0][0].toString().compare("InnoDB", Qt::CaseInsensitive) != 0)
-                    restriction = "该表引擎不支持本工作台的事务编辑（仅支持 InnoDB）";
+                restriction = mysqlEditRestriction(*db, p, definition.node, cancel);
             } else if (k == K::SQLServer && node.kind == "table") {
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             } else if (usesDriverEditTransaction(k) && node.kind == "table") {
@@ -482,10 +502,15 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (!restriction.isEmpty())
                 fail(restriction);
         } else {
-            if(mysqlEditing(p.driver)){check(*db,"SET SESSION innodb_lock_wait_timeout=5",{},cancel);check(*db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED",{},cancel);}
+            if (mysqlEditing(p.driver)) {
+                check(*db, "SET SESSION innodb_lock_wait_timeout=5", {}, cancel);
+                if (p.driver != K::TiDB)
+                    check(*db, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED", {}, cancel);
+            }
             if(p.driver==K::Oracle){db->setAutoCommit(false);check(*db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED",{},cancel);transaction=true;check(*db,"LOCK TABLE "+table+" IN ROW EXCLUSIVE MODE NOWAIT",{},cancel);}
             else {
                 const QString begin = p.driver == K::SQLite ? "BEGIN IMMEDIATE"
+                    : p.driver == K::TiDB ? "BEGIN PESSIMISTIC"
                     : mysqlEditing(p.driver) ? "START TRANSACTION"
                     : (p.driver == K::DuckDb || isDistributedPostgres(p.driver)) ? "BEGIN"
                     : "BEGIN ISOLATION LEVEL READ COMMITTED";
@@ -493,7 +518,12 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 transaction = true;
             }
         }
-        if(mysqlEditing(p.driver)){check(*db,"SELECT 1 FROM "+tableQualifiedName(p,schema.node)+" LIMIT 0",{},cancel);auto engine=check(*db,"SELECT engine FROM information_schema.tables WHERE table_schema=?1 AND table_name=?2",{schema.node.database.isEmpty()?p.database:schema.node.database,schema.node.object},cancel);if(engine.rows.size()!=1 || engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)!=0)fail("仅允许向 InnoDB 表提交事务编辑");}
+        if (mysqlEditing(p.driver)) {
+            check(*db, "SELECT 1 FROM " + table + " LIMIT 0", {}, cancel);
+            const auto restriction = mysqlEditRestriction(*db, p, schema.node, cancel);
+            if (!restriction.isEmpty())
+                fail(restriction);
+        }
         const auto currentSchema = readTableDefinition(*db, p, schema.node, cancel, false);
         if (currentSchema.columns != schema.columns ||
             (p.driver == K::DuckDb && currentSchema.node.database != schema.node.database))

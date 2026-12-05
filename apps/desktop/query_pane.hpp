@@ -49,7 +49,8 @@ class QueryPane : public WorkspacePane {
     bool analysisPending_ = false, astPending_ = false, generatedPending_ = false;
     navidog::DatabaseKind analysisDriver_ = navidog::DatabaseKind::Unknown;
     QHash<QWidget *, navidog::QueryResult> pendingResultGrids_;
-    QToolButton *resultColumns_, *resultColumnJump_;
+    QToolButton *resultColumns_, *resultColumnJump_, *resultSource_;
+    std::optional<navidog::QueryDataSource> dataSource_;
     QTableView *activeResultGrid() const;
     void updateResultColumnActions();
     void materializeResultPage();
@@ -215,6 +216,8 @@ public:
         resultColumnJump_ = button("跳转列", "queryResultColumnJump", Icon::Locate);
         headerLayout->addWidget(resultColumns_);
         headerLayout->addWidget(resultColumnJump_);
+        resultSource_ = button("编辑源表", "queryEditSourceTable", Icon::EditTable);
+        headerLayout->addWidget(resultSource_);
         resultLayout->addWidget(resultHeader);
         resultTabs = new QTabWidget; resultTabs->setObjectName("resultTabs");
         table = new navidog::ui::ObjectGrid; table->setObjectName("resultTable"); model = new ResultModel(table); table->setModel(model);
@@ -266,6 +269,7 @@ signals:
     void stopRequested();
     void formatRequested();
     void exportRequested();
+    void editSourceTableRequested(const navidog::QueryDataSource &);
     void contextChangeRequested(QueryContextPart);
     void namespaceListRequested(bool schema);
     void transactionRequested(navidog::TransactionAction);

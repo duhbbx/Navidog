@@ -853,6 +853,20 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     snippets_->bind(*pane);
     connect(pane, &QueryPane::formatRequested, this, &MainWindow::formatCurrent);
     connect(pane, &QueryPane::exportRequested, this, &MainWindow::exportCurrent);
+    connect(pane, &QueryPane::editSourceTableRequested, this,
+            [this, pane](const navidog::QueryDataSource &source) {
+                const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                    [&](const auto& p) { return p.id == pane->profileId; });
+                if (profile == profiles_.cend() || profile->readOnly ||
+                    !navidog::supportsDataEditing(profile->driver) || service_.operationBusy())
+                    return;
+                navidog::CatalogNode node;
+                node.kind = "table";
+                node.database = source.database;
+                node.schema = source.schema;
+                node.name = node.object = source.object;
+                createDataPane(*profile, node)->openSavedView({{"filterExpression", source.filter}});
+            });
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
     const auto defaultSql =

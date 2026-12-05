@@ -1,6 +1,7 @@
 #include <QUuid>
 #include <QScopeGuard>
 #include "navidog/query_context.hpp"
+#include "navidog/query_data_source.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/database.hpp"
 #include "navidog/database_sql.hpp"
@@ -1908,6 +1909,155 @@ private slots:
         QVERIFY(tablespaceActions(profile, space).isEmpty());
     }
 
+    void tidbOwnedTableGridEditing() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TIDB_EDIT_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TIDB_EDIT_OWNED") != 1 || port <= 0 ||
+            !availableDrivers().contains(DatabaseKind::TiDB))
+            QSKIP("需要单独创建的可写 TiDB 实例");
+        ConnectionProfile p;
+        p.id = "owned-tidb-grid";
+        p.driver = DatabaseKind::TiDB;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.user = "root";
+        p.database = "navidog_owned";
+        p.tls = false;
+        const auto token = cancellation();
+        auto db = connectDatabase(p);
+        const auto name = "ndg_grid_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+        const auto table = quoteIdentifier(p.database, p.driver) + "." + name;
+        const auto execute = [&](const QString& sql) { return db->execute(sql, {}, token); };
+        const auto cleanup = qScopeGuard([&] { execute("DROP TABLE IF EXISTS " + table); });
+        auto result = execute("CREATE TABLE " + table +
+            " (id BIGINT PRIMARY KEY AUTO_INCREMENT, note VARCHAR(32) UNIQUE DEFAULT 'new', n INTEGER NULL)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = execute("INSERT INTO " + table + " (note,n) VALUES ('one',1),('two',2),('other',NULL)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        CatalogNode node;
+        node.kind = "table";
+        node.name = node.object = name;
+        node.database = p.database;
+        DataPageRequest request;
+        request.node = node;
+        request.filters = {{"note", DataFilter::Contains, "o"}};
+        request.order = {{"n", true}};
+        request.pageSize = 1;
+        auto page = readDataPage(p, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        QVERIFY2(page.editable, qPrintable(page.readOnlyReason));
+        QVERIFY(page.hasMore);
+        QCOMPARE(page.result.rows[0][1].toString(), QString("two"));
+        request.afterKey = {2, 2};
+        page = readDataPage(p, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        QCOMPARE(page.result.rows[0][1].toString(), QString("one"));
+        request.pageSize = 100;
+        request.order.clear();
+        request.filters.clear();
+        request.afterKey.clear();
+        page = readDataPage(p, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        QCOMPARE(page.result.rows.size(), 3);
+        QVERIFY(queryDataSource(*db, p, "SELECT * FROM " + table + " WHERE id > 0", token));
+
+        auto updated = page.result.rows.front();
+        updated[1] = "edited";
+        DataRowChange change{DataRowState::Modified, page.result.rows.front(), updated, {1}, {}};
+        DataRowChange insert{DataRowState::Inserted, {}, QVector<QVariant>(3), {}, {}};
+        DataRowChange remove{DataRowState::Deleted, page.result.rows.last(), page.result.rows.last(), {}, {}};
+        const auto saved = commitDataChanges(p, page.schema, {change, insert, remove}, token);
+        QVERIFY2(saved.error.isEmpty(), qPrintable(saved.error));
+        QCOMPARE(saved.updated, 1);
+        QCOMPARE(saved.inserted, 1);
+        QCOMPARE(saved.deleted, 1);
+
+        page = readDataPage(p, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        QCOMPARE(page.result.rows.size(), 3);
+        QCOMPARE(page.result.rows.front()[1].toString(), QString("edited"));
+        QCOMPARE(page.result.rows.back()[1].toString(), QString("new"));
+        change.original = change.values = page.result.rows.front();
+        change.values[1] = "rollback";
+        result = execute("UPDATE " + table + " SET n=100 WHERE id=1");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        const auto stale = commitDataChanges(p, page.schema, {change}, token);
+        QVERIFY(stale.rolledBack);
+        QVERIFY(stale.error.contains("其他会话"));
+        page = readDataPage(p, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        change.original = change.values = page.result.rows.front();
+        change.values[1] = "rollback";
+        const auto duplicate = commitDataChanges(p, page.schema, {change, insert}, token);
+        QVERIFY(duplicate.rolledBack);
+        QVERIFY(!duplicate.error.isEmpty());
+        QCOMPARE(execute("SELECT note FROM " + table + " WHERE id=1").rows.value(0).value(0).toString(),
+                 QString("edited"));
+
+        auto shadow = p;
+        shadow.advanced.initialSql = "CREATE TEMPORARY TABLE " + name +
+            " (id BIGINT PRIMARY KEY AUTO_INCREMENT, note VARCHAR(32), n INTEGER)";
+        const auto shadowed = readDataPage(shadow, request, token);
+        QVERIFY(!shadowed.editable);
+        const auto protectedWrite = commitDataChanges(shadow, page.schema, {change}, token);
+        QVERIFY(protectedWrite.rolledBack);
+        QVERIFY(!protectedWrite.error.isEmpty());
+    }
+
+    void ownedQuerySourceTables() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_OWNED") != 1 ||
+            port <= 0 || (kind != "postgres" && kind != "mysql" && kind != "mariadb"))
+            QSKIP("需要专用 PostgreSQL、MySQL 或 MariaDB 测试服务");
+        ConnectionProfile profile;
+        profile.driver = kind == "postgres" ? DatabaseKind::PostgreSQL
+            : kind == "mariadb" ? DatabaseKind::MariaDB : DatabaseKind::MySQL;
+        profile.id = "owned-query-source";
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_USER");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PASSWORD");
+        profile.database = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_DATABASE");
+        profile.tls = kind == "mysql";
+        profile.ssl.verification = SslVerification::Encryption;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto name = "ndg_query_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+        const auto view = name + "_view";
+        const auto schema = kind == "postgres" ? QString("public") : profile.database;
+        const auto table = quoteIdentifier(schema, profile.driver) + "." + name;
+        const auto cleanup = qScopeGuard([&] {
+            db->execute("DROP VIEW IF EXISTS " + view, {}, token);
+            db->execute("DROP TABLE IF EXISTS " + table, {}, token);
+        });
+        const auto query = [&](const QString& sql) { return db->execute(sql, {}, token); };
+        auto result = query("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = query("CREATE VIEW " + view + " AS SELECT * FROM " + table);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        const auto sql = "SELECT * FROM " + table + " WHERE id > 0";
+        result = query(sql);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        const auto source = queryDataSource(*db, profile, sql, token);
+        QVERIFY(source);
+        QCOMPARE(source->database, profile.database);
+        QCOMPARE(source->schema, kind == "postgres" ? schema : QString());
+        QCOMPARE(source->object, name);
+        QCOMPARE(source->filter, QString("id > 0"));
+        QVERIFY(!queryDataSource(*db, profile, "SELECT * FROM " + view, token));
+        QVERIFY(!queryDataSource(*db, profile, "SELECT * FROM " + table + " LIMIT 1", token));
+
+        result = query("CREATE TEMPORARY TABLE " + name + "(shadow_id INTEGER)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = query("SELECT * FROM " + name);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.columns, QStringList({"shadow_id"}));
+        QVERIFY(!queryDataSource(*db, profile, "SELECT * FROM " + name, token));
+        if (kind == "postgres")
+            QVERIFY(queryDataSource(*db, profile, "SELECT * FROM " + table, token));
+        query(kind == "postgres" ? "DROP TABLE pg_temp." + name : "DROP TEMPORARY TABLE " + name);
+    }
+
     void ownedServerTablespaces() {
         using Action = TablespaceAction;
         const auto kind = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_KIND");
@@ -2112,6 +2262,13 @@ private slots:
         result = execute("INSERT INTO " + table + " (note,payload) "
             "VALUES (N'第一[行]',0x00FF), (N'第二行',0xCAFE), (N'第三行',NULL)");
         QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        const auto source = queryDataSource(*db, p, "SELECT * FROM " + table + " WHERE id = 1", token);
+        QVERIFY(source);
+        QCOMPARE(source->database, QString("tempdb"));
+        QCOMPARE(source->schema, QString("dbo"));
+        QCOMPARE(source->object, tableName);
+        QCOMPARE(source->filter, QString("id = 1"));
+
         result = execute("CREATE TABLE " + audit + " (id INT PRIMARY KEY, counter INT NOT NULL)");
         QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
         result = execute("INSERT INTO " + audit + " VALUES (1,0)");

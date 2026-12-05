@@ -107,6 +107,7 @@ struct QueryExecutionOptions {
     bool traceStatements = false;
     bool trackSessionDatabase = false;
     bool confirmedRedisFlush = false;
+    bool trackResultSource = false;
 };
 struct QueryLimits {
     int maxRows = 1000;
@@ -132,6 +133,9 @@ struct QueryResult {
     qint64 affectedRows = 0, elapsedMs = 0, cachedBytes = 0;
     bool truncated = false, cancelled = false, cellTruncated = false;
 };
+struct QueryDataSource {
+    QString database, schema, object, filter;
+};
 struct QueryOutcome {
     QString profileId,database,sessionId;
     bool explained=false,analyzedOnly=false,metadataChanged=false,sessionContextChanged=false;
@@ -140,6 +144,7 @@ struct QueryOutcome {
     TransactionAction transactionAction=TransactionAction::None;
     QVector<QueryResult> results;
     QStringList statements;
+    std::optional<QueryDataSource> dataSource;
     QVector<QueryStatementTrace> statementTrace;
     TransactionState transactionState=TransactionState::Idle;
     int executedStatements=0,failedStatement=-1;

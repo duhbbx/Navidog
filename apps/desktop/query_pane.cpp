@@ -133,6 +133,12 @@ void QueryPane::connectControls() {
         if (auto* grid = activeResultGrid())
             navidog::ui::jumpToResultColumn(*grid);
     });
+    connect(resultSource_, &QToolButton::clicked, this, [this] {
+        if (dataSource_ && resultSource_->isEnabled()) {
+            const auto target = *dataSource_;
+            emit editSourceTableRequested(target);
+        }
+    });
     updateResultColumnActions();
 
     connect(editor, &SqlEditor::largeDocumentChanged, this, [this] {
@@ -282,6 +288,7 @@ void QueryPane::updateWorkspaceActivity(Activity activity) {
     connection->setEnabled(interactive && kind == navidog::WorkspaceTabKind::Query);
     stop->setEnabled(executing || safetyReviewPending_);
     updateTransaction(!interactive);
+    updateResultColumnActions();
     updateSqlActions();
 }
 
@@ -412,12 +419,16 @@ void QueryPane::resetSession() {
     redisSessionDatabase->hide();
     editor->setRedisKeys({});
     sessionContextChanged = false;
+    dataSource_.reset();
+    updateResultColumnActions();
     transactionState = navidog::TransactionState::Idle;
     executing = false;
     updateTransaction(false);
 }
 
 void QueryPane::resetResultDetails() {
+    dataSource_.reset();
+    updateResultColumnActions();
     analysisOutcome_ = {};
     analysisPending_ = astPending_ = generatedPending_ = false;
     astView->reset();
@@ -434,6 +445,17 @@ void QueryPane::updateResultColumnActions() {
     const bool available = activeResultGrid() != nullptr;
     resultColumns_->setEnabled(available);
     resultColumnJump_->setEnabled(available);
+    const bool hasSource = dataSource_ && resultTabs->currentWidget() == table && available;
+    resultSource_->setVisible(hasSource);
+    resultSource_->setEnabled(hasSource && canRun(activity_.exclusiveOperation) &&
+        transactionState == navidog::TransactionState::Idle && !sessionContextChanged);
+    if (hasSource) {
+        QStringList location{dataSource_->database};
+        if (!dataSource_->schema.isEmpty() && dataSource_->schema != dataSource_->database)
+            location << dataSource_->schema;
+        location << dataSource_->object;
+        resultSource_->setToolTip(QString("在新标签页重新读取并编辑 %1").arg(location.join(" / ")));
+    }
 }
 
 void QueryPane::materializeResultPage() {
@@ -583,6 +605,7 @@ void QueryPane::discardCachedResults() {
 
 void QueryPane::startExecution(bool analyzeOnly, navidog::TransactionAction action) {
     executing = true;
+    updateResultColumnActions();
     if (action != navidog::TransactionAction::None)
         return;
     if (!analyzeOnly)
@@ -665,6 +688,10 @@ void QueryPane::applyOutcome(const navidog::QueryOutcome &outcome,
         showResults(outcome);
     }
     transactionState = outcome.transactionState;
+    if (hasResults)
+        dataSource_ = profile && !profile->readOnly && kind == navidog::WorkspaceTabKind::Query &&
+            !sessionContextChanged && !outcome.sessionClosed ? outcome.dataSource : std::nullopt;
+    updateResultColumnActions();
     if (transactionState == navidog::TransactionState::Active ||
         transactionState == navidog::TransactionState::Failed) {
         const QSignalBlocker blocker(autoCommit);
