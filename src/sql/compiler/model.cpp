@@ -4526,6 +4526,8 @@ public:
       bindDdl(ddl.predicate, true);
       if (c.options.extension == SqlExtension::SpannerPostgres)
         validateSpannerDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
+      if (c.options.extension == SqlExtension::Hologres)
+        validateHologresDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
       bindDdl(ddl.commentValue, false);
       if (ddl.duckDbMacro)
         for (const auto &parameter : ddl.duckDbMacro->parameters) {

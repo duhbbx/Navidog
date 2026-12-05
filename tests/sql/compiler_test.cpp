@@ -657,6 +657,25 @@ void singleStoreSqlFrontend() {
   CHECK(temporary.temporary && temporary.globalTemporary && temporary.singleStoreLayout->rowstore);
   CHECK(dumpModel(*result).find("\"singleStoreLayout\":") != std::string::npos);
 }
+void hologresTableOptions() {
+  const auto dialect = parseDialectProfile("hologres");
+  CHECK(dialect && dialect->dialect == Dialect::PostgreSQL && dialect->extension == SqlExtension::Hologres);
+  LanguageOptions options;
+  options.extension = dialect->extension;
+  const auto result = compile(dialect->dialect,
+      "CREATE TABLE events (id BIGINT PRIMARY KEY, category TEXT) "
+      "WITH (orientation='row,column', distribution_key='id', clustering_key='id:desc', "
+      "dictionary_encoding_columns='category:auto', time_to_live_in_seconds='3153600000');", options);
+  success(*result);
+  const auto &properties = *result->model.front().ddl->hologresProperties;
+  CHECK(properties.size() == 5 && properties[0].orientation == HologresOrientation::Hybrid);
+  CHECK(properties[1].columns.at(0).name == "id");
+  CHECK(properties[2].columns.at(0).mode == HologresColumnMode::Descending);
+  CHECK(properties[3].columns.at(0).mode == HologresColumnMode::Auto);
+  CHECK(properties[4].ttlSeconds == 3153600000ULL);
+  CHECK(result->source.slice(properties[3].valueOrigin) == "'category:auto'");
+  CHECK(dumpModel(*result).find("\"hologresProperties\":") != std::string::npos);
+}
 void gBaseSqlFrontends() {
   LanguageOptions options;
   options.extension = SqlExtension::GBase8a;
@@ -10344,6 +10363,7 @@ int main() {
       {"YashanDB storage and KWDB time-series layout survive AST lowering", domesticSqlFrontends},
       {"Distributed table placement and partition rules survive lowering", shardSqlFrontends},
       {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
+      {"Hologres table properties retain typed column modes", hologresTableOptions},
       {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
       {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},
       {"XuguDB and GBase 8c preserve partition and distribution clauses", xuguAndGBase8cFrontends},

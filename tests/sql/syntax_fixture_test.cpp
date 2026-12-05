@@ -184,7 +184,7 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
     options.openGaussVersion = parsed;
     return options;
   }
-  if (!sql::usesCoreSqlGrammar(profile.extension)) {
+  if (profile.extension == Extension::Hologres || !sql::usesCoreSqlGrammar(profile.extension)) {
     options.nativeProductVersion = parsed;
     return options;
   }

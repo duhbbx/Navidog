@@ -16,6 +16,7 @@ const QVector<NativeWireProfile> profiles{
     {K::SelectDb,K::MySQL,"selectdb","SelectDB",9030,"root",""},
     {K::ManticoreSearch,K::MySQL,"manticoresearch","Manticore Search",9306,"root",""},
     {K::CustomPostgres,K::PostgreSQL,"custom-postgres","自定义 PostgreSQL",5432,"postgres","postgres"},
+    {K::Hologres,K::PostgreSQL,"hologres","阿里云 Hologres",80,"","postgres"},
     {K::Doltgres,K::PostgreSQL,"doltgres","DoltgreSQL",5432,"postgres","postgres"},
     {K::Cloudberry,K::PostgreSQL,"cloudberry","Apache Cloudberry",5432,"postgres","postgres"},
     {K::IvorySql,K::PostgreSQL,"ivorysql","IvorySQL",1521,"ivorysql","ivorysql"},

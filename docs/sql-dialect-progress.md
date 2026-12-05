@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,855 条用例全部通过**，本批新增 34 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,896 条用例全部通过**，本批新增 41 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -39,8 +39,9 @@
 | 27 | Apache Flink SQL | 独立词法及大小写敏感绑定，流表的计算列、元数据列、分区、非强制主键、水位线和连接器选项。 | 补窗口表值函数、时态连接、LIKE 和完整类型系统。 |
 | 28 | Cassandra CQL、ScyllaDB | 支持 CQL 字面量、带引号的大小写规则、复合分区键、静态列、集合类型、分区限行和插入 TTL。ScyllaDB 保留 `BYPASS CACHE` 及限行边界差异。 | 补键空间上下文、集合字面量、UPDATE / DELETE 选项、二级索引及基于目录的分区键条件校验。 |
 | 29 | Apache Kyuubi | JDBC URL 明确配置引擎时，编辑器与本地执行分析选择对应的 Spark、Hive、Trino、Flink 或 JDBC 数据库前端。 | 补从实际会话确认引擎、识别服务端默认引擎及集群测试。 |
-
 | 30 | SingleStore | 独立前端使用 MySQL 词法和原生协议，保留行存、列存、引用表、分片键和排序键。检查键引用、唯一性约束和时序列类型。 | 补流水线 DDL、向量、旧列存索引语法及实际服务端验收。 |
+
+| 31 | 阿里云 Hologres | PostgreSQL 原生协议和独立方言。支持内联表属性、存储方向、布局键、编码与数据生命周期。已接目录绑定、核心约束与版本检查。 | 补旧版 CALL 的布局语义、动态表、外表和云上验收。 |
 
 ## 待接入的 SQL 前端
 
@@ -54,6 +55,7 @@
 | 已接入基础 | Kylin、SAP HANA、Phoenix | 待覆盖项见上表第 9 项，验收范围见各产品的统计和本轮记录。 |
 | 已接入基础 | Apache Flink SQL | 覆盖范围见第 27 项和用例统计。 |
 | 已接入基础 | Cassandra CQL、ScyllaDB | 覆盖范围见第 28 项和用例统计。 |
+| 已接入基础 | SingleStore、阿里云 Hologres | 可使用 MySQL 或 PostgreSQL 原生驱动。差异见第 30、31 项。 |
 | 已接入显式后端 | Kyuubi | JDBC URL 明确配置的引擎映射见第 29 项。 |
 | 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
 | 已接入基础 | Apache Ignite 2／3 | 待覆盖项见第 14 项和各产品的用例统计。 |
@@ -104,6 +106,7 @@
 | Hive | 6 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断 |
 | Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
 | BigQuery | 17 | 带引号的表路径和目录绑定、字符串与原始字符串、参数模式、数组与结构体、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
+| Hologres | 41 | PostgreSQL 名称和参数、建表属性与版本、分布键和主键约束、存储模式、属性列和原始值、ALTER 目录校验 |
 | SingleStore | 34 | 行存和引用表、分片和排序键、列组、时序列与自动统计选项、列绑定和唯一键覆盖 |
 | Spanner GoogleSQL | 5 | 命名参数、数组、`INT64`／`TIMESTAMP`、派生表列绑定及 `QUALIFY` 方言边界 |
 | Spanner PostgreSQL | 68 | PostgreSQL 参数与名称解析、UPSERT、交错表与交错索引、索引过滤谓词、TTL 时长求值及脚本内策略生命周期 |
@@ -376,3 +379,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Spanner PostgreSQL 新增 TTL 创建、添加、修改和删除的类型化 IR。检查目标列类型、整日时长及脚本中已有策略。交错索引使用父表主键检查前缀宽度、类型、排序和空值约束，允许列名不同。新增 49 条回归。71 个建表 TTL 场景的接受与拒绝结果与官方 1.5.59 模拟器一致，另外对照执行了交错索引和 ALTER TTL。云端目录同步及 TTL 后台清理未验收。 [Spanner PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language) [TTL](https://docs.cloud.google.com/spanner/docs/ttl/working-with-ttl)
 
 - 2026-12-05 · SingleStore 增加 34 条本地用例，覆盖行存和引用表、表级分片键、排序方向、列组、时序列与自动统计选项。按官方语法检查主键和唯一键是否覆盖分片键。桌面使用 libmysqlclient，实际服务端待验收。 [SingleStore 9.0 CREATE TABLE](https://docs.singlestore.com/db/v9.0/reference/sql-reference/data-definition-language-ddl/create-table/)
+
+- 2026-12-05 · Hologres 增加 41 条本地用例。支持 V2.1 起的内联表属性，保留存储模式、分布键、聚簇键、事件时间列、位图、字典编码、TTL 和分层存储。校验双引号名称、主键包含关系、非法类型、修改位置和已有列。旧版 CALL 可按 PostgreSQL 过程调用解析，其表属性尚未专门绑定。运行限制受云服务和会话参数影响，实际实例待验收。 [Hologres CREATE TABLE](https://www.alibabacloud.com/help/en/hologres/developer-reference/create-tables) [ALTER TABLE](https://www.alibabacloud.com/help/en/hologres/developer-reference/alter-table)

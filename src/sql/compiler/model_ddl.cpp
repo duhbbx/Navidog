@@ -927,6 +927,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     layout->options = source.options;
     out.singleStoreLayout = std::move(layout);
   }
+  out.hologresProperties = in.hologresProperties;
   out.polarDbXPartitionPrefix = in.polarDbXPartitionPrefix;
   out.polarDbXDatabase = in.polarDbXDatabase;
   out.polarDbXIndex = lowerDistributedIndex(in.polarDbXIndex);

@@ -1,0 +1,138 @@
+catalog events <<SQL
+CREATE TABLE analytics.events (tenant BIGINT NOT NULL, id BIGINT NOT NULL, category TEXT, happened TIMESTAMPTZ);
+SQL
+case column-storage-with-layout valid <<SQL
+CREATE TABLE events (tenant BIGINT, id BIGINT, category TEXT, created TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY(tenant, id)) WITH (
+  orientation='column', distribution_key='tenant', clustering_key='id:desc',
+  event_time_column='created', bitmap_columns='category:on', dictionary_encoding_columns='category:auto',
+  table_group='analytics_tg', storage_mode='cold', time_to_live_in_seconds='3153600000');
+SQL
+case row-storage-primary-key valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY) WITH (orientation='row');
+SQL
+case hybrid-storage-primary-key valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, category TEXT)
+  WITH (orientation='row,column', dictionary_encoding_columns='category:off');
+SQL
+case version-gated-inline-property syntax-error UnsupportedVersion version=2.0.9 <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY) WITH (distribution_key='id');
+SQL
+case version-allows-inline-property valid version=2.1 <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY) WITH (distribution_key='id');
+SQL
+case ordinary-pg-before-v2-1 valid version=1.3 <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY);
+SQL
+case event-time-alias valid <<SQL
+CREATE TABLE events (id BIGINT, created TIMESTAMPTZ NOT NULL)
+  WITH (segment_key='created', clustering_key='created:asc');
+SQL
+case repeated-event-time-property syntax-error <<SQL
+CREATE TABLE events (id BIGINT, created TIMESTAMPTZ NOT NULL)
+  WITH (segment_key='created', event_time_column='created');
+SQL
+case repeated-unknown-option syntax-error <<SQL
+CREATE TABLE events (id BIGINT) WITH (future_option='alpha', FUTURE_OPTION='beta');
+SQL
+case unknown-property-preserved valid <<SQL
+CREATE TABLE events (id BIGINT) WITH (future_option='alpha', fillfactor=80);
+SQL
+case identifiers-on-both-sides valid <<SQL
+CREATE TABLE events ("A,B" BIGINT, "间隔" BIGINT, "a""b" TEXT, unquoted BIGINT NOT NULL)
+  WITH (distribution_key='"A,B","间隔"', bitmap_columns='"a""b":on', clustering_key='UNQUOTED:asc');
+SQL
+case quoted-case-mismatch semantic-error UnknownColumn <<SQL
+CREATE TABLE events ("EventId" BIGINT) WITH (distribution_key='"eventid"');
+SQL
+case missing-key-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id BIGINT) WITH (distribution_key='owner_id');
+SQL
+case duplicate-key-column semantic-error DuplicateAlias <<SQL
+CREATE TABLE events (id BIGINT) WITH (distribution_key='id,ID');
+SQL
+case distribution-subset-of-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, tenant BIGINT) WITH (distribution_key='tenant');
+SQL
+case distribution-numeric-key-disallowed semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (tenant DECIMAL(12,3)) WITH (distribution_key='tenant');
+SQL
+case key-array-disallowed semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (tenant BIGINT[]) WITH (distribution_key='tenant');
+SQL
+case key-json-disallowed semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (tenant JSONB) WITH (distribution_key='tenant');
+SQL
+case unsupported-orientation syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (orientation='transposed');
+SQL
+case row-requires-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (orientation='row');
+SQL
+case hybrid-requires-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (orientation='row,column');
+SQL
+case row-disallows-event-time semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) WITH (orientation='row', event_time_column='created');
+SQL
+case row-disallows-bitmap semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, category TEXT) WITH (orientation='row', bitmap_columns='category');
+SQL
+case dictionary-may-be-cleared valid <<SQL
+CREATE TABLE events (id BIGINT) WITH (dictionary_encoding_columns='');
+SQL
+case empty-distribution-key syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (distribution_key='');
+SQL
+case unsupported-dictionary-mode syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT, category TEXT) WITH (dictionary_encoding_columns='category:desc');
+SQL
+case unsupported-bitmap-mode syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT, category TEXT) WITH (bitmap_columns='category:auto');
+SQL
+case unsupported-storage-tier syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (storage_mode='tepid');
+SQL
+case invalid-ttl-under-minimum syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (time_to_live_in_seconds='86399');
+SQL
+case ttl-on-boundary valid <<SQL
+CREATE TABLE events (id BIGINT) WITH (time_to_live_in_seconds='86400');
+SQL
+case ttl-overflow syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (time_to_live_in_seconds='18446744073709551616');
+SQL
+case trailing-property-list-separator syntax-error ExpectedToken <<SQL
+CREATE TABLE events (id BIGINT) WITH (distribution_key='id,');
+SQL
+case alter-bitmap-property valid catalog=events <<SQL
+ALTER TABLE analytics.events SET (bitmap_columns='category:off,tenant:on');
+SQL
+case alter-dictionary-property valid catalog=events <<SQL
+ALTER TABLE IF EXISTS analytics.events SET (dictionary_encoding_columns='category:auto');
+SQL
+case alter-binds-existing-columns semantic-error UnknownColumn catalog=events <<SQL
+ALTER TABLE analytics.events SET (dictionary_encoding_columns='absent:off');
+SQL
+case alter-column-check-when-no-catalog valid <<SQL
+ALTER TABLE analytics.events SET (dictionary_encoding_columns='absent:off');
+SQL
+case immutable-property-alter semantic-error InvalidQueryShape catalog=events <<SQL
+ALTER TABLE analytics.events SET (distribution_key='tenant');
+SQL
+case alter-version-gate syntax-error UnsupportedVersion version=2.0.0 <<SQL
+ALTER TABLE analytics.events SET (bitmap_columns='category');
+SQL
+case regular-select valid catalog=events <<SQL
+SELECT id, $1, count(*) OVER (PARTITION BY tenant) FROM analytics.events WHERE category IS NOT NULL;
+SQL
+case legacy-storage-call valid <<SQL
+BEGIN;
+CREATE TABLE events (tenant BIGINT, id BIGINT);
+CALL set_table_property('events', 'distribution_key', 'tenant');
+COMMIT;
+SQL
+case list-partition-with-properties valid <<SQL
+CREATE TABLE events (id BIGINT, date_key TEXT, PRIMARY KEY(id,date_key))
+  PARTITION BY LIST (date_key) WITH (distribution_key='id', orientation='column');
+SQL

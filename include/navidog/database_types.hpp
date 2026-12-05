@@ -11,7 +11,7 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     CustomMySql, Dolt, GoldenDb, TdSql, GreatSql, SelectDb, ManticoreSearch, CustomPostgres,
     Cloudberry, OpenTenBase, GBase8c, KwDb, HighGo, Vastbase, QuestDb,
     Elasticsearch, Easysearch, Solr, HBase, Milvus, Pulsar, Consul, VictoriaMetrics, Nacos, InfluxDb, InfluxDb3,
-    Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt, Valkey, OpenSearch, Nats, Couchbase, Firestore, DocumentDb, ScyllaDb, CosmosDb, RavenDb, TimescaleDb, RisingWave, Materialize, Artemis, Sqs, ServiceBus, PubSub, Ssh, PolarDbX, Doltgres, IvorySql, MogDb, PolarDbXStandard, HsqlDb, Derby, SingleStore };
+    Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt, Valkey, OpenSearch, Nats, Couchbase, Firestore, DocumentDb, ScyllaDb, CosmosDb, RavenDb, TimescaleDb, RisingWave, Materialize, Artemis, Sqs, ServiceBus, PubSub, Ssh, PolarDbX, Doltgres, IvorySql, MogDb, PolarDbXStandard, HsqlDb, Derby, SingleStore, Hologres };
 constexpr bool isMySqlFamily(DatabaseKind kind){return kind==DatabaseKind::MySQL || kind==DatabaseKind::OceanBase || kind==DatabaseKind::MariaDB || kind==DatabaseKind::TiDB || kind==DatabaseKind::PolarDbMySql;}
 constexpr bool isAnalyticalMySql(DatabaseKind kind) {
     return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;

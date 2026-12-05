@@ -131,7 +131,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -155,7 +155,7 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::IvorySql:
   case SqlExtension::Vastbase:
   case SqlExtension::HighGo:
-  case SqlExtension::SingleStore: return true;
+  case SqlExtension::SingleStore: case SqlExtension::Hologres: return true;
   default: return false;
   }
 }
@@ -198,6 +198,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::SunDb || profile.extension == SqlExtension::Oscar ||
          profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::HighGo ||
          profile.extension == SqlExtension::HighGoMySql || profile.extension == SqlExtension::SingleStore ||
+         profile.extension == SqlExtension::Hologres ||
          profile.dialect == Dialect::Cassandra;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -3626,6 +3627,23 @@ template <class Name> struct BasicSingleStoreLayout {
   std::optional<SourceRange> columnGroup;
   std::vector<SingleStoreTableOption> options;
 };
+enum class HologresPropertyKind {
+  Other, Orientation, Distribution, Clustering, EventTime, Bitmap, Dictionary, TableGroup, Ttl, StorageMode
+};
+enum class HologresColumnMode { Default, Ascending, Descending, On, Off, Auto };
+enum class HologresOrientation { Row, Column, Hybrid };
+struct HologresPropertyColumn {
+  std::string name;
+  HologresColumnMode mode = HologresColumnMode::Default;
+};
+struct HologresProperty {
+  HologresPropertyKind kind = HologresPropertyKind::Other;
+  std::string name, value;
+  SourceRange origin, valueOrigin;
+  std::vector<HologresPropertyColumn> columns;
+  std::optional<HologresOrientation> orientation;
+  std::optional<std::uint64_t> ttlSeconds;
+};
 enum class PolarDbXDatabaseMode { Auto, Drds };
 struct PolarDbXDatabaseOptions {
   std::optional<PolarDbXDatabaseMode> mode;
@@ -3842,6 +3860,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicDrdsLayout<Name>> drdsLayout;
   std::optional<SourceRange> polarDbXPartitionPrefix;
   std::shared_ptr<const BasicSingleStoreLayout<Name>> singleStoreLayout = {};
+  std::shared_ptr<const std::vector<HologresProperty>> hologresProperties = {};
   std::shared_ptr<const PolarDbXDatabaseOptions> polarDbXDatabase = {};
   std::shared_ptr<const BasicPolarDbXIndex<Name>> polarDbXIndex = {};
   std::optional<BasicYashanTable<Name>> yashanTable;

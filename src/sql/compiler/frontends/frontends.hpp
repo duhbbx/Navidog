@@ -153,6 +153,15 @@ public:
 private:
   void materializedViewOptions(DdlSyntax &) override;
 };
+class HologresParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  void tableProperties(DdlSyntax &, SourceRange);
+};
 class RedshiftParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;

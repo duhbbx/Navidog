@@ -100,6 +100,31 @@ public:
     else
       out << "null";
   }
+  void value(const HologresPropertyColumn &column) {
+    constexpr const char *modes[]{"default", "asc", "desc", "on", "off", "auto"};
+    out << "{\"name\":";
+    value(column.name);
+    key("mode"); value(std::string(modes[static_cast<std::size_t>(column.mode)]));
+    out << '}';
+  }
+  void value(const HologresProperty &property) {
+    out << "{\"name\":";
+    value(property.name);
+    key("value"); value(property.value);
+    key("range"); range(property.origin);
+    key("valueRange"); range(property.valueOrigin);
+    if (property.ttlSeconds) {
+      key("ttlSeconds"); out << *property.ttlSeconds;
+    }
+    if (property.orientation) {
+      constexpr const char *orientations[]{"row", "column", "row,column"};
+      key("orientation"); value(std::string(orientations[static_cast<std::size_t>(*property.orientation)]));
+    }
+    if (!property.columns.empty()) {
+      key("columns"); list(property.columns);
+    }
+    out << '}';
+  }
   template <class T> void list(const std::vector<T> &values) {
     out << '[';
     bool comma = false;
@@ -2211,6 +2236,10 @@ public:
     if (d.drdsLayout) {
       key("drdsLayout");
       drdsLayout(*d.drdsLayout);
+    }
+    if (d.hologresProperties) {
+      key("hologresProperties");
+      list(*d.hologresProperties);
     }
     if (d.singleStoreLayout) {
       const auto &layout = *d.singleStoreLayout;
