@@ -15,7 +15,7 @@
 #include "server_accounts.hpp"
 #include "sql_file_task.hpp"
 namespace navidog {
-enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace };
+enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings };
 inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
@@ -110,7 +110,24 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(isRoutineObject(kind) && supportsObjectProperties(driver,kind))
         return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
     if(kind=="functions" || kind=="procedures")return {A::Refresh,A::CopyName};
-    if(kind=="materializedView" && !supportsSourceDesign(driver,kind) && supportsMaterializedViewRefresh(driver))return {A::Preview,A::NewQuery,A::RefreshMaterializedView,A::Definition,A::ObjectProperties,A::Refresh,A::CopyName};
+    if (kind == "materializedViews") {
+        if (supportsSourceDesign(driver, "materializedView"))
+            return {A::NewSource, A::Separator, A::Refresh, A::CopyName};
+        return {A::Refresh, A::CopyName};
+    }
+    if (kind == "materializedView" &&
+        (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
+        QVector<A> actions{A::Preview, A::NewQuery};
+        if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
+        if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
+        if (!materializedViewSettings(driver).isEmpty()) actions << A::EditMaterializedViewSettings;
+        if (supportsObjectCompile(driver, kind)) actions << A::CompileObject;
+        if (supportsSourceDesign(driver, kind)) {
+            actions << A::NewSource << A::DropSource;
+            if (supportsObjectCascade(driver, kind)) actions << A::DropCascade;
+        }
+        return actions << A::Separator << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
+    }
     if(isTrinoFamily(driver) || isHiveThrift(driver) || isCqlFamily(driver) || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
         if(kind=="database" || kind=="schema")
             return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
@@ -341,7 +358,6 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(isSourceRelation(kind) || isRoutineObject(kind)) {
         QVector<A> actions;
         if(isSourceRelation(kind))actions<<A::Preview<<A::NewQuery;
-        if(kind=="materializedView" && supportsMaterializedViewRefresh(driver))actions<<A::RefreshMaterializedView;
         if(kind=="view")actions<<A::GenerateSql;
         if(supportsSourceDesign(driver,kind)) {
             if(kind!="materializedView")actions<<A::EditSource;
@@ -354,7 +370,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         actions<<A::Definition;
         return details(actions<<A::Refresh<<A::CopyName);
     }
-    if(kind=="views" || kind=="materializedViews" || kind=="functions" || kind=="procedures") {
+    if(kind=="views" || kind=="functions" || kind=="procedures") {
         auto object=kind;
         object.chop(1);
         if(supportsSourceDesign(driver,object))return {A::NewSource,A::Separator,A::Refresh,A::CopyName};

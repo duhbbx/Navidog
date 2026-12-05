@@ -899,6 +899,10 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if(usesPostgresCompatibleSql(p.driver) && !usesNativePostgres(p.driver))
       return "SELECT pg_get_viewdef("+sqlLiteral(qualified(p,n),p)+"::regclass, true) AS definition";
   }
+  if (p.driver == DatabaseKind::OpenGauss && n.kind == "materializedView")
+    return "SELECT pg_catalog.pg_get_viewdef(c.oid, true) FROM pg_catalog.pg_class c "
+           "JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE c.relkind='m' AND s.nspname=" +
+           sqlLiteral(n.schema, p) + " AND c.relname=" + sqlLiteral(n.object, p);
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
   if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver) ||
       p.driver == DatabaseKind::OpenGauss)
@@ -1355,7 +1359,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "parameter", false);
   } else if (usesNativePostgres(p.driver)) {
     if (n.kind == "materializedViews")
-      query("SELECT matviewname, CASE WHEN ispopulated THEN '已填充' ELSE '未填充' END, NULL, "
+      query("SELECT matviewname, CASE WHEN ispopulated THEN '已填充' ELSE '未填充' END, c.oid::text, "
             "obj_description(c.oid, 'pg_class') AS navidog_comment FROM pg_matviews v "
             "JOIN pg_namespace s ON s.nspname=v.schemaname "
             "JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=v.matviewname "

@@ -2136,6 +2136,221 @@ private slots:
         QVERIFY(!commitDataChanges(p, page.schema, {change}, token).error.isEmpty());
     }
 
+    void ownedMaterializedViewSettings() {
+        using Change = CatalogObjectChange;
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_OWNED") != 1 ||
+            port <= 0 || (kind != "postgres" && kind != "oracle"))
+            QSKIP("需要单独创建的 PostgreSQL 或 Oracle 实例");
+        const bool oracle = kind == "oracle";
+        ConnectionProfile admin;
+        admin.driver = oracle ? DatabaseKind::Oracle : DatabaseKind::PostgreSQL;
+        admin.host = "127.0.0.1";
+        admin.port = port;
+        admin.user = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_USER");
+        admin.password = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PASSWORD");
+        admin.database = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_DATABASE");
+        admin.tls = false;
+        auto instance = connectDatabase(admin);
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10);
+        const auto role = "NDG_MV_" + suffix.toUpper();
+        const auto serverPath = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PATH");
+        const auto space = "ndg_mat_" + suffix;
+        const auto adminRun = [&](const QString& sql) { return instance->execute(sql, {}, token); };
+
+        auto p = admin;
+        const auto schema = oracle ? role : QString("public");
+        const auto object = oracle ? "MV_" + suffix.toUpper() : "mv_" + suffix;
+        const auto target = schema + "." + object;
+        const auto table = schema + "." + (oracle ? "T_" + suffix.toUpper() : "t_" + suffix);
+        const auto cleanup = qScopeGuard([&] {
+            if (oracle) {
+                try { adminRun("DROP USER " + role + " CASCADE"); } catch (const std::exception&) {}
+            } else {
+                for (const auto& statement : {"DROP MATERIALIZED VIEW IF EXISTS " + target,
+                         "DROP TABLE IF EXISTS " + table, "DROP TABLESPACE IF EXISTS " + space,
+                         "DROP ROLE IF EXISTS " + role}) {
+                    try { adminRun(statement); } catch (const std::exception&) {}
+                }
+            }
+        });
+        if (oracle) {
+            p.user = role;
+            p.password = "Ndg_" + QUuid::createUuid().toString(QUuid::Id128);
+            for (const auto& statement : QStringList{
+                    "CREATE USER " + role + " IDENTIFIED BY \"" + p.password + "\"",
+                    "GRANT CREATE SESSION, CREATE TABLE, CREATE MATERIALIZED VIEW, QUERY REWRITE TO " + role,
+                    "ALTER USER " + role + " QUOTA 64M ON USERS"}) {
+                const auto saved = adminRun(statement);
+                QVERIFY2(saved.error.isEmpty(), qPrintable(saved.error));
+            }
+        } else {
+            const auto roleResult = adminRun("CREATE ROLE " + role);
+            QVERIFY2(roleResult.error.isEmpty(), qPrintable(roleResult.error));
+            CatalogNode folder;
+            folder.kind = "tablespaces";
+            TablespaceRequest request;
+            request.name = space;
+            request.location = serverPath;
+            const auto storage = applyTablespace(p, folder, request, token);
+            QVERIFY2(storage.applied, qPrintable(storage.error));
+        }
+        auto db = connectDatabase(p);
+        const auto run = [&](const QString& sql) { return db->execute(sql, {}, token); };
+        auto result = run("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY, amount INTEGER)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = run("INSERT INTO " + table + " VALUES (1, 30)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = run("CREATE MATERIALIZED VIEW " + target + (oracle ? " REFRESH COMPLETE ON DEMAND" : "") +
+            " AS SELECT id, SUM(amount) AS total, COUNT(*) AS cnt FROM " + table + " GROUP BY id");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        auto node = CatalogNode{};
+        node.kind = "materializedView";
+        node.name = node.object = object;
+        node.schema = schema;
+        node.database = oracle ? QString{} : p.database;
+        const auto settings = nodeActions(node, true, p.driver);
+        QVERIFY(settings.contains(NodeAction::EditMaterializedViewSettings));
+        const auto change = [&](Change setting, const QString& value) {
+            return changeCatalogObject(p, node, setting, token, value);
+        };
+        if (oracle) {
+            auto changed = change(Change::SetMaterializedViewRefreshMethod, "FORCE");
+            QVERIFY2(changed.applied, qPrintable(changed.error));
+            changed = change(Change::SetMaterializedViewRefreshMode, "DEMAND");
+            QVERIFY2(changed.applied, qPrintable(changed.error));
+            changed = change(Change::SetMaterializedViewRewrite, "Y");
+            QVERIFY2(changed.applied, qPrintable(changed.error));
+            const auto details = readCatalogObjectDetails(*db, p, node, token);
+            QCOMPARE(details.settings.value("refreshMethod").toString(), QString("FORCE"));
+            QCOMPARE(details.settings.value("refreshMode").toString(), QString("DEMAND"));
+            QCOMPARE(details.settings.value("rewrite").toString(), QString("Y"));
+            QVERIFY(!change(Change::SetMaterializedViewRefreshMethod, "force; SELECT 1").applied);
+        } else {
+            auto changed = change(Change::SetMaterializedViewTablespace, space);
+            QVERIFY2(changed.applied, qPrintable(changed.error));
+            changed = change(Change::SetMaterializedViewComment, "保留缓存 '\\ 摘要");
+            QVERIFY2(changed.applied, qPrintable(changed.error));
+            changed = change(Change::SetMaterializedViewOwner, role.toLower());
+            QVERIFY2(changed.applied, qPrintable(changed.error));
+            const auto details = readCatalogObjectDetails(*db, p, node, token);
+            QCOMPARE(details.settings.value("owner").toString(), role.toLower());
+            QCOMPARE(details.settings.value("tablespace").toString(), space);
+            QCOMPARE(details.settings.value("comment").toString(), QString("保留缓存 '\\ 摘要"));
+        }
+        result = run("SELECT total FROM " + target);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.rows.front().front().toInt(), 30);
+    }
+
+    void ownedOpenGaussMaterializedViews() {
+        using Change = CatalogObjectChange;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "opengauss")
+            QSKIP("需要专用 openGauss 测试实例及官方 JDBC 驱动");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::OpenGauss;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
+        p.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
+        p.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        p.jdbcDriverJar = jar;
+        p.tls = false;
+        auto db = connectDatabase(p);
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10);
+        const auto table = "public.ndg_mv_base_" + suffix;
+        const auto fullName = "ndg_mv_" + suffix, renamed = "ndg_mv_r_" + suffix;
+        const auto incrementalName = "ndg_mvi_" + suffix;
+        const auto run = [&](const QString& sql) { return db->execute(sql, {}, token); };
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& mv : {fullName, renamed, incrementalName}) {
+                try { run("DROP MATERIALIZED VIEW IF EXISTS public." + mv); } catch (const std::exception&) {}
+            }
+            try { run("DROP TABLE IF EXISTS " + table); } catch (const std::exception&) {}
+        });
+        auto result = run("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = run("INSERT INTO " + table + " VALUES (1)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+
+        CatalogNode schema;
+        schema.kind = "schema";
+        schema.database = p.database;
+        schema.name = schema.schema = "public";
+        const auto folder = [&] {
+            const auto catalog = loadCatalog(*db, p, schema, token);
+            for (const auto& node : catalog.nodes)
+                if (node.kind == "materializedViews") return node;
+            return CatalogNode{};
+        }();
+        QCOMPARE(folder.kind, QString("materializedViews"));
+        const auto list = [&](const QString& name) {
+            const auto catalog = loadCatalog(*db, p, folder, token);
+            if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
+            for (const auto& node : catalog.nodes)
+                if (node.object == name) return node;
+            return CatalogNode{};
+        };
+        auto draft = schema;
+        draft.kind = "materializedView";
+        draft.name = draft.object = fullName;
+        const auto created = applySourceChanges(p, {}, draft,
+            "CREATE MATERIALIZED VIEW public." + fullName + " AS SELECT id FROM " + table, false, token);
+        QVERIFY2(created.applied, qPrintable(created.error));
+        QVERIFY2(created.refreshError.isEmpty(), qPrintable(created.refreshError));
+        const auto full = list(fullName);
+        QVERIFY(!full.key.isEmpty());
+        QVERIFY(!full.tableProperties["incremental"].toBool());
+        QVERIFY(nodeActions(full, true, p.driver).contains(NodeAction::RenameObject));
+        const auto definition = readSourceDefinition(*db, p, full, token);
+        QVERIFY(definition.sql.startsWith("CREATE MATERIALIZED VIEW "));
+        QVERIFY(definition.sql.contains("ndg_mv_base_"));
+
+        draft.name = draft.object = incrementalName;
+        const auto incrementalCreated = applySourceChanges(p, {}, draft,
+            "CREATE INCREMENTAL MATERIALIZED VIEW public." + incrementalName +
+            " AS SELECT id FROM " + table, false, token);
+        QVERIFY2(incrementalCreated.applied, qPrintable(incrementalCreated.error));
+        QVERIFY2(incrementalCreated.refreshError.isEmpty(), qPrintable(incrementalCreated.refreshError));
+        const auto incremental = list(incrementalName);
+        QVERIFY(incremental.tableProperties["incremental"].toBool());
+        const auto delta = readSourceDefinition(*db, p, incremental, token);
+        QVERIFY(delta.sql.startsWith("CREATE INCREMENTAL MATERIALIZED VIEW "));
+
+        result = run("INSERT INTO " + table + " VALUES (2)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        for (const auto& mv : {full, incremental}) {
+            const auto refreshed = changeCatalogObject(p, mv, Change::RefreshMaterializedView, token);
+            QVERIFY2(refreshed.applied, qPrintable(refreshed.error));
+            result = run("SELECT COUNT(*) FROM public." + mv.object);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            QCOMPARE(result.rows.front().front().toInt(), 2);
+        }
+        const auto renamedResult = changeCatalogObject(p, full, Change::Rename, token, renamed);
+        QVERIFY2(renamedResult.applied, qPrintable(renamedResult.error));
+        QVERIFY(!changeCatalogObject(p, full, Change::Drop, token).applied);
+        const auto renamedNode = list(renamed);
+        QCOMPARE(renamedNode.key, full.key);
+        DataPageRequest request;
+        request.node = renamedNode;
+        request.order = {{"id", false}};
+        const auto rows = readDataPage(p, request, token);
+        QVERIFY2(rows.error.isEmpty(), qPrintable(rows.error));
+        QCOMPARE(rows.result.rows.size(), 2);
+        QVERIFY(!rows.editable);
+        for (const auto& mv : {renamedNode, incremental}) {
+            const auto dropped = changeCatalogObject(p, mv, Change::Drop, token);
+            QVERIFY2(dropped.applied, qPrintable(dropped.error));
+            QVERIFY(list(mv.object).object.isEmpty());
+        }
+    }
+
     void ownedOpenGaussTablespaces() {
         using Action = TablespaceAction;
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");

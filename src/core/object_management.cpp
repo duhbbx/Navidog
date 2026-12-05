@@ -91,6 +91,18 @@ QString compileMessages(Database& db, const ConnectionProfile& profile, const Ca
     return messages.join('\n');
 }
 
+void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profile,
+                                    const CatalogNode& node, const Cancellation& cancel) {
+    if (node.kind != "materializedView" || node.key.isEmpty() ||
+        (!usesNativePostgres(profile.driver) && profile.driver != K::OpenGauss))
+        return;
+    const auto row = read(db, "SELECT c.oid::text FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='m' AND n.nspname=" +
+        literal(node.schema, profile.driver) + " AND c.relname=" + literal(node.object, profile.driver), cancel, 2);
+    if (row.rows.size() != 1 || row.rows.front().value(0).toString() != node.key)
+        fail("物化视图已变化，请刷新目录后重新选择");
+}
+
 void verifyRoutineIdentity(Database& db, const ConnectionProfile& original, const CatalogNode& node,
                            const Cancellation& cancel) {
     if(isPackageMember(node)){readPackageMember(db,original,node,cancel);return;}
@@ -131,8 +143,9 @@ QString renameSql(const ConnectionProfile& profile, const CatalogNode& node, con
     if (!supportsObjectRename(driver, node.kind)) fail("此数据库未提供这个对象的重命名操作");
     const bool child = tableChild(node.kind);
     const auto oldName = child ? node.name : node.object;
-    const int size = usesNativePostgres(driver) || driver==K::Oracle ? newName.toUtf8().size() : newName.size();
-    const int maximum = usesNativePostgres(driver) ? 63 : driver==K::Oracle &&
+    const bool pgNameLimit = usesNativePostgres(driver) || driver == K::OpenGauss;
+    const int size = pgNameLimit || driver==K::Oracle ? newName.toUtf8().size() : newName.size();
+    const int maximum = pgNameLimit ? 63 : driver==K::Oracle &&
         (profile.version==DatabaseVersion::Oracle11 || profile.detectedVersion==DatabaseVersion::Oracle11) ? 30 :
         isMySqlFamily(driver) ? 64 : 128;
     if (newName.trimmed().isEmpty() || size > maximum || newName == oldName ||
@@ -342,6 +355,7 @@ bool supportsObjectRename(K driver, const QString& kind) {
     if(kind=="view")driver=viewSqlKind(driver);
     if(kind=="sequence")return supportsSequenceRename(driver);
     if(kind=="view" && (driver==K::H2 || driver==K::DuckDb || usesPostgresCompatibleSql(driver)))return true;
+    if (kind == "materializedView" && driver == K::OpenGauss) return true;
     if (usesNativePostgres(driver))
         return kind=="view" || kind=="materializedView" || routine(kind) || tableChild(kind);
     if (driver==K::Oracle) return kind=="view" || tableChild(kind);
@@ -350,6 +364,42 @@ bool supportsObjectRename(K driver, const QString& kind) {
     return (driver==K::MySQL || driver==K::MariaDB || driver==K::PolarDbMySql) &&
         (kind=="view" || kind=="index");
 }
+QVector<CatalogObjectChange> materializedViewSettings(K driver) {
+    if (driver == K::Oracle)
+        return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
+                Change::SetMaterializedViewRewrite};
+    if (driver == K::OpenGauss)
+        return {Change::SetMaterializedViewOwner, Change::SetMaterializedViewComment};
+    if (driver == K::PostgreSQL || driver == K::PolarDbPostgres || driver == K::TimescaleDb)
+        return {Change::SetMaterializedViewOwner, Change::SetMaterializedViewTablespace,
+                Change::SetMaterializedViewComment};
+    return {};
+}
+
+QString materializedViewSettingName(Change option) {
+    switch (option) {
+    case Change::SetMaterializedViewOwner: return "所有者";
+    case Change::SetMaterializedViewTablespace: return "表空间";
+    case Change::SetMaterializedViewComment: return "注释";
+    case Change::SetMaterializedViewRefreshMethod: return "刷新方式";
+    case Change::SetMaterializedViewRefreshMode: return "刷新时机";
+    case Change::SetMaterializedViewRewrite: return "查询重写";
+    default: return {};
+    }
+}
+
+QString materializedViewSettingKey(Change option) {
+    switch (option) {
+    case Change::SetMaterializedViewOwner: return "owner";
+    case Change::SetMaterializedViewTablespace: return "tablespace";
+    case Change::SetMaterializedViewComment: return "comment";
+    case Change::SetMaterializedViewRefreshMethod: return "refreshMethod";
+    case Change::SetMaterializedViewRefreshMode: return "refreshMode";
+    case Change::SetMaterializedViewRewrite: return "rewrite";
+    default: return {};
+    }
+}
+
 bool supportsObjectBatchDrop(K driver, const QString& kind) {
     if(kind=="packageBody" && !supportsPackageBodyDrop(driver))return false;
     return supportsSourceDesign(driver,kind) || (kind=="table" &&
@@ -374,15 +424,43 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     const auto name = tableChild(node.kind) ? node.name : node.object;
     if (name.isEmpty() || name.contains(QChar(0))) fail("请选择有效的数据库对象");
     if (profile.readOnly || profile.http.enabled) fail("此操作需要可写的直连或 SSH 连接");
-    if ((usesOracleSql(kind) || usesNativePostgres(kind) || kind == K::SQLServer) && node.schema.isEmpty())
+    if ((usesOracleSql(kind) || usesNativePostgres(kind) || kind == K::OpenGauss || kind == K::SQLServer) && node.schema.isEmpty())
         fail("请刷新导航树并重新选择带有 Schema 的对象");
     const auto schema = node.schema.toLower();
     const auto db = node.database.isEmpty() ? profile.database.toLower() : node.database.toLower();
     if ((kind == K::Oracle && (schema == "sys" || schema == "system")) ||
-        (usesNativePostgres(kind) && (schema.startsWith("pg_") || schema == "information_schema")) ||
+        ((usesNativePostgres(kind) || kind == K::OpenGauss) &&
+            (schema.startsWith("pg_") || schema == "information_schema")) ||
         (isMySqlFamily(kind) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(db)) ||
         (kind == K::SQLServer && (schema == "sys" || schema == "information_schema")))
         fail("此菜单只操作用户对象");
+    if (!materializedViewSettingKey(change).isEmpty()) {
+        if (node.kind != "materializedView" || !materializedViewSettings(kind).contains(change))
+            fail("此物化视图不支持所选设置");
+        const auto name = viewQualifiedName(profile, node);
+        const auto prefix = "ALTER MATERIALIZED VIEW " + name;
+        const auto value = newName.trimmed();
+        if (change == Change::SetMaterializedViewComment) {
+            if (newName.size() > 4096 || newName.contains(QChar(0)))
+                fail("物化视图注释应在 4096 字符内");
+            return "COMMENT ON MATERIALIZED VIEW " + name + " IS " +
+                (newName.isEmpty() ? QString("NULL") : literal(newName, kind));
+        }
+        if (change == Change::SetMaterializedViewOwner || change == Change::SetMaterializedViewTablespace) {
+            if (value.isEmpty() || value.toUtf8().size() > 63 ||
+                std::any_of(value.cbegin(), value.cend(), [](QChar c) { return c.unicode() < 32; }))
+                fail("请输入有效的名称，长度上限为 63 字节");
+            return prefix + (change == Change::SetMaterializedViewOwner ? " OWNER TO " : " SET TABLESPACE ") +
+                quoteIdentifier(value, kind);
+        }
+        if (change == Change::SetMaterializedViewRefreshMethod && QStringList{"FAST", "COMPLETE", "FORCE"}.contains(value))
+            return prefix + " REFRESH " + value;
+        if (change == Change::SetMaterializedViewRefreshMode && QStringList{"COMMIT", "DEMAND"}.contains(value))
+            return prefix + " REFRESH ON " + value;
+        if (change == Change::SetMaterializedViewRewrite && (value == "Y" || value == "N"))
+            return prefix + (value == "Y" ? " ENABLE QUERY REWRITE" : " DISABLE QUERY REWRITE");
+        fail("请选择数据库支持的设置值");
+    }
     if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
     if(change==Change::Rename && original.driver==K::IvorySql && routine(node.kind)){renameSql(profile,node,newName);auto sql=sourceDropSql(original,node);sql.replace(0,4,"ALTER");return sql+" RENAME TO "+quoteIdentifier(node.tableProperties.value("ivoryCaseSwitch",true).toBool()?ivorySqlIdentifierCase(newName):newName,K::PostgreSQL);}
     if (change == Change::Rename) {if(!supportsObjectRename(original.driver,node.kind))fail("此对象不支持重命名");return renameSql(profile,node,newName);}
@@ -589,6 +667,35 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 "m.uses_quoted_identifier, m.is_schema_bound FROM sys.objects o "
                 "LEFT JOIN sys.sql_modules m ON m.object_id=o.object_id WHERE o.object_id=OBJECT_ID(" +
                 literal(tableQualifiedName(profile, node), profile.driver) + ")", cancel, 2));
+        } else if (node.kind == "materializedView" && (usesNativePostgres(profile.driver) || profile.driver == K::OpenGauss)) {
+            const auto metadata = read(db, "SELECT pg_get_userbyid(c.relowner), COALESCE(t.spcname,dsp.spcname), "
+                "obj_description(c.oid,'pg_class') FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                "JOIN pg_catalog.pg_database d ON d.datname=current_database() "
+                "LEFT JOIN pg_catalog.pg_tablespace t ON t.oid=c.reltablespace "
+                "LEFT JOIN pg_catalog.pg_tablespace dsp ON dsp.oid=d.dattablespace "
+                "WHERE c.relkind='m' AND n.nspname=" + literal(node.schema, profile.driver) +
+                " AND c.relname=" + literal(node.object, profile.driver), cancel, 2);
+            if (metadata.rows.size() == 1) {
+                const auto& row = metadata.rows.front();
+                details.settings = {{"owner", row.value(0)}, {"tablespace", row.value(1)}, {"comment", row.value(2)}};
+                add(props, "所有者", row.value(0).toString());
+                add(props, "表空间", row.value(1).toString());
+                add(props, "注释", row.value(2).toString());
+            }
+        } else if (node.kind == "materializedView" && profile.driver == K::Oracle) {
+            const auto metadata = read(db, "SELECT REFRESH_METHOD,REFRESH_MODE,REWRITE_ENABLED,STALENESS,"
+                "LAST_REFRESH_DATE FROM all_mviews WHERE owner=" + literal(node.schema, profile.driver) +
+                " AND mview_name=" + literal(node.object, profile.driver), cancel, 2);
+            if (metadata.rows.size() == 1) {
+                const auto& row = metadata.rows.front();
+                details.settings = {{"refreshMethod", row.value(0)}, {"refreshMode", row.value(1)}, {"rewrite", row.value(2)}};
+                add(props, "刷新方式", row.value(0).toString());
+                add(props, "刷新时机", row.value(1).toString());
+                add(props, "查询重写", row.value(2).toString());
+                add(props, "数据状态", row.value(3).toString());
+                add(props, "最近刷新", row.value(4).toString());
+            }
         } else if (usesNativePostgres(profile.driver) && isSourceRelation(node.kind)) {
             addRow(details, read(db, "SELECT pg_get_userbyid(c.relowner) AS \"所有者\", "
                 "obj_description(c.oid,'pg_class') AS \"注释\", "
@@ -599,8 +706,11 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         const auto definition = readSourceDefinition(db, original, node, cancel);
         details.sql = isPackageObject(node.kind)?packageScript(db,original,node,cancel):definition.sql;
         if (node.kind == "materializedView" &&
-            (usesNativePostgres(profile.driver) || definition.sql.startsWith("-- 从 Oracle 目录")))
+            (usesNativePostgres(profile.driver) || profile.driver == K::OpenGauss ||
+             definition.sql.startsWith("-- 从 Oracle 目录")))
             add(props, "SQL 来源", "根据目录中的查询定义生成");
+        if (profile.driver == K::OpenGauss && definition.creationContext.contains("incremental"))
+            add(props, "刷新类型", definition.creationContext["incremental"].toBool() ? "增量" : "全量");
         add(props, "SQL 模式", definition.sqlMode);
         if (routine(node.kind)) {
             for (const auto& parameter : definition.parameters) add(props, parameter.name, parameter.detail);
@@ -654,6 +764,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if (node.kind=="sequence") verifySequenceSessionScope(*db,profile,node,cancel);
         verifyRoutineIdentity(*db, profile, node, cancel);
+        verifyMaterializedViewIdentity(*db, profile, node, cancel);
         if(change==Change::Compile && usesGaussRoutines(profile.driver) && routine(node.kind)) {
             const auto found=read(*db,"SELECT count(*) FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+literal(node.schema,profile.driver)+" AND p.proname="+literal(node.object,profile.driver),cancel,1);
             if(found.rows.size()!=1 || found.rows[0][0].toInt()!=1)fail("独立编译按名称定位；此对象有重载，请通过保存完整定义重新编译当前签名");
@@ -741,6 +852,7 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
             if (isPackageObject(node.kind) && (driver==K::IvorySql || driver==K::MogDb))
                 verifyPackageWriteScope(*db,profile,node,context.cancel);
             verifyRoutineIdentity(*db,profile,node,context.cancel);
+            verifyMaterializedViewIdentity(*db, profile, node, context.cancel);
         }
         if (usesNativePostgres(driver)) {
             read(*db, commands.front(), context.cancel);

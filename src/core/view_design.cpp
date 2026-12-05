@@ -82,14 +82,17 @@ QString viewAlterStatement(const ConnectionProfile& p,const QString& definition,
     return QString::fromUtf8(bytes);
 }
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || k==K::Oracle || k==K::Trino;
+    return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || k==K::Oracle ||
+        k==K::Trino || k==K::OpenGauss;
 }
 QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
     if(n.object.isEmpty() || n.schema.isEmpty() || n.object.contains(QChar(0)) || n.schema.contains(QChar(0)) || n.database.contains(QChar(0)))fail("请重新选择带完整名称的物化视图");
     if(p.readOnly || p.http.enabled)fail("刷新数据需要可写的直连或 SSH 连接");
+    if (isSystemCatalogNode(p.driver, n)) fail("此菜单只操作用户对象");
     const auto name=viewQualifiedName(p,n);
     if(p.driver==K::Oracle){auto value=name;value.replace("'","''");return "DECLARE targets DBMS_UTILITY.UNCL_ARRAY; BEGIN targets(1) := '"+value+"'; DBMS_MVIEW.REFRESH(tab => targets); END;";}
-    return "REFRESH MATERIALIZED VIEW "+name;
+    const bool incremental = p.driver == K::OpenGauss && n.tableProperties["incremental"].toBool();
+    return QString(incremental ? "REFRESH INCREMENTAL MATERIALIZED VIEW " : "REFRESH MATERIALIZED VIEW ") + name;
 }
 }

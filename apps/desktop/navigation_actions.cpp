@@ -58,6 +58,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::EditDatabase:
   case A::EditTableChild:
   case A::ManageTablespace:
+  case A::EditMaterializedViewSettings:
   case A::EditSequence:
   case A::EditSource:
   case A::EditPackageSplit:
@@ -550,6 +551,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setEnabled(idle && sourceWritable);added=nullptr;break;
     case A::TriggerFunction:
       added=menu.addAction("打开触发函数",this,[this,id,node]{openTriggerFunction(id,node);});break;
+    case A::EditMaterializedViewSettings:
+      added = menu.addAction("设置物化视图", this, [this, id, node] { materializedViewSettingsDialog(id, node); });
+      added->setObjectName("contextMaterializedViewSettings");
+      added->setEnabled(idle && sourceWritable);
+      added = nullptr;
+      break;
     case A::RefreshMaterializedView:
       added=menu.addAction("刷新物化视图数据",this,[this,id,node]{changeObject(id,node,navidog::CatalogObjectChange::RefreshMaterializedView);});
       added->setObjectName("contextRefreshMaterializedView");

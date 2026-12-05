@@ -8,12 +8,17 @@ class QIODevice;
 #include <QPair>
 
 namespace navidog {
-enum class CatalogObjectChange { Drop, DropCascade, Compile, Rename, EnableTrigger, DisableTrigger, RefreshMaterializedView };
+enum class CatalogObjectChange {
+    Drop, DropCascade, Compile, Rename, EnableTrigger, DisableTrigger, RefreshMaterializedView,
+    SetMaterializedViewOwner, SetMaterializedViewTablespace, SetMaterializedViewComment,
+    SetMaterializedViewRefreshMethod, SetMaterializedViewRefreshMode, SetMaterializedViewRewrite
+};
 struct CatalogObjectDetails {
     QVector<QPair<QString, QString>> properties;
     QString sql, warning, error;
     bool cancelled = false;
     bool incompleteDefinition = false;
+    QVariantMap settings;
 };
 struct CatalogObjectChangeResult {
     QString error, diagnostics;
@@ -25,6 +30,9 @@ bool supportsObjectCascade(DatabaseKind, const QString& kind);
 bool supportsObjectCompile(DatabaseKind, const QString& kind);
 bool supportsObjectRename(DatabaseKind, const QString& kind);
 bool supportsObjectBatchDrop(DatabaseKind, const QString& kind);
+QVector<CatalogObjectChange> materializedViewSettings(DatabaseKind);
+QString materializedViewSettingName(CatalogObjectChange);
+QString materializedViewSettingKey(CatalogObjectChange);
 bool supportsObjectBatchSql(DatabaseKind, const QString& kind, std::optional<StatementTemplate>);
 QString catalogObjectChangeSql(const ConnectionProfile&, const CatalogNode&, CatalogObjectChange, const QString& newName = {});
 CatalogObjectDetails readCatalogObjectDetails(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);

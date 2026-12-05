@@ -121,7 +121,8 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::OceanBase || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres || kind==K::TimescaleDb || kind==K::Oracle;
+    if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
+        kind==K::TimescaleDb || kind==K::OpenGauss || kind==K::Oracle;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -256,8 +257,17 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         QStringList names;for(const auto& row:columns.rows)names<<quoteIdentifier(row[0].toString(),p.driver);
         out.sql="CREATE VIEW "+qualified(p,node)+" ("+names.join(", ")+") AS\n"+out.sql;
     }
-    if(usesNativePostgres(p.driver) && node.kind=="materializedView") {
-        out.sql="CREATE MATERIALIZED VIEW "+qualified(p,node)+" AS\n"+out.sql;
+    if ((usesNativePostgres(p.driver) || p.driver == K::OpenGauss) && node.kind == "materializedView") {
+        if (p.driver == K::OpenGauss) {
+            const auto mode = checked(db,
+                "SELECT CASE WHEN m.ivm THEN 1 ELSE 0 END FROM pg_catalog.gs_matview m JOIN pg_catalog.pg_class c ON c.oid=m.matviewid "
+                "JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE c.relkind='m' AND s.nspname=" +
+                literal(node.schema, p.driver) + " AND c.relname=" + literal(node.object, p.driver), cancel, limits);
+            if (mode.rows.size() != 1) fail("未能确认物化视图的刷新类型");
+            out.creationContext["incremental"] = mode.rows.front().value(0).toBool();
+        }
+        out.sql = QString(out.creationContext["incremental"].toBool()
+            ? "CREATE INCREMENTAL MATERIALIZED VIEW " : "CREATE MATERIALIZED VIEW ") + qualified(p, node) + " AS\n" + out.sql;
     }
     if(node.kind=="view"){const auto identity=target(out.sql.toUtf8(),p.driver);if(identity.kind!="view")fail("此对象不是普通视图，请使用对应的专用操作");}
     if(isRoutineObject(node.kind) && usesNativePostgres(p.driver)){
@@ -296,7 +306,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             const auto span=definitionSpan(bytes,p.driver);
             const auto definition=bytes.mid(span.begin,span.end-span.begin);
             const auto found=target(definition,p.driver);
-            if(node.kind=="view" && found.ifNotExists)fail("保存对象请移除 IF NOT EXISTS，以免误认或跳过已有对象");
+            if(isSourceRelation(node.kind) && found.ifNotExists)fail("保存对象请移除 IF NOT EXISTS，以免误认或跳过已有对象");
             auto schema=(mysql(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse || p.driver==K::Databend)?(node.database.isEmpty()?p.database:node.database):node.schema;const auto matches=[&](const QString& a,const QString& b){return a==b || (original.driver==K::IvorySql && a==ivorySqlIdentifierCase(b));};if(found.kind!=node.kind || !matches(found.name,node.object) || (!found.schema.isEmpty() && !matches(found.schema,schema)) || (!found.database.isEmpty() && found.database!=(isTrinoFamily(p.driver) && node.database.isEmpty()?p.database:node.database)))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");
             const std::string_view view(definition.constData(),definition.size());
             if(!span.compound && !sql::isCompoundDefinition(view,dialect(p.driver))){std::string error;if(!sql::isSingleStatement(view,dialect(p.driver),error))fail(QString::fromStdString(error));}

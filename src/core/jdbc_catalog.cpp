@@ -113,7 +113,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         node.expandable = expandable;
         if (kind == "schema")
             node.schema = name;
-        else if (kind == "table" || kind == "view" || kind == "function" || kind == "procedure")
+        else if (kind == "table" || kind == "view" || kind == "materializedView" || kind == "function" || kind == "procedure")
             node.object = name;
         out.nodes << std::move(node);
     };
@@ -165,17 +165,43 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
         if(profile.driver==DatabaseKind::Spanner && !parent.schema.isEmpty())add("functions","函数");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
+        if (profile.driver == DatabaseKind::OpenGauss)
+            add("materializedViews", "物化视图");
+    } else if (parent.kind == "materializedViews" && profile.driver == DatabaseKind::OpenGauss) {
+        const auto objects = db.executeBound(
+            "SELECT c.relname, c.oid::text, CASE WHEN m.ivm THEN 1 ELSE 0 END, CASE WHEN m.needrefresh THEN 1 ELSE 0 END, obj_description(c.oid,'pg_class') "
+            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "JOIN pg_catalog.gs_matview m ON m.matviewid=c.oid "
+            "WHERE n.nspname=? AND c.relkind='m' ORDER BY c.relname",
+            {parent.schema}, {1000, 4 * 1024 * 1024, 8192}, cancel);
+        out.error = objects.error;
+        out.cancelled = objects.cancelled;
+        out.truncated = objects.truncated || objects.cellTruncated;
+        for (const auto& row : objects.rows) {
+            if (row.value(0).toString().isEmpty()) continue;
+            const bool incremental = row.value(2).toBool();
+            add("materializedView", row[0].toString(), incremental ? "增量刷新" : "全量刷新",
+                true, row.value(4).toString());
+            auto& node = out.nodes.last();
+            node.key = row[1].toString();
+            node.tableProperties["incremental"] = incremental;
+            node.tableProperties["needsRefresh"] = row[3];
+        }
     } else if (parent.kind == "tables" || parent.kind == "views") {
         const auto rows = load(JdbcMetadata::Tables);
         for (const auto& row : rows.result.rows) {
             if (isSpanner(profile.driver) && parent.schema.isEmpty() && !rows.get(row,"TABLE_SCHEM").toString().isEmpty())
                 continue;
             const auto nativeType = rows.get(row, "TABLE_TYPE").toString();
+            if (profile.driver == DatabaseKind::OpenGauss && nativeType.contains("MATERIALIZED", Qt::CaseInsensitive))
+                continue;
             const auto type = tableType(nativeType);
             if ((type == "table" && parent.kind == "tables") || (type == "view" && parent.kind == "views"))
                 add(type, rows.get(row, "TABLE_NAME").toString(), nativeType, true,
                     rows.get(row, "REMARKS").toString());
         }
+    } else if (parent.kind == "materializedView" && profile.driver == DatabaseKind::OpenGauss) {
+        add("columns", "字段");
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");

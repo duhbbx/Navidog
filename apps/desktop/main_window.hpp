@@ -235,6 +235,7 @@ class MainWindow final : public QMainWindow {
     void submitBatchObjectSql(const QString &, const QVector<navidog::CatalogNode> &,
                               std::optional<navidog::StatementTemplate>, bool saveFile);
     void deleteSelectedObjects(const QString &, const QVector<navidog::CatalogNode> &, bool cascade);
+    void materializedViewSettingsDialog(const QString&, const navidog::CatalogNode&);
     void showObjectProperties(const QString &profileId, const navidog::CatalogNode &);
     void changeObject(const QString &profileId, const navidog::CatalogNode &, navidog::CatalogObjectChange);
     void openTriggerFunction(const QString&,const navidog::CatalogNode&);

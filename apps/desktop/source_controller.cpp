@@ -1,6 +1,7 @@
 #include "navidog/package_design.hpp"
 #include "navidog/routine_design.hpp"
 #include "database_job.hpp"
+#include "database_action_form.hpp"
 #include <QRegularExpression>
 #include "navidog/trigger_design.hpp"
 #include "navidog/sequence_design.hpp"
@@ -26,6 +27,8 @@
 #include <QLabel>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QStackedWidget>
+#include <QSignalBlocker>
 #include <QPushButton>
 #include <QTimer>
 #include <algorithm>
@@ -352,6 +355,164 @@ void MainWindow::showObjectProperties(const QString& id, const navidog::CatalogN
     }
     refreshWorkspaceActivity();
     dialog->show();
+}
+
+void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog::CatalogNode& node) {
+    using Change = navidog::CatalogObjectChange;
+    namespace ui = navidog::ui;
+    namespace appearance = ui::databaseActionForm;
+    if (service_.busy() || workspaceCloseFlow_) return;
+    const auto profile = databaseToolProfile(id, node);
+    if (!profile || profile->readOnly || profile->http.enabled) return;
+    const auto changes = navidog::materializedViewSettings(profile->driver);
+    if (node.kind != "materializedView" || changes.isEmpty()) return;
+
+    class SettingsDialog final : public ui::Dialog {
+    public:
+        using ui::Dialog::Dialog;
+        bool saving = false;
+        void reject() override { if (!saving) ui::Dialog::reject(); }
+    } dialog(this);
+    dialog.setObjectName("materializedViewSettingsDialog");
+    dialog.setProperty("databaseAction", true);
+    dialog.setWindowTitle("设置物化视图");
+    dialog.resize(620, 442);
+    auto* layout = appearance::layout(dialog, "设置物化视图", node.schema + " / " + node.object, "sliders-horizontal");
+    auto* form = ui::connectionForm::section(layout, "设置", "database");
+    auto* option = new ui::Select;
+    option->setObjectName("materializedViewSetting");
+    for (const auto change : changes)
+        option->addItem(navidog::materializedViewSettingName(change), int(change));
+    form->addRow("属性", option);
+    auto* inputs = new QStackedWidget;
+    auto* name = new ui::TextInput;
+    name->setObjectName("materializedViewSettingName");
+    auto* comment = new ui::MultiLineInput;
+    comment->setObjectName("materializedViewSettingComment");
+    comment->setMaximumHeight(82);
+    auto* choice = new ui::Select;
+    choice->setObjectName("materializedViewSettingChoice");
+    inputs->addWidget(name);
+    inputs->addWidget(comment);
+    inputs->addWidget(choice);
+    form->addRow("值", inputs);
+    auto* preview = appearance::sqlPreview(layout, profile->driver, "materializedViewSettingsSql");
+    auto* status = appearance::message("正在读取当前设置…");
+    status->setObjectName("materializedViewSettingsStatus");
+    layout->addWidget(status);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+    auto* apply = buttons->button(QDialogButtonBox::Save);
+    apply->setText("保存修改");
+    apply->setObjectName("applyMaterializedViewSettings");
+    apply->setAutoDefault(false);
+    buttons->button(QDialogButtonBox::Cancel)->setText("取消");
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    QVariantMap current;
+    bool loading = true;
+    const auto selected = [=] { return static_cast<Change>(option->currentData().toInt()); };
+    const auto value = [=] {
+        if (inputs->currentWidget() == choice) return choice->currentData().toString();
+        if (inputs->currentWidget() == comment) return comment->toPlainText();
+        return name->text().trimmed();
+    };
+    const auto rebuild = [&] {
+        apply->setEnabled(false);
+        preview->clear();
+        if (loading) return;
+        const auto property = selected();
+        const auto target = value();
+        try {
+            preview->setPlainText(navidog::catalogObjectChangeSql(*profile, node, property, target) + ";");
+            apply->setEnabled(!dialog.saving && target != current.value(navidog::materializedViewSettingKey(property)).toString());
+        } catch (const std::exception& error) {
+            preview->setPlaceholderText(QString::fromUtf8(error.what()));
+        }
+    };
+    const auto populate = [&] {
+        const QSignalBlocker blockName(name), blockComment(comment), blockChoice(choice);
+        const auto property = selected();
+        const auto prior = current.value(navidog::materializedViewSettingKey(property)).toString();
+        choice->clear();
+        if (property == Change::SetMaterializedViewRefreshMethod) {
+            choice->addItem("快速（FAST）", "FAST");
+            choice->addItem("完全（COMPLETE）", "COMPLETE");
+            choice->addItem("强制（FORCE）", "FORCE");
+        } else if (property == Change::SetMaterializedViewRefreshMode) {
+            choice->addItem("按需（ON DEMAND）", "DEMAND");
+            choice->addItem("提交时（ON COMMIT）", "COMMIT");
+        } else if (property == Change::SetMaterializedViewRewrite) {
+            choice->addItem("启用", "Y");
+            choice->addItem("禁用", "N");
+        }
+        if (choice->count()) {
+            inputs->setCurrentWidget(choice);
+            choice->setCurrentIndex(choice->findData(prior));
+        } else if (property == Change::SetMaterializedViewComment) {
+            inputs->setCurrentWidget(comment);
+            comment->setPlainText(prior);
+        } else {
+            inputs->setCurrentWidget(name);
+            name->setText(prior);
+        }
+        rebuild();
+    };
+    connect(option, &QComboBox::currentIndexChanged, &dialog, populate);
+    connect(choice, &QComboBox::currentIndexChanged, &dialog, rebuild);
+    connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
+    connect(name, &QLineEdit::textChanged, &dialog, rebuild);
+    const auto details = QUuid::createUuid().toString(QUuid::Id128);
+    connect(&service_, &navidog::QueryService::objectDetailsCompleted, &dialog,
+            [&](const QString& request, const navidog::CatalogObjectDetails& result) {
+        if (request != details) return;
+        current = result.settings;
+        loading = false;
+        if (current.isEmpty())
+            status->setText(QString("未读取到当前设置。%1").arg(result.error));
+        else
+            status->clear();
+        status->setVisible(!status->text().isEmpty());
+        populate();
+        refreshWorkspaceActivity();
+    });
+    const auto save = QUuid::createUuid().toString(QUuid::Id128);
+    connect(apply, &QPushButton::clicked, &dialog, [&] {
+        if (!service_.changeObject(*profile, node, selected(), save, value())) {
+            status->setText("请等待当前数据库操作完成。");
+            status->show();
+            return;
+        }
+        dialog.saving = true;
+        option->setEnabled(false);
+        inputs->setEnabled(false);
+        buttons->setEnabled(false);
+        status->setText("正在保存设置…");
+        status->show();
+        refreshWorkspaceActivity();
+    });
+    connect(&service_, &navidog::QueryService::objectChangeCompleted, &dialog,
+            [&](const QString& request, const navidog::CatalogObjectChangeResult& result) {
+        if (request != save) return;
+        dialog.saving = false;
+        if (result.applied) {
+            status_->setText("物化视图设置已保存");
+            navigation_->queueRefresh(id);
+            dialog.accept();
+        } else {
+            option->setEnabled(true);
+            inputs->setEnabled(true);
+            buttons->setEnabled(true);
+            status->setText(result.cancelled ? QString("操作已停止，请刷新目录核对状态。") : result.error);
+            status->show();
+            rebuild();
+        }
+        refreshWorkspaceActivity();
+    });
+    rebuild();
+    if (!service_.objectDetails(*profile, node, details))
+        return;
+    dialog.exec();
 }
 
 void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& node,
