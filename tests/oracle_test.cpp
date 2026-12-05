@@ -42,7 +42,7 @@ class OracleTest final:public QObject {
     QString redactedLog(){auto log=bootLog_+QString::fromUtf8(server_.readAllStandardOutput()+server_.readAllStandardError());log.replace(adminPassword_,"[redacted]");log.replace(p_.password,"[redacted]");log.replace(QRegularExpression("(?im)^.*(?:PASSWORD|IDENTIFIED BY).*$"),"[credential output omitted]");return log.right(4000);}
 private slots:
     void initTestCase(){
-        using namespace navidog;image_=qEnvironmentVariable("NAVIDOG_TEST_ORACLE_IMAGE");if(image_.isEmpty() || !availableDrivers().contains(DatabaseKind::Oracle))QSKIP("Set NAVIDOG_TEST_ORACLE_IMAGE for a disposable official Oracle image");
+        using namespace navidog;image_=qEnvironmentVariable("NAVIDOG_TEST_ORACLE_IMAGE");if(image_.isEmpty() || !availableDrivers().contains(DatabaseKind::Oracle))QSKIP("Set NAVIDOG_TEST_ORACLE_IMAGE for a disposable Oracle Database Free image");
         auto id=QUuid::createUuid().toString(QUuid::Id128);container_="navidog-owned-oracle-"+id.left(12);adminPassword_="NavidogA9_"+id.left(16);p_.password="NavidogU9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);p_.id=container_;p_.driver=DatabaseKind::Oracle;p_.host="127.0.0.1";p_.user="NAVIDOG_OWNED";p_.database="FREEPDB1";p_.tls=false;p_.oracle.clientDirectory=qEnvironmentVariable("NAVIDOG_TEST_ORACLE_CLIENT_DIR");p_.advanced.connectTimeout=3;p_.advanced.readTimeout=15;
         QTcpServer reserve;QVERIFY(reserve.listen(QHostAddress::LocalHost,0));p_.port=reserve.serverPort();reserve.close();
         QVERIFY(networkConfig_.isValid());
@@ -52,7 +52,15 @@ private slots:
         const auto alias = "NAVIDOG_OWNED_ALIAS=" + navidog::oracleConnectDescriptor(p_).toUtf8() + "\n";
         QCOMPARE(names.write(alias), alias.size());
         names.close();
-        server_.start("docker",{"run","--rm","-i","--name",container_,"--label","app.navidog.test=true","--memory=4g","--cpus=2","--shm-size=1g","-p","127.0.0.1:"+QString::number(p_.port)+":1521",image_,"/bin/bash","-c","IFS= read -r ORACLE_PWD; export ORACLE_PWD; exec \"$ORACLE_BASE/$RUN_FILE\""});QVERIFY(server_.waitForStarted(5000));server_.write(adminPassword_.toUtf8()+"\n");server_.closeWriteChannel();
+        const QString startup = image_.startsWith("gvenzl/oracle-free:")
+            ? "IFS= read -r ORACLE_PASSWORD; export ORACLE_PASSWORD; exec container-entrypoint.sh"
+            : "IFS= read -r ORACLE_PWD; export ORACLE_PWD; exec \"$ORACLE_BASE/$RUN_FILE\"";
+        server_.start("docker", {"run", "--rm", "-i", "--name", container_, "--label", "app.navidog.test=true",
+            "--memory=4g", "--cpus=2", "--shm-size=1g", "-p", "127.0.0.1:" + QString::number(p_.port) + ":1521",
+            "--entrypoint", "/bin/bash", image_, "-c", startup});
+        QVERIFY(server_.waitForStarted(5000));
+        server_.write(adminPassword_.toUtf8() + "\n");
+        server_.closeWriteChannel();
         QElapsedTimer elapsed;elapsed.start();bool ready=false,entrypointReady=false;int announced=0;
         while(elapsed.elapsed()<240000 && server_.state()!=QProcess::NotRunning){
             bootLog_+=QString::fromUtf8(server_.readAllStandardOutput()+server_.readAllStandardError());entrypointReady|=bootLog_.contains("DATABASE IS READY TO USE!");if(bootLog_.size()>32768)bootLog_=bootLog_.right(32768);
