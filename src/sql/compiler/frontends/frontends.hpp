@@ -235,9 +235,16 @@ private:
   KsqlDuration duration();
 };
 
-class SqlAnywhereParser final : public Parser {
+class SqlAnywhereParser : public Parser {
 public:
   explicit SqlAnywhereParser(Compilation &);
+
+protected:
+  void queryTail(SelectStatement &) override;
+  void writeStatementTail(Statement &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  void validateDialectStatement(const Statement &) override;
 
 private:
   DmlGrammar dmlGrammar() const override;
@@ -248,17 +255,12 @@ private:
   bool nameToken() const override;
   bool customAliasBoundary() const override;
   void selectPrefix(SelectStatement &) override;
-  void queryTail(SelectStatement &) override;
   void dmlTop(Statement &) override;
-  void writeStatementTail(Statement &) override;
   bool allowsGlobalTemporaryTables() const override { return true; }
   bool allowsCreateOrReplace(ObjectKind) const override;
   void tableStorePrefix(DdlSyntax &) override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
-  bool customTableOption(DdlSyntax &) override;
   void createTableQueryTail(DdlSyntax &) override;
-  bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &) override;
-  void validateDialectStatement(const Statement &) override;
   ExprId paginationValue(std::size_t nesting = 0);
   ExprId paginationArithmetic(int precedence, std::size_t nesting);
   ExprId specializedValue() override;
@@ -268,6 +270,19 @@ private:
   Statement createVariable();
   bool quotedIdentifier_ = true;
   bool limitReserved_ = false, limitExcluded_ = false;
+};
+class SapIqParser final : public SqlAnywhereParser {
+public:
+  using SqlAnywhereParser::SqlAnywhereParser;
+
+private:
+  void queryTail(SelectStatement &) override;
+  void dmlTop(Statement &) override {}
+  void writeStatementTail(Statement &) override;
+  void typePrefix(BasicTypeSpec<QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  void validateDialectStatement(const Statement &) override;
 };
 class PinotParser final : public Parser {
 public:

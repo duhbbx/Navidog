@@ -310,6 +310,43 @@ void babelfishBatchContext() {
     CHECK(type.flavor == "rowversion");
   }
 }
+void sapIqTypesAndStorage() {
+  const auto profile = parseDialectProfile("sap-iq");
+  CHECK(profile && profile->dialect == Dialect::SqlAnywhere && profile->extension == SqlExtension::SapIq);
+  CHECK(parseDialectProfile("sybase-iq") == profile);
+  LanguageOptions options;
+  options.extension = profile->extension;
+  const auto compiled = compile(profile->dialect, R"sql(
+    CREATE TABLE owner.products (
+      [order id] UNSIGNED BIGINT NOT NULL,
+      category VARCHAR(30) IQ UNIQUE (40000000),
+      estimate DECIMAL, amount NUMERIC(110,49),
+      source_value LONG BINARY, created_at SMALLDATETIME
+    ) DISABLE RLV STORE IN [analytic store];
+    SELECT TOP 5 START AT 2 [order id], category, estimate, amount, source_value, created_at
+    FROM owner.products ORDER BY [order id];
+  )sql", options);
+  success(*compiled);
+  CHECK(compiled->model.roots.size() == 2);
+  const auto &table = *compiled->model.at(compiled->model.roots.front() - 1).ddl;
+  CHECK(table.sapIqRlvStore == false && table.tablespace == "analytic store");
+  CHECK(table.definitions.at(1).sapIqCardinality && table.definitions.at(1).constraints.empty());
+  CHECK(table.definitions.at(1).sapIqCardinality->distinctValues == 40000000);
+  CHECK(compiled->source.slice(table.definitions.at(1).sapIqCardinality->origin) == "IQ UNIQUE (40000000)");
+  const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
+  CHECK(query.limitSyntax == LimitSyntax::SqlAnywhereTop && query.sqlAnywhereStartAt);
+  const auto columnType = [&](std::size_t i) -> const SqlType & {
+    return compiled->model.types.get(query.expressions.at(query.projections.at(i).expression).sqlType);
+  };
+  CHECK(columnType(0).bits == 64 && columnType(0).unsignedInteger == true);
+  CHECK(columnType(1).length == 30 && columnType(1).lengthUnit == LengthUnit::Bytes);
+  CHECK(columnType(2).precision == 126 && columnType(2).scale == 38);
+  CHECK(columnType(3).precision == 110 && columnType(3).scale == 49);
+  CHECK(columnType(4).family == TypeFamily::Bytes && columnType(4).flavor == "LONG BINARY");
+  CHECK(columnType(5).family == TypeFamily::Timestamp && columnType(5).precision == 6);
+  CHECK(dumpAST(*compiled).find("\"sapIqCardinality\":{\"distinctValues\":40000000") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"sapIqRlvStore\":false") != std::string::npos);
+}
 void yellowbrickPartitionLayout() {
   LanguageOptions options;
   options.extension = SqlExtension::Yellowbrick;
@@ -11363,6 +11400,7 @@ int main() {
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
       {"SAP ASE SELECT INTO binds native types in the script catalog", sapAseSelectIntoAndTypes},
+      {"SAP IQ preserves native type facets, dbspaces and cardinality", sapIqTypesAndStorage},
       {"Yellowbrick CTAS binds distribution, storage types and advisory constraints", yellowbrickTableLayout},
       {"Yellowbrick partition AST and IR retain temporal ranges and hash buckets", yellowbrickPartitionLayout},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},

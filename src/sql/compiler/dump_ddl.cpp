@@ -681,6 +681,13 @@ public:
       key("range"); range(spec.origin);
       out << '}';
     }
+    if (col.sapIqCardinality) {
+      key("sapIqCardinality");
+      out << "{\"distinctValues\":" << col.sapIqCardinality->distinctValues;
+      key("range");
+      range(col.sapIqCardinality->origin);
+      out << '}';
+    }
     if (col.autoRandom) {
       key("autoRandom");
       out << "{\"shardBits\":";
@@ -1734,6 +1741,10 @@ public:
       out << ",\"range\":";
       range(d.sapAseSelectInto->origin);
       out << '}';
+    }
+    if (d.sapIqRlvStore) {
+      key("sapIqRlvStore");
+      value(*d.sapIqRlvStore);
     }
     if (d.sapAseTableLock) {
       key("sapAseTableLock");

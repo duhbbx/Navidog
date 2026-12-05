@@ -141,7 +141,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -2762,6 +2762,11 @@ struct SqlAnywhereNumbering {
   std::optional<std::uint64_t> partitionSize;
   SourceRange origin;
 };
+struct SapIqCardinality {
+  std::uint64_t distinctValues = 0;
+  SourceRange origin;
+};
+
 template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
@@ -2788,6 +2793,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<CrateColumnIndex> crateIndex;
   std::optional<PinotColumnSyntax> pinot;
   std::optional<SqlAnywhereNumbering> sqlAnywhereNumbering;
+  std::optional<SapIqCardinality> sapIqCardinality;
   std::optional<KsqlColumn> ksqlColumn;
   std::optional<MppColumnEncoding> mppEncoding;
   std::optional<FireboltColumnCompression> fireboltCompression;
@@ -4454,6 +4460,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;
   std::shared_ptr<const BasicAthenaPartitionChange<Name>> athenaPartitionChange;
   std::optional<SapAseTableLock> sapAseTableLock;
+  std::optional<bool> sapIqRlvStore;
   std::optional<BasicSapAseSelectInto<Name>> sapAseSelectInto;
   std::shared_ptr<const BasicYellowbrickLayout<Name>> yellowbrickLayout;
   std::optional<BasicOlapLayout<Name>> olap;

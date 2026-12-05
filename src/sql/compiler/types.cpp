@@ -1011,6 +1011,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return {std::move(type), {}};
     }
   }
+  if (profile.extension == SqlExtension::SapIq) return resolveSapIqType(syntax, use);
   if (profile.extension == SqlExtension::Yellowbrick) return yellowbrickType(syntax, use);
   if (profile.extension == SqlExtension::SapAse)
     if (auto type = sapAseType(syntax, use)) return *type;

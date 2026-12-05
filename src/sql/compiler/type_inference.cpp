@@ -44,7 +44,8 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   column.type=syntax.type.arrayDimensions?ValueType::Unknown:typeCategory(syntax.type.name,dialect);
   auto type=resolveDeclaredType(syntax.type, profile).type;
   if (profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::SapAse ||
-      profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish)
+      profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish ||
+      profile.extension == SqlExtension::SapIq)
     column.type = valueCategory(type);
   if (profile.extension == SqlExtension::Babelfish && type.flavor == "rowversion") column.writable = false;
   type.nullability=syntax.nullable?(*syntax.nullable?Nullability::Nullable:Nullability::NotNull):

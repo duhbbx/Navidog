@@ -109,7 +109,7 @@ void checkPagination(Compilation &c, const ModelStatement &query, const ScriptCo
 
 bool sqlAnywhereLimitInKeywordList(std::string_view list) { return limitKeywordIn(list); }
 
-std::string decodeSqlAnywhereQuoted(std::string_view raw, bool identifier) {
+std::string decodeSqlAnywhereQuoted(std::string_view raw, bool identifier, bool sapIq) {
   const auto hex = [](char digit) -> int {
     if (digit >= '0' && digit <= '9') return digit - '0';
     if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
@@ -123,7 +123,7 @@ std::string decodeSqlAnywhereQuoted(std::string_view raw, bool identifier) {
   decoded.reserve(raw.size());
   for (std::size_t i = 0; i < raw.size(); ++i) {
     const auto ch = raw[i];
-    if (i + 1 < raw.size() && ch == quote && raw[i + 1] == quote) {
+    if (i + 1 < raw.size() && (ch == quote || (sapIq && identifier && ch == '\'')) && raw[i + 1] == ch) {
       decoded += ch;
       ++i;
       continue;
@@ -194,7 +194,7 @@ void SqlAnywhereParser::beforeStatementParsed() {
     const auto raw = context_.source.slice(token.range);
     if (raw.empty() || raw.front() != '"') continue;
     token.kind = quotedIdentifier_ ? TokenKind::Identifier : TokenKind::String;
-    token.value = decodeSqlAnywhereQuoted(raw, quotedIdentifier_);
+    token.value = decodeSqlAnywhereQuoted(raw, quotedIdentifier_, context_.options.extension == SqlExtension::SapIq);
     while (original != context_.tokens.end() && original->range.begin < token.range.begin) ++original;
     if (original != context_.tokens.end() && original->range.begin == token.range.begin) *original = token;
   }
@@ -241,8 +241,10 @@ Statement SqlAnywhereParser::sessionOption(std::size_t begin, bool temporary, bo
   else if (option && eat("NON_KEYWORDS")) setting.kind = SqlAnywhereOptionKind::NonKeywords;
   else fail("SQL Anywhere option is unavailable in this frontend", DiagnosticCode::UnsupportedSyntax);
 
-  if (setting.kind == SqlAnywhereOptionKind::ReservedKeywords && !setting.publicScope)
-    fail("SQL Anywhere reserved_keywords is a PUBLIC option");
+  if (setting.kind == SqlAnywhereOptionKind::ReservedKeywords && !setting.publicScope) {
+    if (context_.options.extension == SqlExtension::SapIq && !setting.temporary) setting.publicScope = true;
+    else fail("reserved_keywords is a PUBLIC option");
+  }
   if (option) expect("=");
   if ((setting.kind == SqlAnywhereOptionKind::QuotedIdentifier) && !option) {
     if (!at("ON") && !at("OFF")) fail("SQL Anywhere QUOTED_IDENTIFIER expects ON or OFF");

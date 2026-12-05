@@ -281,6 +281,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.identityCycle = col.identityCycle;
     out.identity = col.identity;
     out.sqlAnywhereNumbering = col.sqlAnywhereNumbering;
+    out.sapIqCardinality = col.sapIqCardinality;
     out.ksqlColumn = col.ksqlColumn;
     out.autoRandom = col.autoRandom;
     out.stored = col.stored;
@@ -1002,6 +1003,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.cubridSerial = in.cubridSerial;
   if (in.cubridSerialOwner) out.cubridSerialOwner = name(*in.cubridSerialOwner);
   out.sqlAnywhereTemporaryTable = in.sqlAnywhereTemporaryTable;
+  out.sapIqRlvStore = in.sapIqRlvStore;
   out.ksqlSource = in.ksqlSource;
   out.netezzaTable = in.netezzaTable;
   if (in.timesTenTable) {

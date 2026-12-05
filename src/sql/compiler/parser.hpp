@@ -73,6 +73,7 @@ inline bool usesPartialCtasNames(SqlExtension extension) {
 void validateFireboltTable(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateSynapseLayout(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateGreenplumTable(Compilation &, const ModelStatement &);
+TypeResolution resolveSapIqType(const BasicTypeSpec<std::vector<std::string>> &, TypeUse);
 void validateYellowbrickLayout(Compilation &, ModelStatement &, TableDefinition);
 void validateYellowbrickPartitions(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);
@@ -116,7 +117,7 @@ void validateTimesTen(Compilation &, const ModelStatement &);
 void validateVoltDb(Compilation &, QueryId root, const ScriptContext &);
 void validateKsqlDb(Compilation &, QueryId root, const ScriptContext &);
 void validateSqlAnywhere(Compilation &, QueryId root, const ScriptContext &);
-std::string decodeSqlAnywhereQuoted(std::string_view raw, bool identifier);
+std::string decodeSqlAnywhereQuoted(std::string_view raw, bool identifier, bool sapIq = false);
 bool sqlAnywhereLimitInKeywordList(std::string_view);
 void validatePinotTable(Compilation &, const ModelStatement &);
 TypeResolution resolvePinotType(const BasicTypeSpec<std::vector<std::string>> &, TypeUse);

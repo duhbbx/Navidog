@@ -126,6 +126,7 @@ public:
     const bool pinot = c.dialect == Dialect::Pinot;
     const bool cubrid = c.dialect == Dialect::Cubrid;
     const bool sqlAnywhere = c.dialect == Dialect::SqlAnywhere;
+    const bool sapIq = c.options.extension == SqlExtension::SapIq;
     const bool ksql = c.dialect == Dialect::KsqlDb;
     const bool netezza = c.dialect == Dialect::Netezza;
     const bool voltDb = c.dialect == Dialect::VoltDb;
@@ -412,7 +413,7 @@ public:
                (mysql && !identifier && !c.options.mysqlNoBackslashEscapes));
         continue;
       }
-      if (s[i] == '`' && (mysql || sqlite || flink || ydb || cubrid || sqlAnywhere || ksql || c.dialect == Dialect::IoTDbTree)) {
+      if (s[i] == '`' && (mysql || sqlite || flink || ydb || cubrid || (sqlAnywhere && !sapIq) || ksql || c.dialect == Dialect::IoTDbTree)) {
         quoted(start, '`', TokenKind::Identifier, ydb && !c.options.ydbAnsiLexer);
         continue;
       }
@@ -1173,6 +1174,12 @@ private:
     std::string value;
     while (i < s.size()) {
       char ch = s[i++];
+      if (kind == TokenKind::Identifier && c.options.extension == SqlExtension::SapIq &&
+          ch == '\'' && i < s.size() && s[i] == '\'') {
+        value += ch;
+        ++i;
+        continue;
+      }
       if (ch == close) {
         if (i < s.size() && s[i] == close && !(sqlite && close == ']')) {
           if (ydb && !c.options.ydbAnsiLexer) {
@@ -1226,7 +1233,7 @@ private:
           if (!isCanonicalMySqlUserVariable(canonical)) error(start, "invalid quoted MySQL user variable name");
           else emit(kind, start, std::move(canonical));
         } else if (kind == TokenKind::Identifier && value.empty() &&
-                   !((mssql || c.dialect == Dialect::SqlAnywhere) && close == '"'))
+                   !((mssql || (c.dialect == Dialect::SqlAnywhere && c.options.extension != SqlExtension::SapIq)) && close == '"'))
           error(start, "empty quoted identifier");
         else if (kind == TokenKind::String && c.dialect == Dialect::SqlAnywhere)
           emit(kind, start, decodeSqlAnywhereQuoted(std::string_view(s).substr(opening, i - opening), false));
