@@ -9,6 +9,7 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/view_design.hpp"
+#include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/mysql_trigger_design.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/sql.hpp"
@@ -519,7 +520,49 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         for (const auto& row : source.rows) out.debugSql += row[0].toString();
         if(out.debugSql.toUtf8().size()>1024*1024)fail("调试源码超过 1 MB 上限");
     }
-    if(isRoutineObject(node.kind)){auto n=node;n.kind="parameters";if(original.driver==K::MySQL)n.tableProperties["routineType"]=node.kind.toUpper();auto parameters=loadCatalog(db,original,n,cancel);if(!parameters.error.isEmpty())fail(parameters.error);if(parameters.truncated)fail("例程参数超过读取上限");out.parameters=parameters.nodes;if(original.driver==K::Doltgres)out.node.detail=routineInputTypeSignature(out.parameters);if(original.driver==K::IvorySql){const bool mode=ivorySqlInterchangesCase(db,cancel);out.creationContext["ivoryCaseSwitch"]=mode;out.node.tableProperties["ivoryCaseSwitch"]=mode;}}return out;
+    if (isRoutineObject(node.kind)) {
+        auto parametersNode = node;
+        parametersNode.kind = "parameters";
+        const bool maria = original.driver == K::MariaDB;
+        if (original.driver == K::MySQL || maria)
+            parametersNode.tableProperties["routineType"] = node.kind.toUpper();
+        const auto parameters = loadCatalog(db,original,parametersNode,cancel);
+        if (!parameters.error.isEmpty()) fail(parameters.error);
+        if (parameters.truncated || parameters.cancelled) fail("未能完整读取例程参数。");
+        out.parameters = parameters.nodes;
+        if (maria) {
+            const auto version = mariaDbVersionNumbers(db.serverVersion());
+            if (version && *version >= std::make_pair(11,8) && *version < std::make_pair(12,2) &&
+                out.sql.contains("DEFAULT",Qt::CaseInsensitive)) {
+                const auto modes = out.sqlMode.split(',');
+                sql::compiler::LanguageOptions options;
+                options.mariaDbVersion = version;
+                options.mysqlAnsiQuotes = modes.contains("ANSI_QUOTES");
+                options.mysqlNoBackslashEscapes = modes.contains("NO_BACKSLASH_ESCAPES");
+                options.shouldStop = [cancel] { return cancel->load(); };
+                const auto dialect = modes.contains("ORACLE") ? sql::compiler::Dialect::Oracle : sql::compiler::Dialect::MariaDB;
+                const auto parsed = sql::compiler::compileRoutine(dialect,out.sql.toStdString(),options);
+                const int first = node.kind == "function" ? 1 : 0;
+                if (parsed.ok() && int(parsed.ast.parameters.size()) == out.parameters.size() - first) {
+                    for (int i = first; i < out.parameters.size(); ++i) {
+                        const auto& symbol = parsed.ast.symbols.at(parsed.ast.parameters.at(i-first));
+                        auto& parameter = out.parameters[i];
+                        if (parameter.name.compare(QString::fromStdString(symbol.name),Qt::CaseInsensitive) == 0 &&
+                            symbol.initializer.end > symbol.initializer.begin)
+                            parameter.tableProperties["defaulted"] = true;
+                    }
+                }
+            }
+        }
+        if (original.driver == K::Doltgres)
+            out.node.detail = routineInputTypeSignature(out.parameters);
+        if (original.driver == K::IvorySql) {
+            const bool mode = ivorySqlInterchangesCase(db,cancel);
+            out.creationContext["ivoryCaseSwitch"] = mode;
+            out.node.tableProperties["ivoryCaseSwitch"] = mode;
+        }
+    }
+    return out;
 }
 SourceDesignResult applySourceChanges(const ConnectionProfile& original,const SourceDefinition& before,const CatalogNode& node,const QString& sql,bool remove,const Cancellation& cancel){
     if(isPackageMember(node))return applyPackageMember(original,before,node,sql,remove,cancel);

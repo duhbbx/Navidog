@@ -1,6 +1,7 @@
 #include "database_search_internal.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/node_actions.hpp"
+#include "navidog/jdbc_routine_call.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/package_members.hpp"
 #include "navidog/sql.hpp"
@@ -34,7 +35,7 @@ class Fixture final : public Database {
     std::function<QueryResult(TransactionAction, const Cancellation &)>
         transactor;
     std::function<QueryResult(JdbcMetadata)> metadataReader;
-    QString currentCatalog = "app";
+    QString currentCatalog = "app", version = "fixture";
     QueryResult execute(const QString &s, QueryLimits,
                         const Cancellation &) override {
         if (definitionMode_) {
@@ -63,7 +64,7 @@ class Fixture final : public Database {
         return {};
     }
     QStringList tables() override { return {}; }
-    QString serverVersion() override { return "fixture"; }
+    QString serverVersion() override { return version; }
 };
 QueryResult rows(QStringList columns, QVector<QVector<QVariant>> rows) {
     QueryResult r;
@@ -179,7 +180,7 @@ class PackageTest : public QObject {
         }
         if (maria)
             p.advanced.initialSql =
-                "SET SESSION collation_connection='utf8mb4_bin'";
+                "SET SESSION collation_connection=CONVERT(X'757466386d62345f62696e' USING utf8mb4)";
         auto n = node("packageSpec");
         n.object = n.name =
             "NDG_PACKAGE_" +
@@ -2679,6 +2680,81 @@ class PackageTest : public QObject {
                      }(),
                      true)
                      .isEmpty());
+    }
+    void mariaSqlPsmPackagePreservesModeAndExposesPublicParameters() {
+        auto p = profile(DatabaseKind::MariaDB);
+        auto specNode = node("packageSpec");
+        const auto head = QString("CREATE PACKAGE `app`.`API` COMMENT 'AS in a string' "
+                                  "FUNCTION total(IN n INT, INOUT sum_value DECIMAL(8,2)) RETURNS INT; END");
+        const auto implementation = QString(
+            "CREATE PACKAGE BODY `app`.`API` "
+            "FUNCTION total(IN n INT, INOUT sum_value DECIMAL(8,2)) RETURNS INT "
+            "BEGIN WHILE n > 0 DO SET sum_value = sum_value + IF(n > 1, 2, 1); "
+            "SET n=n-1; END WHILE; RETURN n; END; END");
+        Fixture db;
+        db.version = "11.4.9-MariaDB";
+        bool bodyCreated = false;
+        db.reader = [&](const QString &s) {
+            if (s == "SELECT @@sql_mode")
+                return rows({"@@sql_mode"}, {{"STRICT_TRANS_TABLES,ORACLE"}});
+            if (s.startsWith("SHOW PACKAGE BODY STATUS"))
+                return bodyCreated ? rows({"Name"}, {{"API"}}) : QueryResult{};
+            if (s.startsWith("SHOW CREATE PACKAGE BODY"))
+                return rows({"Create Package Body", "sql_mode", "collation_connection"},
+                            {{implementation, "STRICT_TRANS_TABLES", "utf8mb4_bin"}});
+            if (s.startsWith("SHOW CREATE PACKAGE"))
+                return rows({"Create Package", "sql_mode", "collation_connection"},
+                            {{head, "STRICT_TRANS_TABLES", "utf8mb4_bin"}});
+            return QueryResult{};
+        };
+        db.writer = [&](const QString &s) {
+            bodyCreated |= s.startsWith("CREATE PACKAGE BODY");
+            return QueryResult{};
+        };
+
+        const auto cancel = cancellation();
+        SourceDefinition empty;
+        auto result = applyPackageChanges(db, p, empty, specNode, head, false, cancel);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QCOMPARE(db.definitions.front(), QString("SET SESSION sql_mode=CONVERT(X'5354524943545f5452414e535f5441424c4553' USING utf8mb4)"));
+        auto root = specNode;
+        root.kind = "package";
+        const auto catalog = loadCatalog(db, p, root, cancel);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        QCOMPARE(catalog.nodes.size(), 2);
+        QVERIFY(catalog.nodes.front().tableProperties.value("mariaPackagePsm").toBool());
+
+        auto bodyNode = specNode;
+        bodyNode.kind = "packageBody";
+        db.definitions.clear();
+        result = applyPackageChanges(db, p, empty, bodyNode, implementation, false, cancel);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QVERIFY(bodyCreated);
+        QCOMPARE(db.definitions.front(), QString("SET SESSION sql_mode=CONVERT(X'5354524943545f5452414e535f5441424c4553' USING utf8mb4)"));
+        QVERIFY(db.definitions.contains("SET SESSION collation_connection=CONVERT(X'757466386d62345f62696e' USING utf8mb4)"));
+        QVERIFY_EXCEPTION_THROWN(preparePackageSql(implementation + "; DROP TABLE items", p, bodyNode, false),
+                                 std::runtime_error);
+
+        const auto members = loadPackageMembers(db, p, root, cancel);
+        QVERIFY2(members.error.isEmpty(), qPrintable(members.error));
+        QCOMPARE(members.nodes.size(), 1);
+        const auto member = readPackageMember(db, p, members.nodes.front(), cancel);
+        QCOMPARE(member.parameters.size(), 3);
+        QCOMPARE(member.parameters[1].name, QString("n"));
+        QCOMPARE(member.parameters[2].name, QString("sum_value"));
+        QVERIFY(member.parameters[2].detail.startsWith("INOUT DECIMAL"));
+        using Mode = JdbcRoutineArgumentMode;
+        const auto call = mysqlRoutineCallSql(p.driver, member,
+            {{1, {Mode::Value, "3"}}, {2, {Mode::Value, "9.00"}}});
+        QVERIFY(call.contains("SET @navidog_return = `app`.`API`.`total`(@navidog_arg_2, @navidog_arg_3)"));
+        QVERIFY(call.contains("SELECT @navidog_return AS `result`, @navidog_arg_3 AS `sum_value`"));
+
+        db.version = "10.6.22-MariaDB";
+        db.definitions.clear();
+        result = applyPackageChanges(db, p, empty, specNode, head, false, cancel);
+        QVERIFY(!result.applied);
+        QVERIFY(result.error.contains("11.4"));
+        QVERIFY(db.definitions.isEmpty());
     }
     void mariaHeaderReplacementReturnsBodyRecoveryDraft() {
         auto p = profile(DatabaseKind::MariaDB);

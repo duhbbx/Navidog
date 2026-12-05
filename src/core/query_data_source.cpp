@@ -194,18 +194,20 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return driver == DatabaseKind::MySQL || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return driver == DatabaseKind::MySQL || driver == DatabaseKind::MariaDB ||
+        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
-    if (driver == DatabaseKind::MySQL) {
+    if (driver == DatabaseKind::MySQL || driver == DatabaseKind::MariaDB) {
         if (isSystemCatalogNode(driver, node) || node.database.isEmpty() || node.object.isEmpty())
             return {};
+        const bool maria = driver == DatabaseKind::MariaDB;
         const auto version = QVersionNumber::fromString(database.serverVersion());
-        if (version < QVersionNumber(5, 7)) return {};
-        const QString dictionary = version >= QVersionNumber(8, 0) ? "INNODB_TABLES" : "INNODB_SYS_TABLES";
+        if (maria ? !mariaDbVersionNumbers(database.serverVersion()) : version < QVersionNumber(5, 7)) return {};
+        const QString dictionary = !maria && version >= QVersionNumber(8, 0) ? "INNODB_TABLES" : "INNODB_SYS_TABLES";
         const auto result = database.executeBound(
-            "SELECT @@server_uuid, i.TABLE_ID FROM information_schema." + dictionary + " i "
+            "SELECT " + mySqlServerIdentityExpression(driver) + ", i.TABLE_ID FROM information_schema." + dictionary + " i "
             "JOIN information_schema.TABLES t ON BINARY t.TABLE_SCHEMA=? AND BINARY t.TABLE_NAME=? "
             "WHERE t.TABLE_TYPE='BASE TABLE' AND t.ENGINE='InnoDB' "
             "AND BINARY i.NAME=CONCAT(CAST(CONVERT(t.TABLE_SCHEMA USING filename) AS BINARY),"
@@ -310,7 +312,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
     using K = DatabaseKind;
     const auto kind = profile.driver;
     const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 ||
-        (supportsCachedQueryEditing(kind) && kind != K::MySQL);
+        (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind));
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && kind != K::MySQL && kind != K::MariaDB && kind != K::TiDB &&
          kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))

@@ -396,6 +396,18 @@ class SequenceTest final : public QObject {
         QVERIFY_EXCEPTION_THROWN(sequenceTemplate(p, node()),
                                  std::runtime_error);
     }
+    void mariaDbRenamesSequenceWithinItsDatabase() {
+        auto p = profile(DatabaseKind::MariaDB);
+        CatalogNode sequence;
+        sequence.kind = "sequence";
+        sequence.database = "app";
+        sequence.object = "order.id";
+        QVERIFY(supportsSequenceRename(p.driver));
+        QCOMPARE(catalogObjectChangeSql(p, sequence, CatalogObjectChange::Rename, "next`id"),
+                 QString("ALTER TABLE `app`.`order.id` RENAME TO `app`.`next``id`"));
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(p, sequence, CatalogObjectChange::Rename,
+                                                       QString(65, 't')), std::runtime_error);
+    }
     void xuguMetadataNeverReadsAnotherCatalog() {
         CatalogDatabase db;
         auto p = profile(DatabaseKind::XuguDb);

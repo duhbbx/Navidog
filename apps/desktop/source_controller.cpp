@@ -190,13 +190,13 @@ void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
     if (!pane || !pane->debugger || pane->debugging() || !pane->loaded || pane->dirty())
         return;
     navidog::ui::Dialog dialog(this);
-    dialog.setWindowTitle("选择 MySQL 测试库");
+    dialog.setWindowTitle("选择测试库");
     auto *form = new QFormLayout(&dialog);
     auto *profile = new navidog::ui::Select;
     auto *database = new navidog::ui::TextInput;
     profile->addItem("请选择测试连接");
     for (const auto &p : profiles_)
-        if (p.driver == navidog::DatabaseKind::MySQL && !p.readOnly && !p.http.enabled)
+        if (p.driver == pane->profile.driver && !p.readOnly && !p.http.enabled)
             profile->addItem(navidog::ui::connectionListIcon(p.driver),
                              p.name + " · " + p.host + ":" + QString::number(p.port), p.id);
     form->addRow("测试连接", profile);
@@ -670,7 +670,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
         auto* mode = new ui::Select;
         mode->addItem("值",int(Mode::Value));
         mode->addItem("NULL",int(Mode::Null));
-        if (!mysql && parameter.tableProperties.value("defaulted").toBool()) {
+        if (connection.driver != navidog::DatabaseKind::MySQL && parameter.tableProperties.value("defaulted").toBool()) {
             mode->addItem("默认值",int(Mode::Default));
             mode->setCurrentIndex(2);
         } else mode->setCurrentIndex(1);
@@ -723,7 +723,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             current.insert(it.key(),{mode,it->value->text()});
         }
         try {
-            preview->setPlainText(mysql ? navidog::mysqlRoutineCallSql(definition,current) :
+            preview->setPlainText(mysql ? navidog::mysqlRoutineCallSql(connection.driver,definition,current) :
                 navidog::jdbcRoutineCall(connection.driver,definition,current).sql);
             if (!token) status->clear();
             run->setEnabled(!token);
@@ -965,8 +965,17 @@ void MainWindow::withPackageBody(const QString &id, const navidog::CatalogNode &
             }
             const auto found = std::find_if(result.nodes.cbegin(), result.nodes.cend(),
                 [](const auto &node) { return node.kind == "packageBody"; });
-            const bool exists = found != result.nodes.cend();
-            open(exists ? *found : body, exists);
+            if (found != result.nodes.cend()) {
+                open(*found, true);
+                return;
+            }
+            auto draft = body;
+            const auto spec = std::find_if(result.nodes.cbegin(), result.nodes.cend(),
+                [](const auto &node) { return node.kind == "packageSpec"; });
+            if (spec != result.nodes.cend())
+                draft.tableProperties["mariaPackagePsm"] =
+                    spec->tableProperties.value("mariaPackagePsm").toBool();
+            open(draft, false);
         });
     if (!service_.catalog(*target, parent, request))
         disconnect(*connection);

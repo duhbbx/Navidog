@@ -18,7 +18,7 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind, const SourceDefinition&, const QHa
 QueryResult executeJdbcRoutine(const ConnectionProfile&, const SourceDefinition&,
                                  const QHash<int,JdbcRoutineArgument>&, const Cancellation&);
 bool supportsNativeMySqlRoutineCall(DatabaseKind);
-QString mysqlRoutineCallSql(const SourceDefinition&, const QHash<int,JdbcRoutineArgument>&);
+QString mysqlRoutineCallSql(DatabaseKind, const SourceDefinition&, const QHash<int,JdbcRoutineArgument>&);
 QueryResult executeMySqlRoutine(const ConnectionProfile&, const SourceDefinition&,
                                const QHash<int,JdbcRoutineArgument>&, const Cancellation&);
 }

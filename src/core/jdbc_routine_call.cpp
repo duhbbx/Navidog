@@ -72,8 +72,8 @@ QVariant valueFor(const QString& text, int type) {
 }
 
 QString identifier(const QString& name, DatabaseKind kind = driver) {
-    const int length = kind == DatabaseKind::YashanDb || kind == DatabaseKind::MySQL ? 64 : 128;
-    const auto size = kind == DatabaseKind::MySQL ? name.size() : name.toUtf8().size();
+    const int length = kind == DatabaseKind::YashanDb || supportsNativeMySqlRoutineCall(kind) ? 64 : 128;
+    const auto size = supportsNativeMySqlRoutineCall(kind) ? name.size() : name.toUtf8().size();
     if (name.trimmed().isEmpty() || size > length || name.contains(QChar::Null) ||
         name.contains('\n') || name.contains('\r'))
         fail("例程或参数名称无效。");
@@ -86,30 +86,41 @@ struct MySqlCall {
     QString invoke, readOutputs;
 };
 
-MySqlCall mysqlCall(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& arguments) {
-    constexpr auto kind = DatabaseKind::MySQL;
+MySqlCall mysqlCall(DatabaseKind kind,const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& arguments) {
+    if (!supportsNativeMySqlRoutineCall(kind)) fail("此数据库不支持原生例程调用。");
+    const bool maria = kind == DatabaseKind::MariaDB;
     const auto& node = definition.node;
     const bool function = node.kind == "function";
     if (!definition.exists || (!function && node.kind != "procedure") ||
         isSystemCatalogNode(kind,node) || definition.parameters.size() > 256)
         fail("请选择已读取完整签名的用户函数或存储过程。");
-    const auto target = identifier(node.database,kind) + "." + identifier(node.object,kind);
+    auto target = identifier(node.database,kind) + ".";
+    if (isPackageMember(node)) {
+        if (!maria) fail("此连接不支持包成员调用。");
+        target += identifier(node.tableProperties.value("packageName").toString(),kind) + ".";
+    }
+    target += identifier(node.object,kind);
     MySqlCall call;
     QStringList variables, outputs;
-    bool hasReturn = false;
+    bool hasReturn = false, omittedDefault = false;
     qint64 bytes = 0;
     for (int i = 0; i < definition.parameters.size(); ++i) {
         const auto& parameter = definition.parameters[i];
         const auto mode = argumentType(parameter);
-        if (mode.returned) {
+        if (parameter.detail.startsWith("RETURN ",Qt::CaseInsensitive)) {
             if (!function || hasReturn) fail("函数返回参数有歧义。");
             hasReturn = true;
             continue;
         }
-        if (function && mode.output) fail("MySQL 函数只支持输入参数。");
+        if (function && mode.output && !maria) fail("MySQL 函数只支持输入参数。");
         const auto input = arguments.value(i);
-        if (input.mode == JdbcRoutineArgumentMode::Default)
-            fail("MySQL 例程调用需要为每个输入参数指定值或 NULL。");
+        if (input.mode == JdbcRoutineArgumentMode::Default) {
+            if (!maria || mode.output || !parameter.tableProperties.value("defaulted").toBool())
+                fail("此参数没有可用的默认值。");
+            omittedDefault = true;
+            continue;
+        }
+        if (omittedDefault) fail("只可省略末尾连续的默认参数。");
         const auto variable = "@navidog_arg_" + QString::number(i + 1);
         variables << variable;
         call.setup << "SET " + variable + " = ?";
@@ -131,8 +142,13 @@ MySqlCall mysqlCall(const SourceDefinition& definition, const QHash<int,JdbcRout
         if (mode.output) outputs << variable + " AS " + identifier(parameter.name,kind);
     }
     if (function != hasReturn) fail("函数缺少返回类型，请重新读取签名。");
-    call.invoke = (function ? QString("SELECT ") : QString("CALL ")) + target + "(" + variables.join(", ") + ")" +
-        (function ? QString(" AS `result`") : QString{});
+    const auto invocation = target + "(" + variables.join(", ") + ")";
+    if (function && !outputs.isEmpty()) {
+        call.invoke = "SET @navidog_return = " + invocation;
+        outputs.prepend("@navidog_return AS `result`");
+    } else {
+        call.invoke = function ? "SELECT " + invocation + " AS `result`" : "CALL " + invocation;
+    }
     if (!outputs.isEmpty()) call.readOutputs = "SELECT " + outputs.join(", ");
     return call;
 }
@@ -264,11 +280,11 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
 }
 
 bool supportsNativeMySqlRoutineCall(DatabaseKind kind) {
-    return kind == DatabaseKind::MySQL;
+    return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB;
 }
 
-QString mysqlRoutineCallSql(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& args) {
-    const auto call = mysqlCall(definition,args);
+QString mysqlRoutineCallSql(DatabaseKind kind,const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& args) {
+    const auto call = mysqlCall(kind,definition,args);
     auto statements = call.setup;
     statements << call.invoke;
     if (!call.readOutputs.isEmpty()) statements << call.readOutputs;
@@ -278,19 +294,27 @@ QString mysqlRoutineCallSql(const SourceDefinition& definition, const QHash<int,
 QueryResult executeMySqlRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
                                const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
     if (!supportsNativeMySqlRoutineCall(profile.driver) || profile.readOnly || profile.http.enabled)
-        fail("调用例程需要可写的 MySQL 直连或 SSH 连接。");
-    const auto call = mysqlCall(definition,args);
+        fail("调用例程需要可写的 MySQL 或 MariaDB 直连或 SSH 连接。");
+    const auto call = mysqlCall(profile.driver,definition,args);
     auto target = scopeDatabase(profile,definition.node);
     target.advanced.initialSql.clear();
     const auto db = connectDatabase(target);
     const auto current = readSourceDefinition(*db,target,definition.node,cancel);
     if (!current.exists || current.sql != definition.sql || current.sqlMode != definition.sqlMode ||
+        current.creationContext.value("memberSpecHash") != definition.creationContext.value("memberSpecHash") ||
         current.parameters.size() != definition.parameters.size())
         fail("例程定义已变化，请重新读取后调用。");
     for (int i = 0; i < current.parameters.size(); ++i) {
         if (current.parameters[i].name != definition.parameters[i].name ||
-            current.parameters[i].detail != definition.parameters[i].detail)
+            current.parameters[i].detail != definition.parameters[i].detail ||
+            current.parameters[i].tableProperties.value("defaulted") != definition.parameters[i].tableProperties.value("defaulted"))
             fail("例程参数已变化，请重新读取后调用。");
+    }
+    if (profile.driver == DatabaseKind::MariaDB) {
+        const auto mode = current.creationContext.value("packageSpecSqlMode").toString(current.sqlMode);
+        if (!QRegularExpression("^[A-Z0-9_,]*$").match(mode).hasMatch()) fail("例程的 SQL 模式无法复用。");
+        const auto result = db->executeBound("SET SESSION sql_mode=?", {mode.isEmpty() ? QStringLiteral("") : mode}, {1,8192,1024}, cancel);
+        if (result.cancelled || cancel->load() || !result.error.isEmpty()) return result;
     }
     for (int i = 0; i < call.setup.size(); ++i) {
         const auto result = db->executeBound(call.setup[i], {call.values[i]}, {1,8192,1024}, cancel);

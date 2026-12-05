@@ -106,15 +106,18 @@ CatalogResult damengMembers(Database& db, const CatalogNode& package, const Canc
     return result;
 }
 
-struct YashanMember {
+struct PublicPackageMember {
     CatalogNode node;
     QVector<CatalogNode> parameters;
 };
 
-QVector<YashanMember> yashanMembers(const SourceDefinition& specification) {
+QVector<PublicPackageMember> publicPackageMembers(const SourceDefinition& specification, K driver) {
     const auto source = specification.sql.toUtf8();
-    auto lexed = sql::lex(source.toStdString(), sql::Dialect::Oracle);
-    if (!lexed.diagnostics.empty()) fail("崖山包规范无法完整解析。");
+    const bool maria = driver == K::MariaDB;
+    const auto modes = specification.sqlMode.split(',');
+    const bool ansiQuotes = modes.contains("ORACLE") || modes.contains("ANSI_QUOTES");
+    auto lexed = sql::lex(source.toStdString(), maria ? sql::Dialect::MySQL : sql::Dialect::Oracle);
+    if (!lexed.diagnostics.empty()) fail("无法完整解析包规范。");
     auto& tokens = lexed.tokens;
     tokens.erase(std::remove_if(tokens.begin(), tokens.end(), [](const auto& token) {
         return token.kind == sql::TokenKind::Comment;
@@ -125,13 +128,17 @@ QVector<YashanMember> yashanMembers(const SourceDefinition& specification) {
         return QString::fromUtf8(source.mid(token.begin, token.end-token.begin));
     };
     const auto kw = [&](int index) {
-        return index < count && tokens[index].kind == sql::TokenKind::Word ? word(index).toUpper() : QString{};
+        return index >= 0 && index < count && tokens[index].kind == sql::TokenKind::Word ?
+            word(index).toUpper() : QString{};
     };
     const auto name = [&](int index) {
         if (index >= count) fail("公开包成员名称缺失。");
-        if (tokens[index].kind == sql::TokenKind::Word) return word(index).toUpper();
-        if (tokens[index].kind != sql::TokenKind::Identifier) fail("公开包成员名称无效。");
-        return word(index).mid(1, word(index).size()-2).replace("\"\"", "\"");
+        const auto token = word(index);
+        if (tokens[index].kind == sql::TokenKind::Word) return maria ? token : token.toUpper();
+        if (tokens[index].kind != sql::TokenKind::Identifier && !(maria && ansiQuotes && token.startsWith('"')))
+            fail("公开包成员名称无效。");
+        const auto quote = token.front();
+        return token.mid(1,token.size()-2).replace(QString(2,quote),QString(quote));
     };
     const auto text = [&](int begin, int end) {
         if (begin >= end) fail("公开包成员的参数类型缺失。");
@@ -139,24 +146,41 @@ QVector<YashanMember> yashanMembers(const SourceDefinition& specification) {
         for (int i = begin; i < end; ++i) parts << word(i);
         return parts.join(' ');
     };
-    // Package signatures are parsed from the public specification. The Yashan
-    // argument catalog reserves the subprogram identity fields used by Oracle.
+    // These databases expose the whole package definition without a stable
+    // catalog entry for each public member.
     int declaration = 0;
-    while (declaration < count && kw(declaration) != "IS" && kw(declaration) != "AS") ++declaration;
-    if (declaration == count) fail("未找到崖山包规范的声明区。");
-    QVector<YashanMember> members;
+    while (declaration < count && kw(declaration) != "PACKAGE") ++declaration;
+    if (declaration == count) fail("未找到包规范的声明区。");
+    ++declaration;
+    if (kw(declaration) == "IF" && kw(declaration+1) == "NOT" && kw(declaration+2) == "EXISTS")
+        declaration += 3;
+    name(declaration++);
+    if (declaration < count && word(declaration) == ".") {
+        ++declaration;
+        name(declaration++);
+    }
+    while (declaration < count && kw(declaration) != "IS" && kw(declaration) != "AS" &&
+           !(maria && QStringList{"FUNCTION","PROCEDURE","END"}.contains(kw(declaration))))
+        ++declaration;
+    if (declaration == count) fail("未找到包规范的声明区。");
+    if (kw(declaration) == "IS" || kw(declaration) == "AS") ++declaration;
+    QVector<PublicPackageMember> members;
     const auto parameter = [&](const CatalogNode& member, int begin, int end) {
         auto result = member;
         result.kind = "parameter";
-        result.name = name(begin++);
         result.expandable = false;
         QString mode = "IN";
-        if (kw(begin) == "IN") {
-            if (kw(++begin) == "OUT") { mode = "IN OUT"; ++begin; }
-        } else if (kw(begin) == "OUT") {
-            mode = "OUT";
-            ++begin;
-        }
+        const auto readMode = [&] {
+            if (kw(begin) == "IN") {
+                if (kw(++begin) == "OUT") { mode = "IN OUT"; ++begin; }
+            } else if (kw(begin) == "OUT" || kw(begin) == "INOUT") {
+                mode = kw(begin++);
+            }
+        };
+        const bool leadingMode = maria && QStringList{"IN","OUT","INOUT"}.contains(kw(begin));
+        if (leadingMode) readMode();
+        result.name = name(begin++);
+        if (!leadingMode) readMode();
         if (kw(begin) == "NOCOPY") ++begin;
         int limit = begin;
         while (limit < end && kw(limit) != "DEFAULT" && word(limit) != ":=" && word(limit) != ":")
@@ -165,7 +189,6 @@ QVector<YashanMember> yashanMembers(const SourceDefinition& specification) {
         result.tableProperties["defaulted"] = limit < end && mode == "IN";
         return result;
     };
-    ++declaration;
     while (declaration < count) {
         if (kw(declaration) == "END") break;
         int end = declaration, depth = 0;
@@ -209,10 +232,12 @@ QVector<YashanMember> yashanMembers(const SourceDefinition& specification) {
                 ++cursor;
             }
             if (type == "FUNCTION") {
-                if (kw(cursor) != "RETURN") fail("公开包函数缺少返回类型。");
+                if (kw(cursor) != "RETURN" && !(maria && kw(cursor) == "RETURNS"))
+                    fail("公开包函数缺少返回类型。");
                 const auto begin = ++cursor;
                 while (cursor < end && !QStringList{"DETERMINISTIC","PIPELINED","RESULT_CACHE","PARALLEL_ENABLE",
-                    "AUTHID","ACCESSIBLE","AGGREGATE"}.contains(kw(cursor))) ++cursor;
+                    "AUTHID","ACCESSIBLE","AGGREGATE","COMMENT","LANGUAGE","SQL","CONTAINS","NO",
+                    "READS","MODIFIES"}.contains(kw(cursor))) ++cursor;
                 auto result = member;
                 result.kind = "parameter";
                 result.name = "RETURN";
@@ -224,19 +249,19 @@ QVector<YashanMember> yashanMembers(const SourceDefinition& specification) {
             QStringList inputs;
             for (const auto& arg : args) {
                 signature << arg.name << arg.detail << (arg.tableProperties.value("defaulted").toBool() ? "default" : "");
-                if (arg.detail.startsWith("IN ")) inputs << arg.detail;
+                if (arg.detail.startsWith("IN ") || arg.detail.startsWith("INOUT ")) inputs << arg.detail;
             }
             member.key = QString::fromLatin1(QCryptographicHash::hash(signature.join(QChar(0)).toUtf8(),
                                                                         QCryptographicHash::Sha256).toHex());
             member.detail = inputs.join(", ");
             for (auto& arg : args) arg.key = member.key;
-            members << YashanMember{member, args};
+            members << PublicPackageMember{member, args};
         }
         declaration = end + 1;
     }
     return members;
 }
-SourceDefinition yashanPackageSpecification(Database& db, const ConnectionProfile& profile,
+SourceDefinition publicPackageSpecification(Database& db, const ConnectionProfile& profile,
                                            const CatalogNode& node, const Cancellation& cancel) {
     auto scope = node;
     scope.kind = "packageSpec";
@@ -245,7 +270,7 @@ SourceDefinition yashanPackageSpecification(Database& db, const ConnectionProfil
     return readPackageDefinition(db, profile, scope, cancel);
 }
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || usesSchemaOnlyJdbc(k);}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
@@ -253,8 +278,8 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
         if(n.kind=="parameters"){auto member=n;member.kind=n.tableProperties.value("routineKind").toString();out.nodes=readPackageMember(db,p,member,c).parameters;return out;}
         if(isPackageMember(n)){auto folder=n;folder.kind="parameters";folder.name="参数";folder.tableProperties["routineKind"]=n.kind;out.nodes<<folder;return out;}
         if (p.driver == K::Dameng) return damengMembers(db, n, c);
-        if (p.driver == K::YashanDb) {
-            const auto members = yashanMembers(yashanPackageSpecification(db,p,n,c));
+        if (p.driver == K::YashanDb || p.driver == K::MariaDB) {
+            const auto members = publicPackageMembers(publicPackageSpecification(db,p,n,c),p.driver);
             for (const auto& member : members) out.nodes << member.node;
             return out;
         }
@@ -270,10 +295,10 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
 }
 SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     if(!supportsPackageMembers(p.driver) || !isPackageMember(n))fail("此数据库未提供独立包成员目录");
-    if (p.driver == K::YashanDb) {
-        const auto specification = yashanPackageSpecification(db, p, n, c);
-        const auto declarations = yashanMembers(specification);
-        QVector<YashanMember> matches;
+    if (p.driver == K::YashanDb || p.driver == K::MariaDB) {
+        const auto specification = publicPackageSpecification(db, p, n, c);
+        const auto declarations = publicPackageMembers(specification,p.driver);
+        QVector<PublicPackageMember> matches;
         for (const auto& member : declarations)
             if (member.node.key == n.key && member.node.name == n.object && member.node.kind == n.kind)
                 matches << member;
@@ -290,6 +315,8 @@ SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const
         definition.node = n;
         definition.exists = true;
         definition.parameters = matches.front().parameters;
+        if (p.driver == K::MariaDB)
+            definition.creationContext["packageSpecSqlMode"] = specification.sqlMode;
         definition.creationContext["memberSpecHash"] = QString::fromLatin1(
             QCryptographicHash::hash(specification.sql.toUtf8(), QCryptographicHash::Sha256).toHex());
         return definition;

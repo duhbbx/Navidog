@@ -140,7 +140,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     auto *selection =
         new navidog::ui::Button("执行定义选区", "debugExecuteSelection");
     auto *copy = new navidog::ui::Button("复制调试上下文", "debugCopyContext");
-    mysqlCopyButton_ = new navidog::ui::Button("选择 MySQL 测试库",
+    mysqlCopyButton_ = new navidog::ui::Button("选择测试库",
                                                "debugChooseMySqlTestCopy");
     assisted->addWidget(mysqlCopyButton_);
     connect(mysqlCopyButton_, &QToolButton::clicked, this,
@@ -535,11 +535,11 @@ void DebugPane::activate(const navidog::ConnectionProfile &profile,
     inspect();
 }
 bool DebugPane::supportsMySqlTestCopy() const {
-    return profile_.driver == navidog::DatabaseKind::MySQL &&
+    return navidog::supportsMySqlTestCopy(profile_.driver) &&
            navidog::isRoutineObject(definition_.node.kind) && definition_.exists;
 }
 void DebugPane::activateMySqlTestCopy(navidog::ConnectionProfile profile) {
-    if (active() || !supportsMySqlTestCopy() ||
+    if (active() || profile.driver != profile_.driver || !supportsMySqlTestCopy() ||
         source_->toPlainText() != definition_.sql)
         return;
     mysqlTestProfile_ = std::move(profile);
@@ -850,7 +850,7 @@ void DebugPane::startMySqlTestCopy() {
         return;
     navidog::ui::Dialog dialog(this);
     dialog.setObjectName("mysqlTestCopyStart");
-    dialog.setWindowTitle("启动 MySQL 测试副本");
+    dialog.setWindowTitle("启动测试副本");
     auto *layout = new QVBoxLayout(&dialog);
     auto *target = new QLabel("测试库 " + mysqlTestProfile_->name + " / " +
                               mysqlTestProfile_->database);
@@ -912,7 +912,7 @@ void DebugPane::startMySqlTestCopy() {
     }
     frame_ = 0;
     snapshot_.state = navidog::DebugState::Starting;
-    appendOutput("正在创建并启动 MySQL 测试副本…");
+    appendOutput("正在创建并启动测试副本…");
     controller_->start(start_, breakpoints_, {});
 }
 void DebugPane::applySnapshot(const navidog::DebugSnapshot &snapshot) {

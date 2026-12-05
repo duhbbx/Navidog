@@ -1354,7 +1354,16 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                 return result;
             }
         }
-        if (node.kind=="sequence") verifySequenceSessionScope(*db,profile,node,cancel);
+        if (node.kind=="sequence") {
+            verifySequenceSessionScope(*db,profile,node,cancel);
+            if (profile.driver == K::MariaDB && change == Change::Rename) {
+                const auto current = read(*db, "SHOW CREATE SEQUENCE " +
+                    sequenceQualifiedName(profile, node), cancel);
+                if (current.rows.size() != 1 ||
+                    !current.rows.front().value(1).toString().startsWith("CREATE SEQUENCE ", Qt::CaseInsensitive))
+                    fail("对象不再是 MariaDB 序列，请刷新目录。");
+            }
+        }
         verifyRoutineIdentity(*db, profile, node, cancel);
         verifyMaterializedViewIdentity(*db, profile, node, cancel);
         if (change == Change::Rename && profile.driver == K::ClickHouse && node.kind == "view") {

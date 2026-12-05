@@ -7,6 +7,9 @@
 #include <functional>
 
 namespace navidog {
+constexpr bool supportsMySqlTestCopy(DatabaseKind kind) {
+    return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB;
+}
 enum class DebugLevel { Interactive, Limited, Assisted };
 enum class DebugBackend {
     None,

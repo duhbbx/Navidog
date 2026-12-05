@@ -1318,7 +1318,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   } else if (n.kind == "function" || n.kind == "procedure") {
     if (p.driver != DatabaseKind::Dameng) {
       folder("parameters", "参数");
-      if (p.driver == DatabaseKind::MySQL)
+      if (p.driver == DatabaseKind::MySQL || p.driver == DatabaseKind::MariaDB)
         out.nodes.back().tableProperties["routineType"] = n.kind.toUpper();
     }
     auto note = child(n, "note", "局部变量需查看例程定义", false);
@@ -1421,14 +1421,24 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             n.kind == "functions" ? "function" : "procedure");
     else if (n.kind == "parameters") {
       const auto type = n.tableProperties.value("routineType").toString();
-      const auto routineType = p.driver == DatabaseKind::MySQL && (type == "FUNCTION" || type == "PROCEDURE")
+      const bool maria = p.driver == DatabaseKind::MariaDB;
+      const auto routineType = (p.driver == DatabaseKind::MySQL || maria) && (type == "FUNCTION" || type == "PROCEDURE")
         ? " AND routine_type = " + literal(type) : QString{};
+      const auto version = maria ? mariaDbVersionNumbers(db.serverVersion()) : std::nullopt;
+      const bool defaultCatalog = version && *version >= std::make_pair(12,2);
       query("SELECT COALESCE(parameter_name,'RETURN'), "
-            "CONCAT(COALESCE(parameter_mode,'RETURN'), ' ', dtd_identifier) "
-            "FROM information_schema.parameters WHERE specific_schema = " +
+            "CONCAT(COALESCE(parameter_mode,'RETURN'), ' ', dtd_identifier)" +
+                QString(defaultCatalog ? ", PARAMETER_DEFAULT IS NOT NULL" : "") +
+                " FROM information_schema.parameters WHERE specific_schema = " +
                 database + " AND specific_name = " + obj + routineType +
                 " ORDER BY ordinal_position",
             "parameter", false);
+      if (defaultCatalog) {
+        for (auto& parameter : out.nodes) {
+          parameter.tableProperties["defaulted"] = parameter.key == "1";
+          parameter.key.clear();
+        }
+      }
     }
   } else if (usesNativePostgres(p.driver)) {
     if (n.kind == "materializedViews")
@@ -1620,7 +1630,14 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if (n.kind == "packages" || isPackageObject(n.kind)) {
     auto result=loadPackageCatalog(db,p,n,cancel);
     if(n.kind=="package" && supportsPackageMembers(p.driver) && result.error.isEmpty()){
-      const auto members=loadPackageMembers(db,p,n,cancel);result.nodes+=members.nodes;result.error=members.error;result.cancelled|=members.cancelled;result.truncated|=members.truncated;
+      const auto members = loadPackageMembers(db, p, n, cancel);
+      result.nodes += members.nodes;
+      result.cancelled |= members.cancelled;
+      result.truncated |= members.truncated;
+      if (p.driver != DatabaseKind::MariaDB)
+        result.error = members.error;
+      else
+        result.truncated |= !members.error.isEmpty();
     }
     return result;
   }

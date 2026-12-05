@@ -611,7 +611,7 @@ bool supportsSequenceRename(K k) {
         k == K::Doltgres)
         return false;
     const auto f = family(k);
-    return f == Family::Postgres || usesOracleSql(k) || k == K::SQLServer ||
+    return f == Family::Postgres || f == Family::Maria || usesOracleSql(k) || k == K::SQLServer ||
            k == K::Dameng || f == Family::Snowflake;
 }
 bool supportsSequenceCascade(K k) {
@@ -1141,6 +1141,10 @@ QString sequenceRenameSql(const ConnectionProfile &p, const CatalogNode &n,
                quote(newName, p.driver);
     auto renamed = n;
     renamed.object = newName;
+    if (p.driver == K::MariaDB) {
+        if (newName.size() > 64) fail("MariaDB 序列名称不能超过 64 个字符。");
+        return "ALTER TABLE " + sequenceQualifiedName(p,n) + " RENAME TO " + sequenceQualifiedName(p,renamed);
+    }
     return "ALTER SEQUENCE " + sequenceQualifiedName(p, n) + " RENAME TO " +
            (p.driver == K::Snowflake ? sequenceQualifiedName(p, renamed)
                                      : quote(newName, p.driver));

@@ -85,7 +85,7 @@ struct Plan {
 
 class Instrumentation {
   public:
-    Instrumentation(const DebugStart &start, QString procedure, QString hook,
+    Instrumentation(const DebugStart &start, QString procedure, QString hook, DatabaseKind driver,
                     const Cancellation &cancel)
         : source_(start.definition.sql.toUtf8()),
           procedure_(std::move(procedure)), hook_(std::move(hook)) {
@@ -93,6 +93,9 @@ class Instrumentation {
             fail("请读取完整的例程定义（上限 256 KB）。");
         const auto modes = start.definition.sqlMode.split(',');
         compiler::LanguageOptions options;
+        const bool maria = driver == DatabaseKind::MariaDB;
+        if (maria && modes.contains("ORACLE"))
+            fail("MariaDB 测试副本目前支持 SQL/PSM 例程。Oracle 模式可使用辅助调试。");
         options.mysqlAnsiQuotes = modes.contains("ANSI_QUOTES");
         options.mysqlNoBackslashEscapes =
             modes.contains("NO_BACKSLASH_ESCAPES");
@@ -117,7 +120,7 @@ class Instrumentation {
                 reject(token.begin, spelling);
         }
         auto compiled =
-            compiler::compileRoutine(compiler::Dialect::MySQL, source, options);
+            compiler::compileRoutine(maria ? compiler::Dialect::MariaDB : compiler::Dialect::MySQL, source, options);
         if (!compiled.ok()) {
             if (cancel->load())
                 fail("调试操作已停止。");
@@ -427,7 +430,7 @@ struct MySqlRoutineDebugger::Impl {
             try {
                 auto next = factory(profile);
                 const auto identity = firstRow(
-                    run(*next, "SELECT @@server_uuid", cancellation()));
+                    run(*next, "SELECT " + mySqlServerIdentityExpression(profile.driver), cancellation()));
                 if (identity.value(0).toString() == serverUuid) {
                     run(*next, "SET SESSION lock_wait_timeout=3",
                         cancellation());
@@ -576,19 +579,21 @@ DebugCapabilities MySqlRoutineDebugger::inspect(const CatalogNode &node,
     DebugCapabilities capabilities;
     capabilities.level = DebugLevel::Limited;
     capabilities.backend = DebugBackend::MySqlTestCopy;
+    const bool maria = d.profile.driver == DatabaseKind::MariaDB;
+    const QString product = maria ? "MariaDB" : "MySQL";
     capabilities.summary =
-        "MySQL 测试副本调试 · " + d.profile.name + " / " + d.profile.database;
+        product + " 测试副本调试 · " + d.profile.name + " / " + d.profile.database;
     const QSet<QString> systemDatabases = {"mysql", "sys", "information_schema",
                                            "performance_schema"};
     const bool eligible =
         !systemDatabases.contains(d.profile.database.toLower()) &&
-        isRoutineObject(node.kind) && d.profile.driver == DatabaseKind::MySQL &&
+        isRoutineObject(node.kind) && (d.profile.driver == DatabaseKind::MySQL || maria) &&
         !d.profile.database.trimmed().isEmpty() && !d.profile.readOnly &&
         !d.profile.http.enabled;
     capabilities.checks.push_back(
         {"测试库连接",
          eligible ? "例程将复制到所选测试库。"
-                  : "请选择可写的 MySQL 8.0+ 测试库直连或 SSH 连接。",
+                  : "请选择可写的 " + product + " 测试库直连或 SSH 连接。",
          {},
          eligible});
     if (!eligible)
@@ -598,18 +603,23 @@ DebugCapabilities MySqlRoutineDebugger::inspect(const CatalogNode &node,
         const auto version = d.control->serverVersion();
         const auto major =
             QRegularExpression("^(\\d+)\\.").match(version).captured(1).toInt();
-        if (major < 8 || version.contains("MariaDB", Qt::CaseInsensitive) ||
-            version.contains("TiDB", Qt::CaseInsensitive))
-            fail("测试副本目前支持 MySQL 8.0 及以上。");
+        if (maria) {
+            const auto number = mariaDbVersionNumbers(version);
+            if (!number || *number < std::make_pair(10,6))
+                fail("测试副本需要 MariaDB 10.6 或更高版本。");
+        } else if (major < 8 || version.contains("MariaDB", Qt::CaseInsensitive) ||
+                   version.contains("TiDB", Qt::CaseInsensitive)) {
+            fail("测试副本需要 MySQL 8.0 或更高版本。");
+        }
         auto facts = firstRow(
-            run(*d.control, "SELECT DATABASE(), @@server_uuid", cancel));
+            run(*d.control, "SELECT DATABASE(), " + mySqlServerIdentityExpression(d.profile.driver), cancel));
         if (facts.value(0).toString() != d.profile.database ||
             facts.value(1).toString().isEmpty())
             fail("连接未进入指定测试库。");
         d.serverUuid = facts.value(1).toString();
         d.ready = capabilities.ready = true;
         capabilities.checks.push_back(
-            {"MySQL 版本和会话", version + " · 已连接指定测试库。", {}, true});
+            {"服务器版本和会话", version + " · 已连接指定测试库。", {}, true});
         capabilities.checks.push_back(
             {"临时对象权限",
              "启动时需在测试库创建和删除调试表及过程。",
@@ -648,7 +658,7 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
         d.copy = prefix + quote(unique + "_copy");
         d.hook = prefix + quote(unique + "_hook");
         d.mailbox = prefix + quote(unique + "_state");
-        d.plan = Instrumentation(start, d.copy, d.hook, cancel).build();
+        d.plan = Instrumentation(start, d.copy, d.hook, d.profile.driver, cancel).build();
         for (const auto &point : d.plan.points)
             d.snapshot.executableLines.insert(point.line);
         if (d.plan.parameters != start.mysqlArguments.size())
@@ -707,10 +717,10 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
             try {
                 auto db = factory(profile);
                 const auto info =
-                    firstRow(run(*db, "SELECT CONNECTION_ID(), @@server_uuid",
+                    firstRow(run(*db, "SELECT CONNECTION_ID(), " + mySqlServerIdentityExpression(profile.driver),
                                  targetCancel));
                 if (info.value(1).toString() != serverUuid)
-                    fail("控制连接和目标连接被路由到不同 MySQL 实例。");
+                    fail("控制连接和目标连接被路由到不同实例。");
                 const auto number = info.value(0).toULongLong();
                 if (!number)
                     fail("无法取得测试连接 ID。");

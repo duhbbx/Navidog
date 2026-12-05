@@ -95,6 +95,10 @@ inline std::optional<std::pair<int, int>> compilerMariaDbVersion(
     default: return {};
     }
 }
+inline QString mySqlServerIdentityExpression(DatabaseKind kind) {
+    return kind == DatabaseKind::MariaDB
+        ? QString("CONCAT_WS('/',@@hostname,@@port,@@server_id)") : QString("@@server_uuid");
+}
 inline std::optional<sql::compiler::MySqlVersion> compilerMySqlVersion(
         DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
     using V = DatabaseVersion;

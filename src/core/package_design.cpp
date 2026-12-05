@@ -1,4 +1,5 @@
 #include "navidog/package_design.hpp"
+#include "navidog/database_sql.hpp"
 #include "navidog/sql.hpp"
 #include <QHash>
 #include <QRegularExpression>
@@ -344,6 +345,24 @@ Header header(const QString &source, K kind) {
     }
     return h;
 }
+bool mariaPackageUsesOracleSyntax(const Header &h) {
+    auto i = h.afterName;
+    while (i < h.tokens.size()) {
+        if (h.tokens[i].kind != sql::TokenKind::Word)
+            return false;
+        const auto word = tokenText(h, i).toUpper();
+        if (word == "COMMENT")
+            i += 2;
+        else if (word == "SQL" && tokenText(h, i + 1).compare("SECURITY", Qt::CaseInsensitive) == 0)
+            i += 3;
+        else
+            return word == "AS" || word == "IS";
+    }
+    return false;
+}
+bool mariaOracleSqlMode(const QString &mode) {
+    return mode.split(',').contains("ORACLE", Qt::CaseInsensitive);
+}
 QString wrappedSource(Header h, const ConnectionProfile &p,
                       const CatalogNode &n) {
     const auto payloadBegin = h.tokens[h.afterName].end;
@@ -392,12 +411,9 @@ QString normalized(const QString &source, const ConnectionProfile &p,
         fail("定义中的包名、Schema 或包头 / 包体类型与当前对象不一致");
     if (h.wrapped)
         return wrappedSource(h, p, n);
-    auto raw = [&](int i) {
-        const auto &t = h.tokens[i];
-        return QString::fromUtf8(h.bytes.mid(t.begin, t.end - t.begin));
-    };
-    auto word = [&](int i) {
-        return i < h.tokens.size() && h.tokens[i].kind == sql::TokenKind::Word
+    const auto raw = [&](int i) { return tokenText(h, i); };
+    const auto word = [&](int i) {
+        return i >= 0 && i < h.tokens.size() && h.tokens[i].kind == sql::TokenKind::Word
                    ? raw(i).toUpper()
                    : QString{};
     };
@@ -423,6 +439,10 @@ QString normalized(const QString &source, const ConnectionProfile &p,
             return QString::fromUtf8(h.bytes).trimmed();
         }
     }
+    const bool mariaPsm = p.driver == K::MariaDB && !mariaPackageUsesOracleSyntax(h);
+    const auto mariaLoop = [mariaPsm](const QString &word) {
+        return mariaPsm && (word == "WHILE" || word == "REPEAT" || word == "FOR");
+    };
     // Find the outer END without treating strings, comments, nested routines or
     // END IF/LOOP/CASE as the end of this package. Only one definition is sent.
     QVector<QString> blocks;
@@ -453,9 +473,15 @@ QString normalized(const QString &source, const ConnectionProfile &p,
                 blocks << "ROUTINE";
                 routineHeader = false;
             }
-            blocks << (blocks.isEmpty() ? QString("PACKAGE")
-                                        : QString("BEGIN"));
-        } else if (w == "IF" || w == "LOOP" || w == "CASE")
+            blocks << (blocks.isEmpty() && !mariaPsm ? QString("PACKAGE")
+                                                    : QString("BEGIN"));
+        } else if (w == "LOOP" || w == "CASE" ||
+                   (w == "IF" && !(p.driver == K::MariaDB && raw(i + 1) == "(" &&
+                                   word(i - 1) != "BEGIN" && raw(i - 1) != ";" &&
+                                   word(i - 1) != "THEN" && word(i - 1) != "ELSE")) ||
+                   (mariaLoop(w) && (raw(i - 1) == ";" || raw(i - 1) == ":" ||
+                                    word(i - 1) == "BEGIN" || word(i - 1) == "THEN" ||
+                                    word(i - 1) == "ELSE" || word(i - 1) == "DO")))
             blocks << w;
         else if (w == "END") {
             if (blocks.isEmpty()) {
@@ -471,7 +497,7 @@ QString normalized(const QString &source, const ConnectionProfile &p,
                 closed == "BEGIN")
                 blocks.removeLast();
             if (word(i + 1) == "IF" || word(i + 1) == "LOOP" ||
-                word(i + 1) == "CASE")
+                word(i + 1) == "CASE" || mariaLoop(word(i + 1)))
                 ++i;
         }
     }
@@ -1115,6 +1141,13 @@ QString packageTemplate(const ConnectionProfile &p, const CatalogNode &n) {
                     ? QString("PROCEDURE run AS\n    BEGIN\n    END")
                     : QString("PROCEDURE run;")) +
                "\nEND";
+    if (p.driver == K::MariaDB && n.tableProperties.value("mariaPackagePsm").toBool()) {
+        const auto declaration = "PROCEDURE run(IN p_value INT)";
+        if (n.kind == "packageBody")
+            return "CREATE PACKAGE BODY " + name + "\n    " + declaration +
+                   "\n    BEGIN\n        SELECT p_value;\n    END;\nEND;";
+        return "CREATE PACKAGE " + name + "\n    " + declaration + ";\nEND;";
+    }
     const auto type = p.driver == K::MariaDB || p.driver == K::GBase8s ||
                               p.driver == K::UxDb || transwarp(p.driver)
                           ? QString("INT")
@@ -1425,6 +1458,17 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
             exists = truth(value(r, r.rows[0], "navidog_body_exists"));
         if (exists)
             out.nodes << b;
+        else if (p.driver == K::MariaDB) {
+            // The body draft should use the same dialect as the existing spec.
+            try {
+                const auto spec = readPackageDefinition(db, p, out.nodes.front(), cancel);
+                out.nodes.front().tableProperties["mariaPackagePsm"] =
+                    !mariaOracleSqlMode(spec.sqlMode);
+            } catch (const std::exception &) {
+                if (cancel->load())
+                    out.cancelled = true;
+            }
+        }
         return out;
     }
     if (n.kind != "packages" || !supportsPackages(p.driver))
@@ -1913,28 +1957,35 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
             }
         }
         if (p.driver == K::MariaDB) {
-            // Use a private session, preserving the mode recorded with this
-            // object.
-            if (before.exists ||
-                before.creationContext["packageRecovery"].toBool()) {
-                execute(db,
-                        "SET SESSION sql_mode=" + lit(before.sqlMode, p.driver),
-                        cancel);
-                const auto collation =
-                    before.creationContext["collation"].toString();
-                if (!collation.isEmpty())
-                    execute(db,
-                            "SET SESSION collation_connection=" +
-                                lit(collation, p.driver),
-                            cancel);
-            } else {
-                const auto mode =
-                    read(db, "SELECT @@sql_mode", cancel, {1, 8192, 8192});
-                auto m = mode.rows.value(0).value(0).toString();
-                if (!m.split(',').contains("ORACLE", Qt::CaseInsensitive))
-                    m += (m.isEmpty() ? QString{} : QString(",")) + "ORACLE";
-                execute(db, "SET SESSION sql_mode=" + lit(m, p.driver), cancel);
+            auto mode = before.sqlMode;
+            auto collation = before.creationContext["collation"].toString();
+            if (!before.exists && !before.creationContext["packageRecovery"].toBool()) {
+                if (n.kind == "packageBody") {
+                    const auto specification = readPackageDefinition(db, p, part(n, false), cancel);
+                    mode = specification.sqlMode;
+                    collation = specification.creationContext["collation"].toString();
+                } else {
+                    mode = read(db, "SELECT @@sql_mode", cancel, {1, 8192, 8192})
+                               .rows.value(0).value(0).toString();
+                }
+                const bool oracleSyntax = mariaPackageUsesOracleSyntax(header(statement, p.driver));
+                if (oracleSyntax && !mariaOracleSqlMode(mode))
+                    mode += (mode.isEmpty() ? QString{} : QString(",")) + "ORACLE";
+                else if (!oracleSyntax) {
+                    const auto version = mariaDbVersionNumbers(db.serverVersion());
+                    if (!version || *version < std::pair{11, 4})
+                        fail("SQL/PSM 程序包需要 MariaDB 11.4 或以上版本");
+                    auto modes = mode.split(',', Qt::SkipEmptyParts);
+                    modes.removeIf([](const auto &flag) {
+                        return flag.compare("ORACLE", Qt::CaseInsensitive) == 0;
+                    });
+                    mode = modes.join(',');
+                }
             }
+            execute(db, "SET SESSION sql_mode=" + lit(mode, p.driver), cancel);
+            if (!collation.isEmpty())
+                execute(db, "SET SESSION collation_connection=" + lit(collation, p.driver),
+                        cancel);
         }
         if (p.driver == K::Db2 &&
             (before.exists ||

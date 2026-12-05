@@ -5,6 +5,7 @@
 #include "navidog/server_accounts.hpp"
 #include "navidog/table_actions.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/database_sql.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/result_filter.hpp"
 #include "navidog/data_edit.hpp"
@@ -55,13 +56,20 @@ public:
                              const Cancellation&) override {
         if (args != QVector<QVariant>{"sample","items"})
             throw std::runtime_error("MySQL fixture lookup escaped its scope");
-        if (sql.startsWith("SELECT @@server_uuid, i.TABLE_ID")) {
+        const bool maria = version.contains("MariaDB");
+        const auto driver = maria ? DatabaseKind::MariaDB : DatabaseKind::MySQL;
+        if (sql.startsWith("SELECT " + mySqlServerIdentityExpression(driver) + ", i.TABLE_ID")) {
             if (!canReadIdentity) throw std::runtime_error("PROCESS denied");
-            if (sql.contains("INNODB_SYS_TABLES") != version.startsWith("5.7"))
+            if (sql.contains("INNODB_SYS_TABLES") != (maria || version.startsWith("5.7")))
                 throw std::runtime_error("Incorrect dictionary for the server version");
             return mockRows({{"fixture-server",id}});
         }
-        if (sql.startsWith("SELECT DISTINCT t.SPACE")) return mockRows({{0,"innodb_system","System"},{7,"data","General"}});
+        if (sql.startsWith("SELECT DISTINCT t.SPACE")) {
+            if (maria)
+                return mockRows({{17,"sample/items#P#p0","sample/items#P#p0","sample/items"},
+                                 {18,"sample/items#P#p1","sample/items#P#p1","sample/items"}});
+            return mockRows({{0,"innodb_system","System"},{7,"data","General"}});
+        }
         throw std::runtime_error("Unexpected MySQL bound SQL in offline fixture");
     }
     QStringList tables() override { return {}; }
@@ -252,6 +260,26 @@ private slots:
         db.temporary = true;
         QVERIFY(!queryDataSource(db,profile,"SELECT * FROM `items`",cancel,&snapshot));
     }
+    void mariaDbEditableResultReadsServerIdentityAndPartitionPlacement() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MariaDB;
+        profile.database = "sample";
+        MySqlCatalog db;
+        db.version = "5.5.5-11.4.9-MariaDB";
+        QueryResult snapshot;
+        snapshot.columns = {"id"};
+        snapshot.rows = {{1}};
+        const auto cancel = cancellation();
+        const auto source = queryDataSource(db, profile, "SELECT * FROM items", cancel, &snapshot);
+        QVERIFY(source && source->editableSnapshot);
+        const auto node = source->editableSnapshot->table.node;
+        QCOMPARE(node.tableProperties.value("queryEditIdentity").toString(), QString("fixture-server/42"));
+        QCOMPARE(readMariaDbTableTablespace(db, node, cancel),
+                 QString("sample/items#P#p0，sample/items#P#p1"));
+        db.canReadIdentity = false;
+        const auto fallback = queryDataSource(db, profile, "SELECT * FROM items", cancel, &snapshot);
+        QVERIFY(fallback && !fallback->editableSnapshot);
+    }
     void mysqlHeatWaveMaterializedViewsKeepTheirOwnCatalogAndNativeSyntax() {
         MySqlCatalog db;
         ConnectionProfile profile;
@@ -304,12 +332,12 @@ private slots:
             definition.parameters << param;
         }
         using Mode = JdbcRoutineArgumentMode;
-        const auto sql = mysqlRoutineCallSql(definition,
+        const auto sql = mysqlRoutineCallSql(DatabaseKind::MySQL,definition,
             {{0,{Mode::Value,"example 'text'"}},{1,{Mode::Value,"9007199254740993.01"}}});
         QVERIFY(sql.contains("CALL `sample`.`monthly`(@navidog_arg_1, @navidog_arg_2, @navidog_arg_3)"));
         QVERIFY(sql.contains("SELECT @navidog_arg_2 AS `amount`, @navidog_arg_3 AS `code`"));
         QVERIFY(!sql.contains("9007199254740993.01"));
-        QVERIFY_EXCEPTION_THROWN(mysqlRoutineCallSql(definition,{{1,{Mode::Value,"1 OR 1=1"}}}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(mysqlRoutineCallSql(DatabaseKind::MySQL,definition,{{1,{Mode::Value,"1 OR 1=1"}}}),std::runtime_error);
     }
     void oracleQueryEditUsesTheOriginalSnapshotAndStableIdentity() {
         OracleQuerySourceCatalog catalog;

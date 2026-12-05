@@ -22,19 +22,22 @@ QueryResult rows(std::initializer_list<QVector<QVariant>> data) {
 class MySqlDebugDatabase final : public Database {
     QStringList& calls_;
     std::mutex& mutex_;
+    bool maria_;
 public:
-    MySqlDebugDatabase(QStringList& calls,std::mutex& mutex) : calls_(calls), mutex_(mutex) {}
+    MySqlDebugDatabase(QStringList& calls, std::mutex& mutex, bool maria)
+        : calls_(calls), mutex_(mutex), maria_(maria) {}
     QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
         std::lock_guard lock(mutex_);
         calls_ << sql;
-        if (sql == "SELECT DATABASE(), @@server_uuid") return rows({{"debug_test","fixture-uuid"}});
-        if (sql == "SELECT CONNECTION_ID(), @@server_uuid") return rows({{101,"fixture-uuid"}});
+        const auto identity = maria_ ? "CONCAT_WS('/',@@hostname,@@port,@@server_id)" : "@@server_uuid";
+        if (sql == QString("SELECT DATABASE(), ") + identity) return rows({{"debug_test","fixture-uuid"}});
+        if (sql == QString("SELECT CONNECTION_ID(), ") + identity) return rows({{101,"fixture-uuid"}});
         if (sql.startsWith("SELECT event_id, point, payload")) return rows({{0,0,QByteArray{}}});
         if (sql == "SELECT @nd_dbg_return") return rows({{"42.25"}});
         return {};
     }
     QStringList tables() override { return {}; }
-    QString serverVersion() override { return "8.4.7"; }
+    QString serverVersion() override { return maria_ ? "5.5.5-11.4.9-MariaDB" : "8.4.7"; }
 };
 
 class YashanDebugDatabase final : public Database {
@@ -298,13 +301,19 @@ DebugStart attached() {
 class DebuggerTest : public QObject {
     Q_OBJECT
   private slots:
+    void mysqlFunctionTestCopyPreservesReturnAndCleansTemporaryObjects_data() {
+        QTest::addColumn<bool>("maria");
+        QTest::newRow("mysql8") << false;
+        QTest::newRow("mariadb11") << true;
+    }
     void mysqlFunctionTestCopyPreservesReturnAndCleansTemporaryObjects() {
+        QFETCH(bool, maria);
         ConnectionProfile profile;
-        profile.driver = DatabaseKind::MySQL;
+        profile.driver = maria ? DatabaseKind::MariaDB : DatabaseKind::MySQL;
         profile.database = "debug_test";
         QStringList calls;
         std::mutex mutex;
-        DebugSession session(profile,[&](const auto&) { return std::make_unique<MySqlDebugDatabase>(calls,mutex); });
+        DebugSession session(profile,[&](const auto&) { return std::make_unique<MySqlDebugDatabase>(calls,mutex,maria); });
         CatalogNode node;
         node.kind = "function";
         node.object = "computed";

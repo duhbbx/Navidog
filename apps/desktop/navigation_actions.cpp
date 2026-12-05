@@ -6,6 +6,7 @@
 #include "navigation_pane.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/document_commands.hpp"
+#include "navidog/jdbc_routine_call.hpp"
 #include "query_pane.hpp"
 #include "source_pane.hpp"
 #include "data_pane.hpp"
@@ -697,7 +698,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::DebugSource:
     case A::CallSource: {
-      const bool directCall = driver == navidog::DatabaseKind::MySQL || navidog::usesSchemaOnlyJdbc(driver);
+      const bool directCall = navidog::supportsNativeMySqlRoutineCall(driver) || navidog::usesSchemaOnlyJdbc(driver);
       added = menu.addAction(action==A::DebugSource ? "调试例程" :
           directCall ? "调用例程" : "生成调用 SQL",
           this, [this, item, action] {

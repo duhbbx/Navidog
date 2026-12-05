@@ -30,6 +30,7 @@ InnoDbTransportState state(Database& db, const ConnectionProfile& profile, const
                             const Cancellation& cancel) {
     const bool maria = profile.driver == DatabaseKind::MariaDB;
     const auto version = QVersionNumber::fromString(db.serverVersion());
+    const auto mariaVersion = maria ? mariaDbVersionNumbers(db.serverVersion()) : std::nullopt;
     const bool legacy = !maria && version < QVersionNumber(8, 0);
     if (legacy && version < QVersionNumber(5, 7))
         fail("独立表空间管理需要 MySQL 5.7 或更高版本。");
@@ -56,16 +57,18 @@ InnoDbTransportState state(Database& db, const ConnectionProfile& profile, const
         result.unavailable = "请通过查询页分别操作各个分区的表空间。";
         return result;
     }
-    const auto innodb = read(db,maria
+    const bool mariaInlinePath = maria && mariaVersion.value_or(std::make_pair(10,6)) >= std::make_pair(10,6);
+    const auto innodb = read(db,mariaInlinePath
         ? "SELECT t.TABLE_ID,t.SPACE,t.NAME,s.NAME,s.FILENAME FROM INFORMATION_SCHEMA.INNODB_SYS_TABLES t "
           "LEFT JOIN INFORMATION_SCHEMA.INNODB_SYS_TABLESPACES s ON s.SPACE=t.SPACE "
           "WHERE t.SPACE>0 AND BINARY t.NAME=CONCAT(CAST(CONVERT(? USING filename) AS BINARY),"
           "'/',CAST(CONVERT(? USING filename) AS BINARY))"
-        : legacy
+        : legacy || maria
         ? "SELECT t.TABLE_ID,t.SPACE,t.NAME,s.NAME,f.PATH FROM INFORMATION_SCHEMA.INNODB_SYS_TABLES t "
           "LEFT JOIN INFORMATION_SCHEMA.INNODB_SYS_TABLESPACES s ON s.SPACE=t.SPACE "
           "LEFT JOIN INFORMATION_SCHEMA.INNODB_SYS_DATAFILES f ON f.SPACE=t.SPACE "
-          "WHERE t.SPACE>0 AND t.SPACE_TYPE='Single' AND BINARY t.NAME=CONCAT("
+          "WHERE t.SPACE>0 " + QString(maria ? "" : "AND t.SPACE_TYPE='Single' ") +
+          "AND BINARY t.NAME=CONCAT("
           "CAST(CONVERT(? USING filename) AS BINARY),'/',CAST(CONVERT(? USING filename) AS BINARY))"
         : "SELECT t.TABLE_ID,t.SPACE,t.NAME,s.STATE,f.PATH FROM INFORMATION_SCHEMA.INNODB_TABLES t "
           "JOIN INFORMATION_SCHEMA.INNODB_TABLESPACES s ON s.SPACE=t.SPACE "
@@ -95,7 +98,7 @@ InnoDbTransportState state(Database& db, const ConnectionProfile& profile, const
         return result;
     }
     if (maria || legacy) {
-        if (row[3].isNull()) {
+        if (row[3].isNull() || (maria && !mariaInlinePath && row[4].isNull())) {
             try {
                 // Older dictionaries omit the discarded file and have no STATE column.
                 read(db,"SELECT 1 FROM " + table + " WHERE ? LIMIT 1",{1},cancel);

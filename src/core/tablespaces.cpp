@@ -736,16 +736,25 @@ CatalogResult loadTablespaces(Database& db, const ConnectionProfile& profile, co
 
 QString readMariaDbTableTablespace(Database& db, const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind != "table" || node.database.isEmpty() || node.object.isEmpty()) return {};
-    const auto result = read(db, "SELECT t.SPACE,s.NAME FROM information_schema.INNODB_SYS_TABLES t "
+    const auto result = read(db, "SELECT DISTINCT t.SPACE,s.NAME,t.NAME,n.target "
+        "FROM information_schema.INNODB_SYS_TABLES t "
         "LEFT JOIN information_schema.INNODB_SYS_TABLESPACES s ON s.SPACE=t.SPACE "
-        "WHERE BINARY t.NAME=CONCAT(CAST(CONVERT(? USING filename) AS BINARY),"
-        "'/',CAST(CONVERT(? USING filename) AS BINARY))", cancel, {node.database, node.object}, 2);
-    if (result.truncated || result.cellTruncated || result.rows.size() > 1)
+        "CROSS JOIN (SELECT CONCAT(CAST(CONVERT(? USING filename) AS BINARY),"
+        "'/',CAST(CONVERT(? USING filename) AS BINARY)) AS target) n "
+        "WHERE BINARY t.NAME=n.target OR (LEFT(BINARY t.NAME,LENGTH(n.target))=n.target "
+        "AND LOWER(SUBSTRING(t.NAME,LENGTH(n.target)+1,3))='#p#') "
+        "ORDER BY t.SPACE", cancel, {node.database, node.object}, 250);
+    if (result.truncated || result.cellTruncated)
         fail("未能完整确认 MariaDB 表所属表空间。");
-    if (result.rows.isEmpty()) return {};
-    const auto& row = result.rows.front();
-    if (row.value(0).toULongLong() == 0) return "InnoDB 系统表空间";
-    return row.value(1).isNull() ? QString{} : node.database + '.' + node.object;
+    QStringList spaces;
+    for (const auto& row : result.rows) {
+        if (row[0].toULongLong() == 0) spaces << "InnoDB 系统表空间";
+        else if (row[1].isNull()) continue;
+        else if (row[2].toString() == row[3].toString()) spaces << node.database + '.' + node.object;
+        else spaces << row[1].toString();
+    }
+    spaces.removeDuplicates();
+    return spaces.join("，");
 }
 
 QString readMySqlTableTablespace(Database& db, const CatalogNode& node, const Cancellation& cancel) {
