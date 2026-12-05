@@ -1,0 +1,96 @@
+catalog inventory <<SQL
+CREATE TABLE accounts (id INTEGER, region VARCHAR(20), PRIMARY KEY(id, region));
+SQL
+case cloned-explicit-cluster valid <<SQL
+CREATE TABLE t (id INTEGER, name VARCHAR(128)) CLONED AT CLUSTER WIDE;
+SQL
+case cloned-group-placement valid <<SQL
+CREATE TABLE t (id INTEGER PRIMARY KEY) CLONED AT CLUSTER GROUP g1, g2;
+SQL
+case hash-default-placement valid <<SQL
+CREATE TABLE t (id INTEGER PRIMARY KEY, name VARCHAR(128)) SHARDING BY HASH(id);
+SQL
+case hash-explicit-placement valid <<SQL
+CREATE TABLE t (id INTEGER, tenant INTEGER, PRIMARY KEY(tenant, id)) SHARDING BY HASH(id, tenant) SHARD COUNT 24 AT CLUSTER WIDE;
+SQL
+case hash-unique-key-inclusion valid <<SQL
+CREATE TABLE t (id INTEGER, tenant INTEGER, label VARCHAR(20), UNIQUE(tenant, id, label)) SHARDING BY HASH(id, tenant);
+SQL
+case range-cluster-wide valid <<SQL
+CREATE TABLE scores (value INTEGER) SHARDING BY RANGE(value) AT CLUSTER WIDE SHARD lows VALUES LESS THAN (-10), SHARD highs VALUES LESS THAN (MAXVALUE);
+SQL
+case range-individual-groups valid <<SQL
+CREATE TABLE scores (id INTEGER, value INTEGER) SHARDING BY RANGE(value, id) SHARD lows VALUES LESS THAN (100, 1000) AT CLUSTER GROUP g1, SHARD highs VALUES LESS THAN (MAXVALUE) AT CLUSTER GROUP g2;
+SQL
+case range-datepicker valid <<SQL
+CREATE TABLE logs (logged DATE) SHARDING BY RANGE(logged) AT CLUSTER WIDE SHARD recent VALUES LESS THAN (DATE '2026-12-01'), SHARD later VALUES LESS THAN (MAXVALUE);
+SQL
+case list-cluster-wide valid <<SQL
+CREATE TABLE offices (city VARCHAR(40)) SHARDING BY LIST(city) AT CLUSTER WIDE SHARD south VALUES IN ('GZ', 'SZ'), SHARD other VALUES IN (DEFAULT);
+SQL
+case list-individual-groups valid <<SQL
+CREATE TABLE offices (city VARCHAR(40)) SHARDING BY LIST(city) SHARD south VALUES IN ('GZ', 'SZ') AT CLUSTER GROUP g1, SHARD other VALUES IN (DEFAULT) AT CLUSTER GROUP g2;
+SQL
+case rebalance-table valid catalog=inventory <<SQL
+ALTER TABLE accounts REBALANCE;
+SQL
+case quoted-sharding-key valid <<SQL
+CREATE TABLE t ("camelCase" INTEGER) SHARDING BY HASH("camelCase");
+SQL
+case long-non-key-columns valid <<SQL
+CREATE TABLE t (id INTEGER, note LONG VARCHAR, payload LONG VARBINARY) SHARDING BY HASH(id);
+SQL
+case column-context-retained valid <<SQL
+CREATE TABLE t (id INTEGER, label VARCHAR(40)) SHARDING BY HASH(id); SELECT label FROM t;
+SQL
+case unknown-sharding-key semantic-error UnknownColumn <<SQL
+CREATE TABLE t (id INTEGER) SHARDING BY HASH(missing);
+SQL
+case case-sensitive-quoted-key semantic-error UnknownColumn <<SQL
+CREATE TABLE t ("camelCase" INTEGER) SHARDING BY HASH(camelCase);
+SQL
+case duplicate-sharding-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INTEGER) SHARDING BY HASH(id, ID);
+SQL
+case primary-key-without-sharding-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (tenant INTEGER, id INTEGER PRIMARY KEY) SHARDING BY HASH(tenant);
+SQL
+case unique-key-without-sharding-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (tenant INTEGER, id INTEGER, UNIQUE(id)) SHARDING BY HASH(tenant);
+SQL
+case long-varchar-sharding-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INTEGER, note LONG VARCHAR) SHARDING BY HASH(note);
+SQL
+case long-varbinary-sharding-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INTEGER, payload LONG VARBINARY) SHARDING BY HASH(payload);
+SQL
+case zero-shard-count semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INTEGER) SHARDING BY HASH(id) SHARD COUNT 0;
+SQL
+case range-key-width-mismatch semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INTEGER, region INTEGER) SHARDING BY RANGE(id, region) AT CLUSTER WIDE SHARD first_part VALUES LESS THAN (100);
+SQL
+case maxvalue-must-end-range semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INTEGER) SHARDING BY RANGE(id) AT CLUSTER WIDE SHARD s1 VALUES LESS THAN (MAXVALUE), SHARD s2 VALUES LESS THAN (100);
+SQL
+case list-requires-single-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INTEGER, region INTEGER) SHARDING BY LIST(id, region) AT CLUSTER WIDE SHARD s1 VALUES IN (100);
+SQL
+case duplicate-default-partition semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INTEGER) SHARDING BY LIST(id) AT CLUSTER WIDE SHARD s1 VALUES IN (DEFAULT), SHARD s2 VALUES IN (DEFAULT);
+SQL
+case duplicate-named-shard semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INTEGER) SHARDING BY RANGE(id) AT CLUSTER WIDE SHARD s1 VALUES LESS THAN (5), SHARD S1 VALUES LESS THAN (MAXVALUE);
+SQL
+case duplicate-clone-group semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INTEGER) CLONED AT CLUSTER GROUP g1, G1;
+SQL
+case mixed-shard-placement semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INTEGER) SHARDING BY LIST(id) AT CLUSTER WIDE SHARD s1 VALUES IN (1) AT CLUSTER GROUP g1;
+SQL
+case incomplete-list-clause syntax-error ExpectedToken <<SQL
+CREATE TABLE t (id INTEGER) SHARDING BY LIST(id) AT CLUSTER WIDE;
+SQL
+case reject-list-range-form syntax-error ExpectedToken <<SQL
+CREATE TABLE t (id INTEGER) SHARDING BY LIST(id) AT CLUSTER WIDE SHARD s1 VALUES LESS THAN (10);
+SQL

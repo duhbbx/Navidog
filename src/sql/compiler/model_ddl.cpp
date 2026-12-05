@@ -79,6 +79,9 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.mppLayout) work.push_back(d.mppLayout->segmentation);
   if (d.transwarpLayout)
     for (const auto &partition : d.transwarpLayout->partitionColumns) column(partition);
+  if (d.sunDbLayout)
+    for (const auto &shard : d.sunDbLayout->shards)
+      work.insert(work.end(), shard.values.begin(), shard.values.end());
   if (d.goldenDistribution)
     for (const auto &shard : d.goldenDistribution->shards)
       work.insert(work.end(), shard.bound.begin(), shard.bound.end());
@@ -853,6 +856,26 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     const auto &source = *in.transwarpSecondaryIndex;
     out.transwarpSecondaryIndex = BasicTranswarpSecondaryIndex<std::string>{
         name(source.column), source.add, source.origin};
+  }
+  if (in.sunDbLayout) {
+    const auto &source = *in.sunDbLayout;
+    auto &layout = out.sunDbLayout.emplace();
+    layout.placement = source.placement;
+    layout.clusterWide = source.clusterWide;
+    layout.count = source.count;
+    layout.keyOrigins = source.keyOrigins;
+    layout.groupOrigins = source.groupOrigins;
+    layout.origin = source.origin;
+    for (const auto &key : source.keys) layout.keys.push_back(name(key));
+    for (const auto &group : source.groups) layout.groups.push_back(name(group));
+    for (const auto &shard : source.shards) {
+      auto &result = layout.shards.emplace_back();
+      result.name = name(shard.name);
+      if (shard.group) result.group = name(*shard.group);
+      result.boundary = shard.boundary;
+      result.origin = shard.origin;
+      for (const auto value : shard.values) result.values.push_back(id(value));
+    }
   }
   if (in.goldenDistribution) {
     const auto &source = *in.goldenDistribution;

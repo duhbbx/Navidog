@@ -114,7 +114,9 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"inceptor", {Dialect::SparkSql, SqlExtension::Inceptor}, makeParser<TranswarpParser>},
     {"argodb", {Dialect::SparkSql, SqlExtension::ArgoDb}, makeParser<TranswarpParser>},
     {"doltgres", {Dialect::PostgreSQL, SqlExtension::Doltgres}, makeParser<DoltgresParser>},
-    {"ivorysql", {Dialect::PostgreSQL, SqlExtension::IvorySql}, makeParser<IvorySqlParser>}
+    {"ivorysql", {Dialect::PostgreSQL, SqlExtension::IvorySql}, makeParser<IvorySqlParser>},
+    {"sundb", {Dialect::Oracle, SqlExtension::SunDb}, makeParser<SunDbParser>},
+    {"oscar", {Dialect::Oracle, SqlExtension::Oscar}, makeParser<OscarParser>},
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

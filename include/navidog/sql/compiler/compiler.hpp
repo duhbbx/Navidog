@@ -129,7 +129,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -182,7 +182,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::GBase8a || profile.extension == SqlExtension::GBase8c ||
          profile.extension == SqlExtension::XuguDb || profile.extension == SqlExtension::GoldenDb ||
          profile.extension == SqlExtension::ManticoreSearch ||
-         profile.extension == SqlExtension::Doltgres || profile.extension == SqlExtension::IvorySql;
+         profile.extension == SqlExtension::Doltgres || profile.extension == SqlExtension::IvorySql ||
+         profile.extension == SqlExtension::SunDb || profile.extension == SqlExtension::Oscar;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -3652,7 +3653,26 @@ template <class Name, class Qualified> struct BasicTranswarpLayout {
   std::vector<std::string> rowKey;
   SourceRange origin;
 };
+enum class SunDbPlacement { Cloned, Hash, Range, List, Rebalance };
+enum class SunDbBoundary { Values, Maximum, Default };
+template <class Name> struct BasicSunDbShard {
+  Name name;
+  std::optional<Name> group;
+  SunDbBoundary boundary = SunDbBoundary::Values;
+  std::vector<ExprId> values;
+  SourceRange origin;
+};
+template <class Name> struct BasicSunDbLayout {
+  SunDbPlacement placement = SunDbPlacement::Cloned;
+  std::vector<Name> keys, groups;
+  std::vector<SourceRange> keyOrigins, groupOrigins;
+  std::optional<std::uint64_t> count;
+  bool clusterWide = false;
+  std::vector<BasicSunDbShard<Name>> shards;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicSunDbLayout<Name>> sunDbLayout;
   std::optional<BasicTranswarpLayout<Name, Qualified>> transwarpLayout;
   std::optional<BasicTranswarpSecondaryIndex<Name>> transwarpSecondaryIndex;
   std::optional<BasicGoldenDistribution<Name>> goldenDistribution;

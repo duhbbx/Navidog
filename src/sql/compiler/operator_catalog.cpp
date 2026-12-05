@@ -336,6 +336,9 @@ const std::unordered_map<std::string, Entries> &registry() {
     constexpr DialectProfile timescale{Dialect::PostgreSQL, SqlExtension::TimescaleDb};
     constexpr DialectProfile turso{Dialect::SQLite, SqlExtension::Turso};
     constexpr DialectProfile manticore{Dialect::MySQL, SqlExtension::ManticoreSearch};
+    constexpr DialectProfile oscar{Dialect::Oracle, SqlExtension::Oscar};
+    addProfile(oscar, "VERSION", scalar, 0, 0, FunctionVolatility::Stable,
+               nativeType(TypeFamily::String), false);
     constexpr DialectProfile doltgres{Dialect::PostgreSQL, SqlExtension::Doltgres};
     addProfile(doltgres, "HASHOF", scalar, 1, 1, FunctionVolatility::Stable,
                nativeType(TypeFamily::String), true);

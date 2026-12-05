@@ -68,6 +68,8 @@ void validateGBase8sLayouts(Compilation &);
 void validateIoTDbTree(Compilation &, const Statement &, const ModelStatement &);
 void validateXuguPartitions(Compilation &);
 void validateGoldenDistribution(Compilation &);
+void validateSunDbLayouts(Compilation &);
+void validateOscarIndexNames(Compilation &);
 void validateManticore(Compilation &);
 void validateTranswarpLayouts(Compilation &);
 void validateTypedDialectSemantics(Compilation &);

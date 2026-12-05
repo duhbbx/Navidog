@@ -759,6 +759,24 @@ protected:
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
 };
+class SunDbParser final : public OracleParser {
+public:
+  using OracleParser::OracleParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  BasicSunDbShard<NamePart> shard(SunDbPlacement placement);
+};
+class OscarParser final : public OracleParser {
+public:
+  using OracleParser::OracleParser;
+
+private:
+  std::string_view requiredFromMessage() const override { return {}; }
+  std::optional<Statement> dialectStatement() override;
+};
 class XuguParser final : public OracleParser {
 public:
   using OracleParser::OracleParser;

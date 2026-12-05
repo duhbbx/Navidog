@@ -1708,6 +1708,53 @@ public:
       range(d.transwarpSecondaryIndex->origin);
       out << '}';
     }
+    if (d.sunDbLayout) {
+      constexpr std::string_view placements[]{"CLONED", "HASH", "RANGE", "LIST", "REBALANCE"};
+      constexpr std::string_view boundaries[]{"VALUES", "MAXVALUE", "DEFAULT"};
+      const auto &layout = *d.sunDbLayout;
+      key("sunDbLayout");
+      out << "{\"placement\":";
+      value(std::string(placements[static_cast<unsigned>(layout.placement)]));
+      key("keys");
+      list(layout.keys);
+      key("clusterWide");
+      value(layout.clusterWide);
+      key("groups");
+      list(layout.groups);
+      if (layout.count) {
+        key("count");
+        out << *layout.count;
+      }
+      key("shards");
+      out << '[';
+      bool first = true;
+      for (const auto &shard : layout.shards) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(shard.name);
+        if (shard.group) {
+          key("group");
+          value(*shard.group);
+        }
+        key("boundary");
+        value(std::string(boundaries[static_cast<unsigned>(shard.boundary)]));
+        key("values");
+        out << '[';
+        for (std::size_t i = 0; i < shard.values.size(); ++i) {
+          if (i) out << ',';
+          out << shard.values[i];
+        }
+        out << ']';
+        key("range");
+        range(shard.origin);
+        out << '}';
+      }
+      out << ']';
+      key("range");
+      range(layout.origin);
+      out << '}';
+    }
     if (d.goldenDistribution) {
       const auto &distribution = *d.goldenDistribution;
       key("goldenDistribution");

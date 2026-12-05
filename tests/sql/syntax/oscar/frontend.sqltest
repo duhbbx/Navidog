@@ -1,0 +1,52 @@
+catalog inventory <<SQL
+CREATE TABLE orders (id INTEGER PRIMARY KEY, total DECIMAL(12,2));
+SQL
+case create-tablespace-with-autoextend valid <<SQL
+CREATE TABLESPACE history DATAFILE '/data/history.dbf' SIZE 100M AUTOEXTEND ON NEXT 10M;
+SQL
+case create-tablespace-without-autoextend valid <<SQL
+CREATE TABLESPACE sales_data DATAFILE '/data/sales.dbf' SIZE 1024;
+SQL
+case quoted-tablespace-name valid <<SQL
+CREATE TABLESPACE "Order Archive" DATAFILE '/data/order archive.dbf' SIZE 1G;
+SQL
+case file-requires-string syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE history DATAFILE history SIZE 100M;
+SQL
+case file-name-not-empty syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE history DATAFILE '' SIZE 100M;
+SQL
+case missing-file-size syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE history DATAFILE '/data/history.dbf';
+SQL
+case zero-size-invalid syntax-error InvalidQueryShape <<SQL
+CREATE TABLESPACE history DATAFILE '/data/history.dbf' SIZE 0M;
+SQL
+case invalid-autoextend-state syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE history DATAFILE '/data/history.dbf' SIZE 100M AUTOEXTEND NEXT 10M;
+SQL
+case duplicate-tablespace semantic-error DuplicateAlias <<SQL
+CREATE TABLESPACE history DATAFILE '/data/history.dbf' SIZE 100M;
+CREATE TABLESPACE history DATAFILE '/data/history2.dbf' SIZE 200M;
+SQL
+case index-different-name valid catalog=inventory <<SQL
+CREATE INDEX idx_orders ON orders(id);
+SQL
+case index-table-name-collision semantic-error DuplicateAlias catalog=inventory <<SQL
+CREATE INDEX orders ON orders(id);
+SQL
+case qualified-index-table-name-collision semantic-error DuplicateAlias <<SQL
+CREATE INDEX sales.orders ON sales.orders(id);
+SQL
+case different-schemas-distinguish-index-name valid <<SQL
+CREATE INDEX archive.orders ON sales.orders(id);
+SQL
+case server-version-function valid catalog=inventory <<SQL
+SELECT version();
+SQL
+case ordinary-column-lookup valid catalog=inventory <<SQL
+SELECT id, total FROM orders WHERE total > 100;
+SQL
+case unknown-column semantic-error UnknownColumn catalog=inventory <<SQL
+SELECT missing FROM orders;
+SQL

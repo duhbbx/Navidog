@@ -763,6 +763,39 @@ void doltgresAndIvorySqlFrontends() {
   CHECK(model.at(8).context.ivorySqlMode == IvorySqlMode::Oracle);
   CHECK(model.at(10).context.ivorySqlMode == IvorySqlMode::PostgreSQL);
 }
+void sunDbAndOscarFrontends() {
+  constexpr auto dialect = Dialect::Oracle;
+  LanguageOptions options;
+  options.extension = SqlExtension::SunDb;
+  auto sunDb = compile(dialect,
+      "CREATE TABLE sales (site VARCHAR(40), PRIMARY KEY(site)) SHARDING BY LIST(site) "
+      "SHARD producers VALUES IN ('north', 'west') AT CLUSTER GROUP g1, "
+      "SHARD other VALUES IN (DEFAULT) AT CLUSTER GROUP g2; ALTER TABLE sales REBALANCE;", options);
+  success(*sunDb);
+  const auto &create = sunDb->model.at(0);
+  const auto &placement = *create.ddl->sunDbLayout;
+  CHECK(placement.placement == SunDbPlacement::List && !placement.clusterWide);
+  CHECK(placement.keys == std::vector<std::string>{"SITE"});
+  CHECK(placement.shards.at(0).group == "G1");
+  CHECK(create.expressions.at(placement.shards.at(0).values.at(1)).value == "west");
+  CHECK(placement.shards.at(1).boundary == SunDbBoundary::Default);
+  CHECK(sunDb->model.at(1).ddl->sunDbLayout->placement == SunDbPlacement::Rebalance);
+  CHECK(dumpModel(*sunDb).find("\"placement\":\"LIST\"") != std::string::npos);
+
+  options.extension = SqlExtension::Oscar;
+  auto oscar = compile(dialect,
+      "CREATE TABLESPACE archive DATAFILE '/data/archive.dbf' SIZE 100M AUTOEXTEND ON NEXT 10M; SELECT version();",
+      options);
+  success(*oscar);
+  const auto &storage = *oscar->model.at(0).oracleStorage;
+  CHECK(storage.action == OracleStorageAction::Create && storage.name == "ARCHIVE");
+  CHECK(storage.files.at(0).name == "/data/archive.dbf");
+  CHECK(storage.files.at(0).size->bytes() == 100 * 1024 * 1024);
+  CHECK(storage.files.at(0).autoextend->next->bytes() == 10 * 1024 * 1024);
+  const auto &select = oscar->model.at(1);
+  const auto &result = select.expressions.at(select.projections.at(0).expression);
+  CHECK(oscar->model.types.get(result.sqlType).family == TypeFamily::String);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -10117,6 +10150,7 @@ int main() {
       {"GoldenDB and Manticore retain global indexes and full-text options", goldenDbAndManticoreFrontends},
       {"Transwarp table storage, secondary indexes and partition types survive lowering", transwarpSqlFrontends},
       {"Doltgres history and IvorySQL session modes survive lowering", doltgresAndIvorySqlFrontends},
+      {"SUNDB placement and OSCAR tablespace settings survive lowering", sunDbAndOscarFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,503 条用例全部通过**，本批新增 43 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,550 条用例全部通过**，本批新增 47 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -34,6 +34,7 @@
 | 22 | GoldenDB、Manticore Search | GoldenDB Hash/Range 分片、分片组和全局索引。Manticore 全文 MATCH、排序权重、查询参数、字段属性及 SHOW META。Manticore 已对照 32.1.3。 | GoldenDB 集群验证、复杂分片维护待做。Manticore 后续补向量、分布式表和更多查询控制项。 |
 | 23 | Inceptor、ArgoDB | 增加 Holodesk、事务 ORC、分桶、Rowkey、二级索引及 ArgoDB TTL，保留外表位置和分区列类型。 | 补范围分区、Serde、增量提示和集群实库验收。 |
 | 24 | Doltgres、IvorySQL | Doltgres 历史表来源、历史 DESCRIBE 和版本控制函数。IvorySQL 会话兼容模式、类型和 DUAL，跟踪事务及脚本作用域。已对照 Doltgres 1.4.0、IvorySQL 5.6。 | 补 Doltgres 后续版本的 SHOW 历史形式与更多版本函数，补 IvorySQL 连接初始模式识别、Oracle 模式的 PL/iSQL 和后续版本语法。 |
+| 25 | SUNDB、OSCAR | SUNDB 克隆、Hash、Range、List 及 REBALANCE，保留集群组与分片边界并校验键。OSCAR 支持文档中的创建表空间、数据文件自动扩展、版本函数及索引与目标表同名检查。 | 两者实库验收待做。SUNDB 补分片拆分及合并、跨语句唯一索引验证；OSCAR 补表空间维护和完整模式命名冲突。 |
 
 ## 待接入的 SQL 前端
 
@@ -57,7 +58,8 @@
 | 已接入基础 | GoldenDB、Manticore Search | 待覆盖项见第 22 项和各产品用例统计。 |
 | 已接入基础 | Inceptor、ArgoDB | 待覆盖项见第 23 项和各产品的用例统计。 |
 | 已接入基础 | Doltgres、IvorySQL | 待覆盖项见第 24 项和各产品的用例统计。 |
-| 待接入 | HighGo、Vastbase、OSCAR、SUNDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
+| 已接入基础 | SUNDB、OSCAR | 待覆盖项见第 25 项和各产品的用例统计。 |
+| 待接入 | HighGo、Vastbase | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
 | 已接入基础 | IoTDB 树模型 | 待覆盖项见第 20 项，同时保留表模型连接配置。 |
@@ -139,6 +141,8 @@
 | ArgoDB | 18 | Holodesk、外表、TTL、分桶、分区列、字段绑定和二级索引 |
 | Doltgres | 24 | 历史读、CTE 优先、DESCRIBE、SHOW 当前对象、内置版本控制函数 |
 | IvorySQL | 19 | 会话兼容模式、事务回滚、DUAL、时间伪列和 Oracle 兼容类型 |
+| SUNDB | 31 | 四种表放置方式、分片值及组、REBALANCE、列与主键约束 |
+| OSCAR | 16 | 表空间、文件大小及自动扩展、版本函数、查询列和索引名称 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -337,3 +341,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Inceptor 与 ArgoDB 新增 40 条回归，两种产品以独立配置注册并复用同族解析器。保留表格式、分桶与排序键、二级索引、外表路径及属性，并在脚本上下文中解析分区列的类型。实库执行待验证。 [Inceptor 行存表](https://www.transwarp.cn/doc/inceptor/9.5/developer-guide--advanced-features--row-store-table) [ArgoDB Rowkey](https://www.transwarp.cn/doc/argodb/6.0/developer-guide--advanced-features--rowkey-table) [ArgoDB 表格式](https://www.transwarp.cn/doc/argodb/6.1/appendix--table-stored-format)
 
 - 2026-12-05 · Doltgres 1.4.0 实库对照了提交前后的值、跨版本连接、历史 DESCRIBE，以及当前版本 SHOW TABLES 和 SHOW CREATE TABLE。厂商文档另列有历史 SHOW 形式，1.4.0 基线实测拒绝，单独记录为版本覆盖缺口。IvorySQL 5.6 实库对照会话模式切换及回滚、DUAL、SYSDATE/SYSTIMESTAMP 和跨模式的限定类型名。NUMBER 在该版本采用 PostgreSQL 的精度上限。 [Doltgres 历史查询](https://www.doltgres.com/docs/reference/version-control/querying-history/) [IvorySQL 5.6 发行说明](https://docs.ivorysql.org/en/ivorysql-doc/v5.6/1)
+
+- 2026-12-05 · 科蓝 SUNDB V5.0 按厂商手册覆盖克隆、哈希、范围和列表分片，校验分片键存在、主键及唯一约束包含分片键，以及重复命名和边界形状。神通 OSCAR 依据厂商入门指南覆盖 CREATE TABLESPACE 的数据文件、大小和自动扩展，按模式检查索引与其目标表的名称，识别 `version()`。两者共新增 47 条本地用例，实库对照待做。 [SUNDB V5.0 入门指南](https://www.sundb.com.cn/docs/01-SUNDB%E6%95%B0%E6%8D%AE%E5%BA%93%E7%AE%A1%E7%90%86%E7%B3%BB%E7%BB%9FV5.0-%E5%85%A5%E9%97%A8%E6%8C%87%E5%8D%97.pdf#page=107) [OSCAR 入门指南](https://mkp-res.hc-cdn.com/marketplace/public/app/attachment/20210810/72013327-3397-4781-abd3-7e6bf73b3a4a/2108100339196979.pdf#page=25)
