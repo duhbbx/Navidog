@@ -2356,6 +2356,7 @@ private slots:
         });
         run("CREATE KEYSPACE " + schema + " WITH replication={'class':'SimpleStrategy','replication_factor':1}");
         run("CREATE TABLE " + tableName + "(tenant int, region text, item int, label text, enabled boolean, "
+            "day date, instant timestamp, clock time, source inet, "
             "part_label text static, collection list<text>, PRIMARY KEY ((tenant,region),item))");
         run("INSERT INTO " + tableName + " (tenant,region,item,part_label) VALUES(4,'east',1,'keep partition')");
         const CatalogNode node{"table", "rows", {}, schema, "rows"};
@@ -2385,6 +2386,10 @@ private slots:
         set(insert, "region", "east");
         set(insert, "label", "inserted row");
         set(insert, "enabled", "true");
+        set(insert, "day", "1969-07-20");
+        set(insert, "instant", "2026-01-15T12:30:00.129+08:00");
+        set(insert, "clock", "22:17:40.123456789");
+        set(insert, "source", "2001:db8::123");
         auto protectedWrite = insert;
         set(protectedWrite, "part_label", "changed partition");
         QVERIFY(!commitDataChanges(profile, page.schema, {protectedWrite}, token).error.isEmpty());
@@ -2396,9 +2401,10 @@ private slots:
         const auto duplicate = commitDataChanges(profile, page.schema, {insert}, token);
         QVERIFY(duplicate.error.contains("主键已存在"));
         QVERIFY(!duplicate.commitUnknown);
-        const auto row = run("SELECT label,enabled,part_label FROM " + tableName +
+        const auto row = run("SELECT label,enabled,part_label,day,instant,clock,source FROM " + tableName +
                              " WHERE tenant=4 AND region='east' AND item=2").rows.value(0);
-        QCOMPARE(row, (QVector<QVariant>{"inserted row", true, "keep partition"}));
+        QCOMPARE(row, (QVector<QVariant>{"inserted row", true, "keep partition", "1969-07-20",
+            "2026-01-15T04:30:00.129Z", "22:17:40.123456789", "2001:db8::123"}));
         QVERIFY(!commitDataChanges(profile, page.schema, {insert, insert}, token).error.isEmpty());
 
         auto readonly = profile;
@@ -2439,8 +2445,10 @@ private slots:
         });
         run("CREATE KEYSPACE " + schema + " WITH replication={'class':'SimpleStrategy','replication_factor':1}");
         run("CREATE TABLE " + relation + "(tenant int, item int, label text, quantity int, "
+            "day date, instant timestamp, clock time, source inet, "
             "part_label text static, PRIMARY KEY(tenant,item))");
-        run("INSERT INTO " + relation + " (tenant,item,label,part_label) VALUES(4,1,'original','keep')");
+        run("INSERT INTO " + relation + " (tenant,item,label,part_label,day,instant,clock,source) "
+            "VALUES(4,1,'original','keep','2026-12-05',1000,'02:05:00.000000001','127.0.0.2')");
         run("INSERT INTO " + relation + " (tenant,item) VALUES(4,2)");
         run("INSERT INTO " + relation + " (tenant,item,label) VALUES(4,3,'expires') USING TTL 120");
         run("UPDATE " + relation + " SET part_label='static only' WHERE tenant=5");
@@ -2491,6 +2499,8 @@ private slots:
         QVERIFY(result.error.contains("修改或删除"));
         QVERIFY(!result.commitUnknown);
         remove.original[quantity] = 7;
+        QCOMPARE(run("SELECT instant, clock FROM " + relation + " WHERE tenant=4 AND item=1").rows.front(),
+                 (QVector<QVariant>{"1970-01-01T00:00:01.000Z", "02:05:00.000000001"}));
         result = commitDataChanges(profile,page.schema,{remove},token);
         QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
         QCOMPARE(result.deleted, 1);

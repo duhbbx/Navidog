@@ -211,7 +211,8 @@ TableDefinition readCqlDataTable(Database& db, const ConnectionProfile& profile,
 bool cqlDataScalar(const QString& type) {
     static const QSet<QString> types{
         "text", "varchar", "ascii", "tinyint", "smallint", "int", "bigint",
-        "uuid", "timeuuid", "boolean", "float", "double", "blob"
+        "uuid", "timeuuid", "boolean", "float", "double", "blob",
+        "date", "time", "timestamp", "inet"
     };
     return types.contains(type);
 }

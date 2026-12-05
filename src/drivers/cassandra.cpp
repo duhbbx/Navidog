@@ -5,6 +5,7 @@
 #include <cassandra.h>
 #include <QDateTime>
 #include <QFile>
+#include <QRegularExpression>
 #include <QTimeZone>
 
 namespace navidog {
@@ -234,6 +235,37 @@ QVariant value(const CassValue *item,native::Collector &out,int depth) {
     }
 }
 
+qint64 timestampParameter(const QVariant& value) {
+    const auto text = value.toString();
+    bool integer = false;
+    const auto milliseconds = text.toLongLong(&integer);
+    if (integer) return milliseconds;
+
+    const auto time = QDateTime::fromString(text, Qt::ISODateWithMs);
+    if (!time.isValid() || time.timeSpec() == Qt::LocalTime)
+        fail("CQL 时间戳需要 ISO 8601 时区或 Unix 毫秒值。");
+    const auto fraction = text.indexOf('.');
+    if (fraction >= 0) {
+        auto end = fraction + 1;
+        while (end < text.size() && text.at(end).isDigit()) ++end;
+        if (end - fraction > 4) fail("CQL 时间戳最多支持三位小数秒。");
+    }
+    return time.toMSecsSinceEpoch();
+}
+
+qint64 timeParameter(const QString& text) {
+    constexpr qint64 nanosPerDay = 86'400'000'000'000;
+    bool integer = false;
+    const auto nanoseconds = text.toLongLong(&integer);
+    if (integer && nanoseconds >= 0 && nanoseconds < nanosPerDay) return nanoseconds;
+    static const QRegularExpression pattern(R"(^(\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?$)");
+    const auto match = pattern.match(text);
+    const auto time = QTime::fromString(match.captured(1), "HH:mm:ss");
+    if (!time.isValid()) fail("CQL 时间需要 HH:mm:ss[.nnnnnnnnn] 或当天纳秒值。");
+    const auto fraction = match.captured(2).leftJustified(9, '0').toLongLong();
+    return qint64(time.msecsSinceStartOfDay()) * 1'000'000 + fraction;
+}
+
 void bind(CassStatement *stmt,const CassPrepared *prepared,size_t index,const QVariant &value) {
     if (!value.isValid() || value.isNull()) { check(cass_statement_bind_null(stmt,index)); return; }
     const auto *type = cass_prepared_parameter_data_type(prepared,index);
@@ -257,6 +289,27 @@ void bind(CassStatement *stmt,const CassPrepared *prepared,size_t index,const QV
     case CASS_VALUE_TYPE_BIGINT: case CASS_VALUE_TYPE_COUNTER:
         check(cass_statement_bind_int64(stmt,index,integral(INT64_MIN,INT64_MAX)));
         return;
+    case CASS_VALUE_TYPE_DATE: {
+        const auto date = QDate::fromString(value.toString(), Qt::ISODate);
+        if (!date.isValid()) fail("CQL 日期需要 YYYY-MM-DD。");
+        const auto days = QDate(1970,1,1).daysTo(date) + (qint64(1) << 31);
+        if (days < 0 || days > UINT32_MAX) fail("CQL 日期超出列类型范围。");
+        check(cass_statement_bind_uint32(stmt,index,cass_uint32_t(days)));
+        return;
+    }
+    case CASS_VALUE_TYPE_TIME:
+        check(cass_statement_bind_int64(stmt,index,timeParameter(value.toString())));
+        return;
+    case CASS_VALUE_TYPE_TIMESTAMP:
+        check(cass_statement_bind_int64(stmt,index,timestampParameter(value)));
+        return;
+    case CASS_VALUE_TYPE_INET: {
+        const auto text = value.toString().toUtf8();
+        CassInet address{};
+        check(cass_inet_from_string_n(text.constData(),size_t(text.size()),&address));
+        check(cass_statement_bind_inet(stmt,index,address));
+        return;
+    }
     case CASS_VALUE_TYPE_BOOLEAN:
         if (value.userType() != QMetaType::Bool) fail("CQL 布尔参数需要选择布尔类型");
         check(cass_statement_bind_bool(stmt,index,value.toBool() ? cass_true : cass_false));
