@@ -794,7 +794,7 @@ public:
       m.deleteTargets.push_back(qualified(c, target));
     if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 || c.dialect == Dialect::Trino ||
          c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Firebird || c.dialect == Dialect::Drill ||
-         names.separateMySqlSchema) &&
+         c.dialect == Dialect::Cassandra || names.separateMySqlSchema) &&
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));

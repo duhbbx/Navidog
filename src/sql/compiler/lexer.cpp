@@ -691,7 +691,8 @@ public:
       }
       if (combined)
         continue;
-      if ((oracle && s[i] == '@') || (c.dialect == Dialect::Access && s[i] == '&') ||
+      if ((cql && std::string_view("{}[]").find(s[i]) != std::string_view::npos) ||
+          (oracle && s[i] == '@') || (c.dialect == Dialect::Access && s[i] == '&') ||
           (isInterSystemsSql(c.dialect) && s[i] == '[') || ((pg || google || spark || snowflake || isDataFusionSql(c.dialect) ||
           c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird ||
           c.dialect == Dialect::Ignite3 || drill) &&

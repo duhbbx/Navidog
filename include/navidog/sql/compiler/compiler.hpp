@@ -4013,6 +4013,29 @@ template<class Name> struct BasicFlinkLayout {
   std::vector<SourceRange> partitionOrigins;
   std::vector<FlinkTableOption> options;
 };
+struct CqlKeyspaceProperty {
+  std::string name;
+  Token value;
+  SourceRange origin;
+};
+enum class CqlReplicationStrategy { Default, Simple, NetworkTopology, Local, Custom };
+struct CqlReplicationPolicy {
+  CqlReplicationStrategy strategy = CqlReplicationStrategy::Default;
+  std::optional<std::string> className;
+  std::vector<CqlKeyspaceProperty> options;
+  SourceRange origin;
+};
+struct CqlTabletPolicy {
+  std::optional<bool> enabled;
+  std::optional<std::int64_t> initial;
+  SourceRange origin;
+};
+struct CqlKeyspaceSpec {
+  std::optional<CqlReplicationPolicy> replication;
+  std::optional<CqlTabletPolicy> tablets;
+  std::optional<bool> durableWrites;
+  SourceRange origin;
+};
 template<class Name> struct BasicCqlLayout {
   struct OrderColumn {
     Name name;
@@ -4033,6 +4056,7 @@ struct CqlWriteOptions {
 };
 template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicCqlLayout<Name>> cqlLayout;
+  std::optional<CqlKeyspaceSpec> cqlKeyspace;
   std::optional<BasicFlinkLayout<Name>> flinkLayout;
   std::optional<BasicVastbaseLayout<Name>> vastbaseLayout;
   std::optional<BasicSunDbLayout<Name>> sunDbLayout;

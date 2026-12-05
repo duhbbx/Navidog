@@ -1920,6 +1920,44 @@ public:
       range(d.transwarpSecondaryIndex->origin);
       out << '}';
     }
+    if (d.cqlKeyspace) {
+      const auto &spec = *d.cqlKeyspace;
+      key("cqlKeyspace");
+      out << "{\"range\":";
+      range(spec.origin);
+      if (spec.durableWrites) { key("durableWrites"); value(*spec.durableWrites); }
+      if (spec.replication) {
+        const auto &policy = *spec.replication;
+        constexpr const char *strategies[]{"default", "simple", "network-topology", "local", "custom"};
+        key("replication");
+        out << "{\"strategy\":";
+        value(std::string(strategies[static_cast<std::size_t>(policy.strategy)]));
+        if (policy.className) { key("class"); value(*policy.className); }
+        key("range"); range(policy.origin);
+        key("options");
+        out << '[';
+        bool comma = false;
+        for (const auto &option : policy.options) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"name\":";
+          value(option.name);
+          key("value"); value(option.value.value);
+          key("range"); range(option.origin);
+          out << '}';
+        }
+        out << "]}";
+      }
+      if (spec.tablets) {
+        key("tablets");
+        out << "{\"range\":";
+        range(spec.tablets->origin);
+        if (spec.tablets->enabled) { key("enabled"); value(*spec.tablets->enabled); }
+        if (spec.tablets->initial) { key("initial"); out << *spec.tablets->initial; }
+        out << '}';
+      }
+      out << '}';
+    }
     if (d.cqlLayout) {
       const auto &layout = *d.cqlLayout;
       key("cqlLayout");

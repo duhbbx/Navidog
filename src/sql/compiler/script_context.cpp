@@ -62,6 +62,15 @@ struct ScriptContext::Impl {
   using UndoLog = std::vector<std::pair<typename Map::key_type,
                                        std::optional<typename Map::mapped_type>>>;
   Relations relations;
+  // Present means freshly created in this script, Unknown means guarded create
+  // with no evidence about the preexisting catalog, Absent is a DROP tombstone.
+  std::map<std::string, State, std::less<>> cqlKeyspaces;
+  std::optional<State> cqlKeyspaceState(std::string_view) const;
+  bool cqlShadowsBase(std::string_view name) const {
+    const auto found = cqlKeyspaces.find(name);
+    return found != cqlKeyspaces.end() && found->second != State::Unknown;
+  }
+  std::optional<Diagnostic> observeCqlKeyspace(const ModelStatement &);
   std::map<std::string, SqlType, std::less<>> ydbParameters;
   bool ydbDeclarationsOpen = true;
   struct IoTDbMeasurement {
@@ -235,6 +244,7 @@ struct ScriptContext::Impl {
     finish();
     inherited = false;
     relations.clear();
+    cqlKeyspaces.clear();
     routines.clear();
     packages.clear();
     staleOracleSignatures.clear();
@@ -716,7 +726,7 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   d->base = base;
   d->names = std::move(names);
   d->names.dialect = dialect;
-  if (d->names.separateMySqlSchema)
+  if (d->names.separateMySqlSchema || dialect == Dialect::Cassandra)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->selectedSchema = parent->d->selectedSchema;
   if (dialect == Dialect::SQLServer)
@@ -745,9 +755,9 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
     d->ivorySessionMode = d->ivoryEffectiveMode = d->names.ivorySqlMode;
   }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
-  d->insensitive =
-      caseInsensitiveIdentifiers(dialect) ||
-      (base ? base->relationNameEquals("A", "a") : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite));
+  d->insensitive = dialect != Dialect::Cassandra &&
+      (caseInsensitiveIdentifiers(dialect) ||
+       (base ? base->relationNameEquals("A", "a") : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite)));
 }
 ScriptContext::~ScriptContext() = default;
 void ScriptContext::invalidate() {
@@ -923,7 +933,8 @@ std::vector<ScriptContext::MySqlHandlerBinding> ScriptContext::mysqlHandlers(std
   return active;
 }
 bool ScriptContext::current() const {
-  return d->baseCurrent() || !d->relations.empty() || !d->routines.empty() || !d->objects.empty();
+  return d->baseCurrent() || !d->relations.empty() || !d->routines.empty() || !d->objects.empty() ||
+      !d->cqlKeyspaces.empty();
 }
 bool ScriptContext::relationNameEquals(std::string_view a,
                                        std::string_view b) const {
@@ -979,7 +990,7 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
     return it->second.state == State::Present
                ? std::optional<TableDefinition>{it->second.table}
                : std::optional<TableDefinition>{};
-  if (!d->baseCurrent()) return {};
+  if (d->cqlShadowsBase(key.schema) || !d->baseCurrent()) return {};
   if (d->pgSchemaOrigins.empty()) return d->base->findTable(ctx, name);
   const auto physical = d->postgresPhysicalName(key, name);
   auto table = physical ? d->base->findTable(ctx, *physical) : std::nullopt;
@@ -1045,6 +1056,7 @@ bool ScriptContext::tableLookupComplete(
   const auto key = d->key(ctx, name);
   if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state != State::Unknown;
+  if (d->cqlShadowsBase(key.schema)) return true;
   if (d->pgForeignImports.count({key.database, {}, key.schema})) return false;
   if (!d->pgSchemaOrigins.empty()) {
     const auto physical = d->postgresPhysicalName(key, name);
@@ -1806,6 +1818,11 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
       if (!visible) return true;
       object.schema = *visible;
     }
+    if (d->dialect == Dialect::Cassandra) {
+      if (kind == CatalogObjectKind::Schema)
+        return d->cqlKeyspaces.count(object.name) != 0;
+      if (d->cqlShadowsBase(object.schema)) return true;
+    }
     if (mysqlIndex) {
       const auto owner = ownerDeclaration(object);
       if (owner != d->relations.end() &&
@@ -1826,6 +1843,12 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
     }
     out.push_back(*object);
   }
+  if (d->dialect == Dialect::Cassandra && kind == CatalogObjectKind::Schema)
+    for (const auto &[name, state] : d->cqlKeyspaces) {
+      if (out.size() >= limit) break;
+      if (state != State::Absent)
+        out.push_back({kind, ctx.database, {}, name, {}, "CQL keyspace"});
+    }
   if(out.size()>limit)out.resize(limit);
   return out;
 }
@@ -1898,7 +1921,7 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
                          const std::string &name, ObjectKind kind) {
     const auto exposed = d->pgSchemaOrigins.empty() ? &schema
         : d->postgresVisibleSchema(moves, database, schema);
-    return exposed && (!accept || accept(database,*exposed,name,kind)) &&
+    return exposed && !d->cqlShadowsBase(*exposed) && (!accept || accept(database,*exposed,name,kind)) &&
         !d->relations.count(d->key({database,*exposed,d->dialect},{name}));
   };
   auto out = d->baseCurrent() ? d->base->matchingRelations(ctx,limit,visible)
@@ -2257,6 +2280,55 @@ const SqlType *ScriptContext::ydbParameterType(std::string_view name) const {
   return parent ? parent->ydbParameterType(name) : nullptr;
 }
 
+std::optional<State> ScriptContext::Impl::cqlKeyspaceState(std::string_view name) const {
+  for (const auto *scope = this; scope;) {
+    if (const auto found = scope->cqlKeyspaces.find(name); found != scope->cqlKeyspaces.end())
+      return found->second;
+    const auto *parent = scope->inherited ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
+    scope = parent && parent->d->dialect == Dialect::Cassandra ? parent->d.get() : nullptr;
+  }
+  return {};
+}
+
+std::optional<Diagnostic> ScriptContext::Impl::observeCqlKeyspace(const ModelStatement &query) {
+  const auto &ddl = *query.ddl;
+  const auto &name = ddl.name.front();
+  const auto state = cqlKeyspaceState(name);
+  const auto issue = [&](std::string message) -> std::optional<Diagnostic> {
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin, std::move(message)};
+  };
+  if (query.kind == StatementKind::Create) {
+    bool exists = state == State::Present || state == State::Unknown;
+    if (!state && baseCurrent()) {
+      const auto schemas = base->listObjects(query.context, CatalogObjectKind::Schema, 4096);
+      exists = std::any_of(schemas.begin(), schemas.end(), [&](const auto &schema) { return schema.name == name; });
+    }
+    if (exists) return ddl.ifNotExists ? std::nullopt : issue("CQL keyspace already exists: " + name);
+  } else if (state == State::Absent) {
+    return ddl.ifExists ? std::nullopt : issue("CQL keyspace was dropped earlier in this script: " + name);
+  }
+  if (query.kind == StatementKind::Alter) return {};
+  const auto charge = sizeof(decltype(cqlKeyspaces)::value_type) + name.size();
+  if (!cqlKeyspaces.count(name)) {
+    if (cqlKeyspaces.size() >= 4096 || charge > 8 * 1024 * 1024 - bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, query.origin, "CQL keyspace declaration limit exceeded"};
+    bytes += charge;
+  }
+  if (query.kind == StatementKind::Drop) {
+    cqlKeyspaces.insert_or_assign(name, State::Absent);
+    auto relation = relations.lower_bound({query.context.database, name, {}});
+    while (relation != relations.end() && relation->first.database == query.context.database &&
+           relation->first.schema == name) {
+      bytes -= relationCharge(relation->first, relation->second);
+      relation = relations.erase(relation);
+    }
+  } else {
+    const bool mayExistInBase = ddl.ifNotExists && !state && baseCurrent();
+    cqlKeyspaces.insert_or_assign(name, mayExistInBase ? State::Unknown : State::Present);
+  }
+  return {};
+}
+
 std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                                                  QueryId id) {
   if (!id || id > program.queries.size())
@@ -2472,9 +2544,13 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return {};
   }
   if (q.useSchema) {
+    if (d->dialect == Dialect::Cassandra && d->cqlKeyspaceState(*q.useSchema) == State::Absent)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                        "CQL keyspace was dropped earlier in this script: " + *q.useSchema};
     d->selectedSchema = *q.useSchema;
     return {};
   }
+  if (q.ddl && q.ddl->cqlKeyspace) return d->observeCqlKeyspace(q);
   if (q.trinoSession) {
     const auto &setting = *q.trinoSession;
     if (setting.action == TrinoSessionAction::Use && !setting.name.empty()) {
@@ -3358,6 +3434,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     else invalidate();
     return {};
   }
+  if (d->dialect == Dialect::Cassandra && ddl.object == ObjectKind::Table &&
+      !ddl.name.empty() && d->cqlKeyspaceState(d->key(q.context, ddl.name).schema) == State::Absent)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "CQL table belongs to a dropped keyspace"};
   if (q.context.db2SchemaUnknown) {
     const auto usesCurrent = [](const auto &name) { return name.size() == 1; };
     if (usesCurrent(ddl.name) || usesCurrent(ddl.indexedTable) ||

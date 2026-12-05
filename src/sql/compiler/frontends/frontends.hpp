@@ -479,6 +479,12 @@ public:
 
 private:
   bool nameToken() const override { return at("VALUE") || Parser::nameToken(); }
+  std::optional<Statement> dialectStatement() override;
+  void validateDialectStatement(const Statement &) override;
+  NamePart keyspaceName(NameCompletionKind);
+  CqlKeyspaceSpec keyspaceOptions(bool create);
+  std::vector<CqlKeyspaceProperty> keyspaceProperties();
+  Token keyspaceScalar();
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }
   bool customAliasBoundary() const override;

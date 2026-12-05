@@ -28,3 +28,72 @@ CQL
 case odd-sized-blob syntax-error LexicalError catalog=inventory <<CQL
 INSERT INTO test.events (tenant, ts, info) VALUES ('abc', '2026-12-05T00:00:00Z', 0x123);
 CQL
+case scylla-keyspace-tablets-and-topology valid <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'NetworkTopologyStrategy', 'replication_factor':1}
+AND TABLETS={'enabled':true, 'initial':4};
+SQL
+case scylla-keyspace-tablet-option-string-values valid <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'NetworkTopologyStrategy', 'replication_factor':1}
+AND TABLETS={'enabled':'true', 'initial':'4'};
+SQL
+case scylla-simple-strategy-no-tablets-explicitly valid <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'SimpleStrategy', 'replication_factor':1}
+AND TABLETS={'enabled':false};
+SQL
+case scylla-simple-strategy-tablets-forbidden semantic-error InvalidQueryShape <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'SimpleStrategy', 'replication_factor':1}
+AND TABLETS={'enabled':true};
+SQL
+case scylla-simple-strategy-needs-factor semantic-error InvalidQueryShape <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'SimpleStrategy'};
+SQL
+case scylla-keyspace-optional-local-strategy valid <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'LocalStrategy'};
+SQL
+case scylla-keyspace-no-transient-replication semantic-error InvalidQueryShape <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'SimpleStrategy','replication_factor':'3/1'};
+SQL
+case scylla-keyspace-case-preserved valid <<SQL
+CREATE KEYSPACE "App" WITH REPLICATION={'class':'SimpleStrategy','replication_factor':1};
+CREATE KEYSPACE app WITH REPLICATION={'class':'SimpleStrategy','replication_factor':1};
+USE "App";
+CREATE TABLE records (id INT PRIMARY KEY, note TEXT);
+SELECT note FROM records WHERE id=1 BYPASS CACHE;
+SQL
+case scylla-keyspace-drop-hides-table semantic-error UnknownTable <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'SimpleStrategy','replication_factor':1};
+CREATE TABLE app.records (id INT PRIMARY KEY);
+DROP KEYSPACE app;
+SELECT id FROM app.records WHERE id=1;
+SQL
+case scylla-keyspace-alter-if-exists-not-in-62 syntax-error ExpectedToken version=6.2.3 <<SQL
+ALTER KEYSPACE IF EXISTS app WITH DURABLE_WRITES=true;
+SQL
+case scylla-62-requires-explicit-options syntax-error ExpectedToken version=6.2.3 <<SQL
+CREATE KEYSPACE app;
+SQL
+case scylla-62-requires-replication-class semantic-error InvalidQueryShape version=6.2.3 <<SQL
+CREATE KEYSPACE app WITH replication={'replication_factor':3};
+SQL
+case scylla-2026-keyspace-defaults-valid valid version=2026.4 <<SQL
+CREATE KEYSPACE app;
+SQL
+case scylla-2026-keyspace-default-strategy-valid valid version=2026.4 <<SQL
+CREATE KEYSPACE app WITH replication={'replication_factor':3};
+SQL
+case scylla-keyspace-initial-tablets-negative-sentinel valid <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'NetworkTopologyStrategy','replication_factor':1}
+AND TABLETS={'initial':-1};
+SQL
+case scylla-keyspace-with-duplicate-tablets syntax-error ExpectedToken <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'NetworkTopologyStrategy'}
+AND TABLETS={'enabled':false} AND TABLETS={'enabled':false};
+SQL
+case scylla-keyspace-initial-tablets-numeric-prefix valid <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'NetworkTopologyStrategy','replication_factor':1}
+AND TABLETS={'initial':1.5};
+SQL
+case scylla-keyspace-initial-tablets-non-numeric semantic-error InvalidQueryShape <<SQL
+CREATE KEYSPACE app WITH REPLICATION={'class':'NetworkTopologyStrategy','replication_factor':1}
+AND TABLETS={'initial':'random'};
+SQL

@@ -12,7 +12,7 @@ add_library(navidog_sql_frontend STATIC
     frontends/synapse.cpp
     frontends/firebolt.cpp
     frontends/monetdb.cpp
-    frontends/ydb.cpp frontends/gbase.cpp frontends/iotdb_tree.cpp frontends/gbase8c.cpp frontends/xugu.cpp frontends/golden.cpp frontends/manticore.cpp frontends/transwarp.cpp frontends/doltgres.cpp frontends/ivorysql.cpp frontends/sundb.cpp frontends/oscar.cpp frontends/vastbase.cpp frontends/highgo.cpp frontends/flink.cpp frontends/cql.cpp
+    frontends/ydb.cpp frontends/gbase.cpp frontends/iotdb_tree.cpp frontends/gbase8c.cpp frontends/xugu.cpp frontends/golden.cpp frontends/manticore.cpp frontends/transwarp.cpp frontends/doltgres.cpp frontends/ivorysql.cpp frontends/sundb.cpp frontends/oscar.cpp frontends/vastbase.cpp frontends/highgo.cpp frontends/flink.cpp frontends/cql.cpp frontends/cql_keyspace.cpp
     sqlserver_statistics.cpp sqlserver_fulltext.cpp sqlserver_local_scalar.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp oracle_qualified_iterator.cpp sqlserver_type_methods.cpp frontends/sqlserver_json.cpp
     postgres_statistics.cpp postgres_privileges.cpp postgres_role.cpp postgres_maintenance.cpp postgres_publication.cpp postgres_subscription.cpp postgres_extension.cpp postgres_partition.cpp postgres_table_controls.cpp postgres_temporal_constraints.cpp sqlserver_permissions.cpp
     oracle_grouping.cpp oracle_partition.cpp oracle_partition_alter.cpp oracle_domain_index.cpp oracle_index.cpp oracle_view.cpp oracle_privileges.cpp oracle_storage.cpp postgres_namespace.cpp postgres_types.cpp postgres_foreign_data.cpp postgres_event_trigger.cpp postgres_distinct_on.cpp mysql_privileges.cpp mysql_account.cpp mysql_replication.cpp mysql_signal.cpp

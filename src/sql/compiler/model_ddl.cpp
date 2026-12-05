@@ -1095,6 +1095,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.transwarpSecondaryIndex = BasicTranswarpSecondaryIndex<std::string>{
         name(source.column), source.add, source.origin};
   }
+  out.cqlKeyspace = in.cqlKeyspace;
   if (in.cqlLayout) {
     const auto &source = *in.cqlLayout;
     auto &layout = out.cqlLayout.emplace();

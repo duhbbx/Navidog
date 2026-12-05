@@ -1190,6 +1190,31 @@ void flinkFrontend() {
   CHECK(read.expressions.at(read.projections.at(1).expression).binding);
   CHECK(dumpModel(*compiled).find("\"notEnforced\":true") != std::string::npos);
 }
+void cqlKeyspaceCatalogModel() {
+  MemoryCatalog catalog;
+  catalog.objects.push_back({CatalogObjectKind::Schema, "", "", "legacy"});
+  catalog.tables.push_back({"", "legacy", "entries", {{"old_note", ValueType::String}}});
+  LanguageOptions scylla;
+  scylla.extension = SqlExtension::ScyllaDb;
+  const auto result = compile(Dialect::Cassandra,
+      "DROP KEYSPACE legacy; CREATE KEYSPACE legacy WITH "
+      "REPLICATION={'class':'NetworkTopologyStrategy','dc1':1} AND TABLETS={'initial':4,'enabled':true}; "
+      "USE legacy; CREATE TABLE entries (id INT PRIMARY KEY, note TEXT); SELECT note FROM entries WHERE id=1;",
+      scylla, &catalog);
+  success(*result);
+  const auto &spec = *result->model.at(result->model.roots.at(1) - 1).ddl->cqlKeyspace;
+  CHECK(spec.replication->strategy == CqlReplicationStrategy::NetworkTopology);
+  CHECK(spec.replication->options.at(1).name == "dc1");
+  CHECK(spec.tablets->initial == 4 && spec.tablets->enabled == true);
+  CHECK(result->model.at(result->model.roots.at(2) - 1).useSchema == "legacy");
+  const auto &query = result->model.at(result->model.roots.back() - 1);
+  CHECK(query.context.schema == "legacy");
+  CHECK(query.tables.front().definition->columns.at(1).name == "note");
+  CHECK(dumpModel(*result).find("\"cqlKeyspace\":") != std::string::npos);
+  const auto dropped = compile(Dialect::Cassandra,
+      "DROP KEYSPACE legacy; SELECT old_note FROM legacy.entries;", scylla, &catalog);
+  CHECK(!dropped->ok() && dropped->diagnostics.front().code == DiagnosticCode::UnknownTable);
+}
 void cqlFrontends() {
   const auto query = compile(Dialect::Cassandra,
       "CREATE TABLE events(tenant text, bucket int, ts timestamp, note text STATIC, "
@@ -10585,6 +10610,7 @@ int main() {
       {"Vastbase typed columns and HighGo schema selection survive lowering", vastbaseAndHighGoFrontends},
       {"Flink streaming table attributes survive lowering", flinkFrontend},
       {"Cassandra and Scylla preserve CQL primary keys, TTL and read controls", cqlFrontends},
+      {"CQL keyspace state shadows stale catalog relations and resolves USE", cqlKeyspaceCatalogModel},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},
