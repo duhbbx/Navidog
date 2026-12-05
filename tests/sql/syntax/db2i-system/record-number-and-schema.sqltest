@@ -1,0 +1,38 @@
+case db2i-system-rrn-with-unqualified-designator valid <<SQL
+SELECT RRN(o) FROM APP/ORDERS o;
+SQL
+case db2i-system-rrn-qualifier-is-semantic-error semantic-error InvalidQueryShape <<SQL
+SELECT RRN(APP.ORDERS) FROM APP/ORDERS;
+SQL
+case db2i-system-rrn-slash-qualifier-is-semantic-error semantic-error InvalidQueryShape <<SQL
+SELECT RRN(APP/ORDERS) FROM APP/ORDERS;
+SQL
+case db2i-system-rrn-physical-table-designator valid <<SQL
+CREATE TABLE APP/ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (ORDER_ID INT);
+SELECT RRN(ORDHIST) FROM APP/ORDHIST;
+SQL
+case db2i-system-rrn-missing-designator semantic-error UnknownTable <<SQL
+SELECT RRN(ORDERS) FROM APP/ORDERS o;
+SQL
+case db2i-system-set-default-restores-library-list valid <<SQL
+SET SCHEMA = APP;
+SET SCHEMA DEFAULT;
+SELECT ORDER_ID FROM ORDERS;
+SQL
+case db2i-system-schema-qualifier-suppresses-library-list valid <<SQL
+SET SCHEMA APP;
+CREATE TABLE ORDERS (ORDER_ID INT);
+SELECT ORDER_ID FROM ORDERS;
+SQL
+case db2i-system-library-list-must-not-be-guessed semantic-error UnknownColumn <<SQL
+CREATE TABLE APP/ORDERS (ORDER_ID INT);
+SET SCHEMA APP;
+SELECT UNKNOWN_FIELD FROM ORDERS;
+SQL
+case db2i-system-current-user-does-not-mean-library-list valid <<SQL
+SET CURRENT SCHEMA = CURRENT USER;
+SELECT ORDER_ID FROM ORDERS;
+SQL
+case db2i-system-explicit-libl-not-a-schema semantic-error InvalidQueryShape <<SQL
+SET SCHEMA '*LIBL';
+SQL

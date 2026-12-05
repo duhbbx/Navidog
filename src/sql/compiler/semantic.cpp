@@ -1,3 +1,4 @@
+#include "db2i.hpp"
 #include "parser.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -2423,6 +2424,7 @@ void validateDatabendClustering(Compilation &c) {
 } // namespace
 void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingOrder) {
   Semantics(c).run();
+  if (isDb2ForI(c.options.extension)) validateDb2iRecordNumbers(c);
   validateGroupingSemantics(c);
   validateMySqlReadNesting(c, bindingOrder);
   if (c.options.extension == SqlExtension::TimescaleDb) validateTimescaleContinuousAggregates(c);

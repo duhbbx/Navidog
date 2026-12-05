@@ -1258,6 +1258,7 @@ public:
   using Db2Parser::Db2Parser;
 
 private:
+  ExprId specializedValue() override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool customTableOption(DdlSyntax &) override;

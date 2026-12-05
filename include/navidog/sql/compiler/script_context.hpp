@@ -91,6 +91,8 @@ private:
   std::optional<Diagnostic> observeStatement(const ModelProgram &, QueryId);
   std::pair<std::optional<TableDefinition>, bool>
   postgresPathRelation(const NameResolutionContext &, const std::string &) const;
+  std::pair<std::optional<TableDefinition>, bool>
+  db2iLibraryRelation(const NameResolutionContext &, const std::string &) const;
   std::vector<std::string> listRelationObjects(const NameResolutionContext &, const std::vector<std::string> &,
       std::size_t limit, CatalogObjectKind) const;
   struct Impl;

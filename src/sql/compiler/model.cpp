@@ -265,6 +265,8 @@ ValueType literalType(const ModelExpression &e) {
     return ValueType::Boolean;
   case ExprKind::VitessSequenceValue:
     return ValueType::Integer;
+  case ExprKind::Db2iRelativeRecordNumber:
+    return ValueType::Decimal;
   case ExprKind::HierarchyValue:
   case ExprKind::OracleSequenceValue:
     return ValueType::Decimal;
@@ -542,6 +544,10 @@ public:
     m.sqlServerSet = s.sqlServerSet;
     if (m.sqlServerSet) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     m.db2Schema = s.db2Schema;
+    if (m.db2Schema && isDb2ForI(c.options.extension) &&
+        m.db2Schema->kind != Db2SchemaValueKind::Default && m.db2Schema->value == "*LIBL")
+      c.report(DiagnosticCode::InvalidQueryShape, m.db2Schema->origin,
+               "SET SCHEMA DEFAULT selects the IBM i library list");
     m.postgresSearchPath = s.postgresSearchPath;
     if (s.useSchema) m.useSchema = identifier(c, *s.useSchema);
     if (s.vitessTarget) m.vitessTarget = lowerVitessTarget(c, *s.vitessTarget);
@@ -10513,6 +10519,33 @@ private:
     return true;
   }
 
+  void bindDb2iRecordNumber(ModelSelect &query, ModelExpression &expression,
+                           const Visible &visible, const Frames &outer) {
+    if (c.options.extension == SqlExtension::Db2ForISystem && expression.name.size() != 1) {
+      c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+               "Db2 for i system naming requires an unqualified RRN table designator");
+      return;
+    }
+    const auto match = [&](const ModelSelect &owner, const Visible &relations) {
+      for (const auto table : relations) {
+        if (!matchesTable(owner, table, expression.name)) continue;
+        if (expression.rowBinding) {
+          expression.rowBinding.reset();
+          c.report(DiagnosticCode::AmbiguousColumn, expression.origin,
+                   "Db2 for i RRN table designator matches multiple row sources");
+          return true;
+        }
+        expression.rowBinding = RowBinding{table, owner.id};
+      }
+      return expression.rowBinding.has_value();
+    };
+    if (match(query, visible)) return;
+    for (auto scope = outer.rbegin(); scope != outer.rend(); ++scope)
+      if (match(*scope->query, scope->visible)) return;
+    c.report(DiagnosticCode::UnknownTable, expression.origin,
+             "Db2 for i RRN argument is not a visible table designator");
+  }
+
   void bind(ModelSelect &m, ExprId root, const Visible &visible,
             bool outputAlias, const Ctes &ctes, const Frames &outer,
             PendingExpressions &pending,
@@ -10549,6 +10582,10 @@ private:
       const bool columnMethod = receiver != pending.sqlServerReceivers.end() &&
           (!rowSourceCall || id != root) && bindSqlServerColumnMethod(m, id, receiver->second, visible, outer, shape);
       auto &e = m.expressions[id];
+      if (e.kind == ExprKind::Db2iRelativeRecordNumber) {
+        bindDb2iRecordNumber(m, e, visible, outer);
+        continue;
+      }
       if (returningColumn) {
         // OLD/NEW qualify a SQL column, including one in a correlated
         // subquery. A lexical PL/SQL variable cannot provide a row version.
@@ -10706,6 +10743,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
                      const NameResolutionContext &initialNames) {
   auto names = initialNames;
   if (c.options.extension == SqlExtension::HighGoMySql) names.separateMySqlSchema = true;
+  if (c.options.extension == SqlExtension::Db2ForISystem && names.schema.empty() && !names.db2SchemaUnknown)
+    names.db2iLibraryLookup = true;
   if (c.dialect == Dialect::Druid && names.schema.empty()) names.schema = "druid";
   ScriptContext script(c.dialect, catalog, names);
   std::vector<QueryId> bindingOrder;

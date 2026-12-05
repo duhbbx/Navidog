@@ -450,6 +450,8 @@ const char *kind(ExprKind k) {
     return "vitessOffset";
   case ExprKind::VitessSequenceValue:
     return "vitessSequenceValue";
+  case ExprKind::Db2iRelativeRecordNumber:
+    return "db2iRelativeRecordNumber";
   case ExprKind::CouchbaseMissing:
     return "couchbaseMissing";
   case ExprKind::CouchbaseObject:
@@ -4901,8 +4903,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                 : m.context.environment ==
                         SemanticEnvironment::ProceduralCondition
                     ? "proceduralCondition"
-                    : "proceduralScalar")
-        << "},\"catalogChecked\":" << (m.catalogChecked ? "true" : "false")
+                    : "proceduralScalar");
+    if (m.context.db2iLibraryLookup) out << ",\"db2iLibraryLookup\":true";
+    out << "},\"catalogChecked\":" << (m.catalogChecked ? "true" : "false")
         << ",\"distinct\":" << (m.distinct ? "true" : "false")
         << ",\"fixedJoinOrder\":" << (m.fixedJoinOrder ? "true" : "false")
         << ",\"expressions\":[";

@@ -109,7 +109,16 @@ Statement Db2Parser::sessionStatement() {
   auto target = std::make_shared<Db2SchemaSetting>();
   target->origin = current().range;
   const auto word = asciiUpper(current().value);
-  if (current().kind == TokenKind::Word && db2SchemaAuthorization(word)) {
+  const bool ibmi = isDb2ForI(context_.options.extension);
+  if (ibmi && eat("DEFAULT")) {
+    target->kind = Db2SchemaValueKind::Default;
+    target->value = context_.options.extension == SqlExtension::Db2ForISystem ? "*LIBL" : "USER";
+  } else if (ibmi && at("CURRENT") && at("USER", 1)) {
+    take();
+    target->origin.end = take().range.end;
+    target->kind = Db2SchemaValueKind::Authorization;
+    target->value = "CURRENT_USER";
+  } else if (current().kind == TokenKind::Word && db2SchemaAuthorization(word)) {
     target->kind = Db2SchemaValueKind::Authorization;
     target->value = word;
     take();

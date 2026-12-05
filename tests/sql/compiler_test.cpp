@@ -845,6 +845,64 @@ void db2iSystemAndSqlNames() {
   CHECK(!compile(Dialect::Db2,
       "CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (ID INT);")->ok());
 }
+void db2iRecordNumbersAndLibraryList() {
+  const auto profile = *parseDialectProfile("db2i-system");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  NameResolutionContext context;
+  context.database = "IBMIRDB";
+  context.db2iLibraryList = std::make_shared<const std::vector<std::string>>(
+      std::vector<std::string>{"WEST", "EAST"});
+  context.db2iCurrentLibrary = "EAST";
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"IBMIRDB", "WEST", "ORDERS", {{"WEST_CODE", ValueType::Integer}}});
+  catalog.tables.push_back({"IBMIRDB", "EAST", "ORDERS", {{"EAST_CODE", ValueType::Integer}}});
+  const auto sql = R"sql(
+    SELECT RRN(o), WEST_CODE FROM ORDERS o;
+    SET CURRENT SCHEMA EAST;
+    SELECT EAST_CODE FROM ORDERS;
+    SET CURRENT SCHEMA DEFAULT;
+    SELECT WEST_CODE FROM ORDERS;
+    CREATE TABLE ORDER_LINE_HISTORY FOR SYSTEM NAME HIST (ROW_ID INT);
+    SELECT RRN(HIST), ROW_ID FROM HIST;
+  )sql";
+  const auto compiled = compile(profile.dialect, sql, options, &catalog, context);
+  success(*compiled);
+  const auto query = [&](std::size_t index) -> const ModelStatement & {
+    return compiled->model.at(compiled->model.roots.at(index) - 1);
+  };
+  CHECK(query(0).context.db2iLibraryLookup && query(0).tables.front().definition->schema == "WEST");
+  const auto &record = query(0).expressions.at(query(0).projections.front().expression);
+  CHECK(record.kind == ExprKind::Db2iRelativeRecordNumber && record.rowBinding);
+  CHECK(record.rowBinding->scope == query(0).id && record.rowBinding->table == 0);
+  const auto &recordType = compiled->model.types.get(record.sqlType);
+  CHECK(recordType.family == TypeFamily::Decimal && recordType.precision == 15 && recordType.scale == 0);
+  CHECK(recordType.nullability == Nullability::Nullable);
+  CHECK(!query(2).context.db2iLibraryLookup && query(2).tables.front().definition->schema == "EAST");
+  CHECK(query(3).db2Schema->kind == Db2SchemaValueKind::Default && query(3).db2Schema->value == "*LIBL");
+  CHECK(query(4).context.db2iLibraryLookup && query(4).tables.front().definition->schema == "WEST");
+  CHECK(query(6).tables.front().definition->name == "ORDER_LINE_HISTORY");
+  CHECK(query(6).tables.front().definition->schema == "EAST");
+  CHECK(dumpModel(*compiled).find("\"db2iLibraryLookup\":true") != std::string::npos);
+  CHECK(dumpAST(*compiled).find("\"kind\":\"db2iRelativeRecordNumber\"") != std::string::npos);
+
+  const auto stale = compile(profile.dialect, R"sql(
+    CREATE TABLE ORDER_LINE_HISTORY FOR SYSTEM NAME HIST (ROW_ID INT);
+    DROP TABLE HIST;
+    SELECT ROW_ID FROM EAST/HIST;
+  )sql", options, &catalog, context);
+  CHECK(stale->syntaxValid && has(*stale, DiagnosticCode::UnknownTable));
+  const auto unknown = compile(profile.dialect, "SELECT WEST_CODE FROM ORDERS;", options, &catalog);
+  success(*unknown);
+  CHECK(!unknown->model.at(unknown->model.roots.front() - 1).tables.front().definition);
+
+  options.extension = SqlExtension::Db2ForI;
+  context.db2iDefaultSchema = "WEST";
+  const auto defaultSql = compile(profile.dialect, "SET SCHEMA EAST; SET SCHEMA DEFAULT; SELECT WEST_CODE FROM ORDERS;",
+                                  options, &catalog, context);
+  success(*defaultSql);
+  CHECK(defaultSql->model.at(defaultSql->model.roots.back() - 1).context.schema == "WEST");
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -12041,6 +12099,7 @@ int main() {
       {"Vitess inspection output and VEXPLAIN modes preserve native behavior", vitessInspectionAndExplain},
       {"Vitess sequence allocation binds counts, placement and registered table type", vitessSequenceAllocation},
       {"Db2 for i binds SQL and system identifiers to the same script objects", db2iSystemAndSqlNames},
+      {"Db2 for i binds relative record numbers and ordered library lookup", db2iRecordNumbersAndLibraryList},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

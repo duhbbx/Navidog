@@ -479,7 +479,8 @@ enum class ExprKind {
   CouchbasePresenceTest,
   OracleIteratorCursor,
   VitessOffset,
-  VitessSequenceValue
+  VitessSequenceValue,
+  Db2iRelativeRecordNumber
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -1640,7 +1641,7 @@ template <class Name> struct BasicPgNotification {
   std::optional<std::string> payload;
   SourceRange payloadOrigin;
 };
-enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable };
+enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable, Default };
 struct Db2SchemaSetting {
   Db2SchemaValueKind kind = Db2SchemaValueKind::Identifier;
   std::string value;
@@ -5363,6 +5364,11 @@ struct NameResolutionContext {
   std::shared_ptr<const VitessRoutingTarget> vitessTarget = {};
   bool oracleGroupByPositionEnabled = false;
   bool db2SchemaUnknown = false;
+  // In *SYS mode an unset current schema uses the server's ordered library list.
+  bool db2iLibraryLookup = false;
+  std::shared_ptr<const std::vector<std::string>> db2iLibraryList = {};
+  std::optional<std::string> db2iCurrentLibrary = {}, db2iDefaultSchema = {};
+
   std::optional<Db2Isolation> db2SessionIsolation;
   std::optional<int> db2LockTimeoutSeconds; // Disengaged when effective seconds depend on server settings or a variable.
   FirebirdDecFloatContext firebirdDecFloat;

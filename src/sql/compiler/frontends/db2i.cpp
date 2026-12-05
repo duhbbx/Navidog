@@ -43,6 +43,18 @@ bool supportsSystemName(ObjectKind kind) {
 
 } // namespace
 
+ExprId Db2iParser::specializedValue() {
+  if (!at("RRN") || !at("(", 1)) return 0;
+  Expr number;
+  number.kind = ExprKind::Db2iRelativeRecordNumber;
+  number.range.begin = take().range.begin;
+  expect("(");
+  number.name = referencedName(NameCompletionKind::Relation);
+  expect(")");
+  number.range.end = previous().range.end;
+  return node(std::move(number));
+}
+
 Db2iPhysicalName Db2iParser::physicalName() {
   const auto part = namePart();
   return {canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted),

@@ -6037,6 +6037,8 @@ public:
         if (!db2SchemaAuthorization(setting.value)) fail("invalid Db2 schema authorization register");
         put(setting.value);
         break;
+      case Db2SchemaValueKind::Default:
+        fail("Db2 for i default schema changes have their own session semantics");
       }
       break;
     }

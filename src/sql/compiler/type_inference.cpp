@@ -2197,7 +2197,7 @@ class Inference {
     else if(e.binding)type=binding(*e.binding,depth+1);
     else if(e.kind == ExprKind::Name && e.value == "ORACLE_RETURNING_ROWID")type.opaqueName = {"ROWID"};
     else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
-    else if(e.rowBinding) {
+    else if(e.rowBinding && e.kind != ExprKind::Db2iRelativeRecordNumber) {
       const auto &row = *e.rowBinding;
       const auto &owner = c.model.queries.at(row.scope - 1);
       const auto &table = owner.tables.at(row.table);
@@ -2244,6 +2244,12 @@ class Inference {
                                                             "SQLERRM error code must be numeric");
       break;
     }
+    case ExprKind::Db2iRelativeRecordNumber:
+      type.family = TypeFamily::Decimal;
+      type.precision = 15;
+      type.scale = 0;
+      type.nullability = Nullability::Nullable;
+      break;
     case ExprKind::VitessSequenceValue:
       type.family = TypeFamily::Integer;
       type.bits = 64;

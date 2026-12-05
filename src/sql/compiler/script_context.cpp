@@ -922,6 +922,7 @@ void ScriptContext::invalidate() {
     d->pgSessionPath = d->pgEffectivePath = {{}, true};
   if (d->dialect == Dialect::Db2) {
     d->names.schema.clear();
+    d->names.db2iLibraryLookup = false;
     d->names.db2SchemaUnknown = true;
     d->names.db2SessionIsolation.reset();
     d->names.db2LockTimeoutSeconds.reset();
@@ -993,6 +994,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   }
   if (d->dialect == Dialect::Db2) {
     result.schema = d->names.schema;
+    result.db2iLibraryLookup = d->names.db2iLibraryLookup;
     result.db2SchemaUnknown = d->names.db2SchemaUnknown;
     result.db2SessionIsolation = d->names.db2SessionIsolation;
     result.db2LockTimeoutSeconds = d->names.db2LockTimeoutSeconds;
@@ -1144,6 +1146,7 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
   }
   if (name.empty() || name.size() > 3)
     return {};
+  if (ctx.db2iLibraryLookup && name.size() == 1) return db2iLibraryRelation(ctx, name.front()).first;
   if (ctx.db2SchemaUnknown && name.size() == 1) return {};
   if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRelation(ctx, name.front()).first;
@@ -1243,6 +1246,7 @@ bool ScriptContext::tableLookupComplete(
     const std::vector<std::string> &name) const {
   if (name.empty() || name.size() > 3)
     return false;
+  if (ctx.db2iLibraryLookup && name.size() == 1) return db2iLibraryRelation(ctx, name.front()).second;
   if (ctx.db2SchemaUnknown && name.size() == 1) return false;
   if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRelation(ctx, name.front()).second;
@@ -1267,6 +1271,21 @@ bool ScriptContext::tableLookupComplete(
     return !physical || (d->baseCurrent() && d->base->tableLookupComplete(ctx, *physical));
   }
   return d->baseCurrent() && d->base->tableLookupComplete(ctx, name);
+}
+std::pair<std::optional<TableDefinition>, bool>
+ScriptContext::db2iLibraryRelation(const NameResolutionContext &context, const std::string &name) const {
+  if (!context.db2iLibraryList) return {{}, false};
+  auto names = context;
+  names.db2iLibraryLookup = false;
+  names.db2SchemaUnknown = false;
+  std::vector<std::string> qualified{{}, name};
+  for (const auto &library : *context.db2iLibraryList) {
+    if (library.empty()) return {{}, false};
+    qualified.front() = library;
+    if (auto table = findTable(names, qualified)) return {std::move(table), true};
+    if (!tableLookupComplete(names, qualified)) return {{}, false};
+  }
+  return {{}, true};
 }
 std::pair<std::optional<TableDefinition>, bool>
 ScriptContext::postgresPathRelation(const NameResolutionContext &ctx, const std::string &name) const {
@@ -3279,6 +3298,13 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   }
   if (q.db2Schema) {
     const auto &setting = *q.db2Schema;
+    if (setting.kind == Db2SchemaValueKind::Default) {
+      d->names.db2iLibraryLookup = program.sourceExtension == SqlExtension::Db2ForISystem;
+      d->names.schema = d->names.db2iLibraryLookup ? std::string{} : d->names.db2iDefaultSchema.value_or("");
+      d->names.db2SchemaUnknown = !d->names.db2iLibraryLookup && d->names.schema.empty();
+      return {};
+    }
+    d->names.db2iLibraryLookup = false;
     d->names.db2SchemaUnknown = setting.kind == Db2SchemaValueKind::Authorization ||
                                 setting.kind == Db2SchemaValueKind::HostVariable;
     d->names.schema = d->names.db2SchemaUnknown ? std::string{} : setting.value;
@@ -4373,8 +4399,21 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   if (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::View &&
       ddl.object != ObjectKind::MaterializedView)
     return {};
-  auto key = q.kind == StatementKind::Create ? d->key(q.context, ddl.name) :
-                                                d->relationKey(q.context, ddl.name);
+  std::optional<NameResolutionContext> db2iCreateNamespace;
+  if (q.context.db2iLibraryLookup && q.kind == StatementKind::Create && ddl.name.size() == 1) {
+    if (!q.context.db2iCurrentLibrary) return {};
+    db2iCreateNamespace = q.context;
+    db2iCreateNamespace->db2iLibraryLookup = false;
+    db2iCreateNamespace->schema = *q.context.db2iCurrentLibrary;
+  }
+  const auto &ddlNames = db2iCreateNamespace ? *db2iCreateNamespace : q.context;
+  const auto targetKey = [&](const std::vector<std::string> &name) {
+    if (ddlNames.db2iLibraryLookup && name.size() == 1)
+      if (const auto target = findTable(ddlNames, name))
+        return d->relationKey(ddlNames, {target->schema, name.front()});
+    return d->relationKey(ddlNames, name);
+  };
+  auto key = q.kind == StatementKind::Create ? d->key(ddlNames, ddl.name) : targetKey(ddl.name);
   if (d->dialect == Dialect::SqlAnywhere && !ddl.name.empty() && ddl.object == ObjectKind::Table) {
     const auto *local = d->sqlAnywhereRelation(key, true);
     const bool localExists = local && local->state == State::Present;
@@ -4464,7 +4503,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
                             "DROP TABLE and DROP FOREIGN TABLE address different relation kinds"};
     }
     for (const auto &name : names) {
-      auto target = d->relationKey(q.context, name);
+      if (ddlNames.db2iLibraryLookup && name.size() == 1 && !tableLookupComplete(ddlNames, name)) continue;
+      auto target = targetKey(name);
       if (d->dialect == Dialect::SqlAnywhere && ddl.object == ObjectKind::Table)
         if (const auto *local = d->sqlAnywhereRelation(target, true); local && local->state == State::Present)
           target.localTemporary = true;
@@ -4508,7 +4548,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     std::optional<Impl::RelationChange> db2iReplacement;
     std::shared_ptr<const Db2iObjectOptions> inheritedDb2iNames;
     if (isDb2ForI(program.sourceExtension)) {
-      const auto logical = d->relationKey(q.context, ddl.name);
+      const auto logical = d->relationKey(ddlNames, ddl.name);
       const auto previous = d->relations.find(logical);
       const bool exists = previous != d->relations.end() && previous->second.state == State::Present;
       const auto *system = ddl.db2iObject && ddl.db2iObject->systemName ?
@@ -4523,7 +4563,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (system) {
         auto physical = ddl.name;
         physical.back() = system->name;
-        const auto used = d->relationKey(q.context, physical);
+        const auto used = d->relationKey(ddlNames, physical);
         const auto registered = d->relations.find(used);
         const bool systemExists = registered != d->relations.end() && registered->second.state == State::Present;
         if (exists && (!systemExists || used.name != key.name))
