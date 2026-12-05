@@ -1,6 +1,8 @@
 #include "navidog/query_parameters.hpp"
 #include "navidog/debugger.hpp"
 #include "navidog/object_management.hpp"
+#include "navidog/oracle_schema_export.hpp"
+#include "navidog/sql_file_task.hpp"
 #include "navidog/source_design.hpp"
 #include <algorithm>
 #include <QtTest>
@@ -431,6 +433,86 @@ END test_package;
             QFAIL(error.what());
         }
     }
+    void ownedSchemaSqlExport() {
+        using namespace navidog;
+        auto profile = p_;
+        profile.user = "NAVIDOG_SCHEMA_EXPORT";
+        profile.password = "NdOracle_" + QUuid::createUuid().toString(QUuid::Id128).left(18);
+        QVERIFY2(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nCREATE USER " + profile.user +
+            " IDENTIFIED BY \"" + profile.password + "\";\nGRANT CREATE SESSION,CREATE TABLE,CREATE VIEW,CREATE PROCEDURE,"
+            "CREATE TRIGGER,CREATE SEQUENCE,CREATE SYNONYM,CREATE MATERIALIZED VIEW,UNLIMITED TABLESPACE TO " +
+            profile.user + ';'), "Could not prepare the owned source schema");
+        const auto dropOwnedSchema = qScopeGuard([&] {
+            sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nDROP USER " + profile.user + " CASCADE;");
+        });
+        try {
+            auto db = connectDatabase(profile);
+            const auto token = cancellation();
+            const auto run = [&](const QString& statement) {
+                const auto result = db->executeDefinition(statement, {}, token);
+                if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+                return result;
+            };
+            run("CREATE TABLE PARENT_T (ID NUMBER CONSTRAINT PK_EXPORT_PARENT PRIMARY KEY, LABEL VARCHAR2(30))");
+            run("CREATE TABLE CHILD_T (ID NUMBER PRIMARY KEY, PID NUMBER NOT NULL, CALCULATED NUMBER GENERATED ALWAYS AS (PID*2),"
+                "CONSTRAINT FK_EXPORT_PARENT FOREIGN KEY(PID) REFERENCES PARENT_T(ID))");
+            run("CREATE INDEX IX_EXPORT_LABEL ON PARENT_T(UPPER(LABEL))");
+            run("CREATE SEQUENCE VALUE_SEQ START WITH 23 INCREMENT BY 4");
+            run("CREATE PACKAGE EXPORT_PKG AS FUNCTION PLUS_ONE(N NUMBER) RETURN NUMBER; END EXPORT_PKG;");
+            run("CREATE PACKAGE BODY EXPORT_PKG AS FUNCTION PLUS_ONE(N NUMBER) RETURN NUMBER IS "
+                "BEGIN RETURN N+1; END PLUS_ONE; END EXPORT_PKG;");
+            run("CREATE VIEW EXPORT_V AS SELECT ID,EXPORT_PKG.PLUS_ONE(ID) SCORE FROM PARENT_T");
+            run("CREATE MATERIALIZED VIEW SNAPSHOT_V BUILD IMMEDIATE REFRESH COMPLETE ON DEMAND AS SELECT ID,LABEL FROM PARENT_T");
+            run("CREATE SYNONYM EXPORT_NAME FOR " + profile.user + ".PARENT_T");
+            run("CREATE TRIGGER EXPORT_TRG BEFORE INSERT ON PARENT_T FOR EACH ROW BEGIN :NEW.LABEL:='trigger'; END;");
+            run("ALTER TRIGGER EXPORT_TRG DISABLE");
+            run("COMMENT ON TABLE PARENT_T IS 'source''s Chinese 说明'");
+            run("COMMENT ON COLUMN CHILD_T.PID IS 'parent reference'");
+            run("INSERT INTO PARENT_T VALUES(1,'source data')");
+            const CatalogNode schema{"schema", profile.user, profile.database, profile.user};
+            QVERIFY(supportsSqlFileTasks(profile.driver));
+            QTemporaryDir exportFolder;
+            QVERIFY(exportFolder.isValid());
+            const auto output = exportFolder.filePath("oracle-structure.sql");
+            const auto exportError = exportOracleSchemaSql(profile, schema, output, {token, {}});
+            QVERIFY2(exportError.isEmpty(), qPrintable(exportError));
+            QFile scriptFile(output);
+            QVERIFY(scriptFile.open(QIODevice::ReadOnly));
+            const auto script = scriptFile.readAll();
+            QVERIFY(script.contains("MATERIALIZED VIEW"));
+            QVERIFY(script.contains("PACKAGE BODY"));
+            QVERIFY(script.contains("FK_EXPORT_PARENT"));
+            QVERIFY(script.contains("source''s Chinese"));
+            QVERIFY(!script.contains("source data"));
+            QVERIFY(!script.contains(profile.password.toUtf8()));
+            QVERIFY(!exportOracleSchemaSql(profile, schema, output, {token, {}}).isEmpty());
+            const auto stopped = cancellation();
+            stopped->store(true);
+            const auto incomplete = exportFolder.filePath("incomplete.sql");
+            QVERIFY(!exportOracleSchemaSql(profile, schema, incomplete, {stopped, {}}).isEmpty());
+            QVERIFY(!QFileInfo::exists(incomplete));
+            for (const QString& drop : QStringList{"DROP SYNONYM EXPORT_NAME", "DROP MATERIALIZED VIEW SNAPSHOT_V",
+                                       "DROP VIEW EXPORT_V", "DROP PACKAGE EXPORT_PKG", "DROP SEQUENCE VALUE_SEQ",
+                                       "DROP TABLE CHILD_T PURGE", "DROP TABLE PARENT_T PURGE"})
+                run(drop);
+            const auto replay = executeSqlFileTask(profile, SqlFileTask{{output}}, {token, {}});
+            QVERIFY2(replay.error.isEmpty(), qPrintable(replay.error));
+            QCOMPARE(run("SELECT COUNT(*) FROM PARENT_T").rows[0][0].toInt(), 0);
+            QCOMPARE(run("SELECT COMMENTS FROM USER_TAB_COMMENTS WHERE TABLE_NAME='PARENT_T'").rows[0][0].toString(),
+                     QString("source's Chinese 说明"));
+            QCOMPARE(run("SELECT STATUS FROM USER_TRIGGERS WHERE TRIGGER_NAME='EXPORT_TRG'").rows[0][0].toString(),
+                     QString("DISABLED"));
+            QCOMPARE(run("SELECT COUNT(*) FROM USER_INDEXES WHERE INDEX_NAME='IX_EXPORT_LABEL'").rows[0][0].toInt(), 1);
+            QCOMPARE(run("SELECT COUNT(*) FROM USER_MVIEWS WHERE MVIEW_NAME='SNAPSHOT_V'").rows[0][0].toInt(), 1);
+            QCOMPARE(run("SELECT COUNT(*) FROM USER_CONSTRAINTS WHERE CONSTRAINT_NAME='FK_EXPORT_PARENT'").rows[0][0].toInt(), 1);
+            run("INSERT INTO EXPORT_NAME VALUES(7,'restored')");
+            QCOMPARE(run("SELECT SCORE FROM EXPORT_V").rows[0][0].toInt(), 8);
+            QCOMPARE(run("SELECT VALUE_SEQ.NEXTVAL FROM dual").rows[0][0].toInt(), 23);
+        } catch (const std::exception& error) {
+            QFAIL(error.what());
+        }
+    }
+
     void navigationCompileReportsOracleStatusAndErrors() {
         using namespace navidog;
         auto db = connectDatabase(p_);

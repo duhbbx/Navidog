@@ -6,6 +6,7 @@
 #include "navidog/database_tools.hpp"
 #include "navidog/local_store.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
+#include "navidog/oracle_schema_export.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -244,15 +245,19 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     if (!quickBackup_.isEmpty()) { status_->setText("已有一项备份或转储正在运行"); return; }
     auto target = databaseToolProfile(id, node);
     if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema")) return;
-    if (target->driver == DatabaseKind::SQLServer) {
-        if (withData) return;
-        const auto destination = navidog::ui::chooseExportFile(this, "导出 SQL Server 对象结构",
+    if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::Oracle) {
+        if (withData || target->http.enabled) return;
+        const bool oracle = target->driver == DatabaseKind::Oracle;
+        const QString subject = oracle ? "Oracle Schema 结构" : "SQL Server 结构";
+        const QString title = "导出 " + subject;
+        const auto destination = navidog::ui::chooseExportFile(this, title,
             navidog::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
-            "SQL Server 结构", "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
+            subject, "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
         if (!destination.isEmpty())
-            startBackupOperation([profile = *target, node, destination](const navidog::TaskContext& task) {
-                return navidog::exportSqlServerSchemaSql(profile, node, destination, task);
-            }, "导出 SQL Server 结构", destination, false, target->id + "/" + target->database);
+            startBackupOperation([profile = *target, node, destination, oracle](const navidog::TaskContext& task) {
+                return oracle ? navidog::exportOracleSchemaSql(profile, node, destination, task)
+                              : navidog::exportSqlServerSchemaSql(profile, node, destination, task);
+            }, title, destination, false, target->id + "/" + target->database);
         return;
     }
     if (target->ssh.enabled || target->http.enabled || !target->ssl.serverName.isEmpty() ||
