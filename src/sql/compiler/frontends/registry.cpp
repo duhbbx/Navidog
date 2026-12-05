@@ -99,7 +99,10 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"risingwave", {Dialect::PostgreSQL, SqlExtension::RisingWave}, makeParser<RisingWaveParser>},
     {"materialize", {Dialect::PostgreSQL, SqlExtension::Materialize}, makeParser<MaterializeParser>},
     {"kwdb", {Dialect::PostgreSQL, SqlExtension::KwDb}, makeParser<KwDbParser>},
-    {"yashandb", {Dialect::Oracle, SqlExtension::YashanDb}, makeParser<YashanParser>}
+    {"yashandb", {Dialect::Oracle, SqlExtension::YashanDb}, makeParser<YashanParser>},
+    {"tdsql", {Dialect::MySQL, SqlExtension::TdSql}, makeParser<TdSqlParser>},
+    {"opentenbase", {Dialect::PostgreSQL, SqlExtension::OpenTenBase}, makeParser<OpenTenBaseParser>},
+    {"polardbx", {Dialect::MySQL, SqlExtension::PolarDbX}, makeParser<PolarDbXParser>}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

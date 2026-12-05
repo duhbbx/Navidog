@@ -1631,6 +1631,48 @@ public:
       key("teradataMultiset");
       out << (*d.teradataMultiset ? "true" : "false");
     }
+    if (d.sharding) {
+      const auto &sharding = *d.sharding;
+      constexpr const char *placements[]{"DEFAULT", "HASH", "BROADCAST", "SINGLE"};
+      key("sharding");
+      out << "{\"placement\":";
+      value(std::string(placements[static_cast<std::size_t>(sharding.placement)]));
+      key("key");
+      value(sharding.key);
+      key("group");
+      value(sharding.group);
+      key("range");
+      range(sharding.origin);
+      out << '}';
+    }
+    if (d.drdsLayout) {
+      const auto &layout = *d.drdsLayout;
+      key("drdsLayout");
+      out << "{\"locality\":";
+      value(layout.locality);
+      const auto rule = [&](const char *label, const auto &rule) {
+        if (!rule) return;
+        key(label);
+        out << "{\"algorithm\":";
+        value(rule->algorithm);
+        key("columns");
+        list(rule->columns);
+        if (rule->argument) {
+          key("argument");
+          out << *rule->argument;
+        }
+        key("range");
+        range(rule->origin);
+        out << '}';
+      };
+      rule("database", layout.database);
+      rule("table", layout.table);
+      if (layout.tablePartitions) {
+        key("tablePartitions");
+        out << *layout.tablePartitions;
+      }
+      out << '}';
+    }
     if (d.yashanTable) {
       const auto &table = *d.yashanTable;
       key("yashanTable");

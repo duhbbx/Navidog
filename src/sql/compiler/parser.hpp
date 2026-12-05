@@ -63,6 +63,7 @@ void lowerAndAnalyze(Compilation &, const CatalogSnapshot *, const NameResolutio
 std::vector<std::size_t> relationLeaves(const ModelStatement &, RelationId,
                                        const std::function<void()> &checkCancellation);
 void validateModelSemantics(Compilation &, const std::vector<QueryId> &bindingOrder);
+void validateShardLayouts(Compilation &);
 void validateTypedDialectSemantics(Compilation &);
 void validateSqliteJsonWalks(Compilation &);
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkKind(std::string_view);

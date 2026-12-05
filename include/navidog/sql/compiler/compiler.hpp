@@ -128,7 +128,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -141,7 +141,10 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::CloudflareD1:
   case SqlExtension::Rqlite:
   case SqlExtension::Cloudberry:
-  case SqlExtension::KwDb: return true;
+  case SqlExtension::KwDb:
+  case SqlExtension::TdSql:
+  case SqlExtension::OpenTenBase:
+  case SqlExtension::PolarDbX: return true;
   default: return false;
   }
 }
@@ -167,7 +170,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::Access || isInterSystemsSql(profile.dialect) || isEmbeddedJavaSql(profile.dialect) ||
          profile.extension == SqlExtension::Cloudberry || profile.extension == SqlExtension::RisingWave ||
          profile.extension == SqlExtension::Materialize || profile.extension == SqlExtension::YashanDb ||
-         profile.extension == SqlExtension::KwDb;
+         profile.extension == SqlExtension::KwDb || profile.extension == SqlExtension::TdSql ||
+         profile.extension == SqlExtension::OpenTenBase || profile.extension == SqlExtension::PolarDbX;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -3471,7 +3475,27 @@ template <class Name, class Qualified> struct BasicKwDbTimeSeriesTable {
   std::optional<std::uint64_t> hashSize;
   SourceRange origin;
 };
+enum class ShardPlacement { Default, Hash, Broadcast, Single };
+template <class Name> struct BasicShardLayout {
+  ShardPlacement placement = ShardPlacement::Default;
+  std::optional<Name> key, group;
+  SourceRange origin, keyOrigin;
+};
+template <class Name> struct BasicDrdsPartitionRule {
+  std::string algorithm;
+  std::vector<Name> columns;
+  std::vector<SourceRange> columnOrigins;
+  std::optional<std::uint64_t> argument;
+  SourceRange origin;
+};
+template <class Name> struct BasicDrdsLayout {
+  std::optional<BasicDrdsPartitionRule<Name>> database, table;
+  std::optional<std::uint64_t> tablePartitions;
+  std::optional<std::string> locality;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicShardLayout<Name>> sharding;
+  std::optional<BasicDrdsLayout<Name>> drdsLayout;
   std::optional<BasicYashanTable<Name>> yashanTable;
   std::optional<KwDbTimeSeriesDatabase> kwDbTimeSeriesDatabase;
   std::optional<BasicKwDbTimeSeriesTable<Name, Qualified>> kwDbTimeSeriesTable;

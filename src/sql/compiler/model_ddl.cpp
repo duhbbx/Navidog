@@ -758,6 +758,32 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     if (source.zone) table.zone = name(*source.zone);
     table.storageProfile = source.storageProfile;
   }
+  if (in.sharding) {
+    const auto &source = *in.sharding;
+    auto &layout = out.sharding.emplace();
+    layout.placement = source.placement;
+    if (source.key) layout.key = name(*source.key);
+    if (source.group) layout.group = name(*source.group);
+    layout.origin = source.origin;
+    layout.keyOrigin = source.keyOrigin;
+  }
+  if (in.drdsLayout) {
+    const auto &source = *in.drdsLayout;
+    auto &layout = out.drdsLayout.emplace();
+    const auto lowerRule = [&](const auto &rule) {
+      BasicDrdsPartitionRule<std::string> result;
+      result.algorithm = rule.algorithm;
+      for (const auto &column : rule.columns) result.columns.push_back(name(column));
+      result.columnOrigins = rule.columnOrigins;
+      result.argument = rule.argument;
+      result.origin = rule.origin;
+      return result;
+    };
+    if (source.database) layout.database = lowerRule(*source.database);
+    if (source.table) layout.table = lowerRule(*source.table);
+    layout.tablePartitions = source.tablePartitions;
+    layout.locality = source.locality;
+  }
   if (in.yashanTable) {
     const auto &source = *in.yashanTable;
     auto &table = out.yashanTable.emplace();

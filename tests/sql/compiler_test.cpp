@@ -523,6 +523,39 @@ void domesticSqlFrontends() {
   const auto &read = kw->model.at(2);
   CHECK(read.expressions.at(read.projections.front().expression).binding);
 }
+void shardSqlFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::TdSql;
+  const auto tdsql = compile(Dialect::MySQL,
+      "CREATE TABLE orders (tenant INT, order_id INT, PRIMARY KEY (tenant, order_id)) SHARDKEY=tenant; "
+      "CREATE TABLE shared (id INT, value VARCHAR(20)) SHARDKEY=noshardkey_allset;", options);
+  success(*tdsql);
+  const auto &tenant = *tdsql->model.at(0).ddl->sharding;
+  CHECK(tenant.placement == ShardPlacement::Hash && tenant.key == "tenant");
+  CHECK(tdsql->model.at(1).ddl->sharding->placement == ShardPlacement::Broadcast);
+
+  options.extension = SqlExtension::OpenTenBase;
+  const auto open = compile(Dialect::PostgreSQL,
+      "CREATE TABLE orders (tenant INT, order_id INT, PRIMARY KEY (tenant, order_id)) "
+      "DISTRIBUTE BY SHARD (tenant) TO GROUP default_group;", options);
+  success(*open);
+  const auto &layout = *open->model.at(0).ddl->sharding;
+  CHECK(layout.key == "tenant" && layout.group == "default_group");
+  CHECK(open->model.sourceProfile().extension == SqlExtension::OpenTenBase);
+
+  options.extension = SqlExtension::PolarDbX;
+  const auto polar = compile(Dialect::MySQL,
+      "CREATE TABLE orders (tenant INT, order_id INT, created DATE) "
+      "DBPARTITION BY RANGE_HASH(tenant, order_id, 4) TBPARTITION BY MM(created) TBPARTITIONS 12 "
+      "LOCALITY='dn=fixture';", options);
+  success(*polar);
+  const auto &drds = *polar->model.at(0).ddl->drdsLayout;
+  CHECK(drds.database->algorithm == "RANGE_HASH" && drds.database->argument == 4);
+  CHECK(drds.database->columns == (std::vector<std::string>{"tenant", "order_id"}));
+  CHECK(drds.table->algorithm == "MM" && drds.tablePartitions == 12);
+  CHECK(drds.locality == "dn=fixture");
+  CHECK(dumpModel(*polar).find("\"drdsLayout\":") != std::string::npos);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9870,6 +9903,7 @@ int main() {
       {"Access and InterSystems preserve native query semantics in IR", accessAndInterSystemsFrontends},
       {"HSQLDB and Derby preserve column types, identity and CTAS mode in IR", embeddedJavaFrontends},
       {"YashanDB storage and KWDB time-series layout survive AST lowering", domesticSqlFrontends},
+      {"Distributed table placement and partition rules survive lowering", shardSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

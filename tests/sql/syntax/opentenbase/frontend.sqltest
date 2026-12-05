@@ -1,0 +1,41 @@
+catalog sales <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT, amount NUMERIC(10,2), PRIMARY KEY (tenant_id, order_id))
+DISTRIBUTE BY SHARD (tenant_id) TO GROUP default_group;
+SQL
+case sharded-with-group valid <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT, PRIMARY KEY (tenant_id, order_id))
+DISTRIBUTE BY SHARD (tenant_id) TO GROUP default_group;
+SQL
+case sharded-with-default-placement valid <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT) DISTRIBUTE BY SHARD (tenant_id);
+SQL
+case replicated valid <<SQL
+CREATE TABLE app.lookup (sku INT PRIMARY KEY, note TEXT) DISTRIBUTE BY REPLICATION;
+SQL
+case replicated-to-group valid <<SQL
+CREATE TABLE app.lookup (sku INT PRIMARY KEY, note TEXT) DISTRIBUTE BY REPLICATION TO GROUP catalog_group;
+SQL
+case group-with-default-distribution valid <<SQL
+CREATE TABLE app.lookup (sku INT PRIMARY KEY, note TEXT) TO GROUP catalog_group;
+SQL
+case distribution-field-does-not-exist semantic-error UnknownColumn <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT) DISTRIBUTE BY SHARD (missing);
+SQL
+case primary-key-must-include-shard-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT PRIMARY KEY) DISTRIBUTE BY SHARD (tenant_id);
+SQL
+case unique-key-must-include-shard-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT UNIQUE) DISTRIBUTE BY SHARD (tenant_id);
+SQL
+case quoted-shard-column-is-case-sensitive semantic-error UnknownColumn <<SQL
+CREATE TABLE app.orders ("Tenant" BIGINT, order_id BIGINT) DISTRIBUTE BY SHARD (tenant);
+SQL
+case duplicate-layout syntax-error <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT) DISTRIBUTE BY SHARD (tenant_id) DISTRIBUTE BY REPLICATION;
+SQL
+case one-shard-column syntax-error <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT) DISTRIBUTE BY SHARD (tenant_id, order_id);
+SQL
+case returning-retains-pg-bindings valid catalog=sales <<SQL
+DELETE FROM app.orders WHERE tenant_id = $1 RETURNING tenant_id, order_id;
+SQL

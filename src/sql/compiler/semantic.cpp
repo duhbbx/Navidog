@@ -2336,6 +2336,8 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (isEmbeddedJavaSql(c.dialect)) validateEmbeddedJavaTables(c);
   if (c.options.extension == SqlExtension::YashanDb) validateYashanTables(c);
   if (c.options.extension == SqlExtension::KwDb) validateKwDbTables(c);
+  if (c.options.extension == SqlExtension::TdSql || c.options.extension == SqlExtension::OpenTenBase ||
+      c.options.extension == SqlExtension::PolarDbX) validateShardLayouts(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   if (c.options.extension == SqlExtension::RisingWave)

@@ -4085,7 +4085,7 @@ private slots:
         QVERIFY(!compilerProfileFor(Kind::IoTDb));
         for (const auto kind : {Kind::Ignite2, Kind::Ignite3, Kind::Cloudberry, Kind::RisingWave,
                                 Kind::Materialize, Kind::Access, Kind::Iris, Kind::Cache, Kind::HsqlDb, Kind::Derby,
-                                Kind::YashanDb, Kind::KwDb}) {
+                                Kind::YashanDb, Kind::KwDb, Kind::TdSql, Kind::OpenTenBase, Kind::PolarDbX}) {
             const auto profile = compilerProfileFor(kind);
             QVERIFY(profile && analysisOnlyProfile(*profile));
             QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));

@@ -21,6 +21,21 @@ protected:
   int precedence(std::string_view op) const override;
   bool contextualIdentifier(std::string_view word) const override { return word=="QUICK"; }
 };
+class TdSqlParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+};
+class PolarDbXParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+  BasicDrdsPartitionRule<NamePart> partitionRule(bool database);
+};
 class DoltParser final : public MySQLParser {
 public:
   using MySQLParser::MySQLParser;
@@ -104,6 +119,13 @@ private:
   void validateDialectStatement(const Statement &) override;
   void selectBeforeQuantifier(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
+  bool customTableOption(DdlSyntax &) override;
+};
+class OpenTenBaseParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
   bool customTableOption(DdlSyntax &) override;
 };
 class CloudberryParser final : public PostgreSQLParser {

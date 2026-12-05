@@ -57,9 +57,9 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
 inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind, bool iotdbTable = false) {
     if (kind == DatabaseKind::IoTDb && iotdbTable)
         return sql::compiler::DialectProfile{sql::compiler::Dialect::IoTDbTable};
-    if (kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard)
+    if (kind == DatabaseKind::PolarDbXStandard)
         return sql::compiler::parseDialectProfile("mysql");
-    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
+    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::GBase8c || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
         return sql::compiler::parseDialectProfile("postgresql");
     return sql::compiler::parseDialectProfile(databaseKindKey(kind).toStdString());
 }

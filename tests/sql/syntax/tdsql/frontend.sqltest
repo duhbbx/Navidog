@@ -1,0 +1,47 @@
+catalog cluster <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT, amount DECIMAL(10,2), PRIMARY KEY (tenant_id, order_id))
+SHARDKEY=tenant_id;
+SQL
+case hash-shardkey valid <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT, PRIMARY KEY (tenant_id, order_id)) ENGINE=InnoDB SHARDKEY=tenant_id;
+SQL
+case default-standalone-table valid <<SQL
+CREATE TABLE app.lookup (category INT PRIMARY KEY, label VARCHAR(80));
+SQL
+case broadcast-table valid <<SQL
+CREATE TABLE app.lookup (category INT, label VARCHAR(80)) SHARDKEY=noshardkey_allset;
+SQL
+case mixed-case-quoted-shardkey valid <<SQL
+CREATE TABLE app.orders (`Tenant_ID` BIGINT, order_id BIGINT, PRIMARY KEY (`Tenant_ID`, order_id))
+SHARDKEY=`tenant_id`;
+SQL
+case shardkey-must-exist semantic-error UnknownColumn <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT PRIMARY KEY, order_id BIGINT) SHARDKEY=missing;
+SQL
+case shardkey-must-belong-to-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT PRIMARY KEY) SHARDKEY=tenant_id;
+SQL
+case shardkey-must-belong-to-unique-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT, PRIMARY KEY (tenant_id, order_id),
+  CONSTRAINT unique_order UNIQUE (order_id)) SHARDKEY=tenant_id;
+SQL
+case shardkey-must-be-in-standalone-unique-index semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT, PRIMARY KEY (tenant_id, order_id),
+  UNIQUE INDEX idx_order (order_id)) SHARDKEY=tenant_id;
+SQL
+case every-key-contains-shard-column valid <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT, PRIMARY KEY (tenant_id, order_id),
+  UNIQUE INDEX idx_order (order_id, tenant_id)) SHARDKEY=tenant_id;
+SQL
+case shardkey-columns-require-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT) SHARDKEY=tenant_id;
+SQL
+case shardkey-type-must-be-supported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.orders (tenant_id DECIMAL(12,2), order_id BIGINT, PRIMARY KEY (tenant_id, order_id)) SHARDKEY=tenant_id;
+SQL
+case duplicate-shard-key-clause syntax-error <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT PRIMARY KEY) SHARDKEY=tenant_id SHARDKEY=tenant_id;
+SQL
+case ordinary-queries-retain-mysql-binding valid catalog=cluster <<SQL
+SELECT tenant_id, COUNT(*) FROM app.orders WHERE order_id > ? GROUP BY tenant_id;
+SQL

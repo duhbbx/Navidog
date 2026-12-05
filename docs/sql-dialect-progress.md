@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,203 条用例全部通过**，本批新增 41 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,244 条用例全部通过**，本批新增 41 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -27,6 +27,7 @@
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
 | 16 | HSQLDB、Apache Derby | 两个独立前端已接入并对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 会话临时表、游标和锁定读。 |
 | 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
+| 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入独立的分布式建表前端。覆盖 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X DRDS 的分库分表规则。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X AUTO 模式和全局索引。三者服务端验收待做。 |
 
 ## 待接入的 SQL 前端
 
@@ -44,12 +45,13 @@
 | 已接入基础 | Access、InterSystems IRIS／Caché | 待覆盖项见第 15 项和各产品的用例统计。 |
 | 已接入基础 | HSQLDB、Apache Derby | 待覆盖项见第 16 项和各产品的用例统计。 |
 | 已接入基础 | 崖山 YashanDB Oracle 兼容、KWDB | 待覆盖项见第 17 项和各产品的用例统计。 |
-| 待接入 | TDSQL、GoldenDB、GBase 8a／8s、HighGo、Vastbase、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
+| 已接入基础 | TDSQL MySQL、OpenTenBase、PolarDB-X DRDS | 待覆盖项见第 18 项和各产品的用例统计。 |
+| 待接入 | GoldenDB、GBase 8a／8s、HighGo、Vastbase、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
 | 待接入 | IoTDB 树模型 | 补树路径、通配符和 SELECT。 |
 | 已接入基础 | Cloudberry、RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
-| 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、Doltgres、OpenTenBase、GBase 8c、IvorySQL、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
+| 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、Doltgres、GBase 8c、IvorySQL、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
 
 ## 当前覆盖
 
@@ -112,6 +114,9 @@
 | Apache Derby | 23 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列和 FOR BIT DATA |
 | 崖山 YashanDB | 17 | Oracle 兼容查询、HEAP/TAC/LSC、LSC 排序、MCOL 和维护操作 |
 | KWDB | 24 | 时序库、分区间隔、标签、主标签、表保留期、哈希设置及跨语句字段绑定 |
+| TDSQL MySQL | 13 | SHARDKEY、广播表、分片字段类型及主键和唯一键覆盖检查 |
+| OpenTenBase | 12 | SHARD、REPLICATION、TO GROUP、分片字段绑定和 RETURNING |
+| PolarDB-X DRDS | 16 | DBPARTITION、TBPARTITION、拆分函数、分表数、SINGLE/BROADCAST、LOCALITY 与字段绑定 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -142,6 +147,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · 新增 TDSQL MySQL、OpenTenBase、PolarDB-X DRDS 的本地前端。IR 保留分片键与存储组，以及 DRDS 分库和分表算法各自的参数。TDSQL 按官方规则校验分片字段类型和主键、唯一键覆盖。新增 41 条回归。OpenTenBase 测试镜像启动需要有效许可，TDSQL 与 PolarDB-X DRDS 仍待集群对照。 [TDSQL 建表](https://cloud.tencent.com/document/product/557/8767) [OpenTenBase 分布表](https://docs.opentenbase.org/en/guide/03-basic-use/) [PolarDB-X DRDS 建表](https://doc.polardbx.com/dev-guide/topics/create-table.html)
 
 - 2026-12-05 · 新增崖山 YashanDB 与 KWDB。崖山的 IR 保留三种表存储类型、LSC 排序键、NULLS 顺序、SCOL 与维护选项。崖山 23.4.7.100 对照了表类型、排序字段、COMPACT、MCOL 和不允许的组合。KWDB 的 IR 保留时序数据库、分区间隔、时序标签、主标签、生命周期和哈希大小，主标签校验涉及非空、字段存在与类型。新增 41 条本地回归。KWDB 的验收依据产品文档，容器镜像下载未完成，服务端对照待做。 [YashanDB CREATE TABLE](https://doc.yashandb.com/yashandb/23.4/zh/All-Manuals/Development-Guide/SQL-Reference-Manual/SQL-Statements/CREATE-TABLE.html) [KWDB 时序表](https://doc.kaiwudb.com/template_version/pc/doc/v3.2.1/sql-reference/ddl/ts-db/ts-table.html)
 
