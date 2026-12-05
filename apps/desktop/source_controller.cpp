@@ -123,7 +123,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
         for (int i = 0; i < tabs_->count(); ++i)
             if (auto* pane = qobject_cast<SourcePane*>(tabs_->widget(i)); pane && pane->profileId == id &&
                 pane->baseline.exists && pane->node.kind == node.kind && pane->node.database == node.database &&
-                pane->node.schema == node.schema && pane->node.object == node.object && pane->node.key == node.key) {
+                pane->node.schema == node.schema && pane->node.object == node.object && pane->node.key == node.key && pane->node.tableProperties.value("packageName")==node.tableProperties.value("packageName")) {
                 tabs_->setCurrentIndex(i);
                 if (!pane->loaded && !pane->loading) loadSource(pane);
                 return;
@@ -176,7 +176,7 @@ void MainWindow::saveSource(SourcePane* pane) {
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     if(pane->baseline.exists && node.kind=="trigger" &&
-       (pane->profile.driver==navidog::DatabaseKind::H2 || pane->profile.driver==navidog::DatabaseKind::Db2) &&
+       (pane->profile.driver==navidog::DatabaseKind::H2 || pane->profile.driver==navidog::DatabaseKind::H2Legacy || pane->profile.driver==navidog::DatabaseKind::Db2) &&
        navidog::ui::MessageDialog::question(this,"修改触发器",navidog::triggerDesignHint(pane->profile.driver)+"\n继续保存？",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
     if (!guarded) return;
     const auto target = databaseToolProfile(pane->profileId, node);

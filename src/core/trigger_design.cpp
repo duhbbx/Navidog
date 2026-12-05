@@ -36,7 +36,7 @@ QString schema(const ConnectionProfile &p, const CatalogNode &n) {
                               : n.schema;
 }
 sql::Dialect dialect(K k) {
-    return usesOracleTriggers(k)     ? sql::Dialect::Oracle
+    return (usesOracleTriggers(k) || k==K::SapHana) ? sql::Dialect::Oracle
            : usesPostgresTriggers(k) ? sql::Dialect::PostgreSQL
                                      : scriptDialect(k);
 }
@@ -106,7 +106,7 @@ struct Tokens {
             }
             if (values[j].kind != sql::TokenKind::Word)
                 fail("对象名称无效");
-            return usesOracleTriggers(k) || k == K::Db2 || k == K::H2 || k==K::Firebird ? s.toUpper()
+            return usesOracleTriggers(k) || k == K::SapHana || k == K::Db2 || (k == K::H2 || k == K::H2Legacy) || k==K::Firebird ? s.toUpper()
                    : usesPostgresTriggers(k)                          ? s.toLower()
                                                                       : s;
         };
@@ -158,7 +158,7 @@ QString mode(QString text, K k, bool replace) {
     Tokens t(text, k);
     const bool existing = t.word(1, "OR") && (t.word(2, "REPLACE") || t.word(2, "ALTER"));
     auto bytes = t.bytes;
-    if (k == K::H2 && t.word(1, "FORCE"))
+    if ((k == K::H2 || k == K::H2Legacy) && t.word(1, "FORCE"))
         bytes.remove(t.values[0].end, t.values[1].end - t.values[0].end);
     if (existing)
         bytes.remove(t.values[0].end, t.values[2].end - t.values[0].end);
@@ -182,6 +182,15 @@ QString cleanOracle(QString text) {
     return text.trimmed();
 }
 QStringList statements(const QString &text, K k) {
+    if(k==K::SapHana) {
+        const auto source=cleanOracle(text);const auto bytes=source.toUtf8();
+        const auto lexed=sql::lex(bytes.toStdString(),sql::Dialect::Oracle);
+        QVector<sql::Token> tokens;for(auto t:lexed.tokens)if(t.kind!=sql::TokenKind::Comment)tokens<<t;
+        int last=tokens.size()-1;const auto word=[&](int i){return i<0?QString{}:QString::fromUtf8(bytes.mid(tokens[i].begin,tokens[i].end-tokens[i].begin));};
+        if(word(last)==";")--last;
+        if(word(last).compare("END",Qt::CaseInsensitive)!=0 || sql::splitStatements(bytes.toStdString(),sql::Dialect::Oracle).size()!=1)fail("一次仅保存一个 HANA 触发器定义");
+        return {source};
+    }
     if (usesOracleTriggers(k))
         return {cleanOracle(text)};
     if (usesPostgresTriggers(k) || k==K::Firebird) {
@@ -261,7 +270,7 @@ void restoreState(Database &db, const ConnectionProfile &p, const SourceDefiniti
 }
 QString oracleErrors(Database &db, const ConnectionProfile &p, const CatalogNode &n,
                      const Cancellation &c) {
-    if(p.driver==K::Dameng) {
+    if(p.driver==K::Dameng || p.driver==K::Oscar) {
         const auto r=run(db,"SELECT status FROM all_objects WHERE owner="+lit(n.schema,p.driver)+" AND object_name="+lit(n.object,p.driver)+" AND object_type='TRIGGER'",c,2);
         return r.rows.size()==1 && r.rows[0][0].toString()=="VALID"?QString{}:QString("服务器报告触发器处于无效状态");
     }
@@ -281,17 +290,18 @@ bool usesPostgresTriggers(K k) {
     return usesPostgresCompatibleSql(k) || routineSqlKind(k)==K::PostgreSQL;
 }
 bool usesOracleTriggers(K k) {
-    return usesOracleSql(k) || k == K::Dameng || k==K::YashanDb;
+    return usesOracleSql(k) || k == K::Dameng || k==K::YashanDb || k==K::Oscar;
 }
 bool supportsCrossDatabaseTriggers(K k) {
-    return k == K::Iris || k == K::SQLite || k == K::SQLServer || k == K::Db2 || k == K::H2 || k==K::Firebird ||
+    return k == K::SapHana || k == K::Iris || k == K::SQLite || k == K::SQLServer || k == K::Db2 || (k == K::H2 || k == K::H2Legacy) || k==K::Firebird ||
            usesPostgresTriggers(k) || usesOracleTriggers(k);
 }
 bool supportsTriggerState(K k) {
-    return (usesPostgresTriggers(k) && k != K::CockroachDb && k!=K::Doltgres) || usesOracleTriggers(k) ||
+    return k==K::SapHana || (usesPostgresTriggers(k) && k != K::CockroachDb && k!=K::Doltgres) || usesOracleTriggers(k) ||
            k == K::SQLServer || k==K::Firebird;
 }
 QString triggerDesignHint(K k) {
+    if(k==K::SapHana)return "SAP HANA SQLScript 触发器从 SYS.TRIGGERS 读取完整定义。保存使用 CREATE OR REPLACE，保留启用状态；失败时尝试恢复。启用和禁用只作用于当前表上的指定触发器。";
     if(k==K::YugabyteDb)return "YugabyteDB 默认自动提交 DDL。触发器编辑使用删除重建，失败时尝试恢复原定义和激活状态；新建失败会清理本次创建的辅助函数。删除触发器保留函数。";
     if(k==K::Iris)return "IRIS 触发器属于表的类。新建使用 SQL 和 ObjectScript；已有触发器编辑原代码，保留触发时机、事件、顺序和类属性，保存时编译所属类。";
     if(k==K::CockroachDb)return "CockroachDB 触发器关联独立触发函数。此版本的触发器 DDL 使用自动提交；编辑会删除重建，失败时尝试恢复原定义。新建失败会清理本次创建的辅助函数；删除触发器保留函数。";
@@ -313,7 +323,7 @@ QString triggerDesignHint(K k) {
         return "Db2 使用 SQL PL、REFERENCING "
                "和过渡变量。替换会改变创建时间，同类触发器的执行顺序可能变化；无独立启用／禁用操作"
                "。";
-    if (k == K::H2)
+    if ((k == K::H2 || k == K::H2Legacy))
         return "H2 触发器调用 Java 类或内嵌 Java "
                "源码，代码在数据库服务器运行，内嵌源码需要服务端提供 Java "
                "编译器。编辑需删除后重建，失败会尝试恢复；没有独立启用／禁用操作，多个触发器的顺序"
@@ -339,6 +349,7 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
         return "CREATE TRIGGER " + name + "\nAFTER INSERT ON " +
                q(n.key.isEmpty() ? QString("table_name") : n.key, k) +
                "\nFOR EACH ROW\nBEGIN\n    SELECT 1;\nEND;";
+    if(k==K::SapHana)return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+table+"\nREFERENCING NEW ROW new_row\nFOR EACH ROW\nBEGIN\n    DECLARE owned_value INTEGER;\n    owned_value := 0;\nEND";
     if (k == K::SQLServer)
         return "CREATE TRIGGER " + name + "\nON " + table +
                "\nAFTER INSERT\nAS\nBEGIN\n    SET NOCOUNT ON;\n    -- 使用 inserted / deleted "
@@ -387,12 +398,13 @@ QString triggerDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (k == K::SQLite)
         return "SELECT sql FROM " + q(scope, k) +
                ".sqlite_schema WHERE type='trigger' AND name=" + lit(n.object, k);
+    if(k==K::SapHana)return "SELECT DEFINITION FROM SYS.TRIGGERS WHERE SCHEMA_NAME="+lit(scope,k)+" AND TRIGGER_NAME="+lit(n.object,k);
     if (k == K::SQLServer)
         return "SELECT OBJECT_DEFINITION(OBJECT_ID(" + lit(qualified(scope, n.object, k), k) + "))";
     if (k == K::Db2)
         return "SELECT TEXT FROM SYSCAT.TRIGGERS WHERE TRIGSCHEMA=" + lit(scope, k) +
                " AND TRIGNAME=" + lit(n.object, k);
-    if (k == K::H2)
+    if ((k == K::H2 || k == K::H2Legacy))
         return "SCRIPT NODATA NOPASSWORDS NOSETTINGS TABLE " + qualified(scope, n.key, k);
     return "SELECT text FROM all_source WHERE owner=" + lit(scope, k) +
            " AND name=" + lit(n.object, k) + " AND type='TRIGGER' ORDER BY line";
@@ -425,7 +437,9 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
         }
         return out;
     }
-    if (usesPostgresTriggers(k))
+    if(k==K::SapHana)
+        sql="SELECT TRIGGER_NAME,SUBJECT_TABLE_NAME,SCHEMA_NAME,CASE WHEN IS_ENABLED='FALSE' THEN 'D' ELSE 'O' END FROM SYS.TRIGGERS WHERE SCHEMA_NAME="+lit(scope,k)+(table.isEmpty()?QString{}:" AND SUBJECT_TABLE_NAME="+lit(table,k))+" ORDER BY SUBJECT_TABLE_NAME,TRIGGER_NAME";
+    else if (usesPostgresTriggers(k))
         sql = "SELECT t.tgname,c.relname,s.nspname,t.tgenabled FROM pg_trigger t JOIN pg_class c "
               "ON c.oid=t.tgrelid JOIN pg_namespace s ON s.oid=c.relnamespace WHERE NOT "
               "t.tgisinternal AND s.nspname=" +
@@ -452,7 +466,7 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
         sql = "SELECT TRIGNAME,TABNAME,TRIGSCHEMA,VALID FROM SYSCAT.TRIGGERS WHERE TRIGSCHEMA=" +
               lit(scope, k) + (table.isEmpty() ? QString{} : " AND TABNAME=" + lit(table, k)) +
               " ORDER BY TABNAME,TRIGNAME";
-    else if (k == K::H2)
+    else if ((k == K::H2 || k == K::H2Legacy))
         sql = "SELECT DISTINCT TRIGGER_NAME,EVENT_OBJECT_TABLE,TRIGGER_SCHEMA,'O' FROM "
               "INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA=" +
               lit(scope, k) +
@@ -491,6 +505,26 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
     d.node.schema = schema(p, input);
     const auto k = p.driver;
     const auto scope = d.node.schema;
+    if(k==K::SapHana) {
+        const auto r=run(db,"SELECT DEFINITION,SUBJECT_TABLE_SCHEMA,SUBJECT_TABLE_NAME,TRIGGER_OID,IS_VALID,IS_ENABLED FROM SYS.TRIGGERS WHERE SCHEMA_NAME="+lit(scope,k)+" AND TRIGGER_NAME="+lit(input.object,k),c,2);
+        if(r.rows.size()!=1 || r.rows[0][0].toString().trimmed().isEmpty())fail("无法唯一读取 HANA 触发器完整定义");
+        const auto& row=r.rows[0];const auto expected=input.tableProperties.value("triggerOid").toString();
+        if(!expected.isEmpty() && expected!=row[3].toString())fail("触发器 OID 已变化，请刷新目录");
+        d.sql=row[0].toString();d.node.key=row[2].toString();d.node.tableProperties["triggerOid"]=row[3].toString();
+        d.creationContext={{"tableSchema",row[1].toString()},{"table",row[2].toString()},{"oid",row[3].toString()},{"valid",row[4].toString()},{"enabled",row[5].toString().compare("TRUE",Qt::CaseInsensitive)==0}};
+        d.exists=true;return d;
+    }
+    if(k==K::Oscar){
+        const auto r=run(db,"SELECT DESCRIPTION,TRIGGER_BODY,TABLE_OWNER,TABLE_NAME,STATUS,TRIGGER_TYPE,TRIGGERING_EVENT,REFERENCING_NAMES,WHEN_CLAUSE FROM ALL_TRIGGERS WHERE OWNER="+lit(scope,k)+" AND TRIGGER_NAME="+lit(input.object,k),c,2);
+        if(r.rows.size()!=1)fail("触发器不存在或身份不唯一");const auto& row=r.rows[0];
+        const auto description=row[0].toString().trimmed(),body=row[1].toString().trimmed();if(description.isEmpty() || body.isEmpty())fail("无权读取完整触发器头部和源码");
+        d.sql=body.startsWith("CREATE",Qt::CaseInsensitive)?body:"CREATE OR REPLACE TRIGGER "+description+"\n"+
+            (row[8].toString().trimmed().isEmpty() || description.contains(QRegularExpression("\\bWHEN\\b",QRegularExpression::CaseInsensitiveOption))?QString{}:"WHEN ("+row[8].toString()+")\n")+body;
+        if(row[5].toString().contains("EACH ROW",Qt::CaseInsensitive) && !description.contains(QRegularExpression("\\bFOR\\s+EACH\\s+ROW\\b",QRegularExpression::CaseInsensitiveOption)))fail("目录未提供完整的行级触发器头部，不能安全重建");
+        const auto found=header(d.sql,k);if(found.name.name!=input.object || (!found.name.scope.isEmpty() && found.name.scope!=scope))fail("触发器源码身份与目录不一致");
+        d.node.key=row[3].toString();d.creationContext={{"tableSchema",row[2].toString()},{"table",row[3].toString()},{"enabled",row[4].toString()=="ENABLED"},{"timing",row[5].toString()},{"event",row[6].toString()}};
+        d.exists=true;return d;
+    }
     const auto rows =
         run(db, triggerDefinitionSql(p, d.node), c, usesOracleTriggers(k) ? 50000 : 1000);
     if (usesOracleTriggers(k)) {
@@ -498,7 +532,7 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
             d.sql += row[0].toString();
         if (!d.sql.trimmed().startsWith("CREATE", Qt::CaseInsensitive))
             d.sql = "CREATE OR REPLACE " + d.sql.trimmed();
-    } else if (k == K::H2) {
+    } else if ((k == K::H2 || k == K::H2Legacy)) {
         for (const auto &row : rows.rows) {
             const auto text = row[0].toString();
             try {
@@ -640,6 +674,7 @@ QString triggerStateSql(const ConnectionProfile &p, const SourceDefinition &d, b
     if (usesPostgresTriggers(p.driver))
         return "ALTER TABLE " + table + (enabled ? " ENABLE TRIGGER " : " DISABLE TRIGGER ") +
                q(n.object, p.driver);
+    if(p.driver==K::SapHana)return "ALTER TABLE "+table+(enabled?" ENABLE TRIGGER ":" DISABLE TRIGGER ")+q(n.object,p.driver);
     if(p.driver==K::Firebird)return "ALTER TRIGGER "+q(n.object,p.driver)+(enabled?" ACTIVE":" INACTIVE");
     if (p.driver == K::SQLServer)
         return QString(enabled ? "ENABLE" : "DISABLE") + " TRIGGER " +
@@ -714,7 +749,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 (usesPostgresTriggers(k) && !h.name.scope.isEmpty()))
                 fail("定义中的触发器名称或 Schema 与当前对象不一致");
             if (!h.table.scope.isEmpty() && h.table.scope != n.schema &&
-                (usesPostgresTriggers(k) || k == K::SQLite || k == K::H2))
+                (usesPostgresTriggers(k) || k == K::SQLite || (k == K::H2 || k == K::H2Legacy)))
                 fail("触发器目标表必须位于当前 Schema");
             if (h.table.scope.isEmpty() && k != K::SQLite) {
                 auto bytes = sql.back().toUtf8();
@@ -725,8 +760,8 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                               qualified(owner, h.table.name, k).toUtf8());
                 sql.back() = QString::fromUtf8(bytes);
             }
-            if (before.exists && (usesPostgresTriggers(k) || k == K::SQLServer || k==K::Firebird) &&
-                h.table.name != before.node.key)
+            if (before.exists && (usesPostgresTriggers(k) || k == K::SQLServer || k==K::Firebird || k==K::SapHana) &&
+                (h.table.name != before.node.key || (k==K::SapHana && !h.table.scope.isEmpty() && h.table.scope!=before.creationContext["tableSchema"].toString())))
                 fail("已有触发器不能更换所属表，请新建触发器");
             n.key = h.table.name;
             if (sql.size() == 2) {
@@ -761,8 +796,9 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 sql.front() = mode(sql.front(), k, false);
             }
             const bool replace =
-                before.exists && (usesOracleTriggers(k) || k == K::SQLServer || k == K::Db2 || k==K::Firebird);
+                before.exists && (usesOracleTriggers(k) || k == K::SQLServer || k == K::Db2 || k==K::Firebird || k==K::SapHana);
             sql.back() = mode(sql.back(), k, replace);
+            if(k==K::SapHana && sql.back().trimmed().endsWith(';')){sql.back()=sql.back().trimmed();sql.back().chop(1);}
         }
         db = connectDatabase(p);
         // CockroachDB trigger DDL requires autocommit; YugabyteDB DDL is
@@ -801,7 +837,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         }
         attempted = true;
         if (remove ||
-            (before.exists && (k == K::SQLite || usesPostgresTriggers(k) || k == K::H2))) {
+            (before.exists && (k == K::SQLite || usesPostgresTriggers(k) || (k == K::H2 || k == K::H2Legacy)))) {
             run(*db, triggerDropSql(p, before.node), c);
             changed = true;
         }
@@ -821,6 +857,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                     fail("触发器编译失败：\n" + errors);
             }
             restoreState(*db, p, before, n, c);
+            if(k==K::SapHana){n.tableProperties.remove("triggerOid");const auto checked=readTriggerDefinition(*db,p,n,c);if(checked.creationContext.value("valid").toString().compare("TRUE",Qt::CaseInsensitive)!=0)fail("服务器报告触发器处于无效状态");}
         }
         if (tx) {
             commitAttempted = true;
@@ -858,20 +895,20 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 db.reset();
                 out.partial = true;
             }
-        } else if (attempted && !remove && db && (usesOracleTriggers(k) || k == K::H2 || k==K::CockroachDb || k==K::YugabyteDb)) {
+        } else if (attempted && !remove && db && (usesOracleTriggers(k) || (k == K::H2 || k == K::H2Legacy) || k==K::CockroachDb || k==K::YugabyteDb || k==K::SapHana)) {
             try {
-                if (!db->healthy())
-                    db = connectDatabase(p);
+                if (!db->healthy()){out.partial=true;db = connectDatabase(p);}
                 if (before.exists) {
-                    if ((k == K::H2 || k==K::CockroachDb || k==K::YugabyteDb) && changed)
+                    if (((k == K::H2 || k == K::H2Legacy) || k==K::CockroachDb || k==K::YugabyteDb) && changed)
                         try {
                             run(*db, triggerDropSql(p, n), cancellation());
                         } catch (...) {
                         }
-                    run(*db, mode(before.sql, k, usesOracleTriggers(k)), cancellation());
+                    run(*db, mode(before.sql, k, usesOracleTriggers(k) || k==K::SapHana), cancellation());
                     restoreState(*db, p, before, before.node, cancellation());
                     out.restored = true;
-                } else if (changed && ((k!=K::CockroachDb && k!=K::YugabyteDb) || triggerCreated)) {
+                } else if(!changed && (k==K::SapHana || usesOracleTriggers(k))){out.partial|=out.cancelled || !db->healthy();}
+                else if (changed && ((k!=K::CockroachDb && k!=K::YugabyteDb) || triggerCreated)) {
                     run(*db, triggerDropSql(p, n), cancellation());
                 }
             } catch (const std::exception &recovery) {

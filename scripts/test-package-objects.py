@@ -34,6 +34,7 @@ def main():
     parser.add_argument("--gbase8s-image", default="liaosnet/gbase8s:"+("v8.8_3633x21_csdk_arm64" if platform.machine().lower() in ("arm64","aarch64") else "v8.8_3633x42_csdk_x64"))
     parser.add_argument("--mariadb-image", default="mariadb:11.4",
                         help="MariaDB image to provision for version-specific package checks")
+    parser.add_argument("--routine-binary",type=Path,help="Also run routine and trigger lifecycles in this new fixture")
     parser.add_argument("--ui", action="store_true",
                         help="Also exercise package recovery UI on owned MariaDB, openGauss and Db2 fixtures")
     parser.add_argument("--build", type=Path, default=ROOT / "build")
@@ -298,7 +299,14 @@ exec postgres --datanode -D /home/ndg/data'''
             print((result.stdout + result.stderr).replace(password, "[redacted]"), flush=True)
             if result.returncode:
                 failures.append(engine)
-            elif args.ui and engine in ("mariadb", "opengauss", "db2"):
+            if args.routine_binary:
+                routine_env=dict(env,NAVIDOG_ROUTINE_FIXTURE="disposable")
+                for field in ("KIND","PORT","USER","PASSWORD","DATABASE","JAR","CLASS","URL"):
+                    routine_env["NAVIDOG_ROUTINE_"+field]=env.get("NAVIDOG_PACKAGE_TEST_"+field,"")
+                routine=subprocess.run([str(args.routine_binary.resolve()),"disposableServerRoutineLifecycle","disposableServerTriggerLifecycle"],env=routine_env,capture_output=True,text=True,timeout=240)
+                print((routine.stdout+routine.stderr).replace(password,"[redacted]"),flush=True)
+                if routine.returncode:failures.append(engine+" routines")
+            if not result.returncode and args.ui and engine in ("mariadb", "opengauss", "db2"):
                 ui_env = dict(env, QT_QPA_PLATFORM="offscreen")
                 result = subprocess.run([str(ui_binary), "ownedPackageRecoveryUi"],
                                         env=ui_env, capture_output=True, text=True, timeout=180)

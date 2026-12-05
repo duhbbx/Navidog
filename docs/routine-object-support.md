@@ -1,6 +1,6 @@
 # 函数、存储过程与触发器
 
-本页记录 0.57.13 的管理范围和 2026-12-05 的验证结果。服务端版本、连接器和账号权限仍决定对象能否创建或读取；界面只展示对应数据库具有的操作。
+本页记录 0.57.17 的管理范围和 2026-12-05 的验证结果。服务端版本、连接器和账号权限仍决定对象能否创建或读取；界面只展示对应数据库具有的操作。
 
 ## 操作入口
 
@@ -29,7 +29,7 @@
 | SQL Server 2022 | 管理 | 管理 | 管理 | 保留 ANSI_NULLS、QUOTED_IDENTIFIER、禁用状态和 First/Last 顺序 |
 | Db2 11.5.9 / JCC 12.1.3 | SQL 例程管理 | SQL 例程管理 | 管理 | 保留 SPECIFIC NAME、SQL PATH、创建 Schema；外部语言源码只读 |
 | Firebird 3.0.13 / 5.0.4 | PSQL 管理 | PSQL 管理 | PSQL DML 管理 | 保留参数域、默认值、可空性、排序规则、安全模式和触发器状态；可选过程生成 SELECT 调用 |
-| H2 2.1.214 / 2.3.232 | ALIAS 管理 | 与 ALIAS 共用目录 | 当前 H2 适配器支持 | 同一 Java ALIAS 的重载一起编辑；多个重载时由用户选择调用参数 |
+| H2 2.1.214 / 2.3.232 | ALIAS 管理 | 与 ALIAS 共用目录 | 当前及 Legacy 适配器管理 | 同一 Java ALIAS 的重载一起编辑；多个重载时由用户选择调用参数 |
 | DuckDB | SQL 宏管理 | 不提供 | 不提供 | 保留表宏、默认参数、类型、注释和全部重载 |
 | ClickHouse 25.8 | SQL UDF 管理 | 不提供 | 不提供 | 服务器全局函数目录；外部可执行 UDF 由服务器配置维护 |
 | Trino 484 | 管理 | 不提供 | 不提供 | 需要支持存储 UDF 的连接器；按 Catalog、Schema 和签名读取 SHOW CREATE |
@@ -45,8 +45,11 @@ YugabyteDB 的事务块内 DDL 回滚是默认关闭的服务端功能，参见[
 
 | 数据库 | 实现范围 | 当前验证边界 |
 | --- | --- | --- |
+| SUNDB | 函数、过程及独立编译；完整定义来自 INFORMATION_SCHEMA.ROUTINES | SQL 与元数据契约测试，未连接真实服务 |
+| OSCAR | 函数、过程及 DML 触发器；兼容函数 SOURCE 类型差异，触发器使用完整头部和源码 | SQL 与元数据契约测试，未连接真实服务 |
+| Inceptor / ArgoDB | 函数、过程；完整源码来自 system.functions_v / procedures_v，重载按类型签名读取 | SQL 与元数据契约测试；按名称删除不支持单独删除当前重载，存在同名重载时隐藏删除入口 |
 | Snowflake | 函数、存储过程；精确签名 GET_DDL，替换时 COPY GRANTS | SQL 与元数据契约测试，未连接云端账号 |
-| SAP HANA | SQLScript 函数、存储过程；ALTER 原位更新，过程独立编译 | SQL 与元数据契约测试，未连接真实服务 |
+| SAP HANA | SQLScript 函数、存储过程及触发器；例程 ALTER 原位更新，过程独立编译；触发器保留状态 | SQL 与元数据契约测试，未连接真实服务 |
 | BigQuery | GoogleSQL 函数、表函数、存储过程；完整 DDL 和数据集位置 | SQL 与元数据契约测试，未执行云端作业 |
 | Redshift | SQL UDF 和 PL/pgSQL 过程；完整签名和事务保护；Python 定义只读 | SQL 与元数据契约测试；外部 Lambda 部署定义不由此编辑器管理 |
 | Vastbase | openGauss 兼容例程和触发器 | 本地测试镜像许可证已过期，无法启动；未绕过许可证 |
@@ -56,6 +59,14 @@ YugabyteDB 的事务块内 DDL 回滚是默认关闭的服务端功能，参见[
 | PolarDB-X | MySQL 兼容例程 | 不提供触发器设计入口；未连接真实服务 |
 
 TiDB、分布式 MySQL 模式的 TDSQL、Spanner PostgreSQL 方言及旧 PrestoSQL 不提供尚未具备的持久化例程设计入口。其他仅接入 JDBC 通用元数据的引擎可查看服务器返回的例程属性和参数，不把通用元数据当作完整可编辑源码。NoSQL 连接不提供 SQL 例程菜单。
+
+## 包内成员
+
+Oracle 和 Firebird 的包容器下列出公开函数和过程。Oracle 使用 SUBPROGRAM_ID 区分重载，并显示输入类型；参数目录按成员身份读取。成员的调用 SQL 分别限定 Schema、包和成员名，Oracle 重载输入使用显式类型转换。
+
+从成员入口打开的定义页编辑完整包体，编译也作用于完整包体。成员菜单不提供独立新建、删除、重命名或调试；成员增删须同时维护包规范和包体。保存成员前同时核对包规范指纹及包体定义。包规范、包体本身的跨数据库操作见[程序包功能说明](package-objects.md)。
+
+SUNDB、Inceptor、ArgoDB 未开放未经确认的触发器设计入口，不把其他产品的触发器语法套用到这些连接。
 
 ## 重现验证
 

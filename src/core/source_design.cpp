@@ -1,3 +1,4 @@
+#include "navidog/package_members.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/vendor_routines.hpp"
 #include "navidog/routine_design.hpp"
@@ -19,7 +20,7 @@ bool mysql(K k){return navidog::isMySqlFamily(k);}
 sql::Dialect dialect(K k){return mysql(k)?sql::Dialect::MySQL:navidog::usesNativePostgres(k)?sql::Dialect::PostgreSQL:usesOracleSql(k)?sql::Dialect::Oracle:k==K::SQLServer?sql::Dialect::SQLServer:sql::Dialect::SQLite;}
 QString literal(QString text,K k){if(mysql(k))return text.isEmpty()?"''":"CONVERT(X'"+QString::fromLatin1(text.toUtf8().toHex())+"' USING utf8mb4)";if(navidog::usesPostgresCompatibleSql(k))text.replace("\\","\\\\");text.replace("'","''");return (navidog::usesPostgresCompatibleSql(k)?"E'":k==K::SQLServer?"N'":"'")+text+"'";}
 QueryResult checked(Database& db,QString sql,const Cancellation& cancel,QueryLimits limits={}){if(cancel->load())fail("操作已停止");auto result=db.executeDefinition(sql,limits,cancel);if(result.cancelled)fail("操作已停止");if(!result.error.isEmpty())fail(result.error);return result;}
-QString qualified(const ConnectionProfile& p,const CatalogNode& n){return tableQualifiedName(p,n);}
+QString qualified(const ConnectionProfile& p,const CatalogNode& n){if(isPackageMember(n))return tableQualifiedName(p,packageMemberBody(n))+"."+quoteIdentifier(n.object,p.driver);return tableQualifiedName(p,n);}
 sql::StatementSpan definitionSpan(const QByteArray& bytes,K kind){
     const std::string_view source(bytes.constData(),bytes.size());
     if(mysql(kind)){
@@ -136,6 +137,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
     return n.kind=="function"?"CREATE FUNCTION "+name+"(@p_value int)\nRETURNS int AS\nBEGIN\n    RETURN @p_value;\nEND":"CREATE PROCEDURE "+name+" @p_value int AS\nBEGIN\n    SELECT @p_value AS result;\nEND";
 }
 QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& original,const CatalogNode& node){
+    if(isPackageMember(node))return rewritePackageTarget(sql,original,packageMemberBody(node));
     if(isPackageObject(node.kind))return rewritePackageTarget(sql,original,node);
     if(isRoutineObject(node.kind) && hasSpecializedRoutineDesign(original.driver))return rewriteRoutineTarget(sql,original,node);
     auto p=original;if(isRoutineObject(node.kind) || (node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);
@@ -166,7 +168,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
         else if(p.driver==K::Redshift){if(mode!="OUT")args<<"CAST(NULL AS "+type+") /* "+comment(parameter.name+" "+detail)+" */";}
         else if((n.kind=="procedure" || mode!="OUT") && !(p.driver==K::Firebird && mode=="OUT"))args<<(navidog::usesNativePostgres(p.driver) && mode=="VARIADIC"?"VARIADIC ":"")+QString("NULL")+(navidog::usesNativePostgres(p.driver)?"::"+type:QString{})+" /* "+comment(parameter.name+" "+detail)+" */";
     }
-    if(usesOracleSql(p.driver)){if(n.kind=="function" && oracleType(returnType)=="SYS_REFCURSOR")oracleBlock=true;if(!oracleBlock){QStringList nulls;for(auto parameter:definition.parameters)if(parameter.name!="RETURN" && !parameter.detail.startsWith("OUT"))nulls<<"NULL /* "+comment(parameter.name+" "+parameter.detail)+" */";return "SELECT "+name+"("+nulls.join(", ")+") AS result FROM dual;";}
+    if(usesOracleSql(p.driver)){if(n.kind=="function" && oracleType(returnType)=="SYS_REFCURSOR")oracleBlock=true;if(!oracleBlock){QStringList nulls;for(auto parameter:definition.parameters)if(parameter.name!="RETURN" && !parameter.detail.startsWith("OUT"))nulls<<(isPackageMember(n)?"CAST(NULL AS "+oracleType(parameter.detail.mid(parameter.detail.indexOf(' ')+1))+")":QString("NULL"))+" /* "+comment(parameter.name+" "+parameter.detail)+" */";return "SELECT "+name+"("+nulls.join(", ")+") AS result FROM dual;";}
         if((!outputs.isEmpty() || !implicit.isEmpty() || (n.kind=="function" && oracleType(returnType)=="SYS_REFCURSOR")) && (p.version==DatabaseVersion::Oracle11 || p.detectedVersion==DatabaseVersion::Oracle11))fail("Oracle 11 不支持隐式结果返回，请按定义手动编写 OUT 参数调用");
         if(n.kind=="function"){auto type=oracleType(returnType);if(type.isEmpty())fail("无法读取函数返回类型，请重新读取定义");declarations<<"    v_result "+type+";";if(type=="SYS_REFCURSOR")implicit<<"    DBMS_SQL.RETURN_RESULT(v_result);";else outputs<<"v_result AS result";}
         QString sql=declarations.isEmpty()?QString{}:"DECLARE\n"+declarations.join('\n');if(!outputs.isEmpty())sql+="\n    v_output SYS_REFCURSOR;";sql+=(sql.isEmpty()?"BEGIN\n    ":"\nBEGIN\n    ")+QString(n.kind=="function"?"v_result := ":"")+name+"("+args.join(", ")+");";
@@ -182,12 +184,14 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     auto sql=setup.join('\n');if(!sql.isEmpty())sql+='\n';sql+=(n.kind=="function"?((navidog::usesNativePostgres(p.driver) && hasOutput) || (p.driver==K::DuckDb && definition.creationContext["tableMacro"].toBool())?"SELECT * FROM ":"SELECT "):"CALL ")+name+"("+args.join(", ")+");";if(!outputs.isEmpty())sql+="\nSELECT "+outputs.join(", ")+";";return sql;
 }
 QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
+    if(isPackageMember(n))fail("包成员请通过完整包规范和包体增删");
     if(isPackageObject(n.kind))return packageDropSql(original,n);
     if((isRoutineObject(n.kind) || n.kind=="trigger") && !supportsSourceDesign(original.driver,n.kind))fail("此数据库不支持此对象的定义编辑");
     if(isRoutineObject(n.kind) && hasSpecializedRoutineDesign(original.driver))return routineDropSql(original,n);
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?"MATERIALIZED VIEW":n.kind.toUpper())+" "+name;}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
+    if(isPackageMember(node))return readPackageMember(db,original,node,cancel);
     if(isPackageObject(node.kind))return readPackageDefinition(db,original,node,cancel);
     if((isRoutineObject(node.kind) || node.kind=="trigger") && !supportsSourceDesign(original.driver,node.kind))fail("此数据库不支持此对象的定义编辑");
     if(isRoutineObject(node.kind) && hasSpecializedRoutineDesign(original.driver))return readRoutineDefinition(db,original,node,cancel);
@@ -248,6 +252,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if(isRoutineObject(node.kind)){auto n=node;n.kind="parameters";auto parameters=loadCatalog(db,original,n,cancel);if(!parameters.error.isEmpty())fail(parameters.error);if(parameters.truncated)fail("例程参数超过读取上限");out.parameters=parameters.nodes;if(original.driver==K::Doltgres)out.node.detail=routineInputTypeSignature(out.parameters);}return out;
 }
 SourceDesignResult applySourceChanges(const ConnectionProfile& original,const SourceDefinition& before,const CatalogNode& node,const QString& sql,bool remove,const Cancellation& cancel){
+    if(isPackageMember(node))return applyPackageMember(original,before,node,sql,remove,cancel);
     if(isPackageObject(node.kind))return applyPackageChanges(original,before,node,sql,remove,cancel);
     if(isRoutineObject(node.kind) && hasSpecializedRoutineDesign(original.driver))return applyRoutineChanges(original,before,node,sql,remove,cancel);
     auto p=original;if(isRoutineObject(node.kind) || (node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);

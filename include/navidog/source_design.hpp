@@ -18,6 +18,7 @@ struct SourceDesignResult {
     bool applied=false,deleted=false,rolledBack=false,restored=false,partial=false,cancelled=false;
 };
 inline bool isRoutineObject(const QString& kind) {return kind=="function" || kind=="procedure";}
+inline bool isPackageMember(const CatalogNode& n) {return isRoutineObject(n.kind) && !n.tableProperties.value("packageName").toString().isEmpty();}
 inline bool isSourceRelation(const QString& kind) {return kind=="view" || kind=="materializedView";}
 bool supportsSourceDesign(DatabaseKind,const QString& kind);
 QString sourceTemplate(const ConnectionProfile&,const CatalogNode&);

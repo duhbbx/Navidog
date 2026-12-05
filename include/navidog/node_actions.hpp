@@ -371,4 +371,10 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
     return actions;
 }
 
+inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
+    auto actions=nodeActions(n.kind,opened,driver);
+    if((driver==DatabaseKind::Inceptor || driver==DatabaseKind::ArgoDb) && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::DropSource);
+    if(isPackageMember(n))for(auto a:{NodeAction::NewSource,NodeAction::DropSource,NodeAction::DropCascade,NodeAction::RenameObject,NodeAction::DebugSource})actions.removeAll(a);
+    return actions;
+}
 }

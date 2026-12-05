@@ -161,7 +161,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           : navigation_->namespaceOpen(item);
   using A = navidog::NodeAction;
   auto decoratedCount = menu.actions().size();
-  for (auto action : navidog::nodeActions(kind, opened, driver)) {
+  for (auto action : navidog::nodeActions(node, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
     case A::OpenQueryLibrary:
@@ -475,7 +475,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::EditSource:
-      added = menu.addAction("设计 / 编辑定义…", this,
+      added = menu.addAction(navidog::isPackageMember(node)?"编辑所属包体…":"设计 / 编辑定义…", this,
                              [this, item] { openSource(item, true); });
       break;
     case A::DropSource:
@@ -503,7 +503,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::TriggerFunction:
       added=menu.addAction("打开触发函数…",this,[this,id,node]{openTriggerFunction(id,node);});break;
     case A::CompileObject:
-      added = menu.addAction("编译" + navidog::catalogObjectTypeName(kind), this,
+      added = menu.addAction(navidog::isPackageMember(node)?QString("编译所属包体"):"编译" + navidog::catalogObjectTypeName(kind), this,
         [this, id, node] { changeObject(id, node, navidog::CatalogObjectChange::Compile); });
       added->setObjectName("contextCompileObject");
       added->setEnabled(idle && sourceWritable);

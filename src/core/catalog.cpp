@@ -1,3 +1,4 @@
+#include "navidog/package_members.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/sequence_design.hpp"
@@ -1472,7 +1473,14 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
 static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
                                       const CatalogNode& n, const Cancellation& cancel,
                                       std::optional<TableDefinition>& definition) {
-  if (n.kind == "packages" || isPackageObject(n.kind)) return loadPackageCatalog(db,p,n,cancel);
+  if(isPackageMember(n) || (n.kind=="parameters" && n.tableProperties.contains("packageName")))return loadPackageMembers(db,p,n,cancel);
+  if (n.kind == "packages" || isPackageObject(n.kind)) {
+    auto result=loadPackageCatalog(db,p,n,cancel);
+    if(n.kind=="package" && supportsPackageMembers(p.driver) && result.error.isEmpty()){
+      const auto members=loadPackageMembers(db,p,n,cancel);result.nodes+=members.nodes;result.error=members.error;result.cancelled|=members.cancelled;result.truncated|=members.truncated;
+    }
+    return result;
+  }
   if (n.kind == "sequences") return loadSequenceCatalog(db,p,n,cancel);
   if (n.kind == "sequence") return {};
   CatalogResult result;

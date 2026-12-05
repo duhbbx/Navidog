@@ -48,7 +48,7 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     connect(outlineToggle, &QToolButton::toggled, tabs, [tabs, area = editorArea_](bool open) {
         if (open) tabs->setCurrentWidget(area);
     });auto* parameterPage=new QWidget(tabs);auto* parameterLayout=new QVBoxLayout(parameterPage);parameterLayout->setContentsMargins(0,0,0,0);auto* table=new QTableView;parameters=new QStandardItemModel(table);parameters->setHorizontalHeaderLabels({"参数","类型 / 模式"});table->setModel(parameters);table->setSelectionBehavior(QAbstractItemView::SelectItems);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setAlternatingRowColors(true);table->horizontalHeader()->setStretchLastSection(true);table->horizontalHeader()->setDefaultSectionSize(220);parameterLayout->addWidget(table);auto* help=new QLabel(p.driver==navidog::DatabaseKind::Iris && existing ? "参数和成员属性由所属类维护；此页显示当前签名，定义页编辑成员源码体。" : "在完整定义中修改参数，保存后重新读取。例程内部变量可在定义中查看和编辑。");help->setContentsMargins(12,8,12,8);parameterLayout->addWidget(help);if(navidog::isRoutineObject(n.kind))tabs->addTab(parameterPage,"参数");else parameterPage->hide();
-    if(navidog::isRoutineObject(n.kind) && (navidog::debugCapabilities(p.driver,p.serverVersion).backend!=navidog::DebugBackend::None || (p.driver==navidog::DatabaseKind::MySQL && n.kind=="procedure"))){debugger=new DebugPane(editor,this);tabs->addTab(debugger,navidog::debugCapabilities(p.driver,p.serverVersion).backend==navidog::DebugBackend::None?"辅助调试":"调试");editor->setDebugAssistanceEnabled(true);
+    if(!navidog::isPackageMember(n) && navidog::isRoutineObject(n.kind) && (navidog::debugCapabilities(p.driver,p.serverVersion).backend!=navidog::DebugBackend::None || (p.driver==navidog::DatabaseKind::MySQL && n.kind=="procedure"))){debugger=new DebugPane(editor,this);tabs->addTab(debugger,navidog::debugCapabilities(p.driver,p.serverVersion).backend==navidog::DebugBackend::None?"辅助调试":"调试");editor->setDebugAssistanceEnabled(true);
     connect(debugger,&DebugPane::activated,this,[this]{sections_->setCurrentWidget(debugger);});
     connect(debugger,&DebugPane::changed,this,&SourcePane::draftChanged);
     connect(debugger,&DebugPane::activityChanged,this,[this]{setBusy(serviceBusy_);});
@@ -67,6 +67,7 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     if(navidog::isPackageObject(n.kind))message->setText(n.kind=="packageBody"?"包体需实现包头中声明的子程序。保存包体保留包头。":"先保存包头，再通过包菜单新建 / 打开包体。修改包头后请检查包体；删除包头会同时删除包体。");
     if(p.driver==navidog::DatabaseKind::MariaDB && navidog::isPackageObject(n.kind) && n.kind!="packageBody")message->setText("MariaDB 替换已有包头时会删除包体。保存前会完整读取包体并保留为草稿；保存包头后，请核对并重新保存包体。");
     if(p.driver==navidog::DatabaseKind::GBase8s && navidog::isPackageObject(n.kind))message->setText("GBase 8s 包 DDL 需要以所属用户连接，JDBC URL 需启用 DELIMIDENT=y。替换包头会删除包体，原包体将保留为恢复草稿。");
+    if(navidog::isPackageMember(n))message->setText("当前定义页编辑所属包的完整包体；保存和编译会作用于整个包体。参数页仅显示当前成员。成员增删请同时维护包规范和包体。");
     if(p.http.enabled)message->setText("HTTP 连接可读取定义。保存对象请使用直连或 SSH 连接。");
     if(!existing){try{editor->setPlainText(navidog::sourceTemplate(p,n));}catch(const std::exception& error){message->setText(QString::fromUtf8(error.what()));}}
     if(debugger)debugger->setContext(profile,baseline);
@@ -78,7 +79,7 @@ bool SourcePane::sqlToolsAvailable()const{
         !(profile.driver==navidog::DatabaseKind::Iris && baseline.creationContext.value("sourceFormat").toString()!="iris-query");
 }
 navidog::CatalogNode SourcePane::desiredNode()const{
-    if(baseline.exists && (node.kind=="sequence" || navidog::isPackageObject(node.kind)))return baseline.node;
+    if(baseline.exists && (node.kind=="sequence" || navidog::isPackageObject(node.kind) || navidog::isPackageMember(node)))return baseline.node;
     // Body names are bound to their package, including spaces in quoted names.
     if(node.kind=="packageBody")return node;
     auto n=node;n.object=n.name=name->text().trimmed();return n;
@@ -106,7 +107,7 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     const bool writable=editableSequence && navidog::supportsSourceDesign(profile.driver,node.kind) && !readOnly && !profile.readOnly && !profile.http.enabled;
     compile->setEnabled(navidog::supportsObjectCompile(profile.driver,node.kind) && writable && ready && baseline.exists && !dirty());
     properties->setEnabled(!busy && loaded && baseline.exists && navidog::supportsObjectProperties(profile.driver,node.kind));
-    const bool debugSupported=navidog::isRoutineObject(node.kind) && (navidog::debugCapabilities(profile.driver,profile.serverVersion).backend!=navidog::DebugBackend::None ||
+    const bool debugSupported=!navidog::isPackageMember(node) && navidog::isRoutineObject(node.kind) && (navidog::debugCapabilities(profile.driver,profile.serverVersion).backend!=navidog::DebugBackend::None ||
         (profile.driver==navidog::DatabaseKind::MySQL && node.kind=="procedure"));
     debug->setVisible(debugSupported);debug->setEnabled(debugSupported && ready && parameterMetadataLoaded_ && baseline.exists && !dirty());
     save->setEnabled(writable && ready && dirty());reload->setEnabled(!activeDebug && !busy && (baseline.exists || baseline.creationContext.value("packageRecovery").toBool() || baseline.creationContext.value("packageCreateOutcomeUncertain").toBool()));
@@ -123,7 +124,7 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     editor->setSqlToolsEnabled(sqlToolsAvailable(),sqlToolsAvailable());
     if(!sqlToolsAvailable())editorArea_->setOutlineOpen(false);
     const auto language=baseline.creationContext.value("language").toString();
-    sections_->setTabText(0,objectScript?(language.isEmpty()?QString("ObjectScript"):language)+" 源码":"定义");
+    sections_->setTabText(0,navidog::isPackageMember(node)?QString("所属包体"):objectScript?(language.isEmpty()?QString("ObjectScript"):language)+" 源码":"定义");
 }
 QJsonObject SourcePane::sessionState()const {
     QJsonObject state{{"debugger",debugger?debugger->sessionState():QJsonObject{}},{"kind","source"},{"profileId",profileId},{"database",database},{"node",nodeJson(desiredNode())},{"baselineNode",nodeJson(baseline.node)},{"exists",baseline.exists},{"baselineSql",baseline.sql},{"sqlMode",baseline.sqlMode},{"debugSql",baseline.debugSql},{"creationContext",baseline.creationContext},{"outlineOpen",editorArea_->outlineOpen()},{"sql",editor->toPlainText()}};
