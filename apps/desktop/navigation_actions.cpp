@@ -190,6 +190,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = menu.addAction(drop ? "删除索引" : "新建索引", this, [this, id, node, drop] {
         cqlIndexDialog(id, node, drop);
       });
+      added->setObjectName(drop ? "contextDropCqlIndex" : "contextNewCqlIndex");
       added->setEnabled(idle && !readOnly);
       break;
     }
@@ -553,7 +554,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                              [this, item] { openSource(item, true); });
       break;
     case A::DropSource:
-      added = menu.addAction("删除" + navidog::catalogObjectTypeName(kind),
+      added = menu.addAction(navidog::isCqlFamily(driver) && kind == "view" ? "删除物化视图"
+                                 : "删除" + navidog::catalogObjectTypeName(kind),
                              this, [this, item] { dropSource(item); });
       added->setObjectName("contextDropObject");
       added->setEnabled(idle && sourceWritable);
@@ -601,7 +603,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::ObjectProperties:
-      added = menu.addAction("属性", this, [this, id, node] { showObjectProperties(id, node); });
+      added = menu.addAction(navidog::isCqlFamily(driver) && (kind == "table" || kind == "view")
+                                 ? "属性 / CQL 定义" : "属性",
+                             this, [this, id, node] { showObjectProperties(id, node); });
       added->setObjectName("contextObjectProperties");
       break;
     case A::DebugSource:

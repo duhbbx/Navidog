@@ -2176,6 +2176,21 @@ private slots:
         QVERIFY(std::any_of(details.properties.cbegin(), details.properties.cend(), [](const auto& property) {
             return property.first == "索引目标" && property.second.contains("label");
         }));
+        if (kind == "scylla") {
+            auto views = table;
+            views.kind = "views";
+            const auto catalog = loadCatalog(*db, profile, views, token);
+            QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+            const auto internal = std::find_if(catalog.nodes.cbegin(), catalog.nodes.cend(), [&](const auto& node) {
+                return node.object == index.name + "_index";
+            });
+            QVERIFY(internal != catalog.nodes.cend());
+            QVERIFY(!nodeActions(*internal, true, profile.driver).contains(NodeAction::DropSource));
+            auto unclassified = *internal;
+            unclassified.tableProperties.clear();
+            const auto guarded = changeCatalogObject(profile, unclassified, CatalogObjectChange::Drop, token);
+            QVERIFY(guarded.error.contains("索引内部视图"));
+        }
         const auto queryable = [&] {
             try {
                 const auto selected = db->execute("SELECT id FROM " + target + " WHERE label='owned'", {}, token);
@@ -2195,6 +2210,89 @@ private slots:
         const auto kept = db->execute("SELECT label FROM " + target + " WHERE id=1", {}, token);
         QVERIFY2(kept.error.isEmpty(), qPrintable(kept.error));
         QCOMPARE(kept.rows.front().value(0).toString(), QString("owned"));
+    }
+
+    void ownedCqlRelationDetails() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+            port <= 0 || (kind != "cassandra" && kind != "scylla"))
+            QSKIP("需要独立、启用物化视图的 Cassandra 或 ScyllaDB 测试实例");
+        ConnectionProfile profile;
+        profile.driver = kind == "cassandra" ? DatabaseKind::Cassandra : DatabaseKind::ScyllaDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "cassandra";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.tls = false;
+        const auto db = connectDatabase(profile);
+        const auto cancel = cancellation();
+        CatalogNode table;
+        table.kind = "table";
+        table.schema = "ndg_relation_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+        table.object = table.name = "Items";
+        const auto source = table.schema + ".\"Items\"";
+        const auto cleanup = qScopeGuard([&] {
+            try { db->execute("DROP KEYSPACE IF EXISTS " + table.schema, {}, cancel); } catch (const std::exception&) {}
+        });
+        const auto create = db->execute("CREATE KEYSPACE " + table.schema +
+            " WITH replication={'class':'SimpleStrategy','replication_factor':1}", {}, cancel);
+        QVERIFY2(create.error.isEmpty(), qPrintable(create.error));
+        const auto relation = db->execute("CREATE TABLE " + source +
+            " (id int PRIMARY KEY, label text) WITH comment='owned source' AND default_time_to_live=600", {}, cancel);
+        QVERIFY2(relation.error.isEmpty(), qPrintable(relation.error));
+        auto view = table;
+        view.kind = "view";
+        view.object = view.name = "owned_view";
+        const auto createdView = db->execute("CREATE MATERIALIZED VIEW " + table.schema + "." + view.object +
+            " AS SELECT * FROM " + source + " WHERE id IS NOT NULL PRIMARY KEY (id)"
+            " WITH comment='owned view'", {}, cancel);
+        QVERIFY2(createdView.error.isEmpty(), qPrintable(createdView.error));
+        const auto catalogNode = [&](const QString& category, const QString& target) {
+            auto parent = table;
+            parent.kind = category;
+            const auto catalog = loadCatalog(*db, profile, parent, cancel);
+            for (const auto& candidate : catalog.nodes)
+                if (candidate.object == target) return candidate;
+            return CatalogNode{};
+        };
+        table = catalogNode("tables", table.object);
+        view = catalogNode("views", view.object);
+        QVERIFY(!QUuid(table.key).isNull());
+        QVERIFY(!QUuid(view.key).isNull());
+        for (const auto& node : {table, view}) {
+            const auto actions = nodeActions(node, true, profile.driver);
+            QVERIFY(actions.contains(NodeAction::ObjectProperties));
+            QVERIFY(actions.contains(NodeAction::DropSource));
+            const auto details = readCatalogObjectDetails(*db, profile, node, cancel);
+            QVERIFY2(details.error.isEmpty(), qPrintable(details.error));
+            QVERIFY2(details.warning.isEmpty(), qPrintable(details.warning));
+            QVERIFY(details.sql.contains(node.kind == "view" ? "CREATE MATERIALIZED VIEW" : "CREATE TABLE", Qt::CaseInsensitive));
+            const auto expected = node.kind == "view" ? qMakePair(QString("源表"), table.name)
+                                                       : qMakePair(QString("默认 TTL（秒）"), QString("600"));
+            QVERIFY(details.properties.contains(expected));
+        }
+        auto missing = table;
+        missing.object = missing.name = "missing";
+        QVERIFY(!readCatalogObjectDetails(*db, profile, missing, cancel).error.isEmpty());
+        auto protectedNode = table;
+        protectedNode.schema = "system_schema";
+        QVERIFY(!nodeActions(protectedNode, true, profile.driver).contains(NodeAction::DropSource));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, catalogObjectChangeSql(profile, protectedNode, CatalogObjectChange::Drop));
+        auto stale = table;
+        stale.key = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto rejected = changeCatalogObject(profile, stale, CatalogObjectChange::Drop, cancel);
+        QVERIFY(rejected.error.contains("对象已变化"));
+        const auto dependency = changeCatalogObject(profile, table, CatalogObjectChange::Drop, cancel);
+        QVERIFY(!dependency.applied);
+        QVERIFY(!dependency.error.isEmpty());
+        const auto dropView = changeCatalogObject(profile, view, CatalogObjectChange::Drop, cancel);
+        QVERIFY2(dropView.applied, qPrintable(dropView.error));
+        QVERIFY(!catalogNode("tables", table.object).key.isEmpty());
+        QVERIFY(catalogNode("views", view.object).key.isEmpty());
+        const auto dropTable = changeCatalogObject(profile, table, CatalogObjectChange::Drop, cancel);
+        QVERIFY2(dropTable.applied, qPrintable(dropTable.error));
+        QVERIFY(catalogNode("tables", table.object).key.isEmpty());
     }
 
     void ownedCqlRoleLifecycle() {
@@ -3113,9 +3211,10 @@ private slots:
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_PORT");
         if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_OWNED") != 1 || kind.isEmpty() || port <= 0)
             QSKIP("需要单独创建、有表空间管理权限的测试服务");
+        const bool timescale = kind == "postgres" && qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_TIMESCALE") == 1;
         ConnectionProfile profile;
-        profile.driver = kind == "oracle" ? DatabaseKind::Oracle
-            : kind == "mysql" ? DatabaseKind::MySQL : DatabaseKind::PostgreSQL;
+        profile.driver = kind == "oracle" ? DatabaseKind::Oracle : kind == "mysql" ? DatabaseKind::MySQL
+            : timescale ? DatabaseKind::TimescaleDb : DatabaseKind::PostgreSQL;
         profile.id = "owned-tablespace-test";
         profile.host = "127.0.0.1";
         profile.port = port;
@@ -3331,9 +3430,18 @@ private slots:
         const auto removed = db->execute("DROP TABLE " + table + (kind == "oracle" ? " PURGE" : ""), {}, token);
         QVERIFY2(removed.error.isEmpty(), qPrintable(removed.error));
         if (kind == "postgres") {
-            const auto marker = db->execute("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY)", {}, token);
+            const auto marker = db->execute("CREATE TABLE " + table +
+                (timescale ? " (id INT, measured_at TIMESTAMPTZ NOT NULL)" : " (id INTEGER PRIMARY KEY)"), {}, token);
             QVERIFY2(marker.error.isEmpty(), qPrintable(marker.error));
-            const auto inserted = db->execute("INSERT INTO " + table + " VALUES (27)", {}, token);
+            if (timescale) {
+                const auto extension = db->execute("CREATE EXTENSION IF NOT EXISTS timescaledb", {}, token);
+                QVERIFY2(extension.error.isEmpty(), qPrintable(extension.error));
+                const auto hypertable = db->executeBound("SELECT create_hypertable($1::regclass, 'measured_at')",
+                    {"public." + table}, {}, token);
+                QVERIFY2(hypertable.error.isEmpty(), qPrintable(hypertable.error));
+            }
+            const auto inserted = db->execute("INSERT INTO " + table +
+                (timescale ? " VALUES (27, TIMESTAMPTZ '2026-01-01 00:00:00+00')" : " VALUES (27)"), {}, token);
             QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
             CatalogNode database;
             database.kind = "database";

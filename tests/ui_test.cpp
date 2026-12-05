@@ -736,6 +736,97 @@ private slots:
             QVERIFY(action->text() != "管理表空间");
     }
 
+    void mongoDatabaseAndCqlIndexForms() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile mongo;
+        mongo.id = "owned-mongo-ui";
+        mongo.name = "Owned MongoDB";
+        mongo.driver = DatabaseKind::MongoDb;
+        mongo.host = "127.0.0.1";
+        mongo.port = 1;
+        mongo.tls = false;
+        mongo.credentialSource = CredentialSource::Passwordless;
+        auto cql = mongo;
+        cql.id = "owned-cql-ui";
+        cql.name = "Owned Cassandra";
+        cql.driver = DatabaseKind::Cassandra;
+        ProfileStore(localStorePath(directory.path())).save({mongo, cql});
+        MainWindow window(directory.path());
+        window.show();
+        auto* nav = window.findChild<NavigationPane*>("navigationPane");
+        QVERIFY(nav);
+        const auto setNode = [](QTreeWidgetItem& item, const ConnectionProfile& profile, const CatalogNode& node) {
+            item.setData(0, Qt::UserRole, profile.id);
+            item.setData(0, Qt::UserRole+2, QVariant::fromValue(node));
+        };
+        QTreeWidgetItem item;
+        CatalogNode node;
+        node.kind = "connection";
+        setNode(item, mongo, node);
+        QMenu createMenu;
+        nav->populateContextMenu(&createMenu, &item);
+        auto* create = createMenu.findChild<QAction*>("contextNewDatabase");
+        QVERIFY(create && create->isEnabled());
+        bool mongoPreview = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto close = qScopeGuard([&] { dialog->reject(); });
+            QCOMPARE(dialog->objectName(), QString("namespaceDialog"));
+            auto* database = dialog->findChild<QLineEdit*>("namespaceName");
+            auto* collection = dialog->findChild<QLineEdit*>("mongoFirstCollection");
+            auto* sql = dialog->findChild<QPlainTextEdit*>("namespaceSqlPreview");
+            auto* apply = dialog->findChild<QPushButton*>("executeNamespaceCreate");
+            QVERIFY(database && collection && sql && apply);
+            database->setText("owned_db");
+            QVERIFY(!apply->isEnabled());
+            collection->setText("owned_items");
+            QVERIFY(apply->isEnabled());
+            QVERIFY(sql->toPlainText().contains("owned_items"));
+            mongoPreview = true;
+        });
+        create->trigger();
+        QVERIFY(mongoPreview);
+
+        node.kind = "index";
+        node.schema = "owned_keyspace";
+        node.object = "items";
+        node.name = node.key = "OwnedIndex";
+        setNode(item, cql, node);
+        QMenu dropMenu;
+        nav->populateContextMenu(&dropMenu, &item);
+        auto* drop = dropMenu.findChild<QAction*>("contextDropCqlIndex");
+        QVERIFY(drop && drop->isEnabled());
+        bool dropPreview = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto close = qScopeGuard([&] { dialog->reject(); });
+            QCOMPARE(dialog->objectName(), QString("cqlIndexDialog"));
+            auto* name = dialog->findChild<QLineEdit*>("confirmNamespaceDrop");
+            auto* sql = dialog->findChild<QPlainTextEdit*>("cqlIndexPreview");
+            auto* apply = dialog->findChild<QPushButton*>("executeNamespaceDrop");
+            QVERIFY(name && sql && apply);
+            QVERIFY(!apply->isEnabled());
+            name->setText("ownedindex");
+            QVERIFY(!apply->isEnabled());
+            name->setText("OwnedIndex");
+            QVERIFY(apply->isEnabled());
+            QVERIFY(sql->toPlainText().contains("DROP INDEX \"owned_keyspace\".\"OwnedIndex\""));
+            dropPreview = true;
+        });
+        drop->trigger();
+        QVERIFY(dropPreview);
+
+        node.schema = "system_schema";
+        setNode(item, cql, node);
+        QMenu systemMenu;
+        nav->populateContextMenu(&systemMenu, &item);
+        QVERIFY(!systemMenu.findChild<QAction*>("contextDropCqlIndex"));
+    }
+
     void ownedSequenceParameterMenuLifecycle() {
         using namespace navidog;
         const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");

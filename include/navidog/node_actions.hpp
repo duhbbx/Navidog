@@ -134,7 +134,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return {opened ? A::CloseDatabase : A::OpenDatabase, A::NamespaceProperties,
             A::EditDatabase, A::NewSchema, A::DropNamespace, A::Separator, A::NewQuery, A::Refresh, A::CopyName};
     if (isCqlFamily(driver)) {
-        if (kind == "table") return {A::Preview, A::Definition, A::NewQuery, A::NewCqlIndex, A::Refresh, A::CopyName};
+        if (kind == "table") return {A::Preview, A::Definition, A::ObjectProperties, A::NewQuery, A::NewCqlIndex, A::DropSource, A::Refresh, A::CopyName};
+        if (kind == "view") return {A::Preview, A::Definition, A::ObjectProperties, A::NewQuery, A::DropSource, A::Refresh, A::CopyName};
         if (kind == "indexes") return {A::NewCqlIndex, A::Refresh, A::CopyName};
         if (kind == "index") return {A::ObjectProperties, A::DropCqlIndex, A::Refresh, A::CopyName};
     }
@@ -437,9 +438,15 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     auto actions=nodeActions(n.kind,opened,driver);
     if (n.kind == "database" && (n.database == "template0" || n.database == "template1"))
         actions.removeAll(NodeAction::SetDatabaseTablespace);
-    if (isCqlFamily(driver) && isSystemKeyspace(n.schema)) {
-        actions.removeAll(NodeAction::NewCqlIndex);
-        actions.removeAll(NodeAction::DropCqlIndex);
+    if (isCqlFamily(driver)) {
+        const bool system = isSystemKeyspace(n.schema);
+        if (system) {
+            actions.removeAll(NodeAction::NewCqlIndex);
+            actions.removeAll(NodeAction::DropCqlIndex);
+        }
+        if ((n.kind == "table" || n.kind == "view") &&
+            (system || n.key.isEmpty() || n.tableProperties.value("indexStorageView").toBool()))
+            actions.removeAll(NodeAction::DropSource);
     }
     if (driver == DatabaseKind::MongoDb && n.kind == "database" && isSystemMongoDatabase(n.database))
         actions.removeAll(NodeAction::DropNamespace);

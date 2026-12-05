@@ -120,10 +120,14 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     const auto action = cascade ? QString("级联删除") : QString("删除");
     Dialog dialog(parent);
     dialog.setObjectName("sourceDropDialog");
-    dialog.setWindowTitle(action + catalogObjectTypeName(node.kind));
+    const auto type = isCqlFamily(profile.driver) && node.kind == "view"
+        ? QString("物化视图") : catalogObjectTypeName(node.kind);
+    dialog.setWindowTitle(action + type);
     dialog.resize(690, 275);
     auto* layout = new QVBoxLayout(&dialog);
-    auto message = QString("将%1 %2“%3”。").arg(action, catalogObjectTypeName(node.kind), node.object);
+    auto message = QString("将%1 %2“%3”。").arg(action, type, node.object);
+    if (isCqlFamily(profile.driver) && node.kind == "table")
+        message += "表及其数据将永久删除，数据库会检查物化视图依赖。";
     if(node.kind=="package" || node.kind=="packageSpec")message+="删除包头会同时删除包体及包内所有子程序。";
     if(node.kind=="packageBody")message+="仅删除包体，保留包头声明。";
     if (cascade) message += profile.driver == DatabaseKind::Oracle ?

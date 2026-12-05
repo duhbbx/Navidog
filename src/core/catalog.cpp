@@ -283,7 +283,7 @@ CatalogResult loadIoTDbCatalog(Database &db,const ConnectionProfile &p,const Cat
   return out;
 }
 
-CatalogResult loadCassandraCatalog(Database &db,const CatalogNode &parent,const Cancellation &cancel) {
+CatalogResult loadCassandraCatalog(Database &db, DatabaseKind driver, const CatalogNode &parent, const Cancellation &cancel) {
   CatalogResult out;
   if (cancel->load()) { out.cancelled = true; return out; }
   if (parent.kind == "schema") {
@@ -302,11 +302,11 @@ CatalogResult loadCassandraCatalog(Database &db,const CatalogNode &parent,const 
     query = "SELECT keyspace_name FROM system_schema.keyspaces";
     kind = "schema";
   } else if (parent.kind == "tables") {
-    query = "SELECT table_name,comment FROM system_schema.tables WHERE keyspace_name=?";
+    query = "SELECT table_name,comment,id FROM system_schema.tables WHERE keyspace_name=?";
     params = {parent.schema};
     kind = "table";
   } else if (parent.kind == "views") {
-    query = "SELECT view_name,base_table_name FROM system_schema.views WHERE keyspace_name=?";
+    query = "SELECT view_name,base_table_name,id FROM system_schema.views WHERE keyspace_name=?";
     params = {parent.schema};
     kind = "view";
   } else if (parent.kind == "columns") {
@@ -322,6 +322,18 @@ CatalogResult loadCassandraCatalog(Database &db,const CatalogNode &parent,const 
   out.cancelled = rows.cancelled;
   out.truncated = rows.truncated || rows.cellTruncated;
   if (out.cancelled || !out.error.isEmpty()) return out;
+  QSet<QString> indexViews;
+  bool indexViewsComplete = true;
+  if (driver == DatabaseKind::ScyllaDb && parent.kind == "views" &&
+      std::any_of(rows.rows.cbegin(), rows.rows.cend(), [](const auto& row) {
+        return row.value(0).toString().endsWith("_index");
+      })) {
+    const auto indexes = db.executeBound("SELECT index_name FROM system_schema.indexes WHERE keyspace_name=?",
+                                         {parent.schema}, {3000, 1024*1024, 8192}, cancel);
+    if (indexes.cancelled || cancel->load()) { out.cancelled = true; return out; }
+    indexViewsComplete = indexes.error.isEmpty() && !indexes.truncated && !indexes.cellTruncated;
+    for (const auto& index : indexes.rows) indexViews.insert(index.value(0).toString() + "_index");
+  }
   for (const auto &row : rows.rows) {
     auto detail = row.value(1).toString();
     const auto role = row.value(2).toString();
@@ -334,6 +346,12 @@ CatalogResult loadCassandraCatalog(Database &db,const CatalogNode &parent,const 
                       kind == "table" ? QString{} : detail);
     if (kind == "table")
       node.comment = detail;
+    if (kind == "table" || kind == "view")
+      node.key = row.value(2).toString();
+    if (kind == "view" && (indexViews.contains(node.name) ||
+        (!indexViewsComplete && node.name.endsWith("_index")))) {
+      node.tableProperties.insert("indexStorageView", true);
+    }
     out.nodes << std::move(node);
   }
   std::sort(out.nodes.begin(),out.nodes.end(),[](const auto &a,const auto &b) { return a.name < b.name; });
@@ -1111,7 +1129,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
-  if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,n,cancel);
+  if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p.driver,n,cancel);
   if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);
