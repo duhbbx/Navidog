@@ -201,6 +201,22 @@ void validateJoins(Compilation &c, const ModelStatement &query) {
         kinds[index] = KsqlSourceKind::Stream;
       } else if (*left == KsqlSourceKind::Table && *right == KsqlSourceKind::Table) {
         kinds[index] = KsqlSourceKind::Table;
+        const auto &leftRelation = query.relations.at(relation.left - 1);
+        if (relation.join == JoinKind::Full && relation.condition && !leftRelation.left) {
+          const auto &definition = query.tables.at(leftRelation.table).definition;
+          const auto &condition = query.expressions.at(relation.condition);
+          if (definition && definition->primaryKey.size() == 1 && condition.kind == ExprKind::Binary &&
+              condition.value == "=") {
+            for (const auto id : condition.operands) {
+              const auto &operand = query.expressions.at(id);
+              const auto &binding = operand.binding;
+              if (operand.kind == ExprKind::Name && binding && binding->scope == query.id &&
+                  binding->table == leftRelation.table && binding->column < definition->columns.size() &&
+                  definition->columns[binding->column].name != definition->primaryKey.front())
+                report(operand.origin, "ksqlDB foreign-key table joins do not support FULL OUTER JOIN");
+            }
+          }
+        }
       } else {
         report(range, "ksqlDB stream-table joins require the stream on the left");
       }

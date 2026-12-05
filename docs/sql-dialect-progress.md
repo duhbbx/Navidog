@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **9,217 条用例全部通过**，本批新增 3 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **9,219 条用例全部通过**，本批新增 5 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -52,7 +52,7 @@
 | 40 | Apache Pinot | 独立 MYSQL_ANSI 词法和查询前端。支持 SET、OPTION、EXPLAIN、名称绑定及明确单阶段模式下的查询限制。1.6 列表式建表、表属性、列角色、元数据查询及物理表类型已接入，并对照官方 SQL 编译器。 | 补物化视图、分组集版本门槛、文件摄取、多阶段原生执行和桌面连接。 |
 | 41 | CUBRID | 独立词法与查询前端，覆盖三种标识符引号、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX、写语句行数限制、SERIAL 数值界限与归属变更。已对照 11.4.7 官方服务端。 | 补集合类型、GROUP BY 方向、层次查询和 PL/CSQL。 |
 | 42 | SAP SQL Anywhere 17 | 独立词法和查询前端。三种引用方式、两种行注释、嵌套注释、转义、动态引号模式、可启用的 LIMIT、FIRST/TOP、带类型的变量与游标并发意图、临时表作用域及提交策略、列自动编号和计算列。 | 补原生表选项及 Watcom SQL；等可用环境后进行服务端校验。 |
-| 43 | ksqlDB | 独立词法与流式查询前端。覆盖流表定义、Kafka 主题属性、列角色与复合主键，三种聚合窗口、非对称连接窗口、重分区、ALTER 增列和可写列检查。已对照 0.29.0 官方 ANTLR 语法及 Confluent Platform 7.4.1 服务端。 | 补元数据命令、复合键连接及生产集群主题配置验证。 |
+| 43 | ksqlDB | 独立词法与流式查询前端。覆盖流表定义、Kafka 主题属性、列角色与复合主键，三种聚合窗口、非对称连接窗口、重分区、ALTER 增列和可写列检查。已对照 0.29.0 官方 ANTLR 语法及 ksqlDB 0.29.0、Confluent Platform 7.4.1 服务端。 | 补元数据命令、复合键连接及生产集群主题配置验证。 |
 | 44 | AlloyDB / AlloyDB Omni | PostgreSQL 家族独立配置。接入 VECTOR 维数与字面量、距离操作符及参数类型推断、ScaNN 索引键和版本选项。 | 运行厂商实例验收 ScaNN、目录和扩展版本，补 embedding 与列存管理。 |
 
 | 45 | IBM Netezza Performance Server | 独立前端，覆盖默认大写标识符、分布键、组织键、CTAS 输出别名、备份和保留时间选项、统计和 GROOM 命令、四种基表时态引用及历史列。 | 补查询尾部时态子句、Schema 和数据库层级保留策略、外部表、NZPLSQL 与服务端验收。 |
@@ -142,7 +142,7 @@
 | Apache Pinot | 102 | ANSI 引号与大小写、分页、CTE、EXPLAIN、SET 和 OPTION 作用域、查询引擎语义、列角色、表属性、两种物理表、SHOW 和 DROP |
 | CUBRID | 116 | 标识符和参数、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX 和 KEYLIMIT、SERIAL 定义、取值和归属变更 |
 | SAP SQL Anywhere 17 | 114 | ANSI、方括号和反引号，字符串及变量，FIRST/TOP 和 LIMIT，UPDATE/DELETE 分页，游标并发意图、脚本内变量生命周期、临时表目录遮蔽、自动编号及计算列 |
-| ksqlDB | 106 | 流表和消息头、Kafka 主题属性、复合主键、聚合及连接窗口、EMIT、重分区、目录更新和可写列 |
+| ksqlDB | 108 | 流表和消息头、Kafka 主题属性、复合主键、聚合及连接窗口、EMIT、重分区、目录更新和可写列 |
 | AlloyDB / AlloyDB Omni | 53 | PostgreSQL 名称与参数、VECTOR 类型和字面量、三种距离操作符、ScaNN 键和选项的类型与版本校验 |
 | IBM Netezza Performance Server | 93 | 默认名称规则、布局、CTAS、维护和事务检查、四种时态引用、参数绑定与历史列 |
 | VoltDB / Volt Active Data | 57 | 无引号名称和参数、表和流、分区键、ASSUMEUNIQUE、TTL、导出和迁移、目录绑定与版本边界 |
@@ -481,4 +481,4 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-05 · TimesTen Classic 和 Scaleout 新增 63 条本地用例。支持位置和命名参数，将分页参数推导为 32 位整数，保留 TT 原生类型、哈希页数、老化周期和分布方式。可检查主键与哈希索引、老化列的类型与非空约束、分布外键及 CTAS 输出宽度。依据 TimesTen 22.1 官方语法，服务端验收待做。 [查询](https://docs.oracle.com/en/database/other-databases/timesten/22.1/sql-reference/select.html) [建表](https://docs.oracle.com/en/database/other-databases/timesten/22.1/sql-reference/create-table.html) [数据类型](https://docs.oracle.com/en/database/other-databases/timesten/22.1/sql-reference/type-specifications.html)
 
-- 2026-12-05 · 在隔离的 Kafka 实例上运行 Confluent Platform 7.4.1 ksqlDB 服务端。核对流与表的建连、消息时间写入、两种连接窗口、重分区和 ALTER，新增 3 条回归。对照结果允许零长度的流连接窗口，拒绝空重分区键列表及为无键的 PARTITION BY NULL 指定有键格式。 [版本对应关系](https://docs.confluent.io/platform/8.0/ksqldb/operate-and-deploy/installation/legacy-documentation.html) [重分区和连接](https://docs.ksqldb.io/en/latest/developer-guide/joins/partition-data/)
+- 2026-12-05 · 在隔离的 Kafka 实例上运行 ksqlDB 0.29.0 和 Confluent Platform 7.4.1 服务端。核对流与表的建连、消息时间写入、两种连接窗口、重分区和 ALTER，新增 5 条回归，涵盖以外键连接两张表时禁止 FULL OUTER JOIN。对照结果允许零长度的流连接窗口，拒绝空重分区键列表及为无键的 PARTITION BY NULL 指定有键格式。 [版本对应关系](https://docs.confluent.io/platform/8.0/ksqldb/operate-and-deploy/installation/legacy-documentation.html) [重分区和连接](https://docs.ksqldb.io/en/latest/developer-guide/joins/partition-data/)

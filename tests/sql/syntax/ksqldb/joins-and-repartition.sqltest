@@ -219,3 +219,13 @@ case ksql-partition-null-allows-none-format valid <<SQL
 CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', KEY_FORMAT='KAFKA', VALUE_FORMAT='JSON');
 CREATE STREAM regrouped WITH (KEY_FORMAT='NONE') AS SELECT qty, id FROM incoming PARTITION BY NULL EMIT CHANGES;
 SQL
+case ksql-table-table-full-join-primary-keys valid <<SQL
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, other_id BIGINT) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+CREATE TABLE customers (id BIGINT PRIMARY KEY, invoice_id BIGINT) WITH (KAFKA_TOPIC='customers', VALUE_FORMAT='JSON');
+SELECT i.id AS invoice_id, c.id AS customer_id FROM invoices i FULL OUTER JOIN customers c ON c.id=i.id EMIT CHANGES;
+SQL
+case ksql-table-table-no-full-join-foreign-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, other_id BIGINT) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+CREATE TABLE customers (id BIGINT PRIMARY KEY, invoice_id BIGINT) WITH (KAFKA_TOPIC='customers', VALUE_FORMAT='JSON');
+SELECT i.id AS invoice_id, c.id AS customer_id FROM invoices i FULL OUTER JOIN customers c ON c.id=i.other_id EMIT CHANGES;
+SQL
