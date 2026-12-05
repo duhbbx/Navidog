@@ -1,3 +1,5 @@
+#include <QScopeGuard>
+#include "navidog/database_tools.hpp"
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/sqlserver_indexed_views.hpp"
@@ -256,10 +258,95 @@ void verifyRoutineIdentity(Database& db, const ConnectionProfile& original, cons
 
 bool constraint(const QString& kind) { return kind=="primaryKey" || kind=="foreignKey" || kind=="check"; }
 
+QString db2RenameSql(const CatalogNode& node, const QString& newName) {
+    const bool index = node.kind == "index";
+    const auto name = index ? node.name : node.object;
+    const auto schema = index ? node.tableProperties.value("db2IndexRenameSchema").toString() : node.schema;
+    const auto identity = node.tableProperties.value(index ? "db2IndexRenameIdentity" : "db2TableRenameIdentity").toList();
+    auto scope = node;
+    scope.schema = schema;
+    if (node.schema.isEmpty() || schema.isEmpty() || name.isEmpty() || node.object.isEmpty() ||
+        identity.size() != 3 || isSystemCatalogNode(K::Db2, node) || isSystemCatalogNode(K::Db2, scope))
+        fail("请刷新目录并选择带有对象标识的 Db2 用户表或索引。");
+    if (newName.trimmed().isEmpty() || newName == name || newName.toUtf8().size() > 128 ||
+        std::any_of(newName.cbegin(),newName.cend(),[](QChar c) { return c.unicode() < 32 || c.unicode() == 127; }))
+        fail("请输入不同的有效名称，最长 128 字节。");
+    return (index ? "RENAME INDEX " : "RENAME TABLE ") + quoteIdentifier(schema,K::Db2) + "." +
+        quoteIdentifier(name,K::Db2) + " TO " + quoteIdentifier(newName,K::Db2);
+}
+
+CatalogObjectChangeResult renameDb2Object(const ConnectionProfile& profile, const CatalogNode& node,
+                                         const QString& newName, const Cancellation& cancel) {
+    CatalogObjectChangeResult result;
+    bool committing = false;
+    try {
+        const auto sql = catalogObjectChangeSql(profile, node, Change::Rename, newName);
+        auto target = scopeDatabase(profile, node);
+        target.advanced.initialSql.clear();
+        auto db = connectDatabase(target);
+        const auto checked = [&](const QueryResult& query) {
+            if (query.cancelled || cancel->load()) fail("已停止");
+            if (!query.error.isEmpty()) fail(query.error);
+            if (query.truncated || query.cellTruncated) fail("Db2 目录结果超出读取上限。");
+            return query.rows;
+        };
+        const auto tableIdentity = [&](const QString& name) {
+            const auto row = checked(db->executeBound(
+                "SELECT TABLEID,TBSPACEID,CHAR(CREATE_TIME) FROM SYSCAT.TABLES "
+                "WHERE TABSCHEMA=? AND TABNAME=? AND TYPE='T'",
+                {node.schema,name}, {2,4096,1024}, cancel)).value(0);
+            return QVariantList(row.cbegin(),row.cend());
+        };
+        const auto indexIdentity = [&](const QString& name) {
+            const auto row = checked(db->executeBound(
+                "SELECT IID,INDEX_OBJECTID,CHAR(CREATE_TIME) FROM SYSCAT.INDEXES "
+                "WHERE TABSCHEMA=? AND TABNAME=? AND INDSCHEMA=? AND INDNAME=? AND SYSTEM_REQUIRED=0",
+                {node.schema,node.object,node.tableProperties.value("db2IndexRenameSchema"),name},
+                {2,4096,1024}, cancel)).value(0);
+            return QVariantList(row.cbegin(),row.cend());
+        };
+        const auto requireNoAliases = [&] {
+            const auto aliases = checked(db->executeBound(
+                "SELECT TABNAME FROM SYSCAT.TABLES WHERE TYPE='A' AND BASE_TABSCHEMA=? AND BASE_TABNAME=? "
+                "FETCH FIRST 1 ROW ONLY", {node.schema,node.object}, {2,4096,1024}, cancel));
+            if (!aliases.isEmpty()) fail("此表仍有 Db2 别名引用。请先处理别名以免引用失效。");
+        };
+        checked(db->transaction(TransactionAction::Begin, cancel));
+        const auto rollback = qScopeGuard([&] {
+            if (!result.applied && db->healthy()) {
+                try { db->transaction(TransactionAction::Rollback, cancellation()); }
+                catch (const std::exception&) {}
+            }
+        });
+        const auto table = quoteIdentifier(node.schema,K::Db2) + "." + quoteIdentifier(node.object,K::Db2);
+        read(*db,"LOCK TABLE " + table + " IN EXCLUSIVE MODE",cancel);
+        const auto expectedTable = node.tableProperties.value("db2TableRenameIdentity").toList();
+        const auto expectedIndex = node.tableProperties.value("db2IndexRenameIdentity").toList();
+        const bool index = node.kind == "index";
+        if (expectedTable.size() != 3 || tableIdentity(node.object) != expectedTable ||
+            (index && (expectedIndex.size() != 3 || indexIdentity(node.name) != expectedIndex)))
+            fail("对象已变化，请刷新目录后重新选择。");
+        if (!index) requireNoAliases();
+        read(*db, sql, cancel);
+        if (index ? indexIdentity(newName) != expectedIndex : tableIdentity(newName) != expectedTable)
+            fail("重命名后的对象标识与原对象不一致，已停止提交。");
+        if (!index) requireNoAliases();
+        committing = true;
+        checked(db->transaction(TransactionAction::Commit, cancel));
+        result.applied = true;
+    } catch (const std::exception& error) {
+        result.cancelled = cancel->load();
+        result.error = QString::fromUtf8(error.what());
+        if (committing) result.error += "\n请刷新目录核对提交后的对象名称。";
+    }
+    return result;
+}
+
 QString renameSql(const ConnectionProfile& profile, const CatalogNode& node, const QString& newName) {
     if(node.kind=="sequence")return sequenceRenameSql(profile,node,newName);
     const auto driver = profile.driver;
     if (!supportsObjectRename(driver, node.kind)) fail("此数据库未提供这个对象的重命名操作");
+    if (driver == K::Db2) return db2RenameSql(node, newName);
     const bool child = tableChild(node.kind);
     const auto oldName = child ? node.name : node.object;
     const bool pgNameLimit = usesNativePostgres(driver) || driver == K::OpenGauss;
@@ -486,6 +573,7 @@ bool supportsObjectRename(K driver, const QString& kind) {
     if (driver==K::Oracle) return kind=="view" || tableChild(kind);
     if (driver==K::SQLServer) return kind=="column" || kind=="index" || kind=="view";
     if (driver==K::SQLite) return kind=="column";
+    if (driver==K::Db2) return kind=="table" || kind=="index";
     return (driver==K::MySQL || driver==K::MariaDB || driver==K::PolarDbMySql) &&
         (kind=="view" || kind=="index");
 }
@@ -943,6 +1031,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                                               Change change, const Cancellation& cancel, const QString& newName) {
     if (profile.driver == K::SQLServer && node.kind == "view" && change == Change::Rename)
         return renameSqlServerView(profile, node, newName, cancel);
+    if (profile.driver == K::Db2 && change == Change::Rename && (node.kind == "table" || node.kind == "index"))
+        return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
         if(profile.driver==K::Iris && change==Change::Compile) {

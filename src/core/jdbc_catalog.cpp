@@ -124,6 +124,16 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         out.cancelled |= rows.result.cancelled;
         return rows;
     };
+    const auto optionalRenameMetadata = [&](const QString& sql, const QVector<QVariant>& parameters, qint64 maximumBytes) {
+        try {
+            return db.executeBound(sql, parameters, {10000,maximumBytes,1024}, cancel);
+        } catch (const std::exception& error) {
+            QueryResult unavailable;
+            unavailable.cancelled = cancel->load();
+            unavailable.error = QString::fromUtf8(error.what());
+            return unavailable;
+        }
+    };
     if (parent.kind == "connection" && profile.driver == DatabaseKind::Access) {
         add("tables","表");
         add("views","视图");
@@ -194,6 +204,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
     } else if (parent.kind == "tables" || parent.kind == "views") {
         QSet<QString> queryTables;
+        QHash<QString, QVariantList> db2TableIdentities;
         if (profile.driver == DatabaseKind::Db2) {
             // JCC can describe materialized query tables with an ordinary table type.
             const auto objects = db.executeBound(
@@ -206,6 +217,16 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
                 out.error = "物化查询表目录超过可区分上限。";
             if (!out.error.isEmpty()) return out;
             for (const auto& row : objects.rows) queryTables.insert(row.value(0).toString());
+            if (parent.kind == "tables") {
+                const auto tables = optionalRenameMetadata(
+                    "SELECT TABNAME,TABLEID,TBSPACEID,CHAR(CREATE_TIME) FROM SYSCAT.TABLES "
+                    "WHERE TYPE='T' AND TABSCHEMA=? ORDER BY TABNAME", {parent.schema}, 8 * 1024 * 1024);
+                if (tables.cancelled || cancel->load()) { out.cancelled = true; return out; }
+                if (tables.error.isEmpty()) {
+                    for (const auto& row : tables.rows)
+                        if (row.size() == 4) db2TableIdentities.insert(row[0].toString(), {row[1],row[2],row[3]});
+                }
+            }
         }
         const auto rows = load(JdbcMetadata::Tables);
         for (const auto& row : rows.result.rows) {
@@ -216,9 +237,13 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
                 (profile.driver == DatabaseKind::OpenGauss && nativeType.contains("MATERIALIZED", Qt::CaseInsensitive)))
                 continue;
             const auto type = tableType(nativeType);
-            if ((type == "table" && parent.kind == "tables") || (type == "view" && parent.kind == "views"))
-                add(type, rows.get(row, "TABLE_NAME").toString(), nativeType, true,
-                    rows.get(row, "REMARKS").toString());
+            if ((type == "table" && parent.kind == "tables") || (type == "view" && parent.kind == "views")) {
+                const auto name = rows.get(row, "TABLE_NAME").toString();
+                if (name.isEmpty()) continue;
+                add(type, name, nativeType, true, rows.get(row, "REMARKS").toString());
+                if (const auto identity = db2TableIdentities.value(name); type == "table" && !identity.isEmpty())
+                    out.nodes.last().tableProperties["db2TableRenameIdentity"] = identity;
+            }
         }
     } else if (parent.kind == "materializedView" &&
                (profile.driver == DatabaseKind::OpenGauss || profile.driver == DatabaseKind::Db2)) {
@@ -240,9 +265,31 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
                           parent.kind == "foreignKeys" ? TableObjectKind::ForeignKey : TableObjectKind::Check;
         if (kind == TableObjectKind::Index && !table.primaryKeyName.isEmpty())
             add("primaryKey", table.primaryKeyName, "PRIMARY KEY", false);
-        for (const auto& object : table.objects)
-            if (object.kind == kind)
-                add(tableObjectKindKey(kind), object.name, object.expression, false);
+        QHash<QString, QVector<QVector<QVariant>>> db2Indexes;
+        if (kind == TableObjectKind::Index && profile.driver == DatabaseKind::Db2 &&
+            parent.tableProperties.contains("db2TableRenameIdentity")) {
+            const auto indexes = optionalRenameMetadata(
+                "SELECT INDNAME,INDSCHEMA,IID,INDEX_OBJECTID,CHAR(CREATE_TIME),SYSTEM_REQUIRED "
+                "FROM SYSCAT.INDEXES WHERE TABSCHEMA=? AND TABNAME=?", {parent.schema,parent.object}, 2 * 1024 * 1024);
+            if (indexes.cancelled || cancel->load()) { out.cancelled = true; return out; }
+            if (indexes.error.isEmpty() && !indexes.truncated && !indexes.cellTruncated) {
+                for (const auto& row : indexes.rows)
+                    if (row.size() == 6) db2Indexes[row[0].toString()] << row;
+            }
+        }
+        for (const auto& object : table.objects) {
+            if (object.kind != kind || object.name.isEmpty()) continue;
+            add(tableObjectKindKey(kind), object.name, object.expression, false);
+            const auto matching = db2Indexes.value(object.name);
+            if (matching.size() != 1 || matching.front().value(5).isNull() ||
+                matching.front().value(5).toInt() != 0) continue;
+            const auto& index = matching.front();
+            auto indexScope = out.nodes.last();
+            indexScope.schema = index[1].toString();
+            if (indexScope.schema.isEmpty() || isSystemCatalogNode(profile.driver, indexScope)) continue;
+            out.nodes.last().tableProperties["db2IndexRenameSchema"] = index[1];
+            out.nodes.last().tableProperties["db2IndexRenameIdentity"] = QVariantList{index[2],index[3],index[4]};
+        }
     } else if (parent.kind == "columns") {
         const auto rows = load(JdbcMetadata::Columns);
         for (const auto& row : rows.result.rows)

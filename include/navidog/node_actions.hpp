@@ -467,6 +467,12 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             const auto next = actions.indexOf(A::NewTable);
             actions.insert(next < 0 ? actions.size() : next + 1, A::NewDb2Mqt);
         }
+        const bool canRenameTable = n.kind == "table" && n.tableProperties.contains("db2TableRenameIdentity");
+        const bool canRenameIndex = n.kind == "index" && n.tableProperties.contains("db2IndexRenameIdentity");
+        if ((canRenameTable || canRenameIndex) && !isSystemCatalogNode(driver, n)) {
+            const auto index = actions.indexOf(A::Refresh);
+            actions.insert(index < 0 ? actions.size() : index, A::RenameObject);
+        }
     }
     if (driver == DatabaseKind::SQLServer && n.kind == "view" && n.tableProperties.value("sqlServerIndexed").toBool()) {
         actions.removeAll(NodeAction::EditSource);

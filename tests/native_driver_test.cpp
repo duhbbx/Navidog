@@ -3566,6 +3566,79 @@ private slots:
         QCOMPARE(scalar(*db,"SELECT ID FROM " + sourceView).toInt(), 1);
     }
 
+    void ownedDb2TableAndIndexRename() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2")
+            QSKIP("需要专用 Db2 LUW 测试实例及官方 JDBC 驱动");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Db2;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.jdbcDriverJar = jar;
+        profile.tls = false;
+        const auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto run = [&](const QString& sql) {
+            const auto result = db->executeDefinition(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto schema = "NDG_REN_" + QUuid::createUuid().toString(QUuid::Id128).left(9).toUpper();
+        const auto table = schema + ".ORIGINAL";
+        const auto alias = schema + ".REF";
+        const auto changedName = QString("改名后的表");
+        const auto qualified = schema + "." + quoteIdentifier(changedName, profile.driver);
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& sql : {"DROP ALIAS " + alias, "DROP TABLE " + qualified, "DROP TABLE " + table,
+                                    "DROP SCHEMA " + schema + " RESTRICT"}) {
+                try { run(sql); } catch (const std::exception&) {}
+            }
+        });
+        run("CREATE SCHEMA " + schema);
+        run("CREATE TABLE " + table + "(ID INT NOT NULL PRIMARY KEY, TITLE VARCHAR(40))");
+        run("CREATE INDEX " + schema + ".IX_TITLE ON " + table + "(TITLE)");
+        run("INSERT INTO " + table + " VALUES (42,'existing row')");
+        const CatalogNode tables{"tables", "表", profile.database, schema};
+        const auto catalog = loadCatalog(*db, profile, tables, token);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        QCOMPARE(catalog.nodes.size(), 1);
+        const auto old = catalog.nodes.front();
+        QVERIFY(nodeActions(old,true,profile.driver).contains(NodeAction::RenameObject));
+        auto indexes = old;
+        indexes.kind = "indexes";
+        const auto listed = loadCatalog(*db, profile, indexes, token);
+        QVERIFY2(listed.error.isEmpty(), qPrintable(listed.error));
+        auto index = std::find_if(listed.nodes.cbegin(), listed.nodes.cend(),
+            [](const CatalogNode& node) { return node.kind == "index" && node.name == "IX_TITLE"; });
+        QVERIFY(index != listed.nodes.cend());
+        QVERIFY(nodeActions(*index,true,profile.driver).contains(NodeAction::RenameObject));
+        using Change = CatalogObjectChange;
+        auto result = changeCatalogObject(profile,*index,Change::Rename,token,"Label Index");
+        QVERIFY2(result.applied, qPrintable(result.error));
+
+        run("CREATE ALIAS " + alias + " FOR " + table);
+        result = changeCatalogObject(profile,old,Change::Rename,token,changedName);
+        QVERIFY2(!result.applied && result.error.contains("别名"), qPrintable(result.error));
+        QCOMPARE(run("SELECT ID FROM " + alias).rows.front().front().toInt(),42);
+        run("DROP ALIAS " + alias);
+        result = changeCatalogObject(profile,old,Change::Rename,token,changedName);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QCOMPARE(run("SELECT ID FROM " + qualified).rows.front().front().toInt(),42);
+        const auto renamedIndex = run("SELECT INDNAME FROM SYSCAT.INDEXES WHERE INDSCHEMA='" + schema +
+            "' AND TABNAME='" + changedName + "' AND INDNAME='Label Index'");
+        QCOMPARE(renamedIndex.rows.size(),1);
+
+        run("CREATE TABLE " + table + "(ID INT)");
+        result = changeCatalogObject(profile,old,Change::Rename,token,"STALE_TARGET");
+        QVERIFY2(!result.applied && result.error.contains("已变化"), qPrintable(result.error));
+        QCOMPARE(run("SELECT COUNT(*) FROM " + table).rows.front().front().toInt(),0);
+    }
+
     void ownedDb2MaterializedQueryTables() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
         const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
