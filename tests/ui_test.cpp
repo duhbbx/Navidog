@@ -5456,8 +5456,9 @@ private slots:
         auto *tree = navigation->findChild<QTreeWidget *>("connectionTree");
         QVERIFY(tree);
         const auto tableName = table->text(0);
-        const auto catalogCount = suffix(table);
-        QVERIFY(!catalogCount.isEmpty());
+        QVERIFY(suffix(table).isEmpty());
+        columns->setExpanded(true);
+        QTRY_VERIFY(!suffix(columns).isEmpty());
         auto node = table->data(0, Qt::UserRole + 2).value<CatalogNode>();
         node.comment = "Catalog annotation";
         table->setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
@@ -5465,12 +5466,13 @@ private slots:
         display.showComments = true;
         navigation->setObjectNavigationSettings(display);
         QCOMPARE(table->text(0), tableName);
-        QCOMPARE(suffix(table), catalogCount + "  Catalog annotation");
+        QCOMPARE(suffix(table), QString("Catalog annotation"));
 
         auto font = table->font(0);
         font.setPixelSize(16);
         font.setBold(true);
         table->setFont(0, font);
+        columns->setFont(0, font);
         QStyleOptionViewItem option;
         option.initFrom(tree);
         option.widget = tree;
@@ -5488,16 +5490,18 @@ private slots:
                 }
             return false;
         };
+        const auto paintRow = [&](QTreeWidgetItem *item) {
+            row.fill(Qt::white);
+            QPainter painter(&row);
+            tree->itemDelegate()->paint(&painter, option, navigation->indexFor(item));
+        };
         for (const bool selected : {false, true}) {
             option.state = QStyle::State_Enabled;
             option.state.setFlag(QStyle::State_Selected, selected);
-            row.fill(Qt::white);
-            {
-                QPainter painter(&row);
-                tree->itemDelegate()->paint(&painter, option, navigation->indexFor(table));
-            }
-            QVERIFY(containsColor(QColor("#296b98")));
+            paintRow(table);
             QVERIFY(containsColor(QColor("#65717e")));
+            paintRow(columns);
+            QVERIFY(containsColor(QColor("#296b98")));
         }
     }
 
@@ -5529,6 +5533,8 @@ private slots:
         auto *database = connection->child(0);
         database->setExpanded(true);
         QTRY_VERIFY(childByKind(database, "tables"));
+        QCOMPARE(countText(connection), QString("1"));
+        QVERIFY(countText(database).isEmpty());
         auto *tables = childByKind(database, "tables");
         QTRY_COMPARE(countText(tables), QString("2"));
         QVERIFY(!tables->isExpanded());
@@ -5543,6 +5549,7 @@ private slots:
         QVERIFY(customers);
         customers->setExpanded(true);
         QTRY_VERIFY(childByKind(customers, "columns"));
+        QVERIFY(countText(customers).isEmpty());
         auto *columns = childByKind(customers, "columns");
         auto *foreignKeys = childByKind(customers, "foreignKeys");
         QVERIFY(foreignKeys);
@@ -5567,6 +5574,55 @@ private slots:
         columns->setExpanded(true);
         QTRY_COMPARE(columns->childCount(), 4);
         QCOMPARE(countText(columns), QString("4"));
+    }
+
+    void navigationCountsActualObjectsRatherThanFixedSections() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        MainWindow window(directory.path());
+        auto *navigation = window.findChild<NavigationPane *>();
+        auto *tree = window.findChild<QTreeWidget *>("connectionTree");
+        QVERIFY(navigation && tree);
+        auto *connection = navigation->connectionItem("harbor-demo");
+        QVERIFY(connection);
+        const auto child = [](QTreeWidgetItem *parent, const QString &kind, const QString &name) {
+            CatalogNode node;
+            node.kind = kind;
+            node.name = name;
+            auto *item = new QTreeWidgetItem(parent, {name});
+            item->setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
+            item->setData(0, Qt::UserRole + 3, true);
+            return item;
+        };
+        const auto countText = [](const QTreeWidgetItem *item) {
+            return item->data(0, Qt::AccessibleDescriptionRole).toString();
+        };
+
+        auto *schema = child(connection, "schema", "TEST");
+        auto *tables = child(schema, "tables", "表");
+        auto *group = child(tables, "tableGroup", "Grouped tables");
+        child(group, "table", "first_table");
+        child(group, "table", "second_table");
+        auto *views = child(schema, "views", "视图");
+        auto *packages = child(schema, "packages", "包");
+        auto *package = child(packages, "package", "NEW_PACKAGE");
+        child(package, "packageSpec", "包头");
+        child(package, "packageBody", "包体");
+        child(schema, "queryLibrary", "查询库");
+        auto *service = child(tree->invisibleRootItem(), "connection", "NATS");
+        auto *streams = child(service, "natsStreams", "Streams");
+        child(streams, "natsStream", "TEST_STREAM");
+
+        navigation->setObjectNavigationSettings({});
+        QVERIFY(countText(schema).isEmpty());
+        QVERIFY(countText(package).isEmpty());
+        QCOMPARE(countText(packages), QString("1"));
+        QCOMPARE(countText(tables), QString("2"));
+        QCOMPARE(countText(group), QString("2"));
+        QCOMPARE(countText(views), QString("0"));
+        QVERIFY(countText(service).isEmpty());
+        QCOMPARE(countText(streams), QString("1"));
     }
 
     void exportPreferencesApplyToOpenQueryAndFileFormat() {

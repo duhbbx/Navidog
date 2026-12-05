@@ -70,6 +70,25 @@ bool isCountableCatalogFolder(const QString &kind) {
     return folders.contains(kind);
 }
 
+bool isCatalogObjectCollection(const QString &kind) {
+    static const QSet<QString> folders{
+        "tableGroup", "users", "events", "jobs", "synonyms", "packages", "keys",
+        "mongoCollections", "redisKeys", "timescaleChunks", "etcdKeys", "natsStreams",
+        "messageGroup", "firestoreCollections", "couchbaseBuckets", "cosmosDatabases",
+        "ravenCollections", "searchIndexes", "searchAliases"
+    };
+    return isCountableCatalogFolder(kind) || folders.contains(kind);
+}
+
+bool isNavigationObject(const QString &kind) {
+    static const QSet<QString> fixedEntries{
+        "note", "queryLibrary", "querySnippets", "snippetGroup", "redisQuery", "packageSpec", "packageBody",
+        "nativeWireInfo", "httpServiceInfo", "etcdStatus", "rabbitOverview", "rabbitBindings",
+        "kafkaBrokers", "rocketBrokers", "rocketQueues", "rocketOffsets"
+    };
+    return !isCatalogObjectCollection(kind) && !fixedEntries.contains(kind);
+}
+
 QString catalogCountText(int count, bool truncated) {
     auto text = QString::number(count);
     if (truncated)
@@ -2314,6 +2333,7 @@ void NavigationPane::updateTreePresentation() {
             const bool connectionGroup = item->data(0, GroupRole).isValid();
             const bool countChildren = objectNavigation_.showCounts && node.kind != "redisDatabase" &&
                 (connectionGroup || item->data(0, LoadedRole).toBool());
+            bool showChildCount = countChildren && (connectionGroup || isCatalogObjectCollection(node.kind));
             int count = 0;
             for (int i = 0; i < item->childCount(); ++i) {
                 auto *child = item->child(i);
@@ -2324,18 +2344,19 @@ void NavigationPane::updateTreePresentation() {
                 if (!childData.isValid())
                     continue;
                 const auto entry = childData.value<navidog::CatalogNode>();
-                if (!allowed(child, entry) || entry.kind == "note" ||
-                    entry.kind == "queryLibrary" || entry.kind == "querySnippets")
-                    continue;
                 if (node.kind == "tables" && entry.kind == "tableGroup") {
+                    if (!allowed(child, entry))
+                        continue;
                     for (int j = 0; j < child->childCount(); ++j) {
                         auto *table = child->child(j);
                         const auto tableNode = table->data(0, CatalogRole).value<navidog::CatalogNode>();
                         if (tableNode.kind == "table" && allowed(table, tableNode))
                             ++count;
                     }
-                } else if (!connectionGroup || entry.kind == "connection") {
-                    ++count;
+                } else if (connectionGroup ? entry.kind == "connection" : isNavigationObject(entry.kind)) {
+                    showChildCount = true;
+                    if (allowed(child, entry))
+                        ++count;
                 }
             }
             QString countText;
@@ -2344,7 +2365,7 @@ void NavigationPane::updateTreePresentation() {
                 if (keys > 0)
                     countText = QString::number(keys);
             }
-            if (countChildren)
+            if (showChildCount)
                 countText = catalogCountText(count, item->data(0, CatalogTruncatedRole).toBool());
             else if (prefetchCountsEnabled() && !item->data(0, LoadedRole).toBool())
                 countText = item->data(0, PrefetchedCountRole).toString();
