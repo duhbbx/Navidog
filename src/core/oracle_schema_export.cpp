@@ -18,7 +18,7 @@ constexpr qint64 maximumBytes = 256 * 1024 * 1024;
 QueryResult read(Database& db, const QString& sql, const QVector<QVariant>& args, const Cancellation& cancel,
                  int maximumRows = maximumObjects) {
     if (cancel->load()) fail("操作已停止");
-    const QueryLimits limits{maximumRows, 16 * 1024 * 1024, 2 * 1024 * 1024};
+    const QueryLimits limits{maximumRows, 16 * 1024 * 1024, 1024 * 1024};
     const auto result = args.isEmpty() ? db.execute(sql, limits, cancel) : db.executeBound(sql, args, limits, cancel);
     if (result.cancelled || cancel->load()) fail("操作已停止");
     if (!result.error.isEmpty()) fail(result.error);
