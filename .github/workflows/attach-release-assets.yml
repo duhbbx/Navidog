@@ -1,95 +1,98 @@
 name: Attach release assets
-
+run-name: Verify ${{ inputs.release_tag }} release components
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing release tag
         required: true
         type: string
       run_id:
-        description: Desktop builds or Vendor SDK release build run ID
         required: true
         type: string
-
 permissions:
-  actions: read
   contents: write
-
+  actions: read
 jobs:
-  attach:
-    runs-on: ubuntu-24.04
+  verify:
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - name: Upload verified release packages
+      - name: Verify exact source, assets and downloaded Java runtime
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE: ${{ inputs.release_tag }}
           BUILD_RUN: ${{ inputs.run_id }}
         run: |
+          set -euo pipefail
           [[ "$RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD_RUN" =~ ^[0-9]+$ ]]
-          version="${RELEASE#v}"
-          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE" --jq '.sha')"
-          workflow="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" |
-            jq -er --arg repository "$GITHUB_REPOSITORY" --arg sha "$tag_sha" --arg tag "$RELEASE" '
-              select(.head_repository.full_name == $repository and .head_sha == $sha and
-                     .status == "completed" and .conclusion == "success") |
-              (.path | split("@")[0]) as $path |
-              if $path == ".github/workflows/build.yml" and .head_branch == "main"
-                 and (.event == "push" or .event == "workflow_dispatch") then "desktop"
-              elif $path == ".github/workflows/vendor-build.yml" and .event == "workflow_dispatch"
-                   and (.head_branch == "main" or .head_branch == $tag) then "vendor"
-              else error("Unexpected build workflow or ref") end
-            ')"
+          [[ "$(uname -m)" == arm64 ]]
           dir="$(mktemp -d)"
           trap 'rm -rf -- "$dir"' EXIT
-          mkdir "$dir/upload"
-          pattern='Navidog-*'
-          if [[ "$workflow" == vendor ]]; then pattern='Navidog-vendor-*'; fi
-          gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --pattern "$pattern" --dir "$dir/download"
-          vendor_version="${version//./[.]}"
-          while IFS= read -r -d '' asset; do
-            filename="$(basename "$asset")"
-            artifact="$(basename "$(dirname "$asset")")"
-            if [[ "$workflow" == vendor ]]; then
-              case "$artifact" in
-                Navidog-vendor-uos-*) distro='UOS-(uos|uniontech)' ;;
-                Navidog-vendor-kylin-*) distro='Kylin-(kylin|kylinlinux|openkylin|neokylin)' ;;
-                Navidog-vendor-harmonyos-arm64-v8a)
-                  [[ "$filename" == "Navidog-$version-HarmonyOS-arm64-v8a.hap" ]] || exit 1
-                  ;;
-                Navidog-vendor-harmonyos-cli-arm64-v8a)
-                  [[ "$filename" == "Navidog-$version-HarmonyOS-SQL-arm64-v8a.tar.gz" ]] || exit 1
-                  ;;
-                *) exit 1 ;;
-              esac
-              if [[ "$artifact" == Navidog-vendor-uos-* || "$artifact" == Navidog-vendor-kylin-* ]]; then
-                [[ "$filename" =~ ^Navidog-$vendor_version-$distro-[[:alnum:]._-]+-[[:alnum:]_]+(-Portable[.]tar[.]gz|[.]deb|[.]rpm)$ ]] || exit 1
-              fi
-              test -s "$asset"
-              test ! -e "$dir/upload/$filename"
-              install -m 644 "$asset" "$dir/upload/$filename"
-              (cd "$dir/upload" && sha256sum "$filename" > "$filename.sha256")
-              continue
-            fi
-            case "$filename" in
-              "navidog_${version}_"*.deb)
-                case "$artifact" in
-                  Navidog-ubuntu-x64) filename="Navidog-$version-Ubuntu-24.04-amd64.deb" ;;
-                  Navidog-debian-x64) filename="Navidog-$version-Debian-13-amd64.deb" ;;
-                  *) exit 1 ;;
-                esac ;;
-              "Navidog-$version-"*.zip|"Navidog-$version-"*.pkg|"Navidog-$version-"*.exe|"Navidog-$version-"*.tar.gz|"Navidog-$version-"*.tar.gz.sha256|"navidog-$version-"*.pkg.tar.zst) ;;
-              *) continue ;;
-            esac
-            install -m 644 "$asset" "$dir/upload/$filename"
-          done < <(find "$dir/download" -type f -print0)
-          gh release view "$RELEASE" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > "$dir/existing"
-          shopt -s nullglob
-          files=("$dir/upload/"*)
-          (( ${#files[@]} > 0 ))
-          for asset in "${files[@]}"; do
-            if ! grep -Fxq -- "$(basename "$asset")" "$dir/existing"; then
-              gh release upload "$RELEASE" "$asset" --repo "$GITHUB_REPOSITORY"
-            fi
-          done
+          export VERIFY_DIR="$dir"
+          export TAG_SHA="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE" --jq '.sha')"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$dir/run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/jobs" > "$dir/jobs.json"
+          release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == env.RELEASE) | .id')"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$dir/release.json"
+          gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --pattern '*.sha256' --dir "$dir/assets"
+          version="${RELEASE#v}"
+          gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "Navidog-$version-JRE-macos-arm64.tar.gz" --dir "$dir/assets"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os,json,re,hashlib,tarfile,subprocess
+          root=Path(os.environ['VERIFY_DIR'])
+          tag=os.environ['RELEASE']
+          version=tag[1:]
+          run=json.loads((root/'run.json').read_text())
+          assert run['head_repository']['full_name']==os.environ['GITHUB_REPOSITORY']
+          assert run['head_sha']==os.environ['TAG_SHA']
+          assert run['status']=='completed' and run['conclusion']=='success'
+          assert run['head_branch']=='main' and run['event']=='push'
+          assert run['path'].split('@')[0]=='.github/workflows/build.yml'
+          jobs=json.loads((root/'jobs.json').read_text())['jobs']
+          assert len(jobs)==10 and all(j['conclusion']=='success' for j in jobs)
+          release=json.loads((root/'release.json').read_text())
+          assert release['tag_name']==tag
+          assets={a['name']:a for a in release['assets']}
+          assert len(assets)==36
+          expected=set()
+          for arch in ['Arm','Intel','Universal']:
+              expected|={f'Navidog-{version}-macOS-{arch}-Portable.zip',f'Navidog-{version}-macOS-{arch}-Setup.pkg'}
+          for windows in [7,8,10,11]:
+              expected|={f'Navidog-{version}-Win{windows}-x64-Portable.zip',f'Navidog-{version}-Win{windows}-x64-Setup.exe'}
+          expected|={f'Navidog-{version}-Ubuntu-24.04-amd64.deb',f'Navidog-{version}-Debian-13-amd64.deb'}
+          assert expected<=assets.keys()
+          for distro in ['ubuntu','debian','archlinux']:
+              assert len([n for n in assets if re.fullmatch(rf'Navidog-{re.escape(version)}-{distro}-.+-x86_64-Portable[.]tar[.]gz',n)])==1
+          assert len([n for n in assets if re.fullmatch(rf'navidog-{re.escape(version)}-[0-9]+-x86_64[.]pkg[.]tar[.]zst',n)])==1
+          for name,asset in assets.items():
+              assert asset['size']>0 and asset['state']=='uploaded',name
+              assert re.fullmatch(r'sha256:[0-9a-f]{64}',asset.get('digest','')),name
+          checked=0
+          for name,asset in assets.items():
+              if not name.endswith('.sha256'): continue
+              path=root/'assets'/name
+              assert 'sha256:'+hashlib.sha256(path.read_bytes()).hexdigest()==asset['digest']
+              match=re.fullmatch(r'([0-9a-f]{64})  (.+)',path.read_text().strip())
+              assert match and match[2]==name[:-7],name
+              assert assets[match[2]]['digest']=='sha256:'+match[1],name
+              checked+=1
+          assert checked==8
+          archive=root/'assets'/f'Navidog-{version}-JRE-macos-arm64.tar.gz'
+          assert 'sha256:'+hashlib.sha256(archive.read_bytes()).hexdigest()==assets[archive.name]['digest']
+          runtime=root/'runtime'
+          runtime.mkdir()
+          with tarfile.open(archive) as source: source.extractall(runtime,filter='data')
+          java=runtime/'bin/java'
+          environment={k:v for k,v in os.environ.items() if k not in ['JAVA_TOOL_OPTIONS','JDK_JAVA_OPTIONS','_JAVA_OPTIONS'] and not any(x in k.upper() for x in ['TOKEN','SECRET','PASSWORD'])}
+          result=subprocess.run([str(java),'-Xmx128m','-XshowSettings:vm','-version'],capture_output=True,text=True,check=True,env=environment)
+          assert '128.00M' in result.stderr,result.stderr
+          modules=subprocess.check_output([str(java),'--list-modules'],text=True,env=environment)
+          for module in ['java.sql','java.compiler','jdk.compiler','java.rmi','jdk.net']:
+              assert re.search(r'^'+re.escape(module)+'@',modules,re.M),module
+          report={'tag':tag,'source_commit':run['head_sha'],'successful_build_jobs':len(jobs),'assets':len(assets),'verified_sidecars':checked,'verified_jre_heap_mib':128}
+          print('RELEASE_VERIFICATION='+json.dumps(report,sort_keys=True))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as summary:
+              summary.write(f"Verified {tag}: 10 builds, 36 assets, 8 checksums and ARM JRE at 128 MiB.\n")
+          PY
