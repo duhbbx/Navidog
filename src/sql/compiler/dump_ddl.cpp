@@ -657,6 +657,16 @@ public:
     out << col.generated;
     key("identity");
     out << int(col.identity);
+    if (col.sqlAnywhereNumbering) {
+      const auto &spec = *col.sqlAnywhereNumbering;
+      constexpr const char *modes[]{"identity", "auto-increment", "global-auto-increment"};
+      key("sqlAnywhereNumbering");
+      out << "{\"mode\":";
+      value(std::string(modes[static_cast<std::size_t>(spec.mode)]));
+      if (spec.partitionSize) { key("partitionSize"); out << *spec.partitionSize; }
+      key("range"); range(spec.origin);
+      out << '}';
+    }
     if (col.autoRandom) {
       key("autoRandom");
       out << "{\"shardBits\":";
@@ -2479,6 +2489,18 @@ public:
     }
     if (d.cubridSerial) { key("cubridSerial"); range(*d.cubridSerial); }
     if (d.cubridSerialOwner) { key("cubridSerialOwner"); value(*d.cubridSerialOwner); }
+    if (d.sqlAnywhereTemporaryTable) {
+      const auto &table = *d.sqlAnywhereTemporaryTable;
+      constexpr const char *scopes[]{"global", "local", "declared-local", "hash-local"};
+      constexpr const char *policies[]{"delete", "preserve", "non-transactional"};
+      key("sqlAnywhereTemporaryTable");
+      out << "{\"scope\":"; value(std::string(scopes[static_cast<std::size_t>(table.scope)]));
+      key("commitRows"); value(std::string(policies[static_cast<std::size_t>(table.commitRows())]));
+      key("explicitCommitPolicy"); value(table.writtenCommit.has_value());
+      key("shared"); value(table.shared);
+      key("range"); range(table.origin);
+      out << '}';
+    }
     if (d.pinotTable) {
       const auto &table = *d.pinotTable;
       key("pinotTable"); out << "{\"externalOptions\":";

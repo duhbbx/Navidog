@@ -630,8 +630,10 @@ protected:
   bool wrappedArrayType(BasicTypeSpec<QualifiedName> &);
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
+  void createDdl(Statement &, DdlSyntax &);
   virtual void tableStorePrefix(DdlSyntax &) {}
   virtual bool allowsGlobalTemporaryTables() const { return false; }
+  virtual bool allowsCreateOrReplace(ObjectKind) const { return false; }
   BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
                                       bool *ifNotExists = nullptr);
   virtual bool customTableElement(DdlSyntax &) { return false; }
@@ -646,6 +648,7 @@ protected:
   virtual void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) {}
   virtual bool takeGlobalIndexPrefix(DdlSyntax &) { return false; }
   virtual bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
+  virtual bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool supportsGeneratedIdentity() const;
   virtual bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
@@ -799,7 +802,6 @@ private:
   std::optional<MySqlIndexVisibility> mysqlIndexVisibility(bool required, bool suggest = true);
   std::optional<BasicMySqlSpecialIndex<NamePart>> mysqlSpecialIndex();
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
-  void createDdl(Statement &, DdlSyntax &);
   virtual bool createDialectDdl(Statement &, DdlSyntax &) { return false; }
   virtual bool createDialectNamespace(DdlSyntax &) { return false; }
   virtual bool alterDialectDdl(Statement &, DdlSyntax &) { return false; }

@@ -201,6 +201,15 @@ void SqlAnywhereParser::beforeStatementParsed() {
 }
 
 std::optional<Statement> SqlAnywhereParser::dialectStatement() {
+  if (at("DECLARE") && at("LOCAL", 1) && at("TEMPORARY", 2) && at("TABLE", 3)) {
+    expect("DECLARE");
+    Statement statement;
+    statement.kind = StatementKind::Create;
+    auto &ddl = statement.ddl.emplace();
+    createDdl(statement, ddl);
+    ddl.sqlAnywhereTemporaryTable->scope = SqlAnywhereTemporaryScope::DeclaredLocal;
+    return statement;
+  }
   if (at("CREATE") && (at("VARIABLE", 1) || (at("DATABASE", 1) && at("VARIABLE", 2)) ||
       (at("OR", 1) && at("REPLACE", 2) && (at("VARIABLE", 3) || (at("DATABASE", 3) && at("VARIABLE", 4))))))
     return createVariable();
@@ -446,11 +455,167 @@ void SqlAnywhereParser::writeStatementTail(Statement &statement) {
   if (statement.kind == StatementKind::Update || statement.kind == StatementKind::Delete) orderBy(statement);
 }
 
+bool SqlAnywhereParser::allowsCreateOrReplace(ObjectKind object) const {
+  return object == ObjectKind::Table || object == ObjectKind::View;
+}
+
+void SqlAnywhereParser::tableStorePrefix(DdlSyntax &ddl) {
+  if (ddl.globalTemporary) {
+    ddl.sqlAnywhereTemporaryTable = SqlAnywhereTemporaryTable{
+        SqlAnywhereTemporaryScope::Global, {}, false, previous().range};
+  } else if (eat("LOCAL")) {
+    const auto begin = previous().range.begin;
+    expect("TEMPORARY");
+    ddl.temporary = true;
+    ddl.sqlAnywhereTemporaryTable = SqlAnywhereTemporaryTable{
+        SqlAnywhereTemporaryScope::Local, {}, false, {begin, previous().range.end}};
+  }
+}
+
+bool SqlAnywhereParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (ddl.object != ObjectKind::Table) return false;
+  const auto &last = ddl.name.back();
+  const auto name = context_.ast.identifier(last.identifier);
+  if (!ddl.temporary && !last.quoted && !name.empty() && name.front() == '#') {
+    ddl.temporary = true;
+    ddl.sqlAnywhereTemporaryTable = SqlAnywhereTemporaryTable{SqlAnywhereTemporaryScope::HashLocal, {}, false, last.range};
+  }
+  if (!eat("LIKE")) return false;
+  ddl.likeTable = referencedName(NameCompletionKind::Table);
+  tableOptions(ddl);
+  return true;
+}
+
+bool SqlAnywhereParser::customTableOption(DdlSyntax &ddl) {
+  const bool commit = at("ON") && at("COMMIT", 1);
+  const bool nonTransactional = at("NOT") && at("TRANSACTIONAL", 1);
+  const bool shared = at("SHARE") && at("BY", 1);
+  if (!commit && !nonTransactional && !shared) return false;
+  if (!ddl.sqlAnywhereTemporaryTable) fail("SQL Anywhere temporary table options require a temporary table");
+  auto &temporary = *ddl.sqlAnywhereTemporaryTable;
+  if (shared) {
+    expect("SHARE");
+    expect("BY");
+    expect("ALL");
+    if (temporary.shared) fail("duplicate SQL Anywhere SHARE BY ALL");
+    temporary.shared = true;
+  } else {
+    if (temporary.writtenCommit || temporary.shared) fail("duplicate or misplaced SQL Anywhere temporary table commit policy");
+    if (nonTransactional) {
+      expect("NOT");
+      expect("TRANSACTIONAL");
+      temporary.writtenCommit = SqlAnywhereCommitRows::NonTransactional;
+    } else {
+      expect("ON");
+      expect("COMMIT");
+      if (eat("DELETE")) temporary.writtenCommit = SqlAnywhereCommitRows::Delete;
+      else {
+        expect("PRESERVE");
+        temporary.writtenCommit = SqlAnywhereCommitRows::Preserve;
+      }
+      expect("ROWS");
+      ddl.onCommit = temporary.writtenCommit == SqlAnywhereCommitRows::Delete ? "DELETE ROWS" : "PRESERVE ROWS";
+    }
+  }
+  temporary.origin.end = previous().range.end;
+  return true;
+}
+
+void SqlAnywhereParser::createTableQueryTail(DdlSyntax &ddl) {
+  if (eat("WITH")) {
+    if (ddl.temporary) fail("SQL Anywhere WITH DATA applies to persistent tables");
+    ddl.withNoData = eat("NO");
+    expect("DATA");
+  }
+  tableOptions(ddl);
+}
+
+bool SqlAnywhereParser::customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &column) {
+  const auto begin = current().range.begin;
+  const bool compute = at("COMPUTE");
+  const bool identity = at("IDENTITY");
+  const bool global = at("DEFAULT") && at("GLOBAL", 1) && at("AUTOINCREMENT", 2);
+  const bool automatic = at("DEFAULT") && at("AUTOINCREMENT", 1);
+  if (!compute && !identity && !global && !automatic) return false;
+  if (column.generated || column.identity != IdentityKind::None || column.defaultValue)
+    fail("SQL Anywhere column already has a default or generated value");
+  if (compute) {
+    expect("COMPUTE");
+    expect("(");
+    column.generated = expression();
+    requireScalar(column.generated);
+    expect(")");
+    column.stored = true;
+    return true;
+  }
+  auto &numbering = column.sqlAnywhereNumbering.emplace();
+  if (identity) {
+    expect("IDENTITY");
+    column.identity = IdentityKind::Identity;
+    numbering.mode = SqlAnywhereNumberingMode::Identity;
+  } else {
+    expect("DEFAULT");
+    if (global) expect("GLOBAL");
+    expect("AUTOINCREMENT");
+    column.identity = IdentityKind::AutoIncrement;
+    numbering.mode = global ? SqlAnywhereNumberingMode::GlobalAutoIncrement : SqlAnywhereNumberingMode::AutoIncrement;
+    if (global && eat("(")) {
+      numbering.partitionSize = ddlUnsignedInteger();
+      expect(")");
+    }
+  }
+  numbering.origin = {begin, previous().range.end};
+  return true;
+}
+
+void SqlAnywhereParser::validateDialectStatement(const Statement &statement) {
+  if (!statement.ddl || statement.kind != StatementKind::Create) return;
+  const auto &ddl = *statement.ddl;
+  if (ddl.temporary && !ddl.sqlAnywhereTemporaryTable)
+    fail("SQL Anywhere temporary table syntax requires GLOBAL or LOCAL");
+  if (!ddl.sqlAnywhereTemporaryTable) return;
+  const auto &temporary = *ddl.sqlAnywhereTemporaryTable;
+  if (temporary.local() && (ddl.name.size() != 1 || ddl.orReplace))
+    fail("SQL Anywhere local temporary tables cannot declare an owner or use OR REPLACE");
+  if (temporary.shared && (temporary.local() || temporary.commitRows() == SqlAnywhereCommitRows::Delete))
+    fail("SQL Anywhere SHARE BY ALL requires a global temporary table with PRESERVE ROWS or NOT TRANSACTIONAL",
+         DiagnosticCode::InvalidQueryShape);
+}
+
 void validateSqlAnywhere(Compilation &c, QueryId root, const ScriptContext &catalog) {
   for (std::size_t i = root - 1; i < c.model.queries.size(); ++i) {
     checkStop(c);
     const auto &query = c.model.at(i);
     checkPagination(c, query, catalog);
+    if (!query.ddl) continue;
+    const bool localTemporary = query.ddl->sqlAnywhereTemporaryTable && query.ddl->sqlAnywhereTemporaryTable->local();
+    const auto checkConstraint = [&](const auto &constraint) {
+      if (localTemporary && constraint.kind == ConstraintKind::ForeignKey)
+        c.report(DiagnosticCode::InvalidQueryShape, constraint.origin,
+                 "SQL Anywhere local temporary tables do not support foreign keys");
+    };
+    const auto checkNumbering = [&](const auto &column) {
+      if (!column.sqlAnywhereNumbering) return;
+      const auto &numbering = *column.sqlAnywhereNumbering;
+      const auto type = resolveDeclaredType(column.type, c.model.sourceProfile(), TypeUse::Declaration);
+      if (type.type.family != TypeFamily::Unknown && type.type.family != TypeFamily::Integer &&
+          type.type.family != TypeFamily::Decimal)
+        c.report(DiagnosticCode::InvalidQueryShape, numbering.origin,
+                 "SQL Anywhere automatic numbering requires an integer or exact numeric column");
+      if (numbering.partitionSize == 0)
+        c.report(DiagnosticCode::InvalidQueryShape, numbering.origin,
+                 "SQL Anywhere GLOBAL AUTOINCREMENT partition size must be positive");
+      if (column.defaultValue)
+        c.report(DiagnosticCode::InvalidQueryShape, numbering.origin,
+                 "SQL Anywhere automatic numbering cannot be combined with another DEFAULT");
+    };
+    for (const auto &constraint : query.ddl->constraints) checkConstraint(constraint);
+    for (const auto &column : query.ddl->definitions) {
+      checkNumbering(column);
+      for (const auto &constraint : column.constraints) checkConstraint(constraint);
+    }
+    for (const auto &action : query.ddl->actions)
+      if (action.column) checkNumbering(*action.column);
   }
 }
 } // namespace navidog::sql::compiler

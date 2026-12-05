@@ -821,6 +821,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         fail("duplicate nullability");
       col.nullable = true;
       col.nullabilityOrigin=previous().range;
+    } else if (customColumnGeneration(col)) {
+      // The frontend recorded its native computed or automatically numbered column.
     } else if (eat("DEFAULT")) {
       if (col.defaultValue)
         fail("duplicate DEFAULT");
@@ -1781,7 +1783,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
                          context_.dialect != Dialect::MariaDB) ||
                         (d.object == ObjectKind::Database && g.postgres)))
     fail("IF NOT EXISTS is unavailable for this object in this dialect");
-  if (d.orReplace &&
+  if (d.orReplace && !allowsCreateOrReplace(d.object) &&
       (d.object != ObjectKind::View || (!g.mysql && !g.oracle && !g.postgres)) &&
       !(context_.dialect == Dialect::MariaDB && d.object == ObjectKind::Sequence))
     fail("OR REPLACE is unsupported for this DDL object");

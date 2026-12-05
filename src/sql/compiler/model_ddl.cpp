@@ -269,6 +269,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.identityIncrement = id(col.identityIncrement);
     out.identityCycle = col.identityCycle;
     out.identity = col.identity;
+    out.sqlAnywhereNumbering = col.sqlAnywhereNumbering;
     out.autoRandom = col.autoRandom;
     out.stored = col.stored;
     out.collation = qualified(col.collation);
@@ -988,6 +989,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.pinotTable = in.pinotTable;
   out.cubridSerial = in.cubridSerial;
   if (in.cubridSerialOwner) out.cubridSerialOwner = name(*in.cubridSerialOwner);
+  out.sqlAnywhereTemporaryTable = in.sqlAnywhereTemporaryTable;
   if (in.drillTable)
     out.drillTable = BasicDrillTable<std::string>{qualified(in.drillTable->partitions), in.drillTable->partitionOrigins};
   if (in.crateTable) {

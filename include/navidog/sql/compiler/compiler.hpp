@@ -2686,6 +2686,12 @@ struct PinotColumnSyntax {
   std::optional<std::string> format, granularity;
   SourceRange origin, formatOrigin, granularityOrigin;
 };
+enum class SqlAnywhereNumberingMode { Identity, AutoIncrement, GlobalAutoIncrement };
+struct SqlAnywhereNumbering {
+  SqlAnywhereNumberingMode mode;
+  std::optional<std::uint64_t> partitionSize;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
@@ -2711,6 +2717,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<FlinkMetadataColumn> flinkMetadata;
   std::optional<CrateColumnIndex> crateIndex;
   std::optional<PinotColumnSyntax> pinot;
+  std::optional<SqlAnywhereNumbering> sqlAnywhereNumbering;
   std::optional<MppColumnEncoding> mppEncoding;
   std::optional<FireboltColumnCompression> fireboltCompression;
   bool cqlStatic = false;
@@ -4097,6 +4104,19 @@ struct CqlWriteOptions {
   ExprId ttl = 0, timestamp = 0;
   bool ifNotExists = false;
 };
+enum class SqlAnywhereTemporaryScope { Global, Local, DeclaredLocal, HashLocal };
+enum class SqlAnywhereCommitRows { Delete, Preserve, NonTransactional };
+struct SqlAnywhereTemporaryTable {
+  SqlAnywhereTemporaryScope scope;
+  std::optional<SqlAnywhereCommitRows> writtenCommit;
+  bool shared = false;
+  SourceRange origin;
+  bool local() const { return scope != SqlAnywhereTemporaryScope::Global; }
+  SqlAnywhereCommitRows commitRows() const {
+    return writtenCommit.value_or(scope == SqlAnywhereTemporaryScope::HashLocal
+        ? SqlAnywhereCommitRows::Preserve : SqlAnywhereCommitRows::Delete);
+  }
+};
 template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicCqlLayout<Name>> cqlLayout;
   std::optional<CqlKeyspaceSpec> cqlKeyspace;
@@ -4244,6 +4264,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::vector<std::pair<SequenceOptionKind, ExprId>> sequenceOptions;
   std::optional<SourceRange> cubridSerial;
   std::optional<Name> cubridSerialOwner;
+  std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
@@ -4640,6 +4661,7 @@ struct TableDefinition {
   bool rowSecurityDisabledKnown = false;
   std::vector<std::vector<std::string>> strictUniqueKeys;
   bool sessionTemporary=false;
+  std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
   // Procedural records may contain record-valued fields. A null entry means
   // the field is a record whose shape is not available at compile time.
   using NestedRecords = std::map<std::string, std::shared_ptr<const TableDefinition>, std::less<>>;

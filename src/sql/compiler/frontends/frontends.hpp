@@ -208,6 +208,14 @@ private:
   void queryTail(SelectStatement &) override;
   void dmlTop(Statement &) override;
   void writeStatementTail(Statement &) override;
+  bool allowsGlobalTemporaryTables() const override { return true; }
+  bool allowsCreateOrReplace(ObjectKind) const override;
+  void tableStorePrefix(DdlSyntax &) override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  void createTableQueryTail(DdlSyntax &) override;
+  bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  void validateDialectStatement(const Statement &) override;
   ExprId paginationValue(std::size_t nesting = 0);
   ExprId paginationArithmetic(int precedence, std::size_t nesting);
   ExprId specializedValue() override;

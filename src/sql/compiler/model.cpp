@@ -2739,6 +2739,10 @@ public:
         m.transactionEffect = TransactionEffect::PreservesTransaction;
       else if (c.dialect == Dialect::IoTDbTree)
         m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+      else if (c.dialect == Dialect::SqlAnywhere)
+        m.transactionEffect = ddl.sqlAnywhereTemporaryTable &&
+            ddl.sqlAnywhereTemporaryTable->scope == SqlAnywhereTemporaryScope::DeclaredLocal
+            ? TransactionEffect::NonTransactionalWithoutCommit : TransactionEffect::ImplicitCommit;
       else if (c.dialect == Dialect::Oracle)
         m.transactionEffect = TransactionEffect::ImplicitCommit;
       else if (isMySqlDialect(c.dialect))
@@ -3772,7 +3776,9 @@ public:
       for (auto key : window.keys)
         bind(m, key, visible, false, ctes, outer, pendingQueries, visibleShape);
     bind(m, m.prewhere, visible, false, ctes, outer, pendingQueries, visibleShape);
-    bind(m, m.where, visible, false, ctes, outer, pendingQueries, visibleShape);
+    const bool sqlAnywhereAliases = c.dialect == Dialect::SqlAnywhere && m.kind == StatementKind::Select;
+    bind(m, m.where, visible, sqlAnywhereAliases, ctes, outer, pendingQueries,
+         visibleShape, 1, false, sqlAnywhereAliases);
     if (m.sqlServerCreateStatistics)
       bind(m, m.sqlServerCreateStatistics->filter, visible, false, ctes, outer, pendingQueries, visibleShape);
     if (m.postgresStatistics) {
@@ -3823,7 +3829,7 @@ public:
         bind(m, item.expression, visible, true, ctes, outer, pendingQueries, visibleShape);
     }
     const bool mysqlAliases = isMySqlDialect(c.dialect);
-    const bool expressionAliases = mysqlAliases || c.dialect == Dialect::SQLite ||
+    const bool expressionAliases = mysqlAliases || sqlAnywhereAliases || c.dialect == Dialect::SQLite ||
         isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) || c.dialect == Dialect::Snowflake ||
         isDataFusionSql(c.dialect);
     const bool oracleGroupingAliases =
