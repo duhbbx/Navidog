@@ -432,10 +432,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       auto *dump = menu.addMenu("转储 SQL 文件");
       dump->setObjectName("contextDumpDatabaseSql");
       dump->setEnabled(quickBackup_.isEmpty());
-      for (bool withData : {true, false})
+      for (bool withData : {true, false}) {
+        if (driver == navidog::DatabaseKind::SQLServer && withData) continue;
         addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] {
           QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); });
         })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
+      }
       break;
     }
     case A::NamespaceProperties:

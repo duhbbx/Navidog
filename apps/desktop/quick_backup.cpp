@@ -5,6 +5,7 @@
 #include "navidog/database.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/local_store.hpp"
+#include "navidog/sqlserver_schema_export.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -243,6 +244,17 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     if (!quickBackup_.isEmpty()) { status_->setText("已有一项备份或转储正在运行"); return; }
     auto target = databaseToolProfile(id, node);
     if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema")) return;
+    if (target->driver == DatabaseKind::SQLServer) {
+        if (withData) return;
+        const auto destination = navidog::ui::chooseExportFile(this, "导出 SQL Server 对象结构",
+            navidog::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
+            "SQL Server 结构", "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
+        if (!destination.isEmpty())
+            startBackupOperation([profile = *target, node, destination](const navidog::TaskContext& task) {
+                return navidog::exportSqlServerSchemaSql(profile, node, destination, task);
+            }, "导出 SQL Server 结构", destination, false, target->id + "/" + target->database);
+        return;
+    }
     if (target->ssh.enabled || target->http.enabled || !target->ssl.serverName.isEmpty() ||
         !target->advanced.initialSql.isEmpty() ||
         (target->driver == DatabaseKind::PostgreSQL &&
@@ -399,7 +411,7 @@ void MainWindow::startBackupOperation(std::function<QString(const navidog::TaskC
     quickBackup_ = tasks_->submit({title, destination, resource, output},
         [operation = std::move(operation), output](const navidog::TaskContext& task) {
             const navidog::OperationTimer timing(navidog::TimedOperation::BackupOrRestore);
-            task.report({0, 0, navidog::TaskUnit::Items, "正在准备数据库客户端"});
+            task.report({0, 0, navidog::TaskUnit::Items, "正在准备数据库任务"});
             navidog::TaskResult result;
             result.error = operation(task);
             result.cancelled = !result.error.isEmpty() && task.cancel->load();

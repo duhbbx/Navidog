@@ -10,6 +10,8 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/server_accounts.hpp"
+#include "navidog/sqlserver_schema_export.hpp"
+#include "navidog/sql.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_service.hpp"
@@ -3841,6 +3843,116 @@ private slots:
         } catch (const std::exception &error) {
             QFAIL(error.what());
         }
+    }
+
+    void sqlServerOwnedSchemaExport() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
+            !port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::SQLServer))
+            QSKIP("需要专用 SQL Server 实例和 Microsoft ODBC 18");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "master";
+        profile.user = "sa";
+        profile.password = password;
+        profile.tls = true;
+        profile.ssl.verification = SslVerification::Encryption;
+        profile.advanced.sqlServerOdbcDriver = SqlServerOdbcDriver::Driver18;
+        const auto token = cancellation();
+        const auto admin = connectDatabase(profile);
+        const auto run = [&](Database& db, const QString& sql) {
+            const auto outcome = db.executeDefinition(sql, {}, token);
+            if (!outcome.error.isEmpty()) throw std::runtime_error(outcome.error.toStdString());
+            return outcome;
+        };
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(12);
+        const auto sourceName = "ndg_src_" + suffix, targetName = "ndg_dst_" + suffix;
+        run(*admin, "CREATE DATABASE " + sourceName);
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& name : {sourceName, targetName}) {
+                try { run(*admin, "DROP DATABASE IF EXISTS " + name); } catch (const std::exception&) {}
+            }
+        });
+        run(*admin, "CREATE DATABASE " + targetName);
+        profile.database = sourceName;
+        const auto source = connectDatabase(profile);
+        const QString schema = "Demo] export", scope = "[Demo]] export].";
+        run(*source, "CREATE SCHEMA [Demo]] export] AUTHORIZATION dbo");
+        run(*source, "CREATE TABLE dbo.Outside (id int PRIMARY KEY)");
+        run(*source, "CREATE SEQUENCE " + scope + "Numbers AS bigint START WITH 17 INCREMENT BY 3");
+        run(*source, "CREATE TABLE " + scope + "Parent (id int IDENTITY(7,3) NOT NULL CONSTRAINT PK_Parent PRIMARY KEY,"
+            " [标签] nvarchar(40) COLLATE Latin1_General_100_BIN2 CONSTRAINT DF_Parent DEFAULT N'未填写',"
+            " score int NOT NULL, total AS ([score]+1) PERSISTED)");
+        run(*source, "CREATE NONCLUSTERED INDEX IX_Score ON " + scope + "Parent(score DESC) INCLUDE ([标签]) WHERE score>0");
+        run(*source, "CREATE TABLE " + scope + "Child (id int NOT NULL PRIMARY KEY,parent_id int NOT NULL)");
+        run(*source, "ALTER TABLE " + scope + "Child WITH NOCHECK ADD CONSTRAINT CK_Child CHECK (parent_id>0)");
+        run(*source, "ALTER TABLE " + scope + "Child ADD CONSTRAINT FK_Parent FOREIGN KEY (parent_id) REFERENCES " +
+            scope + "Parent(id) ON DELETE CASCADE");
+        run(*source, "CREATE VIEW " + scope + "z_existing AS SELECT id,score FROM " + scope + "Parent");
+        run(*source, "CREATE VIEW " + scope + "a_dependent AS SELECT id FROM " + scope + "z_existing");
+        run(*source, "ALTER VIEW " + scope + "a_dependent AS SELECT score FROM " + scope + "z_existing");
+        run(*source, "CREATE SYNONYM " + scope + "ParentAlias FOR " + scope + "Parent");
+        run(*source, "CREATE TRIGGER " + scope + "tr_child ON " + scope + "Child AFTER UPDATE AS BEGIN SET NOCOUNT ON; END");
+        run(*source, "DISABLE TRIGGER " + scope + "tr_child ON " + scope + "Child");
+        run(*source, "INSERT INTO " + scope + "Parent(score) VALUES (41)");
+        CatalogNode scopeNode{"schema", schema, sourceName, schema};
+        QVERIFY(nodeActions(scopeNode, true, profile.driver).contains(NodeAction::DumpDatabaseSql));
+
+        QTemporaryDir local;
+        QVERIFY(local.isValid());
+        const auto output = local.filePath("schema.sql");
+        const auto exportError = exportSqlServerSchemaSql(profile, scopeNode, output, {token, {}});
+        QVERIFY2(exportError.isEmpty(), qPrintable(exportError));
+        QFile file(output);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray script = file.readAll();
+        file.close();
+        QVERIFY(!script.contains("Outside"));
+        QVERIFY(script.contains("IDENTITY(7,3)"));
+        QVERIFY(script.contains("CREATE VIEW") && !script.contains("ALTER VIEW"));
+        QVERIFY(script.indexOf("[z_existing]") < script.indexOf("[a_dependent]"));
+        const auto second = exportSqlServerSchemaSql(profile, scopeNode, output, {token, {}});
+        QVERIFY(!second.isEmpty());
+        auto stopped = cancellation();
+        stopped->store(true);
+        const auto cancelled = local.filePath("cancelled.sql");
+        QVERIFY(!exportSqlServerSchemaSql(profile, scopeNode, cancelled, {stopped, {}}).isEmpty());
+        QVERIFY(!QFileInfo::exists(cancelled));
+
+        auto destinationProfile = profile;
+        destinationProfile.database = targetName;
+        const auto destination = connectDatabase(destinationProfile);
+        const std::string_view scriptView(script.constData(), script.size());
+        for (const auto& batch : sql::splitStatements(scriptView, sql::Dialect::SQLServer)) {
+            const auto statement = sql::statementSource(scriptView, batch, sql::Dialect::SQLServer);
+            try {
+                run(*destination, QString::fromUtf8(statement.data(), qsizetype(statement.size())));
+            } catch (const std::exception& error) {
+                QFAIL(qPrintable(QString::fromUtf8(error.what()) + "\n" +
+                    QString::fromUtf8(statement.data(), qsizetype(statement.size()))));
+            }
+        }
+        QCOMPARE(run(*destination, "SELECT count(*) FROM " + scope + "Parent").rows[0][0].toInt(), 0);
+        run(*destination, "INSERT INTO " + scope + "Parent (score) VALUES (41)");
+        const auto rows = run(*destination, "SELECT id,[标签],total FROM " + scope + "ParentAlias").rows;
+        QCOMPARE(rows[0][0].toInt(), 7);
+        QCOMPARE(rows[0][1].toString(), QString("未填写"));
+        QCOMPARE(rows[0][2].toInt(), 42);
+        QCOMPARE(run(*destination, "SELECT score FROM " + scope + "a_dependent").rows[0][0].toInt(), 41);
+        QCOMPARE(run(*destination, "SELECT NEXT VALUE FOR " + scope + "Numbers").rows[0][0].toInt(), 17);
+        QCOMPARE(run(*destination, "SELECT is_disabled FROM sys.triggers WHERE name=N'tr_child'").rows[0][0].toInt(), 1);
+        QCOMPARE(run(*destination, "SELECT is_not_trusted FROM sys.check_constraints WHERE name=N'CK_Child'").rows[0][0].toInt(), 1);
+        QCOMPARE(run(*destination, "SELECT delete_referential_action FROM sys.foreign_keys WHERE name=N'FK_Parent'").rows[0][0].toInt(), 1);
+        CatalogNode databaseNode{"database", sourceName, sourceName};
+        const auto all = local.filePath("database.sql");
+        const auto allError = exportSqlServerSchemaSql(profile, databaseNode, all, {token, {}});
+        QVERIFY2(allError.isEmpty(), qPrintable(allError));
+        QFile full(all);
+        QVERIFY(full.open(QIODevice::ReadOnly));
+        QVERIFY(full.readAll().contains("CREATE TABLE [dbo].[Outside]"));
     }
 
     void sqlServerOwnedIndexedViews() {
