@@ -68,6 +68,7 @@ struct ScriptContext::Impl {
   using UndoLog = std::vector<std::pair<typename Map::key_type,
                                        std::optional<typename Map::mapped_type>>>;
   Relations relations;
+  std::map<Key, Key> db2iSystemRelations;
   using PinotVariants = std::array<State, 2>;
   std::map<Key, PinotVariants> pinotTables;
   std::optional<Diagnostic> observePinotTable(const ModelStatement &, const ScriptContext &);
@@ -324,6 +325,7 @@ struct ScriptContext::Impl {
     startsWithSavepoint = false;
   }
   void clearDeclarations(bool keepMySqlAccounts = false) {
+    db2iSystemRelations.clear();
     finish();
     inherited = false;
     relations.clear();
@@ -375,6 +377,15 @@ struct ScriptContext::Impl {
     out.schema = canonical(out.schema);
     out.name = canonical(out.name);
     return out;
+  }
+  Key relationKey(const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+    auto identity = key(ctx, name);
+    if (db2iSystemRelations.empty()) return identity;
+    const auto alias = db2iSystemRelations.find(identity);
+    if (alias == db2iSystemRelations.end()) return identity;
+    const auto direct = relations.find(identity);
+    if (direct != relations.end() && direct->second.state == State::Present) return identity;
+    return alias->second;
   }
   Key packageKey(const std::string &database, const std::string &owner, const std::string &name) const {
     return key({database, owner, dialect}, {name});
@@ -457,6 +468,11 @@ struct ScriptContext::Impl {
                         "script declaration context exceeds object/column/byte budget"};
     const auto write = [&](Key identity, DeclaredRelation change) {
       if (transactionStart) remember(relations, relationUndo, identity);
+      if (change.state == State::Present && change.table.db2iObject && change.table.db2iObject->systemName) {
+        auto physical = identity;
+        physical.name = canonical(change.table.db2iObject->systemName->name);
+        db2iSystemRelations[std::move(physical)] = identity;
+      }
       relations.insert_or_assign(std::move(identity), std::move(change));
     };
     bytes += charge + objectBytes;
@@ -1140,7 +1156,7 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
     table.columns = {{"DUMMY", ValueType::String}};
     return table;
   }
-  auto key = d->key(ctx, name);
+  auto key = d->relationKey(ctx, name);
   if (d->dialect == Dialect::SqlAnywhere) {
     const auto *local = d->sqlAnywhereRelation(key, true);
     if (local && local->state != State::Absent)
@@ -1230,7 +1246,7 @@ bool ScriptContext::tableLookupComplete(
   if (ctx.db2SchemaUnknown && name.size() == 1) return false;
   if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRelation(ctx, name.front()).second;
-  auto key = d->key(ctx, name);
+  auto key = d->relationKey(ctx, name);
   if (d->dialect == Dialect::SqlAnywhere) {
     if (const auto *local = d->sqlAnywhereRelation(key, true)) {
       if (local->state != State::Absent) return local->state == State::Present;
@@ -4357,7 +4373,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   if (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::View &&
       ddl.object != ObjectKind::MaterializedView)
     return {};
-  auto key = d->key(q.context, ddl.name);
+  auto key = q.kind == StatementKind::Create ? d->key(q.context, ddl.name) :
+                                                d->relationKey(q.context, ddl.name);
   if (d->dialect == Dialect::SqlAnywhere && !ddl.name.empty() && ddl.object == ObjectKind::Table) {
     const auto *local = d->sqlAnywhereRelation(key, true);
     const bool localExists = local && local->state == State::Present;
@@ -4447,7 +4464,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
                             "DROP TABLE and DROP FOREIGN TABLE address different relation kinds"};
     }
     for (const auto &name : names) {
-      auto target = d->key(q.context, name);
+      auto target = d->relationKey(q.context, name);
       if (d->dialect == Dialect::SqlAnywhere && ddl.object == ObjectKind::Table)
         if (const auto *local = d->sqlAnywhereRelation(target, true); local && local->state == State::Present)
           target.localTemporary = true;
@@ -4488,6 +4505,38 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (target && target->kind != ObjectKind::View)
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "view definition targets a different object kind"};
     }
+    std::optional<Impl::RelationChange> db2iReplacement;
+    std::shared_ptr<const Db2iObjectOptions> inheritedDb2iNames;
+    if (isDb2ForI(program.sourceExtension)) {
+      const auto logical = d->relationKey(q.context, ddl.name);
+      const auto previous = d->relations.find(logical);
+      const bool exists = previous != d->relations.end() && previous->second.state == State::Present;
+      const auto *system = ddl.db2iObject && ddl.db2iObject->systemName ?
+          &*ddl.db2iObject->systemName : nullptr;
+      if (exists && logical.name != key.name) {
+        if (!ddl.orReplace || system || previous->second.table.kind != ddl.object)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                            "SQL object name is already used as a Db2 for i system name"};
+        key = logical;
+        inheritedDb2iNames = previous->second.table.db2iObject;
+      }
+      if (system) {
+        auto physical = ddl.name;
+        physical.back() = system->name;
+        const auto used = d->relationKey(q.context, physical);
+        const auto registered = d->relations.find(used);
+        const bool systemExists = registered != d->relations.end() && registered->second.state == State::Present;
+        if (exists && (!systemExists || used.name != key.name))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                            "SQL object name is already registered with another Db2 for i system name"};
+        if (systemExists && used.name != key.name) {
+          if (!ddl.orReplace || registered->second.table.kind != ddl.object)
+            return Diagnostic{DiagnosticCode::InvalidQueryShape, system->origin,
+                              "Db2 for i system object name is already used in this library: " + system->name};
+          db2iReplacement = Impl::RelationChange{used, {State::Absent, {}}};
+        }
+      }
+    }
     auto prior = d->relations.find(key);
     if (prior != d->relations.end() && prior->second.state == State::Present &&
         !ddl.ifNotExists && !ddl.orReplace && !ddl.sqlServerCreateOrAlter && !replacingView && !ddl.temporary &&
@@ -4523,6 +4572,15 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     } else if (q.source) {
       table = d->output(program, q.source);
     }
+    if (isDb2ForI(program.sourceExtension)) {
+      table.db2iObject = ddl.db2iObject;
+      if (inheritedDb2iNames && inheritedDb2iNames->systemName) {
+        auto names = table.db2iObject ? std::make_shared<Db2iObjectOptions>(*table.db2iObject)
+                                    : std::make_shared<Db2iObjectOptions>();
+        names->systemName = inheritedDb2iNames->systemName;
+        table.db2iObject = std::move(names);
+      }
+    }
     if (ddl.sapAseTableLock) table.sapAseLockScheme = ddl.sapAseTableLock->scheme;
     if (d->dialect == Dialect::Tdengine && ddl.tdengineSuperTable) {
       table.tdengineTagNames.emplace();
@@ -4541,7 +4599,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
             isTimesTenFamily(program.sourceExtension) || program.sourceExtension == SqlExtension::Athena ||
             program.sourceExtension == SqlExtension::SapAse || program.sourceExtension == SqlExtension::Yellowbrick ||
             program.sourceExtension == SqlExtension::Babelfish || program.sourceExtension == SqlExtension::SapIq ||
-            program.sourceExtension == SqlExtension::AuroraDsql)
+            program.sourceExtension == SqlExtension::AuroraDsql || isDb2ForI(program.sourceExtension))
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {
@@ -4900,6 +4958,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     if (program.sourceExtension == SqlExtension::AuroraDsql && ddl.object == ObjectKind::Table)
       if (auto error = declareAuroraDsqlConstraints(table, ddl)) return error;
+    if (db2iReplacement) return putTable(key, std::move(table), false, std::move(db2iReplacement));
     return putTable(key, std::move(table), false, std::move(parentEdit));
   }
   if (q.kind == StatementKind::Alter) {

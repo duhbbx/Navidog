@@ -142,7 +142,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -152,6 +152,9 @@ constexpr bool isTimesTenFamily(SqlExtension extension) {
 }
 constexpr bool isFireboltFamily(SqlExtension extension) {
   return extension == SqlExtension::Firebolt || extension == SqlExtension::FireboltCore;
+}
+constexpr bool isDb2ForI(SqlExtension extension) {
+  return extension == SqlExtension::Db2ForI || extension == SqlExtension::Db2ForISystem;
 }
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -228,7 +231,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::SynapseDedicated || profile.extension == SqlExtension::AlloyDb ||
          profile.extension == SqlExtension::SapAse || profile.extension == SqlExtension::Yellowbrick ||
          profile.extension == SqlExtension::Babelfish || profile.extension == SqlExtension::AuroraDsql ||
-         profile.extension == SqlExtension::Vitess ||
+         profile.extension == SqlExtension::Vitess || isDb2ForI(profile.extension) ||
          profile.dialect == Dialect::CouchbaseSql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
@@ -2922,6 +2925,16 @@ struct AuroraDsqlColumnStorage {
   SourceRange origin;
 };
 
+struct Db2iPhysicalName {
+  std::string name;
+  SourceRange origin;
+  bool delimited = false;
+};
+struct Db2iObjectOptions {
+  std::optional<Db2iPhysicalName> systemName, recordFormat;
+  std::optional<bool> volatileTable;
+};
+
 template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
@@ -2949,6 +2962,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<PinotColumnSyntax> pinot;
   std::optional<SqlAnywhereNumbering> sqlAnywhereNumbering;
   std::optional<SapIqCardinality> sapIqCardinality;
+  std::shared_ptr<const Db2iPhysicalName> db2iSystemColumn = {};
   std::optional<AuroraDsqlColumnStorage> auroraDsqlStorage;
   std::shared_ptr<const BasicAuroraDsqlSequence<Qualified>> auroraDsqlIdentity;
   std::optional<KsqlColumn> ksqlColumn;
@@ -4553,6 +4567,7 @@ struct BasicCouchbaseIndex {
   SourceRange origin;
 };
 template <class Name, class Qualified> struct BasicDdl {
+  std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
   std::optional<BasicCouchbaseNamespace<Name>> couchbaseNamespace;
   std::optional<BasicCouchbaseIndex<Name>> couchbaseIndex;
   std::optional<BasicCqlLayout<Name>> cqlLayout;
@@ -5155,6 +5170,7 @@ struct ColumnDefinition {
   std::shared_ptr<const OracleCollectionBinding> oracleCollection = {};
   bool writable = true;
   bool cqlStatic = false;
+  std::shared_ptr<const Db2iPhysicalName> db2iSystemColumn = {};
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
@@ -5231,6 +5247,7 @@ struct TableDefinition {
   std::optional<std::vector<bool>> spannerKeyDescending;
   std::shared_ptr<const AthenaCatalogLayout> athenaLayout = {};
   std::optional<SapAseLockScheme> sapAseLockScheme = {};
+  std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;

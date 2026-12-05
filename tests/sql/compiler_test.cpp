@@ -807,6 +807,44 @@ void vitessSequenceAllocation() {
   CHECK(wrongTable->syntaxValid && has(*wrongTable, DiagnosticCode::InvalidQueryShape));
   CHECK(!compile(Dialect::MySQL, "SELECT NEXT VALUE FROM product.orders_seq;")->ok());
 }
+void db2iSystemAndSqlNames() {
+  const auto profile = *parseDialectProfile("db2i");
+  const auto system = *parseDialectProfile("db2i-system");
+  CHECK(profile.dialect == Dialect::Db2 && profile.extension == SqlExtension::Db2ForI);
+  CHECK(system.dialect == Dialect::Db2 && system.extension == SqlExtension::Db2ForISystem);
+  CHECK(parseDialectProfile("ibmi") == profile && analysisOnlyProfile(system));
+  LanguageOptions options;
+  options.extension = system.extension;
+  const auto sql = R"sql(
+    CREATE TABLE APP/ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME @ORDHIST (
+      CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT NOT NULL,
+      ORDER_TOTAL FOR COLUMN TOTAL DECIMAL(12, 2)
+    ) RCDFMT "ORDERFMT" NOT VOLATILE;
+    SELECT x.CUSTOMER_IDENTIFIER, x.CUST_ID, TOTAL / 2 FROM APP/@ORDHIST AS x;
+    SELECT ORDER_TOTAL FROM APP/ORDER_ACTIVITY_HISTORY;
+  )sql";
+  const auto compiled = compile(system.dialect, sql, options);
+  success(*compiled);
+  const auto &ddl = *compiled->model.at(compiled->model.roots.front() - 1).ddl;
+  CHECK(ddl.db2iObject && ddl.db2iObject->systemName->name == "@ORDHIST");
+  CHECK(ddl.db2iObject->recordFormat->name == "ORDERFMT");
+  CHECK(ddl.db2iObject->recordFormat->delimited && ddl.db2iObject->volatileTable == false);
+  CHECK(compiled->source.slice(ddl.db2iObject->recordFormat->origin) == "\"ORDERFMT\"");
+  CHECK(ddl.definitions.front().db2iSystemColumn->name == "CUST_ID");
+  const auto &query = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(query.tables.front().name == (std::vector<std::string>{"APP", "@ORDHIST"}));
+  CHECK(query.tables.front().definition->name == "ORDER_ACTIVITY_HISTORY");
+  const auto &longName = query.expressions.at(query.projections.at(0).expression);
+  const auto &physicalName = query.expressions.at(query.projections.at(1).expression);
+  CHECK(longName.binding && physicalName.binding && longName.binding->column == physicalName.binding->column);
+  CHECK(query.expressions.at(query.projections.at(2).expression).value == "/");
+  CHECK(dumpAST(*compiled).find("\"db2iSystemColumn\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"recordFormat\":") != std::string::npos);
+  options.extension = profile.extension;
+  CHECK(!compile(profile.dialect, "SELECT ID FROM APP/ORDERS;", options)->ok());
+  CHECK(!compile(Dialect::Db2,
+      "CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (ID INT);")->ok());
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -12002,6 +12040,7 @@ int main() {
       {"Vitess VSchema keeps routing declarations and binds known columns", vitessVSchemaLifecycle},
       {"Vitess inspection output and VEXPLAIN modes preserve native behavior", vitessInspectionAndExplain},
       {"Vitess sequence allocation binds counts, placement and registered table type", vitessSequenceAllocation},
+      {"Db2 for i binds SQL and system identifiers to the same script objects", db2iSystemAndSqlNames},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

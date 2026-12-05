@@ -315,7 +315,8 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind) {
   std::size_t limit = context_.dialect == Dialect::CouchbaseSql && allowStar
       ? std::max<std::size_t>(4, std::min<std::size_t>(64, context_.options.limits.nesting)) : 4;
   bool oracleRecord = false;
-  while (eat(".")) {
+  const bool db2iSystemQualification = !allowStar && context_.options.extension == SqlExtension::Db2ForISystem;
+  while (eat(".") || (db2iSystemQualification && eat("/"))) {
     if (name.size() == 4 && context_.dialect == Dialect::Oracle && allowStar) {
       oracleRecord = std::any_of(context_.names.localSymbols().begin(), context_.names.localSymbols().end(),
                                 [](const auto &local) { return local.record; });

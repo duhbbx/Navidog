@@ -94,6 +94,14 @@ public:
     out << ",\"quoted\":" << (p.quoted ? "true" : "false") << '}';
   }
   void value(bool b) { out << (b ? "true" : "false"); }
+  void value(const Db2iPhysicalName &name) {
+    out << "{\"name\":";
+    value(name.name);
+    if (name.delimited) { key("delimited"); value(true); }
+    key("origin");
+    range(name.origin);
+    out << '}';
+  }
   template <class T> void value(const std::optional<T> &opt) {
     if (opt)
       value(*opt);
@@ -718,6 +726,7 @@ public:
     }
     if (col.auroraDsqlIdentity) auroraDsqlSequence(*col.auroraDsqlIdentity, "auroraDsqlIdentity");
     if (col.auroraDsqlStorage) auroraDsqlStorage(*col.auroraDsqlStorage);
+    if (col.db2iSystemColumn) { key("db2iSystemColumn"); value(*col.db2iSystemColumn); }
     if (col.sapIqCardinality) {
       key("sapIqCardinality");
       out << "{\"distinctValues\":" << col.sapIqCardinality->distinctValues;
@@ -878,6 +887,15 @@ public:
     value(std::string(objectKindName(d.object)));
     key("name");
     list(d.name);
+    if (d.db2iObject) {
+      const auto &options = *d.db2iObject;
+      key("db2iObject");
+      out << "{\"systemName\":";
+      value(options.systemName);
+      if (options.recordFormat) { key("recordFormat"); value(*options.recordFormat); }
+      if (options.volatileTable) { key("volatile"); value(*options.volatileTable); }
+      out << '}';
+    }
     if (d.postgresEnumLabels) {
       key("enumLabels");
       out << '[';

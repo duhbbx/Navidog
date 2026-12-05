@@ -1230,7 +1230,7 @@ private:
   std::string_view requiredFromMessage() const override { return "Firebird SELECT requires FROM"; }
   std::pair<std::string, int> binaryOperator() const override;
 };
-class Db2Parser final : public Parser {
+class Db2Parser : public Parser {
 public:
   using Parser::Parser;
 
@@ -1252,6 +1252,17 @@ private:
   void queryTail(SelectStatement &) override;
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
+};
+class Db2iParser final : public Db2Parser {
+public:
+  using Db2Parser::Db2Parser;
+
+private:
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool allowsCreateOrReplace(ObjectKind) const override;
+  Db2iPhysicalName physicalName();
 };
 class OracleParser : public Parser {
 public:

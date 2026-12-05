@@ -33,6 +33,7 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   const auto dialect = profile.dialect;
   ColumnDefinition column;column.name=syntax.name;
   column.cqlStatic = syntax.cqlStatic;
+  column.db2iSystemColumn = syntax.db2iSystemColumn;
   column.hidden = syntax.visibility && !syntax.visibility->visible;
   if (dialect == Dialect::Flink)
     column.writable = !syntax.generated && !(syntax.flinkMetadata && syntax.flinkMetadata->virtualColumn);

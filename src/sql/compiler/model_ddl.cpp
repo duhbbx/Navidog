@@ -312,6 +312,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.sqlAnywhereNumbering = col.sqlAnywhereNumbering;
     out.sapIqCardinality = col.sapIqCardinality;
     out.auroraDsqlStorage = col.auroraDsqlStorage;
+    out.db2iSystemColumn = col.db2iSystemColumn;
     if (col.auroraDsqlIdentity) out.auroraDsqlIdentity = auroraSequence(*col.auroraDsqlIdentity);
     out.ksqlColumn = col.ksqlColumn;
     out.autoRandom = col.autoRandom;
@@ -327,6 +328,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   };
   ModelDdl out;
   out.object = in.object;
+  out.db2iObject = in.db2iObject;
   out.mysqlAlterDirectives = in.mysqlAlterDirectives;
   out.name = qualified(in.name);
   if (in.postgresForeignTable) {

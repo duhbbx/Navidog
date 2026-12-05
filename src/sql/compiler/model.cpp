@@ -1,3 +1,4 @@
+#include "db2i.hpp"
 #include "vitess_vschema.hpp"
 #include "vitess_inspection.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
@@ -2709,6 +2710,7 @@ public:
     }
     if (s.ddl) {
       m.ddl = lowerDdl(c, s.kind, *s.ddl, ids);
+      if (isDb2ForI(c.options.extension)) validateDb2iNames(c, *s.ddl, *m.ddl);
       if (m.ddl->couchbaseNamespace)
         bind(m, m.ddl->couchbaseNamespace->options, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       if (const auto &native = s.ddl->trino) {
@@ -8010,6 +8012,10 @@ private:
              c.options.extension == SqlExtension::DuckDb || caseInsensitiveIdentifiers(c.dialect)) &&
             asciiUpper(a) == asciiUpper(b));
   }
+  bool declaredColumnEquals(const ColumnDefinition &column, std::string_view name) const {
+    return columnEquals(column.name, name) ||
+           (column.db2iSystemColumn && columnEquals(column.db2iSystemColumn->name, name));
+  }
   void validateTargetColumns(const std::vector<std::string> &columns,
                              const std::vector<NamePart> &written,
                              const TableDefinition *def,
@@ -8029,7 +8035,7 @@ private:
       bool missing = false;
       if (def && !duplicate) {
         const auto found = std::find_if(def->columns.begin(), def->columns.end(),
-            [&](const auto &declared) { return columnEquals(declared.name, col); });
+            [&](const auto &declared) { return declaredColumnEquals(declared, col); });
         if (found != def->columns.end())
           duplicate = !matched.insert(found - def->columns.begin()).second;
         else
@@ -9312,12 +9318,25 @@ private:
     const bool rowid = sqliteName == "ROWID" || sqliteName == "_ROWID_" || sqliteName == "OID";
     if (!qualified && frame.shape) {
       result.complete = frame.shape->complete;
-      for (const auto &col : frame.shape->columns)
-        if ((m.inspection || m.vitessShow) ? asciiUpper(col.name) == asciiUpper(e.name.back())
-                         : columnEquals(col.name, e.name.back())) {
-          if (!col.bindings.empty())
-            result.bindings.push_back(col.bindings.front());
-        }
+      for (const auto &col : frame.shape->columns) {
+        if (col.bindings.empty()) continue;
+        const auto &binding = col.bindings.front();
+        bool matches = (m.inspection || m.vitessShow) ? asciiUpper(col.name) == asciiUpper(e.name.back())
+                                                    : columnEquals(col.name, e.name.back());
+        if (!matches && isDb2ForI(c.options.extension))
+          for (const auto &candidate : col.bindings) {
+            if (candidate.scope != m.id || candidate.table >= m.tables.size()) continue;
+            const auto &table = m.tables.at(candidate.table).definition;
+            if (table && candidate.column < table->columns.size()) {
+              const auto &shortName = table->columns[candidate.column].db2iSystemColumn;
+              if (shortName && columnEquals(shortName->name, e.name.back())) {
+                matches = true;
+                break;
+              }
+            }
+          }
+        if (matches) result.bindings.push_back(binding);
+      }
       if (!rowid || !result.bindings.empty()) return result;
     }
     std::vector<ColumnBinding> hiddenRowids;
@@ -9336,7 +9355,7 @@ private:
             (!t.googleSqlUnnest->structElement || t.googleSqlUnnest->offsetColumn == j)) continue;
         if (t.sqliteJsonWalk && column.name == "rowid") {
           if (rowid) hiddenRowids.push_back({i, j, m.id});
-        } else if (columnEquals(column.name, e.name.back())) {
+        } else if (declaredColumnEquals(column, e.name.back())) {
           result.bindings.push_back({i, j, m.id});
         }
       }
