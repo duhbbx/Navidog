@@ -6,6 +6,7 @@
 #include "navidog/cql_views.hpp"
 #include "navidog/sqlserver_indexed_views.hpp"
 #include "navidog/sqlserver_view_rename.hpp"
+#include "navidog/sqlserver_dependency_drop.hpp"
 #include "navidog/db2_materialized_query.hpp"
 #include "navidog/document_commands.hpp"
 #include "navidog/standard_routines.hpp"
@@ -387,7 +388,7 @@ bool canRenameNode(const ObjectRename& strategy, const CatalogNode& node) {
             node.tableProperties.value(table ? "db2TableRenameIdentity" : "db2IndexRenameIdentity").toList().size() == 3;
     }
     if (strategy.method == M::SqlServerView)
-        return !node.key.isEmpty() && !node.tableProperties.value("sqlServerIndexed").toBool();
+        return QRegularExpression("^[1-9][0-9]{0,9}$").match(node.key).hasMatch();
     if (strategy.dialect == K::ClickHouse) {
         if (isSystemCatalogNode(strategy.dialect, node) || QUuid(node.key).isNull()) return false;
         if (node.kind == "view") return !node.database.isEmpty() && (node.detail.isEmpty() || node.detail == "View");
@@ -727,11 +728,13 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::Oracle) return kind == "table" || kind == "view" || kind == "schema";
     if (driver == K::OceanBaseOracle || driver == K::YashanDb) return kind == "table";
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
+    if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
+    if (driver == K::SQLServer && (routine(kind) || kind=="trigger")) return true;
     if(driver==K::Oscar && kind=="trigger")return false;
     if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
     if((driver==K::SunDb || driver==K::Oscar || driver==K::XuguDb) && routine(kind))return true;
@@ -828,6 +831,10 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
+    if (profile.driver==K::SQLServer && change==Change::DropCascade) {
+        if (node.kind=="database") return dropNamespaceSql(profile,NamespaceKind::Database,node.database,true);
+        return sqlServerCascadePreview(profile,node);
+    }
     if(node.kind=="sequence") {
         if(change==Change::Rename)return renameSql(original,node,newName);
         if(change==Change::Drop || change==Change::DropCascade)return sequenceDropSql(profile,node,change==Change::DropCascade);
@@ -939,6 +946,9 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (change == Change::Compile) {
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
+        if (original.driver == K::SQLServer)
+            return "EXEC sys.sp_recompile @objname=" + literal(
+                quoteIdentifier(node.schema,K::SQLServer) + "." + quoteIdentifier(node.object,K::SQLServer),K::SQLServer);
         if (original.driver == K::GoldenDb && (routine(node.kind) || node.kind=="trigger")) {
             const auto owner = node.schema.isEmpty() ? node.database : node.schema;
             if (owner.isEmpty() || owner.contains(QChar(0)))
@@ -1411,6 +1421,16 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         const auto definition = readSourceDefinition(db, original, node, cancel);
         details.sql = isPackageObject(node.kind)?packageScript(db,original,node,cancel):definition.sql;
+        if (original.driver==K::SQLServer && node.kind=="view") {
+            const auto scripts=definition.creationContext.value("sqlServerViewIndexes").toArray();
+            if (!scripts.isEmpty()) {
+                details.sql = "SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, "
+                    "CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\nGO\n\n" +
+                    details.sql;
+                for (const auto& statement : scripts) details.sql+="\nGO\n\n"+statement.toString();
+            }
+            details.warning=definition.creationContext.value("readOnlyReason").toString();
+        }
         if (node.kind == "materializedView") {
             if (profile.driver == K::Oracle || profile.driver == K::GoldenDb) {
                 details.incompleteDefinition = definition.creationContext.value("queryOnly").toBool();
@@ -1458,6 +1478,13 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
+        if (profile.driver==K::SQLServer && node.kind=="database" && change==Change::DropCascade) {
+            const auto dropped=dropNamespace(profile,NamespaceKind::Database,node.database,cancel,true);
+            result.error=dropped.error;
+            result.applied=dropped.applied;
+            result.cancelled=dropped.cancelled;
+            return result;
+        }
         if(profile.driver==K::Iris && change==Change::Compile) {
             if(profile.readOnly || profile.http.enabled || !supportsObjectCompile(profile.driver,node.kind))fail("此对象编译需要可写的 IRIS 连接");
             auto db=connectDatabase(profile);const auto compiled=compileIrisSource(*db,profile,node,cancel);
@@ -1489,7 +1516,35 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if (!node.database.isEmpty()) targetProfile.database = node.database;
             targetProfile.advanced.initialSql.clear();
         }
+        if (profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) {
+            targetProfile.advanced.initialSql.clear();
+            if (!node.database.isEmpty()) targetProfile.database = node.database;
+        }
         auto db = connectDatabase(targetProfile);
+        if (profile.driver == K::SQLServer && change == Change::DropCascade) {
+            executeSqlServerCascade(*db,targetProfile,node,cancel);
+            result.applied=true;
+            return result;
+        }
+        if (profile.driver == K::SQLServer && change == Change::Compile) {
+            const auto current = db->executeBound(
+                "SELECT DB_NAME(),SCHEMA_NAME(schema_id),name,type,object_id FROM sys.objects "
+                "WHERE schema_id=SCHEMA_ID(?) AND name=? AND is_ms_shipped=0",
+                {node.schema,node.object},{2,8192,1024},cancel);
+            const auto row = current.rows.value(0);
+            const QStringList types = node.kind=="trigger" ? QStringList{"TR"} :
+                node.kind=="procedure" ? QStringList{"P"} : QStringList{"FN","IF","TF"};
+            if (current.cancelled || cancel->load()) fail("操作已停止。");
+            if (!current.error.isEmpty()) fail(current.error);
+            if (current.truncated || current.cellTruncated || current.rows.size()!=1 ||
+                row.value(0).toString()!=targetProfile.database || row.value(1).toString()!=node.schema ||
+                row.value(2).toString()!=node.object || !types.contains(row.value(3).toString().trimmed()) ||
+                (!node.key.isEmpty() && node.kind!="trigger" && row.value(4).toString()!=node.key))
+                fail("无法确认需要重新编译的 T-SQL 对象身份。");
+            read(*db,sql,cancel);
+            result.applied=true;
+            return result;
+        }
         if (profile.driver == K::GoldenDb && change == Change::Compile) {
             const auto target = isPackageMember(node) ? packageMemberBody(node) : node;
             if (isPackageObject(target.kind)) {
@@ -1742,11 +1797,17 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
             (nodes.front().kind == "table" || nodes.front().kind == "view");
         const bool greatSqlViews = driver == K::GreatSql && nodes.front().kind == "materializedView";
         auto target = profile;
-        if (damengCascade || greatSqlViews) target.advanced.initialSql.clear();
+        const bool sqlServerCascade=driver==K::SQLServer && cascade;
+        if (damengCascade || greatSqlViews || sqlServerCascade) target.advanced.initialSql.clear();
+        if (sqlServerCascade && !nodes.front().database.isEmpty()) target.database=nodes.front().database;
         db = connectDatabase(target);
         if (damengCascade) prepareDamengCascade(*db, context.cancel);
         if (greatSqlViews) read(*db,"SET SESSION sql_mode='ORACLE'",context.cancel,1);
         if (nodes.front().kind=="sequence") verifySequenceSessionScope(*db,profile,nodes.front(),context.cancel);
+        if (sqlServerCascade) {
+            read(*db,"SET LOCK_TIMEOUT 5000",context.cancel);
+            read(*db,"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",context.cancel);
+        }
         if (driver==K::SQLite || driver==K::SQLServer) {
             read(*db, driver==K::SQLite ? "BEGIN IMMEDIATE" : "BEGIN TRANSACTION", context.cancel);
             transaction = true;
@@ -1764,7 +1825,12 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
             result.removed = nodes;
         } else {
             for (int i = 0; i < commands.size(); ++i) {
-                try { read(*db, commands[i], context.cancel); }
+                try {
+                    if (sqlServerCascade)
+                        for (const auto& statement : sqlServerCascadeStatements(*db,target,nodes[i],context.cancel))
+                            read(*db,statement,context.cancel);
+                    else read(*db, commands[i], context.cancel);
+                }
                 catch (const std::exception& error) {
                     fail(nodes[i].name + " · " + QString::fromUtf8(error.what()));
                 }

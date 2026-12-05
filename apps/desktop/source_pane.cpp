@@ -34,7 +34,7 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);auto* tools=new QWidget;auto* toolbar=toolbar_=new QHBoxLayout(tools);navidog::ui::compactToolbarRow(toolbar,6,6);save=new navidog::ui::Button("保存","saveSource",navidog::ui::QuickActionIcon::Save);reload=new navidog::ui::Button("重新读取","reloadSource",navidog::ui::QuickActionIcon::Refresh);run=new navidog::ui::Button(navidog::isSourceRelation(n.kind)?"查看数据":(navidog::usesSchemaOnlyJdbc(p.driver) || navidog::supportsNativeMySqlRoutineCall(p.driver))?"调用例程":"生成调用 SQL","callSource");stop=new navidog::ui::Button("停止","stopSource",navidog::ui::QuickActionIcon::Stop);copy=new navidog::ui::Button("复制定义","copySource",navidog::ui::QuickActionIcon::Copy);toolbar->addWidget(save);toolbar->addWidget(reload);
     compile=new navidog::ui::Button("编译","compileSource");
     compile->setVisible(navidog::supportsObjectCompile(p.driver,n.kind));
-    compile->setToolTip("编译服务器上的已保存定义；请先保存本地修改");
+    compile->setToolTip(p.driver==navidog::DatabaseKind::SQLServer ? "标记服务器上的例程，在下次运行时重新编译" : "编译服务器上的已保存定义；请先保存本地修改");
     toolbar->addWidget(compile);
     properties=new navidog::ui::Button("属性","sourceProperties",navidog::ui::QuickActionIcon::Info);
     toolbar->addWidget(properties);

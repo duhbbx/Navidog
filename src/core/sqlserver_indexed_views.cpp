@@ -102,7 +102,7 @@ bool keysMatch(const QStringList& keys, const QStringList& columns) {
 
 bool supportsSqlServerIndexedViewTarget(DatabaseKind kind, const CatalogNode& node) {
     return kind == driver && !node.schema.isEmpty() &&
-        (node.kind == "view" || node.kind == "views" || node.kind == "schema") &&
+        (node.kind == "view" || node.kind == "views" || node.kind == "materializedViews" || node.kind == "schema") &&
         !isSystemCatalogNode(driver, node);
 }
 

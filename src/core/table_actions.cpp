@@ -1,5 +1,6 @@
 #include "navidog/view_design.hpp"
 #include "navidog/table_actions.hpp"
+#include "navidog/sqlserver_dependency_drop.hpp"
 #include "navidog/object_management.hpp"
 #include "data_generation_internal.hpp"
 #include "dolt_catalog.hpp"
@@ -7,6 +8,7 @@
 #include "navidog/database.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/query_data_source.hpp"
@@ -43,6 +45,7 @@ bool typedMySqlTableFiles(K kind) {
 }
 bool csvBinaryField(const QString& type, K kind) {
     if (typedMySqlTableFiles(kind) && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
+    if (kind == K::SQLServer && (type.compare("geography", Qt::CaseInsensitive) == 0 || type.compare("hierarchyid", Qt::CaseInsensitive) == 0)) return true;
     if (kind == K::DuckDb) return type.compare("BLOB", Qt::CaseInsensitive) == 0;
     if (kind == K::Firebird && type.startsWith("BLOB SUB_TYPE ", Qt::CaseInsensitive)) {
         const auto subtype = type.section(' ', -1).toInt();
@@ -267,9 +270,9 @@ bool supportsTableAction(K k,A a) {
     if(a==A::GenerateData)
         return k==K::SQLite || usesNativePostgres(k) || mysql(k) || typedTableData(k) || k==K::SQLServer;
     if(a==A::GrantPrivileges || a==A::TablePrivileges)return k!=K::SQLite;
-    if(a==A::CopyData || a==A::CopyStructure)return k==K::SQLite || navidog::usesNativePostgres(k) || mysql(k) ||
+    if(a==A::CopyData || a==A::CopyStructure)return k==K::SQLite || k==K::SQLServer || navidog::usesNativePostgres(k) || mysql(k) ||
         copiesCatalogTable(k);
-    if(a==A::ExportSql)return k==K::SQLite || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
+    if(a==A::ExportSql)return k==K::SQLite || k==K::SQLServer || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
     if (k == K::Dolt && (a == A::Check || a == A::Repair || a == A::Optimize)) return false;
     if ((k == K::TdSql || k == K::GoldenDb) && a == A::Repair) return false;
     if (k == K::TiDB && (a == A::Repair || a == A::Optimize)) return false;
@@ -361,10 +364,14 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard ||
             p.driver == K::GreatSql || p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql;
         const bool damengCascade = p.driver == K::Dameng && a == A::Drop && task.cascade;
-        if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || exactMySqlFiles)) ||
+        if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || exactMySqlFiles || p.driver == K::SQLServer)) ||
             (exactMySqlFiles && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
             (a == A::ExportSql && typedTableData(p.driver)) ||
             (p.driver == K::Dameng && a == A::Analyze)) connection.advanced.initialSql.clear();
+        const bool sqlServerTransfer = p.driver == K::SQLServer && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql);
+        if (p.driver == K::SQLServer && (csv || sqlServerTransfer) && !task.node.database.isEmpty())
+            connection.database = task.node.database;
+        if (sqlServerTransfer) connection.advanced.initialSql.clear();
         if (p.driver == K::PolarDbX && (a == A::CopyStructure || a == A::CopyData))
             connection.database = task.node.database;
         if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) {
@@ -376,7 +383,32 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             connection.readOnly = false;
             connection.database = task.node.schema;
         }
+        if (p.driver==K::SQLServer && a==A::Drop && task.cascade) {
+            connection.advanced.initialSql.clear();
+            if (!task.node.database.isEmpty()) connection.database=task.node.database;
+            db=connectDatabase(connection);
+            executeSqlServerCascade(*db,connection,task.node,cancel);
+            out.applied=true;
+            return out;
+        }
         db = connectDatabase(connection);
+        if (sqlServerTransfer) {
+            const TaskContext context{cancel, backgroundProgress};
+            if (a == A::ExportSql) {
+                if (task.path.isEmpty()) fail("请选择输出文件。");
+                QSaveFile output(task.path);
+                if (!output.open(QIODevice::WriteOnly)) fail(output.errorString());
+                writeSqlServerSchemaSql(*db, connection, task.node, output, context, task.withData);
+                if (cancel->load()) fail("导出已停止。");
+                if (!output.commit()) fail(output.errorString());
+                out.report = "已保存 SQL 文件 " + task.path;
+            } else {
+                out.rows = copySqlServerTable(*db, connection, task.node, task.targetName, context, a == A::CopyData);
+                out.report = QString("已复制为 %1，复制 %2 行。").arg(task.targetName).arg(out.rows);
+            }
+            out.applied = true;
+            return out;
+        }
         const bool needsDistributedTransaction = a == A::CopyData || a == A::DeleteRows || a == A::ImportCsv ||
             (a == A::GenerateData && !task.generation.preview);
         if (p.driver == K::TdSql && needsDistributedTransaction && !tdSqlSupportsDistributedTransactions(*db))
@@ -662,7 +694,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const auto sourceBytes = file.size();
             if (backgroundProgress) backgroundProgress({0, sourceBytes, TaskUnit::Bytes, "正在读取 CSV"});
             if(file.peek(3)==QByteArray::fromHex("efbbbf"))file.read(3);QVector<CsvField> row;if(!csvRow(file,row,cancel))fail("CSV 文件为空");
-            const bool typed = typedTableData(p.driver);
+            const bool sqlServerImport = p.driver == K::SQLServer;
+            const bool typed = typedTableData(p.driver) || sqlServerImport;
             const bool bound = nativeCsv(p.driver) || typed || exactMySqlFiles;
             if (p.driver == K::Oracle) {
                 run("ALTER SESSION SET NLS_CALENDAR='GREGORIAN'");
@@ -671,7 +704,19 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
             if (exactMySqlFiles && !tiDb && p.driver != K::PolarDbX && p.driver != K::Dolt && p.driver != K::TdSql)
                 run("SET SESSION foreign_key_checks=1");
+            if (sqlServerImport) {
+                if (isSystemCatalogNode(p.driver, task.node)) fail("不能通过导入工具修改系统表。");
+                run("SET XACT_ABORT ON;");
+                run("SET LOCK_TIMEOUT 10000;");
+            }
             if (bound) begin();
+            if (sqlServerImport) {
+                const auto identity = queryEditTableIdentity(*db, task.node, cancel, p.driver);
+                if (identity.isEmpty()) fail("仅可向普通 SQL Server 用户表导入。");
+                run("SELECT TOP (1) 1 FROM " + tableQualifiedName(p, task.node) + " WITH (TABLOCKX,HOLDLOCK)");
+                if (identity != queryEditTableIdentity(*db, task.node, cancel, p.driver))
+                    fail("导入期间表已变化，请刷新目录重试。");
+            }
             if (p.driver == K::Oracle) run("LOCK TABLE " + tableQualifiedName(p, task.node) + " IN ROW EXCLUSIVE MODE NOWAIT");
             if (copiesCatalogTable(p.driver) && queryEditTableIdentity(*db, task.node, cancel, p.driver).isEmpty())
                 fail("仅可向普通用户表导入。");
@@ -709,7 +754,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         if(blob){if(!row[i].value.startsWith("base64:"))fail("二进制字段需要 base64: 编码");auto encoded=row[i].value.mid(7);auto decoded=QByteArray::fromBase64(encoded);if(decoded.toBase64()!=encoded)fail("Base64 内容无效");value=encoded.isEmpty()?QByteArray(""):decoded;}
                         else value=row[i].value.isEmpty()?QStringLiteral(""):decode(row[i].value);
                     }
-                    if (typed) typedMarkers << bindDataColumn(bindings, value, p.driver, columns[i]);
+                    if (typed) {
+                        auto marker = bindDataColumn(bindings, value, p.driver, columns[i]);
+                        if (sqlServerImport && QStringList{"geometry","geography","hierarchyid"}.contains(columns[i].type.toLower()))
+                            marker = "CONVERT(" + columns[i].type.toLower() + ", " + marker + ")";
+                        typedMarkers << marker;
+                    }
                     else if (bound) bindings << value;
                     else values << literal(value,p.driver);
                 }

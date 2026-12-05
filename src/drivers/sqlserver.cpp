@@ -1,3 +1,4 @@
+#include <limits>
 #include "navidog/database.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
@@ -68,13 +69,14 @@ public:
     }
     QueryResult executeBound(const QString& sql, const QVector<QVariant>& parameters, QueryLimits limits,
                              const Cancellation& cancel) override {
-        native::validate(sql, sql::Dialect::SQLServer,definitionMode_); native::Collector c(limits);
+        native::validate(sql, sql::Dialect::SQLServer,definitionMode_);
+        native::Collector validated(limits);
         SQLHSTMT stmt = SQL_NULL_HSTMT;
         if (!SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT,handles_.dbc,&stmt))) native::fail("无法创建 ODBC 语句");
         struct Release { SQLHSTMT s; ~Release(){SQLFreeHandle(SQL_HANDLE_STMT,s);} } release{stmt};
         // Bounded network calls; cooperative cancellation between calls.
         SQLSetStmtAttr(stmt,SQL_ATTR_QUERY_TIMEOUT,reinterpret_cast<SQLPOINTER>(qintptr(queryTimeout_)),0);
-        if (cancel->load()) { c.result.cancelled=true; return c.result; }
+        if (cancel->load()) { validated.result.cancelled=true; return validated.result; }
         struct Parameter {
             QString text;
             QByteArray bytes;
@@ -147,60 +149,105 @@ public:
                 check(SQLBindParameter(stmt, position, SQL_PARAM_INPUT, cType, sqlType, size,
                                        scale, data, bufferLength, &saved.indicator));
             }
-            if (cancel->load()) { c.result.cancelled = true; return c.result; }
+            if (cancel->load()) { QueryResult stopped; stopped.cancelled=true; return stopped; }
             check(SQLExecute(stmt));
         }
-        SQLSMALLINT count=0; SQLNumResultCols(stmt,&count);
-        QVector<SQLSMALLINT> types;
-        for (SQLUSMALLINT col=1; col<=count; ++col) {
-            SQLWCHAR name[1024]; SQLSMALLINT len,type,decimals,nullable; SQLULEN size;
-            if (!SQL_SUCCEEDED(SQLDescribeColW(stmt,col,name,1024,&len,&type,&size,&decimals,&nullable))) native::fail(diagnostic(SQL_HANDLE_STMT,stmt));
-            c.result.columns << QString::fromUtf16(reinterpret_cast<char16_t*>(name), std::min<int>(len,1023)); types << type;
-            SQLWCHAR typeName[128]{};SQLSMALLINT typeLength=0;
-            auto described=SQLColAttributeW(stmt,col,SQL_DESC_TYPE_NAME,typeName,sizeof(typeName),&typeLength,nullptr);
-            c.result.columnTypes<< (SQL_SUCCEEDED(described)?QString::fromUtf16(reinterpret_cast<char16_t*>(typeName),std::min<int>(127,typeLength/sizeof(SQLWCHAR))):QString("ODBC TYPE %1").arg(type));
-        }
-        SQLRETURN rc=SQL_SUCCESS;
-        if (!count) { SQLLEN changed=0; SQLRowCount(stmt,&changed); c.result.affectedRows=std::max<SQLLEN>(changed,0); }
-        while (count && SQL_SUCCEEDED(rc=SQLFetch(stmt))) {
-            if (cancel->load()) { SQLCancel(stmt); c.result.cancelled=true; break; }
-            QVector<QVariant> row;
-            for (SQLUSMALLINT col=1; col<=count; ++col) {
-                SQLLEN indicator=0; const bool binary=types[col-1]==SQL_BINARY || types[col-1]==SQL_VARBINARY || types[col-1]==SQL_LONGVARBINARY;
-                // A single bounded read per cell. SQLGetData truncation is surfaced explicitly.
-                if (binary) {
-                    QByteArray buffer(limits.maxCellBytes,'\0'); auto status=SQLGetData(stmt,col,SQL_C_BINARY,buffer.data(),buffer.size(),&indicator);
-                    if (indicator==SQL_NULL_DATA) row << QVariant{};
-                    else { if (!SQL_SUCCEEDED(status)) native::fail(diagnostic(SQL_HANDLE_STMT,stmt)); const bool cut=indicator==SQL_NO_TOTAL || indicator>buffer.size(); c.result.cellTruncated |= cut; buffer.resize(cut ? buffer.size() : indicator); row << buffer; }
-                } else {
-                    QVector<SQLWCHAR> buffer(std::max(2,limits.maxCellBytes/2+1));
-                    auto status=SQLGetData(stmt,col,SQL_C_WCHAR,buffer.data(),buffer.size()*sizeof(SQLWCHAR),&indicator);
-                    if (indicator==SQL_NULL_DATA) row << QVariant{};
-                    else {
-                        if (!SQL_SUCCEEDED(status)) native::fail(diagnostic(SQL_HANDLE_STMT,stmt));
-                        const bool cut=indicator==SQL_NO_TOTAL || indicator>=static_cast<SQLLEN>(buffer.size()*sizeof(SQLWCHAR)); c.result.cellTruncated |= cut;
-                        auto size=cut ? buffer.size()-1 : indicator/sizeof(SQLWCHAR);
-                        QString value=QString::fromUtf16(reinterpret_cast<char16_t*>(buffer.data()),size); if (cut) value+="… [已截断]"; row << value;
+        auto output=std::move(validated.result);
+        bool hasResult=false;
+        qint64 bytesLeft=limits.maxBytes;
+        qsizetype rowsLeft=limits.maxRows;
+        int sets=0;
+        while (!cancel->load()) {
+            SQLSMALLINT count=0;
+            check(SQLNumResultCols(stmt,&count));
+            if (!count) {
+                SQLLEN changed=0;
+                check(SQLRowCount(stmt,&changed));
+                if (changed>0) {
+                    const auto delta=std::min<qint64>(changed,std::numeric_limits<qint64>::max()-output.affectedRows);
+                    output.affectedRows += delta;
+                }
+            } else if (++sets>32 || bytesLeft<128 || rowsLeft==0) {
+                output.truncated=true;
+            } else {
+                QueryLimits part=limits;
+                part.maxRows=int(rowsLeft);
+                part.maxBytes=bytesLeft;
+                native::Collector collector(part);
+                QVector<SQLSMALLINT> types;
+                for (SQLUSMALLINT col=1; col<=count; ++col) {
+                    SQLWCHAR name[1024]{}, typeName[128]{};
+                    SQLSMALLINT len=0,type=0,decimals=0,nullable=0,typeLength=0;
+                    SQLULEN size=0;
+                    check(SQLDescribeColW(stmt,col,name,1024,&len,&type,&size,&decimals,&nullable));
+                    collector.result.columns << QString::fromUtf16(reinterpret_cast<char16_t*>(name),std::min<int>(len,1023));
+                    types << type;
+                    const auto described=SQLColAttributeW(stmt,col,SQL_DESC_TYPE_NAME,typeName,sizeof(typeName),&typeLength,nullptr);
+                    collector.result.columnTypes << (SQL_SUCCEEDED(described)
+                        ? QString::fromUtf16(reinterpret_cast<char16_t*>(typeName),std::min<int>(127,typeLength/sizeof(SQLWCHAR)))
+                        : QString("ODBC TYPE %1").arg(type));
+                }
+                while (!cancel->load()) {
+                    const auto fetched=SQLFetch(stmt);
+                    if (fetched==SQL_NO_DATA) break;
+                    check(fetched);
+                    QVector<QVariant> row;
+                    for (SQLUSMALLINT col=1; col<=count; ++col) {
+                        SQLLEN indicator=0;
+                        const auto type=types[col-1];
+                        const bool binary=type==SQL_BINARY || type==SQL_VARBINARY || type==SQL_LONGVARBINARY || type==-151;
+                        if (binary) {
+                            QByteArray buffer(part.maxCellBytes,'\0');
+                            const auto status=SQLGetData(stmt,col,SQL_C_BINARY,buffer.data(),buffer.size(),&indicator);
+                            if (indicator==SQL_NULL_DATA) row << QVariant{};
+                            else {
+                                check(status);
+                                const bool cut=indicator==SQL_NO_TOTAL || indicator>buffer.size();
+                                collector.result.cellTruncated |= cut;
+                                buffer.resize(cut?buffer.size():std::max<SQLLEN>(0,indicator));
+                                row << buffer;
+                            }
+                        } else {
+                            QVector<SQLWCHAR> buffer(std::max(2,part.maxCellBytes/2+1));
+                            const auto status=SQLGetData(stmt,col,SQL_C_WCHAR,buffer.data(),buffer.size()*sizeof(SQLWCHAR),&indicator);
+                            if (indicator==SQL_NULL_DATA) row << QVariant{};
+                            else {
+                                check(status);
+                                const bool cut=indicator==SQL_NO_TOTAL || indicator>=static_cast<SQLLEN>(buffer.size()*sizeof(SQLWCHAR));
+                                collector.result.cellTruncated |= cut;
+                                const auto size=cut?buffer.size()-1:std::max<SQLLEN>(0,indicator)/sizeof(SQLWCHAR);
+                                row << QString::fromUtf16(reinterpret_cast<char16_t*>(buffer.data()),size);
+                            }
+                        }
                     }
+                    if (!collector.add(std::move(row))) break;
+                }
+                bytesLeft-=collector.result.cachedBytes;
+                rowsLeft-=collector.result.rows.size();
+                if (!hasResult) {
+                    collector.result.affectedRows=output.affectedRows;
+                    collector.result.truncated |= output.truncated;
+                    output=std::move(collector.result);
+                    hasResult=true;
+                } else {
+                    output.truncated |= collector.result.truncated;
+                    output.cellTruncated |= collector.result.cellTruncated;
+                    output.cachedBytes+=collector.result.cachedBytes;
+                    output.moreResults << std::move(collector.result);
                 }
             }
-            if (!c.add(std::move(row))) break;
+            if (cancel->load()) break;
+            const auto more=SQLMoreResults(stmt);
+            if (more==SQL_NO_DATA) break;
+            check(more);
         }
-        if (rc!=SQL_NO_DATA && !SQL_SUCCEEDED(rc)) native::fail(diagnostic(SQL_HANDLE_STMT,stmt));
-        if (definitionMode_) {
-            // Compound definitions can surface errors after an earlier
-            // statement's row count. Consume the batch before reporting success.
-            while (!cancel->load()) {
-                const auto more = SQLMoreResults(stmt);
-                if (more == SQL_NO_DATA)
-                    break;
-                check(more);
-            }
+        if (cancel->load()) {
+            output.cancelled=true;
+            output.rows.clear();
+            output.moreResults.clear();
         }
-        if (cancel->load()) c.result.cancelled=true;
-        if (c.result.cancelled) c.result.rows.clear();
-        // Closing the cursor discards uncached rows. Multiple result sets are not exposed yet.
-        SQLCloseCursor(stmt); return c.result;
+        SQLCloseCursor(stmt);
+        return output;
     }
     QStringList tables() override {
         auto r=execute("SELECT name FROM sys.tables ORDER BY name",{},cancellation()); QStringList names;

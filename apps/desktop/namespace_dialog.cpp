@@ -443,6 +443,8 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
           : cascade && driver == navidog::DatabaseKind::Db2
                     ? "将删除此 Schema 及其中对象。发现其他 Schema 中的目录依赖时，应用会停止。"
             "操作需要 Db2 的 ADMIN_DROP_SCHEMA 权限和 SYSTOOLSPACE 表空间。"
+          : cascade && driver == navidog::DatabaseKind::SQLServer
+                    ? "将删除此 Schema 及其对象。发现范围外的依赖后回滚操作。"
           : cascade && driver == navidog::DatabaseKind::DuckDb
                     ? "将删除此 Schema 及其中的对象。其他 Schema 中引用这些对象的视图可能失效。"
           : cascade ? "将删除此对象及其中的内容，也可能删除其他 Schema 中的依赖对象。"

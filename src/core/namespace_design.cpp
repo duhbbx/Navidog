@@ -1,4 +1,5 @@
 #include "navidog/namespace_design.hpp"
+#include "navidog/sqlserver_dependency_drop.hpp"
 #include "navidog/database.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/document_commands.hpp"
@@ -220,6 +221,16 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         return "DROP KEYSPACE " + quoteIdentifier(name, profile.driver) + ";";
     }
     identifier(name,profile.driver);
+    if (profile.driver == DatabaseKind::SQLServer) {
+        CatalogNode node;
+        node.database = kind==NamespaceKind::Database ? name : profile.database;
+        node.schema = kind==NamespaceKind::Schema ? name : QString{};
+        node.kind = kind==NamespaceKind::Database ? "database" : "schema";
+        require(!isSystemCatalogNode(profile.driver,node),"此入口只删除用户数据库和 Schema。");
+        if (kind==NamespaceKind::Database)
+            return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
+        if (cascade) return sqlServerCascadePreview(profile,node);
+    }
     if (kind == NamespaceKind::Database && profile.driver == DatabaseKind::Dolt) {
         require(!cascade && !name.contains('/') && !name.contains('\\') && !name.contains('.') &&
                 !QStringList{"mysql", "sys", "information_schema", "performance_schema", "dolt_cluster"}
@@ -284,6 +295,17 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 #endif
         }
         auto administration=profile;
+        if (profile.driver == DatabaseKind::SQLServer && kind == NamespaceKind::Schema && cascade) {
+            administration.advanced.initialSql.clear();
+            auto db=connectDatabase(administration);
+            CatalogNode scope;
+            scope.kind="schema";
+            scope.database=profile.database;
+            scope.schema=name;
+            executeSqlServerCascade(*db,administration,scope,cancel);
+            result.applied=true;
+            return result;
+        }
         if (profile.driver == DatabaseKind::Db2 && kind == NamespaceKind::Schema && cascade) {
             administration.advanced.initialSql.clear();
             auto db = connectDatabase(administration);
@@ -297,7 +319,10 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             profile.driver == DatabaseKind::CustomMySql)
             administration.advanced.initialSql.clear();
         if(kind==NamespaceKind::Database) {
-            if(profile.driver==DatabaseKind::SQLServer)administration.database="master";
+            if(profile.driver==DatabaseKind::SQLServer) {
+                administration.database="master";
+                administration.advanced.initialSql.clear();
+            }
             else if(profile.driver==DatabaseKind::MongoDb)administration.database=name;
             else if(usesNativePostgres(profile.driver) && (profile.database==name || profile.database.isEmpty())) {
                 const auto maintenance = profile.driver==DatabaseKind::CockroachDb ? QString("defaultdb") : QString("postgres");

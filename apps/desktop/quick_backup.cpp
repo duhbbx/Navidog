@@ -277,7 +277,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::Dameng ? "达梦 Schema 结构"
             : target->driver == DatabaseKind::ClickHouse ? "ClickHouse 数据库结构"
             : target->driver == DatabaseKind::Dolt ? (withData ? "Dolt 数据库结构和数据" : "Dolt 数据库结构")
-            : "SQL Server 结构";
+            : (withData ? "SQL Server 结构和数据" : "SQL Server 结构");
         const QString title = "导出 " + subject;
         const auto destination = navidog::ui::chooseExportFile(this, title,
             navidog::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
@@ -294,7 +294,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                 if (profile.driver == DatabaseKind::ClickHouse)
                     return navidog::exportClickHouseDatabaseSql(profile, node, destination, task);
                 if (navidog::isCqlFamily(profile.driver)) return navidog::exportCqlSchema(profile, node, destination, task);
-                return navidog::exportSqlServerSchemaSql(profile, node, destination, task);
+                return navidog::exportSqlServerSchemaSql(profile, node, destination, task, withData);
             }, title, destination, false, target->id + "/" + target->database);
         return;
     }

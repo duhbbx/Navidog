@@ -1,5 +1,6 @@
 #include "navidog/result_export.hpp"
-#include "navidog/catalog.hpp"
+#include "navidog/table_design.hpp"
+#include <algorithm>
 #include <QBuffer>
 #include <QSaveFile>
 #include <QJsonDocument>
@@ -49,6 +50,67 @@ QString mysqlInsertValue(const QVariant& value, const QString& spelling, Databas
         const auto order = srid != 0 && usesStandardMySqlDialect(kind)
             ? QString(" /*!80012 , 'axis-order=long-lat' */") : QString{};
         return QString("ST_GeomFromWKB(X'%1', %2%3)").arg(wkb, QString::number(srid), order);
+    }
+    return literal(value, kind);
+}
+
+QString sqlServerInsertValue(const QVariant& value, const QString& spelling) {
+    constexpr auto kind = DatabaseKind::SQLServer;
+    const auto type = spelling.trimmed().section('(', 0, 0).trimmed().toUpper();
+    if (type == "ROWVERSION" || type == "TIMESTAMP")
+        fail("SQL Server 自动生成 rowversion，请在导出 SQL 前从结果中移除此列。");
+    if (!value.isValid() || value.isNull()) return "NULL";
+    static const QSet<QString> exact{"TINYINT","SMALLINT","INT","INTEGER","BIGINT","DEC","DECIMAL","NUMERIC","MONEY","SMALLMONEY"};
+    static const QSet<QString> approx{"FLOAT","REAL"};
+    static const QRegularExpression fixed(R"(\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\z)");
+    static const QRegularExpression scientific(R"(\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z)");
+    const auto data = value.toString();
+    if (exact.contains(type) || approx.contains(type)) {
+        if (approx.contains(type) && value.userType() == QMetaType::Double) return literal(value, kind);
+        if (!(exact.contains(type) ? fixed : scientific).match(data).hasMatch())
+            fail("SQL Server 数字缓存格式无法生成精确 SQL。");
+        return approx.contains(type) ? "CONVERT(" + type + ", " + literal(data, kind) + ")" : data;
+    }
+    if (type == "BIT") {
+        if (data == "1" || data.compare("true", Qt::CaseInsensitive) == 0) return "1";
+        if (data == "0" || data.compare("false", Qt::CaseInsensitive) == 0) return "0";
+        fail("SQL Server BIT 缓存格式无效。");
+    }
+    if (type == "GEOMETRY" || type == "GEOGRAPHY" || type == "HIERARCHYID") {
+        if (value.userType() != QMetaType::QByteArray) fail("SQL Server 专用类型需要完整的二进制缓存。");
+        return "CONVERT(" + type + ", " + literal(value, kind) + ")";
+    }
+    if (value.userType() == QMetaType::QByteArray) {
+        if (type == "BINARY" || type == "VARBINARY" || type == "IMAGE")
+            return literal(value, kind);
+        fail("SQL Server 未知二进制类型无法生成可还原的 INSERT。");
+    }
+    static const QSet<QString> dateTimes{"DATETIME","SMALLDATETIME","DATETIME2","DATETIMEOFFSET"};
+    if (dateTimes.contains(type) || type == "DATE" || type == "TIME") {
+        static const QRegularExpression date(R"(\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z)");
+        static const QRegularExpression time(R"(\A[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?\z)");
+        static const QRegularExpression dateTime(R"(\A([0-9]{4}-[0-9]{2}-[0-9]{2})[ T]([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?)(?: ?([+-][0-9]{2}:[0-9]{2}|Z))?\z)");
+        auto iso = data.trimmed();
+        if (dateTimes.contains(type)) {
+            const auto match = dateTime.match(iso);
+            if (!match.hasMatch() || match.captured(3).isEmpty() == (type == "DATETIMEOFFSET"))
+                fail("SQL Server 日期时间缓存格式无效。");
+            iso = match.captured(1) + 'T' + match.captured(2) + match.captured(3);
+        } else if (!(type == "DATE" ? date : time).match(iso).hasMatch()) {
+            fail("SQL Server 日期或时间缓存格式无效。");
+        }
+        auto castType = type;
+        if (type == "DATETIME2" || type == "DATETIMEOFFSET" || type == "TIME") castType += "(7)";
+        return "CONVERT(" + castType + ", " + literal(iso, kind) + ", 126)";
+    }
+    if (type == "SQL_VARIANT" || type.startsWith("ODBC TYPE ") || type.isEmpty())
+        fail("SQL Server 缓存缺少可还原的原生字段类型。");
+    // Encode control characters without placing SQL client batch markers on new lines.
+    if (data.contains('\n') || data.contains('\r') || data.contains(QChar(0))) {
+        QByteArray utf16(data.size() * 2, Qt::Uninitialized);
+        for (qsizetype i = 0; i < data.size(); ++i)
+            qToLittleEndian<quint16>(data.at(i).unicode(), utf16.data() + 2 * i);
+        return "CONVERT(nvarchar(max), 0x" + QString::fromLatin1(utf16.toHex()) + ")";
     }
     return literal(value, kind);
 }
@@ -171,12 +233,12 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
-        if (isMySqlFamily(kind) && result.cellTruncated)
+        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer) && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
-            if (isMySqlFamily(kind)) {
+            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer) {
                 const auto folded = name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
@@ -223,6 +285,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << (!value.isValid() || value.isNull() ? QString{} : csv(text(value)));
                 else if (isMySqlFamily(kind))
                     fields << mysqlInsertValue(value, result.columnTypes.value(column), kind);
+                else if (kind == DatabaseKind::SQLServer)
+                    fields << sqlServerInsertValue(value, result.columnTypes.value(column));
                 else
                     fields << literal(value, kind);
             }
@@ -259,11 +323,53 @@ QByteArray exportInsertRows(const QueryResult& result, DatabaseKind kind, const 
     return bytes;
 }
 
+SqlServerTableInsert projectSqlServerTableInsert(const QueryResult& original, const TableDefinition& table) {
+    SqlServerTableInsert output;
+    output.result.truncated = original.truncated;
+    output.result.cellTruncated = original.cellTruncated;
+    QVector<int> projected;
+    for (int i = 0; i < original.columns.size(); ++i) {
+        const auto& name = original.columns.at(i);
+        const auto c = std::find_if(table.columns.cbegin(), table.columns.cend(),
+            [&](const auto& column) { return column.name == name; });
+        if (c == table.columns.cend()) fail("表数据缓存与字段定义不一致，请刷新后导出。");
+        if (!c->autoIncrement && !c->protectedReason.isEmpty()) continue;
+        projected << i;
+        output.result.columns << name;
+        output.result.columnTypes << c->type;
+        output.identityInsert |= c->autoIncrement;
+    }
+    if (projected.isEmpty()) fail("结果没有可写入的字段。");
+    output.result.rows.reserve(original.rows.size());
+    for (const auto& row : original.rows) {
+        if (row.size() != original.columns.size()) fail("结果列数不一致。");
+        QVector<QVariant> values;
+        values.reserve(projected.size());
+        for (const auto i : projected) values << row.at(i);
+        output.result.rows << std::move(values);
+    }
+    return output;
+}
+
+
 TaskResult exportResultFile(const QString& path, const QueryResult& result, ResultExportFormat format,
-                            DatabaseKind kind, const QString& tableName, const TaskContext& context) {
+                            DatabaseKind kind, const QString& tableName, const TaskContext& context,
+                            const QString& schema, bool identityInsert) {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
-    writeResult(file, result, format, kind, tableName, context);
+    if (identityInsert) {
+        if (kind != DatabaseKind::SQLServer || format != ResultExportFormat::Sql || tableName.trimmed().isEmpty())
+            fail("标识列导出需要 SQL Server 的目标表。");
+        const auto qualified = (schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') +
+                               quoteIdentifier(tableName, kind);
+        const auto writeSetting = [&](const QString& value) {
+            const auto bytes = ("SET IDENTITY_INSERT " + qualified + " " + value + ";\n").toUtf8();
+            if (file.write(bytes) != bytes.size()) fail(file.errorString());
+        };
+        writeSetting("ON");
+        writeResult(file, result, format, kind, tableName, context, schema);
+        writeSetting("OFF");
+    } else writeResult(file, result, format, kind, tableName, context, schema);
     if (context.cancel->load()) fail("导出已停止");
     if (!file.commit()) fail(file.errorString());
     TaskResult outcome;

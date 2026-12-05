@@ -699,16 +699,17 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
+    const bool toolsInResult = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer;
     for (const auto& [available, task, icon] : dataTools) {
         const auto writes = navidog::tableActionWrites(task);
         if (!actions.contains(available) || !navidog::supportsTableAction(p.driver, task) ||
             (writes && (p.readOnly || p.http.enabled)))
             continue;
         if (!dataMenu) {
-            auto* toolsButton = navidog::isMySqlFamily(driver_)
+            auto* toolsButton = toolsInResult
                 ? new navidog::ui::Button("数据工具", "dataTableTools", Icon::Settings, this)
                 : button("数据工具", "dataTableTools", Icon::Settings);
-            if (navidog::isMySqlFamily(driver_)) resultTools = toolsButton;
+            if (toolsInResult) resultTools = toolsButton;
             dataMenu = navidog::ui::attachToolbarMenu(toolsButton);
             objectButtons_ << toolsButton;
         }
@@ -1243,8 +1244,9 @@ void DataPane::updateSortIndicator() {
 }
 
 void DataPane::exportData() {
-    auto result = navidog::isMySqlFamily(driver_) ? page.result : cachedRows();
-    if (navidog::isMySqlFamily(driver_))
+    const bool hasAuthoritativeCache = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer;
+    auto result = hasAuthoritativeCache ? page.result : cachedRows();
+    if (hasAuthoritativeCache)
         result.truncated |= page.hasMore || page.request.offset > 0 || !history_.isEmpty();
     if (result.columns.isEmpty()) {
         emit statusChanged("请先加载数据再导出");
@@ -1252,7 +1254,8 @@ void DataPane::exportData() {
     }
     try {
         const auto path = navidog::ui::exportCachedResult(
-            this, result, exportContext_, "表数据-" + node.object, driver_, node.object);
+            this, result, exportContext_, "表数据-" + node.object, driver_, node.object,
+            driver_ == navidog::DatabaseKind::SQLServer && node.kind == "table" ? &page.schema : nullptr);
         if (!path.isEmpty())
             emit statusChanged("已提交导出任务：" + path);
     } catch (const std::exception &error) {

@@ -260,7 +260,7 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
                     "当前 Azure SQL / 托管 SQL 服务不支持 T-SQL 交互调试。";
             }
             add("原生调试协议", false, c.summary,
-                "https://learn.microsoft.com/en-us/sql/ssms/scripting/"
+                "https://learn.microsoft.com/en-us/sql/ssdt/debugger/"
                 "transact-sql-debugger");
             return c;
         }

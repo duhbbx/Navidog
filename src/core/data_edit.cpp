@@ -1227,6 +1227,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" || primaryKeyColumns(schema).isEmpty())fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
+        if (p.driver == K::SQLServer) {
+            if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
+            connection.advanced.initialSql.clear();
+        }
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql)
             connection.advanced.initialSql.clear();
@@ -1251,6 +1255,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             check(*db, "SET LOCK_TIMEOUT 5000", {}, cancel);
             check(*db, "BEGIN TRANSACTION", {}, cancel);
             transaction = true;
+            if (!schema.node.tableProperties.value("queryEditIdentity").toString().isEmpty())
+                check(*db,"SELECT TOP (1) 1 FROM " + table + " WITH (TABLOCKX,HOLDLOCK)",{},cancel,{1,4096,512});
             check(*db, "CREATE TABLE #navidog_edit_rows (operation_no INT NOT NULL PRIMARY KEY)", {}, cancel);
         } else if (usesDriverEditTransaction(p.driver)) {
             if (p.driver == K::H2)

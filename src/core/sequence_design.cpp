@@ -1,4 +1,5 @@
 #include "navidog/sequence_design.hpp"
+#include "navidog/sqlserver_dependency_drop.hpp"
 #include <QVersionNumber>
 #include "navidog/database_sql.hpp"
 #include "navidog/native_wire_profiles.hpp"
@@ -621,7 +622,7 @@ bool supportsSequenceRename(K k) {
            k == K::Dameng || f == Family::Snowflake;
 }
 bool supportsSequenceCascade(K k) {
-    return family(k) == Family::Postgres || k == K::DuckDb || k == K::HsqlDb;
+    return family(k) == Family::Postgres || k == K::DuckDb || k == K::HsqlDb || k == K::SQLServer;
 }
 bool sequenceFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
     if (!supportsSequences(p))
@@ -1124,6 +1125,7 @@ QString rewriteSequenceTarget(const QString &sql, const ConnectionProfile &p,
 QString sequenceDropSql(const ConnectionProfile &p, const CatalogNode &n,
                         bool cascade) {
     writable(p, n);
+    if (p.driver==K::SQLServer && cascade) return sqlServerCascadePreview(p,n);
     if (cascade && !supportsSequenceCascade(p.driver))
         fail("此连接不支持序列级联删除");
     return command(p, "DROP") + sequenceQualifiedName(p, n) +

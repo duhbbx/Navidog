@@ -2,6 +2,7 @@
 #include "navidog/source_design.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/table_design.hpp"
+#include <QJsonArray>
 #include <QTemporaryDir>
 #include <QTest>
 #include <functional>
@@ -97,7 +98,9 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(sql("new.view"), std::runtime_error);
         profile.driver = DatabaseKind::SQLServer;
         node.tableProperties["sqlServerIndexed"] = true;
-        QVERIFY(!nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+        node.key="37";
+        QVERIFY(nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+        QVERIFY(nodeActions(node, true, profile.driver).contains(NodeAction::EditSource));
     }
     void oracleMaterializedViewDistinguishesFullDdlFromQueryText() {
         ConnectionProfile profile;
@@ -557,7 +560,7 @@ private slots:
         auto n=viewNode("app");ViewCatalog db;
         const QString sql="CREATE VIEW app.view_owned AS SELECT 1 AS id";
         db.answer=[&](const QString& query){
-            if(query.contains("sys.sql_modules"))return rows({{false,true,0}},{"uses_ansi_nulls","uses_quoted_identifier","has_indexes"});
+            if(query.contains("sys.sql_modules"))return rows({{false,true,0,37}},{"uses_ansi_nulls","uses_quoted_identifier","has_indexes","object_id"});
             if(query.startsWith("SHOW CREATE"))return rows({{"view_owned",sql}},{"view_name","create_statement"});
             return rows({{sql}});
         };
@@ -571,6 +574,36 @@ private slots:
         }
         QVERIFY(db.statements.join('\n').contains("SYSCAT.VIEWS"));
         QVERIFY(db.statements.join('\n').contains("DBMS_METADATA.GET_DDL('VIEW'"));
+    }
+    void sqlServerIndexedDefinitionRetainsIndexPlacementAndNativeOptions() {
+        auto node = viewNode("dbo", "indexed");
+        node.key = "37";
+        node.tableProperties["sqlServerIndexed"] = true;
+        ViewCatalog fixture;
+        fixture.version = "16.00.1000";
+        fixture.answer = [&](const QString& sql) {
+            if (sql.contains("sys.sql_modules"))
+                return rows({{true,true,1,37}});
+            if (sql.startsWith("SELECT i.index_id,d.name")) {
+                if (!sql.contains("i.optimize_for_sequential_key") || !sql.contains("p.xml_compression"))
+                    throw std::runtime_error("SQL Server version-specific catalog fields missing");
+                return rows({{1,"view storage","FG","PAGE",1,1,0},{2,"view storage","FG","NONE",0,0,0}});
+            }
+            if (sql.startsWith("SELECT i.index_id,i.name,i.type"))
+                return rows({{1,"ix_key",1,true,false,false,false,{},false,false,80,1,false,false,"key",false,true,true},
+                             {2,"ix_other",2,false,false,false,false,{},true,false,0,1,true,false,"other",false,true,true}});
+            return rows({{"CREATE VIEW [dbo].[indexed] WITH SCHEMABINDING AS SELECT id AS [key] FROM [dbo].[items]"}});
+        };
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        const auto definition = readSourceDefinition(fixture,profile,node,cancellation());
+        QVERIFY(!definition.creationContext.value("readOnlyDefinition").toBool());
+        const auto indexes = definition.creationContext.value("sqlServerViewIndexes").toArray();
+        QCOMPARE(indexes.size(),3);
+        QVERIFY(indexes.first().toString().contains("DATA_COMPRESSION = PAGE"));
+        QVERIFY(indexes.first().toString().contains("OPTIMIZE_FOR_SEQUENTIAL_KEY = ON"));
+        QVERIFY(indexes.first().toString().endsWith("ON [view storage];"));
+        QCOMPARE(indexes.last().toString(),QString("ALTER INDEX [ix_other] ON [dbo].[indexed] DISABLE;"));
     }
     void sqliteCrudConflictAndTargetValidation() {
         QTemporaryDir own;ConnectionProfile p;p.database=ensureDemoDatabase(own.path());

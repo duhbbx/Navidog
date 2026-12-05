@@ -1,5 +1,7 @@
 #include "navidog/result_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
+#include "navidog/sqlserver_dependency_drop.hpp"
+#include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/dameng_schema_export.hpp"
 #include "navidog/jdbc_routine_call.hpp"
 #include "navidog/mysql_accounts.hpp"
@@ -202,6 +204,85 @@ public:
     QString serverVersion() override { return version; }
 };
 
+class SqlServerCatalog final : public Database {
+public:
+    bool rowPolicy = false, blockedDependency = false, snapshot = false, transferFailed = false;
+    int rollbacks = 0;
+    QStringList statements;
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "16.00.1000"; }
+
+    QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& cancel) override {
+        return executeBound(sql, {}, limits, cancel);
+    }
+    QueryResult executeBound(const QString& sql, const QVector<QVariant>& parameters, QueryLimits,
+                             const Cancellation&) override {
+        statements << sql;
+        if (sql.startsWith("SELECT DB_NAME(),CONVERT(int,SERVERPROPERTY"))
+            return sql.contains("EngineEdition") ? mockRows({{"sample",16,3,1}}) : mockRows({{"sample",16,1}});
+        if (sql.startsWith("SELECT DB_NAME(),HAS_PERMS"))
+            return mockRows({{"sample",1}});
+        if (sql.contains("snapshot_isolation_state")) return mockRows({{1}});
+        if (sql.startsWith("SET ")) return {};
+        if (sql == "BEGIN TRANSACTION;") { snapshot = true; return {}; }
+        if (sql == "COMMIT TRANSACTION;") { snapshot = false; return {}; }
+        if (sql.startsWith("SELECT OBJECT_ID(CAST")) return mockRows({{QVariant{}}});
+        if (sql == "SELECT TOP (1) 1 FROM [dbo].[items] WITH (TABLOCK,HOLDLOCK)") return mockRows({{1}});
+        if (sql.startsWith("CREATE TABLE [dbo].[clone]")) return {};
+        if (sql == "INSERT INTO [dbo].[clone] ([id], [total]) SELECT [id], [total] FROM [dbo].[items]") {
+            if (transferFailed) throw std::runtime_error("Simulated write failure");
+            QueryResult result;
+            result.affectedRows = 2;
+            return result;
+        }
+        if (sql.startsWith("SELECT i.index_id,d.name")) return {};
+        if (sql == "ROLLBACK TRANSACTION;" || sql == "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;") {
+            ++rollbacks;
+            snapshot = false;
+            return {};
+        }
+        if (sql.startsWith("SELECT name FROM sys.schemas") && parameters == QVector<QVariant>{"dbo"})
+            return mockRows({{"dbo"}});
+        if (sql.startsWith("SELECT o.object_id,o.parent_object_id"))
+            return mockRows({{40,0,"dbo","items","U","date"},{41,40,"dbo","on_items","TR","date"}});
+        if (sql.startsWith("SELECT o.object_id,s.name") &&
+            parameters == QVector<QVariant>{"dbo","items","U"})
+            return mockRows({{40,"dbo","items","U"}});
+        if (sql.startsWith("SELECT DISTINCT CASE WHEN o.type='D'") ||
+            sql.startsWith("SELECT name FROM sys.tables WHERE object_id IN")) return {};
+        if (sql.startsWith("SELECT f.object_id,s.name,t.name,f.name"))
+            return mockRows({{51,"dbo","incoming","fk_items",50}});
+        if (sql.startsWith("SELECT d.object_id,s.name,t.name,d.name")) return {};
+        if (sql.startsWith("SELECT e.referenced_id,o.object_id")) {
+            return blockedDependency ? mockRows({{40,100,0,"dbo","protected_view"}}) : QueryResult{};
+        }
+        if (sql.startsWith("SELECT temporal_type,is_memory_optimized") && parameters == QVector<QVariant>{40})
+            return mockRows({{0,0,0}});
+        if (sql.startsWith("SELECT c.name,t.name,c.max_length") && parameters == QVector<QVariant>{40})
+            return mockRows({{"id","bigint",8,19,0,0,{},0,{},0,{},{},"1","1",0,0,0,0,0,0,0,0,{},0,0,0,0},
+                             {"total","decimal",17,38,4,0,{},0,{},0,{},{},{},{},0,0,0,0,0,0,0,0,{},0,0,0,0}});
+        if (sql.startsWith("SELECT c.name,t.name,c.is_identity") && parameters == QVector<QVariant>{40})
+            return mockRows({{"id","bigint",1,0,0,0,1},{"total","decimal",0,0,0,0,0}});
+        if (sql.contains("FROM sys.security_predicates") && parameters == QVector<QVariant>{40})
+            return rowPolicy ? mockRows({{1}}) : QueryResult{};
+        if (sql == "SELECT [id], [total] FROM [dbo].[items] ORDER BY [id] OFFSET 0 ROWS FETCH NEXT 128 ROWS ONLY") {
+            if (!snapshot) throw std::runtime_error("Data read outside the snapshot");
+            auto result = mockRows({{"9223372036854775807","1234567890123456789012345678901234.5678"}});
+            result.columns = {"id","total"};
+            return result;
+        }
+        if (sql.startsWith("SELECT m.definition,m.uses_ansi_nulls") && parameters == QVector<QVariant>{41})
+            return mockRows({{"CREATE TRIGGER [dbo].[on_items] ON [dbo].[items] AFTER INSERT AS BEGIN SET NOCOUNT ON; END;",1,1,0,"dbo","items"}});
+        if (sql.startsWith("SELECT i.index_id,i.name,i.type") ||
+            sql.startsWith("SELECT name,definition,is_disabled") ||
+            sql.startsWith("SELECT f.object_id,f.name,OBJECT_SCHEMA_NAME") ||
+            sql.startsWith("SELECT c.name,CONVERT(nvarchar(4000),ep.value)")) return {};
+        if (sql.contains("CROSS JOIN sys.database_recovery_status") && parameters == QVector<QVariant>{"dbo","items"})
+            return mockRows({{"sample","dbo","items","8d095a3c-b218-4199-9224-6801fe74669a",40,"2026-11-06T18:00:00.000"}});
+        throw std::runtime_error(("Unexpected disconnected SQL Server statement: " + sql).toStdString());
+    }
+};
+
 class OracleSchemaCatalog : public Database {
 public:
     bool failSecondPage = false;
@@ -340,6 +421,132 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void sqlServerCachedResultPreservesValuesAndRecognizesNativeQuotedColumns() {
+        QueryResult r;
+        r.columns = {"Amount","Note] Text","When","Bytes","flag"};
+        r.columnTypes = {"money","nvarchar","datetimeoffset","varbinary","bit"};
+        r.rows = {{"922337203685477.5807","", "2026-01-01 10:22:12.1234567 +08:30",QByteArray::fromHex("ff01"),"1"},
+                  {"0",QVariant{},"2026-01-01 10:22:12 +00:00",QVariant{},"0"},
+                  {"3", "first\nGO\nlast", "2026-01-01 10:22:12 +00:00",QVariant{},"0"}};
+        const auto driver = DatabaseKind::SQLServer;
+        QCOMPARE(filterCachedResult(r,driver,"WHERE amount > 922337203685477.5800 AND [Note]] Text] = N''",cancellation()),
+            (QVector<int>{0}));
+        QCOMPARE(filterCachedResult(r,driver,"[Note]] Text] IS NULL",cancellation()), (QVector<int>{1}));
+        const auto output = exportResult(r,ResultExportFormat::Sql,driver,"target");
+        QVERIFY(output.contains("[Note]] Text]"));
+        QVERIFY(output.contains("922337203685477.5807, N''"));
+        QVERIFY(output.contains("CONVERT(DATETIMEOFFSET(7), N'2026-01-01T10:22:12.1234567+08:30', 126), 0xff01, 1"));
+        QVERIFY(output.contains("CONVERT(nvarchar(max), 0x660069007200730074000a0047004f000a006c00610073007400)"));
+        QVERIFY(!output.contains("\nGO\n"));
+        TableDefinition table;
+        table.columns = {TableColumn{.name="Amount", .type="money", .autoIncrement=true},
+                         TableColumn{.name="Note] Text",.type="nvarchar"},
+                         TableColumn{.name="When",.type="datetimeoffset"},
+                         TableColumn{.name="Bytes",.type="timestamp",.protectedReason="rowversion"},
+                         TableColumn{.name="flag",.type="bit"}};
+        const auto projected = projectSqlServerTableInsert(r,table);
+        QVERIFY(projected.identityInsert);
+        QVERIFY(!projected.result.columns.contains("Bytes"));
+        QVERIFY(!exportResult(projected.result,ResultExportFormat::Sql,driver,"target").contains("0xff01"));
+        r.cellTruncated = true;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, exportResult(r,ResultExportFormat::Sql,driver,"target"));
+    }
+    void sqlServerSchemaDataSnapshotWritesExactValuesBeforeTriggers() {
+        SqlServerCatalog fixture;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        profile.database = "sample";
+        CatalogNode node;
+        node.kind = "schema";
+        node.database = "sample";
+        node.schema = "dbo";
+        QByteArray bytes;
+        QBuffer output(&bytes);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        QVERIFY(supportsDatabaseSqlDump(profile.driver, false, true));
+        QVERIFY(supportsDatabaseSqlDump(profile.driver, true, true));
+        writeSqlServerSchemaSql(fixture, profile, node, output, {cancellation(),{}}, true);
+        const auto ddl = bytes.indexOf("CREATE TABLE [dbo].[items]");
+        const auto on = bytes.indexOf("SET IDENTITY_INSERT [dbo].[items] ON");
+        const auto insert = bytes.indexOf("VALUES (9223372036854775807, 1234567890123456789012345678901234.5678)");
+        const auto off = bytes.indexOf("SET IDENTITY_INSERT [dbo].[items] OFF");
+        const auto trigger = bytes.indexOf("CREATE TRIGGER [dbo].[on_items]");
+        QVERIFY(ddl >= 0 && on > ddl && insert > on && off > insert && trigger > off);
+        QCOMPARE(fixture.rollbacks,1);
+        QVERIFY(!fixture.snapshot);
+        fixture.rowPolicy = true;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, writeSqlServerSchemaSql(fixture,profile,node,output,{cancellation(),{}},true));
+        QCOMPARE(fixture.rollbacks,2);
+        QVERIFY(!fixture.snapshot);
+    }
+    void sqlServerTableTasksExposeCopyAndStandaloneScripts() {
+        SqlServerCatalog fixture;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        profile.database = "sample";
+        CatalogNode node;
+        node.kind = "table";
+        node.database = "sample";
+        node.schema = "dbo";
+        node.object = "items";
+        node.key = "40";
+        const TaskContext context{cancellation(),{}};
+        QVERIFY(supportsTableAction(profile.driver,TableAction::CopyData));
+        QVERIFY(supportsTableAction(profile.driver,TableAction::CopyStructure));
+        QVERIFY(supportsTableAction(profile.driver,TableAction::ExportSql));
+        QCOMPARE(copySqlServerTable(fixture,profile,node,"clone",context,true),2);
+        QVERIFY(fixture.statements.contains("SET IDENTITY_INSERT [dbo].[clone] ON;"));
+        QVERIFY(fixture.statements.contains("SET IDENTITY_INSERT [dbo].[clone] OFF;"));
+        QVERIFY(!fixture.snapshot);
+        fixture.transferFailed = true;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, copySqlServerTable(fixture,profile,node,"clone",context,true));
+        QCOMPARE(fixture.rollbacks,1);
+        QByteArray bytes;
+        QBuffer output(&bytes);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        writeSqlServerSchemaSql(fixture,profile,node,output,context,false);
+        QVERIFY(bytes.contains("CREATE TABLE [dbo].[items]"));
+        QVERIFY(bytes.contains("CREATE TRIGGER [dbo].[on_items]"));
+        QVERIFY(!bytes.contains("INSERT INTO [dbo].[items]"));
+    }
+    void sqlServerCascadeAndRoutineRespectNativeObjectIdentity() {
+        SqlServerCatalog fixture;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        profile.database = "sample";
+        CatalogNode table;
+        table.kind = "table";
+        table.database = "sample";
+        table.schema = "dbo";
+        table.name = table.object = "items";
+        table.key = "40";
+        const auto cancel = cancellation();
+        QCOMPARE(sqlServerCascadeStatements(fixture, profile, table, cancel),
+            (QStringList{"ALTER TABLE [dbo].[incoming] DROP CONSTRAINT [fk_items]", "DROP TABLE [dbo].[items]"}));
+        QVERIFY(queryEditTableIdentity(fixture,table,cancel,profile.driver).contains("/40/"));
+        fixture.blockedDependency = true;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, sqlServerCascadeStatements(fixture,profile,table,cancel));
+
+        SourceDefinition proc;
+        proc.exists = true;
+        proc.node.kind = "procedure";
+        proc.node.schema = "dbo";
+        proc.node.object = "a]b";
+        proc.creationContext["sqlServerModuleType"] = "P";
+        CatalogNode input, output;
+        input.name = "@amount";
+        input.tableProperties["sqlServerType"] = "decimal(38,4)";
+        output.name = "@total";
+        output.tableProperties = {{"sqlServerType","bigint"},{"sqlServerOutput",true}};
+        proc.parameters = {input,output};
+        using Mode = JdbcRoutineArgumentMode;
+        const auto call = sqlServerRoutineCallSql(proc,{{0,{Mode::Default,{}}},{1,{Mode::Null,{}}}});
+        QVERIFY(call.contains("[dbo].[a]]b] @amount = DEFAULT, @total = @nd_output_2 OUTPUT"));
+        QVERIFY(call.contains("@nd_return_code AS [RETURN_CODE]"));
+        QVERIFY(supportsObjectCompile(profile.driver,"procedure"));
+        QVERIFY(supportsObjectCompile(profile.driver,"trigger"));
+        QVERIFY(!supportsObjectCompile(profile.driver,"view"));
+    }
     void mysqlCachedRowsRetainNativeValuesAndUseOfflineWhere() {
         QueryResult result;
         result.columns = {"Amount","Note Text","raw","flags","coordinate"};
@@ -1391,7 +1598,6 @@ private slots:
         QVERIFY(output.open(QIODevice::WriteOnly));
         QVERIFY(supportsDatabaseSqlDump(DatabaseKind::Oracle, true, true));
         QVERIFY(!supportsDatabaseSqlDump(DatabaseKind::Oracle, false, true));
-        QVERIFY(!supportsDatabaseSqlDump(DatabaseKind::SQLServer, true, true));
         writeOracleSchemaSql(catalog, "Owner", output, {cancellation(), {}}, true);
         QCOMPARE(catalog.starts, (QVector<qlonglong>{1,129}));
         QCOMPARE(catalog.rollbacks, 1);

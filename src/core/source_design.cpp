@@ -8,6 +8,9 @@
 #include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/source_design.hpp"
+#include "navidog/jdbc_routine_call.hpp"
+#include "navidog/sqlserver_schema_export.hpp"
+#include <QJsonArray>
 #include "navidog/view_design.hpp"
 #include "navidog/goldendb.hpp"
 #include "dolt_catalog.hpp"
@@ -382,6 +385,8 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     if(isPackageObject(definition.node.kind))fail("请选择包中具体的函数或过程编写调用 SQL");
     if((original.driver==K::H2 || original.driver==K::H2Legacy) && definition.creationContext.value("overloads").toInt()>1)
         fail("此 H2 ALIAS 含多个 Java 重载，请按定义选择参数个数后手动编写调用");
+    if (original.driver==K::SQLServer && definition.creationContext.contains("sqlServerModuleType"))
+        return sqlServerRoutineCallSql(definition,{});
     if(original.driver==K::Databend)return databendRoutineCallSql(definition);
     if(usesStandardRoutines(original.driver))return standardRoutineCallSql(original,definition);
     if(usesVendorRoutines(original.driver))return vendorRoutineCallSql(original,definition);
@@ -490,14 +495,23 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     }
     if(node.kind=="view" && p.driver==K::SQLServer){
         const auto context=checked(db,"SELECT uses_ansi_nulls,uses_quoted_identifier,CASE WHEN EXISTS(SELECT 1 "
-            "FROM sys.indexes i WHERE i.object_id=m.object_id AND i.index_id>0) THEN 1 ELSE 0 END "
+            "FROM sys.indexes i WHERE i.object_id=m.object_id AND i.index_id=1) THEN 1 ELSE 0 END,m.object_id "
             "FROM sys.sql_modules m WHERE m.object_id=OBJECT_ID("+literal(qualified(p,node),p.driver)+",N'V')",
             cancel,{2,1048576,8192});
-        if(context.truncated || context.cellTruncated || context.rows.size()!=1 || context.rows[0].size()!=3)fail("未能完整读取视图会话设置");
+        if(context.truncated || context.cellTruncated || context.rows.size()!=1 || context.rows[0].size()!=4)fail("未能完整读取视图会话设置");
         out.creationContext={{"ansiNulls",context.rows[0][0].toBool()},{"quotedIdentifier",context.rows[0][1].toBool()}};
+        const auto id=context.rows[0][3].toString();
+        if (!node.key.isEmpty() && id!=node.key) fail("视图身份已变化，请刷新目录。");
+        out.creationContext["sqlServerViewId"]=id;
         if (context.rows[0][2].toInt() == 1) {
-            out.creationContext["readOnlyDefinition"] = true;
-            out.creationContext["readOnlyReason"] = "ALTER VIEW 会删除已有索引。索引视图的定义可查看和复制。";
+            try {
+                out.creationContext["sqlServerViewIndexes"]=QJsonArray::fromStringList(
+                    readSqlServerViewIndexReplay(db,node,id.toInt(),cancel));
+            } catch (const std::exception& error) {
+                if (cancel->load()) throw;
+                out.creationContext["readOnlyDefinition"]=true;
+                out.creationContext["readOnlyReason"]=QString::fromUtf8(error.what());
+            }
         }
     }
     if (node.kind=="trigger") {
@@ -563,9 +577,16 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         if(!source.rows.isEmpty())out.debugSql=source.rows[0][0].toString();
     }
     if(isRoutineObject(node.kind) && p.driver==K::SQLServer) {
-        const auto options=checked(db,"SELECT uses_ansi_nulls,uses_quoted_identifier FROM sys.sql_modules WHERE object_id=OBJECT_ID("+literal(qualified(p,node),p.driver)+")",cancel,{2,4096,1024});
+        const auto options=checked(db,"SELECT m.uses_ansi_nulls,m.uses_quoted_identifier,o.type,o.object_id "
+            "FROM sys.sql_modules m JOIN sys.objects o ON o.object_id=m.object_id WHERE m.object_id=OBJECT_ID(" +
+            literal(qualified(p,node),p.driver)+")",cancel,{2,4096,1024});
         if(options.rows.size()!=1 || options.truncated || options.cellTruncated)fail("未能完整读取例程创建选项");
-        out.creationContext={{"ansiNulls",options.rows[0][0].toBool()},{"quotedIdentifier",options.rows[0][1].toBool()}};
+        const auto& context=options.rows.front();
+        out.creationContext={{"ansiNulls",context.value(0).toBool()},{"quotedIdentifier",context.value(1).toBool()},
+                             {"sqlServerModuleType",context.value(2).toString().trimmed()},
+                             {"sqlServerObjectId",context.value(3).toString()}};
+        out.parameters=readSqlServerRoutineParameters(db,node,cancel);
+        return out;
     }
     if (isRoutineObject(node.kind) && usesOracleSql(original.driver)) {
         auto source=checked(db,"SELECT text FROM all_source WHERE owner="+literal(node.schema,p.driver)+" AND name="+literal(node.object,p.driver)+" AND type="+literal(node.kind.toUpper(),p.driver)+" ORDER BY line",cancel,{50000,4*1024*1024,65536});
@@ -718,6 +739,15 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                     p.driver==K::Firebird) && original.driver!=K::YugabyteDb)) {
             transact(TransactionAction::Begin,cancel);transaction=true;
         }
+        const bool sqlServerViewEdit=p.driver==K::SQLServer && node.kind=="view" && before.exists && !remove;
+        const auto replay=before.creationContext.value("sqlServerViewIndexes").toArray();
+        if (sqlServerViewEdit && !replay.isEmpty()) {
+            checked(*db,"SET LOCK_TIMEOUT 5000",cancel);
+            checked(*db,"SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON",cancel);
+            checked(*db,"SET NUMERIC_ROUNDABORT OFF",cancel);
+            checked(*db,"SELECT TOP (1) 1 FROM " + viewQualifiedName(p,node) +
+                " WITH (NOEXPAND,TABLOCKX,HOLDLOCK)",cancel,{1,4096,512});
+        }
         if (before.exists) {
             const auto fresh = readSourceDefinition(*db, original, before.node, cancel);
             if (!remove && node.kind == "view" && p.driver == K::SQLServer &&
@@ -757,7 +787,18 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         }
         ddlAttempted=true;
         if(remove || (before.exists && (replaceTdSqlView || p.driver==K::SQLite || (mysql(p.driver) && !replaceGreatSql && (isRoutineObject(node.kind) || node.kind=="trigger"))))){checked(*db,sourceDropSql(original,before.node),cancel);dropped=true;}
-        if(!remove){checked(*db,statement,cancel);created=true;for(auto trigger:triggers)checked(*db,trigger,cancel);for(auto grant:grants)checked(*db,grant,cancel);}
+        if(!remove){
+            checked(*db,statement,cancel);created=true;
+            if (sqlServerViewEdit && !replay.isEmpty()) {
+                for (const auto& index : replay) checked(*db,index.toString(),cancel);
+                const auto verified=readSourceDefinition(*db,original,node,cancel);
+                if (verified.creationContext.value("sqlServerViewIndexes").toArray()!=replay ||
+                    verified.creationContext.value("sqlServerViewId")!=before.creationContext.value("sqlServerViewId"))
+                    fail("无法确认索引和文件组完整保留，已取消修改。");
+            }
+            for(auto trigger:triggers)checked(*db,trigger,cancel);
+            for(auto grant:grants)checked(*db,grant,cancel);
+        }
         auto actualNode=node;if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail("未能完整读取新建例程参数签名："+r.error);actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT pg_get_function_identity_arguments("+actualNode.key+")",cancel);actualNode.detail=r.rows[0][0].toString();}}}
         if(transaction){commitAttempted=true;transact(TransactionAction::Commit,cancel);transaction=false;}out.applied=true;out.deleted=remove;out.definition.node=actualNode;out.definition.exists=!remove;
         if(!remove){try{out.definition=readSourceDefinition(*db,original,actualNode,cancel);if(usesOracleSql(p.driver))out.warning=oracleCompilationNotice(*db,original,node,cancel);}catch(const std::exception& e){out.refreshError=QString::fromUtf8(e.what());out.definition.sql=statement;}}

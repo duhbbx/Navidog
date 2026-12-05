@@ -1,3 +1,4 @@
+#include "navidog/table_design.hpp"
 #include "export_paths.hpp"
 #include "task_center.hpp"
 #include "navidog/result_export.hpp"
@@ -144,7 +145,7 @@ QString chooseExportFile(QWidget *parent, const QString &title, const ExportCont
 
 QString exportCachedResult(QWidget *parent, const QueryResult &result,
                            const ExportContext &context, const QString &purpose,
-                           DatabaseKind kind, QString tableName) {
+                           DatabaseKind kind, QString tableName, const TableDefinition *sqlServerTable) {
   QString filter = "CSV (*.csv)";
   const auto path = chooseExportFile(parent, "导出当前缓存结果", context, purpose,
                                      "CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)", &filter);
@@ -153,10 +154,20 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
   const auto format = filter.startsWith("JSON") ? ResultExportFormat::Json
                     : filter.startsWith("SQL") ? ResultExportFormat::Sql
                                                 : ResultExportFormat::Csv;
+  QString schema;
+  bool identityInsert = false;
+  QueryResult exported = result;
   if (format == ResultExportFormat::Sql) {
+    if (sqlServerTable) {
+      schema = sqlServerTable->node.schema;
+      auto complete = projectSqlServerTableInsert(result, *sqlServerTable);
+      exported = std::move(complete.result);
+      identityInsert = complete.identityInsert;
+    }
     bool accepted = false;
     tableName = QInputDialog::getText(parent, "SQL 目标表",
-        "目标表名称（不含 Schema，按当前数据库方言生成）：",
+        schema.isEmpty() ? QString("目标表名称（不含 Schema，按当前数据库方言生成）：")
+                         : QString("目标表名称（Schema 为 %1）：").arg(schema),
         QLineEdit::Normal, tableName, &accepted);
     if (!accepted)
       return {};
@@ -165,12 +176,12 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
     QString rejection;
     const auto output = QFileInfo(path).absoluteFilePath();
     const auto id = tasks->submit({purpose, output, {}, output},
-        [result, format, kind, tableName, output](const TaskContext& task) {
-          return exportResultFile(output, result, format, kind, tableName, task);
+        [exported = std::move(exported), format, kind, tableName, output, schema, identityInsert](const TaskContext& task) {
+          return exportResultFile(output, exported, format, kind, tableName, task, schema, identityInsert);
         }, &rejection);
     if (id.isEmpty()) throw std::runtime_error(rejection.toStdString());
   } else {
-    exportResultFile(path, result, format, kind, tableName, {cancellation(), {}});
+    exportResultFile(path, exported, format, kind, tableName, {cancellation(), {}}, schema, identityInsert);
   }
   return path;
 }

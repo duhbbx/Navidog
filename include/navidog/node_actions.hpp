@@ -345,7 +345,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="database" && supportsDatabaseTablespaceMove(driver))a<<A::SetDatabaseTablespace;
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(supportsNamespace(driver,NamespaceKind::Schema))a<<A::NewSchema;
-        if(supportsNamespaceDrop(driver,target))a<<A::DropNamespace;
+        if(supportsNamespaceDrop(driver,target) && (driver!=DatabaseKind::SQLServer || kind!="database"))
+            a<<A::DropNamespace;
         if(supportsObjectCascade(driver,kind))a<<A::DropCascade;
         a<<A::NamespaceProperties;
         if(a.last()!=A::Separator)a<<A::Separator;
@@ -469,14 +470,13 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             actions.insert(index < 0 ? actions.size() : index, A::RenameObject);
         }
     }
-    if (driver == DatabaseKind::SQLServer && n.kind == "view" && n.tableProperties.value("sqlServerIndexed").toBool()) {
-        actions.removeAll(NodeAction::EditSource);
-    } else if (supportsSqlServerIndexedViewTarget(driver, n)) {
+    if (supportsSqlServerIndexedViewTarget(driver, n)) {
         using A = NodeAction;
         if (n.kind != "view") {
             const auto source = actions.indexOf(A::NewSource);
             actions.insert(source < 0 ? actions.size() : source + 1, A::NewSqlServerIndexedView);
-        } else if (n.tableProperties.value("sqlServerSchemaBound").toBool()) {
+        } else if (n.tableProperties.value("sqlServerSchemaBound").toBool() &&
+                   !n.tableProperties.value("sqlServerIndexed").toBool()) {
             actions.insert(actions.indexOf(A::EditSource) + 1, A::BuildSqlServerIndexedView);
         }
     }

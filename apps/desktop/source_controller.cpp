@@ -601,7 +601,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
         if (!service_.changeObject(*target, node, change, request, newName)) return;
         auto completion = std::make_shared<QMetaObject::Connection>();
         *completion = connect(&service_, &navidog::QueryService::objectChangeCompleted, this,
-            [this, request, completion, change, id, node, matches, newName](const QString& done, const navidog::CatalogObjectChangeResult& result) {
+            [this, request, completion, change, id, node, matches, newName, driver = target->driver](const QString& done, const navidog::CatalogObjectChangeResult& result) {
                 if (done != request) return;
                 disconnect(*completion);
                 if (result.applied || result.cancelled) navigation_->queueRefresh(id);
@@ -613,7 +613,8 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                     showError(status_->text(), result.error +
                               (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
                 } else if (change == Change::Compile) {
-                    status_->setText("服务器已编译对象");
+                    status_->setText(driver==navidog::DatabaseKind::SQLServer
+                        ? "已标记，下次运行时重新编译" : "服务器已编译对象");
                     if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
                 } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
                 } else if(result.applied && change==Change::RefreshMaterializedView){
@@ -664,11 +665,13 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     using Mode = navidog::JdbcRoutineArgumentMode;
     ui::Dialog dialog(parent);
     const bool mysql = navidog::supportsNativeMySqlRoutineCall(connection.driver);
-    dialog.setObjectName(mysql ? "mysqlRoutineCall" : "jdbcRoutineCall");
+    const bool sqlServer = connection.driver==navidog::DatabaseKind::SQLServer;
+    dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" : "jdbcRoutineCall");
     dialog.setWindowTitle("调用 " + (mysql ? definition.node.database : definition.node.schema) + "." + definition.node.object);
     dialog.resize(800, 620);
     auto* layout = new QVBoxLayout(&dialog);
     auto* note = new QLabel("调用使用独立会话并自动提交。文本无需加引号，二进制值使用十六进制。");
+    if (sqlServer) note->setText(note->text()+" 有声明默认值的输入参数可选择默认值。");
     note->setWordWrap(true);
     layout->addWidget(note);
     auto* form = new QWidget;
@@ -691,7 +694,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
         mode->addItem("NULL",int(Mode::Null));
         if (connection.driver != navidog::DatabaseKind::MySQL && parameter.tableProperties.value("defaulted").toBool()) {
             mode->addItem("默认值",int(Mode::Default));
-            mode->setCurrentIndex(2);
+            mode->setCurrentIndex(sqlServer ? 1 : 2);
         } else mode->setCurrentIndex(1);
         auto* value = new ui::TextInput;
         value->setAccessibleName(parameter.name);
@@ -711,11 +714,12 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     auto* preview = new SqlEditor;
     preview->setReadOnly(true);
     preview->setSqlToolsEnabled(false,false);
-    preview->setHighlightDialect(mysql ? navidog::sql::compiler::Dialect::MySQL : navidog::sql::compiler::Dialect::Oracle);
+    preview->setHighlightDialect(mysql ? navidog::sql::compiler::Dialect::MySQL :
+        sqlServer ? navidog::sql::compiler::Dialect::SQLServer : navidog::sql::compiler::Dialect::Oracle);
     preview->setMaximumHeight(100);
     layout->addWidget(preview);
     auto* results = new QTabWidget;
-    results->setObjectName(mysql ? "mysqlRoutineResults" : "damengRoutineResults");
+    results->setObjectName(mysql ? "mysqlRoutineResults" : sqlServer ? "sqlServerRoutineResults" : "damengRoutineResults");
     results->hide();
     layout->addWidget(results,1);
     auto* status = new QLabel;
@@ -743,6 +747,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
         }
         try {
             preview->setPlainText(mysql ? navidog::mysqlRoutineCallSql(connection.driver,definition,current) :
+                sqlServer ? navidog::sqlServerRoutineCallSql(definition,current) :
                 navidog::jdbcRoutineCall(connection.driver,definition,current).sql);
             if (!token) status->clear();
             run->setEnabled(!token);
@@ -774,9 +779,10 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             page->deleteLater();
         }
         results->hide();
-        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql] {
-            return mysql ? navidog::executeMySqlRoutine(connection,definition,parameters,cancel)
-                         : navidog::executeJdbcRoutine(connection,definition,parameters,cancel);
+        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql,sqlServer] {
+            if (mysql) return navidog::executeMySqlRoutine(connection,definition,parameters,cancel);
+            if (sqlServer) return navidog::executeSqlServerRoutine(connection,definition,parameters,cancel);
+            return navidog::executeJdbcRoutine(connection,definition,parameters,cancel);
         },[&](std::optional<navidog::QueryResult> result,const QString& error) {
             const bool cancelled=token && token->load();
             token.reset();
@@ -907,7 +913,7 @@ void MainWindow::callSource(SourcePane* pane) {
         openObject(&item, false);
         return;
     }
-    if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) ||
+    if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SQLServer ||
         navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
         if (auto target = databaseToolProfile(pane->profileId,node)) {
             if (target->readOnly || target->http.enabled) {

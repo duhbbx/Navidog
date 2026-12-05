@@ -7,6 +7,7 @@
 namespace navidog {
 struct ConnectionProfile;
 struct QueryResult;
+struct TableDefinition;
 enum class DatabaseKind;
 
 namespace ui {
@@ -24,6 +25,7 @@ QString chooseExportFile(QWidget *, const QString &title, const ExportContext &,
                          const QString &purpose, const QString &filters,
                          QString *selectedFilter = nullptr, QFileDialog::Options = {});
 QString exportCachedResult(QWidget *, const QueryResult &, const ExportContext &,
-                           const QString &purpose, DatabaseKind, QString tableName);
+                           const QString &purpose, DatabaseKind, QString tableName,
+                           const TableDefinition *sqlServerTable = nullptr);
 } // namespace ui
 } // namespace navidog

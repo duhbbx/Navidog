@@ -654,7 +654,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = menu.addAction("级联删除" + navidog::catalogObjectTypeName(kind), this,
         [this, item, id, node, kind] {
           if (kind == "table") tableTaskDialog(item, navidog::TableAction::Drop, {}, true, true);
-          else if (kind == "schema") dropNamespaceDialog(item, true);
+          else if (kind == "schema" || kind == "database") dropNamespaceDialog(item, true);
           else changeObject(id, node, navidog::CatalogObjectChange::DropCascade);
         });
       added->setObjectName("contextCascadeDrop");
@@ -678,7 +678,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextRefreshMaterializedView");
       added->setEnabled(idle && sourceWritable);added=nullptr;break;
     case A::CompileObject:
-      added = menu.addAction(navidog::isPackageMember(node)?QString("编译所属包体"):"编译" + navidog::catalogObjectTypeName(kind), this,
+      added = menu.addAction(driver==navidog::DatabaseKind::SQLServer ? QString("下次运行时重新编译") :
+        navidog::isPackageMember(node)?QString("编译所属包体"):"编译" + navidog::catalogObjectTypeName(kind), this,
         [this, id, node] { changeObject(id, node, navidog::CatalogObjectChange::Compile); });
       added->setObjectName("contextCompileObject");
       added->setEnabled(idle && sourceWritable);

@@ -20,20 +20,22 @@ constexpr auto cacheSchema = "result";
 
 enum class CachedType { RowId, Number, Text, LobText, Boolean, Opaque };
 
-CachedType cachedType(const QString& spelling, bool mysql) {
+CachedType cachedType(const QString& spelling, bool mysql, bool sqlServer) {
     const auto type = spelling.trimmed().toUpper();
     auto base = type.section('(', 0, 0).trimmed();
     if (mysql && base.endsWith(" UNSIGNED")) base.chop(9);
     static const QSet<QString> numericTypes{"NUMBER", "NUMERIC", "DECIMAL", "DEC", "TINYINT",
         "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT",
         "BINARY_FLOAT", "BINARY_DOUBLE"};
-    if (numericTypes.contains(base) || (mysql && base == "YEAR"))
+    if (numericTypes.contains(base) || (mysql && base == "YEAR") ||
+        (sqlServer && (base == "MONEY" || base == "SMALLMONEY")))
         return CachedType::Number;
-    if (type == "BOOLEAN" || (!mysql && type == "BIT")) return CachedType::Boolean;
+    if (type == "BOOLEAN" || (!mysql && base == "BIT")) return CachedType::Boolean;
     if (type == "CLOB" || type == "NCLOB" || type == "TEXT") return CachedType::LobText;
     if (type == "BLOB" || type == "IMAGE" || base == "BINARY" || base == "VARBINARY" ||
         type.startsWith("RAW") || type == "LONG RAW" || type == "BFILE" ||
         type.startsWith("ORACLE TYPE") || type == "VECTOR" || type == "REF CURSOR" ||
+        (sqlServer && QSet<QString>{"GEOMETRY","GEOGRAPHY","HIERARCHYID","ROWVERSION","TIMESTAMP","SQL_VARIANT"}.contains(base)) ||
         (mysql && (base == "BIT" || base.endsWith("BLOB") || base == "GEOMETRY" || base.startsWith("TYPE "))))
         return CachedType::Opaque;
     return CachedType::Text;
@@ -106,28 +108,37 @@ public:
     }
 };
 
-QString localPredicate(const QString& expression, const QHash<QString,QString>& names, bool mysql) {
+QString localPredicate(const QString& expression, const QHash<QString,QString>& names,
+                       bool mysql, bool sqlServer) {
     static const QSet<QString> operators{"AND", "OR", "NOT", "IS", "NULL", "IN", "BETWEEN", "LIKE", "ESCAPE", "TRUE", "FALSE",
         "CASE", "WHEN", "THEN", "ELSE", "END", "CAST", "AS", "DISTINCT", "FROM"};
     auto bytes = expression.toUtf8();
-    const auto lexed = sql::lex(bytes.toStdString(), mysql ? sql::Dialect::MySQL : sql::Dialect::Oracle);
+    const auto lexed = sql::lex(bytes.toStdString(), mysql ? sql::Dialect::MySQL : sqlServer ? sql::Dialect::SQLServer : sql::Dialect::Oracle);
+    const auto original = bytes;
     for (auto token = lexed.tokens.crbegin(); token != lexed.tokens.crend(); ++token) {
-        const auto part = bytes.mid(token->begin, token->end - token->begin);
+        const auto part = original.mid(token->begin, token->end - token->begin);
         if (mysql && token->kind == sql::TokenKind::Symbol &&
             (part == "||" || part == "&&" || part == "|"))
             fail("离线 WHERE 请使用 AND 或 OR");
-        if (!mysql && token->kind == sql::TokenKind::String && part == "''") {
+        if (!mysql && !sqlServer && token->kind == sql::TokenKind::String && part == "''") {
             bytes.replace(token->begin, token->end - token->begin, "NULL");
         } else if (mysql && part.startsWith('"')) {
             fail("离线 WHERE 中请用反引号引用列名，用单引号引用字符串");
-        } else if (mysql && token->kind == sql::TokenKind::Identifier && part.startsWith('`')) {
+        } else if (token->kind == sql::TokenKind::Identifier &&
+                   ((mysql && part.startsWith('`')) || (sqlServer && (part.startsWith('[') || part.startsWith('"'))))) {
             auto name = QString::fromUtf8(part.mid(1, part.size() - 2));
-            name.replace("``", "`");
+            if (part.startsWith('`')) name.replace("``", "`");
+            else if (part.startsWith('[')) name.replace("]]", "]");
+            else name.replace("\"\"", "\"");
             const auto spelling = names.constFind(name.toUpper());
             if (spelling != names.cend() && !spelling->isEmpty()) name = *spelling;
             bytes.replace(token->begin, token->end - token->begin, quoteIdentifier(name, DatabaseKind::PostgreSQL).toUtf8());
         } else if (token->kind == sql::TokenKind::Word) {
             const auto word = QString::fromUtf8(part).toUpper();
+            if (sqlServer && word == "N" && original.mid(token->end, 1) == "'") {
+                bytes.remove(token->begin, token->end - token->begin);
+                continue;
+            }
             const auto spelling = names.constFind(word);
             if (spelling != names.cend() && !operators.contains(word)) {
                 if (spelling->isEmpty()) fail("列名有歧义，请使用结果中的完整列名");
@@ -140,7 +151,7 @@ QString localPredicate(const QString& expression, const QHash<QString,QString>& 
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return isMySqlFamily(driver) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isMySqlFamily(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -149,6 +160,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     if (result.cellTruncated) fail("结果中有截断的单元格，请重新读取完整字段后筛选");
     if (result.rows.size() > 50000) fail("离线 WHERE 最多筛选 50,000 个缓存行");
     const bool mysql = isMySqlFamily(driver);
+    const bool sqlServer = driver == DatabaseKind::SQLServer;
     const auto expression = dataWhereExpression(driver, where);
     const auto dialectType = [](Compiler::Dialect dialect, const char* type) {
         const auto parsed = Compiler::catalogTypeFromText(dialect, type);
@@ -170,7 +182,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     QSet<QString> aliases;
     QHash<QString,QString> identifiers;
     for (int i = 0; i < result.columns.size(); ++i) {
-        const auto type = cachedType(result.columnTypes.value(i), mysql);
+        const auto type = cachedType(result.columnTypes.value(i), mysql, sqlServer);
         auto name = result.columns.at(i);
         if (aliases.contains(name) || name.isEmpty()) {
             name = "COLUMN_" + QString::number(i + 1);
@@ -178,8 +190,8 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
         }
         aliases.insert(name);
         const auto folded = name.toUpper();
-        if (mysql && identifiers.contains(folded)) identifiers[folded].clear();
-        else if (mysql || name == folded) identifiers.insert(folded, name);
+        if ((mysql || sqlServer) && identifiers.contains(folded)) identifiers[folded].clear();
+        else if (mysql || sqlServer || name == folded) identifiers.insert(folded, name);
         types << type;
         const auto valueType = type == CachedType::Number ? Compiler::ValueType::Decimal :
             type == CachedType::Boolean ? Compiler::ValueType::Boolean : Compiler::ValueType::String;
@@ -190,7 +202,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     catalog.tables.push_back(std::move(table));
     const auto quote = [](const QString& name) { return quoteIdentifier(name, DatabaseKind::PostgreSQL); };
     const auto statement = "SELECT " + quote(rowId) + " FROM " + quote(relation) + " WHERE (" +
-        localPredicate(expression, identifiers, mysql) + ')';
+        localPredicate(expression, identifiers, mysql, sqlServer) + ')';
     const auto query = Compiler::compile(localDialect, statement.toStdString(), {}, &catalog,
         {cacheDatabase, cacheSchema, localDialect});
     if (!query->ok())
@@ -200,7 +212,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     limits.maxTimeMs = 1500;
     limits.shouldStop = [&] { return cancel->load(); };
     limits.binaryTextComparison = true;
-    CachedRelation provider(result, types, !mysql);
+    CachedRelation provider(result, types, !mysql && !sqlServer);
     const auto filtered = Local::interpretWithRelations(query->model, provider, limits);
     if (!filtered.ok()) fail(QString::fromStdString(filtered.diagnostics.front().message));
     QVector<int> rows;

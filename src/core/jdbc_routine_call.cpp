@@ -334,4 +334,169 @@ QueryResult executeMySqlRoutine(const ConnectionProfile& profile, const SourceDe
     }
     return result;
 }
+
+namespace {
+constexpr auto sqlServer=DatabaseKind::SQLServer;
+
+QString sqlServerType(const QString& name, int length, int precision, int scale) {
+    const auto type=name.toLower();
+    static const QSet<QString> fixed{"bit","tinyint","smallint","int","bigint","real","money","smallmoney",
+                                    "uniqueidentifier","date","datetime","smalldatetime","xml","sql_variant"};
+    if (fixed.contains(type)) return type;
+    if (type=="float" && precision>=1 && precision<=53)
+        return QString("float(%1)").arg(precision);
+    if ((type=="decimal" || type=="numeric") && precision>=1 && precision<=38 && scale>=0 && scale<=precision)
+        return QString("%1(%2,%3)").arg(type).arg(precision).arg(scale);
+    if ((type=="datetime2" || type=="datetimeoffset" || type=="time") && scale>=0 && scale<=7)
+        return QString("%1(%2)").arg(type).arg(scale);
+    static const QSet<QString> strings{"varchar","nvarchar","char","nchar","binary","varbinary"};
+    if (strings.contains(type)) {
+        const auto size=type.startsWith('n')?length/2:length;
+        if (length==-1 && (type=="varchar" || type=="nvarchar" || type=="varbinary")) return type+"(max)";
+        if (size>=1 && size<=8000) return QString("%1(%2)").arg(type).arg(size);
+    }
+    return {};
+}
+
+struct SqlServerCall {
+    QString sql, body, preview;
+    QVector<QVariant> arguments;
+};
+
+SqlServerCall sqlServerCall(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& parameters) {
+    const auto& node=definition.node;
+    const auto kind=definition.creationContext.value("sqlServerModuleType").toString();
+    const bool procedure=kind=="P" && node.kind=="procedure";
+    const bool table=(kind=="IF" || kind=="TF") && node.kind=="function";
+    const bool scalar=kind=="FN" && node.kind=="function";
+    if (!definition.exists || (!procedure && !scalar && !table) || node.schema.isEmpty() ||
+        node.object.isEmpty() || isSystemCatalogNode(sqlServer,node))
+        fail("请选择有完整参数目录的 T-SQL 函数或过程。");
+    const auto target=identifier(node.schema,sqlServer)+"."+identifier(node.object,sqlServer);
+    static const QRegularExpression formal(R"(^@[\p{L}_][\p{L}\p{N}_@$#]{0,126}$)");
+    static const QRegularExpression typeName(R"(^([a-z_]+)(?:\(([0-9]{1,4})(?:,([0-9]{1,2}))?\)|\(max\))?$)");
+    QStringList declarations, bindTypes, args, outputs;
+    SqlServerCall call;
+    QStringList previewArgs;
+    qsizetype bytes=0;
+    for (int i=0;i<definition.parameters.size();++i) {
+        const auto& field=definition.parameters[i];
+        if (field.name=="RETURN") continue;
+        if (args.size()>=256 || !formal.match(field.name).hasMatch())
+            fail("例程参数名称或数量超出调用表单支持的范围。");
+        const auto type=field.tableProperties.value("sqlServerType").toString();
+        if (!typeName.match(type).hasMatch()) fail("参数 " + field.name + " 请通过原生 SQL 传入其专用类型。");
+        const bool output=field.tableProperties.value("sqlServerOutput").toBool();
+        const auto arg=parameters.value(i);
+        const auto assign=procedure ? field.name+" = " : QString{};
+        if (arg.mode==JdbcRoutineArgumentMode::Default) {
+            if (output) fail("要读取输出参数，请选择值或 NULL。");
+            args << assign+"DEFAULT";
+            continue;
+        }
+        const auto variable="@nd_input_"+QString::number(call.arguments.size()+1);
+        bindTypes << variable+" "+type;
+        QVariant value;
+        if (arg.mode==JdbcRoutineArgumentMode::Value) {
+            bytes+=arg.text.toUtf8().size();
+            if (bytes>4*1024*1024) fail("调用参数总计不能超过 4 MiB。");
+            const auto base=type.section('(',0,0);
+            int typeCode=12;
+            if (base=="binary" || base=="varbinary") typeCode=-3;
+            else if (base=="bit") typeCode=-7;
+            else if (QStringList{"tinyint","smallint","int","bigint","money","smallmoney",
+                                 "decimal","numeric","float","real"}.contains(base)) typeCode=3;
+            value=valueFor(arg.text,typeCode);
+            if (typeCode==-3 && value.toByteArray().isEmpty()) value=QByteArray("");
+            if (typeCode!=-3 && value.toString().contains(QChar(0))) fail("调用参数不能包含空字符。");
+        }
+        auto previewValue=QString("NULL");
+        if (value.isValid()) {
+            if (value.userType()==QMetaType::QByteArray)
+                previewValue="0x"+QString::fromLatin1(value.toByteArray().toHex());
+            else
+                previewValue="N'"+value.toString().replace("'", "''")+"'";
+        }
+        previewArgs << "DECLARE " + variable + " " + type + " = " + previewValue + ";";
+        call.arguments << value;
+        if (output) {
+            if (!procedure) fail("函数签名含有异常的输出参数。");
+            const auto local="@nd_output_"+QString::number(i+1);
+            declarations << "DECLARE " + local + " " + type + " = " + variable + ";";
+            args << assign + local + " OUTPUT";
+            outputs << local + " AS " + identifier(field.name,sqlServer);
+        } else args << assign+variable;
+    }
+    call.body="SET NOCOUNT ON;\n";
+    if (!declarations.isEmpty()) call.body+=declarations.join('\n')+'\n';
+    if (procedure) {
+        call.body+="DECLARE @nd_return_code int;\nEXEC @nd_return_code = " + target +
+            (args.isEmpty()?QString{}:" " + args.join(", ")) + ";\n";
+        outputs.prepend("@nd_return_code AS [RETURN_CODE]");
+        call.body+="SELECT " + outputs.join(", ") + ";";
+    } else {
+        call.body=(table?"SELECT * FROM ":"SELECT ") + target + "(" + args.join(", ") + ")" +
+                  (scalar?" AS [result];":";");
+    }
+    call.preview=(previewArgs.isEmpty()?QString{}:previewArgs.join('\n')+'\n')+call.body;
+    call.arguments.prepend(bindTypes.join(", "));
+    call.arguments.prepend(call.body);
+    call.sql="EXEC sys.sp_executesql ";
+    QStringList markers;
+    for (int i=0;i<call.arguments.size();++i) markers << "?";
+    call.sql+=markers.join(", ");
+    return call;
+}
+}
+
+QVector<CatalogNode> readSqlServerRoutineParameters(Database& db, const CatalogNode& node,
+                                                   const Cancellation& cancel) {
+    const auto rows=db.executeBound("SELECT p.parameter_id,p.name,t.name,p.max_length,p.precision,p.scale,"
+        "p.is_output,t.is_user_defined,t.is_table_type,p.has_default_value FROM sys.parameters p "
+        "JOIN sys.types t ON t.user_type_id=p.user_type_id "
+        "WHERE p.object_id=OBJECT_ID(CAST(? AS nvarchar(776))) ORDER BY p.parameter_id",
+        {identifier(node.schema,sqlServer)+"."+identifier(node.object,sqlServer)},{257,1024*1024,4096},cancel);
+    if (rows.cancelled || cancel->load()) fail("操作已停止。");
+    if (!rows.error.isEmpty()) fail(rows.error);
+    if (rows.truncated || rows.cellTruncated || rows.rows.size()>256) fail("例程参数目录不完整。");
+    QVector<CatalogNode> result;
+    for (const auto& row : rows.rows) {
+        auto parameter=node;
+        parameter.kind="parameter";
+        parameter.expandable=false;
+        const bool returns=row.value(0).toInt()==0;
+        parameter.name=returns?"RETURN":row.value(1).toString();
+        const bool output=!returns && row.value(6).toBool();
+        const auto type=row.value(7).toBool() || row.value(8).toBool() ? QString{} :
+            sqlServerType(row.value(2).toString(),row.value(3).toInt(),row.value(4).toInt(),row.value(5).toInt());
+        parameter.detail=(returns?QString("RETURN "):output?"INOUT ":"IN ")+(type.isEmpty()?row.value(2).toString():type);
+        parameter.tableProperties={{"sqlServerType",type},{"sqlServerOutput",output},
+                                   {"defaulted",!returns && !output}};
+        result << parameter;
+    }
+    return result;
+}
+
+QString sqlServerRoutineCallSql(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& args) {
+    return sqlServerCall(definition,args).preview;
+}
+
+QueryResult executeSqlServerRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
+                                    const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
+    if (profile.driver!=sqlServer || profile.readOnly || profile.http.enabled)
+        fail("调用需要可写的 SQL Server 直连或 SSH 连接。");
+    const auto call=sqlServerCall(definition,args);
+    auto target=scopeDatabase(profile,definition.node);
+    target.advanced.initialSql.clear();
+    const auto database=connectDatabase(target);
+    const auto current=readSourceDefinition(*database,target,definition.node,cancel);
+    if (!current.exists || current.sql!=definition.sql || current.creationContext!=definition.creationContext ||
+        current.parameters.size()!=definition.parameters.size() ||
+        !std::equal(current.parameters.cbegin(),current.parameters.cend(),definition.parameters.cbegin(),
+            [](const CatalogNode& a, const CatalogNode& b) {
+                return a.name==b.name && a.detail==b.detail && a.tableProperties==b.tableProperties;
+            }))
+        fail("例程或参数定义已变化，请重新读取后调用。");
+    return database->executeBound(call.sql,call.arguments,{5000,15*1024*1024,1024*1024},cancel);
+}
 }

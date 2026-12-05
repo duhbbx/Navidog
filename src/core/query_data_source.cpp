@@ -10,6 +10,7 @@
 #include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QSet>
+#include <QUuid>
 #include <QVersionNumber>
 
 namespace navidog {
@@ -199,10 +200,29 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return isMySqlFamily(driver) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isMySqlFamily(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver == DatabaseKind::SQLServer) {
+        if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
+            isSystemCatalogNode(driver,node)) return {};
+        const auto result = database.executeBound(
+            "SELECT DB_NAME(),s.name,t.name,CONVERT(varchar(36),r.database_guid),t.object_id,"
+            "CONVERT(varchar(33),t.create_date,126) FROM sys.tables t "
+            "JOIN sys.schemas s ON s.schema_id=t.schema_id "
+            "CROSS JOIN sys.database_recovery_status r WHERE r.database_id=DB_ID() "
+            "AND t.is_ms_shipped=0 AND s.name=? AND t.name=?",
+            {node.schema,node.object},{2,8192,1024},cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
+            result.rows.size()!=1) return {};
+        const auto& row=result.rows.front();
+        const auto guid=row.value(3).toString();
+        if (row.value(0).toString()!=node.database || row.value(1).toString()!=node.schema ||
+            row.value(2).toString()!=node.object || QUuid(guid).isNull() ||
+            row.value(4).toInt()<=0 || row.value(5).toString().isEmpty()) return {};
+        return guid + '/' + row.value(4).toString() + '/' + row.value(5).toString();
+    }
     if (driver == DatabaseKind::TdSql) return tdSqlTableIdentity(database,node,cancel);
     if (driver == DatabaseKind::GoldenDb) return goldenDbTableIdentity(database,node,cancel);
     if (driver == DatabaseKind::Dolt) {
@@ -431,7 +451,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
     using K = DatabaseKind;
     const auto kind = profile.driver;
     const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 ||
-        (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind));
+        (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind) && kind != K::SQLServer);
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && !isMySqlFamily(kind) &&
          kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
@@ -545,6 +565,13 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                                row.value(2).toString(), relation->filter};
         if (source.database.isEmpty() || source.schema.isEmpty() || source.object.isEmpty())
             return {};
+        if (kind==K::SQLServer && snapshot) {
+            try {
+                source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
+            } catch (const std::exception&) {
+                if (cancel->load()) return {};
+            }
+        }
         return source;
     } catch (const std::exception&) {
         // Missing catalog privileges or old server versions only remove the shortcut.

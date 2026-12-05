@@ -270,7 +270,8 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
                 c.type += "(" + row[5].toString() + "," + row[6].toString() + ")";
             }
             constexpr int rowVersionType = 189;
-            if (row[7].toBool() || row[8].toBool() || row[11].toInt() == rowVersionType || row[12].toInt() > 0)
+            c.autoIncrement = row[7].toBool();
+            if (c.autoIncrement || row[8].toBool() || row[11].toInt() == rowVersionType || row[12].toInt() > 0)
                 c.protectedReason = "标识、计算或系统生成字段";
             if (!row[10].toString().isEmpty())
                 c.attributes = "COLLATE " + quoteIdentifier(row[10].toString(), k);

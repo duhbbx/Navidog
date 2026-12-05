@@ -1,4 +1,5 @@
 #include "navidog/sqlserver_view_rename.hpp"
+#include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/sql.hpp"
@@ -26,7 +27,7 @@ QueryResult read(Database& database, const QString& statement, const Cancellatio
 struct State {
     int id;
     QString createdAt, definition;
-    bool ansiNulls, quotedIdentifier;
+    bool ansiNulls, quotedIdentifier, indexed;
 };
 
 State readView(Database& db, const CatalogNode& view, const Cancellation& cancel) {
@@ -39,10 +40,9 @@ State readView(Database& db, const CatalogNode& view, const Cancellation& cancel
     if (result.rows.size() != 1 || row.value(0).toString() != view.key ||
         row.value(5).toString() != view.schema || row.value(6).toString() != view.object)
         fail("视图身份已变化，请刷新目录后重新选择。");
-    if (row.value(7).toBool()) fail("索引视图的定义重编译会删除索引，此入口只重命名普通视图。");
     if (row.value(2).toString().trimmed().isEmpty())
         fail("无法读取视图定义，请检查权限和加密状态。");
-    return {row[0].toInt(), row[1].toString(), row[2].toString(), row[3].toBool(), row[4].toBool()};
+    return {row[0].toInt(), row[1].toString(), row[2].toString(), row[3].toBool(), row[4].toBool(), row[7].toBool()};
 }
 
 void verifyDependents(Database& db, const CatalogNode& view, int id, const Cancellation& cancel) {
@@ -95,7 +95,6 @@ void validateSqlServerViewRename(const ConnectionProfile& profile, const Catalog
         node.schema.isEmpty() || node.object.isEmpty() || node.key.isEmpty() ||
         node.schema.compare("sys", Qt::CaseInsensitive) == 0 || node.schema.compare("information_schema", Qt::CaseInsensitive) == 0)
         fail("请选择可写连接中的用户视图。");
-    if (node.tableProperties.value("sqlServerIndexed").toBool()) fail("请从普通视图执行重命名。");
     if (newName.trimmed().isEmpty() || newName.size() > 128 || newName == node.object ||
         std::any_of(newName.cbegin(), newName.cend(), [](QChar ch) { return ch.unicode() < 32 || ch.unicode() == 127; }))
         fail("请输入不同的有效名称，长度上限为 128。");
@@ -116,6 +115,7 @@ CatalogObjectChangeResult renameSqlServerView(const ConnectionProfile& profile, 
         if ((!connection.database.isEmpty() && access.rows.value(0).value(0).toString() != connection.database) ||
             !access.rows.value(0).value(1).toBool())
             fail("检查视图依赖需要当前数据库的 VIEW DEFINITION 权限。");
+        read(*db,"SET LOCK_TIMEOUT 5000",cancel);
         read(*db, "BEGIN TRANSACTION", cancel);
         transaction = true;
         const auto original = readView(*db, node, cancel);
@@ -124,20 +124,31 @@ CatalogObjectChangeResult renameSqlServerView(const ConnectionProfile& profile, 
         if (columns.isEmpty()) fail("无法读取视图的现有字段。");
         auto target = node;
         target.object = target.name = newName;
+        const auto replay=original.indexed ? readSqlServerViewIndexReplay(*db,target,original.id,cancel) : QStringList{};
         const auto rewritten = alterViewVerb(rewriteSourceTarget(original.definition, connection, target));
         const auto oldName = viewQualifiedName(connection, node);
         read(*db, "EXEC sys.sp_rename @objname=?,@newname=?,@objtype=N'OBJECT'", cancel, {oldName, newName});
         // sp_rename holds the schema lock until commit. Recheck before ALTER VIEW
         // because ALTER VIEW drops every index present at execution time.
         const auto renamed = readView(*db, target, cancel);
-        if (renamed.createdAt != original.createdAt || renamed.definition != original.definition ||
+        if (renamed.indexed!=original.indexed || renamed.createdAt != original.createdAt || renamed.definition != original.definition ||
             viewColumns(*db, renamed.id, cancel) != columns)
             fail("视图定义或字段在执行期间发生变化。");
         verifyDependents(*db, node, original.id, cancel);
         read(*db, QString("SET ANSI_NULLS ") + (original.ansiNulls ? "ON" : "OFF"), cancel);
         read(*db, QString("SET QUOTED_IDENTIFIER ") + (original.quotedIdentifier ? "ON" : "OFF"), cancel);
+        if (original.indexed) {
+            if (readSqlServerViewIndexReplay(*db,target,renamed.id,cancel)!=replay)
+                fail("索引属性在重命名期间发生变化。");
+            read(*db,"SET ANSI_PADDING,ANSI_WARNINGS,ARITHABORT,CONCAT_NULL_YIELDS_NULL ON",cancel);
+            read(*db,"SET NUMERIC_ROUNDABORT OFF",cancel);
+        }
         read(*db, rewritten, cancel);
+        for (const auto& ddl : replay) read(*db,ddl,cancel);
         const auto after = readView(*db, target, cancel);
+        if (after.indexed!=original.indexed ||
+            (after.indexed && readSqlServerViewIndexReplay(*db,target,after.id,cancel)!=replay))
+            fail("无法确认索引在重命名后完整保留，已回滚。");
         // SQL Server commonly stores the ALTER definition with a CREATE header.
         if (alterViewVerb(after.definition).trimmed() != rewritten.trimmed())
             fail("服务器保存的视图定义与生成的定义不一致，已回滚。");

@@ -1288,7 +1288,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     folder("procedures", "存储过程");
     if(supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
     if (p.driver == DatabaseKind::Dameng) folder("sequences", "序列");
-    if (supportsSourceDesign(p.driver, "materializedView")) folder("materializedViews", "物化视图");
+    if (p.driver==DatabaseKind::SQLServer) folder("materializedViews","索引视图");
+    else if (supportsSourceDesign(p.driver, "materializedView")) folder("materializedViews", "物化视图");
   } else if (n.kind == "table" || isSourceRelation(n.kind)) {
     folder("columns", "字段");
     if(n.kind=="view" && supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
@@ -1582,7 +1583,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         "FROM sys.objects o LEFT JOIN sys.extended_properties ep ON "
         "ep.class=1 AND ep.major_id=o.object_id AND ep.minor_id=0 AND ep.name=N'MS_Description' "
         "WHERE o.schema_id=SCHEMA_ID(";
-    if (n.kind == "views") {
+    if (n.kind == "views" || n.kind=="materializedViews") {
       query("SELECT v.name, CASE WHEN i.index_id IS NOT NULL THEN N'索引视图' "
             "WHEN m.is_schema_bound=1 THEN N'架构绑定视图' ELSE v.type_desc END, "
             "v.object_id, CONVERT(nvarchar(4000),ep.value) AS navidog_comment "
@@ -1590,7 +1591,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "LEFT JOIN sys.indexes i ON i.object_id=v.object_id AND i.index_id=1 "
             "LEFT JOIN sys.extended_properties ep ON ep.class=1 AND ep.major_id=v.object_id "
             "AND ep.minor_id=0 AND ep.name=N'MS_Description' WHERE v.schema_id=SCHEMA_ID(" +
-            sch + ") ORDER BY v.name", "view");
+            sch + ") AND i.index_id IS " + QString(n.kind=="materializedViews" ? "NOT NULL" : "NULL") +
+            " ORDER BY v.name", "view");
       for (auto& view : out.nodes) {
         view.tableProperties["sqlServerIndexed"] = view.detail == "索引视图";
         view.tableProperties["sqlServerSchemaBound"] = view.detail == "架构绑定视图" || view.detail == "索引视图";
