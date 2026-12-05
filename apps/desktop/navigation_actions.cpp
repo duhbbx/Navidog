@@ -191,6 +191,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           using Task = navidog::TablespaceAction;
           const auto icon = task == Task::Drop || task == Task::DropWithContents ? Icon::Remove
             : task == Task::AddFile ? Icon::Add
+            : task == Task::ConfigureFileGrowth ? Icon::Settings
             : task == Task::Encrypt || task == Task::Decrypt ? Icon::Protection : Icon::Edit;
           addIconAction(*controls, icon, navidog::tablespaceActionName(task), this, [this, id, node, task] {
             tablespaceDialog(id, node, task);

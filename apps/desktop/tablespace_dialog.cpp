@@ -4,7 +4,10 @@
 #include "navigation_pane.hpp"
 #include "navidog/tablespaces.hpp"
 
+#include <algorithm>
+
 #include <QDialogButtonBox>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QUuid>
 
@@ -79,12 +82,13 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     const auto title = navidog::tablespaceActionName(action);
     const auto context = node.object.isEmpty() ? target->name : target->name + " / " + node.object;
     const bool create = action == Action::Create;
+    const bool configureGrowth = action == Action::ConfigureFileGrowth;
     const bool drop = action == Action::Drop || action == Action::DropWithContents;
     TablespaceDialog dialog(this);
     dialog.setObjectName("tablespaceDialog");
     dialog.setProperty("databaseAction", true);
     dialog.setWindowTitle(title);
-    dialog.resize(660, create ? 480 : 395);
+    dialog.resize(660, create || configureGrowth ? 480 : 395);
     auto* layout = appearance::layout(dialog, title, context, "database");
     auto* fields = ui::connectionForm::section(layout, "设置", "sliders-horizontal");
     fields->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -132,6 +136,30 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         size->setSuffix(" MiB");
         fields->addRow("初始大小", size);
     }
+    auto* file = configureGrowth ? new ui::Select(form) : nullptr;
+    auto* autoExtend = configureGrowth ? new ui::CheckBox("启用自动扩展", form) : nullptr;
+    auto* step = configureGrowth ? new QSpinBox(form) : nullptr;
+    auto* limit = configureGrowth ? new QSpinBox(form) : nullptr;
+    const int stepUnitKiB = family == Family::Dameng ? 1024 : 1;
+    if (file) {
+        file->setObjectName("tablespaceDataFile");
+        file->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        file->setMinimumContentsLength(25);
+        file->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        file->addItem("正在读取数据文件…");
+        file->setEnabled(false);
+        fields->addRow("数据文件", file);
+        autoExtend->setObjectName("tablespaceAutoExtend");
+        fields->addRow({}, autoExtend);
+        step->setObjectName("tablespaceGrowthStep");
+        step->setRange(1, 2048 * 1024 / stepUnitKiB);
+        step->setSuffix(stepUnitKiB == 1024 ? " MiB" : " KiB");
+        fields->addRow("扩展步长", step);
+        limit->setObjectName("tablespaceGrowthLimit");
+        limit->setRange(1, 67108864);
+        limit->setSuffix(" MiB");
+        fields->addRow("最大文件大小", limit);
+    }
     auto* comment = action == Action::SetComment ? new ui::MultiLineInput(form) : nullptr;
     if (comment) {
         comment->setObjectName("tablespaceComment");
@@ -177,6 +205,22 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         }
         request.bigfile = bigfile && bigfile->isChecked();
         request.relative = relative && relative->isChecked();
+        const auto fileInfo = file ? file->currentData().toMap() : QVariantMap{};
+        bool growthChanged = true;
+        if (file) {
+            request.location = fileInfo.value("path").toString();
+            request.fileIdentity = fileInfo.value("identity").toString();
+            request.autoExtend = autoExtend->isChecked();
+            request.growthStepKiB = step->value() * stepUnitKiB;
+            request.growthLimitMiB = limit->value();
+            const bool selected = !request.fileIdentity.isEmpty();
+            autoExtend->setEnabled(selected);
+            step->setEnabled(selected && request.autoExtend);
+            limit->setEnabled(selected && request.autoExtend);
+            growthChanged = request.autoExtend != fileInfo.value("autoExtend").toBool() ||
+                (request.autoExtend && (request.growthStepKiB != fileInfo.value("stepKiB").toInt() ||
+                    qint64(request.growthLimitMiB) * 1048576 != fileInfo.value("limitBytes").toLongLong()));
+        }
         hint->setText(operationHint(family, target->driver, action, request.temporary, request.relative));
         hint->setVisible(!hint->text().isEmpty());
         try {
@@ -184,7 +228,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             const bool changed = (action != Action::Rename || request.name != node.object) &&
                 (action != Action::SetOwner || request.owner != node.tableProperties["owner"].toString()) &&
                 (action != Action::SetComment || request.comment != node.comment);
-            apply->setEnabled(changed && (!confirmation || confirmation->text() == node.object));
+            apply->setEnabled(changed && growthChanged && (!confirmation || confirmation->text() == node.object));
         } catch (const std::exception& error) {
             preview->clear();
             preview->setPlaceholderText(QString::fromUtf8(error.what()));
@@ -239,6 +283,53 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         status_->setText(result.cancelled ? "表空间操作已停止" : "表空间操作失败");
     });
     rebuild();
+    if (file) {
+        const auto refreshFile = [&] {
+            const auto info = file->currentData().toMap();
+            const QSignalBlocker extendSignal(autoExtend), stepSignal(step), limitSignal(limit);
+            constexpr qint64 miB = 1048576;
+            const auto sizeMiB = (info.value("sizeBytes").toLongLong() + miB - 1) / miB;
+            const auto currentLimit = info.value("limitBytes").toLongLong() / miB;
+            const auto currentStep = info.value("stepKiB").toInt() / stepUnitKiB;
+            step->setValue(currentStep > 0 ? currentStep : 1024 / stepUnitKiB);
+            limit->setMinimum(int(std::clamp<qint64>(sizeMiB, 1, limit->maximum())));
+            limit->setValue(int(std::clamp<qint64>(currentLimit > 0 ? currentLimit : sizeMiB + 64,
+                limit->minimum(), limit->maximum())));
+            autoExtend->setChecked(info.value("autoExtend").toBool());
+            rebuild();
+        };
+        connect(file, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshFile);
+        connect(autoExtend, &QCheckBox::toggled, &dialog, rebuild);
+        connect(step, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
+        connect(limit, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
+        const auto detailsId = QUuid::createUuid().toString(QUuid::Id128);
+        connect(&service_, &navidog::QueryService::objectDetailsCompleted, &dialog,
+                [&, detailsId, refreshFile](const QString& done, const navidog::CatalogObjectDetails& result) {
+            if (done != detailsId) return;
+            const auto choices = result.settings.value("files").toList();
+            {
+                const QSignalBlocker block(file);
+                file->clear();
+                file->addItem(choices.isEmpty() ? "没有可用数据文件" : "选择要设置的数据文件");
+                for (const auto& choice : choices) {
+                    const auto info = choice.toMap();
+                    file->addItem(info.value("path").toString(), info);
+                }
+                file->setEnabled(!choices.isEmpty());
+            }
+            refreshFile();
+            const auto message = result.error.isEmpty() ? result.warning : result.error;
+            if (!message.isEmpty()) {
+                feedback->setText(message);
+                feedback->show();
+            }
+        });
+        if (!service_.objectDetails(*target, node, detailsId)) {
+            file->setItemText(0, "未能读取数据文件");
+            feedback->setText("请等待当前数据库操作完成后重试。");
+            feedback->show();
+        }
+    }
     if (name) name->selectAll();
     dialog.exec();
     if (refresh) {

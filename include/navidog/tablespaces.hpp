@@ -7,7 +7,7 @@ enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db
 enum class Db2TablespaceType { Regular, Large, UserTemporary };
 enum class TablespaceAction {
     Create, Rename, SetOwner, SetComment, Drop, Online, Offline, ReadOnly, ReadWrite,
-    AddFile, Encrypt, Decrypt, DropWithContents
+    AddFile, Encrypt, Decrypt, DropWithContents, ConfigureFileGrowth
 };
 struct TablespaceRequest {
     TablespaceAction action = TablespaceAction::Create;
@@ -15,6 +15,9 @@ struct TablespaceRequest {
     int sizeMiB = 64;
     bool temporary = false, bigfile = false, relative = false;
     Db2TablespaceType db2Type = Db2TablespaceType::Regular;
+    QString fileIdentity;
+    bool autoExtend = false;
+    int growthStepKiB = 1024, growthLimitMiB = 128;
 };
 
 TablespaceFamily tablespaceFamily(DatabaseKind);

@@ -180,6 +180,37 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
     return spaces;
 }
 
+QueryResult storageFiles(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
+                         const Cancellation& cancel) {
+    const auto family = tablespaceFamily(profile.driver);
+    if (family == Family::Oracle) {
+        const QString view = node.detail == "TEMPORARY" ? "dba_temp_files" : "dba_data_files";
+        const auto blockSize = node.tableProperties["blockSize"].toInt();
+        if (blockSize <= 0) fail("未能读取表空间的块大小");
+        return read(db, "SELECT file_name,bytes,autoextensible,file_id,increment_by*" +
+            QString::number(blockSize) + "/1024,maxbytes FROM " + view +
+            " WHERE tablespace_name=:1 ORDER BY file_id", cancel, {node.object}, 250);
+    }
+    if (family == Family::Dameng) {
+        return read(db, "SELECT DISTINCT PATH, TOTAL_SIZE * PAGE_SIZE, "
+            "CASE AUTO_EXTEND WHEN 1 THEN 'YES' ELSE 'NO' END, ID, NEXT_SIZE*1024, "
+            "CAST(MAX_SIZE AS BIGINT)*1048576, CREATE_TIME FROM SYS.V$DATAFILE "
+            "WHERE GROUP_ID=CAST(? AS INTEGER) ORDER BY PATH", cancel, {node.key}, 250);
+    }
+    if (family == Family::MySql) {
+        const QString view = mysqlVersion(db.serverVersion()) >= QVersionNumber(8,0) ?
+            "INNODB_DATAFILES" : "INNODB_SYS_DATAFILES";
+        return read(db, "SELECT PATH FROM information_schema." + view +
+            " WHERE SPACE=?1 ORDER BY PATH", cancel, {node.key}, 250);
+    }
+    return {};
+}
+
+QString growthSnapshotKey(const QVector<QVariant>& file) {
+    return (file.value(3).toString() + "/" + file.value(2).toString() + "/" +
+        file.value(4).toString() + "/" + file.value(5).toString() + "/" + file.value(6).toString());
+}
+
 CatalogNode currentSpace(Database& db, const ConnectionProfile& profile, const CatalogNode& baseline,
                          const Cancellation& cancel) {
     const auto result = spaces(db, profile, cancel, baseline.object);
@@ -221,8 +252,11 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         return {Action::Rename, Action::SetOwner, Action::SetComment, Action::Drop};
     if (family == Family::Oracle) {
         QVector<Action> result{Action::Rename};
-        if (node.detail == "PERMANENT")
+        if (node.detail == "PERMANENT") {
             result << Action::Online << Action::Offline << Action::ReadOnly << Action::ReadWrite;
+            if (node.tableProperties["status"].toString() == "ONLINE")
+                result << Action::ConfigureFileGrowth;
+        }
         if ((node.detail == "PERMANENT" || node.detail == "TEMPORARY") &&
             node.tableProperties["bigfile"].toString() == "NO")
             result << Action::AddFile;
@@ -233,9 +267,10 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
     if (family == Family::Dameng) {
         QVector<Action> result{Action::Rename, Action::Drop};
         const auto status = node.tableProperties.value("status").toString();
-        if (status == "ONLINE")
+        if (status == "ONLINE") {
             result << Action::Offline << Action::AddFile;
-        else if (status == "OFFLINE" || status == "RES_OFFLINE")
+            if (node.detail == "PERMANENT") result << Action::ConfigureFileGrowth;
+        } else if (status == "OFFLINE" || status == "RES_OFFLINE")
             result << Action::Online;
         return result;
     }
@@ -260,6 +295,7 @@ QString tablespaceActionName(TablespaceAction action) {
     case Action::ReadOnly: return "设为只读";
     case Action::ReadWrite: return "设为读写";
     case Action::AddFile: return "添加数据文件";
+    case Action::ConfigureFileGrowth: return "设置数据文件自动扩展";
     case Action::Encrypt: return "启用加密";
     case Action::Decrypt: return "关闭加密";
     }
@@ -336,6 +372,23 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     case Action::ReadWrite: return alter + " READ WRITE";
     case Action::AddFile:
         return alter + (node.detail == "TEMPORARY" ? " ADD TEMPFILE " : " ADD DATAFILE ") + location() + fileSize();
+    case Action::ConfigureFileGrowth: {
+        if (request.fileIdentity.isEmpty() || request.location.isEmpty() || request.location.size() > 2048)
+            fail("请从目录选择要设置的数据文件");
+        const auto path = literal(request.location, family);
+        const QString storage = family == Family::Dameng ? alter + " DATAFILE " + path :
+            node.tableProperties["bigfile"].toString() == "YES" ? alter :
+            "ALTER DATABASE DATAFILE " + path;
+        if (!request.autoExtend) return storage + " AUTOEXTEND OFF";
+        const bool dm = family == Family::Dameng;
+        const int step = request.growthStepKiB;
+        const int limit = request.growthLimitMiB;
+        if (step <= 0 || step > 2048 * 1024 || limit <= 0 || limit > 67108864 ||
+            (dm && step % 1024 != 0) || qint64(limit) * 1024 < step)
+            fail("请填写有效的扩展步长及文件上限");
+        return storage + " AUTOEXTEND ON NEXT " + QString::number(dm ? step / 1024 : step) +
+            (dm ? "" : "K") + " MAXSIZE " + QString::number(limit) + (dm ? "" : "M");
+    }
     case Action::Encrypt: return alter + " ENCRYPTION='Y'";
     case Action::Decrypt: return alter + " ENCRYPTION='N'";
     }
@@ -400,31 +453,31 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         }
         QueryResult files;
         try {
-            if (family == Family::Oracle) {
-                const QString view = node.detail == "TEMPORARY" ? "dba_temp_files" : "dba_data_files";
-                files = read(db, "SELECT file_name,bytes,autoextensible FROM " + view +
-                    " WHERE tablespace_name=:1 ORDER BY file_id", cancel, {node.object}, 250);
-            } else if (family == Family::Dameng) {
-                files = read(db, "SELECT DISTINCT PATH, TOTAL_SIZE * PAGE_SIZE, "
-                    "CASE AUTO_EXTEND WHEN 1 THEN 'YES' ELSE 'NO' END FROM SYS.V$DATAFILE "
-                    "WHERE GROUP_ID=CAST(? AS INTEGER) ORDER BY PATH", cancel, {node.key}, 250);
-            } else if (family == Family::MySql) {
-                const QString view = mysqlVersion(db.serverVersion()) >= QVersionNumber(8,0) ?
-                    "INNODB_DATAFILES" : "INNODB_SYS_DATAFILES";
-                files = read(db, "SELECT PATH FROM information_schema." + view +
-                    " WHERE SPACE=?1 ORDER BY PATH", cancel, {node.key}, 250);
-            }
+            files = storageFiles(db, profile, node, cancel);
         } catch (const std::exception& error) {
             if (cancel->load()) throw;
             result.warning = "无法读取数据文件信息。\n" + QString::fromUtf8(error.what());
         }
         int fileNumber = 0;
+        QVariantList selectable;
         for (const auto& row : files.rows) {
             const auto suffix = QString::number(++fileNumber);
             add("数据文件 " + suffix, row.value(0));
             add("文件大小（字节） " + suffix, row.value(1));
             add("自动扩展 " + suffix, row.value(2));
+            if (row.size() >= 6) {
+                if (row.value(2).toString() == "YES") {
+                    add("扩展步长（KiB） " + suffix, row.value(4));
+                    add("扩展上限（字节） " + suffix, row.value(5));
+                }
+                if (!files.cellTruncated && !row.value(0).toString().isEmpty() && !row.value(3).isNull())
+                    selectable << QVariantMap{{"path", row.value(0)}, {"sizeBytes", row.value(1)},
+                        {"autoExtend", row.value(2).toString() == "YES"},
+                        {"identity", growthSnapshotKey(row)}, {"stepKiB", row.value(4)},
+                        {"limitBytes", row.value(5)}};
+            }
         }
+        result.settings["files"] = selectable;
         if (files.truncated || files.cellTruncated) result.warning = "数据文件信息过多，已截断部分结果。";
     } catch (const std::exception& error) {
         result.cancelled = cancel->load();
@@ -445,6 +498,16 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         const auto db = connectDatabase(target);
         const auto actionTarget = request.action == Action::Create ? node : currentSpace(*db, target, node, cancel);
         const auto sql = tablespaceSql(target, actionTarget, request);
+        if (request.action == Action::ConfigureFileGrowth) {
+            const auto files = storageFiles(*db, target, actionTarget, cancel);
+            const auto file = std::find_if(files.rows.cbegin(), files.rows.cend(), [&](const auto& entry) {
+                return entry.value(0).toString() == request.location && growthSnapshotKey(entry) == request.fileIdentity;
+            });
+            if (files.cellTruncated || file == files.rows.cend())
+                fail("数据文件已变化，请刷新后重新选择");
+            if (request.autoExtend && qint64(request.growthLimitMiB) * 1024 * 1024 < file->value(1).toLongLong())
+                fail("扩展上限不能小于数据文件的当前大小");
+        }
         const auto outcome = db->executeDefinition(sql, {}, cancel);
         result.cancelled = outcome.cancelled || cancel->load();
         result.error = outcome.error;

@@ -2795,6 +2795,50 @@ private slots:
         }
     }
 
+private:
+    static void verifyTablespaceFileGrowth(Database& db, const ConnectionProfile& profile,
+                                          const CatalogNode& node, const QString& fileName,
+                                          const Cancellation& token) {
+        const auto readFile = [&]() -> QVariantMap {
+            const auto details = readTablespaceDetails(db, profile, node, token);
+            if (!details.error.isEmpty() || !details.warning.isEmpty())
+                throw std::runtime_error((details.error + details.warning).toStdString());
+            for (const auto& candidate : details.settings.value("files").toList()) {
+                const auto info = candidate.toMap();
+                if (info.value("path").toString().endsWith("/" + fileName)) return info;
+            }
+            return {};
+        };
+        const auto initial = readFile();
+        QVERIFY(!initial.isEmpty());
+        TablespaceRequest growth;
+        growth.action = TablespaceAction::ConfigureFileGrowth;
+        growth.location = initial.value("path").toString();
+        growth.fileIdentity = initial.value("identity").toString();
+        growth.autoExtend = true;
+        growth.growthStepKiB = 4096;
+        growth.growthLimitMiB = 1;
+        QVERIFY(!applyTablespace(profile, node, growth, token).applied);
+        growth.growthLimitMiB = 200;
+        auto result = applyTablespace(profile, node, growth, token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        const auto enabled = readFile();
+        QVERIFY(enabled.value("autoExtend").toBool());
+        QCOMPARE(enabled.value("stepKiB").toInt(), 4096);
+        QCOMPARE(enabled.value("limitBytes").toLongLong(), qint64(200) * 1048576);
+        growth.autoExtend = false;
+        result = applyTablespace(profile, node, growth, token);
+        QVERIFY(!result.applied);
+        QVERIFY(result.error.contains("已变化"));
+        growth.fileIdentity = enabled.value("identity").toString();
+        result = applyTablespace(profile, node, growth, token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        const auto disabled = readFile();
+        QVERIFY(!disabled.isEmpty());
+        QVERIFY(!disabled.value("autoExtend").toBool());
+    }
+
+private slots:
     void ownedDamengTablespaces() {
         using Action = TablespaceAction;
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
@@ -2875,6 +2919,7 @@ private slots:
         QVERIFY(!tablespaceActions(profile, node).contains(Action::AddFile));
         changed = apply(node, Action::Online);
         QVERIFY2(changed.applied, qPrintable(changed.error));
+        verifyTablespaceFileGrowth(*db, profile, find(renamed), renamed + ".DBF", token);
         TableDefinition desired;
         desired.node.kind = "table";
         desired.node.database = profile.database;
@@ -3005,6 +3050,7 @@ private slots:
             QVERIFY(std::any_of(files.properties.cbegin(), files.properties.cend(), [&](const auto& property) {
                 return property.second == file.location;
             }));
+            verifyTablespaceFileGrowth(*db, profile, node, file.location.section('/', -1), token);
         }
         const auto table = quoteIdentifier(object, profile.driver);
         const auto space = quoteIdentifier(newName, profile.driver);
