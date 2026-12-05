@@ -197,10 +197,12 @@ public:
         const auto column = index.column();
         if ((model->kind == O::ForeignKey && column >= 1 && column <= 4) ||
             (model->kind == O::Index && (column == 1 || column == 4)) ||
+            model->isTablespaceColumn(column) ||
             (model->kind == O::Check && column == 1)) {
-            const auto mode = model->kind == O::ForeignKey
-                ? (column == 1 || column == 4 ? ReferenceSelect::Fields : ReferenceSelect::Single)
-                : model->kind == O::Index && column == 1 ? ReferenceSelect::IndexTerms : ReferenceSelect::Expression;
+            const auto mode = model->isTablespaceColumn(column) ? ReferenceSelect::Single
+                : model->kind == O::ForeignKey
+                    ? (column == 1 || column == 4 ? ReferenceSelect::Fields : ReferenceSelect::Single)
+                    : model->kind == O::Index && column == 1 ? ReferenceSelect::IndexTerms : ReferenceSelect::Expression;
             auto* editor = new ReferenceSelect(mode, model->driver, parent);
             populate_(editor, index);
             connect(editor, QOverload<int>::of(&QComboBox::activated), this, [this, editor] {
@@ -389,6 +391,22 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     const auto populateReference = [this, fieldNames](ReferenceSelect* editor, const QModelIndex& index) {
         const auto* objectModel = static_cast<const TableObjectModel*>(index.model());
         const auto column = index.column();
+        if (objectModel->isTablespaceColumn(column)) {
+            editor->setObjectName("indexTablespacePicker");
+            editor->lineEdit()->setPlaceholderText("选择表空间");
+            if (objectModel->objects[index.row()].originalName.isEmpty())
+                editor->addChoices({}, true);
+            if (referenceLoader_) {
+                auto request = baseline.node;
+                request.kind = "tablespaces";
+                request.object.clear();
+                referenceLoader_(editor, request, [editor](const QStringList& choices, const QString& error) {
+                    editor->addChoices(choices);
+                    if (!error.isEmpty()) editor->setToolTip("无法读取表空间列表，可输入名称");
+                });
+            }
+            return;
+        }
         if (objectModel->kind != O::ForeignKey || column == 1) {
             editor->addChoices(fieldNames());
             return;
@@ -441,6 +459,10 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         });
     };
     for(auto type:{O::Index,O::ForeignKey,O::Trigger,O::Check}){auto* page=new QWidget;page->setProperty("objectKind",int(type));auto* pageLayout=new QVBoxLayout(page);pageLayout->setContentsMargins(0,0,0,0);pageLayout->setSpacing(0);auto* view=grid(page,"table_"+navidog::tableObjectKindKey(type));auto* m=new TableObjectModel(type,p.driver,view);view->setModel(m);view->setItemDelegate(new ObjectDelegate(populateReference, view));pageLayout->addWidget(view,1);objectModels[int(type)]=m;objectViews[int(type)]=view;view->setColumnWidth(0,200);for(int c=1;c<m->columnCount();++c)view->setColumnWidth(c,c==1?280:150);
+        if (m->isTablespaceColumn(8)) {
+            view->setColumnWidth(8, 170);
+            view->horizontalHeader()->moveSection(view->horizontalHeader()->visualIndex(8), 3);
+        }
         if (p.driver == K::Dameng && type == O::Index) {
             view->setColumnHidden(4, true);
             view->setColumnHidden(5, true);

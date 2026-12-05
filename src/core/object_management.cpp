@@ -280,6 +280,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     add(fields, "注释", object->comment);
     if (object->kind == TableObjectKind::Index) {
         add(fields, "唯一", object->unique ? "是" : "否");
+        add(fields, "表空间", object->tablespace);
         if (object->constraint) add(fields, "类型", "唯一约束");
     }
     if (object->kind == TableObjectKind::Trigger || object->kind == TableObjectKind::Check ||

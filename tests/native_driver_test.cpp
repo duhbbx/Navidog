@@ -3030,6 +3030,48 @@ private slots:
         }
         const auto used = db->execute("INSERT INTO " + table + " VALUES (1)", {}, token);
         QVERIFY2(used.error.isEmpty(), qPrintable(used.error));
+        if (kind == "postgres" || kind == "oracle") {
+            if (kind == "oracle") {
+                const auto committed = db->execute("COMMIT", {}, token);
+                QVERIFY2(committed.error.isEmpty(), qPrintable(committed.error));
+            }
+            CatalogNode relation;
+            relation.kind = "table";
+            relation.database = kind == "oracle" ? QString{} : profile.database;
+            relation.schema = kind == "postgres" ? QString("public") : QString("SYSTEM");
+            relation.object = relation.name = object;
+            const auto beforeIndex = readTableDefinition(*db, profile, relation, token);
+            auto requested = beforeIndex;
+            TableObject index;
+            index.name = "ndg_ix_" + suffix;
+            index.expression = quoteIdentifier(kind == "oracle" ? "ID" : "id", profile.driver);
+            index.tablespace = newName;
+            requested.objects << index;
+            const auto indexed = applyTableChanges(profile, beforeIndex, requested, token);
+            QVERIFY2(indexed.error.isEmpty(), qPrintable(indexed.error));
+            QVERIFY2(indexed.refreshError.isEmpty(), qPrintable(indexed.refreshError));
+            QVERIFY(!indexed.definition.objects.isEmpty());
+            QVERIFY(indexed.definition.objects.last().kind == TableObjectKind::Index);
+            QCOMPARE(indexed.definition.objects.last().tablespace, newName);
+
+            auto next = indexed.definition;
+            next.objects.last().tablespace = kind == "oracle" ? "USERS" : "pg_default";
+            const auto moveSql = tableChangeSql(profile, indexed.definition, next);
+            QCOMPARE(moveSql.size(), 1);
+            QVERIFY(moveSql.front().startsWith("ALTER INDEX "));
+            QVERIFY(moveSql.front().contains(kind == "oracle" ? " REBUILD TABLESPACE " : " SET TABLESPACE "));
+            auto incompatible = next;
+            incompatible.objects.last().name += "_rename";
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, tableChangeSql(profile, indexed.definition, incompatible));
+            const auto moved = applyTableChanges(profile, indexed.definition, next, token);
+            QVERIFY2(moved.error.isEmpty(), qPrintable(moved.error));
+            QVERIFY2(moved.refreshError.isEmpty(), qPrintable(moved.refreshError));
+            QCOMPARE(moved.appliedStatements, 1);
+            QCOMPARE(moved.definition.objects.last().tablespace, kind == "oracle" ? QString("USERS") : QString{});
+            const auto kept = db->execute("SELECT id FROM " + table, {}, token);
+            QVERIFY2(kept.error.isEmpty(), qPrintable(kept.error));
+            QCOMPARE(kept.rows.front().front().toInt(), 1);
+        }
         TablespaceRequest drop;
         drop.action = Action::Drop;
         result = applyTablespace(profile, node, drop, token);

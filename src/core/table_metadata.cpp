@@ -68,6 +68,11 @@ void readTiDbIndexOptions(Database &db, TableDefinition &definition,
 QString paren(const QString& source,int ordinal=0,K kind=K::SQLite){auto ts=tokens(source,kind);int depth=0,start=-1;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="("){if(depth++==0){if(ordinal--==0)start=t.end;}}else if(t.text==")" && --depth==0 && start>=0)return slice(source,start,t.begin);}return {};}
 QStringList commaParts(const QString& source){auto ts=tokens(source,K::SQLite);int depth=0,start=0;QStringList out;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="(")++depth;else if(t.text==")")--depth;else if(t.text=="," && depth==0){out<<slice(source,start,t.begin).trimmed();start=t.end;}}out<<slice(source,start,source.toUtf8().size()).trimmed();return out;}
 void parseIndex(TableObject& o,const QString& ddl,K k){o.sql=ddl;auto ts=tokens(ddl,k);int on=-1,start=-1,end=-1,depth=0;for(int i=0;i<ts.size();++i){auto t=ts[i];if(t.kind==sql::TokenKind::Word && t.text.compare("ON",Qt::CaseInsensitive)==0 && on<0)on=i;if(on<0)continue;if(t.kind==sql::TokenKind::Word && t.text.compare("USING",Qt::CaseInsensitive)==0 && i+1<ts.size())o.method=ts[i+1].text;if(t.kind==sql::TokenKind::Symbol){if(t.text=="("){if(depth++==0 && start<0)start=t.end;}else if(t.text==")" && --depth==0 && start>=0){end=t.begin;auto tail=slice(ddl,t.end,ddl.toUtf8().size()).trimmed();if(tail.endsWith(';'))tail.chop(1);
+            if (supportsIndexTablespace(k) && k != K::Oracle && tail.startsWith("TABLESPACE ", Qt::CaseInsensitive)) {
+                const auto storage = tokens(tail, k);
+                if (storage.size() >= 2 && unquote(storage[1].text) == o.tablespace)
+                    tail = slice(tail, storage[1].end, tail.toUtf8().size()).trimmed();
+            }
             if (k==K::OpenGauss || k==K::GaussDb) {
                 static const QRegularExpression defaultStorage("^(?:TABLESPACE\\s+(?:pg_default|\"pg_default\"))(?:\\s+|$)",
                                                                QRegularExpression::CaseInsensitiveOption);
@@ -593,10 +598,14 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             }
             d.objects << object;
         }
+        const auto indexTablespaces = supportsIndexTablespace(k);
         r=q("SELECT c.relname,"+function("indexdef")+"(i.indexrelid),i.indisunique::int,"
-            "COALESCE(d.description,''),i.indisvalid::int,i.indexrelid FROM "+catalog("index")+" i JOIN "+classes+
+            "COALESCE(d.description,''),i.indisvalid::int,i.indexrelid" +
+            QString(indexTablespaces ? ",COALESCE(s.spcname,''),c.relkind" : "") +
+            " FROM "+catalog("index")+" i JOIN "+classes+
             " c ON c.oid=i.indexrelid LEFT JOIN "+descriptions+" d ON d.objoid=c.oid AND "
-            "d.classoid='"+classes+"'::regclass AND d.objsubid=0 "
+            "d.classoid='"+classes+"'::regclass AND d.objsubid=0 "+
+            QString(indexTablespaces ? "LEFT JOIN pg_catalog.pg_tablespace s ON s.oid=c.reltablespace " : "") +
             "WHERE i.indrelid="+oid+" AND NOT i.indisprimary AND NOT EXISTS(SELECT 1 FROM "+constraints+
             " t WHERE t.conindid=i.indexrelid AND t.conrelid=i.indrelid AND t.contype IN ('p','u','x')) ORDER BY c.relname");
         for (const auto& row : r.rows) {
@@ -604,6 +613,10 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             object.name=object.originalName=row[0].toString();
             object.unique=row[2].toBool();
             object.comment=row[3].toString();
+            if (indexTablespaces) {
+                object.tablespace = row[6].toString();
+                object.tablespaceMovable = row[7].toString() == "i";
+            }
             parseIndex(object,row[1].toString(),k);
             if (row[1].toString().isEmpty() || !row[4].toBool())
                 object.protectedReason="索引定义不可见或索引无效，请使用 SQL 修改";
@@ -711,7 +724,28 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 d.objects << object;
             }
         } else {
-            r=q("SELECT i.index_name,i.uniqueness FROM all_indexes i WHERE i.table_owner="+l(d.node.schema)+" AND i.table_name="+l(d.node.object)+" AND NOT EXISTS(SELECT 1 FROM all_constraints c WHERE c.index_owner=i.owner AND c.index_name=i.index_name) ORDER BY i.index_name");for(auto row:r.rows){TableObject o;o.name=o.originalName=row[0].toString();o.unique=row[1].toString()=="UNIQUE";auto ddl=q("SELECT DBMS_METADATA.GET_DDL('INDEX',"+l(o.name)+","+l(d.node.schema)+") FROM dual");if(ddl.rows.isEmpty())fail("索引定义不可见");parseIndex(o,ddl.rows[0][0].toString(),k);d.objects<<o;}
+            r=q("SELECT i.owner,i.index_name,i.uniqueness,i.tablespace_name,i.index_type,i.partitioned,i.status "
+                "FROM all_indexes i WHERE i.table_owner="+l(d.node.schema)+" AND i.table_name="+l(d.node.object)+
+                " AND NOT EXISTS(SELECT 1 FROM all_constraints c WHERE c.index_owner=i.owner AND c.index_name=i.index_name)"
+                " ORDER BY i.owner,i.index_name");
+            for (const auto& row : r.rows) {
+                const auto owner = row[0].toString(), indexName = row[1].toString();
+                TableObject index;
+                index.name = index.originalName = indexName;
+                index.unique = row[2].toString() == "UNIQUE";
+                index.tablespace = row[3].toString();
+                index.tablespaceMovable = owner == d.node.schema && row[4].toString() == "NORMAL" &&
+                    row[5].toString() == "NO" && row[6].toString() == "VALID";
+                if (owner != d.node.schema) {
+                    index.name = index.originalName = owner + "." + indexName;
+                    index.protectedReason = "请通过 SQL 管理跨 Schema 的索引";
+                } else {
+                    const auto ddl = q("SELECT DBMS_METADATA.GET_DDL('INDEX',"+l(indexName)+","+l(owner)+") FROM dual");
+                    if (ddl.rows.isEmpty()) fail("索引定义不可见");
+                    parseIndex(index, ddl.rows[0][0].toString(), k);
+                }
+                d.objects << index;
+            }
             r=q("SELECT trigger_name,status FROM all_triggers WHERE table_owner="+l(d.node.schema)+" AND table_name="+l(d.node.object)+" ORDER BY trigger_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.name=o.originalName=row[0].toString();o.enabled=row[1].toString()=="ENABLED";auto ddl=q("SELECT DBMS_METADATA.GET_DDL('TRIGGER',"+l(o.name)+","+l(d.node.schema)+") FROM dual");if(ddl.rows.isEmpty())fail("触发器定义不可见");o.sql=ddl.rows[0][0].toString();d.objects<<o;}
         }
     }
