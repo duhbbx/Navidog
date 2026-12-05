@@ -70,18 +70,7 @@ bool CrateDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type)
     expect(")");
     return true;
   }
-  if (name != "ARRAY") return false;
-  if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
-    fail("CrateDB array nesting limit exceeded", DiagnosticCode::ResourceLimit);
-  struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};
-  ++depth_;
-  const auto begin = type.origin.begin;
-  expect("(");
-  type = typeSpec();
-  expect(")");
-  type.origin.begin = begin;
-  ++type.arrayDimensions;
-  return true;
+  return wrappedArrayType(type);
 }
 
 void CrateDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {

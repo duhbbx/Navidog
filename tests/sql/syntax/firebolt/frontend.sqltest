@@ -1,0 +1,131 @@
+catalog telemetry <<SQL
+CREATE TABLE public.events (id BIGINT NOT NULL, day_id DATE, tenant_id INT NOT NULL, payload TEXT);
+SQL
+case default-fact-table-index-and-partition valid <<SQL
+CREATE TABLE events (Id BIGINT NOT NULL, Tenant_Id INT, Event_Date DATE, message TEXT)
+PRIMARY INDEX tenant_id,id PARTITION BY event_date;
+SQL
+case explicit-dimension-table valid <<SQL
+CREATE DIMENSION TABLE dim_accounts (id BIGINT, email TEXT) PRIMARY INDEX id;
+SQL
+case legacy-fact-keyword valid <<SQL
+CREATE FACT TABLE events (id BIGINT) PRIMARY INDEX id;
+SQL
+case if-not-exists-and-temporal-alias valid <<SQL
+CREATE TABLE IF NOT EXISTS public.new_events (id BIGINT, happened TIMESTAMPNTZ, temperature DOUBLE);
+SQL
+case folded-key-name-valid valid <<SQL
+CREATE TABLE events (MixedCase BIGINT) PRIMARY INDEX mixedcase;
+SQL
+case quoted-key-preserves-exact-case valid <<SQL
+CREATE TABLE events ("MixedCase" BIGINT) PRIMARY INDEX "MixedCase";
+SQL
+case quoted-key-case-mismatch semantic-error UnknownColumn <<SQL
+CREATE TABLE events ("MixedCase" BIGINT) PRIMARY INDEX mixedcase;
+SQL
+case duplicate-primary-index-column semantic-error DuplicateAlias <<SQL
+CREATE TABLE events (key_col BIGINT) PRIMARY INDEX key_col, KEY_COL;
+SQL
+case duplicated-primary-index-clause syntax-error ExpectedToken <<SQL
+CREATE TABLE events (id BIGINT) PRIMARY INDEX id PRIMARY INDEX id;
+SQL
+case primary-index-requires-column syntax-error ExpectedToken <<SQL
+CREATE TABLE events (id BIGINT) PRIMARY INDEX;
+SQL
+case traditional-partition-functions valid <<SQL
+CREATE TABLE events (id INT, dt DATE) PRIMARY INDEX id
+PARTITION BY TO_YYYYMM(dt), EXTRACT(DAY FROM dt), DATE_TRUNC('day', dt);
+SQL
+case partition-missing-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id INT, dt DATE) PARTITION BY TO_YYYYMMDD(missing);
+SQL
+case partition-does-not-accept-arithmetic semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) PARTITION BY id + 1;
+SQL
+case partition-unsupported-extract-grain semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (dt DATE) PARTITION BY EXTRACT(SECOND FROM dt);
+SQL
+case partition-function-needs-direct-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (dt DATE) PARTITION BY TO_YYYYMM(CAST(dt AS DATE));
+SQL
+case arbitrary-function-unavailable-for-partition semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (raw TEXT) PARTITION BY UPPER(raw);
+SQL
+case metadata-column-and-table-description valid <<SQL
+CREATE TABLE events (id INT DESCRIPTION 'stable ID', raw TEXT DESCRIPTION = 'payload')
+WITH (DESCRIPTION='event log', index_granularity=1024);
+SQL
+case index-granularity-lower-boundary valid <<SQL
+CREATE TABLE events (id BIGINT) PRIMARY INDEX id WITH (INDEX_GRANULARITY=128);
+SQL
+case index-granularity-upper-boundary valid <<SQL
+CREATE TABLE events (id BIGINT) PRIMARY INDEX id WITH (index_granularity=8192);
+SQL
+case index-granularity-out-of-range semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) PRIMARY INDEX id WITH (index_granularity=16384);
+SQL
+case index-granularity-must-be-power-of-two semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) PRIMARY INDEX id WITH (index_granularity=1000);
+SQL
+case compression-with-level-valid valid <<SQL
+CREATE TABLE events (id BIGINT) WITH (compression='ZSTD', compression_level=3);
+SQL
+case compression-level-requires-codec semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (compression_level=3);
+SQL
+case duplicate-table-option syntax-error ExpectedToken <<SQL
+CREATE TABLE events (id BIGINT) WITH (index_granularity=128,INDEX_GRANULARITY=256);
+SQL
+case ctas-layout-before-query valid catalog=telemetry <<SQL
+CREATE TABLE converted (tenant, activity_date) PRIMARY INDEX tenant PARTITION BY activity_date
+AS SELECT tenant_id, day_id FROM public.events;
+SQL
+case ctas-index-needs-projected-alias semantic-error UnknownColumn catalog=telemetry <<SQL
+CREATE TABLE converted (tenant, activity_date) PRIMARY INDEX tenant_id
+AS SELECT tenant_id, day_id FROM public.events;
+SQL
+case ctas-column-count semantic-error InvalidQueryShape catalog=telemetry <<SQL
+CREATE TABLE converted (tenant) PRIMARY INDEX tenant AS SELECT tenant_id,day_id FROM public.events;
+SQL
+case ctas-alias-duplicates semantic-error DuplicateAlias catalog=telemetry <<SQL
+CREATE TABLE converted (tenant,TENANT) AS SELECT tenant_id,day_id FROM public.events;
+SQL
+case ctas-uses-inferred-projections valid catalog=telemetry <<SQL
+CREATE TABLE converted PRIMARY INDEX tenant PARTITION BY d
+AS SELECT tenant_id AS tenant, day_id AS d FROM public.events;
+SQL
+case array-parenthesized-type valid <<SQL
+CREATE TABLE events (id BIGINT, tags ARRAY(TEXT), nested ARRAY(ARRAY(INT))) PRIMARY INDEX id;
+SQL
+case escaped-and-dollar-string-valid valid <<SQL
+SELECT E'line\nline', $$literal ' text$$, 'ab'
+'cd';
+SQL
+case positional-parameters valid catalog=telemetry <<SQL
+SELECT id FROM public.events WHERE id = $1 AND tenant_id = $2;
+SQL
+case utf8-quoted-name-valid valid <<SQL
+CREATE TABLE events ("业务ID" BIGINT) PRIMARY INDEX "业务ID";
+SQL
+case utf8-bare-name-requires-quotes syntax-error LexicalError <<SQL
+CREATE TABLE events ("业务ID" BIGINT) PRIMARY INDEX 业务ID;
+SQL
+case set-primary-index valid catalog=telemetry <<SQL
+ALTER TABLE public.events SET PRIMARY INDEX (tenant_id, id);
+SQL
+case drop-primary-index valid catalog=telemetry <<SQL
+ALTER TABLE public.events DROP PRIMARY INDEX;
+SQL
+case alter-primary-index-column-missing semantic-error UnknownColumn catalog=telemetry <<SQL
+ALTER TABLE public.events SET PRIMARY INDEX (abc);
+SQL
+case table-clone valid catalog=telemetry <<SQL
+CREATE TABLE copied CLONE public.events;
+SQL
+case advisory-unique-and-foreign-key valid catalog=telemetry <<SQL
+CREATE TABLE lookup (id BIGINT UNIQUE, event_id BIGINT,
+  FOREIGN KEY (event_id) REFERENCES public.events(id) NOT ENFORCED);
+SQL
+case foreign-key-requires-not-enforced syntax-error ExpectedToken catalog=telemetry <<SQL
+CREATE TABLE lookup (id BIGINT, FOREIGN KEY (id) REFERENCES public.events(id));
+SQL

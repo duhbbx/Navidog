@@ -138,6 +138,21 @@ void Parser::postgresKeyColumns(std::vector<NamePart> &columns,
   } while (eat(","));
   expect(")");
 }
+bool Parser::wrappedArrayType(BasicTypeSpec<QualifiedName> &type) {
+  if (!at("(") || type.name.size() != 1 || type.name.front().quoted ||
+      asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "ARRAY") return false;
+  if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
+    fail("array type nesting limit exceeded", DiagnosticCode::ResourceLimit);
+  struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};
+  ++depth_;
+  const auto begin = type.origin.begin;
+  expect("(");
+  type = typeSpec();
+  expect(")");
+  type.origin.begin = begin;
+  if (++type.arrayDimensions > 32) fail("array type nesting limit exceeded", DiagnosticCode::ResourceLimit);
+  return true;
+}
 BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   syntaxNode();
   BasicTypeSpec<QualifiedName> type;

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,177 条用例全部通过**，本批新增 43 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,217 条用例全部通过**，本批新增 40 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -46,6 +46,7 @@
 | 34 | CrateDB | 独立本地前端复用兼容词法，支持嵌套对象类型、分片路由与分区、全文索引、常用建表参数和 SET／RESET。已对照 CrateDB 6.5.1 验证。 | 补查询对象字面量及下标类型、单分区操作、刷新语句、更多设置和桌面连接。 |
 | 35 | Apache Drill | 独立 Lexer 与 Parser，支持文件路径、可配置标识符引号、分区 CTAS、工作区、数组和对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补会话引号切换、文件表函数、LATERAL、外部文件 schema 和 JDBC 桌面接入。 |
 | 36 | Azure Synapse 专用 SQL 池 | T-SQL 词法和独立建表前端，保留分布方式、存储索引、CTAS、范围边界和非强制键。已按 Microsoft SQL 参考核对本地用例。 | 补数据库级分布开关、RENAME OBJECT、CTAS 查询提示、COPY INTO 和实际专用 SQL 池验收。 |
+| 37 | Firebolt | 独立本地前端支持引号和参数、托管表的稀疏主索引、分区表达式、表选项、CTAS、CLONE 和主索引变更。 | 补原生运行验证、生成列的依赖与写入限制、STRUCT、统计列和桌面 HTTP 接入。 |
 
 ## 待接入的 SQL 前端
 
@@ -60,7 +61,7 @@
 | 已接入基础 | Apache Flink SQL | 覆盖范围见第 27 项和用例统计。 |
 | 已接入基础 | Cassandra CQL、ScyllaDB | 覆盖范围见第 28 项和用例统计。 |
 | 已接入基础 | SingleStore、阿里云 Hologres | 可使用 MySQL 或 PostgreSQL 原生驱动。差异见第 30、31 项。 |
-| 已接入本地编译 | MonetDB、YDB / YQL、CrateDB、Apache Drill、Azure Synapse 专用 SQL 池 | 语法范围见第 32 至 36 项，桌面连接待接入。 |
+| 已接入本地编译 | MonetDB、YDB / YQL、CrateDB、Apache Drill、Azure Synapse 专用 SQL 池、Firebolt | 语法范围见第 32 至 37 项，桌面连接待接入。 |
 | 已接入显式后端 | Kyuubi | JDBC URL 明确配置的引擎映射见第 29 项。 |
 | 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
 | 已接入基础 | Apache Ignite 2／3 | 待覆盖项见第 14 项和各产品的用例统计。 |
@@ -111,6 +112,7 @@
 | Hive | 6 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断 |
 | Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
 | BigQuery | 17 | 带引号的表路径和目录绑定、字符串与原始字符串、参数模式、数组与结构体、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
+| Firebolt | 40 | 标识符及参数、Fact／Dimension、主索引、分区表达式、存储选项、CTAS 别名绑定、CLONE、主索引维护 |
 | Azure Synapse 专用 SQL 池 | 43 | Hash、Round Robin、Replicate、行存与列存索引、分区常量、CTAS 列绑定、非强制主键与唯一键、临时表 |
 | Apache Drill | 49 | 文件路径、反引号、工作区、查询构造、分区 CTAS、输出别名、零基下标、元数据行过滤及诊断 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
@@ -403,3 +405,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Apache Drill 新增 49 条用例，对照 Apache Drill 1.22.0 的 HTTP 与 JDBC SQLLine。编译器保留文件路径大小写，按插件及工作区管理 `USE`，按 CTAS 输出名称绑定分区列，并为元数据过滤提供列范围。独立验证了三种引号模式，查询内切换仍待对接。1.22.0 实例的 `SHOW FILES` 接受工作区，拒绝 `LIKE` 和 `WHERE`。 [词法](https://drill.apache.org/docs/lexical-structure/) [CTAS](https://drill.apache.org/docs/create-table-as-ctas/) [SHOW FILES](https://drill.apache.org/docs/show-files/)
 
 - 2026-12-05 · Azure Synapse 专用 SQL 池新增 43 条用例，覆盖 T-SQL 标识符、分布和存储选项、CTAS 输出列和作用域、范围分区以及 `NOT ENFORCED` 键。目录保留键声明的语义，`NOT ENFORCED` 键不作唯一性保证。专用池实库验收待做。 [CREATE TABLE](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-azure-sql-data-warehouse?view=azure-sqldw-latest) [CTAS](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-as-select-azure-sql-data-warehouse?view=azure-sqldw-latest) [约束](https://learn.microsoft.com/en-us/azure/synapse-analytics/sql-data-warehouse/sql-data-warehouse-table-constraints)
+
+- 2026-12-05 · Firebolt 增加 40 条用例。主索引和分区列绑定到建表或 CTAS 的输出，检查粒度范围、压缩依赖及索引变更。CLONE 与稀疏主索引保存在 IR。原生实例待验证。 [词法](https://docs.firebolt.io/reference-sql/lexical-structure.md) [CREATE TABLE](https://docs.firebolt.io/reference-sql/commands/data-definition/create-fact-dimension-table.md) [主索引](https://docs.firebolt.io/performance-and-observability/storage-and-indexing/primary-index.md)

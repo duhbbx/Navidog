@@ -161,6 +161,10 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     for (const auto &datum : bounds.lower) work.push_back(datum.expression);
     for (const auto &datum : bounds.upper) work.push_back(datum.expression);
   }
+  if (d.fireboltTable) {
+    work.insert(work.end(), d.fireboltTable->partitions.begin(), d.fireboltTable->partitions.end());
+    for (const auto &option : d.fireboltTable->options) work.push_back(option.expression);
+  }
   if (d.synapseTable && d.synapseTable->partition)
     for (const auto bound : d.synapseTable->partition->boundaries) work.push_back(bound);
   if (d.crateTable)
@@ -941,6 +945,22 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.singleStoreLayout = std::move(layout);
   }
   out.hologresProperties = in.hologresProperties;
+  if (in.fireboltTable) {
+    const auto &source = *in.fireboltTable;
+    auto &layout = out.fireboltTable.emplace();
+    layout.kind = source.kind;
+    layout.kindOrigin = source.kindOrigin;
+    layout.primaryIndexAction = source.primaryIndexAction;
+    layout.clone = source.clone;
+    layout.primaryIndex = qualified(source.primaryIndex);
+    layout.primaryOrigins = source.primaryOrigins;
+    layout.primaryOrigin = source.primaryOrigin;
+    layout.partitionOrigin = source.partitionOrigin;
+    layout.optionsOrigin = source.optionsOrigin;
+    for (const auto key : source.partitions) layout.partitions.push_back(id(key));
+    layout.options = source.options;
+    for (auto &option : layout.options) option.expression = id(option.expression);
+  }
   if (in.synapseTable) {
     const auto &source = *in.synapseTable;
     auto &layout = out.synapseTable.emplace();

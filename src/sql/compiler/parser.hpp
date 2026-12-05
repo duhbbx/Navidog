@@ -66,6 +66,7 @@ void validateModelSemantics(Compilation &, const std::vector<QueryId> &bindingOr
 void validateShardLayouts(Compilation &);
 void validateSingleStoreLayouts(Compilation &);
 TableDefinition drillCommandOutput(DrillCommandKind);
+void validateFireboltTable(Compilation &, const ModelStatement &, const TableDefinition *, const TableDefinition *);
 void validateSynapseLayout(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateCrateTable(Compilation &, const ModelStatement &);
@@ -608,6 +609,7 @@ protected:
   virtual Statement packageStatement();
   BasicTypeSpec<QualifiedName> typeSpec(bool literalName=false);
   virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }
+  bool wrappedArrayType(BasicTypeSpec<QualifiedName> &);
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
   virtual void tableStorePrefix(DdlSyntax &) {}

@@ -3570,7 +3570,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if (program.sourceExtension == SqlExtension::Dameng && ddl.object == ObjectKind::Table)
         table.damengGeneratedColumn.emplace();
       for (const auto &col : ddl.definitions) {
-        if (program.sourceExtension == SqlExtension::Vastbase)
+        if (program.sourceExtension == SqlExtension::Vastbase || program.sourceExtension == SqlExtension::Firebolt ||
+            program.sourceExtension == SqlExtension::CrateDb)
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {

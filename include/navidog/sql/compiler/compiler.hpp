@@ -134,7 +134,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -204,7 +204,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
          profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill ||
-         profile.extension == SqlExtension::SynapseDedicated;
+         profile.extension == SqlExtension::SynapseDedicated || profile.extension == SqlExtension::Firebolt;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -3654,6 +3654,24 @@ template <class Qualified> struct BasicDrillCommand {
   std::optional<std::string> pattern;
   SourceRange origin;
 };
+enum class FireboltTableKind { Fact, Dimension };
+enum class FireboltPrimaryIndexAction { None, Define, Replace, Drop };
+struct FireboltTableOption {
+  std::string name;
+  ExprId expression = 0;
+  SourceRange origin;
+};
+template <class Name> struct BasicFireboltTable {
+  FireboltTableKind kind = FireboltTableKind::Fact;
+  std::optional<SourceRange> kindOrigin;
+  FireboltPrimaryIndexAction primaryIndexAction = FireboltPrimaryIndexAction::None;
+  bool clone = false;
+  std::vector<Name> primaryIndex;
+  std::vector<SourceRange> primaryOrigins;
+  std::vector<ExprId> partitions;
+  std::vector<FireboltTableOption> options;
+  std::optional<SourceRange> primaryOrigin, partitionOrigin, optionsOrigin;
+};
 enum class SynapseDistribution { Default, RoundRobin, Hash, Replicate };
 enum class SynapseStorage { Default, Heap, ClusteredIndex, Columnstore };
 template <class Name> struct BasicSynapseIndexKey {
@@ -3999,6 +4017,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicYdbTable<Name, Qualified>> ydbTable;
   std::optional<BasicDrillTable<Name>> drillTable;
   std::optional<BasicSynapseTable<Name>> synapseTable;
+  std::optional<BasicFireboltTable<Name>> fireboltTable;
   std::optional<BasicCrateTable<Name>> crateTable;
   std::optional<MonetDbTableLayout> monetDbTable;
   std::optional<BasicMonetDbTableLink<Qualified>> monetDbLink;

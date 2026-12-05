@@ -4579,6 +4579,12 @@ public:
         validateSpannerDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
       if (c.options.extension == SqlExtension::Hologres)
         validateHologresDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
+      if (ddl.fireboltTable) {
+        for (const auto &option : ddl.fireboltTable->options) bindDdl(option.expression, false);
+        const auto source = m.source ? std::optional{output(c.model.queries[m.source - 1])} : std::nullopt;
+        validateFireboltTable(c, m, source ? &*source : nullptr,
+                              visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
+      }
       if (ddl.synapseTable) {
         if (ddl.synapseTable->partition)
           for (const auto bound : ddl.synapseTable->partition->boundaries) bindDdl(bound, false);

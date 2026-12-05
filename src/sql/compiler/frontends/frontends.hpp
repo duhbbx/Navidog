@@ -153,6 +153,22 @@ public:
 private:
   void materializedViewOptions(DdlSyntax &) override;
 };
+class FireboltParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool typeNameToken() const override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  void tableStorePrefix(DdlSyntax &) override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) override;
+  bool customAliasBoundary() const override;
+  void primaryIndex(BasicFireboltTable<NamePart> &, FireboltPrimaryIndexAction);
+  void tableLayout(DdlSyntax &);
+};
 class DrillParser final : public Parser {
 public:
   using Parser::Parser;

@@ -2269,6 +2269,45 @@ public:
       key("drdsLayout");
       drdsLayout(*d.drdsLayout);
     }
+    if (d.fireboltTable) {
+      const auto &layout = *d.fireboltTable;
+      key("fireboltTable"); out << "{\"kind\":";
+      value(std::string(layout.kind == FireboltTableKind::Dimension ? "dimension" : "fact"));
+      if (layout.kindOrigin) { key("kindRange"); range(*layout.kindOrigin); }
+      if (layout.clone) { key("clone"); value(true); }
+      if (layout.primaryOrigin) {
+        constexpr const char *actions[]{"none", "define", "replace", "drop"};
+        key("primaryIndexAction"); value(std::string(actions[static_cast<std::size_t>(layout.primaryIndexAction)]));
+        key("primaryIndex"); list(layout.primaryIndex);
+        key("primaryRange"); range(*layout.primaryOrigin);
+      }
+      if (layout.partitionOrigin) {
+        key("partitionExpressions"); out << '[';
+        bool comma = false;
+        for (const auto expression : layout.partitions) {
+          if (comma) out << ',';
+          comma = true;
+          out << expression;
+        }
+        out << ']';
+        key("partitionRange"); range(*layout.partitionOrigin);
+      }
+      if (layout.optionsOrigin) {
+        key("options"); out << '[';
+        bool comma = false;
+        for (const auto &option : layout.options) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"name\":"; value(option.name);
+          key("expression"); out << option.expression;
+          key("range"); range(option.origin);
+          out << '}';
+        }
+        out << ']';
+        key("optionsRange"); range(*layout.optionsOrigin);
+      }
+      out << '}';
+    }
     if (d.synapseTable) {
       const auto &layout = *d.synapseTable;
       constexpr const char *distributions[]{"default", "round-robin", "hash", "replicate"};

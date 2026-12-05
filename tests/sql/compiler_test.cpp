@@ -657,6 +657,31 @@ void singleStoreSqlFrontend() {
   CHECK(temporary.temporary && temporary.globalTemporary && temporary.singleStoreLayout->rowstore);
   CHECK(dumpModel(*result).find("\"singleStoreLayout\":") != std::string::npos);
 }
+void fireboltPhysicalTableModel() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Firebolt;
+  const auto result = compile(Dialect::PostgreSQL,
+      "CREATE DIMENSION TABLE events (id BIGINT, ts TIMESTAMPNTZ, labels ARRAY(ARRAY(TEXT))) "
+      "PRIMARY INDEX id PARTITION BY DATE_TRUNC('day', ts) WITH (index_granularity=256); "
+      "ALTER TABLE events SET PRIMARY INDEX (ts,id); CREATE TABLE snapshot CLONE events;", options);
+  success(*result);
+  const auto &table = result->model.front();
+  const auto &layout = *table.ddl->fireboltTable;
+  CHECK(layout.kind == FireboltTableKind::Dimension);
+  CHECK(layout.primaryIndex == std::vector<std::string>{"id"});
+  CHECK(layout.primaryIndexAction == FireboltPrimaryIndexAction::Define);
+  CHECK(table.expressions.at(layout.partitions.front()).name == std::vector<std::string>{"date_trunc"});
+  CHECK(table.expressions.at(layout.options.front().expression).value == "256");
+  CHECK(table.ddl->definitions.at(2).type.arrayDimensions == 2);
+  const auto &alter = *result->model.at(1).ddl->fireboltTable;
+  CHECK(alter.primaryIndexAction == FireboltPrimaryIndexAction::Replace);
+  CHECK(alter.primaryIndex == (std::vector<std::string>{"ts", "id"}));
+  CHECK(result->model.at(2).ddl->fireboltTable->clone);
+  CHECK(result->model.at(2).ddl->likeTable == std::vector<std::string>{"events"});
+  CHECK(dumpModel(*result).find("\"fireboltTable\":") != std::string::npos);
+  success(*compile(Dialect::PostgreSQL, "SELECT 1 AS " + std::string(255, 'x'), options));
+  CHECK(!compile(Dialect::PostgreSQL, "SELECT 1 AS " + std::string(256, 'x'), options)->ok());
+}
 void synapseDedicatedTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::SynapseDedicated;
@@ -10487,6 +10512,7 @@ int main() {
       {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
       {"Hologres table properties retain typed column modes", hologresTableOptions},
       {"MonetDB merge table keys and partition bounds survive lowering", monetDbMergeTableModel},
+      {"Firebolt table layout, index lifecycles and cloning are modeled", fireboltPhysicalTableModel},
       {"Synapse physical layout and informational keys are modeled", synapseDedicatedTableModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
