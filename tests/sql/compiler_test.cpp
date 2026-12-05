@@ -456,6 +456,20 @@ void igniteSqlFrontends() {
   CHECK(zones->model.at(2).ddl->igniteZone->makeDefault);
   CHECK(zones->model.at(3).ddl->ifExists);
   CHECK(dumpModel(*zones).find("\"igniteZone\":") != std::string::npos);
+
+  const auto legacyIndex = compile(Dialect::Ignite2,
+      "CREATE INDEX ON app.events (origin DESC) PARALLEL 0 INLINE_SIZE 80;");
+  success(*legacyIndex);
+  const auto &built = *legacyIndex->model.front().ddl;
+  CHECK(built.name.empty() && built.indexedTable == (std::vector<std::string>{"APP", "EVENTS"}));
+  CHECK(built.igniteIndex->inlineSize == 80 && built.igniteIndex->parallel == 0);
+  const auto distributed = compile(Dialect::Ignite3,
+      "CREATE INDEX sorted ON app.events USING SORTED (origin DESC NULLS FIRST); "
+      "CREATE INDEX hashed ON app.events USING HASH (tenant);");
+  success(*distributed);
+  CHECK(distributed->model.front().ddl->keys.front().descending);
+  CHECK(distributed->model.front().ddl->keys.front().nulls == "FIRST");
+  CHECK(distributed->model.at(1).ddl->igniteIndex->kind == IgniteSecondaryIndexKind::Hash);
 }
 void accessAndInterSystemsFrontends() {
   const auto access = compile(Dialect::Access,

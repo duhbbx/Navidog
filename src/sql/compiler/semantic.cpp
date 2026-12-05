@@ -2031,11 +2031,23 @@ void validateIgniteZone(Compilation &c, const ModelStatement &query) {
   }
 }
 
+void validateIgniteIndex(Compilation &c, const ModelStatement &query) {
+  std::set<std::string_view> columns;
+  for (const auto &key : query.ddl->keys) {
+    checkStop(c);
+    const auto &expression = query.expressions.at(key.expression);
+    if (!columns.insert(expression.name.front()).second)
+      c.report(DiagnosticCode::DuplicateAlias, expression.origin,
+               "duplicate Ignite index column: " + expression.name.front());
+  }
+}
+
 void validateIgniteTables(Compilation &c) {
   const bool legacy = c.dialect == Dialect::Ignite2;
   for (const auto &query : c.model.queries) {
     checkStop(c);
     if (query.ddl && query.ddl->igniteZone) validateIgniteZone(c, query);
+    if (query.ddl && query.ddl->igniteIndex) validateIgniteIndex(c, query);
     if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table) continue;
     const auto &ddl = *query.ddl;
     using Constraint = BasicConstraint<std::string, std::vector<std::string>>;

@@ -859,6 +859,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.spannerInterleave = BasicSpannerInterleave<std::vector<std::string>>{
         qualified(source.parent), source.enforceParent, source.onDelete, source.origin};
   }
+  out.igniteIndex = in.igniteIndex;
   if (in.igniteZone) {
     const auto &source = *in.igniteZone;
     auto zone = std::make_shared<BasicIgniteZone<std::string>>();

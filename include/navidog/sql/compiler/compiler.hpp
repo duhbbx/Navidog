@@ -3513,6 +3513,12 @@ template <class Name> struct BasicIgniteTable {
   std::optional<Name> zone;
   std::optional<std::string> storageProfile;
 };
+enum class IgniteSecondaryIndexKind { Sorted, Hash, Spatial };
+struct IgniteSecondaryIndex {
+  IgniteSecondaryIndexKind kind = IgniteSecondaryIndexKind::Sorted;
+  std::optional<std::uint32_t> inlineSize, parallel;
+  SourceRange origin;
+};
 enum class IgniteZoneParameter { Partitions, Replicas, NodesFilter, ScaleUp, ScaleDown, Consistency, Quorum };
 enum class IgniteZoneKeywordValue { All, Off };
 const char *igniteZoneParameterName(IgniteZoneParameter);
@@ -3809,6 +3815,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<HsqlTableStorage> hsqlTableStorage;
   std::optional<BasicIgniteTable<Name>> igniteTable;
   std::shared_ptr<const BasicIgniteZone<Name>> igniteZone = {};
+  std::optional<IgniteSecondaryIndex> igniteIndex;
   bool tdengineSuperTable = false;
   std::vector<BasicColumnSpec<Name, Qualified>> tdengineTags;
   std::optional<BasicTdengineSubtable<Name>> tdengineSubtable;

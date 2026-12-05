@@ -650,6 +650,9 @@ class IgniteParser : public Parser {
 public:
   using Parser::Parser;
 
+protected:
+  std::optional<Statement> dialectStatement() override;
+
 private:
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }

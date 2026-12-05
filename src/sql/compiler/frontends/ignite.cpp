@@ -51,6 +51,75 @@ void IgniteParser::pagination(SelectStatement &query) {
     fail("Ignite FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
 }
 
+std::optional<Statement> IgniteParser::dialectStatement() {
+  if (!at("CREATE")) return {};
+  if (at("UNIQUE", 1) && at("INDEX", 2)) fail("Ignite CREATE INDEX does not support UNIQUE");
+  const bool legacy = context_.dialect == Dialect::Ignite2;
+  const bool spatial = at("SPATIAL", 1) && at("INDEX", 2);
+  if (!at("INDEX", 1) && !spatial) return {};
+  take();
+  if (spatial) {
+    if (!legacy) fail("SPATIAL indexes are only available in Ignite 2");
+    expect("SPATIAL");
+  }
+  expect("INDEX");
+  Statement statement;
+  statement.kind = StatementKind::Create;
+  auto &ddl = statement.ddl.emplace();
+  ddl.object = ObjectKind::Index;
+  ifNotExists(ddl);
+  if (at("ON") && (!legacy || ddl.ifNotExists)) fail("expected an Ignite index name");
+  if (!at("ON")) {
+    if (legacy) ddl.name = qualifiedName();
+    else ddl.name.push_back(namePart());
+  }
+  expect("ON");
+  ddl.indexedTable = referencedName(NameCompletionKind::Table);
+
+  auto &layout = ddl.igniteIndex.emplace();
+  layout.origin.begin = current().range.begin;
+  if (spatial) layout.kind = IgniteSecondaryIndexKind::Spatial;
+  if (!legacy && eat("USING")) {
+    if (eat("HASH")) layout.kind = IgniteSecondaryIndexKind::Hash;
+    else expect("SORTED");
+  }
+  expect("(");
+  do {
+    syntaxNode();
+    if (ddl.keys.size() >= context_.options.limits.columnsPerQuery)
+      fail("Ignite index key list exceeds the configured limit", DiagnosticCode::ResourceLimit);
+    auto &key = ddl.keys.emplace_back();
+    const auto column = namePart();
+    key.expression = node({ExprKind::Name, column.range, {}, {column}, {}});
+    if (layout.kind == IgniteSecondaryIndexKind::Hash) continue;
+    key.descending = eat("DESC");
+    if (!key.descending) eat("ASC");
+    if (eat("NULLS")) {
+      if (legacy) fail("Ignite 2 does not support NULLS FIRST or NULLS LAST on index keys");
+      if (eat("FIRST")) key.nulls = "FIRST";
+      else {
+        expect("LAST");
+        key.nulls = "LAST";
+      }
+    }
+  } while (eat(","));
+  expect(")");
+
+  while (legacy && (at("INLINE_SIZE") || at("PARALLEL"))) {
+    const auto key = asciiUpper(take().value);
+    auto &option = key == "INLINE_SIZE" ? layout.inlineSize : layout.parallel;
+    if (option) fail("duplicate Ignite index option: " + key);
+    eat("+");
+    const auto value = ddlUnsignedInteger();
+    if (value > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()))
+      fail(key + " exceeds the integer option range");
+    option = static_cast<std::uint32_t>(value);
+  }
+  if (at("USING")) fail("Ignite index method must precede the key list");
+  layout.origin.end = previous().range.end;
+  return statement;
+}
+
 void IgniteParser::validateDialectStatement(const Statement &statement) {
   if (statement.kind != StatementKind::Create || !statement.ddl ||
       statement.ddl->object != ObjectKind::Table) return;
@@ -120,7 +189,8 @@ const char *igniteZoneParameterName(IgniteZoneParameter kind) {
 }
 
 std::optional<Statement> Ignite3Parser::dialectStatement() {
-  if (!(at("CREATE") || at("ALTER") || at("DROP")) || !at("ZONE", 1)) return {};
+  if (!(at("CREATE") || at("ALTER") || at("DROP")) || !at("ZONE", 1))
+    return IgniteParser::dialectStatement();
   Statement statement;
   statement.kind = eat("CREATE") ? StatementKind::Create :
                    eat("ALTER") ? StatementKind::Alter : StatementKind::Drop;

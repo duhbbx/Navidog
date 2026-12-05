@@ -1,0 +1,48 @@
+catalog t <<SQL
+CREATE TABLE app.events (id INT PRIMARY KEY, origin VARCHAR, tenant INT);
+SQL
+case hash-index valid catalog=t <<SQL
+CREATE INDEX hash_origin ON app.events USING HASH (origin, tenant);
+SQL
+case sorted-index-directions-and-null-order valid catalog=t <<SQL
+CREATE INDEX ordered ON app.events USING SORTED (origin DESC NULLS FIRST, tenant ASC NULLS LAST);
+SQL
+case default-index-with-null-order valid catalog=t <<SQL
+CREATE INDEX "MixedCase" ON app.events (origin NULLS LAST);
+SQL
+case modern-index-guard valid catalog=t <<SQL
+CREATE INDEX IF NOT EXISTS idx ON app.events (origin);
+SQL
+case modern-drop-qualified-index valid <<SQL
+DROP INDEX IF EXISTS app."MixedCase";
+SQL
+case modern-index-name-is-required syntax-error catalog=t <<SQL
+CREATE INDEX ON app.events (origin);
+SQL
+case modern-index-name-is-unqualified syntax-error catalog=t <<SQL
+CREATE INDEX app.idx ON app.events (origin);
+SQL
+case modern-index-method-does-not-follow-key syntax-error catalog=t <<SQL
+CREATE INDEX idx ON app.events (origin) USING HASH;
+SQL
+case hash-index-rejects-key-direction syntax-error catalog=t <<SQL
+CREATE INDEX idx ON app.events USING HASH (origin DESC);
+SQL
+case hash-index-rejects-null-order syntax-error catalog=t <<SQL
+CREATE INDEX idx ON app.events USING HASH (origin NULLS FIRST);
+SQL
+case no-index-expressions syntax-error catalog=t <<SQL
+CREATE INDEX idx ON app.events USING SORTED ((tenant + 1));
+SQL
+case duplicate-index-column semantic-error DuplicateAlias catalog=t <<SQL
+CREATE INDEX idx ON app.events USING HASH (origin, origin);
+SQL
+case modern-index-unknown-column semantic-error UnknownColumn catalog=t <<SQL
+CREATE INDEX idx ON app.events (absent);
+SQL
+case no-unique-index-modifier syntax-error catalog=t <<SQL
+CREATE UNIQUE INDEX idx ON app.events (origin);
+SQL
+case no-spatial-index-modifier syntax-error catalog=t <<SQL
+CREATE SPATIAL INDEX idx ON app.events (origin);
+SQL

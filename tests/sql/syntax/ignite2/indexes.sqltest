@@ -1,0 +1,45 @@
+catalog t <<SQL
+CREATE TABLE app.events (id INT PRIMARY KEY, origin VARCHAR, tenant INT);
+SQL
+case indexed-columns-with-storage-options valid catalog=t <<SQL
+CREATE INDEX idx ON app.events (origin DESC, tenant ASC) INLINE_SIZE 60 PARALLEL 2;
+SQL
+case reversed-options-and-zero valid catalog=t <<SQL
+CREATE INDEX idx ON app.events (origin) PARALLEL 0 INLINE_SIZE 0;
+SQL
+case explicit-plus-on-option valid catalog=t <<SQL
+CREATE INDEX idx ON app.events (origin) PARALLEL +2;
+SQL
+case unnamed-legacy-index valid catalog=t <<SQL
+CREATE INDEX ON app.events (origin);
+SQL
+case qualified-legacy-index valid catalog=t <<SQL
+CREATE INDEX app.idx ON app.events (origin);
+SQL
+case legacy-index-guard-and-name valid catalog=t <<SQL
+CREATE INDEX IF NOT EXISTS "MixedCase" ON app.events (origin);
+SQL
+case legacy-drop-index-guard valid <<SQL
+DROP INDEX IF EXISTS app.idx;
+SQL
+case negative-inline-size syntax-error catalog=t <<SQL
+CREATE INDEX idx ON app.events (origin) INLINE_SIZE -1;
+SQL
+case duplicate-inline-size syntax-error catalog=t <<SQL
+CREATE INDEX idx ON app.events (origin) INLINE_SIZE 1 INLINE_SIZE 2;
+SQL
+case legacy-inline-size-overflow syntax-error catalog=t <<SQL
+CREATE INDEX idx ON app.events (origin) INLINE_SIZE 2147483648;
+SQL
+case duplicate-index-column semantic-error DuplicateAlias catalog=t <<SQL
+CREATE INDEX idx ON app.events (origin DESC, origin ASC);
+SQL
+case legacy-index-unknown-column semantic-error UnknownColumn catalog=t <<SQL
+CREATE INDEX idx ON app.events (absent);
+SQL
+case no-null-ordering syntax-error catalog=t <<SQL
+CREATE INDEX idx ON app.events (origin NULLS FIRST);
+SQL
+case no-expression-keys syntax-error catalog=t <<SQL
+CREATE INDEX idx ON app.events ((tenant + 1));
+SQL

@@ -2282,6 +2282,21 @@ public:
       value(std::string(storage == HsqlTableStorage::Memory ? "MEMORY" :
                         storage == HsqlTableStorage::Cached ? "CACHED" : "TEXT"));
     }
+    if (d.igniteIndex) {
+      const auto &index = *d.igniteIndex;
+      key("igniteIndex");
+      out << "{\"kind\":";
+      constexpr const char *kinds[]{"SORTED", "HASH", "SPATIAL"};
+      value(std::string(kinds[static_cast<std::size_t>(index.kind)]));
+      if (index.inlineSize) {
+        key("inlineSize"); out << *index.inlineSize;
+      }
+      if (index.parallel) {
+        key("parallel"); out << *index.parallel;
+      }
+      key("origin"); range(index.origin);
+      out << '}';
+    }
     if (d.igniteZone) {
       const auto &zone = *d.igniteZone;
       key("igniteZone");
