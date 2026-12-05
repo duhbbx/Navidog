@@ -5052,6 +5052,7 @@ public:
       if (isGreenplumFamily(c.options.extension)) validateGreenplumTable(c, m);
       if (ddl.fireboltTable)
         validateFireboltTable(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
+      if (ddl.fabricWarehouseTable && !m.source) validateFabricWarehouseTable(c, m, nullptr);
       if (ddl.synapseTable) {
         if (ddl.synapseTable->partition)
           for (const auto bound : ddl.synapseTable->partition->boundaries) bindDdl(bound, false);
@@ -10814,6 +10815,16 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   }
   validateModelSemantics(c, bindingOrder);
   inferSqlTypes(c, bindingOrder);
+  if (c.options.extension == SqlExtension::FabricWarehouse)
+    for (auto &query : c.model.queries) {
+      checkStop(c);
+      if (!query.source || !query.ddl || !query.ddl->fabricWarehouseTable) continue;
+      auto source = lower.queryOutput(query.source);
+      if (source) {
+        validateFabricWarehouseTable(c, query, source.get());
+        query.derivedTableDefinition = std::move(source);
+      }
+    }
   if (c.dialect == Dialect::CouchbaseSql) validateCouchbaseInserts(c);
   if (c.dialect == Dialect::Netezza) validateNetezzaTimeTravel(c);
   if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {

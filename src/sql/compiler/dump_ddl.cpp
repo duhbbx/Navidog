@@ -2869,6 +2869,15 @@ public:
       key("range"); range(layout.origin);
       out << '}';
     }
+    if (d.fabricWarehouseTable) {
+      const auto &table = *d.fabricWarehouseTable;
+      constexpr const char *storage[] = {"warehouse", "local-temporary", "distributed-temporary"};
+      key("fabricWarehouseTable"); out << "{\"storage\":";
+      value(std::string(storage[static_cast<std::size_t>(table.storage)]));
+      key("clusteringColumns"); list(table.clusteringColumns);
+      key("range"); range(table.options);
+      out << '}';
+    }
     if (d.cubridSerial) { key("cubridSerial"); range(*d.cubridSerial); }
     if (d.cubridSerialOwner) { key("cubridSerialOwner"); value(*d.cubridSerialOwner); }
     if (d.voltDbTable) {

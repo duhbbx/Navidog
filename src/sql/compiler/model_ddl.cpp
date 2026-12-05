@@ -1037,6 +1037,15 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     }
     layout.origin = source.origin;
   }
+  if (in.fabricWarehouseTable) {
+    const auto &source = *in.fabricWarehouseTable;
+    auto table = std::make_shared<BasicFabricWarehouseTable<std::string>>();
+    table->storage = source.storage;
+    table->clusteringColumns = qualified(source.clusteringColumns);
+    table->clusteringOrigins = source.clusteringOrigins;
+    table->options = source.options;
+    out.fabricWarehouseTable = std::move(table);
+  }
   out.pinotTable = in.pinotTable;
   out.cubridSerial = in.cubridSerial;
   if (in.cubridSerialOwner) out.cubridSerialOwner = name(*in.cubridSerialOwner);

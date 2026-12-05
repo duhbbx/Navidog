@@ -137,6 +137,8 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"polardbx", {Dialect::MySQL, SqlExtension::PolarDbX}, makeParser<PolarDbXParser>},
     {"singlestore", {Dialect::MySQL, SqlExtension::SingleStore}, makeParser<SingleStoreParser>},
     {"synapse-dedicated", {Dialect::SQLServer, SqlExtension::SynapseDedicated}, makeParser<SynapseParser>},
+    {"fabric-warehouse", {Dialect::SQLServer, SqlExtension::FabricWarehouse}, makeParser<FabricWarehouseParser>},
+    {"microsoft-fabric-warehouse", {Dialect::SQLServer, SqlExtension::FabricWarehouse}, makeParser<FabricWarehouseParser>},
     {"babelfish", {Dialect::SQLServer, SqlExtension::Babelfish}, makeParser<BabelfishParser>},
     {"babelfish-tsql", {Dialect::SQLServer, SqlExtension::Babelfish}, makeParser<BabelfishParser>},
     {"sap-iq", {Dialect::SqlAnywhere, SqlExtension::SapIq}, makeParser<SapIqParser>},

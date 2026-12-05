@@ -72,6 +72,10 @@ inline bool usesPartialCtasNames(SqlExtension extension) {
 }
 void validateFireboltTable(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateSynapseLayout(Compilation &, const ModelStatement &, const TableDefinition *);
+void setFabricWarehouseNamePolicy(NameResolutionContext &, const LanguageOptions &, const CatalogSnapshot *);
+void validateFabricWarehouseTable(Compilation &, const ModelStatement &, const TableDefinition *);
+bool fabricWarehousePersistable(const SqlType &);
+std::optional<Diagnostic> alterFabricWarehouseTable(TableDefinition &, const ModelStatement &, const CatalogSnapshot &);
 void validateGreenplumTable(Compilation &, const ModelStatement &);
 TypeResolution resolveSapIqType(const BasicTypeSpec<std::vector<std::string>> &, TypeUse);
 void validateSapIqIndex(Compilation &, const ModelStatement &);

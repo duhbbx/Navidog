@@ -462,6 +462,20 @@ struct ScriptContext::Impl {
     if (relation.table.auroraDsqlConstraints)
       for (const auto &constraint : *relation.table.auroraDsqlConstraints)
         charge += sizeof(constraint) + constraint.name.size();
+    if (relation.table.fabricWarehouse) {
+      const auto &table = *relation.table.fabricWarehouse;
+      const auto names = [](const auto &items) {
+        std::size_t bytes = 0;
+        for (const auto &name : items) bytes += sizeof(name) + name.size();
+        return bytes;
+      };
+      charge += sizeof(table) + names(table.layout.clusteringColumns) +
+          table.layout.clusteringOrigins.size() * sizeof(SourceRange) +
+          (table.identity ? table.identity->size() : 0);
+      for (const auto &constraint : table.advisoryKeys)
+        charge += sizeof(constraint) + constraint.name.size() + names(constraint.columns) +
+            names(constraint.referencedTable) + names(constraint.referencedColumns);
+    }
     return charge;
   }
   std::optional<Diagnostic> put(Key key, DeclaredRelation relation, SourceRange origin,
@@ -887,6 +901,7 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
       dialect != Dialect::KsqlDb && dialect != Dialect::Netezza &&
       (caseInsensitiveIdentifiers(dialect) ||
        (base ? base->relationNameEquals("A", "a") : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite)));
+  if (d->names.fabricWarehouseCaseSensitive) d->insensitive = !*d->names.fabricWarehouseCaseSensitive;
   if (dialect == Dialect::SqlAnywhere && !d->sqlAnywhereVariables.empty()) d->rebuildSqlAnywhereScope();
 }
 ScriptContext::~ScriptContext() = default;
@@ -1104,6 +1119,7 @@ bool ScriptContext::relationNameEquals(std::string_view a,
 }
 bool ScriptContext::columnNameEquals(std::string_view a,
                                      std::string_view b) const {
+  if (d->names.fabricWarehouseCaseSensitive) return relationNameEquals(a, b);
   if (d->base)
     return d->base->columnNameEquals(a, b);
   return mysql(d->dialect) || d->dialect == Dialect::SQLServer ||
@@ -4809,7 +4825,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       }
       if (container) table = *container;
     }
-    if(q.source && ddl.object==ObjectKind::Table && ddl.definitions.empty())for(auto &column:table.columns) {
+    if(q.source && ddl.object==ObjectKind::Table && ddl.definitions.empty() &&
+       program.sourceExtension != SqlExtension::FabricWarehouse)for(auto &column:table.columns) {
       column.nonNullKnown=false;
       if(column.sqlType){auto type=*column.sqlType;type.nullability=Nullability::Unknown;column.sqlType=std::make_shared<const SqlType>(std::move(type));}
     }
@@ -4820,6 +4837,24 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (program.sourceExtension == SqlExtension::Athena && table.kind == ObjectKind::Table)
       table.athenaLayout = athenaCatalogLayout(q);
     table.sessionTemporary = d->dialect == Dialect::SqlAnywhere ? key.localTemporary : ddl.temporary;
+    if (ddl.fabricWarehouseTable) {
+      auto native = std::make_shared<FabricWarehouseTableCatalog>();
+      native->layout = *ddl.fabricWarehouseTable;
+      native->keysComplete = true;
+      for (std::size_t i = 0; i < ddl.definitions.size(); ++i) {
+        const auto &definition = ddl.definitions[i];
+        const bool identity = definition.identity != IdentityKind::None;
+        if (identity) native->identity = definition.name;
+        auto &column = table.columns[i];
+        column.nonNullKnown = identity || definition.nullable == false;
+        if (column.sqlType) {
+          auto type = *column.sqlType;
+          type.nullability = column.nonNullKnown ? Nullability::NotNull : Nullability::Nullable;
+          column.sqlType = std::make_shared<const SqlType>(std::move(type));
+        }
+      }
+      table.fabricWarehouse = std::move(native);
+    }
     table.sqlAnywhereTemporaryTable = ddl.sqlAnywhereTemporaryTable;
     if (ddl.voltDbTable) {
       auto descriptor = std::make_shared<VoltDbCatalog>();
@@ -5097,6 +5132,10 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
+    if (program.sourceExtension == SqlExtension::FabricWarehouse) {
+      if (auto error = alterFabricWarehouseTable(table, q, *this)) return error;
+      return putTable(std::move(key), std::move(table), true);
+    }
     if (ddl.voltDbTable) {
       auto descriptor = table.voltDb ? std::make_shared<VoltDbCatalog>(*table.voltDb) : std::make_shared<VoltDbCatalog>();
       if (ddl.voltDbTable->partition) descriptor->partition = ddl.voltDbTable->partition;

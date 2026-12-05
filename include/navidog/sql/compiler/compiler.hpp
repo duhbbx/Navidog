@@ -142,7 +142,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -233,7 +233,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Babelfish || profile.extension == SqlExtension::AuroraDsql ||
          profile.extension == SqlExtension::Vitess || isDb2ForI(profile.extension) ||
          profile.extension == SqlExtension::Db2ForZos ||
-         profile.extension == SqlExtension::MariaDbOracle ||
+         profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::FabricWarehouse ||
          profile.dialect == Dialect::CouchbaseSql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
@@ -245,7 +245,8 @@ std::string_view openGaussModeName(OpenGaussMode mode);
 constexpr bool supportsQualify(SqlExtension extension) {
   return extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse ||
          extension == SqlExtension::StarRocks || extension == SqlExtension::DatabricksSql ||
-         extension == SqlExtension::BigQuery || extension == SqlExtension::Redshift;
+         extension == SqlExtension::BigQuery || extension == SqlExtension::Redshift ||
+         extension == SqlExtension::FabricWarehouse;
 }
 constexpr bool supportsQualify(Dialect dialect, SqlExtension extension) {
   return dialect == Dialect::H2 || dialect == Dialect::Snowflake || dialect == Dialect::Dremio ||
@@ -4184,6 +4185,24 @@ template <class Name> struct BasicSynapseTable {
   std::optional<SourceRange> maxDopOrigin;
   SourceRange origin;
 };
+enum class FabricWarehouseTableStorage { Warehouse, LocalTemporary, DistributedTemporary };
+template<class Name> struct BasicFabricWarehouseTable {
+  FabricWarehouseTableStorage storage = FabricWarehouseTableStorage::Warehouse;
+  std::vector<Name> clusteringColumns;
+  std::vector<SourceRange> clusteringOrigins;
+  SourceRange options;
+};
+struct FabricWarehouseKey {
+  ConstraintKind kind;
+  std::string name;
+  std::vector<std::string> columns, referencedTable, referencedColumns;
+};
+struct FabricWarehouseTableCatalog {
+  BasicFabricWarehouseTable<std::string> layout;
+  std::optional<std::string> identity;
+  std::vector<FabricWarehouseKey> advisoryKeys;
+  bool keysComplete = false;
+};
 struct SynapseCompatibility {
   std::uint16_t level = 0; // AUTO is stored as zero in the server catalog.
   SourceRange origin;
@@ -4709,6 +4728,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicDrillTable<Name>> drillTable;
   std::shared_ptr<const PinotTableSyntax> pinotTable;
   std::optional<BasicSynapseTable<Name>> synapseTable;
+  std::shared_ptr<const BasicFabricWarehouseTable<Name>> fabricWarehouseTable;
   std::optional<BasicFireboltTable<Name>> fireboltTable;
   std::optional<BasicCrateTable<Name>> crateTable;
   std::optional<MonetDbTableLayout> monetDbTable;
@@ -5367,6 +5387,7 @@ struct TableDefinition {
   std::optional<SapAseLockScheme> sapAseLockScheme = {};
   std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
   std::shared_ptr<const Db2zTableOptions> db2zTable = {};
+  std::shared_ptr<const FabricWarehouseTableCatalog> fabricWarehouse;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -5517,6 +5538,7 @@ struct NameResolutionContext {
   bool oraclePlSql = false;
   bool oracleBulkSelect = false;
   std::optional<bool> synapseMultiColumnDistribution = {};
+  std::optional<bool> fabricWarehouseCaseSensitive = {};
   DamengTriggerContext damengTrigger = DamengTriggerContext::None;
   std::shared_ptr<const MySqlTriggerRows> mySqlTriggerRows;
   std::shared_ptr<const std::vector<std::vector<std::string>>> trinoRoutinePath = {};

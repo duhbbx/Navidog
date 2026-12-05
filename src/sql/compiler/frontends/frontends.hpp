@@ -1494,6 +1494,18 @@ private:
   void validateColumnType(const BasicTypeSpec<QualifiedName> &) override;
   void layoutOptions(BasicSynapseTable<NamePart> &);
 };
+class FabricWarehouseParser final : public SQLServerParser {
+public:
+  using SQLServerParser::SQLServerParser;
+
+private:
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) override;
+  void validateDialectStatement(const Statement &) override;
+  void validateColumnType(const BasicTypeSpec<QualifiedName> &) override;
+  void validateColumn(const BasicColumnSpec<NamePart, QualifiedName> &, bool adding);
+};
 // Distinct product frontends share the supported MySQL-compatible grammar.
 class MariaDBParser : public MySQLParser {
 public:

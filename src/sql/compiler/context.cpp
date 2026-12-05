@@ -541,6 +541,7 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
   auto out = std::make_unique<Compilation>(d, std::move(sql), options,
                                            std::move(file));
   names.dialect = d;
+  setFabricWarehouseNamePolicy(names, options, catalog);
   out->names = names;
   try {
     checkStop(*out);

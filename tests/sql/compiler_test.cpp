@@ -2240,6 +2240,33 @@ void fireboltCoreCatalogModel() {
   CHECK(select.tables.front().definition->columns.at(1).name == "note");
   CHECK(dumpModel(*result).find("\"fireboltCompression\":") != std::string::npos);
 }
+void fabricWarehouseStorageModel() {
+  constexpr auto dialect = Dialect::SQLServer;
+  const DialectProfile profile{dialect, SqlExtension::FabricWarehouse};
+  CHECK(parseDialectProfile("fabric-warehouse") == profile);
+  CHECK(parseDialectProfile("microsoft-fabric-warehouse") == profile);
+  CHECK(analysisOnlyProfile(profile));
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto create = compile(dialect,
+      "CREATE TABLE dbo.Events (Id BIGINT IDENTITY, EventTime DATETIME2(4), "
+      "Label VARCHAR(64)) WITH (CLUSTER BY (EventTime, Label));", options);
+  if (!create->ok()) throw std::runtime_error(create->diagnostics.front().message);
+  CHECK(create->statements.front().ddl->fabricWarehouseTable->clusteringColumns.size() == 2);
+  const auto &ddl = *create->model.front().ddl;
+  CHECK(ddl.fabricWarehouseTable->storage == FabricWarehouseTableStorage::Warehouse);
+  CHECK(ddl.fabricWarehouseTable->clusteringColumns == (std::vector<std::string>{"EventTime", "Label"}));
+  CHECK(create->source.slice(ddl.fabricWarehouseTable->clusteringOrigins.front()) == "EventTime");
+  CHECK(dumpModel(*create).find("\"fabricWarehouseTable\"") != std::string::npos);
+  const auto sql = "CREATE TABLE dbo.Facts (Id INT NOT NULL, NextId INT); "
+      "ALTER TABLE dbo.Facts ADD CONSTRAINT pk_facts PRIMARY KEY NONCLUSTERED (Id) NOT ENFORCED; "
+      "SELECT id FROM dbo.Facts;";
+  CHECK(!checkSqlScript(dialect, sql, options).ok());
+  options.sqlServerCaseSensitiveIdentifiers = false;
+  CHECK(checkSqlScript(dialect, sql, options).ok());
+  CHECK(compile(dialect, "SELECT CAST('sample' AS NVARCHAR(20));", options)->ok());
+  CHECK(!compile(dialect, "CREATE TABLE dbo.Facts AS SELECT CAST('sample' AS NVARCHAR(20)) AS sample;", options)->ok());
+}
 void synapseDedicatedTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::SynapseDedicated;
@@ -12374,6 +12401,7 @@ int main() {
       {"Firebolt table layout, index lifecycles and cloning are modeled", fireboltPhysicalTableModel},
       {"Firebolt Core preserves advisory keys and CTAS projection names", fireboltCoreCatalogModel},
       {"Synapse physical layout and informational keys are modeled", synapseDedicatedTableModel},
+      {"Fabric Warehouse storage, desugared DDL and collation stay in its profile", fabricWarehouseStorageModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},

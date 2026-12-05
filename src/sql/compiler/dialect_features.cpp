@@ -285,6 +285,7 @@ constexpr auto featureTable = [] {
   registerFeatures({D::SparkSql, E::DatabricksSql}, {{F::Qualify}});
   registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}});
   registerFeatures({D::PostgreSQL, E::Redshift}, {{F::Qualify}});
+  registerFeatures({D::SQLServer, E::FabricWarehouse}, {{F::Qualify}});
   registerFeatures({D::Snowflake, E::None}, {{F::Qualify}});
   registerFeatures({D::Dremio, E::None}, {{F::Qualify}});
   registerFeatures({D::Databend, E::None}, {{F::Qualify}});

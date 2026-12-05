@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **11,688 条用例全部通过**，本批新增 69 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **11,774 条用例全部通过**，本批新增 86 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -77,6 +77,7 @@
 | 56 | Db2 for i | 独立 db2i 与 db2i-system 配置，支持 SQL 和系统库名限定、FOR SYSTEM NAME、FOR COLUMN、RCDFMT 与 VOLATILE。脚本目录将 SQL 名和物理名绑定到同一对象，跟踪删除与替换。RRN 绑定行源并保留 DECIMAL(15,0)。SET SCHEMA DEFAULT 恢复 SQL 默认模式或系统库列表。LABEL 绑定对象、字段文本和批量列标题。151 条用例依据 IBM i 文档通过本地回归。 | 补成员别名、其他对象标签与 IBM i 实机验收。 |
 | 57 | Db2 for z/OS | 独立 db2-zos 前端，识别 z/OS 标识符与 CREATE／ALTER／DROP DATABASE、STOGROUP。AST 和 IR 保留缓冲池、存储类、磁盘卷、加密密钥标签及 CCSID，按脚本中已知的存储对象诊断。表空间支持现代 UTS 的增长和范围分区、页号、分区存储、物理依赖和工作文件用途。支持显式数据库／表空间位置、删除保护、编码、日志与 DATA CAPTURE 校验。285 条文档对照用例。 | 补 CREATE INDEX 的物理布局、非 UTS、未限定位置的目录解析及实机验收。 |
 | 58 | MariaDB Oracle 模式 | 独立 mariadb-oracle 配置，覆盖查询、声明类型和 SQL/PL 函数、过程及匿名块。建立参数、局部变量、游标参数、循环记录和异常处理作用域，IR 保留游标实参与行类型、SELECT INTO 和异常条件。 | 继续验证包、触发器和用户定义异常。接入连接模式和脚本 SQL_MODE 切换。 |
+| 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、BIGINT IDENTITY、非强制键和 ALTER COLUMN 扩宽语义。脚本目录跟踪真实列和咨询性质的约束。 | 接入 FROM-first、QUALIFY、GROUP／ORDER BY ALL、嵌套 CTE、COPY 和查询时间旅行。 |
 
 ## 待接入的 SQL 前端
 
@@ -129,6 +130,7 @@
 | 已接入本地编译 | Db2 for i | 独立于 Db2 LUW 的两种命名配置。桌面连接及 IBM i 实机验证待补。 |
 | 已接入本地编译 | Db2 for z/OS | 支持第 57 项列出的存储 DDL。桌面连接与 z/OS 实机验收待补。 |
 | 已接入本地编译 | MariaDB Oracle 模式 | 支持第 58 项范围。可显式选择分析配置，连接模式自动绑定待补。 |
+| 已接入本地编译 | Microsoft Fabric Warehouse | 支持第 59 项范围。通过官网语法和本地 SQL 夹具验收。云端执行、工作区和驱动仍待验收。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -249,6 +251,7 @@
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
 | MariaDB Oracle 模式 | 148 | 引号、DUAL、MINUS、类型重映射、脚本目录、函数、过程、局部作用域、循环、游标及异常处理 |
+| Microsoft Fabric Warehouse | 86 | 表与类型、数据聚簇、CTAS、临时表、标识列、仅声明键约束及列扩宽 |
 | DuckDB | 98 | 列选择器、Lambda、宏、`FROM` 优先与通配符修饰 |
 | ClickHouse | 43 | 查询修饰、采样、通配符排除、`WITH FILL` |
 | CockroachDB | 22 | 历史读、索引列、时区与 `EXPLAIN` 指纹 |
@@ -618,3 +621,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · MariaDB 新增 Oracle 模式查询配置。MINUS 自 10.6 启用，集合运算同优先级，竖线拼接与加减同级并忽略个别 NULL。NUMBER 的缺省形式为 DOUBLE，有精度则为 DECIMAL，声明 DATE 映射到 DATETIME，CAST AS DATE 保留日期。按照单独启用 ORACLE 的模式建模，额外 STRICT 模式及运行时模式切换待补。新增 84 条用例，其中 83 条在 MariaDB 11.8.10 对照通过，另有一条本地旧版本门槛。全库 11,619 条。 [Oracle 模式](https://github.com/mariadb-corporation/mariadb-docs/blob/main/release-notes/community-server/about/compatibility-and-differences/sql_modeoracle.md) · [NUMBER](https://mariadb.com/docs/server/reference/data-types/numeric-data-types/number) · [运算符](https://mariadb.com/docs/server/reference/sql-structure/operators/operator-precedence)
 
 - 2026-12-06 · MariaDB Oracle 模式加入 SQL/PL 函数、过程、匿名块、参数默认值、局部与表列锚定类型、分支、循环、游标和异常处理。按模式独立检查游标参数和记录字段、异常处理器重复及未声明条件。新增 69 条用例，其中 68 条与 MariaDB 11.8.10 的接受或拒绝结果一致，另一条验证 11.7 参数默认值门槛。C++ 用例验证了游标与结果列的 IR 绑定和错误位置。全库 11,688 条。 [MariaDB 例程相关变更](https://mariadb.com/docs/release-notes/community-server/changelogs/changelogs-mariadb-10-3-series/mariadb-1030-changelog) · [游标声明](https://mariadb.com/docs/server/reference/sql-statements/programmatic-compound-statements/programmatic-compound-statements-cursors/declare-cursor) · [声明异常条件](https://mariadb.com/docs/server/reference/sql-statements/programmatic-compound-statements/declare-condition)
+
+- 2026-12-06 · Microsoft Fabric Warehouse 接入首批 86 条用例。复用 T-SQL 词法和基础解析，独立约束持久化列类型、两种临时表、聚簇、BIGINT IDENTITY、CTAS 源结果和 ALTER COLUMN 扩宽。IR 记录物理布局和 NOT ENFORCED，脚本目录不把仅声明键当作行唯一性的保证。默认按大小写敏感的工作区排序规则绑定，保留显式大小写配置。根据 Microsoft 文档本地验证，尚无云环境执行结果。全库 11,774 条。 [数据类型](https://learn.microsoft.com/en-us/fabric/data-warehouse/data-types) · [键约束](https://learn.microsoft.com/en-us/fabric/data-warehouse/table-constraints) · [聚簇](https://learn.microsoft.com/en-us/fabric/data-warehouse/data-clustering) · [列修改](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql?view=fabric)
