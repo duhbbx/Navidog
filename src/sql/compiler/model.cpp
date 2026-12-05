@@ -2645,6 +2645,7 @@ public:
       if (s.ddl->postgresNamespace && !s.ddl->postgresNamespace->elements.empty())
         lowerPostgresSchemaElements(*s.ddl->postgresNamespace, *m.ddl);
       const auto &ddl = *m.ddl;
+      if (ddl.athenaTable) validateAthenaTable(c, ddl);
       if (c.options.extension == SqlExtension::Spanner && s.kind == StatementKind::Create && ddl.object == ObjectKind::Table)
         validateSpannerGoogleTable(c, ddl, *s.ddl);
       if (ddl.spannerInterleave && catalog && catalog->current()) {

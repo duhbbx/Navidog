@@ -75,6 +75,10 @@ void validateSynapseLayout(Compilation &, const ModelStatement &, const TableDef
 void validateGreenplumTable(Compilation &, const ModelStatement &);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateAthenaCtas(Compilation &, const ModelStatement &, const TableDefinition &);
+void validateAthenaTable(Compilation &, const ModelDdl &);
+bool athenaS3Location(std::string_view);
+bool athenaManagedIcebergCatalog(std::string_view);
+bool athenaIcebergTransformType(std::string_view, const SqlType &);
 void validateAthenaUnload(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateCrateTable(Compilation &, const ModelStatement &);
 void validateHologresDdl(Compilation &, const ModelStatement &, const TableDefinition *);
@@ -648,6 +652,7 @@ protected:
   virtual Statement packageStatement();
   BasicTypeSpec<QualifiedName> typeSpec(bool literalName=false);
   virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }
+  bool warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &);
   bool wrappedArrayType(BasicTypeSpec<QualifiedName> &);
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);

@@ -207,6 +207,41 @@ void warehouseSqlFrontends() {
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[0].expression).sqlType).nullability == Nullability::Nullable);
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[1].expression).sqlType).nullability == Nullability::NotNull);
 }
+void athenaExternalTables() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Athena;
+  const auto compiled = compile(Dialect::Trino, R"sql(
+    CREATE EXTERNAL TABLE `_source` (
+      amount FLOAT, payload BINARY, items MAP<STRING,ARRAY<STRUCT<label:STRING,quantity:INT>>>
+    )
+    PARTITIONED BY (region STRING)
+    ROW FORMAT DELIMITED FIELDS TERMINATED BY '\001' ESCAPED BY '\\'
+    STORED AS TEXTFILE LOCATION 's3://example/data/'
+    TBLPROPERTIES ('classification'='tsv');
+    SELECT amount, payload, items, region, 'b\t' AS pattern FROM "_source";
+  )sql", options);
+  success(*compiled);
+  const auto &ddl = *compiled->model.at(compiled->model.roots.front() - 1).ddl;
+  CHECK(ddl.athenaTable && ddl.definitions.size() == 4);
+  const auto &table = *ddl.athenaTable;
+  CHECK(table.external && table.dataColumns == 3 && table.partitions.size() == 1);
+  CHECK(table.partitions.front().column == "region");
+  CHECK(table.delimiters.size() == 2 && table.delimiters.front().value == std::string(1, '\1'));
+  CHECK(table.delimiters.at(1).value == "\\");
+  CHECK(table.storageFormat == "TEXTFILE" && table.tableProperties.at(0).key == "classification");
+  CHECK(compiled->source.slice(table.locationOrigin) == "'s3://example/data/'");
+  const auto &read = compiled->model.at(compiled->model.roots.at(1) - 1);
+  const auto &columns = read.tables.at(0).definition->columns;
+  CHECK(columns.size() == 4 && columns.at(3).name == "region");
+  CHECK(columns.at(0).sqlType->family == TypeFamily::Floating && columns.at(0).sqlType->bits == 32);
+  CHECK(valueCategory(*columns.at(1).sqlType) == ValueType::Binary);
+  const auto &map = *columns.at(2).sqlType->structured;
+  CHECK(map.kind == StructuredTypeKind::Map && map.fields.at(1).arrayDimensions == 1);
+  CHECK((map.fields.at(1).structured->names == std::vector<std::string>{"label", "quantity"}));
+  CHECK(read.expressions.at(read.projections.back().expression).value == "b\\t");
+  CHECK(dumpAST(*compiled).find("\"athenaTable\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"athenaTable\":") != std::string::npos);
+}
 void athenaUnload() {
   LanguageOptions options;
   options.extension = SqlExtension::Athena;
@@ -11062,6 +11097,7 @@ int main() {
       {"Spark FROM functions bind explicit LATERAL inputs and ON conditions", sparkTableFunctions},
       {"Athena CTAS binds storage properties and preserves result schema", athenaCtas},
       {"Athena UNLOAD preserves a bound source query and storage properties", athenaUnload},
+      {"Athena external tables preserve Hive types, storage and lexer mode", athenaExternalTables},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

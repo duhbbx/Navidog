@@ -3486,6 +3486,29 @@ template<class Name> struct BasicAthenaUnload {
   SourceRange destinationOrigin, origin;
   std::vector<BasicTrinoProperty<Name>> properties;
 };
+struct AthenaTextProperty {
+  std::string key, value;
+  SourceRange origin, valueOrigin;
+};
+enum class AthenaRowFormat { Default, Delimited, Serde };
+enum class AthenaTransformKind { Identity, Year, Month, Day, Hour, Bucket, Truncate };
+template<class Name> struct BasicAthenaTable {
+  struct Partition {
+    Name column;
+    AthenaTransformKind transform = AthenaTransformKind::Identity;
+    std::optional<std::uint32_t> width;
+    SourceRange origin;
+  };
+  bool external = false;
+  std::size_t dataColumns = 0;
+  std::vector<Partition> partitions;
+  std::vector<Name> bucketColumns;
+  std::optional<std::uint32_t> bucketCount;
+  AthenaRowFormat rowFormat = AthenaRowFormat::Default;
+  std::optional<std::string> serde, storageFormat, inputFormat, outputFormat, location;
+  std::vector<AthenaTextProperty> delimiters, serdeProperties, tableProperties;
+  SourceRange origin, locationOrigin;
+};
 template<class Qualified> struct BasicTrinoTableLike {
   Qualified table;
   std::size_t beforeColumn = 0;
@@ -4365,6 +4388,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<std::string> tableComment;
   std::optional<std::uint64_t> damengAutoIncrementStart = {};
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
+  std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;
   std::optional<BasicOlapLayout<Name>> olap;
   std::shared_ptr<const BasicRedshiftLayout<Name>> redshiftLayout;
   std::optional<BasicSpannerInterleave<Qualified>> spannerInterleave, spannerIndexInterleave;

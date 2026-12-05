@@ -556,6 +556,7 @@ public:
 protected:
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   std::vector<BasicTrinoProperty<NamePart>> trinoProperties(bool parenthesized);
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
 
 private:
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
@@ -573,7 +574,6 @@ private:
   std::pair<std::string, int> binaryOperator() const override;
   void pagination(SelectStatement &) override;
   ExprId postfix(ExprId) override;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   bool nameToken() const override;
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
@@ -586,7 +586,15 @@ public:
 
 private:
   std::optional<Statement> dialectStatement() override;
+  void tableStorePrefix(DdlSyntax &) override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  void validateDialectStatement(const Statement &) override;
+  void tableDefinition(DdlSyntax &);
+  std::vector<AthenaTextProperty> textProperties();
+  Token hiveText();
+  std::uint32_t tableCount();
+  bool hiveTypeSyntax_ = false;
 };
 class PrestoSqlParser final : public TrinoParser {
 public:

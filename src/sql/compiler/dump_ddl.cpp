@@ -1683,6 +1683,56 @@ public:
       key("damengAutoIncrementStart");
       out << *d.damengAutoIncrementStart;
     }
+    if (d.athenaTable) {
+      const auto &table = *d.athenaTable;
+      key("athenaTable");
+      out << "{\"external\":";
+      value(table.external);
+      key("dataColumns"); out << table.dataColumns;
+      key("partitions"); out << '[';
+      for (std::size_t i = 0; i < table.partitions.size(); ++i) {
+        if (i) out << ',';
+        const auto &partition = table.partitions[i];
+        out << "{\"column\":"; value(partition.column);
+        key("transform"); out << static_cast<unsigned>(partition.transform);
+        if (partition.width) { key("width"); out << *partition.width; }
+        key("origin"); range(partition.origin);
+        out << '}';
+      }
+      out << ']';
+      key("bucketColumns"); out << '[';
+      for (std::size_t i = 0; i < table.bucketColumns.size(); ++i) {
+        if (i) out << ',';
+        value(table.bucketColumns[i]);
+      }
+      out << ']';
+      if (table.bucketCount) { key("bucketCount"); out << *table.bucketCount; }
+      key("rowFormat"); out << static_cast<unsigned>(table.rowFormat);
+      key("serde"); value(table.serde);
+      key("storageFormat"); value(table.storageFormat);
+      key("inputFormat"); value(table.inputFormat);
+      key("outputFormat"); value(table.outputFormat);
+      key("location"); value(table.location);
+      key("locationOrigin"); range(table.locationOrigin);
+      const auto properties = [&](const auto &entries) {
+        out << '[';
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+          if (i) out << ',';
+          const auto &entry = entries[i];
+          out << "{\"name\":"; value(entry.key);
+          key("value"); value(entry.value);
+          key("origin"); range(entry.origin);
+          key("valueOrigin"); range(entry.valueOrigin);
+          out << '}';
+        }
+        out << ']';
+      };
+      key("delimiters"); properties(table.delimiters);
+      key("serdeProperties"); properties(table.serdeProperties);
+      key("tableProperties"); properties(table.tableProperties);
+      key("origin"); range(table.origin);
+      out << '}';
+    }
     if (d.trino) {
       const auto &native = *d.trino;
       key("trino");

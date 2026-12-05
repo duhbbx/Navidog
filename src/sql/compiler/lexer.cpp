@@ -359,13 +359,17 @@ public:
         firebirdBinaryString(start);
         continue;
       }
+      if (athenaLex == AthenaLex::Hive && (s[i] == '\'' || s[i] == '"')) {
+        quoted(start, s[i], TokenKind::String, true);
+        continue;
+      }
       if (s[i] == '\'') {
         quoted(start, '\'', TokenKind::String,
                monetDb || (ydb && !c.options.ydbAnsiLexer) || snowflake || databend ||
                (cubrid && c.options.cubridBackslashEscapes) || (mysql && !c.options.mysqlNoBackslashEscapes));
         continue;
       }
-      if (databend && s[i] == '`') {
+      if ((databend || c.options.extension == SqlExtension::Athena) && s[i] == '`') {
         quoted(start, '`', TokenKind::Identifier, false);
         continue;
       }
@@ -857,6 +861,8 @@ private:
     DefinitionAlgorithmValue, Definer, Other
   };
   RolePrefix rolePrefix = RolePrefix::Start;
+  enum class AthenaLex { Start, Create, External, Table, Hive, Query };
+  AthenaLex athenaLex = AthenaLex::Start;
   std::size_t i = 0, trailingSignsEnd = 0;
   void tidbFeatureComment() {
     const auto begin = i;
@@ -1061,7 +1067,35 @@ private:
           rolePrefix = RolePrefix::Other;
       }
     }
+    if (c.options.extension == SqlExtension::Athena) updateAthenaLex(kind, value);
     c.tokens.push_back({kind, {start, i}, std::move(value)});
+  }
+  void updateAthenaLex(TokenKind kind, std::string_view value) {
+    if (kind == TokenKind::Comment) return;
+    if (kind == TokenKind::Symbol && value == ";") {
+      athenaLex = AthenaLex::Start;
+      return;
+    }
+    if (athenaLex == AthenaLex::Query || athenaLex == AthenaLex::Hive) return;
+    const auto key = kind == TokenKind::Word ? asciiUpper(value) : std::string{};
+    switch (athenaLex) {
+    case AthenaLex::Start:
+      athenaLex = key == "CREATE" ? AthenaLex::Create : AthenaLex::Query;
+      break;
+    case AthenaLex::Create:
+      athenaLex = key == "EXTERNAL" ? AthenaLex::External :
+          key == "TABLE" ? AthenaLex::Table : AthenaLex::Query;
+      break;
+    case AthenaLex::External:
+      athenaLex = key == "TABLE" ? AthenaLex::Hive : AthenaLex::Query;
+      break;
+    case AthenaLex::Table:
+      if (kind == TokenKind::Symbol && value == "(") athenaLex = AthenaLex::Hive;
+      else if (key == "AS" || key == "WITH") athenaLex = AthenaLex::Query;
+      break;
+    case AthenaLex::Query: case AthenaLex::Hive:
+      break;
+    }
   }
   void error(std::size_t start, const char *message) {
     c.report(DiagnosticCode::LexicalError, {start, i}, message);
@@ -1183,6 +1217,18 @@ private:
       if (ch == '\\' && escapes) {
         if (i == s.size())
           break;
+        if (athenaLex == AthenaLex::Hive &&
+            (s[i] == 'u' || (s[i] >= '0' && s[i] <= '3' && i + 2 < s.size() &&
+                             s[i + 1] >= '0' && s[i + 1] <= '7' && s[i + 2] >= '0' && s[i + 2] <= '7'))) {
+          const auto escape = decodeGoogleSqlEscape(std::string_view(s).substr(i - 1), false);
+          if (!escape) {
+            error(start, "invalid Unicode or octal escape in Athena Hive string");
+            return;
+          }
+          value.append(escape->bytes.data(), escape->decodedWidth);
+          i += escape->encodedWidth - 1;
+          continue;
+        }
         if (postgresString || monetDbString || ydb) {
           const auto escape = decodePostgresStringEscape(std::string_view(s).substr(i - 1),
                                                          ydb && kind == TokenKind::String);

@@ -884,6 +884,8 @@ std::optional<TypeResolution> resolveIvorySqlType(
 }
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::Athena && use == TypeUse::Declaration)
+    return resolveDeclaredType(syntax, Dialect::SparkSql, use);
   if (profile.extension == SqlExtension::Spanner && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto name = upper(syntax.name.front());

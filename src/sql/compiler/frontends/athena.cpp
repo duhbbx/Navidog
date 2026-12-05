@@ -33,8 +33,12 @@ std::optional<Statement> AthenaParser::dialectStatement() {
 bool AthenaParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table)
     return TrinoParser::createDialectDdl(statement, ddl);
+  if (ddl.athenaTable || at("(")) {
+    tableDefinition(ddl);
+    return true;
+  }
   if (!at("WITH") && !at("AS"))
-    fail("this Athena frontend currently expects CREATE TABLE AS", DiagnosticCode::UnsupportedSyntax);
+    fail("expected Athena CREATE TABLE AS or a column definition list");
   if (ddl.ifNotExists || ddl.orReplace || ddl.temporary || ddl.unique || ddl.name.size() > 3)
     fail("invalid Athena CREATE TABLE AS modifier or table name");
   const auto offer = [&](std::initializer_list<const char *> words) {
@@ -143,13 +147,6 @@ bool couldHaveType(const ModelExpression &value, PropertyType required) {
   }
 }
 
-bool s3Location(std::string_view location) {
-  if (location.substr(0, 5) != "s3://") return false;
-  const auto slash = location.find('/', 5);
-  const auto bucket = location.substr(5, slash == location.npos ? slash : slash - 5);
-  return !bucket.empty() && bucket.find_first_of(" \t\r\n") == bucket.npos;
-}
-
 std::string_view withoutSpaces(std::string_view value) {
   const auto begin = value.find_first_not_of(" \t\r\n");
   if (begin == value.npos) return {};
@@ -191,7 +188,20 @@ std::optional<PartitionTransform> partitionTransform(std::string_view spelling) 
   return {};
 }
 
-bool supportsTransform(std::string_view function, const SqlType &type) {
+} // namespace
+
+bool athenaS3Location(std::string_view location) {
+  if (location.substr(0, 5) != "s3://") return false;
+  const auto slash = location.find('/', 5);
+  const auto bucket = location.substr(5, slash == location.npos ? slash : slash - 5);
+  return !bucket.empty() && bucket.find_first_of(" \t\r\n") == bucket.npos;
+}
+
+bool athenaManagedIcebergCatalog(std::string_view catalog) {
+  return asciiUpper(catalog).rfind("S3TABLESCATALOG/", 0) == 0;
+}
+
+bool athenaIcebergTransformType(std::string_view function, const SqlType &type) {
   if (function.empty() || (type.family == TypeFamily::Unknown && !type.arrayDimensions && !type.structured))
     return true;
   if (type.arrayDimensions || type.structured) return false;
@@ -206,8 +216,6 @@ bool supportsTransform(std::string_view function, const SqlType &type) {
       valueCategory(type) == ValueType::String || valueCategory(type) == ValueType::Binary;
 }
 
-} // namespace
-
 void validateAthenaCtas(Compilation &c, const ModelStatement &query, const TableDefinition &output) {
   const auto report = [&](SourceRange range, std::string message) {
     c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
@@ -216,7 +224,7 @@ void validateAthenaCtas(Compilation &c, const ModelStatement &query, const Table
   const auto get = [&](std::string_view name) { return findProperty(properties, name); };
   const auto &target = query.ddl->name;
   const auto catalog = target.size() == 3 ? target.front() : query.context.database;
-  const bool managedS3 = asciiUpper(catalog).rfind("S3TABLESCATALOG/", 0) == 0;
+  const bool managedS3 = athenaManagedIcebergCatalog(catalog);
   const auto table = get("TABLE_TYPE");
   TableType tableType = managedS3 ? TableType::Iceberg : TableType::Hive;
   if (table.syntax) {
@@ -290,7 +298,7 @@ void validateAthenaCtas(Compilation &c, const ModelStatement &query, const Table
     }
   }
   for (const auto property : {location, get("EXTERNAL_LOCATION")})
-    if (property.value && property.value->kind == ExprKind::String && !s3Location(property.value->value))
+    if (property.value && property.value->kind == ExprKind::String && !athenaS3Location(property.value->value))
       report(property.value->origin, "Athena CTAS location must be an S3 URI");
   const auto delimiter = get("FIELD_DELIMITER");
   if (delimiter.value && delimiter.value->kind == ExprKind::String &&
@@ -353,7 +361,7 @@ void validateAthenaCtas(Compilation &c, const ModelStatement &query, const Table
       if (found == columns.end()) {
         if (output.complete)
           c.report(DiagnosticCode::UnknownColumn, entry.origin, "Athena CTAS layout refers to an unknown output column");
-      } else if (found->second->sqlType && !supportsTransform(field->function, *found->second->sqlType)) {
+      } else if (found->second->sqlType && !athenaIcebergTransformType(field->function, *found->second->sqlType)) {
         report(entry.origin, "column type is incompatible with the Athena Iceberg partition transform");
       }
       if (ordered && output.complete) {
@@ -373,7 +381,7 @@ void validateAthenaUnload(Compilation &c, const ModelStatement &query, const Tab
   const auto report = [&](SourceRange range, std::string message) {
     c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
   };
-  if (!s3Location(unload.destination))
+  if (!athenaS3Location(unload.destination))
     report(unload.destinationOrigin, "Athena UNLOAD destination must be an S3 URI");
   const auto properties = indexProperties(c, query, unload.properties);
   const auto get = [&](std::string_view name) { return findProperty(properties, name); };

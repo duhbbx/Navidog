@@ -1035,6 +1035,28 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
                                           source.ttl->batchSize, source.ttl->maxFrequency, source.ttl->origin};
     }
   }
+  if (in.athenaTable) {
+    const auto &source = *in.athenaTable;
+    auto table = std::make_shared<BasicAthenaTable<std::string>>();
+    table->external = source.external;
+    table->dataColumns = source.dataColumns;
+    for (const auto &partition : source.partitions)
+      table->partitions.push_back({name(partition.column), partition.transform, partition.width, partition.origin});
+    table->bucketColumns = qualified(source.bucketColumns);
+    table->bucketCount = source.bucketCount;
+    table->rowFormat = source.rowFormat;
+    table->serde = source.serde;
+    table->storageFormat = source.storageFormat;
+    table->inputFormat = source.inputFormat;
+    table->outputFormat = source.outputFormat;
+    table->location = source.location;
+    table->delimiters = source.delimiters;
+    table->serdeProperties = source.serdeProperties;
+    table->tableProperties = source.tableProperties;
+    table->origin = source.origin;
+    table->locationOrigin = source.locationOrigin;
+    out.athenaTable = std::move(table);
+  }
   if (in.drillTable)
     out.drillTable = BasicDrillTable<std::string>{qualified(in.drillTable->partitions), in.drillTable->partitionOrigins};
   if (in.crateTable) {

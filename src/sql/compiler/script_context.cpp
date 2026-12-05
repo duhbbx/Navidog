@@ -4121,7 +4121,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       for (const auto &col : ddl.definitions) {
         if (program.sourceExtension == SqlExtension::Vastbase || isFireboltFamily(program.sourceExtension) ||
             program.sourceExtension == SqlExtension::CrateDb || program.sourceExtension == SqlExtension::AlloyDb ||
-            isTimesTenFamily(program.sourceExtension))
+            isTimesTenFamily(program.sourceExtension) || program.sourceExtension == SqlExtension::Athena)
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {

@@ -160,7 +160,11 @@ void GoogleSqlParser::tableRevision(TableSource &source, bool) {
 }
 
 bool WarehouseSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (!isWarehouseSql(context_.dialect) && context_.dialect != Dialect::Impala) return false;
+  return (isWarehouseSql(context_.dialect) || context_.dialect == Dialect::Impala) &&
+      warehouseAngleTypeArguments(type);
+}
+
+bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted) return false;
   const bool google = context_.dialect == Dialect::GoogleSql;
   const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
