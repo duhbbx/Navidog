@@ -11,6 +11,7 @@ const QVector<NativeWireProfile> profiles{
     {K::TdSql,K::MySQL,"tdsql","腾讯云 TDSQL MySQL",3306,"root",""},
     {K::GreatSql,K::MySQL,"greatsql","GreatSQL",3306,"root",""},
     {K::PolarDbX,K::MySQL,"polardbx","PolarDB-X / DRDS",8527,"polardbx_root",""},
+    {K::PolarDbXStandard,K::MySQL,"polardbx-standard","PolarDB-X 标准版",3306,"root",""},
     {K::SelectDb,K::MySQL,"selectdb","SelectDB",9030,"root",""},
     {K::ManticoreSearch,K::MySQL,"manticoresearch","Manticore Search",9306,"root",""},
     {K::CustomPostgres,K::PostgreSQL,"custom-postgres","自定义 PostgreSQL",5432,"postgres","postgres"},

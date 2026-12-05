@@ -8,9 +8,9 @@ namespace navidog {
 void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
-    if (kind == DatabaseKind::GreatSql || kind == DatabaseKind::PolarDbX)
+    if (kind == DatabaseKind::GreatSql || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)
         return sql::Dialect::MySQL;
-    if (kind == DatabaseKind::Doltgres)
+    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby)
         return sql::Dialect::PostgreSQL;
     if (kind == DatabaseKind::Firebird)
         return sql::Dialect::Firebird;
@@ -27,7 +27,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
     return sql::Dialect::SQLite;
 }
 inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind) {
-    if (kind == DatabaseKind::PolarDbX)
+    if (kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard)
         return sql::compiler::parseDialectProfile("mysql");
     if (kind == DatabaseKind::Doltgres)
         return sql::compiler::parseDialectProfile("postgresql");

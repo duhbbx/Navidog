@@ -3509,7 +3509,7 @@ private slots:
     }
 
     void nativeDriverRegistry() {
-        auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),132); QVector<navidog::DatabaseKind> ids;
+        auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),135); QVector<navidog::DatabaseKind> ids;
         for(const auto& d:drivers) { QVERIFY(!d.provider.isEmpty()); QVERIFY(!d.status.isEmpty()); ids<<d.id; }
         QVERIFY(ids.contains(navidog::DatabaseKind::Oracle)); QVERIFY(ids.contains(navidog::DatabaseKind::SQLServer)); QVERIFY(ids.contains(navidog::DatabaseKind::OceanBase));
         const auto tidb = std::find_if(drivers.begin(), drivers.end(), [](const auto &driver) {

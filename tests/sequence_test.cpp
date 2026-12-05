@@ -1,4 +1,5 @@
 #include "navidog/database_sql.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
 #include "navidog/native_wire_profiles.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/object_management.hpp"
@@ -22,6 +23,7 @@ class CatalogDatabase final : public Database {
     QueryResult sequenceMetadata;
     QString currentDatabase = "app";
     bool denied = false, truncate = false, unhealthy = false;
+    QString engine = "Sequence";
     QueryResult execute(const QString &sql, QueryLimits,
                         const Cancellation &) override {
         statements << sql;
@@ -39,6 +41,11 @@ class CatalogDatabase final : public Database {
         if (sql.startsWith("SELECT version()")) {
             r.columns = {"version"};
             r.rows = {{version}};
+            return r;
+        }
+        if (sql.startsWith("SELECT engine FROM")) {
+            r.columns = {"engine"};
+            r.rows = {{engine}};
             return r;
         }
         if (sql.startsWith("SELECT DATABASE()")) {
@@ -155,6 +162,13 @@ class SequenceTest final : public QObject {
                                      "N/A", "N/A", "N/A", "N/A", "GROUP"},
                                     {"other", "N/A", "N/A", "N/A", "N/A", "N/A",
                                      "N/A", "N/A", "N/A", "TIME"}};
+        auto folder = n;
+        folder.kind = "sequences";
+        const auto listed = loadSequenceCatalog(db, p, folder, cancellation());
+        QVERIFY(listed.error.isEmpty());
+        QCOMPARE(listed.nodes.size(), 2);
+        QCOMPARE(listed.nodes.front().detail, QString("GROUP"));
+        QCOMPARE(listed.nodes.back().detail, QString("TIME"));
         d = readSequenceDefinition(db, p, n, cancellation());
         QVERIFY(d.sql.startsWith("CREATE GROUP SEQUENCE `order.id`"));
         QVERIFY(d.sql.contains("UNIT COUNT 3 INDEX 1"));
@@ -194,13 +208,14 @@ class SequenceTest final : public QObject {
             std::runtime_error);
     }
     void capabilityMenusDoNotTreatProtocolsOrCountersAsSequences() {
-        for (auto k : {DatabaseKind::MySQL, DatabaseKind::SQLite,
-                       DatabaseKind::Redis, DatabaseKind::MongoDb,
-                       DatabaseKind::CustomJdbc, DatabaseKind::CustomPostgres,
-                       DatabaseKind::CustomMySql, DatabaseKind::ClickHouse,
-                       DatabaseKind::Redshift, DatabaseKind::RisingWave,
-                       DatabaseKind::Materialize, DatabaseKind::Ignite2,
-                       DatabaseKind::Iris, DatabaseKind::QuestDb}) {
+        for (auto k :
+             {DatabaseKind::MySQL, DatabaseKind::SQLite, DatabaseKind::Redis,
+              DatabaseKind::MongoDb, DatabaseKind::CustomJdbc,
+              DatabaseKind::CustomPostgres, DatabaseKind::CustomMySql,
+              DatabaseKind::ClickHouse, DatabaseKind::Redshift,
+              DatabaseKind::RisingWave, DatabaseKind::Materialize,
+              DatabaseKind::Ignite2, DatabaseKind::Iris, DatabaseKind::QuestDb,
+              DatabaseKind::GBase8a}) {
             QVERIFY(!supportsSequences(k));
             QVERIFY(!nodeActions("sequence", false, k)
                          .contains(NodeAction::EditSource));
@@ -411,7 +426,8 @@ class SequenceTest final : public QObject {
         n.schema = "s\".a`b]";
         for (auto kind : {DatabaseKind::PostgreSQL, DatabaseKind::MariaDB,
                           DatabaseKind::SQLServer, DatabaseKind::Oracle,
-                          DatabaseKind::Spanner}) {
+                          DatabaseKind::Spanner, DatabaseKind::HsqlDb,
+                          DatabaseKind::Derby}) {
             const auto p = profile(kind);
             const auto text = sequenceTemplate(p, n);
             QVERIFY2(!sequenceChangeSql(p, {}, n, text).isEmpty(),
@@ -524,6 +540,9 @@ class SequenceTest final : public QObject {
             << QString("NAVIDOG_SEQUENCE_DOLTGRES_PROTOCOL_PORT");
         QTest::newRow("polardbx")
             << QString("polardbx") << QString("NAVIDOG_SEQUENCE_POLARDBX_PORT");
+        QTest::newRow("polardbx-standard")
+            << QString("polardbx-standard")
+            << QString("NAVIDOG_SEQUENCE_POLARDBX_STANDARD_PORT");
     }
     void ownedNetworkLifecycle() {
         QFETCH(QString, key);
@@ -598,7 +617,7 @@ class SequenceTest final : public QObject {
                 [&](const auto &item) { return item.object == n.object; }));
             auto baseline = created.definition;
             const auto next =
-                key == "databend"
+                key == "databend" || key == "polardbx-standard"
                     ? "SELECT nextval(" + sequenceQualifiedName(p, n) + ")"
                     : "SELECT NEXT VALUE FOR " + sequenceQualifiedName(p, n);
             const auto pgNext = "SELECT nextval('public.\"order.id\"')";
@@ -611,6 +630,22 @@ class SequenceTest final : public QObject {
                                        ".NEXTVAL FROM dual"
                              : key == "firebird" ? next + " FROM RDB$DATABASE"
                                                  : next;
+            if (key == "polardbx-standard") {
+                auto copy = n;
+                copy.object = copy.name = "number.copy";
+                const auto copied = applySequenceChanges(
+                    *db, p, {}, copy,
+                    rewriteSequenceTarget(created.definition.sql, p, copy),
+                    false, token);
+                QVERIFY2(copied.applied, qPrintable(copied.error));
+                QVERIFY2(copied.refreshError.isEmpty(),
+                         qPrintable(copied.refreshError));
+                QCOMPARE(copied.definition.creationContext["parameters"],
+                         created.definition.creationContext["parameters"]);
+                QVERIFY(applySequenceChanges(*db, p, copied.definition, copy,
+                                             {}, true, token)
+                            .applied);
+            }
             phase = "initial next value";
             const auto first = db->execute(sql, {}, token);
             QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
@@ -681,6 +716,37 @@ class SequenceTest final : public QObject {
                 applySequenceChanges(*db, p, baseline, n, {}, true, token);
             QVERIFY2(dropped.applied, qPrintable(dropped.error));
             QVERIFY(loadCatalog(*db, p, folder, token).nodes.isEmpty());
+            if (key == "polardbx-standard") {
+                phase = "Sequence Engine timestamp definitions";
+                auto timestamp = applySequenceChanges(
+                    *db, p, {}, n,
+                    "CREATE SEQUENCE " + sequenceQualifiedName(p, n) +
+                        " CACHE 2 TIMESTAMP",
+                    false, token);
+                QVERIFY2(timestamp.applied, qPrintable(timestamp.error));
+                QVERIFY2(timestamp.refreshError.isEmpty(),
+                         qPrintable(timestamp.refreshError));
+                QVERIFY(timestamp.definition.sql.contains("TIMESTAMP"));
+                QCOMPARE(sequenceEditSql(timestamp.definition),
+                         timestamp.definition.sql);
+                auto copy = n;
+                copy.object = copy.name = "timestamp.copy";
+                const auto copied = applySequenceChanges(
+                    *db, p, {}, copy,
+                    rewriteSequenceTarget(timestamp.definition.sql, p, copy),
+                    false, token);
+                QVERIFY2(copied.applied, qPrintable(copied.error));
+                QVERIFY2(copied.refreshError.isEmpty(),
+                         qPrintable(copied.refreshError));
+                QVERIFY(copied.definition.sql.contains("TIMESTAMP"));
+                QVERIFY(applySequenceChanges(*db, p, copied.definition, copy,
+                                             {}, true, token)
+                            .applied);
+
+                QVERIFY(applySequenceChanges(*db, p, timestamp.definition, n,
+                                             {}, true, token)
+                            .applied);
+            }
             if (key == "oracle") {
                 phase = "Oracle special sequence options";
                 for (const auto &option :
@@ -719,6 +785,183 @@ class SequenceTest final : public QObject {
         } catch (const std::exception &error) {
             QFAIL(qPrintable(phase + ": " + QString::fromUtf8(error.what())));
         }
+    }
+    void standardEngineAndJdbcCapabilities() {
+        QCOMPARE(QString(manualJdbcProfile(DatabaseKind::GBase8a)->driverClass),
+                 QString("com.gbase.jdbc.Driver"));
+        QCOMPARE(scriptDialect(DatabaseKind::GBase8a), sql::Dialect::MySQL);
+        QVERIFY(!supportsSequences(DatabaseKind::GBase8a));
+        for (auto kind : {DatabaseKind::HsqlDb, DatabaseKind::Derby}) {
+            QCOMPARE(databaseKindFromKey(databaseKindKey(kind)), kind);
+            QVERIFY(manualJdbcProfile(kind));
+            QVERIFY(usesJdbcDriver(kind));
+            QVERIFY(supportsSequences(kind));
+            QVERIFY(!supportsSequenceRename(kind));
+            QVERIFY(
+                sequenceDropSql(profile(kind), node()).endsWith(" RESTRICT"));
+            QVERIFY(!sequenceTemplate(profile(kind), node()).contains("CACHE"));
+        }
+        QVERIFY(supportsSequenceAlter(DatabaseKind::HsqlDb));
+        QVERIFY(!supportsSequenceAlter(DatabaseKind::Derby));
+        QVERIFY(supportsSequenceCascade(DatabaseKind::HsqlDb));
+        auto internal = node();
+        internal.schema = "SYSTEM_LOBS";
+        QVERIFY_EXCEPTION_THROWN(
+            sequenceDropSql(profile(DatabaseKind::HsqlDb), internal),
+            std::runtime_error);
+
+        auto p = profile(DatabaseKind::PolarDbXStandard);
+        QCOMPARE(nativeWireProfile(p.driver)->protocol, DatabaseKind::MySQL);
+        QCOMPARE(databaseKindFromKey("polardbx-standard"), p.driver);
+        QVERIFY(!supportsSequenceAlter(p.driver));
+        QVERIFY(!supportsSequenceRename(p.driver));
+        QVERIFY(!supportsSequenceCascade(p.driver));
+        QVERIFY(sequenceQualifiedName(p, node()).startsWith("`app`."));
+        QVERIFY(sequenceListSql(p, node()).contains("engine='Sequence'"));
+        CatalogDatabase db;
+        db.sequenceMetadata.columns = {"currval",  "nextval", "minvalue",
+                                       "maxvalue", "start",   "increment",
+                                       "cache",    "cycle",   "round"};
+        db.sequenceMetadata.rows = {
+            {"0", "21", "1", "99999", "1", "1", "20", "0", "0"}};
+        auto d = readSequenceDefinition(db, p, node(), cancellation());
+        QVERIFY(d.sql.startsWith("CREATE SEQUENCE `app`.`order.id`"));
+        QVERIFY(d.sql.contains("CACHE 20"));
+        QVERIFY(!d.sql.contains("CREATE TABLE"));
+        QVERIFY(!d.sql.contains("21"));
+        const auto baseline = d.creationContext["parameters"];
+        db.sequenceMetadata.rows[0][1] = "1001";
+        db.sequenceMetadata.rows[0][8] = "2";
+        QCOMPARE(readSequenceDefinition(db, p, node(), cancellation())
+                     .creationContext["parameters"],
+                 baseline);
+        QVERIFY(
+            !db.statements.join(' ').contains("NEXTVAL(", Qt::CaseInsensitive));
+        db.sequenceMetadata.rows[0][5] = "0";
+        d = readSequenceDefinition(db, p, node(), cancellation());
+        QVERIFY(d.sql.contains("TIMESTAMP"));
+        QVERIFY(!d.sql.contains("INCREMENT BY 0"));
+        QVERIFY(!d.sql.contains("START WITH"));
+        db.engine = "InnoDB";
+        const auto before = db.statements.count(sequenceDetailsSql(p, node()));
+        QVERIFY_EXCEPTION_THROWN(
+            readSequenceDefinition(db, p, node(), cancellation()),
+            std::runtime_error);
+        QCOMPARE(db.statements.count(sequenceDetailsSql(p, node())), before);
+    }
+    void ownedStandardJdbcLifecycle_data() {
+        QTest::addColumn<QString>("key");
+        QTest::addColumn<QString>("jarVariable");
+        QTest::newRow("hsqldb")
+            << QString("hsqldb") << QString("NAVIDOG_SEQUENCE_HSQLDB_JAR");
+        QTest::newRow("derby")
+            << QString("derby") << QString("NAVIDOG_SEQUENCE_DERBY_JAR");
+        QTest::newRow("derby-network") << QString("derby-network")
+                                       << QString("NAVIDOG_SEQUENCE_DERBY_JAR");
+    }
+    void ownedStandardJdbcLifecycle() {
+        QFETCH(QString, key);
+        QFETCH(QString, jarVariable);
+        const auto jar = qEnvironmentVariable(jarVariable.toUtf8().constData());
+        if (jar.isEmpty())
+            QSKIP("Select an official JDBC JAR for this owned in-memory test");
+        const bool derby = key.startsWith("derby");
+        const bool network = key == "derby-network";
+        const int port =
+            qEnvironmentVariableIntValue("NAVIDOG_SEQUENCE_DERBY_PORT");
+        if (network && !port)
+            QSKIP("Set the port of an owned, loopback Derby Network Server");
+        auto p = profile(derby ? DatabaseKind::Derby : DatabaseKind::HsqlDb);
+        p.jdbcDriverJar = jar;
+        p.jdbcDriverClass = derby ? "org.apache.derby.jdbc.EmbeddedDriver"
+                                  : "org.hsqldb.jdbc.JDBCDriver";
+        p.jdbcConnectionUrl =
+            (derby ? "jdbc:derby:memory:owned_" : "jdbc:hsqldb:mem:owned_") +
+            QUuid::createUuid().toString(QUuid::Id128) +
+            (derby ? ";create=true" : "");
+        if (network) {
+            p.jdbcDriverClass = manualJdbcProfile(p.driver)->driverClass;
+            p.password =
+                qEnvironmentVariable("NAVIDOG_SEQUENCE_DERBY_PASSWORD");
+            if (p.password.isEmpty())
+                QSKIP(
+                    "Supply an ephemeral password for Derby's network client");
+            p.jdbcConnectionUrl =
+                "jdbc:derby://127.0.0.1:" + QString::number(port) +
+                "/memory:owned_" + QUuid::createUuid().toString(QUuid::Id128) +
+                ";create=true";
+        }
+        p.user = derby ? "APP" : "SA";
+        const auto token = cancellation();
+        std::unique_ptr<Database> db;
+        try {
+            db = connectDatabase(p);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+        auto n = node();
+        n.schema = derby ? "APP" : "PUBLIC";
+        auto created = applySequenceChanges(
+            *db, p, {}, n, sequenceTemplate(p, n), false, token);
+        QVERIFY2(created.applied, qPrintable(created.error));
+        QVERIFY2(created.refreshError.isEmpty(),
+                 qPrintable(created.refreshError));
+        auto folder = n;
+        folder.kind = "sequences";
+        const auto listed = loadCatalog(*db, p, folder, token);
+        QVERIFY2(listed.error.isEmpty(), qPrintable(listed.error));
+        QCOMPARE(listed.nodes.size(), 1);
+        QCOMPARE(listed.nodes.front().object, n.object);
+        const auto next =
+            "VALUES (NEXT VALUE FOR " + sequenceQualifiedName(p, n) + ")";
+        auto value = db->execute(next, {}, token);
+        QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
+        QCOMPARE(value.rows.front().front().toString(), "1");
+        const auto baseline = readSequenceDefinition(*db, p, n, token);
+        QVERIFY(baseline.sql.contains("AS INTEGER") ||
+                baseline.sql.contains("AS BIGINT"));
+        auto copy = n;
+        copy.object = copy.name = "copy.sequence";
+        auto copied = applySequenceChanges(
+            *db, p, {}, copy, rewriteSequenceTarget(baseline.sql, p, copy),
+            false, token);
+        QVERIFY2(copied.applied, qPrintable(copied.error));
+        QVERIFY2(copied.refreshError.isEmpty(),
+                 qPrintable(copied.refreshError));
+        value = db->execute(next, {}, token);
+        QVERIFY2(value.error.isEmpty(), qPrintable(value.error));
+        QCOMPARE(value.rows.front().front().toString(), "2");
+        auto latest = readSequenceDefinition(*db, p, n, token);
+        if (!derby) {
+            auto draft = sequenceEditSql(latest);
+            QVERIFY(!draft.contains("START WITH"));
+            draft.replace("INCREMENT BY 1", "INCREMENT BY 7");
+            auto changed =
+                applySequenceChanges(*db, p, latest, n, draft, false, token);
+            QVERIFY2(changed.applied, qPrintable(changed.error));
+            QVERIFY2(changed.refreshError.isEmpty(),
+                     qPrintable(changed.refreshError));
+            QCOMPARE(changed.definition.creationContext["parameters"]
+                         .toObject()["increment"]
+                         .toString(),
+                     "7");
+            latest = changed.definition;
+        } else {
+            QCOMPARE(sequenceEditSql(latest), latest.sql);
+            QVERIFY_EXCEPTION_THROWN(
+                sequenceChangeSql(p, latest, n,
+                                  "ALTER SEQUENCE x INCREMENT BY 7"),
+                std::runtime_error);
+        }
+        const auto dropped =
+            applySequenceChanges(*db, p, latest, n, {}, true, token);
+        QVERIFY2(dropped.applied, qPrintable(dropped.error));
+        const auto copyDropped = applySequenceChanges(*db, p, copied.definition,
+                                                      copy, {}, true, token);
+        QVERIFY2(copyDropped.applied, qPrintable(copyDropped.error));
+        QVERIFY(loadCatalog(*db, p, folder, token).nodes.isEmpty());
+        if (!derby)
+            db->execute("SHUTDOWN", {}, token);
     }
     void ownedH2Lifecycle() {
         const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
