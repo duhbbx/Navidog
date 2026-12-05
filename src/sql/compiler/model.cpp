@@ -2200,6 +2200,13 @@ public:
           definition->name = "DUAL";
           definition->columns.push_back({"DUMMY", ValueType::String});
         }
+        if (!definition && c.dialect == Dialect::SapHana &&
+            !out.name.empty() && out.name.back() == "DUMMY" &&
+            (out.name.size() == 1 || (out.name.size() == 2 && out.name.front() == "SYS"))) {
+          definition.emplace();
+          definition->name = "DUMMY";
+          definition->columns.push_back({"DUMMY", ValueType::String});
+        }
         if (!definition && c.dialect == Dialect::Firebird && out.name.size() == 1 &&
             out.name.front() == "RDB$DATABASE") {
           definition.emplace();
@@ -2626,7 +2633,8 @@ public:
           }
           def.name = local.name.back();
           for (const auto &col : ddl.definitions) {
-            if (isLakehouseSql(c.dialect)) def.columns.push_back(declaredColumn(col, c.dialect));
+            if (isLakehouseSql(c.dialect) || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix)
+              def.columns.push_back(declaredColumn(col, c.dialect));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
                                                     : typeCategory(col.type.name, c.dialect)});
@@ -3242,6 +3250,7 @@ public:
     }
     m.replaceExisting = s.replaceExisting;
     m.cockroachUpsert = s.cockroachUpsert;
+    m.nativeUpsert = s.nativeUpsert;
     m.cockroachReturningNothing = s.cockroachReturningNothing;
     m.mySqlDelayed = s.mySqlDelayed;
     for (const auto &arm : s.conflicts) {
@@ -3425,6 +3434,19 @@ public:
       validateTargetColumns(m.columns, s.columns, definition, label);
       if (m.firebirdUpsert)
         validateFirebirdUpsert(m, s, definition);
+      if (m.nativeUpsert && definition && definition->primaryKeyKnown) {
+        if (m.nativeUpsert->mode == NativeUpsertMode::HanaPrimaryKey && definition->primaryKey.empty())
+          c.report(DiagnosticCode::InvalidQueryShape, s.target->range,
+                   "SAP HANA WITH PRIMARY KEY needs a primary key on the target");
+        if (!m.columns.empty() && m.nativeUpsert->mode != NativeUpsertMode::Phoenix)
+          for (const auto &key : definition->primaryKey) {
+            checkStop(c);
+            if (std::none_of(m.columns.begin(), m.columns.end(),
+                            [&](const auto &column) { return columnEquals(column, key); }))
+              c.report(DiagnosticCode::InvalidQueryShape, s.target->range,
+                       "UPSERT must supply the target primary key column: " + key);
+          }
+      }
       if (m.h2MergeKeys) {
         validateTargetColumns(*m.h2MergeKeys, *s.h2MergeKeys, definition, "MERGE KEY");
         if (m.h2MergeKeys->empty() && definition && definition->primaryKeyKnown &&
@@ -4037,6 +4059,9 @@ public:
              1, false, false, false, generation);
       };
       auto constraint = [&](const auto &k) { bindDdl(k.check, true); };
+      if (ddl.phoenixLayout)
+        for (auto split : ddl.phoenixLayout->splitPoints)
+          bind(m, split, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       if (ddl.lakehouseLayout) {
         const auto &layout = *ddl.lakehouseLayout;
         for (const auto key : layout.clustering) bindDdl(key, true);

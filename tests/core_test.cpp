@@ -4053,6 +4053,14 @@ private slots:
         QCOMPARE(scriptDialect(Kind::Databend), sql::Dialect::Databend);
         QCOMPARE(sql::splitStatements("SELECT $$a;b$$; SELECT `a;b` FROM t;", scriptDialect(Kind::Databend)).size(),
                  std::size_t{2});
+        for (const auto kind : {Kind::Kylin, Kind::SapHana, Kind::Phoenix}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile);
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+        }
+        QCOMPARE(scriptDialect(Kind::Kylin), sql::Dialect::Kylin);
+        QCOMPARE(scriptDialect(Kind::SapHana), sql::Dialect::SapHana);
+        QCOMPARE(scriptDialect(Kind::Phoenix), sql::Dialect::Phoenix);
         for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb}) {
             const auto profile = compilerProfileFor(alias);
             QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);

@@ -5,7 +5,7 @@
 #include <vector>
 
 namespace navidog::sql {
-enum class Dialect { SQLite, MySQL, PostgreSQL, Oracle, SQLServer, Firebird, Trino, SparkSql, GoogleSql, Snowflake, Impala, Dremio, Databend };
+enum class Dialect { SQLite, MySQL, PostgreSQL, Oracle, SQLServer, Firebird, Trino, SparkSql, GoogleSql, Snowflake, Impala, Dremio, Databend, Kylin, SapHana, Phoenix };
 enum class TokenKind { Word, Number, String, Identifier, Comment, Symbol };
 struct Token { TokenKind kind; std::size_t begin, end; };
 struct Diagnostic { std::size_t offset; std::string message; };

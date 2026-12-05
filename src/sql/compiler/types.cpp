@@ -350,7 +350,8 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
        name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && dialect!=Dialect::Oracle) ||
      ((name=="DATETIME2" || name=="DATETIMEOFFSET") && dialect!=Dialect::SQLServer) ||
      (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2 &&
-      dialect!=Dialect::Trino && dialect!=Dialect::Snowflake && !isLakehouseSql(dialect)) ||
+      dialect!=Dialect::Trino && dialect!=Dialect::Snowflake && !isLakehouseSql(dialect) &&
+      dialect!=Dialect::Kylin && dialect!=Dialect::SapHana && dialect!=Dialect::Phoenix) ||
      (name=="MEDIUMINT" && !mysql(dialect))) {opaque();return result;}
   if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) {opaque();return result;}
   auto has=[&](const char *modifier){return std::find(syntax.modifiers.begin(),syntax.modifiers.end(),modifier)!=syntax.modifiers.end();};
@@ -418,6 +419,29 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     count(0);
     type.family = TypeFamily::String;
     return result;
+  }
+  if (dialect == Dialect::SapHana && name == "SECONDDATE") {
+    count(0);
+    type.family = TypeFamily::Timestamp;
+    type.timeZone = TimeZoneKind::Without;
+    type.precision = 0;
+    type.flavor = "hana-seconddate";
+    return result;
+  }
+  if (dialect == Dialect::Phoenix) {
+    static constexpr std::pair<std::string_view, int> unsignedIntegers[] = {
+        {"UNSIGNED_TINYINT", 8}, {"UNSIGNED_SMALLINT", 16},
+        {"UNSIGNED_INT", 32}, {"UNSIGNED_LONG", 64}};
+    for (const auto &[spelling, bits] : unsignedIntegers) {
+      if (name != spelling) continue;
+      count(0);
+      type.family = TypeFamily::Integer;
+      type.bits = bits;
+      // Phoenix reserves the sign bit for these nonnegative Java integer types.
+      type.flavor = "phoenix-nonnegative";
+      type.unsignedInteger = false;
+      return result;
+    }
   }
   if (dialect == Dialect::Databend) {
     const bool unsignedName = name.compare(0, 4, "UINT") == 0;

@@ -475,6 +475,21 @@ const char *kind(ExprKind k) {
   }
   return "unknown";
 }
+void range(std::ostream &out, SourceRange r);
+void nativeUpsertJson(std::ostream &out, const std::optional<NativeUpsert> &upsert) {
+  if (!upsert) return;
+  const char *mode = "";
+  switch (upsert->mode) {
+  case NativeUpsertMode::Hana: mode = "hana"; break;
+  case NativeUpsertMode::HanaPrimaryKey: mode = "hana-primary-key"; break;
+  case NativeUpsertMode::HanaPredicate: mode = "hana-predicate"; break;
+  case NativeUpsertMode::Phoenix: mode = "phoenix"; break;
+  }
+  out << ",\"nativeUpsert\":{\"mode\":" << json(mode) << ",\"range\":";
+  range(out, upsert->origin);
+  if (upsert->partition) out << ",\"partition\":" << *upsert->partition;
+  out << '}';
+}
 void range(std::ostream &out, SourceRange r) {
   out << '[' << r.begin << ',' << r.end << ']';
 }
@@ -3077,6 +3092,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   out << ",\"insertSource\":" << int(s.insertSource)
       << ",\"replaceExisting\":" << (s.replaceExisting ? "true" : "false")
       << ",\"source\":" << s.source;
+  nativeUpsertJson(out, s.nativeUpsert);
   if (s.cockroachUpsert) {
     out << ",\"cockroachUpsert\":";
     range(out, *s.cockroachUpsert);
@@ -3227,6 +3243,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
   out << ",\"insertSource\":" << int(m.insertSource)
       << ",\"replaceExisting\":" << (m.replaceExisting ? "true" : "false")
       << ",\"source\":" << m.source;
+  nativeUpsertJson(out, m.nativeUpsert);
   if (m.cockroachUpsert) {
     out << ",\"cockroachUpsert\":";
     range(out, *m.cockroachUpsert);

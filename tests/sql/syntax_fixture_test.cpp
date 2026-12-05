@@ -144,7 +144,10 @@ struct SqlBlock {
 };
 
 void loadCatalog(sql::Dialect dialect, const sql::LanguageOptions &options, const SqlBlock &block, sql::ScriptContext &context) {
-  auto schema = sql::compile(dialect, block.text, options);
+  // Kylin queries imported models. Declare fixture tables with H2's uppercase
+  // identifier rules before adding the metadata to the Kylin catalog.
+  const auto declarationDialect = dialect == sql::Dialect::Kylin ? sql::Dialect::H2 : dialect;
+  auto schema = sql::compile(declarationDialect, block.text, options);
   if (!schema->ok()) {
     std::ostringstream error;
     error << "invalid catalog fixture";
@@ -202,6 +205,9 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
   case Dialect::Impala:
   case Dialect::Dremio:
   case Dialect::Databend:
+  case Dialect::Kylin:
+  case Dialect::SapHana:
+  case Dialect::Phoenix:
   case Dialect::GoogleSql: options.nativeProductVersion = parsed; break;
   case Dialect::Oracle:
     options.oracleMajor = parsed->major;

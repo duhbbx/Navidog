@@ -275,6 +275,8 @@ Statement Parser::statement(bool nested) {
       s = context_.dialect == Dialect::H2 && !h2MergeUsingAhead() ? h2MergeInto() : merge();
     else if (at("INSERT"))
       s = insert();
+    else if (nativeUpsertMode())
+      s = insert(InsertVerb::NativeUpsert);
     else if (at("UPSERT")) {
       if (!dmlGrammar().cockroachUpsert)
         fail("UPSERT is unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
@@ -1102,7 +1104,12 @@ Statement Parser::insert(InsertVerb verb) {
   const bool replaceExisting = verb == InsertVerb::Replace;
   const bool cockroachUpsert = verb == InsertVerb::CockroachUpsert;
   s.replaceExisting = replaceExisting && !sqlite;
-  expect(cockroachUpsert ? "UPSERT" : replaceExisting ? "REPLACE" : "INSERT");
+  if (verb == InsertVerb::NativeUpsert) {
+    const auto mode = *nativeUpsertMode();
+    s.nativeUpsert = NativeUpsert{mode, take().range, {}};
+  } else {
+    expect(cockroachUpsert ? "UPSERT" : replaceExisting ? "REPLACE" : "INSERT");
+  }
   if (cockroachUpsert) s.cockroachUpsert = previous().range;
   if (context_.dialect == Dialect::Oracle && (at("ALL") || at("FIRST") || at("WHEN")))
     return oracleMultiInsert();
@@ -1128,10 +1135,12 @@ Statement Parser::insert(InsertVerb verb) {
   dmlTop(s);
   if (cockroachUpsert && completionNameAhead())
     nameCompletionProbe_->keywords = {"INTO"};
-  if (!g.mysql && !g.output)
-    expect("INTO");
-  else
-    eat("INTO");
+  if (!s.nativeUpsert || s.nativeUpsert->mode != NativeUpsertMode::Hana) {
+    if (!g.mysql && !g.output)
+      expect("INTO");
+    else
+      eat("INTO");
+  }
   TableSource target;
   target.range.begin = current().range.begin;
   if (!sqlServerTableVariableName(target, NameCompletionKind::Relation))
@@ -1149,6 +1158,11 @@ Statement Parser::insert(InsertVerb verb) {
   sqlServerTableHints(target, SqlServerHintSite::Insert);
   target.range.end = previous().range.end;
   s.target = target;
+  if (context_.dialect == Dialect::SapHana && s.nativeUpsert && eat("PARTITION")) {
+    expect("(");
+    s.nativeUpsert->partition = ddlUnsignedInteger();
+    expect(")");
+  }
   bool explicitColumns = false;
   if (at("(") && !(g.mysql && queryAhead(1))) {
     explicitColumns = true;
@@ -1224,7 +1238,9 @@ Statement Parser::insert(InsertVerb verb) {
     fail("REPLACE cannot have an ON DUPLICATE KEY UPDATE clause");
   if (cockroachUpsert && at("ON"))
     fail("CockroachDB UPSERT uses the primary key and cannot specify ON CONFLICT");
-  if (!s.replaceExisting && !cockroachUpsert)
+  if (s.nativeUpsert)
+    nativeUpsertTail(s);
+  else if (!s.replaceExisting && !cockroachUpsert)
     conflict(s);
   if (!g.output)
     returning(s);
@@ -1253,8 +1269,11 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
       fail("empty VALUES row is only available in MySQL mode");
     statement.rows.push_back(std::move(row));
     if (at(",") && !multiple) {
-      if (context_.dialect == Dialect::Firebird) fail("Firebird INSERT VALUES requires a single row");
-      fail("multi-row VALUES is unavailable in the Oracle 19c baseline", DiagnosticCode::UnsupportedSyntax);
+      if (context_.dialect == Dialect::Firebird)
+        fail("Firebird INSERT VALUES requires a single row");
+      if (context_.dialect == Dialect::Oracle)
+        fail("multi-row VALUES is unavailable in the Oracle 19c baseline", DiagnosticCode::UnsupportedSyntax);
+      fail("this VALUES statement requires a single row", DiagnosticCode::UnsupportedSyntax);
     }
   } while (eat(","));
 }

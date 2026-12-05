@@ -45,6 +45,9 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::Impala: return View::Impala;
   case sc::Dialect::Dremio: return View::Dremio;
   case sc::Dialect::Databend: return View::Databend;
+  case sc::Dialect::Kylin: return View::Kylin;
+  case sc::Dialect::SapHana: return View::SapHana;
+  case sc::Dialect::Phoenix: return View::Phoenix;
   case sc::Dialect::H2:
   case sc::Dialect::PostgreSQL: return View::PostgreSQL;
   }

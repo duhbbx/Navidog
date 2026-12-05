@@ -34,7 +34,10 @@ enum class Dialect {
   Snowflake,
   Impala,
   Dremio,
-  Databend
+  Databend,
+  Kylin,
+  SapHana,
+  Phoenix
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
@@ -123,6 +126,7 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 constexpr bool analysisOnlyProfile(DialectProfile profile) {
   return isWarehouseSql(profile.dialect) || isLakehouseSql(profile.dialect) || profile.dialect == Dialect::Snowflake ||
+         profile.dialect == Dialect::Kylin || profile.dialect == Dialect::SapHana || profile.dialect == Dialect::Phoenix ||
          profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -1926,6 +1930,12 @@ template<class Name> struct ConflictTarget {
   Name operatorClass;
   std::vector<Option> operatorClassOptions;
 };
+enum class NativeUpsertMode { Hana, HanaPrimaryKey, HanaPredicate, Phoenix };
+struct NativeUpsert {
+  NativeUpsertMode mode;
+  SourceRange origin;
+  std::optional<std::uint64_t> partition;
+};
 struct ConflictClause {
   enum class Action { None, Nothing, Update, DuplicateKey, Select, DuplicateKeyNothing };
   Action action = Action::None;
@@ -3271,7 +3281,21 @@ template <class Name> struct BasicLakehouseLayout {
   std::optional<std::string> location;
   SourceRange origin;
 };
+enum class HanaTableStore { Row, Column };
+enum class HanaLoadUnit { Default, Column, Page };
+struct HanaTableStorage {
+  std::optional<HanaTableStore> store;
+  std::optional<HanaLoadUnit> loadUnit;
+};
+struct PhoenixTableLayout {
+  std::optional<std::uint64_t> saltBuckets;
+  std::optional<bool> immutableRows;
+  std::vector<ExprId> splitPoints;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<HanaTableStorage> hanaStorage;
+  std::optional<PhoenixTableLayout> phoenixLayout;
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
   std::vector<Qualified> names;
@@ -3547,6 +3571,7 @@ struct Statement {
   std::optional<BasicFirebirdUpsert<NamePart>> firebirdUpsert = {};
   std::optional<SourceRange> mySqlDelayed = {};
   std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
+  std::optional<NativeUpsert> nativeUpsert;
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
   QueryId source = 0;
@@ -4286,6 +4311,7 @@ struct ModelStatement {
   std::optional<BasicFirebirdUpsert<std::string>> firebirdUpsert = {};
   std::optional<SourceRange> mySqlDelayed = {};
   std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
+  std::optional<NativeUpsert> nativeUpsert;
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
   QueryId source = 0;

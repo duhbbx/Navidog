@@ -35,7 +35,10 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::Snowflake, "snowflake", makeParser<SnowflakeParser>},
     {Dialect::Impala, "impala", makeParser<ImpalaParser>},
     {Dialect::Dremio, "dremio", makeParser<DremioParser>},
-    {Dialect::Databend, "databend", makeParser<DatabendParser>}
+    {Dialect::Databend, "databend", makeParser<DatabendParser>},
+    {Dialect::Kylin, "kylin", makeParser<KylinParser>},
+    {Dialect::SapHana, "sap-hana", makeParser<HanaParser>},
+    {Dialect::Phoenix, "phoenix", makeParser<PhoenixParser>}
 };
 
 struct NamedProfile {

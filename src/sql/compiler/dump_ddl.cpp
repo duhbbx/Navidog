@@ -1517,6 +1517,44 @@ public:
       range(interleave.origin);
       out << '}';
     }
+    if (d.hanaStorage) {
+      const auto &storage = *d.hanaStorage;
+      key("hanaStorage");
+      out << '{';
+      if (storage.store) {
+        out << "\"store\":";
+        value(std::string(*storage.store == HanaTableStore::Row ? "ROW" : "COLUMN"));
+      }
+      if (storage.loadUnit) {
+        if (storage.store) out << ',';
+        out << "\"loadUnit\":";
+        const auto unit = *storage.loadUnit;
+        value(std::string(unit == HanaLoadUnit::Page ? "PAGE" :
+                          unit == HanaLoadUnit::Column ? "COLUMN" : "DEFAULT"));
+      }
+      out << '}';
+    }
+    if (d.phoenixLayout) {
+      const auto &layout = *d.phoenixLayout;
+      key("phoenixLayout");
+      out << "{\"range\":";
+      range(layout.origin);
+      if (layout.saltBuckets) {
+        key("saltBuckets");
+        out << *layout.saltBuckets;
+      }
+      if (layout.immutableRows) {
+        key("immutableRows");
+        out << (*layout.immutableRows ? "true" : "false");
+      }
+      key("splitPoints");
+      out << '[';
+      for (std::size_t i = 0; i < layout.splitPoints.size(); ++i) {
+        if (i) out << ',';
+        out << layout.splitPoints[i];
+      }
+      out << "]}";
+    }
     if (d.lakehouseLayout) {
       const auto &layout = *d.lakehouseLayout;
       key("lakehouseLayout");

@@ -20,7 +20,8 @@ constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), FB=mask(Dialect::Firebird), TR=mask(Dialect::Trino),
  WH=mask(Dialect::SparkSql)|mask(Dialect::GoogleSql)|mask(Dialect::Snowflake)|
     mask(Dialect::Impala)|mask(Dialect::Dremio)|mask(Dialect::Databend),
- MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH;
+ KY=mask(Dialect::Kylin), HA=mask(Dialect::SapHana), PH=mask(Dialect::Phoenix),
+ MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
   SqlType type;
@@ -111,7 +112,7 @@ const std::unordered_map<std::string, Entries> &registry() {
       insert(std::move(info), dialects, qualified);
     };
     const auto agg=RoutineKind::Aggregate, scalar=RoutineKind::Scalar, win=RoutineKind::Window;
-    add("GROUPING",scalar,PG|ORA|SS|MY,1,64,ValueType::Integer,false,false,false);
+    add("GROUPING",scalar,PG|ORA|SS|MY|KY,1,64,ValueType::Integer,false,false,false);
     add("COUNT",agg,ALL|DB2|FB|TR,1,1,ValueType::Integer);
     add("COUNT_BIG",agg,SS|DB2,1,1,ValueType::Integer);
     add("TIDB_VERSION",scalar,TI,0,0,ValueType::String,false,false,false);
@@ -216,7 +217,11 @@ const std::unordered_map<std::string, Entries> &registry() {
     for (auto name : {"DAY", "DAYOFMONTH", "DAYOFWEEK", "DAYOFYEAR", "HOUR", "MICROSECOND",
                       "MINUTE", "MONTH", "QUARTER", "SECOND", "TO_DAYS", "TO_SECONDS", "WEEKDAY", "YEAR"})
       add(name,scalar,MY,1,1,ValueType::Integer);
-    add("DATEDIFF",scalar,MY,2,2,ValueType::Integer);
+    add("DATEDIFF",scalar,MY|KY,2,2,ValueType::Integer);
+    add("DAYOFWEEK",scalar,KY,1,1,ValueType::Integer);
+    add("DAYS_BETWEEN",scalar,HA,2,2,ValueType::Integer);
+    add("TO_NVARCHAR",scalar,HA,1,2,ValueType::String);
+    add("REGEXP_SUBSTR",scalar,PH,2,3,ValueType::String);
     add("YEARWEEK",scalar,MY,1,2,ValueType::Integer);
     for (auto name : {"CEIL", "CEILING", "FLOOR", "TIME_TO_SEC"}) add(name,scalar,MY,1,1);
     add("MOD",scalar,MY|ORA,2,2);

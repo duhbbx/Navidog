@@ -42,7 +42,8 @@ std::string_view rowLockWaitUnitName(RowLockWaitUnit unit) {
 }
 bool allowsDerivedColumnAliases(Dialect dialect) {
   if (dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Firebird || dialect == Dialect::Trino) return true;
-  return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer;
+  return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer ||
+         dialect == Dialect::Kylin;
 }
 SourceBuffer::SourceBuffer(std::string text, std::string name)
     : text_(std::move(text)), name_(std::move(name)), lines_{0} {
@@ -118,7 +119,8 @@ std::string asciiUpper(std::string_view s) {
 std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
   if (quoted && d != Dialect::Impala)
     return value;
-  if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird || d == Dialect::Snowflake)
+  if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird || d == Dialect::Snowflake ||
+      d == Dialect::Kylin || d == Dialect::SapHana || d == Dialect::Phoenix)
     return asciiUpper(value);
   if (d == Dialect::PostgreSQL || isLakehouseSql(d))
     for (char &c : value)

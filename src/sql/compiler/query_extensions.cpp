@@ -304,7 +304,7 @@ QueryId Parser::nestedQuery() {
 bool Parser::namedWindowsAllowed() const {
   return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
          context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Firebird ||
-         context_.options.extension == SqlExtension::BigQuery ||
+         context_.dialect == Dialect::Kylin || context_.options.extension == SqlExtension::BigQuery ||
          (context_.dialect == Dialect::Trino && context_.options.extension != SqlExtension::PrestoSql) ||
          dmlGrammar().mysql ||
          featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
@@ -957,7 +957,8 @@ bool Parser::tableQueryAhead(std::size_t ahead) const {
 bool Parser::valuesQueryAhead(std::size_t ahead) const {
   return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::SQLite ||
           context_.dialect == Dialect::MySQL || context_.dialect == Dialect::H2 ||
-          context_.dialect == Dialect::Db2 || context_.dialect == Dialect::Trino) && at("VALUES", ahead);
+          context_.dialect == Dialect::Db2 || context_.dialect == Dialect::Trino ||
+          context_.dialect == Dialect::Kylin) && at("VALUES", ahead);
 }
 int Parser::setPrecedence() const {
   if (at("INTERSECT"))

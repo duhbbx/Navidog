@@ -269,6 +269,47 @@ private:
   bool customTableOption(DdlSyntax &) override;
   ExprId postfix(ExprId) override;
 };
+class KylinParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nullOrdering() const override { return true; }
+  void pagination(SelectStatement &) override;
+  void validateDialectStatement(const Statement &) override;
+};
+class HanaParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nullOrdering() const override { return true; }
+  std::string_view requiredFromMessage() const override { return "SAP HANA SELECT requires FROM"; }
+  void selectPrefix(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  void tableStorePrefix(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  std::optional<NativeUpsertMode> nativeUpsertMode() const override;
+  void nativeUpsertTail(Statement &) override;
+};
+class PhoenixParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nullOrdering() const override { return true; }
+  void pagination(SelectStatement &) override;
+  bool customTableOption(DdlSyntax &) override;
+  std::optional<NativeUpsertMode> nativeUpsertMode() const override;
+  void nativeUpsertTail(Statement &) override;
+  void validateDialectStatement(const Statement &) override;
+};
 class FirebirdParser final : public Parser {
 public:
   using Parser::Parser;

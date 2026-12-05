@@ -232,6 +232,40 @@ void lakehouseSqlFrontends() {
   CHECK(projection(*literal, 2).value == "a\\qb");
   CHECK(projection(*literal, 3).value == "a\tb");
 }
+void enterpriseSqlFrontends() {
+  const auto hana = compile(Dialect::SapHana,
+      "UPSERT app.events PARTITION (2) (id) VALUES (?) WITH PRIMARY KEY;");
+  success(*hana);
+  const auto &upsert = hana->model.at(0);
+  CHECK(upsert.nativeUpsert && upsert.nativeUpsert->mode == NativeUpsertMode::HanaPrimaryKey);
+  CHECK(upsert.nativeUpsert->partition == 2 && !upsert.replaceExisting);
+  CHECK(hana->source.slice(upsert.nativeUpsert->origin) ==
+        "UPSERT app.events PARTITION (2) (id) VALUES (?) WITH PRIMARY KEY");
+  CHECK(dumpAST(*hana).find("hana-primary-key") != std::string::npos);
+  CHECK(dumpModel(*hana).find("hana-primary-key") != std::string::npos);
+
+  const auto hanaType = compile(Dialect::SapHana, "SELECT CAST('2025-01-01 00:00:00' AS SECONDDATE) FROM DUMMY;");
+  success(*hanaType);
+  const auto &secondDate = hanaType->model.types.get(projection(*hanaType).sqlType);
+  CHECK(secondDate.family == TypeFamily::Timestamp && secondDate.precision == 0);
+
+  const auto phoenix = compile(Dialect::Phoenix,
+      "CREATE TABLE events (id UNSIGNED_LONG PRIMARY KEY) SALT_BUCKETS=0, IMMUTABLE_ROWS=false SPLIT ON (10, ?);");
+  success(*phoenix);
+  const auto &table = phoenix->model.at(0);
+  CHECK(table.ddl && table.ddl->phoenixLayout);
+  const auto &layout = *table.ddl->phoenixLayout;
+  CHECK(layout.saltBuckets == 0 && layout.immutableRows == false && layout.splitPoints.size() == 2);
+  CHECK(table.expressions.at(layout.splitPoints.back()).kind == ExprKind::Parameter);
+  CHECK(dumpModel(*phoenix).find("\"saltBuckets\":0") != std::string::npos);
+  CHECK(dumpAST(*phoenix).find("\"immutableRows\":false") != std::string::npos);
+
+  const auto kylin = compile(Dialect::Kylin, "SELECT 1 AS amount OFFSET 2 ROWS FETCH FIRST 3 ROWS ONLY;");
+  success(*kylin);
+  const auto &query = kylin->model.at(0);
+  CHECK(query.limitSyntax == LimitSyntax::Fetch && query.projections.front().alias == "AMOUNT");
+  CHECK(query.expressions.at(query.limit).value == "3" && query.expressions.at(query.offset).value == "2");
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9570,6 +9604,7 @@ int main() {
       {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},
+      {"Kylin, SAP HANA and Phoenix preserve pagination, mutations and storage in IR", enterpriseSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

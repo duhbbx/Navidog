@@ -1,0 +1,66 @@
+catalog events <<SQL
+CREATE TABLE app.events (id UNSIGNED_LONG NOT NULL PRIMARY KEY, score INTEGER, "Sort Key" VARCHAR(20)) SALT_BUCKETS=8;
+SQL
+case bound-and-quoted-columns valid catalog=events <<SQL
+SELECT id, "Sort Key" FROM app.events WHERE id = ?;
+SQL
+case quote-sensitive-field semantic-error UnknownColumn catalog=events <<SQL
+SELECT "sort key" FROM app.events;
+SQL
+case scalar-limit-offset valid catalog=events <<SQL
+SELECT id FROM app.events ORDER BY score DESC LIMIT 10 OFFSET 2;
+SQL
+case standalone-offset valid catalog=events <<SQL
+SELECT id FROM app.events ORDER BY id OFFSET 2;
+SQL
+case offset-fetch valid catalog=events <<SQL
+SELECT id FROM app.events ORDER BY id OFFSET 2 ROWS FETCH NEXT 5 ROWS ONLY;
+SQL
+case salt-and-immutable-properties valid <<SQL
+CREATE TABLE app.events (id UNSIGNED_LONG PRIMARY KEY, hits INTEGER) SALT_BUCKETS=8, IMMUTABLE_ROWS=false;
+SQL
+case salted-table-bucket-bounds syntax-error InvalidQueryShape <<SQL
+CREATE TABLE app.events (id BIGINT PRIMARY KEY) SALT_BUCKETS=257;
+SQL
+case duplicate-salt-property syntax-error <<SQL
+CREATE TABLE app.events (id BIGINT PRIMARY KEY) SALT_BUCKETS=8, SALT_BUCKETS=16;
+SQL
+case ordered-region-splits valid <<SQL
+CREATE TABLE app.events (id VARCHAR PRIMARY KEY) SPLIT ON ('B', ?, 'Z');
+SQL
+case upsert-values valid catalog=events <<SQL
+UPSERT INTO app.events (id,score) VALUES (?, 3);
+SQL
+case upsert-select valid catalog=events <<SQL
+UPSERT INTO app.events (id, score) SELECT id + 1, score FROM app.events;
+SQL
+case atomic-upsert-update valid catalog=events <<SQL
+UPSERT INTO app.events (id,score) VALUES (1, 0) ON DUPLICATE KEY UPDATE score = score + 1;
+SQL
+case atomic-upsert-ignore valid catalog=events version=5.2.1 <<SQL
+UPSERT INTO app.events (id,score) VALUES (1, 0) ON DUPLICATE KEY IGNORE;
+SQL
+case atomic-upsert-version syntax-error UnsupportedVersion catalog=events version=4.8 <<SQL
+UPSERT INTO app.events (id,score) VALUES (1, 0) ON DUPLICATE KEY IGNORE;
+SQL
+case atomic-upsert-query-rejected syntax-error InvalidQueryShape catalog=events <<SQL
+UPSERT INTO app.events (id,score) SELECT id, score FROM app.events ON DUPLICATE KEY IGNORE;
+SQL
+case atomic-upsert-binds-existing-row semantic-error UnknownColumn catalog=events <<SQL
+UPSERT INTO app.events (id,score) VALUES (1, 0) ON DUPLICATE KEY UPDATE score = missing + 1;
+SQL
+case insert-verb-unavailable unsupported catalog=events <<SQL
+INSERT INTO app.events (id,score) VALUES (1, 0);
+SQL
+case update-verb-unavailable unsupported catalog=events <<SQL
+UPDATE app.events SET score=1 WHERE id=1;
+SQL
+case delete valid catalog=events <<SQL
+DELETE FROM app.events WHERE id = 1;
+SQL
+case upsert-values-cannot-read-row semantic-error InvalidQueryShape <<SQL
+UPSERT INTO app.events (id, score) VALUES (1, score);
+SQL
+case atomic-upsert-cannot-assign-primary-key semantic-error InvalidQueryShape catalog=events <<SQL
+UPSERT INTO app.events (id, score) VALUES (1, 0) ON DUPLICATE KEY UPDATE id = 2;
+SQL

@@ -1,0 +1,60 @@
+catalog events <<SQL
+CREATE COLUMN TABLE app.events (id BIGINT PRIMARY KEY, "Note" NVARCHAR(20), created SECONDDATE);
+SQL
+catalog no_primary <<SQL
+CREATE COLUMN TABLE events (id BIGINT, created SECONDDATE);
+SQL
+case system-dummy valid catalog=events <<SQL
+SELECT TO_NVARCHAR(42), DUMMY FROM SYS.DUMMY;
+SQL
+case missing-dummy-field semantic-error UnknownColumn catalog=events <<SQL
+SELECT wrong_field FROM DUMMY;
+SQL
+case quoted-name valid catalog=events <<SQL
+SELECT "Note", id FROM app.events;
+SQL
+case quoted-name-wrong-case semantic-error UnknownColumn catalog=events <<SQL
+SELECT "note" FROM app.events;
+SQL
+case top valid catalog=events <<SQL
+SELECT TOP 3 id FROM app.events ORDER BY id DESC;
+SQL
+case limit-offset valid catalog=events <<SQL
+SELECT id FROM app.events ORDER BY id LIMIT 3 OFFSET 2;
+SQL
+case no-from syntax-error <<SQL
+SELECT 1;
+SQL
+case column-store-load-unit valid <<SQL
+CREATE COLUMN TABLE app.events (id BIGINT NOT NULL, created SECONDDATE) PAGE LOADABLE;
+SQL
+case implicit-store-load-unit valid <<SQL
+CREATE TABLE events (id BIGINT) DEFAULT LOADABLE;
+SQL
+case row-store valid <<SQL
+CREATE ROW TABLE events (id BIGINT PRIMARY KEY, note NVARCHAR(100));
+SQL
+case row-store-rejects-load-unit syntax-error InvalidQueryShape <<SQL
+CREATE ROW TABLE events (id BIGINT) PAGE LOADABLE;
+SQL
+case upsert-with-primary-key valid catalog=events <<SQL
+UPSERT app.events (id, "Note") VALUES (?, 'value') WITH PRIMARY KEY;
+SQL
+case upsert-with-partition valid catalog=events <<SQL
+UPSERT app.events PARTITION (1) (id, "Note") VALUES (1, 'value');
+SQL
+case replace-with-predicate valid catalog=events <<SQL
+REPLACE app.events (id, "Note") VALUES (1, 'value') WHERE id = 1;
+SQL
+case upsert-from-query valid catalog=events <<SQL
+UPSERT app.events (id, "Note") SELECT id+1, "Note" FROM app.events;
+SQL
+case upsert-missing-primary-key-column semantic-error InvalidQueryShape catalog=events <<SQL
+UPSERT app.events ("Note") VALUES ('value') WITH PRIMARY KEY;
+SQL
+case upsert-target-without-primary-key semantic-error InvalidQueryShape catalog=no_primary <<SQL
+UPSERT events (id) VALUES (1) WITH PRIMARY KEY;
+SQL
+case unknown-predicate-field semantic-error UnknownColumn catalog=events <<SQL
+UPSERT app.events (id) VALUES (1) WHERE missing = 1;
+SQL

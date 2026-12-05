@@ -1225,7 +1225,7 @@ class Completer {
   }
   bool namedWindowCompletion() const {
     return dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite || dialect == Dialect::H2 ||
-           dialect == Dialect::Firebird || (dialect == Dialect::Trino && options.language.extension != SqlExtension::PrestoSql) ||
+           dialect == Dialect::Firebird || dialect == Dialect::Kylin || (dialect == Dialect::Trino && options.language.extension != SqlExtension::PrestoSql) ||
            mysql(dialect) || sqlServerNamedWindowCompletion();
   }
   bool namedWindowDefinition(std::size_t opening) {

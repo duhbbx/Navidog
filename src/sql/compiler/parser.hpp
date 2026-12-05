@@ -584,7 +584,12 @@ protected:
   virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
+  virtual void tableStorePrefix(DdlSyntax &) {}
   virtual bool customTableOption(DdlSyntax &) { return false; }
+  virtual std::optional<NativeUpsertMode> nativeUpsertMode() const { return {}; }
+  virtual void nativeUpsertTail(Statement &) {}
+  void assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target = nullptr,
+                   bool allowSqlServerCapture = false);
   BasicColumnSpec<NamePart, QualifiedName>
   columnSpec(bool allowMissingType = false, bool postgresForeign = false);
   std::optional<BasicRoutineIdentity<NamePart, QualifiedName>> routineIdentity(const QualifiedName &, ObjectKind);
@@ -786,11 +791,9 @@ private:
   bool h2MergeUsingAhead() const;
   Statement h2MergeInto();
   bool mysqlInsertRowQueryAhead() const;
-  enum class InsertVerb { Insert, Replace, CockroachUpsert };
+  enum class InsertVerb { Insert, Replace, CockroachUpsert, NativeUpsert };
   Statement insert(InsertVerb verb = InsertVerb::Insert);
   Statement deleteStatement();
-  void assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target = nullptr,
-                   bool allowSqlServerCapture = false);
   ExprId assignmentValue();
   void conflict(Statement &);
   struct OpenGaussConflictScope {

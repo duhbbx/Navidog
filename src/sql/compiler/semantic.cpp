@@ -1836,6 +1836,41 @@ void validateSpannerPostgres(Compilation &c) {
                "Spanner ON CONFLICT DO UPDATE must assign every inserted column");
   }
 }
+void validatePhoenixUpsert(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (!query.nativeUpsert || query.insertSource != InsertSource::Values) continue;
+    for (const auto &row : query.rows) {
+      auto pending = row;
+      while (!pending.empty()) {
+        checkStop(c);
+        const auto id = pending.back();
+        pending.pop_back();
+        const auto &value = query.expressions.at(id);
+        if (value.kind == ExprKind::Name || value.kind == ExprKind::Default ||
+            value.kind == ExprKind::Star || value.query || value.window) {
+          c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                   "Phoenix UPSERT VALUES requires constant expressions or bind parameters");
+          continue;
+        }
+        pending.insert(pending.end(), value.operands.begin(), value.operands.end());
+      }
+    }
+    if (!query.target || !query.target->definition || !query.target->definition->primaryKeyKnown) continue;
+    const auto &definition = *query.target->definition;
+    for (const auto &arm : query.conflicts)
+      for (const auto &assignment : arm.assignments)
+        for (const auto target : assignment.targets) {
+          checkStop(c);
+          const auto &column = query.expressions.at(target);
+          if (!column.name.empty() &&
+              std::find(definition.primaryKey.begin(), definition.primaryKey.end(), column.name.back()) !=
+                  definition.primaryKey.end())
+            c.report(DiagnosticCode::InvalidQueryShape, column.origin,
+                     "Phoenix ON DUPLICATE KEY UPDATE cannot assign a primary key column");
+        }
+  }
+}
 void validateDatabendClustering(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
@@ -1881,6 +1916,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (c.options.extension == SqlExtension::Redshift) validateRedshift(c);
   if (c.options.extension == SqlExtension::SpannerPostgres) validateSpannerPostgres(c);
   if (c.dialect == Dialect::Databend) validateDatabendClustering(c);
+  if (c.dialect == Dialect::Phoenix) validatePhoenixUpsert(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   validateCockroachHistoricalReads(c);

@@ -71,6 +71,8 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   };
   for (const auto &col : d.definitions)
     column(col);
+  if (d.phoenixLayout)
+    work.insert(work.end(), d.phoenixLayout->splitPoints.begin(), d.phoenixLayout->splitPoints.end());
   if (d.lakehouseLayout) {
     const auto &layout = *d.lakehouseLayout;
     work.insert(work.end(), layout.clustering.begin(), layout.clustering.end());
@@ -693,6 +695,11 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     const auto &source = *in.spannerInterleave;
     out.spannerInterleave = BasicSpannerInterleave<std::vector<std::string>>{
         qualified(source.parent), source.enforceParent, source.onDelete, source.origin};
+  }
+  out.hanaStorage = in.hanaStorage;
+  if (in.phoenixLayout) {
+    out.phoenixLayout = in.phoenixLayout;
+    for (auto &point : out.phoenixLayout->splitPoints) point = id(point);
   }
   if (in.lakehouseLayout) {
     const auto &source = *in.lakehouseLayout;

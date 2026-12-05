@@ -1694,6 +1694,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   const bool nativePostgres = context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension);
   const bool foreignTable = nativePostgres && at("FOREIGN") && at("TABLE", 1);
   if (foreignTable) take();
+  tableStorePrefix(d);
   d.object = objectKind();
   if (bitmap) {
     if (d.unique || d.object != ObjectKind::Index)
