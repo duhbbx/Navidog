@@ -1387,19 +1387,10 @@ class Inference {
     if (!fresh) return cached->second;
     const auto &view = query.tables.at(table).sparkLateralView->syntax;
     if (view.kind == SparkGeneratorKind::Custom) return cached->second;
-    if (view.arguments.size() != 1) {
-      c.report(DiagnosticCode::RoutineArgumentCount, view.origin, "this row generator requires one argument");
-      return cached->second;
-    }
-    const auto argument = view.arguments.front();
-    const auto input = expression(query.id, argument, depth + 1);
-    cached->second = sparkGeneratorColumns(view, input, c.options.extension);
-    if (!cached->second && (input.family != TypeFamily::Unknown || input.structured || !input.opaqueName.empty())) {
-      const auto message = view.kind == SparkGeneratorKind::Inline ? "INLINE requires an array of STRUCT values" :
-          c.options.extension == SqlExtension::Hive && view.kind == SparkGeneratorKind::PosExplode ?
-            "Hive POSEXPLODE requires an array" : "the row generator requires an array or map";
-      c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(argument).origin, message);
-    }
+    std::vector<SqlType> arguments;
+    arguments.reserve(view.arguments.size());
+    for (const auto argument : view.arguments) arguments.push_back(expression(query.id, argument, depth + 1));
+    cached->second = sparkGeneratorColumns(query, view, arguments, c.options.extension, &c);
     return cached->second;
   }
 

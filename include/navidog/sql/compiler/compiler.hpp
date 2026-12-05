@@ -922,7 +922,7 @@ template<class Name> struct BasicGoogleSqlUnnest {
   std::optional<Name> offsetAlias;
   SourceRange origin;
 };
-enum class SparkGeneratorKind { Custom, Explode, PosExplode, Inline };
+enum class SparkGeneratorKind { Custom, Explode, PosExplode, Inline, JsonTuple, Stack, ParseUrlTuple };
 template<class Qualified> struct BasicSparkLateralView {
   Qualified function;
   SparkGeneratorKind kind = SparkGeneratorKind::Custom;

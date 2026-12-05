@@ -1,0 +1,12 @@
+case databricks-stack-output-aliases valid <<SQL
+SELECT s.a,s.b FROM (SELECT 1) t LATERAL VIEW stack(2,1,2,3) s AS a,b;
+SQL
+case databricks-stack-type-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW stack(2,1,'two') s;
+SQL
+case databricks-json-tuple-fields valid <<SQL
+SELECT j.c0,j.c1 FROM (SELECT 1) t LATERAL VIEW json_tuple('{"a":1,"b":2}','a','b') j;
+SQL
+case databricks-json-tuple-string-arguments semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW json_tuple('{"a":1}',1) j;
+SQL

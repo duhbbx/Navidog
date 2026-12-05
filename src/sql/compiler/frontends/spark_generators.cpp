@@ -1,6 +1,8 @@
 #include "frontends.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <limits>
 
 namespace navidog::sql::compiler {
 namespace {
@@ -14,6 +16,9 @@ std::pair<Generator, bool> sparkGenerator(std::string name, SqlExtension extensi
   if (name == "EXPLODE") return {Generator::Explode, outer};
   if (name == "POSEXPLODE") return {Generator::PosExplode, outer};
   if (name == "INLINE") return {Generator::Inline, outer};
+  if (!outer && name == "STACK") return {Generator::Stack, false};
+  if (!outer && name == "JSON_TUPLE") return {Generator::JsonTuple, false};
+  if (extension == SqlExtension::Hive && name == "PARSE_URL_TUPLE") return {Generator::ParseUrlTuple, false};
   return {Generator::Custom, false};
 }
 
@@ -100,25 +105,196 @@ void SparkSqlParser::afterSelectFrom(SelectStatement &query) {
   }
 }
 
+namespace {
+
+bool unknownSparkType(const SqlType &type) {
+  return type.family == TypeFamily::Unknown && !type.structured && type.opaqueName.empty() && !type.arrayDimensions;
+}
+
+bool sparkString(const SqlType &type, bool hive) {
+  return !type.arrayDimensions && (type.family == TypeFamily::String ||
+      (!hive && (type.family == TypeFamily::Character || type.family == TypeFamily::VarCharacter)));
+}
+
+bool sparkStackTypesAgree(const SqlType &left, const SqlType &right, bool hive, std::size_t depth = 0) {
+  if (depth >= 32 || unknownSparkType(left) || unknownSparkType(right)) return true;
+  if (left.arrayDimensions != right.arrayDimensions) return false;
+  if (left.structured || right.structured) {
+    if (!left.structured || !right.structured || left.structured->kind != right.structured->kind ||
+        left.structured->fields.size() != right.structured->fields.size()) return false;
+    if (left.structured->kind == StructuredTypeKind::Row && left.structured->names != right.structured->names)
+      return false;
+    for (std::size_t i = 0; i < left.structured->fields.size(); ++i) {
+      if (!sparkStackTypesAgree(left.structured->fields[i], right.structured->fields[i], hive, depth + 1)) return false;
+    }
+    return true;
+  }
+  if (valueCategory(left) == ValueType::Binary && valueCategory(right) == ValueType::Binary) return true;
+  if (sparkString(left, hive) && sparkString(right, hive)) return true;
+  if (left.family == TypeFamily::Numeric || right.family == TypeFamily::Numeric)
+    return valueCategory(left) == valueCategory(right) ||
+        (valueCategory(left) == ValueType::Integer && valueCategory(right) == ValueType::Decimal) ||
+        (valueCategory(left) == ValueType::Decimal && valueCategory(right) == ValueType::Integer);
+  const auto agrees = [](const auto &a, const auto &b) { return !a || !b || a == b; };
+  return left.family == right.family && left.opaqueName == right.opaqueName &&
+      agrees(left.bits, right.bits) && agrees(left.precision, right.precision) &&
+      agrees(left.scale, right.scale) && agrees(left.length, right.length);
+}
+
+enum class ConstantStatus { Unknown, Value, Null, NonConstant };
+struct IntegerConstant {
+  ConstantStatus status = ConstantStatus::Unknown;
+  std::int64_t value = 0;
+};
+
+bool sparkInt32(std::int64_t value) {
+  return value >= std::numeric_limits<std::int32_t>::min() && value <= std::numeric_limits<std::int32_t>::max();
+}
+
+IntegerConstant stackCount(const ModelStatement &query, ExprId id, std::size_t depth = 0) {
+  if (depth >= 32) return {};
+  const auto &entry = query.expressions.at(id);
+  if (entry.kind == ExprKind::Null) return {ConstantStatus::Null};
+  if (entry.binding || entry.rowBinding || entry.query || entry.kind == ExprKind::Name ||
+      entry.kind == ExprKind::Variable) return {ConstantStatus::NonConstant};
+  if (entry.kind == ExprKind::Number) {
+    std::string_view text = entry.value;
+    if (text.empty()) return {};
+    if (std::string_view("YySsLl").find(text.back()) != text.npos) text.remove_suffix(1);
+    std::int64_t value = 0;
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    if (parsed.ec == std::errc{} && parsed.ptr == end) return {ConstantStatus::Value, value};
+    return {};
+  }
+  if (entry.kind == ExprKind::Cast && entry.operands.size() == 1) {
+    auto result = stackCount(query, entry.operands.front(), depth + 1);
+    if (result.status != ConstantStatus::Value) return result;
+    if (!entry.castType || entry.castType->name.size() != 1 || entry.castType->arrayDimensions) return {};
+    const auto target = asciiUpper(entry.castType->name.front());
+    if (target == "BIGINT") return result;
+    if ((target == "INT" || target == "INTEGER") && sparkInt32(result.value)) return result;
+    return {};
+  }
+  if (entry.kind == ExprKind::Unary && entry.operands.size() == 1 &&
+      (entry.value == "-" || entry.value == "+")) {
+    auto operand = stackCount(query, entry.operands.front(), depth + 1);
+    if (operand.status == ConstantStatus::Value && entry.value == "-") {
+      if (operand.value == std::numeric_limits<std::int64_t>::min()) return {};
+      operand.value = -operand.value;
+    }
+    return operand;
+  }
+  if (entry.kind != ExprKind::Binary || entry.operands.size() != 2 ||
+      (entry.value != "+" && entry.value != "-" && entry.value != "*" && entry.value != "%")) return {};
+  const auto left = stackCount(query, entry.operands.front(), depth + 1);
+  const auto right = stackCount(query, entry.operands.back(), depth + 1);
+  if (left.status == ConstantStatus::NonConstant || right.status == ConstantStatus::NonConstant) return {ConstantStatus::NonConstant};
+  if (left.status == ConstantStatus::Null || right.status == ConstantStatus::Null) return {ConstantStatus::Null};
+  if (left.status != ConstantStatus::Value || right.status != ConstantStatus::Value ||
+      !sparkInt32(left.value) || !sparkInt32(right.value)) return {};
+  if (entry.value == "%") {
+    if (!right.value) return {};
+    return {ConstantStatus::Value, left.value % right.value};
+  }
+  const auto value = entry.value == "+" ? left.value + right.value :
+      entry.value == "-" ? left.value - right.value : left.value * right.value;
+  return sparkInt32(value) ? IntegerConstant{ConstantStatus::Value, value} : IntegerConstant{};
+}
+} // namespace
+
 std::optional<std::vector<ColumnDefinition>> sparkGeneratorColumns(
-    const BasicSparkLateralView<std::vector<std::string>> &view, const SqlType &input, SqlExtension extension) {
-  if (view.kind == Generator::Custom || view.arguments.size() != 1) return {};
+    const ModelStatement &query, const BasicSparkLateralView<std::vector<std::string>> &view,
+    const std::vector<SqlType> &arguments, SqlExtension extension, Compilation *diagnostics) {
+  if (view.kind == Generator::Custom) return {};
   const bool hive = extension == SqlExtension::Hive;
   const bool padded = view.outer || view.outerFunction;
+  const bool tuple = view.kind == Generator::JsonTuple || view.kind == Generator::ParseUrlTuple;
+  const auto arity = arguments.size();
+  const auto report = [&](DiagnosticCode code, SourceRange range, std::string message) {
+    if (diagnostics) diagnostics->report(code, range, std::move(message));
+  };
+  const auto argumentError = [&](std::size_t index, std::string message) {
+    report(DiagnosticCode::InvalidQueryShape, query.expressions.at(view.arguments[index]).origin, std::move(message));
+  };
+  if (tuple || view.kind == Generator::Stack) {
+    if (arity < 2) {
+      report(DiagnosticCode::RoutineArgumentCount, view.origin, "this row generator requires at least two arguments");
+      return {};
+    }
+  } else if (arity != 1) {
+    report(DiagnosticCode::RoutineArgumentCount, view.origin, "this row generator requires one argument");
+    return {};
+  }
   std::vector<ColumnDefinition> result;
   const auto append = [&](std::string name, SqlType type, bool nonNull = false) {
     type.nullability = nonNull && !padded ? Nullability::NotNull : Nullability::Nullable;
     result.push_back({std::move(name), valueCategory(type), std::make_shared<const SqlType>(std::move(type)),
                       nonNull && !padded});
   };
+  if (tuple) {
+    const auto name = view.kind == Generator::JsonTuple ? "JSON_TUPLE" : "PARSE_URL_TUPLE";
+    for (std::size_t i = 0; i < arity; ++i) {
+      if (diagnostics) checkStop(*diagnostics);
+      if (!unknownSparkType(arguments[i]) && !sparkString(arguments[i], hive))
+        argumentError(i, std::string(name) + " arguments must be strings");
+      if (i) append("c" + std::to_string(i - 1), categoryType(ValueType::String));
+    }
+    return result;
+  }
+  const auto &input = arguments.front();
+  if (view.kind == Generator::Stack) {
+    const auto rows = stackCount(query, view.arguments.front());
+    const bool intCount = !input.arrayDimensions && !input.structured && input.family == TypeFamily::Integer &&
+        (!input.bits || input.bits == 32);
+    if (rows.status == ConstantStatus::Null ||
+        (rows.status == ConstantStatus::Value && (rows.value < 1 || rows.value > std::numeric_limits<std::int32_t>::max()))) {
+      argumentError(0, "STACK row count must be a positive INT");
+      return {};
+    }
+    if ((!unknownSparkType(input) && !intCount) || (!hive && rows.status == ConstantStatus::NonConstant)) {
+      argumentError(0, "STACK row count requires a constant INT");
+      return {};
+    }
+    if (rows.status != ConstantStatus::Value) return {};
+    const auto columns = 1 + (arity - 2) / static_cast<std::size_t>(rows.value);
+    std::vector<std::optional<SqlType>> inferred(columns);
+    std::vector<bool> unknown(columns, false);
+    for (std::size_t i = 1; i < arity; ++i) {
+      if (diagnostics) checkStop(*diagnostics);
+      const auto column = (i - 1) % columns;
+      auto &found = inferred[column];
+      const auto &next = arguments[i];
+      if (next.family == TypeFamily::Null && !next.arrayDimensions) continue;
+      if (unknownSparkType(next)) {
+        unknown[column] = true;
+        continue;
+      }
+      if (!found) found = next;
+      else if (!sparkStackTypesAgree(*found, next, hive))
+        argumentError(i, "STACK values in the same output column must have the same type");
+    }
+    for (std::size_t i = 0; i < columns; ++i)
+      append("col" + std::to_string(i), std::move(inferred[i]).value_or(
+          categoryType(unknown[i] ? ValueType::Unknown : ValueType::Null)));
+    return result;
+  }
   const bool map = !input.arrayDimensions && input.structured && input.structured->kind == StructuredTypeKind::Map;
   if (view.kind == Generator::Inline) {
-    if (input.arrayDimensions != 1 || !input.structured || input.structured->kind != StructuredTypeKind::Row) return {};
+    if (input.arrayDimensions != 1 || !input.structured || input.structured->kind != StructuredTypeKind::Row) {
+      if (!unknownSparkType(input)) argumentError(0, "INLINE requires an array of STRUCT values");
+      return {};
+    }
     for (std::size_t i = 0; i < input.structured->fields.size(); ++i)
       append(input.structured->names[i], input.structured->fields[i]);
     return result;
   }
-  if (!input.arrayDimensions && (!map || (hive && view.kind == Generator::PosExplode))) return {};
+  if (!input.arrayDimensions && (!map || (hive && view.kind == Generator::PosExplode))) {
+    if (!unknownSparkType(input))
+      argumentError(0, hive && view.kind == Generator::PosExplode ? "Hive POSEXPLODE requires an array" :
+                    "the row generator requires an array or map");
+    return {};
+  }
   if (view.kind == Generator::PosExplode) {
     auto position = categoryType(ValueType::Integer);
     position.bits = 32;

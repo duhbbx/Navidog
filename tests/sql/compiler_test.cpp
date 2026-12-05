@@ -237,6 +237,28 @@ void sparkTypedLiterals() {
   CHECK(number.family == TypeFamily::Decimal);
   CHECK(types.get(projection(*dialect, 2).sqlType).bits == 64);
 }
+void sparkTupleGenerators() {
+  const auto compiled = compile(Dialect::SparkSql,
+      "SELECT st.col0, st.col1, j.c0, j.c1 FROM (SELECT '{\"a\":1}' AS doc, 'a' AS k) t "
+      "LATERAL VIEW stack(1+1, 'title', 2L, NULL, 4L) st "
+      "LATERAL VIEW json_tuple(t.doc, t.k, 'missing') j;");
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  const auto &stack = *query.tables.at(1).sparkLateralView;
+  CHECK(stack.syntax.kind == SparkGeneratorKind::Stack && stack.syntax.arguments.size() == 5);
+  CHECK(query.tables.at(2).sparkLateralView->syntax.kind == SparkGeneratorKind::JsonTuple);
+  const auto &types = compiled->model.types;
+  CHECK(types.get(projection(*compiled, 0).sqlType).family == TypeFamily::String);
+  const auto &number = types.get(projection(*compiled, 1).sqlType);
+  CHECK(number.family == TypeFamily::Integer && number.bits == 64 && number.nullability == Nullability::Nullable);
+  for (const auto index : {2u, 3u}) {
+    const auto &property = types.get(projection(*compiled, index).sqlType);
+    CHECK(property.family == TypeFamily::String && property.nullability == Nullability::Nullable);
+  }
+  const auto &input = *query.tables.at(2).definition;
+  CHECK(input.complete && input.arityKnown && input.columns.size() == 2);
+  CHECK(input.columns.at(0).name == "c0" && input.columns.at(1).name == "c1");
+}
 void sparkLateralViews() {
   const auto compiled = compile(Dialect::SparkSql,
       "SELECT p.pos, p.key, p.value, q.pos FROM (SELECT map('a',1) AS entries) t "
@@ -10958,6 +10980,7 @@ int main() {
       {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
       {"Spark lateral views bind generated columns with scoped types", sparkLateralViews},
       {"Spark typed literals preserve widths, precision and source ranges", sparkTypedLiterals},
+      {"Spark tuple generators retain typed and nullable columns", sparkTupleGenerators},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

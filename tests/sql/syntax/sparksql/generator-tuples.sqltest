@@ -1,0 +1,125 @@
+# Spark row-generating function argument checking and output column binding.
+catalog documents <<SQL
+CREATE TABLE documents (payload STRING, key_name STRING, attempts INT, revision BIGINT,
+    values_array ARRAY<INT>, point STRUCT<x:INT,y:INT>);
+SQL
+case stack-default-output-names valid <<SQL
+SELECT g.col0, g.col1 FROM (SELECT 0) t LATERAL VIEW stack(2,'A',10,'B',20) g;
+SQL
+case stack-explicit-output-names valid <<SQL
+SELECT label, points FROM (SELECT 0) t LATERAL VIEW stack(2,'A',10,'B',20) g AS label,points;
+SQL
+case stack-incomplete-final-row valid <<SQL
+SELECT g.col0, g.col1 FROM (SELECT 0) t LATERAL VIEW stack(2,1,2,3) g;
+SQL
+case stack-many-padded-rows-valid valid <<SQL
+SELECT g.col0 FROM (SELECT 0) t LATERAL VIEW stack(9,11) g;
+SQL
+case stack-large-row-count-does-not-expand-model valid <<SQL
+SELECT g.col0 FROM (SELECT 0) t LATERAL VIEW stack(2147483647,1) g;
+SQL
+case stack-folds-constant-int-arithmetic valid <<SQL
+SELECT g.col0 FROM (SELECT 0) t LATERAL VIEW stack(1+1,1,2) g;
+SQL
+case stack-ignores-untyped-null-in-column-type valid <<SQL
+SELECT g.col0 FROM (SELECT 0) t LATERAL VIEW stack(2,NULL,4) g;
+SQL
+case stack-cast-int-is-a-known-count valid <<SQL
+SELECT g.col0 FROM (SELECT 0) t LATERAL VIEW stack(CAST(2L AS INT),1,2) g;
+SQL
+case stack-follows-explicit-typed-null valid <<SQL
+SELECT g.col0 FROM (SELECT 0) t LATERAL VIEW stack(2,CAST(NULL AS BIGINT),4L) g;
+SQL
+case stack-count-zero semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(0,1) g;
+SQL
+case stack-negative-count semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(-2,1,2) g;
+SQL
+case stack-allows-only-int-count-not-bigint semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2L,1,2) g;
+SQL
+case stack-tinyint-is-not-an-int-count semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2Y,1,2) g;
+SQL
+case stack-null-count semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(CAST(NULL AS INT),1) g;
+SQL
+case stack-arithmetic-null-count semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(1+CAST(NULL AS INT),1) g;
+SQL
+case stack-column-count-disallowed semantic-error InvalidQueryShape catalog=documents <<SQL
+SELECT * FROM documents d LATERAL VIEW stack(d.attempts,1,2) g;
+SQL
+case stack-count-multiple-expressions semantic-error RoutineArgumentCount <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2) g;
+SQL
+case stack-compares-int-widths semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2,1,2L) g;
+SQL
+case stack-compares-explicit-null-type semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2,CAST(NULL AS DOUBLE),1) g;
+SQL
+case stack-compares-nonscalar-type semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2,array(1),array('a')) g;
+SQL
+case stack-compares-decimal-scale semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2,1.0BD,1.00BD) g;
+SQL
+case stack-compares-array-rank semantic-error InvalidQueryShape catalog=documents <<SQL
+SELECT * FROM documents d LATERAL VIEW stack(2,d.values_array,array(array(1))) g;
+SQL
+case stack-checks-output-alias-count semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2,7,8,9) g AS v;
+SQL
+case stack-unknown-column-is-rejected semantic-error UnknownColumn <<SQL
+SELECT g.col1 FROM (SELECT 0) t LATERAL VIEW stack(2,1,2) g;
+SQL
+case stack-preserves-lateral-scope valid catalog=documents <<SQL
+SELECT s.col0, s.col1 FROM documents d LATERAL VIEW stack(2,d.payload,d.attempts,d.key_name,5) s;
+SQL
+case json-tuple-default-output-columns valid catalog=documents <<SQL
+SELECT g.c0, g.c1 FROM documents d LATERAL VIEW json_tuple(d.payload, d.key_name, 'nested.dot') g;
+SQL
+case json-tuple-outer-and-aliases valid <<SQL
+SELECT j.a, j.b FROM (SELECT 1) t LATERAL VIEW OUTER json_tuple('{"a":1}', 'a', 'b') j AS a,b;
+SQL
+case json-tuple-literal-duplicate-paths-valid valid <<SQL
+SELECT c0,c1 FROM (SELECT 1) t LATERAL VIEW json_tuple('{"a":1}', 'a', 'a') j;
+SQL
+case json-tuple-string-typed-null-valid valid <<SQL
+SELECT c0 FROM (SELECT 1) t LATERAL VIEW json_tuple('{"a":1}', CAST(NULL AS STRING)) j;
+SQL
+case json-tuple-untyped-null-invalid semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW json_tuple('{"a":1}',NULL) j;
+SQL
+case json-tuple-keys-require-string-type semantic-error InvalidQueryShape catalog=documents <<SQL
+SELECT * FROM documents d LATERAL VIEW json_tuple(d.payload, d.attempts) j;
+SQL
+case json-tuple-doc-requires-string-type semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW json_tuple(2,'a') j;
+SQL
+case json-tuple-needs-at-least-one-property semantic-error RoutineArgumentCount <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW json_tuple('{"a":1}') j;
+SQL
+case json-tuple-output-arity semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW json_tuple('{"a":1}','a','b') j AS a;
+SQL
+case json-tuple-unknown-default-output semantic-error UnknownColumn <<SQL
+SELECT j.c1 FROM (SELECT 1) t LATERAL VIEW json_tuple('{"a":1}','a') j;
+SQL
+case stack-array-of-null-is-still-an-array semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2,array(NULL),array(1)) g;
+SQL
+case stack-accepts-arrays-of-null-with-same-type valid <<SQL
+SELECT g.col0 FROM (SELECT 0) t LATERAL VIEW stack(2,array(NULL),array(NULL)) g;
+SQL
+case stack-struct-fields-are-case-sensitive-for-type-equality semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2,named_struct('A',1),named_struct('a',2)) g;
+SQL
+case stack-does-not-assume-ansi-cast-overflow valid <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(CAST(4294967297L AS INT),1,2) g;
+SQL
+case stack-binary-length-does-not-distinguish-physical-type valid <<SQL
+SELECT g.col0 FROM (SELECT 0) t LATERAL VIEW stack(2,X'0123',X'FF') g;
+SQL

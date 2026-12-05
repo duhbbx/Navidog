@@ -6030,13 +6030,13 @@ private:
     definition.name = output.alias;
     definition.complete = definition.arityKnown = false;
     if (view->syntax.kind != SparkGeneratorKind::Custom) {
-      if (view->syntax.arguments.size() == 1) {
-        auto input = earlyRowSourceType(query, view->syntax.arguments.front());
-        if (auto columns = sparkGeneratorColumns(view->syntax, input, c.options.extension)) {
-          if (columns->size() > c.options.limits.columnsPerQuery) limit("LATERAL VIEW output column limit exceeded");
-          definition.columns = std::move(*columns);
-          definition.complete = definition.arityKnown = true;
-        }
+      std::vector<SqlType> arguments;
+      arguments.reserve(view->syntax.arguments.size());
+      for (const auto argument : view->syntax.arguments) arguments.push_back(earlyRowSourceType(query, argument));
+      if (auto columns = sparkGeneratorColumns(query, view->syntax, arguments, c.options.extension)) {
+        if (columns->size() > c.options.limits.columnsPerQuery) limit("LATERAL VIEW output column limit exceeded");
+        definition.columns = std::move(*columns);
+        definition.complete = definition.arityKnown = true;
       }
     } else {
       const auto &name = view->syntax.function;

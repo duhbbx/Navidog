@@ -165,7 +165,8 @@ bool trinoMapConstructor(const ModelExpression &);
 SqlType trinoOrdinalityType();
 std::vector<ColumnDefinition> trinoUnnestFields(const SqlType &);
 std::optional<std::vector<ColumnDefinition>> sparkGeneratorColumns(
-    const BasicSparkLateralView<std::vector<std::string>> &, const SqlType &, SqlExtension);
+    const ModelStatement &, const BasicSparkLateralView<std::vector<std::string>> &,
+    const std::vector<SqlType> &, SqlExtension, Compilation *diagnostics = nullptr);
 std::optional<SqlType> sparkConstructedType(const ModelStatement &, const ModelExpression &,
                                            const std::vector<SqlType> &, Compilation *diagnostics = nullptr);
 std::optional<TypeResolution> resolveDuckDbNumericType(const BasicTypeSpec<std::vector<std::string>> &);

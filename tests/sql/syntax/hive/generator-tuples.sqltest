@@ -1,0 +1,44 @@
+case hive-stack-pads-with-null valid <<SQL
+SELECT g.col0, g.col1 FROM (SELECT 0) t LATERAL VIEW stack(2,1,2,3) g;
+SQL
+case hive-stack-folded-count valid <<SQL
+SELECT g.col0 FROM (SELECT 0) t LATERAL VIEW stack(1+1,1,2) g;
+SQL
+case hive-stack-may-fold-derived-constant valid <<SQL
+SELECT g.col0,g.col1 FROM (SELECT 1 AS n) t LATERAL VIEW stack(t.n,1,2) g;
+SQL
+case hive-stack-cannot-use-bigint-count semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2L,1,2) g;
+SQL
+case hive-stack-no-values semantic-error RoutineArgumentCount <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2) g;
+SQL
+case hive-stack-different-column-types semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 0) t LATERAL VIEW stack(2,1,'a') g;
+SQL
+case hive-stack-untyped-null-does-not-force-column-type valid <<SQL
+SELECT col0 FROM (SELECT 0) t LATERAL VIEW stack(2,NULL,4) g;
+SQL
+case hive-json-tuple-default-columns valid <<SQL
+SELECT j.c0, j.c1 FROM (SELECT '{"a":1}' AS doc, 'a' AS k) t LATERAL VIEW json_tuple(t.doc,t.k,'b') j;
+SQL
+case hive-json-tuple-rejects-nonstring-key semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW json_tuple('{}',2) j;
+SQL
+case hive-json-tuple-needs-property semantic-error RoutineArgumentCount <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW json_tuple('{}') j;
+SQL
+case hive-parse-url-tuple-default-columns valid <<SQL
+SELECT u.c0,u.c1 FROM (SELECT 1) t
+LATERAL VIEW parse_url_tuple('http://example.org/path?a=b','HOST','QUERY:a') u;
+SQL
+case hive-parse-url-tuple-dynamic-key valid <<SQL
+SELECT u.host FROM (SELECT 'HOST' AS component) t
+LATERAL VIEW parse_url_tuple('http://example.org/path',t.component) u AS host;
+SQL
+case hive-parse-url-tuple-argument-type semantic-error InvalidQueryShape <<SQL
+SELECT u.c0 FROM (SELECT 1) t LATERAL VIEW parse_url_tuple('http://example.org',2) u;
+SQL
+case hive-parse-url-tuple-alias-arity semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW parse_url_tuple('http://example.org','HOST','PATH') u AS host;
+SQL
