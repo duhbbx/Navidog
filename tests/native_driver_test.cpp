@@ -4369,7 +4369,8 @@ private slots:
         QCOMPARE(run("SELECT view_key,display_label FROM " + renamed).rows.front().value(0).toInt(), 11);
         const auto module = run("SELECT definition,uses_quoted_identifier FROM sys.sql_modules "
                                 "WHERE object_id=OBJECT_ID(N'" + renamed + "')").rows.front();
-        QVERIFY(module[0].toString().contains("ALTER VIEW"));
+        QVERIFY(module[0].toString().contains(QRegularExpression(
+            R"((CREATE|ALTER)\s+VIEW)", QRegularExpression::CaseInsensitiveOption)));
         QVERIFY(module[0].toString().contains("[新视图]"));
         QVERIFY(module[0].toString().contains("WITH CHECK OPTION"));
         QVERIFY(!module[1].toBool());
@@ -5628,6 +5629,7 @@ private slots:
         QVERIFY(folder.isValid());
         ConnectionProfile source, target;
         source.driver = target.driver = DatabaseKind::DuckDb;
+        source.tls = target.tls = false;
         source.database = folder.filePath("owned-source.duckdb");
         target.database = folder.filePath("owned-target.duckdb");
         for (const auto& file : {source.database, target.database}) {

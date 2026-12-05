@@ -61,8 +61,8 @@ void verifyDependents(Database& db, const CatalogNode& view, int id, const Cance
         fail("对象 " + found.rows.front().value(0).toString() + " 引用了此视图，请先处理引用。");
 }
 
-QString alteredSource(const QString& definition, const ConnectionProfile& profile, const CatalogNode& target) {
-    auto bytes = rewriteSourceTarget(definition, profile, target).toUtf8();
+QString alterViewVerb(const QString& definition) {
+    auto bytes = definition.toUtf8();
     const std::string_view source(bytes.constData(), bytes.size());
     std::string error;
     if (!sql::isSingleStatement(source, sql::Dialect::SQLServer, error))
@@ -124,7 +124,7 @@ CatalogObjectChangeResult renameSqlServerView(const ConnectionProfile& profile, 
         if (columns.isEmpty()) fail("无法读取视图的现有字段。");
         auto target = node;
         target.object = target.name = newName;
-        const auto rewritten = alteredSource(original.definition, connection, target);
+        const auto rewritten = alterViewVerb(rewriteSourceTarget(original.definition, connection, target));
         const auto oldName = viewQualifiedName(connection, node);
         read(*db, "EXEC sys.sp_rename @objname=?,@newname=?,@objtype=N'OBJECT'", cancel, {oldName, newName});
         // sp_rename holds the schema lock until commit. Recheck before ALTER VIEW
@@ -138,10 +138,15 @@ CatalogObjectChangeResult renameSqlServerView(const ConnectionProfile& profile, 
         read(*db, QString("SET QUOTED_IDENTIFIER ") + (original.quotedIdentifier ? "ON" : "OFF"), cancel);
         read(*db, rewritten, cancel);
         const auto after = readView(*db, target, cancel);
-        if (after.definition.trimmed() != rewritten.trimmed() ||
-            after.createdAt != original.createdAt || after.ansiNulls != original.ansiNulls ||
-            after.quotedIdentifier != original.quotedIdentifier || viewColumns(*db, after.id, cancel) != columns)
-            fail("无法确认重命名后的视图定义、设置和字段保持一致。");
+        // SQL Server commonly stores the ALTER definition with a CREATE header.
+        if (alterViewVerb(after.definition).trimmed() != rewritten.trimmed())
+            fail("服务器保存的视图定义与生成的定义不一致，已回滚。");
+        if (after.createdAt != original.createdAt)
+            fail("无法确认视图在重命名前后的身份一致，已回滚。");
+        if (after.ansiNulls != original.ansiNulls || after.quotedIdentifier != original.quotedIdentifier)
+            fail("服务器未保留视图的 ANSI_NULLS 或 QUOTED_IDENTIFIER 设置，已回滚。");
+        if (viewColumns(*db, after.id, cancel) != columns)
+            fail("重编译将改变视图字段定义，已回滚。");
         commitAttempted = true;
         read(*db, "COMMIT TRANSACTION", cancel);
         transaction = false;

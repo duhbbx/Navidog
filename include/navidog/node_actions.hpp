@@ -268,6 +268,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             if(supportsNamespace(driver,NamespaceKind::Schema)) actions << A::NewSchema;
             if(supportsNamespaceDrop(driver,kind=="database"?NamespaceKind::Database:NamespaceKind::Schema)) actions << A::DropNamespace;
             if(supportsObjectCascade(driver,kind)) actions<<A::DropCascade;
+            if(supportsDatabaseSqlDump(driver,kind=="schema")) actions << A::DumpDatabaseSql;
             return actions << A::SearchDatabase << A::Refresh << A::CopyName;
         }
         if(kind=="table" || kind=="view") {

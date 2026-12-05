@@ -103,7 +103,7 @@ QVector<int> orderedObjects(Database& db, const QVector<Object>& objects, const 
     for (int i = 0; i < objects.size(); ++i) {
         const auto& object = objects[i];
         if (object.type != "VIEW") continue;
-        const auto ast = read(db, "SELECT json_serialize_sql(?)::VARCHAR", cancel, {viewQuery(object.ddl)}, 1);
+        const auto ast = read(db, "SELECT json_serialize_sql(CAST(? AS VARCHAR))::VARCHAR", cancel, {viewQuery(object.ddl)}, 1);
         const auto tree = QJsonDocument::fromJson(ast.rows.value(0).value(0).toString().toUtf8()).object();
         if (tree.value("error").toBool(true) || !tree.value("statements").isArray())
             fail("无法解析视图 " + qualified(schema, object.name) + " 的依赖。");
