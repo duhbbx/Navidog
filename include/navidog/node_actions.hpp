@@ -40,6 +40,19 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (supportsSequenceRename(driver)) actions << A::RenameObject;
         return actions << A::Separator << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
     }
+    if (kind=="views" && supportsSourceDesign(driver,"view"))
+        return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
+    if (kind=="view" && supportsSourceDesign(driver,"view")) {
+        QVector<A> actions{A::Preview,A::NewQuery};
+        if(driver==DatabaseKind::SQLite || isMySqlFamily(driver) || driver==DatabaseKind::PostgreSQL ||
+           driver==DatabaseKind::PolarDbPostgres || driver==DatabaseKind::TimescaleDb ||
+           usesOracleSql(driver) || driver==DatabaseKind::SQLServer)actions<<A::GenerateSql;
+        actions<<A::EditSource<<A::NewSource<<A::DropSource;
+        if(supportsObjectRename(driver,kind))actions<<A::RenameObject;
+        if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;
+        if(supportsObjectCompile(driver,kind))actions<<A::CompileObject;
+        return actions<<A::Separator<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
+    }
     if (kind == "queryLibrary") return {A::OpenQueryLibrary};
     if(isMySqlFamily(driver)) {
         if(kind=="querySnippets") return {A::OpenQueryLibrary,A::Separator,A::NewSnippet,A::NewSnippetGroup,A::ArchivedSnippets};
@@ -357,6 +370,11 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         auto after = actions.indexOf(A::DatabaseConsole);
         if (after < 0) after = actions.indexOf(A::NewQuery);
         actions.insert(after >= 0 ? after + 1 : actions.size(), A::RunDatabaseSqlFile);
+    }
+    if(supportsSourceDesign(driver,"view") && !actions.contains(A::NewSourceList) &&
+       (kind=="schema" || (kind=="database" && (driver==DatabaseKind::SQLite || isMySqlFamily(driver))))) {
+        const auto after=actions.indexOf(A::NewQuery);
+        actions.insert(after<0?actions.size():after+1,A::NewSourceList);
     }
     if (!supportsBulkTables(driver,kind)) return actions;
     const bool single=kind=="table" || kind=="mongoCollection" || kind=="cassandraTable";

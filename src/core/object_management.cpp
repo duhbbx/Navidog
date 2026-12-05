@@ -324,6 +324,7 @@ bool supportsObjectRename(K driver, const QString& kind) {
     if(driver==K::Doltgres && routine(kind))return false;
     if(routine(kind))driver=routineSqlKind(driver);
     if(kind=="sequence")return supportsSequenceRename(driver);
+    if(kind=="view" && (driver==K::H2 || driver==K::DuckDb || usesPostgresCompatibleSql(driver)))return true;
     if (usesNativePostgres(driver))
         return kind=="view" || kind=="materializedView" || routine(kind) || tableChild(kind);
     if (driver==K::Oracle) return kind=="view" || tableChild(kind);

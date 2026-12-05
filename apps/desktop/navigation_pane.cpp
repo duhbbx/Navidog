@@ -1365,8 +1365,13 @@ void NavigationPane::refreshFolder(const QString &id,
         return node.kind == kind && node.database == context.database &&
                node.schema == context.schema;
     });
-    if (item && (!onlyExpanded || item->isExpanded()))
-        expandCatalog(item, true, true);
+    if (item && (!onlyExpanded || item->isExpanded())) {
+        if(kind=="views") {
+            const QPersistentModelIndex index(tree_->indexFromItem(item));
+            if(!refreshItems_.contains(index))refreshItems_<<index;
+            scheduleRefresh();
+        } else expandCatalog(item, true, true);
+    }
 }
 
 void NavigationPane::rebuild() {

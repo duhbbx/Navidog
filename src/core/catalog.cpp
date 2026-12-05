@@ -877,6 +877,22 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     auto sqlProfile=p;sqlProfile.driver=routineSqlKind(p.driver);
     return definitionSql(sqlProfile,n);
   }
+  if(n.kind=="view" && p.driver==DatabaseKind::SQLite)
+    return "SELECT sql FROM "+quoteIdentifier(n.schema.isEmpty()?QString("main"):n.schema,p.driver)+
+        ".sqlite_schema WHERE type='view' AND name="+sqlLiteral(n.object,p);
+  if(n.kind=="view") {
+    const auto schema=sqlLiteral(n.schema,p), name=sqlLiteral(n.object,p);
+    if(p.driver==DatabaseKind::H2)
+      return "SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA="+schema+" AND TABLE_NAME="+name;
+    if(p.driver==DatabaseKind::Db2)
+      return "SELECT TEXT FROM SYSCAT.VIEWS WHERE VIEWSCHEMA="+schema+" AND VIEWNAME="+name;
+    if(p.driver==DatabaseKind::Dameng)
+      return "SELECT DBMS_METADATA.GET_DDL('VIEW',"+name+","+schema+") FROM dual";
+    if(p.driver==DatabaseKind::CockroachDb)
+      return "SHOW CREATE VIEW "+qualified(p,n);
+    if(usesPostgresCompatibleSql(p.driver) && !usesNativePostgres(p.driver))
+      return "SELECT pg_get_viewdef("+sqlLiteral(qualified(p,n),p)+"::regclass, true) AS definition";
+  }
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
   if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver) ||
       p.driver == DatabaseKind::OpenGauss)
