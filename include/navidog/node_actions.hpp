@@ -465,14 +465,14 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             actions.insert(next < 0 ? actions.size() : next + 1, A::NewDb2Mqt);
         }
     }
-    if (supportsSqlServerIndexedViewTarget(driver, n)) {
+    if (driver == DatabaseKind::SQLServer && n.kind == "view" && n.tableProperties.value("sqlServerIndexed").toBool()) {
+        actions.removeAll(NodeAction::EditSource);
+        actions.removeAll(NodeAction::RenameObject);
+    } else if (supportsSqlServerIndexedViewTarget(driver, n)) {
         using A = NodeAction;
         if (n.kind != "view") {
             const auto source = actions.indexOf(A::NewSource);
             actions.insert(source < 0 ? actions.size() : source + 1, A::NewSqlServerIndexedView);
-        } else if (n.tableProperties.value("sqlServerIndexed").toBool()) {
-            actions.removeAll(A::EditSource);
-            actions.removeAll(A::RenameObject);
         } else if (n.tableProperties.value("sqlServerSchemaBound").toBool()) {
             actions.insert(actions.indexOf(A::EditSource) + 1, A::BuildSqlServerIndexedView);
         }
