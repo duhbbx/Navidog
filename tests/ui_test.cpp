@@ -9262,6 +9262,32 @@ a
         QTimer dismiss;connect(&dismiss,&QTimer::timeout,&failure,[]{if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget()))box->accept();});dismiss.start(20);
         failure.accept();QTRY_VERIFY_WITH_TIMEOUT(!service.busy(),3000);QVERIFY(failure.isVisible());QCOMPARE(failure.findChild<QLineEdit*>("namespaceName")->text(),QString("Existing"));QVERIFY(failure.findChild<QLabel*>("namespaceMessage")->text().contains("已存在"));
     }
+    void firebirdNamespaceDialogPreviewsTheServerPathAndCharset() {
+        navidog::QueryService service;
+        navidog::ConnectionProfile profile;
+        profile.driver = navidog::DatabaseKind::Firebird;
+        profile.name = "Firebird fixture";
+        profile.database = "/var/lib/firebird/data/current.fdb";
+        NamespaceDialog dialog(profile,navidog::NamespaceKind::Database,service);
+        dialog.show();
+        auto* name = dialog.findChild<QLineEdit*>("namespaceName");
+        auto* charset = dialog.findChild<QComboBox*>("namespaceCharset");
+        auto* preview = dialog.findChild<QPlainTextEdit*>("namespaceSqlPreview");
+        auto* ok = dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+        QVERIFY(name && charset && preview && ok);
+        QCOMPARE(charset->currentText(),QString("UTF8"));
+        name->setText("relative/new.fdb");
+        QVERIFY(!ok->isEnabled());
+        name->setText("/var/lib/firebird/data/security5.fdb");
+        QVERIFY(!ok->isEnabled());
+        name->setText("/var/lib/firebird/data/new database.fdb");
+        charset->setEditText("WIN1252");
+        QVERIFY(ok->isEnabled());
+        QVERIFY(preview->toPlainText().contains("CREATE DATABASE '/var/lib/firebird/data/new database.fdb'"));
+        QVERIFY(preview->toPlainText().contains("DEFAULT CHARACTER SET WIN1252"));
+        QVERIFY(!service.busy());
+    }
+
     void namespaceDialogFiltersMySqlOptionsAndPreviewsSqlBelowForm() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MYSQL_UI_PORT");
         if (port <= 0 || port > 65535)

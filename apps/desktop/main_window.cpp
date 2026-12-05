@@ -41,6 +41,7 @@
 #include "table_task_dialog.hpp"
 #include "task_center.hpp"
 #include "workspace_session_store.hpp"
+#include <QRegularExpression>
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -582,6 +583,10 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (result.applied) {
                     navigation_->queueRefresh(operation.profile.id);
                     status_->setText(QString("已删除 %1").arg(operation.name));
+                } else if (result.partial && operation.profile.driver == navidog::DatabaseKind::Firebird) {
+                    navigation_->queueRefresh(operation.profile.id);
+                    status_->setText("请核对 Firebird 文件状态");
+                    showError("Firebird 删除时遇到文件错误", result.error);
                 } else if (result.cancelled)
                     status_->setText("删除已停止，请刷新目录核对结果");
                 else {
@@ -1567,12 +1572,22 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
     if (!accepted && !dialog.partialResult())
         return;
     const auto draft = dialog.draft();
-    if (target.driver == navidog::DatabaseKind::SQLite) {
-        navidog::ConnectionProfile created;
+    const bool firebird = target.driver == navidog::DatabaseKind::Firebird;
+    if (target.driver == navidog::DatabaseKind::SQLite || firebird) {
+        auto created = firebird ? target : navidog::ConnectionProfile{};
         created.id = QUuid::createUuid().toString(QUuid::Id128);
-        created.name = draft.name.trimmed();
-        created.database = draft.filePath;
+        created.database = firebird ? draft.name.trimmed() : draft.filePath;
+        created.name = firebird ? created.database.section(QRegularExpression("[/\\\\]"), -1)
+                                : draft.name.trimmed();
         created.groupId = target.groupId;
+        if (firebird) {
+            created.advanced.initialSql.clear();
+            created.advanced.autoConnect = false;
+            created.savePassword = false;
+            created.ssh.savePassword = false;
+            if (created.credentialSource != navidog::CredentialSource::Passwordless)
+                created.credentialSource = navidog::CredentialSource::Prompt;
+        }
         const auto base = created.name;
         int suffix = 2;
         while (
@@ -1587,7 +1602,7 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
                 "数据库已创建",
                 QString("数据库文件已保存到 "
                         "%1，但连接配置保存失败。可通过新建连接打开该文件。")
-                    .arg(draft.filePath));
+                    .arg(created.database));
             return;
         }
         connection_->addItem(created.name, created.id);

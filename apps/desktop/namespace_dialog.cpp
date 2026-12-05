@@ -20,6 +20,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   const bool schema = kind == navidog::NamespaceKind::Schema,
              local = p.driver == navidog::DatabaseKind::SQLite,
              mongo = p.driver == navidog::DatabaseKind::MongoDb,
+             firebird = p.driver == navidog::DatabaseKind::Firebird,
              oracle = p.driver == navidog::DatabaseKind::Oracle,
              cql = navidog::isCqlFamily(p.driver);
   const auto title = cql ? (keyspace_.isEmpty() ? QString("新建键空间") : QString("编辑键空间"))
@@ -48,8 +49,11 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   fields->addRow(cql ? "键空间名称"
                  : oracle ? "用户名 / Schema"
                  : schema ? "Schema 名称"
-                          : "数据库名称",
+                 : firebird ? "服务器路径或别名"
+                            : "数据库名称",
                  name_);
+  if (firebird)
+    name_->setPlaceholderText("例如 /var/lib/firebird/data/example.fdb");
   if (mongo) {
     firstCollection_ = textInput("mongoFirstCollection");
     firstCollection_->setPlaceholderText("例如 items");
@@ -97,9 +101,13 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     fields->addRow("所有者", owner_);
   else
     owner_->hide();
-  if (mysql)
+  if (mysql || firebird) {
     fields->addRow("字符集", charset_);
-  else
+    if (firebird) {
+      charset_->addItems({"UTF8", "NONE", "ASCII", "ISO8859_1", "WIN1252", "GB18030"});
+      charset_->setCurrentText("UTF8");
+    }
+  } else
     charset_->hide();
   if (mysql || (!schema && p.driver == navidog::DatabaseKind::SQLServer))
     fields->addRow("排序规则", collation_);
@@ -274,7 +282,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
       });
   updatePreview();
   name_->setFocus();
-  if (!local && !mongo)
+  if (!local && !mongo && !firebird)
     QTimer::singleShot(0, this, &NamespaceDialog::loadOptions);
 }
 navidog::NamespaceDraft NamespaceDialog::draft() const {
@@ -421,6 +429,7 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
   warning->addWidget(appearance::message(
       keyspace ? "将永久删除此键空间及其中的表、视图以及数据。本地标签和草稿会保留。"
       : navidog::isMongoFamily(driver) ? "将永久删除此数据库及其中的集合、索引和数据。目标数据库会话会关闭，本地标签和草稿会保留。"
+      : driver == navidog::DatabaseKind::Firebird ? "将永久删除服务器上的数据库文件及关联文件。Firebird 会拒绝删除仍有其他活动连接的数据库。"
       : database
           ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"
           : cascade && driver == navidog::DatabaseKind::DuckDb

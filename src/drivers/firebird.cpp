@@ -1,4 +1,6 @@
 #include "navidog/database.hpp"
+#include "navidog/namespace_design.hpp"
+#include "navidog/ssh_tunnel.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
 #include <ibase.h>
@@ -28,6 +30,30 @@ void dpbString(QByteArray &dpb, char tag, const QByteArray &bytes) {
     dpb.append(char(bytes.size()));
     dpb.append(bytes);
 }
+void dpbByte(QByteArray& dpb, char tag, unsigned char value) {
+    dpb.append(tag);
+    dpb.append(char(1));
+    dpb.append(char(value));
+}
+QByteArray firebirdAddress(const ConnectionProfile& profile) {
+    auto host = profile.transportHost.isEmpty() ? profile.host : profile.transportHost;
+    if (host.contains(':') && !host.startsWith('[')) host = '[' + host + ']';
+    const auto address = ("inet://" + host + ':' + QString::number(profile.transportPort ? profile.transportPort : profile.port) +
+                          '/' + profile.database).toUtf8();
+    if (address.size() > 4096) native::fail("Firebird 连接地址过长");
+    return address;
+}
+
+QByteArray firebirdDpb(const ConnectionProfile& profile) {
+    QByteArray dpb(1, char(isc_dpb_version1));
+    dpbString(dpb, isc_dpb_user_name, profile.user.toUtf8());
+    dpbString(dpb, isc_dpb_password, profile.password.toUtf8());
+    dpbString(dpb, isc_dpb_lc_ctype, "UTF8");
+    dpbString(dpb, isc_dpb_config,
+              "Providers = Remote\nWireCrypt = Required\nConnectionTimeout = " + QByteArray::number(profile.advanced.connectTimeout));
+    return dpb;
+}
+
 qint64 affectedRows(isc_stmt_handle &statement) {
     ISC_STATUS_ARRAY status{};
     const char item = isc_info_sql_records;
@@ -323,16 +349,8 @@ class FirebirdDatabase final : public Database {
 
 public:
     explicit FirebirdDatabase(const ConnectionProfile &profile) : readOnly_(profile.readOnly) {
-        auto host = profile.transportHost.isEmpty() ? profile.host : profile.transportHost;
-        if (host.contains(':') && !host.startsWith('[')) host = '[' + host + ']';
-        const auto address = ("inet://" + host + ':' + QString::number(profile.transportPort ? profile.transportPort : profile.port) +
-                              '/' + profile.database).toUtf8();
-        if (address.size() > 4096) native::fail("Firebird 连接地址过长");
-        QByteArray dpb(1, char(isc_dpb_version1));
-        dpbString(dpb, isc_dpb_user_name, profile.user.toUtf8());
-        dpbString(dpb, isc_dpb_password, profile.password.toUtf8());
-        dpbString(dpb, isc_dpb_lc_ctype, "UTF8");
-        dpbString(dpb, isc_dpb_config, "Providers = Remote\nWireCrypt = Required\nConnectionTimeout = " + QByteArray::number(profile.advanced.connectTimeout));
+        const auto address = firebirdAddress(profile);
+        auto dpb = firebirdDpb(profile);
         ISC_STATUS_ARRAY status{};
         const auto attached = isc_attach_database(status, short(address.size()), address.constData(), &database_, short(dpb.size()), dpb.constData());
         dpb.fill('\0');
@@ -557,6 +575,57 @@ public:
     }
 };
 }
+NamespaceResult changeFirebirdDatabase(const ConnectionProfile& profile, const QString& charset,
+                                       bool create, const Cancellation& cancel) {
+    NamespaceResult result;
+    try {
+        if (profile.readOnly || profile.http.enabled) native::fail("Firebird 数据库操作需要可写的远程连接。");
+        if (cancel->load()) { result.cancelled = true; return result; }
+        auto transport = profile;
+        const auto tunnel = profile.ssh.enabled ? openSshTunnel(profile) : nullptr;
+        if (tunnel) {
+            transport.transportHost = "127.0.0.1";
+            transport.transportPort = tunnel->port();
+        }
+        const auto address = firebirdAddress(transport);
+        auto dpb = firebirdDpb(transport);
+        auto clearDpb = qScopeGuard([&] { dpb.fill(char(0)); });
+        ISC_STATUS_ARRAY status{};
+        isc_db_handle handle = 0;
+        const auto release = qScopeGuard([&] {
+            if (handle) {
+                ISC_STATUS_ARRAY ignored{};
+                isc_detach_database(ignored, &handle);
+            }
+        });
+        if (cancel->load()) { result.cancelled = true; return result; }
+        if (create) {
+            dpbString(dpb, isc_dpb_set_db_charset, charset.toUtf8());
+            dpbByte(dpb, isc_dpb_sql_dialect, 3);
+            dpbByte(dpb, isc_dpb_overwrite, 0);
+            check(isc_create_database(status, short(address.size()), address.constData(), &handle,
+                                      short(dpb.size()), dpb.constData(), 0), status);
+        } else {
+            check(isc_attach_database(status, short(address.size()), address.constData(), &handle,
+                                      short(dpb.size()), dpb.constData()), status);
+            dpb.fill(char(0));
+            if (cancel->load()) { result.cancelled = true; return result; }
+            const auto removed = isc_drop_database(status, &handle);
+            if (removed == isc_drdb_completed_with_errs) {
+                result.partial = true;
+                result.error = firebirdError(status);
+                return result;
+            }
+            check(removed, status);
+        }
+        result.applied = true;
+    } catch (const std::exception& error) {
+        result.error = QString::fromUtf8(error.what());
+        if (!profile.password.isEmpty()) result.error.replace(profile.password,"[已隐藏]");
+    }
+    return result;
+}
+
 std::unique_ptr<Database> connectFirebird(const ConnectionProfile &profile) {
     return std::make_unique<FirebirdDatabase>(profile);
 }

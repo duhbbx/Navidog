@@ -6262,6 +6262,70 @@ private slots:
         QCOMPARE(run(*restored, "SELECT ID FROM NDG_EXPORT_VIEW").rows.front().front().toInt(), 7);
     }
 
+    void ownedFirebirdDatabaseLifecycle() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
+        const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 || !port || database.isEmpty())
+            QSKIP("需要独立 Firebird 测试实例");
+        ConnectionProfile source;
+        source.driver = DatabaseKind::Firebird;
+        source.host = "127.0.0.1";
+        source.port = port;
+        source.tls = false;
+        source.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER");
+        source.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        source.database = database;
+        const auto token = cancellation();
+        const auto origin = connectDatabase(source);
+        const auto fixture = QFileInfo(source.database).path() + "/navidog_new_" +
+                             QUuid::createUuid().toString(QUuid::Id128).left(10) + ".fdb";
+        NamespaceDraft draft;
+        draft.name = fixture;
+        draft.charset = "WIN1252";
+        QVERIFY(nodeActions("connection",true,source.driver).contains(NodeAction::NewDatabase));
+        QVERIFY(nodeActions(CatalogNode{"database",fixture,fixture},true,source.driver).contains(NodeAction::DropNamespace));
+        QVERIFY(namespaceSql(source,draft).contains("DEFAULT CHARACTER SET WIN1252"));
+        QVERIFY(!namespaceSql(source,draft).contains(source.password));
+        auto result = createNamespace(source,draft,token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        auto target = source;
+        target.database = fixture;
+        const auto cleanup = qScopeGuard([&] {
+            dropNamespace(target,NamespaceKind::Database,fixture,token);
+        });
+        auto db = connectDatabase(target);
+        const auto run = [&](const QString& sql) {
+            const auto execution = db->executeDefinition(sql,{},token);
+            if (!execution.error.isEmpty()) throw std::runtime_error(execution.error.toStdString());
+            return execution;
+        };
+        QCOMPARE(run("SELECT RDB$CHARACTER_SET_NAME FROM RDB$DATABASE").rows.front().front().toString().trimmed(),
+                 QString("WIN1252"));
+        run("CREATE TABLE PRESERVE_DATA (ID INT PRIMARY KEY)");
+        run("INSERT INTO PRESERVE_DATA VALUES (19)");
+        result = createNamespace(source,draft,token);
+        QVERIFY2(!result.applied && !result.error.isEmpty(),qPrintable(result.error));
+        QCOMPARE(run("SELECT ID FROM PRESERVE_DATA").rows.front().front().toInt(),19);
+        result = dropNamespace(source,NamespaceKind::Database,fixture,token);
+        QVERIFY(!result.applied);
+        result = dropNamespace(target,NamespaceKind::Database,fixture,token);
+        QVERIFY2(!result.applied && !result.error.isEmpty(),qPrintable(result.error));
+        db.reset();
+
+        auto readonly = target;
+        readonly.readOnly = true;
+        QVERIFY(!dropNamespace(readonly,NamespaceKind::Database,fixture,token).applied);
+        const auto cancelled = cancellation();
+        cancelled->store(true);
+        QVERIFY(dropNamespace(target,NamespaceKind::Database,fixture,cancelled).cancelled);
+        result = dropNamespace(target,NamespaceKind::Database,fixture,token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        bool available = false;
+        try { available = bool(connectDatabase(target)); } catch (const std::exception&) {}
+        QVERIFY(!available);
+        QVERIFY(origin->healthy());
+    }
+
     void duckDbSchemaOperations() {
 #ifndef NAVIDOG_TEST_HAS_DUCKDB
         QSKIP("需要 DuckDB SDK");

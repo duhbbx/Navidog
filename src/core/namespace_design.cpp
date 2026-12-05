@@ -10,6 +10,10 @@
 #include <sqlite3.h>
 
 namespace navidog {
+#ifdef NAVIDOG_HAS_FIREBIRD
+NamespaceResult changeFirebirdDatabase(const ConnectionProfile&, const QString&, bool, const Cancellation&);
+#endif
+
 namespace {
 void require(bool condition,const QString& message) { if(!condition)throw std::runtime_error(message.toStdString()); }
 void identifier(const QString& name,DatabaseKind kind) {
@@ -148,12 +152,35 @@ bool protectedSchema(DatabaseKind kind, const QString& name) {
         return QStringList{"SYS", "SYSDBA", "SYSSSO", "SYSAUDITOR", "SYSDBO", "CTISYS", "SYSGEO", "SYSJOB", "SYSBM", "SYSMAIL"}.contains(upper);
     return false;
 }
+static QString firebirdDatabaseLocation(const QString& input) {
+    const auto address = input.trimmed();
+    static const QRegularExpression drive(R"(^[A-Za-z]:[/\\])");
+    static const QRegularExpression alias(R"(^[A-Za-z0-9_][A-Za-z0-9_.-]*$)");
+    const auto basename = address.section(QRegularExpression("[/\\\\]"), -1).toLower();
+    const bool valid = address.startsWith('/') || drive.match(address).hasMatch() || alias.match(address).hasMatch();
+    require(valid && address.toUtf8().size() <= 1024 && !address.contains("://") &&
+        std::none_of(address.cbegin(),address.cend(),[](QChar ch) { return ch.unicode() < 32 || ch.unicode() == 127; }),
+        "请输入 Firebird 服务器上的数据库完整路径或别名。");
+    static const QRegularExpression securityDatabase(R"(^security[0-9]*\.(fdb|db)$)");
+    require(!securityDatabase.match(basename).hasMatch(), "此入口不能管理 Firebird 安全数据库。");
+    return address;
+}
+
+static QString firebirdDatabaseCharset(QString input) {
+    input = input.trimmed().toUpper();
+    if (input.isEmpty()) return "UTF8";
+    static const QRegularExpression charset(R"(^[A-Z][A-Z0-9_]{0,30}$)");
+    require(charset.match(input).hasMatch(), "请输入有效的 Firebird 字符集。");
+    return input;
+}
+
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
     if(kind==NamespaceKind::Schema)return usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
         driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || driver==DatabaseKind::Oracle ||
         supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver);
     return driver==DatabaseKind::SQLite || isMySqlFamily(driver) || isAnalyticalMySql(driver) ||
-        usesNativePostgres(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer || driver==DatabaseKind::MongoDb;
+        usesNativePostgres(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer ||
+        driver==DatabaseKind::MongoDb || driver==DatabaseKind::Firebird;
 }
 bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
     return driver!=DatabaseKind::SQLite && supportsNamespace(driver,kind);
@@ -161,6 +188,12 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (profile.driver == DatabaseKind::Firebird) {
+        const auto target = firebirdDatabaseLocation(name);
+        require(!cascade && !profile.http.enabled && target == profile.database,
+                "请从当前 Firebird 数据库的菜单删除。");
+        return "DROP DATABASE;";
+    }
     if (profile.driver == DatabaseKind::MongoDb) {
         userMongoDatabase(name);
         require(!cascade, "MongoDB 原生数据库删除包含其集合及数据。");
@@ -200,6 +233,13 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
     try {
         const auto sql=dropNamespaceSql(profile,kind,name,cascade);
         if(cancel->load()){result.cancelled=true;return result;}
+        if (profile.driver == DatabaseKind::Firebird) {
+#ifdef NAVIDOG_HAS_FIREBIRD
+            return changeFirebirdDatabase(profile, {}, false, cancel);
+#else
+            require(false,"此构建未包含 Firebird 客户端。");
+#endif
+        }
         auto administration=profile;
         if (isCqlFamily(profile.driver)) administration.database.clear();
         if (profile.driver == DatabaseKind::DuckDb) administration.advanced.initialSql.clear();
@@ -244,6 +284,12 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
     if (isCqlFamily(p.driver)) return keyspaceSql(p, d);
     if (p.driver == DatabaseKind::MongoDb) return mongoCreateDatabaseCommand(d);
+    if (p.driver == DatabaseKind::Firebird) {
+        require(!p.http.enabled, "Firebird 数据库创建需要直连或 SSH 连接。");
+        auto address = firebirdDatabaseLocation(d.name);
+        address.replace("'","''");
+        return "CREATE DATABASE '" + address + "' DEFAULT CHARACTER SET " + firebirdDatabaseCharset(d.charset) + ";";
+    }
     if(p.driver==DatabaseKind::Oracle) {
         auto sql="-- 密码已隐藏；用户名保持输入的大小写。\n"+oracleUserSql(d,false)+";";
         if(d.grantSession)sql+="\nGRANT CREATE SESSION TO "+quoteIdentifier(d.name,p.driver)+";";
@@ -316,6 +362,16 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
     try {
         const auto sql=namespaceSql(p,d);
         if(cancel->load()){result.cancelled=true;return result;}
+        if (p.driver == DatabaseKind::Firebird) {
+#ifdef NAVIDOG_HAS_FIREBIRD
+            auto target = p;
+            target.database = firebirdDatabaseLocation(d.name);
+            target.advanced.initialSql.clear();
+            return changeFirebirdDatabase(target, firebirdDatabaseCharset(d.charset), true, cancel);
+#else
+            require(false,"此构建未包含 Firebird 客户端。");
+#endif
+        }
         if(p.driver==DatabaseKind::SQLite) {
             // Atomically reserve a new file. Never truncate or replace an existing database.
             QFile reservation(d.filePath);require(reservation.open(QIODevice::WriteOnly|QIODevice::NewOnly),"无法创建新文件（文件可能已存在）："+reservation.errorString());reservation.close();
