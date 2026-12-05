@@ -2243,6 +2243,12 @@ class Inference {
                                                             "SQLERRM error code must be numeric");
       break;
     }
+    case ExprKind::VitessSequenceValue:
+      type.family = TypeFamily::Integer;
+      type.bits = 64;
+      type.unsignedInteger = false;
+      type.nullability = Nullability::NotNull;
+      break;
     case ExprKind::HierarchyValue:
     case ExprKind::OracleSequenceValue:
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
@@ -2417,6 +2423,12 @@ class Inference {
       }
       break;
     case ExprKind::Parameter:
+      if (q.vitessSequence && q.vitessSequence->count == id) {
+        type.family = TypeFamily::Integer;
+        type.bits = 64;
+        type.unsignedInteger = false;
+        type.nullability = Nullability::NotNull;
+      }
       if ((c.dialect == Dialect::Ydb || c.dialect == Dialect::Netezza || isTimesTenFamily(c.options.extension)) && e.sqlType)
         type = c.model.types.get(e.sqlType);
       if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)

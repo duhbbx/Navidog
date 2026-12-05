@@ -475,7 +475,8 @@ enum class ExprKind {
   CouchbaseSlice, // Receiver and written bounds. The value records which bounds are present.
   CouchbasePresenceTest,
   OracleIteratorCursor,
-  VitessOffset
+  VitessOffset,
+  VitessSequenceValue
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -1342,6 +1343,13 @@ struct VitessExplain {
   bool executes() const {
     return mode == VitessExplainMode::Queries || mode == VitessExplainMode::All || mode == VitessExplainMode::Trace;
   }
+  SourceRange origin;
+};
+enum class VitessSequenceCache : std::uint8_t { Default, Cache, NoCache };
+struct VitessSequenceRead {
+  ExprId count = 0;
+  VitessSequenceCache cache = VitessSequenceCache::Default;
+  bool implicitCount = false, forSpelling = false;
   SourceRange origin;
 };
 enum class StatementKind {
@@ -4968,6 +4976,7 @@ struct Statement {
   std::shared_ptr<const VitessVSchemaSyntax> vitessVSchema;
   std::shared_ptr<const VitessShowSyntax> vitessShow;
   std::shared_ptr<const VitessExplain> vitessExplain;
+  std::shared_ptr<const VitessSequenceRead> vitessSequence;
   ExprId vitessRows = 0;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
@@ -5818,6 +5827,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelVitessVSchema> vitessVSchema;
   std::shared_ptr<const ModelVitessShow> vitessShow;
   std::shared_ptr<const VitessExplain> vitessExplain;
+  std::shared_ptr<const VitessSequenceRead> vitessSequence;
   ExprId vitessRows = 0;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};

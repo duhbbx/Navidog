@@ -448,6 +448,8 @@ const char *kind(ExprKind k) {
     return "truthTest";
   case ExprKind::VitessOffset:
     return "vitessOffset";
+  case ExprKind::VitessSequenceValue:
+    return "vitessSequenceValue";
   case ExprKind::CouchbaseMissing:
     return "couchbaseMissing";
   case ExprKind::CouchbaseObject:
@@ -2104,6 +2106,16 @@ void vitessShowJson(std::ostream &out, const Command &show, WriteNames names) {
   if (show.filterIgnored) out << ",\"filterIgnored\":true";
   out << ",\"range\":";
   range(out, show.origin);
+  out << '}';
+}
+
+void vitessSequenceJson(std::ostream &out, const VitessSequenceRead &read) {
+  constexpr const char *caching[]{"default", "cache", "no-cache"};
+  out << ",\"vitessSequence\":{\"count\":" << read.count
+      << ",\"cache\":" << json(caching[static_cast<std::size_t>(read.cache)])
+      << ",\"implicitCount\":" << (read.implicitCount ? "true" : "false")
+      << ",\"forSpelling\":" << (read.forSpelling ? "true" : "false") << ",\"range\":";
+  range(out, read.origin);
   out << '}';
 }
 
@@ -4402,6 +4414,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                     [&](const auto &q) { names(out, c, q); });
   if (s.vitessShow) vitessShowJson(out, *s.vitessShow, [&](const auto &q) { names(out, c, q); });
   if (s.vitessExplain) vitessExplainJson(out, *s.vitessExplain, s.source);
+  if (s.vitessSequence) vitessSequenceJson(out, *s.vitessSequence);
   if (s.vitessRows) out << ",\"vitessRows\":" << s.vitessRows;
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
@@ -4812,6 +4825,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     if (m.context.vitessTarget) vitessTargetJson(out, *m.context.vitessTarget, "vitessSessionTarget");
     if (m.vitessShow) vitessShowJson(out, *m.vitessShow, [&](const auto &q) { strings(out, q); });
     if (m.vitessExplain) vitessExplainJson(out, *m.vitessExplain, m.source);
+    if (m.vitessSequence) vitessSequenceJson(out, *m.vitessSequence);
     if (m.vitessRows) out << ",\"vitessRows\":" << m.vitessRows;
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });

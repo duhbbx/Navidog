@@ -773,6 +773,40 @@ void vitessInspectionAndExplain() {
   CHECK(dumpAST(*compiled).find("\"mode\":\"QUERIES\"") != std::string::npos);
   CHECK(!compile(Dialect::MySQL, "VEXPLAIN PLAN SELECT 1;")->ok());
 }
+void vitessSequenceAllocation() {
+  const auto profile = *parseDialectProfile("vitess");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto sql = R"sql(
+    ALTER VSCHEMA ADD SEQUENCE product.orders_seq;
+    SELECT SQL_NO_CACHE NEXT :batch.count VALUES FOR product.orders_seq;
+    VEXPLAIN PLAN SELECT NEXT VALUE FROM product.orders_seq;
+    VEXPLAIN QUERIES SELECT NEXT 2 VALUES FROM product.orders_seq;
+  )sql";
+  const auto compiled = compile(profile.dialect, sql, options);
+  success(*compiled);
+  const auto &read = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(read.vitessSequence && read.vitessSequence->cache == VitessSequenceCache::NoCache);
+  CHECK(read.vitessSequence->forSpelling && !read.vitessSequence->implicitCount);
+  CHECK(read.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  const auto &count = read.expressions.at(read.vitessSequence->count);
+  CHECK(count.kind == ExprKind::Parameter && count.value == ":batch.count");
+  const auto &countType = compiled->model.types.get(count.sqlType);
+  CHECK(countType.family == TypeFamily::Integer && countType.bits == 64 && countType.unsignedInteger == false);
+  const auto &nextval = read.expressions.at(read.projections.front().expression);
+  CHECK(nextval.kind == ExprKind::VitessSequenceValue && nextval.operands.front() == read.vitessSequence->count);
+  CHECK(compiled->source.slice(nextval.origin) == "NEXT :batch.count VALUES");
+  const auto &plan = compiled->model.at(compiled->model.roots.at(2) - 1);
+  CHECK(!plan.vitessExplain->executes() && plan.transactionEffect == TransactionEffect::PreservesTransaction);
+  CHECK(compiled->model.at(plan.source - 1).vitessSequence->implicitCount);
+  const auto &observed = compiled->model.at(compiled->model.roots.back() - 1);
+  CHECK(observed.vitessExplain->executes() && observed.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(dumpModel(*compiled).find("\"kind\":\"vitessSequenceValue\"") != std::string::npos);
+  const auto wrongTable = compile(profile.dialect,
+      "ALTER VSCHEMA ADD TABLE product.items; VEXPLAIN PLAN SELECT NEXT VALUE FROM product.items;", options);
+  CHECK(wrongTable->syntaxValid && has(*wrongTable, DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(Dialect::MySQL, "SELECT NEXT VALUE FROM product.orders_seq;")->ok());
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11967,6 +12001,7 @@ int main() {
       {"Vitess preserves shard targets, query offsets and list binds", vitessRoutingAndBindParameters},
       {"Vitess VSchema keeps routing declarations and binds known columns", vitessVSchemaLifecycle},
       {"Vitess inspection output and VEXPLAIN modes preserve native behavior", vitessInspectionAndExplain},
+      {"Vitess sequence allocation binds counts, placement and registered table type", vitessSequenceAllocation},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

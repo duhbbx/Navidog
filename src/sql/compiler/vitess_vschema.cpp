@@ -147,6 +147,24 @@ std::optional<std::string> VitessScriptVSchema::invalidPrimary(const Vindex &vin
   return {};
 }
 
+std::optional<Diagnostic> VitessScriptVSchema::checkSequence(const ModelStatement &query) const {
+  const auto &source = query.tables.front();
+  const auto &name = source.name;
+  const auto &keyspaceName = name.size() == 2 ? name.front() :
+      query.context.database.empty() ? query.context.schema : query.context.database;
+  const auto keyspace = keyspaces_.find(keyspaceName);
+  if (keyspace == keyspaces_.end()) return {};
+  const auto table = keyspace->second.tables.find(name.back());
+  if (table == keyspace->second.tables.end()) return {};
+  if (!table->second)
+    return Diagnostic{DiagnosticCode::UnknownTable, source.sourceNameOrigin,
+                      "Vitess sequence was removed from VSchema earlier: " + name.back()};
+  if (table->second->type == TableType::Table)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, source.sourceNameOrigin,
+                      "Vitess SELECT NEXT requires a sequence table: " + name.back()};
+  return {};
+}
+
 std::optional<Diagnostic> VitessScriptVSchema::observe(const ModelStatement &query,
                                                        const CatalogSnapshot &catalog) {
   using Action = VitessVSchemaAction;
@@ -183,9 +201,13 @@ std::optional<Diagnostic> VitessScriptVSchema::observe(const ModelStatement &que
 
   const auto checkShardTransition = [&](std::string_view newMapping) -> std::optional<Diagnostic> {
     if (keyspace.sharded) return {};
-    for (const auto &[name, entry] : keyspace.tables)
-      if (entry && entry->type == TableType::Table && name != newMapping && entry->mappings.empty())
+    for (const auto &[name, entry] : keyspace.tables) {
+      if (!entry) continue;
+      if (entry->type == TableType::Sequence)
+        return error("Vitess sequence must remain in an unsharded keyspace: " + name);
+      if (entry->type == TableType::Table && name != newMapping && entry->mappings.empty())
         return error("Vitess sharding requires a primary vindex for table " + name);
+    }
     return {};
   };
 

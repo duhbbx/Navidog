@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **11,055 条用例全部通过**，本批新增 62 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **11,099 条用例全部通过**，本批新增 44 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -73,7 +73,7 @@
 | 53 | Amazon Aurora DSQL | 独立 PostgreSQL 家族配置，支持 CREATE INDEX ASYNC、索引键类型和函数校验、异步任务 ID、提交阶段行锁冲突标记、列存储模式、NUMERIC 存储精度、序列、建表标识列、外键、异步约束校验和事务边界。 | 补标识列修改、视图与过程覆盖，待服务端验收。 |
 
 | 54 | Couchbase SQL++ Query Service | 独立 Lexer 和 Parser，支持 JSON 字符与结构、MISSING、字段访问、数组切片、集合谓词、RAW/VALUE/ELEMENT 与分页。集合命名空间、USE KEYS、动态字段绑定、表达式数据源及 UNNEST 已接入。LET、分组键别名、GROUP AS 与 LETTING 有独立绑定和 IR，INSERT 和 UPSERT 接入文档键、写入选项、源查询和 RETURNING。UPDATE、DELETE 接入文档路径、FOR 迭代、USE PRIMARY KEYS 及返回值。SCOPE／COLLECTION 接入建库级对象声明、存在性保护和脚本目录。GSI 接入主索引、表达式索引、延迟构建、删除和 USE INDEX。330 条用例通过 Couchbase Server 7.6.2 对照。 | 补集合推导、MERGE、向量索引与函数管理。 |
-| 55 | Vitess VTGate | 独立 MySQL 系前端，接入 USE 的键空间、分片、键空间 ID、键范围和 Tablet 路由，脚本中保留选中的路由与事务状态。IR 区分标量绑定、IN 列表绑定、批量 VALUES 与列偏移。VSchema 支持 Vindex 定义与挂载、表与序列注册及自增映射，分离物理元数据与拓扑。SHOW 接入拓扑、迁移及过滤字段，VEXPLAIN 接入五种模式和执行指令。152 条用例通过 24.0.6 原生组件对照。 | 补序列分配、表限定路由与在线迁移管理。 |
+| 55 | Vitess VTGate | 独立 MySQL 系前端，接入 USE 的键空间、分片、键空间 ID、键范围和 Tablet 路由，脚本中保留选中的路由与事务状态。IR 区分标量绑定、IN 列表绑定、批量 VALUES 与列偏移。VSchema 支持 Vindex 定义与挂载、表与序列注册及自增映射，分离物理元数据与拓扑。SHOW 接入拓扑、迁移及过滤字段，VEXPLAIN 接入五种模式和执行指令。SELECT NEXT 保留序列、分配数量和参数类型，并校验作用域及脚本中已知的序列状态。196 条用例覆盖 24.0.6 原生组件对照。 | 补表限定路由与在线迁移管理。 |
 
 ## 待接入的 SQL 前端
 
@@ -160,7 +160,7 @@
 | SAP IQ | 83 | 标识符、行限制、无符号整数、原生时间与大字段类型、精确数值、字节长度、dbspace、RLV、IQ UNIQUE、HG/CMP/WD 等索引及列绑定 |
 | Aurora DSQL | 194 | 标识符、字符串、CTE、查询绑定、异步索引、索引表达式和类型、提交阶段行锁、列存储模式和类型、序列与标识列 CACHE、外键绑定、约束维护和事务边界 |
 | Couchbase SQL++ | 330 | JSON 字符、标识符、参数、MISSING、对象、数组、字段与切片、集合谓词、单值投影、分页、集合路径、UNNEST、LET、GROUP AS、LETTING、文档 INSERT／UPSERT／UPDATE／DELETE 、更新迭代、SCOPE／COLLECTION DDL 和 GSI |
-| Vitess VTGate | 152 | USE 路由、绑定变量、列偏移、批量 VALUES、VSchema、Vindex、序列注册、自增映射、拓扑 SHOW 与 VEXPLAIN |
+| Vitess VTGate | 196 | USE 路由、绑定变量、列偏移、批量 VALUES、VSchema、Vindex、序列注册与分配、自增映射、拓扑 SHOW 与 VEXPLAIN |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -591,3 +591,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Vitess 接入 10 种 ALTER VSCHEMA 动作。AST 和 IR 保留 Vindex 参数类型、列顺序及跨键空间的序列引用。根据脚本已知状态检查重复定义、挂载依赖、主 Vindex 的唯一性和所有权，并依据完整的物理字段目录定位列名错误。新增 50 条用例，共 10,993 条。通过 24.0.6 的 ParseStrictDDL、ApplyVSchemaDDL 和 BuildVSchema 对照，使用内存拓扑。 [VSchema DDL](https://vitess.io/docs/24.0/user-guides/vschema-guide/vschema-ddl/) · [Vindex](https://vitess.io/docs/24.0/reference/features/vindexes/)
 
 - 2026-12-06 · Vitess 接入拓扑、VSchema、迁移和 GTID 查询。SHOW 的 IR 保留结果形状及过滤条件，按 24.0 的行为区分被忽略的 WHERE 与迁移字段绑定。VEXPLAIN 保留五种模式、源语句及执行指令位置。新增 62 条用例，共 11,055 条。语法使用原生解析器对照，17 项 VEXPLAIN 规划决策通过 VTExplain 模拟器对照。ALL 模式的实库计划输出仍待验证。 [SHOW 扩展](https://vitess.io/docs/24.0/reference/features/show/) · [VEXPLAIN](https://vitess.io/docs/24.0/user-guides/sql/vexplain/)
+
+- 2026-12-06 · Vitess 接入 SELECT NEXT VALUE 和 NEXT n VALUES，支持常量、标量参数、FOR／FROM 及缓存选项。根据原生行为检查有符号 64 位正增量、子查询位置和序列目标。脚本记录序列注册、删除和分片约束，IR 保留分配数量与结果类型。新增 44 条用例，共 11,099 条。语法通过原生解析器对照，主要语义通过 VTExplain 模拟器及内存拓扑验证。 [Vitess 序列](https://vitess.io/docs/24.0/user-guides/vschema-guide/sequences/)

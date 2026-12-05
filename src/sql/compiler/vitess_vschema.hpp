@@ -13,6 +13,7 @@ std::shared_ptr<const ModelVitessVSchema> lowerVitessVSchema(const Compilation &
 class VitessScriptVSchema {
 public:
   std::optional<Diagnostic> observe(const ModelStatement &, const CatalogSnapshot &);
+  std::optional<Diagnostic> checkSequence(const ModelStatement &) const;
 
 private:
   using Parameters = std::map<std::string, std::pair<VitessVindexValueKind, std::vector<std::string>>, std::less<>>;

@@ -331,6 +331,8 @@ Statement Parser::statement(bool nested) {
       fail("unrecognized SQL statement start: " + current().value);
     }
   }
+  if (!ctes.empty() && s.vitessSequence)
+    fail("Vitess SELECT NEXT cannot follow WITH");
   if (!ctes.empty() && s.kind == StatementKind::Insert && dmlGrammar().mysql)
     fail("MySQL INSERT places WITH before its source SELECT",
          DiagnosticCode::UnsupportedSyntax);

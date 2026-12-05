@@ -82,6 +82,7 @@ void validateCouchbaseNamespace(Compilation &, const ModelStatement &);
 void validateCouchbaseIndex(Compilation &, const ModelStatement &);
 std::shared_ptr<const VitessRoutingTarget> lowerVitessTarget(Compilation &, const VitessRoutingTarget &);
 void validateVitessBinds(Compilation &);
+void validateVitessSequence(Compilation &, const ModelStatement &, bool innerQuery);
 std::optional<Diagnostic> declareAuroraDsqlConstraints(TableDefinition &, const ModelDdl &);
 std::optional<Diagnostic> applyAuroraDsqlTableChanges(TableDefinition &, const ModelDdl &);
 void validateYellowbrickLayout(Compilation &, ModelStatement &, TableDefinition);
@@ -720,6 +721,7 @@ protected:
   virtual ExprId dialectPredicate(ExprId, int) { return 0; }
   virtual void dmlTop(Statement &);
   virtual bool dialectInsertValues(Statement &) { return false; }
+  virtual bool specializedSelect(SelectStatement &) { return false; }
   virtual void selectBeforeQuantifier(SelectStatement &) {}
   virtual void selectPrefix(SelectStatement &statement);
   virtual void selectAfterProjections(SelectStatement &, bool) {}

@@ -262,6 +262,8 @@ ValueType literalType(const ModelExpression &e) {
   case ExprKind::Boolean:
   case ExprKind::Exists:
     return ValueType::Boolean;
+  case ExprKind::VitessSequenceValue:
+    return ValueType::Integer;
   case ExprKind::HierarchyValue:
   case ExprKind::OracleSequenceValue:
     return ValueType::Decimal;
@@ -2620,6 +2622,12 @@ public:
       for (auto &key : m.limitBy->keys) key = ids.at(key);
       for (auto &item : m.limitBy->order) item.expression = ids.at(item.expression);
     }
+    if (s.vitessSequence) {
+      auto read = std::make_shared<VitessSequenceRead>(*s.vitessSequence);
+      read->count = ids.at(read->count);
+      m.vitessSequence = std::move(read);
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    }
     m.where = ids[s.where];
     if (const auto &cursor = s.currentOf) {
       auto &positioned = m.currentOf.emplace();
@@ -3765,11 +3773,14 @@ public:
       }
       if (m.vitessExplain && m.vitessExplain->executes()) {
         const auto &source = c.model.queries.at(m.source - 1);
-        if (source.kind != StatementKind::Select) {
+        const bool writes = source.kind != StatementKind::Select;
+        if (writes) {
           m.transactionEffect = TransactionEffect::Dynamic;
           if (m.vitessExplain->mode != VitessExplainMode::Trace && !m.vitessExplain->allowDml)
             c.report(DiagnosticCode::InvalidQueryShape, m.vitessExplain->origin,
                      "VEXPLAIN QUERIES and ALL require the EXECUTE_DML_QUERIES directive for writes");
+        } else if (source.vitessSequence) {
+          m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
         }
       }
       if (c.dialect == Dialect::GoogleSql && m.kind == StatementKind::Create && m.ddl &&
@@ -5206,6 +5217,8 @@ public:
     validateMariaDbSequenceOptions(c, m);
     if (m.ddl && m.ddl->couchbaseNamespace) validateCouchbaseNamespace(c, m);
     if (m.ddl && m.ddl->couchbaseIndex) validateCouchbaseIndex(c, m);
+    if (m.vitessSequence)
+      validateVitessSequence(c, m, loweringDepth > 1 && !commandBody);
     c.model.queries[id - 1] = std::move(m);
     bindingOrder.push_back(id);
     return id;
@@ -9249,6 +9262,7 @@ private:
           }
         }
         if (name.empty() && e.kind == ExprKind::OracleSequenceValue) name = e.value;
+        if (name.empty() && e.kind == ExprKind::VitessSequenceValue) name = "nextval";
         if (name.empty() && e.kind == ExprKind::PostgresSubstring) name = "substring";
         if (name.empty() && e.kind == ExprKind::SqlTrim && c.dialect == Dialect::PostgreSQL &&
             c.options.extension == SqlExtension::None)

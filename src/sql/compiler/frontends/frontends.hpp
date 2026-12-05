@@ -27,6 +27,7 @@ public:
 
 private:
   std::optional<Statement> dialectStatement() override;
+  bool specializedSelect(SelectStatement &) override;
   ExprId specializedValue() override;
   ExprId dialectPredicate(ExprId, int) override;
   bool dialectInsertValues(Statement &) override;

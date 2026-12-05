@@ -2399,6 +2399,14 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   auto outerCtes = prefix ? std::move(prefix->ctes) : withClause(recursive, mySqlCteBase);
   const bool supportsLayeredTail = nativeMysql &&
       featureStatus(context_.dialect, context_.options, SqlFeature::MySqlLayeredQueryTail) == FeatureStatus::Available;
+  if (specializedSelect(s)) {
+    if (!outerCtes.empty() || setOperand)
+      fail("Vitess SELECT NEXT requires a query without a preceding WITH or a direct set operator");
+    if (!embedded && current().kind != TokenKind::End && !at(";") && !(nested && at(")")))
+      fail("unexpected clause after Vitess SELECT NEXT");
+    s.range = {begin, previous().range.end};
+    return s;
+  }
   const bool parenthesized = eat("(");
   if (parenthesized) {
     const auto open = previous().range.begin;

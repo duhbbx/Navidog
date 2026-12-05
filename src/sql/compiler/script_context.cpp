@@ -3208,6 +3208,13 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     d->vitessTarget = q.vitessTarget;
     return {};
   }
+  if (d->vitessVSchema) {
+    if (q.vitessSequence) return d->vitessVSchema->checkSequence(q);
+    if (q.vitessExplain && q.source) {
+      const auto &explained = program.at(q.source - 1);
+      if (explained.vitessSequence) return d->vitessVSchema->checkSequence(explained);
+    }
+  }
   if (q.vitessVSchema) {
     if (!d->vitessVSchema) d->vitessVSchema = std::make_unique<VitessScriptVSchema>();
     return d->vitessVSchema->observe(q, *this);
