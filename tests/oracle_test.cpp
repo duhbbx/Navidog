@@ -445,6 +445,7 @@ END test_package;
         using namespace navidog;
         auto profile = p_;
         profile.user = "NAVIDOG_SCHEMA_EXPORT";
+        profile.advanced.readTimeout = 75;
         profile.password = "NdOracle_" + QUuid::createUuid().toString(QUuid::Id128).left(18);
         QVERIFY2(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nCREATE USER " + profile.user +
             " IDENTIFIED BY \"" + profile.password + "\";\nGRANT CREATE SESSION,CREATE TABLE,CREATE VIEW,CREATE PROCEDURE,"
