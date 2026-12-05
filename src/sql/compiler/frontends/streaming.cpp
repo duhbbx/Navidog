@@ -1,51 +1,6 @@
 #include "frontends.hpp"
 
 namespace navidog::sql::compiler {
-bool CloudberryParser::customAliasBoundary() const {
-  return at("DISTRIBUTED") && (at("BY", 1) || at("RANDOMLY", 1) || at("REPLICATED", 1));
-}
-
-bool CloudberryParser::customTableOption(DdlSyntax &ddl) {
-  if (ddl.object != ObjectKind::Table || !eat("DISTRIBUTED")) return false;
-  if (ddl.mppLayout) fail("duplicate Cloudberry distribution policy", DiagnosticCode::InvalidQueryShape);
-  auto &layout = ddl.mppLayout.emplace();
-  layout.origin.begin = previous().range.begin;
-  if (eat("RANDOMLY")) {
-    layout.placement = MppPlacement::Random;
-  } else if (eat("REPLICATED")) {
-    layout.placement = MppPlacement::Replicated;
-    layout.replicated = true;
-  } else {
-    expect("BY");
-    expect("(");
-    layout.placement = MppPlacement::Hash;
-    do {
-      if (layout.distributionColumns.size() >= context_.options.limits.columnsPerQuery)
-        fail("Cloudberry distribution key exceeds the column limit", DiagnosticCode::ResourceLimit);
-      layout.distributionColumns.push_back(namePart());
-      auto &operatorClass = layout.distributionOperatorClasses.emplace_back();
-      if (!at(",") && !at(")")) operatorClass = qualifiedName();
-    } while (eat(","));
-    expect(")");
-  }
-  layout.origin.end = previous().range.end;
-  return true;
-}
-
-bool CloudberryParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
-  if (ddl.object != ObjectKind::Table || !at("SET") || !at("DISTRIBUTED", 1)) return false;
-  take();
-  return customTableOption(ddl);
-}
-
-void CloudberryParser::createTableQueryTail(DdlSyntax &ddl) {
-  if (eat("WITH")) {
-    ddl.withNoData = eat("NO");
-    expect("DATA");
-  }
-  customTableOption(ddl);
-}
-
 bool RisingWaveParser::customAliasBoundary() const {
   return at("EMIT") && at("ON", 1);
 }

@@ -629,6 +629,18 @@ public:
     }
     out << ']';
   }
+  void mppEncoding(const MppColumnEncoding &encoding) {
+    out << "{\"range\":";
+    range(encoding.origin);
+    if (encoding.compression) {
+      constexpr const char *methods[]{"none", "zlib", "zstd", "rle_type"};
+      key("compression");
+      value(std::string(methods[static_cast<std::size_t>(*encoding.compression)]));
+    }
+    if (encoding.compressionLevel) { key("compressionLevel"); out << *encoding.compressionLevel; }
+    if (encoding.blockSize) { key("blockSize"); out << *encoding.blockSize; }
+    out << '}';
+  }
   template <class N, class Q> void column(const BasicColumnSpec<N, Q> &col) {
     out << "{\"name\":";
     value(col.name);
@@ -696,6 +708,7 @@ public:
     }
     key("collation");
     list(col.collation);
+    if (col.mppEncoding) { key("mppEncoding"); mppEncoding(*col.mppEncoding); }
     if (col.crateIndex) {
       const auto &index = *col.crateIndex;
       constexpr const char *kinds[]{"off", "plain", "fulltext"};
@@ -2136,6 +2149,34 @@ public:
         write(*d.xuguPartitions->secondary);
       }
       out << '}';
+    }
+    if (d.mppStorage) {
+      const auto &storage = *d.mppStorage;
+      key("mppStorage");
+      out << "{\"range\":";
+      range(storage.origin);
+      key("accessMethod");
+      list(storage.accessMethod);
+      if (storage.orientation) {
+        key("orientation");
+        value(std::string(*storage.orientation == MppStorageOrientation::Row ? "row" : "column"));
+      }
+      if (storage.appendOptimized) { key("appendOptimized"); value(*storage.appendOptimized); }
+      if (storage.checksum) { key("checksum"); value(*storage.checksum); }
+      if (storage.encoding) { key("encoding"); mppEncoding(*storage.encoding); }
+      if (!storage.relOptions.empty()) { key("options"); indexOptions(storage.relOptions); }
+      key("columnEncodings");
+      out << '[';
+      bool comma = false;
+      for (const auto &column : storage.columnEncodings) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"column\":";
+        value(column.column);
+        key("encoding"); mppEncoding(column.encoding);
+        out << '}';
+      }
+      out << "]}";
     }
     if (d.gbase8cStorage) {
       const auto &storage = *d.gbase8cStorage;

@@ -427,6 +427,29 @@ void streamingSqlFrontends() {
   const auto &view = *materialize->model.at(0).ddl->materializeView;
   CHECK(view.cluster == "Compute" && view.assertNotNull.front().name == "id");
 }
+void greenplumPhysicalTableModel() {
+  const auto profile = *parseDialectProfile("greenplum");
+  CHECK(profile.extension == SqlExtension::Greenplum);
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto model = compile(profile.dialect,
+      "CREATE TABLE events (id BIGINT, note TEXT ENCODING (compresstype=zlib, compresslevel=3), "
+      "CONSTRAINT not_checked FOREIGN KEY (id) REFERENCES existing(id)) "
+      "USING ao_column WITH (blocksize=16384) DISTRIBUTED BY (id); "
+      "CREATE TABLE copy_events (event_id) AS SELECT id, note FROM events DISTRIBUTED BY (event_id); "
+      "SELECT event_id, note FROM copy_events;", options);
+  success(*model);
+  const auto &table = *model->model.front().ddl;
+  CHECK(table.definitions.at(1).mppEncoding->compression == MppCompressionMethod::Zlib);
+  CHECK(table.mppStorage->accessMethod == (std::vector<std::string>{"ao_column"}));
+  CHECK(table.mppStorage->encoding->blockSize == 16384);
+  CHECK(table.mppStorage->relOptions.size() == 1);
+  CHECK(table.constraints.front().notEnforced);
+  const auto &select = model->model.at(model->model.roots.back() - 1);
+  CHECK(select.tables.front().definition->columns.at(1).name == "note");
+  CHECK(dumpModel(*model).find("\"compressionLevel\":3") != std::string::npos);
+  CHECK(!compile(Dialect::PostgreSQL, "CREATE TABLE t (id INT) DISTRIBUTED BY (id)")->ok());
+}
 void igniteSqlFrontends() {
   const auto legacy = compile(Dialect::Ignite2,
       "CREATE TABLE example (id INT, city INT, label VARCHAR, PRIMARY KEY (id, city)) "
@@ -10517,6 +10540,7 @@ int main() {
       {"QuestDB, InfluxDB 3 and CnosDB preserve time and schema semantics in IR", timeSeriesSqlFrontends},
       {"TDengine and IoTDB preserve windows, table roles and TTL in IR", telemetrySqlFrontends},
       {"Cloudberry, RisingWave and Materialize retain DDL semantics in IR", streamingSqlFrontends},
+      {"Greenplum CTAS and append-optimized storage preserve physical and catalog semantics", greenplumPhysicalTableModel},
       {"Ignite 2 cache options and Ignite 3 keys lower to IR", igniteSqlFrontends},
       {"Access and InterSystems preserve native query semantics in IR", accessAndInterSystemsFrontends},
       {"HSQLDB and Derby preserve column types, identity and CTAS mode in IR", embeddedJavaFrontends},

@@ -1,0 +1,141 @@
+catalog public_sales <<SQL
+CREATE TABLE sales (id BIGINT, region TEXT, "Region" TEXT, amount NUMERIC(12,2));
+SQL
+case distribution-hash valid <<SQL
+CREATE TABLE data (id BIGINT, note TEXT) DISTRIBUTED BY (id pg_catalog.int8_ops);
+SQL
+case distribution-random valid <<SQL
+CREATE TABLE data (id BIGINT) DISTRIBUTED RANDOMLY;
+SQL
+case distribution-replicated valid <<SQL
+CREATE TABLE data (id BIGINT PRIMARY KEY) DISTRIBUTED REPLICATED;
+SQL
+case exact-distribution-identifier valid <<SQL
+CREATE TABLE data ("Id" BIGINT, id BIGINT) DISTRIBUTED BY ("Id", ID);
+SQL
+case reference-absent-distribution-column semantic-error UnknownColumn <<SQL
+CREATE TABLE data ("Id" BIGINT) DISTRIBUTED BY (id);
+SQL
+case duplicate-case-folded-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT) DISTRIBUTED BY (id, ID);
+SQL
+case empty-distribution-key syntax-error <<SQL
+CREATE TABLE data (id BIGINT) DISTRIBUTED BY ();
+SQL
+case repeated-distribution-clause syntax-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT) DISTRIBUTED RANDOMLY DISTRIBUTED REPLICATED;
+SQL
+case primary-key-includes-distribution-with-other-order valid <<SQL
+CREATE TABLE data (id BIGINT, shop BIGINT, PRIMARY KEY (shop, id)) DISTRIBUTED BY (id);
+SQL
+case primary-key-omits-distribution semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT PRIMARY KEY, shop BIGINT) DISTRIBUTED BY (shop);
+SQL
+case unique-include-is-payload semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT, shop BIGINT, UNIQUE (id) INCLUDE (shop)) DISTRIBUTED BY (shop);
+SQL
+case unique-key-random-distribution semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT UNIQUE) DISTRIBUTED RANDOMLY;
+SQL
+case ignored-foreign-key valid <<SQL
+CREATE TABLE child (id BIGINT, parent BIGINT REFERENCES other(id)) DISTRIBUTED BY (id);
+SQL
+case append-column-arrangement valid <<SQL
+CREATE TABLE data (id BIGINT, note TEXT ENCODING (COMPRESSTYPE=zlib, compresslevel=9))
+WITH (APPENDOPTIMIZED=true, ORIENTATION=column, blocksize=16384, checksum=off)
+DISTRIBUTED BY (id);
+SQL
+case appendonly-alias valid <<SQL
+CREATE TABLE data (id BIGINT) WITH (appendonly=true, compresstype=zstd) DISTRIBUTED BY (id);
+SQL
+case explicit-ao-row-valid valid <<SQL
+CREATE TABLE data (id BIGINT) USING ao_row WITH (compresstype = zstd, compresslevel=19);
+SQL
+case heap-storage-parameters-valid valid <<SQL
+CREATE TABLE data (id BIGINT) USING heap WITH (fillfactor=80, autovacuum_enabled='false');
+SQL
+case named-encoding-before-column valid <<SQL
+CREATE TABLE data (COLUMN x ENCODING (compresstype=rle_type, compresslevel=4), x INT)
+USING ao_column DISTRIBUTED BY (x);
+SQL
+case named-encoding-unknown-column semantic-error UnknownColumn <<SQL
+CREATE TABLE data (id BIGINT, COLUMN missing ENCODING (compresstype=zstd)) USING ao_column;
+SQL
+case named-encoding-collision semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT ENCODING (compresstype=zstd), COLUMN id ENCODING (compresstype=zlib)) USING ao_column;
+SQL
+case encoding-repeated syntax-error <<SQL
+CREATE TABLE data (id BIGINT ENCODING (compresstype=zstd) ENCODING (blocksize=32768)) USING ao_column;
+SQL
+case encoding-needs-column-storage semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT ENCODING (compresstype=zstd)) USING ao_row;
+SQL
+case encoding-unknown-parameter syntax-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT ENCODING (checksum=true)) USING ao_column;
+SQL
+case incompatible-compression-on-heap semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT) USING heap WITH (compresstype=zstd);
+SQL
+case conflicting-access-method semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT) USING ao_column WITH (appendoptimized=false);
+SQL
+case explicit-incompatible-orientation semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT) USING ao_row WITH (orientation=column);
+SQL
+case invalid-block-size semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT) USING ao_row WITH (blocksize=9000);
+SQL
+case rle-invalid-row-storage semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT) USING ao_row WITH (compresstype=rle_type);
+SQL
+case inherited-compression-zlib-level semantic-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT ENCODING (compresslevel=10)) USING ao_column WITH (compresstype=zlib);
+SQL
+case column-compression-overrides-table-level valid <<SQL
+CREATE TABLE data (id BIGINT ENCODING (compresstype=zstd, compresslevel=19)) USING ao_column WITH (compresstype=zlib);
+SQL
+case repeated-append-alias syntax-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT) WITH (appendonly=true, APPENDOPTIMIZED=true);
+SQL
+case bad-append-switch syntax-error InvalidQueryShape <<SQL
+CREATE TABLE data (id BIGINT) WITH (appendoptimized=perhaps);
+SQL
+case ctas-storage-and-named-outputs valid catalog=public_sales <<SQL
+CREATE TABLE copy_sales (sales_id, cost) USING ao_column WITH (compresstype=zstd)
+AS SELECT id, amount FROM sales WITH NO DATA DISTRIBUTED BY (sales_id);
+SELECT cost FROM copy_sales;
+SQL
+case ctas-original-name-no-longer-visible semantic-error UnknownColumn catalog=public_sales <<SQL
+CREATE TABLE copy_sales (sales_id) AS SELECT id FROM sales DISTRIBUTED BY (id);
+SQL
+case ctas-projection-case-exact valid catalog=public_sales <<SQL
+CREATE TABLE copy_sales AS SELECT "Region", region FROM sales DISTRIBUTED BY ("Region", region);
+SQL
+case ctas-projection-arity semantic-error InvalidQueryShape catalog=public_sales <<SQL
+CREATE TABLE copy_sales (a,b) AS SELECT id FROM sales DISTRIBUTED BY (a);
+SQL
+case ctas-prefix-renames-keep-trailing-name valid catalog=public_sales <<SQL
+CREATE TABLE copy_sales (a) AS SELECT id, region FROM sales DISTRIBUTED BY (region);
+SELECT a, region FROM copy_sales;
+SQL
+case ctas-renames-collide-with-trailing-name semantic-error DuplicateAlias catalog=public_sales <<SQL
+CREATE TABLE copy_sales (region) AS SELECT id, region FROM sales;
+SQL
+case ctas-duplicate-names semantic-error DuplicateAlias <<SQL
+CREATE TABLE copy_sales (same, SAME) AS SELECT 1,2;
+SQL
+case ctas-declared-names-when-source-unknown valid <<SQL
+CREATE TABLE copy_sales (id) AS SELECT * FROM external_table DISTRIBUTED BY (id);
+SQL
+case alter-distribution-valid valid catalog=public_sales <<SQL
+ALTER TABLE sales SET DISTRIBUTED BY ("Region");
+SQL
+case alter-distribution-unknown-column semantic-error UnknownColumn catalog=public_sales <<SQL
+ALTER TABLE sales SET DISTRIBUTED BY ("REGION");
+SQL
+case tagged-dollar-literal-and-escape valid <<SQL
+SELECT $body$数据 '$$'$body$, E'a\\b', $1;
+SQL
+case postgresql-lexical-hyphen-valid valid <<SQL
+CREATE TABLE "客户-销售" ("地区-代码" TEXT) DISTRIBUTED BY ("地区-代码");
+SQL

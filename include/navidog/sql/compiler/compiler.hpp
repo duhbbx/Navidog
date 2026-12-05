@@ -134,8 +134,11 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, Count
 };
+constexpr bool isGreenplumFamily(SqlExtension extension) {
+  return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
+}
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
   case SqlExtension::None:
@@ -146,7 +149,7 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::Turso:
   case SqlExtension::CloudflareD1:
   case SqlExtension::Rqlite:
-  case SqlExtension::Cloudberry:
+  case SqlExtension::Cloudberry: case SqlExtension::Greenplum:
   case SqlExtension::KwDb:
   case SqlExtension::TdSql:
   case SqlExtension::OpenTenBase:
@@ -190,7 +193,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::IoTDbTree || isIgniteSql(profile.dialect) ||
          profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres ||
          profile.dialect == Dialect::Access || isInterSystemsSql(profile.dialect) || isEmbeddedJavaSql(profile.dialect) ||
-         profile.extension == SqlExtension::Cloudberry || profile.extension == SqlExtension::RisingWave ||
+         isGreenplumFamily(profile.extension) || profile.extension == SqlExtension::RisingWave ||
          profile.extension == SqlExtension::Materialize || profile.extension == SqlExtension::YashanDb ||
          profile.extension == SqlExtension::KwDb || profile.extension == SqlExtension::TdSql ||
          profile.extension == SqlExtension::OpenTenBase || profile.extension == SqlExtension::PolarDbX ||
@@ -2647,6 +2650,13 @@ struct CrateColumnIndex {
   std::optional<std::string> analyzer;
   SourceRange origin;
 };
+enum class MppStorageOrientation { Row, Column };
+enum class MppCompressionMethod { None, Zlib, Zstd, RunLength };
+struct MppColumnEncoding {
+  std::optional<MppCompressionMethod> compression;
+  std::optional<std::uint32_t> compressionLevel, blockSize;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
@@ -2671,6 +2681,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<VastbaseColumnCompression> vastbaseCompression;
   std::optional<FlinkMetadataColumn> flinkMetadata;
   std::optional<CrateColumnIndex> crateIndex;
+  std::optional<MppColumnEncoding> mppEncoding;
   bool cqlStatic = false;
 };
 struct IndexElement {
@@ -3511,6 +3522,16 @@ template <class Name> struct BasicMaterializeView {
   };
   std::vector<Column> assertNotNull, partitionBy;
 };
+template <class Name, class Qualified> struct BasicMppTableStorage {
+  struct ColumnEncoding { Name column; MppColumnEncoding encoding; };
+  Qualified accessMethod;
+  std::optional<MppStorageOrientation> orientation;
+  std::optional<bool> appendOptimized, checksum;
+  std::optional<MppColumnEncoding> encoding;
+  std::vector<ColumnEncoding> columnEncodings;
+  std::vector<typename ConflictTarget<Qualified>::Option> relOptions;
+  SourceRange origin;
+};
 template <class Name> struct BasicMppTableLayout {
   std::vector<Name> distributionColumns, partitionColumns, sortColumns;
   ExprId segmentation = 0;
@@ -4041,6 +4062,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicTdengineSubtable<Name>> tdengineSubtable;
   std::optional<IoTDbTtl> iotDbTtl;
   std::optional<BasicMppTableLayout<Name>> mppLayout;
+  std::optional<BasicMppTableStorage<Name, Qualified>> mppStorage;
   std::optional<BasicRisingWaveWatermark<Name>> risingWaveWatermark;
   std::optional<RisingWaveEmit> risingWaveEmit;
   bool risingWaveAppendOnly = false;

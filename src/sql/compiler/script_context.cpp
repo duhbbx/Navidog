@@ -3615,6 +3615,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         for (const auto &tag : ddl.tdengineTags) table.columns.push_back(declaredColumn(tag, d->dialect));
       if (ddl.kwDbTimeSeriesTable)
         for (const auto &tag : ddl.kwDbTimeSeriesTable->tags) table.columns.push_back(declaredColumn(tag, d->dialect));
+    } else if (q.source && ddl.object == ObjectKind::Table && isGreenplumFamily(program.sourceExtension)) {
+      if (!q.tables.empty() && q.tables.front().definition)
+        table = *q.tables.front().definition;
     } else if (!ddl.columns.empty()) {
       std::vector<ColumnDefinition> columns;
       for (std::size_t i = 0; i < ddl.columns.size(); ++i)

@@ -102,6 +102,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"spanner", {Dialect::GoogleSql, SqlExtension::Spanner}, nullptr},
     {"spanner-postgresql", {Dialect::PostgreSQL, SqlExtension::SpannerPostgres}, makeParser<SpannerPostgresParser>},
     {"redshift", {Dialect::PostgreSQL, SqlExtension::Redshift}, makeParser<RedshiftParser>},
+    {"greenplum", {Dialect::PostgreSQL, SqlExtension::Greenplum}, makeParser<GreenplumParser>},
     {"cloudberry", {Dialect::PostgreSQL, SqlExtension::Cloudberry}, makeParser<CloudberryParser>},
     {"risingwave", {Dialect::PostgreSQL, SqlExtension::RisingWave}, makeParser<RisingWaveParser>},
     {"materialize", {Dialect::PostgreSQL, SqlExtension::Materialize}, makeParser<MaterializeParser>},

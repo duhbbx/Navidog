@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,232 条用例全部通过**，本批新增 15 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,280 条用例全部通过**，本批新增 48 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -22,7 +22,7 @@
 | 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
 | 11 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 已接入前端并对照执行。QuestDB 支持指定时间列与采样。InfluxDB 支持 SQL 查询、选择器与补点。CnosDB 支持隐式时间列、标签及字段编码。 | 补 QuestDB 的时间序列 JOIN、动态时间列和显式采样边界，InfluxDB 补点条件推导，以及 CnosDB 的数据库选项和 ALTER。 |
 | 12 | TDengine、IoTDB 表模型 | 已接入前端并对照执行。覆盖 TDengine 超级表和间隔窗口、IoTDB 列角色、隐式时间和 TTL。 | 补 TDengine 会话和状态窗口、IoTDB 表模型设备管理。树模型见第 20 项。 |
-| 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区和唯一键限制、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
+| 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
 | 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；Ignite 3 分布区支持创建、修改、重命名、设默认与删除。两代的二级索引均已对照 2.17.0 和 3.1.0。 | 补复杂写入语句、Ignite 3 后续版本的 TREE 索引，以及分布区目录依赖和默认状态。 |
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
 | 16 | HSQLDB、Apache Derby | 两个独立前端已接入并对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 会话临时表、游标和锁定读。 |
@@ -47,6 +47,7 @@
 | 35 | Apache Drill | 独立 Lexer 与 Parser，支持文件路径、可配置标识符引号、分区 CTAS、工作区、数组和对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补会话引号切换、文件表函数、LATERAL、外部文件 schema 和 JDBC 桌面接入。 |
 | 36 | Azure Synapse 专用 SQL 池 | T-SQL 词法和独立建表前端，保留分布方式、存储索引、CTAS、范围边界和非强制键。支持数据库级分布开关、CTAS 查询提示和脚本内表重命名。 | 补 COPY INTO 和实际专用 SQL 池验收。 |
 | 37 | Firebolt | 独立本地前端支持引号和参数、托管表的稀疏主索引、分区表达式、表选项、CTAS、CLONE 和主索引变更。 | 补原生运行验证、生成列的依赖与写入限制、STRUCT、统计列和桌面 HTTP 接入。 |
+| 38 | Greenplum、Apache Cloudberry | 增加 Greenplum 独立入口，共享分布、追加优化存储、列压缩和 CTAS 规则。绑定分布键并核对唯一约束覆盖，IR 标记不强制执行的外键。 | 补传统分区、更多表级选项和两个集群的直接验收。 |
 
 ## 待接入的 SQL 前端
 
@@ -79,7 +80,8 @@
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
 | 已接入基础 | IoTDB 树模型 | 待覆盖项见第 20 项，同时保留表模型连接配置。 |
-| 已接入基础 | Cloudberry、RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
+| 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
+| 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
 
 ## 当前覆盖
@@ -140,7 +142,8 @@
 | TDengine | 19 | 超级表、子表与标签校验、时间窗口及偏移、步长、补点与窗口列类型 |
 | IoTDB 表模型 | 20 | 显式和隐式时间列、列角色、注释、TTL、目录绑定和版本约束 |
 | IoTDB 树模型 | 50 | 测点和别名、对齐读写、路径通配、时序数据类型、时间条件、删除及脚本内绑定 |
-| Cloudberry | 15 | Hash、随机与复制分布，显式操作符类，CTAS、ALTER 及分布字段绑定 |
+| Greenplum | 44 | PostgreSQL 词法、Hash/随机/复制分布、唯一键覆盖、不强制外键、AO 行列存、列压缩、CTAS 前缀别名、ALTER 分布绑定 |
+| Cloudberry | 19 | 分布和操作符类、CTAS、ALTER、AO 列压缩、唯一键覆盖 |
 | RisingWave | 14 | APPEND ONLY、水位线、TTL、时间类型与物化视图 EMIT 策略 |
 | Materialize | 12 | 物化视图 IN CLUSTER、ASSERT NOT NULL、PARTITION BY 与查询输出校验 |
 | Apache Ignite 2 | 38 | JDBC 问号参数、分页、EXPLAIN、缓存与亲和键、二级索引、INLINE_SIZE 及 PARALLEL |
@@ -409,3 +412,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Firebolt 增加 40 条用例。主索引和分区列绑定到建表或 CTAS 的输出，检查粒度范围、压缩依赖及索引变更。CLONE 与稀疏主索引保存在 IR。原生实例待验证。 [词法](https://docs.firebolt.io/reference-sql/lexical-structure.md) [CREATE TABLE](https://docs.firebolt.io/reference-sql/commands/data-definition/create-fact-dimension-table.md) [主索引](https://docs.firebolt.io/performance-and-observability/storage-and-indexing/primary-index.md)
 
 - 2026-12-05 · Synapse 新增 15 条用例。数据库级分布开关跨 GO 生效，CTAS 保存 MAXDOP，表重命名更新脚本目录。Microsoft ScriptDom 170.191.0 核对了 20 条语法探针。专用池的执行级验收待做。 [兼容级别](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-database-scoped-configuration-transact-sql?view=azure-sqldw-latest) [RENAME OBJECT](https://learn.microsoft.com/en-us/sql/t-sql/statements/rename-transact-sql?view=azure-sqldw-latest) [ScriptDom](https://www.nuget.org/packages/Microsoft.SqlServer.TransactSql.ScriptDom/170.191.0)
+
+- 2026-12-05 · Greenplum 新增 44 条，Cloudberry 新增 4 条。IR 保存表存储、分布和列压缩，CTAS 允许只覆盖前缀列名并保留其余输出。规则核对了产品文档和 Cloudberry 的 CTAS 实现。两个分布式集群的执行级验收待做。 [Greenplum 建表](https://github.com/greenplum-db/gpdb-archive/blob/main/gpdb-doc/markdown/ref_guide/sql_commands/CREATE_TABLE.html.md) [Cloudberry 建表](https://cloudberry.apache.org/docs/sql-stmts/create-table/) [Cloudberry CTAS 实现](https://github.com/apache/cloudberry/blob/main/src/backend/commands/createas.c)

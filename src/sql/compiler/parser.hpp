@@ -68,6 +68,7 @@ void validateSingleStoreLayouts(Compilation &);
 TableDefinition drillCommandOutput(DrillCommandKind);
 void validateFireboltTable(Compilation &, const ModelStatement &, const TableDefinition *, const TableDefinition *);
 void validateSynapseLayout(Compilation &, const ModelStatement &, const TableDefinition *);
+void validateGreenplumTable(Compilation &, const ModelStatement &);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateCrateTable(Compilation &, const ModelStatement &);
 void validateHologresDdl(Compilation &, const ModelStatement &, const TableDefinition *);

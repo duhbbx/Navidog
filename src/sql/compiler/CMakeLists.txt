@@ -5,7 +5,7 @@ add_library(navidog_sql_frontend STATIC
     format_style.cpp formatter.cpp context.cpp dialect_features.cpp lexer.cpp parser.cpp dml.cpp ddl.cpp mysql_partition.cpp index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp model.cpp model_ddl.cpp dump.cpp dump_ddl.cpp printer.cpp
     postgres_generated.cpp db2_path.cpp sql_trim.cpp mariadb_sequences.cpp
     frontends/registry.cpp frontends/mysql.cpp frontends/postgresql.cpp
-    frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp frontends/firebird.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp frontends/warehouse.cpp frontends/cloud.cpp frontends/spanner.cpp frontends/lakehouse.cpp frontends/enterprise.cpp frontends/mpp.cpp frontends/timeseries.cpp frontends/telemetry.cpp frontends/streaming.cpp frontends/ignite.cpp frontends/office.cpp frontends/embedded_java.cpp frontends/domestic.cpp frontends/sharding.cpp frontends/singlestore.cpp
+    frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp frontends/firebird.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp frontends/warehouse.cpp frontends/cloud.cpp frontends/spanner.cpp frontends/lakehouse.cpp frontends/enterprise.cpp frontends/mpp.cpp frontends/timeseries.cpp frontends/telemetry.cpp frontends/streaming.cpp frontends/greenplum.cpp frontends/ignite.cpp frontends/office.cpp frontends/embedded_java.cpp frontends/domestic.cpp frontends/sharding.cpp frontends/singlestore.cpp
     frontends/hologres.cpp
     frontends/cratedb.cpp
     frontends/drill.cpp

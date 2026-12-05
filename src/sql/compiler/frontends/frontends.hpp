@@ -279,16 +279,35 @@ public:
 private:
   Statement sessionStatement() override;
 };
-class CloudberryParser final : public PostgreSQLParser {
+class GreenplumFamilyParser : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;
 
 private:
+  using Storage = BasicMppTableStorage<NamePart, QualifiedName>;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool customTableOption(DdlSyntax &) override;
+  bool customTableElement(DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   bool customAliasBoundary() const override;
   void createTableQueryTail(DdlSyntax &) override;
+  bool distribution(DdlSyntax &);
+  bool ctasColumnListAhead() const;
+  void storageOptions(Storage &);
+  MppColumnEncoding columnEncoding();
+  bool encodingOption(MppColumnEncoding &, std::string_view, const Token &);
 };
+class CloudberryParser final : public GreenplumFamilyParser {
+public:
+  using GreenplumFamilyParser::GreenplumFamilyParser;
+};
+class GreenplumParser final : public GreenplumFamilyParser {
+public:
+  using GreenplumFamilyParser::GreenplumFamilyParser;
+};
+
 class RisingWaveParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;

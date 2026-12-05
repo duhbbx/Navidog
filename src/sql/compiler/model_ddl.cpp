@@ -253,6 +253,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.singleStoreSeriesTimestamp = col.singleStoreSeriesTimestamp;
     out.cqlStatic = col.cqlStatic;
     out.crateIndex = col.crateIndex;
+    out.mppEncoding = col.mppEncoding;
     if (!out.manticoreText && c.options.extension == SqlExtension::ManticoreSearch && out.type.name.size() == 1) {
       const auto family = asciiUpper(out.type.name.front());
       if (family == "TEXT") out.manticoreText = ManticoreTextProperties{true, true, false};
@@ -1178,6 +1179,19 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     if (in.xuguPartitions->secondary) lowerLevel(*in.xuguPartitions->secondary, layout.secondary.emplace());
   }
   out.gbase8cStorage = in.gbase8cStorage;
+  if (in.mppStorage) {
+    const auto &parsed = *in.mppStorage;
+    auto &storage = out.mppStorage.emplace();
+    storage.accessMethod = qualified(parsed.accessMethod);
+    storage.orientation = parsed.orientation;
+    storage.appendOptimized = parsed.appendOptimized;
+    storage.checksum = parsed.checksum;
+    storage.encoding = parsed.encoding;
+    storage.origin = parsed.origin;
+    lowerIndexOptions(parsed.relOptions, storage.relOptions);
+    for (const auto &column : parsed.columnEncodings)
+      storage.columnEncodings.push_back({name(column.column), column.encoding});
+  }
   if (in.iotDbTree) {
     auto &tree = out.iotDbTree.emplace();
     tree.aligned = in.iotDbTree->aligned;
