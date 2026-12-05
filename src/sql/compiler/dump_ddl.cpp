@@ -1517,6 +1517,64 @@ public:
       range(interleave.origin);
       out << '}';
     }
+    if (d.lakehouseLayout) {
+      const auto &layout = *d.lakehouseLayout;
+      key("lakehouseLayout");
+      out << "{\"range\":";
+      range(layout.origin);
+      key("partitions");
+      out << '[';
+      bool first = true;
+      for (const auto &part : layout.partitions) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"column\":";
+        value(part.column);
+        key("transform");
+        const char *transform = "IDENTITY";
+        switch (part.transform) {
+        case LakehouseTransform::Identity: break;
+        case LakehouseTransform::Year: transform = "YEAR"; break;
+        case LakehouseTransform::Month: transform = "MONTH"; break;
+        case LakehouseTransform::Day: transform = "DAY"; break;
+        case LakehouseTransform::Hour: transform = "HOUR"; break;
+        case LakehouseTransform::Bucket: transform = "BUCKET"; break;
+        case LakehouseTransform::Truncate: transform = "TRUNCATE"; break;
+        }
+        value(std::string(transform));
+        if (part.size) {
+          key("size");
+          out << *part.size;
+        }
+        key("range");
+        range(part.origin);
+        out << '}';
+      }
+      out << ']';
+      key("localSort");
+      list(layout.localSort);
+      const auto expressions = [&](const char *label, const std::vector<ExprId> &keys) {
+        if (keys.empty()) return;
+        key(label);
+        out << '[';
+        bool comma = false;
+        for (const auto expression : keys) {
+          if (comma) out << ',';
+          comma = true;
+          out << expression;
+        }
+        out << ']';
+      };
+      expressions("clustering", layout.clustering);
+      if (layout.clusteringMethod) {
+        key("clusteringMethod");
+        value(std::string(*layout.clusteringMethod == LakehouseClustering::Hilbert ? "HILBERT" : "LINEAR"));
+      }
+      expressions("partitionExpressions", layout.partitionExpressions);
+      if (!layout.fileFormat.empty()) { key("fileFormat"); value(layout.fileFormat); }
+      if (layout.location) { key("location"); value(*layout.location); }
+      out << '}';
+    }
     if (d.tabletCount) {
       key("tabletCount");
       out << *d.tabletCount;

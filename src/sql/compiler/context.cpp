@@ -116,11 +116,11 @@ std::string asciiUpper(std::string_view s) {
   return result;
 }
 std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
-  if (quoted)
+  if (quoted && d != Dialect::Impala)
     return value;
   if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird || d == Dialect::Snowflake)
     return asciiUpper(value);
-  if (d == Dialect::PostgreSQL)
+  if (d == Dialect::PostgreSQL || isLakehouseSql(d))
     for (char &c : value)
       if (c >= 'A' && c <= 'Z')
         c += 'a' - 'A';

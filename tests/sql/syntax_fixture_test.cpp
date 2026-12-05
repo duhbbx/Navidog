@@ -199,6 +199,9 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
   case Dialect::Trino: options.nativeProductVersion = parsed; break;
   case Dialect::SparkSql:
   case Dialect::Snowflake:
+  case Dialect::Impala:
+  case Dialect::Dremio:
+  case Dialect::Databend:
   case Dialect::GoogleSql: options.nativeProductVersion = parsed; break;
   case Dialect::Oracle:
     options.oracleMajor = parsed->major;

@@ -585,6 +585,8 @@ protected:
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
   virtual bool customTableOption(DdlSyntax &) { return false; }
+  BasicColumnSpec<NamePart, QualifiedName>
+  columnSpec(bool allowMissingType = false, bool postgresForeign = false);
   std::optional<BasicRoutineIdentity<NamePart, QualifiedName>> routineIdentity(const QualifiedName &, ObjectKind);
   virtual void validateColumnType(const BasicTypeSpec<QualifiedName> &) {}
   Statement statement(bool nested = false);
@@ -700,8 +702,6 @@ private:
   void duckDbDropMacro(DdlSyntax &);
   ObjectKind objectKind();
   void postgresCreateType(DdlSyntax &);
-  BasicColumnSpec<NamePart, QualifiedName>
-  columnSpec(bool allowMissingType = false, bool postgresForeign = false);
   ColumnVisibility columnVisibility();
   BasicConstraint<NamePart, QualifiedName>
   constraintSpec(std::optional<NamePart> column = {});

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **6,744 条用例全部通过**，本轮新增 54 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **6,792 条用例全部通过**，本轮新增 48 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -17,7 +17,8 @@
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 | 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。 | GoogleSQL 补 `UNNEST WITH OFFSET`、字节字面量、扩展转义、带类型的数组字面量和 Spanner 表级主键 DDL。Spark 家族补命名窗口、`LATERAL VIEW`、分区写入、数据源 DDL 及目录验收。 |
 | 7 | Spanner PostgreSQL、Redshift、Snowflake | 三个本地前端已接入。Spanner PostgreSQL 支持交错表、主键和 UPSERT 检查。Redshift 支持表分布和排序键以及窗口过滤。Snowflake 支持标识符大小写、半结构化路径和窗口过滤。 | Spanner PostgreSQL 补 TTL、索引交错、提交时间戳及系统函数。Redshift 补列级编码和布局、SUPER 路径及大小写会话设置。Snowflake 补 `FLATTEN`、`VARIANT` 内置函数目录、Time Travel、Stage 和脚本语言。 |
-| 8 | 下一批新前端 | Impala、Dremio、Databend 进入待办。 | 核对能复用的查询语法，再实现各自的标识符、类型、专用查询子句与目录绑定。 |
+| 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
+| 9 | 下一批新前端 | Kylin、SAP HANA、Phoenix 列入待办。 | 按各自的 SQL 基础和对象目录验证标识符、查询、类型及产品专用 DDL。 |
 
 ## 待接入的 SQL 前端
 
@@ -27,7 +28,8 @@
 | --- | --- | --- |
 | 已接入基础 | BigQuery、Spanner GoogleSQL、Spark SQL、Databricks SQL、Hive | 待覆盖项见上表第 6 项，验收范围见各产品的用例统计和本轮记录。 |
 | 已接入基础 | Spanner PostgreSQL、Redshift、Snowflake | 待覆盖项见上表第 7 项，验收范围见各产品的统计和本轮记录。 |
-| 待接入 | Impala、Dremio、Databend、Kylin | 先核对 SQL 家族及版本，验证共有查询与各产品特有子句。 |
+| 已接入基础 | Impala、Dremio、Databend | 待覆盖项见上表第 8 项，验收范围见各产品的统计和本轮记录。 |
+| 待接入 | Kylin | 先核对 SQL 家族及版本，验证共有查询与产品特有子句。 |
 | 待识别后端模式 | Kyuubi | 从会话配置识别 SQL 引擎，再选择对应编译前端。 |
 | 待接入 | SAP HANA、Informix、Teradata、Vertica、Exasol、Access、Ignite 2／3、Phoenix、InterSystems IRIS／Caché | 按产品实现词法、基础查询和数据类型。 |
 | 待接入 | TDSQL、GoldenDB、GBase 8a／8s、HighGo、Vastbase、YashanDB、Cloudberry、KWDB、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
@@ -68,6 +70,9 @@
 | Spanner PostgreSQL | 19 | PostgreSQL 参数与名称解析、`RETURNING`、UPSERT 主键及赋值约束、交错表和参照行为、主键前缀名称及类型检查 |
 | Redshift | 16 | `QUALIFY` 别名、`TOP` 与分页、默认引号大小写行为、`DISTSTYLE`／`DISTKEY`／`SORTKEY`、`BACKUP` 和 `ENCODE AUTO` |
 | Snowflake | 19 | 大小写及引号、美元引号字符串、半结构化路径与类型、数值和时间戳类型检查、`TOP`／`FETCH`、窗口与名称绑定 |
+| Impala | 13 | 反引号和名称大小写、字符串列别名、复合列类型、`LIMIT … OFFSET`、分区列、文件格式、存储路径、排序键和 CTAS 分区列顺序 |
+| Dremio | 16 | 按路径绑定表、`QUALIFY` 窗口过滤、Iceberg 分区变换和参数类型、`LOCALSORT BY`、CTAS 布局字段 |
+| Databend | 19 | 引号和大小写、美元引号字符串、`UINT64`／`VARIANT`、分页和 `QUALIFY`、`LINEAR`／`HILBERT` 聚簇键与 CTAS 字段绑定 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -98,6 +103,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · Impala、Dremio、Databend 的独立编译入口已接入。统一 IR 保存物理布局及源码范围，列名和表达式根据表定义或 CTAS 的输出绑定。Databend 1.2.925-patch-15 对照了引号、常见字符串转义、`UINT64`、分页、无窗口的 `QUALIFY`、两种聚簇策略、聚簇 CTAS 及错误诊断。该版本的默认目录拒绝 `PARTITION BY`，目录能力仍需根据版本和连接上下文确定。Impala 和 Dremio 已完成本地回归，实库验收待做。 [Impala CREATE TABLE](https://impala.apache.org/docs/build/html/topics/impala_create_table.html) · [Dremio CREATE TABLE](https://docs.dremio.com/current/reference/sql/commands/create-table/) · [Databend CREATE TABLE](https://docs.databend.com/sql/sql-commands/ddl/table/ddl-create-table)
 
 - 2026-12-05 · Spanner PostgreSQL 和 Redshift 复用 PostgreSQL 的基础语法并分别实现产品扩展，Snowflake 使用独立方言。IR 记录 Spanner 的交错父表及删除策略、Redshift 的分布和排序键、Snowflake 的路径运算符和原始对象键大小写。新增 54 条语法及语义用例。Spanner 官方模拟器 1.5.59 对照了两种交错表、主键顺序和类型拒绝、级联删除、位置参数及 `ON CONFLICT … RETURNING`。三个产品的云服务验收待做。 [Spanner PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language) · [Redshift CREATE TABLE](https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_TABLE_NEW.html) · [Snowflake 半结构化数据查询](https://docs.snowflake.com/en/user-guide/querying-semistructured)
 

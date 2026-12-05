@@ -2611,7 +2611,7 @@ public:
       const bool createsTable = (s.kind == StatementKind::Create ||
           s.kind == StatementKind::DeclareTableVariable) && (ddl.object == ObjectKind::Table ||
           (c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type));
-      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.postgresPartition ||
+      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.postgresPartition ||
                             ddl.postgresPartitionLink)) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
         ModelTable local;
@@ -2625,11 +2625,12 @@ public:
             else def.complete = def.arityKnown = false;
           }
           def.name = local.name.back();
-          for (const auto &col : ddl.definitions)
-            def.columns.push_back(
-                {col.name, col.type.arrayDimensions
-                               ? ValueType::Unknown
-                               : typeCategory(col.type.name, c.dialect)});
+          for (const auto &col : ddl.definitions) {
+            if (isLakehouseSql(c.dialect)) def.columns.push_back(declaredColumn(col, c.dialect));
+            else def.columns.push_back({col.name, col.type.arrayDimensions
+                                                    ? ValueType::Unknown
+                                                    : typeCategory(col.type.name, c.dialect)});
+          }
           chargeColumns(def.columns.size());
           local.definition =
               std::make_shared<const TableDefinition>(std::move(def));
@@ -3390,15 +3391,18 @@ public:
       }
       m.oracleMultiInsert = std::move(insert);
     }
-    if (m.source && m.ddl && !m.ddl->tableIndexes.empty()) {
+    if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout)) {
       auto &table=m.tables.front();
       auto combined=*table.definition;
       auto source=output(c.model.queries[m.source-1]);
       chargeColumns(source.columns.size());
       std::set<std::string> known;
-      for (const auto &column:combined.columns) known.insert(asciiUpper(column.name));
+      const auto shapeKey = [&](const auto &column) {
+        return isLakehouseSql(c.dialect) ? column.name : asciiUpper(column.name);
+      };
+      for (const auto &column:combined.columns) known.insert(shapeKey(column));
       for (auto &column:source.columns)
-        if (known.insert(asciiUpper(column.name)).second) combined.columns.push_back(std::move(column));
+        if (known.insert(shapeKey(column)).second) combined.columns.push_back(std::move(column));
       combined.complete=source.complete;
       combined.arityKnown=source.arityKnown;
       table.definition=std::make_shared<const TableDefinition>(std::move(combined));
@@ -3515,7 +3519,7 @@ public:
       bind(m, m.hierarchy->connectBy, visible, false, ctes, outer, pendingQueries, visibleShape);
     }
     bind(m, m.qualify, visible, true, ctes, outer, pendingQueries, visibleShape,
-         1, false, c.dialect == Dialect::H2 || isWarehouseSql(c.dialect) ||
+         1, false, c.dialect == Dialect::H2 || isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) ||
              c.dialect == Dialect::Snowflake || c.options.extension == SqlExtension::Redshift);
     bind(m, m.systemTime, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
     if (m.limitBy) {
@@ -3526,7 +3530,7 @@ public:
     }
     const bool mysqlAliases = isMySqlDialect(c.dialect);
     const bool expressionAliases = mysqlAliases || c.dialect == Dialect::SQLite ||
-        isWarehouseSql(c.dialect) || c.dialect == Dialect::Snowflake;
+        isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) || c.dialect == Dialect::Snowflake;
     const bool oracleGroupingAliases =
         featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
     const bool oracleGroupingPositions = m.context.oracleGroupByPositionEnabled &&
@@ -3992,7 +3996,8 @@ public:
           });
         }
       }
-      const auto ddlShape=m.source && !ddl.tableIndexes.empty()?shapeForTables(m,visible):visibleShape;
+      const auto ddlShape = m.source && (!ddl.tableIndexes.empty() || ddl.lakehouseLayout)
+          ? shapeForTables(m, visible) : visibleShape;
       Visible generationScope = visible;
       auto generationShape = ddlShape;
       const bool pgGeneration = c.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(c.options.extension);
@@ -4032,6 +4037,58 @@ public:
              1, false, false, false, generation);
       };
       auto constraint = [&](const auto &k) { bindDdl(k.check, true); };
+      if (ddl.lakehouseLayout) {
+        const auto &layout = *ddl.lakehouseLayout;
+        for (const auto key : layout.clustering) bindDdl(key, true);
+        for (const auto key : layout.partitionExpressions) bindDdl(key, true);
+        if (m.kind == StatementKind::Create && ddl.object == ObjectKind::Table &&
+            !visible.empty() && m.tables[visible.front()].definition) {
+          const auto &definition = *m.tables[visible.front()].definition;
+          std::unordered_map<std::string_view, const ColumnDefinition *> columns;
+          for (const auto &column : definition.columns) columns.emplace(column.name, &column);
+          const auto findColumn = [&](std::string_view name, SourceRange range) -> const ColumnDefinition * {
+            const auto found = columns.find(name);
+            if (found != columns.end()) return found->second;
+            if (definition.complete)
+              c.report(DiagnosticCode::UnknownColumn, range, "unknown table layout column: " + std::string(name));
+            return nullptr;
+          };
+          std::set<std::tuple<std::string_view, LakehouseTransform, std::optional<std::uint32_t>>> partitionKeys;
+          for (const auto &key : layout.partitions) {
+            checkStop(c);
+            if (!partitionKeys.emplace(key.column, key.transform, key.size).second)
+              c.report(DiagnosticCode::InvalidQueryShape, key.origin, "duplicate table partition key");
+            const auto *column = findColumn(key.column, key.origin);
+            if (c.dialect != Dialect::Dremio || !column || !column->sqlType) continue;
+            const auto &type = *column->sqlType;
+            const bool temporal = key.transform == LakehouseTransform::Year || key.transform == LakehouseTransform::Month ||
+                                  key.transform == LakehouseTransform::Day || key.transform == LakehouseTransform::Hour;
+            if (type.structured || type.arrayDimensions || type.flavor == "dremio-variant" ||
+                (temporal && type.family != TypeFamily::Unknown && type.family != TypeFamily::Timestamp &&
+                 (key.transform == LakehouseTransform::Hour || type.family != TypeFamily::Date)))
+              c.report(DiagnosticCode::InvalidQueryShape, key.origin, "column type is incompatible with the Dremio partition transform");
+          }
+          std::set<std::string_view> sortKeys;
+          for (const auto &key : layout.localSort) {
+            checkStop(c);
+            findColumn(key, layout.origin);
+            if (!sortKeys.insert(key).second)
+              c.report(DiagnosticCode::InvalidQueryShape, layout.origin, "duplicate table local sort key");
+          }
+          if (c.dialect == Dialect::Impala && m.source) {
+            const auto source = output(c.model.queries.at(m.source - 1));
+            if (!ddl.definitions.empty())
+              c.report(DiagnosticCode::InvalidQueryShape, m.origin, "Impala CREATE TABLE AS SELECT must infer column types");
+            if (source.complete && layout.partitions.size() <= source.columns.size()) {
+              const auto suffix = source.columns.end() - layout.partitions.size();
+              if (!std::equal(layout.partitions.begin(), layout.partitions.end(), suffix,
+                      [](const auto &key, const auto &column) { return key.column == column.name; }))
+                c.report(DiagnosticCode::InvalidQueryShape, layout.origin,
+                         "Impala CREATE TABLE AS SELECT must end its projection with the partition columns in order");
+            }
+          }
+        }
+      }
       auto column = [&](const auto &col) {
         bindDdl(col.defaultValue, false);
         bindDdl(col.generated, true, pgGeneration);

@@ -229,6 +229,9 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
         : dialect == Dialect::SparkSql ? navidog::sql::Dialect::SparkSql
         : dialect == Dialect::GoogleSql ? navidog::sql::Dialect::GoogleSql
         : dialect == Dialect::Snowflake ? navidog::sql::Dialect::Snowflake
+        : dialect == Dialect::Impala ? navidog::sql::Dialect::Impala
+        : dialect == Dialect::Dremio ? navidog::sql::Dialect::Dremio
+        : dialect == Dialect::Databend ? navidog::sql::Dialect::Databend
                                      : navidog::sql::Dialect::MySQL;
     const auto source = std::string(bytes.constData(), bytes.size());
     const auto originalTokens = navidog::sql::lex(source, lexicalKind);

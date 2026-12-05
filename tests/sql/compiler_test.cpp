@@ -191,6 +191,47 @@ void cloudSqlFrontends() {
   const auto &number = path->model.types.get(projection(*path, 2).sqlType);
   CHECK(number.family == TypeFamily::Decimal && number.precision == 18 && number.scale == 2);
 }
+void lakehouseSqlFrontends() {
+  const auto impala = compile(Dialect::Impala,
+      "CREATE TABLE events (id BIGINT) PARTITIONED BY (`Year_Id` SMALLINT) "
+      "SORT BY (id) STORED AS PARQUET LOCATION 'file:///warehouse/events';");
+  success(*impala);
+  const auto &impalaDdl = impala->model.at(0).ddl;
+  CHECK(impalaDdl && impalaDdl->lakehouseLayout);
+  const auto &files = *impalaDdl->lakehouseLayout;
+  CHECK(files.fileFormat == "PARQUET" && files.location == "file:///warehouse/events");
+  CHECK(impalaDdl->definitions.size() == 2 && impalaDdl->definitions.back().name == "year_id");
+  CHECK(files.partitions.front().column == "year_id" && files.localSort == std::vector<std::string>{"id"});
+
+  const auto dremio = compile(Dialect::Dremio,
+      "CREATE TABLE trips (id BIGINT, started TIMESTAMP) PARTITION BY (DAY(started), BUCKET(16,id)) LOCALSORT BY (id);");
+  success(*dremio);
+  const auto &iceberg = *dremio->model.at(0).ddl->lakehouseLayout;
+  CHECK(iceberg.partitions.size() == 2);
+  CHECK(iceberg.partitions[0].transform == LakehouseTransform::Day);
+  CHECK(iceberg.partitions[1].transform == LakehouseTransform::Bucket && iceberg.partitions[1].size == 16);
+  CHECK(dremio->source.slice(iceberg.partitions[1].origin) == "BUCKET(16,id)");
+  CHECK(dumpAST(*dremio).find("\"transform\":\"BUCKET\"") != std::string::npos);
+  CHECK(dumpModel(*dremio).find("\"transform\":\"BUCKET\"") != std::string::npos);
+
+  const auto databend = compile(Dialect::Databend,
+      "CREATE TABLE events (id UINT64, ts TIMESTAMP) ENGINE = FUSE CLUSTER BY (to_date(ts),id);");
+  success(*databend);
+  const auto &table = databend->model.at(0);
+  CHECK(table.ddl && table.ddl->lakehouseLayout && table.ddl->engine == "FUSE");
+  CHECK(table.ddl->lakehouseLayout->clusteringMethod == LakehouseClustering::Linear);
+  const auto &cluster = table.ddl->lakehouseLayout->clustering;
+  CHECK(cluster.size() == 2 && table.expressions.at(cluster.back()).binding);
+  CHECK(table.expressions.at(cluster.front()).kind == ExprKind::Call);
+
+  const auto literal = compile(Dialect::Databend, "SELECT 3::UINT64, $$a;b$$, 'a\\qb', 'a\\tb';");
+  success(*literal);
+  const auto &unsignedNumber = literal->model.types.get(projection(*literal).sqlType);
+  CHECK(unsignedNumber.family == TypeFamily::Integer && unsignedNumber.bits == 64 && unsignedNumber.unsignedInteger == true);
+  CHECK(projection(*literal, 1).value == "a;b");
+  CHECK(projection(*literal, 2).value == "a\\qb");
+  CHECK(projection(*literal, 3).value == "a\tb");
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9528,6 +9569,7 @@ int main() {
       {"dialects", dialects},
       {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
+      {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

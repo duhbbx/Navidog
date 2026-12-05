@@ -71,6 +71,11 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   };
   for (const auto &col : d.definitions)
     column(col);
+  if (d.lakehouseLayout) {
+    const auto &layout = *d.lakehouseLayout;
+    work.insert(work.end(), layout.clustering.begin(), layout.clustering.end());
+    work.insert(work.end(), layout.partitionExpressions.begin(), layout.partitionExpressions.end());
+  }
   if (d.trino) {
     work.push_back(d.trino->gracePeriod);
     for (const auto &property : d.trino->properties) work.push_back(property.value);
@@ -688,6 +693,19 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     const auto &source = *in.spannerInterleave;
     out.spannerInterleave = BasicSpannerInterleave<std::vector<std::string>>{
         qualified(source.parent), source.enforceParent, source.onDelete, source.origin};
+  }
+  if (in.lakehouseLayout) {
+    const auto &source = *in.lakehouseLayout;
+    auto &layout = out.lakehouseLayout.emplace();
+    for (const auto &key : source.partitions)
+      layout.partitions.push_back({name(key.column), key.transform, key.size, key.origin});
+    for (const auto &key : source.localSort) layout.localSort.push_back(name(key));
+    for (const auto key : source.clustering) layout.clustering.push_back(id(key));
+    for (const auto key : source.partitionExpressions) layout.partitionExpressions.push_back(id(key));
+    layout.clusteringMethod = source.clusteringMethod;
+    layout.fileFormat = source.fileFormat;
+    layout.location = source.location;
+    layout.origin = source.origin;
   }
   out.distribution = in.distribution;
   for (const auto &member : in.oceanBaseTableGroupMembers)

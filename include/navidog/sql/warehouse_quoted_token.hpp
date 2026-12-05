@@ -9,13 +9,14 @@ struct WarehouseQuotedToken {
     bool identifier, raw, bytes, closed;
 };
 
-inline std::optional<WarehouseQuotedToken> warehouseQuotedToken(std::string_view sql, std::size_t start, bool google) {
+inline std::optional<WarehouseQuotedToken> warehouseQuotedToken(std::string_view sql, std::size_t start, bool google,
+                                                                bool allowRaw = true) {
     if (start >= sql.size()) return {};
     auto pos = start;
     bool raw = false, bytes = false;
     while (pos < sql.size() && pos - start < (google ? 2u : 1u)) {
         const auto ch = sql[pos];
-        if ((ch == 'r' || ch == 'R') && !raw) raw = true;
+        if ((ch == 'r' || ch == 'R') && !raw && allowRaw) raw = true;
         else if (google && (ch == 'b' || ch == 'B') && !bytes) bytes = true;
         else break;
         ++pos;

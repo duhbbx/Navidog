@@ -42,6 +42,9 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::SparkSql: return View::SparkSql;
   case sc::Dialect::GoogleSql: return View::GoogleSql;
   case sc::Dialect::Snowflake: return View::Snowflake;
+  case sc::Dialect::Impala: return View::Impala;
+  case sc::Dialect::Dremio: return View::Dremio;
+  case sc::Dialect::Databend: return View::Databend;
   case sc::Dialect::H2:
   case sc::Dialect::PostgreSQL: return View::PostgreSQL;
   }

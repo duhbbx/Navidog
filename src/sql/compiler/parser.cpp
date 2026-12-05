@@ -2073,7 +2073,8 @@ std::optional<NamePart> Parser::alias(bool isTable) {
       (isTable && historicalReadAhead())) return {};
   if (isTable && (pivotAhead() || unpivotAhead())) return {};
   auto aliasName=[&]() {
-    if(!isTable && (dmlGrammar().mysql || context_.dialect==Dialect::SQLServer) && current().kind==TokenKind::String) {
+    if(!isTable && (dmlGrammar().mysql || context_.dialect==Dialect::SQLServer ||
+                    context_.dialect==Dialect::Impala) && current().kind==TokenKind::String) {
       const auto token=take();
       if(token.value.empty())fail("empty string aliases cannot be represented by this output model",DiagnosticCode::UnsupportedSyntax);
       return NamePart{context_.ast.intern(token.value),true,token.range};
@@ -2155,7 +2156,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         (context_.dialect==Dialect::PostgreSQL && context_.options.calciteExtensions);
     if (!source.alias && context_.dialect != Dialect::SQLite && context_.dialect != Dialect::Oracle &&
         context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::H2 && context_.dialect != Dialect::Trino &&
-        !isWarehouseSql(context_.dialect) && context_.dialect != Dialect::Snowflake &&
+        !isWarehouseSql(context_.dialect) && !isLakehouseSql(context_.dialect) && context_.dialect != Dialect::Snowflake &&
         !(aliasAfterTransform && (pivotAhead() || unpivotAhead())))
       fail("derived tables require an alias in this supported subset");
     if (at("(")) {

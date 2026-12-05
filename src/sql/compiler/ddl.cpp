@@ -899,7 +899,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     else if (ddlGrammar().mysql && eat("CHARACTER")) {
       expect("SET");
       col.characterSet = qualifiedName();
-    } else if (ddlGrammar().mysql && eat("COMMENT")) {
+    } else if ((ddlGrammar().mysql || context_.dialect == Dialect::Impala ||
+                context_.dialect == Dialect::Databend) && eat("COMMENT")) {
       if (current().kind != TokenKind::String)
         fail("column COMMENT requires a string literal");
       col.comment = take().value;

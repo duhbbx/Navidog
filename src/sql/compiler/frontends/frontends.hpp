@@ -241,6 +241,34 @@ private:
   void pagination(SelectStatement &) override;
   ExprId postfix(ExprId) override;
 };
+class ImpalaParser final : public WarehouseSqlParser {
+public:
+  using WarehouseSqlParser::WarehouseSqlParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  void pagination(SelectStatement &) override;
+  bool customTableOption(DdlSyntax &) override;
+};
+class DremioParser final : public WarehouseSqlParser {
+public:
+  using WarehouseSqlParser::WarehouseSqlParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  void pagination(SelectStatement &) override;
+  bool customTableOption(DdlSyntax &) override;
+};
+class DatabendParser final : public WarehouseSqlParser {
+public:
+  using WarehouseSqlParser::WarehouseSqlParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  void pagination(SelectStatement &) override;
+  bool customTableOption(DdlSyntax &) override;
+  ExprId postfix(ExprId) override;
+};
 class FirebirdParser final : public Parser {
 public:
   using Parser::Parser;

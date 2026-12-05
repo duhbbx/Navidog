@@ -179,7 +179,8 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if (syntax.structured) {
     const auto &input = *syntax.structured;
     const bool map = input.kind == StructuredTypeKind::Map;
-    const bool supported = dialect == Dialect::Trino || dialect == Dialect::SparkSql || dialect == Dialect::GoogleSql;
+    const bool supported = dialect == Dialect::Trino || dialect == Dialect::SparkSql ||
+        dialect == Dialect::GoogleSql || dialect == Dialect::Impala;
     if (!supported || (map && (input.fields.size() != 2 || !input.names.empty())) ||
         (!map && (input.fields.empty() || input.fields.size() != input.names.size()))) {
       result.error = "invalid structured SQL type";
@@ -343,12 +344,13 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     for(const auto &arg:syntax.arguments)type.opaqueArguments.push_back(std::to_string(int(arg.kind))+":"+arg.value);
   };
   const bool postgresType = name=="BYTEA" || name=="TIMESTAMPTZ" || name=="TIMETZ" ||
-      ((name=="INT2" || name=="INT4" || name=="INT8") && dialect!=Dialect::TiDB);
+      ((name=="INT2" || name=="INT4" || name=="INT8") && dialect!=Dialect::TiDB && dialect!=Dialect::Databend);
   if((postgresType && dialect!=Dialect::PostgreSQL) ||
      ((name=="VARCHAR2" || name=="NVARCHAR2" || (name=="NUMBER" && dialect!=Dialect::Snowflake) ||
        name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && dialect!=Dialect::Oracle) ||
      ((name=="DATETIME2" || name=="DATETIMEOFFSET") && dialect!=Dialect::SQLServer) ||
-     (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2 && dialect!=Dialect::Trino && dialect!=Dialect::Snowflake) ||
+     (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2 &&
+      dialect!=Dialect::Trino && dialect!=Dialect::Snowflake && !isLakehouseSql(dialect)) ||
      (name=="MEDIUMINT" && !mysql(dialect))) {opaque();return result;}
   if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) {opaque();return result;}
   auto has=[&](const char *modifier){return std::find(syntax.modifiers.begin(),syntax.modifiers.end(),modifier)!=syntax.modifiers.end();};
@@ -412,9 +414,29 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if (dialect == Dialect::SparkSql && name == "STRING") {
+  if ((dialect == Dialect::SparkSql || isLakehouseSql(dialect)) && name == "STRING") {
     count(0);
     type.family = TypeFamily::String;
+    return result;
+  }
+  if (dialect == Dialect::Databend) {
+    const bool unsignedName = name.compare(0, 4, "UINT") == 0;
+    const bool signedName = name.compare(0, 3, "INT") == 0;
+    if (signedName || unsignedName) {
+      const auto width = std::string_view(name).substr(unsignedName ? 4 : 3);
+      if (width == "8" || width == "16" || width == "32" || width == "64") {
+        count(0);
+        type.family = TypeFamily::Integer;
+        type.bits = integer(std::string(width));
+        type.unsignedInteger = unsignedName;
+        return result;
+      }
+    }
+  }
+  if ((dialect == Dialect::Databend || dialect == Dialect::Dremio) && name == "VARIANT") {
+    count(0);
+    opaque();
+    type.flavor = dialect == Dialect::Databend ? "databend-variant" : "dremio-variant";
     return result;
   }
   if (dialect == Dialect::Firebird && name == "INT128") {

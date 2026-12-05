@@ -1836,6 +1836,39 @@ void validateSpannerPostgres(Compilation &c) {
                "Spanner ON CONFLICT DO UPDATE must assign every inserted column");
   }
 }
+void validateDatabendClustering(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (!query.ddl || !query.ddl->lakehouseLayout) continue;
+    const auto &ddl = *query.ddl;
+    const auto &layout = *ddl.lakehouseLayout;
+    if (layout.clustering.empty()) continue;
+    if (!ddl.engine.empty() && ddl.engine != "FUSE")
+      c.report(DiagnosticCode::InvalidQueryShape, layout.origin, "Databend clustering requires the FUSE table engine");
+    if (layout.clusteringMethod == LakehouseClustering::Hilbert &&
+        (layout.clustering.size() < 2 || layout.clustering.size() > 5))
+      c.report(DiagnosticCode::InvalidQueryShape, layout.origin, "Databend HILBERT clustering requires two to five dimensions");
+    for (const auto key : layout.clustering) {
+      std::vector<ExprId> pending{key};
+      std::unordered_set<ExprId> seen;
+      bool hasColumn = false, invalid = false;
+      while (!pending.empty()) {
+        checkStop(c);
+        const auto id = pending.back();
+        pending.pop_back();
+        if (!id || !seen.insert(id).second) continue;
+        const auto &expression = query.expressions.at(id);
+        hasColumn |= expression.kind == ExprKind::Name;
+        invalid |= expression.kind == ExprKind::Subquery || expression.kind == ExprKind::Exists ||
+                   expression.kind == ExprKind::Parameter || bool(expression.window);
+        pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());
+      }
+      if (!hasColumn || invalid)
+        c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(key).origin,
+                 "Databend clustering keys must use table columns without parameters, windows or subqueries");
+    }
+  }
+}
 } // namespace
 void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingOrder) {
   Semantics(c).run();
@@ -1843,9 +1876,11 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   validateMySqlReadNesting(c, bindingOrder);
   if (c.options.extension == SqlExtension::TimescaleDb) validateTimescaleContinuousAggregates(c);
   if (c.options.extension == SqlExtension::Dolt) validateDoltHistoricalWrites(c);
-  if (isWarehouseSql(c.dialect) || c.dialect == Dialect::Snowflake) validateWarehouseQualify(c);
+  if (isWarehouseSql(c.dialect) || c.dialect == Dialect::Snowflake ||
+      c.dialect == Dialect::Dremio) validateWarehouseQualify(c);
   if (c.options.extension == SqlExtension::Redshift) validateRedshift(c);
   if (c.options.extension == SqlExtension::SpannerPostgres) validateSpannerPostgres(c);
+  if (c.dialect == Dialect::Databend) validateDatabendClustering(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   validateCockroachHistoricalReads(c);

@@ -90,7 +90,7 @@ constexpr auto featureTable = [] {
   using E = SqlExtension;
   using FeatureSet = std::array<VersionRequirement, index(F::Count)>;
   using CompatibilityModes = std::array<FeatureSet, index(E::Count)>;
-  std::array<CompatibilityModes, index(D::Snowflake) + 1> table{};
+  std::array<CompatibilityModes, index(D::Databend) + 1> table{};
   const auto registerFeatures = [&](DialectProfile profile, std::initializer_list<FeatureRequirement> features) {
     auto &profileFeatures = table[index(profile.dialect)][index(profile.extension)];
     for (const auto &feature : features) {
@@ -284,6 +284,8 @@ constexpr auto featureTable = [] {
   registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}});
   registerFeatures({D::PostgreSQL, E::Redshift}, {{F::Qualify}});
   registerFeatures({D::Snowflake, E::None}, {{F::Qualify}});
+  registerFeatures({D::Dremio, E::None}, {{F::Qualify}});
+  registerFeatures({D::Databend, E::None}, {{F::Qualify}});
   return table;
 }();
 

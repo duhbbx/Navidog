@@ -1,0 +1,45 @@
+catalog events <<SQL
+CREATE TABLE warehouse.events (`Event_Id` BIGINT, info STRING, tags ARRAY<STRING>)
+PARTITIONED BY (year_id SMALLINT, month_id TINYINT) STORED AS PARQUET;
+SQL
+case quoted-and-unquoted-lookup valid catalog=events <<SQL
+SELECT e.`EVENT_ID`, e.year_id, e.month_id FROM WAREHOUSE.`Events` e;
+SQL
+case unknown-quoted-column semantic-error UnknownColumn catalog=events <<SQL
+SELECT e.`missing` FROM warehouse.events e;
+SQL
+case projection-string-alias valid catalog=events <<SQL
+SELECT `Event_Id` AS "Top 3" FROM warehouse.events ORDER BY event_id DESC LIMIT 3 OFFSET 1;
+SQL
+case offset-without-order syntax-error InvalidQueryShape catalog=events <<SQL
+SELECT info FROM warehouse.events LIMIT 2 OFFSET 1;
+SQL
+case double-quoted-literal valid <<SQL
+SELECT "literal", 'hello', CAST(7 AS TINYINT);
+SQL
+case typed-partition-and-location valid <<SQL
+CREATE TABLE events (id BIGINT COMMENT 'key', attrs MAP<STRING,INT>, rec STRUCT<code:INT>)
+PARTITIONED BY (year_id SMALLINT COMMENT 'year') SORT BY (id)
+STORED AS PARQUET LOCATION 'file:///warehouse/events';
+SQL
+case unknown-sort-key semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id BIGINT) SORT BY (absent) STORED AS PARQUET;
+SQL
+case duplicate-sort-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) SORT BY (id, `ID`) STORED AS ORC;
+SQL
+case duplicate-file-format syntax-error <<SQL
+CREATE TABLE events (id BIGINT) STORED AS ORC STORED AS PARQUET;
+SQL
+case ctas-partition-names valid <<SQL
+CREATE TABLE copied PARTITIONED BY (day_id) STORED AS PARQUET AS SELECT 1 AS id, 2 AS day_id;
+SQL
+case ctas-partition-order semantic-error InvalidQueryShape <<SQL
+CREATE TABLE copied PARTITIONED BY (day_id) STORED AS PARQUET AS SELECT 2 AS day_id, 1 AS id;
+SQL
+case ctas-unknown-partition semantic-error UnknownColumn <<SQL
+CREATE TABLE copied PARTITIONED BY (missing) STORED AS PARQUET AS SELECT 1 AS id, 2 AS day_id;
+SQL
+case spark-sorting-outside-impala unsupported catalog=events <<SQL
+SELECT event_id FROM warehouse.events DISTRIBUTE BY event_id;
+SQL

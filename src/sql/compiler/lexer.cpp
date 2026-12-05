@@ -70,6 +70,8 @@ public:
     const bool google = c.dialect == Dialect::GoogleSql;
     const bool spark = c.dialect == Dialect::SparkSql;
     const bool snowflake = c.dialect == Dialect::Snowflake;
+    const bool impala = c.dialect == Dialect::Impala;
+    const bool databend = c.dialect == Dialect::Databend;
     while (i < s.size() && c.diagnostics.empty()) {
       checkStop(c);
       if (space(s[i]) || (pg && s[i] == '\v')) {
@@ -81,8 +83,8 @@ public:
         break;
       }
       const auto start = i;
-      if (google || spark) {
-        if (const auto literal = ::navidog::sql::detail::warehouseQuotedToken(s, i, google)) {
+      if (google || spark || impala) {
+        if (const auto literal = ::navidog::sql::detail::warehouseQuotedToken(s, i, google, !impala)) {
           warehouseQuoted(start, *literal, google);
           continue;
         }
@@ -133,7 +135,7 @@ public:
           emit(TokenKind::Comment, start);
         continue;
       }
-      if (s[i] == '$' && (pg || (snowflake && s.compare(i, 2, "$$") == 0))) {
+      if (s[i] == '$' && (pg || ((snowflake || databend) && s.compare(i, 2, "$$") == 0))) {
         if (i + 1 < s.size() && digit(s[i + 1])) {
           i += 2;
           while (i < s.size() && digit(s[i]))
@@ -198,7 +200,11 @@ public:
       }
       if (s[i] == '\'') {
         quoted(start, '\'', TokenKind::String,
-               snowflake || (mysql && !c.options.mysqlNoBackslashEscapes));
+               snowflake || databend || (mysql && !c.options.mysqlNoBackslashEscapes));
+        continue;
+      }
+      if (databend && s[i] == '`') {
+        quoted(start, '`', TokenKind::Identifier, false);
         continue;
       }
       if (s[i] == '"') {
@@ -286,7 +292,7 @@ public:
       }
       if (s[i] == '?' && (mysql || sqlite || c.dialect == Dialect::Firebird ||
                            c.dialect == Dialect::Trino || c.dialect == Dialect::Db2 ||
-                           c.options.extension == SqlExtension::Dameng || google || snowflake ||
+                           c.options.extension == SqlExtension::Dameng || google || snowflake || c.dialect == Dialect::Dremio ||
                            (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
@@ -732,6 +738,7 @@ private:
   }
   void quoted(std::size_t start, char close, TokenKind kind, bool escapes) {
     ++i;
+    const bool databendString = c.dialect == Dialect::Databend && kind == TokenKind::String;
     const bool postgresString = pg && usesCoreSqlGrammar(c.options.extension) && close == '\'' &&
         kind == TokenKind::String;
     const bool firebirdString = c.dialect == Dialect::Firebird && close == '\'' && kind == TokenKind::String;
@@ -814,13 +821,13 @@ private:
           value += '\b';
           break;
         case 'f':
-          if (pg || c.dialect == Dialect::Snowflake)
+          if (pg || c.dialect == Dialect::Snowflake || databendString)
             value += '\f';
           else
             value += ch;
           break;
         case '0':
-          if (mysql)
+          if (mysql || databendString)
             value += '\0';
           else {
             error(start, "octal escapes are not supported yet");
@@ -830,21 +837,25 @@ private:
         case 'Z':
           if (mysql)
             value += char(26);
-          else
+          else {
+            if (databendString) value += '\\';
             value += ch;
+          }
           break;
         case '%':
         case '_':
-          if (mysql)
+          if (mysql || databendString)
             value += '\\';
           value += ch;
           break;
         default:
-          if ((pg || c.dialect == Dialect::Snowflake) && (digit(ch) || ch == 'x' || ch == 'u' || ch == 'U')) {
+          if ((pg || c.dialect == Dialect::Snowflake || databendString) &&
+              (digit(ch) || ch == 'x' || ch == 'u' || ch == 'U')) {
             error(start,
                   "numeric and Unicode escape strings are not supported yet");
             return;
           }
+          if (databendString && ch != '\\' && ch != '\'' && ch != '"') value += '\\';
           value += ch;
         }
       } else

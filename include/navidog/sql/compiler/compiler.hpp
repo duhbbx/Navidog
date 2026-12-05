@@ -31,7 +31,10 @@ enum class Dialect {
   Trino,
   SparkSql,
   GoogleSql,
-  Snowflake
+  Snowflake,
+  Impala,
+  Dremio,
+  Databend
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
@@ -39,6 +42,9 @@ constexpr bool isMySqlDialect(Dialect dialect) {
 }
 constexpr bool isWarehouseSql(Dialect dialect) {
   return dialect == Dialect::SparkSql || dialect == Dialect::GoogleSql;
+}
+constexpr bool isLakehouseSql(Dialect dialect) {
+  return dialect == Dialect::Impala || dialect == Dialect::Dremio || dialect == Dialect::Databend;
 }
 const char *dialectName(Dialect dialect);
 std::optional<Dialect> parseDialect(std::string_view name);
@@ -116,7 +122,7 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
 }
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 constexpr bool analysisOnlyProfile(DialectProfile profile) {
-  return isWarehouseSql(profile.dialect) || profile.dialect == Dialect::Snowflake ||
+  return isWarehouseSql(profile.dialect) || isLakehouseSql(profile.dialect) || profile.dialect == Dialect::Snowflake ||
          profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -130,7 +136,8 @@ constexpr bool supportsQualify(SqlExtension extension) {
          extension == SqlExtension::BigQuery || extension == SqlExtension::Redshift;
 }
 constexpr bool supportsQualify(Dialect dialect, SqlExtension extension) {
-  return dialect == Dialect::H2 || dialect == Dialect::Snowflake || supportsQualify(extension);
+  return dialect == Dialect::H2 || dialect == Dialect::Snowflake || dialect == Dialect::Dremio ||
+         dialect == Dialect::Databend || supportsQualify(extension);
 }
 constexpr bool isDorisGrammar(SqlExtension extension) {
   return extension == SqlExtension::Doris || extension == SqlExtension::SelectDb;
@@ -3247,6 +3254,23 @@ template <class Qualified> struct BasicSpannerInterleave {
   std::optional<ReferenceAction> onDelete;
   SourceRange origin;
 };
+enum class LakehouseTransform { Identity, Year, Month, Day, Hour, Bucket, Truncate };
+enum class LakehouseClustering { Linear, Hilbert };
+template <class Name> struct BasicLakehousePartition {
+  Name column;
+  LakehouseTransform transform = LakehouseTransform::Identity;
+  std::optional<std::uint32_t> size;
+  SourceRange origin;
+};
+template <class Name> struct BasicLakehouseLayout {
+  std::vector<BasicLakehousePartition<Name>> partitions;
+  std::vector<Name> localSort;
+  std::vector<ExprId> clustering, partitionExpressions;
+  std::optional<LakehouseClustering> clusteringMethod;
+  std::string fileFormat;
+  std::optional<std::string> location;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -3301,6 +3325,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicOlapLayout<Name>> olap;
   std::shared_ptr<const BasicRedshiftLayout<Name>> redshiftLayout;
   std::optional<BasicSpannerInterleave<Qualified>> spannerInterleave;
+  std::optional<BasicLakehouseLayout<Name>> lakehouseLayout;
   std::optional<std::uint32_t> tabletCount;
   std::vector<YugabyteSplitPoint> yugabyteSplitPoints;
   SourceRange yugabyteSplitOrigin;

@@ -1,0 +1,53 @@
+catalog trips <<SQL
+CREATE TABLE demo.analytics.trips (id BIGINT, started TIMESTAMP, city VARCHAR, fare DECIMAL(12,2));
+SQL
+case named-and-qualified-source valid catalog=trips <<SQL
+SELECT t.id, t.city FROM demo.analytics."trips" AS t WHERE t.fare > 5 LIMIT 20;
+SQL
+case qualify-alias valid catalog=trips <<SQL
+SELECT id, ROW_NUMBER() OVER (PARTITION BY city ORDER BY started DESC) AS row_no
+FROM demo.analytics.trips QUALIFY row_no = 1;
+SQL
+case qualify-inline-window valid catalog=trips <<SQL
+SELECT id FROM demo.analytics.trips QUALIFY ROW_NUMBER() OVER (ORDER BY started) <= 2;
+SQL
+case qualify-no-window semantic-error InvalidQueryShape catalog=trips <<SQL
+SELECT id FROM demo.analytics.trips QUALIFY id > 1;
+SQL
+case qualify-missing-column semantic-error UnknownColumn catalog=trips <<SQL
+SELECT RANK() OVER (ORDER BY id) AS row_no FROM demo.analytics.trips QUALIFY missing <= 2;
+SQL
+case table-with-partition-transforms valid <<SQL
+CREATE TABLE trips (id BIGINT, started TIMESTAMP, city VARCHAR, fare DECIMAL(12,2))
+PARTITION BY (DAY(started), BUCKET(16, id), TRUNCATE(3, city)) LOCALSORT BY (fare);
+SQL
+case column-name-partition valid <<SQL
+CREATE TABLE trips (id BIGINT, city VARCHAR) PARTITION BY (city) LOCALSORT BY (id);
+SQL
+case invalid-transform-name syntax-error <<SQL
+CREATE TABLE trips (id BIGINT) PARTITION BY (MAGIC(id));
+SQL
+case invalid-bucket-count syntax-error InvalidQueryShape <<SQL
+CREATE TABLE trips (id BIGINT) PARTITION BY (BUCKET(0,id));
+SQL
+case bucket-count-not-int syntax-error InvalidQueryShape <<SQL
+CREATE TABLE trips (id BIGINT) PARTITION BY (BUCKET(2147483648,id));
+SQL
+case missing-partition-field semantic-error UnknownColumn <<SQL
+CREATE TABLE trips (id BIGINT, started TIMESTAMP) PARTITION BY (DAY(no_such_column));
+SQL
+case temporal-transform-wrong-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE trips (id BIGINT) PARTITION BY (MONTH(id));
+SQL
+case hour-requires-timestamp semantic-error InvalidQueryShape <<SQL
+CREATE TABLE trips (d DATE) PARTITION BY (HOUR(d));
+SQL
+case duplicate-transform semantic-error InvalidQueryShape <<SQL
+CREATE TABLE trips (id BIGINT) PARTITION BY (BUCKET(16,id), BUCKET(16,id));
+SQL
+case missing-local-sort-field semantic-error UnknownColumn <<SQL
+CREATE TABLE trips (id BIGINT) LOCALSORT BY (no_such_column);
+SQL
+case ctas-partitioned-result valid <<SQL
+CREATE TABLE trips PARTITION BY (city) LOCALSORT BY (id) AS SELECT 1 AS id, 'Wuhan' AS city;
+SQL

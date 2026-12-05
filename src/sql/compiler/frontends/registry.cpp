@@ -32,7 +32,10 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::Trino, "trino", makeParser<TrinoParser>},
     {Dialect::SparkSql, "sparksql", makeParser<SparkSqlParser>},
     {Dialect::GoogleSql, "googlesql", makeParser<GoogleSqlParser>},
-    {Dialect::Snowflake, "snowflake", makeParser<SnowflakeParser>}
+    {Dialect::Snowflake, "snowflake", makeParser<SnowflakeParser>},
+    {Dialect::Impala, "impala", makeParser<ImpalaParser>},
+    {Dialect::Dremio, "dremio", makeParser<DremioParser>},
+    {Dialect::Databend, "databend", makeParser<DatabendParser>}
 };
 
 struct NamedProfile {
