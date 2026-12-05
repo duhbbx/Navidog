@@ -12,6 +12,7 @@
 #include <charconv>
 #include <set>
 #include <unordered_set>
+#include <utility>
 
 namespace navidog::sql::compiler {
 namespace {

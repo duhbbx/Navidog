@@ -2,6 +2,7 @@
 #include "parser.hpp"
 #include <algorithm>
 #include <unordered_set>
+#include <utility>
 
 namespace navidog::sql::compiler {
 bool sqlServerImplicitStatementStart(const Token &token) {

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <charconv>
 #include <unordered_set>
+#include <utility>
 
 namespace navidog::sql::compiler {
 std::optional<CatalogObjectDefinition> CatalogSnapshot::findSqlServerType(
