@@ -67,7 +67,8 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::SqlAnywhere, "sqlanywhere", makeParser<SqlAnywhereParser>},
     {Dialect::KsqlDb, "ksqldb", makeParser<KsqlDbParser>},
     {Dialect::Netezza, "netezza", makeParser<NetezzaParser>},
-    {Dialect::VoltDb, "voltdb", makeParser<VoltDbParser>}
+    {Dialect::VoltDb, "voltdb", makeParser<VoltDbParser>},
+    {Dialect::CouchbaseSql, "couchbase", makeParser<CouchbaseSqlParser>}
 };
 
 struct NamedProfile {
@@ -77,6 +78,8 @@ struct NamedProfile {
 };
 
 constexpr NamedProfile compatibleProfiles[] = {
+    {"n1ql", {Dialect::CouchbaseSql, SqlExtension::None}, nullptr},
+    {"couchbase-sql++", {Dialect::CouchbaseSql, SqlExtension::None}, nullptr},
     {"duckdb", {Dialect::PostgreSQL, SqlExtension::DuckDb}, makeParser<DuckDbParser>},
     {"clickhouse", {Dialect::MySQL, SqlExtension::ClickHouse}, nullptr},
     {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}, makeParser<CockroachParser>},

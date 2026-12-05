@@ -904,6 +904,7 @@ public:
     if (loweringDepth > 1)
       m.context.environment = SemanticEnvironment::Sql;
     m.distinct = s.distinct;
+    m.couchbaseProjection = s.couchbaseProjection;
     m.catalogChecked = catalog && catalog->current() && !tiDbHistoricalRead(m.context.tiDbReadContext) &&
         !m.context.cockroachHistoricalRead;
     if (s.postgresPublication) {

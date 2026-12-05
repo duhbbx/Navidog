@@ -292,7 +292,7 @@ NamePart Parser::namePart(bool qualified) {
   const bool qualifiedKeyword =
       qualified && current().kind == TokenKind::Word &&
       (dmlGrammar().mysql || context_.dialect == Dialect::PostgreSQL);
-  if (current().kind == TokenKind::Identifier && current().value.empty())
+  if (current().kind == TokenKind::Identifier && current().value.empty() && context_.dialect != Dialect::CouchbaseSql)
     fail("empty quoted identifier");
   if (!nameToken() && !qualifiedKeyword) {
     if (qualified && context_.dialect==Dialect::SQLServer && (at("IDENTITYCOL") || at("ROWGUIDCOL")))
@@ -620,6 +620,8 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
   } else if (at("+") || at("-") ||
              (context_.dialect == Dialect::Oracle && !at(".", 1) &&
               (at("PRIOR") || at("CONNECT_BY_ROOT")))) {
+    if (context_.dialect == Dialect::CouchbaseSql && at("+"))
+      fail("Couchbase SQL++ does not support a unary plus");
     auto op = asciiUpper(take().value);
     const bool googleMinimum = context_.dialect == Dialect::GoogleSql && op == "-" &&
         current().kind == TokenKind::Number &&
@@ -742,6 +744,10 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
          (context_.dialect == Dialect::SQLite && at("GLOB",1)) ||
          (context_.dialect == Dialect::PostgreSQL && at("ILIKE", 1)) || pgSimilar);
     // A GBase fragment condition ends at IN dbspace; IN (...) belongs to the condition.
+    if (const auto native = dialectPredicate(left, minimum)) {
+      left = native;
+      continue;
+    }
     const bool inPredicate = at("IN") && (!gbaseFragmentPredicate_ || at("(", 1));
     const auto predicate = at("IS") ? "IS"
                            : at("BETWEEN") || (negated && at("BETWEEN", 1))
@@ -919,6 +925,16 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       fail("this operator requires parentheses in a PostgreSQL BETWEEN lower bound");
     if (context_.dialect==Dialect::PostgreSQL && postgresqlNonAssociativeLevel(left)==precedence)
       fail("non-associative PostgreSQL operators require parentheses");
+    if (context_.dialect == Dialect::CouchbaseSql) {
+      const auto &operand = context_.ast.expression(left);
+      const auto comparison = [](std::string_view value) {
+        return value == "=" || value == "<>" || value == "<" || value == ">" || value == "<=" || value == ">=";
+      };
+      if (comparison(op) && operand.kind == ExprKind::Binary && comparison(operand.value) &&
+          operand.range.end == previous().range.end && this->precedence(operand.value) == precedence)
+        fail("Couchbase SQL++ comparison operators at the same precedence require parentheses");
+    }
+
     if (dmlGrammar().mysql && op!="AND" && op!="OR" && op!="XOR") {
       const bool comparison=op=="=" || op=="<>" || op=="<" || op==">" ||
           op=="<=" || op==">=" || op=="NULL_SAFE_EQUAL";

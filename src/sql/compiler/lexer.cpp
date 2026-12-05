@@ -130,6 +130,7 @@ public:
     const bool ksql = c.dialect == Dialect::KsqlDb;
     const bool netezza = c.dialect == Dialect::Netezza;
     const bool voltDb = c.dialect == Dialect::VoltDb;
+    const bool couchbase = c.dialect == Dialect::CouchbaseSql;
     const auto ksqlWord = [](char ch) {
       return (alpha(ch) && static_cast<unsigned char>(ch) < 128) || digit(ch) || ch == '@';
     };
@@ -147,6 +148,7 @@ public:
         break;
       }
       const auto start = i;
+      if (couchbase && couchbaseToken(start)) continue;
       if (ydb && s.compare(i, 2, "@@") == 0) {
         i += 2;
         std::string value;
@@ -610,7 +612,7 @@ public:
         emit(TokenKind::YdbNumber, start);
         continue;
       }
-      const bool leadingFraction = s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]);
+      const bool leadingFraction = !couchbase && s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]);
       if (spark && (digit(s[i]) || (c.options.extension != SqlExtension::Hive && leadingFraction))) {
         sparkNumber();
         continue;
@@ -744,7 +746,7 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
-      if (sqlite && s.compare(i, 2, "==") == 0) {
+      if ((sqlite || couchbase) && s.compare(i, 2, "==") == 0) {
         i += 2;
         emit(TokenKind::Symbol, start);
         continue;
@@ -765,8 +767,8 @@ public:
       }
       if (combined)
         continue;
-      if ((cql && std::string_view("{}[]").find(s[i]) != std::string_view::npos) ||
-          (oracle && s[i] == '@') || (c.dialect == Dialect::Access && s[i] == '&') ||
+      if (((cql || couchbase) && std::string_view("{}[]").find(s[i]) != std::string_view::npos) ||
+          (couchbase && s[i] == '^') || (oracle && s[i] == '@') || (c.dialect == Dialect::Access && s[i] == '&') ||
           (isInterSystemsSql(c.dialect) && s[i] == '[') || ((pg || google || spark || snowflake || isDataFusionSql(c.dialect) ||
           c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird ||
           c.dialect == Dialect::Ignite3 || drill || ksql) &&
@@ -787,6 +789,131 @@ public:
   }
 
 private:
+  bool couchbaseToken(std::size_t start) {
+    const auto asciiNameStart = [](unsigned char ch) { return ch < 128 && alpha(ch); };
+    const auto asciiNamePart = [&](unsigned char ch) { return asciiNameStart(ch) || digit(ch); };
+    const auto ch = s[i];
+    if (ch == '"' || ch == '\'' || ch == '`') {
+      couchbaseQuoted(start, ch);
+      return true;
+    }
+    if (ch == '?' || ch == '$') {
+      ++i;
+      if (ch == '$') {
+        if (i < s.size() && s[i] == '0') {
+          ++i;
+          error(start, "Couchbase SQL++ parameter positions start at one");
+          return true;
+        }
+        const bool positional = i < s.size() && digit(s[i]);
+        while (i < s.size() && (positional ? digit(s[i]) : asciiNamePart(s[i]))) {
+          if ((i & 4095u) == 0) checkStop(c);
+          ++i;
+        }
+        if (i == start + 1) {
+          error(start, "expected Couchbase SQL++ parameter name or position");
+          return true;
+        }
+      }
+      emit(TokenKind::Parameter, start);
+      return true;
+    }
+    if (asciiNameStart(ch)) {
+      do {
+        if ((i & 4095u) == 0) checkStop(c);
+        ++i;
+      } while (i < s.size() && asciiNamePart(s[i]));
+      emit(TokenKind::Word, start);
+      return true;
+    }
+    if (static_cast<unsigned char>(ch) >= 128) {
+      i += utf8CharacterBytes(std::string_view(s).substr(i), false);
+      error(start, "Couchbase SQL++ non-ASCII identifiers require backticks");
+      return true;
+    }
+    if (!digit(ch)) return false;
+    const auto digits = [&] {
+      while (i < s.size() && digit(s[i])) {
+        if ((i & 4095u) == 0) checkStop(c);
+        ++i;
+      }
+    };
+    if (ch == '0') {
+      ++i;
+      if (i < s.size() && digit(s[i])) {
+        digits();
+        error(start, "Couchbase SQL++ decimal numbers cannot start with a leading zero");
+        return true;
+      }
+    } else {
+      digits();
+    }
+    if (i + 1 < s.size() && s[i] == '.' && digit(s[i + 1])) {
+      ++i;
+      digits();
+    }
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+      ++i;
+      if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+      const auto exponent = i;
+      digits();
+      if (i == exponent) {
+        error(start, "expected Couchbase SQL++ exponent digits");
+        return true;
+      }
+    }
+    if (i < s.size() && asciiNameStart(s[i])) {
+      while (i < s.size() && asciiNamePart(s[i])) {
+        if ((i & 4095u) == 0) checkStop(c);
+        ++i;
+      }
+      error(start, "invalid Couchbase SQL++ number");
+      return true;
+    }
+    emit(TokenKind::Number, start);
+    return true;
+  }
+
+  void couchbaseQuoted(std::size_t start, char delimiter) {
+    const bool identifier = delimiter == '`';
+    ++i;
+    std::string value;
+    std::size_t nextCancellationCheck = i;
+    while (i < s.size()) {
+      if (i >= nextCancellationCheck) {
+        checkStop(c);
+        nextCancellationCheck = i + 4096;
+      }
+      const auto ch = s[i++];
+      if (ch == delimiter) {
+        if (delimiter != '"' && i < s.size() && s[i] == delimiter) {
+          value += delimiter;
+          ++i;
+          continue;
+        }
+        emit(identifier ? TokenKind::Identifier : TokenKind::String, start, std::move(value));
+        return;
+      }
+      if (ch == '\\' && !identifier) {
+        const auto escape = i - 1;
+        const auto decoded = decodeCouchbaseSqlEscape(std::string_view(s).substr(escape));
+        if (!decoded) {
+          c.report(DiagnosticCode::LexicalError, {escape, std::min(escape + 2, s.size())},
+                   "invalid Couchbase SQL++ escape sequence");
+          return;
+        }
+        value.append(decoded->bytes.data(), decoded->decodedWidth);
+        i = escape + decoded->encodedWidth;
+      } else if (static_cast<unsigned char>(ch) < 0x20 && !identifier) {
+        error(start, "Couchbase SQL++ string control characters must be escaped");
+        return;
+      } else {
+        value += ch;
+      }
+    }
+    error(start, "unterminated Couchbase SQL++ quoted token");
+  }
+
   void warehouseQuoted(std::size_t start, const ::navidog::sql::detail::WarehouseQuotedToken &literal,
                        bool google) {
     i = literal.end;

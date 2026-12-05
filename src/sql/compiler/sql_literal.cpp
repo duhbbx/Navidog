@@ -182,6 +182,36 @@ std::optional<DecodedStringEscape> decodePostgresStringEscape(std::string_view t
   return DecodedStringEscape{width, 1, {static_cast<char>(byte)}};
 }
 
+std::optional<DecodedStringEscape> decodeCouchbaseSqlEscape(std::string_view text) {
+  if (text.size() < 2 || text.front() != '\\') return {};
+  auto value = text[1];
+  switch (value) {
+  case 'u': {
+    const auto first = unicodeEscape(text);
+    if (!first) return {};
+    auto [point, width] = *first;
+    if (point >= 0xd800 && point <= 0xdbff) {
+      const auto tail = text.substr(width);
+      const auto second = tail.size() >= 2 && tail[1] == 'u' ? unicodeEscape(tail) : std::nullopt;
+      if (second && second->first >= 0xdc00 && second->first <= 0xdfff) {
+        point = 0x10000 + ((point - 0xd800) << 10) + (second->first - 0xdc00);
+        width += second->second;
+      }
+    }
+    if (point >= 0xd800 && point <= 0xdfff) point = 0xfffd;
+    return utf8Escape(point, width);
+  }
+  case 'b': value = '\b'; break;
+  case 'f': value = '\f'; break;
+  case 'n': value = '\n'; break;
+  case 'r': value = '\r'; break;
+  case 't': value = '\t'; break;
+  case '\\': case '"': case '\'': case '/': break;
+  default: return {};
+  }
+  return DecodedStringEscape{2, 1, {value}};
+}
+
 std::optional<DecodedStringEscape> decodeGoogleSqlEscape(std::string_view text, bool bytes) {
   if (text.size() < 2 || text.front() != '\\') return {};
   const char marker = text[1];

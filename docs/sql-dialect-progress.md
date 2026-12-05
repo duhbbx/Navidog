@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,573 条用例全部通过**，本批新增 33 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,651 条用例全部通过**，本批新增 78 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -72,6 +72,8 @@
 
 | 53 | Amazon Aurora DSQL | 独立 PostgreSQL 家族配置，支持 CREATE INDEX ASYNC、索引键类型和函数校验、异步任务 ID、提交阶段行锁冲突标记、列存储模式、NUMERIC 存储精度、序列、建表标识列、外键、异步约束校验和事务边界。 | 补标识列修改、视图与过程覆盖，待服务端验收。 |
 
+| 54 | Couchbase SQL++ Query Service | 独立 Lexer 和 Parser，支持 JSON 字符与结构、MISSING、字段访问、数组切片、集合谓词、RAW/VALUE/ELEMENT 与分页。78 条新增用例已逐条和 Couchbase Server 7.6.2 对照。 | 补集合和命名空间、动态文档字段、UNNEST、LET 及 DDL/DML。 |
+
 ## 待接入的 SQL 前端
 
 连接入口和 JDBC 预设记录驱动类别。下表按是否已有本地 Lexer、Parser、语义及 IR 路由记录方言进度。
@@ -118,6 +120,7 @@
 | 已接入本地编译 | Babelfish for PostgreSQL（TDS） | 覆盖范围见第 51 项。已在 Babelfish 4.4、5.4 和 6.1 的 TDS 端验证，桌面连接待接入。 |
 | 已接入本地编译 | SAP IQ（Sybase IQ） | 覆盖范围见第 52 项。服务端与桌面连接待接入。 |
 | 已接入本地编译 | Aurora DSQL | 覆盖范围见第 53 项。服务端与桌面连接待接入。 |
+| 已接入本地编译 | Couchbase SQL++ Query Service | 覆盖范围见第 54 项。桌面连接待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -154,6 +157,7 @@
 | Babelfish | 74 | T-SQL 词法与目录绑定、GO、TOP 百分比、版本化 OFFSET/FETCH、FOR 输出限制、执行计划、ROWVERSION 配置和写入语义 |
 | SAP IQ | 83 | 标识符、行限制、无符号整数、原生时间与大字段类型、精确数值、字节长度、dbspace、RLV、IQ UNIQUE、HG/CMP/WD 等索引及列绑定 |
 | Aurora DSQL | 194 | 标识符、字符串、CTE、查询绑定、异步索引、索引表达式和类型、提交阶段行锁、列存储模式和类型、序列与标识列 CACHE、外键绑定、约束维护和事务边界 |
+| Couchbase SQL++ | 78 | JSON 字符、标识符、参数、MISSING、对象、数组、字段与切片、集合谓词、单值投影及分页 |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -564,3 +568,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Aurora DSQL 增加约束 NOT VALID、异步 VALIDATE CONSTRAINT、约束重命名及外键时机。脚本目录绑定外键的本地列和已知目标列，提交校验任务时只记录待确认的状态。列 STORAGE 修改会验证已知定长类型。新增 48 条用例，共 10,540 条。 [ALTER TABLE](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/alter-table-syntax-support.html) · [外键定义](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/create-table-syntax-support.html#foreign-key-constraints)
 
 - 2026-12-06 · Aurora DSQL 的事务 IR 保留开始时固定快照与 SET CONSTRAINTS 时机。脚本上下文检查同一事务内的 DDL 数量、DDL 与写语句混用及只读写入，识别写入 CTE 和 EXPLAIN ANALYZE。SET CONSTRAINTS 对目录已知的目标检查可延迟外键，未取得的元数据保留给服务器确认。新增 33 条用例，共 10,573 条。 [事务语法](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-postgresql-compatibility-supported-sql-features.html#transaction-control-language-tcl) · [约束时机](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/set-constraints-syntax-support.html) · [DDL 事务](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-ddl.html)
+
+- 2026-12-06 · Couchbase SQL++ Query Service 接入独立前端，配置名为 couchbase，支持 n1ql 和 couchbase-sql++ 别名。字符串按原生作用域识别转义，JSON 构造、MISSING、数组切片与单值投影写入 AST/IR，分页检查可静态确定的非法值。新增 78 条用例，共 10,651 条。已通过 Couchbase Community 7.6.2 核对，参数用例绑定实际数据后执行。 [字面量](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/literals.html) · [投影](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/selectclause.html) · [运算符](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/operators.html)

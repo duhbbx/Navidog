@@ -67,6 +67,7 @@ enum class Dialect {
   KsqlDb,
   Netezza,
   VoltDb,
+  CouchbaseSql,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -226,6 +227,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::SynapseDedicated || profile.extension == SqlExtension::AlloyDb ||
          profile.extension == SqlExtension::SapAse || profile.extension == SqlExtension::Yellowbrick ||
          profile.extension == SqlExtension::Babelfish || profile.extension == SqlExtension::AuroraDsql ||
+         profile.dialect == Dialect::CouchbaseSql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -465,6 +467,11 @@ enum class ExprKind {
   OracleAssociativeIterator,
   OracleIteratorQuery,
   OracleIteratorDynamicQuery, // SQL text followed by positional input binds.
+  CouchbaseMissing,
+  CouchbaseObject, // Alternating key and value expressions in source order.
+  CouchbaseField, // The first operand is the receiver and name is the field.
+  CouchbaseSlice, // Receiver and written bounds. The value records which bounds are present.
+  CouchbasePresenceTest,
   OracleIteratorCursor
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
@@ -1046,6 +1053,7 @@ struct GroupedRowLimit {
   std::vector<OrderItem> order;
   SourceRange origin;
 };
+enum class CouchbaseProjectionMode { Raw, Value, Element };
 enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection, HsqlPrefix, SqlAnywhereFirst, SqlAnywhereTop, TimesTenFirst, TimesTenRows, SapAseRows };
 struct TdengineDuration {
   std::uint64_t amount;
@@ -4889,6 +4897,7 @@ struct Statement {
   RelationId from = 0;
 
   SourceRange range;
+  std::optional<CouchbaseProjectionMode> couchbaseProjection;
   bool distinct = false;
   std::optional<GoogleSqlValueTableSyntax> googleSqlValueTable;
   bool accessDistinctRow = false;
@@ -5725,6 +5734,7 @@ struct ModelStatement {
 
   QueryId id = 0;
   NameResolutionContext context;
+  std::optional<CouchbaseProjectionMode> couchbaseProjection;
   bool distinct = false;
   std::shared_ptr<const ModelGoogleSqlValueTable> googleSqlValueTable;
   bool accessDistinctRow = false;

@@ -76,6 +76,7 @@ void validateGreenplumTable(Compilation &, const ModelStatement &);
 TypeResolution resolveSapIqType(const BasicTypeSpec<std::vector<std::string>> &, TypeUse);
 void validateSapIqIndex(Compilation &, const ModelStatement &);
 void validateAuroraDsqlStorage(Compilation &);
+void validateCouchbaseSqlPagination(Compilation &);
 std::optional<Diagnostic> declareAuroraDsqlConstraints(TableDefinition &, const ModelDdl &);
 std::optional<Diagnostic> applyAuroraDsqlTableChanges(TableDefinition &, const ModelDdl &);
 void validateYellowbrickLayout(Compilation &, ModelStatement &, TableDefinition);
@@ -711,6 +712,7 @@ protected:
   bool damengAutoIncrementOption(DdlSyntax &);
   virtual ExprId specializedValue() { return 0; }
   virtual ExprId postfix(ExprId base);
+  virtual ExprId dialectPredicate(ExprId, int) { return 0; }
   virtual void dmlTop(Statement &);
   virtual void selectBeforeQuantifier(SelectStatement &) {}
   virtual void selectPrefix(SelectStatement &statement);

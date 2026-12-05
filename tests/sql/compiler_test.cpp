@@ -392,6 +392,37 @@ void auroraDsqlTransactionState() {
   CHECK(!submit("COMMIT;"));
   CHECK(session.findTable({}, {"app", "committed"}));
 }
+void couchbaseSqlJsonAndProjection() {
+  const auto profile = parseDialectProfile("couchbase");
+  CHECK(profile && profile->dialect == Dialect::CouchbaseSql && analysisOnlyProfile(*profile));
+  CHECK(parseDialectProfile("n1ql") == profile && parseDialectProfile("couchbase-sql++") == profile);
+  const auto result = compile(profile->dialect, R"sql(
+    SELECT DISTINCT VALUE {
+      "item": [{"field": 1}, MISSING][0].field,
+      "absent": MISSING IS NOT NULL,
+      "head": [1,2,3][:2],
+      "label": '\u4e2d\uD83D\uDE80'
+    } OFFSET 0 LIMIT 4;
+  )sql");
+  success(*result);
+  const auto &query = result->model.at(result->model.roots.front() - 1);
+  CHECK(query.couchbaseProjection == CouchbaseProjectionMode::Value && query.distinct);
+  CHECK(query.limit && query.offset);
+  const auto &object = query.expressions.at(query.projections.front().expression);
+  CHECK(object.kind == ExprKind::CouchbaseObject && object.operands.size() == 8);
+  const auto &field = query.expressions.at(object.operands.at(1));
+  CHECK(field.kind == ExprKind::CouchbaseField && field.name == std::vector<std::string>{"field"});
+  const auto &missingTest = query.expressions.at(object.operands.at(3));
+  CHECK(missingTest.kind == ExprKind::CouchbasePresenceTest && missingTest.value == "IS NOT NULL");
+  const auto &missing = query.expressions.at(missingTest.operands.front());
+  CHECK(missing.kind == ExprKind::CouchbaseMissing && result->model.types.get(missing.sqlType).flavor == "missing");
+  const auto &slice = query.expressions.at(object.operands.at(5));
+  CHECK(slice.kind == ExprKind::CouchbaseSlice && slice.value == "[:end]" && slice.operands.size() == 2);
+  const auto &literal = query.expressions.at(object.operands.at(7));
+  CHECK(literal.value == "中🚀");
+  CHECK(dumpAST(*result).find("\"couchbaseProjection\":\"value\"") != std::string::npos);
+  CHECK(dumpModel(*result).find("\"couchbaseProjection\":\"value\"") != std::string::npos);
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11576,6 +11607,7 @@ int main() {
       {"Aurora DSQL sequences and identity retain cache and ownership", auroraDsqlSequenceOptionsAndIdentity},
       {"Aurora DSQL constraint jobs retain pending validation in the catalog", auroraDsqlConstraintValidationJobs},
       {"Aurora DSQL scripts model snapshot timing and rejected transaction boundaries", auroraDsqlTransactionState},
+      {"Couchbase SQL++ preserves JSON access, missing values and raw projections", couchbaseSqlJsonAndProjection},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

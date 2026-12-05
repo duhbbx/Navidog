@@ -139,6 +139,25 @@ private:
   bool nullOrdering() const override { return true; }
   int precedence(std::string_view op) const override;
 };
+class CouchbaseSqlParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  bool nameToken() const override;
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  ExprId specializedValue() override;
+  ExprId postfix(ExprId) override;
+  ExprId dialectPredicate(ExprId, int precedence) override;
+  std::pair<std::string, int> binaryOperator() const override;
+  int precedence(std::string_view) const override;
+  void selectPrefix(SelectStatement &) override;
+  void selectAfterProjections(SelectStatement &, bool) override;
+  void pagination(SelectStatement &) override;
+  void validateDialectStatement(const Statement &) override;
+};
+
 class AuroraDsqlParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;

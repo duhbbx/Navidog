@@ -2677,7 +2677,21 @@ class Inference {
       break;
     }
     case ExprKind::Exists:type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
-    case ExprKind::IsNull:case ExprKind::TruthTest:type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
+    case ExprKind::IsNull:case ExprKind::TruthTest:
+    case ExprKind::CouchbasePresenceTest:
+      type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
+    case ExprKind::CouchbaseMissing:
+      type.flavor = "missing";
+      break;
+    case ExprKind::CouchbaseObject:
+      type.flavor = "json-object";
+      break;
+    case ExprKind::CouchbaseSlice:
+      type.flavor = "json-array";
+      type.arrayDimensions = 1;
+      break;
+    case ExprKind::CouchbaseField:
+      break;
     case ExprKind::PostgresJsonPredicate:
       type = categoryType(ValueType::Boolean, child(0).nullability);
       break;
@@ -3029,6 +3043,12 @@ class Inference {
       }
       break;
     case ExprKind::ArrayConstructor:
+      if (c.dialect == Dialect::CouchbaseSql) {
+        type.flavor = "json-array";
+        type.arrayDimensions = 1;
+        type.nullability = Nullability::NotNull;
+        break;
+      }
       if (e.query) {
         const auto &nested = c.model.queries.at(e.query - 1);
         type = nested.googleSqlValueTable ? googleSqlValueType(nested, depth + 1) :
@@ -3091,6 +3111,7 @@ class Inference {
       break;
     }
     case ExprKind::Subscript: {
+      if (c.dialect == Dialect::CouchbaseSql) break;
       type=child(0);
       if (c.dialect == Dialect::Drill) {
         for (std::size_t i = 1; i < e.operands.size(); ++i) {

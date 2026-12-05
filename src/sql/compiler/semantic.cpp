@@ -100,6 +100,7 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
       continue;
     }
     if (e.kind == ExprKind::LikeEscape || e.kind == ExprKind::IsNull || e.kind == ExprKind::TruthTest ||
+        e.kind == ExprKind::CouchbasePresenceTest ||
         e.kind == ExprKind::PostgresJsonPredicate || e.kind == ExprKind::In ||
         e.kind == ExprKind::Between || e.kind == ExprKind::Quantified ||
         e.kind == ExprKind::Exists) {
@@ -2433,6 +2434,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
       c.options.extension == SqlExtension::PolarDbX) validateShardLayouts(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
+  if (c.dialect == Dialect::CouchbaseSql) validateCouchbaseSqlPagination(c);
   if (c.options.extension == SqlExtension::AuroraDsql) validateAuroraDsqlStorage(c);
   if (c.dialect == Dialect::Flink) validateFlinkLayouts(c);
   if (c.dialect == Dialect::Ydb) validateYdbNumericLiterals(c);

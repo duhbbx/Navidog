@@ -445,6 +445,16 @@ const char *kind(ExprKind k) {
     return "postgresJsonPredicate";
   case ExprKind::TruthTest:
     return "truthTest";
+  case ExprKind::CouchbaseMissing:
+    return "couchbaseMissing";
+  case ExprKind::CouchbaseObject:
+    return "couchbaseObject";
+  case ExprKind::CouchbaseField:
+    return "couchbaseField";
+  case ExprKind::CouchbaseSlice:
+    return "couchbaseSlice";
+  case ExprKind::CouchbasePresenceTest:
+    return "couchbasePresenceTest";
   case ExprKind::Case:
     return "case";
   case ExprKind::Subquery:
@@ -1967,6 +1977,12 @@ void sqlServerPermissionJson(std::ostream &out, const std::shared_ptr<const Spec
   if (command->revokeTo) out << ",\"revokeTo\":true";
   out << '}';
 }
+void couchbaseProjectionJson(std::ostream &out, std::optional<CouchbaseProjectionMode> projection) {
+  if (!projection) return;
+  constexpr const char *modes[]{"raw", "value", "element"};
+  out << ",\"couchbaseProjection\":" << json(modes[static_cast<std::size_t>(*projection)]);
+}
+
 template<class Spec, class WriteName, class WriteQualified>
 void transactionJson(std::ostream &out, const std::optional<Spec> &transaction,
                      WriteName writeName, WriteQualified writeQualified) {
@@ -4154,6 +4170,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   sqlServerScalarsJson(out, c, s, [](const auto &item) -> const auto & { return item.variable; });
   inspectionJson(out, s.inspection, [&](const auto &n) { names(out, c, {n}); },
                   [&](const auto &target) { names(out, c, target); });
+  couchbaseProjectionJson(out, s.couchbaseProjection);
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); },
       [&](const auto &name) { names(out, c, name); });
   oracleSessionJson(out, s.oracleSession);
@@ -4553,6 +4570,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     sqlServerScalarsJson(out, c, m, [](const auto &item) -> const auto & { return item.binding.variable; });
     inspectionJson(out, m.inspection, [&](const auto &n) { out << json(n); },
                     [&](const auto &target) { strings(out, target); });
+    couchbaseProjectionJson(out, m.couchbaseProjection);
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); },
         [&](const auto &name) { strings(out, name); });
     oracleSessionJson(out, m.oracleSession);
