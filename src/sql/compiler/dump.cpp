@@ -4356,7 +4356,7 @@ std::string dumpAST(const Compilation &c) {
     if (e.openGaussIncomingValue) out << ",\"openGaussIncomingValue\":true";
     out << ",\"operands\":";
     numbers(out, e.operands);
-    if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
+    if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
     windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
     oracleIteratorJson(out, c, e);
     oracleListAggJson(out, e.oracleListAgg);
@@ -4589,7 +4589,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ",\"expandedOutputField\":" << e.expandedOutputField;
       out << ",\"operands\":";
       numbers(out, e.operands);
-      if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
+      if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
       windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
       oracleIteratorJson(out, c, e);
     oracleListAggJson(out, e.oracleListAgg);

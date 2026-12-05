@@ -213,7 +213,8 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     } while (eat(","));
     expect(")");
   } else if(base=="INTERVAL" && type.name.size()==1 && !type.name[0].quoted)intervalTypeTail(type);
-  else if ((at("(") || at("<")) && specializedTypeArguments(type)) {
+  else if ((at("(") || at("<") || (context_.dialect == Dialect::GoogleSql && at("<>"))) &&
+           specializedTypeArguments(type)) {
     base = asciiUpper(context_.ast.identifier(type.name.back().identifier));
   } else if (at("(")) {
     expect("(");
@@ -282,7 +283,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     type.arrayDimensions = static_cast<int>(type.firebirdArrayBounds.size());
     if (at("[")) fail("Firebird array dimensions use one comma-separated bracket list");
   }
-  while (eat("[")) {
+  while (context_.dialect != Dialect::GoogleSql && eat("[")) {
     if (!ddlGrammar().postgres)
       fail("array types are PostgreSQL-specific in this frontend");
     expect("]");

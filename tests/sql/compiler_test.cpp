@@ -154,6 +154,27 @@ void warehouseSqlFrontends() {
   CHECK(projection(*literals, 2).value == R"(\u00E9)");
   CHECK(projection(*literals, 3).value == "2026-12-05");
   CHECK(projection(*literals, 4).value == std::string(1, '\0'));
+
+  const auto arrayConstructors = compile(Dialect::GoogleSql,
+      "SELECT ARRAY<INT64>[], ARRAY<STRUCT<id INT64, label STRING>>[(1,'x')], "
+      "STRUCT(1 AS id, 'x'), ARRAY(SELECT STRUCT(2 AS id));", options);
+  success(*arrayConstructors);
+  const auto &empty = arrayConstructors->model.types.get(projection(*arrayConstructors, 0).sqlType);
+  CHECK(empty.family == TypeFamily::Integer && empty.bits == 64 && empty.arrayDimensions == 1);
+  const auto &declared = projection(*arrayConstructors, 1);
+  CHECK(declared.kind == ExprKind::ArrayConstructor && declared.castType);
+  CHECK(arrayConstructors->source.slice(declared.origin) == "ARRAY<STRUCT<id INT64, label STRING>>[(1,'x')]");
+  const auto &records = arrayConstructors->model.types.get(declared.sqlType);
+  CHECK(records.arrayDimensions == 1 && records.structured);
+  CHECK((records.structured->names == std::vector<std::string>{"id", "label"}));
+  CHECK(records.structured->fields.at(0).family == TypeFamily::Integer);
+  CHECK(records.structured->fields.at(1).family == TypeFamily::String);
+  const auto &row = arrayConstructors->model.types.get(projection(*arrayConstructors, 2).sqlType);
+  CHECK(row.structured && (row.structured->names == std::vector<std::string>{"id", ""}));
+  const auto &subquery = arrayConstructors->model.types.get(projection(*arrayConstructors, 3).sqlType);
+  CHECK(subquery.arrayDimensions == 1 && subquery.structured && subquery.structured->names.front() == "id");
+  CHECK(dumpAST(*arrayConstructors).find("\"arrayType\":") != std::string::npos);
+  CHECK(dumpModel(*arrayConstructors).find("\"arrayType\":") != std::string::npos);
 }
 void cloudSqlFrontends() {
   const auto redshift = parseDialectProfile("redshift");

@@ -660,6 +660,191 @@ class Inference {
     result.structured = std::move(merged);
     return result;
   }
+  static bool googleSqlDateLiteral(std::string_view text) {
+    const auto first = text.find('-'), last = text.rfind('-');
+    if (first != 4 || first == last || last - first < 2 || last - first > 3 ||
+        text.size() - last < 2 || text.size() - last > 3) return false;
+    const auto digits = [](std::string_view field) {
+      int number = 0;
+      for (char digit : field) {
+        if (digit < '0' || digit > '9') return 0;
+        number = number * 10 + digit - '0';
+      }
+      return number;
+    };
+    const auto year = digits(text.substr(0, first));
+    const auto month = digits(text.substr(first + 1, last - first - 1));
+    const auto day = digits(text.substr(last + 1));
+    if (!year || !month || month > 12 || !day) return false;
+    constexpr int days[]{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return day <= days[month - 1] + leap;
+  }
+
+  bool googleSqlTimeLiteral(std::string_view text) {
+    const auto first = text.find(':'), last = text.rfind(':'), point = text.find('.');
+    if (first == text.npos || first == last || (point != text.npos && point < last)) return false;
+    const auto secondsEnd = point == text.npos ? text.size() : point;
+    const auto fieldWithin = [](std::string_view field, int maximum) {
+      if (field.empty() || field.size() > 2 || field.front() < '0' || field.front() > '9') return false;
+      int number = 0;
+      const auto end = field.data() + field.size();
+      const auto result = std::from_chars(field.data(), end, number);
+      return result.ec == std::errc{} && result.ptr == end && number <= maximum;
+    };
+    if (!fieldWithin(text.substr(0, first), 23) ||
+        !fieldWithin(text.substr(first + 1, last - first - 1), 59) ||
+        !fieldWithin(text.substr(last + 1, secondsEnd - last - 1), 60)) return false;
+    if (point == text.npos) return true;
+    if (point == text.size() - 1) return false;
+    for (char digit : text.substr(point + 1)) {
+      tick(0);
+      if (digit < '0' || digit > '9') return false;
+    }
+    return true;
+  }
+
+  bool googleSqlDecimalLiteral(std::string_view text, const SqlType &type) {
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == text.npos) return false;
+    text = text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+    if (text.front() == '+' || text.front() == '-') text.remove_prefix(1);
+    std::int64_t digits = 0, integerDigits = 0;
+    std::optional<std::int64_t> firstSignificant;
+    bool point = false;
+    std::size_t offset = 0;
+    for (; offset < text.size(); ++offset) {
+      tick(0);
+      const char ch = text[offset];
+      if (ch == '.' && !point) {
+        point = true;
+      } else if (ch >= '0' && ch <= '9') {
+        if (ch != '0' && !firstSignificant) firstSignificant = digits;
+        ++digits;
+        if (!point) ++integerDigits;
+      } else {
+        break;
+      }
+    }
+    if (!digits) return false;
+    int exponent = 0;
+    if (offset < text.size()) {
+      const char marker = text[offset++];
+      if (marker != 'e' && marker != 'E') return false;
+      auto exp = text.substr(offset);
+      if (!exp.empty() && exp.front() == '+') {
+        exp.remove_prefix(1);
+        if (!exp.empty() && exp.front() == '-') return false;
+      }
+      const auto parsed = std::from_chars(exp.data(), exp.data() + exp.size(), exponent);
+      if (parsed.ec != std::errc{} || parsed.ptr != exp.data() + exp.size()) return false;
+    }
+    if (!firstSignificant || !type.precision || !type.scale) return true;
+    const auto whole = integerDigits - *firstSignificant + exponent;
+    // BIGNUMERIC has part of a 39th integral digit. Leave its exact boundary to the engine.
+    const int limit = *type.precision - *type.scale + int(type.flavor == "bignumeric");
+    return whole <= limit;
+  }
+
+  bool googleSqlCoercible(const ModelStatement &q, ExprId id,
+                           const SqlType &input, const SqlType &target, std::size_t depth) {
+    tick(depth);
+    if (input.family == TypeFamily::Null) return true;
+    if (input.arrayDimensions != target.arrayDimensions) return false;
+    if (input.structured && target.structured) {
+      const auto &left = *input.structured, &right = *target.structured;
+      if (left.kind != right.kind || left.fields.size() != right.fields.size()) return false;
+      const ModelExpression *expr = id ? &q.expressions.at(id) : nullptr;
+      for (std::size_t field = 0; field < left.fields.size(); ++field) {
+        const auto child = expr && expr->kind == ExprKind::Row && field < expr->operands.size()
+            ? expr->operands[field] : ExprId{};
+        if (!googleSqlCoercible(q, child, left.fields[field], right.fields[field], depth + 1)) return false;
+      }
+      return true;
+    }
+    if (input.family == TypeFamily::Unknown && input.opaqueName.empty() && !input.structured) return true;
+    if (target.family == TypeFamily::Unknown && target.opaqueName.empty() && !target.structured) return true;
+    if (input.family == target.family && !input.structured && !target.structured) {
+      if (!input.opaqueName.empty() && !target.opaqueName.empty()) return input.opaqueName == target.opaqueName;
+      if (input.family == TypeFamily::Timestamp && input.timeZone != TimeZoneKind::Unknown &&
+          target.timeZone != TimeZoneKind::Unknown) return input.timeZone == target.timeZone;
+      if (input.family == TypeFamily::Decimal && input.flavor == "bignumeric")
+        return target.flavor == "bignumeric";
+      return !input.arrayDimensions || input.bits == target.bits;
+    }
+    if (input.arrayDimensions) return false;
+    if (input.family == TypeFamily::Integer &&
+        (target.family == TypeFamily::Floating || target.family == TypeFamily::Decimal)) return true;
+    if (input.family == TypeFamily::Decimal && target.family == TypeFamily::Floating) return true;
+    if (c.options.extension != SqlExtension::Spanner && input.family == TypeFamily::Date &&
+        target.family == TypeFamily::Timestamp && target.timeZone == TimeZoneKind::Without) return true;
+    if (!id) return false;
+    const auto &value = q.expressions.at(id);
+    if (value.kind == ExprKind::String && input.family == TypeFamily::String) {
+      if (target.family == TypeFamily::Date) return googleSqlDateLiteral(value.value);
+      if (target.family == TypeFamily::Time) return googleSqlTimeLiteral(value.value);
+      return target.family == TypeFamily::Timestamp;
+    }
+    if (input.family == TypeFamily::Floating && target.family == TypeFamily::Decimal) {
+      const bool sign = value.kind == ExprKind::Unary && (value.value == "+" || value.value == "-");
+      const auto &literal = sign ? q.expressions.at(value.operands.front()) : value;
+      return literal.kind == ExprKind::Number && googleSqlDecimalLiteral(literal.value, target);
+    }
+    return false;
+  }
+
+  SqlType googleSqlArrayType(const ModelStatement &query, const ModelExpression &e,
+                             const std::vector<SqlType> &elements) {
+    if (std::any_of(elements.begin(), elements.end(), [](const auto &element) { return element.arrayDimensions > 0; })) {
+      c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY elements cannot be arrays");
+      return {};
+    }
+    SqlType type;
+    if (e.castType) {
+      const auto declared = resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Literal);
+      if (!declared.error.empty()) {
+        c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, declared.error);
+        return {};
+      }
+      type = declared.type;
+      --type.arrayDimensions;
+      for (std::size_t i = 0; i < elements.size(); ++i)
+        if (!googleSqlCoercible(query, e.operands[i], elements[i], type, 0))
+          c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(e.operands[i]).origin,
+                   "GoogleSQL ARRAY element does not coerce to its declared type");
+    } else {
+      type = trinoCommonTypes(elements, 0);
+      if (std::all_of(elements.begin(), elements.end(), [](const auto &item) { return item.family == TypeFamily::Null; })) {
+        type.family = TypeFamily::Integer;
+        type.bits = 64;
+        type.unsignedInteger = false;
+      } else if (type.family == TypeFamily::Unknown && !type.structured && type.opaqueName.empty()) {
+        const SqlType *supertype = nullptr;
+        for (const auto &item : elements) {
+          tick(0);
+          const int rank = item.family == TypeFamily::Floating ? 3 : item.family == TypeFamily::Decimal ? 2 : 1;
+          const int current = !supertype ? 0 : supertype->family == TypeFamily::Floating ? 3 :
+              supertype->family == TypeFamily::Decimal ? 2 : 1;
+          if (item.family != TypeFamily::Null && item.family != TypeFamily::Unknown && rank > current)
+            supertype = &item;
+        }
+        if (supertype) {
+          for (std::size_t i = 0; i < elements.size(); ++i) {
+            if (!googleSqlCoercible(query, e.operands[i], elements[i], *supertype, 0)) {
+              c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(e.operands[i]).origin,
+                       "GoogleSQL ARRAY elements have incompatible types");
+              return {};
+            }
+          }
+          type = *supertype;
+        }
+      }
+    }
+    ++type.arrayDimensions;
+    type.nullability = Nullability::NotNull;
+    return type;
+  }
+
   SqlType arrayType(QueryId query,ExprId id,const ModelExpression &e,std::vector<SqlType> elements) {
     if (c.options.extension == SqlExtension::DuckDb) {
       const auto type = common(elements);
@@ -669,33 +854,9 @@ class Inference {
       list.nullability = Nullability::NotNull;
       return list;
     }
+    if (c.dialect == Dialect::GoogleSql) return googleSqlArrayType(c.model.at(query - 1), e, elements);
     if (c.dialect == Dialect::Trino || isWarehouseSql(c.dialect)) {
-      if (c.dialect == Dialect::GoogleSql && std::any_of(elements.begin(), elements.end(),
-              [](const auto &element) { return element.arrayDimensions > 0; })) {
-        c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY elements cannot be arrays");
-        return {};
-      }
       auto type = trinoCommonTypes(elements, 0);
-      if (c.dialect == Dialect::GoogleSql && type.family == TypeFamily::Unknown && !elements.empty()) {
-        const auto numeric = [](TypeFamily family) {
-          return family == TypeFamily::Integer || family == TypeFamily::Decimal || family == TypeFamily::Floating;
-        };
-        bool hasFloat = false, hasNumber = false, hasTextOrBool = false, numericOnly = true;
-        for (const auto &element : elements) {
-          hasFloat |= element.family == TypeFamily::Floating;
-          hasNumber |= numeric(element.family);
-          hasTextOrBool |= element.family == TypeFamily::String || element.family == TypeFamily::Boolean;
-          numericOnly &= numeric(element.family) || element.family == TypeFamily::Null;
-        }
-        if (hasNumber && hasTextOrBool) {
-          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY elements have incompatible types");
-          return {};
-        }
-        if (hasFloat && numericOnly) {
-          type.family = TypeFamily::Floating;
-          type.bits = 64;
-        }
-      }
       if (elements.empty()) type.family = TypeFamily::Null;
       ++type.arrayDimensions;
       type.nullability = Nullability::NotNull;
@@ -2151,10 +2312,15 @@ class Inference {
     case ExprKind::TypedLiteral:
       if(e.castType) {
         validate(*e.castType,TypeUse::Literal);
-        const auto resolved = c.options.extension == SqlExtension::AlloyDb
+        const auto resolved = c.dialect == Dialect::GoogleSql || c.options.extension == SqlExtension::AlloyDb
             ? resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Literal)
             : resolveDeclaredType(*e.castType, c.dialect, TypeUse::Literal);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        if (c.dialect == Dialect::GoogleSql && resolved.error.empty() &&
+            ((type.family == TypeFamily::Date && !googleSqlDateLiteral(e.value)) ||
+             (type.family == TypeFamily::Time && !googleSqlTimeLiteral(e.value)) ||
+             (type.family == TypeFamily::Decimal && !googleSqlDecimalLiteral(e.value, type))))
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "invalid GoogleSQL typed literal");
         if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVector(type))
           checkAlloyDbVectorLiteral(type, e.value, e.origin);
         if (c.dialect == Dialect::Firebird &&
@@ -2624,9 +2790,23 @@ class Inference {
     }
     case ExprKind::Between:type.nullability=combined(operands);break;
     case ExprKind::Row:
-      if (c.dialect == Dialect::Trino) {
+      if (c.dialect == Dialect::GoogleSql && e.castType) {
+        const auto declared = resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Literal);
+        if (!declared.error.empty() || !declared.type.structured || declared.type.structured->fields.size() != operands.size()) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, declared.error.empty() ?
+                   "GoogleSQL STRUCT values must match the declared field count" : declared.error);
+          break;
+        }
+        type = declared.type;
+        for (std::size_t i = 0; i < operands.size(); ++i)
+          if (!googleSqlCoercible(q, e.operands[i], operands[i], type.structured->fields[i], 0))
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[i]).origin,
+                     "GoogleSQL STRUCT field does not coerce to its declared type");
+        type.nullability = Nullability::NotNull;
+      } else if (c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql) {
         auto row = std::make_shared<StructuredSqlType>();
         row->kind = StructuredTypeKind::Row;
+        if (c.dialect == Dialect::GoogleSql) row->names = e.name;
         row->names.resize(operands.size());
         row->fields = operands;
         type.structured = std::move(row);
@@ -2636,7 +2816,13 @@ class Inference {
     case ExprKind::ArrayConstructor:
       if (e.query) {
         type=commonResult({projected(e.query,0,depth+1)});
-        if (type.family!=TypeFamily::Unknown || !type.opaqueName.empty()) type.arrayDimensions=1;
+        if (c.dialect == Dialect::GoogleSql && type.arrayDimensions) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY subqueries cannot produce nested arrays");
+          type = {};
+        } else if (type.family != TypeFamily::Unknown || !type.opaqueName.empty() || type.structured ||
+                   c.dialect == Dialect::GoogleSql) {
+          type.arrayDimensions = 1;
+        }
         type.nullability=Nullability::NotNull;
       } else type=arrayType(query,id,e,std::move(operands));
       break;

@@ -1087,6 +1087,11 @@ ExprId Parser::patternEscapeOperand(int minimum) {
 // type 'text' syntax overlaps function calls with string aliases; other
 // frontends only recognize their supported direct temporal prefixes.
 bool Parser::typedLiteralAhead() const {
+  if (context_.dialect == Dialect::GoogleSql &&
+      (at("NUMERIC") || (context_.options.extension != SqlExtension::Spanner &&
+                         (at("DECIMAL") || at("BIGNUMERIC") || at("BIGDECIMAL") || at("DATETIME")))) &&
+      cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String)
+    return true;
   if (context_.dialect == Dialect::H2 && at("JSON") &&
       cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String)
     return true;
@@ -1162,6 +1167,7 @@ ExprId Parser::arrayConstructor(bool named) {
     if (bracketRows && context_.dialect == Dialect::H2)
       fail("H2 nested arrays require ARRAY before each nested array");
     do {
+      if (context_.dialect == Dialect::GoogleSql && at("]")) fail("expected an array element after ','");
       if (!duckDb && at("[") != bracketRows) fail("nested bracket arrays require a list of bracket rows");
       elements.push_back(bracketRows?arrayConstructor(false):expression());
     } while (eat(",") && !(duckDb && at("]")));

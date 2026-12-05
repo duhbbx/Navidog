@@ -1,0 +1,160 @@
+# GoogleSQL arrays and structs based on declared element types and lossless coercion.
+case array-untyped-empty valid <<SQL
+SELECT [];
+SQL
+case array-untyped-null valid <<SQL
+SELECT [NULL,NULL];
+SQL
+case array-typed-empty valid <<SQL
+SELECT ARRAY<INT64>[], ARRAY<BYTES>[];
+SQL
+case array-keyword-without-type valid <<SQL
+SELECT ARRAY[1,2], ARRAY[];
+SQL
+case array-int64-null valid <<SQL
+SELECT ARRAY<INT64>[NULL, 1, -2];
+SQL
+case array-string valid <<SQL
+SELECT ARRAY<STRING>['abc', r'\d+', NULL];
+SQL
+case array-bytes valid <<SQL
+SELECT ARRAY<BYTES>[B'\xFF', br'\xFF', NULL];
+SQL
+case array-bytes-not-text semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<BYTES>['abc'];
+SQL
+case array-text-not-bytes semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<STRING>[b'abc'];
+SQL
+case array-boolean-not-number semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<BOOL>[1,2];
+SQL
+case array-float-can-widen-int valid <<SQL
+SELECT ARRAY<FLOAT64>[1,2.5,3];
+SQL
+case array-int-cannot-narrow-float semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<INT64>[1,2.5];
+SQL
+case array-int-cannot-coerce-text semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<INT64>['2'];
+SQL
+case array-mixed-int-and-numeric valid <<SQL
+SELECT [1, NUMERIC '2.5'];
+SQL
+case array-mixed-int-and-float valid <<SQL
+SELECT [1, 2.5];
+SQL
+case array-mixed-number-and-bytes semantic-error InvalidQueryShape <<SQL
+SELECT [1, b'abc'];
+SQL
+case array-numeric-decimal-literals valid <<SQL
+SELECT ARRAY<NUMERIC>[1, -2.5, NUMERIC ' -5.4e+2 '];
+SQL
+case array-numeric-rejects-literal-out-of-range semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<NUMERIC>[1e35];
+SQL
+case array-numeric-rejects-float-column semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<NUMERIC>[v] FROM (SELECT 1.25 AS v);
+SQL
+case array-big-numeric-type valid <<SQL
+SELECT ARRAY<BIGNUMERIC>[1, BIGNUMERIC '1e37'];
+SQL
+case array-numeric-malformed-exponent semantic-error InvalidQueryShape <<SQL
+SELECT NUMERIC '1e-';
+SQL
+case array-numeric-invalid-text semantic-error InvalidQueryShape <<SQL
+SELECT NUMERIC 'bogus';
+SQL
+case array-date-literal-coercion valid <<SQL
+SELECT ARRAY<DATE>['2026-2-5', DATE '2028-02-29'];
+SQL
+case array-date-rejects-invalid-calendar-day semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<DATE>['2026-2-29'];
+SQL
+case array-date-rejects-zero-year semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<DATE>['0000-01-01'];
+SQL
+case array-date-rejects-date-shaped-column semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<DATE>[v] FROM (SELECT '2026-12-05' AS v);
+SQL
+case array-nested-typed-array-rejected syntax-error InvalidQueryShape <<SQL
+SELECT ARRAY<ARRAY<INT64>>[[1]];
+SQL
+case array-typed-rejects-nested-values semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<INT64>[[1]];
+SQL
+case array-parameterized-type-rejected syntax-error ExpectedToken <<SQL
+SELECT ARRAY<STRING(5)>['hello'];
+SQL
+case array-trailing-comma-rejected syntax-error ExpectedToken <<SQL
+SELECT ARRAY<INT64>[1,2,];
+SQL
+case array-tuple-elements valid <<SQL
+SELECT [(1,'two'),(2,'three')];
+SQL
+case array-typed-named-struct valid <<SQL
+SELECT ARRAY<STRUCT<item_id INT64, label STRING>>[(1,'two')];
+SQL
+case array-typed-nameless-struct valid <<SQL
+SELECT ARRAY<STRUCT<INT64, STRING>>[(1,'two')];
+SQL
+case array-typed-struct-field-coercion valid <<SQL
+SELECT ARRAY<STRUCT<item_id INT64, event_date DATE>>[(1,'2026-12-05')];
+SQL
+case array-typed-struct-field-type-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<STRUCT<item_id INT64, label STRING>>[('two',1)];
+SQL
+case array-typed-struct-width-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<STRUCT<item_id INT64, label STRING>>[(2,'x',3)];
+SQL
+case array-empty-struct valid <<SQL
+SELECT ARRAY<STRUCT<>>[STRUCT()];
+SQL
+case array-struct-fields-can-contain-arrays valid <<SQL
+SELECT ARRAY<STRUCT<ids ARRAY<INT64>>>[STRUCT([1,2] AS ids)];
+SQL
+case array-query-scalar valid <<SQL
+SELECT ARRAY(SELECT id FROM (SELECT 1 AS id));
+SQL
+case array-query-returns-one-struct valid <<SQL
+SELECT ARRAY(SELECT STRUCT(1 AS id, 'abc' AS label));
+SQL
+case array-query-multiple-columns-rejected semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY(SELECT 1, 'x');
+SQL
+case array-query-nested-array-rejected semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY(SELECT [1,2]);
+SQL
+case struct-typeless-named-and-anonymous valid <<SQL
+SELECT STRUCT(1 AS a, 'x');
+SQL
+case struct-declared-field-types valid <<SQL
+SELECT STRUCT<item_id INT64, label STRING>(1, 'x');
+SQL
+case struct-declared-cannot-mix-field-aliases syntax-error ExpectedToken <<SQL
+SELECT STRUCT<item_id INT64>(1 AS next_name);
+SQL
+case struct-declared-field-width-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT STRUCT<item_id INT64, label STRING>(1);
+SQL
+case struct-declared-field-type-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT STRUCT<item_id INT64, label STRING>('x', 1);
+SQL
+case array-time-literal-coercion valid <<SQL
+SELECT ARRAY<TIME>['1:2:3', TIME '12:34:56.1234'];
+SQL
+case array-time-rejects-invalid-hour semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<TIME>['24:00:00'];
+SQL
+case array-time-rejects-missing-seconds semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<TIME>['01:02'];
+SQL
+case array-time-rejects-timezone semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<TIME>['23:59:59Z'];
+SQL
+case array-time-rejects-unfinished-fraction semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<TIME>['01:02:03.'];
+SQL
+case invalid-time-literal semantic-error InvalidQueryShape <<SQL
+SELECT TIME '12:60:00';
+SQL

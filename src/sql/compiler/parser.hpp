@@ -479,6 +479,8 @@ protected:
   bool typedLiteralAhead() const;
   ExprId typedLiteral();
   Token googleSqlLiteralChunks(bool typed = false);
+  ExprId googleSqlArrayConstructor();
+  ExprId googleSqlStructConstructor();
   bool intervalAhead() const;
   ExprId intervalExpression();
   IntervalSpec trinoIntervalQualifier();

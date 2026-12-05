@@ -87,9 +87,16 @@ void GoogleSqlParser::tableRevision(TableSource &source, bool) {
 
 bool WarehouseSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (!isWarehouseSql(context_.dialect) && context_.dialect != Dialect::Impala) return false;
-  if (!at("<") || type.name.size() != 1 || type.name.front().quoted) return false;
+  if (type.name.size() != 1 || type.name.front().quoted) return false;
   const bool google = context_.dialect == Dialect::GoogleSql;
   const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  if (google && name == "STRUCT" && eat("<>")) {
+    auto fields = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+    fields->kind = StructuredTypeKind::Row;
+    type.structured = std::move(fields);
+    return true;
+  }
+  if (!at("<")) return false;
   if (name != "ARRAY" && name != "STRUCT" && (name != "MAP" || google)) return false;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("structured type nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -115,7 +122,7 @@ bool WarehouseSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &
     fields->fields.push_back(typeSpec());
     expect(",");
     fields->fields.push_back(typeSpec());
-  } else {
+  } else if (!google || !at(">")) {
     do {
       if (fields->fields.size() >= context_.options.limits.columnsPerQuery)
         fail("STRUCT field limit exceeded", DiagnosticCode::ResourceLimit);
@@ -148,9 +155,66 @@ Token Parser::googleSqlLiteralChunks(bool typed) {
   return literal;
 }
 
+ExprId Parser::googleSqlArrayConstructor() {
+  if (at("[") || at("[", 1)) return arrayConstructor(!at("["));
+  if (at("<", 1)) {
+    const auto start = current().range.begin;
+    auto type = typeSpec(true);
+    const auto rejectParameters = [&](const auto &visit, const auto &item) -> void {
+      if (!item.arguments.empty()) fail("GoogleSQL array literals cannot specify type parameters");
+      if (item.structured)
+        for (const auto &field : item.structured->fields) visit(visit, field);
+    };
+    rejectParameters(rejectParameters, type);
+    const auto id = arrayConstructor(false);
+    auto &literal = context_.ast.mutableExpression(id);
+    literal.value = "ARRAY";
+    literal.range.begin = start;
+    literal.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+    return id;
+  }
+  const auto start = take().range.begin;
+  expect("(");
+  if (!queryAhead()) fail("GoogleSQL ARRAY(...) requires a subquery");
+  const auto query = nestedQuery();
+  expect(")");
+  Expr array{ExprKind::ArrayConstructor, {start, previous().range.end}, "ARRAY", {}, {}};
+  array.query = query;
+  return node(std::move(array));
+}
+
+ExprId Parser::googleSqlStructConstructor() {
+  const auto start = current().range.begin;
+  Expr structure{ExprKind::Row, {start, start}, "STRUCT", {}, {}};
+  if (at("<", 1) || at("<>", 1))
+    structure.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec(true));
+  else
+    expect("STRUCT");
+  expect("(");
+  if (!at(")")) do {
+    if (structure.operands.size() >= context_.options.limits.columnsPerQuery)
+      fail("GoogleSQL STRUCT field count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
+    const auto field = expression();
+    requireScalar(field);
+    structure.operands.push_back(field);
+    if (eat("AS")) {
+      if (structure.castType) fail("typed GoogleSQL STRUCT fields cannot use AS aliases");
+      structure.name.push_back(namePart());
+    } else if (!structure.castType) {
+      const auto end = previous().range.end;
+      structure.name.push_back({0, false, {end, end}});
+    }
+  } while (eat(","));
+  expect(")");
+  structure.range.end = previous().range.end;
+  return node(std::move(structure));
+}
+
 ExprId WarehouseSqlParser::specializedValue() {
   if (context_.dialect == Dialect::GoogleSql) {
-    if (at("[")) return arrayConstructor(false);
+    if (at("[") || (at("ARRAY") && (at("[", 1) || at("<", 1) || at("(", 1))))
+      return googleSqlArrayConstructor();
+    if (at("STRUCT") && (at("<", 1) || at("<>", 1) || at("(", 1))) return googleSqlStructConstructor();
     if (current().kind != TokenKind::String && current().kind != TokenKind::BinaryLiteral) return 0;
     auto literal = googleSqlLiteralChunks();
     const auto kind = literal.kind == TokenKind::BinaryLiteral ? ExprKind::BinaryLiteral : ExprKind::String;

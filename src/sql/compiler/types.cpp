@@ -270,7 +270,8 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     const bool supported = dialect == Dialect::Trino || dialect == Dialect::SparkSql || dialect == Dialect::Flink || dialect == Dialect::Cassandra ||
         dialect == Dialect::GoogleSql || dialect == Dialect::Impala || dialect == Dialect::KsqlDb;
     if (!supported || (map && (input.fields.size() != 2 || !input.names.empty())) ||
-        (!map && (input.fields.empty() || input.fields.size() != input.names.size()))) {
+        (!map && (input.fields.size() != input.names.size() ||
+                  (input.fields.empty() && dialect != Dialect::GoogleSql)))) {
       result.error = "invalid structured SQL type";
       return result;
     }
@@ -513,6 +514,29 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     }
   }
   if (dialect == Dialect::GoogleSql) {
+    if (name == "NUMERIC" || name == "DECIMAL" || name == "BIGNUMERIC" || name == "BIGDECIMAL") {
+      count(2);
+      const bool big = name == "BIGNUMERIC" || name == "BIGDECIMAL";
+      const int maxScale = big ? 38 : 9;
+      const int maxWhole = big ? 38 : 29;
+      type.family = TypeFamily::Decimal;
+      type.flavor = big ? "bignumeric" : "numeric";
+      type.precision = maxScale + maxWhole;
+      type.scale = maxScale;
+      type.unsignedInteger = false;
+      if (!syntax.arguments.empty()) {
+        const auto scale = syntax.arguments.size() == 2 ? arg(1) : std::optional<int>{0};
+        const auto precision = arg(0);
+        if (!scale || !precision || *scale < 0 || *scale > maxScale ||
+            *precision < std::max(1, *scale) || *precision > *scale + maxWhole)
+          error("GoogleSQL decimal precision or scale is outside its declared type limits");
+        else {
+          type.precision = *precision;
+          type.scale = *scale;
+        }
+      }
+      return result;
+    }
     if (name == "INT64" || name == "FLOAT64") {
       count(0);
       type.family = name == "INT64" ? TypeFamily::Integer : TypeFamily::Floating;
@@ -854,6 +878,12 @@ std::optional<TypeResolution> resolveIvorySqlType(
 }
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::Spanner && syntax.name.size() == 1 &&
+      (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
+    const auto name = upper(syntax.name.front());
+    if (name == "BIGNUMERIC" || name == "BIGDECIMAL")
+      return {{}, "Spanner GoogleSQL does not support BIGNUMERIC"};
+  }
   if (isTimesTenFamily(profile.extension) && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto &name = syntax.name.front();
