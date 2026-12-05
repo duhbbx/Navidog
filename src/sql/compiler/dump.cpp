@@ -3244,6 +3244,23 @@ void netezzaMaintenanceJson(std::ostream &out, const Command &command,
   range(out, command->origin);
   out << '}';
 }
+void ksqlDurationJson(std::ostream &out, const char *field, const KsqlDuration &value) {
+  constexpr const char *units[]{"millisecond", "second", "minute", "hour", "day"};
+  out << ',' << json(field) << ":{\"value\":" << value.value << ",\"unit\":"
+      << json(units[static_cast<std::size_t>(value.unit)]) << ",\"range\":";
+  range(out, value.origin);
+  out << '}';
+}
+void ksqlJoinJson(std::ostream &out, const std::shared_ptr<const KsqlJoinWindow> &window) {
+  if (!window) return;
+  out << ",\"ksqlWithin\":{\"asymmetric\":" << (window->asymmetric ? "true" : "false");
+  ksqlDurationJson(out, "before", window->before);
+  ksqlDurationJson(out, "after", window->after);
+  if (window->grace) ksqlDurationJson(out, "grace", *window->grace);
+  out << ",\"range\":";
+  range(out, window->origin);
+  out << '}';
+}
 void ksqlQueryJson(std::ostream &out, const std::optional<KsqlQuery> &query) {
   if (!query) return;
   constexpr const char *modes[]{"pull", "changes", "final"};
@@ -3252,22 +3269,27 @@ void ksqlQueryJson(std::ostream &out, const std::optional<KsqlQuery> &query) {
     out << ",\"emitRange\":";
     range(out, query->emitOrigin);
   }
+  if (query->partition) {
+    out << ",\"partition\":{\"keys\":[";
+    bool comma = false;
+    for (const auto key : query->partition->keys) {
+      if (comma) out << ',';
+      comma = true;
+      out << key;
+    }
+    out << "],\"range\":";
+    range(out, query->partition->origin);
+    out << '}';
+  }
   if (query->window) {
     const auto &window = *query->window;
     constexpr const char *kinds[]{"tumbling", "hopping", "session"};
     out << ",\"window\":{\"kind\":" << json(kinds[static_cast<std::size_t>(window.kind)]);
     if (window.name) out << ",\"name\":" << json(*window.name);
-    const auto duration = [&](const char *field, const KsqlDuration &value) {
-      constexpr const char *units[]{"millisecond", "second", "minute", "hour", "day"};
-      out << ',' << json(field) << ":{\"value\":" << value.value << ",\"unit\":"
-          << json(units[static_cast<std::size_t>(value.unit)]) << ",\"range\":";
-      range(out, value.origin);
-      out << '}';
-    };
-    duration("size", window.size);
-    if (window.advance) duration("advance", *window.advance);
-    if (window.retention) duration("retention", *window.retention);
-    if (window.grace) duration("grace", *window.grace);
+    ksqlDurationJson(out, "size", window.size);
+    if (window.advance) ksqlDurationJson(out, "advance", *window.advance);
+    if (window.retention) ksqlDurationJson(out, "retention", *window.retention);
+    if (window.grace) ksqlDurationJson(out, "grace", *window.grace);
     out << ",\"range\":";
     range(out, window.origin);
     out << '}';
@@ -3454,6 +3476,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
         << ",\"comma\":" << (r.comma?"true":"false")
         << ",\"fixedOrder\":" << (r.fixedOrder ? "true" : "false") << ",\"using\":";
     names(out, c, r.usingColumns);
+    ksqlJoinJson(out, r.ksqlJoinWindow);
     out << '}';
   }
   out << ']';
@@ -3607,6 +3630,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
         << ",\"comma\":" << (r.comma?"true":"false")
         << ",\"fixedOrder\":" << (r.fixedOrder ? "true" : "false") << ",\"using\":";
     strings(out, r.usingColumns);
+    ksqlJoinJson(out, r.ksqlJoinWindow);
     out << '}';
   }
   out << ']';

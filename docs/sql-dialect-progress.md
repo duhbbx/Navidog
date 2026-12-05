@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **9,066 条用例全部通过**，本批新增 57 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **9,112 条用例全部通过**，本批新增 46 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -52,7 +52,7 @@
 | 40 | Apache Pinot | 独立 MYSQL_ANSI 词法和查询前端。支持 SET、OPTION、EXPLAIN、名称绑定及明确单阶段模式下的查询限制。1.6 列表式建表、表属性、列角色、元数据查询及物理表类型已接入，并对照官方 SQL 编译器。 | 补物化视图、分组集版本门槛、文件摄取、多阶段原生执行和桌面连接。 |
 | 41 | CUBRID | 独立词法与查询前端，覆盖三种标识符引号、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX、写语句行数限制、SERIAL 数值界限与归属变更。已对照 11.4.7 官方服务端。 | 补集合类型、GROUP BY 方向、层次查询和 PL/CSQL。 |
 | 42 | SAP SQL Anywhere 17 | 独立词法和查询前端。三种引用方式、两种行注释、嵌套注释、转义、动态引号模式、可启用的 LIMIT、FIRST/TOP、带类型的变量与游标并发意图、临时表作用域及提交策略、列自动编号和计算列。 | 补原生表选项及 Watcom SQL；等可用环境后进行服务端校验。 |
-| 43 | ksqlDB | 独立词法与流式查询前端。覆盖流表定义、Kafka 主题属性、列角色与复合主键，三种时间窗口和输出模式，以及基于脚本目录的列校验。已对照 0.29.0 官方 ANTLR 语法。 | 补连接窗口与重分区、可写列检查、元数据命令和服务端执行验证。 |
+| 43 | ksqlDB | 独立词法与流式查询前端。覆盖流表定义、Kafka 主题属性、列角色与复合主键，三种聚合窗口、非对称连接窗口、重分区、ALTER 增列和可写列检查。已对照 0.29.0 官方 ANTLR 语法。 | 补元数据命令、复合键连接、实际 Kafka 主题及服务端执行验证。 |
 | 44 | AlloyDB / AlloyDB Omni | PostgreSQL 家族独立配置。接入 VECTOR 维数与字面量、距离操作符及参数类型推断、ScaNN 索引键和版本选项。 | 运行厂商实例验收 ScaNN、目录和扩展版本，补 embedding 与列存管理。 |
 
 | 45 | IBM Netezza Performance Server | 独立前端，覆盖默认大写标识符、分布键、组织键、CTAS 输出别名、备份和保留时间选项、统计和 GROOM 命令。 | 补时间旅行查询、外部表、NZPLSQL 与服务端验收。 |
@@ -140,7 +140,7 @@
 | Apache Pinot | 102 | ANSI 引号与大小写、分页、CTE、EXPLAIN、SET 和 OPTION 作用域、查询引擎语义、列角色、表属性、两种物理表、SHOW 和 DROP |
 | CUBRID | 116 | 标识符和参数、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX 和 KEYLIMIT、SERIAL 定义、取值和归属变更 |
 | SAP SQL Anywhere 17 | 114 | ANSI、方括号和反引号，字符串及变量，FIRST/TOP 和 LIMIT，UPDATE/DELETE 分页，游标并发意图、脚本内变量生命周期、临时表目录遮蔽、自动编号及计算列 |
-| ksqlDB | 57 | 引号和标识符、流表列及消息头、Kafka 主题与序列化属性、复合主键、三种窗口、EMIT 及流表目录绑定 |
+| ksqlDB | 103 | 流表和消息头、Kafka 主题属性、复合主键、聚合及连接窗口、EMIT、重分区、目录更新和可写列 |
 | AlloyDB / AlloyDB Omni | 53 | PostgreSQL 名称与参数、VECTOR 类型和字面量、三种距离操作符、ScaNN 键和选项的类型与版本校验 |
 | IBM Netezza Performance Server | 54 | 默认名称规则、分布和组织键、CTAS 输出、保留时间和存储、咨询性约束、统计和 GROOM 的目录及事务检查 |
 | VoltDB / Volt Active Data | 57 | 无引号名称和参数、表和流、分区键、ASSUMEUNIQUE、TTL、导出和迁移、目录绑定与版本边界 |
@@ -471,3 +471,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · IBM Netezza 新增 54 条用例。分布键按真实表列和 CTAS 输出列绑定，重命名后继续保护分布键。主键、唯一键和外键保留咨询性约束语义。GENERATE STATISTICS 和 GROOM 在 IR 中区分对象和操作参数，并检查事务限制。本批依据 IBM 文档进行本地验收。 [分布键](https://www.ibm.com/docs/en/netezza?topic=databases-distribution-keys) [CTAS](https://www.ibm.com/docs/en/netezza?topic=nscr-create-table-as) [GROOM](https://www.ibm.com/docs/en/netezza?topic=npsscr-groom-table-1)
 
 - 2026-12-05 · VoltDB 新增 57 条用例。以官方 10.1.1 VoltCompiler 对照表、流、键和 TTL，在 Linux x86-64 环境生成目录。保留 VARBINARY 与 VARCHAR 字节长度、固定 DECIMAL 存储类型、分区内唯一性以及咨询性 CHECK。10.1 允许整数 TTL 列，较新版本按 TIMESTAMP 规则检查。主题子句按新版资料验收，本批尚未运行 VoltDB 集群。 [10.x 建表说明](https://docs.voltdb.com/v10docs/UsingVoltDB/ddlref_createtable.php) [官方编译器包](https://central.sonatype.com/artifact/org.voltdb/voltdb)
+
+- 2026-12-05 · ksqlDB 又增加 46 条用例。连接窗口在 IR 中保留前后时长与宽限期，重分区键绑定输入列。新增流表的 ALTER 增列、流表连接限制、右表单列主键以及 INSERT VALUES 的消息头和元数据列检查。与 0.29.0 官方 ANTLR 语法及查询分析器源码对照。 [流与表连接](https://docs.ksqldb.io/en/latest/developer-guide/joins/join-streams-and-tables/) [查询分析器](https://github.com/confluentinc/ksql/blob/v0.29.0/ksqldb-engine/src/main/java/io/confluent/ksql/analyzer/Analyzer.java) [INSERT VALUES](https://docs.ksqldb.io/en/latest/developer-guide/ksqldb-reference/insert-values/)

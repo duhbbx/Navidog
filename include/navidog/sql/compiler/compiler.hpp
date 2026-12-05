@@ -2128,6 +2128,7 @@ constexpr bool isDuplicateKeyAction(ConflictClause::Action action) {
 }
 // Explicit binary relation tree; table indices refer to the statement's leaf
 // pool.
+struct KsqlJoinWindow;
 struct Relation {
   RelationId left = 0, right = 0;
   std::size_t table = 0;
@@ -2141,6 +2142,7 @@ struct Relation {
   SourceRange range;
   bool comma = false;
   bool explicitLateral = false;
+  std::shared_ptr<const KsqlJoinWindow> ksqlJoinWindow;
 };
 enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
@@ -4178,7 +4180,7 @@ struct AlloyDbScannIndex {
 enum class KsqlSourceKind { Stream, Table };
 struct KsqlSourceCatalog {
   KsqlSourceKind kind = KsqlSourceKind::Stream;
-  bool readOnly = false;
+  bool readOnly = false, derived = false;
 };
 struct KsqlProperty {
   std::string name;
@@ -4480,6 +4482,16 @@ struct KsqlDuration {
   KsqlTimeUnit unit;
   SourceRange origin;
 };
+struct KsqlJoinWindow {
+  KsqlDuration before, after;
+  std::optional<KsqlDuration> grace;
+  bool asymmetric = false;
+  SourceRange origin;
+};
+struct KsqlPartition {
+  std::vector<ExprId> keys;
+  SourceRange origin;
+};
 enum class KsqlWindowKind { Tumbling, Hopping, Session };
 struct KsqlWindow {
   KsqlWindowKind kind;
@@ -4491,6 +4503,7 @@ struct KsqlWindow {
 enum class KsqlEmitMode { Pull, Changes, Final };
 struct KsqlQuery {
   std::optional<KsqlWindow> window;
+  std::optional<KsqlPartition> partition;
   KsqlEmitMode emit = KsqlEmitMode::Pull;
   SourceRange emitOrigin;
 };
@@ -5317,6 +5330,7 @@ struct ModelRelation {
   bool comma = false;
   std::optional<bool> sourceLateralKeyword = {};
   std::optional<JoinKind> sourceJoinKind = {};
+  std::shared_ptr<const KsqlJoinWindow> ksqlJoinWindow;
 };
 struct ModelConflict {
   ConflictClause::Action action = ConflictClause::Action::None;

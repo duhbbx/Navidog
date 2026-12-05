@@ -684,6 +684,8 @@ protected:
   virtual bool historicalReadAhead() const { return false; }
   virtual void historicalReadClause(SelectStatement &) {}
   virtual void afterSelectFrom(SelectStatement &) {}
+  virtual void beforeSelectHaving(SelectStatement &) {}
+  virtual void beforeJoinCondition(Relation &) {}
   void distinctOnClause(SelectStatement &);
   virtual void hierarchyClause(SelectStatement &) {}
   virtual void selectAfterBody(SelectStatement &) {}

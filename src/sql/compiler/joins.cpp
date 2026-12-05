@@ -373,6 +373,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
     r.explicitLateral = lateralKeyword;
     r.fixedOrder = fixedOrder;
     r.comma = comma;
+    beforeJoinCondition(r);
     const bool mergeOwnsOn = context_.dialect == Dialect::Db2 &&
         s.kind == StatementKind::Merge && kind == JoinKind::Cross;
     if (!mergeOwnsOn && eat("ON")) {

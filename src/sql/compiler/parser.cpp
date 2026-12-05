@@ -2490,6 +2490,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       if (!s.groupByAll) groupingClause(s);
       else if (at(",")) fail("GROUP BY ALL cannot be mixed with explicit grouping keys");
     }
+    beforeSelectHaving(s);
     havingClause();
     const auto qualifyClause = [&] {
       if (!hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify) || !eat("QUALIFY")) return;

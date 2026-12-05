@@ -4260,6 +4260,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
     if (ddl.ksqlSource) {
       table.ksqlSource = static_cast<const KsqlSourceCatalog &>(*ddl.ksqlSource);
+      table.ksqlSource->derived = q.source != 0;
       if (!q.source && ddl.definitions.empty()) table.complete = table.arityKnown = false;
       const auto addMetadataColumn = [&](const char *name, int bits) {
         SqlType type;

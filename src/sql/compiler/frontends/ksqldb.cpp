@@ -52,6 +52,19 @@ void validateSource(Compilation &c, const ModelStatement &statement, const Scrip
     if (statement.kind == StatementKind::Drop && source.deleteTopic && definition->ksqlSource->readOnly)
       report(source.origin, "ksqlDB SOURCE streams and tables are read-only");
   }
+  if (statement.kind == StatementKind::Alter) {
+    const auto target = catalog.findTable(statement.context, ddl.name);
+    if (!target && catalog.tableLookupComplete(statement.context, ddl.name))
+      c.report(DiagnosticCode::UnknownTable, source.origin, "ksqlDB source to alter does not exist");
+    if (target && target->ksqlSource && target->ksqlSource->derived)
+      report(source.origin, "ksqlDB ALTER cannot add columns to a source created by AS SELECT");
+    for (const auto &action : ddl.actions) {
+      if (!action.column) continue;
+      const auto &name = action.column->name;
+      if (name == "ROWTIME" || name == "ROWPARTITION" || name == "ROWOFFSET")
+        report(action.column->origin, "ksqlDB pseudo-columns cannot be declared");
+    }
+  }
   if (statement.kind != StatementKind::Create) return;
   if (source.readOnly && statement.source)
     report(source.origin, "ksqlDB SOURCE objects must read their existing Kafka topic");
@@ -115,6 +128,79 @@ void validateSource(Compilation &c, const ModelStatement &statement, const Scrip
   }
 }
 
+void validateJoins(Compilation &c, const ModelStatement &query) {
+  std::vector<std::optional<KsqlSourceKind>> kinds(query.relations.size());
+  const auto report = [&](SourceRange range, std::string message) {
+    c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
+  };
+  for (std::size_t index = 0; index < query.relations.size(); ++index) {
+    checkStop(c);
+    const auto &relation = query.relations[index];
+    if (!relation.left) {
+      if (relation.table < query.tables.size()) {
+        const auto &definition = query.tables[relation.table].definition;
+        if (definition && definition->ksqlSource) kinds[index] = definition->ksqlSource->kind;
+      }
+      continue;
+    }
+    const auto &rightRelation = query.relations.at(relation.right - 1);
+    const auto range = relation.ksqlJoinWindow ? relation.ksqlJoinWindow->origin :
+        rightRelation.table < query.tables.size() ? query.tables[rightRelation.table].sourceNameOrigin : query.origin;
+    if (relation.condition) {
+      const auto &condition = query.expressions.at(relation.condition);
+      if (condition.kind != ExprKind::Binary || condition.value != "=") {
+        report(condition.origin, "ksqlDB JOIN ON requires a single equality condition");
+      } else if (!rightRelation.left && rightRelation.table < query.tables.size()) {
+        const auto &first = query.expressions.at(condition.operands.front());
+        const auto &second = query.expressions.at(condition.operands.back());
+        if (first.kind == ExprKind::Name && second.kind == ExprKind::Name && first.binding &&
+            second.binding && first.binding->scope == query.id && second.binding->scope == query.id &&
+            ((first.binding->table == rightRelation.table) == (second.binding->table == rightRelation.table)))
+          report(condition.origin, "ksqlDB JOIN ON must compare the new source with a preceding source");
+        const auto &definition = query.tables[rightRelation.table].definition;
+        if (definition && definition->ksqlSource && definition->ksqlSource->kind == KsqlSourceKind::Table &&
+            definition->primaryKey.size() == 1) {
+          for (const auto id : condition.operands) {
+            const auto &operand = query.expressions.at(id);
+            const auto &binding = operand.binding;
+            if (operand.kind == ExprKind::Name && binding && binding->scope == query.id &&
+                binding->table == rightRelation.table && binding->column < definition->columns.size() &&
+                definition->columns[binding->column].name != definition->primaryKey.front())
+              report(operand.origin, "ksqlDB joins must use the right table's primary key");
+          }
+        }
+      }
+    }
+    if (relation.ksqlJoinWindow) {
+      const auto &window = *relation.ksqlJoinWindow;
+      const auto before = milliseconds(window.before);
+      const auto after = milliseconds(window.after);
+      if (!before || !after || (!*before && !*after) ||
+          *before > std::numeric_limits<std::int64_t>::max() - *after)
+        report(window.origin, "ksqlDB join window must cover a positive duration in range");
+      if (window.grace && !milliseconds(*window.grace))
+        report(window.grace->origin, "ksqlDB join window grace period is outside its valid range");
+    }
+    const auto left = kinds.at(relation.left - 1), right = kinds.at(relation.right - 1);
+    if (!left || !right) continue;
+    if (*left == KsqlSourceKind::Stream && *right == KsqlSourceKind::Stream) {
+      if (!relation.ksqlJoinWindow) report(range, "ksqlDB stream-stream joins require WITHIN");
+      kinds[index] = KsqlSourceKind::Stream;
+    } else {
+      if (relation.ksqlJoinWindow) report(range, "ksqlDB WITHIN applies only to stream-stream joins");
+      if (*left == KsqlSourceKind::Stream && *right == KsqlSourceKind::Table) {
+        if (relation.join == JoinKind::Right || relation.join == JoinKind::Full)
+          report(range, "ksqlDB stream-table joins require INNER or LEFT JOIN");
+        kinds[index] = KsqlSourceKind::Stream;
+      } else if (*left == KsqlSourceKind::Table && *right == KsqlSourceKind::Table) {
+        kinds[index] = KsqlSourceKind::Table;
+      } else {
+        report(range, "ksqlDB stream-table joins require the stream on the left");
+      }
+    }
+  }
+}
+
 } // namespace
 
 Parser::DmlGrammar KsqlDbParser::dmlGrammar() const {
@@ -129,6 +215,7 @@ Parser::DmlGrammar KsqlDbParser::dmlGrammar() const {
 
 std::optional<Statement> KsqlDbParser::dialectStatement() {
   if (at("CREATE") || at("DROP")) return sourceStatement(at("DROP"));
+  if (at("ALTER") && (at("TABLE", 1) || at("STREAM", 1))) return alterSource();
   return {};
 }
 
@@ -183,6 +270,36 @@ Statement KsqlDbParser::sourceStatement(bool drop) {
       statement.source = storeQuery(select(false, true));
     }
   }
+  source.origin = {begin, previous().range.end};
+  return statement;
+}
+
+Statement KsqlDbParser::alterSource() {
+  Statement statement;
+  statement.kind = StatementKind::Alter;
+  const auto begin = take().range.begin;
+  auto &ddl = statement.ddl.emplace();
+  ddl.object = ObjectKind::Table;
+  auto &source = ddl.ksqlSource.emplace();
+  if (!eat("STREAM")) {
+    expect("TABLE");
+    source.kind = KsqlSourceKind::Table;
+  }
+  ddl.name.push_back(namePart());
+  do {
+    const auto start = current().range.begin;
+    expect("ADD");
+    eat("COLUMN");
+    if (ddl.actions.size() >= context_.options.limits.columnsPerQuery)
+      fail("ksqlDB ALTER column count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
+    auto &add = ddl.actions.emplace_back();
+    add.kind = AlterKind::AddColumn;
+    auto &column = add.column.emplace();
+    column.name = namePart();
+    column.type = typeSpec();
+    column.origin = {column.name.range.begin, previous().range.end};
+    add.origin = {start, previous().range.end};
+  } while (eat(","));
   source.origin = {begin, previous().range.end};
   return statement;
 }
@@ -301,8 +418,7 @@ bool KsqlDbParser::contextualIdentifier(std::string_view word) const {
 }
 
 bool KsqlDbParser::customAliasBoundary() const {
-  return (at("EMIT") && (at("CHANGES", 1) || at("FINAL", 1))) ||
-         (at("PARTITION") && at("BY", 1));
+  return at("WITHIN") || at("PARTITION") || (at("EMIT") && (at("CHANGES", 1) || at("FINAL", 1)));
 }
 
 KsqlDuration KsqlDbParser::duration() {
@@ -360,6 +476,68 @@ void KsqlDbParser::afterSelectFrom(SelectStatement &query) {
   window.origin.end = previous().range.end;
 }
 
+void KsqlDbParser::beforeJoinCondition(Relation &relation) {
+  if (relation.join == JoinKind::Cross || relation.natural || relation.comma || relation.lateral)
+    fail("ksqlDB requires an INNER or OUTER join with ON");
+  if (eat("WITHIN")) {
+    KsqlJoinWindow window;
+    window.origin.begin = previous().range.begin;
+    if (eat("(")) {
+      window.asymmetric = true;
+      window.before = duration();
+      expect(",");
+      window.after = duration();
+      expect(")");
+    } else {
+      window.before = duration();
+      window.after = window.before;
+    }
+    if (eat("GRACE")) {
+      expect("PERIOD");
+      window.grace = duration();
+    }
+    window.origin.end = previous().range.end;
+    relation.ksqlJoinWindow = std::make_shared<const KsqlJoinWindow>(std::move(window));
+  }
+  if (!at("ON")) fail("ksqlDB JOIN requires ON");
+}
+
+void KsqlDbParser::beforeSelectHaving(SelectStatement &query) {
+  if (!eat("PARTITION")) return;
+  const auto begin = previous().range.begin;
+  expect("BY");
+  if (!query.ksqlQuery) query.ksqlQuery.emplace();
+  auto &partition = query.ksqlQuery->partition.emplace();
+  const bool wrapped = at("(") && (at(")", 1) || !at("SELECT", 1));
+  bool list = false;
+  if (wrapped) {
+    // Only a pair enclosing a complete key list owns the commas. Parentheses
+    // on the first input can instead belong to its own scalar expression.
+    std::size_t nesting = 0;
+    for (auto i = std::size_t{0}; cursor_ + i < tokens_.size(); ++i) {
+      if ((i & 255u) == 0) checkStop(context_);
+      if (at("(", i)) ++nesting;
+      else if (at(")", i) && --nesting == 0) {
+        list = at("HAVING", i + 1) || at("EMIT", i + 1) || at("LIMIT", i + 1) ||
+               at(";", i + 1) || at(")", i + 1) || cursor_ + i + 1 == tokens_.size() - 1;
+        break;
+      }
+    }
+  }
+  if (list) expect("(");
+  if (!list || !at(")")) {
+    do {
+      if (partition.keys.size() >= context_.options.limits.columnsPerQuery)
+        fail("ksqlDB partition key count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
+      const auto key = expression();
+      requireScalar(key);
+      partition.keys.push_back(key);
+    } while (eat(","));
+  }
+  if (list) expect(")");
+  partition.origin = {begin, previous().range.end};
+}
+
 void KsqlDbParser::queryTail(SelectStatement &query) {
   if (query.setOperation || !query.orderBy.empty()) fail("ksqlDB does not accept set queries or ORDER BY");
   if (eat("EMIT")) {
@@ -404,6 +582,7 @@ void validateKsqlDb(Compilation &c, QueryId root, const ScriptContext &catalog) 
       if (table.query || table.name.size() != 1)
         report(table.sourceNameOrigin, "ksqlDB FROM requires an unqualified Kafka source name");
     }
+    validateJoins(c, query);
     if (!query.ksqlQuery) continue;
     const auto &stream = *query.ksqlQuery;
     if (stream.emit == KsqlEmitMode::Final && !stream.window)

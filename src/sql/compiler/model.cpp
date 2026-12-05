@@ -2550,6 +2550,8 @@ public:
     }
     for (auto id : s.groupBy)
       m.groupBy.push_back(ids[id]);
+    if (m.ksqlQuery && m.ksqlQuery->partition)
+      for (auto &id : m.ksqlQuery->partition->keys) id = ids.at(id);
     for(const auto &set:s.groupingSets) {
       std::vector<ExprId> mapped;for(auto id:set)mapped.push_back(ids.at(id));m.groupingSets.push_back(std::move(mapped));
     }
@@ -2902,6 +2904,7 @@ public:
         const auto &right = s.relations.at(r.right - 1);
         if (!right.left) m.tables.at(right.table + tableOffset).join = JoinKind::Inner;
       }
+      out.ksqlJoinWindow = r.ksqlJoinWindow;
       out.condition = explicitLateral ? 0 : ids[r.condition];
       out.natural = r.natural;
       out.lateral = r.lateral;
@@ -3705,6 +3708,18 @@ public:
             c.report(DiagnosticCode::InvalidQueryShape, s.columns[i].range,
                      "Flink INSERT cannot write computed or virtual metadata column: " + name);
         }
+      if (c.dialect == Dialect::KsqlDb && m.insertSource == InsertSource::Values) {
+        for (std::size_t i = 0; i < m.columns.size(); ++i) {
+          checkStop(c);
+          const auto &name = m.columns[i];
+          const bool readOnly = name == "ROWPARTITION" || name == "ROWOFFSET" ||
+              (definition && std::any_of(definition->columns.begin(), definition->columns.end(),
+                  [&](const auto &column) { return column.name == name && !column.hidden && !column.writable; }));
+          if (readOnly)
+            c.report(DiagnosticCode::InvalidQueryShape, s.columns[i].range,
+                     "ksqlDB INSERT VALUES cannot write metadata column: " + name);
+        }
+      }
       if (m.firebirdUpsert)
         validateFirebirdUpsert(m, s, definition);
       if (m.nativeUpsert && definition && definition->primaryKeyKnown) {
@@ -3940,6 +3955,9 @@ public:
       bind(m, id, visible,
            oracleGroupingAliases || expressionAliases || c.dialect == Dialect::PostgreSQL, ctes, outer,
            pendingQueries, visibleShape, 1, true, expressionAliases);
+    if (m.ksqlQuery && m.ksqlQuery->partition)
+      for (const auto key : m.ksqlQuery->partition->keys)
+        bind(m, key, visible, false, ctes, outer, pendingQueries, visibleShape);
     bind(m, m.having, visible, oracleGroupingAliases || expressionAliases, ctes, outer, pendingQueries,
          visibleShape, 1, true, true, mysqlAliases);
     if (m.qualify && !m.orderBy.empty() && c.options.extension == SqlExtension::StarRocks) {
@@ -5513,6 +5531,10 @@ private:
     work.push_back(s.limit.count);
     work.push_back(s.limit.offset);
     work.push_back(s.sqlAnywhereStartAt);
+    if (s.ksqlQuery && s.ksqlQuery->partition) {
+      const auto &keys = s.ksqlQuery->partition->keys;
+      work.insert(work.end(), keys.begin(), keys.end());
+    }
     work.push_back(s.cubridOrderFilter);
     if (s.cubridIndexHints)
       for (const auto &index : s.cubridIndexHints->indexes)
@@ -7449,6 +7471,9 @@ private:
     if (c.dialect == Dialect::Db2 && m.kind == StatementKind::Merge && supplied != width)
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "Db2 MERGE INSERT without a column list must supply one value per visible target column");
+    else if (c.dialect == Dialect::KsqlDb && m.insertSource == InsertSource::Values && supplied != width)
+      c.report(DiagnosticCode::InvalidQueryShape, origin,
+               "ksqlDB INSERT VALUES without a column list must supply every key and value column");
     else if (dameng && generated && generated->kind != IdentityKind::None && supplied < width)
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "Dameng INSERT without a column list must supply every writable column");

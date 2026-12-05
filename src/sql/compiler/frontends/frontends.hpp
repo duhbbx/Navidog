@@ -206,12 +206,15 @@ protected:
   bool contextualIdentifier(std::string_view) const override;
   bool customAliasBoundary() const override;
   void afterSelectFrom(SelectStatement &) override;
+  void beforeSelectHaving(SelectStatement &) override;
+  void beforeJoinCondition(Relation &) override;
   void queryTail(SelectStatement &) override;
   void validateDialectStatement(const Statement &) override;
   std::string_view requiredFromMessage() const override { return "ksqlDB SELECT requires FROM"; }
 
 private:
   Statement sourceStatement(bool drop);
+  Statement alterSource();
   BasicColumnSpec<NamePart, QualifiedName> sourceColumn();
   std::vector<KsqlProperty> sourceProperties();
   KsqlDuration duration();
