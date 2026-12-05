@@ -2366,6 +2366,18 @@ void Parser::valueRows(Statement &s) {
   } while (eat(","));
 }
 QueryId Parser::nestedCteBody() {
+  if (context_.options.extension == SqlExtension::FabricWarehouse && at("WITH")) {
+    const auto begin = current().range.begin;
+    bool recursive = false;
+    DepthGuard guard(depth_);
+    if (depth_ >= context_.options.limits.nesting)
+      fail("query nesting limit exceeded", DiagnosticCode::ResourceLimit);
+    CompletionCteScope completionCtes(completionCtes_);
+    auto ctes = withClause(recursive);
+    auto body = select(true, false, false, false, std::string::npos,
+                       SelectWith{begin, recursive, std::move(ctes)});
+    return storeQuery(std::move(body));
+  }
   if (context_.dialect!=Dialect::PostgreSQL || (queryAhead() && !at("WITH")))
     return nestedQuery();
   if (depth_>=context_.options.limits.nesting)
@@ -2392,6 +2404,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     ~LeaveScope() { scopes.pop_back(); }
   } leave{windowScopes_};
   const auto begin = prefix ? prefix->begin : current().range.begin;
+  if (nested && !prefix && at("WITH") && context_.options.extension == SqlExtension::FabricWarehouse)
+    fail("a Fabric Warehouse nested WITH belongs inside another CTE", DiagnosticCode::UnsupportedSyntax);
   const bool nativeMysql = context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None;
   const bool mysqlOuterResult = (!nested && !embedded) || mysqlParenthesizedResult;
   SelectStatement s;
@@ -2483,9 +2497,13 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       fail("TABLE query accepts a relation, ordering, and pagination; use SELECT for this clause");
   } else {
     const auto extension = context_.options.extension;
-    const bool fromFirst = extension == SqlExtension::DuckDb && eat("FROM");
+    const bool fabric = extension == SqlExtension::FabricWarehouse;
+    const bool fromFirst = (extension == SqlExtension::DuckDb || fabric) && eat("FROM");
     const auto fromRange = previous().range;
-    if (fromFirst) fromClause(s);
+    if (fromFirst) {
+      if (fabric) s.fabricWarehouseFromFirst = fromRange;
+      fromClause(s);
+    }
     if (fromFirst && !at("SELECT")) {
       s.projections.push_back({node({ExprKind::Star, fromRange, {}, {}, {}}), {}});
     } else {
@@ -2542,7 +2560,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
           fail("GROUP BY ALL requires Oracle 26ai", DiagnosticCode::UnsupportedVersion);
         s.groupByAll = eat("ALL");
       } else {
-        s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse) && eat("ALL");
+        s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || fabric) && eat("ALL");
       }
       if ((at("ALL") || at("DISTINCT")) &&
           hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresGroupingQuantifier)) {
@@ -2596,7 +2614,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     return s;
   }
   if (!nativeMysql && parenthesized && !compound &&
-      (!s.orderBy.empty() || s.limit.count || s.limit.offset || s.limit.rowNumberRange ||
+      (!s.orderBy.empty() || s.fabricWarehouseOrderAll || s.limit.count || s.limit.offset || s.limit.rowNumberRange ||
        (context_.dialect == Dialect::MySQL && !s.rowLocks.empty())) &&
       (at("ORDER") || at("LIMIT") || at("OFFSET") || at("FETCH") ||
        (context_.dialect == Dialect::Firebird && at("ROWS"))))
@@ -2662,7 +2680,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     fail("Oracle FOR UPDATE is allowed only on a top-level SELECT");
   if (s.setOperation && s.limitBy)
     fail("LIMIT BY on a set operation requires an outer SELECT", DiagnosticCode::UnsupportedSyntax);
-  if (s.limit.withTies && s.orderBy.empty() && context_.dialect != Dialect::Oracle)
+  if (s.limit.withTies && s.orderBy.empty() && !s.fabricWarehouseOrderAll && context_.dialect != Dialect::Oracle)
     fail("WITH TIES requires ORDER BY in this query");
   if (context_.dialect == Dialect::SQLite &&
       (!s.orderBy.empty() || s.limit.count || s.limit.offset)) {
@@ -2728,7 +2746,7 @@ void Parser::limitOffset(SelectStatement &s, bool comma, bool all) {
 }
 void Parser::offsetFetch(SelectStatement &s, bool requireOrder) {
   if (eat("OFFSET")) {
-    if (requireOrder && s.orderBy.empty())
+    if (requireOrder && s.orderBy.empty() && !s.fabricWarehouseOrderAll)
       fail("OFFSET requires ORDER BY in SQL Server");
     s.limit.offset = limitValue();
     if (!eat("ROW"))

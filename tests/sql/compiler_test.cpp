@@ -2267,6 +2267,24 @@ void fabricWarehouseStorageModel() {
   CHECK(compile(dialect, "SELECT CAST('sample' AS NVARCHAR(20));", options)->ok());
   CHECK(!compile(dialect, "CREATE TABLE dbo.Facts AS SELECT CAST('sample' AS NVARCHAR(20)) AS sample;", options)->ok());
 }
+void fabricWarehouseQueryModel() {
+  constexpr auto dialect = Dialect::SQLServer;
+  LanguageOptions options;
+  options.extension = SqlExtension::FabricWarehouse;
+  const std::string source = "FROM (VALUES (1, 3), (2, 9)) AS input(id, score) "
+      "SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC) AS ranking "
+      "QUALIFY ranking <= 2 ORDER BY ALL DESC OFFSET 0 ROWS;";
+  const auto parsed = compile(dialect, source, options);
+  if (!parsed->ok()) throw std::runtime_error(parsed->diagnostics.front().message);
+  const auto &model = parsed->model.front();
+  CHECK(model.fabricWarehouseFromFirst && parsed->source.slice(*model.fabricWarehouseFromFirst) == "FROM");
+  CHECK(model.fabricWarehouseOrderAll && model.fabricWarehouseOrderAll->descending == true);
+  CHECK(parsed->source.slice(model.fabricWarehouseOrderAll->origin) == "ORDER BY ALL DESC");
+  CHECK(model.offset && model.orderBy.empty());
+  CHECK(model.expressions.at(model.expressions.at(model.qualify).operands.front()).outputColumn == 1);
+  CHECK(model.expressions.at(model.projections[1].expression).window.has_value());
+  CHECK(!compile(dialect, source)->ok());
+}
 void synapseDedicatedTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::SynapseDedicated;
@@ -12402,6 +12420,7 @@ int main() {
       {"Firebolt Core preserves advisory keys and CTAS projection names", fireboltCoreCatalogModel},
       {"Synapse physical layout and informational keys are modeled", synapseDedicatedTableModel},
       {"Fabric Warehouse storage, desugared DDL and collation stay in its profile", fabricWarehouseStorageModel},
+      {"Fabric Warehouse query order and QUALIFY aliases retain source and IR binding", fabricWarehouseQueryModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},

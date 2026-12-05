@@ -4789,6 +4789,9 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   out << "],\"prewhere\":" << s.prewhere << ",\"where\":" << s.where
       << ",\"qualify\":" << s.qualify;
   if (s.systemTime) out << ",\"systemTime\":" << s.systemTime;
+  if (s.fabricWarehouseFromFirst) out << ",\"fromFirst\":true";
+  if (s.fabricWarehouseOrderAll)
+    out << ",\"orderByAll\":\"" << (s.fabricWarehouseOrderAll->descending == true ? "DESC" : "ASC") << '"';
   if (s.groupByAll) out << ",\"groupByAll\":true";
   if (s.groupQuantifier)
     out << ",\"groupQuantifier\":" << json(s.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct");
@@ -5364,6 +5367,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     out << "]},\"prewhere\":" << m.prewhere << ",\"where\":" << m.where
         << ",\"qualify\":" << m.qualify;
     if (m.systemTime) out << ",\"systemTime\":" << m.systemTime;
+    if (m.fabricWarehouseFromFirst) out << ",\"fromFirst\":true";
+    if (m.fabricWarehouseOrderAll)
+      out << ",\"orderByAll\":\"" << (m.fabricWarehouseOrderAll->descending == true ? "DESC" : "ASC") << '"';
     if (m.groupByAll) out << ",\"groupByAll\":true";
     if (m.oracleGroupingKeysResolved) out << ",\"oracleGroupingKeysResolved\":true";
     if (m.context.oracleGroupByPositionEnabled) out << ",\"oracleGroupByPositionEnabled\":true";

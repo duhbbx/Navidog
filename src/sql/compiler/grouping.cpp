@@ -248,7 +248,7 @@ class Grouping {
            i == 0 && (e.kind == ExprKind::Window ||
                       (covered && e.kind == ExprKind::AggregateFilter))});
   }
-  std::vector<ExprId> duckDbGroupingKeys(bool &incompleteGroups) {
+  std::vector<ExprId> inferredGroupingKeys(bool &incompleteGroups) {
     std::vector<ExprId> keys;
     for (const auto &projection : q.projections) {
       const auto id = projection.expression;
@@ -278,9 +278,10 @@ class Grouping {
       if (value.kind == ExprKind::Star) {
         incompleteGroups = true;
       } else if (hasColumn && (hasAggregate || hasWindow)) {
-        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
-                 "DuckDB GROUP BY ALL cannot infer a grouping key from a projection "
-                 "that combines input columns with an aggregate or a window");
+        if (c.options.extension == SqlExtension::DuckDb)
+          c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                   "DuckDB GROUP BY ALL cannot infer a grouping key from a projection "
+                   "that combines input columns with an aggregate or a window");
       } else if (hasColumn) {
         keys.push_back(id);
       }
@@ -488,8 +489,9 @@ public:
     const bool unresolvedOracleGrouping = q.groupByAll && c.dialect == Dialect::Oracle && !q.oracleGroupingKeysResolved;
     bool incompleteGroups = unresolvedOracleGrouping;
     std::map<std::size_t, std::set<std::string>> groupedColumns;
-    const bool inferred = q.groupByAll && c.options.extension == SqlExtension::DuckDb;
-    auto groupingKeys = inferred ? duckDbGroupingKeys(incompleteGroups) : q.groupBy;
+    const bool duckDbInference = q.groupByAll && c.options.extension == SqlExtension::DuckDb;
+    const bool inferKeys = duckDbInference || (q.groupByAll && c.options.extension == SqlExtension::FabricWarehouse);
+    auto groupingKeys = inferKeys ? inferredGroupingKeys(incompleteGroups) : q.groupBy;
     for (auto id : groupingKeys) {
       const auto &reference = expression(id);
       if (reference.kind == ExprKind::Number && !reference.outputColumn &&
@@ -524,7 +526,7 @@ public:
         incompleteGroups = true;
     }
     auto work = roots();
-    if (inferred) {
+    if (duckDbInference) {
       work.clear();
       if (!q.having)
         for (const auto &order : q.orderBy)
@@ -561,7 +563,7 @@ public:
           continue;
       if (e.kind == ExprKind::Star) {
         // Do not expand unknown table shapes into invented columns.
-        if (!unresolvedOracleGrouping && q.groupBy.empty() && !q.tables.empty() &&
+        if (!unresolvedOracleGrouping && !inferKeys && q.groupBy.empty() && !q.tables.empty() &&
             std::any_of(
                 q.projections.begin(), q.projections.end(),
                 [&](const auto &p) { return p.expression == current.id; }))
@@ -575,7 +577,7 @@ public:
           // primary keys. Until key metadata is known, defer base-table
           // cases; derived tables/CTEs never inherit that exception.
           bool defer = false;
-          if (c.dialect == Dialect::PostgreSQL && !inferred) {
+          if (c.dialect == Dialect::PostgreSQL && !inferKeys) {
             defer = true;
             if (e.binding && e.binding->table < q.tables.size()) {
               const auto &table = q.tables[e.binding->table];

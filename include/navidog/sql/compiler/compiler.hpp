@@ -4192,6 +4192,10 @@ template<class Name> struct BasicFabricWarehouseTable {
   std::vector<SourceRange> clusteringOrigins;
   SourceRange options;
 };
+struct FabricWarehouseOrderAll {
+  std::optional<bool> descending;
+  SourceRange origin;
+};
 struct FabricWarehouseKey {
   ConstraintKind kind;
   std::string name;
@@ -5224,6 +5228,8 @@ struct Statement {
   std::optional<QuestDbLatest> questDbLatest;
   std::optional<QuestDbSample> questDbSample;
   std::optional<TdengineWindow> tdengineWindow;
+  std::optional<SourceRange> fabricWarehouseFromFirst;
+  std::optional<FabricWarehouseOrderAll> fabricWarehouseOrderAll;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   std::vector<ExprId> groupBy;
@@ -6095,6 +6101,8 @@ struct ModelStatement {
   std::optional<QuestDbLatest> questDbLatest;
   std::optional<QuestDbSample> questDbSample;
   std::optional<TdengineWindow> tdengineWindow;
+  std::optional<SourceRange> fabricWarehouseFromFirst;
+  std::optional<FabricWarehouseOrderAll> fabricWarehouseOrderAll;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   bool groupingSetMultiplicityResolved = false;

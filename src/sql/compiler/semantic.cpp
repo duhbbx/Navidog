@@ -1,3 +1,4 @@
+#include "aggregate_functions.hpp"
 #include "db2i.hpp"
 #include "parser.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
@@ -1795,6 +1796,37 @@ void validateWarehouseQualify(Compilation &c) {
                "QUALIFY requires a window function in the SELECT list or predicate");
   }
 }
+void validateFabricWarehouseQualify(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    if (!query.qualify) continue;
+    struct Reference { ExprId expression; bool inAlias; };
+    std::vector<Reference> pending{{query.qualify, false}};
+    std::vector<unsigned char> seen(query.expressions.size());
+    bool window = false;
+    while (!pending.empty()) {
+      checkStop(c);
+      const auto [id, inAlias] = pending.back();
+      pending.pop_back();
+      const auto bit = inAlias ? 2 : 1;
+      if (!id || (seen.at(id) & bit)) continue;
+      seen[id] |= bit;
+      const auto &expression = query.expressions[id];
+      if (expression.window) {
+        window = true;
+        continue;
+      }
+      if (!inAlias && builtinAggregate(expression, c.dialect))
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                 "Fabric Warehouse QUALIFY requires OVER for an aggregate in its predicate");
+      if (expression.outputColumn && *expression.outputColumn < query.projections.size())
+        pending.push_back({query.projections[*expression.outputColumn].expression, true});
+      for (const auto child : expression.operands) pending.push_back({child, inAlias});
+    }
+    if (!window)
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions[query.qualify].origin,
+               "Fabric Warehouse QUALIFY must reference a window function or its projection alias");
+  }
+}
 void validateRedshift(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
@@ -2432,6 +2464,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
     validateDoltHistoricalWrites(c);
   if (isWarehouseSql(c.dialect) || c.dialect == Dialect::Snowflake ||
       c.dialect == Dialect::Dremio || c.dialect == Dialect::Teradata) validateWarehouseQualify(c);
+  if (c.options.extension == SqlExtension::FabricWarehouse) validateFabricWarehouseQualify(c);
   if (c.options.extension == SqlExtension::Redshift) validateRedshift(c);
   if (c.options.extension == SqlExtension::SpannerPostgres) validateSpannerPostgres(c);
   if (c.dialect == Dialect::Databend) validateDatabendClustering(c);

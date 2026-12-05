@@ -1588,6 +1588,9 @@ public:
       output.rootName = ids.at(output.rootName);
       output.schemaNamespace = ids.at(output.schemaNamespace);
       using Mode = SqlServerOutputMode;
+      if (c.options.extension == SqlExtension::FabricWarehouse && isSqlServerJsonOutput(output.mode) && loweringDepth > 1)
+        c.report(DiagnosticCode::InvalidQueryShape, output.origin,
+                 "Fabric Warehouse FOR JSON must be the outermost query operator");
       if (output.mode == Mode::Browse && (s.setOperation || loweringDepth > 1))
         c.report(DiagnosticCode::InvalidQueryShape, output.origin,
                  "FOR BROWSE requires a top-level SELECT without a set operator");
@@ -1664,8 +1667,11 @@ public:
       if (writes && loweringDepth != 1 && !commandBody)
         c.report(DiagnosticCode::InvalidQueryShape,syntax.range,
                  "a data-modifying CTE must belong to a top-level statement");
+      const bool fabric = c.options.extension == SqlExtension::FabricWarehouse;
+      if (fabric) fabricCteDefinitions.push_back(key);
       out.query = run(body, ctes, outer,
                       s.recursiveWith ? &syntax : nullptr);
+      if (fabric) fabricCteDefinitions.pop_back();
       const auto &lowered=c.model.queries[out.query-1];
       const bool returns=!writes || !lowered.returning.empty();
       auto definition = output(lowered);
@@ -2020,6 +2026,10 @@ public:
       const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink &&
           !(out.couchbaseSource && out.couchbaseSource->nameSpace)
           ? ctes.find(cteKey(out.name.front())) : nullptr;
+      if (!fabricCteDefinitions.empty() && !cte && out.name.size() == 1 &&
+          std::find(fabricCteDefinitions.begin(), fabricCteDefinitions.end(), cteKey(out.name.front())) !=
+              fabricCteDefinitions.end())
+        c.report(DiagnosticCode::UnsupportedSyntax, out.sourceNameOrigin, "recursive CTEs are unavailable in Fabric Warehouse");
       if (t.doltRevision) {
         out.doltRevision = t.doltRevision;
         auto &revision = *out.doltRevision;
@@ -2623,6 +2633,8 @@ public:
       for (auto &fill : m.questDbSample->fill) fill.value = ids.at(fill.value);
     }
     m.systemTime = ids[s.systemTime];
+    m.fabricWarehouseFromFirst = s.fabricWarehouseFromFirst;
+    m.fabricWarehouseOrderAll = s.fabricWarehouseOrderAll;
     m.groupByAll = s.groupByAll;
     m.groupQuantifier = s.groupQuantifier;
     if (s.cqlRead) {
@@ -4162,7 +4174,24 @@ public:
     bind(m, m.qualify, visible, true, ctes, outer, pendingQueries, visibleShape,
          1, false, c.dialect == Dialect::H2 || isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) ||
              c.dialect == Dialect::Snowflake || c.dialect == Dialect::Teradata ||
-             c.dialect == Dialect::Pinot || c.options.extension == SqlExtension::Redshift);
+             c.dialect == Dialect::Pinot || c.options.extension == SqlExtension::Redshift ||
+             c.options.extension == SqlExtension::FabricWarehouse);
+    if (m.qualify && c.options.extension == SqlExtension::FabricWarehouse) {
+      std::vector<ExprId> pending{m.qualify};
+      std::vector<bool> seen(m.expressions.size());
+      while (!pending.empty()) {
+        checkStop(c);
+        const auto id = pending.back();
+        pending.pop_back();
+        if (!id || seen[id]) continue;
+        seen[id] = true;
+        const auto &expression = m.expressions[id];
+        if (expression.outputColumn && !lookup(Frame{&m, visible, visibleShape}, expression).bindings.empty())
+          c.report(DiagnosticCode::AmbiguousColumn, expression.origin,
+                   "Fabric Warehouse QUALIFY alias conflicts with an input column");
+        pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());
+      }
+    }
     if (m.tdengineWindow) {
       for (const auto key : m.tdengineWindow->keys)
         bind(m, key, visible, false, ctes, outer, pendingQueries, visibleShape);
@@ -7446,6 +7475,7 @@ private:
   const CatalogSnapshot *catalog;
   NameResolutionContext names;
   std::optional<LocalBindingIndex> localBindings;
+  std::vector<std::string> fabricCteDefinitions;
   const bool foldCteCase;
   std::vector<QueryId> &bindingOrder;
   std::unordered_set<std::string> scalarDeclarationNames;

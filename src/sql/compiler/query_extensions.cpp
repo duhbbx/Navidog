@@ -322,7 +322,8 @@ std::string Parser::windowName(const NamePart &part) const {
   auto value = canonicalIdentifier(
       context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
   const bool sqlServerIgnoreCase = context_.dialect == Dialect::SQLServer &&
-      !context_.options.sqlServerCaseSensitiveIdentifiers.value_or(false);
+      !context_.options.sqlServerCaseSensitiveIdentifiers.value_or(
+          context_.names.fabricWarehouseCaseSensitive.value_or(false));
   if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite || sqlServerIgnoreCase ||
       context_.options.extension == SqlExtension::BigQuery)
     for (auto &c : value)
@@ -918,7 +919,9 @@ bool Parser::queryAhead(std::size_t ahead) const {
   while (at("(", ahead) && ahead < context_.options.limits.nesting)
     ++ahead;
   return at("SELECT", ahead) || at("WITH", ahead) ||
-         (context_.options.extension == SqlExtension::DuckDb && at("FROM", ahead)) || tableQueryAhead(ahead) ||
+         ((context_.options.extension == SqlExtension::DuckDb ||
+           context_.options.extension == SqlExtension::FabricWarehouse) && at("FROM", ahead)) ||
+         tableQueryAhead(ahead) ||
          valuesQueryAhead(ahead);
 }
 bool Parser::mysqlParenthesizedScalarQueryAhead() {

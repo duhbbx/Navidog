@@ -162,8 +162,7 @@ bool FabricWarehouseParser::createDialectDdl(Statement &statement, DdlSyntax &dd
   if (eat("AS")) {
     if (!ddl.definitions.empty()) fail("Fabric Warehouse CTAS infers the column types from the query");
     const auto sourceBegin = current().range.begin;
-    if (!at("SELECT") && !at("WITH") && !at("("))
-      fail("expected a query after AS in Fabric Warehouse CTAS");
+    if (!queryAhead()) fail("expected a query after AS in Fabric Warehouse CTAS");
     auto query = select(false, true);
     const auto first = std::lower_bound(context_.tokens.begin(), context_.tokens.end(), sourceBegin,
         [](const Token &token, std::size_t offset) { return token.range.begin < offset; });
@@ -256,11 +255,27 @@ void FabricWarehouseParser::customConstraintTail(BasicConstraint<NamePart, Quali
   constraint.notEnforced = true;
 }
 
+void FabricWarehouseParser::queryTail(SelectStatement &query) {
+  SQLServerParser::queryTail(query);
+  if (query.sqlServerOutput && query.sqlServerOutput->mode != SqlServerOutputMode::Browse &&
+      !isSqlServerJsonOutput(query.sqlServerOutput->mode))
+    fail("FOR XML is unavailable in Fabric Warehouse", DiagnosticCode::UnsupportedSyntax);
+}
+
 void FabricWarehouseParser::validateDialectStatement(const Statement &statement) {
   const auto reject = [&](SourceRange origin, std::string message) {
     context_.report(DiagnosticCode::UnsupportedSyntax, origin, std::move(message));
     throw ParseFailure{};
   };
+  if (statement.kind != StatementKind::Select) {
+    const auto rejectNested = [&](const auto &ctes) {
+      for (const auto &item : ctes)
+        if (!context_.ast.query(item.query).ctes.empty())
+          reject(item.range, "Fabric Warehouse nested CTEs require a standalone SELECT");
+    };
+    rejectNested(statement.ctes);
+    if (statement.source) rejectNested(context_.ast.query(statement.source).ctes);
+  }
   if (statement.trigger) reject(statement.range, "triggers are unavailable in Fabric Warehouse");
   if (statement.sqlServerCreateStatistics && statement.sqlServerCreateStatistics->columns.size() > 1)
     reject(statement.range, "Fabric Warehouse manual statistics support one column");

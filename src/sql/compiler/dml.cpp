@@ -841,6 +841,17 @@ void Parser::orderBy(Statement &s) {
     const bool siblings = context_.dialect == Dialect::Oracle && eat("SIBLINGS");
     const bool clickHouse = context_.options.extension == SqlExtension::ClickHouse && s.kind == StatementKind::Select;
     expect("BY");
+    if (context_.options.extension == SqlExtension::FabricWarehouse && s.kind == StatementKind::Select) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("ALL");
+      if (eat("ALL")) {
+        auto &all = s.fabricWarehouseOrderAll.emplace();
+        if (eat("ASC")) all.descending = false;
+        else if (eat("DESC")) all.descending = true;
+        all.origin = {begin, previous().range.end};
+        if (at(",")) fail("Fabric Warehouse ORDER BY ALL cannot include explicit sort keys");
+        return;
+      }
+    }
     do {
       auto item = orderItem();
       if (clickHouse) clickHouseOrderFill(item);
