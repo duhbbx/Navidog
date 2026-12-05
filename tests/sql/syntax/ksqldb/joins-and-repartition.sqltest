@@ -9,7 +9,7 @@ CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VA
 CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
 SELECT i.id FROM incoming i JOIN shipped s WITHIN (0 SECONDS, 3 HOURS) GRACE PERIOD 2 MINUTES ON i.id = s.id EMIT CHANGES;
 SQL
-case ksql-join-zero-window semantic-error InvalidQueryShape <<SQL
+case ksql-join-zero-window valid <<SQL
 CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
 CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
 SELECT i.id FROM incoming i JOIN shipped s WITHIN (0 SECONDS, 0 HOURS) ON i.id = s.id EMIT CHANGES;
@@ -206,4 +206,16 @@ SQL
 case ksql-insert-explicit-subset valid <<SQL
 CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
 INSERT INTO incoming (id) VALUES (1);
+SQL
+case ksql-partition-empty-key-list semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', KEY_FORMAT='KAFKA', VALUE_FORMAT='JSON');
+CREATE STREAM regrouped AS SELECT qty, id FROM incoming PARTITION BY () EMIT CHANGES;
+SQL
+case ksql-partition-null-disallows-key-format semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', KEY_FORMAT='KAFKA', VALUE_FORMAT='JSON');
+CREATE STREAM regrouped WITH (KEY_FORMAT='KAFKA') AS SELECT qty, id FROM incoming PARTITION BY NULL EMIT CHANGES;
+SQL
+case ksql-partition-null-allows-none-format valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', KEY_FORMAT='KAFKA', VALUE_FORMAT='JSON');
+CREATE STREAM regrouped WITH (KEY_FORMAT='NONE') AS SELECT qty, id FROM incoming PARTITION BY NULL EMIT CHANGES;
 SQL

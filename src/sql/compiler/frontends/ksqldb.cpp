@@ -110,6 +110,14 @@ void validateSource(Compilation &c, const ModelStatement &statement, const Scrip
     report(source.origin, "ksqlDB table requires a PRIMARY KEY or a registered key schema ID");
   const auto *keyFormat = property("KEY_FORMAT");
   if (!keyFormat) keyFormat = property("FORMAT");
+  if (statement.source && keyFormat && asciiUpper(keyFormat->value) != "NONE") {
+    const auto &query = c.model.at(statement.source - 1);
+    if (query.ksqlQuery && query.ksqlQuery->partition) {
+      const auto &keys = query.ksqlQuery->partition->keys;
+      if (keys.size() == 1 && query.expressions.at(keys.front()).kind == ExprKind::Null)
+        report(keyFormat->origin, "ksqlDB PARTITION BY NULL cannot use a key format that encodes keys");
+    }
+  }
   if (keyFormat && asciiUpper(keyFormat->value) == "NONE" && keys)
     report(keyFormat->origin, "ksqlDB NONE key format cannot encode declared key columns");
 
@@ -175,9 +183,8 @@ void validateJoins(Compilation &c, const ModelStatement &query) {
       const auto &window = *relation.ksqlJoinWindow;
       const auto before = milliseconds(window.before);
       const auto after = milliseconds(window.after);
-      if (!before || !after || (!*before && !*after) ||
-          *before > std::numeric_limits<std::int64_t>::max() - *after)
-        report(window.origin, "ksqlDB join window must cover a positive duration in range");
+      if (!before || !after || *before > std::numeric_limits<std::int64_t>::max() - *after)
+        report(window.origin, "ksqlDB join window duration is outside its valid range");
       if (window.grace && !milliseconds(*window.grace))
         report(window.grace->origin, "ksqlDB join window grace period is outside its valid range");
     }
@@ -585,6 +592,8 @@ void validateKsqlDb(Compilation &c, QueryId root, const ScriptContext &catalog) 
     validateJoins(c, query);
     if (!query.ksqlQuery) continue;
     const auto &stream = *query.ksqlQuery;
+    if (stream.partition && stream.partition->keys.empty())
+      report(stream.partition->origin, "ksqlDB PARTITION BY requires at least one expression");
     if (stream.emission == KsqlEmitMode::Final && !stream.window)
       report(stream.emitOrigin, "ksqlDB EMIT FINAL requires a windowed aggregate");
     if (!stream.window) continue;
