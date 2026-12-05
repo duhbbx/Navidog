@@ -36,7 +36,8 @@ bool usesTableTransaction(K kind) { return kind == K::Firebird || copiesCatalogT
 bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
 bool typedMySqlTableFiles(K kind) {
-    return kind == K::TiDB || kind == K::OceanBase || kind == K::PolarDbMySql || kind == K::PolarDbX;
+    return kind == K::TiDB || kind == K::OceanBase || kind == K::PolarDbMySql || kind == K::PolarDbX ||
+           kind == K::PolarDbXStandard;
 }
 bool csvBinaryField(const QString& type, K kind) {
     if (typedMySqlTableFiles(kind) && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
@@ -350,7 +351,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         const bool tiDb = p.driver == K::TiDB;
         const bool exactMySqlFiles = typedMySqlTableFiles(p.driver);
         const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
-            p.driver == K::PolarDbMySql || p.driver == K::PolarDbX;
+            p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard;
         const bool damengCascade = p.driver == K::Dameng && a == A::Drop && task.cascade;
         if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || exactMySqlFiles)) ||
             (exactMySqlFiles && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
@@ -540,7 +541,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     for (const auto key : primaryKeyColumns(schema))
                         ordering << quoteIdentifier(schema.columns[key].name,p.driver);
                     if (ordering.isEmpty()) {
-                        if (p.driver == K::PolarDbMySql || p.driver == K::PolarDbX) {
+                        if (p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard) {
                             for (const auto& field : schema.columns)
                                 ordering << "SHA2(CAST(" + quoteIdentifier(field.name,p.driver) + " AS BINARY),256)";
                         } else {
@@ -551,7 +552,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (tiDb && a == A::ExportSql && task.withData)
                     write("SET @navidog_auto_random = @@SESSION.allow_auto_random_explicit_insert;\n"
                           "SET SESSION allow_auto_random_explicit_insert=1;\n");
-                if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX) {
+                if (exactMySqlFiles && !tiDb) {
                     for (const auto& field : schema.columns)
                         projected << quoteIdentifier(field.name,p.driver);
                 }
@@ -641,7 +642,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 run("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
             }
             if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
-            if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
+            if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard)
                 run("SET SESSION foreign_key_checks=1");
             if (bound) begin();
             if (p.driver == K::Oracle) run("LOCK TABLE " + tableQualifiedName(p, task.node) + " IN ROW EXCLUSIVE MODE NOWAIT");
@@ -714,7 +715,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             } catch(...) { db.reset();out.rolledBack=!committing; }
         }
         const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
-            p.driver == K::PolarDbMySql || p.driver == K::PolarDbX;
+            p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard;
         if (created && db && guardedCopy && !out.commitUnknown && !destinationIdentity.isEmpty()) {
             try {
                 if (queryEditTableIdentity(*db, destination, cancellation(), p.driver) == destinationIdentity) {

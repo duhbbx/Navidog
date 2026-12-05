@@ -176,7 +176,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isPackageObject(object))return supportsPackages(kind);
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
-    if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::OceanBase || supportsCrossDatabaseTriggers(kind);
+    if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::OceanBase || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
         kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || kind==K::MySQL || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX;
     if (object=="view") return supportsViewDesign(kind);
@@ -537,7 +537,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         parametersNode.kind = "parameters";
         const bool maria = original.driver == K::MariaDB;
         if (original.driver == K::MySQL || original.driver == K::OceanBase || original.driver == K::PolarDbMySql ||
-            original.driver == K::PolarDbX || maria)
+            original.driver == K::PolarDbX || original.driver == K::PolarDbXStandard || maria)
             parametersNode.tableProperties["routineType"] = node.kind.toUpper();
         const auto parameters = loadCatalog(db,original,parametersNode,cancel);
         if (!parameters.error.isEmpty()) fail(parameters.error);

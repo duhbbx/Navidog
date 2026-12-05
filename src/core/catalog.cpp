@@ -1324,7 +1324,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   } else if (n.kind == "function" || n.kind == "procedure") {
     if (p.driver != DatabaseKind::Dameng) {
       folder("parameters", "参数");
-      if (p.driver == DatabaseKind::MySQL || p.driver == DatabaseKind::MariaDB)
+      if (mysql(p) && p.driver != DatabaseKind::TiDB)
         out.nodes.back().tableProperties["routineType"] = n.kind.toUpper();
     }
     auto note = child(n, "note", "局部变量需查看例程定义", false);
@@ -1360,6 +1360,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   } else if (mysql(p)) {
     auto filter = " WHERE table_schema = " + database;
     if (n.kind == "tables") {
+      if (p.driver == DatabaseKind::PolarDbXStandard) filter += " AND COALESCE(engine, '') <> 'Sequence'";
       // Compatible servers differ in which statistics columns they expose.
       const auto rows = db.execute("SELECT * FROM information_schema.tables" + filter +
           " AND table_type = 'BASE TABLE' ORDER BY table_name", {1000, 8 * 1024 * 1024, 4096}, cancel);
@@ -1482,7 +1483,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     else if (n.kind == "parameters") {
       const auto type = n.tableProperties.value("routineType").toString();
       const bool maria = p.driver == DatabaseKind::MariaDB;
-      const auto routineType = (p.driver == DatabaseKind::MySQL || p.driver == DatabaseKind::OceanBase || maria) && (type == "FUNCTION" || type == "PROCEDURE")
+      const auto routineType = (p.driver != DatabaseKind::TiDB) && (type == "FUNCTION" || type == "PROCEDURE")
         ? " AND routine_type = " + literal(type) : QString{};
       const auto version = maria ? mariaDbVersionNumbers(db.serverVersion()) : std::nullopt;
       const bool defaultCatalog = version && *version >= std::make_pair(12,2);

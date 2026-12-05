@@ -343,7 +343,8 @@ ObjectRename objectRename(K driver, const QString& kind) {
     }
     if (kind == "view" || kind == "materializedView") {
         if (driver == K::ClickHouse || driver == K::OceanBase || (kind == "view" &&
-            (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::PolarDbMySql)))
+            (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::PolarDbMySql ||
+             driver == K::PolarDbXStandard)))
             return {driver, M::QualifiedTable};
         if ((kind == "view" && usesOracleSql(driver)) ||
             (kind == "materializedView" && driver == K::OceanBaseOracle))
@@ -356,8 +357,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
         if (usesNativePostgres(driver) || driver == K::Oracle || driver == K::SQLite) return {driver, M::Column};
     }
     if (kind == "index") {
-        if (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::OceanBase || driver == K::PolarDbMySql || driver == K::PolarDbX)
-            return {driver, M::MySqlIndex};
+        if (isMySqlFamily(driver)) return {driver, M::MySqlIndex};
         if (usesNativePostgres(driver) || driver == K::Oracle) return {driver, M::Index};
     }
     if (kind == "trigger") {
@@ -576,7 +576,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         add(fields, "主键", definition.primaryKeyName);
         add(fields, "字符集", definition.charset);
         auto storage = definition.tablespace;
-        if ((profile.driver == K::MySQL || profile.driver == K::PolarDbMySql ||
+        if ((profile.driver == K::MySQL || profile.driver == K::PolarDbMySql || profile.driver == K::PolarDbXStandard ||
              (profile.driver == K::MariaDB && storage.isEmpty())) &&
             definition.engine.compare("InnoDB", Qt::CaseInsensitive) == 0) {
             try {
@@ -1420,12 +1420,14 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             (node.kind == "table" || node.kind == "view");
         const bool heatWaveRefresh = profile.driver == K::MySQL && change == Change::RefreshMaterializedView;
         const bool checkedViewRename = (profile.driver == K::TiDB || profile.driver == K::OceanBase ||
-            profile.driver == K::PolarDbMySql) && node.kind == "view" && change == Change::Rename;
+            profile.driver == K::PolarDbMySql || profile.driver == K::PolarDbXStandard) &&
+            node.kind == "view" && change == Change::Rename;
         const bool polarView = profile.driver == K::PolarDbMySql && node.kind == "materializedView";
         const bool polarXView = profile.driver == K::PolarDbX && node.kind == "materializedView";
         const bool oceanBaseRefresh = profile.driver == K::OceanBase && change == Change::RefreshMaterializedView;
         if (oceanBaseRefresh) targetProfile.database = node.database;
         if (damengCascade || heatWaveRefresh || checkedViewRename || oceanBaseRefresh || polarView || polarXView ||
+            (profile.driver == K::PolarDbXStandard && node.kind == "sequence") ||
             (profile.driver == K::TiDB && change == Change::Rename)) targetProfile.advanced.initialSql.clear();
         auto db = connectDatabase(targetProfile);
         if (damengCascade) prepareDamengCascade(*db, cancel);
@@ -1469,7 +1471,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if (node.kind=="sequence") {
             verifySequenceSessionScope(*db,profile,node,cancel);
-            if (profile.driver == K::PolarDbX && change == Change::Rename)
+            if ((profile.driver == K::PolarDbX || profile.driver == K::PolarDbXStandard) &&
+                change == Change::Rename)
                 readSequenceDefinition(*db,profile,node,cancel);
             if ((profile.driver == K::MariaDB || profile.driver == K::TiDB) && change == Change::Rename) {
                 const auto current = read(*db, "SHOW CREATE SEQUENCE " +

@@ -1109,6 +1109,7 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
     case DatabaseKind::MySQL:
     case DatabaseKind::MariaDB:
     case DatabaseKind::PolarDbMySql:
+    case DatabaseKind::PolarDbXStandard:
     case DatabaseKind::OceanBase:
         sql = "SELECT EVENT_SCHEMA, EVENT_NAME, STATUS, EVENT_TYPE, EXECUTE_AT, "
               "INTERVAL_VALUE, INTERVAL_FIELD, LAST_EXECUTED FROM information_schema.EVENTS "
@@ -1226,7 +1227,8 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
                 tabs_->setTabText(tabs_->currentIndex(), "事件定义");
                 querySessions_->run(*currentPane(), statement);
             });
-            add(usesFormForDefinition ? "查看 / 编辑事件" : "编辑事件", "editServerEvent", Icon::Edit,
+            if (kind != DatabaseKind::PolarDbXStandard)
+                add(usesFormForDefinition ? "查看 / 编辑事件" : "编辑事件", "editServerEvent", Icon::Edit,
                 [openDesigner, selectedEvent, selectedSchema] {
                 const auto name = selectedEvent();
                 if (!name.isEmpty())
@@ -1242,7 +1244,8 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
                 {"删除", "DROP", Icon::Remove},
             };
             for (const auto& operation : operations) {
-                if ((kind == DatabaseKind::OceanBase || navidog::usesGaussEvents(kind)) && operation.command != "DROP")
+                if ((kind == DatabaseKind::OceanBase || kind == DatabaseKind::PolarDbXStandard ||
+                     navidog::usesGaussEvents(kind)) && operation.command != "DROP")
                     continue;
                 add(operation.title, "event" + operation.command, operation.icon, [this, qualifiedEvent, runChange, operation] {
                     const auto name = qualifiedEvent();

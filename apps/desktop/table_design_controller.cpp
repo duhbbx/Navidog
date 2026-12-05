@@ -38,11 +38,14 @@ TableDesignController::TableDesignController(TablePane &pane, navidog::QueryServ
                     choices << node.name;
                 if (node.kind == "tablespace" && node.detail != "TEMPORARY" && node.detail != "UNDO" &&
                     node.detail != "用户临时" && node.detail != "系统临时" &&
-                    node.tableProperties.value("status").toString() != "OFFLINE" && node.name != "pg_global")
+                    node.tableProperties.value("status").toString() != "OFFLINE" && node.name != "pg_global" &&
+                    (target.driver != navidog::DatabaseKind::PolarDbXStandard || node.detail == "General"))
                     choices << node.name;
             }
             if (request.kind == "tablespaces" && target.driver == navidog::DatabaseKind::MySQL)
                 choices << "innodb_file_per_table" << "innodb_system";
+            if (request.kind == "tablespaces" && target.driver == navidog::DatabaseKind::PolarDbXStandard)
+                choices << "innodb_file_per_table";
             return qMakePair(choices, result.error);
         }, [finish = std::move(finish)](std::optional<QPair<QStringList, QString>> result, const QString& error) {
             if (result) finish(result->first, result->second);

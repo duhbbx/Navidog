@@ -28,7 +28,7 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     case K::MogDb: case K::IvorySql:
         return K::PostgreSQL;
     case K::CustomMySql: case K::Dolt: case K::GoldenDb: case K::TdSql:
-    case K::GreatSql: case K::PolarDbXStandard:
+    case K::GreatSql:
         return K::MySQL;
     case K::Dameng: case K::YashanDb:
         return K::Oracle;
@@ -45,7 +45,7 @@ bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
     using K = DatabaseKind;
     if((driver==K::Spanner || driver==K::Trino || driver==K::H2 || driver==K::H2Legacy || usesExpressionRoutines(driver)) && kind=="procedure")return false;
     const auto k = routineSqlKind(driver);
-    return k == K::MySQL || k == K::MariaDB || k == K::OceanBase || k == K::PolarDbMySql ||
+    return (isMySqlFamily(k) && k != K::TiDB) ||
            k == K::PostgreSQL || k == K::PolarDbPostgres || usesOracleSql(k) || k == K::SQLServer ||
            hasSpecializedRoutineDesign(driver);
 }
@@ -69,8 +69,7 @@ QString routineDesignHint(DatabaseKind k) {
     if(k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy)return "H2 ALIAS 使用 Java 方法或源码；函数与过程共用 ALIAS 目录，同一别名的 Java 重载一起编辑。保存会删除重建，失败时尝试恢复原定义；多个重载时请按定义选择调用参数。";
     if(k==DatabaseKind::Db2)return "Db2 例程通过 SPECIFIC NAME 精确定位；SQL 例程原位替换，并保留创建时的 Schema 和 SQL PATH。修改参数签名请新建重载。";
     if(k==DatabaseKind::Firebird)return "Firebird 存储例程使用 PSQL。保存通过 CREATE OR ALTER 原位更新，保留权限和依赖；可选过程可生成 SELECT 调用。";
-    if (routineSqlKind(k) == DatabaseKind::MySQL || k == DatabaseKind::MariaDB ||
-        k == DatabaseKind::OceanBase || k == DatabaseKind::PolarDbMySql)
+    if (isMySqlFamily(routineSqlKind(k)) && k != DatabaseKind::TiDB)
         return "保存已有例程会核对原定义、创建会话选项和授权，再删除重建；失败时尝试恢复。";
     return {};
 }

@@ -309,7 +309,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
     if (nativeWireProfile(p.driver)) {
         if (p.host.isEmpty() || p.port < 1 || p.port > 65535 || p.user.isEmpty())
             fail("请填写服务主机、端口和账号");
-        if (p.readOnly) fail("请使用服务端授权的只读账号");
+        if (p.readOnly && !isMySqlFamily(p.driver)) fail("请使用服务端授权的只读账号");
     }
     if(isManualJdbc(p.driver)) validateManualJdbc(p);
     if(usesJdbcDriver(p.driver)) {

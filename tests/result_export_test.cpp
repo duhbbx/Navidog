@@ -3,6 +3,7 @@
 #include "navidog/dameng_schema_export.hpp"
 #include "navidog/jdbc_routine_call.hpp"
 #include "navidog/mysql_accounts.hpp"
+#include "navidog/mysql_event_design.hpp"
 #include "navidog/server_accounts.hpp"
 #include "navidog/table_actions.hpp"
 #include "navidog/database_tools.hpp"
@@ -487,6 +488,53 @@ private slots:
                  QString("GRANT SELECT, INDEX ON `sample_dev`.* TO `sample`@`localhost`"));
         account.privilegesOn.scope = MySqlPrivilegeScope::Global;
         QVERIFY_EXCEPTION_THROWN(previewMySqlAccountChange(profile.driver,account,false),std::runtime_error);
+    }
+    void polarDbXStandardUsesInnodbIdentityAndManagedCapabilities() {
+        using K = DatabaseKind;
+        ConnectionProfile profile;
+        profile.driver = K::PolarDbXStandard;
+        profile.database = "sample";
+        MySqlCatalog db;
+        db.version = "8.0.42-X-Cluster-8.4.21";
+        const auto cancel = cancellation();
+        QueryResult snapshot;
+        snapshot.columns = {"id"};
+        snapshot.rows = {{1}};
+        const auto data = queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(data && data->editableSnapshot);
+        const auto table = data->editableSnapshot->table;
+        QCOMPARE(queryEditTableIdentity(db,table.node,cancel,profile.driver),QString("fixture-server/42"));
+        QVERIFY(supportsDataEditing(profile.driver));
+        QVERIFY(supportsSourceDesign(profile.driver,"trigger"));
+        QVERIFY(supportsSourceDesign(K::PolarDbX,"procedure"));
+        QVERIFY(!supportsSourceDesign(K::PolarDbX,"trigger"));
+        QVERIFY(supportsNativeMySqlRoutineCall(profile.driver));
+        QVERIFY(!supportsSourceDesign(profile.driver,"materializedView"));
+        QCOMPARE(accountEngine(profile.driver),AccountEngine::MySql);
+        ServerAccountChange role;
+        role.principal = {"report_reader","%",PrincipalKind::Role,{},false};
+        QCOMPARE(previewServerAccountChange(profile,role),QString("CREATE ROLE `report_reader`@`%`"));
+        QVERIFY(supportsDatabaseSqlDump(profile.driver,false));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"sample",true), QString("DROP DATABASE `sample`;"));
+        CatalogNode folder;
+        folder.kind = "tablespaces";
+        QCOMPARE(tablespaceFamily(profile.driver),TablespaceFamily::MySql);
+        QVERIFY(tablespaceActions(profile,folder).isEmpty());
+        QVERIFY(!supportsInnoDbTablespaceTransport(profile.driver,table.node));
+        QVERIFY(supportsTableTablespace(profile.driver,true));
+        auto placement = table;
+        placement.engine = "InnoDB";
+        placement.tablespace = "orders space";
+        QVERIFY(createTableSql(profile,placement).contains("TABLESPACE=\x60orders space\x60"));
+        MysqlEventDefinition event;
+        event.database = profile.database;
+        MysqlEventDraft edits;
+        edits.name = "rollup";
+        edits.body = "SELECT 1";
+        QVERIFY(mysqlEventSql(profile.driver,event,edits).startsWith("CREATE EVENT `sample`.`rollup`"));
+        event.draft = edits;
+        edits.comment = "updated";
+        QVERIFY_EXCEPTION_THROWN(mysqlEventSql(profile.driver,event,edits),std::runtime_error);
     }
     void tidbResultEditingPinsTheClusterAndTableIdentity() {
         ConnectionProfile profile;

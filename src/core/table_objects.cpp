@@ -26,7 +26,7 @@ QString storageIdentifier(const QString& name, K kind) {
 }
 QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail("外键操作不支持："+s);return value;}
 QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(!o.tablespace.isEmpty())fail("唯一约束的索引表空间请通过专用 SQL 指定");if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+quoteIdentifier(o.name,k)+" ";
-    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=(k==K::TiDB || k==K::OceanBase || k==K::PolarDbMySql) && o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
+    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
         if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle))
             n.schema=table.schema;
         if (k==K::DuckDb) {
@@ -152,7 +152,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         out += " TABLESPACE " + storageIdentifier(o.tablespace, k);
     }
     if(!o.predicate.trimmed().isEmpty()){if(k!=K::SQLite && k!=K::PostgreSQL && k!=K::OpenGauss && k!=K::Firebird && !usesPostgresTableDesignJdbc(k) && !isDistributedPostgres(k) && k!=K::SQLServer && k!=K::TiDB)fail("该引擎不支持筛选索引");out+=" WHERE "+o.predicate;}
-    if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql) && !o.enabled) out += " INVISIBLE";
+    if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard) && !o.enabled) out += " INVISIBLE";
     if (mysql(k) && !o.comment.isEmpty()) out += " COMMENT " + ddlLiteral(o.comment, k);
     if (k == K::TiDB) validateTiDbIndexSql(p, d, out);
     return out;
@@ -231,12 +231,12 @@ QString stateSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     }
     if (k==K::Firebird && o.kind==TableObjectKind::Index && !o.constraint)
         return "ALTER INDEX " + name + (o.enabled ? " ACTIVE" : " INACTIVE");
-    if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql) && o.kind == TableObjectKind::Index &&
+    if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard) && o.kind == TableObjectKind::Index &&
         !o.constraint && o.protectedReason.isEmpty())
         return "ALTER TABLE " + table + " ALTER INDEX " + name + (o.enabled ? " VISIBLE" : " INVISIBLE");
     if((o.kind==TableObjectKind::Check || o.kind==TableObjectKind::ForeignKey) && !o.constraint){if(navidog::usesNativePostgres(k) && o.enabled)return "ALTER TABLE "+table+" VALIDATE CONSTRAINT "+name;if(usesSchemaOnlyJdbc(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(usesOracleSql(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE VALIDATE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(k==K::SQLServer)return "ALTER TABLE "+table+(o.enabled?" WITH CHECK CHECK CONSTRAINT ":" NOCHECK CONSTRAINT ")+name;if(mysql(k) && o.kind==TableObjectKind::Check){if(k==K::MariaDB)fail("MariaDB 不支持逐个启停 CHECK 约束。");return "ALTER TABLE "+table+(k==K::TiDB?" ALTER CONSTRAINT ":" ALTER CHECK ")+name+(o.enabled?" ENFORCED":" NOT ENFORCED");}}return {};}
 bool renamedOceanBaseIndex(const TableObject& old, const TableObject& current, K kind) {
-    if ((!isOceanBase(kind) && kind != K::PolarDbMySql) || old.kind!=TableObjectKind::Index || old.constraint ||
+    if ((!isOceanBase(kind) && kind != K::PolarDbMySql && kind != K::PolarDbXStandard) || old.kind!=TableObjectKind::Index || old.constraint ||
         !old.protectedReason.isEmpty() || !old.sql.isEmpty() || old.name==current.name)
         return false;
     auto comparison=current;
@@ -357,7 +357,7 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
             continue;
         }
         if (old!=before.objects.end() && renamedOceanBaseIndex(*old,o,k)) {
-            if (k == K::OceanBase || k == K::PolarDbMySql)
+            if (k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard)
                 out << "ALTER TABLE " + table + " RENAME INDEX " + quoteIdentifier(old->name,k) +
                     " TO " + quoteIdentifier(o.name,k);
             else
@@ -401,7 +401,7 @@ bool supportsTableTablespace(DatabaseKind kind, bool existing) {
     if (kind == K::Db2 || kind == K::YashanDb) return !existing;
     return (usesNativePostgres(kind) && kind != K::CockroachDb) || kind == K::OpenGauss ||
         usesOracleSql(kind) || kind == K::Dameng || kind == K::MySQL || kind == K::OceanBase ||
-        kind == K::PolarDbMySql;
+        kind == K::PolarDbMySql || kind == K::PolarDbXStandard;
 }
 
 namespace {
@@ -411,11 +411,13 @@ bool isInnoDb(const QString& engine) {
 } // namespace
 
 QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QString out;auto ident=[&](const QString& value){if(!QRegularExpression("^[A-Za-z][A-Za-z0-9_]*$").match(value).hasMatch())fail("表选项格式无效："+value);return value;};
+    if (p.driver == K::PolarDbXStandard && d.engine.compare("Sequence",Qt::CaseInsensitive)==0)
+        fail("请通过序列设计器新建 Sequence Engine 序列。");
     if(mysql(p.driver)){if(!d.engine.isEmpty())out+=" ENGINE="+ident(d.engine);if(!d.charset.isEmpty())out+=" DEFAULT CHARACTER SET="+ident(d.charset);if(!d.collation.isEmpty())out+=" COLLATE="+ident(d.collation);if(!d.rowFormat.isEmpty())out+=" ROW_FORMAT="+ident(d.rowFormat);if(!d.comment.isEmpty())out+=" COMMENT="+ddlLiteral(d.comment,p.driver);}
     if(p.driver==K::SQLite){if(d.withoutRowid)out+=" WITHOUT ROWID";if(d.strict)out+=d.withoutRowid?", STRICT":" STRICT";}
     if (!d.tablespace.isEmpty() && supportsTableTablespace(p.driver)) {
         const auto space = storageIdentifier(d.tablespace, p.driver);
-        if (p.driver == K::MySQL || p.driver == K::PolarDbMySql) {
+        if (p.driver == K::MySQL || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard) {
             if (!d.engine.isEmpty() && !isInnoDb(d.engine)) fail("此表空间设置需要 InnoDB 引擎");
             if (d.engine.isEmpty()) out += " ENGINE=InnoDB";
             out += " TABLESPACE=" + space;
@@ -441,7 +443,7 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
     if (before.exists && before.tablespace != after.tablespace) {
         if (!supportsTableTablespace(k, true)) fail("此数据库的表设计器不支持迁移已有表的表空间");
         const auto space = storageIdentifier(after.tablespace, k);
-        if (k == K::MySQL || k == K::PolarDbMySql) {
+        if (k == K::MySQL || k == K::PolarDbMySql || k == K::PolarDbXStandard) {
             if (before.node.tableProperties.value("partitionedTable").toBool())
                 fail("分区表需要按分区管理表空间，请使用 SQL");
             if (!isInnoDb(before.engine) || !isInnoDb(after.engine))

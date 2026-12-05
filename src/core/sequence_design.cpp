@@ -1,4 +1,5 @@
 #include "navidog/sequence_design.hpp"
+#include <QVersionNumber>
 #include "navidog/database_sql.hpp"
 #include "navidog/native_wire_profiles.hpp"
 
@@ -594,6 +595,10 @@ void verifySequenceSessionScope(Database &db, const ConnectionProfile &p,
         resolvedSequenceNode(db, p, n, cancel);
 }
 bool supportsSequences(const ConnectionProfile &p) {
+    if (p.driver == K::PolarDbXStandard) {
+        const auto version = QVersionNumber::fromString(p.serverVersion);
+        return version.isNull() || version >= QVersionNumber(8,0);
+    }
     return supportsSequences(p.driver) &&
            !(p.driver == K::SQLServer &&
              (p.version == DatabaseVersion::SQLServer2008 ||
@@ -611,7 +616,8 @@ bool supportsSequenceRename(K k) {
         k == K::Doltgres)
         return false;
     const auto f = family(k);
-    return f == Family::Postgres || f == Family::Maria || f == Family::TiDB || k == K::PolarDbX || usesOracleSql(k) || k == K::SQLServer ||
+    return f == Family::Postgres || f == Family::Maria || f == Family::TiDB || f == Family::PolarX ||
+           f == Family::PolarEngine || usesOracleSql(k) || k == K::SQLServer ||
            k == K::Dameng || f == Family::Snowflake;
 }
 bool supportsSequenceCascade(K k) {
@@ -1147,9 +1153,9 @@ QString sequenceRenameSql(const ConnectionProfile &p, const CatalogNode &n,
             fail("请输入用户序列的新名称，最长 64 个字符。表自增序列随所属表管理。");
         return "RENAME SEQUENCE " + sequenceQualifiedName(p,n) + " TO " + sequenceQualifiedName(p,renamed);
     }
-    if (p.driver == K::TiDB) {
+    if (p.driver == K::TiDB || p.driver == K::PolarDbXStandard) {
         if (newName.size() > 64 || newName.endsWith(' '))
-            fail("请填写不超过 64 个字符的 TiDB 序列名称。");
+            fail("请填写不超过 64 个字符的序列名称。");
         return "RENAME TABLE " + sequenceQualifiedName(p, n) + " TO " + sequenceQualifiedName(p, renamed);
     }
     if (p.driver == K::MariaDB) {

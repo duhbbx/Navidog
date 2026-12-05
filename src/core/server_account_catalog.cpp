@@ -2,6 +2,7 @@
 #include <QRegularExpression>
 #include <QJsonDocument>
 #include <QSet>
+#include <QVersionNumber>
 #include <algorithm>
 
 namespace navidog {
@@ -115,8 +116,10 @@ void catalogOracle(Database &db, const ConnectionProfile& profile, const Cancell
 void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &cancel, ServerAccountCatalog &out) {
     const auto engine = accountEngine(p.driver);
     if (engine == E::MySql) {
+        const bool standard = p.driver == DatabaseKind::PolarDbXStandard;
+        const auto version = standard ? QVersionNumber::fromString(db.serverVersion()) : QVersionNumber{};
         QSet<QPair<QString,QString>> memberships;
-        readSection(out.notice, cancel, "角色目录", [&] {
+        if (version.isNull() || version >= QVersionNumber(8,0)) readSection(out.notice, cancel, "角色目录", [&] {
             try {
                 for (const auto &row : read(db, "SELECT DISTINCT FROM_USER,FROM_HOST FROM mysql.role_edges LIMIT 5001", cancel).rows)
                     memberships.insert({row.value(0).toString(), row.value(1).toString()});
@@ -126,14 +129,25 @@ void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &
                     memberships.insert({row.value(0).toString(), row.value(1).toString()});
             }
         });
-        auto list=[&] {
+        const auto list=[&] {
             try {
                 return read(db, "SELECT User,Host,plugin,CASE WHEN account_locked='Y' "
                     "AND COALESCE(authentication_string,'')='' THEN 1 ELSE 0 END "
                     "FROM mysql.user ORDER BY User,Host LIMIT 5001", cancel);
             } catch (const std::exception &) {
                 if (cancel->load()) throw;
-                return read(db, "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host LIMIT 5001", cancel);
+                try {
+                    return read(db, "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host LIMIT 5001", cancel);
+                } catch (const std::exception&) {
+                    if (!standard || cancel->load()) throw;
+                    const auto self = read(db,"SELECT CURRENT_USER()",cancel).rows.value(0).value(0).toString();
+                    const auto separator = self.lastIndexOf('@');
+                    if (separator < 0) throw;
+                    out.principals << ServerPrincipal{self.left(separator),self.mid(separator+1),P::User,{},true};
+                    if (!out.notice.isEmpty()) out.notice += '\n';
+                    out.notice += "账号目录需要额外权限，当前仅显示已认证的账号。";
+                    return QueryResult{};
+                }
             }
         }();
         for (const auto &row : list.rows) {

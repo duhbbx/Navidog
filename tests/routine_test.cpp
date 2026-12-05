@@ -165,14 +165,14 @@ private slots:
         const auto rejected=applySourceChanges(p,d,d.node,"CREATE TRIGGER incomplete",false,cancellation());QVERIFY(!rejected.applied);QVERIFY(!rejected.partial);QVERIFY(rejected.error.contains("WHEN"));
     }
     void newerProtocolPresetsHaveCompleteRoutineEntryPoints() {
-        for(const auto k:{DatabaseKind::IvorySql,DatabaseKind::MogDb,DatabaseKind::PolarDbXStandard}){
+        for(const auto k:{DatabaseKind::IvorySql,DatabaseKind::MogDb,DatabaseKind::PolarDbX,DatabaseKind::PolarDbXStandard}){
             auto p=profile(k);for(const auto& kind:QStringList{"function","procedure"}){
                 auto n=node(kind);QVERIFY2(supportsSourceDesign(k,kind),qPrintable(databaseKindName(k)+" "+kind));
                 const auto ddl=sourceTemplate(p,n);QVERIFY(ddl.contains(kind.toUpper()));
                 QVERIFY(nodeActions(kind+"s",true,k).contains(NodeAction::NewSource));QVERIFY(nodeActions(kind,true,k).contains(NodeAction::EditSource));
             }
         }
-        QVERIFY(usesGaussRoutines(DatabaseKind::MogDb));QCOMPARE(routineSqlKind(DatabaseKind::IvorySql),DatabaseKind::PostgreSQL);QCOMPARE(routineSqlKind(DatabaseKind::PolarDbXStandard),DatabaseKind::MySQL);
+        QVERIFY(usesGaussRoutines(DatabaseKind::MogDb));QCOMPARE(routineSqlKind(DatabaseKind::IvorySql),DatabaseKind::PostgreSQL);QCOMPARE(routineSqlKind(DatabaseKind::PolarDbXStandard),DatabaseKind::PolarDbXStandard);
     }
     void databendCodeStringsAndQuotedTenantKeysRemainIntact() {
         const std::string script="CREATE PROCEDURE `owned;proc`(x Int32) RETURNS Int32 LANGUAGE SQL AS $$ BEGIN RETURN x; END; $$; SELECT 1;";

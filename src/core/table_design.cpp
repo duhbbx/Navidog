@@ -230,7 +230,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             c.collation=row[6].toString();
             c.attributes+=extra.trimmed();
             c.comment=row[7].toString();c.autoIncrement=extra.contains("auto_increment",Qt::CaseInsensitive);c.attributes.remove(QRegularExpression("\\bauto_increment\\b",QRegularExpression::CaseInsensitiveOption));
-            if(extra.contains("GENERATED",Qt::CaseInsensitive)){if(row.size()>8 && !row[8].toString().isEmpty()){c.generatedExpression=row[8].toString();if(k==K::MySQL)c.generatedExpression=design::mysqlMetadataExpression(c.generatedExpression,c.protectedReason);else if(k==K::MariaDB && c.generatedExpression.contains('\\'))c.protectedReason="生成表达式含复杂转义，请使用完整 SQL 修改该字段。";c.generation=extra.contains("STORED",Qt::CaseInsensitive)?"STORED":"VIRTUAL";c.attributes.remove(QRegularExpression("\\b(?:VIRTUAL|STORED)\\s+GENERATED\\b",QRegularExpression::CaseInsensitiveOption));}else c.protectedReason="生成字段定义不可见";}
+            if(extra.contains("GENERATED",Qt::CaseInsensitive)){if(row.size()>8 && !row[8].toString().isEmpty()){c.generatedExpression=row[8].toString();if(k==K::MySQL || k==K::PolarDbXStandard)c.generatedExpression=design::mysqlMetadataExpression(c.generatedExpression,c.protectedReason);else if(k==K::MariaDB && c.generatedExpression.contains('\\'))c.protectedReason="生成表达式含复杂转义，请使用完整 SQL 修改该字段。";c.generation=extra.contains("STORED",Qt::CaseInsensitive)?"STORED":"VIRTUAL";c.attributes.remove(QRegularExpression("\\b(?:VIRTUAL|STORED)\\s+GENERATED\\b",QRegularExpression::CaseInsensitiveOption));}else c.protectedReason="生成字段定义不可见";}
             out.columns<<c;
         }
     } else if(usesNativePostgres(k)) {
@@ -501,7 +501,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             const bool indexDrop = statement.startsWith("DROP INDEX ") && statement.endsWith(suffix);
             // TiDB validates a multi-action ALTER against the pre-change schema.
             if ((k == K::OceanBase && statement.startsWith(prefix+"TABLESPACE ")) ||
-                (k == K::PolarDbMySql && statement.startsWith(prefix+"TABLESPACE="))) {
+                ((k == K::PolarDbMySql || k == K::PolarDbXStandard) && statement.startsWith(prefix+"TABLESPACE="))) {
                 remaining << statement;
                 continue;
             }
@@ -557,13 +557,15 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
             auto connection = p;
-            if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX)
+            if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
+            p.driver == K::PolarDbXStandard)
                 connection.advanced.initialSql.clear();
             db = connectDatabase(connection);
         }
-        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
+        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard)
             checked(*db,"SET SESSION foreign_key_checks=1",cancel);
-        if (p.driver == K::TiDB || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX) {
+        if (p.driver == K::TiDB || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
+            p.driver == K::PolarDbXStandard) {
             const auto addedOrChanged = [&](TableObjectKind kind) {
                 return std::any_of(after.objects.cbegin(), after.objects.cend(), [&](const auto &object) {
                     return object.kind == kind && std::find(before.objects.cbegin(), before.objects.cend(), object) ==
@@ -572,7 +574,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             };
             const bool foreign = addedOrChanged(TableObjectKind::ForeignKey);
             const bool check = addedOrChanged(TableObjectKind::Check);
-            if ((p.driver == K::PolarDbMySql || p.driver == K::PolarDbX) && check &&
+            if ((p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard) && check &&
                 !readsEnforcedMySqlChecks(*db,cancel))
                 fail("当前 PolarDB 内核未提供会实际执行的 CHECK 约束。");
             if (p.driver == K::TiDB && (foreign || check)) {

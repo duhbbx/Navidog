@@ -192,7 +192,8 @@ MysqlEventDefinition readGaussEvent(Database &db, const ConnectionProfile &profi
 
 bool supportsMysqlEvents(DatabaseKind kind) {
     return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
-           kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::OceanBase || usesGaussEvents(kind);
+           kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbXStandard ||
+           kind == DatabaseKind::OceanBase || usesGaussEvents(kind);
 }
 
 bool usesGaussEvents(DatabaseKind kind) {
@@ -267,6 +268,8 @@ QString mysqlEventSql(DatabaseKind kind, const MysqlEventDefinition &before, con
     }
     if (changes.isEmpty())
         return {};
+    if (!creating && kind == DatabaseKind::PolarDbXStandard)
+        fail("PolarDB-X 标准版的服务策略限制 ALTER EVENT。");
 
     const auto header = creating ? QString("CREATE EVENT ") :
         (kind == DatabaseKind::OceanBase || usesGaussEvents(kind)) ? QString("ALTER EVENT ") :

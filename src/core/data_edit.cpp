@@ -16,10 +16,6 @@
 namespace navidog {
 namespace {
 using K=DatabaseKind;
-bool mysqlEditing(K kind) {
-    return kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB || kind == K::OceanBase ||
-        kind == K::PolarDbMySql || kind == K::PolarDbX;
-}
 bool usesDriverEditTransaction(K kind) {
     return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) ||
         kind == K::OpenGauss || kind == K::OceanBaseOracle;
@@ -640,7 +636,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         if (condition == DataFilter::Contains)
             pattern.prepend('%');
         pattern.append('%');
-        const QString type = mysqlEditing(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
+        const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : kind == K::Db2 ? "VARCHAR(32672)" : kind == K::Dameng ? "VARCHAR(4000)"
             : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
@@ -830,7 +826,7 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input) {
 
 bool supportsDataEditing(DatabaseKind kind) {
     return kind == K::SQLite || kind == K::DuckDb || usesNativePostgres(kind) ||
-        mysqlEditing(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
+        isMySqlFamily(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
     return supportsDataEditing(kind) || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
@@ -1005,7 +1001,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 node.database != p.database && node.database != definition.node.database)
                 fail("该表不在当前 DuckDB Catalog 中");
             QString restriction;
-            if (mysqlEditing(k) && node.kind == "table") {
+            if (isMySqlFamily(k) && node.kind == "table") {
                 restriction = mysqlEditRestriction(*db, p, definition.node, cancel);
             } else if (k == K::SQLServer && node.kind == "table") {
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
@@ -1203,10 +1199,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" || primaryKeyColumns(schema).isEmpty())fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
-        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX)
-            connection.advanced.initialSql.clear();
+        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
+            p.driver == K::PolarDbXStandard) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
-        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
+        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard)
             check(*db,"SET SESSION foreign_key_checks=1",{},cancel);
         if (p.driver == K::PolarDbX)
             check(*db,"SET SESSION TRANSACTION_POLICY='TSO'",{},cancel);
@@ -1233,7 +1229,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (p.driver == K::OpenGauss)
                 check(*db, "LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE NOWAIT", {}, cancel);
         } else {
-            if (mysqlEditing(p.driver) && p.driver != K::PolarDbX) {
+            if (isMySqlFamily(p.driver) && p.driver != K::PolarDbX) {
                 check(*db, p.driver == K::OceanBase ? "SET SESSION ob_trx_lock_timeout=5000000"
                                                     : "SET SESSION innodb_lock_wait_timeout=5", {}, cancel);
                 if (p.driver != K::TiDB)
@@ -1243,14 +1239,14 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             else {
                 const QString begin = p.driver == K::SQLite ? "BEGIN IMMEDIATE"
                     : p.driver == K::TiDB ? "BEGIN PESSIMISTIC"
-                    : mysqlEditing(p.driver) ? "START TRANSACTION"
+                    : isMySqlFamily(p.driver) ? "START TRANSACTION"
                     : (p.driver == K::DuckDb || isDistributedPostgres(p.driver)) ? "BEGIN"
                     : "BEGIN ISOLATION LEVEL READ COMMITTED";
                 check(*db, begin, {}, cancel);
                 transaction = true;
             }
         }
-        if (mysqlEditing(p.driver)) {
+        if (isMySqlFamily(p.driver)) {
             check(*db, "SELECT 1 FROM " + table + " LIMIT 0", {}, cancel);
             const auto restriction = mysqlEditRestriction(*db, p, schema.node, cancel);
             if (!restriction.isEmpty())
@@ -1279,7 +1275,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
                 const QString rowLock = (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::OpenGauss)
                     ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
-                    : (usesNativePostgres(p.driver) || mysqlEditing(p.driver) || p.driver == K::H2) ? " FOR UPDATE" : "";
+                    : (usesNativePostgres(p.driver) || isMySqlFamily(p.driver) || p.driver == K::H2) ? " FOR UPDATE" : "";
                 auto sql = "SELECT " + cols.join(", ") + " FROM " + table + lock + " WHERE " + where + rowLock;
                 QueryLimits limit;limit.maxRows=2;auto current=check(*db,sql,args,cancel,limit);
                 if(current.truncated || current.cellTruncated || current.rows.size()!=1)fail("记录已被删除或无法唯一定位；本批修改未提交");
@@ -1307,7 +1303,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 }
                 sql = "INSERT INTO " + table;
                 if (fields.isEmpty())
-                    sql += output + (mysqlEditing(p.driver) ? " () VALUES ()" : " DEFAULT VALUES");
+                    sql += output + (isMySqlFamily(p.driver) ? " () VALUES ()" : " DEFAULT VALUES");
                 else
                     sql += " (" + fields.join(", ") + ")" + output + " VALUES (" + values.join(", ") + ")";
             } else if(change.state==DataRowState::Modified) {

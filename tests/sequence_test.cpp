@@ -996,8 +996,10 @@ class SequenceTest final : public QObject {
         QCOMPARE(nativeWireProfile(p.driver)->protocol, DatabaseKind::MySQL);
         QCOMPARE(databaseKindFromKey("polardbx-standard"), p.driver);
         QVERIFY(!supportsSequenceAlter(p.driver));
-        QVERIFY(!supportsSequenceRename(p.driver));
+        QVERIFY(supportsSequenceRename(p.driver));
         QVERIFY(!supportsSequenceCascade(p.driver));
+        QCOMPARE(sequenceRenameSql(p,node(),"new`name"),
+                 QString("RENAME TABLE `app`.`order.id` TO `app`.`new``name`"));
         QVERIFY(sequenceQualifiedName(p, node()).startsWith("`app`."));
         QVERIFY(sequenceListSql(p, node()).contains("engine='Sequence'"));
         CatalogDatabase db;

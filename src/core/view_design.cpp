@@ -41,7 +41,7 @@ QVector<Clause> preservedClauses(const QByteArray& bytes,K kind) {
 DatabaseKind viewSqlKind(DatabaseKind k) {
     switch(k){
     case K::CustomMySql:case K::Dolt:case K::GreatSql:case K::GoldenDb:
-    case K::TdSql:case K::PolarDbXStandard:return K::MySQL;
+    case K::TdSql:return K::MySQL;
     case K::CustomPostgres:case K::Doltgres:case K::Cloudberry:case K::OpenTenBase:
     case K::HighGo:case K::Vastbase:case K::GBase8c:case K::IvorySql:case K::MogDb:return K::PostgreSQL;
     case K::SelectDb:return K::Doris;

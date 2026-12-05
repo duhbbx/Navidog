@@ -265,24 +265,29 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
         const auto version = mysqlVersion(db.serverVersion());
         const bool modern = version >= QVersionNumber(8, 0);
         const bool polar = profile.driver == DatabaseKind::PolarDbMySql;
+        const bool standard = profile.driver == DatabaseKind::PolarDbXStandard;
         if (polar && version < QVersionNumber(5,7))
             fail("浏览通用 InnoDB 表空间需要 PolarDB MySQL 5.7 或更高版本。");
-        const bool encryption = polar
+        const bool encryption = polar || standard
             ? modern && !read(db,"SELECT 1 FROM information_schema.COLUMNS "
                 "WHERE TABLE_SCHEMA='information_schema' AND TABLE_NAME='INNODB_TABLESPACES' "
                 "AND COLUMN_NAME='ENCRYPTION'",cancel,{},1).rows.isEmpty()
             : version >= QVersionNumber(8, 0, 13);
-        const bool growth = !polar && version >= QVersionNumber(8, 0, 23);
+        const bool growth = !polar && !standard && version >= QVersionNumber(8, 0, 23);
         const QString table = modern ? "INNODB_TABLESPACES" : "INNODB_SYS_TABLESPACES";
+        const QString spaceTypes = standard ?
+            " WHERE (SPACE_TYPE='General' OR (SPACE_TYPE='Single' AND LOCATE('/',NAME)>0 AND "
+            "LOWER(SUBSTRING_INDEX(NAME,'/',1)) NOT IN ('mysql','sys','information_schema','performance_schema')))" :
+            " WHERE SPACE_TYPE='General'";
         result = read(db, "SELECT NAME,SPACE,SPACE_TYPE,FILE_SIZE,ALLOCATED_SIZE" +
             (encryption ? QString(",ENCRYPTION") : QString(",NULL")) +
             (growth ? QString(",AUTOEXTEND_SIZE") : QString(",NULL")) + " FROM information_schema." + table +
-            " WHERE SPACE_TYPE='General'" + (one ? " AND BINARY NAME=?1" : "") + " ORDER BY NAME",
+            spaceTypes + (one ? " AND BINARY NAME=?1" : "") + " ORDER BY NAME",
             cancel, args, limit);
         for (const auto& row : result.rows) {
             spaces.nodes << item(row[0].toString(), row[1].toString(), row[2].toString(), {
                 {"bytes", row[3]}, {"allocated", row[4]}, {"encryption", row.value(5)},
-                {"canRename", modern}, {"canEncrypt", encryption}, {"autoExtendBytes", row.value(6)},
+                {"canRename", modern && !standard}, {"canEncrypt", encryption && !standard}, {"autoExtendBytes", row.value(6)},
                 {"maxAutoExtendMiB", growth ? (version == QVersionNumber(8, 0, 23) ? 64 : 4096) : 0}
             });
         }
@@ -508,6 +513,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
         return Family::OceanBaseMySql;
     case DatabaseKind::MySQL:
     case DatabaseKind::PolarDbMySql:
+    case DatabaseKind::PolarDbXStandard:
         return Family::MySql;
     case DatabaseKind::MariaDB:
         return Family::MariaDb;
@@ -524,7 +530,8 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
 
 QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, const CatalogNode& node) {
     const auto family = tablespaceFamily(profile.driver);
-    if (family == Family::Unsupported || family == Family::MariaDb || profile.readOnly || profile.http.enabled)
+    if (family == Family::Unsupported || family == Family::MariaDb || profile.readOnly || profile.http.enabled ||
+        profile.driver == DatabaseKind::PolarDbXStandard)
         return {};
     if (profile.driver == DatabaseKind::PolarDbMySql &&
         QVersionNumber::fromString(profile.serverVersion) < QVersionNumber(5,7) &&

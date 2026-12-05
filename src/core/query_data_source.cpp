@@ -196,14 +196,12 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return driver == DatabaseKind::MySQL || driver == DatabaseKind::MariaDB ||
-        driver == DatabaseKind::TiDB || driver == DatabaseKind::OceanBase ||
-        driver == DatabaseKind::PolarDbMySql || driver == DatabaseKind::PolarDbX ||
-        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isMySqlFamily(driver) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
-    if (driver == DatabaseKind::MySQL || driver == DatabaseKind::MariaDB || driver == DatabaseKind::PolarDbMySql) {
+    if (isMySqlFamily(driver) && driver != DatabaseKind::OceanBase &&
+        driver != DatabaseKind::TiDB && driver != DatabaseKind::PolarDbX) {
         if (isSystemCatalogNode(driver, node) || node.database.isEmpty() || node.object.isEmpty())
             return {};
         const bool maria = driver == DatabaseKind::MariaDB;
@@ -409,8 +407,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
     const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 ||
         (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind));
     if (profile.readOnly || cancel->load() ||
-        (kind != K::SQLite && kind != K::SQLServer && kind != K::MySQL && kind != K::MariaDB && kind != K::TiDB && kind != K::OceanBase &&
-         kind != K::PolarDbMySql && kind != K::PolarDbX && kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
+        (kind != K::SQLite && kind != K::SQLServer && !isMySqlFamily(kind) &&
+         kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
         return {};
     try {
         const auto relation = simpleSelect(text, kind);
@@ -442,8 +440,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 return {};
             return QueryDataSource{"main", "main", row.value(1).toString(), relation->filter};
         }
-        if (kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB || kind == K::OceanBase ||
-            kind == K::PolarDbMySql || kind == K::PolarDbX) {
+        if (isMySqlFamily(kind)) {
             QString db;
             if (owned) {
                 db = relation->names.first();

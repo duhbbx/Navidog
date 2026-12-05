@@ -109,7 +109,7 @@ inline std::optional<sql::compiler::MySqlVersion> compilerMySqlVersion(
         if (version == V::PolarMySql8) return Version{8, 0, {}};
         return {};
     }
-    if (kind == DatabaseKind::GreatSql)
+    if (kind == DatabaseKind::GreatSql || kind == DatabaseKind::PolarDbXStandard)
         return sql::compiler::parseMySqlVersion(raw.trimmed().toStdString());
     if (kind != DatabaseKind::MySQL) return {};
     const bool otherProduct = raw.contains("MariaDB", Qt::CaseInsensitive) ||
