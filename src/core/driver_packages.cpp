@@ -7,9 +7,11 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QSet>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QVersionNumber>
+#include <stdexcept>
 
 namespace navidog {
 namespace {
@@ -146,6 +148,101 @@ QString javaRuntimeVersion(const QString& executable) {
             return QString::fromLatin1(line.mid(14, line.size() - 15));
     }
     return {};
+}
+
+JavaLaunchSettings javaLaunchSettings() {
+    const auto values = QSettings().value("jdbc/javaLaunch").toMap();
+    JavaLaunchSettings out;
+    out.initialHeapMiB = values.value("initialHeapMiB", 0).toInt();
+    out.maximumHeapMiB = values.value("maximumHeapMiB", 384).toInt();
+    out.vmOptions = values.value("vmOptions").toStringList();
+    const auto environment = values.value("environment").toMap();
+    for (auto it = environment.cbegin(); it != environment.cend(); ++it)
+        out.environment.insert(it.key(), it.value().toString());
+    out.removedEnvironment = values.value("removedEnvironment").toStringList();
+    return out;
+}
+
+QString javaLaunchSettingsError(const JavaLaunchSettings& settings) {
+    if (settings.maximumHeapMiB < 16 || settings.maximumHeapMiB > 1048576)
+        return "最大堆内存应在 16 至 1048576 MiB 之间。";
+    if (settings.initialHeapMiB < 0 || settings.initialHeapMiB > settings.maximumHeapMiB)
+        return "初始堆内存不能超过最大堆内存；设为 0 表示自动。";
+    if (settings.vmOptions.size() > 128)
+        return "额外 JVM 参数不能超过 128 项。";
+    qsizetype total = 0;
+    const QStringList reserved{"-cp", "-classpath", "--class-path", "-jar", "-m", "--module",
+                               "--", "-version", "--version", "-help", "--help", "-h", "-?", "-X"};
+    for (const auto& option : settings.vmOptions) {
+        total += option.size();
+        if (!option.startsWith('-') || option.contains(QChar::Null) ||
+            option.contains('\n') || option.contains('\r') || total > 32768)
+            return "JVM 参数请逐行填写，每行一个以 - 开头的参数，总长度不能超过 32768 个字符。";
+        if (option.startsWith("-Xms", Qt::CaseInsensitive) || option.startsWith("-Xmx", Qt::CaseInsensitive))
+            return "请使用上方的初始堆和最大堆设置内存，不要重复填写 -Xms / -Xmx。";
+        for (const auto& name : reserved)
+            if (option == name || option.startsWith(name + '=') || option.startsWith(name + ' '))
+                return "JVM 参数不能替换 Navidog 的 Java 入口或类路径，也不能使用帮助 / 版本退出参数。";
+        if (option.startsWith("-Djava.class.path="))
+            return "JVM 参数不能替换 Navidog 的 Java 类路径。";
+    }
+    if (settings.environment.size() + settings.removedEnvironment.size() > 128)
+        return "环境变量配置不能超过 128 项。";
+    static const QRegularExpression name("^[A-Za-z_][A-Za-z0-9_]*$");
+    QSet<QString> seen;
+    const auto validName = [&](QString key) {
+        if (!name.match(key).hasMatch()) return false;
+#ifdef Q_OS_WIN
+        key = key.toUpper();
+#endif
+        if (seen.contains(key)) return false;
+        seen.insert(key);
+        return true;
+    };
+    total = 0;
+    for (auto it = settings.environment.cbegin(); it != settings.environment.cend(); ++it) {
+        if (!validName(it.key())) return "环境变量名无效或重复，请使用字母、数字和下划线，且不要以数字开头。";
+        total += it.key().size() + it.value().size();
+        if (it.value().contains(QChar::Null) || total > 32768)
+            return "环境变量不能包含空字符，总长度不能超过 32768 个字符。";
+    }
+    for (const auto& key : settings.removedEnvironment)
+        if (!validName(key)) return "移除的环境变量名无效、重复或与覆盖项冲突。";
+    return {};
+}
+
+bool saveJavaLaunchSettings(const JavaLaunchSettings& value) {
+    if (!javaLaunchSettingsError(value).isEmpty()) return false;
+    QVariantMap environment;
+    for (auto it = value.environment.cbegin(); it != value.environment.cend(); ++it)
+        environment.insert(it.key(), it.value());
+    QSettings settings;
+    settings.setValue("jdbc/javaLaunch", QVariantMap{
+        {"initialHeapMiB", value.initialHeapMiB}, {"maximumHeapMiB", value.maximumHeapMiB},
+        {"vmOptions", value.vmOptions}, {"environment", environment},
+        {"removedEnvironment", value.removedEnvironment}});
+    settings.sync();
+    return settings.status() == QSettings::NoError;
+}
+
+QStringList javaLaunchVmOptions(const JavaLaunchSettings& settings) {
+    const auto error = javaLaunchSettingsError(settings);
+    if (!error.isEmpty()) throw std::runtime_error(error.toStdString());
+    QStringList options;
+    if (settings.initialHeapMiB)
+        options << QString("-Xms%1m").arg(settings.initialHeapMiB);
+    options << QString("-Xmx%1m").arg(settings.maximumHeapMiB) << "-Djava.awt.headless=true";
+    return options + settings.vmOptions;
+}
+
+QProcessEnvironment javaLaunchEnvironment(const JavaLaunchSettings& settings,
+                                         QProcessEnvironment environment) {
+    const auto error = javaLaunchSettingsError(settings);
+    if (!error.isEmpty()) throw std::runtime_error(error.toStdString());
+    for (auto it = settings.environment.cbegin(); it != settings.environment.cend(); ++it)
+        environment.insert(it.key(), it.value());
+    for (const auto& key : settings.removedEnvironment) environment.remove(key);
+    return environment;
 }
 
 std::optional<JavaRuntimePreference> javaRuntimePreference() {

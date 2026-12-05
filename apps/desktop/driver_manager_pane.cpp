@@ -2,6 +2,7 @@
 #include "workspace_pane.hpp"
 #include "components.hpp"
 #include "connection_form.hpp"
+#include "java_launch_dialog.hpp"
 #include "navidog/database.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/driver_packages.hpp"
@@ -347,6 +348,8 @@ class DriverManagerPane final : public WorkspacePane {
     QLabel* javaStatus_ = nullptr;
     PushButton* javaSave_ = nullptr;
     PushButton* javaInstall_ = nullptr;
+    PushButton* javaLaunch_ = nullptr;
+    QLabel* javaLaunchStatus_ = nullptr;
     TextInput* search_ = nullptr;
     Select* family_ = nullptr;
     Select* filter_ = nullptr;
@@ -620,6 +623,15 @@ class DriverManagerPane final : public WorkspacePane {
         javaSource_->setEnabled(jdbc && !installing_);
         javaPathRow_->setEnabled(jdbc && !installing_);
         javaSave_->setEnabled(jdbc && !installing_);
+        javaLaunch_->setEnabled(jdbc && !installing_);
+        const auto launch = navidog::javaLaunchSettings();
+        const auto launchError = navidog::javaLaunchSettingsError(launch);
+        javaLaunchStatus_->setText(launchError.isEmpty()
+            ? QString("每个 Java 进程最大堆 %1 MiB，初始堆%2；%3 项额外参数，%4 项环境变量配置。")
+                  .arg(launch.maximumHeapMiB)
+                  .arg(launch.initialHeapMiB ? QString(" %1 MiB").arg(launch.initialHeapMiB) : QString("自动"))
+                  .arg(launch.vmOptions.size()).arg(launch.environment.size() + launch.removedEnvironment.size())
+            : "启动配置需要修正：" + launchError);
         javaInstall_->setVisible(jdbc && managed && executable.isEmpty() && downloadable);
         javaInstall_->setEnabled(!installing_);
     }
@@ -700,6 +712,10 @@ class DriverManagerPane final : public WorkspacePane {
         javaSource_->addItem("自定义路径", int(JavaRuntimeSource::Custom));
         javaHeader->addWidget(javaSource_);
         javaHeader->addStretch();
+        javaLaunch_ = new PushButton("启动配置…", javaPanel_);
+        javaLaunch_->setObjectName("configureJavaLaunch");
+        javaLaunch_->setAutoDefault(false);
+        javaHeader->addWidget(javaLaunch_);
         javaSave_ = new PushButton("保存", javaPanel_);
         javaSave_->setObjectName("saveJavaRuntime");
         javaSave_->setAutoDefault(false);
@@ -736,6 +752,16 @@ class DriverManagerPane final : public WorkspacePane {
         javaInstall_->setProperty("primary", true);
         runtime->addWidget(javaInstall_);
         java->addLayout(runtime);
+        javaLaunchStatus_ = label(javaPanel_, {}, "driverMuted");
+        javaLaunchStatus_->setObjectName("javaLaunchStatus");
+        javaLaunchStatus_->setWordWrap(true);
+        java->addWidget(javaLaunchStatus_);
+        connect(javaLaunch_, &QPushButton::clicked, this, [this] {
+            JavaLaunchDialog dialog(this);
+            if (dialog.exec() != QDialog::Accepted) return;
+            updateJava();
+            status_->setText("Java 启动配置已保存。已有连接不受影响，重新连接后使用新配置。");
+        });
         connect(javaSource_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateJava(); });
         connect(javaPath_, &QLineEdit::textChanged, this, [this] { updateJava(); });
         connect(browse, &QPushButton::clicked, this, [this] {

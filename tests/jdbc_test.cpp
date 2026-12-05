@@ -40,6 +40,133 @@ using namespace navidog;
 class JdbcTest final : public QObject {
     Q_OBJECT
 private slots:
+    void javaLaunchSettingsRoundTripAndValidation() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto organization = QCoreApplication::organizationName();
+        const auto format = QSettings::defaultFormat();
+        const auto restore = qScopeGuard([&] {
+            QCoreApplication::setOrganizationName(organization);
+            QSettings::setDefaultFormat(format);
+        });
+        QCoreApplication::setOrganizationName("Navidog-JavaLaunch-Contract-Test");
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+        QCOMPARE(javaLaunchSettings().maximumHeapMiB, 384);
+        QCOMPARE(javaLaunchVmOptions({}), QStringList({"-Xmx384m", "-Djava.awt.headless=true"}));
+        JavaLaunchSettings settings;
+        settings.initialHeapMiB = 32;
+        settings.maximumHeapMiB = 1024;
+        settings.vmOptions = {"-Duser.timezone=Asia/Shanghai", "-Downed.value=space remains one argument"};
+        settings.environment = {{"NAVIDOG_OWNED_ENV", "value with spaces"}, {"EMPTY", ""}};
+        settings.removedEnvironment = {"REMOVE_OWNED_ENV"};
+        QVERIFY(saveJavaLaunchSettings(settings));
+        const auto loaded = javaLaunchSettings();
+        QCOMPARE(loaded.initialHeapMiB, 32);
+        QCOMPARE(loaded.maximumHeapMiB, 1024);
+        QCOMPARE(loaded.vmOptions, settings.vmOptions);
+        QCOMPARE(loaded.environment, settings.environment);
+        QCOMPARE(loaded.removedEnvironment, settings.removedEnvironment);
+        QProcessEnvironment inherited;
+        inherited.insert("REMOVE_OWNED_ENV", "inherited");
+        inherited.insert("KEEP_OWNED_ENV", "inherited");
+        const auto environment = javaLaunchEnvironment(loaded, inherited);
+        QVERIFY(!environment.contains("REMOVE_OWNED_ENV"));
+        QCOMPARE(environment.value("KEEP_OWNED_ENV"), QString("inherited"));
+        QCOMPARE(environment.value("NAVIDOG_OWNED_ENV"), QString("value with spaces"));
+        QVERIFY(environment.contains("EMPTY"));
+        const auto arguments = javaLaunchVmOptions(loaded);
+        QCOMPARE(arguments.at(0), QString("-Xms32m"));
+        QVERIFY(arguments.contains("-Xmx1024m"));
+        QVERIFY(arguments.contains("-Downed.value=space remains one argument"));
+        for (const auto& option : {"-Xmx4g", "-Xms32m", "-cp /tmp/replacement", "--class-path=x",
+                                   "-jar=x", "--module=x", "--version", "@arguments", "-Dvalue=x\n-Xmx4g"}) {
+            auto invalid = loaded;
+            invalid.vmOptions = QStringList{option};
+            QVERIFY2(!javaLaunchSettingsError(invalid).isEmpty(), option);
+            QVERIFY(!saveJavaLaunchSettings(invalid));
+            QCOMPARE(javaLaunchSettings().vmOptions, loaded.vmOptions);
+        }
+        auto invalid = loaded;
+        invalid.initialHeapMiB = 2048;
+        QVERIFY(!javaLaunchSettingsError(invalid).isEmpty());
+        invalid = loaded; invalid.maximumHeapMiB = 0;
+        QVERIFY(!javaLaunchSettingsError(invalid).isEmpty());
+        invalid = loaded; invalid.environment.insert("BAD=NAME", "x");
+        QVERIFY(!javaLaunchSettingsError(invalid).isEmpty());
+        invalid = loaded; invalid.removedEnvironment << "NAVIDOG_OWNED_ENV";
+        QVERIFY(!javaLaunchSettingsError(invalid).isEmpty());
+        QVERIFY(saveJavaLaunchSettings({}));
+        QCOMPARE(javaLaunchSettings().maximumHeapMiB, 384);
+    }
+
+    void javaLaunchSettingsApplyToNewHelpersWithoutInterruptingExistingSessions() {
+        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if (jar.isEmpty()) QSKIP("Select an official H2 JAR for the owned temporary launch test");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto organization = QCoreApplication::organizationName();
+        const auto format = QSettings::defaultFormat();
+        const auto original = qgetenv("NAVIDOG_OWNED_REMOVE");
+        const auto restore = qScopeGuard([&] {
+            QCoreApplication::setOrganizationName(organization);
+            QSettings::setDefaultFormat(format);
+            if (original.isNull()) qunsetenv("NAVIDOG_OWNED_REMOVE");
+            else qputenv("NAVIDOG_OWNED_REMOVE", original);
+        });
+        QCoreApplication::setOrganizationName("Navidog-JavaLaunch-Service-Test");
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+        qputenv("NAVIDOG_OWNED_REMOVE", "inherited test value");
+        JavaLaunchSettings settings;
+        settings.initialHeapMiB = 32;
+        settings.maximumHeapMiB = 128;
+        settings.vmOptions = {"-XX:+UseG1GC", "-Dnavidog.owned.marker=first marker"};
+        settings.environment = {{"NAVIDOG_OWNED_VALUE", "first env"}};
+        settings.removedEnvironment = {"NAVIDOG_OWNED_REMOVE"};
+        QVERIFY(saveJavaLaunchSettings(settings));
+        const JdbcConnectionSpec spec{jar, "org.h2.Driver", "jdbc:h2:mem:owned_launch_settings",
+            {{"user", "sa"}}, sql::Dialect::PostgreSQL, 5, 5};
+        const auto token = cancellation();
+        const QString create = R"(CREATE ALIAS OWNED_JAVA_STATE AS $$ String state() {
+            return Runtime.getRuntime().maxMemory() + "|" + System.getProperty("navidog.owned.marker")
+                + "|" + System.getenv("NAVIDOG_OWNED_VALUE") + "|" + System.getenv("NAVIDOG_OWNED_REMOVE");
+        } $$)";
+        auto first = connectJdbc(spec);
+        auto created = first->execute(create, {}, token);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        const auto snapshot = [&](Database& database) {
+            const auto result = database.execute("CALL OWNED_JAVA_STATE()", {}, token);
+            if (!result.error.isEmpty() || result.rows.isEmpty()) return QStringList{};
+            return result.rows.at(0).at(0).toString().split('|');
+        };
+        const auto before = snapshot(*first);
+        QCOMPARE(before.size(), 4);
+        QVERIFY(before.at(0).toLongLong() >= 120LL * 1024 * 1024);
+        QVERIFY(before.at(0).toLongLong() <= 136LL * 1024 * 1024);
+        QCOMPARE(before.at(1), QString("first marker"));
+        QCOMPARE(before.at(2), QString("first env"));
+        QCOMPARE(before.at(3), QString("null"));
+        auto shared = connectJdbc(spec);
+        QCOMPARE(snapshot(*shared), before);
+        settings.maximumHeapMiB = 192;
+        settings.vmOptions = {"-XX:+UseG1GC", "-Dnavidog.owned.marker=second marker"};
+        settings.environment["NAVIDOG_OWNED_VALUE"] = "second env";
+        QVERIFY(saveJavaLaunchSettings(settings));
+        auto second = connectJdbc(spec);
+        created = second->execute(create, {}, token);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        const auto after = snapshot(*second);
+        QCOMPARE(after.size(), 4);
+        QVERIFY(after.at(0).toLongLong() >= 184LL * 1024 * 1024);
+        QVERIFY(after.at(0).toLongLong() <= 200LL * 1024 * 1024);
+        QCOMPARE(after.at(1), QString("second marker"));
+        QCOMPARE(after.at(2), QString("second env"));
+        QCOMPARE(after.at(3), QString("null"));
+        QCOMPARE(snapshot(*first), before);
+        QCOMPARE(snapshot(*shared), before);
+    }
+
     void bundledRuntimeLoadsDb2NetworkingClasses() {
         QDir root(QCoreApplication::applicationDirPath());
         auto home=root.filePath("jdbc/runtime");

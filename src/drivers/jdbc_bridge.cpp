@@ -29,6 +29,8 @@ struct Bundle {
     QString java, bridge, compilerJar;
     QStringList vmOptions;
     bool ignoreSpannerEmulator = false;
+    QStringList runtimeOptions;
+    QProcessEnvironment environment;
 };
 Bundle jdbcBundle(const QString &customJava = {}) {
     const auto base = QCoreApplication::applicationDirPath();
@@ -56,7 +58,13 @@ Bundle jdbcBundle(const QString &customJava = {}) {
             ? javaRuntimeExecutable(preference, bundledJava)
             : (overrideJava.isAbsolute() && overrideJava.isFile() && overrideJava.isExecutable()
                 ? overrideJava.absoluteFilePath() : QString{});
-        if (!java.isEmpty()) return {java, unavailable.bridge};
+        if (!java.isEmpty()) {
+            Bundle bundle{java, unavailable.bridge};
+            const auto settings = javaLaunchSettings();
+            bundle.runtimeOptions = javaLaunchVmOptions(settings);
+            bundle.environment = javaLaunchEnvironment(settings);
+            return bundle;
+        }
     }
     return unavailable;
 }
@@ -91,6 +99,12 @@ public:
         wait();
     }
     bool healthy() const { return !stopping_ && !failed_; }
+    bool matches(const Bundle& other) const {
+        return bundle_.java == other.java && bundle_.bridge == other.bridge &&
+               bundle_.compilerJar == other.compilerJar && bundle_.vmOptions == other.vmOptions &&
+               bundle_.runtimeOptions == other.runtimeOptions && bundle_.environment == other.environment &&
+               bundle_.ignoreSpannerEmulator == other.ignoreSpannerEmulator;
+    }
 
     JdbcReply request(Operation operation, qint32 session, const QByteArray& data,
                       int timeout, const Cancellation& token, int cancelGraceMs) {
@@ -147,19 +161,17 @@ private:
     void run() override {
         QProcess process;
         process.setProgram(bundle_.java);
-        process.setArguments(QStringList{"-Xmx384m", "-Djava.awt.headless=true"} + bundle_.vmOptions + QStringList{"-cp",
+        process.setArguments(bundle_.runtimeOptions + bundle_.vmOptions + QStringList{"-cp",
             bundle_.compilerJar.isEmpty()?bundle_.bridge:bundle_.bridge+QDir::listSeparator()+bundle_.compilerJar,
             "app.navidog.jdbc.Bridge"});
-        if (bundle_.ignoreSpannerEmulator) {
-            auto environment = QProcessEnvironment::systemEnvironment();
-            environment.remove("SPANNER_EMULATOR_HOST");
-            process.setProcessEnvironment(environment);
-        }
+        auto environment = bundle_.environment;
+        if (bundle_.ignoreSpannerEmulator) environment.remove("SPANNER_EMULATOR_HOST");
+        process.setProcessEnvironment(environment);
         process.setProcessChannelMode(QProcess::SeparateChannels);
         process.start();
         if (!process.waitForStarted(4000)) {
             std::lock_guard lock(mutex_);
-            disconnectLocked("无法启动 Navidog 内置 Java");
+            disconnectLocked("无法启动 Java 辅助进程，请在驱动管理中检查运行时路径、启动参数和环境配置。");
             return;
         }
         QByteArray incoming, sending;
@@ -215,7 +227,8 @@ private:
         }
         std::lock_guard lock(mutex_);
         if (!failed_)
-            disconnectLocked("JDBC 辅助进程已退出");
+            disconnectLocked(QString("Java 辅助进程已退出（退出码 %1），请检查驱动管理中的启动配置。")
+                                 .arg(process.exitCode()));
     }
 
     Bundle bundle_;
@@ -231,14 +244,10 @@ private:
 std::shared_ptr<Bridge> sharedBridge() {
     static std::mutex mutex;
     static std::weak_ptr<Bridge> cached;
-    static QString cachedJava;
-    static QString cachedJar;
     std::lock_guard lock(mutex);
     auto bundle = requiredJdbcBundle();
     auto active = cached.lock();
-    if (!active || !active->healthy() || bundle.java != cachedJava || bundle.bridge != cachedJar) {
-        cachedJava = bundle.java;
-        cachedJar = bundle.bridge;
+    if (!active || !active->healthy() || !active->matches(bundle)) {
         active = std::make_shared<Bridge>(std::move(bundle));
         cached = active;
     }
@@ -287,7 +296,7 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
         if(it->second.expired())it=helpers.erase(it);else ++it;
     auto& cached=helpers[{bundle.java, bundle.compilerJar}];
     auto active=cached.lock();
-    if(!active || !active->healthy()){
+    if(!active || !active->healthy() || !active->matches(bundle)){
         if(helpers.size()>16)fail("已达到 H2 驱动版本数量上限");
         active=std::make_shared<Bridge>(std::move(bundle));cached=active;
     }

@@ -99,6 +99,19 @@ JDK 25 builds the JDBC bridge JAR and a platform-specific `jlink` image. The app
 `NAVIDOG_BUNDLE_HIREDIS=ON` builds the separate Redis shared library from upstream hiredis 1.3.0. Local builds default to a system hiredis when found. For JDBC development, `NAVIDOG_JAVA` can point to an absolute Java 25 executable. In the local build tree the bridge also uses the generated runtime.
 
 The OpenJDK runtime retains its module license notices. See [OpenJDK 25 update sources](https://github.com/openjdk/jdk25u) and [Azul Zulu license information](https://docs.azul.com/core/tpls/). The Redis asset includes upstream hiredis's COPYING file. The proprietary JDBC binaries are downloaded directly from the applicable vendor distribution and stay outside the repository.
+
+### Java launch settings
+
+Open **Tools → Drivers and runtimes → JDBC drivers → Java runtime → Launch settings** (工具 → 驱动与运行时 → JDBC 驱动 → Java 运行时 → 启动配置).
+
+- **Memory:** the default maximum heap is 384 MiB per Java helper (`-Xmx384m`). Initial heap 0 means automatic; a positive value adds `-Xms`. A maximum heap is an upper bound, not an immediate allocation or a cap on the entire process. Multiple helpers each have their own heap; native JDBC libraries, threads and JVM metadata also use memory.
+- **JVM options:** enter one complete argument per line, such as `-Duser.timezone=Asia/Shanghai`, `-XX:+UseG1GC` or `--add-opens=java.base/java.nio=ALL-UNNAMED`. An argument containing spaces stays one argument; no shell is used. Configure heap sizes with the dedicated controls. Navidog retains the Java entry point, classpath and driver-required compatibility options.
+- **Environment:** add a name/value to override the inherited process environment, including an empty value. Select **Do not pass** (不传入) to remove a variable. This changes only Navidog's Java child process, never the system environment. `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` are interpreted by the JVM and can override JVM options; remove an inherited variable here when necessary. Java executable selection still comes from the saved runtime source/path.
+- **Save and reconnect:** configuration applies to managed, system and custom Java helpers, including isolated driver processes. Existing connections keep their original process. New connections use a helper with the current configuration; reconnect existing connections when ready. The last connection releasing a helper permits it to exit. Non-JDBC native connections are unaffected.
+- **Restore defaults:** resets the form to an automatic initial heap, 384 MiB maximum heap, no additional JVM options and inherited environment; click **Save configuration** to apply. Runtime source/path and JDBC connection properties remain separately configured.
+
+These are application-wide launch preferences. Database credentials belong in the connection credential fields, not in JVM parameters or environment settings.
+
 ### Extended database adapters
 
 For a build with all three optional native adapters, configure CMake with

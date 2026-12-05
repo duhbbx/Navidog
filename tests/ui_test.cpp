@@ -10,6 +10,9 @@
 #include "navidog/ssh_tunnel.hpp"
 #include <QInputDialog>
 #include "components.hpp"
+#include "java_launch_dialog.hpp"
+#include <QSettings>
+#include <QStandardItemModel>
 #include "debug_pane.hpp"
 #include "debug_controller.hpp"
 #include "mysql_accounts_pane.hpp"
@@ -2273,6 +2276,97 @@ private slots:
         QCOMPARE(dialog.profile().host, profile.host);
         QCOMPARE(dialog.profile().password, QString("temporary-ui-test-value"));
         QCOMPARE(service.sessionCount(), 0);
+    }
+
+    void driverManagerJavaLaunchSettingsPreviewValidateAndPersist() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto organization = QCoreApplication::organizationName();
+        const auto format = QSettings::defaultFormat();
+        const auto restore = qScopeGuard([&] {
+            QCoreApplication::setOrganizationName(organization);
+            QSettings::setDefaultFormat(format);
+        });
+        QCoreApplication::setOrganizationName("Navidog-JavaLaunch-UI-Test");
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+        MainWindow window(directory.path());
+        window.show();
+        window.findChild<QAction*>("menuDriverStatus")->trigger();
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* pane = tabs->currentWidget();
+        pane->findChild<QListWidget*>("driverSections")->setCurrentRow(1);
+        auto* configure = pane->findChild<QPushButton*>("configureJavaLaunch");
+        QVERIFY(configure && configure->isVisible() && configure->isEnabled());
+        bool inspected = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = dynamic_cast<JavaLaunchDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto dismiss = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+            auto* initial = dialog->findChild<QSpinBox*>("javaInitialHeap");
+            auto* maximum = dialog->findChild<QSpinBox*>("javaMaximumHeap");
+            auto* options = dialog->findChild<QPlainTextEdit*>("javaVmOptions");
+            auto* preview = dialog->findChild<QPlainTextEdit*>("javaLaunchPreview");
+            auto* variables = dialog->findChild<QTableView*>("javaEnvironment");
+            auto* pages = dialog->findChild<QTabWidget*>("javaLaunchTabs");
+            auto* save = dialog->findChild<QPushButton*>("saveJavaLaunchSettings");
+            QVERIFY(initial && maximum && options && preview && variables && pages && save);
+            QCOMPARE(initial->value(), 0); QCOMPARE(maximum->value(), 384);
+            QVERIFY(preview->isReadOnly()); QVERIFY(preview->toPlainText().contains("-Xmx384m"));
+            initial->setValue(256); maximum->setValue(128);
+            QVERIFY(!save->isEnabled());
+            maximum->setValue(512); initial->setValue(64);
+            options->setPlainText("-cp /tmp/replacement"); QVERIFY(!save->isEnabled());
+            options->setPlainText("-Duser.timezone=Asia/Shanghai\n-Downed.marker=value with spaces");
+            QVERIFY(save->isEnabled());
+            QVERIFY(preview->toPlainText().contains("-Xms64m"));
+            QVERIFY(preview->toPlainText().contains("-Xmx512m"));
+            auto* model = qobject_cast<QStandardItemModel*>(variables->model());
+            QVERIFY(model);
+            auto* add = dialog->findChild<QPushButton*>("addJavaEnvironment");
+            pages->setCurrentIndex(1);
+            add->click();
+            // Finish the just-opened editor before changing the model in this test.
+            QTest::keyClick(variables, Qt::Key_Escape);
+            model->setData(model->index(0,0), "NAVIDOG_OWNED_UI_VALUE");
+            model->setData(model->index(0,1), "configured value");
+            add->click(); QTest::keyClick(variables, Qt::Key_Escape);
+            model->setData(model->index(1,0), "NAVIDOG_OWNED_UI_VALUE");
+            QVERIFY(!save->isEnabled());
+            model->setData(model->index(1,0), "JDK_JAVA_OPTIONS");
+            model->setData(model->index(1,2), Qt::Checked, Qt::CheckStateRole);
+            QVERIFY(save->isEnabled());
+            QCOMPARE(javaLaunchSettings().maximumHeapMiB, 384); // Explicit save only.
+            const auto screenshot = qEnvironmentVariable("NAVIDOG_JAVA_LAUNCH_PREVIEW_DIR");
+            if (!screenshot.isEmpty()) {
+                QApplication::processEvents();
+                QVERIFY(dialog->grab().save(QDir(screenshot).filePath("java-environment.png")));
+                pages->setCurrentIndex(0); QApplication::processEvents();
+                QVERIFY(dialog->grab().save(QDir(screenshot).filePath("java-memory.png")));
+            }
+            save->click();
+            QCOMPARE(dialog->result(), int(QDialog::Accepted));
+            inspected = true;
+        });
+        configure->click();
+        QVERIFY(inspected);
+        const auto saved = javaLaunchSettings();
+        QCOMPARE(saved.initialHeapMiB, 64); QCOMPARE(saved.maximumHeapMiB, 512);
+        QCOMPARE(saved.environment.value("NAVIDOG_OWNED_UI_VALUE"), QString("configured value"));
+        QVERIFY(saved.removedEnvironment.contains("JDK_JAVA_OPTIONS"));
+        QVERIFY(pane->findChild<QLabel*>("javaLaunchStatus")->text().contains("512"));
+        JavaLaunchDialog cancelled;
+        cancelled.findChild<QPushButton*>("resetJavaLaunch")->click();
+        QCOMPARE(cancelled.settings().maximumHeapMiB, 384);
+        cancelled.reject();
+        QCOMPARE(javaLaunchSettings().maximumHeapMiB, 512);
+        JavaLaunchDialog reset;
+        reset.findChild<QPushButton*>("resetJavaLaunch")->click();
+        reset.accept();
+        QCOMPARE(javaLaunchSettings().maximumHeapMiB, 384);
+        QVERIFY(javaLaunchSettings().environment.isEmpty());
+        QVERIFY(javaLaunchSettings().removedEnvironment.isEmpty());
     }
 
     void driverManagerFiltersAndFocusesConnectionDriver() {

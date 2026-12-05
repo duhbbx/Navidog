@@ -148,7 +148,7 @@ Header header(const Tokens& t,K k) {
         const auto raw=h.parts[0].split('.');
         if(raw.size()<2)fail("数据集名称不完整");
         h.parts=raw;
-        if(h.parts.size()>3){const auto object=h.parts.takeLast(),schema=h.parts.takeLast();h.parts={h.parts.join('.'),schema,object};}
+        if(h.parts.size()>3){const auto object=h.parts.takeLast(),schema=h.parts.takeLast();h.parts=QStringList{h.parts.join('.'),schema,object};}
     }
     const int args=++i;if(t.text(args)!="("){if(domestic(k)){for(int j=args;j<t.values.size();++j)if(t.word(j,"IS") || t.word(j,"AS") || t.word(j,"BEGIN")){h.body=j;break;}return h;}fail("例程定义缺少参数列表");}
     int depth=1,close=-1;
