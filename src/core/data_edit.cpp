@@ -9,7 +9,12 @@ using K=DatabaseKind;
 bool mysqlEditing(K kind){return kind==K::MySQL || kind==K::MariaDB;}
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
 bool isNull(const QVariant& v){return !v.isValid() || v.isNull();}
-QString bind(QVector<QVariant>& args,const QVariant& value,K k) {args<<value;return (navidog::usesNativePostgres(k)?"$":k==K::Oracle?":":"?")+QString::number(args.size());}
+QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
+    args << value;
+    if (k == K::SQLServer)
+        return "?";
+    return (navidog::usesNativePostgres(k)?"$":k==K::Oracle?":":"?")+QString::number(args.size());
+}
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
     auto marker=bind(args,value,k);if(k!=K::Oracle || isNull(value))return marker;
     const auto type=column.type.toUpper();
@@ -27,8 +32,45 @@ QString keyWhere(const TableDefinition& d,const QVector<QVariant>& original,QVec
     if(clauses.isEmpty())fail("没有主键，无法写入记录");return clauses.join(" AND ");
 }
 bool equalValue(const QVariant& a,const QVariant& b){if(isNull(a) || isNull(b))return isNull(a)&&isNull(b);return a.userType()==b.userType() && a==b;}
+
+QString sqlServerEditRestriction(Database& db, const QString& table, const Cancellation& cancel) {
+    const auto triggers = check(db,
+        "SELECT COUNT(*) FROM sys.triggers WHERE parent_id=OBJECT_ID(?) "
+        "AND is_disabled=0 AND is_instead_of_trigger=1", {table}, cancel);
+    if (triggers.rows.value(0).value(0).toInt() > 0)
+        return "包含 INSTEAD OF 触发器的表请通过 SQL 修改";
+    if (db.serverVersion().section('.', 0, 0).toInt() >= 12) {
+        const auto storage = check(db,
+            "SELECT is_memory_optimized FROM sys.tables WHERE object_id=OBJECT_ID(?)", {table}, cancel);
+        if (storage.rows.value(0).value(0).toBool())
+            return "内存优化表请通过 SQL 修改";
+    }
+    return {};
 }
-bool supportsDataEditing(DatabaseKind kind){return kind==K::SQLite || usesNativePostgres(kind) || mysqlEditing(kind) || kind==K::Oracle;}
+
+QString sqlServerPageSql(const QStringList& columns, const QString& from, const QStringList& order,
+                         int offset, int fetch) {
+    const auto fields = columns.join(", ");
+    if (!offset) {
+        return QString("SELECT TOP (%1) ").arg(fetch) + fields + from +
+            (order.isEmpty() ? QString{} : QString(" ORDER BY ") + order.join(", "));
+    }
+    // ROW_NUMBER also supports SQL Server 2008, where OFFSET / FETCH is unavailable.
+    QString alias = "__navidog_page_row";
+    while (std::any_of(columns.cbegin(), columns.cend(), [&](const auto& column) {
+        return column.compare(quoteIdentifier(alias, K::SQLServer), Qt::CaseInsensitive) == 0;
+    })) {
+        alias += "_";
+    }
+    alias = quoteIdentifier(alias, K::SQLServer);
+    const auto ordering = order.isEmpty() ? QString("(SELECT NULL)") : order.join(", ");
+    return "SELECT " + fields + " FROM (SELECT " + fields + ", ROW_NUMBER() OVER (ORDER BY " +
+        ordering + ") AS " + alias + from + ") AS page_rows WHERE " + alias + " > " +
+        QString::number(offset) + " AND " + alias + " <= " + QString::number(offset + fetch) +
+        " ORDER BY " + alias;
+}
+}
+bool supportsDataEditing(DatabaseKind kind){return kind==K::SQLite || usesNativePostgres(kind) || mysqlEditing(kind) || kind==K::Oracle || kind==K::SQLServer;}
 QVector<int> primaryKeyColumns(const TableDefinition& d){QVector<int> out;for(int i=0;i<d.columns.size();++i)if(d.columns[i].primaryKey)out<<i;std::stable_sort(out.begin(),out.end(),[&](int a,int b){return d.columns[a].primaryKey<d.columns[b].primaryKey;});return out;}
 QVector<int> dataPageCursorColumns(const TableDefinition &schema, const DataPageRequest &request) {
     auto keys = primaryKeyColumns(schema);
@@ -45,7 +87,7 @@ struct DataPageReader::Cache {
     ConnectionProfile profile;
     std::unique_ptr<Database> database;
     TableDefinition schema;
-    bool transactional = true;
+    QString editRestriction;
     QElapsedTimer lastRead, schemaAge;
 };
 
@@ -97,15 +139,18 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             old.kind != node.kind) {
             cached.schemaAge.invalidate();
             auto definition = readTableDefinition(*db, p, node, cancel, false);
-            bool transactional = true;
+            QString restriction;
             if (mysqlEditing(k) && node.kind == "table") {
                 const auto engine = check(*db, "SELECT engine FROM information_schema.tables WHERE table_schema=?1 AND table_name=?2",
                     {node.database.isEmpty() ? p.database : node.database, node.object}, cancel);
-                transactional = engine.rows.size() == 1 &&
-                    engine.rows[0][0].toString().compare("InnoDB", Qt::CaseInsensitive) == 0;
+                if (engine.rows.size() != 1 ||
+                    engine.rows[0][0].toString().compare("InnoDB", Qt::CaseInsensitive) != 0)
+                    restriction = "该表引擎不支持本工作台的事务编辑（仅支持 InnoDB）";
+            } else if (k == K::SQLServer && node.kind == "table") {
+                restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             }
             cached.schema = std::move(definition);
-            cached.transactional = transactional;
+            cached.editRestriction = std::move(restriction);
             cached.schemaAge.start();
         }
         out.request.refreshSchema = false;
@@ -125,7 +170,17 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             case DataFilter::Greater:predicates<<col+" > "+bindColumn(args,request.filterValue,k,out.schema.columns[request.filterColumn]);break;
             case DataFilter::IsNull:predicates<<col+" IS NULL";break;
             case DataFilter::IsNotNull:predicates<<col+" IS NOT NULL";break;
-            case DataFilter::Contains:{auto text=request.filterValue.toString();text.replace("!","!!").replace("%","!%").replace("_","!_");predicates<<"CAST("+col+(mysqlEditing(k)?" AS CHAR) LIKE ":k==K::Oracle?" AS VARCHAR2(4000)) LIKE ":" AS TEXT) LIKE ")+bind(args,"%"+text+"%",k)+" ESCAPE '!'";break;}
+            case DataFilter::Contains: {
+                auto text = request.filterValue.toString();
+                text.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+                if (k == K::SQLServer)
+                    text.replace("[", "![");
+                const QString type = mysqlEditing(k) ? "CHAR" : k == K::Oracle ? "VARCHAR2(4000)"
+                    : k == K::SQLServer ? "NVARCHAR(MAX)" : "TEXT";
+                predicates << "CAST(" + col + " AS " + type + ") LIKE " +
+                    bind(args, "%" + text + "%", k) + " ESCAPE '!'";
+                break;
+            }
             default:fail("筛选方式无效");
             }
         }
@@ -174,10 +229,17 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         for (int index : keys)
             if (index != request.sortColumn)
                 order << columns[index] + (descending(index) ? " DESC" : " ASC");
-        auto sql="SELECT "+select.join(", ")+" FROM "+tableQualifiedName(p,request.node);
-        if(!predicates.isEmpty())sql+=" WHERE "+predicates.join(" AND ");if(!order.isEmpty())sql+=" ORDER BY "+order.join(", ");
+        auto from = " FROM " + tableQualifiedName(p, request.node);
+        if (!predicates.isEmpty())
+            from += " WHERE " + predicates.join(" AND ");
+        auto sql = "SELECT " + select.join(", ") + from;
+        if (!order.isEmpty())
+            sql += " ORDER BY " + order.join(", ");
         bool oracleOffset=false;
-        if(k==K::Oracle){
+        if (k == K::SQLServer) {
+            sql = sqlServerPageSql(columns, from, order, out.keyset ? 0 : request.offset,
+                                   request.pageSize + 1);
+        } else if(k==K::Oracle){
             const auto offset=out.keyset?0:request.offset;auto upper=bind(args,offset+request.pageSize+1,k);
             if(offset){QString alias="__NAVIDOG_PAGE_ROW";while(columns.contains(quoteIdentifier(alias,k)))alias+="_";alias=quoteIdentifier(alias,k);sql="SELECT * FROM (SELECT q.*, ROWNUM "+alias+" FROM ("+sql+") q WHERE ROWNUM <= "+upper+") WHERE "+alias+" > "+bind(args,offset,k);oracleOffset=true;}
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
@@ -187,9 +249,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if(out.result.rows.size()>request.pageSize)out.result.rows.removeLast();
         if(versioned){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
         else out.versions.resize(out.result.rows.size());
-        const auto transactional = cached.transactional;
-        out.editable=transactional && !p.http.enabled && !p.readOnly && request.node.kind=="table" && !keys.isEmpty() && !out.result.cellTruncated && !out.result.truncated;
-        if(!transactional)out.readOnlyReason="该表引擎不支持本工作台的事务编辑（仅支持 InnoDB）";else if(p.http.enabled)out.readOnlyReason="HTTP 隧道仅支持读取；数据编辑请使用直连或 SSH";else if(p.readOnly)out.readOnlyReason="只读连接";else if(request.node.kind=="view")out.readOnlyReason="视图仅供查看";else if(keys.isEmpty())out.readOnlyReason="未找到主键，数据只读";else if(out.result.cellTruncated || out.result.truncated)out.readOnlyReason="结果有截断，数据只读；请缩小每页行数";
+        out.editable=cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly && request.node.kind=="table" && !keys.isEmpty() && !out.result.cellTruncated && !out.result.truncated;
+        if(!cached.editRestriction.isEmpty())out.readOnlyReason=cached.editRestriction;else if(p.http.enabled)out.readOnlyReason="HTTP 隧道仅支持读取；数据编辑请使用直连或 SSH";else if(p.readOnly)out.readOnlyReason="只读连接";else if(request.node.kind=="view")out.readOnlyReason="视图仅供查看";else if(keys.isEmpty())out.readOnlyReason="未找到主键，数据只读";else if(out.result.cellTruncated || out.result.truncated)out.readOnlyReason="结果有截断，数据只读；请缩小每页行数";
         for(const auto& row:out.result.rows)for(int key:keys)if(isNull(row[key])){out.editable=false;out.readOnlyReason="主键含 NULL，当前页只读";}
     }catch(const std::exception& e){
         cache_->schemaAge.invalidate();
@@ -204,10 +265,26 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(p.http.enabled)fail("HTTP 隧道不支持跨请求事务，请使用直连或 SSH 提交编辑");
         if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" || primaryKeyColumns(schema).isEmpty())fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
-        db=connectDatabase(p);if(mysqlEditing(p.driver)){check(*db,"SET SESSION innodb_lock_wait_timeout=5",{},cancel);check(*db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED",{},cancel);}if(p.driver==K::Oracle){db->setAutoCommit(false);check(*db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED",{},cancel);transaction=true;check(*db,"LOCK TABLE "+tableQualifiedName(p,schema.node)+" IN ROW EXCLUSIVE MODE NOWAIT",{},cancel);}else{check(*db,p.driver==K::SQLite?"BEGIN IMMEDIATE":mysqlEditing(p.driver)?"START TRANSACTION":isDistributedPostgres(p.driver)?"BEGIN":"BEGIN ISOLATION LEVEL READ COMMITTED",{},cancel);transaction=true;}
+        db=connectDatabase(p);
+        const bool sqlServer = p.driver == K::SQLServer;
+        const auto table = tableQualifiedName(p, schema.node);
+        if (sqlServer) {
+            auto restriction = sqlServerEditRestriction(*db, table, cancel);
+            if (!restriction.isEmpty())
+                fail(restriction);
+            check(*db, "SET LOCK_TIMEOUT 5000", {}, cancel);
+            check(*db, "BEGIN TRANSACTION", {}, cancel);
+            transaction = true;
+            check(*db, "CREATE TABLE #navidog_edit_rows (operation_no INT NOT NULL PRIMARY KEY)", {}, cancel);
+        } else {
+            if(mysqlEditing(p.driver)){check(*db,"SET SESSION innodb_lock_wait_timeout=5",{},cancel);check(*db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED",{},cancel);}
+            if(p.driver==K::Oracle){db->setAutoCommit(false);check(*db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED",{},cancel);transaction=true;check(*db,"LOCK TABLE "+table+" IN ROW EXCLUSIVE MODE NOWAIT",{},cancel);}
+            else{check(*db,p.driver==K::SQLite?"BEGIN IMMEDIATE":mysqlEditing(p.driver)?"START TRANSACTION":isDistributedPostgres(p.driver)?"BEGIN":"BEGIN ISOLATION LEVEL READ COMMITTED",{},cancel);transaction=true;}
+        }
         if(mysqlEditing(p.driver)){check(*db,"SELECT 1 FROM "+tableQualifiedName(p,schema.node)+" LIMIT 0",{},cancel);auto engine=check(*db,"SELECT engine FROM information_schema.tables WHERE table_schema=?1 AND table_name=?2",{schema.node.database.isEmpty()?p.database:schema.node.database,schema.node.object},cancel);if(engine.rows.size()!=1 || engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)!=0)fail("仅允许向 InnoDB 表提交事务编辑");}
         if(readTableDefinition(*db,p,schema.node,cancel,false).columns!=schema.columns)fail("表结构已改变，请重新加载后编辑");
-        const auto cols=names(schema,p.driver);const auto table=tableQualifiedName(p,schema.node);qint64 bytes=0;
+        const auto cols=names(schema,p.driver);qint64 bytes=0;
+        int writes = 0;
         const bool versioned = usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver);
         for(auto change:changes) {
             if(change.state==DataRowState::Clean)continue;
@@ -216,7 +293,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             auto touched=change.touched.values();std::sort(touched.begin(),touched.end());
             for(int index:touched)if(index<0 || index>=schema.columns.size() || (!schema.columns[index].protectedReason.isEmpty() || !schema.columns[index].generatedExpression.isEmpty()))fail("不能修改生成 / 标识字段或无效字段");
             if(change.state!=DataRowState::Inserted && !versioned) {
-                QVector<QVariant> args;auto where=keyWhere(schema,change.original,args,p.driver);auto sql="SELECT "+cols.join(", ")+" FROM "+table+" WHERE "+where+(p.driver==K::Oracle?" FOR UPDATE NOWAIT":navidog::usesNativePostgres(p.driver) || mysqlEditing(p.driver)?" FOR UPDATE":"");
+                QVector<QVariant> args;
+                auto where = keyWhere(schema,change.original,args,p.driver);
+                const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
+                auto sql="SELECT "+cols.join(", ")+" FROM "+table+lock+" WHERE "+where+(p.driver==K::Oracle?" FOR UPDATE NOWAIT":navidog::usesNativePostgres(p.driver) || mysqlEditing(p.driver)?" FOR UPDATE":"");
                 QueryLimits limit;limit.maxRows=2;auto current=check(*db,sql,args,cancel,limit);
                 if(current.truncated || current.cellTruncated || current.rows.size()!=1)fail("记录已被删除或无法唯一定位；本批修改未提交");
                 if(current.rows[0].size()!=change.original.size())fail("原始行不完整");
@@ -225,14 +305,20 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                         fail("记录已被其他会话修改；请重新加载后核对");
             }
             QVector<QVariant> args;QString sql;
+            const auto output = sqlServer
+                ? QString(" OUTPUT %1 INTO #navidog_edit_rows").arg(writes + 1) : QString{};
             if(change.state==DataRowState::Inserted) {
                 QStringList fields,values;for(int index:touched){fields<<cols[index];values<<bindColumn(args,change.values[index],p.driver,schema.columns[index]);}
                 if(fields.isEmpty() && p.driver==K::Oracle){for(int i=0;i<schema.columns.size();++i)if(schema.columns[i].protectedReason.isEmpty()){fields<<cols[i];values<<"DEFAULT";break;}if(fields.isEmpty())fail("请至少填写一个普通字段后再插入 Oracle 记录");}
-                sql="INSERT INTO "+table+(fields.isEmpty()?(mysqlEditing(p.driver)?" () VALUES ()":" DEFAULT VALUES"):" ("+fields.join(", ")+") VALUES ("+values.join(", ")+")");
+                sql = "INSERT INTO " + table;
+                if (fields.isEmpty())
+                    sql += output + (mysqlEditing(p.driver) ? " () VALUES ()" : " DEFAULT VALUES");
+                else
+                    sql += " (" + fields.join(", ") + ")" + output + " VALUES (" + values.join(", ") + ")";
             } else if(change.state==DataRowState::Modified) {
                 if(touched.isEmpty())continue;QStringList fields;for(int index:touched)fields<<cols[index]+" = "+bindColumn(args,change.values[index],p.driver,schema.columns[index]);
-                sql="UPDATE "+table+" SET "+fields.join(", ")+" WHERE "+keyWhere(schema,change.original,args,p.driver);
-            } else if(change.state==DataRowState::Deleted)sql="DELETE FROM "+table+" WHERE "+keyWhere(schema,change.original,args,p.driver);
+                sql="UPDATE "+table+" SET "+fields.join(", ")+output+" WHERE "+keyWhere(schema,change.original,args,p.driver);
+            } else if(change.state==DataRowState::Deleted)sql="DELETE FROM "+table+output+" WHERE "+keyWhere(schema,change.original,args,p.driver);
             else fail("行状态无效");
             // PostgreSQL tests the row version in the same statement that takes
             // the row lock. A concurrent update produces a zero-row write and
@@ -242,12 +328,26 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     fail("缺少行版本；请重新加载后核对");
                 sql += " AND xmin::text = " + bind(args, change.version, p.driver);
             }
-            auto result=check(*db,sql,args,cancel);if(result.affectedRows!=1) {
+            if (sqlServer) {
+                const auto result = db->executeDefinition(sql, {}, cancel, args);
+                if (result.cancelled || cancel->load())
+                    fail("操作已停止");
+                if (!result.error.isEmpty())
+                    fail(result.error);
+            } else if (const auto result = check(*db,sql,args,cancel); result.affectedRows!=1) {
                 if (versioned && change.state != DataRowState::Inserted && result.affectedRows == 0)
                     fail("记录已被其他会话删除或修改；请重新加载后核对");
                 fail("写入影响行数不是 1；本批修改已取消");
             }
+            ++writes;
             if(change.state==DataRowState::Inserted)++out.inserted;else if(change.state==DataRowState::Modified)++out.updated;else ++out.deleted;
+        }
+        if (sqlServer) {
+            // Triggers and NOCOUNT can change the ODBC row count. The output
+            // table's primary key ensures each write contributes at most one row.
+            const auto counted = check(*db, "SELECT COUNT_BIG(*) FROM #navidog_edit_rows", {}, cancel);
+            if (counted.rows.size() != 1 || counted.rows.first().value(0).toInt() != writes)
+                fail("SQL Server 未能确认每次写入恰好影响一行；本批修改已取消");
         }
         committing=true;check(*db,"COMMIT",{},cancel);transaction=false;
     } catch(const std::exception& e) {

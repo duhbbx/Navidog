@@ -28,7 +28,11 @@
 namespace {
 bool nullValue(const QVariant& v){return !v.isValid() || v.isNull();}
 bool sameValue(const QVariant& a,const QVariant& b){return nullValue(a)||nullValue(b)?nullValue(a)&&nullValue(b):a.userType()==b.userType() && a==b;}
-bool binary(const navidog::TableColumn& c){return c.type.contains("BLOB",Qt::CaseInsensitive)||c.type.compare("bytea",Qt::CaseInsensitive)==0;}
+bool binary(const navidog::TableColumn& column) {
+    const auto type = column.type.section('(', 0, 0).trimmed().toUpper();
+    return type.contains("BLOB") || type == "BYTEA" || type == "BINARY" ||
+        type == "VARBINARY" || type == "IMAGE";
+}
 class CellDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;

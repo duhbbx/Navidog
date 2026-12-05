@@ -4,6 +4,7 @@
 #include "navidog/catalog.hpp"
 #include "navidog/database.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/data_edit.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_service.hpp"
@@ -1895,6 +1896,141 @@ private slots:
         } catch (const std::exception &error) {
             QFAIL(error.what());
         }
+    }
+
+    void sqlServerOwnedTableGridEditing() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
+            !port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::SQLServer))
+            QSKIP("需要专用的、可写入的 SQL Server 测试实例和 Microsoft ODBC 18");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::SQLServer;
+        p.id = "sqlserver-grid-owned";
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = "tempdb";
+        p.user = "sa";
+        p.password = password;
+        p.tls = true;
+        p.advanced.connectTimeout = 10;
+        p.advanced.sqlServerOdbcDriver = SqlServerOdbcDriver::Driver18;
+        p.ssl.verification = SslVerification::Encryption;
+        const auto token = cancellation();
+        const auto db = connectDatabase(p);
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128);
+        const auto tableName = "grid_" + suffix;
+        const auto table = "dbo." + tableName;
+        const auto trigger = "dbo.after_" + suffix;
+        const auto blocker = "dbo.instead_" + suffix;
+        const auto audit = "dbo.audit_" + suffix;
+        const auto execute = [&](const QString& sql) { return db->executeDefinition(sql, {}, token); };
+        const auto cleanup = qScopeGuard([&] {
+            execute("DROP TABLE IF EXISTS " + table);
+            execute("DROP TABLE IF EXISTS " + audit);
+        });
+        auto result = execute("CREATE TABLE " + table + " (id BIGINT IDENTITY PRIMARY KEY, "
+            "note NVARCHAR(80) NOT NULL UNIQUE DEFAULT N'未填写', payload VARBINARY(8) NULL, "
+            "rv ROWVERSION, [__navidog_page_row] INT NULL)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = execute("INSERT INTO " + table + " (note,payload) "
+            "VALUES (N'第一[行]',0x00FF), (N'第二行',0xCAFE), (N'第三行',NULL)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = execute("CREATE TABLE " + audit + " (id INT PRIMARY KEY, counter INT NOT NULL)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = execute("INSERT INTO " + audit + " VALUES (1,0)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = execute("CREATE TRIGGER " + trigger + " ON " + table + " AFTER UPDATE AS "
+            "BEGIN SET NOCOUNT ON; UPDATE " + audit + " SET counter=counter+1 WHERE id=1; END");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+
+        DataPageRequest request;
+        request.node.kind = "table";
+        request.node.database = p.database;
+        request.node.schema = "dbo";
+        request.node.name = request.node.object = tableName;
+        request.pageSize = 2;
+        const auto first = readDataPage(p, request, token);
+        QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
+        QVERIFY(first.editable);
+        QVERIFY(first.hasMore);
+        QCOMPARE(first.result.rows.size(), 2);
+        QCOMPARE(first.result.rows[0][2].toByteArray(), QByteArray::fromHex("00FF"));
+        QVERIFY(!first.schema.columns[0].protectedReason.isEmpty());
+        QVERIFY(!first.schema.columns[3].protectedReason.isEmpty());
+
+        request.offset = 2;
+        request.afterKey = {first.result.rows[1][0]};
+        const auto second = readDataPage(p, request, token);
+        QVERIFY2(second.error.isEmpty(), qPrintable(second.error));
+        QCOMPARE(second.result.rows.size(), 1);
+        QCOMPARE(second.result.rows[0][0].toInt(), 3);
+        QVERIFY(second.keyset);
+        request.afterKey.clear();
+        const auto offset = readDataPage(p, request, token);
+        QVERIFY2(offset.error.isEmpty(), qPrintable(offset.error));
+        QCOMPARE(offset.result.rows, second.result.rows);
+        request.offset = 0;
+        request.filterColumn = 1;
+        request.filter = DataFilter::Contains;
+        request.filterValue = "[";
+        const auto filtered = readDataPage(p, request, token);
+        QVERIFY2(filtered.error.isEmpty(), qPrintable(filtered.error));
+        QCOMPARE(filtered.result.rows, QVector<QVector<QVariant>>{first.result.rows[0]});
+
+        DataRowChange edit, remove, insert;
+        edit.state = DataRowState::Modified;
+        edit.original = edit.values = first.result.rows[0];
+        edit.values[1] = QString("修改[成功]");
+        edit.values[2] = QByteArray::fromHex("123456");
+        edit.touched = {1, 2};
+        remove.state = DataRowState::Deleted;
+        remove.original = remove.values = first.result.rows[1];
+        insert.state = DataRowState::Inserted;
+        insert.values.resize(first.schema.columns.size());
+        const auto change = commitDataChanges(p, first.schema, {edit, remove, insert}, token);
+        QVERIFY2(change.error.isEmpty(), qPrintable(change.error));
+        QCOMPARE(change.inserted, 1);
+        QCOMPARE(change.updated, 1);
+        QCOMPARE(change.deleted, 1);
+        result = db->execute("SELECT id,note,payload FROM " + table + " ORDER BY id", {}, token);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.rows.size(), 3);
+        QCOMPARE(result.rows[0][1].toString(), QString("修改[成功]"));
+        QCOMPARE(result.rows[0][2].toByteArray(), QByteArray::fromHex("123456"));
+        QCOMPARE(result.rows[1][0].toInt(), 3);
+        QCOMPARE(result.rows[2][1].toString(), QString("未填写"));
+        QCOMPARE(db->execute("SELECT counter FROM " + audit, {}, token).rows.value(0).value(0).toInt(), 1);
+
+        const auto stale = commitDataChanges(p, first.schema, {edit}, token);
+        QVERIFY(stale.rolledBack);
+        QVERIFY2(stale.error.contains("其他会话"), qPrintable(stale.error));
+
+        auto duplicate = insert;
+        duplicate.values[1] = QString("未填写");
+        duplicate.touched = {1};
+        request.filter = DataFilter::None;
+        const auto fresh = readDataPage(p, request, token);
+        QVERIFY2(fresh.error.isEmpty(), qPrintable(fresh.error));
+        edit.original = edit.values = fresh.result.rows[0];
+        edit.values[1] = QString("必须回滚");
+        edit.touched = {1};
+        const auto rolledBack = commitDataChanges(p, fresh.schema, {edit, duplicate}, token);
+        QVERIFY(rolledBack.rolledBack);
+        QVERIFY(!rolledBack.error.isEmpty());
+        QCOMPARE(db->execute("SELECT note FROM " + table + " WHERE id=1", {}, token)
+                     .rows.value(0).value(0).toString(), QString("修改[成功]"));
+        QCOMPARE(db->execute("SELECT counter FROM " + audit, {}, token).rows.value(0).value(0).toInt(), 1);
+
+        result = execute("CREATE TRIGGER " + blocker + " ON " + table +
+            " INSTEAD OF DELETE AS BEGIN SET NOCOUNT ON; END");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        const auto restricted = readDataPage(p, request, token);
+        QVERIFY2(restricted.error.isEmpty(), qPrintable(restricted.error));
+        QVERIFY(!restricted.editable);
+        QVERIFY(restricted.readOnlyReason.contains("INSTEAD OF"));
+        const auto rejected = commitDataChanges(p, fresh.schema, {edit}, token);
+        QVERIFY(rejected.error.contains("INSTEAD OF"));
     }
 
     void bigQueryRestProtocol() {

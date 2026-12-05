@@ -228,8 +228,28 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         r=checked(db,"SELECT c.column_name,c.data_type,c.nullable,c.data_default,c.data_precision,c.data_scale,c.char_length,c.char_used,COALESCE(pk.position,0),c.virtual_column FROM all_tab_cols c LEFT JOIN (SELECT cc.owner,cc.table_name,cc.column_name,cc.position FROM all_cons_columns cc JOIN all_constraints ac ON ac.owner=cc.owner AND ac.constraint_name=cc.constraint_name WHERE ac.constraint_type='P') pk ON pk.owner=c.owner AND pk.table_name=c.table_name AND pk.column_name=c.column_name WHERE c.owner="+lit(node.schema)+" AND c.table_name="+lit(node.object)+" AND c.hidden_column='NO' ORDER BY c.column_id",cancel);
         for(auto row:r.rows) {TableColumn c;c.originalName=c.name=row[0].toString();c.type=row[1].toString();c.nullable=row[2].toString()=="Y";c.defaultExpression=row[3].toString().trimmed();c.primaryKey=row[8].toInt();if(c.type=="NUMBER" && row[4].isValid())c.type+="("+row[4].toString()+","+QString::number(row[5].toInt())+")";if(c.type=="VARCHAR2" || c.type=="CHAR" || c.type=="NVARCHAR2" || c.type=="NCHAR")c.type+="("+row[6].toString()+QString((c.type=="VARCHAR2" || c.type=="CHAR") ? (row[7].toString()=="C" ? " CHAR" : " BYTE") : "")+")";if(row[9].toString()=="YES" || c.defaultExpression.contains("NEXTVAL",Qt::CaseInsensitive))c.protectedReason="标识 / 生成字段请使用 SQL 修改";out.columns<<c;}
     } else if(k==K::SQLServer) {
-        r=checked(db,"SELECT c.name,TYPE_NAME(c.user_type_id),c.is_nullable,d.definition,c.max_length,c.precision,c.scale,c.is_identity,c.is_computed,COALESCE(ic.key_ordinal,0),c.collation_name FROM sys.columns c LEFT JOIN sys.default_constraints d ON d.object_id=c.default_object_id LEFT JOIN sys.indexes i ON i.object_id=c.object_id AND i.is_primary_key=1 LEFT JOIN sys.index_columns ic ON ic.object_id=c.object_id AND ic.index_id=i.index_id AND ic.column_id=c.column_id WHERE c.object_id=OBJECT_ID("+lit(tableQualifiedName(p,node))+") ORDER BY c.column_id",cancel);
-        for(auto row:r.rows) {TableColumn c;c.originalName=c.name=row[0].toString();c.type=row[1].toString();c.nullable=row[2].toBool();c.defaultExpression=row[3].toString();c.primaryKey=row[9].toInt();auto t=c.type.toLower();if(QStringList{"varchar","nvarchar","char","nchar","binary","varbinary"}.contains(t)){int len=row[4].toInt();c.type+="("+QString(len==-1 ? "MAX" : QString::number(len/(t.startsWith('n')?2:1)))+")";}else if(t=="decimal" || t=="numeric")c.type+="("+row[5].toString()+","+row[6].toString()+")";if(row[7].toBool() || row[8].toBool())c.protectedReason="标识 / 计算字段请使用 SQL 修改";if(!row[10].toString().isEmpty())c.attributes="COLLATE "+quoteIdentifier(row[10].toString(),k);out.columns<<c;}
+        r=checked(db,"SELECT c.name,TYPE_NAME(c.user_type_id),c.is_nullable,d.definition,c.max_length,c.precision,c.scale,c.is_identity,c.is_computed,COALESCE(ic.key_ordinal,0),c.collation_name,c.system_type_id,COLUMNPROPERTY(c.object_id,c.name,'GeneratedAlwaysType') FROM sys.columns c LEFT JOIN sys.default_constraints d ON d.object_id=c.default_object_id LEFT JOIN sys.indexes i ON i.object_id=c.object_id AND i.is_primary_key=1 LEFT JOIN sys.index_columns ic ON ic.object_id=c.object_id AND ic.index_id=i.index_id AND ic.column_id=c.column_id WHERE c.object_id=OBJECT_ID("+lit(tableQualifiedName(p,node))+") ORDER BY c.column_id",cancel);
+        for (const auto& row : r.rows) {
+            TableColumn c;
+            c.originalName = c.name = row[0].toString();
+            c.type = row[1].toString();
+            c.nullable = row[2].toBool();
+            c.defaultExpression = row[3].toString();
+            c.primaryKey = row[9].toInt();
+            const auto t = c.type.toLower();
+            if (QStringList{"varchar","nvarchar","char","nchar","binary","varbinary"}.contains(t)) {
+                const int len = row[4].toInt();
+                c.type += "(" + (len == -1 ? QString("MAX") : QString::number(len / (t.startsWith('n') ? 2 : 1))) + ")";
+            } else if (t == "decimal" || t == "numeric") {
+                c.type += "(" + row[5].toString() + "," + row[6].toString() + ")";
+            }
+            constexpr int rowVersionType = 189;
+            if (row[7].toBool() || row[8].toBool() || row[11].toInt() == rowVersionType || row[12].toInt() > 0)
+                c.protectedReason = "标识、计算或系统生成字段";
+            if (!row[10].toString().isEmpty())
+                c.attributes = "COLLATE " + quoteIdentifier(row[10].toString(), k);
+            out.columns << c;
+        }
     } else fail("该数据库暂不支持表设计");
     if(out.columns.isEmpty())fail("未读取到表字段，请确认表存在且账号具有查看权限");
     if(details && node.kind!="view")readTableDetails(db,p,out,cancel);
