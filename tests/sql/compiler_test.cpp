@@ -328,6 +328,37 @@ void auroraDsqlSequenceOptionsAndIdentity() {
   CHECK(dumpAST(*compiled).find("\"auroraDsqlIdentity\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"auroraDsqlSequence\":") != std::string::npos);
 }
+void auroraDsqlConstraintValidationJobs() {
+  LanguageOptions options;
+  options.extension = SqlExtension::AuroraDsql;
+  options.describeQueryOutput = true;
+  ScriptContext session(Dialect::PostgreSQL, nullptr, {});
+  const auto apply = [&](std::string sql) {
+    auto changed = compile(Dialect::PostgreSQL, std::move(sql), options, &session);
+    success(*changed);
+    for (const auto root : changed->model.roots) CHECK(!session.observe(changed->model, root));
+    return changed;
+  };
+  apply("CREATE TABLE app.jobs (id BIGINT, label TEXT);");
+  const auto pending = apply("ALTER TABLE app.jobs ADD CONSTRAINT positive CHECK(id>0) NOT VALID;");
+  const auto &created = pending->model.at(pending->model.roots.front() - 1).ddl->actions.front();
+  CHECK(created.kind == AlterKind::AddConstraint && created.constraint && created.constraint->auroraDsql);
+  CHECK(pending->source.slice(*created.constraint->auroraDsql->notValid) == "NOT VALID");
+  const auto known = session.findTable({}, {"app", "jobs"});
+  CHECK(known && known->auroraDsqlConstraintsComplete);
+  CHECK(known->auroraDsqlConstraints && known->auroraDsqlConstraints->size() == 1);
+  CHECK(known->auroraDsqlConstraints->front().validated == false);
+  const auto async = apply("ALTER TABLE ASYNC ONLY app.jobs VALIDATE CONSTRAINT positive;");
+  const auto &request = *async->model.at(async->model.roots.front() - 1).ddl;
+  CHECK(request.auroraDsqlAsync && request.postgresAlterScope == PgAlterTableScope::Only);
+  CHECK(request.actions.front().kind == AlterKind::ValidateConstraint);
+  CHECK(request.actions.front().name == "positive");
+  CHECK(async->queryOutput && async->queryOutput->columns.front().name == "job_id");
+  const auto submitted = session.findTable({}, {"app", "jobs"});
+  CHECK(submitted && !submitted->auroraDsqlConstraints->front().validated);
+  CHECK(dumpAST(*pending).find("\"notValid\":") != std::string::npos);
+  CHECK(dumpModel(*async).find("\"auroraDsqlAsync\":") != std::string::npos);
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11510,6 +11541,7 @@ int main() {
       {"Aurora DSQL indexes retain job output and optimistic row-read semantics", auroraDsqlIndexesAndReads},
       {"Aurora DSQL columns retain storage mode and physical numeric facets", auroraDsqlColumnStorageAndFacets},
       {"Aurora DSQL sequences and identity retain cache and ownership", auroraDsqlSequenceOptionsAndIdentity},
+      {"Aurora DSQL constraint jobs retain pending validation in the catalog", auroraDsqlConstraintValidationJobs},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

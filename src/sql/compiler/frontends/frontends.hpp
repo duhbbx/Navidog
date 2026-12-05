@@ -151,6 +151,12 @@ private:
   void sequenceOptions(DdlSyntax &, bool alter) override;
   bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &) override;
   void parseSequenceOptions(BasicAuroraDsqlSequence<QualifiedName> &, SequenceOptions &, bool alter, bool identity);
+  void alterDialectPrefix(DdlSyntax &) override;
+  bool alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &) override;
+  bool alterColumnTypeOption(BasicAlterAction<NamePart, QualifiedName> &) override;
+  bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) override;
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) override;
+  AuroraDsqlColumnStorage columnStorageMode();
 };
 class YellowbrickParser final : public PostgreSQLParser {
 public:

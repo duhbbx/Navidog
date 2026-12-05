@@ -547,6 +547,14 @@ public:
       out << *k.cqlPartitionCount;
     }
     if (k.voltAssumeUnique) { key("voltAssumeUnique"); value(true); }
+    if (k.auroraDsql) {
+      const auto &spec = *k.auroraDsql;
+      if (spec.notValid) { key("notValid"); range(*spec.notValid); }
+      if (spec.usingIndex) { key("usingIndex"); value(*spec.usingIndex); }
+      if (!spec.deleteActionColumns.empty()) {
+        key("deleteActionColumns"); list(spec.deleteActionColumns);
+      }
+    }
     if (k.notEnforced) {
       key("notEnforced");
       value(true);
@@ -665,6 +673,14 @@ public:
     if (!seq.identityOptions.empty()) sequenceOptions(seq.identityOptions);
     out << '}';
   }
+  void auroraDsqlStorage(const AuroraDsqlColumnStorage &storage) {
+    constexpr const char *modes[]{"PLAIN", "EXTERNAL", "EXTENDED", "MAIN", "DEFAULT"};
+    key("auroraDsqlStorage");
+    out << "{\"mode\":";
+    value(std::string(modes[static_cast<std::size_t>(storage.mode)]));
+    key("range"); range(storage.origin);
+    out << '}';
+  }
   template <class N, class Q> void column(const BasicColumnSpec<N, Q> &col) {
     out << "{\"name\":";
     value(col.name);
@@ -701,16 +717,7 @@ public:
       out << '}';
     }
     if (col.auroraDsqlIdentity) auroraDsqlSequence(*col.auroraDsqlIdentity, "auroraDsqlIdentity");
-    if (col.auroraDsqlStorage) {
-      const auto &storage = *col.auroraDsqlStorage;
-      constexpr const char *modes[]{"PLAIN", "EXTERNAL", "EXTENDED", "MAIN", "DEFAULT"};
-      key("auroraDsqlStorage");
-      out << "{\"mode\":";
-      value(std::string(modes[static_cast<std::size_t>(storage.mode)]));
-      key("range");
-      range(storage.origin);
-      out << '}';
-    }
+    if (col.auroraDsqlStorage) auroraDsqlStorage(*col.auroraDsqlStorage);
     if (col.sapIqCardinality) {
       key("sapIqCardinality");
       out << "{\"distinctValues\":" << col.sapIqCardinality->distinctValues;
@@ -1125,6 +1132,9 @@ public:
           out << ",\"triggerSelector\":" << int(a.triggerSelector);
       }
       postgresForeignOptions(a.postgresForeignOptions);
+      if (a.auroraDsqlStorage) auroraDsqlStorage(*a.auroraDsqlStorage);
+      if (a.auroraDsqlDeferrable) { key("deferrable"); value(a.auroraDsqlDeferrable); }
+      if (a.auroraDsqlInitiallyDeferred) { key("initiallyDeferred"); value(a.auroraDsqlInitiallyDeferred); }
       if (a.kind == AlterKind::PostgresReplicaIdentity)
         out << ",\"replicaIdentity\":" << int(a.replicaIdentity);
       key("name");

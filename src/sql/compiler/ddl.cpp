@@ -556,6 +556,12 @@ void Parser::referenceTail(
       if (constraint.onDelete != ReferenceAction::None)
         fail("duplicate ON DELETE");
       constraint.onDelete = action();
+      if (context_.options.extension == SqlExtension::AuroraDsql && at("(") &&
+          (constraint.onDelete == ReferenceAction::SetNull || constraint.onDelete == ReferenceAction::SetDefault)) {
+        auto options = std::make_shared<BasicAuroraDsqlConstraint<NamePart>>();
+        columnList(options->deleteActionColumns);
+        constraint.auroraDsql = std::move(options);
+      }
     } else {
       expect("UPDATE");
       if (ddlGrammar().oracle && context_.options.extension != SqlExtension::Dameng)
@@ -2087,6 +2093,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     d.postgresForeignTable = std::make_shared<BasicPgForeignTable<NamePart, QualifiedName>>();
   }
   d.object = objectKind();
+  alterDialectPrefix(d);
   ifExists(d);
   if ((g.sqlite &&
        (d.object == ObjectKind::Schema || d.object == ObjectKind::Database ||
@@ -2190,8 +2197,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       expect("ROW");
       expect("LEVEL");
       expect("SECURITY");
-    } else if (postgresTableControl(d, action)) {
-      // The native PostgreSQL production owns trigger, rule and replica identity options.
+    } else if (alterDialectTableAction(d, action) || postgresTableControl(d, action)) {
+      // The dialect owns the native action and has recorded its details.
     } else if (g.mysql && at("ADD") && (at("FULLTEXT", 1) || at("SPATIAL", 1))) {
       take();
       action.kind = AlterKind::AddIndex;
@@ -2279,6 +2286,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     } else if (eat("DROP")) {
       if (eat("CONSTRAINT")) {
         action.kind = AlterKind::DropConstraint;
+        if (context_.options.extension == SqlExtension::AuroraDsql && eat("IF")) {
+          expect("EXISTS");
+          action.ifExists = true;
+        }
         action.name = namePart();
       } else if (eat("PRIMARY")) {
         if (!g.mysql)
@@ -2373,7 +2384,9 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         if (setVisibility && completionNameAhead() &&
             featureStatus(context_.dialect, context_.options, SqlFeature::InvisibleColumns) == FeatureStatus::Available)
           nameCompletionProbe_->columnVisibility = true;
-        if (setVisibility && (at("VISIBLE") || at("INVISIBLE"))) {
+        if (alterColumnTypeOption(action)) {
+          // The dialect has recorded its native ALTER COLUMN SET option.
+        } else if (setVisibility && (at("VISIBLE") || at("INVISIBLE"))) {
           action.kind = AlterKind::SetColumnVisibility;
           action.columnVisibility = columnVisibility();
         } else if (eat("DEFAULT")) {

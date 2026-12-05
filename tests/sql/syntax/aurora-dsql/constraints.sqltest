@@ -1,0 +1,177 @@
+catalog keys <<SQL
+CREATE TABLE app.parents (parent_id BIGINT, part_no BIGINT, CONSTRAINT parent_pk PRIMARY KEY(parent_id, part_no));
+CREATE TABLE app.children (id BIGINT, parent_id BIGINT, part_no BIGINT, description TEXT);
+SQL
+case aurora-dsql-check-create-immediate valid <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK(id>0));
+SQL
+case aurora-dsql-check-create-not-valid-unsupported unsupported <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK(id>0) NOT VALID);
+SQL
+case aurora-dsql-foreign-key-create-deferrable valid catalog=keys <<SQL
+CREATE TABLE app.related (
+  parent_id BIGINT, part_no BIGINT,
+  CONSTRAINT fk_parent FOREIGN KEY(parent_id, part_no) REFERENCES app.parents
+    MATCH FULL ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+);
+SQL
+case aurora-dsql-unique-deferral-unsupported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT job_unique UNIQUE (id) DEFERRABLE);
+SQL
+case aurora-dsql-check-deferral-unsupported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT valid_id CHECK (id > 0) DEFERRABLE);
+SQL
+case aurora-dsql-primary-key-rejects-jsonb semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (descriptor JSONB PRIMARY KEY);
+SQL
+case aurora-dsql-unique-key-rejects-bytea semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (payload BYTEA, CONSTRAINT only_one_payload UNIQUE(payload));
+SQL
+case aurora-dsql-check-alter-required-not-valid unsupported catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT valid_id CHECK (id > 0);
+SQL
+case aurora-dsql-fk-alter-required-not-valid unsupported catalog=keys <<SQL
+ALTER TABLE app.children ADD FOREIGN KEY (parent_id, part_no) REFERENCES app.parents;
+SQL
+case aurora-dsql-check-alter-not-valid valid catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT valid_id CHECK (id > 0) NOT VALID;
+SQL
+case aurora-dsql-check-alter-binds-column semantic-error UnknownColumn catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT valid_id CHECK (missing > 0) NOT VALID;
+SQL
+case aurora-dsql-fk-alter-not-valid valid catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT fk_parent FOREIGN KEY (parent_id, part_no) REFERENCES app.parents NOT VALID;
+SQL
+case aurora-dsql-fk-alter-missing-local-key semantic-error UnknownColumn catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT fk_parent FOREIGN KEY (missing, part_no) REFERENCES app.parents NOT VALID;
+SQL
+case aurora-dsql-fk-alter-binds-explicit-referential-action-columns valid catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT fk_parent FOREIGN KEY (parent_id, part_no)
+  REFERENCES app.parents ON DELETE SET NULL (part_no) ON UPDATE NO ACTION NOT VALID;
+SQL
+case aurora-dsql-fk-create-referential-action-set-default-subset valid catalog=keys <<SQL
+CREATE TABLE app.items (
+  a BIGINT, b BIGINT, note TEXT,
+  FOREIGN KEY (a,b) REFERENCES app.parents(parent_id, part_no) ON DELETE SET DEFAULT (b)
+);
+SQL
+case aurora-dsql-fk-delete-outside-key semantic-error InvalidQueryShape catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT fk_parent FOREIGN KEY (parent_id, part_no)
+  REFERENCES app.parents ON DELETE SET NULL (description) NOT VALID;
+SQL
+case aurora-dsql-fk-delete-duplicate-columns semantic-error DuplicateAlias catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT fk_parent FOREIGN KEY (parent_id, part_no)
+  REFERENCES app.parents ON DELETE SET NULL (part_no, part_no) NOT VALID;
+SQL
+case aurora-dsql-fk-update-rejects-column-subset unsupported catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT fk_parent FOREIGN KEY (parent_id, part_no)
+  REFERENCES app.parents ON UPDATE SET NULL (part_no) NOT VALID;
+SQL
+case aurora-dsql-check-async-validation-valid valid <<SQL
+CREATE TABLE app.jobs (id INT);
+ALTER TABLE app.jobs ADD CONSTRAINT positive CHECK (id > 0) NOT VALID;
+ALTER TABLE ASYNC IF EXISTS ONLY app.jobs VALIDATE CONSTRAINT positive;
+SELECT id FROM app.jobs;
+SQL
+case aurora-dsql-fk-async-validation-valid valid catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT fk_parent FOREIGN KEY (parent_id, part_no) REFERENCES app.parents NOT VALID;
+ALTER TABLE ASYNC app.children * VALIDATE CONSTRAINT fk_parent;
+SQL
+case aurora-dsql-check-sync-validation-unsupported unsupported catalog=keys <<SQL
+ALTER TABLE app.children VALIDATE CONSTRAINT valid_id;
+SQL
+case aurora-dsql-async-alter-rejects-unrelated-actions unsupported catalog=keys <<SQL
+ALTER TABLE ASYNC app.children ADD COLUMN z INT;
+SQL
+case aurora-dsql-async-validation-single-action unsupported catalog=keys <<SQL
+ALTER TABLE ASYNC app.children VALIDATE CONSTRAINT first_key, VALIDATE CONSTRAINT other_key;
+SQL
+case aurora-dsql-check-validate-missing semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id INT);
+ALTER TABLE ASYNC app.jobs VALIDATE CONSTRAINT absent;
+SQL
+case aurora-dsql-async-validation-known-valid-check-no-op valid <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK (id > 0));
+ALTER TABLE ASYNC app.jobs VALIDATE CONSTRAINT positive;
+SQL
+case aurora-dsql-check-validate-unknown-metadata-conservative valid <<SQL
+ALTER TABLE ASYNC app.imported VALIDATE CONSTRAINT from_live_catalog;
+SQL
+case aurora-dsql-check-async-missing-table-guarded valid catalog=keys <<SQL
+ALTER TABLE ASYNC IF EXISTS app.absent VALIDATE CONSTRAINT positive;
+SQL
+case aurora-dsql-check-async-missing-table semantic-error UnknownTable catalog=keys <<SQL
+ALTER TABLE ASYNC app.absent VALIDATE CONSTRAINT positive;
+SQL
+case aurora-dsql-check-rename-retains-catalog valid <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK (id > 0));
+ALTER TABLE app.jobs RENAME CONSTRAINT positive TO positive_id;
+ALTER TABLE ASYNC app.jobs VALIDATE CONSTRAINT positive_id;
+SQL
+case aurora-dsql-check-rename-removes-old-name semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK (id > 0));
+ALTER TABLE app.jobs RENAME CONSTRAINT positive TO positive_id;
+ALTER TABLE ASYNC app.jobs VALIDATE CONSTRAINT positive;
+SQL
+case aurora-dsql-check-drop-removes-name semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK (id > 0));
+ALTER TABLE app.jobs DROP CONSTRAINT positive;
+ALTER TABLE ASYNC app.jobs VALIDATE CONSTRAINT positive;
+SQL
+case aurora-dsql-check-drop-missing-with-guard valid <<SQL
+CREATE TABLE app.jobs (id INT);
+ALTER TABLE app.jobs DROP CONSTRAINT IF EXISTS positive;
+SQL
+case aurora-dsql-check-rejects-duplicate-name semantic-error DuplicateAlias <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK (id > 0));
+ALTER TABLE app.jobs ADD CONSTRAINT positive CHECK (id > 10) NOT VALID;
+SQL
+case aurora-dsql-existing-unique-index-constraint valid catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT one_description UNIQUE USING INDEX existing_index;
+SQL
+case aurora-dsql-existing-index-without-constraint-name valid catalog=keys <<SQL
+ALTER TABLE app.children ADD UNIQUE USING INDEX existing_index;
+SQL
+case aurora-dsql-building-unique-constraint-must-use-index unsupported catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT one_description UNIQUE (description);
+SQL
+case aurora-dsql-unique-using-index-create-unsupported unsupported <<SQL
+CREATE TABLE app.jobs (id INT, UNIQUE USING INDEX existing_index);
+SQL
+case aurora-dsql-fk-alter-timing valid catalog=keys <<SQL
+ALTER TABLE app.children ADD CONSTRAINT fk_parent FOREIGN KEY (parent_id, part_no) REFERENCES app.parents NOT VALID;
+ALTER TABLE app.children ALTER CONSTRAINT fk_parent DEFERRABLE INITIALLY DEFERRED;
+SQL
+case aurora-dsql-check-timing-rejects-non-fk semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK (id > 0));
+ALTER TABLE app.jobs ALTER CONSTRAINT positive DEFERRABLE;
+SQL
+case aurora-dsql-alter-column-storage valid catalog=keys <<SQL
+ALTER TABLE app.children ALTER COLUMN description SET STORAGE EXTERNAL;
+SQL
+case aurora-dsql-alter-column-storage-disallows-fixed-length semantic-error InvalidQueryShape catalog=keys <<SQL
+ALTER TABLE app.children ALTER COLUMN id SET STORAGE MAIN;
+SQL
+case aurora-dsql-alter-column-storage-unknown-column semantic-error UnknownColumn catalog=keys <<SQL
+ALTER TABLE app.children ALTER COLUMN unknown_column SET STORAGE MAIN;
+SQL
+case aurora-dsql-fk-missing-parent-table semantic-error UnknownTable catalog=keys <<SQL
+ALTER TABLE app.children ADD FOREIGN KEY (parent_id) REFERENCES app.no_such_parent NOT VALID;
+SQL
+case aurora-dsql-fk-missing-referenced-column semantic-error UnknownColumn catalog=keys <<SQL
+ALTER TABLE app.children ADD FOREIGN KEY (parent_id) REFERENCES app.parents (no_such_id) NOT VALID;
+SQL
+case aurora-dsql-fk-implicit-primary-key-width semantic-error InvalidQueryShape catalog=keys <<SQL
+ALTER TABLE app.children ADD FOREIGN KEY (parent_id) REFERENCES app.parents NOT VALID;
+SQL
+case aurora-dsql-fk-self-reference-before-catalog-registration valid catalog=keys <<SQL
+CREATE TABLE app.tree (id INT PRIMARY KEY, parent_id INT REFERENCES app.tree (id));
+SQL
+case aurora-dsql-fk-self-reference-missing-column semantic-error UnknownColumn <<SQL
+CREATE TABLE app.tree (id INT PRIMARY KEY, parent_id INT REFERENCES app.tree (absent));
+SQL
+case aurora-dsql-add-existing-column-skips-its-constraint valid <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK (id > 0));
+ALTER TABLE app.jobs ADD COLUMN IF NOT EXISTS id INT CONSTRAINT positive CHECK (id > 100);
+ALTER TABLE ASYNC app.jobs VALIDATE CONSTRAINT positive;
+SQL

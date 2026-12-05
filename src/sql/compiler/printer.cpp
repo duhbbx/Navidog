@@ -10224,6 +10224,11 @@ void Printer::ddl(const ModelStatement &q) {
     }
     separated(d.actions, [&](const auto &a) {
       switch (a.kind) {
+      case AlterKind::ValidateConstraint:
+      case AlterKind::RenameConstraint:
+      case AlterKind::SetConstraintTiming:
+      case AlterKind::SetColumnStorage:
+        fail("Aurora DSQL ALTER TABLE action is available for local analysis");
       case AlterKind::PostgresForeignOptions:
         if (!d.postgresForeignTable || a.postgresForeignOptions.empty())
           fail("OPTIONS requires a foreign table", DiagnosticCode::InvalidQueryShape);

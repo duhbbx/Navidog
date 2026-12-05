@@ -250,6 +250,14 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
       for (const auto &column : syntax->includedColumns) details->includedColumns.push_back(name(column));
       out.postgres = std::move(details);
     }
+    if (k.auroraDsql) {
+      auto options = std::make_shared<BasicAuroraDsqlConstraint<std::string>>();
+      options->notValid = k.auroraDsql->notValid;
+      if (k.auroraDsql->usingIndex) options->usingIndex = name(*k.auroraDsql->usingIndex);
+      for (const auto &column : k.auroraDsql->deleteActionColumns)
+        options->deleteActionColumns.push_back(name(column));
+      out.auroraDsql = std::move(options);
+    }
     out.origin = k.origin;
     return out;
   };
@@ -505,6 +513,9 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
       action.index = lowerTableIndex(*a.index);
     action.indexVisibility = a.indexVisibility;
     action.columnVisibility = a.columnVisibility;
+    action.auroraDsqlStorage = a.auroraDsqlStorage;
+    action.auroraDsqlDeferrable = a.auroraDsqlDeferrable;
+    action.auroraDsqlInitiallyDeferred = a.auroraDsqlInitiallyDeferred;
     action.fireMode = a.fireMode;
     action.triggerSelector = a.triggerSelector;
     action.replicaIdentity = a.replicaIdentity;

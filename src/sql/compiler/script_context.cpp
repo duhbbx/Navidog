@@ -398,6 +398,9 @@ struct ScriptContext::Impl {
         charge += sizeof(key);
         for (const auto &name : key.columns) charge += sizeof(name) + name.size();
       }
+    if (relation.table.auroraDsqlConstraints)
+      for (const auto &constraint : *relation.table.auroraDsqlConstraints)
+        charge += sizeof(constraint) + constraint.name.size();
     return charge;
   }
   std::optional<Diagnostic> put(Key key, DeclaredRelation relation, SourceRange origin,
@@ -3865,6 +3868,52 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return {};
     }
   }
+  if (program.sourceExtension == SqlExtension::AuroraDsql && ddl.object == ObjectKind::Table &&
+      (q.kind == StatementKind::Create || q.kind == StatementKind::Alter)) {
+    const auto reference = [&](const auto &constraint) -> std::optional<Diagnostic> {
+      if (constraint.kind != ConstraintKind::ForeignKey) return {};
+      const auto child = d->key(q.context, ddl.name);
+      const auto parent = d->key(q.context, constraint.referencedTable);
+      if (q.kind == StatementKind::Create && !(child < parent) && !(parent < child)) {
+        if (!ddl.likeTable.empty()) return {};
+        for (const auto &name : constraint.referencedColumns)
+          if (std::none_of(ddl.definitions.begin(), ddl.definitions.end(),
+                           [&](const auto &column) { return column.name == name; }))
+            return Diagnostic{DiagnosticCode::UnknownColumn, constraint.origin, "referenced column does not exist: " + name};
+        return {};
+      }
+      const auto target = findTable(q.context, constraint.referencedTable);
+      if (!target) {
+        if (tableLookupComplete(q.context, constraint.referencedTable))
+          return Diagnostic{DiagnosticCode::UnknownTable, constraint.origin, "referenced table does not exist"};
+        return {};
+      }
+      if (target->kindKnown && target->kind != ObjectKind::Table)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, constraint.origin, "foreign keys must reference a table"};
+      if (constraint.referencedColumns.empty() && target->primaryKeyKnown &&
+          target->primaryKey.size() != constraint.columns.size())
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, constraint.origin,
+                          "foreign key column count does not match the referenced primary key"};
+      if (target->complete)
+        for (const auto &name : constraint.referencedColumns)
+          if (std::none_of(target->columns.begin(), target->columns.end(),
+                           [&](const auto &column) { return column.name == name; }))
+            return Diagnostic{DiagnosticCode::UnknownColumn, constraint.origin, "referenced column does not exist: " + name};
+      return {};
+    };
+    for (const auto &constraint : ddl.constraints)
+      if (auto error = reference(constraint)) return error;
+    for (const auto &column : ddl.definitions)
+      for (const auto &constraint : column.constraints)
+        if (auto error = reference(constraint)) return error;
+    for (const auto &action : ddl.actions) {
+      if (action.constraint)
+        if (auto error = reference(*action.constraint)) return error;
+      if (action.column)
+        for (const auto &constraint : action.column->constraints)
+          if (auto error = reference(constraint)) return error;
+    }
+  }
   if (ddl.auroraDsqlSequence && ddl.auroraDsqlSequence->ownedBy && !ddl.auroraDsqlSequence->ownedBy->empty()) {
     const auto &owner = *ddl.auroraDsqlSequence->ownedBy;
     const auto origin = ddl.auroraDsqlSequence->origin;
@@ -4535,6 +4584,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       d->bytes += charge;
       return {};
     }
+    if (program.sourceExtension == SqlExtension::AuroraDsql && ddl.object == ObjectKind::Table)
+      if (auto error = declareAuroraDsqlConstraints(table, ddl)) return error;
     return putTable(key, std::move(table), false, std::move(parentEdit));
   }
   if (q.kind == StatementKind::Alter) {
@@ -4684,6 +4735,16 @@ std::optional<Diagnostic> applyTableAlterations(
       profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish ||
       profile.extension == SqlExtension::SapIq || profile.extension == SqlExtension::AuroraDsql
       ? profile : DialectProfile{dialect};
+  if (profile.extension == SqlExtension::AuroraDsql) {
+    if (auto error = applyAuroraDsqlTableChanges(table, ddl)) return error;
+    const bool metadataOnly = !ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
+        [](const auto &action) {
+          return action.kind == AlterKind::ValidateConstraint || action.kind == AlterKind::RenameConstraint ||
+                 action.kind == AlterKind::SetConstraintTiming || action.kind == AlterKind::SetColumnStorage ||
+                 action.kind == AlterKind::AddConstraint;
+        });
+    if (metadataOnly) return {};
+  }
   if (ddl.sapAseTableLock) {
     table.sapAseLockScheme = ddl.sapAseTableLock->scheme;
     if (ddl.actions.empty()) return {};

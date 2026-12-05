@@ -76,6 +76,8 @@ void validateGreenplumTable(Compilation &, const ModelStatement &);
 TypeResolution resolveSapIqType(const BasicTypeSpec<std::vector<std::string>> &, TypeUse);
 void validateSapIqIndex(Compilation &, const ModelStatement &);
 void validateAuroraDsqlStorage(Compilation &);
+std::optional<Diagnostic> declareAuroraDsqlConstraints(TableDefinition &, const ModelDdl &);
+std::optional<Diagnostic> applyAuroraDsqlTableChanges(TableDefinition &, const ModelDdl &);
 void validateYellowbrickLayout(Compilation &, ModelStatement &, TableDefinition);
 void validateYellowbrickPartitions(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);
@@ -850,7 +852,10 @@ private:
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
   virtual bool createDialectDdl(Statement &, DdlSyntax &) { return false; }
   virtual bool createDialectNamespace(DdlSyntax &) { return false; }
+  virtual void alterDialectPrefix(DdlSyntax &) {}
+  virtual bool alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &) { return false; }
   virtual bool alterDialectDdl(Statement &, DdlSyntax &) { return false; }
+  virtual bool alterColumnTypeOption(BasicAlterAction<NamePart, QualifiedName> &) { return false; }
   void alterDdl(Statement &, DdlSyntax &);
   void postgresPartitionSpec(DdlSyntax &);
   virtual Statement refreshMaterializedView();

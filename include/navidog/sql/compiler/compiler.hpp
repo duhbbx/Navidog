@@ -2364,7 +2364,8 @@ enum class AlterKind {
   DropGenerationExpression,
   PostgresTriggerMode,
   PostgresRuleMode,
-  PostgresReplicaIdentity, PostgresForeignOptions, SetColumnVisibility
+  PostgresReplicaIdentity, PostgresForeignOptions, SetColumnVisibility,
+  ValidateConstraint, RenameConstraint, SetConstraintTiming, SetColumnStorage
 };
 enum class PgTableFireMode { Origin, Disabled, Replica, Always };
 enum class PgTriggerSelector { Named, All, User };
@@ -2644,6 +2645,12 @@ struct IgnitePrimaryKey {
   std::vector<std::optional<bool>> descending;
   SourceRange origin;
 };
+template <class Name> struct BasicAuroraDsqlConstraint {
+  std::optional<SourceRange> notValid;
+  std::optional<Name> usingIndex;
+  std::vector<Name> deleteActionColumns;
+};
+
 template <class Name, class Qualified> struct BasicConstraint {
   ConstraintKind kind = ConstraintKind::Check;
   std::optional<Name> name;
@@ -2664,6 +2671,7 @@ template <class Name, class Qualified> struct BasicConstraint {
   std::optional<bool> sqlServerIgnoreDuplicateKeys = {};
   std::optional<IgnitePrimaryKey> ignitePrimaryKey = {};
   bool voltAssumeUnique = false;
+  std::shared_ptr<const BasicAuroraDsqlConstraint<Name>> auroraDsql;
   std::vector<std::optional<bool>> spannerKeyDescending = {};
 };
 enum class JsonTableColumnKind { Path, Exists, Ordinality, Nested };
@@ -2870,6 +2878,8 @@ template <class Name, class Qualified> struct BasicAlterAction {
   DropBehavior dropBehavior = DropBehavior::Default;
   SourceRange origin;
   std::optional<ColumnVisibility> columnVisibility = {};
+  std::optional<AuroraDsqlColumnStorage> auroraDsqlStorage;
+  std::optional<bool> auroraDsqlDeferrable, auroraDsqlInitiallyDeferred;
 };
 enum class YugabyteSplitBoundKind { Expression, Minimum, Maximum };
 struct YugabyteSplitBound {
@@ -4986,6 +4996,13 @@ struct DamengGeneratedColumn {
   std::string name;
   IdentityKind kind = IdentityKind::None;
 };
+struct AuroraDsqlConstraintDefinition {
+  std::string name;
+  ConstraintKind kind = ConstraintKind::Check;
+  bool deferrable = false;
+  std::optional<bool> validated;
+};
+
 struct TableDefinition {
   std::string database, schema, name;
   std::vector<ColumnDefinition> columns;
@@ -5024,6 +5041,8 @@ struct TableDefinition {
   std::size_t postgresPartitionArity = 0;
   std::shared_ptr<const std::vector<PostgresTemporalKeyDefinition>> postgresTemporalKeys = {};
   bool postgresTemporalKeysComplete = false;
+  std::shared_ptr<const std::vector<AuroraDsqlConstraintDefinition>> auroraDsqlConstraints;
+  bool auroraDsqlConstraintsComplete = false;
   std::optional<bool> postgresUnlogged, postgresPartitionChild;
   // An empty value identifies a foreign table whose server name is unknown.
   std::optional<std::string> postgresForeignServer;
