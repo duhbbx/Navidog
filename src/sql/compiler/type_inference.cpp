@@ -2638,6 +2638,28 @@ class Inference {
     }
     case ExprKind::Subscript: {
       type=child(0);
+      if (c.dialect == Dialect::Drill) {
+        for (std::size_t i = 1; i < e.operands.size(); ++i) {
+          const auto &key = q.expressions.at(e.operands[i]);
+          if (key.kind == ExprKind::Number) {
+            if (key.value.find_first_not_of("0123456789") != std::string::npos)
+              c.report(DiagnosticCode::InvalidQueryShape, key.origin, "Drill array indexes must be nonnegative integer literals");
+            if (type.arrayDimensions) --type.arrayDimensions;
+            else type = {};
+          } else if (type.structured && type.structured->kind == StructuredTypeKind::Row) {
+            const auto row = type.structured;
+            const auto field = std::find_if(row->names.begin(), row->names.end(), [&](const auto &name) {
+              return asciiUpper(name) == asciiUpper(key.value);
+            });
+            if (field == row->names.end()) {
+              c.report(DiagnosticCode::UnknownColumn, key.origin, "unknown Drill field: " + key.value);
+              type = {};
+            } else type = row->fields.at(static_cast<std::size_t>(field - row->names.begin()));
+          } else type = {};
+        }
+        type.nullability = Nullability::Nullable;
+        break;
+      }
       if (isDataFusionSql(c.dialect)) {
         const auto &key = q.expressions.at(e.operands.at(1));
         if (type.structured && type.structured->kind == StructuredTypeKind::Row) {

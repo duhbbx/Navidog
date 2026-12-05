@@ -2269,6 +2269,11 @@ public:
       key("drdsLayout");
       drdsLayout(*d.drdsLayout);
     }
+    if (d.drillTable) {
+      key("drillTable"); out << "{\"partitionColumns\":";
+      list(d.drillTable->partitions);
+      out << '}';
+    }
     if (d.crateTable) {
       const auto &table = *d.crateTable;
       key("crateTable"); out << "{\"partitions\":";

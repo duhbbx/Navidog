@@ -153,6 +153,20 @@ public:
 private:
   void materializedViewOptions(DdlSyntax &) override;
 };
+class DrillParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  void pagination(SelectStatement &) override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  std::optional<Statement> dialectStatement() override;
+  void validateDialectStatement(const Statement &) override;
+  ExprId postfix(ExprId) override;
+  bool customAliasBoundary() const override;
+};
 class CrateDbParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;

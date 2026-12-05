@@ -117,7 +117,7 @@ struct ScriptContext::Impl {
   OracleTransaction oracleTransaction = OracleTransaction::Current;
   std::optional<std::string> oracleSessionSchema;
   std::optional<std::string> trinoCatalog, trinoSchema;
-  std::optional<std::string> selectedSchema;
+  std::optional<std::string> selectedSchema, drillPlugin;
   std::optional<bool> oracleGroupByPosition;
   struct OracleTablespace {
     OracleStorageKind kind;
@@ -760,6 +760,7 @@ void ScriptContext::invalidate() {
   d->trinoCatalog.reset();
   d->trinoSchema.reset();
   d->selectedSchema.reset();
+  d->drillPlugin.reset();
   d->names.trinoRoutinePath.reset();
   d->names.damengIdentityInsert.reset();
   d->names.firebirdDecFloat = {};
@@ -799,6 +800,7 @@ std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, st
 NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
   if (d->selectedSchema) result.schema = *d->selectedSchema;
+  if (d->drillPlugin) result.database = *d->drillPlugin;
   if (d->trinoCatalog) result.database = *d->trinoCatalog;
   if (d->trinoSchema) result.schema = *d->trinoSchema;
   if (d->dialect == Dialect::Trino) result.trinoRoutinePath = d->names.trinoRoutinePath;
@@ -2447,6 +2449,14 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return {};
   }
   if (q.db2SetPath) return observeDb2Path(d->names, *q.db2SetPath);
+  if (q.drillCommand) {
+    const auto &command = *q.drillCommand;
+    if (command.kind == DrillCommandKind::Use) {
+      d->drillPlugin = command.workspace.front();
+      d->selectedSchema = command.workspace.size() == 2 ? command.workspace.back() : std::string{};
+    }
+    return {};
+  }
   if (q.useSchema) {
     d->selectedSchema = *q.useSchema;
     return {};

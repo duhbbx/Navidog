@@ -939,6 +939,8 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.singleStoreLayout = std::move(layout);
   }
   out.hologresProperties = in.hologresProperties;
+  if (in.drillTable)
+    out.drillTable = BasicDrillTable<std::string>{qualified(in.drillTable->partitions), in.drillTable->partitionOrigins};
   if (in.crateTable) {
     const auto &source = *in.crateTable;
     auto &layout = out.crateTable.emplace();

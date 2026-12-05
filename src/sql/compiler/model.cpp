@@ -406,6 +406,14 @@ public:
     c.model.queries.emplace_back(); // Reserve ID before descending; never
                                     // retain arena references.
     m.kind = s.kind;
+    if (s.drillCommand) {
+      const auto &command = *s.drillCommand;
+      auto workspace = qualified(c, command.workspace);
+      for (auto &part : workspace)
+        part = canonicalIdentifier(Dialect::PostgreSQL, std::move(part), false);
+      m.drillCommand = BasicDrillCommand<std::vector<std::string>>{
+          command.kind, std::move(workspace), command.pattern, command.origin};
+    }
     if (s.ydbDeclaration) {
       const auto &declaration = *s.ydbDeclaration;
       m.ydbDeclaration = BasicYdbDeclaration<std::vector<std::string>>{
@@ -784,7 +792,8 @@ public:
     for (const auto &target : s.deleteTargets)
       m.deleteTargets.push_back(qualified(c, target));
     if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 || c.dialect == Dialect::Trino ||
-         c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Firebird || names.separateMySqlSchema) &&
+         c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Firebird || c.dialect == Dialect::Drill ||
+         names.separateMySqlSchema) &&
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
@@ -3123,6 +3132,25 @@ public:
         c.report(DiagnosticCode::InvalidQueryShape, *range, "Trino session values cannot reference columns or subqueries");
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
+    if (m.drillCommand && m.drillCommand->kind != DrillCommandKind::Use) {
+      auto definition = drillCommandOutput(m.drillCommand->kind);
+      chargeColumns(definition.columns.size());
+      if (m.where) {
+        // The metadata command evaluates WHERE against its own output columns.
+        for (auto &expression : m.expressions)
+          if (expression.kind == ExprKind::Name && expression.name.size() == 1)
+            expression.name.front() = asciiUpper(expression.name.front());
+      }
+      ModelTable output;
+      output.name = {definition.name};
+      output.pseudo = true;
+      output.definition = std::make_shared<const TableDefinition>(std::move(definition));
+      m.scope.tables.push_back({output.name.front(), 0});
+      m.tables.push_back(std::move(output));
+      ModelRelation leaf;
+      m.relations.push_back(leaf);
+      m.from = RelationId(m.relations.size());
+    }
     if (s.inspection) {
       const auto &in = *s.inspection;
       ModelInspection inspection;
@@ -3195,8 +3223,9 @@ public:
       TableDefinition definition;
       definition.name = "__values_result";
       for (std::size_t i = 0; i < width; ++i) {
-        const auto name = c.dialect == Dialect::MySQL ? "column_" + std::to_string(i)
-            : (c.dialect == Dialect::H2 ? "C" : "column") + std::to_string(i + 1);
+        auto name = (c.dialect == Dialect::H2 ? "C" : "column") + std::to_string(i + 1);
+        if (c.dialect == Dialect::MySQL) name = "column_" + std::to_string(i);
+        if (c.dialect == Dialect::Drill) name = "EXPR$" + std::to_string(i);
         definition.columns.push_back({name, ValueType::Unknown});
         ModelExpression column;
         column.kind = ExprKind::Name;
@@ -3521,6 +3550,10 @@ public:
       combined.complete=source.complete;
       combined.arityKnown=source.arityKnown;
       table.definition=std::make_shared<const TableDefinition>(std::move(combined));
+    }
+    if (m.source && m.ddl && m.ddl->drillTable) {
+      const auto shape = output(c.model.queries[m.source - 1]);
+      validateDrillCtas(c, m, shape);
     }
     if (m.source && m.ddl && isEmbeddedJavaSql(c.dialect) &&
         m.kind == StatementKind::Create && m.ddl->object == ObjectKind::Table &&

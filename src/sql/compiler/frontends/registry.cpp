@@ -59,7 +59,8 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::Flink, "flink", makeParser<FlinkParser>},
     {Dialect::Cassandra, "cassandra", makeParser<CqlParser>},
     {Dialect::MonetDb, "monetdb", makeParser<MonetDbParser>},
-    {Dialect::Ydb, "ydb", makeParser<YdbParser>}
+    {Dialect::Ydb, "ydb", makeParser<YdbParser>},
+    {Dialect::Drill, "drill", makeParser<DrillParser>}
 };
 
 struct NamedProfile {

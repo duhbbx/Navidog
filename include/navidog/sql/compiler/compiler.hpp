@@ -59,6 +59,7 @@ enum class Dialect {
   Cassandra,
   MonetDb,
   Ydb,
+  Drill,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -202,7 +203,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::HighGoMySql || profile.extension == SqlExtension::SingleStore ||
          profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
-         profile.dialect == Dialect::Ydb;
+         profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -280,6 +281,7 @@ struct ServerVersionOptions {
   }
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }
 };
+enum class DrillIdentifierQuote { Backtick, DoubleQuote, Bracket };
 enum class SqlServerResultAnalysis { None, Batch, EmbeddedBatches };
 struct LanguageOptions : ServerVersionOptions {
   SqlExtension extension = SqlExtension::None;
@@ -301,6 +303,7 @@ struct LanguageOptions : ServerVersionOptions {
   bool mysqlIgnoreSpace = false;
   bool sqlServerQuotedIdentifier = true;
   bool ydbAnsiLexer = false;
+  DrillIdentifierQuote drillIdentifierQuote = DrillIdentifierQuote::Backtick;
   // Effective SQL Server ANSI_NULLS mode, when known by the caller or script.
   std::optional<bool> sqlServerAnsiNulls;
   void setServerVersions(const ServerVersionOptions &versions) { ServerVersionOptions::operator=(versions); }
@@ -1211,7 +1214,8 @@ enum class StatementKind {
   OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger, TrinoSession, DamengIdentityInsert,
   MySqlDo,
   UseSchema,
-  YdbDeclare
+  YdbDeclare,
+  DrillCommand
 };
 
 enum class SqlServerSetOption {
@@ -3640,6 +3644,17 @@ template <class Name> struct BasicSingleStoreLayout {
   std::optional<SourceRange> columnGroup;
   std::vector<SingleStoreTableOption> options;
 };
+enum class DrillCommandKind { Use, ShowFiles, ShowTables, ShowSchemas };
+template <class Qualified> struct BasicDrillCommand {
+  DrillCommandKind kind = DrillCommandKind::Use;
+  Qualified workspace;
+  std::optional<std::string> pattern;
+  SourceRange origin;
+};
+template <class Name> struct BasicDrillTable {
+  std::vector<Name> partitions;
+  std::vector<SourceRange> partitionOrigins;
+};
 template <class Qualified> struct BasicYdbDeclaration {
   std::string name;
   BasicTypeSpec<Qualified> type;
@@ -3957,6 +3972,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicSingleStoreLayout<Name>> singleStoreLayout = {};
   std::shared_ptr<const std::vector<HologresProperty>> hologresProperties = {};
   std::optional<BasicYdbTable<Name, Qualified>> ydbTable;
+  std::optional<BasicDrillTable<Name>> drillTable;
   std::optional<BasicCrateTable<Name>> crateTable;
   std::optional<MonetDbTableLayout> monetDbTable;
   std::optional<BasicMonetDbTableLink<Qualified>> monetDbLink;
@@ -4240,6 +4256,7 @@ struct Statement {
   std::shared_ptr<const SqlServerPermissionSyntax> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<SqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
+  std::optional<BasicDrillCommand<QualifiedName>> drillCommand;
   std::optional<BasicYdbDeclaration<QualifiedName>> ydbDeclaration;
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const PgExtensionSyntax> postgresExtension = {};
@@ -5002,6 +5019,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
+  std::optional<BasicDrillCommand<std::vector<std::string>>> drillCommand;
   std::optional<BasicYdbDeclaration<std::vector<std::string>>> ydbDeclaration;
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};

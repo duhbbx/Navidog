@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,085 条用例全部通过**，本批新增 60 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,134 条用例全部通过**，本批新增 49 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -44,6 +44,7 @@
 | 32 | MonetDB | 独立词法、Parser 和 IR。支持原始与转义字符串、十六进制 BLOB、合并表、复制表和分区成员操作。 | 补 Unicode 字面量 UESCAPE、远程表、索引、分区成员生命周期和桌面官方驱动。 |
 | 33 | YDB / YQL | 独立词法、大小写敏感标识符、ANSI 字符串模式、带类型的参数作用域、行列存储和哈希分区、TTL 与目录绑定。 | 对照 YDB 26.2 验证数值类型后缀、分区主键、TTL 和 UPSERT。下一步补具名表达式、复合参数类型、二级索引及桌面驱动。 |
 | 34 | CrateDB | 独立本地前端复用兼容词法，支持嵌套对象类型、分片路由与分区、全文索引、常用建表参数和 SET／RESET。已对照 CrateDB 6.5.1 验证。 | 补查询对象字面量及下标类型、单分区操作、刷新语句、更多设置和桌面连接。 |
+| 35 | Apache Drill | 独立 Lexer 与 Parser，支持文件路径、可配置标识符引号、分区 CTAS、工作区、数组和对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补会话引号切换、文件表函数、LATERAL、外部文件 schema 和 JDBC 桌面接入。 |
 
 ## 待接入的 SQL 前端
 
@@ -58,7 +59,7 @@
 | 已接入基础 | Apache Flink SQL | 覆盖范围见第 27 项和用例统计。 |
 | 已接入基础 | Cassandra CQL、ScyllaDB | 覆盖范围见第 28 项和用例统计。 |
 | 已接入基础 | SingleStore、阿里云 Hologres | 可使用 MySQL 或 PostgreSQL 原生驱动。差异见第 30、31 项。 |
-| 已接入本地编译 | MonetDB、YDB / YQL、CrateDB | 语法范围见第 32 至 34 项，桌面连接待接入。 |
+| 已接入本地编译 | MonetDB、YDB / YQL、CrateDB、Apache Drill | 语法范围见第 32 至 35 项，桌面连接待接入。 |
 | 已接入显式后端 | Kyuubi | JDBC URL 明确配置的引擎映射见第 29 项。 |
 | 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
 | 已接入基础 | Apache Ignite 2／3 | 待覆盖项见第 14 项和各产品的用例统计。 |
@@ -109,6 +110,7 @@
 | Hive | 6 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断 |
 | Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
 | BigQuery | 17 | 带引号的表路径和目录绑定、字符串与原始字符串、参数模式、数组与结构体、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
+| Apache Drill | 49 | 文件路径、反引号、工作区、查询构造、分区 CTAS、输出别名、零基下标、元数据行过滤及诊断 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
 | MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
@@ -395,3 +397,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · YDB 追加 21 条用例，对照 26.2.1.16 验证十六进制与有符号后缀、声明顺序、重复声明的类型绑定、行存分区键、扩展时间类型及 `UPSERT`、`REPLACE INTO`。重复声明沿用第一次的类型。目录预载与脚本声明顺序独立。 [YQL 词法](https://ydb.tech/docs/en/yql/reference/syntax/lexer) [TTL](https://ydb.tech/docs/en/yql/reference/syntax/create_table/?version=v26.2)
 
 - 2026-12-05 · CrateDB 新增 60 条用例，涵盖 `?` 与 `$n` 参数、带引号的标识符、数组与对象类型、分区及路由的列绑定、全文索引源字段、分片倍数和副本范围。通过 6.5.1 临时实例验证了原生接受及拒绝场景。IR 保留布局、对象路径、索引方式及表设置表达式和源码范围。 [CREATE TABLE](https://docs.cratedb.com/projects/crate-reference/en/6.5/sql/statements/create-table.html) [ALTER TABLE](https://docs.cratedb.com/projects/crate-reference/en/6.5/sql/statements/alter-table.html)
+
+- 2026-12-05 · Apache Drill 新增 49 条用例，对照 Apache Drill 1.22.0 的 HTTP 与 JDBC SQLLine。编译器保留文件路径大小写，按插件及工作区管理 `USE`，按 CTAS 输出名称绑定分区列，并为元数据过滤提供列范围。独立验证了三种引号模式，查询内切换仍待对接。1.22.0 实例的 `SHOW FILES` 接受工作区，拒绝 `LIKE` 和 `WHERE`。 [词法](https://drill.apache.org/docs/lexical-structure/) [CTAS](https://drill.apache.org/docs/create-table-as-ctas/) [SHOW FILES](https://drill.apache.org/docs/show-files/)

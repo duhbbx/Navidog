@@ -657,6 +657,33 @@ void singleStoreSqlFrontend() {
   CHECK(temporary.temporary && temporary.globalTemporary && temporary.singleStoreLayout->rowstore);
   CHECK(dumpModel(*result).find("\"singleStoreLayout\":") != std::string::npos);
 }
+void drillWorkspaceAndFilesModel() {
+  const auto result = compile(Dialect::Drill,
+      "USE DFS.TMP; CREATE TABLE `Folder/Outcome` (a) PARTITION BY (A) AS SELECT 1 AS x; "
+      "SELECT a FROM `Folder/Outcome`; SHOW TABLES IN dfs.tmp WHERE table_name = 'outcome';");
+  success(*result);
+  CHECK(result->model.front().drillCommand->workspace == (std::vector<std::string>{"dfs", "tmp"}));
+  const auto &ddl = result->model.at(result->model.roots.at(1) - 1);
+  CHECK(ddl.context.database == "dfs" && ddl.context.schema == "tmp");
+  CHECK(ddl.ddl->name == std::vector<std::string>{"Folder/Outcome"});
+  CHECK(ddl.ddl->drillTable->partitions == std::vector<std::string>{"A"});
+  const auto &read = result->model.at(result->model.roots.at(2) - 1);
+  CHECK(read.tables.at(0).definition && read.tables.at(0).definition->columns.at(0).name == "a");
+  CHECK(read.expressions.at(read.projections.front().expression).binding);
+  const auto &show = result->model.at(result->model.roots.at(3) - 1);
+  CHECK(show.drillCommand->kind == DrillCommandKind::ShowTables && show.where);
+  const auto &filter = show.expressions.at(show.where);
+  CHECK(show.expressions.at(filter.operands.front()).binding);
+  CHECK(dumpModel(*result).find("\"drillCommand\":") != std::string::npos);
+
+  LanguageOptions mode;
+  mode.drillIdentifierQuote = DrillIdentifierQuote::DoubleQuote;
+  success(*compile(Dialect::Drill, "SELECT 1 AS \"double quote\"", mode));
+  CHECK(!compile(Dialect::Drill, "SELECT 1 AS `backtick`", mode)->ok());
+  mode.drillIdentifierQuote = DrillIdentifierQuote::Bracket;
+  success(*compile(Dialect::Drill, "SELECT 1 AS [bracket identifier]", mode));
+  CHECK(!compile(Dialect::Drill, "SELECT 1 AS \"double quote\"", mode)->ok());
+}
 void crateDbTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::CrateDb;
@@ -10432,6 +10459,7 @@ int main() {
       {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
       {"Hologres table properties retain typed column modes", hologresTableOptions},
       {"MonetDB merge table keys and partition bounds survive lowering", monetDbMergeTableModel},
+      {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},
       {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},

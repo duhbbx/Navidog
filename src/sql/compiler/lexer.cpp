@@ -118,6 +118,7 @@ public:
     const bool monetDb = c.dialect == Dialect::MonetDb;
     const bool ydb = c.dialect == Dialect::Ydb;
     const bool crate = c.options.extension == SqlExtension::CrateDb;
+    const bool drill = c.dialect == Dialect::Drill;
     const bool snowflake = c.dialect == Dialect::Snowflake;
     const bool impala = c.dialect == Dialect::Impala;
     const bool databend = c.dialect == Dialect::Databend;
@@ -205,7 +206,7 @@ public:
       }
       if ((s.compare(i, 2, "--") == 0 &&
            (!mysql || i + 2 == s.size() || space(s[i + 2]))) ||
-          ((mysql || google) && s[i] == '#')) {
+          ((mysql || google) && s[i] == '#') || (drill && s.compare(i, 2, "//") == 0)) {
         while (i < s.size() && s[i] != '\r' && s[i] != '\n')
           ++i;
         if (ydb && c.tokens.empty() && s.compare(start, i - start, "--!ansi_lexer") == 0)
@@ -360,6 +361,23 @@ public:
         quoted(start, '#', TokenKind::AccessDateTime, false);
         continue;
       }
+      if (drill) {
+        const auto mode = c.options.drillIdentifierQuote;
+        if (s[i] == '"' || s[i] == '`') {
+          const bool accepted = mode == DrillIdentifierQuote::Backtick ? s[i] == '`' :
+              mode == DrillIdentifierQuote::DoubleQuote && s[i] == '"';
+          if (accepted) quoted(start, s[i], TokenKind::Identifier, false);
+          else {
+            ++i;
+            error(start, "identifier quote does not match the configured Apache Drill lexical mode");
+          }
+          continue;
+        }
+        if (s[i] == '[' && mode == DrillIdentifierQuote::Bracket) {
+          quoted(start, ']', TokenKind::Identifier, false);
+          continue;
+        }
+      }
       if (flink && s[i] == '"') {
         ++i;
         error(start, "Flink uses backticks for quoted identifiers and single quotes for strings");
@@ -461,7 +479,7 @@ public:
                            c.dialect == Dialect::Kylin || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
                            c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
                            isIgniteSql(c.dialect) || isInterSystemsSql(c.dialect) || c.dialect == Dialect::Access ||
-                           isEmbeddedJavaSql(c.dialect) || cql || monetDb || crate ||
+                           isEmbeddedJavaSql(c.dialect) || cql || monetDb || crate || drill ||
                            (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
@@ -674,7 +692,7 @@ public:
       if ((oracle && s[i] == '@') || (c.dialect == Dialect::Access && s[i] == '&') ||
           (isInterSystemsSql(c.dialect) && s[i] == '[') || ((pg || google || spark || snowflake || isDataFusionSql(c.dialect) ||
           c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird ||
-          c.dialect == Dialect::Ignite3) &&
+          c.dialect == Dialect::Ignite3 || drill) &&
           (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
