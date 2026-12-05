@@ -1822,6 +1822,12 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
       if (kind == CatalogObjectKind::Schema)
         return d->cqlKeyspaces.count(object.name) != 0;
       if (d->cqlShadowsBase(object.schema)) return true;
+      if (kind == CatalogObjectKind::Index) {
+        const auto owner = ownerDeclaration(object);
+        if (owner != d->relations.end() &&
+            (owner->second.state != State::Present || !owner->second.retainsCatalogObjects))
+          return true;
+      }
     }
     if (mysqlIndex) {
       const auto owner = ownerDeclaration(object);
@@ -1837,7 +1843,7 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
     if (std::get<0>(key) != kind || !object ||
         (kind != CatalogObjectKind::Role && kind != CatalogObjectKind::TableGroup &&
          !account && !postgresDatabase && std::get<1>(key).database != d->canonical(ctx.database))) continue;
-    if (mysqlIndex) {
+    if (mysqlIndex || (d->dialect == Dialect::Cassandra && kind == CatalogObjectKind::Index)) {
       const auto owner = ownerDeclaration(*object);
       if (owner != d->relations.end() && owner->second.state != State::Present) continue;
     }
@@ -2321,6 +2327,11 @@ std::optional<Diagnostic> ScriptContext::Impl::observeCqlKeyspace(const ModelSta
            relation->first.schema == name) {
       bytes -= relationCharge(relation->first, relation->second);
       relation = relations.erase(relation);
+    }
+    for (auto object = objects.begin(); object != objects.end();) {
+      const auto &identity = std::get<1>(object->first);
+      if (identity.database == query.context.database && identity.schema == name) object = objects.erase(object);
+      else ++object;
     }
   } else {
     const bool mayExistInBase = ddl.ifNotExists && !state && baseCurrent();
@@ -3449,6 +3460,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     }
   }
   if(ddl.object==ObjectKind::Index || ddl.object==ObjectKind::Sequence) {
+    if (ddl.cqlIndex && ddl.name.empty()) return {}; // The server selects the name.
     const auto kind = ddl.object==ObjectKind::Index ?
         CatalogObjectKind::Index : CatalogObjectKind::Sequence;
     const bool mariaSequence = d->dialect == Dialect::MariaDB && ddl.object == ObjectKind::Sequence;
@@ -3483,6 +3495,29 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       auto objectKey = d->objectKey(kind, objectContext, name, parent);
       std::size_t charge=sizeof(CatalogObjectDefinition)+sizeof(Key)+key.database.size()*2+key.schema.size()*2+key.name.size()*2+parent.size()*2+detail.size();
       std::vector<std::string> keys;
+      if (ddl.cqlIndex) {
+        const auto prior = d->objects.find(objectKey);
+        if (present) {
+          bool exists = prior != d->objects.end() && prior->second.has_value();
+          if (!exists && prior == d->objects.end() && d->baseCurrent() && !d->cqlShadowsBase(key.schema)) {
+            const auto original = d->base->listObjects(objectContext, kind, 1024);
+            exists = std::any_of(original.begin(), original.end(), [&](const auto &object) {
+              return object.schema == key.schema && object.name == key.name;
+            });
+          }
+          if (exists) {
+            if (ddl.ifNotExists) return {};
+            return Diagnostic{DiagnosticCode::DuplicateAlias, q.origin, "CQL index already exists in this keyspace: " + key.name};
+          }
+          for (const auto &target : ddl.cqlIndex->targets) {
+            keys.push_back(target.column);
+            charge += sizeof(std::string) + target.column.size();
+          }
+        } else if (prior != d->objects.end() && !prior->second) {
+          if (ddl.ifExists) return {};
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "CQL index was dropped earlier in this script: " + key.name};
+        }
+      }
       if (present && ddl.object == ObjectKind::Index && d->dialect == Dialect::SQLServer) {
         for (const auto &entry : ddl.keys) {
           const auto &expression = q.expressions.at(entry.expression);
@@ -3600,9 +3635,18 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         if (!table) continue;
         target.schema = table->schema;
       }
-      if (auto error =
-              d->put(std::move(target), {State::Absent, {}}, q.origin))
+      if (auto error = d->put(target, {State::Absent, {}}, q.origin))
         return error;
+      if (d->dialect == Dialect::Cassandra && ddl.object == ObjectKind::Table) {
+        for (auto index = d->objects.begin(); index != d->objects.end();) {
+          const auto &identity = std::get<1>(index->first);
+          if (std::get<0>(index->first) == CatalogObjectKind::Index && index->second &&
+              identity.database == target.database && identity.schema == target.schema &&
+              index->second->parent == target.name)
+            index = d->objects.erase(index);
+          else ++index;
+        }
+      }
     }
     // CASCADE can affect dependent objects outside the declared table itself.
     if (ddl.dropBehavior == DropBehavior::Cascade ||
@@ -3880,6 +3924,15 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       for (const auto &column : ddl.definitions) collect(column.constraints);
     }
     if (ddl.likeTable.empty() && !ddl.virtualTable && !ddl.postgresPartitionLink) {
+      if (d->dialect == Dialect::Cassandra) {
+        const auto partition = [&](const auto &constraints) {
+          for (const auto &constraint : constraints)
+            if (constraint.kind == ConstraintKind::PrimaryKey)
+              table.cqlPartitionKeyCount = constraint.cqlPartitionCount;
+        };
+        for (const auto &column : ddl.definitions) partition(column.constraints);
+        partition(ddl.constraints);
+      }
       if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
         table.postgresTemporalKeys = declaredPostgresTemporalKeys(ddl);
         table.postgresTemporalKeysComplete = true;

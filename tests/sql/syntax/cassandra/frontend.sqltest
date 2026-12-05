@@ -267,3 +267,139 @@ SQL
 case cql-three-part-table-name-is-invalid semantic-error InvalidQueryShape <<SQL
 CREATE TABLE cluster.app.records (id INT PRIMARY KEY);
 SQL
+catalog cql_secondary <<SQL
+CREATE TABLE warehouse.orders (bucket INT, tenant TEXT, seq INT, label TEXT, details MAP<TEXT,TEXT>,
+  archive FROZEN<MAP<TEXT,TEXT>>, tags SET<TEXT>, history LIST<INT>, frozen_list FROZEN<LIST<INT>>,
+  flag BOOLEAN STATIC, "Team" TEXT, PRIMARY KEY ((bucket,tenant),seq));
+CREATE TABLE warehouse.one_partition (id INT PRIMARY KEY, note TEXT);
+SQL
+case cql-secondary-index-basic valid version=4.1.9 catalog=cql_secondary <<SQL
+CREATE INDEX by_label ON warehouse.orders(label);
+SQL
+case cql-secondary-index-server-generated-name valid catalog=cql_secondary <<SQL
+CREATE INDEX IF NOT EXISTS ON warehouse.orders(flag);
+SQL
+case cql-secondary-index-label-case-preserved valid catalog=cql_secondary <<SQL
+CREATE INDEX idx_team ON warehouse.orders("Team");
+SQL
+case cql-secondary-index-label-case-sensitive semantic-error UnknownColumn catalog=cql_secondary <<SQL
+CREATE INDEX idx_team ON warehouse.orders(team);
+SQL
+case cql-secondary-index-map-keys valid catalog=cql_secondary <<SQL
+CREATE INDEX idx_map ON warehouse.orders(KEYS(details));
+SQL
+case cql-secondary-index-map-entries valid catalog=cql_secondary <<SQL
+CREATE INDEX idx_map ON warehouse.orders(ENTRIES(details));
+SQL
+case cql-secondary-index-map-values-valid valid catalog=cql_secondary <<SQL
+CREATE INDEX idx_map ON warehouse.orders(VALUES(details));
+SQL
+case cql-secondary-index-values-for-list valid catalog=cql_secondary <<SQL
+CREATE INDEX idx_list ON warehouse.orders(VALUES(history));
+SQL
+case cql-secondary-index-values-for-set valid catalog=cql_secondary <<SQL
+CREATE INDEX idx_set ON warehouse.orders(VALUES(tags));
+SQL
+case cql-secondary-index-map-keys-need-map semantic-error InvalidQueryShape catalog=cql_secondary <<SQL
+CREATE INDEX idx_map ON warehouse.orders(KEYS(tags));
+SQL
+case cql-secondary-index-map-entries-need-map semantic-error InvalidQueryShape catalog=cql_secondary <<SQL
+CREATE INDEX idx_map ON warehouse.orders(ENTRIES(history));
+SQL
+case cql-secondary-index-values-need-collection semantic-error InvalidQueryShape catalog=cql_secondary <<SQL
+CREATE INDEX idx_map ON warehouse.orders(VALUES(label));
+SQL
+case cql-secondary-index-full-frozen-map valid catalog=cql_secondary <<SQL
+CREATE INDEX idx_map ON warehouse.orders(FULL(archive));
+SQL
+case cql-secondary-index-full-frozen-list valid catalog=cql_secondary <<SQL
+CREATE INDEX idx_list ON warehouse.orders(FULL(frozen_list));
+SQL
+case cql-secondary-index-full-mutability-error semantic-error InvalidQueryShape catalog=cql_secondary <<SQL
+CREATE INDEX idx_map ON warehouse.orders(FULL(details));
+SQL
+case cql-secondary-index-frozen-keys-unavailable semantic-error InvalidQueryShape catalog=cql_secondary <<SQL
+CREATE INDEX idx_map ON warehouse.orders(KEYS(archive));
+SQL
+case cql-secondary-index-frozen-list-requires-full semantic-error InvalidQueryShape catalog=cql_secondary <<SQL
+CREATE INDEX idx_list ON warehouse.orders(frozen_list);
+SQL
+case cql-secondary-index-legacy-only-pk-rejected semantic-error InvalidQueryShape catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.one_partition(id);
+SQL
+case cql-secondary-index-rejects-qualified-name syntax-error ExpectedToken catalog=cql_secondary <<SQL
+CREATE INDEX warehouse.idx ON warehouse.orders(label);
+SQL
+case cql-secondary-index-without-custom-uses-one-target semantic-error InvalidQueryShape catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(label,bucket);
+SQL
+case cql-secondary-index-rejects-scylla-local-syntax syntax-error ExpectedToken catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders ((bucket,tenant),label);
+SQL
+case cql-secondary-index-cass5-storage-attached-valid valid version=5.0.9 catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(label) USING 'sai' WITH OPTIONS={'case_sensitive':'false','normalize':'true'};
+SQL
+case cql-secondary-index-cass5-legacy-class-valid valid version=5.0.9 catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(label) USING 'legacy_local_table';
+SQL
+case cql-secondary-index-cass41-plain-using-unavailable semantic-error InvalidQueryShape version=4.1.9 catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(label) USING 'legacy_local_table';
+SQL
+case cql-secondary-index-cass41-custom-sai-unavailable semantic-error UnsupportedVersion version=4.1.9 catalog=cql_secondary <<SQL
+CREATE CUSTOM INDEX idx ON warehouse.orders(label) USING 'StorageAttachedIndex';
+SQL
+case cql-secondary-index-cass5-storage-attached-fqcn valid version=5.0.9 catalog=cql_secondary <<SQL
+CREATE CUSTOM INDEX idx ON warehouse.orders(label) USING 'org.apache.cassandra.index.sai.StorageAttachedIndex';
+SQL
+case cql-secondary-index-cass5-invalid-boolean-option semantic-error InvalidQueryShape version=5.0.9 catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(label) USING 'sai' WITH OPTIONS={'case_sensitive':'unknown'};
+SQL
+case cql-secondary-index-cass5-indexed-idx-type-required semantic-error InvalidQueryShape version=5.0.9 catalog=cql_secondary <<SQL
+CREATE CUSTOM INDEX idx ON warehouse.orders(label);
+SQL
+case cql-secondary-index-plain-disallows-options semantic-error InvalidQueryShape catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(label) WITH OPTIONS={'a':'b'};
+SQL
+case cql-secondary-index-option-must-not-repeat syntax-error ExpectedToken version=5.0.9 catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(label) USING 'sai' WITH OPTIONS={'case_sensitive':'false','case_sensitive':'true'};
+SQL
+case cql-secondary-index-duplicate-name-same-namespace semantic-error DuplicateAlias catalog=cql_secondary <<SQL
+CREATE INDEX repeated ON warehouse.orders(label);
+CREATE INDEX repeated ON warehouse.one_partition(note);
+SQL
+case cql-secondary-index-drop-with-qualifier valid catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(label);
+DROP INDEX warehouse.idx;
+CREATE INDEX idx ON warehouse.orders(seq);
+SQL
+case cql-secondary-index-drop-with-use-context valid catalog=cql_secondary <<SQL
+USE warehouse;
+CREATE INDEX idx ON orders(label);
+DROP INDEX idx;
+CREATE INDEX idx ON orders(seq);
+SQL
+case cql-secondary-index-drop-repeat-with-guard valid catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(label);
+DROP INDEX IF EXISTS warehouse.idx;
+DROP INDEX IF EXISTS warehouse.idx;
+SQL
+case cql-secondary-index-drop-repeat-without-guard semantic-error InvalidQueryShape catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(label);
+DROP INDEX warehouse.idx;
+DROP INDEX warehouse.idx;
+SQL
+case cql-secondary-index-after-table-drop-reuses-name valid catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(label);
+DROP TABLE warehouse.orders;
+CREATE INDEX idx ON warehouse.one_partition(note);
+SQL
+case cql-secondary-index-missing-table-in-current-keyspace semantic-error UnknownTable <<SQL
+CREATE KEYSPACE sandbox WITH replication={'class':'SimpleStrategy','replication_factor':1};
+CREATE INDEX idx ON sandbox.missing(label);
+SQL
+case cql-secondary-index-cass5-sai-only-partition-key-invalid semantic-error InvalidQueryShape version=5.0.9 catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.one_partition(id) USING 'sai';
+SQL
+case cql-secondary-index-cass5-text-option-requires-text semantic-error InvalidQueryShape version=5.0.9 catalog=cql_secondary <<SQL
+CREATE INDEX idx ON warehouse.orders(seq) USING 'sai' WITH OPTIONS={'normalize':'true'};
+SQL

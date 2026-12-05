@@ -97,3 +97,68 @@ case scylla-keyspace-initial-tablets-non-numeric semantic-error InvalidQueryShap
 CREATE KEYSPACE app WITH REPLICATION={'class':'NetworkTopologyStrategy','replication_factor':1}
 AND TABLETS={'initial':'random'};
 SQL
+catalog cql_local_index <<SQL
+CREATE TABLE warehouse.orders (bucket INT, tenant TEXT, seq INT, label TEXT, details MAP<TEXT,TEXT>,
+  archive FROZEN<MAP<TEXT,TEXT>>, valueset SET<TEXT>, flag BOOLEAN STATIC, PRIMARY KEY ((bucket,tenant),seq));
+CREATE TABLE warehouse.single (id INT, seq INT, label TEXT, PRIMARY KEY (id,seq));
+SQL
+case scylla-local-index-composite-partition-key valid catalog=cql_local_index <<SQL
+CREATE INDEX local_by_label ON warehouse.orders((bucket,tenant),label);
+SQL
+case scylla-local-index-single-partition-key valid catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.single((id),label);
+SQL
+case scylla-local-index-membership-and-order semantic-error InvalidQueryShape catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders((tenant,bucket),label);
+SQL
+case scylla-local-index-partial-partition-key semantic-error InvalidQueryShape catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders((bucket),label);
+SQL
+case scylla-local-index-includes-clustering-key-in-routing semantic-error InvalidQueryShape catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders((bucket,tenant,seq),label);
+SQL
+case scylla-local-index-missing-partition-column semantic-error UnknownColumn catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders((bucket,missing),label);
+SQL
+case scylla-local-index-cannot-duplicate-partition-target semantic-error InvalidQueryShape catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders((bucket,tenant),tenant);
+SQL
+case scylla-local-index-cannot-use-a-static-field semantic-error InvalidQueryShape catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders((bucket,tenant),flag);
+SQL
+case scylla-local-index-cannot-use-a-collection-target semantic-error InvalidQueryShape catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders((bucket,tenant),KEYS(details));
+SQL
+case scylla-local-index-accepts-clustering-column valid catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders((bucket,tenant),seq);
+SQL
+case scylla-global-index-supports-entries-valid valid catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders(ENTRIES(details));
+SQL
+case scylla-global-index-supports-frozen-full-valid valid catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders(FULL(archive));
+SQL
+case scylla-global-index-requires-map-for-keys semantic-error InvalidQueryShape catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders(KEYS(valueset));
+SQL
+case scylla-global-index-does-not-support-custom-in-62 semantic-error InvalidQueryShape version=6.2.3 catalog=cql_local_index <<SQL
+CREATE CUSTOM INDEX ON warehouse.orders(label) USING 'external_index';
+SQL
+case scylla-global-index-does-not-support-sai semantic-error InvalidQueryShape catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders(label) USING 'sai';
+SQL
+case scylla-local-index-missing-target-column semantic-error UnknownColumn catalog=cql_local_index <<SQL
+CREATE INDEX ON warehouse.orders((bucket,tenant),absent);
+SQL
+case scylla-local-index-after-keyspace-change valid <<SQL
+CREATE KEYSPACE analytics WITH replication={'class':'SimpleStrategy','replication_factor':1};
+USE analytics;
+CREATE TABLE orders (bucket INT, tenant TEXT, seq INT, label TEXT, PRIMARY KEY ((bucket,tenant),seq));
+CREATE INDEX by_label ON orders((bucket,tenant),label);
+DROP INDEX by_label;
+SQL
+case scylla-local-index-definition-on-nonexistent-table semantic-error UnknownTable <<SQL
+CREATE KEYSPACE analytics WITH replication={'class':'SimpleStrategy','replication_factor':1};
+USE analytics;
+CREATE INDEX by_label ON orders((bucket,tenant),label);
+SQL

@@ -71,6 +71,8 @@ NamePart CqlParser::keyspaceName(NameCompletionKind completion) {
 }
 
 std::optional<Statement> CqlParser::dialectStatement() {
+  if ((at("CREATE") && (at("INDEX", 1) || (at("CUSTOM", 1) && at("INDEX", 2)))) ||
+      (at("DROP") && at("INDEX", 1))) return indexStatement();
   if (eat("USE")) {
     Statement statement;
     statement.kind = StatementKind::UseSchema;
@@ -126,8 +128,8 @@ Token CqlParser::keyspaceScalar() {
   return value;
 }
 
-std::vector<CqlKeyspaceProperty> CqlParser::keyspaceProperties() {
-  std::vector<CqlKeyspaceProperty> result;
+std::vector<CqlOptionEntry> CqlParser::keyspaceProperties() {
+  std::vector<CqlOptionEntry> result;
   std::unordered_set<std::string> seen;
   expect("{");
   if (eat("}")) return result;

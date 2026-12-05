@@ -780,6 +780,20 @@ public:
     }
     out << ']';
   }
+  void cqlOptions(const std::vector<CqlOptionEntry> &options) {
+    out << '[';
+    bool comma = false;
+    for (const auto &option : options) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"name\":";
+      value(option.name);
+      key("value"); value(option.value.value);
+      key("range"); range(option.origin);
+      out << '}';
+    }
+    out << ']';
+  }
   template <class N, class Q> void ddl(const BasicDdl<N, Q> &d) {
     out << "{\"object\":";
     value(std::string(objectKindName(d.object)));
@@ -1920,6 +1934,33 @@ public:
       range(d.transwarpSecondaryIndex->origin);
       out << '}';
     }
+    if (d.cqlIndex) {
+      const auto &index = *d.cqlIndex;
+      constexpr const char *implementations[]{"default", "local-table", "storage-attached", "custom"};
+      constexpr const char *selectors[]{"column", "keys", "values", "entries", "full"};
+      key("cqlIndex");
+      out << "{\"range\":";
+      range(index.origin);
+      key("implementation"); value(std::string(implementations[static_cast<std::size_t>(index.implementation)]));
+      key("custom"); value(index.custom);
+      if (index.className) { key("class"); value(*index.className); }
+      key("localPartition"); list(index.localPartition);
+      key("targets");
+      out << '[';
+      bool comma = false;
+      for (const auto &target : index.targets) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"column\":";
+        value(target.column);
+        key("selector"); value(std::string(selectors[static_cast<std::size_t>(target.selector)]));
+        key("range"); range(target.origin);
+        out << '}';
+      }
+      out << ']';
+      if (index.optionsSpecified) { key("options"); cqlOptions(index.options); }
+      out << '}';
+    }
     if (d.cqlKeyspace) {
       const auto &spec = *d.cqlKeyspace;
       key("cqlKeyspace");
@@ -1934,19 +1975,8 @@ public:
         value(std::string(strategies[static_cast<std::size_t>(policy.strategy)]));
         if (policy.className) { key("class"); value(*policy.className); }
         key("range"); range(policy.origin);
-        key("options");
-        out << '[';
-        bool comma = false;
-        for (const auto &option : policy.options) {
-          if (comma) out << ',';
-          comma = true;
-          out << "{\"name\":";
-          value(option.name);
-          key("value"); value(option.value.value);
-          key("range"); range(option.origin);
-          out << '}';
-        }
-        out << "]}";
+        key("options"); cqlOptions(policy.options);
+        out << '}';
       }
       if (spec.tablets) {
         key("tablets");

@@ -4013,7 +4013,7 @@ template<class Name> struct BasicFlinkLayout {
   std::vector<SourceRange> partitionOrigins;
   std::vector<FlinkTableOption> options;
 };
-struct CqlKeyspaceProperty {
+struct CqlOptionEntry {
   std::string name;
   Token value;
   SourceRange origin;
@@ -4022,7 +4022,7 @@ enum class CqlReplicationStrategy { Default, Simple, NetworkTopology, Local, Cus
 struct CqlReplicationPolicy {
   CqlReplicationStrategy strategy = CqlReplicationStrategy::Default;
   std::optional<std::string> className;
-  std::vector<CqlKeyspaceProperty> options;
+  std::vector<CqlOptionEntry> options;
   SourceRange origin;
 };
 struct CqlTabletPolicy {
@@ -4034,6 +4034,18 @@ struct CqlKeyspaceSpec {
   std::optional<CqlReplicationPolicy> replication;
   std::optional<CqlTabletPolicy> tablets;
   std::optional<bool> durableWrites;
+  SourceRange origin;
+};
+enum class CqlIndexSelector { Column, Keys, Values, Entries, Full };
+enum class CqlIndexImplementation { Default, LocalTable, StorageAttached, Custom };
+template<class Name> struct BasicCqlIndex {
+  struct Target { Name column; CqlIndexSelector selector; SourceRange origin; };
+  std::vector<Name> localPartition;
+  std::vector<Target> targets;
+  std::vector<CqlOptionEntry> options;
+  std::optional<std::string> className;
+  CqlIndexImplementation implementation = CqlIndexImplementation::Default;
+  bool custom = false, optionsSpecified = false;
   SourceRange origin;
 };
 template<class Name> struct BasicCqlLayout {
@@ -4057,6 +4069,7 @@ struct CqlWriteOptions {
 template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicCqlLayout<Name>> cqlLayout;
   std::optional<CqlKeyspaceSpec> cqlKeyspace;
+  std::optional<BasicCqlIndex<Name>> cqlIndex;
   std::optional<BasicFlinkLayout<Name>> flinkLayout;
   std::optional<BasicVastbaseLayout<Name>> vastbaseLayout;
   std::optional<BasicSunDbLayout<Name>> sunDbLayout;
@@ -4502,6 +4515,7 @@ struct ColumnDefinition {
   PostgresGeneratedStorage postgresGenerated = PostgresGeneratedStorage::Unknown;
   std::shared_ptr<const OracleCollectionBinding> oracleCollection = {};
   bool writable = true;
+  bool cqlStatic = false;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
@@ -4524,6 +4538,7 @@ struct TableDefinition {
   // Unknown differs from a known absence of an eligible key.
   bool primaryKeyKnown = false;
   std::vector<std::string> primaryKey;
+  std::optional<std::size_t> cqlPartitionKeyCount;
   bool noDescendantsKnown = false; // PostgreSQL table has no inheritance children.
   bool rowSecurityDisabledKnown = false;
   std::vector<std::vector<std::string>> strictUniqueKeys;

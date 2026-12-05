@@ -1096,6 +1096,19 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
         name(source.column), source.add, source.origin};
   }
   out.cqlKeyspace = in.cqlKeyspace;
+  if (in.cqlIndex) {
+    const auto &source = *in.cqlIndex;
+    auto &index = out.cqlIndex.emplace();
+    index.className = source.className;
+    index.implementation = source.implementation;
+    index.custom = source.custom;
+    index.optionsSpecified = source.optionsSpecified;
+    index.options = source.options;
+    index.origin = source.origin;
+    index.localPartition = qualified(source.localPartition);
+    for (const auto &entry : source.targets)
+      index.targets.push_back({name(entry.column), entry.selector, entry.origin});
+  }
   if (in.cqlLayout) {
     const auto &source = *in.cqlLayout;
     auto &layout = out.cqlLayout.emplace();

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,384 条用例全部通过**，本批新增 60 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,441 条用例全部通过**，本批新增 57 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -37,7 +37,7 @@
 | 25 | SUNDB、OSCAR | SUNDB 克隆、Hash、Range、List 及 REBALANCE，保留集群组与分片边界并校验键。OSCAR 支持文档中的创建表空间、数据文件自动扩展、版本函数及索引与目标表同名检查。 | 两者实库验收待做。SUNDB 补分片拆分及合并、跨语句唯一索引验证；OSCAR 补表空间维护和完整模式命名冲突。 |
 | 26 | Vastbase G100、HighGo PG / MySQL | Vastbase 保留行列存储、列压缩和局部聚簇键，绑定兼容类型。HighGo 按独立 PG 和 MySQL 配置解析，MySQL 模式的 USE 更新脚本 schema，并检查建表和索引的 9.0.5 版本门槛。 | 补 Vastbase 表空间和兼容模式；补 HighGo Oracle 模式、桌面 MySQL 模式选择、实际连接模式识别与实库验收。 |
 | 27 | Apache Flink SQL | 独立词法及大小写敏感绑定，流表的计算列、元数据列、分区、非强制主键、水位线和连接器选项。 | 补窗口表值函数、时态连接、LIKE 和完整类型系统。 |
-| 28 | Cassandra CQL、ScyllaDB | 支持 CQL 字面量、带引号的大小写规则、复合分区键、静态列、集合类型、分区限行和插入 TTL。ScyllaDB 保留 `BYPASS CACHE` 及限行边界差异。键空间 DDL 保留副本策略和 Tablets，`USE`、删除与重建影响脚本内表绑定。 | 补集合字面量、UPDATE / DELETE 选项、二级索引及基于目录的分区键条件校验。 |
+| 28 | Cassandra CQL、ScyllaDB | 支持 CQL 字面量、带引号的大小写规则、复合分区键、静态列、集合类型、分区限行和插入 TTL。ScyllaDB 保留 `BYPASS CACHE` 及限行边界差异。键空间 DDL 保留副本策略和 Tablets，`USE`、删除与重建影响脚本内表绑定。集合索引、Cassandra 5 SAI、ScyllaDB 本地索引已接入并对照实库。 | 补集合字面量、UPDATE / DELETE 选项、向量索引和基于目录的分区键条件校验。 |
 | 29 | Apache Kyuubi | JDBC URL 明确配置引擎时，编辑器与本地执行分析选择对应的 Spark、Hive、Trino、Flink 或 JDBC 数据库前端。 | 补从实际会话确认引擎、识别服务端默认引擎及集群测试。 |
 | 30 | SingleStore | 独立前端使用 MySQL 词法和原生协议，保留行存、列存、引用表、分片键和排序键。检查键引用、唯一性约束和时序列类型。 | 补流水线 DDL、向量、旧列存索引语法及实际服务端验收。 |
 | 31 | 阿里云 Hologres | PostgreSQL 原生协议和独立方言。支持内联表属性、存储方向、布局键、编码与数据生命周期。已接目录绑定、核心约束与版本检查。 | 补旧版 CALL 的布局语义、动态表、外表和云上验收。 |
@@ -171,8 +171,8 @@
 | IvorySQL | 19 | 会话兼容模式、事务回滚、DUAL、时间伪列和 Oracle 兼容类型 |
 | SUNDB | 31 | 四种表放置方式、分片值及组、REBALANCE、列与主键约束 |
 | OSCAR | 16 | 表空间、文件大小及自动扩展、版本函数、查询列和索引名称 |
-| Cassandra CQL | 73 | 标识符、UUID、Blob、美元引号、复合键、静态列、限行、写入选项、键空间、副本策略与脚本内目录 |
-| ScyllaDB | 27 | BYPASS CACHE、非正限行值、写入、复合副本策略、Tablets、版本化默认与键空间目录 |
+| Cassandra CQL | 112 | 标识符、字面量、复合键、限行、写入选项、键空间、集合索引和版本化 SAI 规则 |
+| ScyllaDB | 45 | BYPASS CACHE、限行、写入、Tablets、键空间和本地索引的完整分区键绑定 |
 | Apache Flink SQL | 36 | 反引号、精确大小写、流表、水位线、计算列、虚拟元数据列和写入限制 |
 | Vastbase G100 | 26 | 行／列存储、列压缩、局部聚簇键、存储参数和兼容类型 |
 | HighGo PG | 6 | PostgreSQL 查询、RETURNING、冲突更新、会话设置和方言边界 |
@@ -419,3 +419,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · 新增 Firebolt Core 的 43 条用例，并调整托管版用例。Core 开发镜像 `5.0.0-pre.0.20261204195308.339d4b6ef942` 上有 41 条用例通过执行结果对照。其余两条覆盖未加载目录的本地推导和参数词法。脚本目录把咨询性唯一键用于外键声明校验，同时保留其不强制执行的语义。托管版实库验收待做。 [Core](https://get-core.firebolt.io/) [建表](https://docs.firebolt.io/reference-sql/commands/data-definition/create-fact-dimension-table) [压缩](https://docs.firebolt.io/performance-and-observability/storage-and-indexing/table-and-column-compression)
 
 - 2026-12-05 · Cassandra 新增 42 条，ScyllaDB 新增 18 条。词法支持键空间属性映射，IR 保留副本策略、配置与 Tablets。脚本跟踪 `USE`，删除键空间会隐藏目录快照里的旧表，重建后可继续声明新表。对照 Cassandra 4.1.9 和 ScyllaDB 6.2.3 验证常用场景。ScyllaDB 2026.4 的默认副本配置按官方文档加本地回归。 [Cassandra CQL DDL](https://cassandra.apache.org/doc/4.1/cassandra/cql/ddl.html) [ScyllaDB CQL DDL](https://docs.scylladb.com/manual/stable/cql/ddl.html)
+
+- 2026-12-05 · Cassandra 新增 39 条，ScyllaDB 新增 18 条。集合索引保留 `KEYS`、`VALUES`、`ENTRIES`、`FULL`。ScyllaDB 本地二级索引匹配完整分区键和顺序。Cassandra SAI 检查版本和文本选项的目标类型。原生对照 Cassandra 4.1.9、5.0.9 和 ScyllaDB 6.2.3。 [Cassandra 二级索引](https://cassandra.apache.org/doc/latest/cassandra/developing/cql/indexes.html) [ScyllaDB 本地二级索引](https://docs.scylladb.com/manual/stable/features/local-secondary-indexes.html)

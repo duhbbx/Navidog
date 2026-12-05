@@ -1215,6 +1215,23 @@ void cqlKeyspaceCatalogModel() {
       "DROP KEYSPACE legacy; SELECT old_note FROM legacy.entries;", scylla, &catalog);
   CHECK(!dropped->ok() && dropped->diagnostics.front().code == DiagnosticCode::UnknownTable);
 }
+void cqlIndexModel() {
+  LanguageOptions options;
+  options.extension = SqlExtension::ScyllaDb;
+  const auto result = compile(Dialect::Cassandra,
+      "CREATE TABLE nks.app (a INT,b INT,c INT,note TEXT,detail MAP<TEXT,TEXT>, PRIMARY KEY((a,b),c)); "
+      "CREATE INDEX local_note ON nks.app((a,b),note); "
+      "CREATE INDEX lookup ON nks.app(ENTRIES(detail)); "
+      "DROP INDEX nks.lookup;", options);
+  success(*result);
+  const auto &local = result->model.at(result->model.roots.at(1) - 1);
+  const auto &index = *local.ddl->cqlIndex;
+  CHECK(index.localPartition == (std::vector<std::string>{"a", "b"}));
+  CHECK(index.targets.front().selector == CqlIndexSelector::Column);
+  CHECK(local.tables.front().definition->cqlPartitionKeyCount == 2);
+  CHECK(result->model.at(result->model.roots.at(2) - 1).ddl->cqlIndex->targets.front().selector == CqlIndexSelector::Entries);
+  CHECK(dumpModel(*result).find("\"localPartition\":[\"a\",\"b\"]") != std::string::npos);
+}
 void cqlFrontends() {
   const auto query = compile(Dialect::Cassandra,
       "CREATE TABLE events(tenant text, bucket int, ts timestamp, note text STATIC, "
@@ -10611,6 +10628,7 @@ int main() {
       {"Flink streaming table attributes survive lowering", flinkFrontend},
       {"Cassandra and Scylla preserve CQL primary keys, TTL and read controls", cqlFrontends},
       {"CQL keyspace state shadows stale catalog relations and resolves USE", cqlKeyspaceCatalogModel},
+      {"CQL secondary index IR preserves selectors and Scylla local partition keys", cqlIndexModel},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

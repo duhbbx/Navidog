@@ -163,6 +163,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
                                    Dialect dialect,TypeUse use) {
   TypeResolution result;auto &type=result.type;
   type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
+  if (dialect == Dialect::Cassandra) type.opaqueModifiers = syntax.modifiers;
   if(syntax.name.empty())return result;
   if (dialect == Dialect::Ydb && syntax.name.size() == 1) {
     const auto name = upper(syntax.name.front());

@@ -4599,6 +4599,8 @@ public:
         validateSpannerDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
       if (c.options.extension == SqlExtension::Hologres)
         validateHologresDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
+      if (ddl.cqlIndex && m.kind == StatementKind::Create)
+        validateCqlIndex(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
       if (isGreenplumFamily(c.options.extension)) validateGreenplumTable(c, m);
       if (ddl.fireboltTable)
         validateFireboltTable(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
