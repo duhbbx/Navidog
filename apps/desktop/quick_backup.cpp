@@ -11,6 +11,7 @@
 #include "navidog/firebird_schema_export.hpp"
 #include "navidog/db2_schema_export.hpp"
 #include "navidog/cql_schema_export.hpp"
+#include "navidog/clickhouse_database_export.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -252,7 +253,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     const bool cql = navidog::isCqlFamily(target->driver);
     if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::Oracle ||
         target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird ||
-        target->driver == DatabaseKind::Db2 || cql) {
+        target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::ClickHouse || cql) {
         if (withData || target->http.enabled) return;
         if (target->driver == DatabaseKind::Db2 && target->readOnly) {
             showError("无法导出 Db2 Schema", "Db2 使用服务端临时目录结果，需要允许生成和清理结构导出记录的连接。");
@@ -261,7 +262,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         const QString subject = cql ? "键空间结构" : target->driver == DatabaseKind::Oracle ? "Oracle Schema 结构"
             : target->driver == DatabaseKind::DuckDb ? "DuckDB Schema 结构"
             : target->driver == DatabaseKind::Firebird ? "Firebird 数据库结构"
-            : target->driver == DatabaseKind::Db2 ? "Db2 Schema 结构" : "SQL Server 结构";
+             : target->driver == DatabaseKind::Db2 ? "Db2 Schema 结构"
+            : target->driver == DatabaseKind::ClickHouse ? "ClickHouse 数据库结构" : "SQL Server 结构";
         const QString title = "导出 " + subject;
         const auto destination = navidog::ui::chooseExportFile(this, title,
             navidog::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
@@ -272,6 +274,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                 if (profile.driver == DatabaseKind::DuckDb) return navidog::exportDuckDbSchemaSql(profile, node, destination, task);
                 if (profile.driver == DatabaseKind::Firebird) return navidog::exportFirebirdSchemaSql(profile, node, destination, task);
                 if (profile.driver == DatabaseKind::Db2) return navidog::exportDb2SchemaSql(profile, node, destination, task);
+                if (profile.driver == DatabaseKind::ClickHouse)
+                    return navidog::exportClickHouseDatabaseSql(profile, node, destination, task);
                 if (navidog::isCqlFamily(profile.driver)) return navidog::exportCqlSchema(profile, node, destination, task);
                 return navidog::exportSqlServerSchemaSql(profile, node, destination, task);
             }, title, destination, false, target->id + "/" + target->database);

@@ -532,6 +532,8 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     }
     if((driver==DatabaseKind::Inceptor || driver==DatabaseKind::ArgoDb || (driver==DatabaseKind::Oscar && n.kind=="procedure")) && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::DropSource);
     if(driver==DatabaseKind::Oscar && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::CompileObject);
+    if (driver == DatabaseKind::ClickHouse && isSystemCatalogNode(driver, n))
+        actions.removeAll(NodeAction::DumpDatabaseSql);
     if(driver==DatabaseKind::ClickHouse && n.kind=="view" && !n.detail.isEmpty() && n.detail!="View")for(auto a:{NodeAction::EditSource,NodeAction::NewSource,NodeAction::DropSource,NodeAction::RenameObject})actions.removeAll(a);
     if (driver == DatabaseKind::ClickHouse && n.kind == "materializedView") {
         if (!hasClickHouseMaterializedViewIdentity(n)) {

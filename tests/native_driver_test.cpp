@@ -3,6 +3,7 @@
 #include "navidog/cql_views.hpp"
 #include "navidog/cql_table_design.hpp"
 #include "navidog/cql_schema_export.hpp"
+#include "navidog/clickhouse_database_export.hpp"
 #include <QUuid>
 #include <QScopeGuard>
 #include "navidog/query_context.hpp"
@@ -3040,6 +3041,134 @@ private slots:
         QVERIFY(std::none_of(remaining.principals.cbegin(), remaining.principals.cend(), [&](const auto& entry) {
             return entry.name == user.name || entry.name == group.name;
         }));
+    }
+
+    void ownedClickHouseDatabaseStructureExport() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_OWNED") != 1 || port <= 0 ||
+            qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_KIND") != "clickhouse")
+            QSKIP("需要专用 ClickHouse 测试实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::ClickHouse;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "navidog_owned";
+        profile.user = "navidog";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_PASSWORD");
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(8);
+        CatalogNode database;
+        database.kind = "database";
+        database.database = "ndg export " + suffix;
+        QCOMPARE(nodeActions(database, true, profile.driver).contains(NodeAction::DumpDatabaseSql), true);
+        auto system = database;
+        system.database = "system";
+        QVERIFY(!nodeActions(system, true, profile.driver).contains(NodeAction::DumpDatabaseSql));
+        const auto scope = quoteIdentifier(database.database, profile.driver);
+        const auto run = [&](const QString& sql) {
+            const auto result = db->execute(sql, {}, token);
+            if (!result.error.isEmpty())
+                throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto cleanup = qScopeGuard([&] {
+            try { run("DROP DATABASE IF EXISTS " + scope + " SYNC"); }
+            catch (const std::exception&) {}
+        });
+        run("CREATE DATABASE " + scope + " COMMENT 'scope fixture'");
+        const auto base = scope + ".orders";
+        run("CREATE TABLE " + base + " (id UInt64 COMMENT 'order identifier') ENGINE=MergeTree ORDER BY id");
+        auto ordinary = database;
+        ordinary.kind = "view";
+        ordinary.object = ordinary.name = "z ordinary " + suffix;
+        const auto ordinaryName = viewQualifiedName(profile, ordinary);
+        const auto createSql = "CREATE VIEW " + ordinaryName + " AS SELECT id FROM " + base;
+        auto saved = applySourceChanges(profile, {}, ordinary, createSql, false, token);
+        QVERIFY2(saved.applied && saved.definition.exists, qPrintable(saved.error + saved.refreshError));
+        auto views = database;
+        views.kind = "views";
+        const auto catalog = loadCatalog(*db, profile, views, token);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        const auto listed = std::find_if(catalog.nodes.cbegin(), catalog.nodes.cend(),
+            [&](const CatalogNode& node) { return node.object == ordinary.object; });
+        QVERIFY(listed != catalog.nodes.cend());
+        for (const auto action : {NodeAction::NewSource, NodeAction::EditSource, NodeAction::DropSource, NodeAction::Definition})
+            QVERIFY(nodeActions(*listed, true, profile.driver).contains(action));
+        saved = applySourceChanges(profile, saved.definition, *listed,
+            "CREATE VIEW " + ordinaryName + " AS SELECT id + 1 AS id FROM " + base, false, token);
+        QVERIFY2(saved.applied && saved.definition.exists, qPrintable(saved.error + saved.refreshError));
+        auto dropProbe = ordinary;
+        dropProbe.object = dropProbe.name = "drop probe";
+        const auto dropName = viewQualifiedName(profile, dropProbe);
+        const auto disposable = applySourceChanges(profile, {}, dropProbe,
+            "CREATE VIEW " + dropName + " AS SELECT id FROM " + base, false, token);
+        QVERIFY2(disposable.applied, qPrintable(disposable.error));
+        const auto removed = changeCatalogObject(profile, disposable.definition.node, CatalogObjectChange::Drop, token);
+        QVERIFY2(removed.applied, qPrintable(removed.error));
+        QCOMPARE(run("EXISTS TABLE " + dropName).rows.value(0).value(0).toInt(),0);
+
+        const auto nested = scope + ".a_nested";
+        run("CREATE VIEW " + nested + " AS WITH scoped_rows AS (SELECT id FROM " + ordinaryName +
+            ") SELECT id FROM scoped_rows");
+        run("CREATE MATERIALIZED VIEW " + scope + ".b_incoming ENGINE=MergeTree ORDER BY id AS SELECT id FROM " + base);
+        run("CREATE MATERIALIZED VIEW " + scope + ".scheduled REFRESH EVERY 1 DAY ENGINE=MergeTree ORDER BY id "
+            "EMPTY AS SELECT id FROM " + nested);
+        run("CREATE DICTIONARY " + scope + ".external_fixture (id UInt64, label String) PRIMARY KEY id "
+            "SOURCE(CLICKHOUSE(HOST 'localhost' PORT 9000 USER 'fixture_source' PASSWORD "
+            "'fake-only-for-redaction-test' DB 'somewhere' TABLE 'orders')) LIFETIME(0) LAYOUT(HASHED())");
+        run("INSERT INTO " + base + " VALUES (7)");
+        QCOMPARE(run("SELECT id FROM " + nested).rows.value(0).value(0).toULongLong(),8ULL);
+        QTemporaryDir destination;
+        const auto file = destination.filePath("database.sql");
+        auto readOnly = profile;
+        readOnly.readOnly = true;
+        readOnly.user = "ndg_export_ro_" + suffix;
+        readOnly.password = QUuid::createUuid().toString(QUuid::Id128);
+        const auto removeUser = qScopeGuard([&] {
+            try { run("DROP USER IF EXISTS " + readOnly.user); }
+            catch (const std::exception&) {}
+        });
+        QVERIFY(db->execute("CREATE USER " + readOnly.user + " IDENTIFIED BY '" + readOnly.password +
+                            "' SETTINGS readonly=1", {}, token).error.isEmpty());
+        run("GRANT SHOW TABLES ON " + scope + ".* TO " + readOnly.user);
+        run("GRANT SELECT ON system.tables TO " + readOnly.user);
+        run("GRANT SELECT ON system.databases TO " + readOnly.user);
+        const auto error = exportClickHouseDatabaseSql(readOnly,database,file,{token,{}});
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QFile exportFile(file);
+        QVERIFY(exportFile.open(QIODevice::ReadOnly));
+        const auto document = exportFile.readAll();
+        exportFile.close();
+        QVERIFY(document.contains("CREATE DATABASE"));
+        QVERIFY(document.contains("scope fixture"));
+        QVERIFY(document.contains("order identifier"));
+        QVERIFY(document.contains("external_fixture"));
+        QVERIFY(!document.contains("CREATE DICTIONARY"));
+        QVERIFY(!document.contains("fake-only-for-redaction-test"));
+        QVERIFY(!document.contains(".inner_id."));
+        QVERIFY(document.contains("EMPTY DEFINER"));
+        QVERIFY(!document.contains("INSERT INTO"));
+        QVERIFY(!exportClickHouseDatabaseSql(profile, database, file, {token,{}}).isEmpty());
+        const auto stopped = cancellation();
+        stopped->store(true);
+        const auto cancelledFile = destination.filePath("cancelled.sql");
+        QVERIFY(!exportClickHouseDatabaseSql(profile, database, cancelledFile, {stopped,{}}).isEmpty());
+        QVERIFY(!QFileInfo::exists(cancelledFile));
+        QVERIFY(!exportClickHouseDatabaseSql(profile, system, destination.filePath("system.sql"), {token,{}}).isEmpty());
+
+        run("DROP DATABASE " + scope + " SYNC");
+        const std::string_view bytes(document.constData(), size_t(document.size()));
+        for (const auto& span : sql::splitStatements(bytes, scriptDialect(profile.driver))) {
+            const auto statement = bytes.substr(span.begin,span.end-span.begin);
+            run(QString::fromUtf8(statement.data(), qsizetype(statement.size())));
+        }
+        QCOMPARE(run("SELECT count() FROM " + base).rows.value(0).value(0).toULongLong(),0ULL);
+        QCOMPARE(run("SELECT count() FROM " + scope + ".b_incoming").rows.value(0).value(0).toULongLong(),0ULL);
+        run("INSERT INTO " + base + " VALUES (11)");
+        QCOMPARE(run("SELECT id FROM " + nested).rows.value(0).value(0).toULongLong(),12ULL);
+        QCOMPARE(run("SELECT id FROM " + scope + ".b_incoming").rows.value(0).value(0).toULongLong(),11ULL);
     }
 
     void ownedClickHouseMaterializedViews() {

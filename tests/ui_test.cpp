@@ -727,6 +727,40 @@ private slots:
         }
     }
 
+    void clickHouseDatabaseExportOffersStructureOnlyForUserDatabases() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        navidog::ConnectionProfile profile;
+        profile.id = "clickhouse-export-menu";
+        profile.name = "ClickHouse export fixture";
+        profile.driver = navidog::DatabaseKind::ClickHouse;
+        profile.credentialSource = navidog::CredentialSource::Passwordless;
+        profile.readOnly = true;
+        navidog::ProfileStore(navidog::localStorePath(directory.path())).save({profile});
+        MainWindow window(directory.path());
+        auto* nav = window.findChild<NavigationPane*>("navigationPane");
+        QVERIFY(nav);
+        for (const QString& database : {QString("navidog_owned"), QString("system")}) {
+            navidog::CatalogNode node;
+            node.kind = "database";
+            node.database = node.name = database;
+            QTreeWidgetItem item;
+            item.setData(0, Qt::UserRole, profile.id);
+            item.setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
+            QMenu menu;
+            nav->populateContextMenu(&menu, &item);
+            auto* exportMenu = menu.findChild<QMenu*>("contextDumpDatabaseSql");
+            if (database == "system") {
+                QVERIFY(!exportMenu);
+                continue;
+            }
+            QVERIFY(exportMenu);
+            QCOMPARE(exportMenu->actions().size(), 1);
+            QCOMPARE(exportMenu->actions().front()->objectName(), QString("dumpDatabaseSchemaOnly"));
+            QVERIFY(exportMenu->actions().front()->isEnabled());
+        }
+    }
+
     void tablespaceNavigationFormsPreviewAndConfirm() {
         using namespace navidog;
         QTemporaryDir directory;
