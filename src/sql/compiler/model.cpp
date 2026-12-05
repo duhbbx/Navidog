@@ -2203,7 +2203,7 @@ public:
             if (!names.insert(name).second)
               c.report(DiagnosticCode::DuplicateAlias, column.origin, "duplicate H2 table column: " + name);
             auto type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(lowerTypeSpec(c, *column.type));
-            auto resolved = resolveDeclaredType(*type, c.dialect, TypeUse::Declaration);
+            auto resolved = resolveDeclaredType(*type, c.model.sourceProfile(), TypeUse::Declaration);
             if (!resolved.error.empty()) c.report(DiagnosticCode::InvalidQueryShape, type->origin, resolved.error);
             resolved.type.nullability = Nullability::Nullable;
             output.columns.push_back({name, valueCategory(resolved.type),

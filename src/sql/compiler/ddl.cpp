@@ -2271,7 +2271,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     } else if (eat("ADD")) {
       const bool columnKeyword = eat("COLUMN");
       if (eat("IF")) {
-        if (!g.postgres && !maria && !(g.tidb && columnKeyword))
+        if (!g.postgres && !maria && !g.h2 && !(g.tidb && columnKeyword))
           fail("ADD COLUMN IF NOT EXISTS is unavailable here in this dialect");
         expect("NOT");
         expect("EXISTS");
@@ -2330,7 +2330,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         action.kind = AlterKind::DropColumn;
         if (eat("IF")) {
           expect("EXISTS");
-          if (!g.postgres && !g.sqlserver && !maria && !g.tidb)
+          if (!g.postgres && !g.sqlserver && !maria && !g.tidb && !g.h2)
             fail("DROP COLUMN IF EXISTS is unavailable in this dialect");
           action.ifExists = true;
         }
@@ -2380,7 +2380,11 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       action.column = columnSpec();
     } else if (eat("ALTER")) {
       eat("COLUMN");
-      if (foreignTable || (g.mysql && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::InvisibleColumns)))
+      if (g.h2 && eat("IF")) {
+        expect("EXISTS");
+        action.ifExists = true;
+      }
+      if (foreignTable || g.h2 || (g.mysql && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::InvisibleColumns)))
         noteTableColumn(d.name);
       action.name = namePart();
       if (foreignTable && completionNameAhead()) nameCompletionProbe_->keywords = {"OPTIONS", "TYPE", "SET", "DROP"};
@@ -2395,9 +2399,9 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           action.nullable = false;
         } else if (eat("NULL"))
           action.nullable = true;
-      } else if (at("TYPE") || (g.postgres && at("SET") && at("DATA", 1))) {
-        if (!g.postgres)
-          fail("ALTER COLUMN TYPE is PostgreSQL-specific");
+      } else if (at("TYPE") || ((g.postgres || g.h2) && at("SET") && at("DATA", 1))) {
+        if (!g.postgres && !g.h2)
+          fail("ALTER COLUMN TYPE is unavailable in this dialect");
         if (eat("SET"))
           expect("DATA");
         expect("TYPE");
@@ -2405,6 +2409,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         action.type = typeSpec();
         if (eat("USING"))
           action.value = expression();
+      } else if (g.h2 && eat("RENAME")) {
+        action.kind = AlterKind::RenameColumn;
+        expect("TO");
+        action.newName = namePart();
       } else if (eat("SET")) {
         const bool setVisibility = g.mysql && context_.dialect != Dialect::MariaDB;
         if (setVisibility && completionNameAhead() &&
@@ -2441,11 +2449,13 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           action.value = expression();
           requireScalar(action.value);
           expect(")");
+        } else if (g.h2 && eat("NULL")) {
+          action.kind = AlterKind::DropNotNull;
         } else {
           expect("NOT");
           expect("NULL");
-          if (!g.postgres)
-            fail("SET NOT NULL is PostgreSQL-specific");
+          if (!g.postgres && !g.h2)
+            fail("SET NOT NULL is unavailable in this dialect");
           action.kind = AlterKind::SetNotNull;
         }
       } else if (eat("DROP")) {
@@ -2453,8 +2463,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           action.kind = AlterKind::DropDefault;
         else if (eat("EXPRESSION")) {
           const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresDropGenerationExpression);
-          if (status == FeatureStatus::Unavailable)
-            fail("DROP EXPRESSION requires native PostgreSQL syntax", DiagnosticCode::UnsupportedSyntax);
+          if (status == FeatureStatus::Unavailable && !g.h2)
+            fail("DROP EXPRESSION is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
           if (status == FeatureStatus::RequiresNewerVersion)
             fail("DROP EXPRESSION requires PostgreSQL 13 or later", DiagnosticCode::UnsupportedVersion);
           action.kind = AlterKind::DropGenerationExpression;
@@ -2465,10 +2475,13 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         } else {
           expect("NOT");
           expect("NULL");
-          if (!g.postgres)
-            fail("DROP NOT NULL is PostgreSQL-specific");
+          if (!g.postgres && !g.h2)
+            fail("DROP NOT NULL is unavailable in this dialect");
           action.kind = AlterKind::DropNotNull;
         }
+      } else if (g.h2 && typeNameToken()) {
+        action.kind = AlterKind::AlterType;
+        action.type = typeSpec();
       } else
         fail("expected ALTER COLUMN action");
     } else
@@ -2516,6 +2529,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     }
     action.origin.end = previous().range.end;
     d.actions.push_back(std::move(action));
+    if (g.h2 && at(",")) fail("H2 ALTER TABLE requires separate statements for multiple actions");
   } while (eat(","));
   mysqlPartitionAlter(d);
 }

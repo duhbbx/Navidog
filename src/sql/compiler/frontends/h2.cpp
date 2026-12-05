@@ -227,7 +227,7 @@ void validateH2TypedTables(Compilation &c) {
         checkStop(c);
         const auto &column = function.columns[i];
         const auto &declaration = *column.type;
-        const auto resolved = resolveDeclaredType(declaration, Dialect::H2, TypeUse::Declaration);
+        const auto resolved = resolveDeclaredType(declaration, c.model.sourceProfile(), TypeUse::Declaration);
         if (!resolved.error.empty()) continue;
         const auto &value = q.expressions.at(function.arguments.at(i));
         std::vector<std::pair<ExprId, int>> work;

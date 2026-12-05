@@ -1,0 +1,67 @@
+case matched-update-allows-action-where script-valid <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4),(2,8)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET v=s.v WHERE s.v>0;
+SQL
+case matched-delete-allows-action-where script-valid <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4),(2,8)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN DELETE WHERE s.v>0;
+SQL
+case action-where-allows-both-merged-relations script-valid <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4),(2,8)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET v=s.v WHERE t.v<s.v
+WHEN NOT MATCHED THEN INSERT (id,v) VALUES (s.id,s.v);
+SQL
+case action-where-keeps-later-matched-branches-visible script-valid <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET v=s.v WHERE s.v>0
+WHEN MATCHED THEN DELETE;
+SQL
+case action-where-rejects-an-earlier-when-predicate script-error ExpectedToken <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN MATCHED AND t.v=0 THEN UPDATE SET v=s.v WHERE s.v>0;
+SQL
+case action-where-unavailable-for-insert script-error UnsupportedSyntax <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN NOT MATCHED THEN INSERT (id,v) VALUES (s.id,s.v) WHERE s.v>0;
+SQL
+case unmatched-insertion-keeps-leading-predicate script-valid <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN NOT MATCHED AND s.v>0 THEN INSERT (id,v) VALUES (s.id,s.v);
+SQL
+case oracle-merge-delete-after-update-is-unavailable-in-h2 script-error UnsupportedSyntax <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET v=s.v DELETE WHERE s.v>0;
+SQL
+case action-where-diagnoses-unknown-source-column script-error UnknownColumn <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET v=s.v WHERE s.missing>0;
+SQL
+case action-where-can-use-integer-boolean script-valid <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET v=s.v WHERE 1;
+SQL
+case action-where-can-reference-correlated-subquery script-valid <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET v=s.v WHERE EXISTS (SELECT 1 WHERE s.id=t.id);
+SQL
+case action-where-does-not-admit-order-by script-error UnsupportedSyntax <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET v=s.v WHERE 1 ORDER BY s.v;
+SQL
+case action-where-follows-tuple-assignment script-valid <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET (id,v)=(s.id,s.v) WHERE s.v>0;
+SQL

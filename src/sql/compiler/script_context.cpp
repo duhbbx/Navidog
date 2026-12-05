@@ -5593,6 +5593,14 @@ std::optional<Diagnostic> applyTableAlterations(
         table.columns.begin(), table.columns.end(), [&](const auto &col) {
           return name && columnNameEquals(col.name, *name);
         });
+    const bool h2NeedsColumn = dialect == Dialect::H2 && (action.kind == AlterKind::AlterType ||
+        action.kind == AlterKind::SetNotNull || action.kind == AlterKind::DropNotNull ||
+        action.kind == AlterKind::SetDefault || action.kind == AlterKind::DropDefault ||
+        action.kind == AlterKind::DropGenerationExpression);
+    if (h2NeedsColumn && column == table.columns.end() && table.complete) {
+      if (action.ifExists) continue;
+      return Diagnostic{DiagnosticCode::UnknownColumn, action.origin, "H2 ALTER column does not exist"};
+    }
     const bool altersTtlField = dialect == Dialect::TiDB && name &&
         table.tiDbTtlColumn && !table.tiDbTtlColumn->empty() && columnNameEquals(*table.tiDbTtlColumn, *name);
     if (altersTtlField && action.kind == AlterKind::DropColumn)
@@ -5651,9 +5659,9 @@ std::optional<Diagnostic> applyTableAlterations(
     } else if (action.kind == AlterKind::AlterType && action.type) {
       if (column != table.columns.end()) {
         column->type = action.type->arrayDimensions ? ValueType::Unknown : typeCategory(action.type->name,dialect);
-        auto type = profile.extension == SqlExtension::EdbAdvancedServer
-            ? resolveDeclaredType(*action.type, profile).type : resolveDeclaredType(*action.type, dialect).type;
-        if (profile.extension == SqlExtension::EdbAdvancedServer) column->type = valueCategory(type);
+        const bool nativeType = profile.extension == SqlExtension::EdbAdvancedServer || dialect == Dialect::H2;
+        auto type = resolveDeclaredType(*action.type, nativeType ? profile : DialectProfile{dialect}).type;
+        if (nativeType) column->type = valueCategory(type);
         if(column->sqlType)type.nullability=column->sqlType->nullability;
         column->sqlType=std::make_shared<const SqlType>(std::move(type));
       }

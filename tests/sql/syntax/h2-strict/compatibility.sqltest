@@ -81,3 +81,19 @@ SET SCHEMA studio;
 CREATE SEQUENCE x AS SMALLINT;
 SELECT NEXT VALUE FOR x;
 SQL
+case strict-merge-uses-matched-and-instead-of-update-where script-error UnsupportedSyntax <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET v=s.v WHERE s.v>0;
+SQL
+case strict-merge-leading-matched-predicate script-valid <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN MATCHED AND s.v>0 THEN UPDATE SET v=s.v;
+SQL
+case strict-alter-column-types-native-form script-valid <<SQL
+CREATE TABLE items (id INT, tag INT);
+ALTER TABLE items ALTER COLUMN tag SET DATA TYPE VARCHAR(30) USING CAST(tag AS VARCHAR(30));
+ALTER TABLE items ALTER COLUMN tag SET NOT NULL;
+ALTER TABLE items ALTER COLUMN tag DROP NOT NULL;
+SQL

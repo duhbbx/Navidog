@@ -2504,6 +2504,18 @@ void h2CompatibilityModel() {
   CHECK(selected(6).tables.front().definition->schema == "STUDIO");
   const auto &sequence = selected(6).expressions.at(selected(6).projections.at(1).expression);
   CHECK(sequence.kind == ExprKind::SequenceValue && session->model.types.get(sequence.sqlType).bits == 16);
+
+  const auto columns = compile(dialect,
+      "CREATE TABLE item(d VARCHAR(19)); ALTER TABLE item ALTER COLUMN d SET DATA TYPE DATE; "
+      "ALTER TABLE item ALTER COLUMN d SET NOT NULL; SELECT d FROM item;", options);
+  success(*columns);
+  const auto &select = columns->model.at(columns->model.roots.back() - 1);
+  const auto &date = columns->model.types.get(select.expressions.at(select.projections.front().expression).sqlType);
+  CHECK(date.family == TypeFamily::Timestamp && date.precision == 0 && date.nullability == Nullability::NotNull);
+  const auto typedTable = compile(dialect, "SELECT d FROM TABLE(d DATE=ARRAY['2026-06-05 12:00:00']);", options);
+  success(*typedTable);
+  const auto &typedDate = typedTable->model.types.get(projection(*typedTable).sqlType);
+  CHECK(typedDate.family == TypeFamily::Timestamp && typedDate.precision == 0);
 }
 void mysqlNdbStorageModel() {
   constexpr auto dialect = Dialect::MySQL;

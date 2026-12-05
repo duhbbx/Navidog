@@ -52,3 +52,8 @@ CREATE TABLE ledger (studio_id INT);
 SELECT studio_id FROM ledger;
 SELECT public_id FROM PUBLIC.ledger;
 SQL
+case regular-merge-rejects-oracle-action-where script-error UnsupportedSyntax <<SQL
+CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
+MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
+WHEN MATCHED THEN DELETE WHERE s.v>0;
+SQL
