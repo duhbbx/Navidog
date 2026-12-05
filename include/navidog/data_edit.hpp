@@ -16,7 +16,7 @@ struct DataSortTerm {
     QString column;
     bool descending = false;
 };
-inline constexpr int maxDataFilterTerms = 32, maxDataSortTerms = 12;
+inline constexpr int maxDataFilterTerms = 32, maxDataSortTerms = 12, maxCqlDeleteRows = 25;
 struct DataPageRequest {
     CatalogNode node;
     int pageSize=100,filterColumn=-1,sortColumn=-1;
@@ -58,6 +58,7 @@ bool supportsDataBrowsing(DatabaseKind);
 bool cqlDataFilterColumn(const TableDefinition&, const QString&);
 bool cqlDataSortColumn(const TableDefinition&, const QString&);
 bool canModifyCqlDataRow(const TableDefinition&, const QVector<QVariant>&);
+bool cqlDataRowsSharePartition(const TableDefinition&, const QVector<QVector<QVariant>>&);
 QString dataWhereExpression(DatabaseKind, const QString&);
 QVector<int> primaryKeyColumns(const TableDefinition&);
 class DataPageReader {

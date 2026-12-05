@@ -2549,6 +2549,49 @@ private slots:
         QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
         QCOMPARE(result.deleted, 1);
         QVERIFY(run("SELECT id FROM " + onlyKey).rows.isEmpty());
+
+        const auto bulk = schema + ".bulk";
+        run("CREATE TABLE " + bulk + "(tenant int, region text, item int, label text, PRIMARY KEY((tenant,region),item))");
+        run("INSERT INTO " + bulk + " (tenant,region,item,label) VALUES(4,'east',1,'original one')");
+        run("INSERT INTO " + bulk + " (tenant,region,item,label) VALUES(4,'east',2,'original two')");
+        run("INSERT INTO " + bulk + " (tenant,region,item,label) VALUES(4,'west',1,'other partition')");
+        request.node = {"table","bulk",{},schema,"bulk"};
+        const auto loadBulk = [&] {
+            const auto view = readDataPage(profile,request,token);
+            if (!view.error.isEmpty()) throw std::runtime_error(view.error.toStdString());
+            return view;
+        };
+        const auto removeFrom = [](const DataPageResult& view, const QString& region, int id) -> DataRowChange {
+            const auto regionIndex = view.result.columns.indexOf("region");
+            const auto itemIndex = view.result.columns.indexOf("item");
+            for (const auto& original : view.result.rows) {
+                if (original.value(regionIndex).toString() == region && original.value(itemIndex).toInt() == id)
+                    return {.state=DataRowState::Deleted,.original=original,.values=original};
+            }
+            throw std::runtime_error("Fixture bulk deletion record unavailable");
+        };
+        const auto bulkPage = loadBulk();
+        const auto one = removeFrom(bulkPage,"east",1);
+        const auto two = removeFrom(bulkPage,"east",2);
+        const auto other = removeFrom(bulkPage,"west",1);
+        result = commitDataChanges(profile,bulkPage.schema,{one,other},token);
+        QVERIFY(result.error.contains("分区"));
+        QVERIFY(!result.commitUnknown);
+        result = commitDataChanges(profile,bulkPage.schema,{one,one},token);
+        QVERIFY(result.error.contains("不同记录"));
+        run("UPDATE " + bulk + " SET label='changed' WHERE tenant=4 AND region='east' AND item=2 IF EXISTS");
+        result = commitDataChanges(profile,bulkPage.schema,{one,two},token);
+        QVERIFY2(!result.error.isEmpty(), qPrintable(result.error));
+        QVERIFY(!result.commitUnknown);
+        QCOMPARE(run("SELECT COUNT(*) FROM " + bulk + " WHERE tenant=4 AND region='east'").rows.value(0).value(0).toInt(), 2);
+        const auto latest = loadBulk();
+        result = commitDataChanges(profile,latest.schema,
+            {removeFrom(latest,"east",1),removeFrom(latest,"east",2)},token);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.deleted, 2);
+        QVERIFY(run("SELECT * FROM " + bulk + " WHERE tenant=4 AND region='east'").rows.isEmpty());
+        QCOMPARE(run("SELECT label FROM " + bulk + " WHERE tenant=4 AND region='west'").rows.value(0).value(0).toString(),
+                 QString("other partition"));
     }
 
     void ownedCqlTableDesign() {

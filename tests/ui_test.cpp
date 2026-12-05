@@ -10899,10 +10899,10 @@ a
         QVERIFY(!(model.flags(model.index(0,0)) & Qt::ItemIsEditable));
         QVERIFY(!(model.flags(model.index(0,2)) & Qt::ItemIsEditable));
         QVERIFY(!(model.flags(model.index(2,1)) & Qt::ItemIsEditable));
-        QVERIFY(!model.canDeleteCqlRow(2));
+        QVERIFY(!model.canDeleteCqlRows({2}));
         QVERIFY(model.setData(model.index(0,1), "changed"));
-        QVERIFY(model.canDeleteCqlRow(0));
-        QVERIFY(!model.canDeleteCqlRow(1));
+        QVERIFY(model.canDeleteCqlRows({0}));
+        QVERIFY(!model.canDeleteCqlRows({1}));
         QVERIFY(!model.setData(model.index(1,1), "another change"));
         model.addRow();
         QCOMPARE(model.rowCount(), 3);
@@ -10918,6 +10918,39 @@ a
         model.deleteRows({3});
         QCOMPARE(model.rowCount(), 3);
         QVERIFY(model.changes().isEmpty());
+    }
+
+    void cqlGridGroupsOnlyDeletesFromTheSamePartition() {
+        using namespace navidog;
+        DataPageResult page;
+        page.canInsertCqlRow = page.canModifyCqlRow = true;
+        TableColumn tenant, region, item, label;
+        tenant.name = "tenant";
+        tenant.primaryKey = 1;
+        region.name = "region";
+        region.primaryKey = 2;
+        item.name = "item";
+        item.primaryKey = 3;
+        label.name = "label";
+        page.schema.columns = {tenant,region,item,label};
+        page.schema.node.tableProperties["cqlPartitionFields"] = QStringList{"tenant","region"};
+        page.result.rows = {{1,"east",1,"one"}, {1,"east",2,"two"}, {1,"west",1,"one"}};
+        DataGridModel model;
+        model.setPage(page);
+        QVERIFY(model.canDeleteCqlRows({0,1}));
+        QVERIFY(!model.canDeleteCqlRows({0,2}));
+        model.deleteRows({0,2});
+        QVERIFY(model.changes().isEmpty());
+        model.deleteRows({0,1});
+        QCOMPARE(model.changes().size(), 2);
+        QVERIFY(!model.canDeleteCqlRows({2}));
+        QVERIFY(!model.setData(model.index(2,3),"separate action"));
+        model.deleteRows({0});
+        QCOMPARE(model.changes().size(), 1);
+        model.discard();
+        QVERIFY(model.setData(model.index(1,3),"change that needs a separate commit"));
+        QVERIFY(!model.canDeleteCqlRows({0,1}));
+        QCOMPARE(model.changes().front().state, DataRowState::Modified);
     }
 
     void dataGridCommitsPagesFiltersAndKeepsFailedDrafts() {

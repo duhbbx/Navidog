@@ -31,7 +31,7 @@ public:
     bool setData(const QModelIndex&,const QVariant&,int role=Qt::EditRole)override;
     void setPage(const navidog::DataPageResult&);
     void addRow();
-    bool canDeleteCqlRow(int) const;
+    bool canDeleteCqlRows(const QVector<int>&) const;
     void deleteRows(QVector<int>);
     void restoreCell(const QModelIndex&);
     void useDefault(const QModelIndex&);
