@@ -24,22 +24,32 @@ private:
     bool running_ = false;
 };
 
-QString operationHint(Family family, Action action, bool temporary) {
+QString operationHint(Family family, navidog::DatabaseKind kind, Action action, bool temporary, bool relative) {
     if (action == Action::Drop) {
         if (family == Family::MySql)
             return "只能删除空表空间。MySQL 会移除关联的数据文件。";
         if (family == Family::Oracle)
             return "只能删除空表空间。由 Oracle 管理的关联文件可能同时被删除。";
+        if (family == Family::Dameng)
+            return "只能删除空表空间。达梦会同时移除该表空间的数据文件。";
         return "只能删除空表空间。PostgreSQL 会移除目录中的表空间数据结构。";
     }
-    if (action == Action::Create && family == Family::PostgreSql)
+    if (action == Action::Create && family == Family::PostgreSql) {
+        if (kind == navidog::DatabaseKind::OpenGauss) {
+            return relative
+                ? "相对目录位于各节点数据目录的 pg_location 下，最多两级。"
+                : "请填写 openGauss 服务账户可读写的服务器目录。";
+        }
         return "请填写 PostgreSQL 服务器上已存在的空目录，该目录应由数据库服务账户拥有。";
+    }
     if (action == Action::Create && family == Family::Oracle)
         return temporary
             ? "文件路径留空时，由 Oracle 创建临时文件。这需要服务器已配置 Oracle Managed Files。"
             : "文件路径留空时，由 Oracle 创建数据文件。这需要服务器已配置 Oracle Managed Files。";
     if (action == Action::Create && family == Family::MySql)
         return "请填写 MySQL 服务器上的新 .ibd 文件名，或已配置的外部目录中的路径。";
+    if ((action == Action::Create || action == Action::AddFile) && family == Family::Dameng)
+        return "请填写达梦服务器上的新数据文件路径。初始大小由服务器按数据库页大小校验。";
     if (action == Action::Offline)
         return "脱机后，位于此表空间中的对象暂时不可用。";
     if (action == Action::ReadOnly)
@@ -97,7 +107,13 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     auto* location = create || action == Action::AddFile
         ? input(family == Family::PostgreSql ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
     if (location && type) location->setPlaceholderText("可由 Oracle 管理");
-    auto* size = (create && family == Family::Oracle) || action == Action::AddFile
+    auto* relative = create && target->driver == navidog::DatabaseKind::OpenGauss
+        ? new ui::CheckBox("使用相对目录", form) : nullptr;
+    if (relative) {
+        relative->setObjectName("tablespaceRelativeLocation");
+        fields->addRow({}, relative);
+    }
+    auto* size = (create && (family == Family::Oracle || family == Family::Dameng)) || action == Action::AddFile
         ? new QSpinBox(form) : nullptr;
     if (size) {
         size->setObjectName("tablespaceSize");
@@ -145,7 +161,8 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         request.sizeMiB = size ? size->value() : 64;
         request.temporary = type && type->currentIndex() == 1;
         request.bigfile = bigfile && bigfile->isChecked();
-        hint->setText(operationHint(family, action, request.temporary));
+        request.relative = relative && relative->isChecked();
+        hint->setText(operationHint(family, target->driver, action, request.temporary, request.relative));
         hint->setVisible(!hint->text().isEmpty());
         try {
             preview->setPlainText(navidog::tablespaceSql(*target, node, request) + ";");
@@ -163,6 +180,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         if (control) connect(control, &QLineEdit::textChanged, &dialog, rebuild);
     }
     if (comment) connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
+    if (relative) connect(relative, &QCheckBox::toggled, &dialog, rebuild);
     if (size) connect(size, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
     if (type) connect(type, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (bigfile) connect(bigfile, &QCheckBox::toggled, &dialog, rebuild);

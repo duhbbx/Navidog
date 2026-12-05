@@ -1,4 +1,5 @@
 #include "navidog/tablespaces.hpp"
+#include <algorithm>
 
 #include <QRegularExpression>
 #include <QVersionNumber>
@@ -11,7 +12,8 @@ using Action = TablespaceAction;
 
 QString identifier(const QString& value, const ConnectionProfile& profile) {
     const auto family = tablespaceFamily(profile.driver);
-    const int limit = family == Family::Oracle ? 128 : family == Family::MySql ? 64 : 63;
+    const int limit = family == Family::Oracle || family == Family::Dameng ? 128
+        : family == Family::MySql ? 64 : 63;
     const auto utf8 = value.toUtf8();
     const auto length = family == Family::MySql ? value.size() : utf8.size();
     if (value.trimmed().isEmpty() || value.contains(QChar(0)) || length > limit)
@@ -50,6 +52,8 @@ bool reserved(const CatalogNode& node, Family family) {
         return oracleSystemSpace(name) || node.detail == "UNDO";
     if (family == Family::MySql)
         return name == "mysql" || name.startsWith("innodb_");
+    if (family == Family::Dameng)
+        return QStringList{"system", "rlog", "roll", "temp", "main", "hmain"}.contains(name);
     return true;
 }
 
@@ -90,9 +94,10 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
     QueryResult result;
     SpaceRows spaces;
     if (family == Family::PostgreSql) {
+        const auto nameFilter = profile.driver == DatabaseKind::OpenGauss ? " WHERE spcname=?" : " WHERE spcname=$1";
         result = read(db, QString("SELECT spcname,oid::text,pg_get_userbyid(spcowner),"
             "pg_tablespace_location(oid),spcoptions::text,shobj_description(oid,'pg_tablespace') "
-            "FROM pg_catalog.pg_tablespace") + (one ? " WHERE spcname=$1" : "") + " ORDER BY spcname",
+            "FROM pg_catalog.pg_tablespace") + (one ? nameFilter : "") + " ORDER BY spcname",
             cancel, args, limit);
         for (const auto& row : result.rows) {
             const auto name = row[0].toString();
@@ -140,6 +145,19 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
                 {"canRename", modern}, {"canEncrypt", encryption}
             });
         }
+    } else if (family == Family::Dameng) {
+        result = read(db, QString("SELECT DISTINCT NAME, ID, TYPE$, STATUS$, TOTAL_SIZE, FILE_NUM "
+            "FROM SYS.V$TABLESPACE") + (one ? " WHERE NAME=?" : "") + " ORDER BY NAME",
+            cancel, args, limit);
+        for (const auto& row : result.rows) {
+            const auto name = row[0].toString();
+            const QString type = row[2].toInt() == 2 ? "TEMPORARY" : "PERMANENT";
+            const auto status = row[3].toInt();
+            const auto states = QStringList{"ONLINE", "OFFLINE", "RES_OFFLINE", "CORRUPT"};
+            spaces.nodes << item(name, row[1].toString(), type, {
+                {"status", states.value(status)}, {"pages", row[4]}, {"files", row[5]}
+            });
+        }
     } else {
         fail("该数据库尚未接入独立表空间管理");
     }
@@ -161,11 +179,14 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     switch (kind) {
     case DatabaseKind::PostgreSQL:
     case DatabaseKind::TimescaleDb:
+    case DatabaseKind::OpenGauss:
         return Family::PostgreSql;
     case DatabaseKind::Oracle:
         return Family::Oracle;
     case DatabaseKind::MySQL:
         return Family::MySql;
+    case DatabaseKind::Dameng:
+        return Family::Dameng;
     default:
         return Family::Unsupported;
     }
@@ -189,6 +210,15 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
             node.tableProperties["bigfile"].toString() == "NO")
             result << Action::AddFile;
         return result << Action::Drop;
+    }
+    if (family == Family::Dameng) {
+        QVector<Action> result{Action::Rename, Action::Drop};
+        const auto status = node.tableProperties.value("status").toString();
+        if (status == "ONLINE")
+            result << Action::Offline << Action::AddFile;
+        else if (status == "OFFLINE" || status == "RES_OFFLINE")
+            result << Action::Online;
+        return result;
     }
     QVector<Action> result;
     if (node.tableProperties["canRename"].toBool())
@@ -225,7 +255,7 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     const auto fileSize = [&] {
         if (request.sizeMiB < 1 || request.sizeMiB > 1048576)
             fail("文件大小必须在 1 到 1048576 MiB 之间");
-        return " SIZE " + QString::number(request.sizeMiB) + "M";
+        return " SIZE " + QString::number(request.sizeMiB) + (family == Family::Dameng ? "" : "M");
     };
     const auto location = [&] {
         const auto value = request.location.trimmed();
@@ -235,11 +265,22 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     };
     switch (request.action) {
     case Action::Create:
-        if (family == Family::PostgreSql)
+        if (family == Family::PostgreSql) {
+            const bool relative = profile.driver == DatabaseKind::OpenGauss && request.relative;
+            if (relative) {
+                const auto parts = request.location.trimmed().split('/');
+                if (parts.size() > 2 || std::any_of(parts.cbegin(), parts.cend(), [](const auto& part) {
+                        return part.trimmed().isEmpty() || part == "." || part == ".." || part.contains('\\');
+                    }))
+                    fail("相对目录最多两级，且不能包含上级目录");
+            }
             return "CREATE TABLESPACE " + name + (request.owner.isEmpty() ? QString{} : " OWNER " +
-                identifier(request.owner, profile)) + " LOCATION " + location();
+                identifier(request.owner, profile)) + (relative ? " RELATIVE LOCATION " : " LOCATION ") + location();
+        }
         if (family == Family::MySql)
             return "CREATE TABLESPACE " + name + " ADD DATAFILE " + location() + " ENGINE=InnoDB";
+        if (family == Family::Dameng)
+            return "CREATE TABLESPACE " + name + " DATAFILE " + location() + fileSize();
         return QString(request.bigfile ? "CREATE BIGFILE " : "CREATE SMALLFILE ") +
             (request.temporary ? "TEMPORARY TABLESPACE " : "TABLESPACE ") + name +
             (request.temporary ? " TEMPFILE" : " DATAFILE") +
@@ -252,7 +293,7 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             (request.comment.isEmpty() ? QString("NULL") : literal(request.comment, family));
     case Action::Drop: return "DROP TABLESPACE " + name;
     case Action::Online: return alter + " ONLINE";
-    case Action::Offline: return alter + " OFFLINE NORMAL";
+    case Action::Offline: return alter + (family == Family::Dameng ? " OFFLINE" : " OFFLINE NORMAL");
     case Action::ReadOnly: return alter + " READ ONLY";
     case Action::ReadWrite: return alter + " READ WRITE";
     case Action::AddFile:
@@ -304,6 +345,10 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
             add("块大小（字节）", fields["blockSize"]);
             add("区管理", fields["extents"]);
             add("段空间管理", fields["segments"]);
+        } else if (family == Family::Dameng) {
+            add("状态", fields["status"]);
+            add("总页数", fields["pages"]);
+            add("文件数", fields["files"]);
         } else {
             add("文件大小（字节）", fields["bytes"]);
             add("已分配（字节）", fields["allocated"]);
@@ -315,6 +360,10 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
                 const QString view = node.detail == "TEMPORARY" ? "dba_temp_files" : "dba_data_files";
                 files = read(db, "SELECT file_name,bytes,autoextensible FROM " + view +
                     " WHERE tablespace_name=:1 ORDER BY file_id", cancel, {node.object}, 250);
+            } else if (family == Family::Dameng) {
+                files = read(db, "SELECT DISTINCT PATH, TOTAL_SIZE * PAGE_SIZE, "
+                    "CASE AUTO_EXTEND WHEN 1 THEN 'YES' ELSE 'NO' END FROM SYS.V$DATAFILE "
+                    "WHERE GROUP_ID=CAST(? AS INTEGER) ORDER BY PATH", cancel, {node.key}, 250);
             } else if (family == Family::MySql) {
                 const QString view = mysqlVersion(db.serverVersion()) >= QVersionNumber(8,0) ?
                     "INNODB_DATAFILES" : "INNODB_SYS_DATAFILES";

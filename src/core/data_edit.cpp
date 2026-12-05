@@ -12,10 +12,10 @@ bool mysqlEditing(K kind) {
     return kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB;
 }
 bool usesDriverEditTransaction(K kind) {
-    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind == K::Dameng;
+    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind == K::Dameng || kind == K::OpenGauss;
 }
 bool explicitNullsLast(K kind) {
-    return kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || kind == K::Dameng;
+    return kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || kind == K::Dameng || kind == K::OpenGauss;
 }
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
 bool isNull(const QVariant& v){return !v.isValid() || v.isNull();}
@@ -176,6 +176,19 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
         return firebirdEditRestriction(db, table.object, cancel);
     if (kind == K::H2)
         return h2EditRestriction(db, table, cancel);
+    if (kind == K::OpenGauss) {
+        const auto storage = check(db,
+            "SELECT COALESCE(array_to_string(c.reloptions, ','), '') "
+            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=? AND c.relname=? AND c.relkind='r' AND c.relpersistence IN ('p','u') "
+            "AND n.nspname NOT IN ('pg_catalog','information_schema')", {table.schema, table.object}, cancel);
+        const auto options = storage.rows.value(0).value(0).toString().split(',');
+        if (storage.rows.size() != 1 || std::any_of(options.cbegin(), options.cend(), [](const auto& option) {
+                return option.startsWith("orientation=") && option != "orientation=row";
+            }))
+            return "仅 openGauss 持久行存表支持事务编辑";
+        return {};
+    }
     const auto query = kind == K::Db2
         ? "SELECT COUNT(*) FROM SYSCAT.TABLES WHERE TABSCHEMA=? AND TABNAME=? AND TYPE='T' AND OWNERTYPE<>'S'"
         : "SELECT COUNT(*) FROM ALL_TABLES WHERE OWNER=? AND TABLE_NAME=? AND TEMPORARY='N' AND TABLESPACE_NAME IS NOT NULL";
@@ -501,6 +514,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             const auto restriction = driverEditRestriction(*db, p.driver, schema.node, cancel);
             if (!restriction.isEmpty())
                 fail(restriction);
+            if (p.driver == K::OpenGauss)
+                check(*db, "LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE NOWAIT", {}, cancel);
         } else {
             if (mysqlEditing(p.driver)) {
                 check(*db, "SET SESSION innodb_lock_wait_timeout=5", {}, cancel);
@@ -541,8 +556,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 QVector<QVariant> args;
                 auto where = keyWhere(schema,change.original,args,p.driver);
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
-                const QString rowLock = (p.driver == K::Oracle || p.driver == K::Dameng) ? " FOR UPDATE NOWAIT"
-                    : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
+                const QString rowLock = (p.driver == K::Oracle || p.driver == K::Dameng || p.driver == K::OpenGauss)
+                    ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
                     : (usesNativePostgres(p.driver) || mysqlEditing(p.driver) || p.driver == K::H2) ? " FOR UPDATE" : "";
                 auto sql = "SELECT " + cols.join(", ") + " FROM " + table + lock + " WHERE " + where + rowLock;
                 QueryLimits limit;limit.maxRows=2;auto current=check(*db,sql,args,cancel,limit);

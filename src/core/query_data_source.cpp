@@ -97,7 +97,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
     const auto kind = profile.driver;
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && kind != K::MySQL && kind != K::MariaDB && kind != K::TiDB &&
-         !usesNativePostgres(kind)))
+         kind != K::OpenGauss && !usesNativePostgres(kind)))
         return {};
     try {
         const auto relation = simpleSelect(text, kind);
@@ -146,17 +146,34 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 return {};
             return QueryDataSource{db, {}, row.value(0).toString(), relation->filter};
         }
-        const auto match = kind == K::SQLServer
-            ? database.executeBound(
+        QueryResult match;
+        if (kind == K::SQLServer) {
+            match = database.executeBound(
                 "SELECT DB_NAME(), SCHEMA_NAME(t.schema_id), t.name FROM sys.tables t "
                 "WHERE t.object_id = OBJECT_ID(CAST(? AS nvarchar(776)), 'U') AND t.is_ms_shipped = 0",
-                {target}, limits, cancel)
-            : database.executeBound(
+                {target}, limits, cancel);
+        } else {
+            const QString catalog =
                 "SELECT pg_catalog.current_database(), n.nspname, c.relname FROM pg_catalog.pg_class c "
                 "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE c.oid = pg_catalog.to_regclass($1) AND c.relkind IN ('r','p') "
-                "AND c.relpersistence <> 't' AND n.nspname NOT IN ('pg_catalog','information_schema')",
-                {target}, limits, cancel);
+                "WHERE c.relkind IN ('r','p') AND c.relpersistence IN ('p','u') "
+                "AND n.nspname NOT IN ('pg_catalog','information_schema')";
+            if (kind == K::OpenGauss) {
+                const auto identifier = [&](int index) {
+                    const auto name = relation->names[index];
+                    return relation->identifiers[index].startsWith('"') ? name
+                        : QString::fromUtf8(name.toUtf8().toLower());
+                };
+                const auto requested = owned ? QVector<QVariant>{identifier(1), identifier(0)}
+                                             : QVector<QVariant>{identifier(0)};
+                match = database.executeBound(catalog + " AND c.relname=? AND " +
+                    (owned ? "n.nspname=?" : "pg_catalog.pg_table_is_visible(c.oid)"),
+                    requested, limits, cancel);
+            } else {
+                match = database.executeBound(catalog + " AND c.oid=pg_catalog.to_regclass($1)",
+                                              {target}, limits, cancel);
+            }
+        }
         if (!match.error.isEmpty() || match.cancelled || match.rows.size() != 1)
             return {};
         const auto& row = match.rows.front();
