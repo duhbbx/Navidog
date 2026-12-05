@@ -6,6 +6,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/tablespaces.hpp"
+#include "navidog/server_accounts.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_service.hpp"
@@ -3481,6 +3482,149 @@ private slots:
         QVERIFY(partial.cellTruncated);
 #endif
     }
+    void firebirdOwnedAccountLifecycle() {
+        using Action = AccountAction;
+        using Scope = AccountScope;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
+        const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
+            !port || database.isEmpty() || !availableDrivers().contains(DatabaseKind::Firebird))
+            QSKIP("需要独立的 Firebird 安全数据库，用于权限生命周期验证");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Firebird;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.user = "SYSDBA";
+        p.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        p.database = database;
+        p.tls = false;
+        const auto token = cancellation();
+        const auto db = connectDatabase(p);
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+        const auto name = "NDG_U_" + suffix, role = "NDG_R_" + suffix;
+        const auto table = "NDG_T_" + suffix, sequence = "NDG_S_" + suffix;
+        const auto procedure = "NDG_P_" + suffix;
+        const auto run = [&](const QString& sql) { return db->executeDefinition(sql, {}, token); };
+        bool userCreated = false, roleCreated = false, tableCreated = false;
+        bool sequenceCreated = false, procedureCreated = false;
+        auto userPrincipal = ServerPrincipal{name, {}, PrincipalKind::User, {}, false};
+        auto rolePrincipal = ServerPrincipal{role, {}, PrincipalKind::Role, {}, false};
+        const auto update = [&](ServerAccountChange request) {
+            applyServerAccountChange(*db, p, request, token);
+        };
+        const auto dropPrincipal = [&](const ServerPrincipal& principal) {
+            ServerAccountChange request;
+            request.action = Action::Drop;
+            request.principal = principal;
+            update(request);
+        };
+        const auto cleanup = qScopeGuard([&] {
+            try { if (userCreated) dropPrincipal(userPrincipal); } catch (...) {}
+            try { if (roleCreated) dropPrincipal(rolePrincipal); } catch (...) {}
+            try { if (procedureCreated) run("DROP PROCEDURE " + procedure); } catch (...) {}
+            try { if (sequenceCreated) run("DROP SEQUENCE " + sequence); } catch (...) {}
+            try { if (tableCreated) run("DROP TABLE " + table); } catch (...) {}
+        });
+        const auto root = readServerAccounts(*db, p, token);
+        QVERIFY2(root.notice.isEmpty(), qPrintable(root.notice));
+        QVERIFY(!root.database.isEmpty());
+        QVERIFY(std::any_of(root.principals.cbegin(), root.principals.cend(), [](const auto& principal) {
+            return principal.name == "SYSDBA" && principal.fixed;
+        }));
+        QVERIFY2(run("CREATE TABLE " + table + " (id INT)").error.isEmpty(), "创建测试表失败");
+        tableCreated = true;
+        QVERIFY2(run("CREATE SEQUENCE " + sequence).error.isEmpty(), "创建测试序列失败");
+        sequenceCreated = true;
+        const auto routine = run("CREATE PROCEDURE " + procedure + " AS BEGIN EXIT; END");
+        QVERIFY2(routine.error.isEmpty(), qPrintable(routine.error));
+        procedureCreated = true;
+        QVERIFY(serverAccountObjects(*db, p, Scope::Relation, {}, token).contains(table));
+        QVERIFY(serverAccountObjects(*db, p, Scope::Sequence, {}, token).contains(sequence));
+        QVERIFY(serverAccountObjects(*db, p, Scope::Routine, {}, token).contains(procedure));
+
+        ServerAccountChange create;
+        create.expectedDatabase = root.database;
+        create.action = Action::Create;
+        create.principal = userPrincipal;
+        create.password = "Ndg9" + suffix;
+        QVERIFY(!previewServerAccountChange(p, create).contains(create.password));
+        update(create);
+        userCreated = true;
+        create.principal = rolePrincipal;
+        create.password.clear();
+        update(create);
+        roleCreated = true;
+        const auto lookup = [&] {
+            const auto catalog = readServerAccounts(*db, p, token);
+            const auto it = std::find_if(catalog.principals.cbegin(), catalog.principals.cend(),
+                                         [&](const auto& principal) { return principal.name == name; });
+            return it == catalog.principals.cend() ? ServerPrincipal{} : *it;
+        };
+        userPrincipal = lookup();
+        QCOMPARE(userPrincipal.name, name);
+        QVERIFY(!userPrincipal.host.isEmpty());
+        const auto login = [&](const QString& password) {
+            auto asUser = p;
+            asUser.user = name;
+            asUser.password = password;
+            auto session = connectDatabase(asUser);
+            const auto who = session->execute("SELECT CURRENT_USER FROM RDB$DATABASE", {}, token);
+            if (!who.error.isEmpty()) throw std::runtime_error(who.error.toStdString());
+            return who.rows.value(0).value(0).toString();
+        };
+        QCOMPARE(login("Ndg9" + suffix), name);
+        auto account = create;
+        account.action = Action::Password;
+        account.principal = userPrincipal;
+        account.password = "Changed9" + suffix;
+        update(account);
+        QCOMPARE(login(account.password), name);
+        account.action = Action::Disable;
+        update(account);
+        QVERIFY(lookup().status.contains("已停用"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, login(account.password));
+        account.action = Action::Enable;
+        update(account);
+        QCOMPARE(login(account.password), name);
+
+        ServerAccountChange membership;
+        membership.action = Action::Grant;
+        membership.scope = Scope::Membership;
+        membership.principal = userPrincipal;
+        membership.object = role;
+        membership.option = true;
+        update(membership);
+        ServerAccountChange grant;
+        grant.action = Action::Grant;
+        grant.principal = rolePrincipal;
+        for (const auto& option : QVector<QPair<Scope,QPair<QString,QString>>>{
+                 {Scope::Relation, {table, "SELECT"}},
+                 {Scope::Sequence, {sequence, "USAGE"}},
+                 {Scope::Routine, {procedure, "EXECUTE"}}}) {
+            grant.scope = option.first;
+            grant.object = option.second.first;
+            grant.privilege = option.second.second;
+            update(grant);
+        }
+        const auto roles = readServerAccountDetails(*db, p, userPrincipal, token).permissions.join('\n');
+        QVERIFY(roles.contains(role));
+        const auto permissions = readServerAccountDetails(*db, p, rolePrincipal, token).permissions.join('\n');
+        QVERIFY(permissions.contains("SELECT · " + table));
+        QVERIFY(permissions.contains("USAGE · " + sequence));
+        QVERIFY(permissions.contains("EXECUTE · " + procedure));
+        grant.action = Action::Revoke;
+        update(grant);
+        membership.action = Action::Revoke;
+        membership.option = false;
+        update(membership);
+        QVERIFY(!readServerAccountDetails(*db, p, userPrincipal, token).permissions.join('\n').contains(role));
+        dropPrincipal(userPrincipal);
+        userCreated = false;
+        QVERIFY(lookup().name.isEmpty());
+        dropPrincipal(rolePrincipal);
+        roleCreated = false;
+    }
+
     void firebirdOwnedTableGridEditing() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
         const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");

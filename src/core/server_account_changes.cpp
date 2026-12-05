@@ -68,6 +68,12 @@ QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &ch
         if (engine==E::Db2) return " ON DATABASE";
         return " ON DATABASE "+identifier(p.database,p.driver);
     }
+    if (engine == E::Firebird) {
+        const auto object = identifier(change.object, p.driver);
+        if (scope == S::Sequence) return " ON SEQUENCE " + object;
+        if (scope == S::Routine) return " ON PROCEDURE " + object;
+        return " ON TABLE " + object;
+    }
     const auto schema=identifier(change.schema,p.driver);
     if (scope==S::Schema) {
         if (engine==E::MySql) {
@@ -104,9 +110,9 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
                     (role ? "ROLE " : "USER ");
     if (permissionAction(action)) {
         if (change.scope==S::Membership)
-            return roleStatement(p,change,engine==E::Db2 ? QString(kind)+name : name);
+            return roleStatement(p,change,engine==E::Db2 || engine==E::Firebird ? QString(kind)+name : name);
         const auto target=privilegeScope(p,change,mysqlLiteral);
-        const auto recipient=engine==E::Db2 || engine==E::StarRocks || (engine==E::Doris && role)
+        const auto recipient=engine==E::Db2 || engine==E::StarRocks || engine==E::Firebird || (engine==E::Doris && role)
             ? QString(kind)+name : name;
         const auto verb=action==A::Grant ? "GRANT " : action==A::Revoke ? "REVOKE " : "DENY ";
         if (change.option && engine==E::Oracle && role && change.scope!=S::Server)
@@ -115,8 +121,10 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
         return verb+change.privilege+target+(action==A::Revoke ? " FROM " : " TO ")+recipient+
                (action==A::Grant && change.option ? option : "");
     }
+    const auto plugin = engine == E::Firebird && !role && !change.principal.host.isEmpty()
+        ? " USING PLUGIN " + identifier(change.principal.host, p.driver) : QString{};
     if (action==A::Drop)
-        return QString("DROP ")+(engine==E::Postgres || engine==E::Cockroach ? "ROLE " : kind)+name;
+        return QString("DROP ")+(engine==E::Postgres || engine==E::Cockroach ? "ROLE " : kind)+name+plugin;
     if (action==A::Rename) {
         if (engine==E::MySql) {
             auto renamed=change.principal;
@@ -135,6 +143,8 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
             return "ALTER ROLE "+name+(enable ? " LOGIN" : " NOLOGIN");
         if (engine==E::SqlServerInstance)
             return "ALTER LOGIN "+name+(enable ? " ENABLE" : " DISABLE");
+        if (engine == E::Firebird)
+            return "ALTER USER " + name + (enable ? " ACTIVE" : " INACTIVE") + plugin;
         return "ALTER USER "+name+(enable ? " ACCOUNT UNLOCK" : " ACCOUNT LOCK");
     }
     if (action==A::Create && role)
@@ -148,6 +158,8 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
         return (action==A::Create ? "CREATE ROLE "+name+" LOGIN" : "ALTER ROLE "+name)+" PASSWORD "+password;
     if (engine==E::SqlServer || engine==E::SqlServerInstance)
         return QString(action==A::Create ? "CREATE " : "ALTER ")+kind+name+" WITH PASSWORD = "+password;
+    if (engine == E::Firebird)
+        return QString(action == A::Create ? "CREATE USER " : "ALTER USER ") + name + " PASSWORD " + password + plugin;
     if (engine==E::H2)
         return (action==A::Create ? "CREATE USER "+name+" PASSWORD " : "ALTER USER "+name+" SET PASSWORD ")+password;
     if (engine==E::ClickHouse)

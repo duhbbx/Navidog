@@ -343,6 +343,8 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
     case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
     case E::Db2: return firstColumn(read(db, "VALUES CURRENT SERVER", cancel)).value(0);
+    case E::Firebird:
+        return firstColumn(read(db, "SELECT RDB$GET_CONTEXT('SYSTEM','DB_NAME') FROM RDB$DATABASE", cancel)).value(0);
     case E::ClickHouse: return firstColumn(read(db, "SELECT currentDatabase()", cancel)).value(0);
     case E::MySql: case E::Doris: case E::StarRocks:
         return firstColumn(read(db, "SELECT DATABASE()", cancel)).value(0);
@@ -396,6 +398,24 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
                 "ORDER BY ROLE_NAME FETCH FIRST 5001 ROWS ONLY",cancel),P::Role);
         });
         break;
+    case E::Firebird:
+        readSection(out.notice, cancel, "用户目录", [&] {
+            const auto users = read(db, "SELECT TRIM(TRAILING FROM SEC$USER_NAME), SEC$PLUGIN, SEC$ACTIVE, "
+                "SEC$ADMIN, SEC$USER_NAME=CURRENT_USER FROM SEC$USERS ORDER BY SEC$USER_NAME,SEC$PLUGIN ROWS 5001", cancel);
+            for (const auto& row : users.rows) {
+                const auto name = row[0].toString();
+                auto status = row[2].toBool() ? QString("已启用") : QString("已停用");
+                if (row[3].toBool()) status += " · 管理员";
+                out.principals << ServerPrincipal{name, row[1].toString().trimmed(), P::User, status,
+                    name.compare("SYSDBA", Qt::CaseInsensitive) == 0 || row[4].toBool()};
+            }
+        });
+        readSection(out.notice, cancel, "角色目录", [&] {
+            appendPrincipals(out, read(db, "SELECT TRIM(TRAILING FROM RDB$ROLE_NAME), NULL, "
+                "CASE WHEN RDB$ROLE_NAME IN ('RDB$ADMIN','PUBLIC') OR COALESCE(RDB$SYSTEM_FLAG,0)<>0 "
+                "THEN 1 ELSE 0 END FROM RDB$ROLES ORDER BY RDB$ROLE_NAME ROWS 5001", cancel), P::Role);
+        });
+        break;
     case E::Db2:
         appendPrincipals(out,read(db,"SELECT ROLENAME FROM SYSCAT.ROLES ORDER BY ROLENAME FETCH FIRST 5001 ROWS ONLY",cancel),P::Role);
         readSection(out.notice,cancel,"已有授权用户",[&] {
@@ -424,6 +444,29 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     case E::SqlServerInstance: detailsSqlServerInstance(db,key,principal.kind,cancel,details); break;
     case E::Oracle: detailsOracle(db,key,principal.kind,cancel,details); break;
     case E::Db2: detailsDb2(db,key,principal.kind,cancel,details); break;
+    case E::Firebird: {
+        const QString type = principal.kind == P::Role ? "13" : "8";
+        const auto grants = read(db, "SELECT TRIM(RDB$RELATION_NAME), TRIM(RDB$PRIVILEGE), "
+            "TRIM(RDB$FIELD_NAME), COALESCE(RDB$GRANT_OPTION,0), TRIM(RDB$GRANTOR) FROM RDB$USER_PRIVILEGES "
+            "WHERE RDB$USER=" + key + " AND RDB$USER_TYPE=" + type +
+            " ORDER BY RDB$RELATION_NAME,RDB$PRIVILEGE,RDB$FIELD_NAME ROWS 5001", cancel);
+        const QHash<QString, QString> labels{{"S","SELECT"}, {"I","INSERT"}, {"U","UPDATE"},
+            {"D","DELETE"}, {"R","REFERENCES"}, {"X","EXECUTE"}, {"G","USAGE"}, {"M","所属角色"}};
+        for (const auto& row : grants.rows) {
+            const auto code = row[1].toString();
+            auto target = row[0].toString();
+            if (!row[2].toString().isEmpty()) target += " (" + row[2].toString() + ")";
+            auto label = labels.value(code, code) + " · " + target;
+            if (row[3].toInt() > 0) label += " · 可转授权";
+            if (!row[4].toString().isEmpty()) label += " · 授权者 " + row[4].toString();
+            details.permissions << label;
+        }
+        if (principal.kind == P::Role)
+            appendRows(details, read(db, "SELECT TRIM(RDB$USER) FROM RDB$USER_PRIVILEGES "
+                "WHERE RDB$OBJECT_TYPE=13 AND RDB$PRIVILEGE='M' AND RDB$RELATION_NAME=" + key +
+                " ORDER BY RDB$USER ROWS 5001", cancel), "成员");
+        break;
+    }
     case E::H2:
         appendRows(details,read(db,"SELECT GRANTEDROLE,RIGHTS,TABLE_SCHEMA,TABLE_NAME FROM INFORMATION_SCHEMA.RIGHTS "
             "WHERE GRANTEE="+key+" ORDER BY GRANTEDROLE,TABLE_SCHEMA,TABLE_NAME FETCH FIRST 5001 ROWS ONLY",cancel));
@@ -469,7 +512,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
-    case E::Mongo: case E::Redis: return {};
+    case E::Mongo: case E::Redis: case E::Firebird: return {};
     case E::Oracle: return firstColumn(read(db,"SELECT username FROM all_users WHERE ROWNUM<=5001 ORDER BY username",cancel));
     case E::Db2: return firstColumn(read(db,"SELECT SCHEMANAME FROM SYSCAT.SCHEMATA ORDER BY SCHEMANAME FETCH FIRST 5001 ROWS ONLY",cancel));
     case E::MySql: case E::Doris: case E::StarRocks: case E::ClickHouse:
@@ -489,6 +532,17 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine == E::Firebird) {
+        if (scope == S::Sequence)
+            return firstColumn(read(db, "SELECT TRIM(RDB$GENERATOR_NAME) FROM RDB$GENERATORS "
+                "WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY RDB$GENERATOR_NAME ROWS 5001", cancel));
+        if (scope == S::Routine)
+            return firstColumn(read(db, "SELECT TRIM(RDB$PROCEDURE_NAME) FROM RDB$PROCEDURES "
+                "WHERE RDB$PACKAGE_NAME IS NULL AND COALESCE(RDB$SYSTEM_FLAG,0)=0 "
+                "ORDER BY RDB$PROCEDURE_NAME ROWS 5001", cancel));
+        return firstColumn(read(db, "SELECT TRIM(RDB$RELATION_NAME) FROM RDB$RELATIONS "
+            "WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY RDB$RELATION_NAME ROWS 5001", cancel));
+    }
     checkName(schema);
     const auto key=engine==E::Postgres || engine==E::Cockroach ? pgLiteral(schema) : literal(schema);
     if (engine==E::Oracle) {

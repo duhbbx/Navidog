@@ -26,6 +26,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::ClickHouse: return E::ClickHouse;
     case K::H2: return E::H2;
     case K::Db2: return E::Db2;
+    case K::Firebird: return E::Firebird;
     case K::MongoDb: return E::Mongo;
     case K::Redis: case K::Valkey: return E::Redis;
     case K::Nats: case K::ScyllaDb: case K::DocumentDb: case K::Ssh: return E::None;
@@ -46,6 +47,8 @@ QString accountEngineDescription(E engine) {
         return "管理 SQL Server 实例的登录、服务器角色和实例级权限。新建登录使用 SQL Server 身份验证。";
     case E::Oracle:
         return "管理当前服务或容器中的用户和角色。新用户连接数据库需要 CREATE SESSION。";
+    case E::Firebird:
+        return "用户由 Firebird 安全数据库管理。密码和启用状态按认证插件修改。角色及对象权限作用于当前数据库。";
     case E::Db2:
         return "Db2 用户由操作系统或目录服务管理。这里管理数据库角色及其授权。";
     case E::Mongo:
@@ -74,7 +77,7 @@ QString accountScopeLabel(E engine, S scope) {
     case S::Schema: return engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
     case S::Relation: return engine == E::Mongo ? "集合" : "表 / 视图";
     case S::Sequence: return "序列";
-    case S::Routine: return "例程";
+    case S::Routine: return engine == E::Firebird ? "存储过程" : "例程";
     case S::RedisCommand: return "命令 / 命令类别";
     case S::RedisKeys: return "键模式";
     case S::RedisChannels: return "频道模式";
@@ -102,7 +105,8 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
                (engine != E::SqlServerInstance || principal.status.startsWith("SQL_LOGIN"));
     case A::Enable: case A::Disable:
         return (engine == E::Postgres || engine == E::Cockroach) ||
-               (user && (engine == E::Oracle || engine == E::Redis || engine == E::SqlServerInstance));
+               (user && (engine == E::Oracle || engine == E::Redis || engine == E::SqlServerInstance ||
+                         (engine == E::Firebird && principal.host.compare("Legacy_UserManager", Qt::CaseInsensitive) != 0)));
     default: return false;
     }
 }
@@ -121,6 +125,9 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::ClickHouse: return {S::Membership, S::Server, S::Schema, S::Relation};
     case E::H2: return {S::Membership, S::Schema, S::Relation};
     case E::Db2: return {S::Membership, S::Database, S::Schema, S::Relation};
+    case E::Firebird:
+        return kind == P::Role ? QVector<S>{S::Relation, S::Sequence, S::Routine}
+                               : QVector<S>{S::Membership, S::Relation, S::Sequence, S::Routine};
     case E::Mongo:
         return kind == P::Role ? QVector<S>{S::Membership, S::Database, S::Relation}
                                : QVector<S>{S::Membership};
@@ -145,6 +152,8 @@ QStringList accountPrivileges(E engine, S scope) {
                 "CREATE PROCEDURE", "CREATE TRIGGER", "CREATE SYNONYM"};
     if (scope == S::Routine)
         return {"EXECUTE"};
+    if (scope == S::Sequence && engine == E::Firebird)
+        return {"USAGE"};
     if (scope == S::Sequence)
         return engine == E::Oracle ? QStringList{"SELECT", "ALTER"} :
                QStringList{"USAGE", "SELECT", "UPDATE"};
@@ -192,7 +201,7 @@ bool accountDelegationAvailable(E engine, S scope) {
 }
 
 bool accountScopeUsesSchema(E engine, S scope) {
-    return scope == S::Schema || (accountScopeUsesObject(scope) && engine != E::Mongo);
+    return scope == S::Schema || (accountScopeUsesObject(scope) && engine != E::Mongo && engine != E::Firebird);
 }
 
 bool accountScopeUsesObject(S scope) {
