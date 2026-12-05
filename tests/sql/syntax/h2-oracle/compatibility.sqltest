@@ -236,3 +236,6 @@ SQL
 case oracle-hexadecimal-digit-separator valid <<SQL
 SELECT 0xFF_FF;
 SQL
+case oracle-rownum-used-as-predicate valid <<SQL
+SELECT x FROM SYSTEM_RANGE(1,3) WHERE ROWNUM <= 2;
+SQL

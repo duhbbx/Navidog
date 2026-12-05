@@ -2516,6 +2516,10 @@ void h2CompatibilityModel() {
   success(*typedTable);
   const auto &typedDate = typedTable->model.types.get(projection(*typedTable).sqlType);
   CHECK(typedDate.family == TypeFamily::Timestamp && typedDate.precision == 0);
+  const auto rowNumber = compile(dialect, "SELECT ROWNUM, ROWNUM() FROM SYSTEM_RANGE(1,3);", options);
+  success(*rowNumber);
+  CHECK(rowNumber->model.types.get(projection(*rowNumber).sqlType).bits == 64);
+  CHECK(projection(*rowNumber).routineVolatility == FunctionVolatility::Volatile);
 }
 void mysqlNdbStorageModel() {
   constexpr auto dialect = Dialect::MySQL;

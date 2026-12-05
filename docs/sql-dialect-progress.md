@@ -252,9 +252,9 @@
 | HighGo PG | 6 | PostgreSQL 查询、RETURNING、冲突更新、会话设置和方言边界 |
 | HighGo MySQL | 18 | USE schema、标识符、建表与索引版本、写入及目录绑定 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
-| H2 Regular | 100 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
-| H2 Oracle 模式 | 137 | 字面量、兼容类型、时间函数、序列、schema 与事务上下文、MERGE 的更新／删除条件、列变更及类型化行函数 |
-| H2 STRICT 模式 | 28 | 禁用兼容式分页、MINUS、空 IN 和旧自增语法，保留 FETCH、标准序列、事务上下文和列类型变更 |
+| H2 Regular | 103 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
+| H2 Oracle 模式 | 138 | 字面量、兼容类型、时间函数、序列、schema 与事务上下文、MERGE 的更新／删除条件、列变更及类型化行函数 |
+| H2 STRICT 模式 | 29 | 禁用兼容式分页、MINUS、空 IN 和旧自增语法，保留 FETCH、标准序列、事务上下文和列类型变更 |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
@@ -653,3 +653,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · H2 增加 34 条原生对照用例。Oracle 模式在匹配的 MERGE 更新或删除分支上支持动作后的 `WHERE`，条件在匹配分支的表作用域内解析。ALTER COLUMN 支持类型和 USING、空值约束、重命名与存在性保护。普通表、类型化 TABLE 源共用兼容类型解析。全库 12,273 条。 [MERGE 和 ALTER 参考](https://h2database.com/html/commands.html#merge_using)
 
 - 2026-12-06 · H2 生成列新增 9 条 H2 2.5.252 原生对照用例。直接 VALUES 与旧式 MERGE VALUES 要为生成列传入 DEFAULT。无列名清单时根据完整物理列序检查宽度，DROP EXPRESSION 后恢复该列的可写性。INSERT SELECT 和条件分支沿用依赖实际行的服务器校验。全库 12,282 条。 [生成列与 INSERT](https://h2database.com/html/commands.html#create_table)
+
+- 2026-12-06 · H2 Regular、Oracle 和 STRICT 的 `ROWNUM` 与 `ROWNUM()` 均绑定为 BIGINT 行号表达式。5 条用例通过 H2 2.5.252 原生对照，涵盖非法参数、筛选及加引号的同名列。全库 12,287 条。 [ROWNUM](https://h2database.com/html/functions.html#rownum)

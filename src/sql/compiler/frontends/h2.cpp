@@ -273,7 +273,7 @@ Parser::DdlGrammar H2Parser::ddlGrammar() const {
 }
 
 bool H2Parser::nameToken() const {
-  return !at("MINUS") && !at("QUALIFY") && !at("TOP") && Parser::nameToken();
+  return !at("MINUS") && !at("QUALIFY") && !at("TOP") && !at("ROWNUM") && Parser::nameToken();
 }
 
 ExprId H2Parser::postfix(ExprId base) {
@@ -317,11 +317,15 @@ std::optional<Statement> H2Parser::dialectStatement() {
 }
 
 ExprId H2Parser::specializedValue() {
-  if (at("CURRENT_SCHEMA") && !at(".", 1)) {
+  if ((at("CURRENT_SCHEMA") || at("ROWNUM")) && !at(".", 1)) {
     const auto name = take();
     if (eat("(")) expect(")");
-    return node({ExprKind::Call, {name.range.begin, previous().range.end}, "KEYWORD",
-                 {{context_.ast.intern("CURRENT_SCHEMA"), false, name.range}}, {}});
+    Expr call;
+    call.kind = ExprKind::Call;
+    call.range = {name.range.begin, previous().range.end};
+    call.value = "KEYWORD";
+    call.name = {{context_.ast.intern(asciiUpper(name.value)), false, name.range}};
+    return node(std::move(call));
   }
   if ((at("NEXT") || at("CURRENT")) && at("VALUE", 1) && at("FOR", 2)) {
     const auto next = at("NEXT");

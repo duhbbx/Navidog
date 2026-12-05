@@ -57,3 +57,12 @@ CREATE TABLE merge_target (id INT PRIMARY KEY, v INT);
 MERGE INTO merge_target t USING (VALUES (1,4)) s(id,v) ON t.id=s.id
 WHEN MATCHED THEN DELETE WHERE s.v>0;
 SQL
+case regular-rownum-keyword-and-call valid <<SQL
+SELECT ROWNUM, ROWNUM(), x FROM SYSTEM_RANGE(1,3);
+SQL
+case rownum-call-rejects-an-argument syntax-error ExpectedToken <<SQL
+SELECT ROWNUM(1) FROM DUAL;
+SQL
+case quoted-rownum-identifier-can-be-bound valid <<SQL
+SELECT a."ROWNUM" FROM (VALUES(100)) a("ROWNUM");
+SQL

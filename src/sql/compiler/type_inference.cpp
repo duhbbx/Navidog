@@ -3578,6 +3578,12 @@ class Inference {
         break;
       }
       const auto op=builtinOperator(c.model.sourceProfile(),e.name,e.nameQuoted,e.argumentCount());
+      if (c.dialect == Dialect::H2 && op && op->name == "ROWNUM" && !e.routineResolved && op->nativeResult) {
+        type = *op->nativeResult;
+        type.nullability = Nullability::NotNull;
+        e.routineVolatility = op->volatility;
+        break;
+      }
       if (op && op->nativeProfile == SqlExtension::TimescaleDb && !e.routineResolved &&
           e.name.size() == 1 && e.argumentCount() == 2 &&
           std::none_of(e.operands.begin(), e.operands.end(), [&](const auto id) {

@@ -414,6 +414,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     constexpr DialectProfile mariaOracle{Dialect::MariaDB, SqlExtension::MariaDbOracle};
     addProfile(mariaOracle, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
 
+    addProfile({Dialect::H2}, "ROWNUM", scalar, 0, 0, FunctionVolatility::Volatile, integer, false);
     constexpr DialectProfile h2Oracle{Dialect::H2, SqlExtension::H2Oracle};
     addProfile(h2Oracle, "SYSDATE", scalar, 0, 0, FunctionVolatility::Stable, {}, false);
     addProfile(h2Oracle, "SYSTIMESTAMP", scalar, 0, 1, FunctionVolatility::Stable, {}, false);
