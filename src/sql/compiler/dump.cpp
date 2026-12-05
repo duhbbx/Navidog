@@ -2089,6 +2089,55 @@ void vitessTargetJson(std::ostream &out, const VitessRoutingTarget &target, cons
   out << '}';
 }
 
+template<class Command, class WriteName, class WriteNames>
+void vitessVSchemaJson(std::ostream &out, const Command &command, WriteName name, WriteNames names) {
+  constexpr const char *actions[]{"create-vindex", "drop-vindex", "add-table", "drop-table",
+                                  "add-sequence", "drop-sequence", "attach-vindex", "detach-vindex",
+                                  "add-auto-increment", "drop-auto-increment"};
+  constexpr const char *kinds[]{"identifier", "string", "integer"};
+  out << ",\"vitessVSchema\":{\"action\":" << json(actions[static_cast<std::size_t>(command.action)])
+      << ",\"object\":";
+  names(command.object);
+  if (command.indexName) {
+    out << ",\"vindex\":";
+    name(*command.indexName);
+  }
+  if (command.indexType) {
+    out << ",\"type\":";
+    name(*command.indexType);
+  }
+  if (!command.sequence.empty()) {
+    out << ",\"sequence\":";
+    names(command.sequence);
+  }
+  out << ",\"columns\":[";
+  for (std::size_t i = 0; i < command.columns.size(); ++i) {
+    if (i) out << ',';
+    const auto &[column, origin] = command.columns[i];
+    out << "{\"name\":";
+    name(column);
+    out << ",\"range\":";
+    range(out, origin);
+    out << '}';
+  }
+  out << "],\"parameters\":[";
+  for (std::size_t i = 0; i < command.parameters.size(); ++i) {
+    if (i) out << ',';
+    const auto &parameter = command.parameters[i];
+    out << "{\"name\":";
+    name(parameter.name);
+    out << ",\"kind\":" << json(kinds[static_cast<std::size_t>(parameter.kind)]) << ",\"value\":";
+    if (parameter.kind == VitessVindexValueKind::Identifier) names(parameter.identifier);
+    else out << json(parameter.literal);
+    out << ",\"range\":";
+    range(out, parameter.origin);
+    out << '}';
+  }
+  out << "],\"range\":";
+  range(out, command.origin);
+  out << '}';
+}
+
 void couchbaseInsertJson(std::ostream &out, const CouchbaseInsert &insert) {
   out << ",\"couchbaseInsert\":{\"upsert\":" << (insert.upsert ? "true" : "false");
   if (insert.primaryKeyword) out << ",\"primaryKeyword\":true";
@@ -4317,6 +4366,9 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   if (s.useSchema) out << ",\"useSchema\":" << json(c.ast.identifier(s.useSchema->identifier));
   if (s.vitessTarget) vitessTargetJson(out, *s.vitessTarget);
+  if (s.vitessVSchema)
+    vitessVSchemaJson(out, *s.vitessVSchema, [&](const auto &name) { namePartJson(out, c, name); },
+                    [&](const auto &q) { names(out, c, q); });
   if (s.vitessRows) out << ",\"vitessRows\":" << s.vitessRows;
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
@@ -4721,6 +4773,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     postgresSearchPathJson(out, m.postgresSearchPath.get());
     if (m.useSchema) out << ",\"useSchema\":" << json(*m.useSchema);
     if (m.vitessTarget) vitessTargetJson(out, *m.vitessTarget);
+    if (m.vitessVSchema)
+      vitessVSchemaJson(out, *m.vitessVSchema, [&](const auto &name) { out << json(name); },
+                      [&](const auto &q) { strings(out, q); });
     if (m.context.vitessTarget) vitessTargetJson(out, *m.context.vitessTarget, "vitessSessionTarget");
     if (m.vitessRows) out << ",\"vitessRows\":" << m.vitessRows;
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());

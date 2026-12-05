@@ -12,6 +12,7 @@
 #include "sqlserver_session.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include "local_scope.hpp"
+#include "vitess_vschema.hpp"
 #include <algorithm>
 #include <array>
 #include <iterator>
@@ -204,6 +205,7 @@ struct ScriptContext::Impl {
   std::optional<std::string> selectedSchema, drillPlugin;
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
   bool vitessInTransaction = false;
+  std::unique_ptr<VitessScriptVSchema> vitessVSchema;
   std::optional<bool> oracleGroupByPosition;
   struct OracleTablespace {
     OracleStorageKind kind;
@@ -885,6 +887,7 @@ void ScriptContext::invalidate() {
   d->selectedSchema.reset();
   d->vitessTarget.reset();
   d->vitessInTransaction = false;
+  d->vitessVSchema.reset();
   d->drillPlugin.reset();
   d->names.pinotRequestOptions.reset();
   d->pinotTables.clear();
@@ -3204,6 +3207,10 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
                         "Vitess cannot change to a specific tablet or non-primary route in an active transaction"};
     d->vitessTarget = q.vitessTarget;
     return {};
+  }
+  if (q.vitessVSchema) {
+    if (!d->vitessVSchema) d->vitessVSchema = std::make_unique<VitessScriptVSchema>();
+    return d->vitessVSchema->observe(q, *this);
   }
   if (q.useSchema) {
     if (d->dialect == Dialect::Cassandra && d->cqlKeyspaceState(*q.useSchema) == State::Absent)

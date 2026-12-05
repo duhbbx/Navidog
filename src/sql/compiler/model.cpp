@@ -1,3 +1,4 @@
+#include "vitess_vschema.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -539,6 +540,10 @@ public:
     m.postgresSearchPath = s.postgresSearchPath;
     if (s.useSchema) m.useSchema = identifier(c, *s.useSchema);
     if (s.vitessTarget) m.vitessTarget = lowerVitessTarget(c, *s.vitessTarget);
+    if (s.vitessVSchema) {
+      m.vitessVSchema = lowerVitessVSchema(c, *s.vitessVSchema);
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    }
     m.postgresRuntimeSetting = s.postgresRuntimeSetting;
     if (m.postgresRuntimeSetting && m.postgresRuntimeSetting->system)
       m.transactionEffect = TransactionEffect::ForbiddenInTransaction;

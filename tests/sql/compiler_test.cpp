@@ -680,6 +680,56 @@ void vitessRoutingAndBindParameters() {
   success(*compile(profile->dialect, "SELECT :id; SELECT 1 WHERE 1 IN ::id;", options));
   CHECK(!compile(Dialect::MySQL, "SELECT 1 WHERE 1 IN ::ids;")->ok());
 }
+void vitessVSchemaLifecycle() {
+  const auto profile = *parseDialectProfile("vitess");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"commerce", "commerce", "records",
+                            {{"tenant_id", ValueType::Integer}, {"name", ValueType::String}}});
+  const auto source = R"sql(
+    USE commerce;
+    ALTER VSCHEMA CREATE VINDEX search_by_tenant USING xxhash WITH threshold=2, source=product.keys;
+    ALTER VSCHEMA ON records ADD VINDEX search_by_tenant (TENANT_ID);
+    ALTER VSCHEMA ADD SEQUENCE product.id_seq;
+    ALTER VSCHEMA ON records ADD AUTO_INCREMENT tenant_id USING product.id_seq;
+  )sql";
+  const auto compiled = compile(profile.dialect, source, options, &catalog);
+  success(*compiled);
+  const auto &index = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(index.vitessVSchema && index.vitessVSchema->action == VitessVSchemaAction::CreateVindex);
+  CHECK(index.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(index.context.database == "commerce" && index.vitessVSchema->indexType == "xxhash");
+  CHECK(index.vitessVSchema->parameters.size() == 2);
+  CHECK(index.vitessVSchema->parameters.at(0).kind == VitessVindexValueKind::Integer);
+  const auto &identifier = index.vitessVSchema->parameters.at(1);
+  CHECK(identifier.kind == VitessVindexValueKind::Identifier);
+  CHECK(identifier.identifier == (std::vector<std::string>{"product", "keys"}));
+  CHECK(compiled->source.slice(identifier.origin) == "source=product.keys");
+  const auto &mapping = compiled->model.at(compiled->model.roots.at(4) - 1);
+  CHECK(mapping.vitessVSchema->sequence == (std::vector<std::string>{"product", "id_seq"}));
+  CHECK(dumpAST(*compiled).find("\"vitessVSchema\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"action\":\"add-auto-increment\"") != std::string::npos);
+
+  const auto missingColumn = compile(profile.dialect,
+      "USE commerce; ALTER VSCHEMA ON records ADD VINDEX old_index (typo);", options, &catalog);
+  CHECK(missingColumn->syntaxValid && has(*missingColumn, DiagnosticCode::UnknownColumn));
+  CHECK(missingColumn->source.slice(missingColumn->diagnostics.front().range) == "typo");
+  success(*compile(profile.dialect,
+      "USE commerce; ALTER VSCHEMA ON future_table ADD VINDEX provisioned_index (tenant_id);", options, &catalog));
+  const auto mismatch = compile(profile.dialect, R"sql(
+    USE commerce;
+    ALTER VSCHEMA CREATE VINDEX route_key USING xxhash;
+    USE product;
+    ALTER VSCHEMA CREATE VINDEX route_key USING numeric;
+    USE commerce;
+    ALTER VSCHEMA ON records ADD VINDEX route_key (tenant_id) USING numeric;
+    ALTER VSCHEMA ON records ADD VINDEX route_key (tenant_id) USING xxhash;
+  )sql", options, &catalog);
+  CHECK(mismatch->syntaxValid && mismatch->diagnostics.size() == 1);
+  CHECK(has(*mismatch, DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(Dialect::MySQL, "ALTER VSCHEMA ADD TABLE commerce.records;")->ok());
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11872,6 +11922,7 @@ int main() {
       {"Couchbase SQL++ scopes and collections overlay the script catalog", couchbaseCollectionCatalog},
       {"Couchbase SQL++ binds index keys, hints and collection-local identity", couchbaseIndexCatalog},
       {"Vitess preserves shard targets, query offsets and list binds", vitessRoutingAndBindParameters},
+      {"Vitess VSchema keeps routing declarations and binds known columns", vitessVSchemaLifecycle},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

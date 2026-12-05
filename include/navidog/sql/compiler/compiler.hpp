@@ -1296,6 +1296,28 @@ struct VitessRoutingTarget {
   std::uint32_t tabletUid = 0;
   SourceRange origin;
 };
+enum class VitessVSchemaAction : std::uint8_t {
+  CreateVindex, DropVindex, AddTable, DropTable, AddSequence, DropSequence,
+  AttachVindex, DetachVindex, AddAutoIncrement, DropAutoIncrement
+};
+enum class VitessVindexValueKind : std::uint8_t { Identifier, String, Integer };
+template<class Name, class Qualified> struct BasicVitessVindexParameter {
+  Name name;
+  VitessVindexValueKind kind = VitessVindexValueKind::Identifier;
+  Qualified identifier;
+  std::string literal;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicVitessVSchema {
+  VitessVSchemaAction action = VitessVSchemaAction::AddTable;
+  Qualified object, sequence;
+  std::optional<Name> indexName, indexType;
+  std::vector<std::pair<Name, SourceRange>> columns;
+  std::vector<BasicVitessVindexParameter<Name, Qualified>> parameters;
+  SourceRange origin;
+};
+using VitessVSchemaSyntax = BasicVitessVSchema<NamePart, QualifiedName>;
+using ModelVitessVSchema = BasicVitessVSchema<std::string, std::vector<std::string>>;
 enum class StatementKind {
   Select,
   Insert,
@@ -4917,6 +4939,7 @@ struct Statement {
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::optional<NamePart> useSchema;
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
+  std::shared_ptr<const VitessVSchemaSyntax> vitessVSchema;
   ExprId vitessRows = 0;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
@@ -5764,6 +5787,7 @@ struct ModelStatement {
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::optional<std::string> useSchema;
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
+  std::shared_ptr<const ModelVitessVSchema> vitessVSchema;
   ExprId vitessRows = 0;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};

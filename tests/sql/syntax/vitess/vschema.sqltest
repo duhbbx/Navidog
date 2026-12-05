@@ -1,0 +1,223 @@
+case vitess-vschema-create-vindex-qualified valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+SQL
+case vitess-vschema-create-vindex-quoted-names valid <<SQL
+ALTER VSCHEMA CREATE VINDEX `commerce archive`.`route hash` USING `xxhash`;
+SQL
+case vitess-vschema-create-vindex-options-typed valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash WITH foo='a b', size=100, source=`other db`.archive;
+SQL
+case vitess-vschema-create-vindex-reserved-option-names valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.email_index USING lookup WITH table=lookup_db.mail_edges, from=email, to=tenant_id;
+SQL
+case vitess-vschema-create-vindex-duplicate-option-last-wins valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash WITH x=1, x=2;
+SQL
+case vitess-vschema-create-vindex-empty-type semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.ghost;
+SQL
+case vitess-vschema-create-vindex-duplicate semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+SQL
+case vitess-vschema-create-vindex-case-distinct valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA CREATE VINDEX commerce.ROUTE_HASH USING xxhash;
+SQL
+case vitess-vschema-drop-vindex-and-recreate valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA DROP VINDEX commerce.route_hash;
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+SQL
+case vitess-vschema-drop-vindex-twice semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA DROP VINDEX commerce.route_hash;
+ALTER VSCHEMA DROP VINDEX commerce.route_hash;
+SQL
+case vitess-vschema-attach-static-vindex valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+SQL
+case vitess-vschema-attach-inline-definition valid <<SQL
+ALTER VSCHEMA ON commerce.orders ADD VINDEX shared_hash (tenant_id) USING xxhash;
+SQL
+case vitess-vschema-attach-shared-on-other-table valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+ALTER VSCHEMA ON commerce.accounts ADD VINDEX route_hash (tenant_id);
+SQL
+case vitess-vschema-attach-standalone-vindex-keeps-ordered-columns valid <<SQL
+ALTER VSCHEMA ON commerce.orders ADD VINDEX region_index (region, tenant_id) USING region_experimental WITH region_bytes=1;
+SQL
+case vitess-vschema-attach-same-column-is-allowed valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id, tenant_id);
+SQL
+case vitess-vschema-attach-duplicate-table-vindex semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+SQL
+case vitess-vschema-attach-dropped-vindex semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA DROP VINDEX commerce.route_hash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+SQL
+case vitess-vschema-attach-matching-existing-definition valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id) USING xxhash;
+SQL
+case vitess-vschema-attach-mismatched-existing-definition semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id) USING hash;
+SQL
+case vitess-vschema-attach-mismatched-existing-options semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash WITH x=1;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id) USING xxhash WITH x=2;
+SQL
+case vitess-vschema-attach-equivalent-last-option valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash WITH x=1, x=2;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id) USING xxhash WITH x=2;
+SQL
+case vitess-vschema-attach-secondary-non-unique valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+ALTER VSCHEMA CREATE VINDEX commerce.email_index USING lookup WITH table=lookup_db.mail_edges, from=email, to=tenant_id;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX email_index (email);
+SQL
+case vitess-vschema-attach-primary-non-unique semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD TABLE commerce.orders;
+ALTER VSCHEMA DROP TABLE commerce.orders;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX email_index (email) USING lookup;
+SQL
+case vitess-vschema-attach-owned-primary semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD TABLE commerce.orders;
+ALTER VSCHEMA DROP TABLE commerce.orders;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX email_index (email) USING consistent_lookup_unique WITH OWNER=orders;
+SQL
+case vitess-vschema-drop-still-attached-vindex semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+ALTER VSCHEMA DROP VINDEX commerce.route_hash;
+SQL
+case vitess-vschema-drop-detached-vindex valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+ALTER VSCHEMA ON commerce.orders DROP VINDEX route_hash;
+ALTER VSCHEMA DROP VINDEX commerce.route_hash;
+SQL
+case vitess-vschema-detach-twice semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+ALTER VSCHEMA ON commerce.orders DROP VINDEX route_hash;
+ALTER VSCHEMA ON commerce.orders DROP VINDEX route_hash;
+SQL
+case vitess-vschema-detach-requires-unique-successor semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD TABLE commerce.orders;
+ALTER VSCHEMA DROP TABLE commerce.orders;
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+ALTER VSCHEMA CREATE VINDEX commerce.email_index USING lookup WITH table=lookup_db.mail_edges, from=email, to=tenant_id;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX email_index (email);
+ALTER VSCHEMA ON commerce.orders DROP VINDEX route_hash;
+SQL
+case vitess-vschema-detach-promotes-unique-successor valid <<SQL
+ALTER VSCHEMA ADD TABLE commerce.orders;
+ALTER VSCHEMA DROP TABLE commerce.orders;
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+ALTER VSCHEMA ON commerce.orders ADD VINDEX id_index (id) USING numeric;
+ALTER VSCHEMA ON commerce.orders DROP VINDEX route_hash;
+ALTER VSCHEMA DROP VINDEX commerce.route_hash;
+SQL
+case vitess-vschema-table-sequence-and-mapping-lifecycle valid <<SQL
+ALTER VSCHEMA ADD TABLE product.products;
+ALTER VSCHEMA ADD SEQUENCE product.seq;
+ALTER VSCHEMA ON product.products ADD AUTO_INCREMENT id USING product.seq;
+ALTER VSCHEMA ON product.products DROP AUTO_INCREMENT;
+ALTER VSCHEMA DROP SEQUENCE product.seq;
+ALTER VSCHEMA DROP TABLE product.products;
+SQL
+case vitess-vschema-register-table-twice semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD TABLE product.products;
+ALTER VSCHEMA ADD TABLE product.products;
+SQL
+case vitess-vschema-register-shared-table-sequence-namespace semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD SEQUENCE product.seq;
+ALTER VSCHEMA ADD TABLE product.seq;
+SQL
+case vitess-vschema-remove-table-twice semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD TABLE product.products;
+ALTER VSCHEMA DROP TABLE product.products;
+ALTER VSCHEMA DROP TABLE product.products;
+SQL
+case vitess-vschema-register-plain-table-in-sharded-keyspace semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ADD TABLE commerce.orders;
+SQL
+case vitess-vschema-register-sequence-in-sharded-keyspace semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ADD SEQUENCE commerce.seq;
+SQL
+case vitess-vschema-drop-sequence-in-sharded-keyspace semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA DROP SEQUENCE commerce.seq;
+SQL
+case vitess-vschema-sharding-existing-table-needs-primary semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD TABLE commerce.orders;
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+SQL
+case vitess-vschema-sharding-existing-table-with-primary valid <<SQL
+ALTER VSCHEMA ADD TABLE commerce.orders;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id) USING xxhash;
+SQL
+case vitess-vschema-auto-increment-duplicate semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD TABLE product.products;
+ALTER VSCHEMA ADD SEQUENCE product.seq;
+ALTER VSCHEMA ON product.products ADD AUTO_INCREMENT id USING product.seq;
+ALTER VSCHEMA ON product.products ADD AUTO_INCREMENT id USING product.seq;
+SQL
+case vitess-vschema-auto-increment-drop-twice semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD TABLE product.products;
+ALTER VSCHEMA ADD SEQUENCE product.seq;
+ALTER VSCHEMA ON product.products ADD AUTO_INCREMENT id USING product.seq;
+ALTER VSCHEMA ON product.products DROP AUTO_INCREMENT;
+ALTER VSCHEMA ON product.products DROP AUTO_INCREMENT;
+SQL
+case vitess-vschema-auto-increment-on-dropped-table semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD TABLE product.products;
+ALTER VSCHEMA ADD SEQUENCE product.seq;
+ALTER VSCHEMA DROP TABLE product.products;
+ALTER VSCHEMA ON product.products ADD AUTO_INCREMENT id USING product.seq;
+SQL
+case vitess-vschema-auto-increment-cross-keyspace-sequence valid <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash;
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash (tenant_id);
+ALTER VSCHEMA ADD SEQUENCE product.seq;
+ALTER VSCHEMA ON commerce.orders ADD AUTO_INCREMENT id USING product.seq;
+SQL
+case vitess-vschema-no-alter-vschema-if-not-exists syntax-error ExpectedToken <<SQL
+ALTER VSCHEMA CREATE VINDEX IF NOT EXISTS route_hash USING xxhash;
+SQL
+case vitess-vschema-no-three-part-vindex-name syntax-error ExpectedToken <<SQL
+ALTER VSCHEMA CREATE VINDEX global.commerce.route_hash USING xxhash;
+SQL
+case vitess-vschema-attach-vindex-requires-column syntax-error ExpectedToken <<SQL
+ALTER VSCHEMA ON commerce.orders ADD VINDEX route_hash () USING xxhash;
+SQL
+case vitess-vschema-no-signed-integer-option syntax-error ExpectedToken <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash WITH x=-1;
+SQL
+case vitess-vschema-no-decimal-option syntax-error ExpectedToken <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash WITH x=0.5;
+SQL
+case vitess-vschema-no-parameterized-option syntax-error ExpectedToken <<SQL
+ALTER VSCHEMA CREATE VINDEX commerce.route_hash USING xxhash WITH x=:limit;
+SQL
+case vitess-vschema-auto-increment-needs-using-keyword syntax-error ExpectedToken <<SQL
+ALTER VSCHEMA ON product.products ADD AUTO_INCREMENT id product.seq;
+SQL
+case vitess-vschema-drop-auto-increment-has-no-column syntax-error ExpectedToken <<SQL
+ALTER VSCHEMA ON product.products DROP AUTO_INCREMENT id;
+SQL

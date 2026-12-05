@@ -33,6 +33,9 @@ private:
   bool listBindAhead(std::size_t offset = 0) const;
   ExprId listBind();
   Statement useTarget();
+  Statement alterVSchema();
+  QualifiedName vSchemaObject();
+  void vindexOptions(VitessVSchemaSyntax &);
 };
 class GoldenDbParser final : public MySQLParser {
 public:
