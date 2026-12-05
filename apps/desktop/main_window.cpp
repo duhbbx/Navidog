@@ -1553,7 +1553,8 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
         node.kind != "schema" &&
         !((it->driver == navidog::DatabaseKind::Oracle ||
            it->driver == navidog::DatabaseKind::DuckDb ||
-           it->driver == navidog::DatabaseKind::OpenGauss) &&
+           it->driver == navidog::DatabaseKind::OpenGauss ||
+           navidog::isCqlFamily(it->driver)) &&
           node.kind == "connection"))
         return;
     if (!promptPassword(*it))
@@ -1613,7 +1614,8 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
     status_->setText(
         dialog.partialResult()
             ? QString("用户已创建，后续授权未完成：") + draft.name
-            : (target.driver == navidog::DatabaseKind::Oracle ? "用户 / Schema"
+            : (navidog::isCqlFamily(target.driver) ? "键空间"
+               : target.driver == navidog::DatabaseKind::Oracle ? "用户 / Schema"
                : kind == navidog::NamespaceKind::Schema       ? "Schema"
                                                               : "数据库") +
                   QString("已创建：") + draft.name);

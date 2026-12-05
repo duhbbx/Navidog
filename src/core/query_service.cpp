@@ -1057,16 +1057,17 @@ bool QueryService::tableTask(const ConnectionProfile& p,const TableTask& task,QS
         QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit tableTaskCompleted(id,result);},Qt::QueuedConnection);
     },Qt::QueuedConnection);return true;
 }
-bool QueryService::namespaceOptions(const ConnectionProfile& p,NamespaceKind kind,QString id) {
+bool QueryService::namespaceOptions(const ConnectionProfile& p, NamespaceKind kind, QString id, const QString& keyspace) {
     if(busy())return false;
     busy_=true;cancellation_=cancellation();auto token=cancellation_;
-    QMetaObject::invokeMethod(worker_,[this,p,kind,id,token]{
-        auto result=loadNamespaceOptions(p,kind,token);
+    QMetaObject::invokeMethod(worker_,[this,p,kind,id,token,keyspace]{
+        auto result=loadNamespaceOptions(p,kind,token,keyspace);
         QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit namespaceOptionsCompleted(id,result);},Qt::QueuedConnection);
     },Qt::QueuedConnection);return true;
 }
 bool QueryService::createNamespace(const ConnectionProfile& p,const NamespaceDraft& draft,QString id) {
-    if(busy())return false;invalidateMetadata(p.id,p.database);
+    if(busy())return false;
+    invalidateMetadata(p.id,isCqlFamily(p.driver) ? QString{} : p.database);
     busy_=true;cancellation_=cancellation();auto token=cancellation_;
     QMetaObject::invokeMethod(worker_,[this,p,draft,id,token]{
         auto result=navidog::createNamespace(p,draft,token);
@@ -1090,7 +1091,7 @@ bool QueryService::changeTablespace(const ConnectionProfile& profile, const Cata
 }
 bool QueryService::dropNamespace(const ConnectionProfile& p,NamespaceKind kind,const QString& name,QString id,bool cascade) {
     if(busy())return false;
-    invalidateMetadata(p.id,kind==NamespaceKind::Database?name:p.database);
+    invalidateMetadata(p.id,isCqlFamily(p.driver) ? QString{} : kind==NamespaceKind::Database?name:p.database);
     busy_=true;
     cancellation_=cancellation();
     auto token=cancellation_;

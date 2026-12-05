@@ -11,11 +11,13 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/object_management.hpp"
 #include "navidog/tablespaces.hpp"
+#include "navidog/namespace_design.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QMap>
 #include <QIODevice>
 #include <QSet>
@@ -505,6 +507,26 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
     CatalogObjectDetails details;
     auto& props = details.properties;
+    if (isCqlFamily(profile.driver) && node.kind == "schema") {
+        add(props, "名称", node.schema);
+        add(props, "对象类型", "键空间");
+        add(props, "连接", profile.name);
+        try {
+            const auto settings = readKeyspaceSettings(db, node.schema, cancel);
+            add(props, "写入提交日志", settings.durableWrites ? "是" : "否");
+            add(props, "复制策略", settings.replication.value("class").toString());
+            for (auto it = settings.replication.constBegin(); it != settings.replication.constEnd(); ++it) {
+                if (it.key() != "class")
+                    add(props, it.key(), it.value().isArray()
+                        ? QString::fromUtf8(QJsonDocument(it.value().toArray()).toJson(QJsonDocument::Compact))
+                        : it.value().toVariant().toString());
+            }
+        } catch (const std::exception& e) {
+            details.cancelled = cancel->load();
+            if (!details.cancelled) details.error = QString::fromUtf8(e.what());
+        }
+        return details;
+    }
     const auto database = node.database.isEmpty() ? profile.database : node.database;
     const auto schema = node.schema.isEmpty() && profile.driver == K::SQLite ? QString("main") :
         node.schema.isEmpty() && isMySqlFamily(profile.driver) ? database : node.schema;

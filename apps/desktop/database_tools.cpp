@@ -1,3 +1,4 @@
+#include "namespace_dialog.hpp"
 #include "navidog/package_design.hpp"
 #include "main_window.hpp"
 #include "connection_controller.hpp"
@@ -1637,8 +1638,19 @@ void MainWindow::showDatabaseDictionary(const QString& id, const navidog::Catalo
 
 void MainWindow::editDatabaseProperties(const QString& id, const navidog::CatalogNode& node) {
     const auto profile = databaseToolProfile(id, node);
-    if (!profile || !navidog::supportsDatabaseEdit(profile->driver)) return;
+    if (!profile || profile->readOnly) return;
     const auto driver = profile->driver;
+    if (navidog::isCqlFamily(driver)) {
+        if (service_.busy() || node.kind != "schema" || node.schema.isEmpty() || navidog::isSystemKeyspace(node.schema))
+            return;
+        NamespaceDialog dialog(*profile, navidog::NamespaceKind::Schema, service_, this, node.schema);
+        if (dialog.exec() == QDialog::Accepted) {
+            navigation_->queueRefresh(id);
+            status_->setText("键空间设置已保存");
+        }
+        return;
+    }
+    if (!navidog::supportsDatabaseEdit(driver)) return;
     using namespace navidog::ui;
     namespace appearance = databaseActionForm;
     auto *dialog = new Dialog(this);

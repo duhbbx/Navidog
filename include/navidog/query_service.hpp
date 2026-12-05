@@ -48,7 +48,7 @@ public:
     bool scheduledJobs(const ConnectionProfile &, const ScheduledJobRequest &, QString requestId);
     bool testConnection(const ConnectionProfile&, QString requestId);
     bool tableTask(const ConnectionProfile&,const TableTask&,QString requestId);
-    bool namespaceOptions(const ConnectionProfile&,NamespaceKind,QString requestId);
+    bool namespaceOptions(const ConnectionProfile&, NamespaceKind, QString requestId, const QString& keyspace = {});
     bool createNamespace(const ConnectionProfile&,const NamespaceDraft&,QString requestId);
     bool changeTablespace(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&, const QString& requestId);
     bool dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,QString requestId,bool cascade=false);

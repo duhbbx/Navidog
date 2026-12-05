@@ -316,7 +316,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::NewSchema:
       added = menu.addAction(
           driver == navidog::DatabaseKind::Oracle ? "新建用户 / Schema"
-                                                  : "新建 Schema",
+          : navidog::isCqlFamily(driver) ? "新建键空间" : "新建 Schema",
           this, [this, item] {
             namespaceDialog(item, navidog::NamespaceKind::Schema);
           });
@@ -325,7 +325,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::DropNamespace:
-      added = menu.addAction(kind == "database" ? "删除数据库"
+      added = menu.addAction(navidog::isCqlFamily(driver) ? "删除键空间"
+                             : kind == "database" ? "删除数据库"
                              : driver == navidog::DatabaseKind::Oracle
                                  ? "删除用户 / Schema"
                                  : "删除 Schema",
@@ -345,7 +346,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       switch (action) {
       case A::EditDatabase:
         handler = &MainWindow::editDatabaseProperties;
-        title = "编辑数据库"; objectName = "contextEditDatabase";
+        title = navidog::isCqlFamily(driver) ? "编辑键空间" : "编辑数据库";
+        objectName = "contextEditDatabase";
         break;
       case A::DatabaseConsole:
         handler = &MainWindow::openDatabaseConsole;
@@ -371,7 +373,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       });
       added->setObjectName(objectName);
       if (action == A::EditDatabase)
-        added->setEnabled(idle);
+        added->setEnabled(idle && !readOnly);
       break;
     }
     case A::DumpDatabaseSql: {
@@ -386,7 +388,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::NamespaceProperties:
       added =
-          menu.addAction(kind == "database" ? "数据库属性" : "Schema 属性",
+          menu.addAction(navidog::isCqlFamily(driver) ? "键空间属性"
+                         : kind == "database" ? "数据库属性" : "Schema 属性",
                          this, [this, item] { showNamespaceProperties(item); });
       added->setObjectName("contextNamespaceProperties");
       break;

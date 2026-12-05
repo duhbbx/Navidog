@@ -3,6 +3,8 @@
 #include "navidog/object_management.hpp"
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QMap>
 #include <QRegularExpression>
 #include <sqlite3.h>
 
@@ -38,10 +40,88 @@ QString oracleUserSql(const NamespaceDraft& d,bool revealPassword) {
     sql+=d.accountLocked?" ACCOUNT LOCK":" ACCOUNT UNLOCK";
     return sql;
 }
+QString cqlString(QString value) {
+    require(!value.contains(QChar(0)), "数据中心名称不能包含空字符。");
+    return "'" + value.replace("'", "''") + "'";
+}
+void userKeyspace(const QString& name) {
+    require(QRegularExpression("^[A-Za-z0-9_]{1,48}$").match(name).hasMatch(),
+        "键空间名称须为 1–48 个英文字母、数字或下划线。");
+    require(!isSystemKeyspace(name), "此入口只操作用户键空间。");
+}
+QString keyspaceSql(const ConnectionProfile& profile, const NamespaceDraft& draft) {
+    userKeyspace(draft.name);
+    const auto quoted = quoteIdentifier(draft.name, profile.driver);
+    const bool editing = draft.keyspaceBaseline.has_value();
+    const auto previous = editing ? editableKeyspaceReplication(*draft.keyspaceBaseline) : std::nullopt;
+    const auto input = draft.keyspaceReplication.trimmed();
+    QStringList clauses;
+    if (!editing || (previous && input != *previous)) {
+        QStringList values{"'class': 'NetworkTopologyStrategy'"};
+        QMap<QString, int> replicas;
+        bool hasReplicas = false;
+        for (const auto& line : input.split('\n', Qt::SkipEmptyParts)) {
+            const auto split = line.lastIndexOf('=');
+            const auto dc = split < 0 ? QString{} : line.left(split).trimmed();
+            bool ok = false;
+            const auto count = line.mid(split + 1).trimmed().toInt(&ok);
+            require(!dc.isEmpty() && dc.size() <= 128 && dc != "class" && dc != "replication_factor" &&
+                ok && count >= 0 && !replicas.contains(dc), "每行填写一个数据中心和副本数，如 datacenter1=3。");
+            replicas.insert(dc, count);
+            hasReplicas = hasReplicas || count > 0;
+        }
+        require(hasReplicas, "请为至少一个数据中心设置正数副本。");
+        if (previous) {
+            for (const auto& key : draft.keyspaceBaseline->replication.keys())
+                require(key == "class" || replicas.contains(key),
+                    "请保留已有数据中心。需要停用时，将对应副本数设为 0。");
+        }
+        for (auto entry = replicas.cbegin(); entry != replicas.cend(); ++entry)
+            values << cqlString(entry.key()) + ": " + QString::number(entry.value());
+        clauses << "replication = {" + values.join(", ") + "}";
+    } else if (!previous) {
+        require(input.isEmpty(), "此键空间的复制策略需要通过 CQL 修改。");
+    }
+    if (!editing || draft.keyspaceDurableWrites != draft.keyspaceBaseline->durableWrites)
+        clauses << (draft.keyspaceDurableWrites ? "durable_writes = true" : "durable_writes = false");
+    require(!clauses.isEmpty(), "键空间设置未修改。");
+    return (editing ? "ALTER KEYSPACE " : "CREATE KEYSPACE ") + quoted + " WITH " + clauses.join(" AND ") + ";";
+}
+}
+bool isSystemKeyspace(const QString& name) {
+    const auto folded = name.toCaseFolded();
+    return folded == "system" || folded.startsWith("system_");
+}
+KeyspaceSettings readKeyspaceSettings(Database& db, const QString& name, const Cancellation& cancel) {
+    const auto result = db.executeBound(
+        "SELECT JSON replication, durable_writes FROM system_schema.keyspaces WHERE keyspace_name = ?",
+        {name}, {1, 65536, 65536}, cancel);
+    require(!cancel->load() && !result.cancelled, "读取键空间已停止。");
+    require(result.error.isEmpty(), result.error);
+    require(!result.truncated && !result.cellTruncated && result.rows.size() == 1, "无法完整读取键空间设置。");
+    const auto json = QJsonDocument::fromJson(result.rows.front().value(0).toString().toUtf8()).object();
+    require(json.value("replication").isObject() && json.value("durable_writes").isBool(), "键空间属性格式无效。");
+    return {json.value("replication").toObject(), json.value("durable_writes").toBool()};
+}
+std::optional<QString> editableKeyspaceReplication(const KeyspaceSettings& settings) {
+    if (settings.replication.value("class").toString().section('.', -1) != "NetworkTopologyStrategy")
+        return std::nullopt;
+    QStringList entries;
+    for (auto it = settings.replication.constBegin(); it != settings.replication.constEnd(); ++it) {
+        if (it.key() == "class") continue;
+        bool ok = false;
+        const auto replicas = it.value().toVariant().toString().toInt(&ok);
+        if (!ok || replicas < 0 || it.key().isEmpty() || it.key() != it.key().trimmed() ||
+            it.key().contains('\n') || it.key().contains('\r') || it.key() == "replication_factor")
+            return std::nullopt;
+        entries << it.key() + "=" + QString::number(replicas);
+    }
+    if (entries.isEmpty()) return std::nullopt;
+    return entries.join('\n');
 }
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
     if(kind==NamespaceKind::Schema)return usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
-        driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || driver==DatabaseKind::Oracle;
+        driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || driver==DatabaseKind::Oracle || isCqlFamily(driver);
     return driver==DatabaseKind::SQLite || isMySqlFamily(driver) || isAnalyticalMySql(driver) ||
         usesNativePostgres(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer;
 }
@@ -51,6 +131,11 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (isCqlFamily(profile.driver)) {
+        userKeyspace(name);
+        require(!cascade, "键空间原生删除包含其内容。");
+        return "DROP KEYSPACE " + quoteIdentifier(name, profile.driver) + ";";
+    }
     identifier(name,profile.driver);
     if(cascade) {
         require(kind==NamespaceKind::Schema && supportsObjectCascade(profile.driver,"schema"),"此数据库不支持级联删除该类命名空间。");
@@ -71,6 +156,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         const auto sql=dropNamespaceSql(profile,kind,name,cascade);
         if(cancel->load()){result.cancelled=true;return result;}
         auto administration=profile;
+        if (isCqlFamily(profile.driver)) administration.database.clear();
         if(kind==NamespaceKind::Database) {
             if(profile.driver==DatabaseKind::SQLServer)administration.database="master";
             else if(usesNativePostgres(profile.driver) && (profile.database==name || profile.database.isEmpty())) {
@@ -93,6 +179,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
+    if (isCqlFamily(p.driver)) return keyspaceSql(p, d);
     if(p.driver==DatabaseKind::Oracle) {
         auto sql="-- 密码已隐藏；用户名保持输入的大小写。\n"+oracleUserSql(d,false)+";";
         if(d.grantSession)sql+="\nGRANT CREATE SESSION TO "+quoteIdentifier(d.name,p.driver)+";";
@@ -120,13 +207,22 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     }else if(p.driver==DatabaseKind::SQLServer && !d.collation.isEmpty())sql+=" COLLATE "+option(d.collation);
     return sql+";";
 }
-NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel) {
+NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
     if(p.driver==DatabaseKind::SQLite)return options;
     try {
-        require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");auto db=connectDatabase(p);
+        require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
+        auto administration = p;
+        if (isCqlFamily(p.driver)) administration.database.clear();
+        auto db=connectDatabase(administration);
         auto read=[&](const QString& sql){QueryLimits limits;limits.maxRows=4096;limits.maxBytes=2*1024*1024;auto r=db->execute(sql,limits,cancel);require(r.error.isEmpty(),r.error);require(!r.cancelled,"选项加载已停止");require(!r.truncated,"选项过多，请直接输入名称");return r;};
-        if(navidog::isMySqlFamily(p.driver)) {
+        if (isCqlFamily(p.driver)) {
+            if (!keyspace.isEmpty()) options.keyspace = readKeyspaceSettings(*db, keyspace, cancel);
+            else {
+                const auto rows = read("SELECT data_center FROM system.local").rows;
+                if (!rows.isEmpty()) options.keyspaceDatacenter = rows.front().value(0).toString();
+            }
+        } else if(navidog::isMySqlFamily(p.driver)) {
             for(const auto& row:read("SHOW CHARACTER SET").rows)options.charsets<<row[0].toString();
             for(const auto& row:read("SHOW COLLATION").rows){options.collations<<row[0].toString();options.collationCharsets<<row[1].toString();}
         }else if(navidog::usesNativePostgres(p.driver) || p.driver==DatabaseKind::OpenGauss) {
@@ -159,7 +255,12 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
             if(!error.isEmpty()){QFile::remove(d.filePath);throw std::runtime_error(error.toStdString());}
             result.applied=true;
         }else {
-            auto db=connectDatabase(p);
+            auto administration = p;
+            if (isCqlFamily(p.driver)) administration.database.clear();
+            auto db=connectDatabase(administration);
+            if (isCqlFamily(p.driver) && d.keyspaceBaseline)
+                require(readKeyspaceSettings(*db, d.name, cancel) == *d.keyspaceBaseline,
+                    "键空间设置已变化，请重新读取后再保存。");
             if(cancel->load()){result.cancelled=true;return result;}
             if(p.driver==DatabaseKind::Oracle) {
                 // Oracle DDL commits implicitly. Once CREATE succeeds, a failed

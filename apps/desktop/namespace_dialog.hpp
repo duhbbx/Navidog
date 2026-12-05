@@ -7,7 +7,7 @@ class NamespaceDialog final : public navidog::ui::Dialog {
   Q_OBJECT
 public:
   NamespaceDialog(const navidog::ConnectionProfile &, navidog::NamespaceKind,
-                  navidog::QueryService &, QWidget *parent = nullptr);
+                  navidog::QueryService &, QWidget *parent = nullptr, const QString &keyspace = {});
   navidog::NamespaceDraft draft() const;
   bool partialResult() const { return partial_; }
   void accept() override;
@@ -19,6 +19,9 @@ private:
   navidog::QueryService &service_;
   navidog::NamespaceOptions options_;
   QString optionsId_, createId_;
+  const QString keyspace_;
+  navidog::ui::MultiLineInput *replication_ = nullptr;
+  navidog::ui::CheckBox *durableWrites_ = nullptr;
   bool loading_ = false, applying_ = false, partial_ = false;
   QWidget *form_;
   navidog::ui::TextInput *name_, *path_;

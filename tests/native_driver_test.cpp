@@ -2058,6 +2058,71 @@ private slots:
         query(kind == "postgres" ? "DROP TABLE pg_temp." + name : "DROP TEMPORARY TABLE " + name);
     }
 
+    void ownedCqlKeyspaceLifecycle() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+            port <= 0 || (kind != "cassandra" && kind != "scylla"))
+            QSKIP("需要独立的 Cassandra 或 ScyllaDB 实例");
+        ConnectionProfile profile;
+        profile.driver = kind == "cassandra" ? DatabaseKind::Cassandra : DatabaseKind::ScyllaDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "cassandra";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.tls = false;
+        const auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto options = loadNamespaceOptions(profile, NamespaceKind::Schema, token);
+        QVERIFY2(options.error.isEmpty(), qPrintable(options.error));
+        QVERIFY(!options.keyspaceDatacenter.isEmpty());
+        NamespaceDraft draft;
+        draft.kind = NamespaceKind::Schema;
+        draft.name = "ndgKs_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+        draft.keyspaceReplication = options.keyspaceDatacenter + "=1";
+        const auto cleanup = qScopeGuard([&] {
+            try {
+                db->execute("DROP KEYSPACE IF EXISTS " + quoteIdentifier(draft.name, profile.driver), {}, token);
+            } catch (const std::exception&) {}
+        });
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, dropNamespaceSql(profile, NamespaceKind::Schema, "system_schema"));
+        QVERIFY(nodeActions("connection", true, profile.driver).contains(NodeAction::NewSchema));
+        auto changed = createNamespace(profile, draft, token);
+        QVERIFY2(changed.applied, qPrintable(changed.error));
+        const auto root = loadCatalog(*db, profile, {}, token);
+        QVERIFY2(root.error.isEmpty(), qPrintable(root.error));
+        const auto node = std::find_if(root.nodes.cbegin(), root.nodes.cend(), [&](const auto& item) {
+            return item.kind == "schema" && item.schema == draft.name;
+        });
+        QVERIFY(node != root.nodes.cend());
+        QVERIFY(nodeActions(*node, true, profile.driver).contains(NodeAction::EditDatabase));
+        QVERIFY(nodeActions(*node, true, profile.driver).contains(NodeAction::DropNamespace));
+        auto system = *node;
+        system.schema = "system_schema";
+        QVERIFY(!nodeActions(system, true, profile.driver).contains(NodeAction::DropNamespace));
+        const auto details = readCatalogObjectDetails(*db, profile, *node, token);
+        QVERIFY2(details.error.isEmpty(), qPrintable(details.error));
+        const auto configured = loadNamespaceOptions(profile, draft.kind, token, draft.name);
+        QVERIFY2(configured.error.isEmpty(), qPrintable(configured.error));
+        QVERIFY(configured.keyspace.has_value());
+        QVERIFY(configured.keyspace->durableWrites);
+        QCOMPARE(editableKeyspaceReplication(*configured.keyspace).value_or(QString{}), draft.keyspaceReplication);
+        draft.keyspaceBaseline = configured.keyspace;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, namespaceSql(profile, draft));
+        draft.keyspaceDurableWrites = false;
+        const auto alter = namespaceSql(profile, draft);
+        QVERIFY(alter.endsWith(" WITH durable_writes = false;"));
+        changed = createNamespace(profile, draft, token);
+        QVERIFY2(changed.applied, qPrintable(changed.error));
+        changed = createNamespace(profile, draft, token);
+        QVERIFY(!changed.applied);
+        QVERIFY(changed.error.contains("已变化"));
+        QCOMPARE(readKeyspaceSettings(*db, draft.name, token).durableWrites, false);
+        const auto removed = dropNamespace(profile, draft.kind, draft.name, token);
+        QVERIFY2(removed.applied, qPrintable(removed.error));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, readKeyspaceSettings(*db, draft.name, token));
+    }
+
     void ownedCqlRoleLifecycle() {
         using Action = AccountAction;
         using Scope = AccountScope;

@@ -12,25 +12,29 @@
 
 NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
                                  navidog::NamespaceKind kind,
-                                 navidog::QueryService &service, QWidget *parent)
-    : Dialog(parent), profile_(p), kind_(kind), service_(service) {
+                                 navidog::QueryService &service, QWidget *parent,
+                                 const QString &keyspace)
+    : Dialog(parent), profile_(p), kind_(kind), service_(service), keyspace_(keyspace) {
   using namespace navidog::ui;
   namespace appearance = databaseActionForm;
   const bool schema = kind == navidog::NamespaceKind::Schema,
              local = p.driver == navidog::DatabaseKind::SQLite,
-             oracle = p.driver == navidog::DatabaseKind::Oracle;
-  const auto title = oracle   ? QString("新建用户 / Schema")
+             oracle = p.driver == navidog::DatabaseKind::Oracle,
+             cql = navidog::isCqlFamily(p.driver);
+  const auto title = cql ? (keyspace_.isEmpty() ? QString("新建键空间") : QString("编辑键空间"))
+                     : oracle ? QString("新建用户 / Schema")
                      : schema ? QString("新建 Schema")
                               : QString("新建数据库");
   setObjectName("namespaceDialog");
   setProperty("databaseAction", true);
   setWindowTitle(title);
-  resize(660, oracle ? 650 : 460);
-  const auto context = schema && !p.database.isEmpty()
+  resize(660, oracle ? 650 : cql ? 545 : 460);
+  const auto context = cql && !keyspace_.isEmpty() ? p.name + " / " + keyspace_
+                       : !cql && schema && !p.database.isEmpty()
                            ? (oracle ? "服务 / SID · " : "数据库 · ") + p.database
                            : p.name;
   auto *layout = appearance::layout(*this, title, context);
-  auto *fields = connectionForm::section(layout, "创建设置", "sliders-horizontal");
+  auto *fields = connectionForm::section(layout, keyspace_.isEmpty() ? "创建设置" : "键空间设置", "sliders-horizontal");
   fields->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   form_ = fields->parentWidget();
   auto textInput = [this](const char *id) {
@@ -40,7 +44,8 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     return input;
   };
   name_ = textInput("namespaceName");
-  fields->addRow(oracle   ? "用户名 / Schema"
+  fields->addRow(cql ? "键空间名称"
+                 : oracle ? "用户名 / Schema"
                  : schema ? "Schema 名称"
                           : "数据库名称",
                  name_);
@@ -55,11 +60,30 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     combo->enableTextFilter();
     return combo;
   };
+  if (cql) {
+    if (!keyspace_.isEmpty()) {
+      name_->setText(keyspace_);
+      name_->setReadOnly(true);
+    }
+    replication_ = new MultiLineInput(form_);
+    replication_->setObjectName("keyspaceReplication");
+    replication_->setPlaceholderText("datacenter1=1");
+    replication_->setMaximumHeight(86);
+    fields->addRow("数据中心和副本数", replication_);
+    durableWrites_ = new CheckBox("写入提交日志", form_);
+    durableWrites_->setObjectName("keyspaceDurableWrites");
+    durableWrites_->setChecked(true);
+    fields->addRow({}, durableWrites_);
+    auto *hint = appearance::message(keyspace_.isEmpty()
+        ? "使用 NetworkTopologyStrategy。每行填写一个数据中心和副本数。"
+        : "每行填写一个数据中心和副本数。变更复制配置后，请按集群运维流程处理数据副本。", "muted");
+    fields->addRow({}, hint);
+  }
   owner_ = select("namespaceOwner", "默认");
   charset_ = select("namespaceCharset", "默认 · 输入以筛选字符集");
   collation_ = select("namespaceCollation", "默认 · 输入以筛选排序规则");
   const bool owner =
-      (schema && !oracle && p.driver != navidog::DatabaseKind::DuckDb) ||
+      (schema && !oracle && !cql && p.driver != navidog::DatabaseKind::DuckDb) ||
       (!schema && navidog::usesNativePostgres(p.driver));
   const bool mysql = navidog::isMySqlFamily(p.driver);
   if (owner)
@@ -145,7 +169,8 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
       new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
   auto *create = buttons_->button(QDialogButtonBox::Ok);
   create->setObjectName("executeNamespaceCreate");
-  create->setText(oracle ? "创建用户" : schema ? "创建 Schema" : "创建数据库");
+  create->setText(cql ? (keyspace_.isEmpty() ? "创建键空间" : "保存修改")
+                      : oracle ? "创建用户" : schema ? "创建 Schema" : "创建数据库");
   buttons_->button(QDialogButtonBox::Cancel)->setText("取消");
   footer->addWidget(buttons_);
   layout->addLayout(footer);
@@ -172,6 +197,10 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   connect(charset_->lineEdit(), &QLineEdit::editingFinished, this, commitCharset);
   connect(quota_, qOverload<int>(&QSpinBox::valueChanged), this,
           &NamespaceDialog::updatePreview);
+  if (cql) {
+    connect(replication_, &QPlainTextEdit::textChanged, this, &NamespaceDialog::updatePreview);
+    connect(durableWrites_, &QCheckBox::toggled, this, &NamespaceDialog::updatePreview);
+  }
   for (auto *check : {grantSession_, locked_})
     connect(check, &QCheckBox::toggled, this, &NamespaceDialog::updatePreview);
   connect(&service_, &navidog::QueryService::namespaceOptionsCompleted, this,
@@ -180,6 +209,18 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
               return;
             loading_ = false;
             options_ = result;
+            if (replication_) {
+              if (result.keyspace) {
+                const auto editable = navidog::editableKeyspaceReplication(*result.keyspace);
+                replication_->setPlainText(editable.value_or(QString{}));
+                replication_->setReadOnly(!editable);
+                replication_->setPlaceholderText(editable ? QString{} : "当前复制策略需通过 CQL 修改");
+                durableWrites_->setChecked(result.keyspace->durableWrites);
+              } else if (keyspace_.isEmpty() && replication_->toPlainText().isEmpty() &&
+                         !result.keyspaceDatacenter.isEmpty()) {
+                replication_->setPlainText(result.keyspaceDatacenter + "=1");
+              }
+            }
             for (auto entry : {qMakePair(owner_, result.owners),
                                qMakePair(charset_, result.charsets),
                                qMakePair(tablespace_, result.tablespaces),
@@ -196,7 +237,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
             retry_->setVisible(!result.error.isEmpty());
             message_->setText(result.error.isEmpty()
                                   ? QString{}
-                                  : "选项加载失败，可保留默认值或手动填写。\n" +
+                                  : (keyspace_.isEmpty() ? "读取选项失败，可手动填写。\n" : "读取键空间失败。\n") +
                                         result.error);
             updatePreview();
           });
@@ -223,7 +264,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
                 : result.error;
         message_->setText(error);
         updatePreview();
-        navidog::ui::MessageDialog::warning(this, "创建失败", error);
+        navidog::ui::MessageDialog::warning(this, keyspace_.isEmpty() ? "创建失败" : "保存失败", error);
       });
   updatePreview();
   name_->setFocus();
@@ -244,11 +285,16 @@ navidog::NamespaceDraft NamespaceDialog::draft() const {
   d.quotaMiB = quota_->value();
   d.grantSession = grantSession_->isChecked();
   d.accountLocked = locked_->isChecked();
+  if (replication_) {
+    d.keyspaceReplication = replication_->toPlainText();
+    d.keyspaceDurableWrites = durableWrites_->isChecked();
+    d.keyspaceBaseline = options_.keyspace;
+  }
   return d;
 }
 void NamespaceDialog::loadOptions() {
   optionsId_ = QUuid::createUuid().toString();
-  if (service_.namespaceOptions(profile_, kind_, optionsId_)) {
+  if (service_.namespaceOptions(profile_, kind_, optionsId_, keyspace_)) {
     loading_ = true;
     retry_->hide();
     message_->setText("正在读取服务器选项…");
@@ -279,7 +325,7 @@ void NamespaceDialog::updateCollations(bool resetIncompatible) {
 }
 void NamespaceDialog::updatePreview() {
   auto *create = buttons_->button(QDialogButtonBox::Ok);
-  if (name_->text().trimmed().isEmpty()) {
+  if (name_->text().trimmed().isEmpty() || (!keyspace_.isEmpty() && !options_.keyspace)) {
     preview_->setSourceSql({});
     create->setEnabled(false);
     return;
@@ -303,7 +349,8 @@ void NamespaceDialog::updatePreview() {
   create->setEnabled(valid && !loading_ && !applying_ && !partial_);
 }
 void NamespaceDialog::accept() {
-  if (loading_ || applying_ || partial_ || name_->text().trimmed().isEmpty())
+  if (loading_ || applying_ || partial_ || name_->text().trimmed().isEmpty() ||
+      (!keyspace_.isEmpty() && !options_.keyspace))
     return;
   if (profile_.driver == navidog::DatabaseKind::Oracle &&
       password_->text() != confirmPassword_->text()) {
@@ -325,7 +372,7 @@ void NamespaceDialog::accept() {
     applying_ = true;
     form_->setEnabled(false);
     buttons_->button(QDialogButtonBox::Cancel)->setEnabled(false);
-    message_->setText("正在创建…");
+    message_->setText(keyspace_.isEmpty() ? "正在创建…" : "正在保存…");
     updatePreview();
   } else
     message_->setText("正在处理其他数据库操作，请稍后重试。");
@@ -344,7 +391,8 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
                                          QWidget *parent, bool cascade)
     : Dialog(parent), name_(name), confirmation_(new navidog::ui::TextInput(this)) {
   const bool database = kind == navidog::NamespaceKind::Database;
-  const auto object = database ? QString("数据库")
+  const bool keyspace = navidog::isCqlFamily(driver);
+  const auto object = keyspace ? QString("键空间") : database ? QString("数据库")
                       : driver == navidog::DatabaseKind::Oracle
                           ? QString("用户 / Schema") : QString("Schema");
   using namespace navidog::ui;
@@ -359,7 +407,8 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
   auto *layout = appearance::layout(*this, command, name);
   auto *warning = appearance::panel(layout, "databaseActionWarning");
   warning->addWidget(appearance::message(
-      database
+      keyspace ? "将永久删除此键空间及其中的表、视图以及数据。本地标签和草稿会保留。"
+      : database
           ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"
           : cascade ? "将删除此对象及其中的内容，也可能删除其他 Schema 中的依赖对象。"
                     : "将删除此对象。数据库会拒绝删除仍有对象或被依赖的 Schema。",

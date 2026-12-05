@@ -76,7 +76,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(kind=="connection") {
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
-        if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss)a<<A::NewSchema;
+        if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss || isCqlFamily(driver))a<<A::NewSchema;
         a<<A::NewQuery;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
@@ -129,6 +129,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         }
         return actions << A::Separator << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
     }
+    if (isCqlFamily(driver) && kind == "schema")
+        return {opened ? A::CloseDatabase : A::OpenDatabase, A::NamespaceProperties,
+            A::EditDatabase, A::NewSchema, A::DropNamespace, A::Separator, A::NewQuery, A::Refresh, A::CopyName};
     if(isTrinoFamily(driver) || isHiveThrift(driver) || isCqlFamily(driver) || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
         if(kind=="database" || kind=="schema")
             return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
@@ -416,6 +419,10 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
     auto actions=nodeActions(n.kind,opened,driver);
+    if (isCqlFamily(driver) && n.kind == "schema" && isSystemKeyspace(n.schema)) {
+        actions.removeAll(NodeAction::EditDatabase);
+        actions.removeAll(NodeAction::DropNamespace);
+    }
     if((driver==DatabaseKind::Inceptor || driver==DatabaseKind::ArgoDb || (driver==DatabaseKind::Oscar && n.kind=="procedure")) && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::DropSource);
     if(driver==DatabaseKind::Oscar && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::CompileObject);
     if(driver==DatabaseKind::ClickHouse && n.kind=="view" && !n.detail.isEmpty() && n.detail!="View")for(auto a:{NodeAction::EditSource,NodeAction::NewSource,NodeAction::DropSource,NodeAction::RenameObject})actions.removeAll(a);
