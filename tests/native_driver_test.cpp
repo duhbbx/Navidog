@@ -4284,6 +4284,116 @@ private slots:
         }
     }
 
+    void sqlServerOwnedViewRename() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
+            !port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::SQLServer))
+            QSKIP("需要专用 SQL Server 测试实例和 Microsoft ODBC 18");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "sa";
+        profile.password = password;
+        profile.tls = true;
+        profile.ssl.verification = SslVerification::Encryption;
+        profile.advanced.connectTimeout = 10;
+        profile.advanced.sqlServerOdbcDriver = SqlServerOdbcDriver::Driver18;
+        profile.database = "tempdb";
+        const auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto run = [&](const QString& sql) {
+            const auto result = db->executeDefinition(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto schema = "rename_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+        const auto base = schema + ".source_table";
+        const auto oldName = "Old View";
+        const auto newName = "新视图";
+        const auto old = schema + ".[Old View]", renamed = schema + ".[新视图]";
+        const auto consumer = schema + ".consumer";
+        const auto synonym = schema + ".alias_view";
+        const auto reader = schema + "_reader";
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& statement : QStringList{"DROP SYNONYM IF EXISTS " + synonym,
+                 "DROP VIEW IF EXISTS " + consumer, "DROP VIEW IF EXISTS " + old,
+                 "DROP VIEW IF EXISTS " + renamed, "DROP VIEW IF EXISTS " + schema + ".stale_view",
+                 "DROP VIEW IF EXISTS " + schema + ".stale_target", "DROP VIEW IF EXISTS " + schema + ".indexed",
+                 "DROP TABLE IF EXISTS " + base, "DROP USER IF EXISTS " + reader, "DROP SCHEMA IF EXISTS " + schema}) {
+                try { run(statement); } catch (const std::exception&) {}
+            }
+        });
+        run("CREATE SCHEMA " + schema);
+        run("CREATE USER " + reader + " WITHOUT LOGIN");
+        run("CREATE TABLE " + base + " (a int NOT NULL PRIMARY KEY, label nvarchar(80))");
+        run("INSERT INTO " + base + " VALUES (11,N'fixture')");
+        run("SET QUOTED_IDENTIFIER OFF");
+        run("CREATE OR ALTER VIEW " + old + " (view_key, display_label) AS "
+            "SELECT a,label FROM " + base + " WHERE a > 0 WITH CHECK OPTION");
+        run("GRANT SELECT ON " + old + " (view_key) TO " + reader);
+        run("EXEC sys.sp_addextendedproperty @name=N'MS_Description', @value=N'保留注释', "
+            "@level0type=N'SCHEMA',@level0name=N'" + schema + "',@level1type=N'VIEW',@level1name=N'Old View'");
+
+        const CatalogNode folder{"views", "views", profile.database, schema};
+        const auto get = [&](const QString& name) {
+            const auto list = loadCatalog(*db, profile, folder, token);
+            if (!list.error.isEmpty()) throw std::runtime_error(list.error.toStdString());
+            for (const auto& node : list.nodes)
+                if (node.object == name) return node;
+            return CatalogNode{};
+        };
+        auto node = get(oldName);
+        QVERIFY(nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+        run("CREATE VIEW " + consumer + " AS SELECT view_key FROM " + old);
+        auto result = changeCatalogObject(profile, node, CatalogObjectChange::Rename, token, newName);
+        QVERIFY2(!result.applied && result.error.contains("consumer"), qPrintable(result.error));
+        run("DROP VIEW " + consumer);
+        run("CREATE SYNONYM " + synonym + " FOR " + old);
+        result = changeCatalogObject(profile, node, CatalogObjectChange::Rename, token, newName);
+        QVERIFY2(!result.applied && result.error.contains("alias_view"), qPrintable(result.error));
+        run("DROP SYNONYM " + synonym);
+        auto stale = node;
+        stale.key = "-1";
+        QVERIFY(!changeCatalogObject(profile, stale, CatalogObjectChange::Rename, token, newName).applied);
+
+        result = changeCatalogObject(profile, node, CatalogObjectChange::Rename, token, newName);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QVERIFY(get(oldName).key.isEmpty());
+        const auto after = get(newName);
+        QCOMPARE(after.key, node.key);
+        QCOMPARE(after.comment, QString("保留注释"));
+        QCOMPARE(run("SELECT view_key,display_label FROM " + renamed).rows.front().value(0).toInt(), 11);
+        const auto module = run("SELECT definition,uses_quoted_identifier FROM sys.sql_modules "
+                                "WHERE object_id=OBJECT_ID(N'" + renamed + "')").rows.front();
+        QVERIFY(module[0].toString().contains("ALTER VIEW"));
+        QVERIFY(module[0].toString().contains("[新视图]"));
+        QVERIFY(module[0].toString().contains("WITH CHECK OPTION"));
+        QVERIFY(!module[1].toBool());
+        QCOMPARE(run("SELECT COUNT(*) FROM sys.database_permissions p JOIN sys.database_principals r "
+                     "ON p.grantee_principal_id=r.principal_id WHERE p.major_id=OBJECT_ID(N'" + renamed +
+                     "') AND p.minor_id=1 AND r.name=N'" + reader + "' AND p.permission_name='SELECT'")
+                     .rows.front().front().toInt(), 1);
+
+        run("CREATE VIEW " + schema + ".stale_view AS SELECT * FROM " + base);
+        run("ALTER TABLE " + base + " ADD optionally_new int NULL");
+        result = changeCatalogObject(profile, get("stale_view"), CatalogObjectChange::Rename, token, "stale_target");
+        QVERIFY2(!result.applied && result.error.contains("字段"), qPrintable(result.error));
+        QVERIFY(get("stale_target").key.isEmpty());
+        QVERIFY(!get("stale_view").key.isEmpty());
+
+        run("SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON");
+        run("SET NUMERIC_ROUNDABORT OFF");
+        run("CREATE VIEW " + schema + ".indexed WITH SCHEMABINDING AS SELECT a FROM " + base);
+        run("CREATE UNIQUE CLUSTERED INDEX ix_owned_view_rename ON " + schema + ".indexed(a)");
+        auto indexed = get("indexed");
+        QVERIFY(!nodeActions(indexed, true, profile.driver).contains(NodeAction::RenameObject));
+        indexed.tableProperties.clear();
+        QVERIFY(!changeCatalogObject(profile, indexed, CatalogObjectChange::Rename, token, "guarded").applied);
+        QCOMPARE(run("SELECT COUNT(*) FROM sys.indexes WHERE name='ix_owned_view_rename'").rows.front().front().toInt(), 1);
+    }
+
     void sqlServerOwnedTableGridEditing() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
         const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");

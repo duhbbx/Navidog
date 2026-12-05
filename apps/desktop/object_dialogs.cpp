@@ -1,3 +1,4 @@
+#include "navidog/sqlserver_view_rename.hpp"
 #include <algorithm>
 #include "object_dialogs.hpp"
 #include "editor.hpp"
@@ -183,11 +184,21 @@ std::optional<QString> chooseObjectName(QWidget* parent, const ConnectionProfile
     input->setText(node.name);
     input->setPlaceholderText("新名称");
     layout->addWidget(input);
-    auto* preview = new SqlReadOnlyView;
-    preview->setObjectName("objectRenameSql");
-    preview->setDatabaseKind(profile.driver);
-    layout->addWidget(preview->withActions(), 1);
-    auto* note = new QLabel("依赖对象或脚本中的名称引用可能需要随之更新。", &dialog);
+    const bool sqlServerView = profile.driver == DatabaseKind::SQLServer && node.kind == "view";
+    SqlReadOnlyView* preview = nullptr;
+    if (!sqlServerView) {
+        preview = new SqlReadOnlyView;
+        preview->setObjectName("objectRenameSql");
+        preview->setDatabaseKind(profile.driver);
+        layout->addWidget(preview->withActions(), 1);
+    }
+    auto* notice = new QLabel(&dialog);
+    notice->setTextFormat(Qt::PlainText);
+    notice->setWordWrap(true);
+    if (sqlServerView) layout->addWidget(notice);
+    auto* note = new QLabel(sqlServerView
+        ? "会在同一事务中更新视图名称和定义，并检查当前数据库中的对象引用。脚本和其他数据库的引用需要另行检查。"
+        : "依赖对象或脚本中的名称引用可能需要随之更新。", &dialog);
     note->setWordWrap(true);
     layout->addWidget(note);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
@@ -196,11 +207,21 @@ std::optional<QString> chooseObjectName(QWidget* parent, const ConnectionProfile
     layout->addWidget(buttons);
     const auto update = [&] {
         try {
-            preview->setSourceSql(catalogObjectChangeSql(profile,node,CatalogObjectChange::Rename,input->text()) + ";");
+            if (sqlServerView) {
+                validateSqlServerViewRename(profile, node, input->text());
+                notice->setText(node.schema + "." + node.object + "  →  " + node.schema + "." + input->text());
+            } else {
+                preview->setSourceSql(catalogObjectChangeSql(profile, node, CatalogObjectChange::Rename, input->text()) + ";");
+            }
             rename->setEnabled(true);
         } catch (const std::exception& error) {
-            preview->setSourceSql({});
-            preview->setPlaceholderText(QString::fromUtf8(error.what()));
+            const auto message = QString::fromUtf8(error.what());
+            if (sqlServerView) {
+                notice->setText(message);
+            } else {
+                preview->setSourceSql({});
+                preview->setPlaceholderText(message);
+            }
             rename->setEnabled(false);
         }
     };

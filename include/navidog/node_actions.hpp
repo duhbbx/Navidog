@@ -471,10 +471,13 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             actions.insert(source < 0 ? actions.size() : source + 1, A::NewSqlServerIndexedView);
         } else if (n.tableProperties.value("sqlServerIndexed").toBool()) {
             actions.removeAll(A::EditSource);
+            actions.removeAll(A::RenameObject);
         } else if (n.tableProperties.value("sqlServerSchemaBound").toBool()) {
             actions.insert(actions.indexOf(A::EditSource) + 1, A::BuildSqlServerIndexedView);
         }
     }
+    if (driver == DatabaseKind::SQLServer && n.kind == "view" && n.key.isEmpty())
+        actions.removeAll(NodeAction::RenameObject);
     if (supportsDb2TableMove(driver, n)) {
         const auto edit = actions.indexOf(NodeAction::AlterTable);
         actions.insert(edit < 0 ? actions.size() : edit + 1, NodeAction::MoveDb2Table);

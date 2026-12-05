@@ -1,6 +1,7 @@
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/sqlserver_indexed_views.hpp"
+#include "navidog/sqlserver_view_rename.hpp"
 #include "navidog/db2_materialized_query.hpp"
 #include "navidog/document_commands.hpp"
 #include "navidog/standard_routines.hpp"
@@ -294,6 +295,8 @@ QString renameSql(const ConnectionProfile& profile, const CatalogNode& node, con
     if (node.kind=="trigger")
         return driver==K::Oracle ? "ALTER TRIGGER " + qualified + " RENAME TO " + replacement :
             "ALTER TRIGGER " + quote(oldName) + " ON " + table + " RENAME TO " + replacement;
+    if (driver==K::SQLServer && node.kind=="view")
+        fail("SQL Server 视图重命名需要在事务中同步更新服务端定义。");
     if (driver==K::Oracle)
         return "RENAME " + quote(oldName) + " TO " + replacement; // Verified against the session and current schema.
     if (isMySqlFamily(driver) || (driver == K::ClickHouse && node.kind == "materializedView")) {
@@ -481,7 +484,7 @@ bool supportsObjectRename(K driver, const QString& kind) {
     if (usesNativePostgres(driver))
         return kind=="view" || kind=="materializedView" || routine(kind) || tableChild(kind);
     if (driver==K::Oracle) return kind=="view" || tableChild(kind);
-    if (driver==K::SQLServer) return kind=="column" || kind=="index";
+    if (driver==K::SQLServer) return kind=="column" || kind=="index" || kind=="view";
     if (driver==K::SQLite) return kind=="column";
     return (driver==K::MySQL || driver==K::MariaDB || driver==K::PolarDbMySql) &&
         (kind=="view" || kind=="index");
@@ -938,6 +941,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
 
 CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, const CatalogNode& node,
                                               Change change, const Cancellation& cancel, const QString& newName) {
+    if (profile.driver == K::SQLServer && node.kind == "view" && change == Change::Rename)
+        return renameSqlServerView(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
         if(profile.driver==K::Iris && change==Change::Compile) {
