@@ -298,6 +298,41 @@ private slots:
         ddl = "CREATE VIEW `data`.`mv` AS SELECT 1";
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,node,cancel),std::runtime_error);
     }
+    void polarDbXSeparatesMaterializedStorageAndSchedulesItsRefresh() {
+        using Change = CatalogObjectChange;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::PolarDbX;
+        profile.database = "owned";
+        ViewCatalog db;
+        db.answer = [&](const QString& sql) {
+            if (sql == "SHOW FULL TABLES FROM `owned`")
+                return rows({{"base","BASE TABLE"},{"report","BASE TABLE"},{"report_Materialized","VIEW"},
+                             {"normal","VIEW"}},{"Tables_in_owned","Table_type"});
+            if (sql == "SHOW CREATE VIEW `owned`.`report_Materialized`")
+                return rows({{"report_Materialized","CREATE VIEW `report_Materialized` AS SELECT id FROM base"}},
+                            {"View","Create View"});
+            throw std::runtime_error("Unexpected SQL in offline PolarDB-X fixture");
+        };
+        auto node = viewNode({}, "report");
+        node.database = profile.database;
+        node.kind = "materializedView";
+        const auto cancel = cancellation();
+        QCOMPARE(readSourceDefinition(db,profile,node,cancel).sql,
+                 QString("CREATE MATERIALIZED VIEW `owned`.`report` AS SELECT id FROM base"));
+        const auto catalog = readPolarDbXRelations(db,profile.database,cancel);
+        QCOMPARE(catalog.rows.size(),3);
+        QCOMPARE(catalog.rows.at(1).value(1).toString(),QString("materializedView"));
+        QCOMPARE(catalog.rows.last().value(1).toString(),QString("view"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::RefreshMaterializedView),
+                 QString("REFRESH MATERIALIZED VIEW `owned`.`report`"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::CreateMaterializedViewSchedule,"0 0 3 * * ?"),
+                 QString("CREATE SCHEDULE FOR REFRESH_MATERIALIZED_VIEW ON `owned`.`report` CRON '0 0 3 * * ?'"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::SetMaterializedViewTaskState,"PAUSE:17"),
+                 QString("PAUSE SCHEDULE 17"));
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(profile,node,Change::SetMaterializedViewTaskState,"PAUSE:0"),std::runtime_error);
+        node.object = "base";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,node,cancel),std::runtime_error);
+    }
     void oceanBasePrimaryKeyReplacementUsesOneNativeOperation() {
         ConnectionProfile profile;
         profile.driver = DatabaseKind::OceanBaseOracle;

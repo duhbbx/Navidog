@@ -80,6 +80,39 @@ void parseIndex(TableObject& o,const QString& ddl,K k){o.sql=ddl;auto ts=tokens(
                 tail.remove(defaultStorage);
             }
             if(tail.startsWith("WHERE ",Qt::CaseInsensitive))o.predicate=tail.mid(6).trimmed();else if(!tail.isEmpty())return;break;}}}if(start>=0 && end>=start){o.expression=slice(ddl,start,end);o.sql.clear();}}
+void readPolarDbXDistributedIndexes(const QString& ddl, TableDefinition& definition) {
+    const auto body = paren(ddl, 0, K::PolarDbX);
+    if (body.isEmpty()) fail("无法读取 PolarDB-X 表的原始索引定义。");
+    const QSet<QString> modifiers{"UNIQUE", "GLOBAL", "CLUSTERED", "COLUMNAR"};
+    for (const auto& clause : commaParts(body, K::PolarDbX)) {
+        const auto parts = tokens(clause, K::PolarDbX);
+        QSet<QString> options;
+        int i = 0;
+        while (i < parts.size() && parts[i].kind == sql::TokenKind::Word &&
+               modifiers.contains(parts[i].text.toUpper())) {
+            options.insert(parts[i].text.toUpper());
+            ++i;
+        }
+        if (i + 1 >= parts.size() || parts[i].kind != sql::TokenKind::Word ||
+            (parts[i].text.compare("INDEX", Qt::CaseInsensitive) && parts[i].text.compare("KEY", Qt::CaseInsensitive)) ||
+            !(options.contains("GLOBAL") || options.contains("CLUSTERED") || options.contains("COLUMNAR")))
+            continue;
+        const auto indexName = unquote(parts[i + 1].text);
+        auto existing = std::find_if(definition.objects.begin(), definition.objects.end(), [&](const TableObject& index) {
+            return index.name.compare(indexName, Qt::CaseInsensitive) == 0;
+        });
+        TableObject index;
+        if (existing != definition.objects.end()) index = *existing;
+        index.originalName = index.name = indexName;
+        index.unique = options.contains("UNIQUE");
+        index.method = options.contains("COLUMNAR") ? "CLUSTERED COLUMNAR" :
+            options.contains("CLUSTERED") ? "CLUSTERED" : "GLOBAL";
+        index.expression = paren(clause, 0, K::PolarDbX);
+        index.protectedReason = "分布式索引请使用完整 SQL 修改，以保留覆盖列和分区选项。";
+        if (existing == definition.objects.end()) definition.objects.append(index);
+        else *existing = index;
+    }
+}
 void readMySqlFamilyChecks(const QString& ddl, K driver, TableDefinition& definition) {
     const auto body = paren(ddl,0,driver);
     if (body.isEmpty()) fail("无法读取表的检查约束。");
@@ -494,9 +527,8 @@ TableDefinition design::readDuckDbTable(Database& db, const CatalogNode& node,
     return definition;
 }
 
-bool polarDbMySqlCheckConstraintsAvailable(Database& db, const Cancellation& cancel) {
-    if (QVersionNumber::fromString(db.serverVersion()) < QVersionNumber(8,0) || cancel->load())
-        return false;
+bool readsEnforcedMySqlChecks(Database& db, const Cancellation& cancel) {
+    if (cancel->load()) return false;
     try {
         const auto result = db.execute(
             "SELECT t.ENFORCED,c.CHECK_CLAUSE FROM information_schema.TABLE_CONSTRAINTS t "
@@ -563,6 +595,10 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             readMySqlFamilyTableStorage(db,p,d,cancel);
         r=q("SELECT index_name,non_unique,seq_in_index,column_name,sub_part,collation,index_type,index_comment FROM information_schema.statistics"+filter+" ORDER BY index_name,seq_in_index");QMap<QString,int> indexes;for(auto row:r.rows){auto name=row[0].toString();if(name=="PRIMARY"){if(k==K::OceanBase && row[3].toString()=="__pk_increment" && std::none_of(d.columns.cbegin(),d.columns.cend(),[](const auto& c){return c.name=="__pk_increment";}))continue;d.primaryKeyName=name;for(auto& column:d.columns)if(column.name==row[3].toString())column.primaryKey=row[2].toInt();continue;}if(!indexes.contains(name)){TableObject o;o.originalName=o.name=name;o.unique=!row[1].toBool();o.method=row[6].toString();o.comment=row[7].toString();indexes[name]=d.objects.size();d.objects<<o;}auto& o=d.objects[indexes[name]];if(row[3].isNull()){o.protectedReason="表达式索引请使用完整定义编辑";continue;}QString field=quoteIdentifier(row[3].toString(),k);if(!row[4].isNull())field+="("+row[4].toString()+")";if(row[5].toString()=="D")field+=" DESC";if(!o.expression.isEmpty())o.expression+=", ";o.expression+=field;}
         if (k == K::TiDB) readTiDbIndexOptions(db, d, indexes, cancel);
+        if (k == K::PolarDbX) {
+            const auto definition = q("SHOW CREATE TABLE " + table);
+            readPolarDbXDistributedIndexes(definition.rows.value(0).value(1).toString(), d);
+        }
         if (!indexes.isEmpty() && (k == K::OceanBase || (k == K::PolarDbMySql &&
             QVersionNumber::fromString(db.serverVersion()) >= QVersionNumber(8,0)))) {
             const auto states = q("SELECT DISTINCT index_name,is_visible FROM information_schema.statistics" + filter);
@@ -583,10 +619,10 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 readMySqlFamilyChecks(q("SHOW CREATE TABLE " + table).rows.value(0).value(1).toString(), k, d);
         } else if (k == K::OceanBase) {
             readMySqlFamilyChecks(d.rawSql,k,d);
-        } else if (k == K::PolarDbMySql ? polarDbMySqlCheckConstraintsAvailable(db,cancel) :
+        } else if ((k == K::PolarDbMySql || k == K::PolarDbX) ? readsEnforcedMySqlChecks(db,cancel) :
                    version != DatabaseVersion::MySQL5_7 && version != DatabaseVersion::Unknown) {
-            r=q("SELECT c.constraint_name,c.check_clause"+QString(k==K::MySQL || k==K::PolarDbMySql?",t.enforced":"")+" FROM information_schema.check_constraints c JOIN information_schema.table_constraints t ON t.constraint_schema=c.constraint_schema AND t.constraint_name=c.constraint_name"+QString(k==K::MariaDB?" AND c.table_name=t.table_name":"")+" WHERE t.table_schema="+l(d.node.database)+" AND t.table_name="+l(d.node.object)+" AND t.constraint_type='CHECK' ORDER BY c.constraint_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Check;o.originalName=o.name=row[0].toString();o.expression=row[1].toString();if(k==K::MySQL || k==K::PolarDbMySql)o.expression=design::mysqlMetadataExpression(o.expression,o.protectedReason);else if(k==K::MariaDB && o.expression.contains('\\'))o.protectedReason="检查表达式含复杂转义，请使用完整 SQL 修改该约束。";if(row.size()>2)o.enabled=row[2].toString()!="NO";d.objects<<o;}}
-        if (k != K::TiDB) {
+            r=q("SELECT c.constraint_name,c.check_clause"+QString(k==K::MySQL || k==K::PolarDbMySql || k==K::PolarDbX?",t.enforced":"")+" FROM information_schema.check_constraints c JOIN information_schema.table_constraints t ON t.constraint_schema=c.constraint_schema AND t.constraint_name=c.constraint_name"+QString(k==K::MariaDB?" AND c.table_name=t.table_name":"")+" WHERE t.table_schema="+l(d.node.database)+" AND t.table_name="+l(d.node.object)+" AND t.constraint_type='CHECK' ORDER BY c.constraint_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Check;o.originalName=o.name=row[0].toString();o.expression=row[1].toString();if(k==K::MySQL || k==K::PolarDbMySql || k==K::PolarDbX)o.expression=design::mysqlMetadataExpression(o.expression,o.protectedReason);else if(k==K::MariaDB && o.expression.contains('\\'))o.protectedReason="检查表达式含复杂转义，请使用完整 SQL 修改该约束。";if(row.size()>2)o.enabled=row[2].toString()!="NO";d.objects<<o;}}
+        if (k != K::TiDB && k != K::PolarDbX) {
         r=q("SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema="+l(d.node.database)+" AND event_object_table="+l(d.node.object)+" ORDER BY trigger_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.originalName=o.name=row[0].toString();auto ddl=q("SHOW CREATE TRIGGER "+qualifiedObject(p,d.node,o.name));if(ddl.rows.isEmpty())fail("未读取到触发器定义");int col=ddl.columns.indexOf("SQL Original Statement");if(col<0)col=2;if(ddl.rows[0].size()<=col)fail("触发器定义格式不完整");o.sql=ddl.rows[0][col].toString();if(ddl.rows[0].size()>1)o.sqlMode=ddl.rows[0][1].toString();d.objects<<o;}
         }
     }else if(navidog::usesNativePostgres(k) || k==K::OpenGauss || usesPostgresTableDesignJdbc(k)){

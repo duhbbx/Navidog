@@ -178,7 +178,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::OceanBase || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
-        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || kind==K::MySQL || kind==K::OceanBase || kind==K::PolarDbMySql;
+        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || kind==K::MySQL || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -408,6 +408,15 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     auto p=original;if(isRoutineObject(node.kind) || (node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(node.kind=="view")p.driver=viewSqlKind(p.driver);
 
     if(node.kind=="sequence")return readSequenceDefinition(db,p,node,cancel);
+    if (p.driver == K::PolarDbX && node.kind == "materializedView") {
+        SourceDefinition out;
+        out.node = node;
+        out.exists = true;
+        out.sql = readPolarDbXMaterializedViewDefinition(db,p,node,cancel);
+        out.creationContext["readOnlyDefinition"] = true;
+        out.creationContext["readOnlyReason"] = "PolarDB-X 使用单独保存的查询定义。要修改查询，请安排重新创建。";
+        return out;
+    }
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return readTriggerDefinition(db,p,node,cancel);
     if (p.driver == K::Dameng && node.kind == "materializedView") {
         const auto sql = "SELECT DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW'," +
@@ -527,7 +536,8 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         auto parametersNode = node;
         parametersNode.kind = "parameters";
         const bool maria = original.driver == K::MariaDB;
-        if (original.driver == K::MySQL || original.driver == K::OceanBase || original.driver == K::PolarDbMySql || maria)
+        if (original.driver == K::MySQL || original.driver == K::OceanBase || original.driver == K::PolarDbMySql ||
+            original.driver == K::PolarDbX || maria)
             parametersNode.tableProperties["routineType"] = node.kind.toUpper();
         const auto parameters = loadCatalog(db,original,parametersNode,cancel);
         if (!parameters.error.isEmpty()) fail(parameters.error);
@@ -583,7 +593,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         const bool heatWaveView = node.kind == "materializedView" && p.driver == K::MySQL;
         const bool oceanBaseView = node.kind == "materializedView" && p.driver == K::OceanBase;
         const bool polarView = node.kind == "materializedView" && p.driver == K::PolarDbMySql;
-        if ((clickHouseMaterializedView || heatWaveView || oceanBaseView || polarView || p.driver == K::YashanDb) && isSystemCatalogNode(p.driver, node)) fail("此菜单只操作用户对象");
+        const bool polarXView = node.kind == "materializedView" && p.driver == K::PolarDbX;
+        if ((clickHouseMaterializedView || heatWaveView || oceanBaseView || polarView || polarXView || p.driver == K::YashanDb) && isSystemCatalogNode(p.driver, node)) fail("此菜单只操作用户对象");
         if (clickHouseMaterializedView && before.exists && !hasClickHouseMaterializedViewIdentity(before.node))
             fail("请刷新目录并选择具有 UUID 的物化视图");
         if(isSourceRelation(node.kind) && before.exists && (before.node.kind!=node.kind || before.node.object!=node.object ||
@@ -607,8 +618,22 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(node.kind=="view" && before.exists && !remove)statement=viewAlterStatement(original,statement,before.sql);
         if(original.driver==K::YugabyteDb && before.exists && !remove && isRoutineObject(node.kind) && pgParameterDeclarations(statement)!=pgParameterDeclarations(before.sql))
             fail("YugabyteDB 已有例程需保留参数名称、类型和模式；请新建重载后再迁移调用。定义未提交。此数据库默认不支持事务块内回滚 DDL。");
-        if (polarView) connection.advanced.initialSql.clear();
+        if (polarView || polarXView) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
+        if (polarXView && !before.exists) {
+            const auto database = node.database.isEmpty() ? p.database : node.database;
+            const auto relations = db->execute("SHOW FULL TABLES FROM " + quoteIdentifier(database,p.driver),
+                                               {10000,8*1024*1024,4096},cancel);
+            if (relations.cancelled || cancel->load()) fail("已停止");
+            if (!relations.error.isEmpty()) fail(relations.error);
+            if (relations.truncated || relations.cellTruncated) fail("目录不完整，无法确认名称可用。");
+            for (const auto& row : relations.rows) {
+                const auto name = row.value(0).toString();
+                if (name.compare(node.object,Qt::CaseInsensitive)==0 ||
+                    name.compare(node.object+"_Materialized",Qt::CaseInsensitive)==0)
+                    fail("物化视图名称或其定义视图已存在，请使用其他名称。");
+            }
+        }
         if (polarView && !polarDbMySqlMaterializedViewsAvailable(*db,cancel))
             fail("当前 PolarDB MySQL 内核版本未提供物化视图。");
         if (heatWaveView && !mysqlHeatWaveAvailable(*db,cancel))

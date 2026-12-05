@@ -211,7 +211,8 @@ MySqlAccountsPane::MySqlAccountsPane(const navidog::ConnectionProfile &profile,
     scope_->setObjectName("mysqlPrivilegeScope");
     scope_->addItem("数据库", int(MySqlPrivilegeScope::Database));
     scope_->addItem("单表 / 视图", int(MySqlPrivilegeScope::Table));
-    scope_->addItem("全局 (*.*)", int(MySqlPrivilegeScope::Global));
+    if (driver_ != navidog::DatabaseKind::PolarDbX)
+        scope_->addItem("全局 (*.*)", int(MySqlPrivilegeScope::Global));
     database_ = new Select;
     database_->setObjectName("mysqlPrivilegeDatabase");
     database_->setEditable(true);
@@ -518,7 +519,7 @@ void MySqlAccountsPane::clearPrivilegeSelection() {
 void MySqlAccountsPane::setupScope() {
     const auto scope = currentTarget().scope;
     privileges_->removeRows(0, privileges_->rowCount());
-    for (const auto &name : mySqlScopePrivileges(scope)) {
+    for (const auto &name : mySqlScopePrivileges(scope,driver_)) {
         auto *privilege = item(name);
         privilege->setCheckable(true);
         privileges_->appendRow(privilege);
@@ -576,7 +577,7 @@ void MySqlAccountsPane::renderActions() {
     accountsView_->setEnabled(!busy_);
     accountFilter_->setEnabled(!busy_);
     stateFilter_->setEnabled(!busy_);
-    rename_->setEnabled(canWrite && account);
+    rename_->setEnabled(canWrite && account && driver_ != navidog::DatabaseKind::PolarDbX);
     password_->setEnabled(canWrite && account);
     drop_->setEnabled(canWrite && account);
     lock_->setEnabled(canWrite && account && catalog_.accountLocking &&

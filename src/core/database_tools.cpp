@@ -166,6 +166,8 @@ bool isSystemDatabase(K driver, const QString& database) {
         return true;
     if (driver == K::OceanBase && (name == "oceanbase" || name == "__recyclebin"))
         return true;
+    if (driver == K::PolarDbX && (name == "__cdc__" || name == "__meta_db__"))
+        return true;
     if (isMySqlFamily(driver) || isAnalyticalMySql(driver))
         return name == "mysql" || name == "sys" || name == "information_schema" || name == "performance_schema";
     if (driver == K::SQLServer)

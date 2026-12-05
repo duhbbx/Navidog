@@ -109,6 +109,10 @@ QString changeSql(DatabaseKind kind, const MySqlAccountChange &change,
                   bool literalDatabase, bool preview) {
     if (!supportsMySqlAccountWorkbench(kind))
         fail("当前连接不支持 MySQL 用户与权限管理。");
+    const bool distributed = kind == DatabaseKind::PolarDbX;
+    if (distributed && (change.action == MySqlAccountAction::RenameHost ||
+        change.action == MySqlAccountAction::Lock || change.action == MySqlAccountAction::Unlock))
+        fail("此账号操作请在 PolarDB-X 控制台完成。");
     const auto user =
         account(change.key, change.action != MySqlAccountAction::Create);
     const QString password =
@@ -117,6 +121,8 @@ QString changeSql(DatabaseKind kind, const MySqlAccountChange &change,
             : QString{};
     switch (change.action) {
     case MySqlAccountAction::Create: {
+        if (distributed && !QRegularExpression("^[A-Za-z][A-Za-z0-9]{3,19}$").match(change.key.user).hasMatch())
+            fail("PolarDB-X 用户名需为 4–20 位英文字母或数字，并以字母开头。");
         auto sql = "CREATE USER " + user + " IDENTIFIED BY " + password;
         if (!change.defaultTablespace.isEmpty()) {
             if (kind != DatabaseKind::OceanBase)
@@ -131,7 +137,7 @@ QString changeSql(DatabaseKind kind, const MySqlAccountChange &change,
                account({change.key.user, change.newHost});
     case MySqlAccountAction::SetPassword:
         return "SET PASSWORD FOR " + user + " = " +
-               (kind == DatabaseKind::MariaDB ? "PASSWORD(" + password + ")"
+               (kind == DatabaseKind::MariaDB || distributed ? "PASSWORD(" + password + ")"
                                               : password);
     case MySqlAccountAction::Lock:
         return "ALTER USER " + user + " ACCOUNT LOCK";
@@ -141,7 +147,9 @@ QString changeSql(DatabaseKind kind, const MySqlAccountChange &change,
         return "DROP USER " + user;
     case MySqlAccountAction::Grant:
     case MySqlAccountAction::Revoke: {
-        const auto allowed = mySqlScopePrivileges(change.privilegesOn.scope);
+        const auto allowed = mySqlScopePrivileges(change.privilegesOn.scope,kind);
+        if (distributed && change.privilegesOn.scope == MySqlPrivilegeScope::Global)
+            fail("PolarDB-X 账号工作台仅支持数据库和表级授权。");
         QStringList privileges;
         for (const auto &privilege : change.privileges) {
             if (!allowed.contains(privilege))
@@ -152,7 +160,7 @@ QString changeSql(DatabaseKind kind, const MySqlAccountChange &change,
         if (privileges.isEmpty())
             fail("请勾选至少一项权限。");
         const bool grant = change.action == MySqlAccountAction::Grant;
-        const auto target = targetSql(change.privilegesOn, literalDatabase);
+        const auto target = targetSql(change.privilegesOn, literalDatabase || distributed);
         return (grant ? "GRANT " : "REVOKE ") + privileges.join(", ") + " ON " +
                target + (grant ? " TO " : " FROM ") + user +
                (grant && change.grantOption ? " WITH GRANT OPTION" : "");
@@ -174,7 +182,7 @@ QStringList values(const QueryResult &result, int max, const QString &error) {
 
 bool supportsMySqlAccountWorkbench(DatabaseKind kind) {
     return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
-           kind == DatabaseKind::OceanBase;
+           kind == DatabaseKind::OceanBase || kind == DatabaseKind::PolarDbX;
 }
 
 QString mySqlAccountLabel(const MySqlAccountKey &key) {
@@ -206,7 +214,7 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
     try {
         result =
             checked(db, sql, cancel, {maxAccounts + 1, 4 * 1024 * 1024, 4096});
-        catalog.accountLocking = true;
+        catalog.accountLocking = kind != DatabaseKind::PolarDbX;
     } catch (const std::exception &detailsError) {
         details = false;
         if (cancel->load())
@@ -216,8 +224,9 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
                 kind == DatabaseKind::MariaDB
                     ? "SELECT User,Host,plugin FROM mysql.user WHERE "
                       "BINARY is_role=X'4E' ORDER BY User,Host LIMIT 5001"
-                    : "SELECT User,Host,plugin FROM mysql.user ORDER BY "
-                      "User,Host LIMIT 5001";
+                    : kind == DatabaseKind::PolarDbX
+                        ? "SELECT User,Host,NULL FROM mysql.user ORDER BY User,Host LIMIT 5001"
+                        : "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host LIMIT 5001";
             result = checked(db, basic, cancel,
                              {maxAccounts + 1, 4 * 1024 * 1024, 4096});
             catalog.notice = "服务器未提供完整账号状态。 " +
@@ -301,7 +310,9 @@ QStringList readMySqlPrivilegeTables(Database &db, const QString &database,
                   maxCatalogNames, "该数据库的可见表超过 5000 个。");
 }
 
-QStringList mySqlScopePrivileges(MySqlPrivilegeScope scope) {
+QStringList mySqlScopePrivileges(MySqlPrivilegeScope scope, DatabaseKind kind) {
+    if (kind == DatabaseKind::PolarDbX)
+        return {"CREATE","DROP","ALTER","INDEX","INSERT","DELETE","UPDATE","SELECT"};
     QStringList result = {"SELECT",     "INSERT",      "UPDATE",    "DELETE",
                           "CREATE",     "DROP",        "ALTER",     "INDEX",
                           "REFERENCES", "CREATE VIEW", "SHOW VIEW", "TRIGGER"};

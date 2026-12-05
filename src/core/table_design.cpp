@@ -557,13 +557,13 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
             auto connection = p;
-            if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
+            if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX)
                 connection.advanced.initialSql.clear();
             db = connectDatabase(connection);
         }
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
             checked(*db,"SET SESSION foreign_key_checks=1",cancel);
-        if (p.driver == K::TiDB || p.driver == K::PolarDbMySql) {
+        if (p.driver == K::TiDB || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX) {
             const auto addedOrChanged = [&](TableObjectKind kind) {
                 return std::any_of(after.objects.cbegin(), after.objects.cend(), [&](const auto &object) {
                     return object.kind == kind && std::find(before.objects.cbegin(), before.objects.cend(), object) ==
@@ -572,8 +572,9 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             };
             const bool foreign = addedOrChanged(TableObjectKind::ForeignKey);
             const bool check = addedOrChanged(TableObjectKind::Check);
-            if (p.driver == K::PolarDbMySql && check && !polarDbMySqlCheckConstraintsAvailable(*db,cancel))
-                fail("当前 PolarDB MySQL 内核未提供会实际执行的 CHECK 约束。");
+            if ((p.driver == K::PolarDbMySql || p.driver == K::PolarDbX) && check &&
+                !readsEnforcedMySqlChecks(*db,cancel))
+                fail("当前 PolarDB 内核未提供会实际执行的 CHECK 约束。");
             if (p.driver == K::TiDB && (foreign || check)) {
                 const auto version = compilerDistributedMySqlVersion(p.driver, DatabaseVersion::Auto,
                                                                     DatabaseVersion::Unknown, db->serverVersion());

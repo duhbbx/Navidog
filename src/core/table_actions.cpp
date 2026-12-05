@@ -1,3 +1,4 @@
+#include "navidog/view_design.hpp"
 #include "navidog/table_actions.hpp"
 #include "navidog/object_management.hpp"
 #include "data_generation_internal.hpp"
@@ -35,7 +36,7 @@ bool usesTableTransaction(K kind) { return kind == K::Firebird || copiesCatalogT
 bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
 bool typedMySqlTableFiles(K kind) {
-    return kind == K::TiDB || kind == K::OceanBase || kind == K::PolarDbMySql;
+    return kind == K::TiDB || kind == K::OceanBase || kind == K::PolarDbMySql || kind == K::PolarDbX;
 }
 bool csvBinaryField(const QString& type, K kind) {
     if (typedMySqlTableFiles(kind) && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
@@ -96,7 +97,8 @@ QueryResult checked(Database& db,const QString& sql,const Cancellation& cancel,Q
     if(r.truncated || r.cellTruncated)fail("结果超过安全读取上限，操作未使用不完整数据");return r;
 }
 QString rewriteCreate(const QString& ddl,const QString& newName,K k,bool index=false,const QString& newTable={}) {
-    auto bytes=ddl.toUtf8();auto lexed=sql::lex(std::string_view(bytes.constData(),bytes.size()),sql::Dialect::SQLite);
+    auto bytes=ddl.toUtf8();auto lexed=sql::lex(std::string_view(bytes.constData(),bytes.size()),
+        k == K::PolarDbX ? sql::Dialect::MySQL : sql::Dialect::SQLite);
     if(!lexed.diagnostics.empty())fail("原始建表 SQL 无法读取");
     auto tokens=lexed.tokens;
     tokens.erase(std::remove_if(tokens.begin(),tokens.end(),[](auto t){return t.kind==sql::TokenKind::Comment;}),tokens.end());
@@ -108,7 +110,10 @@ QString rewriteCreate(const QString& ddl,const QString& newName,K k,bool index=f
     if(pos>=int(tokens.size()))fail("建表定义缺少对象名");
     int end=pos;if(end+2<int(tokens.size()) && word(end+1)==".")end+=2;
     auto begin=tokens[pos].begin,finish=tokens[end].end;
-    if(!index)return QString::fromUtf8(bytes.left(begin))+quoteIdentifier(newName,k)+QString::fromUtf8(bytes.mid(finish));
+    if (!index) {
+        const auto prefix = k == K::PolarDbX ? QString("CREATE TABLE ") : QString::fromUtf8(bytes.left(begin));
+        return prefix + quoteIdentifier(newName,k) + QString::fromUtf8(bytes.mid(finish));
+    }
     int on=end+1;if(on+2>=int(tokens.size()) || word(on).compare("ON",Qt::CaseInsensitive))fail("索引定义无法读取");
     ++on;int onEnd=on;if(onEnd+2<int(tokens.size()) && word(onEnd+1)==".")onEnd+=2;
     auto suffix=QString::fromUtf8(bytes.mid(tokens[onEnd].end));
@@ -126,8 +131,12 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
         return statements;
     }
     if(mysql(p.driver)) {
-        if(!destination.isEmpty())return {"CREATE TABLE "+tableQualifiedName(p,target)+" LIKE "+tableQualifiedName(p,node)};
-        auto r=checked(db,"SHOW CREATE TABLE "+tableQualifiedName(p,node),cancel);if(r.rows.isEmpty() || r.rows[0].size()<2)fail("未读取到表定义");return {r.rows[0][1].toString()};
+        if (!destination.isEmpty() && p.driver != K::PolarDbX)
+            return {"CREATE TABLE " + tableQualifiedName(p,target) + " LIKE " + tableQualifiedName(p,node)};
+        const auto result = checked(db,"SHOW CREATE TABLE " + tableQualifiedName(p,node),cancel);
+        const auto ddl = result.rows.value(0).value(1).toString();
+        if (ddl.isEmpty()) fail("未读取到表定义");
+        return {destination.isEmpty() ? ddl : rewriteCreate(ddl,destination,p.driver)};
     }
     if(navidog::usesNativePostgres(p.driver) && !destination.isEmpty())return {"CREATE TABLE "+tableQualifiedName(p,target)+" (LIKE "+tableQualifiedName(p,node)+" INCLUDING ALL)"};
     if(copiesCatalogTable(p.driver) && !destination.isEmpty()){
@@ -260,7 +269,7 @@ bool supportsTableAction(K k,A a) {
     if(a==A::ExportSql)return k==K::SQLite || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
     if (k == K::TiDB && (a == A::Repair || a == A::Optimize)) return false;
     if (k == K::OceanBase && a == A::Check) return false;
-    if ((k == K::OceanBase || k == K::PolarDbMySql) && a == A::Repair) return false;
+    if ((k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbX) && a == A::Repair) return false;
     if(a==A::Repair)return mysql(k);
     if(a==A::Check)return k==K::SQLite || mysql(k) || k==K::SQLServer;
     if(a==A::Optimize)return k==K::SQLite || navidog::usesNativePostgres(k) || mysql(k) || k==K::SQLServer;
@@ -283,7 +292,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
     switch(task.action) {
     case A::GrantPrivileges:{
-        validName(task.grantee,k);static const QSet<QString> allowed={"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};if(task.privileges.isEmpty())fail("请选择权限");for(auto priv:task.privileges)if(!allowed.contains(priv))fail("权限类型无效");
+        validName(task.grantee,k);static const QSet<QString> allowed={"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};if(task.privileges.isEmpty())fail("请选择权限");for(auto priv:task.privileges)if(!allowed.contains(priv) || (k==K::PolarDbX && priv=="REFERENCES"))fail("权限类型无效");
         auto principal=mysql(k)?quoteIdentifier(task.grantee,k)+"@"+quoteIdentifier(task.granteeHost,k):quoteIdentifier(task.grantee,k);
         return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+(navidog::usesNativePostgres(k)?" ON TABLE ":" ON ")+table+(task.revoke?" FROM ":" TO ")+principal;
     }
@@ -340,12 +349,15 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         const bool cql = isCqlFamily(p.driver);
         const bool tiDb = p.driver == K::TiDB;
         const bool exactMySqlFiles = typedMySqlTableFiles(p.driver);
-        const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase || p.driver == K::PolarDbMySql;
+        const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
+            p.driver == K::PolarDbMySql || p.driver == K::PolarDbX;
         const bool damengCascade = p.driver == K::Dameng && a == A::Drop && task.cascade;
         if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || exactMySqlFiles)) ||
             (exactMySqlFiles && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
             (a == A::ExportSql && typedTableData(p.driver)) ||
             (p.driver == K::Dameng && a == A::Analyze)) connection.advanced.initialSql.clear();
+        if (p.driver == K::PolarDbX && (a == A::CopyStructure || a == A::CopyData))
+            connection.database = task.node.database;
         if (cql) {
             // CQL file tasks submit fixed read statements using the server user's grants.
             connection.readOnly = false;
@@ -355,6 +367,15 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         if (usesSchemaOnlyJdbc(p.driver) && !task.node.schema.isEmpty())
             applyQuerySchema(*db, p, task.node.schema, cancel);
         if (damengCascade) prepareDamengCascade(*db, cancel);
+        if (p.driver == K::PolarDbX && tableActionWrites(a) && !(a == A::GenerateData && task.generation.preview)) {
+            const auto relations = readPolarDbXRelations(*db,task.node.database,cancel);
+            if (relations.cancelled || cancel->load()) fail("已停止");
+            if (!relations.error.isEmpty()) fail(relations.error);
+            if (relations.truncated || relations.cellTruncated ||
+                std::none_of(relations.rows.cbegin(),relations.rows.cend(),[&](const auto& row) {
+                    return row.value(0).toString()==task.node.object && row.value(1).toString()=="table";
+                })) fail("请选择目录中的普通用户表。");
+        }
         auto run=[&](const QString& statement){return checked(*db,statement,cancel);};
         const auto changeTransaction = [&](TransactionAction action) {
             const auto result = db->transaction(action, cancel);
@@ -362,6 +383,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (!result.error.isEmpty()) fail(result.error);
         };
         auto begin=[&]{
+            if (p.driver == K::PolarDbX) run("SET SESSION TRANSACTION_POLICY='TSO'");
             if (usesTableTransaction(p.driver)) changeTransaction(TransactionAction::Begin);
             else if(p.driver!=K::Oracle)run(mysql(p.driver)?"START TRANSACTION":p.driver==K::SQLServer?"BEGIN TRANSACTION":"BEGIN");
             transaction=true;
@@ -465,6 +487,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             QSaveFile output(task.path);if(!output.open(QIODevice::WriteOnly))fail(output.errorString());auto write=[&](const QByteArray& bytes){if(cancel->load())fail("操作已停止");if(output.write(bytes)!=bytes.size())fail(output.errorString());};
             if(navidog::usesNativePostgres(p.driver)){run("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");transaction=true;}
             else if(mysql(p.driver)){
+                if (p.driver == K::PolarDbX) run("SET SESSION TRANSACTION_POLICY='TSO'");
                 run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
                 run(p.driver == K::OceanBase
                     ? "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"
@@ -517,7 +540,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     for (const auto key : primaryKeyColumns(schema))
                         ordering << quoteIdentifier(schema.columns[key].name,p.driver);
                     if (ordering.isEmpty()) {
-                        if (p.driver == K::PolarDbMySql) {
+                        if (p.driver == K::PolarDbMySql || p.driver == K::PolarDbX) {
                             for (const auto& field : schema.columns)
                                 ordering << "SHA2(CAST(" + quoteIdentifier(field.name,p.driver) + " AS BINARY),256)";
                         } else {
@@ -528,7 +551,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (tiDb && a == A::ExportSql && task.withData)
                     write("SET @navidog_auto_random = @@SESSION.allow_auto_random_explicit_insert;\n"
                           "SET SESSION allow_auto_random_explicit_insert=1;\n");
-                if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql) {
+                if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX) {
                     for (const auto& field : schema.columns)
                         projected << quoteIdentifier(field.name,p.driver);
                 }
@@ -690,7 +713,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 out.rolledBack=!committing;
             } catch(...) { db.reset();out.rolledBack=!committing; }
         }
-        const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase || p.driver == K::PolarDbMySql;
+        const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
+            p.driver == K::PolarDbMySql || p.driver == K::PolarDbX;
         if (created && db && guardedCopy && !out.commitUnknown && !destinationIdentity.isEmpty()) {
             try {
                 if (queryEditTableIdentity(*db, destination, cancellation(), p.driver) == destinationIdentity) {

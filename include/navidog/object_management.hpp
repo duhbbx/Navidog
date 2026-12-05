@@ -13,7 +13,7 @@ enum class CatalogObjectChange {
     SetMaterializedViewOwner, SetMaterializedViewTablespace, SetMaterializedViewComment,
     SetMaterializedViewRefreshMethod, SetMaterializedViewRefreshMode, SetMaterializedViewRewrite,
     SetMaterializedViewLogging, SetMaterializedViewParallel, SetMaterializedViewNestedRefresh,
-    SetMaterializedViewTaskState
+    SetMaterializedViewTaskState, CreateMaterializedViewSchedule
 };
 struct CatalogObjectDetails {
     QVector<QPair<QString, QString>> properties;

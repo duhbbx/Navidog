@@ -14,6 +14,9 @@ bool supportsMaterializedViewRefresh(DatabaseKind);
 bool mysqlHeatWaveAvailable(Database&, const Cancellation&);
 bool oceanBaseMySqlMaterializedViewsAvailable(Database&, const Cancellation&);
 bool polarDbMySqlMaterializedViewsAvailable(Database&, const Cancellation&);
+QueryResult readPolarDbXRelations(Database&, const QString& database, const Cancellation&);
+QString readPolarDbXMaterializedViewDefinition(Database&, const ConnectionProfile&, const CatalogNode&,
+                                              const Cancellation&);
 bool isMySqlMaterializedViewDefinition(const QString&);
 std::optional<bool> mysqlViewMaterialization(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode&);

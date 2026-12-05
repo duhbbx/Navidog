@@ -63,7 +63,7 @@ QStringList readMySqlAccountGrants(Database &, const MySqlAccountKey &,
                                    const Cancellation &);
 QStringList readMySqlPrivilegeTables(Database &, const QString &database,
                                      const Cancellation &);
-QStringList mySqlScopePrivileges(MySqlPrivilegeScope);
+QStringList mySqlScopePrivileges(MySqlPrivilegeScope, DatabaseKind = DatabaseKind::MySQL);
 QString previewMySqlAccountChange(DatabaseKind, const MySqlAccountChange &,
                                   bool partialRevokes);
 void applyMySqlAccountChange(Database &, const ConnectionProfile &,

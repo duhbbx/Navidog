@@ -1,3 +1,4 @@
+#include "navidog/view_design.hpp"
 #include "navidog/query_data_source.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/database_sql.hpp"
@@ -197,7 +198,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return driver == DatabaseKind::MySQL || driver == DatabaseKind::MariaDB ||
         driver == DatabaseKind::TiDB || driver == DatabaseKind::OceanBase ||
-        driver == DatabaseKind::PolarDbMySql ||
+        driver == DatabaseKind::PolarDbMySql || driver == DatabaseKind::PolarDbX ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
@@ -253,6 +254,41 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         }
         return QString::fromLatin1(QCryptographicHash::hash(input, QCryptographicHash::Sha256).toHex()) +
                '/' + QString::number(id);
+    }
+    if (driver == DatabaseKind::PolarDbX) {
+        if (node.database.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node)) return {};
+        const auto catalog = readPolarDbXRelations(database,node.database,cancel);
+        if (catalog.cancelled || catalog.truncated || catalog.cellTruncated || !catalog.error.isEmpty() ||
+            std::none_of(catalog.rows.cbegin(),catalog.rows.cend(),[&](const auto& row) {
+                return row.value(0).toString()==node.object && row.value(1).toString()=="table";
+            })) return {};
+        ConnectionProfile profile;
+        profile.driver = driver;
+        const auto topology = database.execute("SHOW TOPOLOGY FROM " + tableQualifiedName(profile,node),
+                                               {4096,4*1024*1024,4096},cancel);
+        if (topology.cancelled || topology.truncated || topology.cellTruncated ||
+            !topology.error.isEmpty() || topology.rows.isEmpty()) return {};
+        const auto column = [&](const QString& name) {
+            for (int i=0; i<topology.columns.size(); ++i)
+                if (topology.columns[i].compare(name,Qt::CaseInsensitive)==0) return i;
+            return -1;
+        };
+        const int physicalTable = column("TABLE_NAME");
+        const int physicalDatabase = column("PHY_DB_NAME");
+        const int dataNode = column("DN_ID");
+        if (physicalTable<0 || physicalDatabase<0 || dataNode<0) return {};
+        QList<QByteArray> physicalNames;
+        for (const auto& row : topology.rows) {
+            const auto table = row.value(physicalTable).toByteArray();
+            const auto owner = row.value(physicalDatabase).toByteArray();
+            const auto server = row.value(dataNode).toByteArray();
+            if (table.isEmpty() || owner.isEmpty() || server.isEmpty()) return {};
+            physicalNames << server + '\0' + owner + '\0' + table;
+        }
+        std::sort(physicalNames.begin(),physicalNames.end());
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        for (const auto& entry : physicalNames) hash.addData(entry+'\0');
+        return QString::fromLatin1(hash.result().toHex());
     }
     if (driver == DatabaseKind::OceanBase) {
         if (isSystemCatalogNode(driver,node) || node.database.isEmpty() || node.object.isEmpty())
@@ -374,7 +410,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind));
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && kind != K::MySQL && kind != K::MariaDB && kind != K::TiDB && kind != K::OceanBase &&
-         kind != K::PolarDbMySql && kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
+         kind != K::PolarDbMySql && kind != K::PolarDbX && kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
         return {};
     try {
         const auto relation = simpleSelect(text, kind);
@@ -407,7 +443,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             return QueryDataSource{"main", "main", row.value(1).toString(), relation->filter};
         }
         if (kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB || kind == K::OceanBase ||
-            kind == K::PolarDbMySql) {
+            kind == K::PolarDbMySql || kind == K::PolarDbX) {
             QString db;
             if (owned) {
                 db = relation->names.first();

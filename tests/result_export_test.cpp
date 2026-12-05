@@ -34,12 +34,34 @@ public:
     QString version = "9.5.0", pdAddress = "pd-a:2379";
     quint64 tablet = 900;
     QString tenant = "dev";
+    QString physicalSuffix = "4oB9";
+    QString distributedTableDdl;
+    bool showMaterialized = false;
     bool tiDb() const { return version.contains("TiDB"); }
     bool oceanBase() const { return version.contains("OceanBase"); }
 
     QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
         if (sql == "SELECT @@SESSION.sql_mode")
             return mockRows({{"STRICT_TRANS_TABLES"}});
+        if (version.contains("PolarDB-X")) {
+            if (sql == "SHOW FULL TABLES FROM `sample`") {
+                if (showMaterialized) return mockRows({{"items","BASE TABLE"},{"items_Materialized","VIEW"}});
+                return mockRows({{"items","BASE TABLE"}});
+            }
+            if (sql == "SHOW TOPOLOGY FROM `sample`.`items`") {
+                auto topology = mockRows({{"items_"+physicalSuffix,"sample_001","node-1"},
+                                          {"items_"+physicalSuffix+"2","sample_002","node-2"}});
+                topology.columns = {"TABLE_NAME","PHY_DB_NAME","DN_ID"};
+                return topology;
+            }
+            if (!distributedTableDdl.isEmpty() && sql.startsWith("SHOW CREATE TABLE "))
+                return mockRows({{"items", distributedTableDdl}});
+            if (sql.startsWith("SELECT engine,table_collation,row_format,table_comment"))
+                return mockRows({{"InnoDB","utf8mb4_bin","Compact",""}});
+            if (sql.startsWith("SELECT index_name,non_unique"))
+                return mockRows({{"PRIMARY",0,1,"id",QVariant{},"A","BTREE",""}});
+            if (sql.contains("information_schema.referential_constraints")) return {};
+        }
         if (tiDb()) {
             if (sql.contains("information_schema.CLUSTER_INFO"))
                 return canReadIdentity ? mockRows({{pdAddress},{"pd-b:2379"}}) : QueryResult{};
@@ -419,6 +441,52 @@ private slots:
         procedure.node.database = "sample";
         procedure.node.object = "record_count";
         QCOMPARE(mysqlRoutineCallSql(profile.driver,procedure,{}),QString("CALL `sample`.`record_count`();"));
+    }
+    void polarDbXCachedEditingAndAccountPlansUseLogicalDatabaseScope() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::PolarDbX;
+        profile.database = "sample";
+        MySqlCatalog db;
+        db.version = "5.7.25-PolarDB-X-5.4.20";
+        const auto cancel = cancellation();
+        QueryResult snapshot;
+        snapshot.columns = {"id"};
+        snapshot.rows = {{1}};
+        const auto source = queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(source && source->editableSnapshot);
+        const auto node = source->editableSnapshot->table.node;
+        const auto original = node.tableProperties.value("queryEditIdentity").toString();
+        QVERIFY(!original.isEmpty());
+        QCOMPARE(queryEditTableIdentity(db,node,cancel,profile.driver),original);
+        db.physicalSuffix = "n2";
+        QVERIFY(queryEditTableIdentity(db,node,cancel,profile.driver)!=original);
+        db.distributedTableDdl = "CREATE TABLE `items` (`id` INT PRIMARY KEY, "
+            "GLOBAL INDEX `idx_global` (`id`) COVERING (`status`) PARTITION BY KEY (`id`), "
+            "CLUSTERED COLUMNAR INDEX `idx_columns` (`id`) PARTITION BY KEY (`id`)) ENGINE=InnoDB";
+        const auto definition = readTableDefinition(db,profile,node,cancel);
+        QCOMPARE(definition.objects.size(),2);
+        QCOMPARE(definition.objects.at(0).method,QString("GLOBAL"));
+        QCOMPARE(definition.objects.at(1).method,QString("CLUSTERED COLUMNAR"));
+        QVERIFY(!definition.objects.at(1).protectedReason.isEmpty());
+        auto edited = definition;
+        edited.objects.removeLast();
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,definition,edited),std::runtime_error);
+        db.showMaterialized = true;
+        QVERIFY(queryEditTableIdentity(db,node,cancel,profile.driver).isEmpty());
+        MySqlAccountChange account;
+        account.key = {"sample","localhost"};
+        account.password = "fixture-secret";
+        account.action = MySqlAccountAction::SetPassword;
+        const auto password = previewMySqlAccountChange(profile.driver,account,false);
+        QVERIFY(password.contains("PASSWORD('[密码已隐藏]')"));
+        QVERIFY(!password.contains(account.password));
+        account.action = MySqlAccountAction::Grant;
+        account.privilegesOn = {MySqlPrivilegeScope::Database,"sample_dev",{}};
+        account.privileges = {"SELECT","INDEX"};
+        QCOMPARE(previewMySqlAccountChange(profile.driver,account,false),
+                 QString("GRANT SELECT, INDEX ON `sample_dev`.* TO `sample`@`localhost`"));
+        account.privilegesOn.scope = MySqlPrivilegeScope::Global;
+        QVERIFY_EXCEPTION_THROWN(previewMySqlAccountChange(profile.driver,account,false),std::runtime_error);
     }
     void tidbResultEditingPinsTheClusterAndTableIdentity() {
         ConnectionProfile profile;

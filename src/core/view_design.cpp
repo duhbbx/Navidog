@@ -2,6 +2,7 @@
 #include "navidog/database_sql.hpp"
 #include <QUuid>
 #include <QVersionNumber>
+#include <QSet>
 #include <stdexcept>
 
 namespace navidog {
@@ -40,7 +41,7 @@ QVector<Clause> preservedClauses(const QByteArray& bytes,K kind) {
 DatabaseKind viewSqlKind(DatabaseKind k) {
     switch(k){
     case K::CustomMySql:case K::Dolt:case K::GreatSql:case K::GoldenDb:
-    case K::TdSql:case K::PolarDbX:case K::PolarDbXStandard:return K::MySQL;
+    case K::TdSql:case K::PolarDbXStandard:return K::MySQL;
     case K::CustomPostgres:case K::Doltgres:case K::Cloudberry:case K::OpenTenBase:
     case K::HighGo:case K::Vastbase:case K::GBase8c:case K::IvorySql:case K::MogDb:return K::PostgreSQL;
     case K::SelectDb:return K::Doris;
@@ -126,6 +127,72 @@ bool polarDbMySqlMaterializedViewsAvailable(Database& db, const Cancellation& ca
     }
 }
 
+QueryResult readPolarDbXRelations(Database& db, const QString& database, const Cancellation& cancel) {
+    if (database.isEmpty()) fail("请选择 PolarDB-X 数据库。");
+    auto result = db.execute("SHOW FULL TABLES FROM " + quoteIdentifier(database,K::PolarDbX),
+                             {10000,8*1024*1024,4096},cancel);
+    if (!result.error.isEmpty() || result.cancelled || cancel->load()) return result;
+    QSet<QString> tables, views;
+    for (const auto& row : result.rows) {
+        const auto type = row.value(1).toString();
+        const auto name = row.value(0).toString().toCaseFolded();
+        if (type == "BASE TABLE") tables << name;
+        if (type == "VIEW") views << name;
+    }
+    const QString suffix = "_materialized";
+    QVector<QVector<QVariant>> relations;
+    for (const auto& row : result.rows) {
+        const auto name = row.value(0).toString();
+        const auto exact = name.toCaseFolded();
+        const auto type = row.value(1).toString();
+        if (type == "BASE TABLE") {
+            // PolarDB-X stores materialized rows in the base table and the
+            // stored SELECT in a companion view with the engine's suffix.
+            const auto kind = views.contains(exact+suffix) ? "materializedView" : "table";
+            relations << QVector<QVariant>{name,kind};
+        } else if (type == "MATERIALIZED VIEW") {
+            relations << QVector<QVariant>{name,"materializedView"};
+        } else if (type == "VIEW" && !(exact.endsWith(suffix) && tables.contains(exact.chopped(suffix.size())))) {
+            relations << QVector<QVariant>{name,"view"};
+        }
+    }
+    result.rows = std::move(relations);
+    result.columns = {"name","kind"};
+    return result;
+}
+
+QString readPolarDbXMaterializedViewDefinition(Database& db, const ConnectionProfile& profile,
+                                               const CatalogNode& node, const Cancellation& cancel) {
+    const auto database = node.database.isEmpty() ? profile.database : node.database;
+    const auto catalog = readPolarDbXRelations(db,database,cancel);
+    if (catalog.cancelled || cancel->load()) fail("已停止");
+    if (!catalog.error.isEmpty()) fail(catalog.error);
+    if (catalog.truncated || catalog.cellTruncated || std::none_of(catalog.rows.cbegin(),catalog.rows.cend(),
+        [&](const auto& row) { return row.value(0).toString()==node.object && row.value(1).toString()=="materializedView"; }))
+        fail("无法确认 PolarDB-X 物化视图及其存储对象，请刷新目录。");
+    auto companion = node;
+    companion.object += "_Materialized";
+    const auto found = db.executeDefinition("SHOW CREATE VIEW " + viewQualifiedName(profile,companion),
+                                            {2,4*1024*1024,2*1024*1024},cancel);
+    if (found.cancelled || cancel->load()) fail("已停止");
+    if (!found.error.isEmpty()) fail(found.error);
+    if (found.truncated || found.cellTruncated || found.rows.size()!=1)
+        fail("无法完整读取 PolarDB-X 保存的查询定义。");
+    const auto ddl = found.rows.front().value(1).toString().toUtf8();
+    const auto parsed = sql::lex(std::string_view(ddl.constData(),ddl.size()),sql::Dialect::MySQL);
+    if (parsed.diagnostics.empty()) {
+        for (const auto& token : parsed.tokens) {
+            if (token.kind!=sql::TokenKind::Word ||
+                ddl.mid(token.begin,token.end-token.begin).toUpper()!="AS") continue;
+            const auto query = QString::fromUtf8(ddl.mid(token.end)).trimmed();
+            if (!query.isEmpty())
+                return "CREATE MATERIALIZED VIEW " + viewQualifiedName(profile,node) + " AS " + query;
+            break;
+        }
+    }
+    fail("服务器未返回可识别的物化视图查询。");
+}
+
 bool isMySqlMaterializedViewDefinition(const QString& definition) {
     const auto bytes = definition.toUtf8();
     const auto parsed = sql::lex(bytes.toStdString(),sql::Dialect::MySQL);
@@ -162,7 +229,7 @@ std::optional<bool> mysqlViewMaterialization(Database& db, const ConnectionProfi
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
     return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || k==K::MySQL || k==K::OceanBase ||
-        k==K::PolarDbMySql;
+        k==K::PolarDbMySql || k==K::PolarDbX;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
     return n.kind == "materializedView" && !QUuid(n.key).isNull();
@@ -235,7 +302,7 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
     const bool clickhouse = p.driver == K::ClickHouse;
     const bool mysql = p.driver == K::MySQL;
     const bool oceanBase = p.driver == K::OceanBase;
-    const bool polar = p.driver == K::PolarDbMySql;
+    const bool polar = p.driver == K::PolarDbMySql || p.driver == K::PolarDbX;
     if(n.object.isEmpty() || ((clickhouse || mysql || oceanBase || polar) ? n.database.isEmpty() && p.database.isEmpty() : n.schema.isEmpty()) ||
        n.object.contains(QChar(0)) || n.schema.contains(QChar(0)) || n.database.contains(QChar(0)))
         fail("请重新选择带完整名称的物化视图");

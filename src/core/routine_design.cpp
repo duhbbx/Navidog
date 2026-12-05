@@ -28,7 +28,7 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     case K::MogDb: case K::IvorySql:
         return K::PostgreSQL;
     case K::CustomMySql: case K::Dolt: case K::GoldenDb: case K::TdSql:
-    case K::GreatSql: case K::PolarDbX: case K::PolarDbXStandard:
+    case K::GreatSql: case K::PolarDbXStandard:
         return K::MySQL;
     case K::Dameng: case K::YashanDb:
         return K::Oracle;

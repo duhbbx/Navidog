@@ -611,7 +611,7 @@ bool supportsSequenceRename(K k) {
         k == K::Doltgres)
         return false;
     const auto f = family(k);
-    return f == Family::Postgres || f == Family::Maria || f == Family::TiDB || usesOracleSql(k) || k == K::SQLServer ||
+    return f == Family::Postgres || f == Family::Maria || f == Family::TiDB || k == K::PolarDbX || usesOracleSql(k) || k == K::SQLServer ||
            k == K::Dameng || f == Family::Snowflake;
 }
 bool supportsSequenceCascade(K k) {
@@ -1141,6 +1141,12 @@ QString sequenceRenameSql(const ConnectionProfile &p, const CatalogNode &n,
                quote(newName, p.driver);
     auto renamed = n;
     renamed.object = newName;
+    if (p.driver == K::PolarDbX) {
+        if (newName.size() > 64 || newName.endsWith(' ') || newName.startsWith("AUTO_SEQ_",Qt::CaseInsensitive) ||
+            n.object.startsWith("AUTO_SEQ_",Qt::CaseInsensitive))
+            fail("请输入用户序列的新名称，最长 64 个字符。表自增序列随所属表管理。");
+        return "RENAME SEQUENCE " + sequenceQualifiedName(p,n) + " TO " + sequenceQualifiedName(p,renamed);
+    }
     if (p.driver == K::TiDB) {
         if (newName.size() > 64 || newName.endsWith(' '))
             fail("请填写不超过 64 个字符的 TiDB 序列名称。");

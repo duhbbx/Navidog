@@ -209,9 +209,25 @@ QString compileMessages(Database& db, const ConnectionProfile& profile, const Ca
     return messages.join('\n');
 }
 
+QueryResult readPolarDbXViewSchedule(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+    if (node.database.isEmpty() || node.object.isEmpty()) fail("请选择物化视图所在的数据库。");
+    const auto result = db.executeBound(
+        "SELECT SCHEDULE_ID,STATE,SCHEDULE_EXPR,NEXT_FIRETIME FROM information_schema.SCHEDULE_JOBS "
+        "WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND JOB_TYPE='REFRESH_MATERIALIZED_VIEW'",
+        {node.database,node.object},{100,65536,4096},cancel);
+    if (result.cancelled || cancel->load()) fail("已停止");
+    if (!result.error.isEmpty()) fail(result.error);
+    if (result.truncated || result.cellTruncated) fail("物化视图任务目录未完整返回。");
+    return result;
+}
+
 void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profile,
                                     const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind != "materializedView") return;
+    if (profile.driver == K::PolarDbX) {
+        readPolarDbXMaterializedViewDefinition(db,profile,node,cancel);
+        return;
+    }
     if (profile.driver == K::MySQL || profile.driver == K::OceanBase || profile.driver == K::PolarDbMySql) {
         readSourceDefinition(db,profile,node,cancel);
         if (profile.driver == K::PolarDbMySql && !node.key.isEmpty()) {
@@ -340,7 +356,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
         if (usesNativePostgres(driver) || driver == K::Oracle || driver == K::SQLite) return {driver, M::Column};
     }
     if (kind == "index") {
-        if (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::OceanBase || driver == K::PolarDbMySql)
+        if (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::OceanBase || driver == K::PolarDbMySql || driver == K::PolarDbX)
             return {driver, M::MySqlIndex};
         if (usesNativePostgres(driver) || driver == K::Oracle) return {driver, M::Index};
     }
@@ -740,6 +756,8 @@ QVector<CatalogObjectChange> materializedViewSettings(K driver) {
         return {Change::SetMaterializedViewParallel, Change::SetMaterializedViewNestedRefresh};
     if (driver == K::PolarDbMySql)
         return {Change::SetMaterializedViewTaskState};
+    if (driver == K::PolarDbX)
+        return {Change::CreateMaterializedViewSchedule,Change::SetMaterializedViewTaskState};
     if (driver == K::Oracle)
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
                 Change::SetMaterializedViewRewrite, Change::SetMaterializedViewLogging,
@@ -764,6 +782,7 @@ QString materializedViewSettingName(Change option) {
     case Change::SetMaterializedViewParallel: return "查询并行度";
     case Change::SetMaterializedViewNestedRefresh: return "嵌套视图刷新策略";
     case Change::SetMaterializedViewTaskState: return "定时刷新任务";
+    case Change::CreateMaterializedViewSchedule: return "创建定时刷新任务";
     default: return {};
     }
 }
@@ -780,6 +799,7 @@ QString materializedViewSettingKey(Change option) {
     case Change::SetMaterializedViewParallel: return "parallel";
     case Change::SetMaterializedViewNestedRefresh: return "nestedRefresh";
     case Change::SetMaterializedViewTaskState: return "taskState";
+    case Change::CreateMaterializedViewSchedule: return "schedule";
     default: return {};
     }
 }
@@ -825,7 +845,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     const auto db = node.database.isEmpty() ? profile.database.toLower() : node.database.toLower();
     auto scopeNode = node;
     scopeNode.database = db;
-    if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind == K::TiDB) &&
+    if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind == K::TiDB || kind == K::PolarDbX) &&
          isSystemCatalogNode(kind, scopeNode)) ||
         ((usesNativePostgres(kind) || kind == K::OpenGauss) &&
             (schema.startsWith("pg_") || schema == "information_schema")) ||
@@ -838,8 +858,24 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         const auto name = viewQualifiedName(profile, node);
         const auto prefix = "ALTER MATERIALIZED VIEW " + name;
         const auto value = newName.trimmed();
-        if (change == Change::SetMaterializedViewTaskState && (value == "STOP" || value == "RESTART"))
-            return value + " MATERIALIZED VIEW TASK FOR TABLE " + name;
+        if (change == Change::CreateMaterializedViewSchedule) {
+            const auto fields = value.simplified().split(' ');
+            if (value.size()>128 || fields.size()<6 || fields.size()>7 ||
+                !QRegularExpression("^[0-9A-Za-z?*/# ,-]+$").match(value).hasMatch())
+                fail("请输入包含 6 或 7 个字段的 Quartz Cron 表达式。");
+            return "CREATE SCHEDULE FOR REFRESH_MATERIALIZED_VIEW ON " + name + " CRON '" + fields.join(' ') + "'";
+        }
+        if (change == Change::SetMaterializedViewTaskState) {
+            if (kind == K::PolarDbX) {
+                bool valid = false;
+                const auto id = value.section(':',1).toLongLong(&valid);
+                const auto action = value.section(':',0,0);
+                if (valid && id>0 && (action=="PAUSE" || action=="CONTINUE"))
+                    return action + " SCHEDULE " + QString::number(id);
+            } else if (value == "STOP" || value == "RESTART") {
+                return value + " MATERIALIZED VIEW TASK FOR TABLE " + name;
+            }
+        }
         if (change == Change::SetMaterializedViewComment) {
             if (newName.size() > 4096 || newName.contains(QChar(0)))
                 fail("物化视图注释应在 4096 字符内");
@@ -1175,6 +1211,28 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 add(props, "索引视图", info.indexed ? "是" : "否");
                 for (const auto& index : info.indexes) add(props, index.first, index.second);
             }
+        } else if (node.kind == "materializedView" && profile.driver == K::PolarDbX) {
+            try {
+                const auto jobs = readPolarDbXViewSchedule(db,node,cancel);
+                details.settings["scheduleVisible"] = true;
+                if (!jobs.rows.isEmpty()) add(props,"定时刷新任务数",QString::number(jobs.rows.size()));
+                if (jobs.rows.size()==1) {
+                    const auto& job = jobs.rows.front();
+                    const auto id = job.value(0).toString();
+                    const auto state = job.value(1).toString();
+                    details.settings["scheduleId"] = id;
+                    details.settings["taskState"] = (state.compare("ENABLED",Qt::CaseInsensitive)==0
+                        ? QString("CONTINUE:") : QString("PAUSE:")) + id;
+                    add(props,"定时刷新状态",state);
+                    add(props,"刷新计划",job.value(2).toString());
+                    add(props,"下次刷新",job.value(3).toString());
+                } else if (jobs.rows.size()>1) {
+                    details.settings["multipleSchedules"] = true;
+                }
+            } catch (const std::exception& error) {
+                if (cancel->load()) throw;
+                details.warning = QString::fromUtf8(error.what());
+            }
         } else if (node.kind == "materializedView" && profile.driver == K::PolarDbMySql) {
             QueryResult result;
             try {
@@ -1364,9 +1422,10 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         const bool checkedViewRename = (profile.driver == K::TiDB || profile.driver == K::OceanBase ||
             profile.driver == K::PolarDbMySql) && node.kind == "view" && change == Change::Rename;
         const bool polarView = profile.driver == K::PolarDbMySql && node.kind == "materializedView";
+        const bool polarXView = profile.driver == K::PolarDbX && node.kind == "materializedView";
         const bool oceanBaseRefresh = profile.driver == K::OceanBase && change == Change::RefreshMaterializedView;
         if (oceanBaseRefresh) targetProfile.database = node.database;
-        if (damengCascade || heatWaveRefresh || checkedViewRename || oceanBaseRefresh || polarView ||
+        if (damengCascade || heatWaveRefresh || checkedViewRename || oceanBaseRefresh || polarView || polarXView ||
             (profile.driver == K::TiDB && change == Change::Rename)) targetProfile.advanced.initialSql.clear();
         auto db = connectDatabase(targetProfile);
         if (damengCascade) prepareDamengCascade(*db, cancel);
@@ -1410,6 +1469,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if (node.kind=="sequence") {
             verifySequenceSessionScope(*db,profile,node,cancel);
+            if (profile.driver == K::PolarDbX && change == Change::Rename)
+                readSequenceDefinition(*db,profile,node,cancel);
             if ((profile.driver == K::MariaDB || profile.driver == K::TiDB) && change == Change::Rename) {
                 const auto current = read(*db, "SHOW CREATE SEQUENCE " +
                     sequenceQualifiedName(profile, node), cancel);
@@ -1438,6 +1499,15 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if (polarView && !polarDbMySqlMaterializedViewsAvailable(*db,cancel))
             fail("当前 PolarDB MySQL 内核版本未提供物化视图。");
         verifyMaterializedViewIdentity(*db, profile, node, cancel);
+        if (polarXView && (change == Change::CreateMaterializedViewSchedule ||
+                          change == Change::SetMaterializedViewTaskState)) {
+            const auto scheduled = readPolarDbXViewSchedule(*db,node,cancel);
+            if (change == Change::CreateMaterializedViewSchedule && !scheduled.rows.isEmpty())
+                fail("此物化视图已存在定时任务，请刷新后查看。");
+            if (change == Change::SetMaterializedViewTaskState &&
+                (scheduled.rows.size()!=1 || scheduled.rows.front().value(0).toString()!=newName.section(':',1)))
+                fail("物化视图定时任务已变化，请刷新后重新选择。");
+        }
         if (change == Change::Rename && profile.driver == K::ClickHouse && node.kind == "view") {
             // Enforce both dependency checks in the DDL session, including ordinary dependent views.
             read(*db, "SET check_table_dependencies=1, check_referential_table_dependencies=1", cancel);

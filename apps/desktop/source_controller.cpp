@@ -430,7 +430,11 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
         const auto target = value();
         try {
             preview->setPlainText(navidog::catalogObjectChangeSql(*profile, node, property, target) + ";");
-            apply->setEnabled(!dialog.saving && target != current.value(navidog::materializedViewSettingKey(property)).toString());
+            const bool existingSchedule = current.contains("scheduleId") || current.value("multipleSchedules").toBool();
+            const bool canCreateSchedule = property != Change::CreateMaterializedViewSchedule ||
+                (current.value("scheduleVisible").toBool() && !existingSchedule);
+            apply->setEnabled(!dialog.saving && canCreateSchedule &&
+                target != current.value(navidog::materializedViewSettingKey(property)).toString());
         } catch (const std::exception& error) {
             preview->setPlaceholderText(QString::fromUtf8(error.what()));
         }
@@ -456,8 +460,17 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
             choice->addItem("级联非一致刷新", "INCONSISTENT");
             choice->addItem("级联一致刷新", "CONSISTENT");
         } else if (property == Change::SetMaterializedViewTaskState) {
-            choice->addItem("暂停定时刷新", "STOP");
-            choice->addItem("恢复定时刷新", "RESTART");
+            if (profile->driver == navidog::DatabaseKind::PolarDbX) {
+                const auto id = current.value("scheduleId").toString();
+                if (id.isEmpty()) choice->addItem("无可操作的定时刷新任务",QString{});
+                else {
+                    choice->addItem("暂停定时刷新","PAUSE:"+id);
+                    choice->addItem("恢复定时刷新","CONTINUE:"+id);
+                }
+            } else {
+                choice->addItem("暂停定时刷新", "STOP");
+                choice->addItem("恢复定时刷新", "RESTART");
+            }
         } else if (property == Change::SetMaterializedViewLogging) {
             choice->addItem("记录日志", "LOGGING");
             choice->addItem("最少日志", "NOLOGGING");
@@ -473,7 +486,7 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
             name->setText(prior);
             name->setPlaceholderText(property == Change::SetMaterializedViewParallel
                 ? (profile->driver == navidog::DatabaseKind::OceanBaseOracle ? "正整数" : "正整数或 DEFAULT")
-                : QString{});
+                : property == Change::CreateMaterializedViewSchedule ? "Quartz Cron，例如 0 0 3 * * ?" : QString{});
         }
         rebuild();
     };

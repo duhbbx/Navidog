@@ -788,7 +788,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
       return "SELECT chunk_schema, chunk_name FROM timescaledb_information.chunks WHERE hypertable_schema = " +
              sqlLiteral(node.schema, p) + " AND hypertable_name = " + sqlLiteral(node.object, p) + " ORDER BY chunk_name";
   }
-  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb) {
+  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && !isMySqlFamily(p.driver)) {
     if (p.driver==DatabaseKind::ManticoreSearch) return "SHOW STATUS LIKE 'version'";
     return p.driver==DatabaseKind::QuestDb ? "SELECT build()" : "SELECT version()";
   }
@@ -1131,7 +1131,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
     return out;
   }
-  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb) {
+  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && !isMySqlFamily(p.driver)) {
     CatalogResult result;
     result.cancelled = cancel->load();
     if (!result.cancelled && n.kind == "connection")
@@ -1256,7 +1256,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       if(p.driver==DatabaseKind::SQLite)folder("triggers","触发器");
       if (mysql(p)) {
         if (!isSystemCatalogNode(p.driver,n) &&
-            ((p.driver == DatabaseKind::MySQL && mysqlHeatWaveAvailable(db,cancel)) ||
+            (p.driver == DatabaseKind::PolarDbX || (p.driver == DatabaseKind::MySQL && mysqlHeatWaveAvailable(db,cancel)) ||
              (p.driver == DatabaseKind::OceanBase && oceanBaseMySqlMaterializedViewsAvailable(db,cancel)) ||
              (p.driver == DatabaseKind::PolarDbMySql && polarDbMySqlMaterializedViewsAvailable(db,cancel))))
           folder("materializedViews", "物化视图");
@@ -1375,7 +1375,17 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         const auto index = columns.indexOf(field.key);
         if (index >= 0) fields.append(qMakePair(int(index), QString::fromLatin1(field.key)));
       }
+      QSet<QString> materialized;
+      if (p.driver == DatabaseKind::PolarDbX) {
+        const auto relations = readPolarDbXRelations(db,n.database,cancel);
+        if (relations.cancelled || cancel->load()) { out.cancelled=true; return out; }
+        if (!relations.error.isEmpty()) { out.error=relations.error; return out; }
+        out.truncated |= relations.truncated || relations.cellTruncated;
+        for (const auto& item : relations.rows)
+          if (item.value(1).toString()=="materializedView") materialized.insert(item.value(0).toString());
+      }
       for (const auto& row : rows.rows) {
+        if (materialized.contains(row.value(name).toString())) continue;
         auto table = child(n, "table", row.value(name).toString(), true, "BASE TABLE");
         for (const auto& field : fields) {
           const auto value = row.value(field.first);
@@ -1383,6 +1393,16 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         }
         out.nodes.push_back(std::move(table));
       }
+    } else if (p.driver == DatabaseKind::PolarDbX &&
+               (n.kind == "views" || n.kind == "materializedViews")) {
+      const auto relations = readPolarDbXRelations(db,n.database,cancel);
+      out.error = relations.error;
+      out.cancelled = relations.cancelled || cancel->load();
+      out.truncated = relations.truncated || relations.cellTruncated;
+      const auto kind = n.kind == "views" ? "view" : "materializedView";
+      if (!out.cancelled && out.error.isEmpty())
+        for (const auto& row : relations.rows)
+          if (row.value(1).toString()==kind) out.nodes << child(n,kind,row.value(0).toString());
     } else if (p.driver == DatabaseKind::OceanBase && n.kind == "materializedViews") {
       query("SELECT MVIEW_NAME, REFRESH_MODE FROM oceanbase.DBA_MVIEWS WHERE OWNER=" +
             database + " ORDER BY MVIEW_NAME","materializedView");
@@ -1731,7 +1751,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if(n.kind=="table" && supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
   // Protocol presets formerly exposed only service information. Add namespaces
   // for sequence browsing without pretending every preset supports PG tables.
-  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && n.kind == "connection" &&
+  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && !isMySqlFamily(p.driver) && n.kind == "connection" &&
       (supportsPackages(p.driver) || supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure") || supportsSourceDesign(p.driver,"view"))) {
     const auto protocol=nativeWireProfile(p.driver)->protocol;
     const bool mysql=protocol==DatabaseKind::MySQL;

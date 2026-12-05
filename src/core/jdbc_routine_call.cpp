@@ -281,7 +281,7 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
 
 bool supportsNativeMySqlRoutineCall(DatabaseKind kind) {
     return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
-        kind == DatabaseKind::OceanBase || kind == DatabaseKind::PolarDbMySql;
+        kind == DatabaseKind::OceanBase || kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbX;
 }
 
 QString mysqlRoutineCallSql(DatabaseKind kind,const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& args) {
@@ -312,7 +312,7 @@ QueryResult executeMySqlRoutine(const ConnectionProfile& profile, const SourceDe
             fail("例程参数已变化，请重新读取后调用。");
     }
     if (profile.driver == DatabaseKind::MariaDB || profile.driver == DatabaseKind::OceanBase ||
-        profile.driver == DatabaseKind::PolarDbMySql) {
+        profile.driver == DatabaseKind::PolarDbMySql || profile.driver == DatabaseKind::PolarDbX) {
         const auto mode = current.creationContext.value("packageSpecSqlMode").toString(current.sqlMode);
         if (!QRegularExpression("^[A-Z0-9_,]*$").match(mode).hasMatch()) fail("例程的 SQL 模式无法复用。");
         const auto result = db->executeBound("SET SESSION sql_mode=?", {mode.isEmpty() ? QStringLiteral("") : mode}, {1,8192,1024}, cancel);

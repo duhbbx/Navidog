@@ -1,3 +1,4 @@
+#include "navidog/view_design.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/namespace_design.hpp"
@@ -17,7 +18,7 @@ namespace {
 using K=DatabaseKind;
 bool mysqlEditing(K kind) {
     return kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB || kind == K::OceanBase ||
-        kind == K::PolarDbMySql;
+        kind == K::PolarDbMySql || kind == K::PolarDbX;
 }
 bool usesDriverEditTransaction(K kind) {
     return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) ||
@@ -653,6 +654,14 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
 QString mysqlEditRestriction(Database& db, const ConnectionProfile& profile, const CatalogNode& table,
                              const Cancellation& cancel) {
     const auto schema = table.database.isEmpty() ? profile.database : table.database;
+    if (profile.driver == K::PolarDbX) {
+        const auto catalog = readPolarDbXRelations(db,schema,cancel);
+        if (catalog.cancelled || cancel->load()) fail("已停止");
+        if (catalog.truncated || catalog.cellTruncated || !catalog.error.isEmpty() ||
+            std::none_of(catalog.rows.cbegin(),catalog.rows.cend(),[&](const auto& row) {
+                return row.value(0).toString()==table.object && row.value(1).toString()=="table";
+            })) return "仅普通持久表支持事务编辑。";
+    }
     const auto storage = check(db, "SELECT engine, table_type FROM information_schema.tables "
         "WHERE table_schema=?1 AND table_name=?2", {schema, table.object}, cancel);
     if (storage.rows.size() != 1 || storage.rows[0][1].toString() != "BASE TABLE" ||
@@ -1194,11 +1203,13 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" || primaryKeyColumns(schema).isEmpty())fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
-        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
+        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX)
             connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
             check(*db,"SET SESSION foreign_key_checks=1",{},cancel);
+        if (p.driver == K::PolarDbX)
+            check(*db,"SET SESSION TRANSACTION_POLICY='TSO'",{},cancel);
         const bool sqlServer = p.driver == K::SQLServer;
         const auto table = tableQualifiedName(p, schema.node);
         if (sqlServer) {
@@ -1222,7 +1233,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (p.driver == K::OpenGauss)
                 check(*db, "LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE NOWAIT", {}, cancel);
         } else {
-            if (mysqlEditing(p.driver)) {
+            if (mysqlEditing(p.driver) && p.driver != K::PolarDbX) {
                 check(*db, p.driver == K::OceanBase ? "SET SESSION ob_trx_lock_timeout=5000000"
                                                     : "SET SESSION innodb_lock_wait_timeout=5", {}, cancel);
                 if (p.driver != K::TiDB)

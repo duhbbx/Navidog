@@ -36,6 +36,7 @@ bool systemScope(const QString& scope, K driver) {
     if (usesPostgresCompatibleSql(driver) && (name.startsWith("pg_") || name.startsWith("_timescaledb") || name == "crdb_internal")) return true;
     if (mysql(driver) && QStringList{"mysql","performance_schema","oceanbase","internal"}.contains(name)) return true;
     if (driver == K::TiDB && (name == "metrics_schema" || name == "inspection_schema")) return true;
+    if (driver == K::PolarDbX && (name == "__cdc__" || name == "__meta_db__")) return true;
     if (driver == K::SQLServer && QStringList{"master","model","msdb","tempdb"}.contains(name)) return true;
     if (oracle(driver) && QStringList{"sysaux","xdb","outln","mdsys","ordsys","dbsnmp","dvsys","ctxsys","wmsys"}.contains(name)) return true;
     if (driver == K::Db2 && name.startsWith("sys")) return true;
@@ -378,7 +379,10 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         const bool innodb=std::all_of(in.tables.cbegin(),in.tables.cend(),[](const auto& node) {
             return node.tableProperties.value("ENGINE").toString().compare("InnoDB",Qt::CaseInsensitive)==0;
         });
-        if (innodb) out.transaction="START TRANSACTION";
+        if (innodb) {
+            out.transaction="START TRANSACTION";
+            if (k == K::PolarDbX) out.beforeTransaction << "SET SESSION TRANSACTION_POLICY='TSO'";
+        }
         else out.notes<<"范围包含非 InnoDB 表或引擎状态未知，逐表执行的改动可能无法回滚。";
     }
     if (p.http.enabled && (!out.transaction.isEmpty() || !out.beforeTransaction.isEmpty())) out.blockers<<"此操作需要独立的数据库会话，请使用直连或 SSH 隧道。";
@@ -412,6 +416,8 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     } else if (sqlite && action==A::DeleteRows && cyclic) {
         add("PRAGMA defer_foreign_keys=ON");
         out.notes<<"将外键检查延迟到提交。";
+    } else if (k == K::PolarDbX && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
+        out.blockers << "PolarDB-X 保留分布式外键校验。请先处理循环外键，或使用按依赖排序的删除。";
     } else if (isMySqlFamily(k) && k!=K::TiDB && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
         if (p.http.enabled) out.blockers<<"循环引用需要独立会话设置，请使用直连或 SSH。";
         out.beforeTransaction<<"SET SESSION FOREIGN_KEY_CHECKS=0";
