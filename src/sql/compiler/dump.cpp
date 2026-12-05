@@ -1004,6 +1004,22 @@ void googleSqlUnnestJson(std::ostream &out, const BasicGoogleSqlUnnest<Name> &un
   out << '}';
 }
 
+template<class Qualified, class WriteName>
+void sparkLateralViewJson(std::ostream &out, const BasicSparkLateralView<Qualified> &view, WriteName writeName) {
+  out << ",\"sparkLateralView\":{\"function\":";
+  writeName(view.function);
+  out << ",\"kind\":" << static_cast<int>(view.kind)
+      << ",\"outer\":" << (view.outer ? "true" : "false")
+      << ",\"outerFunction\":" << (view.outerFunction ? "true" : "false") << ",\"range\":";
+  range(out, view.origin);
+  out << ",\"arguments\":[";
+  for (std::size_t i = 0; i < view.arguments.size(); ++i) {
+    if (i) out << ',';
+    out << view.arguments[i];
+  }
+  out << "]}";
+}
+
 void firebirdProcedureSourceJson(std::ostream &out, const FirebirdProcedureSource &procedure) {
   out << ",\"firebirdProcedure\":{\"origin\":";
   range(out, procedure.origin);
@@ -4277,6 +4293,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
     if (t.googleSqlUnnest)
       googleSqlUnnestJson(out, *t.googleSqlUnnest, [&](const auto &part) { names(out, c, {part}); });
+    if (t.sparkLateralView)
+      sparkLateralViewJson(out, *t.sparkLateralView, [&](const auto &name) { names(out, c, name); });
     if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
     oracleFlashbackJson(out, t.oracleFlashback);
     netezzaTimeTravelJson(out, t.netezzaTimeTravel);
@@ -4798,6 +4816,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       if (t.trinoUnnest) trinoUnnestJson(out, t.trinoUnnest->syntax);
       if (t.googleSqlUnnest)
         googleSqlUnnestJson(out, t.googleSqlUnnest->syntax, [&](const auto &name) { out << json(name); });
+      if (t.sparkLateralView)
+        sparkLateralViewJson(out, t.sparkLateralView->syntax, [&](const auto &name) { strings(out, name); });
       if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
       oracleFlashbackJson(out, t.oracleFlashback);
       netezzaTimeTravelJson(out, t.netezzaTimeTravel);

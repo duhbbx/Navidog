@@ -570,6 +570,7 @@ class Inference {
   std::map<std::pair<QueryId, std::size_t>, SqlType> valuesTypes;
   std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> trinoUnnestTypes;
   std::map<QueryId, SqlType> googleSqlValueTypes;
+  std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> sparkLateralViewTypes;
   std::map<std::tuple<QueryId,std::size_t,std::size_t>,SqlType> unpivotTypes;
   std::map<std::pair<QueryId,ExprId>, SqlType> arrayCastTypes;
   std::map<std::pair<QueryId,ExprId>,std::vector<std::size_t>> arrayShapes;
@@ -1378,11 +1379,42 @@ class Inference {
     return input;
   }
 
+  const std::optional<std::vector<ColumnDefinition>> &sparkLateralViewColumns(
+      const ModelStatement &query, std::size_t table, std::size_t depth) {
+    const auto key = std::make_pair(query.id, table);
+    auto [cached, fresh] = sparkLateralViewTypes.try_emplace(key);
+    if (!fresh) return cached->second;
+    const auto &view = query.tables.at(table).sparkLateralView->syntax;
+    if (view.kind == SparkGeneratorKind::Custom) return cached->second;
+    if (view.arguments.size() != 1) {
+      c.report(DiagnosticCode::RoutineArgumentCount, view.origin, "this row generator requires one argument");
+      return cached->second;
+    }
+    const auto argument = view.arguments.front();
+    const auto input = expression(query.id, argument, depth + 1);
+    cached->second = sparkGeneratorColumns(view, input, c.options.extension);
+    if (!cached->second && (input.family != TypeFamily::Unknown || input.structured || !input.opaqueName.empty())) {
+      const auto message = view.kind == SparkGeneratorKind::Inline ? "INLINE requires an array of STRUCT values" :
+          c.options.extension == SqlExtension::Hive && view.kind == SparkGeneratorKind::PosExplode ?
+            "Hive POSEXPLODE requires an array" : "the row generator requires an array or map";
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(argument).origin, message);
+    }
+    return cached->second;
+  }
+
   SqlType binding(const ColumnBinding &binding,std::size_t depth) {
     if(!binding.scope || binding.scope>c.model.queries.size())return {};
     const auto &q=c.model.queries[binding.scope-1];
     if(binding.table>=q.tables.size())return {};
     const auto &table=q.tables[binding.table];SqlType type;
+    if (table.sparkLateralView && table.sparkLateralView->syntax.kind != SparkGeneratorKind::Custom) {
+      const auto &columns = sparkLateralViewColumns(q, binding.table, depth);
+      if (columns && binding.column < columns->size()) {
+        type = *columns->at(binding.column).sqlType;
+        if (nullableTables[q.id - 1][binding.table]) type.nullability = Nullability::Nullable;
+        return type;
+      }
+    }
     if (const auto &source = table.googleSqlUnnest) {
       if (source->offsetColumn == binding.column) {
         type = categoryType(ValueType::Integer, Nullability::NotNull);
@@ -2407,7 +2439,7 @@ class Inference {
       } else if (c.dialect == Dialect::SQLServer) {
         type = sqlServerNumericLiteral(e.value);
         e.type = valueCategory(type);
-      } else if (c.dialect == Dialect::Trino &&
+      } else if ((c.dialect == Dialect::Trino || c.dialect == Dialect::SparkSql) &&
                  e.value.find_first_not_of("0123456789") == std::string::npos) {
         type = trinoIntegerLiteralType(e.value);
       } else if (c.dialect == Dialect::GoogleSql) {
@@ -2975,10 +3007,11 @@ class Inference {
             c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[i]).origin,
                      "GoogleSQL STRUCT field does not coerce to its declared type");
         type.nullability = Nullability::NotNull;
-      } else if (c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql) {
+      } else if (c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
+                 (c.dialect == Dialect::SparkSql && e.value == "STRUCT")) {
         auto row = std::make_shared<StructuredSqlType>();
         row->kind = StructuredTypeKind::Row;
-        if (c.dialect == Dialect::GoogleSql) row->names = e.name;
+        if (c.dialect != Dialect::Trino) row->names = e.name;
         row->names.resize(operands.size());
         row->fields = operands;
         type.structured = std::move(row);
@@ -3235,6 +3268,11 @@ class Inference {
       break;
     case ExprKind::Call: {
       if (e.oracleMacroOperand) break;
+      if (c.dialect == Dialect::SparkSql)
+        if (auto construct = sparkConstructedType(q, e, operands, &c)) {
+          type = std::move(*construct);
+          break;
+        }
       if (c.dialect == Dialect::Tdengine && e.value == "KEYWORD" && e.name.size() == 1) {
         const auto &name = e.name.front();
         if (name == "_WSTART" || name == "_WEND") {
@@ -4501,6 +4539,7 @@ public:
       valuesTypes.clear();
       trinoUnnestTypes.clear();
       googleSqlValueTypes.clear();
+      sparkLateralViewTypes.clear();
       arrayShapes.clear();
       for (auto &queryStates : states) std::fill(queryStates.begin(), queryStates.end(), 0);
       inferExpressions();
@@ -4550,6 +4589,27 @@ public:
           table.definition = std::make_shared<const TableDefinition>(std::move(definition));
         }
       }
+    if (c.dialect == Dialect::SparkSql)
+      for (auto &q : c.model.queries)
+        for (std::size_t index = 0; index < q.tables.size(); ++index) {
+          auto &table = q.tables[index];
+          if (!table.sparkLateralView || table.sparkLateralView->syntax.kind == SparkGeneratorKind::Custom) continue;
+          const auto &columns = sparkLateralViewColumns(q, index, 0);
+          if (!columns) continue;
+          if (columns->size() > c.options.limits.columnsPerQuery) limit("LATERAL VIEW output column limit exceeded");
+          if (!table.columnAliases.empty() && table.columnAliases.size() != columns->size()) {
+            c.report(DiagnosticCode::InvalidQueryShape, table.sparkLateralView->syntax.origin,
+                     "LATERAL VIEW output alias count does not match its generator");
+            continue;
+          }
+          auto definition = *table.definition;
+          definition.columns = *columns;
+          definition.complete = definition.arityKnown = true;
+          if (!table.columnAliases.empty())
+            for (std::size_t i = 0; i < table.columnAliases.size(); ++i)
+              definition.columns[i].name = table.columnAliases[i];
+          table.definition = std::make_shared<const TableDefinition>(std::move(definition));
+        }
     if (c.dialect == Dialect::Trino)
       for (auto &q : c.model.queries)
         for (std::size_t index = 0; index < q.tables.size(); ++index) {

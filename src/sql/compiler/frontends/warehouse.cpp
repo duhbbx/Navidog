@@ -11,7 +11,7 @@ Parser::DmlGrammar WarehouseSqlParser::dmlGrammar() const {
 
 bool SparkSqlParser::nameToken() const {
   if ((at("CLUSTER") || at("DISTRIBUTE") || at("SORT")) && at("BY", 1)) return false;
-  if (context_.options.extension != SqlExtension::Hive && at("KEY")) return true;
+  if (at("KEY") || at("VALUE")) return true;
   return Parser::nameToken();
 }
 
@@ -257,10 +257,12 @@ ExprId Parser::googleSqlArrayConstructor() {
   return node(std::move(array));
 }
 
-ExprId Parser::googleSqlStructConstructor() {
+ExprId Parser::warehouseStructConstructor() {
   const auto start = current().range.begin;
+  const bool spark = context_.dialect == Dialect::SparkSql;
+  const bool hive = context_.options.extension == SqlExtension::Hive;
   Expr structure{ExprKind::Row, {start, start}, "STRUCT", {}, {}};
-  if (at("<", 1) || at("<>", 1))
+  if (!spark && (at("<", 1) || at("<>", 1)))
     structure.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec(true));
   else
     expect("STRUCT");
@@ -273,10 +275,17 @@ ExprId Parser::googleSqlStructConstructor() {
     structure.operands.push_back(field);
     if (eat("AS")) {
       if (structure.castType) fail("typed GoogleSQL STRUCT fields cannot use AS aliases");
+      if (hive) fail("Hive STRUCT uses NAMED_STRUCT for explicit field names");
       structure.name.push_back(namePart());
     } else if (!structure.castType) {
       const auto end = previous().range.end;
-      structure.name.push_back({0, false, {end, end}});
+      const auto &value = context_.ast.expression(field);
+      if (spark && !hive && value.kind == ExprKind::Name && !value.name.empty()) {
+        structure.name.push_back(value.name.back());
+      } else {
+        const auto name = spark ? context_.ast.intern("col" + std::to_string(structure.operands.size())) : 0;
+        structure.name.push_back({name, false, {end, end}});
+      }
     }
   } while (eat(","));
   expect(")");
@@ -288,13 +297,14 @@ ExprId WarehouseSqlParser::specializedValue() {
   if (context_.dialect == Dialect::GoogleSql) {
     if (at("[") || (at("ARRAY") && (at("[", 1) || at("<", 1) || at("(", 1))))
       return googleSqlArrayConstructor();
-    if (at("STRUCT") && (at("<", 1) || at("<>", 1) || at("(", 1))) return googleSqlStructConstructor();
+    if (at("STRUCT") && (at("<", 1) || at("<>", 1) || at("(", 1))) return warehouseStructConstructor();
     if (current().kind != TokenKind::String && current().kind != TokenKind::BinaryLiteral) return 0;
     auto literal = googleSqlLiteralChunks();
     const auto kind = literal.kind == TokenKind::BinaryLiteral ? ExprKind::BinaryLiteral : ExprKind::String;
     return node({kind, literal.range, std::move(literal.value), {}, {}});
   }
   if (context_.dialect != Dialect::SparkSql) return 0;
+  if (at("STRUCT") && at("(", 1)) return warehouseStructConstructor();
   if (at(":") && context_.options.extension != SqlExtension::Hive) {
     const auto marker = take();
     if (marker.range.end != current().range.begin || current().kind != TokenKind::Word)

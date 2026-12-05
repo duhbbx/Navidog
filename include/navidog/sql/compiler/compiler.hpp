@@ -922,6 +922,14 @@ template<class Name> struct BasicGoogleSqlUnnest {
   std::optional<Name> offsetAlias;
   SourceRange origin;
 };
+enum class SparkGeneratorKind { Custom, Explode, PosExplode, Inline };
+template<class Qualified> struct BasicSparkLateralView {
+  Qualified function;
+  SparkGeneratorKind kind = SparkGeneratorKind::Custom;
+  std::vector<ExprId> arguments;
+  bool outer = false, outerFunction = false;
+  SourceRange origin;
+};
 struct FirebirdProcedureSource {
   std::vector<ExprId> arguments;
   SourceRange origin;
@@ -991,6 +999,7 @@ struct TableSource {
   std::optional<OracleRowSource> oracleRowSource = {};
   std::optional<TrinoUnnest> trinoUnnest = {};
   std::shared_ptr<const BasicGoogleSqlUnnest<NamePart>> googleSqlUnnest = {};
+  std::shared_ptr<const BasicSparkLateralView<QualifiedName>> sparkLateralView = {};
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ClickHouseOrderFill {
@@ -5310,6 +5319,10 @@ struct ModelGoogleSqlUnnest {
   std::optional<std::size_t> offsetColumn;
   bool structElement = false;
 };
+struct ModelSparkLateralView {
+  BasicSparkLateralView<std::vector<std::string>> syntax;
+  std::vector<std::size_t> argumentTables;
+};
 struct ModelTable {
   std::vector<std::string> name;
   bool xuguSubpartition = false;
@@ -5361,6 +5374,7 @@ struct ModelTable {
   std::shared_ptr<const ModelOracleRowSource> oracleRowSource = {};
   std::shared_ptr<const ModelTrinoUnnest> trinoUnnest = {};
   std::shared_ptr<const ModelGoogleSqlUnnest> googleSqlUnnest = {};
+  std::shared_ptr<const ModelSparkLateralView> sparkLateralView = {};
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ScopeSymbol {

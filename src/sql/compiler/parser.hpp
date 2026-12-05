@@ -164,6 +164,10 @@ void inferModelTypes(ModelSelect &, DialectProfile);
 bool trinoMapConstructor(const ModelExpression &);
 SqlType trinoOrdinalityType();
 std::vector<ColumnDefinition> trinoUnnestFields(const SqlType &);
+std::optional<std::vector<ColumnDefinition>> sparkGeneratorColumns(
+    const BasicSparkLateralView<std::vector<std::string>> &, const SqlType &, SqlExtension);
+std::optional<SqlType> sparkConstructedType(const ModelStatement &, const ModelExpression &,
+                                           const std::vector<SqlType> &, Compilation *diagnostics = nullptr);
 std::optional<TypeResolution> resolveDuckDbNumericType(const BasicTypeSpec<std::vector<std::string>> &);
 SqlType inferDuckDbDivision(const ModelStatement &, const ModelExpression &, SqlType, SqlType,
                             std::optional<bool> integerDivision);
@@ -482,7 +486,7 @@ protected:
   Token googleSqlLiteralChunks(bool typed = false);
   ExprId googleSqlArrayConstructor();
   ExprId googleSqlUnnestArgument();
-  ExprId googleSqlStructConstructor();
+  ExprId warehouseStructConstructor();
   bool intervalAhead() const;
   ExprId intervalExpression();
   IntervalSpec trinoIntervalQualifier();
@@ -691,6 +695,7 @@ protected:
   virtual void selectPrefix(SelectStatement &statement);
   virtual bool historicalReadAhead() const { return false; }
   virtual void historicalReadClause(SelectStatement &) {}
+  RelationId relation(Statement &, Relation);
   virtual void afterSelectFrom(SelectStatement &) {}
   virtual void beforeSelectHaving(SelectStatement &) {}
   virtual void beforeJoinCondition(Relation &) {}
@@ -902,7 +907,6 @@ private:
   RelationId joinedTable(Statement &, RelationId preceding = 0, std::unordered_set<std::string> *aliases = nullptr);
   bool sqliteJoinOperator(JoinKind &, bool &natural, bool &comma);
   RelationId tableFactor(Statement &, RelationId preceding = 0, std::unordered_set<std::string> *aliases = nullptr);
-  RelationId relation(Statement &, Relation);
   void endStatement(bool nested = false);
 
   TableSource table(JoinKind kind, bool updateTarget=false, bool allowDeleteWildcard=false,

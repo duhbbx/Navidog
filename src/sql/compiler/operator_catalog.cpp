@@ -20,6 +20,7 @@ constexpr DialectMask PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  SS=mask(Dialect::SQLServer), SQ=mask(Dialect::SQLite),
  TI=mask(Dialect::TiDB), OB=mask(Dialect::OceanBase),
  H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), FB=mask(Dialect::Firebird), TR=mask(Dialect::Trino),
+ SP=mask(Dialect::SparkSql),
  WH=mask(Dialect::SparkSql)|mask(Dialect::GoogleSql)|mask(Dialect::Snowflake)|
     mask(Dialect::Impala)|mask(Dialect::Dremio)|mask(Dialect::Databend),
  KY=mask(Dialect::Kylin), HA=mask(Dialect::SapHana), PH=mask(Dialect::Phoenix),
@@ -154,7 +155,9 @@ const std::unordered_map<std::string, Entries> &registry() {
     for (const auto *name : {"EARLIEST_BY_OFFSET", "LATEST_BY_OFFSET"})
       add(name, agg, KS, 1, 3);
     for (const auto *name : {"COLLECT_LIST", "COLLECT_SET"})
-      add(name, agg, KS, 1, 1);
+      add(name, agg, KS | SP, 1, 1);
+    add("MAP", scalar, SP, 0, many);
+    add("NAMED_STRUCT", scalar, SP, 0, many);
     add("COUNT_DISTINCT", agg, KS, 1, 1, ValueType::Integer);
     add("GEN_ID",scalar,FB,2,2,ValueType::Integer,false,false,false,FunctionVolatility::Volatile);
     add("RDB$GET_CONTEXT",scalar,FB,2,2,ValueType::String,false,false,false,FunctionVolatility::Stable);

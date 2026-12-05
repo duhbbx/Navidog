@@ -1,0 +1,23 @@
+# Databricks retains LATERAL VIEW while preferring table-valued generators in newer runtimes.
+case databricks-lateral-view-explode valid <<SQL
+SELECT c_age FROM (SELECT 1 AS id) p LATERAL VIEW EXPLODE(ARRAY(30,60)) AS c_age;
+SQL
+case databricks-lateral-view-explode-outer valid <<SQL
+SELECT row_age FROM (SELECT 1 AS id) p LATERAL VIEW OUTER EXPLODE(ARRAY()) t AS row_age;
+SQL
+case databricks-lateral-view-posexplode-map valid <<SQL
+SELECT r.pos, r.key, r.value FROM (SELECT map('a',2) AS entries) t LATERAL VIEW posexplode(t.entries) r;
+SQL
+case databricks-lateral-view-inline-fields valid <<SQL
+SELECT n, v FROM (SELECT 1 AS id) t LATERAL VIEW INLINE(ARRAY(STRUCT(1 AS n, 'x' AS v))) d;
+SQL
+case databricks-lateral-view-invalid-arity semantic-error InvalidQueryShape <<SQL
+SELECT n FROM (SELECT 1 AS id) t LATERAL VIEW POSEXPLODE(ARRAY(1)) d AS n;
+SQL
+case databricks-lateral-view-scalar-not-generator semantic-error InvalidQueryShape <<SQL
+SELECT n FROM (SELECT 1 AS id) t LATERAL VIEW lower('x') d AS n;
+SQL
+case databricks-lateral-view-qualify valid <<SQL
+SELECT v, ROW_NUMBER() OVER (ORDER BY v) rn FROM (SELECT 1 AS id) t
+LATERAL VIEW EXPLODE(ARRAY(2,3)) d AS v QUALIFY rn = 1;
+SQL

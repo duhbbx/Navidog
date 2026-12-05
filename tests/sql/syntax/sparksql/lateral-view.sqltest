@@ -1,0 +1,114 @@
+# Spark 3.5 LATERAL VIEW syntax and generated row shapes.
+catalog events <<SQL
+CREATE TABLE StreamEvents (id INT, values_array ARRAY<INT>, price_map MAP<STRING,DECIMAL(9,2)>,
+    records ARRAY<STRUCT<name:STRING,count_value:INT>>, nested_array ARRAY<ARRAY<INT>>);
+SQL
+case explode-default-array-column valid <<SQL
+SELECT g.col FROM (SELECT array(1,2) AS items) t LATERAL VIEW explode(t.items) g;
+SQL
+case explode-alias-when-table-alias-omitted valid <<SQL
+SELECT n FROM (SELECT array(1,2) AS items) t LATERAL VIEW explode(t.items) AS n;
+SQL
+case explode-explicit-qualifier-and-column-alias valid <<SQL
+SELECT g.n FROM (SELECT array(1,2) AS items) t LATERAL VIEW explode(t.items) g AS n;
+SQL
+case explode-bare-column-alias-valid-in-spark valid <<SQL
+SELECT g.n FROM (SELECT array(1,2) AS items) t LATERAL VIEW explode(t.items) g n;
+SQL
+case explode-spark-requires-one-alias-form syntax-error ExpectedToken <<SQL
+SELECT * FROM (SELECT array(1,2) AS items) t LATERAL VIEW explode(t.items);
+SQL
+case lateral-view-without-from-spark valid <<SQL
+SELECT n LATERAL VIEW explode(array(1,2)) AS n;
+SQL
+case lateral-view-builtin-is-case-insensitive valid <<SQL
+SELECT G.N FROM (SELECT array(1,2) AS items) t LATERAL VIEW ExPlOdE(t.items) g n;
+SQL
+case lateral-view-outer-empty-input valid <<SQL
+SELECT n FROM (SELECT 1) t LATERAL VIEW OUTER explode(array()) g AS n;
+SQL
+case lateral-view-outer-typed-null valid <<SQL
+SELECT n FROM (SELECT 1) t LATERAL VIEW OUTER explode(CAST(NULL AS ARRAY<INT>)) g AS n;
+SQL
+case explode-outer-function valid <<SQL
+SELECT n FROM (SELECT 1) t LATERAL VIEW explode_outer(array()) g AS n;
+SQL
+case explode-untyped-null-invalid semantic-error InvalidQueryShape <<SQL
+SELECT n FROM (SELECT 1) t LATERAL VIEW explode(NULL) g AS n;
+SQL
+case explode-scalar-invalid semantic-error InvalidQueryShape <<SQL
+SELECT n FROM (SELECT 1) t LATERAL VIEW explode(1) g AS n;
+SQL
+case explode-wrong-argument-count semantic-error RoutineArgumentCount <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW explode(array(1), array(2)) g AS n;
+SQL
+case explode-without-arguments semantic-error RoutineArgumentCount <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW explode() g AS n;
+SQL
+case explode-map-uses-key-value-columns valid <<SQL
+SELECT g.key, g.value FROM (SELECT map('a',1,'b',2) AS entries) t LATERAL VIEW explode(t.entries) g;
+SQL
+case explode-map-explicit-output-aliases valid <<SQL
+SELECT g.k, g.amount FROM (SELECT map('a',1,'b',2) AS entries) t LATERAL VIEW explode(t.entries) g AS k, amount;
+SQL
+case explode-map-alias-arity-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT g.k FROM (SELECT map('a',1) AS entries) t LATERAL VIEW explode(t.entries) g AS k;
+SQL
+case explode-array-alias-arity-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT a,b FROM (SELECT 1) t LATERAL VIEW explode(array(2)) g AS a,b;
+SQL
+case explode-duplicate-output-names-are-ambiguous semantic-error AmbiguousColumn <<SQL
+SELECT k FROM (SELECT map('a',1) AS entries) t LATERAL VIEW explode(t.entries) g AS k,k;
+SQL
+case posexplode-array-zero-based-position valid <<SQL
+SELECT g.pos, g.col FROM (SELECT array(1,2) AS items) t LATERAL VIEW posexplode(t.items) g;
+SQL
+case posexplode-map-position-key-value valid <<SQL
+SELECT g.pos, g.key, g.value FROM (SELECT map('a',1) AS entries) t LATERAL VIEW posexplode(t.entries) g;
+SQL
+case posexplode-outer-nullable-position valid <<SQL
+SELECT i, k, n FROM (SELECT 1) t LATERAL VIEW OUTER posexplode(map()) g AS i,k,n;
+SQL
+case inline-uses-named-struct-fields valid <<SQL
+SELECT g.a, g.b FROM (SELECT 1) t LATERAL VIEW inline(array(named_struct('a',1,'b','text'))) g;
+SQL
+case inline-uses-anonymous-struct-defaults valid <<SQL
+SELECT g.col1, g.col2 FROM (SELECT 1) t LATERAL VIEW inline(array(struct(1,'text'))) g;
+SQL
+case inline-uses-explicit-struct-field-aliases valid <<SQL
+SELECT g.a, g.b FROM (SELECT 1) t LATERAL VIEW inline(array(struct(1 AS a,'text' AS b))) g;
+SQL
+case inline-flattens-catalog-array-struct valid catalog=events <<SQL
+SELECT e.id, g.name, g.count_value FROM StreamEvents e LATERAL VIEW inline(e.records) g;
+SQL
+case inline-rejects-array-of-scalars semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 1) t LATERAL VIEW inline(array(1,2)) g;
+SQL
+case inline-preserves-typed-empty-struct-shape valid <<SQL
+SELECT g.a, g.b FROM (SELECT 1) t LATERAL VIEW OUTER inline(CAST(array() AS ARRAY<STRUCT<a:INT,b:STRING>>)) g;
+SQL
+case two-views-can-reference-previous-view valid <<SQL
+SELECT e.id, e1.n, e2.m FROM StreamEvents e
+LATERAL VIEW explode(e.nested_array) e1 AS n
+LATERAL VIEW explode(e1.n) e2 AS m;
+SQL
+case two-views-cannot-reference-later-view semantic-error UnknownColumn <<SQL
+SELECT n FROM (SELECT 1 AS a) t
+LATERAL VIEW explode(array(m)) e1 AS n
+LATERAL VIEW explode(array(a)) e2 AS m;
+SQL
+case generator-argument-cannot-contain-aggregate semantic-error InvalidQueryShape <<SQL
+SELECT n FROM (SELECT 1 AS a) t LATERAL VIEW explode(collect_list(a)) e AS n;
+SQL
+case scalar-is-not-generator semantic-error InvalidQueryShape <<SQL
+SELECT n FROM (SELECT 1) t LATERAL VIEW upper('abc') e AS n;
+SQL
+case custom-generator-output-names-provisional valid <<SQL
+SELECT g.a, g.b FROM (SELECT 1) t LATERAL VIEW app.custom_function('x') g AS a, b;
+SQL
+case catalog-map-value-type-and-defaults valid catalog=events <<SQL
+SELECT kv.key, kv.value FROM StreamEvents e LATERAL VIEW explode(e.price_map) kv;
+SQL
+case unknown-generated-column semantic-error UnknownColumn <<SQL
+SELECT a.unknown_col FROM (SELECT array(1,2) AS items) t LATERAL VIEW explode(t.items) a;
+SQL

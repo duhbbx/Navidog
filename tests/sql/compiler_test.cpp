@@ -207,6 +207,38 @@ void warehouseSqlFrontends() {
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[0].expression).sqlType).nullability == Nullability::Nullable);
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[1].expression).sqlType).nullability == Nullability::NotNull);
 }
+void sparkLateralViews() {
+  const auto compiled = compile(Dialect::SparkSql,
+      "SELECT p.pos, p.key, p.value, q.pos FROM (SELECT map('a',1) AS entries) t "
+      "LATERAL VIEW posexplode(t.entries) p "
+      "LATERAL VIEW OUTER posexplode(array(p.value)) q;");
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(query.tables.size() == 3 && query.relations.size() == 5);
+  CHECK(query.relations.back().implicitLateral && query.relations.back().join == JoinKind::Left);
+  const auto &source = *query.tables.at(2).sparkLateralView;
+  CHECK(source.syntax.kind == SparkGeneratorKind::PosExplode && source.syntax.outer);
+  CHECK((source.argumentTables == std::vector<std::size_t>{0, 1}));
+  CHECK(compiled->source.slice(source.syntax.origin) == "LATERAL VIEW OUTER posexplode(array(p.value)) q");
+  const auto &argument = query.expressions.at(source.syntax.arguments.front());
+  const auto &boundValue = query.expressions.at(argument.operands.front());
+  CHECK(boundValue.binding && boundValue.binding->table == 1 && boundValue.binding->column == 2);
+  const auto &types = compiled->model.types;
+  const auto &position = types.get(projection(*compiled, 0).sqlType);
+  CHECK(position.family == TypeFamily::Integer && position.bits == 32 && position.nullability == Nullability::NotNull);
+  CHECK(types.get(projection(*compiled, 1).sqlType).family == TypeFamily::String);
+  CHECK(types.get(projection(*compiled, 2).sqlType).family == TypeFamily::Integer);
+  CHECK(types.get(projection(*compiled, 3).sqlType).nullability == Nullability::Nullable);
+  CHECK(dumpAST(*compiled).find("\"sparkLateralView\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"sparkLateralView\":") != std::string::npos);
+
+  const auto records = compile(Dialect::SparkSql,
+      "SELECT item.code, item.label FROM (SELECT 1 AS id) t "
+      "LATERAL VIEW inline(array(struct(t.id AS code, 'x' AS label))) item;");
+  success(*records);
+  CHECK(records->model.types.get(projection(*records).sqlType).family == TypeFamily::Integer);
+  CHECK(records->model.types.get(projection(*records, 1).sqlType).family == TypeFamily::String);
+}
 void googleSqlValueSources() {
   LanguageOptions options;
   options.extension = SqlExtension::BigQuery;
@@ -10894,6 +10926,7 @@ int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
       {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
+      {"Spark lateral views bind generated columns with scoped types", sparkLateralViews},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

@@ -641,6 +641,7 @@ public:
 
 private:
   bool nameToken() const override;
+  void afterSelectFrom(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
   std::pair<std::string, int> binaryOperator() const override;
 };
