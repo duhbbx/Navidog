@@ -26,6 +26,10 @@
 
 namespace navidog::sql::compiler {
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &syntax,Dialect dialect) {
+  return declaredColumn(syntax, DialectProfile{dialect});
+}
+ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &syntax, DialectProfile profile) {
+  const auto dialect = profile.dialect;
   ColumnDefinition column;column.name=syntax.name;
   column.hidden = syntax.visibility && !syntax.visibility->visible;
   if (dialect == Dialect::PostgreSQL) {
@@ -34,7 +38,8 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
       column.postgresGenerated = syntax.stored ? PostgresGeneratedStorage::Stored : PostgresGeneratedStorage::Virtual;
   }
   column.type=syntax.type.arrayDimensions?ValueType::Unknown:typeCategory(syntax.type.name,dialect);
-  auto type=resolveDeclaredType(syntax.type,dialect).type;
+  auto type=resolveDeclaredType(syntax.type, profile).type;
+  if (profile.extension == SqlExtension::Vastbase) column.type = valueCategory(type);
   type.nullability=syntax.nullable?(*syntax.nullable?Nullability::Nullable:Nullability::NotNull):
       dialect==Dialect::SQLServer?Nullability::Unknown:Nullability::Nullable;
   column.nonNullKnown=syntax.nullable && !*syntax.nullable;

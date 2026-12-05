@@ -69,6 +69,7 @@ void validateIoTDbTree(Compilation &, const Statement &, const ModelStatement &)
 void validateXuguPartitions(Compilation &);
 void validateGoldenDistribution(Compilation &);
 void validateSunDbLayouts(Compilation &);
+void validateVastbaseLayouts(Compilation &);
 void validateOscarIndexNames(Compilation &);
 void validateManticore(Compilation &);
 void validateTranswarpLayouts(Compilation &);

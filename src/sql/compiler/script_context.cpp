@@ -115,6 +115,7 @@ struct ScriptContext::Impl {
   OracleTransaction oracleTransaction = OracleTransaction::Current;
   std::optional<std::string> oracleSessionSchema;
   std::optional<std::string> trinoCatalog, trinoSchema;
+  std::optional<std::string> selectedSchema;
   std::optional<bool> oracleGroupByPosition;
   struct OracleTablespace {
     OracleStorageKind kind;
@@ -266,12 +267,12 @@ struct ScriptContext::Impl {
       out.database = name[0];
       out.schema = name[1];
     } else if (name.size() == 2) {
-      if (mysql(dialect))
+      if (mysql(dialect) && !ctx.separateMySqlSchema)
         out.database = name[0];
       else
         out.schema = name[0];
     }
-    if (mysql(dialect))
+    if (mysql(dialect) && !ctx.separateMySqlSchema)
       out.schema = out.database;
     out.database = canonical(out.database);
     out.schema = canonical(out.schema);
@@ -707,6 +708,9 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   d->base = base;
   d->names = std::move(names);
   d->names.dialect = dialect;
+  if (d->names.separateMySqlSchema)
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
+      d->selectedSchema = parent->d->selectedSchema;
   if (dialect == Dialect::TiDB)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->names.tiDbReadContext = parent->namesAtStatement({}).tiDbReadContext;
@@ -752,6 +756,7 @@ void ScriptContext::invalidate() {
   d->oracleSessionSchema.reset();
   d->trinoCatalog.reset();
   d->trinoSchema.reset();
+  d->selectedSchema.reset();
   d->names.trinoRoutinePath.reset();
   d->names.damengIdentityInsert.reset();
   d->names.firebirdDecFloat = {};
@@ -790,6 +795,7 @@ std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, st
 }
 NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
+  if (d->selectedSchema) result.schema = *d->selectedSchema;
   if (d->trinoCatalog) result.database = *d->trinoCatalog;
   if (d->trinoSchema) result.schema = *d->trinoSchema;
   if (d->dialect == Dialect::Trino) result.trinoRoutinePath = d->names.trinoRoutinePath;
@@ -2407,6 +2413,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return {};
   }
   if (q.db2SetPath) return observeDb2Path(d->names, *q.db2SetPath);
+  if (q.useSchema) {
+    d->selectedSchema = *q.useSchema;
+    return {};
+  }
   if (q.trinoSession) {
     const auto &setting = *q.trinoSession;
     if (setting.action == TrinoSessionAction::Use && !setting.name.empty()) {
@@ -3516,7 +3526,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if (program.sourceExtension == SqlExtension::Dameng && ddl.object == ObjectKind::Table)
         table.damengGeneratedColumn.emplace();
       for (const auto &col : ddl.definitions) {
-        table.columns.push_back(declaredColumn(col,d->dialect));
+        if (program.sourceExtension == SqlExtension::Vastbase)
+          table.columns.push_back(declaredColumn(col, program.sourceProfile()));
+        else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {
           if (auto native = resolveIvorySqlType(col.type, q.context.ivorySqlMode, TypeUse::Declaration)) {
             if (!native->error.empty())

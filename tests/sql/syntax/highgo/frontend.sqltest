@@ -1,0 +1,21 @@
+catalog inventory <<SQL
+CREATE TABLE orders(id INT PRIMARY KEY, label TEXT);
+SQL
+case postgres-returning valid catalog=inventory <<SQL
+INSERT INTO orders (id, label) VALUES (1, 'one') RETURNING id;
+SQL
+case postgres-conflict valid catalog=inventory <<SQL
+INSERT INTO orders (id, label) VALUES (1, 'one') ON CONFLICT (id) DO UPDATE SET label=excluded.label;
+SQL
+case show-search-path valid <<SQL
+SHOW search_path;
+SQL
+case ordinary-pg-cte valid catalog=inventory <<SQL
+WITH sample AS (SELECT id FROM orders) SELECT id FROM sample;
+SQL
+case no-mysql-use-in-pg-profile unsupported <<SQL
+USE reporting;
+SQL
+case no-mysql-auto-increment-in-pg-profile syntax-error <<SQL
+CREATE TABLE orders (id INT AUTO_INCREMENT PRIMARY KEY);
+SQL

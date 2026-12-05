@@ -117,6 +117,9 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"ivorysql", {Dialect::PostgreSQL, SqlExtension::IvorySql}, makeParser<IvorySqlParser>},
     {"sundb", {Dialect::Oracle, SqlExtension::SunDb}, makeParser<SunDbParser>},
     {"oscar", {Dialect::Oracle, SqlExtension::Oscar}, makeParser<OscarParser>},
+    {"vastbase", {Dialect::PostgreSQL, SqlExtension::Vastbase}, makeParser<VastbaseParser>},
+    {"highgo", {Dialect::PostgreSQL, SqlExtension::HighGo}, makeParser<PostgreSQLParser>},
+    {"highgo-mysql", {Dialect::MySQL, SqlExtension::HighGoMySql}, makeParser<HighGoMySqlParser>},
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

@@ -739,6 +739,23 @@ std::optional<TypeResolution> resolveIvorySqlType(
 }
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::Vastbase && syntax.name.size() == 1 &&
+      (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
+    const auto type = upper(syntax.name.front());
+    auto canonical = syntax;
+    if (type == "NUMBER") canonical.name.front() = "NUMERIC";
+    else if (type == "VARCHAR2" || type == "NVARCHAR2") canonical.name.front() = "VARCHAR";
+    else if (type == "CLOB") canonical.name.front() = "TEXT";
+    auto result = resolveDeclaredType(canonical, Dialect::PostgreSQL, use);
+    if ((type == "NUMBER" || type == "NUMERIC" || type == "DECIMAL") && result.error.empty() &&
+        result.type.scale && (*result.type.scale < 0 ||
+                              (result.type.precision && *result.type.scale > *result.type.precision)))
+      result.error = "Vastbase decimal scale must be between zero and the declared precision";
+    if (result.type.family == TypeFamily::Character || result.type.family == TypeFamily::VarCharacter)
+      result.type.lengthUnit = LengthUnit::Bytes;
+    if (type == "NVARCHAR2") result.type.nationalCharacter = true;
+    return result;
+  }
   if (profile.extension == SqlExtension::IvorySql)
     if (auto ivory = resolveIvorySqlType(syntax, IvorySqlMode::PostgreSQL, use)) return *ivory;
   if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::DuckDb)

@@ -5767,6 +5767,9 @@ public:
       });
       break;
     }
+    case StatementKind::UseSchema:
+      fail("schema selection requires native session semantics");
+      break;
     case StatementKind::MySqlDo:
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
           !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlDo))

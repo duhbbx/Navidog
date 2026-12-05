@@ -796,6 +796,55 @@ void sunDbAndOscarFrontends() {
   const auto &result = select.expressions.at(select.projections.at(0).expression);
   CHECK(oscar->model.types.get(result.sqlType).family == TypeFamily::String);
 }
+void vastbaseAndHighGoFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Vastbase;
+  const auto vastbase = compile(Dialect::PostgreSQL,
+      "CREATE TABLE prices (id INT DELTA, price NUMBER(48,2), label VARCHAR2(80) DICTIONARY, "
+      "PARTIAL CLUSTER KEY(id)) WITH (ORIENTATION=COLUMN, COMPRESSION='no'); "
+      "SELECT price, label FROM prices;", options);
+  success(*vastbase);
+  const auto &ddl = *vastbase->model.at(0).ddl;
+  CHECK(ddl.vastbaseLayout->orientation == TableStorageOrientation::Column);
+  CHECK(ddl.vastbaseLayout->clusterKey == std::vector<std::string>{"id"});
+  CHECK(ddl.vastbaseLayout->parameters.at(1).value == "no");
+  CHECK(ddl.definitions.at(2).vastbaseCompression == VastbaseColumnCompression::Dictionary);
+  const auto &query = vastbase->model.at(1);
+  const auto &price = query.expressions.at(query.projections.at(0).expression);
+  const auto &label = query.expressions.at(query.projections.at(1).expression);
+  CHECK(price.binding && label.binding);
+  CHECK(vastbase->model.types.get(price.sqlType).precision == 48);
+  CHECK(vastbase->model.types.get(label.sqlType).length == 80);
+  CHECK(vastbase->model.types.get(label.sqlType).lengthUnit == LengthUnit::Bytes);
+  CHECK(dumpModel(*vastbase).find("\"vastbaseCompression\":\"DICTIONARY\"") != std::string::npos);
+
+  options.extension = SqlExtension::HighGoMySql;
+  constexpr auto mysql = Dialect::MySQL;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "sales", "orders", {{"item", ValueType::String}}, true, true});
+  catalog.tables.push_back({"app", "archive", "orders", {{"closed", ValueType::Unknown}}, true, true});
+  const auto highgo = compile(mysql,
+      "USE sales; SELECT item FROM orders; USE archive; SELECT closed FROM orders; SELECT item FROM sales.orders;",
+      options, &catalog, {"app", "public", mysql});
+  success(*highgo);
+  const auto &program = highgo->model;
+  CHECK(program.at(0).useSchema == "sales" && program.at(2).useSchema == "archive");
+  CHECK(program.at(1).context.schema == "sales" && program.at(1).context.database == "app");
+  CHECK(program.at(3).context.schema == "archive" && program.at(3).context.database == "app");
+  CHECK(program.at(1).tables.at(0).definition->schema == "sales");
+  CHECK(program.at(3).tables.at(0).definition->schema == "archive");
+  CHECK(program.at(4).tables.at(0).definition->schema == "sales");
+  CHECK(dumpModel(*highgo).find("\"useSchema\":\"archive\"") != std::string::npos);
+
+  const NameResolutionContext names{"app", "public", mysql};
+  ScriptContext session(mysql, &catalog, names);
+  const auto use = compile(mysql, "USE archive;", options, &session, names);
+  success(*use);
+  CHECK(!session.observe(use->model, use->model.roots.front()));
+  const auto next = compile(mysql, "SELECT closed FROM orders;", options, &session, names);
+  success(*next);
+  CHECK(next->model.at(0).context.schema == "archive");
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -10151,6 +10200,7 @@ int main() {
       {"Transwarp table storage, secondary indexes and partition types survive lowering", transwarpSqlFrontends},
       {"Doltgres history and IvorySQL session modes survive lowering", doltgresAndIvorySqlFrontends},
       {"SUNDB placement and OSCAR tablespace settings survive lowering", sunDbAndOscarFrontends},
+      {"Vastbase typed columns and HighGo schema selection survive lowering", vastbaseAndHighGoFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

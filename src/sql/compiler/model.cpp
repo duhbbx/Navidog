@@ -182,7 +182,7 @@ MemoryCatalog::findTable(const NameResolutionContext &ctx,
     database = name[0];
     schema = name[1];
   } else if (name.size() == 2) {
-    if (isMySqlDialect(ctx.dialect) || ctx.dialect == Dialect::SQLite)
+    if ((isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema) || ctx.dialect == Dialect::SQLite)
       database = name[0];
     else
       schema = name[0];
@@ -518,6 +518,7 @@ public:
     if (m.sqlServerSet) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     m.db2Schema = s.db2Schema;
     m.postgresSearchPath = s.postgresSearchPath;
+    if (s.useSchema) m.useSchema = identifier(c, *s.useSchema);
     m.postgresRuntimeSetting = s.postgresRuntimeSetting;
     if (m.postgresRuntimeSetting && m.postgresRuntimeSetting->system)
       m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
@@ -777,7 +778,7 @@ public:
     for (const auto &target : s.deleteTargets)
       m.deleteTargets.push_back(qualified(c, target));
     if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 || c.dialect == Dialect::Trino ||
-         c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Firebird) &&
+         c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Firebird || names.separateMySqlSchema) &&
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
@@ -9548,7 +9549,9 @@ private:
 };
 } // namespace
 void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
-                     const NameResolutionContext &names) {
+                     const NameResolutionContext &initialNames) {
+  auto names = initialNames;
+  if (c.options.extension == SqlExtension::HighGoMySql) names.separateMySqlSchema = true;
   ScriptContext script(c.dialect, catalog, names);
   std::vector<QueryId> bindingOrder;
   Lowering lower(c, &script, names, bindingOrder);

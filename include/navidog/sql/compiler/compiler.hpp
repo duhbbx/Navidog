@@ -129,7 +129,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -150,7 +150,9 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::GBase8c:
   case SqlExtension::GoldenDb:
   case SqlExtension::Doltgres:
-  case SqlExtension::IvorySql: return true;
+  case SqlExtension::IvorySql:
+  case SqlExtension::Vastbase:
+  case SqlExtension::HighGo: return true;
   default: return false;
   }
 }
@@ -183,7 +185,9 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::XuguDb || profile.extension == SqlExtension::GoldenDb ||
          profile.extension == SqlExtension::ManticoreSearch ||
          profile.extension == SqlExtension::Doltgres || profile.extension == SqlExtension::IvorySql ||
-         profile.extension == SqlExtension::SunDb || profile.extension == SqlExtension::Oscar;
+         profile.extension == SqlExtension::SunDb || profile.extension == SqlExtension::Oscar ||
+         profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::HighGo ||
+         profile.extension == SqlExtension::HighGoMySql;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -1185,7 +1189,8 @@ enum class StatementKind {
   PostgresRole,
   OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription,
   OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger, TrinoSession, DamengIdentityInsert,
-  MySqlDo
+  MySqlDo,
+  UseSchema
 };
 
 enum class SqlServerSetOption {
@@ -2601,6 +2606,7 @@ enum class IoTDbColumnRole { Time, Tag, Attribute, Field };
 struct ManticoreTextProperties {
   bool indexed = false, stored = false, attribute = false;
 };
+enum class VastbaseColumnCompression { Delta, Prefix, Dictionary, Numstr, None };
 template <class Name, class Qualified> struct BasicColumnSpec {
   Name name;
   BasicTypeSpec<Qualified> type;
@@ -2621,6 +2627,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<IoTDbColumnRole> iotDbRole;
   std::optional<bool> identityCycle;
   std::optional<ManticoreTextProperties> manticoreText;
+  std::optional<VastbaseColumnCompression> vastbaseCompression;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
@@ -3671,7 +3678,24 @@ template <class Name> struct BasicSunDbLayout {
   std::vector<BasicSunDbShard<Name>> shards;
   SourceRange origin;
 };
+
+enum class TableStorageOrientation { Row, Column };
+struct VastbaseStorageParameter {
+  std::string name;
+  TokenKind kind;
+  std::string value;
+  SourceRange origin;
+};
+template<class Name> struct BasicVastbaseLayout {
+  std::optional<TableStorageOrientation> orientation;
+  std::optional<bool> compressed;
+  std::vector<VastbaseStorageParameter> parameters;
+  std::vector<Name> clusterKey;
+  std::vector<SourceRange> clusterKeyOrigins;
+  SourceRange clusterOrigin;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicVastbaseLayout<Name>> vastbaseLayout;
   std::optional<BasicSunDbLayout<Name>> sunDbLayout;
   std::optional<BasicTranswarpLayout<Name, Qualified>> transwarpLayout;
   std::optional<BasicTranswarpSecondaryIndex<Name>> transwarpSecondaryIndex;
@@ -3937,6 +3961,7 @@ struct Statement {
   std::optional<BasicTrinoSession<QualifiedName>> trinoSession;
   std::optional<BasicDamengIdentityInsert<QualifiedName>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
+  std::optional<NamePart> useSchema;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
   std::shared_ptr<const PgRoleSyntax> postgresRole = {};
@@ -4094,6 +4119,7 @@ struct ColumnDefinition {
   std::shared_ptr<const OracleCollectionBinding> oracleCollection = {};
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
+ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
 struct PostgresTemporalKeyDefinition {
   std::vector<std::string> columns;
   bool primary = false, deferrable = false;
@@ -4290,6 +4316,7 @@ struct NameResolutionContext {
   LocalNamePolicy postgresRoutineNamePolicy = LocalNamePolicy::ErrorOnConflict;
   std::optional<bool> polarSkipPartitionValidation;
   IvorySqlMode ivorySqlMode = IvorySqlMode::PostgreSQL;
+  bool separateMySqlSchema = false; // A two-part table name selects a schema in the current database.
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
 };
@@ -4688,6 +4715,7 @@ struct ModelStatement {
   std::optional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
   std::optional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
+  std::optional<std::string> useSchema;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};
   std::shared_ptr<const ModelPgRole> postgresRole = {};

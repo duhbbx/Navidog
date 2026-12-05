@@ -225,6 +225,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.cnosDbCodec = col.cnosDbCodec;
     out.iotDbRole = col.iotDbRole;
     out.manticoreText = col.manticoreText;
+    out.vastbaseCompression = col.vastbaseCompression;
     if (!out.manticoreText && c.options.extension == SqlExtension::ManticoreSearch && out.type.name.size() == 1) {
       const auto family = asciiUpper(out.type.name.front());
       if (family == "TEXT") out.manticoreText = ManticoreTextProperties{true, true, false};
@@ -856,6 +857,16 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     const auto &source = *in.transwarpSecondaryIndex;
     out.transwarpSecondaryIndex = BasicTranswarpSecondaryIndex<std::string>{
         name(source.column), source.add, source.origin};
+  }
+  if (in.vastbaseLayout) {
+    const auto &source = *in.vastbaseLayout;
+    auto &layout = out.vastbaseLayout.emplace();
+    layout.orientation = source.orientation;
+    layout.compressed = source.compressed;
+    layout.parameters = source.parameters;
+    for (const auto &key : source.clusterKey) layout.clusterKey.push_back(name(key));
+    layout.clusterKeyOrigins = source.clusterKeyOrigins;
+    layout.clusterOrigin = source.clusterOrigin;
   }
   if (in.sunDbLayout) {
     const auto &source = *in.sunDbLayout;

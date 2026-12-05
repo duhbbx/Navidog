@@ -221,6 +221,23 @@ public:
 private:
   DmlGrammar dmlGrammar() const override;
 };
+class VastbaseParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+  bool customTableElement(DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+};
+class HighGoMySqlParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  std::optional<Statement> dialectStatement() override;
+  void validateDialectStatement(const Statement &) override;
+};
 class GBase8cParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;

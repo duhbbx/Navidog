@@ -3798,6 +3798,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   trinoSessionJson(out, s.trinoSession, [&](const auto &q) { names(out, c, q); });
   damengIdentityInsertJson(out, s.damengIdentityInsert, [&](const auto &q) { names(out, c, q); });
   postgresSearchPathJson(out, s.postgresSearchPath.get());
+  if (s.useSchema) out << ",\"useSchema\":" << json(c.ast.identifier(s.useSchema->identifier));
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
   postgresEventTriggerJson(out, s.postgresEventTrigger,
@@ -4171,6 +4172,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     trinoSessionJson(out, m.trinoSession, [&](const auto &q) { strings(out, q); });
     damengIdentityInsertJson(out, m.damengIdentityInsert, [&](const auto &q) { strings(out, q); });
     postgresSearchPathJson(out, m.postgresSearchPath.get());
+    if (m.useSchema) out << ",\"useSchema\":" << json(*m.useSchema);
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });
     postgresEventTriggerJson(out, m.postgresEventTrigger, [&](const auto &n) { out << json(n); },

@@ -557,6 +557,11 @@ public:
     }
     key("collation");
     list(col.collation);
+    if (col.vastbaseCompression) {
+      constexpr const char *modes[]{"DELTA", "PREFIX", "DICTIONARY", "NUMSTR", "NOCOMPRESS"};
+      key("vastbaseCompression");
+      value(std::string(modes[static_cast<unsigned>(*col.vastbaseCompression)]));
+    }
     key("characterSet");
     list(col.characterSet);
     key("comment");
@@ -1707,6 +1712,37 @@ public:
       key("range");
       range(d.transwarpSecondaryIndex->origin);
       out << '}';
+    }
+    if (d.vastbaseLayout) {
+      const auto &layout = *d.vastbaseLayout;
+      key("vastbaseLayout");
+      out << "{\"clusterKey\":";
+      list(layout.clusterKey);
+      if (layout.orientation) {
+        key("orientation");
+        value(std::string(*layout.orientation == TableStorageOrientation::Column ? "COLUMN" : "ROW"));
+      }
+      if (layout.compressed) {
+        key("compressed");
+        value(*layout.compressed);
+      }
+      key("parameters");
+      out << '[';
+      bool first = true;
+      for (const auto &parameter : layout.parameters) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(parameter.name);
+        key("kind");
+        out << static_cast<int>(parameter.kind);
+        key("value");
+        value(parameter.value);
+        key("range");
+        range(parameter.origin);
+        out << '}';
+      }
+      out << "]}";
     }
     if (d.sunDbLayout) {
       constexpr std::string_view placements[]{"CLONED", "HASH", "RANGE", "LIST", "REBALANCE"};
