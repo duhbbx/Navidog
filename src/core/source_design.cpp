@@ -269,9 +269,16 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if(column>=result.rows[0].size())fail("服务器未返回完整 CREATE 定义");
     out.sql=result.rows[0][column].toString();if(out.sql.trimmed().isEmpty())fail("无权读取完整对象定义，或对象定义已加密");out.exists=true;
     if(node.kind=="view" && p.driver==K::SQLServer){
-        const auto context=checked(db,"SELECT uses_ansi_nulls,uses_quoted_identifier FROM sys.sql_modules WHERE object_id=OBJECT_ID("+literal(qualified(p,node),p.driver)+")",cancel,{2,1048576,8192});
-        if(context.truncated || context.cellTruncated || context.rows.size()!=1 || context.rows[0].size()!=2)fail("未能完整读取视图会话设置");
+        const auto context=checked(db,"SELECT uses_ansi_nulls,uses_quoted_identifier,CASE WHEN EXISTS(SELECT 1 "
+            "FROM sys.indexes i WHERE i.object_id=m.object_id AND i.index_id>0) THEN 1 ELSE 0 END "
+            "FROM sys.sql_modules m WHERE m.object_id=OBJECT_ID("+literal(qualified(p,node),p.driver)+",N'V')",
+            cancel,{2,1048576,8192});
+        if(context.truncated || context.cellTruncated || context.rows.size()!=1 || context.rows[0].size()!=3)fail("未能完整读取视图会话设置");
         out.creationContext={{"ansiNulls",context.rows[0][0].toBool()},{"quotedIdentifier",context.rows[0][1].toBool()}};
+        if (context.rows[0][2].toInt() == 1) {
+            out.creationContext["readOnlyDefinition"] = true;
+            out.creationContext["readOnlyReason"] = "ALTER VIEW 会删除已有索引。索引视图的定义可查看和复制。";
+        }
     }
     if(node.kind=="trigger"){out.creationContext=readMysqlTriggerContext(db,p,node,cancel);out.node.key=out.creationContext["table"].toString();}
     if(navidog::usesPostgresCompatibleSql(p.driver) && p.driver!=K::CockroachDb && node.kind=="view"){auto options=checked(db,"SELECT option FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace CROSS JOIN unnest(c.reloptions) AS option WHERE s.nspname="+literal(node.schema,p.driver)+" AND c.relname="+literal(node.object,p.driver),cancel,{100,1048576,8192});if(options.truncated || options.cellTruncated)fail("视图选项超过完整读取上限");QStringList values;for(auto row:options.rows){auto option=row[0].toString();if(!QRegularExpression("^(security_barrier|security_invoker|check_option)=(true|false|local|cascaded)$").match(option).hasMatch())fail("视图含无法完整保留的选项");values<<option;}auto columns=checked(db,"SELECT a.attname FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace s ON s.oid=c.relnamespace WHERE s.nspname="+literal(node.schema,p.driver)+" AND c.relname="+literal(node.object,p.driver)+" AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",cancel,{4096,1048576,8192});if(columns.truncated || columns.cellTruncated || columns.rows.isEmpty())fail("未能完整读取视图字段");QStringList names;for(auto row:columns.rows)names<<quoteIdentifier(row[0].toString(),p.driver);out.sql="CREATE OR REPLACE VIEW "+qualified(p,node)+" ("+names.join(", ")+")"+(values.isEmpty()?QString{}:" WITH ("+values.join(", ")+")")+" AS\n"+out.sql;}
@@ -372,7 +379,14 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                     p.driver==K::Firebird) && original.driver!=K::YugabyteDb)) {
             transact(TransactionAction::Begin,cancel);transaction=true;
         }
-        if(before.exists){auto fresh=readSourceDefinition(*db,original,before.node,cancel);if(fresh.sql!=before.sql || fresh.sqlMode!=before.sqlMode || fresh.creationContext!=before.creationContext)fail("对象已被其他会话修改，请重新读取后核对");}
+        if (before.exists) {
+            const auto fresh = readSourceDefinition(*db, original, before.node, cancel);
+            if (!remove && node.kind == "view" && p.driver == K::SQLServer &&
+                fresh.creationContext["readOnlyDefinition"].toBool())
+                fail(fresh.creationContext["readOnlyReason"].toString());
+            if (fresh.sql != before.sql || fresh.sqlMode != before.sqlMode || fresh.creationContext != before.creationContext)
+                fail("对象已被其他会话修改，请重新读取后核对");
+        }
         if(before.exists && !remove && (isRoutineObject(node.kind) || node.kind=="view")) {
             if(p.driver==K::SQLServer) {
                 checked(*db,QString("SET ANSI_NULLS ")+(before.creationContext["ansiNulls"].toBool()?"ON":"OFF"),cancel);

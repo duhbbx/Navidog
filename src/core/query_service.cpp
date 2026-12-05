@@ -573,6 +573,7 @@ QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new Query
     qRegisterMetaType<ScheduledJobResult>();
     qRegisterMetaType<Db2TableMoveState>();
     qRegisterMetaType<Db2TableMoveResult>();
+    qRegisterMetaType<SqlServerIndexedViewState>();
     qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();
     qRegisterMetaType<SourceDesignResult>();qRegisterMetaType<TableTaskResult>();qRegisterMetaType<NamespaceOptions>();qRegisterMetaType<NamespaceResult>();qRegisterMetaType<QueryOutcome>(); qRegisterMetaType<CatalogResult>(); qRegisterMetaType<TableDesignResult>();qRegisterMetaType<DataPageResult>();qRegisterMetaType<DataCommitResult>(); worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
@@ -1148,6 +1149,37 @@ bool QueryService::changeDb2TablePlacement(const ConnectionProfile& profile, con
             busy_ = false;
             if (result.submitted) invalidateMetadata(profile.id, profile.database);
             emit db2TableMoveCompleted(id, result);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
+bool QueryService::inspectIndexedView(const ConnectionProfile& profile, const CatalogNode& node,
+                                      const QString& select, const QString& id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, select, id, token] {
+        auto state = inspectSqlServerIndexedView(profile, node, select, token);
+        QMetaObject::invokeMethod(this, [this, id, state = std::move(state)] {
+            busy_ = false;
+            emit indexedViewInspectionCompleted(id, state);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
+bool QueryService::createIndexedView(const ConnectionProfile& profile, const CatalogNode& node,
+                                     const SqlServerIndexedViewDraft& draft, const QString& id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, draft, id, token] {
+        const auto result = createSqlServerIndexedView(profile, node, draft, token);
+        QMetaObject::invokeMethod(this, [this, id, profile, result] {
+            busy_ = false;
+            invalidateMetadata(profile.id, profile.database);
+            emit objectChangeCompleted(id, result);
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
     return true;

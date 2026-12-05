@@ -11,6 +11,7 @@
 #include "metadata_cache.hpp"
 #include "mysql_event_design.hpp"
 #include "scheduled_jobs.hpp"
+#include "sqlserver_indexed_views.hpp"
 #include <QHash>
 #include <QObject>
 #include <QThread>
@@ -57,6 +58,8 @@ public:
     bool changeTablespace(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&, const QString& requestId);
     bool db2TableMoveState(const ConnectionProfile&, const CatalogNode&, const QString& requestId);
     bool changeDb2TablePlacement(const ConnectionProfile&, const CatalogNode&, const Db2TableMoveRequest&, const QString& requestId);
+    bool inspectIndexedView(const ConnectionProfile&, const CatalogNode&, const QString& select, const QString& requestId);
+    bool createIndexedView(const ConnectionProfile&, const CatalogNode&, const SqlServerIndexedViewDraft&, const QString& requestId);
     bool dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,QString requestId,bool cascade=false);
     bool isConnected(const QString& id) const { return connectedProfiles_.contains(id); }
     void disconnectProfile(const QString& id);
@@ -90,6 +93,7 @@ signals:
     void objectChangeCompleted(QString requestId, navidog::CatalogObjectChangeResult);
     void db2TableMoveStateCompleted(QString requestId, navidog::Db2TableMoveState);
     void db2TableMoveCompleted(QString requestId, navidog::Db2TableMoveResult);
+    void indexedViewInspectionCompleted(QString requestId, navidog::SqlServerIndexedViewState);
     void objectBatchDropCompleted(QString requestId, navidog::CatalogBatchDropResult);
     void sourceDesignCompleted(QString requestId,navidog::SourceDesignResult result);
     void mysqlEventCompleted(QString requestId, navidog::MysqlEventResult result);

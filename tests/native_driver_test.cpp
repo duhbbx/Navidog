@@ -3734,6 +3734,108 @@ private slots:
         }
     }
 
+    void sqlServerOwnedIndexedViews() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
+            !port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::SQLServer))
+            QSKIP("需要专用 SQL Server 实例和 Microsoft ODBC 18");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "master";
+        profile.user = "sa";
+        profile.password = password;
+        profile.tls = true;
+        profile.ssl.verification = SslVerification::Encryption;
+        profile.advanced.sqlServerOdbcDriver = SqlServerOdbcDriver::Driver18;
+        const auto token = cancellation();
+        const auto admin = connectDatabase(profile);
+        const auto execute = [&](Database& db, const QString& sql) {
+            const auto outcome = db.execute(sql, {}, token);
+            if (!outcome.error.isEmpty()) throw std::runtime_error(outcome.error.toStdString());
+            return outcome;
+        };
+        profile.database = "ndg_indexed_views_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+        const auto database = quoteIdentifier(profile.database, profile.driver);
+        execute(*admin, "CREATE DATABASE " + database);
+        const auto cleanup = qScopeGuard([&] {
+            try { execute(*admin, "DROP DATABASE " + database); } catch (const std::exception&) {}
+        });
+        auto db = connectDatabase(profile);
+        execute(*db, "CREATE TABLE dbo.Inventory(id int NOT NULL PRIMARY KEY, bucket int NOT NULL)");
+        execute(*db, "INSERT INTO dbo.Inventory VALUES (1,9), (2,9)");
+        CatalogNode folder{"views", "视图", profile.database, "dbo"};
+        const QString select = "SELECT id AS [编号], bucket FROM dbo.Inventory";
+        auto inspected = inspectSqlServerIndexedView(profile, folder, select, token);
+        QVERIFY2(inspected.error.isEmpty(), qPrintable(inspected.error));
+        QCOMPARE(inspected.columns, (QStringList{"编号", "bucket"}));
+        QVERIFY(!inspectSqlServerIndexedView(profile, folder,
+            "SELECT id INTO dbo.Wrong FROM dbo.Inventory", token).error.isEmpty());
+        QVERIFY(!inspectSqlServerIndexedView(profile, folder,
+            "SELECT id FROM dbo.Inventory; SELECT bucket FROM dbo.Inventory", token).error.isEmpty());
+        QVERIFY(nodeActions(folder, true, profile.driver).contains(NodeAction::NewSqlServerIndexedView));
+
+        CatalogNode created{"view", "Inventory indexed", profile.database, "dbo", "Inventory indexed"};
+        SqlServerIndexedViewDraft draft{select, "IX Inventory", {"bucket", "编号"}, {}};
+        auto wrong = draft;
+        wrong.keys = QStringList{"bucket"};
+        const auto invalid = createSqlServerIndexedView(profile, created, wrong, token);
+        QVERIFY(!invalid.applied);
+        const auto leftover = execute(*db, "SELECT name FROM sys.views WHERE name=N'Inventory indexed'");
+        QVERIFY(leftover.rows.isEmpty());
+        const auto applied = createSqlServerIndexedView(profile, created, draft, token);
+        QVERIFY2(applied.applied, qPrintable(applied.error));
+        const auto state = readSqlServerIndexedView(*db, created, token);
+        QVERIFY(state.indexed);
+        QVERIFY(state.schemaBound);
+        QCOMPARE(state.indexes.value(0).first, draft.indexName);
+        const auto selected = execute(*db, "SELECT [编号],bucket FROM dbo.[Inventory indexed] ORDER BY [编号]");
+        QCOMPARE(selected.rows.size(), 2);
+
+        execute(*db, "SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON");
+        execute(*db, "SET NUMERIC_ROUNDABORT OFF");
+        execute(*db, "INSERT INTO dbo.Inventory VALUES (3,8)");
+        const auto keys = execute(*db,
+            "SELECT c.name FROM sys.index_columns i JOIN sys.columns c ON c.object_id=i.object_id AND c.column_id=i.column_id "
+            "WHERE i.object_id=OBJECT_ID(N'dbo.[Inventory indexed]') AND i.index_id=1 ORDER BY i.key_ordinal");
+        QCOMPARE(keys.rows, (QVector<QVector<QVariant>>{{"bucket"}, {"编号"}}));
+        QCOMPARE(execute(*db, "SELECT COUNT(*) FROM dbo.[Inventory indexed] WITH (NOEXPAND)").rows[0][0].toInt(), 3);
+        const auto props = readCatalogObjectDetails(*db, profile, created, token);
+        QVERIFY2(props.error.isEmpty(), qPrintable(props.error));
+        QVERIFY(props.properties.contains(qMakePair(QString("索引视图"), QString("是"))));
+        const auto definition = readSourceDefinition(*db, profile, created, token);
+        QVERIFY(definition.creationContext.value("readOnlyDefinition").toBool());
+        const auto altered = applySourceChanges(profile, definition, created,
+            "CREATE VIEW dbo.[Inventory indexed] AS SELECT id FROM dbo.Inventory", false, token);
+        QVERIFY(!altered.applied);
+        QVERIFY2(altered.error.contains("ALTER VIEW"), qPrintable(altered.error));
+        QCOMPARE(readSqlServerIndexedView(*db, created, token).indexes.size(), 1);
+
+        CatalogNode existing{"view", "Existing bound", profile.database, "dbo", "Existing bound"};
+        execute(*db, "CREATE VIEW dbo.[Existing bound] WITH SCHEMABINDING AS SELECT id FROM dbo.Inventory");
+        const auto old = inspectSqlServerIndexedView(profile, existing, {}, token);
+        QVERIFY2(old.error.isEmpty(), qPrintable(old.error));
+        QVERIFY(old.schemaBound);
+        QVERIFY(!old.indexed);
+        SqlServerIndexedViewDraft attach{{}, "IX Existing", {"id"}, old.identity};
+        auto stale = attach;
+        stale.expectedIdentity += "/stale";
+        QVERIFY(!createSqlServerIndexedView(profile, existing, stale, token).applied);
+        const auto attached = createSqlServerIndexedView(profile, existing, attach, token);
+        QVERIFY2(attached.applied, qPrintable(attached.error));
+        QCOMPARE(readSqlServerIndexedView(*db, existing, token).objectId, old.objectId);
+
+        const auto catalog = loadCatalog(*db, profile, folder, token);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        for (const auto& view : catalog.nodes) {
+            if (view.object != created.object && view.object != existing.object) continue;
+            QVERIFY(view.tableProperties.value("sqlServerIndexed").toBool());
+            QVERIFY(!nodeActions(view, true, profile.driver).contains(NodeAction::EditSource));
+        }
+    }
+
     void sqlServerOwnedTableGridEditing() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
         const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");

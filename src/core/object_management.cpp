@@ -1,5 +1,6 @@
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
+#include "navidog/sqlserver_indexed_views.hpp"
 #include "navidog/document_commands.hpp"
 #include "navidog/standard_routines.hpp"
 #include "navidog/databend_routines.hpp"
@@ -852,6 +853,11 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 "m.uses_quoted_identifier, m.is_schema_bound FROM sys.objects o "
                 "LEFT JOIN sys.sql_modules m ON m.object_id=o.object_id WHERE o.object_id=OBJECT_ID(" +
                 literal(tableQualifiedName(profile, node), profile.driver) + ")", cancel, 2));
+            if (node.kind == "view") {
+                const auto info = readSqlServerIndexedView(db, node, cancel);
+                add(props, "索引视图", info.indexed ? "是" : "否");
+                for (const auto& index : info.indexes) add(props, index.first, index.second);
+            }
         } else if (node.kind == "materializedView" && (usesNativePostgres(profile.driver) || profile.driver == K::OpenGauss)) {
             const auto metadata = read(db, "SELECT pg_get_userbyid(c.relowner), COALESCE(t.spcname,dsp.spcname), "
                 "obj_description(c.oid,'pg_class') FROM pg_catalog.pg_class c "

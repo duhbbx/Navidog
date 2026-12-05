@@ -1446,12 +1446,23 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         "FROM sys.objects o LEFT JOIN sys.extended_properties ep ON "
         "ep.class=1 AND ep.major_id=o.object_id AND ep.minor_id=0 AND ep.name=N'MS_Description' "
         "WHERE o.schema_id=SCHEMA_ID(";
-    if (n.kind == "tables" || n.kind == "views")
+    if (n.kind == "views") {
+      query("SELECT v.name, CASE WHEN i.index_id IS NOT NULL THEN N'索引视图' "
+            "WHEN m.is_schema_bound=1 THEN N'架构绑定视图' ELSE v.type_desc END, "
+            "v.object_id, CONVERT(nvarchar(4000),ep.value) AS navidog_comment "
+            "FROM sys.views v LEFT JOIN sys.sql_modules m ON m.object_id=v.object_id "
+            "LEFT JOIN sys.indexes i ON i.object_id=v.object_id AND i.index_id=1 "
+            "LEFT JOIN sys.extended_properties ep ON ep.class=1 AND ep.major_id=v.object_id "
+            "AND ep.minor_id=0 AND ep.name=N'MS_Description' WHERE v.schema_id=SCHEMA_ID(" +
+            sch + ") ORDER BY v.name", "view");
+      for (auto& view : out.nodes) {
+        view.tableProperties["sqlServerIndexed"] = view.detail == "索引视图";
+        view.tableProperties["sqlServerSchemaBound"] = view.detail == "架构绑定视图" || view.detail == "索引视图";
+      }
+    } else if (n.kind == "tables")
       query(
           objectComment +
-              sch + ") AND o.type=" + literal(n.kind == "tables" ? "U" : "V") +
-              " ORDER BY o.name",
-          n.kind == "tables" ? "table" : "view");
+              sch + ") AND o.type='U' ORDER BY o.name", "table");
     else if (n.kind == "columns")
       query("SELECT c.name, TYPE_NAME(c.user_type_id), NULL, CONVERT(nvarchar(4000), ep.value) AS navidog_comment "
             "FROM sys.columns c LEFT JOIN sys.extended_properties ep ON "

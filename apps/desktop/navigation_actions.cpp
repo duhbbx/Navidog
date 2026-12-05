@@ -85,6 +85,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::OpenDatabase:
   case A::OpenSnippet: return Icon::Open;
   case A::ServerAccounts: return Icon::Users;
+  case A::NewSqlServerIndexedView: return Icon::Views;
+  case A::BuildSqlServerIndexedView: return Icon::Key;
   case A::NewDatabase: return Icon::Database;
   case A::NewSchema:
   case A::NewCqlView:
@@ -178,6 +180,16 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
   for (auto action : navidog::nodeActions(actionNode, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
+    case A::NewSqlServerIndexedView:
+    case A::BuildSqlServerIndexedView: {
+      const bool existing = action == A::BuildSqlServerIndexedView;
+      added = menu.addAction(existing ? "建立唯一聚集索引" : "新建索引视图", this, [this, id, node, existing] {
+        sqlServerIndexedViewDialog(id, node, existing);
+      });
+      added->setObjectName(existing ? "contextBuildSqlServerIndexedView" : "contextNewSqlServerIndexedView");
+      added->setEnabled(idle && sourceWritable);
+      break;
+    }
     case A::MoveDb2Table:
       added = menu.addAction("迁移表空间", this, [this, id, node] { db2TableMoveDialog(id, node); });
       added->setObjectName("contextMoveDb2Table");

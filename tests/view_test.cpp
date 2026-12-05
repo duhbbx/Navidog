@@ -216,7 +216,7 @@ private slots:
         auto n=viewNode("app");ViewCatalog db;
         const QString sql="CREATE VIEW app.view_owned AS SELECT 1 AS id";
         db.answer=[&](const QString& query){
-            if(query.contains("sys.sql_modules"))return rows({{false,true}},{"uses_ansi_nulls","uses_quoted_identifier"});
+            if(query.contains("sys.sql_modules"))return rows({{false,true,0}},{"uses_ansi_nulls","uses_quoted_identifier","has_indexes"});
             if(query.startsWith("SHOW CREATE"))return rows({{"view_owned",sql}},{"view_name","create_statement"});
             return rows({{sql}});
         };
