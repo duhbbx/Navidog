@@ -3852,6 +3852,19 @@ public:
       const auto *definition = m.target ? m.target->definition.get() : nullptr;
       const auto label = m.h2MergeKeys ? "MERGE" : m.firebirdUpsert ? "UPDATE OR INSERT" : "INSERT";
       validateTargetColumns(m.columns, s.columns, definition, label);
+      if (c.options.extension == SqlExtension::Babelfish && definition) {
+        for (std::size_t i = 0; i < m.columns.size(); ++i) {
+          checkStop(c);
+          const auto &name = m.columns[i];
+          const auto rowversion = std::any_of(definition->columns.begin(), definition->columns.end(),
+              [&](const auto &column) {
+                return columnEquals(column.name, name) && column.sqlType && column.sqlType->flavor == "rowversion";
+              });
+          if (rowversion)
+            c.report(DiagnosticCode::InvalidQueryShape, s.columns[i].range,
+                     "Babelfish INSERT cannot explicitly write a ROWVERSION column: " + name);
+        }
+      }
       if (c.dialect == Dialect::Flink && definition)
         for (std::size_t i = 0; i < m.columns.size(); ++i) {
           checkStop(c);
@@ -4203,6 +4216,16 @@ public:
                            "DEFAULT is unavailable for a subscripted assignment");
               }
               const auto &target = m.expressions[root];
+              if (c.options.extension == SqlExtension::Babelfish && target.binding &&
+                  target.binding->scope == m.id && target.binding->table < m.tables.size()) {
+                const auto &definition = m.tables[target.binding->table].definition;
+                if (definition && target.binding->column < definition->columns.size()) {
+                  const auto &column = definition->columns[target.binding->column];
+                  if (column.sqlType && column.sqlType->flavor == "rowversion")
+                    c.report(DiagnosticCode::InvalidQueryShape, target.origin,
+                             "Babelfish UPDATE cannot write a ROWVERSION column: " + column.name);
+                }
+              }
               if (a.sqlServerOperation == SqlServerScalarOperator::XmlModify) {
                 const ColumnDefinition *column = nullptr;
                 if (target.binding && target.binding->scope == m.id && target.binding->table < m.tables.size()) {
@@ -5093,7 +5116,8 @@ public:
           const auto &options = query.sqlServerSet->options;
           return std::none_of(options.begin(), options.end(), [](const auto option) {
             return option == SqlServerSetOption::FmtOnly || option == SqlServerSetOption::StatisticsXml ||
-                   option == SqlServerSetOption::StatisticsProfile;
+                   option == SqlServerSetOption::StatisticsProfile || option == SqlServerSetOption::BabelfishShowplanAll ||
+                   option == SqlServerSetOption::BabelfishStatisticsProfile;
           });
         }
         return query.sqlServerAssignsFromSelect() || query.kind == StatementKind::SqlServerDeclareScalar ||

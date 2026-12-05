@@ -1319,6 +1319,10 @@ private:
   void pagination(SelectStatement &) override;
   void dmlTop(Statement &) override;
   void validateDialectStatement(const Statement &) override;
+  void finishDialectStatement(Statement &) override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  bool rowversionType(const QualifiedName &) const;
+  void reportSettingError(SourceRange, std::string);
 };
 class SapAseParser final : public SQLServerParser {
 public:

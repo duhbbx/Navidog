@@ -308,6 +308,7 @@ struct ServerVersionOptions {
 };
 enum class DrillIdentifierQuote { Backtick, DoubleQuote, Bracket };
 enum class SqlServerResultAnalysis { None, Batch, EmbeddedBatches };
+enum class BabelfishRowversionMode { Strict, Ignore, Unknown };
 struct LanguageOptions : ServerVersionOptions {
   SqlExtension extension = SqlExtension::None;
   Limits limits;
@@ -328,6 +329,7 @@ struct LanguageOptions : ServerVersionOptions {
   bool mysqlIgnoreSpace = false;
   bool sqlServerQuotedIdentifier = true;
   std::optional<bool> sapAseQuotedIdentifier;
+  BabelfishRowversionMode babelfishRowversion = BabelfishRowversionMode::Strict;
   bool tsqlQuotedIdentifier() const {
     return extension == SqlExtension::SapAse ? sapAseQuotedIdentifier.value_or(false) : sqlServerQuotedIdentifier;
   }
@@ -4581,10 +4583,16 @@ struct SqlServerSpExecuteSql {
   bool parametersKnown = false;
 };
 struct SqlServerBatchAnalysis;
+struct BabelfishRowversionSetting {
+  BabelfishRowversionMode mode;
+  bool serverScope = false;
+  SourceRange origin;
+};
 struct SqlServerExecute {
   ExprId returnStatus = 0, moduleVariable = 0;
   std::optional<SqlServerDynamicExecute> dynamic;
   std::optional<SqlServerSpExecuteSql> spExecuteSql;
+  std::optional<BabelfishRowversionSetting> babelfishRowversion;
   bool recompile = false;
   SqlServerResultSets resultSets = SqlServerResultSets::Default;
   std::shared_ptr<const std::vector<SqlServerResultDefinition>> resultDefinitions;

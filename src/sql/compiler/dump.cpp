@@ -3166,6 +3166,14 @@ void sqlServerExecuteJson(std::ostream &out, const Compilation &c,
       << ",\"moduleVariable\":" << execute->moduleVariable
       << ",\"recompile\":" << (execute->recompile ? "true" : "false")
       << ",\"resultSets\":" << static_cast<int>(execute->resultSets);
+  if (const auto &setting = execute->babelfishRowversion) {
+    const auto mode = setting->mode == BabelfishRowversionMode::Strict ? "strict"
+                    : setting->mode == BabelfishRowversionMode::Ignore ? "ignore" : "unknown";
+    out << ",\"babelfishRowversion\":{\"mode\":" << json(mode)
+        << ",\"server\":" << (setting->serverScope ? "true" : "false") << ",\"range\":";
+    range(out, setting->origin);
+    out << '}';
+  }
   if (const auto &sets = execute->resultDefinitions) {
     out << ",\"resultDefinitions\":[";
     for (std::size_t i = 0; i < sets->size(); ++i) {

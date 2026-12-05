@@ -21,6 +21,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace navidog::sql::compiler {
 namespace {
@@ -173,6 +174,9 @@ struct ScriptContext::Impl {
   };
   std::map<std::string, std::optional<OracleTablespace>> oracleTablespaces;
   std::optional<bool> sqlServerQuotedIdentifier, sqlServerAnsiNulls, synapseMultiColumnDistribution;
+  std::optional<bool> babelfishPendingQuotedIdentifier;
+  std::optional<BabelfishRowversionMode> babelfishRowversion, babelfishPendingRowversion;
+  bool babelfishEstimatedPlan = false;
   bool startsWithSavepoint = false;
   struct PreparedHandle {
     bool allocated = true;
@@ -945,6 +949,8 @@ void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
     else
       options.sqlServerQuotedIdentifier = *d->sqlServerQuotedIdentifier;
   }
+  if (options.extension == SqlExtension::Babelfish && d->babelfishRowversion)
+    options.babelfishRowversion = *d->babelfishRowversion;
   if (d->synapseMultiColumnDistribution) options.synapseMultiColumnDistribution = *d->synapseMultiColumnDistribution;
   if (d->sqlServerAnsiNulls) {
     // The deprecated OFF mode still works in SQL Server 2022 (16.x).
@@ -954,6 +960,10 @@ void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
   }
 }
 void ScriptContext::sqlServerBatchBoundary() {
+  if (d->babelfishPendingQuotedIdentifier)
+    d->sqlServerQuotedIdentifier = std::exchange(d->babelfishPendingQuotedIdentifier, std::nullopt);
+  if (d->babelfishPendingRowversion)
+    d->babelfishRowversion = std::exchange(d->babelfishPendingRowversion, std::nullopt);
   d->names.sqlServerTables.reset();
   d->names.sqlServerTablesComplete = true;
   d->names.sqlServerScalars.reset();
@@ -2467,6 +2477,7 @@ ScriptContext::declareRoutine(const std::vector<std::string> &name,
   return {};
 }
 std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routine) {
+  if (d->babelfishEstimatedPlan) return {};
   const auto &ast = routine.ast;
   if (ast.oraclePackageBody || ast.mysqlEvent || ast.mySqlTrigger || ast.damengTrigger ||
       (ast.firebirdModule && ast.firebirdModule->trigger)) {
@@ -2653,6 +2664,18 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (program.sourceExtension == SqlExtension::Babelfish) {
+    if (q.sqlServerSet)
+      if (const auto estimated = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::BabelfishShowplanAll)) {
+        d->babelfishEstimatedPlan = *estimated;
+        return {};
+      }
+    if (d->babelfishEstimatedPlan) return {};
+    if (q.sqlServerExecute && q.sqlServerExecute->babelfishRowversion) {
+      d->babelfishPendingRowversion = q.sqlServerExecute->babelfishRowversion->mode;
+      return {};
+    }
+  }
   if (q.netezzaMaintenance) {
     if (d->transactionStart)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.netezzaMaintenance->origin,
@@ -2766,8 +2789,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return {};
   }
   if (q.sqlServerSet) {
-    if (const auto value = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::QuotedIdentifier))
-      d->sqlServerQuotedIdentifier = value;
+    if (const auto value = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::QuotedIdentifier)) {
+      if (program.sourceExtension == SqlExtension::Babelfish) d->babelfishPendingQuotedIdentifier = value;
+      else d->sqlServerQuotedIdentifier = value;
+    }
     if (const auto value = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::AnsiNulls))
       d->sqlServerAnsiNulls = value;
     return {};
@@ -4132,7 +4157,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         if (program.sourceExtension == SqlExtension::Vastbase || isFireboltFamily(program.sourceExtension) ||
             program.sourceExtension == SqlExtension::CrateDb || program.sourceExtension == SqlExtension::AlloyDb ||
             isTimesTenFamily(program.sourceExtension) || program.sourceExtension == SqlExtension::Athena ||
-            program.sourceExtension == SqlExtension::SapAse || program.sourceExtension == SqlExtension::Yellowbrick)
+            program.sourceExtension == SqlExtension::SapAse || program.sourceExtension == SqlExtension::Yellowbrick ||
+            program.sourceExtension == SqlExtension::Babelfish)
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {
@@ -4635,7 +4661,8 @@ std::optional<Diagnostic> applyTableAlterations(
     const std::function<bool(std::string_view, std::string_view)> &columnNameEquals) {
   const auto dialect = profile.dialect;
   const auto declarationProfile = profile.extension == SqlExtension::SapAse ||
-      profile.extension == SqlExtension::Yellowbrick ? profile : DialectProfile{dialect};
+      profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish
+          ? profile : DialectProfile{dialect};
   if (ddl.sapAseTableLock) {
     table.sapAseLockScheme = ddl.sapAseTableLock->scheme;
     if (ddl.actions.empty()) return {};

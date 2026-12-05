@@ -1,4 +1,7 @@
 #include "frontends.hpp"
+#include <algorithm>
+#include <array>
+#include <utility>
 
 namespace navidog::sql::compiler {
 
@@ -77,6 +80,92 @@ void BabelfishParser::dmlTop(Statement &statement) {
   Parser::dmlTop(statement);
   if (statement.limit.syntax == LimitSyntax::Top && at("PERCENT"))
     fail("Babelfish TOP PERCENT is supported only in SELECT", DiagnosticCode::UnsupportedSyntax);
+}
+
+bool BabelfishParser::rowversionType(const QualifiedName &name) const {
+  if (name.empty() || name.size() > 2) return false;
+  if (name.size() == 2 && asciiUpper(context_.ast.identifier(name.front().identifier)) != "SYS") return false;
+  const auto base = asciiUpper(context_.ast.identifier(name.back().identifier));
+  return base == "ROWVERSION" || base == "TIMESTAMP";
+}
+
+void BabelfishParser::reportSettingError(SourceRange where, std::string message) {
+  if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+    analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, where, std::move(message)});
+}
+
+void BabelfishParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+  if (!rowversionType(type.name)) return;
+  if (context_.options.babelfishRowversion == BabelfishRowversionMode::Strict)
+    reportSettingError(type.origin, "Babelfish ROWVERSION and TIMESTAMP require escape_hatch_rowversion set to ignore");
+  else if (!type.arguments.empty() || !type.modifiers.empty() || type.arrayDimensions)
+    reportSettingError(type.origin, "Babelfish ROWVERSION and TIMESTAMP do not accept type modifiers");
+}
+
+void BabelfishParser::finishDialectStatement(Statement &statement) {
+  if (statement.ddl && statement.ddl->object == ObjectKind::Table) {
+    bool seenRowversion = false;
+    const auto validate = [&](const BasicColumnSpec<NamePart, QualifiedName> &column) {
+      if (!rowversionType(column.type.name)) return;
+      if (column.defaultValue)
+        reportSettingError(context_.ast.expression(column.defaultValue).range, "a Babelfish ROWVERSION column cannot declare a default");
+      if (std::exchange(seenRowversion, true))
+        reportSettingError(column.type.origin, "a Babelfish table can contain only one ROWVERSION or TIMESTAMP column");
+    };
+    for (const auto &column : statement.ddl->definitions) validate(column);
+    for (const auto &action : statement.ddl->actions)
+      if (action.column) validate(*action.column);
+  }
+  if (!statement.sqlServerExecute || statement.routine.empty() || statement.routine.size() > 2 ||
+      statement.arguments.size() < 2 || statement.arguments.size() > 3) return;
+  const auto spelling = [&](const NamePart &name) { return asciiUpper(context_.ast.identifier(name.identifier)); };
+  if (spelling(statement.routine.back()) != "SP_BABELFISH_CONFIGURE" ||
+      (statement.routine.size() == 2 && spelling(statement.routine.front()) != "SYS")) return;
+  constexpr std::array<std::string_view, 3> formals{"OPTION_NAME", "OPTION_VALUE", "OPTION_SCOPE"};
+  std::array<const Expr *, formals.size()> arguments{};
+  for (std::size_t i = 0; i < statement.arguments.size(); ++i) {
+    const auto &argument = context_.ast.expression(statement.arguments[i]);
+    if (argument.kind != ExprKind::NamedArgument) {
+      if (arguments[i]) return;
+      arguments[i] = &argument;
+      continue;
+    }
+    const auto key = spelling(argument.name.front());
+    const auto formal = std::find(formals.begin(), formals.end(), key);
+    if (formal == formals.end()) return;
+    auto &slot = arguments[static_cast<std::size_t>(formal - formals.begin())];
+    if (slot) return;
+    slot = &context_.ast.expression(argument.operands.front());
+  }
+  if (!arguments[0] || !arguments[1] || arguments[0]->kind != ExprKind::String) return;
+  const auto option = asciiUpper(arguments[0]->value);
+  if (option != "ESCAPE_HATCH_ROWVERSION" && option != "BABELFISHPG_TSQL.ESCAPE_HATCH_ROWVERSION" && option != "%") return;
+  const auto &value = *arguments[1];
+  if (value.kind == ExprKind::Null || value.kind == ExprKind::Default) return;
+  bool serverScope = false;
+  if (const auto *scope = arguments[2]) {
+    if (scope->kind == ExprKind::String) {
+      if (asciiUpper(scope->value) != "SERVER") {
+        reportSettingError(scope->range, "Babelfish configuration scope must be SERVER or omitted");
+        return;
+      }
+      serverScope = true;
+    } else if (scope->kind != ExprKind::Null && scope->kind != ExprKind::Default) {
+      // The effective setting depends on the runtime scope argument.
+      return;
+    }
+  }
+  auto mode = BabelfishRowversionMode::Unknown;
+  if (value.kind == ExprKind::String) {
+    const auto setting = asciiUpper(value.value);
+    if (setting == "IGNORE") mode = BabelfishRowversionMode::Ignore;
+    else if (setting == "STRICT" || setting == "DEFAULT") mode = BabelfishRowversionMode::Strict;
+    else {
+      reportSettingError(value.range, "Babelfish escape_hatch_rowversion expects strict, ignore or default");
+      return;
+    }
+  }
+  statement.sqlServerExecute->babelfishRowversion = BabelfishRowversionSetting{mode, serverScope, value.range};
 }
 
 void BabelfishParser::validateDialectStatement(const Statement &statement) {

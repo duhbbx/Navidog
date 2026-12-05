@@ -997,6 +997,20 @@ std::optional<TypeResolution> sapAseType(const BasicTypeSpec<std::vector<std::st
 
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::Babelfish && !syntax.name.empty() &&
+      (syntax.name.size() == 1 || (syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS"))) {
+    const auto name = upper(syntax.name.back());
+    if (name == "ROWVERSION" || name == "TIMESTAMP") {
+      if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
+        return {{}, "Babelfish ROWVERSION and TIMESTAMP do not accept type modifiers"};
+      SqlType type;
+      type.family = TypeFamily::Binary;
+      type.length = 8;
+      type.lengthUnit = LengthUnit::Bytes;
+      type.flavor = "rowversion";
+      return {std::move(type), {}};
+    }
+  }
   if (profile.extension == SqlExtension::Yellowbrick) return yellowbrickType(syntax, use);
   if (profile.extension == SqlExtension::SapAse)
     if (auto type = sapAseType(syntax, use)) return *type;

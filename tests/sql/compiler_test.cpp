@@ -274,6 +274,40 @@ void babelfishQueryProfile() {
   CHECK(dumpModel(*compiled).find("\"limitUnit\":\"percent\"") != std::string::npos);
   CHECK(dumpModel(*compiled).find("BABELFISH_STATISTICS PROFILE") != std::string::npos);
 }
+void babelfishBatchContext() {
+  const DialectProfile profile{Dialect::SQLServer, SqlExtension::Babelfish};
+  LanguageOptions options;
+  options.extension = profile.extension;
+  ScriptContext session(profile.dialect, nullptr, {});
+  const auto configure = compile(profile.dialect,
+      "EXEC sys.sp_babelfish_configure @option_value='IGNORE', @option_name='escape_hatch_rowversion';",
+      options, &session);
+  success(*configure);
+  const auto root = configure->model.roots.front();
+  const auto &setting = *configure->model.at(root - 1).sqlServerExecute->babelfishRowversion;
+  CHECK(setting.mode == BabelfishRowversionMode::Ignore && !setting.serverScope);
+  CHECK(configure->source.slice(setting.origin) == "'IGNORE'");
+  CHECK(dumpAST(*configure).find("\"babelfishRowversion\":{\"mode\":\"ignore\"") != std::string::npos);
+  CHECK(dumpModel(*configure).find("\"babelfishRowversion\":{\"mode\":\"ignore\"") != std::string::npos);
+  CHECK(!session.observe(configure->model, root));
+  const auto early = compile(profile.dialect, "SELECT CAST(1 AS TIMESTAMP);", options, &session);
+  CHECK(early->syntaxValid && !early->ok());
+  session.sqlServerBatchBoundary();
+  const auto typed = compile(profile.dialect, R"sql(
+    CREATE TABLE dbo.events (id INT, revision SYS.ROWVERSION);
+    DECLARE @revision [ROWVERSION];
+    SELECT r.revision, CAST(1 AS TIMESTAMP), @revision FROM dbo.events AS r;
+  )sql", options, &session);
+  success(*typed);
+  const auto &query = typed->model.at(typed->model.roots.back() - 1);
+  CHECK(query.tables.front().definition && query.tables.front().definition->columns.size() == 2);
+  CHECK(!query.tables.front().definition->columns.back().writable);
+  for (const auto &projection : query.projections) {
+    const auto &type = typed->model.types.get(query.expressions.at(projection.expression).sqlType);
+    CHECK(type.family == TypeFamily::Binary && type.length == 8 && type.lengthUnit == LengthUnit::Bytes);
+    CHECK(type.flavor == "rowversion");
+  }
+}
 void yellowbrickPartitionLayout() {
   LanguageOptions options;
   options.extension = SqlExtension::Yellowbrick;
@@ -11324,6 +11358,7 @@ int main() {
       {"Athena external tables preserve Hive types, storage and lexer mode", athenaExternalTables},
       {"Athena partition maintenance preserves operations and known keys", athenaPartitionMaintenance},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
+      {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
       {"SAP ASE SELECT INTO binds native types in the script catalog", sapAseSelectIntoAndTypes},
       {"Yellowbrick CTAS binds distribution, storage types and advisory constraints", yellowbrickTableLayout},
