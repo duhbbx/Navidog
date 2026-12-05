@@ -2471,6 +2471,29 @@ void mysqlNdbStorageModel() {
   success(*other);
   CHECK(!other->model.front().ddl->mysqlNdbTable);
   CHECK(!compile(dialect, write)->model.front().ddl->mysqlNdbTable);
+
+  const auto catalog = compile(dialect,
+      "CREATE TABLE t(id INT PRIMARY KEY, name VARCHAR(20)) ENGINE=InnoDB;"
+      "ALTER TABLE t ENGINE=NDB COMMENT='NDB_TABLE=READ_BACKUP=1';"
+      "ALTER TABLE t ADD COLUMN payload BLOB COMMENT 'NDB_COLUMN=BLOB_INLINE_SIZE=15';"
+      "ALTER TABLE t ADD KEY alter_key(name(6));"
+      "CREATE INDEX ndb_key ON t(name(7));"
+      "CREATE TABLE copy_t LIKE t; SELECT name FROM copy_t;"
+      "ALTER TABLE t ENGINE=InnoDB; CREATE UNIQUE INDEX native_key ON t(name(8));", options);
+  success(*catalog);
+  const auto compiled = [&](std::size_t i) -> const auto & {
+    return catalog->model.at(catalog->model.roots.at(i) - 1);
+  };
+  CHECK(catalog->statements.at(1).ddl->mysqlNdbTable->readBackup == true);
+  CHECK(compiled(2).ddl->actions.front().column->mysqlNdbBlob->inlineBytes == 15);
+  const auto &alterKey = compiled(3).ddl->actions.front().index->keys.front();
+  CHECK(!alterKey.prefixLength && alterKey.mysqlNdbIgnoredPrefix);
+  const auto &ndbKey = compiled(4).ddl->keys.front();
+  CHECK(catalog->statements.at(4).ddl->keys.front().prefixLength);
+  CHECK(!ndbKey.prefixLength && ndbKey.mysqlNdbIgnoredPrefix);
+  CHECK(catalog->source.slice(compiled(4).expressions.at(ndbKey.mysqlNdbIgnoredPrefix).origin) == "7");
+  CHECK(compiled(6).tables.front().definition->mysqlNdbEngine == true);
+  CHECK(compiled(8).ddl->keys.front().prefixLength && !compiled(8).ddl->keys.front().mysqlNdbIgnoredPrefix);
 }
 void synapseDedicatedTableModel() {
   LanguageOptions options;

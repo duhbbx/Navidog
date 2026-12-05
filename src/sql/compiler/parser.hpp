@@ -678,6 +678,7 @@ protected:
   bool wrappedArrayType(BasicTypeSpec<QualifiedName> &);
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
+  bool mysqlEngineOrCommentOption(DdlSyntax &);
   BasicSpannerInterleave<QualifiedName> spannerInterleaveClause();
   void createDdl(Statement &, DdlSyntax &);
   virtual void tableStorePrefix(DdlSyntax &) {}
@@ -871,6 +872,7 @@ private:
   virtual bool createDialectNamespace(DdlSyntax &) { return false; }
   virtual void alterDialectPrefix(DdlSyntax &) {}
   virtual bool alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &) { return false; }
+  virtual bool alterDialectTableOption(DdlSyntax &) { return false; }
   virtual bool alterDialectDdl(Statement &, DdlSyntax &) { return false; }
   virtual bool alterColumnTypeOption(BasicAlterAction<NamePart, QualifiedName> &) { return false; }
   void alterDdl(Statement &, DdlSyntax &);

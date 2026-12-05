@@ -5367,6 +5367,7 @@ struct ColumnDefinition {
   bool writable = true;
   bool cqlStatic = false;
   std::shared_ptr<const Db2iPhysicalName> db2iSystemColumn = {};
+  bool mysqlNdbBit = false, mysqlNdbVirtual = false;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
@@ -5446,6 +5447,8 @@ struct TableDefinition {
   std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
   std::shared_ptr<const Db2zTableOptions> db2zTable = {};
   std::shared_ptr<const FabricWarehouseTableCatalog> fabricWarehouse;
+  // True for an explicit NDB engine, false for another explicit engine.
+  std::optional<bool> mysqlNdbEngine;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;

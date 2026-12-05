@@ -10,6 +10,7 @@
 #include "db2_registers.hpp"
 #include "db2z_storage.hpp"
 #include "mysql_variables.hpp"
+#include "mysql_ndb.hpp"
 #include "sqlserver_session.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include "local_scope.hpp"
@@ -4794,6 +4795,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     } else if (q.source) {
       table = d->output(program, q.source);
     }
+    if (program.sourceExtension == SqlExtension::MySqlNdb && ddl.object == ObjectKind::Table && !ddl.engine.empty())
+      table.mysqlNdbEngine = mysqlNdbEngine(ddl.engine);
     if (ddl.db2zTable) {
       if (auto error = d->db2zCatalog().checkTable(*ddl.db2zTable, ddl)) return error;
       const auto &location = ddl.db2zTable->location;
@@ -4837,7 +4840,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
             program.sourceExtension == SqlExtension::SapAse || program.sourceExtension == SqlExtension::Yellowbrick ||
             program.sourceExtension == SqlExtension::Babelfish || program.sourceExtension == SqlExtension::SapIq ||
             program.sourceExtension == SqlExtension::AuroraDsql || program.sourceExtension == SqlExtension::MariaDbOracle ||
-            program.sourceExtension == SqlExtension::EdbAdvancedServer || isDb2ForI(program.sourceExtension))
+            program.sourceExtension == SqlExtension::EdbAdvancedServer || program.sourceExtension == SqlExtension::MySqlNdb ||
+            isDb2ForI(program.sourceExtension))
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {
@@ -5330,6 +5334,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (auto error = applyTableAlterations(table, ddl, program.sourceProfile(),
           [this](auto left, auto right) { return columnNameEquals(left, right); }))
       return error;
+    if (program.sourceExtension == SqlExtension::MySqlNdb && !ddl.engine.empty())
+      table.mysqlNdbEngine = mysqlNdbEngine(ddl.engine);
     if (isFireboltFamily(program.sourceExtension) && !ddl.actions.empty())
       table.fireboltAdvisoryKeys.reset();
     if (program.sourceExtension == SqlExtension::Dameng) {
@@ -5375,6 +5381,23 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     return putTable(std::move(newKey), std::move(table), keepIndexes);
   }
   if (q.kind == StatementKind::Rename) {
+    if (program.sourceExtension == SqlExtension::MySqlNdb && ddl.renames.size() == 1) {
+      const auto &[source, destination] = ddl.renames.front();
+      if (auto relation = findTable(q.context, source); relation && relation->mysqlNdbEngine.has_value()) {
+        if (relation->sessionTemporary)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "RENAME TABLE cannot move a temporary table"};
+        auto renamed = d->key(q.context, destination);
+        if (!(key < renamed) && !(renamed < key))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "RENAME TABLE requires a distinct name"};
+        if (findTable(q.context, destination))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "RENAME TABLE destination already exists"};
+        relation->name = destination.back();
+        relation->database = renamed.database;
+        relation->schema = renamed.schema;
+        Impl::RelationChange removed{key, {State::Absent, {}}};
+        return d->put(std::move(renamed), {State::Present, std::move(*relation)}, q.origin, 0, std::move(removed));
+      }
+    }
     // A MySQL RENAME TABLE closes handlers on the source tables only.
     auto handlers = std::move(d->mysqlHandlers);
     invalidate();
@@ -5390,7 +5413,8 @@ std::optional<Diagnostic> applyTableAlterations(
   const auto declarationProfile = profile.extension == SqlExtension::SapAse ||
       profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish ||
       profile.extension == SqlExtension::SapIq || profile.extension == SqlExtension::AuroraDsql ||
-      profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::EdbAdvancedServer
+      profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::EdbAdvancedServer ||
+      profile.extension == SqlExtension::MySqlNdb
           ? profile : DialectProfile{dialect};
   if (profile.extension == SqlExtension::AuroraDsql) {
     if (auto error = applyAuroraDsqlTableChanges(table, ddl)) return error;
@@ -5412,7 +5436,8 @@ std::optional<Diagnostic> applyTableAlterations(
     table.spannerTtlColumn = ddl.spannerTtl->column.value_or(std::string{});
     return {};
   }
-  if (ddl.actions.empty() && !ddl.mysqlAlterDirectives.empty() && !ddl.partition && !ddl.partitionOperation)
+  const bool ndbOptionsOnly = profile.extension == SqlExtension::MySqlNdb && (!ddl.engine.empty() || ddl.tableComment);
+  if (ddl.actions.empty() && (ndbOptionsOnly || !ddl.mysqlAlterDirectives.empty()) && !ddl.partition && !ddl.partitionOperation)
     return {};
   if (!ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
         [](const auto &action) {

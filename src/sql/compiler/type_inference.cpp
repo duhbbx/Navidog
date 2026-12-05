@@ -34,6 +34,10 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   ColumnDefinition column;column.name=syntax.name;
   column.cqlStatic = syntax.cqlStatic;
   column.db2iSystemColumn = syntax.db2iSystemColumn;
+  if (profile.extension == SqlExtension::MySqlNdb) {
+    column.mysqlNdbBit = !syntax.type.name.empty() && asciiUpper(syntax.type.name.back()) == "BIT";
+    column.mysqlNdbVirtual = syntax.generated && !syntax.stored;
+  }
   column.hidden = syntax.visibility && !syntax.visibility->visible;
   if (dialect == Dialect::Flink)
     column.writable = !syntax.generated && !(syntax.flinkMetadata && syntax.flinkMetadata->virtualColumn);

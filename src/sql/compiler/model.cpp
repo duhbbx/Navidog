@@ -2510,6 +2510,9 @@ public:
                                   : SourceRange{t.name.front().range.begin,
                                                 t.name.back().range.end},
                    "table not found in supplied catalog snapshot");
+        if (out.definition && out.definition->mysqlNdbEngine == true && !out.partitionSelection.empty())
+          c.report(DiagnosticCode::InvalidQueryShape, t.partitionSelectionRange,
+                   "explicit partition selection is unavailable on NDB tables");
         if (out.definition && out.definition->kind == ObjectKind::View && !out.partitionSelection.empty())
           c.report(DiagnosticCode::InvalidQueryShape, t.partitionSelectionRange,
                    "partition selection is unavailable on views");
@@ -3566,6 +3569,13 @@ public:
       reference.inheritance = s.target->inheritance;
       reference.partitionSelection = qualified(c, s.target->partitionSelection);
       reference.partitionSelectionRange = s.target->partitionSelectionRange;
+      if (c.options.extension == SqlExtension::MySqlNdb && s.kind == StatementKind::Insert &&
+          catalog && !reference.partitionSelection.empty()) {
+        const auto target = catalog->findTable(names, reference.name);
+        if (target && target->mysqlNdbEngine == true)
+          c.report(DiagnosticCode::InvalidQueryShape, reference.partitionSelectionRange,
+                   "explicit partition selection is unavailable on NDB tables");
+      }
       reference.indexHints = lowerIndexHints(*s.target);
       reference.sqlServerHints = lowerSqlServerHints(*s.target);
       if (!tableOffset && !reference.sqlServerHints.empty())

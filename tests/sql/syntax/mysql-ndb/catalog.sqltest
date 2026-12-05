@@ -1,0 +1,170 @@
+case create-standalone-prefix-index script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30)) ENGINE=NDB;
+CREATE INDEX v_key ON ndb_one(v(10));
+SQL
+case create-standalone-unique-prefix-index script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30)) ENGINE=NDB;
+CREATE UNIQUE INDEX v_key ON ndb_one(v(10));
+SQL
+case create-standalone-prefix-beyond-column-width script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30)) ENGINE=NDB;
+CREATE INDEX v_key ON ndb_one(v(31));
+SQL
+case create-standalone-index-on-bit script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, flags BIT(5)) ENGINE=NDB;
+CREATE INDEX flags_key ON ndb_one(flags);
+SQL
+case create-standalone-index-on-virtual-column script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, g INT AS (id+1) VIRTUAL) ENGINE=NDB;
+CREATE INDEX g_key ON ndb_one(g);
+SQL
+case create-standalone-index-on-stored-column script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, g INT AS (id+1) STORED) ENGINE=NDB;
+CREATE INDEX g_key ON ndb_one(g);
+SQL
+case create-standalone-fulltext-index script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v TEXT) ENGINE=NDB;
+CREATE FULLTEXT INDEX v_key ON ndb_one(v);
+SQL
+case create-standalone-spatial-index script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v POINT NOT NULL) ENGINE=NDB;
+CREATE SPATIAL INDEX v_key ON ndb_one(v);
+SQL
+case alter-add-ordinary-prefix-index script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30)) ENGINE=NDB;
+ALTER TABLE ndb_one ADD INDEX v_key(v(10));
+SQL
+case alter-add-unique-prefix-index script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30)) ENGINE=NDB;
+ALTER TABLE ndb_one ADD UNIQUE INDEX v_key(v(10));
+SQL
+case alter-index-reads-added-column script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB;
+ALTER TABLE ndb_one ADD COLUMN flags BIT(5), ADD INDEX flags_key(flags);
+SQL
+case alter-index-reads-modified-column script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, flags INT) ENGINE=NDB;
+ALTER TABLE ndb_one MODIFY COLUMN flags BIT(5), ADD INDEX flags_key(flags);
+SQL
+case separate-alterations-preserve-bit-trait script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB;
+ALTER TABLE ndb_one ADD COLUMN flags BIT(5);
+CREATE INDEX flags_key ON ndb_one(flags);
+SQL
+case rename-preserves-column-trait script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, old_flags BIT(5)) ENGINE=NDB;
+ALTER TABLE ndb_one RENAME COLUMN old_flags TO new_flags;
+CREATE INDEX flags_key ON ndb_one(new_flags);
+SQL
+case alter-unique-constraint-reads-bit-column script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, flags BIT(5)) ENGINE=NDB;
+ALTER TABLE ndb_one ADD CONSTRAINT flags_key UNIQUE(flags);
+SQL
+case alter-fulltext-index script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v TEXT) ENGINE=NDB;
+ALTER TABLE ndb_one ADD FULLTEXT INDEX v_key(v);
+SQL
+case alter-add-literal-default script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB;
+ALTER TABLE ndb_one ADD COLUMN v INT DEFAULT 7;
+SQL
+case alter-add-expression-default script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB;
+ALTER TABLE ndb_one ADD COLUMN v INT DEFAULT (2+3);
+SQL
+case alter-set-expression-default script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v INT) ENGINE=NDB;
+ALTER TABLE ndb_one ALTER COLUMN v SET DEFAULT (2+3);
+SQL
+case alter-set-literal-default script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v INT) ENGINE=NDB;
+ALTER TABLE ndb_one ALTER COLUMN v SET DEFAULT 9;
+SQL
+case alter-comment-by-engine-lookup script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB;
+ALTER TABLE ndb_one COMMENT='NDB_TABLE=READ_BACKUP=1';
+SQL
+case alter-convert-to-ndb script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, flags BIT(5)) ENGINE=InnoDB;
+ALTER TABLE ndb_one ENGINE=NDB;
+CREATE INDEX flag_key ON ndb_one(flags);
+SQL
+case alter-convert-to-innodb script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30)) ENGINE=NDB;
+ALTER TABLE ndb_one ENGINE=InnoDB;
+CREATE UNIQUE INDEX v_key ON ndb_one(v(5));
+SQL
+case alter-switch-and-add-supported-column script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=InnoDB;
+ALTER TABLE ndb_one ENGINE=NDB, ADD COLUMN v INT;
+SQL
+case alter-switch-and-add-expression-default script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=InnoDB;
+ALTER TABLE ndb_one ADD COLUMN v INT DEFAULT (2+3), ENGINE=NDB;
+SQL
+case select-partition-on-known-ndb-table script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB PARTITION BY KEY(id) PARTITIONS 2;
+SELECT * FROM ndb_one PARTITION(p0);
+SQL
+case update-partition-on-known-ndb-table script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB PARTITION BY KEY(id) PARTITIONS 2;
+UPDATE ndb_one PARTITION(p0) SET id=2 WHERE id=1;
+SQL
+case delete-partition-on-known-ndb-table script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB PARTITION BY KEY(id) PARTITIONS 2;
+DELETE FROM ndb_one PARTITION(p0) WHERE id=1;
+SQL
+case insert-partition-on-known-ndb-table script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB PARTITION BY KEY(id) PARTITIONS 2;
+INSERT INTO ndb_one PARTITION(p0) VALUES(1);
+SQL
+case select-partition-on-known-innodb-table script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=InnoDB PARTITION BY KEY(id) PARTITIONS 2;
+SELECT * FROM ndb_one PARTITION(p0);
+SQL
+case drop-partition-on-known-ndb-table script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB PARTITION BY RANGE(id)
+(PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (MAXVALUE));
+ALTER TABLE ndb_one DROP PARTITION p0;
+SQL
+case drop-partition-on-known-innodb-table script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=InnoDB PARTITION BY RANGE(id)
+(PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (MAXVALUE));
+ALTER TABLE ndb_one DROP PARTITION p0;
+SQL
+case create-like-preserves-ndb-engine script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, flags BIT(5)) ENGINE=NDB;
+CREATE TABLE ndb_two LIKE ndb_one;
+CREATE INDEX flags_key ON ndb_two(flags);
+SQL
+case object-rename-preserves-ndb-engine script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, flags BIT(5)) ENGINE=NDB;
+RENAME TABLE ndb_one TO ndb_two;
+CREATE INDEX flags_key ON ndb_two(flags);
+SQL
+case drop-and-recreate-replaces-engine script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30)) ENGINE=NDB;
+DROP TABLE ndb_one;
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30)) ENGINE=InnoDB;
+CREATE UNIQUE INDEX v_key ON ndb_one(v(10));
+SQL
+case unchanged-unknown-engine-only-applies-generic-mysql-rules script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30));
+CREATE UNIQUE INDEX v_key ON ndb_one(v(10));
+SQL
+case alter-add-blob-comment script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB;
+ALTER TABLE ndb_one ADD COLUMN v BLOB COMMENT 'NDB_COLUMN=BLOB_INLINE_SIZE=15';
+SQL
+case alter-mixed-engine-and-comment script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=InnoDB;
+ALTER TABLE ndb_one ENGINE=NDB, COMMENT='NDB_TABLE=READ_BACKUP=1';
+SQL
+case alter-innodb-keeps-ordinary-comment script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=InnoDB;
+ALTER TABLE ndb_one COMMENT='NDB_TABLE=READ_BACKUP=0,FULLY_REPLICATED=1';
+SQL
+case alter-ndb-comment-requires-read-backup-for-full-replication script-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB;
+ALTER TABLE ndb_one COMMENT='NDB_TABLE=READ_BACKUP=0,FULLY_REPLICATED=1';
+SQL

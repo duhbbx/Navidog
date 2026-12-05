@@ -45,6 +45,7 @@ public:
   using MySQLParser::MySQLParser;
 
 private:
+  bool alterDialectTableOption(DdlSyntax &) override;
   void finishDialectStatement(Statement &) override;
 };
 class GoldenDbParser final : public MySQLParser {

@@ -127,7 +127,8 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
 
 void Parser::mysqlPartitionSelection(TableSource &table) {
   if ((context_.dialect != Dialect::MySQL && context_.dialect != Dialect::TiDB) ||
-      context_.options.extension != SqlExtension::None || !at("PARTITION")) return;
+      (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::MySqlNdb) ||
+      !at("PARTITION")) return;
   table.partitionSelectionRange.begin = take().range.begin;
   expect("(");
   do {

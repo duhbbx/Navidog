@@ -1261,16 +1261,29 @@ bool Parser::damengAutoIncrementOption(DdlSyntax &ddl) {
   ddl.damengAutoIncrementStart = boundary;
   return true;
 }
+bool Parser::mysqlEngineOrCommentOption(DdlSyntax &d) {
+  if (eat("ENGINE")) {
+    eat("=");
+    const auto name = namePart();
+    d.engine = context_.ast.identifier(name.identifier);
+    return true;
+  }
+  if (!eat("COMMENT")) return false;
+  eat("=");
+  if (current().kind != TokenKind::String) fail("table COMMENT requires a string literal");
+  d.tableCommentOrigin = current().range;
+  d.tableComment = take().value;
+  return true;
+}
+
 void Parser::tableOptions(DdlSyntax &d) {
   const auto g = ddlGrammar();
   bool afterComma = false;
   while (true) {
     if (customTableOption(d) || vendorTableOption(d) || distributionOption(d) || tiDbTtlOption(d)) {
       // The option was recorded with its source range.
-    } else if (g.mysql && eat("ENGINE")) {
-      eat("=");
-      auto n = namePart();
-      d.engine = context_.ast.identifier(n.identifier);
+    } else if (g.mysql && mysqlEngineOrCommentOption(d)) {
+      // The storage engine or comment was recorded.
     } else if (g.mysql && (at("DEFAULT") || at("CHARACTER") || at("CHARSET") ||
                            at("COLLATE"))) {
       eat("DEFAULT");
@@ -1287,12 +1300,6 @@ void Parser::tableOptions(DdlSyntax &d) {
         auto n = namePart();
         d.characterSet = context_.ast.identifier(n.identifier);
       }
-    } else if (g.mysql && eat("COMMENT")) {
-      eat("=");
-      if (current().kind != TokenKind::String)
-        fail("table COMMENT requires a string literal");
-      d.tableCommentOrigin = current().range;
-      d.tableComment = take().value;
     } else if ((g.oracle || g.postgres) && eat("TABLESPACE")) {
       auto n = namePart();
       d.tablespace = context_.ast.identifier(n.identifier);
@@ -2179,6 +2186,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     if (mysqlPartitionAlter(d, !d.actions.empty() || !d.mysqlAlterDirectives.empty())) return;
     syntaxNode();
     if (mysqlAlterDirective(d)) continue;
+    if (alterDialectTableOption(d)) {
+      while (alterDialectTableOption(d)) {}
+      continue;
+    }
     BasicAlterAction<NamePart, QualifiedName> action;
     action.origin.begin = current().range.begin;
     const bool rowSecurity = g.postgres && usesCoreSqlGrammar(context_.options.extension) &&
