@@ -129,7 +129,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -146,7 +146,8 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::TdSql:
   case SqlExtension::OpenTenBase:
   case SqlExtension::PolarDbX:
-  case SqlExtension::GBase8a: return true;
+  case SqlExtension::GBase8a:
+  case SqlExtension::GBase8c: return true;
   default: return false;
   }
 }
@@ -175,7 +176,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Materialize || profile.extension == SqlExtension::YashanDb ||
          profile.extension == SqlExtension::KwDb || profile.extension == SqlExtension::TdSql ||
          profile.extension == SqlExtension::OpenTenBase || profile.extension == SqlExtension::PolarDbX ||
-         profile.extension == SqlExtension::GBase8a;
+         profile.extension == SqlExtension::GBase8a || profile.extension == SqlExtension::GBase8c ||
+         profile.extension == SqlExtension::XuguDb;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -873,6 +875,7 @@ struct IoTDbTreeRead {
 };
 struct TableSource {
   QualifiedName name;
+  bool xuguSubpartition = false;
   std::vector<std::size_t> iotDbWildcards;
   bool sqlServerTableVariable = false;
   std::optional<NamePart> alias;
@@ -3413,7 +3416,7 @@ template <class Name> struct BasicQuestDbTable {
   SourceRange partitionRange;
 };
 enum class TeradataPrimaryIndex { None, NonUnique, Unique };
-enum class MppPlacement { Hash, Random, Replicated };
+enum class MppPlacement { Hash, Random, Replicated, Modulo };
 enum class RisingWaveEmit { OnUpdate, OnWindowClose };
 template <class Name> struct BasicRisingWaveWatermark {
   Name column;
@@ -3435,6 +3438,8 @@ template <class Name> struct BasicMppTableLayout {
   bool replicated = false;
   std::optional<TeradataPrimaryIndex> primaryIndex;
   std::optional<MppPlacement> placement;
+  std::optional<Name> targetGroup;
+  std::vector<Name> targetNodes;
   std::vector<std::vector<Name>> distributionOperatorClasses;
   std::optional<Name> primaryIndexName;
   SourceRange origin;
@@ -3550,7 +3555,40 @@ template <class Name> struct BasicIoTDbTreeDdl {
   bool aligned = false;
   std::vector<BasicIoTDbMeasurement<Name>> measurements;
 };
+enum class XuguPartitionBoundary { Values, Maximum, OtherValues };
+struct XuguPartitionInterval {
+  std::uint64_t amount;
+  IntervalUnit unit;
+};
+template <class Name> struct BasicXuguPartitionEntry {
+  std::optional<Name> name;
+  XuguPartitionBoundary boundary = XuguPartitionBoundary::Values;
+  std::vector<ExprId> values;
+  SourceRange origin;
+};
+template <class Name> struct BasicXuguPartitionLevel {
+  PartitionMethod method = PartitionMethod::Hash;
+  std::vector<Name> keys;
+  std::vector<SourceRange> keyOrigins;
+  std::vector<BasicXuguPartitionEntry<Name>> entries;
+  std::optional<std::uint64_t> count;
+  std::optional<XuguPartitionInterval> interval;
+  SourceRange origin;
+};
+template <class Name> struct BasicXuguPartitionLayout {
+  BasicXuguPartitionLevel<Name> primary;
+  std::optional<BasicXuguPartitionLevel<Name>> secondary;
+};
+enum class GBase8cOrientation { Row, Column };
+struct GBase8cStorage {
+  std::optional<GBase8cOrientation> orientation;
+  std::optional<bool> compressed;
+  std::optional<std::uint64_t> fillFactor;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicXuguPartitionLayout<Name>> xuguPartitions;
+  std::optional<GBase8cStorage> gbase8cStorage;
   std::optional<BasicIoTDbTreeDdl<Name>> iotDbTree;
   std::optional<BasicGBase8sLayout<Name>> gbase8sLayout;
   std::optional<BasicShardLayout<Name>> sharding;
@@ -4427,6 +4465,7 @@ struct ModelTrinoUnnest {
 };
 struct ModelTable {
   std::vector<std::string> name;
+  bool xuguSubpartition = false;
   std::vector<std::size_t> iotDbWildcards;
   std::string alias;
   JoinKind join = JoinKind::First;

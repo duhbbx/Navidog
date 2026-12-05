@@ -3904,6 +3904,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     comma = true;
     out << "{\"name\":";
     names(out, c, t.name);
+    if (t.xuguSubpartition) out << ",\"xuguSubpartition\":true";
     if (!t.iotDbWildcards.empty()) {
       out << ",\"iotDbWildcards\":";
       numbers(out, t.iotDbWildcards);
@@ -4399,6 +4400,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       pc = true;
       out << "{\"name\":";
       strings(out, t.name);
+      if (t.xuguSubpartition) out << ",\"xuguSubpartition\":true";
       if (!t.iotDbWildcards.empty()) {
         out << ",\"iotDbWildcards\":";
         numbers(out, t.iotDbWildcards);

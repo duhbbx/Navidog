@@ -77,6 +77,15 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.kwDbTimeSeriesTable)
     for (const auto &tag : d.kwDbTimeSeriesTable->tags) column(tag);
   if (d.mppLayout) work.push_back(d.mppLayout->segmentation);
+  if (d.xuguPartitions) {
+    const auto &partition = *d.xuguPartitions;
+    const auto collect = [&](const auto &level) {
+      for (const auto &entry : level.entries)
+        work.insert(work.end(), entry.values.begin(), entry.values.end());
+    };
+    collect(partition.primary);
+    if (partition.secondary) collect(*partition.secondary);
+  }
   if (d.gbase8sLayout && d.gbase8sLayout->fragmentation)
     for (const auto &entry : d.gbase8sLayout->fragmentation->entries)
       work.push_back(entry.predicate);
@@ -811,6 +820,27 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     table.hashSize = source.hashSize;
     table.origin = source.origin;
   }
+  if (in.xuguPartitions) {
+    auto &layout = out.xuguPartitions.emplace();
+    const auto lowerLevel = [&](const auto &source, auto &level) {
+      level.method = source.method;
+      level.keyOrigins = source.keyOrigins;
+      for (const auto &key : source.keys) level.keys.push_back(name(key));
+      for (const auto &entry : source.entries) {
+        auto &result = level.entries.emplace_back();
+        if (entry.name) result.name = name(*entry.name);
+        result.boundary = entry.boundary;
+        for (const auto value : entry.values) result.values.push_back(id(value));
+        result.origin = entry.origin;
+      }
+      level.count = source.count;
+      level.interval = source.interval;
+      level.origin = source.origin;
+    };
+    lowerLevel(in.xuguPartitions->primary, layout.primary);
+    if (in.xuguPartitions->secondary) lowerLevel(*in.xuguPartitions->secondary, layout.secondary.emplace());
+  }
+  out.gbase8cStorage = in.gbase8cStorage;
   if (in.iotDbTree) {
     auto &tree = out.iotDbTree.emplace();
     tree.aligned = in.iotDbTree->aligned;
@@ -859,6 +889,8 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     layout.replicated = source.replicated;
     layout.primaryIndex = source.primaryIndex;
     layout.placement = source.placement;
+    if (source.targetGroup) layout.targetGroup = name(*source.targetGroup);
+    for (const auto &target : source.targetNodes) layout.targetNodes.push_back(name(target));
     for (const auto &operatorClass : source.distributionOperatorClasses)
       layout.distributionOperatorClasses.push_back(qualified(operatorClass));
     if (source.primaryIndexName) layout.primaryIndexName = name(*source.primaryIndexName);

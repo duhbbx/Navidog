@@ -1631,6 +1631,84 @@ public:
       key("teradataMultiset");
       out << (*d.teradataMultiset ? "true" : "false");
     }
+    if (d.xuguPartitions) {
+      const auto write = [&](const auto &level) {
+        out << "{\"method\":";
+        value(std::string(level.method == PartitionMethod::Hash ? "HASH" :
+                          level.method == PartitionMethod::Range ? "RANGE" : "LIST"));
+        key("range");
+        range(level.origin);
+        key("keys");
+        out << '[';
+        bool first = true;
+        for (const auto &column : level.keys) {
+          if (!first) out << ',';
+          first = false;
+          value(column);
+        }
+        out << ']';
+        if (level.count) {
+          key("count");
+          out << *level.count;
+        }
+        if (level.interval) {
+          key("interval");
+          out << "{\"amount\":" << level.interval->amount;
+          key("unit");
+          value(std::string(intervalUnitName(level.interval->unit)));
+          out << '}';
+        }
+        key("entries");
+        out << '[';
+        first = true;
+        for (const auto &entry : level.entries) {
+          if (!first) out << ',';
+          first = false;
+          out << "{\"name\":";
+          value(entry.name);
+          constexpr const char *boundaries[]{"VALUES", "MAXVALUES", "OTHERVALUES"};
+          key("boundary");
+          value(std::string(boundaries[static_cast<std::size_t>(entry.boundary)]));
+          key("range");
+          range(entry.origin);
+          key("values");
+          out << '[';
+          for (std::size_t i = 0; i < entry.values.size(); ++i) {
+            if (i) out << ',';
+            out << entry.values[i];
+          }
+          out << "]}";
+        }
+        out << "]}";
+      };
+      key("xuguPartitions");
+      out << "{\"primary\":";
+      write(d.xuguPartitions->primary);
+      if (d.xuguPartitions->secondary) {
+        key("secondary");
+        write(*d.xuguPartitions->secondary);
+      }
+      out << '}';
+    }
+    if (d.gbase8cStorage) {
+      const auto &storage = *d.gbase8cStorage;
+      key("gbase8cStorage");
+      out << "{\"range\":";
+      range(storage.origin);
+      if (storage.orientation) {
+        key("orientation");
+        value(std::string(*storage.orientation == GBase8cOrientation::Row ? "ROW" : "COLUMN"));
+      }
+      if (storage.fillFactor) {
+        key("fillFactor");
+        out << *storage.fillFactor;
+      }
+      if (storage.compressed) {
+        key("compressed");
+        value(*storage.compressed);
+      }
+      out << '}';
+    }
     if (d.iotDbTree) {
       const auto &tree = *d.iotDbTree;
       key("iotDbTree");
@@ -1930,10 +2008,14 @@ public:
       list("distributionColumns", layout.distributionColumns);
       if (layout.placement) {
         key("placement");
-        const auto strategy = *layout.placement;
-        value(std::string(strategy == MppPlacement::Hash ? "HASH" :
-                          strategy == MppPlacement::Random ? "RANDOMLY" : "REPLICATED"));
+        constexpr const char *placements[]{"HASH", "RANDOMLY", "REPLICATED", "MODULO"};
+        value(std::string(placements[static_cast<std::size_t>(*layout.placement)]));
       }
+      if (layout.targetGroup) {
+        key("targetGroup");
+        value(layout.targetGroup);
+      }
+      list("targetNodes", layout.targetNodes);
       if (!layout.distributionOperatorClasses.empty()) {
         key("distributionOperatorClasses");
         out << '[';

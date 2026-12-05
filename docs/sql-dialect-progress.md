@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,330 条用例全部通过**，本批新增 50 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,377 条用例全部通过**，本批新增 47 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -30,6 +30,7 @@
 | 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入独立的分布式建表前端。覆盖 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X DRDS 的分库分表规则。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X AUTO 模式和全局索引。三者服务端验收待做。 |
 | 19 | GBase 8a、GBase 8s | 独立前端保留 8a 分布键与复制表，以及 8s 日志、表类型、锁和分片谓词。8s 已对照 8.8 实库。 | 对照 8a 实库，补 8s ALTER FRAGMENT、区间分片和 SPL 过程。 |
 | 20 | IoTDB 树模型 | 树路径、通配符、测点建模、对齐写入和读取、时间字面量、删除与目录检查。精确设备路径上的测点及别名可在脚本内绑定类型。已对照 2.0.11。 | 补分组窗口、持续查询、设备模板、通配路径目录展开和时间表达式。 |
+| 21 | XuguDB、GBase 8c | XuguDB 覆盖两级列表、范围、哈希分区和自动时间分区、分区读、相邻值元组写入。GBase 8c 覆盖 Hash、Modulo、复制策略、节点归属及存储参数。 | 两者的分布式实库验收待做。继续补 XuguDB 分区维护和 GBase 8c 的 LIST/RANGE 分布。 |
 
 ## 待接入的 SQL 前端
 
@@ -49,12 +50,13 @@
 | 已接入基础 | 崖山 YashanDB Oracle 兼容、KWDB | 待覆盖项见第 17 项和各产品的用例统计。 |
 | 已接入基础 | TDSQL MySQL、OpenTenBase、PolarDB-X DRDS | 待覆盖项见第 18 项和各产品的用例统计。 |
 | 已接入基础 | GBase 8a、GBase 8s | 待覆盖项见第 19 项和各产品用例统计。 |
-| 待接入 | GoldenDB、HighGo、Vastbase、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
+| 已接入基础 | XuguDB、GBase 8c | 待覆盖项见第 21 项和各产品用例统计。 |
+| 待接入 | GoldenDB、HighGo、Vastbase、OSCAR、SUNDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
 | 已接入基础 | IoTDB 树模型 | 待覆盖项见第 20 项，同时保留表模型连接配置。 |
 | 已接入基础 | Cloudberry、RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
-| 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、Doltgres、GBase 8c、IvorySQL、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
+| 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、Doltgres、IvorySQL、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
 
 ## 当前覆盖
 
@@ -123,6 +125,8 @@
 | PolarDB-X DRDS | 16 | DBPARTITION、TBPARTITION、拆分函数、分表数、SINGLE/BROADCAST、LOCALITY 与字段绑定 |
 | GBase 8a | 11 | 分布键、复制表、字段绑定、分布键类型 |
 | GBase 8s | 25 | 日志、NLS、表空间、锁、RAW 约束、分片谓词和 REMAINDER |
+| XuguDB | 27 | 两级分区、分区值与界限、自动扩展、分区读和相邻值元组写入 |
+| GBase 8c | 20 | 创建和修改分布、CTAS 分布键绑定、节点组和存储参数 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -313,3 +317,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · 新增 GBase 8a 和 8s 前端与 36 条回归。8a 分布字段及时间类型限制对照厂商文档。8s 已用 8.8 3633x21 对照表达式分片、轮转分片、带日志建库和非法键约束。 [GBase 8a 性能指南](https://www.gbase.cn/en/news/3570) [GBase 8s 建库选项](https://www.gbase.cn/en/news/3791)
 
 - 2026-12-05 · IoTDB 树模型使用独立解析入口。IR 区分路径通配符和同形引用标识符，并保留测点编码、压缩、标签、读写对齐和时间字面量。精确路径可使用脚本内创建的测点和别名，未知测点保持为服务端查询未匹配。新增 50 条回归，与 IoTDB 2.0.11 对照。 [IoTDB 树模型 SQL 手册](https://iotdb.apache.org/UserGuide/latest/SQL-Manual/SQL-Manual_apache)
+
+- 2026-12-05 · 新增 XuguDB 与 GBase 8c 方言前端及 47 条回归。XuguDB 保留两级分区策略和读分区标记，校验分区键、范围顺序和自动时间分区。GBase 8c 保留分布键、指定节点和存储配置。两者按官方手册验证本地语法，XuguDB 测试镜像的 JDBC 登录返回 E50027，GBase 8c 的集群执行仍待验证。 [XuguDB 分区表](https://help.xugudb.com/content/reference/object/table/partition) [GBase 8c SQL 参考](https://www.gbase.cn/docs/gbase-8c/04%20%E5%8F%82%E8%80%83%E6%89%8B%E5%86%8C/02%20SQL%E5%8F%82%E8%80%83/SQL%E8%AF%AD%E6%B3%95/)

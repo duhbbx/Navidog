@@ -1,0 +1,84 @@
+catalog inventory <<SQL
+CREATE TABLE events (id INT, city VARCHAR(30));
+SQL
+case named-range valid <<SQL
+CREATE TABLE audit_log (id INT, area VARCHAR(20)) PARTITION BY RANGE(id) PARTITIONS (p1 VALUES LESS THAN(10), pmax VALUES LESS THAN(MAXVALUES));
+SQL
+case unnamed-range valid <<SQL
+CREATE TABLE events (id INT) PARTITION BY RANGE(id) PARTITIONS ((-15), (0), (50), (MAXVALUES));
+SQL
+case named-list valid <<SQL
+CREATE TABLE cities (id INT, city VARCHAR(80)) PARTITION BY LIST(city) PARTITIONS (western VALUES('成都','重庆'), rest VALUES(OTHERVALUES));
+SQL
+case unnamed-list valid <<SQL
+CREATE TABLE cities (id INT, city VARCHAR(80)) PARTITION BY LIST(city) PARTITIONS (('成都'), ('武汉'), (OTHERVALUES));
+SQL
+case hash-partition-count valid <<SQL
+CREATE TABLE logs (id INT, message VARCHAR(80)) PARTITION BY HASH(id) PARTITIONS 4;
+SQL
+case named-hash-partitions valid <<SQL
+CREATE TABLE logs (id INT) PARTITION BY HASH(id) PARTITIONS (p1,p2,p3);
+SQL
+case multicolumn-range valid <<SQL
+CREATE TABLE logs (id INT, org_id INT) PARTITION BY RANGE(org_id,id) PARTITIONS ((1,100), (2,100), (MAXVALUES));
+SQL
+case interval-time-partition valid <<SQL
+CREATE TABLE logs (id INT, created DATETIME) PARTITION BY RANGE(created) INTERVAL 5 DAY PARTITIONS (('2025-01-01 00:00:00'));
+SQL
+case second-level-range valid <<SQL
+CREATE TABLE logs (id INT, city VARCHAR(30)) PARTITION BY LIST(city) PARTITIONS (('成都'), (OTHERVALUES)) SUBPARTITION BY RANGE(id) SUBPARTITIONS ((1),(10),(MAXVALUES));
+SQL
+case second-level-list valid <<SQL
+CREATE TABLE sales (id INT, city VARCHAR(30), district VARCHAR(30)) PARTITION BY LIST(city) PARTITIONS (( '成都' ), (OTHERVALUES)) SUBPARTITION BY LIST(district) SUBPARTITIONS (('武侯'),(OTHERVALUES));
+SQL
+case second-level-hash valid <<SQL
+CREATE TABLE cities (id INT, city VARCHAR(80)) PARTITION BY LIST(city) PARTITIONS (('成都'), (OTHERVALUES)) SUBPARTITION BY HASH(id) SUBPARTITIONS 2;
+SQL
+case partition-key-missing semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id INT) PARTITION BY HASH(no_col) PARTITIONS 4;
+SQL
+case repeat-partition-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) PARTITION BY HASH(id,id) PARTITIONS 4;
+SQL
+case zero-hash-partitions semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) PARTITION BY HASH(id) PARTITIONS 0;
+SQL
+case duplicate-name semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) PARTITION BY RANGE(id) PARTITIONS (p1 VALUES LESS THAN(1), p1 VALUES LESS THAN(4));
+SQL
+case descending-range semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) PARTITION BY RANGE(id) PARTITIONS ((8), (4));
+SQL
+case partition-after-max semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) PARTITION BY RANGE(id) PARTITIONS ((MAXVALUES), (4));
+SQL
+case range-bound-width semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT, org_id INT) PARTITION BY RANGE(org_id,id) PARTITIONS ((8), (MAXVALUES));
+SQL
+case duplicate-list-value semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) PARTITION BY LIST(id) PARTITIONS ((1), (1));
+SQL
+case bad-interval-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) PARTITION BY RANGE(id) INTERVAL 1 DAY PARTITIONS ((200));
+SQL
+case hash-cannot-have-subpartitions semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT, org_id INT) PARTITION BY HASH(id) PARTITIONS 2 SUBPARTITION BY HASH(org_id) SUBPARTITIONS 2;
+SQL
+case partition-selection valid catalog=inventory <<SQL
+SELECT id FROM events PARTITION (p1,p2) WHERE id > 2;
+SQL
+case subpartition-selection valid catalog=inventory <<SQL
+SELECT id FROM events SUBPARTITION (p1) WHERE id > 2;
+SQL
+case create-table-with-guard valid <<SQL
+CREATE TABLE IF NOT EXISTS cities (id INT, city VARCHAR(80)) PARTITION BY HASH(id) PARTITIONS 4;
+SQL
+case adjacent-insert-tuples valid catalog=inventory <<SQL
+INSERT INTO events (id, city) VALUES (1,'成都')(2,'重庆')(3,'武汉');
+SQL
+case partition-needs-side syntax-error <<SQL
+CREATE TABLE events (id INT) PARTITION BY RANGE(id) PARTITIONS (p1 VALUES (1));
+SQL
+case nonliteral-bound semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) PARTITION BY RANGE(id) PARTITIONS ((id + 1));
+SQL

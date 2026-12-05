@@ -1278,7 +1278,7 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
         fail("multi-row VALUES is unavailable in the Oracle 19c baseline", DiagnosticCode::UnsupportedSyntax);
       fail("this VALUES statement requires a single row", DiagnosticCode::UnsupportedSyntax);
     }
-  } while (eat(","));
+  } while (eat(",") || (context_.options.extension == SqlExtension::XuguDb && at("(")));
 }
 Statement Parser::update() {
   Statement s;

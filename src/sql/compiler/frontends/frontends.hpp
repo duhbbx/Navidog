@@ -182,6 +182,17 @@ public:
 private:
   DmlGrammar dmlGrammar() const override;
 };
+class GBase8cParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  void distribution(BasicMppTableLayout<NamePart> &);
+  void distributionTarget(BasicMppTableLayout<NamePart> &);
+  bool storageOption(DdlSyntax &);
+};
 class CockroachParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;
@@ -698,6 +709,17 @@ protected:
   }
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
+};
+class XuguParser final : public OracleParser {
+public:
+  using OracleParser::OracleParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  std::string_view requiredFromMessage() const override { return {}; }
+  bool customTableOption(DdlSyntax &) override;
+  void tableRevision(TableSource &, bool rowSource) override;
+  BasicXuguPartitionLevel<NamePart> partitionLevel(bool subpartition);
 };
 class OceanBaseOracleParser final : public OracleParser {
 public:

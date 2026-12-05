@@ -60,7 +60,7 @@ inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseK
                                                        : sql::compiler::Dialect::IoTDbTree};
     if (kind == DatabaseKind::PolarDbXStandard)
         return sql::compiler::parseDialectProfile("mysql");
-    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::GBase8c || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
+    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
         return sql::compiler::parseDialectProfile("postgresql");
     return sql::compiler::parseDialectProfile(databaseKindKey(kind).toStdString());
 }

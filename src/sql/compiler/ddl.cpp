@@ -72,7 +72,8 @@ void Parser::ifNotExists(DdlSyntax &d) {
   if (oracleGuard && completionNameAhead()) nameCompletionProbe_->keywords = {"IF NOT EXISTS"};
   if (!at("IF"))
     return;
-  if (ddlGrammar().oracle) requireOracleExistenceGuard(d.object);
+  const bool xuguTableGuard = context_.options.extension == SqlExtension::XuguDb && d.object == ObjectKind::Table;
+  if (ddlGrammar().oracle && !xuguTableGuard) requireOracleExistenceGuard(d.object);
   if (ddlGrammar().sqlserver)
     fail("IF NOT EXISTS is unavailable in this DDL grammar baseline",
          DiagnosticCode::UnsupportedSyntax);

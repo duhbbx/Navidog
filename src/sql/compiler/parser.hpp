@@ -66,6 +66,7 @@ void validateModelSemantics(Compilation &, const std::vector<QueryId> &bindingOr
 void validateShardLayouts(Compilation &);
 void validateGBase8sLayouts(Compilation &);
 void validateIoTDbTree(Compilation &, const Statement &, const ModelStatement &);
+void validateXuguPartitions(Compilation &);
 void validateTypedDialectSemantics(Compilation &);
 void validateSqliteJsonWalks(Compilation &);
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkKind(std::string_view);

@@ -618,6 +618,45 @@ void ioTDbTreeFrontend() {
   CHECK(after.expressions.at(after.projections[1].expression).binding);
   CHECK(dumpModel(*compiled).find("\"iotDbWildcards\":[2]") != std::string::npos);
 }
+void xuguAndGBase8cFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::XuguDb;
+  const auto xugu = compile(Dialect::Oracle,
+      "CREATE TABLE logs (id INT, created DATETIME) "
+      "PARTITION BY RANGE(created) INTERVAL 5 DAY PARTITIONS (early VALUES LESS THAN('2025-01-01 00:00:00')); "
+      "CREATE TABLE sites (id INT, city VARCHAR(40)) PARTITION BY LIST(city) PARTITIONS (('Chengdu'),(OTHERVALUES)) "
+      "SUBPARTITION BY HASH(id) SUBPARTITIONS 4; "
+      "INSERT INTO sites (id, city) VALUES (1,'Chengdu')(2,'Wuhan'); "
+      "SELECT id FROM sites SUBPARTITION (first_part);", options);
+  success(*xugu);
+  const auto &dated = xugu->model.at(0);
+  const auto &range = dated.ddl->xuguPartitions->primary;
+  CHECK(range.method == PartitionMethod::Range && range.keys == std::vector<std::string>{"CREATED"});
+  CHECK(range.interval && range.interval->amount == 5 && range.interval->unit == IntervalUnit::Day);
+  CHECK(range.entries[0].name == "EARLY");
+  CHECK(dated.expressions.at(range.entries[0].values[0]).value == "2025-01-01 00:00:00");
+  const auto &list = *xugu->model.at(1).ddl->xuguPartitions;
+  CHECK(list.primary.entries[1].boundary == XuguPartitionBoundary::OtherValues);
+  CHECK(list.secondary && list.secondary->count == 4);
+  CHECK(xugu->model.at(2).rows.size() == 2);
+  const auto &scan = xugu->model.at(3).tables[0];
+  CHECK(scan.xuguSubpartition && scan.partitionSelection == std::vector<std::string>{"FIRST_PART"});
+  CHECK(dumpModel(*xugu).find("\"xuguSubpartition\":true") != std::string::npos);
+
+  options.extension = SqlExtension::GBase8c;
+  const auto gbase = compile(Dialect::PostgreSQL,
+      "CREATE TABLE orders (id INT, qty BIGINT) WITH (orientation=column) COMPRESS "
+      "DISTRIBUTE BY HASH(id,qty) TO GROUP default_group; "
+      "ALTER TABLE orders DISTRIBUTE BY MODULO (qty) TO NODE (dn1,dn2);", options);
+  success(*gbase);
+  const auto &table = *gbase->model.at(0).ddl;
+  CHECK(table.gbase8cStorage->orientation == GBase8cOrientation::Column && table.gbase8cStorage->compressed == true);
+  CHECK(table.mppLayout->targetGroup == "default_group");
+  CHECK(table.mppLayout->distributionColumns == (std::vector<std::string>{"id", "qty"}));
+  const auto &alter = *gbase->model.at(1).ddl->mppLayout;
+  CHECK(alter.placement == MppPlacement::Modulo);
+  CHECK(alter.targetNodes == (std::vector<std::string>{"dn1", "dn2"}));
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9968,6 +10007,7 @@ int main() {
       {"Distributed table placement and partition rules survive lowering", shardSqlFrontends},
       {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
       {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},
+      {"XuguDB and GBase 8c preserve partition and distribution clauses", xuguAndGBase8cFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

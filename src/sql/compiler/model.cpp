@@ -1798,6 +1798,7 @@ public:
       ModelTable out;
       out.name = qualified(c, t.name);
       out.iotDbWildcards = t.iotDbWildcards;
+      out.xuguSubpartition = t.xuguSubpartition;
       out.oracleDatabaseLink = t.oracleDatabaseLink;
       out.sqlServerTableVariable = t.sqlServerTableVariable;
       if (!t.name.empty())
@@ -2680,6 +2681,7 @@ public:
                 c.dialect == Dialect::QuestDb || c.dialect == Dialect::CnosDb ||
                 c.dialect == Dialect::IoTDbTable || c.dialect == Dialect::Tdengine ||
                 c.options.extension == SqlExtension::RisingWave || c.options.extension == SqlExtension::GBase8a ||
+                c.options.extension == SqlExtension::GBase8c ||
                 isIgniteSql(c.dialect) || c.dialect == Dialect::Access || isInterSystemsSql(c.dialect) || isEmbeddedJavaSql(c.dialect))
               def.columns.push_back(declaredColumn(col, c.dialect));
             else def.columns.push_back({col.name, col.type.arrayDimensions
@@ -4218,9 +4220,24 @@ public:
           }
         }
       }
+      if (ddl.gbase8cStorage) {
+        const auto &storage = *ddl.gbase8cStorage;
+        if (storage.fillFactor && (*storage.fillFactor < 10 || *storage.fillFactor > 100))
+          c.report(DiagnosticCode::InvalidQueryShape, storage.origin, "GBase 8c FILLFACTOR must be between 10 and 100");
+        if (storage.fillFactor && storage.orientation == GBase8cOrientation::Column)
+          c.report(DiagnosticCode::InvalidQueryShape, storage.origin, "GBase 8c FILLFACTOR requires row storage");
+        if (storage.compressed == true && storage.orientation == GBase8cOrientation::Row)
+          c.report(DiagnosticCode::InvalidQueryShape, storage.origin, "GBase 8c COMPRESS requires column storage");
+      }
       if (ddl.mppLayout) {
         const auto &layout = *ddl.mppLayout;
         bindDdl(layout.segmentation, true);
+        if (layout.targetNodes.size() > 1) {
+          std::set<std::string_view> unique;
+          for (const auto &node : layout.targetNodes)
+            if (!unique.insert(node).second)
+              c.report(DiagnosticCode::InvalidQueryShape, layout.origin, "duplicate distribution target node");
+        }
         if (!visible.empty() && m.tables[visible.front()].definition) {
           const auto &definition = *m.tables[visible.front()].definition;
           const auto comparisonKey = [&](std::string_view name) {
@@ -4246,6 +4263,15 @@ public:
                 if (family == TypeFamily::Date || family == TypeFamily::Time || family == TypeFamily::Timestamp)
                   c.report(DiagnosticCode::InvalidQueryShape, range,
                            "GBase 8a distribution keys do not support temporal columns");
+              } else if (!partition && c.options.extension == SqlExtension::GBase8c &&
+                         layout.placement == MppPlacement::Modulo && found->second->sqlType) {
+                const auto &type = *found->second->sqlType;
+                if (type.arrayDimensions || type.family == TypeFamily::Decimal || type.family == TypeFamily::Numeric ||
+                    type.family == TypeFamily::Floating || type.family == TypeFamily::Character ||
+                    type.family == TypeFamily::VarCharacter || type.family == TypeFamily::String ||
+                    type.family == TypeFamily::Bytes || type.family == TypeFamily::Timestamp || type.family == TypeFamily::Time)
+                  c.report(DiagnosticCode::InvalidQueryShape, range,
+                           "GBase 8c MODULO does not support this distribution key type");
               } else if (partition && c.dialect == Dialect::Exasol && found->second->sqlType) {
                 const auto &type = *found->second->sqlType;
                 if (type.family == TypeFamily::Character || type.family == TypeFamily::VarCharacter ||
