@@ -799,6 +799,12 @@ bool supportsDataEditing(DatabaseKind kind) {
 bool supportsDataBrowsing(DatabaseKind kind) {
     return supportsDataEditing(kind) || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
 }
+TableDefinition readCqlDataSchema(Database& database, const ConnectionProfile& profile, const CatalogNode& node,
+                                  const Cancellation& cancel) {
+    if (!isCqlFamily(profile.driver)) fail("此连接没有 CQL 表目录。");
+    const auto identity = cqlDataIdentity(database, node, cancel);
+    return readCqlDataTable(database, profile, node, identity, cancel);
+}
 bool cqlDataFilterColumn(const TableDefinition& schema, const QString& name) {
     const auto field = std::find_if(schema.columns.cbegin(), schema.columns.cend(), [&](const auto& column) {
         return column.name == name;

@@ -55,6 +55,7 @@ struct DataCommitResult {
 };
 bool supportsDataEditing(DatabaseKind);
 bool supportsDataBrowsing(DatabaseKind);
+TableDefinition readCqlDataSchema(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 bool cqlDataFilterColumn(const TableDefinition&, const QString&);
 bool cqlDataSortColumn(const TableDefinition&, const QString&);
 bool canModifyCqlDataRow(const TableDefinition&, const QVector<QVariant>&);

@@ -2,6 +2,8 @@
 #include "navidog/object_management.hpp"
 #include "data_generation_internal.hpp"
 #include "navidog/database.hpp"
+#include "navidog/data_edit.hpp"
+#include "navidog/namespace_design.hpp"
 #include "navidog/sql.hpp"
 #include <QFile>
 #include <QSaveFile>
@@ -177,6 +179,7 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (isCqlFamily(k)) return a == A::ExportCsv || a == A::Dictionary;
     if(a==A::GenerateData)
         return k==K::SQLite || usesNativePostgres(k) || mysql(k) || k==K::Oracle || k==K::SQLServer;
     if(a==A::GrantPrivileges || a==A::TablePrivileges)return k!=K::SQLite;
@@ -190,6 +193,9 @@ bool supportsTableAction(K k,A a) {
 QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if(task.node.kind!="table" || task.node.object.isEmpty())fail("请选择具体的表");
     if(!supportsTableAction(p.driver,task.action))fail("此数据库尚未接通该操作");
+    if (isCqlFamily(p.driver) && (task.node.schema.isEmpty() || p.http.enabled ||
+        isSystemKeyspace(task.node.schema) || task.node.tableProperties.value("indexStorageView").toBool()))
+        fail("请选择 Cassandra 或 ScyllaDB 的普通用户表。");
     const bool preview = task.action == A::GenerateData && task.generation.preview;
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
     if(task.action == A::GenerateData && !preview && p.http.enabled)
@@ -240,7 +246,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         // Generation opens an isolated session. Profile startup SQL must not
         // run outside its transaction or introduce writes while estimating.
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
-        if (a == A::GenerateData || (csv && nativeCsv(p.driver))) connection.advanced.initialSql.clear();
+        const bool cql = isCqlFamily(p.driver);
+        if (a == A::GenerateData || (csv && (nativeCsv(p.driver) || cql))) connection.advanced.initialSql.clear();
+        if (cql) {
+            // CQL file tasks submit fixed read statements using the server user's grants.
+            connection.readOnly = false;
+            connection.database = task.node.schema;
+        }
         db = connectDatabase(connection);
         auto run=[&](const QString& statement){return checked(*db,statement,cancel);};
         const auto changeTransaction = [&](TransactionAction action) {
@@ -264,7 +276,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         const auto readDefinition = [&] {
             if (nativeCsv(p.driver) && isSystemCatalogNode(p.driver, task.node) && a == A::ImportCsv)
                 fail("不能通过导入工具修改系统表。");
-            const auto definition = readTableDefinition(*db,p,task.node,cancel,false);
+            const auto definition = cql ? readCqlDataSchema(*db, connection, task.node, cancel)
+                                        : readTableDefinition(*db,p,task.node,cancel,false);
             if (p.driver == K::DuckDb && !task.node.database.isEmpty() && definition.node.database != task.node.database)
                 fail("当前 DuckDB 文件与目标表所在目录不一致。");
             if (p.driver == K::Firebird && a == A::ImportCsv &&
@@ -352,13 +365,36 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 }
             }else {
                 if(a==A::ExportSql){write("-- Navidog table export; triggers and grants are not included.\n");for(auto s:definition(*db,p,task.node,cancel))write((s+";\n").toUtf8());}
+                QStringList projected, expectedColumns;
+                QByteArray pagingState;
+                if (cql) {
+                    for (const auto& field : schema.columns) {
+                        projected << quoteIdentifier(field.name, p.driver);
+                        expectedColumns << field.name;
+                    }
+                }
+                const auto cqlQuery = "SELECT " + projected.join(", ") + " FROM " + tableQualifiedName(p, task.node);
                 qint64 offset=0;bool header=false;
                 if(a==A::ExportCsv || task.withData)for(;;) {
                     QueryLimits limits;
                     limits.maxRows = p.driver == K::Firebird ? 100000 : 250;
                     limits.maxBytes = p.driver == K::Firebird ? 64 * 1024 * 1024 : 16 * 1024 * 1024;
                     limits.maxCellBytes = 1024 * 1024;
-                    auto page=checked(*db,pageSql(p,task.node,offset),cancel,limits);if(!header && a==A::ExportCsv){QByteArray line;for(auto col:page.columns){if(!line.isEmpty())line+=',';line+=csvValue(col);}write(line+"\r\n");header=true;}
+                    QueryResult page;
+                    if (cql) {
+                        auto fetched = db->readCqlPage(cqlQuery, {}, pagingState, limits, cancel);
+                        if (fetched.result.cancelled || cancel->load()) fail("操作已停止");
+                        if (!fetched.result.error.isEmpty()) fail(fetched.result.error);
+                        if (fetched.result.truncated || fetched.result.cellTruncated)
+                            fail("CQL 数据页超过完整导出上限。");
+                        if (fetched.result.columns != expectedColumns)
+                            fail("CQL 表字段在导出期间发生变化，请刷新目录后重试。");
+                        if (!fetched.nextState.isEmpty() && fetched.nextState == pagingState)
+                            fail("服务器返回了重复的 CQL 分页状态。");
+                        pagingState = std::move(fetched.nextState);
+                        page = std::move(fetched.result);
+                    } else page = checked(*db,pageSql(p,task.node,offset),cancel,limits);
+                    if(!header && a==A::ExportCsv){QByteArray line;for(auto col:page.columns){if(!line.isEmpty())line+=',';line+=csvValue(col);}write(line+"\r\n");header=true;}
                     QStringList names;for(auto col:page.columns)names<<quoteIdentifier(col,p.driver);
                     for(auto row:page.rows) {
                         QByteArray line;if(a==A::ExportCsv){for(auto v:row){if(!line.isEmpty())line+=',';line+=csvValue(v);}line+="\r\n";}
@@ -367,8 +403,17 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     }
                     if (backgroundProgress) backgroundProgress({out.rows, 0, TaskUnit::Rows, "正在导出数据"});
                     offset+=page.rows.size();
-                    if (p.driver == K::Firebird || page.rows.size() < 250) break;
+                    if (cql ? pagingState.isEmpty() : p.driver == K::Firebird || page.rows.size() < 250) break;
                 }
+            }
+            if (cql) {
+                const auto current = readCqlDataSchema(*db, connection, schema.node, cancel);
+                const auto sameColumn = [](const TableColumn& first, const TableColumn& second) {
+                    return first.name == second.name && first.type == second.type && first.primaryKey == second.primaryKey;
+                };
+                if (!std::equal(schema.columns.cbegin(), schema.columns.cend(),
+                    current.columns.cbegin(), current.columns.cend(), sameColumn))
+                    fail("CQL 表字段在导出期间发生变化，请刷新目录后重试。");
             }
             commit();if(cancel->load())fail("导出已停止");if(!output.commit())fail(output.errorString());out.report=QString("已保存 %1 行到 %2").arg(out.rows).arg(task.path);out.applied=true;
         }else if(a==A::ImportCsv) {

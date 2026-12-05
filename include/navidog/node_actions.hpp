@@ -146,7 +146,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "tables") return {A::NewCqlTable, A::Separator, A::Refresh, A::CopyName};
         if (kind == "views") return {A::NewCqlView, A::Separator, A::Refresh, A::CopyName};
         if (kind == "table") return {A::Preview, A::TableViews, A::Definition, A::ObjectProperties, A::NewQuery,
-                                     A::EditCqlTableOptions, A::AddCqlColumn, A::DropCqlColumn, A::RenameCqlKeyColumn,
+                                     A::ExportTable, A::Dictionary, A::EditCqlTableOptions, A::AddCqlColumn, A::DropCqlColumn, A::RenameCqlKeyColumn,
                                      A::NewCqlIndex, A::NewCqlView, A::DropSource, A::Refresh, A::CopyName};
         if (kind == "view") return {A::Preview, A::TableViews, A::Definition, A::ObjectProperties, A::NewQuery,
                                     A::EditCqlView, A::DropSource, A::Refresh, A::CopyName};
@@ -522,6 +522,8 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         }
         const bool system = isSystemKeyspace(n.schema);
         if (system) {
+            actions.removeAll(NodeAction::ExportTable);
+            actions.removeAll(NodeAction::Dictionary);
             actions.removeAll(NodeAction::DumpDatabaseSql);
             actions.removeAll(NodeAction::NewCqlIndex);
             actions.removeAll(NodeAction::DropCqlIndex);

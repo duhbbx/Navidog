@@ -2686,6 +2686,96 @@ private slots:
         QCOMPARE(run("SELECT count(*) FROM " + other + ".must_stay_out").rows.value(0).value(0).toInt(),0);
     }
 
+    void ownedCqlTableCsvTools() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 || !port ||
+            (kind != "cassandra" && kind != "scylla"))
+            QSKIP("需要独立 Cassandra 或 ScyllaDB CSV 测试实例");
+        ConnectionProfile profile;
+        profile.driver = kind == "scylla" ? DatabaseKind::ScyllaDb : DatabaseKind::Cassandra;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "cassandra";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(8);
+        const auto name = "NdgCsv" + suffix;
+        const auto keyspace = quoteIdentifier(name, profile.driver);
+        const auto readerUser = "ndg_csv_ro_" + suffix;
+        const auto relation = keyspace + ".records";
+        const auto run = [&](const QString& sql) {
+            const auto result = db->executeDefinition(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto cleanup = qScopeGuard([&] {
+            try { run("DROP KEYSPACE IF EXISTS " + keyspace); } catch (const std::exception&) {}
+            try { run("DROP ROLE IF EXISTS " + readerUser); } catch (const std::exception&) {}
+        });
+        run("CREATE KEYSPACE " + keyspace + " WITH replication={'class':'SimpleStrategy','replication_factor':1}");
+        run("CREATE TABLE " + relation + " (p int, id int, label text, payload blob, PRIMARY KEY(p,id))");
+        auto reader = profile;
+        reader.readOnly = true;
+        reader.user = readerUser;
+        reader.password = "Ndg" + QUuid::createUuid().toString(QUuid::Id128);
+        QVERIFY(db->execute("CREATE ROLE " + readerUser + " WITH LOGIN=true AND PASSWORD='" + reader.password + "'",
+                            {}, token).error.isEmpty());
+        run("GRANT SELECT ON KEYSPACE " + keyspace + " TO " + readerUser);
+        run("INSERT INTO " + relation + " (p,id,label,payload) VALUES (1,0,'contains,comma',0x00ff)");
+        for (int id = 1; id < 620; ++id)
+            run("INSERT INTO " + relation + " (p,id) VALUES (1," + QString::number(id) + ")");
+        CatalogNode node;
+        node.kind = "table";
+        node.schema = name;
+        node.object = node.name = "records";
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::ExportTable));
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::Dictionary));
+        QVERIFY(!supportsTableAction(profile.driver,TableAction::ImportCsv));
+
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        TableTask task;
+        task.node = node;
+        task.action = TableAction::ExportCsv;
+        task.path = files.filePath("records.csv");
+        QVector<qint64> progress;
+        const auto exported = runTableTask(reader, task, token, {}, [&](const TaskProgress& state) {
+            if (state.unit == TaskUnit::Rows && state.done > 0) progress << state.done;
+        });
+        QVERIFY2(exported.applied, qPrintable(exported.error));
+        QCOMPARE(exported.rows,620);
+        QVERIFY(progress.size() >= 3);
+        QFile file(task.path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto csv = file.readAll();
+        file.close();
+        QVERIFY(csv.startsWith("\"p\",\"id\",\"label\",\"payload\"\r\n"));
+        QVERIFY(csv.contains("\"contains,comma\",\"base64:AP8=\""));
+        QVERIFY(csv.contains("\"1\",\"619\",\\N,\\N"));
+
+        auto stop = cancellation();
+        const auto interrupted = runTableTask(reader, task, stop, {}, [&](const TaskProgress& state) {
+            if (state.unit == TaskUnit::Rows && state.done > 0) stop->store(true);
+        });
+        QVERIFY(interrupted.cancelled && !interrupted.applied);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(),csv);
+        file.close();
+
+        task.action = TableAction::Dictionary;
+        task.path = files.filePath("fields.md");
+        const auto dictionary = runTableTask(reader, task, token);
+        QVERIFY2(dictionary.applied,qPrintable(dictionary.error));
+        QFile markdown(task.path);
+        QVERIFY(markdown.open(QIODevice::ReadOnly));
+        const auto fields = markdown.readAll();
+        QVERIFY(fields.contains("| p | int |"));
+        QVERIFY(fields.contains("| payload | blob |"));
+    }
+
     void ownedCqlTableDesign() {
         const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");

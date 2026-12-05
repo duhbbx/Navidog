@@ -11059,6 +11059,14 @@ a
         QVERIFY(!structure->isEnabled());
         QVERIFY(!readOnlyView.findChild<QToolButton*>("dataEditTableStructure"));
         QVERIFY(!readOnlyTable.findChild<QToolButton*>("dataEditTableStructure"));
+        for (auto* pane : {&editable, &readOnlyTable}) {
+            auto* tools = pane->findChild<QToolButton*>("dataTableTools");
+            QVERIFY(tools && tools->menu());
+            QStringList commands;
+            for (const auto* action : tools->menu()->actions()) commands << action->text();
+            QCOMPARE(commands, (QStringList{"导出整表", "数据字典"}));
+        }
+        QVERIFY(!readOnlyView.findChild<QToolButton*>("dataTableTools"));
         for (const auto* name : {"insertDataRow","deleteDataRow","commitData","discardData"}) {
             auto* control = editable.findChild<QToolButton*>(name);
             QVERIFY(control);

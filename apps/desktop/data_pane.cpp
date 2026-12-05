@@ -519,7 +519,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     tools->addStretch();
     using NodeAction = navidog::NodeAction;
     using TableAction = navidog::TableAction;
-    const auto actions = navidog::baseNodeActions(node.kind, true, p.driver);
+    const auto actions = navidog::nodeActions(node, true, p.driver);
     if (actions.contains(NodeAction::AlterTable)) {
         auto* design = button("表结构", "dataEditTableStructure", Icon::EditTable);
         connect(design, &QToolButton::clicked, this, &DataPane::tableDesignRequested);
