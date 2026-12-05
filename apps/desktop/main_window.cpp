@@ -464,7 +464,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 const bool duckDbChild = profile->driver == navidog::DatabaseKind::DuckDb &&
                     (node.kind == "column" || node.kind == "index");
                 const bool designerChild = (profile->driver == navidog::DatabaseKind::OpenGauss ||
-                    profile->driver == navidog::DatabaseKind::Firebird) &&
+                    profile->driver == navidog::DatabaseKind::Firebird || navidog::isDistributedPostgres(profile->driver)) &&
                     QStringList{"column","index","primaryKey","foreignKey","check"}.contains(node.kind);
                 if (duckDbChild || designerChild) {
                     editTableChild(item);

@@ -360,7 +360,23 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             add("indexes", "索引");
             if (kind == DatabaseKind::DuckDb || usesPostgresCompatibleSql(kind))
                 add("constraints", "约束");
+            if (isDistributedPostgres(kind)) {
+                add("foreignKeys", "外键");
+                add("checks", "检查");
+            }
         }
+    } else if (isDistributedPostgres(kind) &&
+               (node == "indexes" || node == "foreignKeys" || node == "checks")) {
+        const auto definition = readTableDefinition(db, profile, parent, cancel);
+        const auto category = node=="indexes" ? TableObjectKind::Index :
+            node=="foreignKeys" ? TableObjectKind::ForeignKey : TableObjectKind::Check;
+        if (category==TableObjectKind::Index) {
+            const bool visibleKey = std::any_of(definition.columns.cbegin(), definition.columns.cend(),
+                [](const auto& column) { return column.primaryKey>0; });
+            if (visibleKey) add("primaryKey",definition.primaryKeyName,"PRIMARY KEY",false);
+        }
+        for (const auto& object : definition.objects)
+            if (object.kind==category) add(tableObjectKindKey(category),object.name,object.expression,false);
     } else if (node == "indexes") {
         QSet<QString> names;
         for (const auto& row : rows(indexSql(profile,parent,false))) {

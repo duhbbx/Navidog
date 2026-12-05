@@ -87,7 +87,8 @@ constexpr bool hasJdbcTableObjects(DatabaseKind kind) {
            kind == DatabaseKind::H2 || kind == DatabaseKind::OpenGauss;
 }
 constexpr bool hasExtendedTableDesigner(DatabaseKind kind) {
-    return kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird || kind == DatabaseKind::OpenGauss;
+    return kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird ||
+           kind == DatabaseKind::OpenGauss || isDistributedPostgres(kind);
 }
 constexpr bool isInterSystems(DatabaseKind kind) {
     return kind == DatabaseKind::Iris || kind == DatabaseKind::Cache;

@@ -74,7 +74,7 @@ void parseIndex(TableObject& o,const QString& ddl,K k){o.sql=ddl;auto ts=tokens(
                 tail.remove(defaultStorage);
             }
             if(tail.startsWith("WHERE ",Qt::CaseInsensitive))o.predicate=tail.mid(6).trimmed();else if(!tail.isEmpty())return;break;}}}if(start>=0 && end>=start){o.expression=slice(ddl,start,end);o.sql.clear();}}
-void foreignRule(TableObject& o,const QString& clause,K kind=K::SQLite){auto ts=tokens(clause,kind);for(int i=0;i<ts.size();++i){auto t=ts[i].text.toUpper();if(t=="REFERENCES" && i+1<ts.size()){int j=i+1;auto first=unquote(ts[j++].text);if(j+1<ts.size() && ts[j].text=="."){o.referenceSchema=first;o.referenceTable=unquote(ts[++j].text);++j;}else o.referenceTable=first;if(j<ts.size() && ts[j].text=="("){int start=ts[j].end;while(j<ts.size() && ts[j].text!=")")++j;if(j<ts.size())o.referenceColumns=parseIdentifierList(slice(clause,start,ts[j].begin));}}
+void foreignRule(TableObject& o,const QString& clause,K kind=K::SQLite){auto ts=tokens(clause,kind);for(int i=0;i<ts.size();++i){auto t=ts[i].text.toUpper();if(t=="REFERENCES" && i+1<ts.size()){int j=i+1;auto first=unquote(ts[j++].text);o.referenceTable=first;while(j+1<ts.size() && ts[j].text=="."){o.referenceSchema=o.referenceTable;o.referenceTable=unquote(ts[j+1].text);j+=2;}if(j<ts.size() && ts[j].text=="("){int start=ts[j].end;while(j<ts.size() && ts[j].text!=")")++j;if(j<ts.size())o.referenceColumns=parseIdentifierList(slice(clause,start,ts[j].begin));}}
         if(t=="ON" && i+2<ts.size()){auto which=ts[i+1].text.toUpper(),rule=ts[i+2].text.toUpper();if((rule=="SET" || rule=="NO") && i+3<ts.size())rule+=" "+ts[i+3].text.toUpper();if(which=="DELETE")o.onDelete=rule;if(which=="UPDATE")o.onUpdate=rule;}
         if(t=="DEFERRABLE" && (i==0 || ts[i-1].text.compare("NOT",Qt::CaseInsensitive)!=0))o.deferrable=true;if(t=="INITIALLY" && i+1<ts.size())o.initiallyDeferred=ts[i+1].text.compare("DEFERRED",Qt::CaseInsensitive)==0;
     }}
@@ -482,6 +482,8 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             r=q("SELECT c.constraint_name,c.check_clause"+QString(k==K::MySQL?",t.enforced":"")+" FROM information_schema.check_constraints c JOIN information_schema.table_constraints t ON t.constraint_schema=c.constraint_schema AND t.constraint_name=c.constraint_name"+QString(k==K::MariaDB?" AND c.table_name=t.table_name":"")+" WHERE t.table_schema="+l(d.node.database)+" AND t.table_name="+l(d.node.object)+" AND t.constraint_type='CHECK' ORDER BY c.constraint_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Check;o.originalName=o.name=row[0].toString();o.expression=row[1].toString();if(k==K::MySQL)o.expression=design::mysqlMetadataExpression(o.expression,o.protectedReason);else if(k==K::MariaDB && o.expression.contains('\\'))o.protectedReason="检查表达式含复杂转义，请使用完整 SQL 修改该约束。";if(row.size()>2)o.enabled=row[2].toString()!="NO";d.objects<<o;}}
         r=q("SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema="+l(d.node.database)+" AND event_object_table="+l(d.node.object)+" ORDER BY trigger_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.originalName=o.name=row[0].toString();auto ddl=q("SHOW CREATE TRIGGER "+qualifiedObject(p,d.node,o.name));if(ddl.rows.isEmpty())fail("未读取到触发器定义");int col=ddl.columns.indexOf("SQL Original Statement");if(col<0)col=2;if(ddl.rows[0].size()<=col)fail("触发器定义格式不完整");o.sql=ddl.rows[0][col].toString();if(ddl.rows[0].size()>1)o.sqlMode=ddl.rows[0][1].toString();d.objects<<o;}
     }else if(navidog::usesNativePostgres(k) || k==K::OpenGauss || usesPostgresTableDesignJdbc(k)){
+        if (k==K::CockroachDb)
+            d.rawSql=q("SHOW CREATE TABLE "+table).rows.value(0).value(1).toString();
         if (k==K::OpenGauss) {
             try {
                 d.rawSql=q("SELECT pg_get_tabledef("+l(table)+")").rows.value(0).value(0).toString();
@@ -515,7 +517,10 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             for (auto& column : d.columns)
                 if (column.name==row[0].toString()) column.comment=row[1].toString();
         r=q("SELECT c.conname,c.contype,"+function("constraintdef")+"(c.oid,true),c.condeferrable::int,"
-            "c.condeferred::int,c.convalidated::int,ns.nspname,ref.relname FROM "+constraints+" c LEFT JOIN "+
+            "c.condeferred::int,c.convalidated::int,ns.nspname,ref.relname"+
+            QString(k==K::CockroachDb ?
+                ",EXISTS(SELECT 1 FROM pg_catalog.pg_constraint f WHERE f.contype='f' AND f.conindid=c.conindid)::int" : "")+
+            " FROM "+constraints+" c LEFT JOIN "+
             classes+" ref ON ref.oid=c.confrelid LEFT JOIN "+namespaces+" ns ON ns.oid=ref.relnamespace "
             "WHERE c.conrelid="+oid+" ORDER BY c.conname");
         for (const auto& row : r.rows) {
@@ -535,6 +540,8 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 object.kind = TableObjectKind::Index;
                 object.constraint = object.unique = true;
                 object.expression = paren(definition,0,k);
+                if (k==K::CockroachDb && row.value(8).toBool())
+                    object.protectedReason="此唯一约束被外键引用，请先处理依赖关系";
             } else if (type == "c") {
                 object.kind = TableObjectKind::Check;
                 object.expression = paren(definition,0,k);
@@ -556,7 +563,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             d.objects << object;
         }
         r=q("SELECT c.relname,"+function("indexdef")+"(i.indexrelid),i.indisunique::int,"
-            "COALESCE(d.description,''),i.indisvalid::int FROM "+catalog("index")+" i JOIN "+classes+
+            "COALESCE(d.description,''),i.indisvalid::int,i.indexrelid FROM "+catalog("index")+" i JOIN "+classes+
             " c ON c.oid=i.indexrelid LEFT JOIN "+descriptions+" d ON d.objoid=c.oid AND "
             "d.classoid='"+classes+"'::regclass AND d.objsubid=0 "
             "WHERE i.indrelid="+oid+" AND NOT i.indisprimary AND NOT EXISTS(SELECT 1 FROM "+constraints+
@@ -569,9 +576,20 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             parseIndex(object,row[1].toString(),k);
             if (row[1].toString().isEmpty() || !row[4].toBool())
                 object.protectedReason="索引定义不可见或索引无效，请使用 SQL 修改";
+            if (k==K::CockroachDb && !object.sql.isEmpty())
+                object.protectedReason="此索引包含存储列、分区或可见性等属性，请使用 SQL 修改";
+            if (k==K::YugabyteDb) {
+                const auto indexOid=row[5].toString();
+                if (!QRegularExpression(R"(\A[0-9]+\z)").match(indexOid).hasMatch())
+                    fail("数据库返回了无效的索引 OID");
+                const auto layout=q("SELECT num_tablets,num_hash_key_columns FROM yb_table_properties("+indexOid+"::oid)");
+                if (layout.rows.isEmpty() || !object.sql.isEmpty() ||
+                    (layout.rows[0][0].toInt()>1 && layout.rows[0][1].toInt()==0))
+                    object.protectedReason="请通过 SQL 修改包含分片边界或高级属性的索引";
+            }
             d.objects << object;
         }
-        if (!usesPostgresTableDesignJdbc(k)) {
+        if (!usesPostgresTableDesignJdbc(k) && !isDistributedPostgres(k)) {
             r=q("SELECT tgname,pg_get_triggerdef(oid,true),tgenabled FROM pg_trigger WHERE tgrelid="+
                 oid+" AND NOT tgisinternal ORDER BY tgname");
             for (const auto& row : r.rows) {

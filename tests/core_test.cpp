@@ -4554,6 +4554,8 @@ private slots:
         QTest::newRow("gaussdb") << int(K::GaussDb) << QByteArray("NAVIDOG_TABLE_TEST_GAUSSDB_PORT");
         QTest::newRow("uxdb") << int(K::UxDb) << QByteArray("NAVIDOG_TABLE_TEST_UXDB_PORT");
         QTest::newRow("oceanbase-oracle") << int(K::OceanBaseOracle) << QByteArray("NAVIDOG_TABLE_TEST_OBO_PORT");
+        QTest::newRow("cockroach") << int(K::CockroachDb) << QByteArray("NAVIDOG_TABLE_TEST_CRDB_PORT");
+        QTest::newRow("yugabyte") << int(K::YugabyteDb) << QByteArray("NAVIDOG_TABLE_TEST_YB_PORT");
     }
 
     void tableDesignerServerRoundTrip() {
@@ -4569,7 +4571,7 @@ private slots:
         QVERIFY(availableDrivers().contains(profile.driver));
         profile.user = qEnvironmentVariable("NAVIDOG_TABLE_TEST_USER");
         profile.password = qEnvironmentVariable("NAVIDOG_TABLE_TEST_PASSWORD");
-        QVERIFY(!profile.user.isEmpty() && !profile.password.isEmpty());
+        QVERIFY(!profile.user.isEmpty() && (isDistributedPostgres(profile.driver) || !profile.password.isEmpty()));
         profile.database = qEnvironmentVariable("NAVIDOG_TABLE_TEST_DATABASE");
         profile.secretsLoaded = true;
         profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_TABLE_TEST_JAR");
@@ -4658,7 +4660,8 @@ private slots:
             }
 
             if (profile.driver==DatabaseKind::Firebird || profile.driver==DatabaseKind::Db2 ||
-                usesPostgresTableDesignJdbc(profile.driver) || profile.driver==DatabaseKind::OceanBaseOracle) {
+                usesPostgresTableDesignJdbc(profile.driver) || profile.driver==DatabaseKind::OceanBaseOracle ||
+                isDistributedPostgres(profile.driver)) {
                 auto draft = modified.definition;
                 for (auto& object : draft.objects) {
                     if (object.name=="ND_IX_"+suffix) {
@@ -4687,12 +4690,102 @@ private slots:
                                                          object.enabled && object.protectedReason.isEmpty(); }));
                     latest=triggered.definition;
                 }
+                if (isDistributedPostgres(profile.driver)) {
+                    auto invalid=latest;
+                    for (auto& object : invalid.objects)
+                        if (object.name=="ND_IX_"+suffix) object.expression="missing_index_column";
+                    const auto failed=applyTableChanges(profile,latest,invalid,cancel);
+                    QVERIFY(!failed.error.isEmpty());
+                    QCOMPARE(failed.appliedStatements,0);
+                    QVERIFY(!failed.partial);
+                    QVERIFY(sameTableStructure(readTableDefinition(*db,profile,child.node,cancel),latest));
+                    if (profile.driver==DatabaseKind::CockroachDb) {
+                        auto dependent=child.node;
+                        dependent.object="ND_DEP_"+suffix;
+                        const auto dependentName=tableQualifiedName(profile,dependent);
+                        const auto createdReference=db->execute("CREATE TABLE "+dependentName+
+                            " (ref VARCHAR(64) REFERENCES "+tableQualifiedName(profile,child.node)+R"( ("LABEL")))",
+                            {},cancel);
+                        QVERIFY2(createdReference.error.isEmpty(),qPrintable(createdReference.error));
+                        const auto dropDependent=qScopeGuard([&] {
+                            db->execute("DROP TABLE "+dependentName,{},cancellation());
+                        });
+                        const auto referenced=readTableDefinition(*db,profile,child.node,cancel);
+                        auto removeUnique=referenced;
+                        for (int i=0;i<removeUnique.objects.size();++i) {
+                            if (removeUnique.objects[i].name!="ND_UQ_"+suffix) continue;
+                            QVERIFY(!removeUnique.objects[i].protectedReason.isEmpty());
+                            removeUnique.objects.removeAt(i);
+                            break;
+                        }
+                        QCOMPARE(removeUnique.objects.size(),referenced.objects.size()-1);
+                        const auto refused=applyTableChanges(profile,referenced,removeUnique,cancel);
+                        QVERIFY(!refused.error.isEmpty());
+                        QCOMPARE(refused.appliedStatements,0);
+                        QVERIFY(sameTableStructure(readTableDefinition(*db,profile,child.node,cancel),referenced));
+                    }
+
+                    auto target=child;
+                    target.node.object="ND_PARTIAL_"+suffix;
+                    target.objects={{.kind=O::Index,.name="ND_FAIL_"+suffix,.expression="missing_index_column"}};
+                    const auto partial=applyTableChanges(profile,{},target,cancel);
+                    const auto dropTarget=qScopeGuard([&] {
+                        db->execute("DROP TABLE IF EXISTS "+tableQualifiedName(profile,target.node),{},cancellation());
+                    });
+                    QVERIFY(!partial.error.isEmpty());
+                    QVERIFY(partial.partial && partial.definition.exists && !partial.definition.detailsLoaded);
+                    QCOMPARE(partial.definition.node.object,target.node.object);
+                    QVERIFY(readTableDefinition(*db,profile,target.node,cancel).exists);
+                    if (profile.driver==DatabaseKind::CockroachDb) {
+                        auto keyTable=child;
+                        keyTable.node.object="ND_ROWID_"+suffix;
+                        keyTable.columns={{.name="visible_key",.type="INTEGER",.nullable=false}};
+                        keyTable.objects.clear();
+                        const auto made=applyTableChanges(profile,{},keyTable,cancel);
+                        const auto dropKey=qScopeGuard([&] {
+                            db->execute("DROP TABLE IF EXISTS "+tableQualifiedName(profile,keyTable.node),{},cancellation());
+                        });
+                        QVERIFY2(made.error.isEmpty(),qPrintable(made.error));
+                        QVERIFY2(made.refreshError.isEmpty(),qPrintable(made.refreshError));
+                        QCOMPARE(made.definition.columns.size(),1);
+                        const auto seeded=db->execute("INSERT INTO "+tableQualifiedName(profile,keyTable.node)+
+                                                      " VALUES (17)",{},cancel);
+                        QVERIFY2(seeded.error.isEmpty(),qPrintable(seeded.error));
+                        auto explicitKey=made.definition;
+                        explicitKey.columns[0].primaryKey=1;
+                        const auto promoted=applyTableChanges(profile,made.definition,explicitKey,cancel);
+                        QVERIFY2(promoted.error.isEmpty(),qPrintable(promoted.error));
+                        QVERIFY2(promoted.refreshError.isEmpty(),qPrintable(promoted.refreshError));
+                        QCOMPARE(promoted.definition.columns[0].primaryKey,1);
+                        const auto data=db->execute("SELECT visible_key FROM "+
+                                                    tableQualifiedName(profile,keyTable.node),{},cancel);
+                        QVERIFY2(data.error.isEmpty(),qPrintable(data.error));
+                        QCOMPARE(data.rows.value(0).value(0).toInt(),17);
+                    }
+                }
                 draft = latest;
                 draft.objects.clear();
                 const auto removed = applyTableChanges(profile,latest,draft,cancel);
                 QVERIFY2(removed.error.isEmpty(),qPrintable(removed.error));
                 QVERIFY2(removed.refreshError.isEmpty(),qPrintable(removed.refreshError));
-                QVERIFY(removed.definition.objects.isEmpty());
+                if (!isDistributedPostgres(profile.driver)) {
+                    QVERIFY(removed.definition.objects.isEmpty());
+                } else {
+                    for (const auto& object : child.objects)
+                        QVERIFY(std::none_of(removed.definition.objects.cbegin(),removed.definition.objects.cend(),
+                            [&](const auto& found){return found.name==object.name;}));
+                    const auto target=tableQualifiedName(profile,child.node);
+                    const auto index=quoteIdentifier("ND_ADV_"+suffix,profile.driver);
+                    const auto ddl="CREATE INDEX "+index+" ON "+target+
+                        (profile.driver==DatabaseKind::CockroachDb ?
+                         R"( ("QTY") STORING ("LABEL"))" : R"( ("QTY" ASC) SPLIT AT VALUES ((10), (20)))");
+                    const auto advanced=db->execute(ddl,{},cancel);
+                    QVERIFY2(advanced.error.isEmpty(),qPrintable(advanced.error));
+                    const auto actual=readTableDefinition(*db,profile,child.node,cancel);
+                    QVERIFY(std::any_of(actual.objects.cbegin(),actual.objects.cend(),[&](const auto& object){
+                        return object.name=="ND_ADV_"+suffix && !object.protectedReason.isEmpty();
+                    }));
+                }
             }
 
             if (profile.driver == DatabaseKind::PostgreSQL &&

@@ -91,6 +91,39 @@ QueryResult checked(Database& db,const QString& sql,const Cancellation& cancel) 
     auto r=db.execute(sql,{},cancel);if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);
     if(r.truncated || r.cellTruncated)fail("表结构超过读取上限，未加载不完整结构");return r;
 }
+
+void executeTableDdl(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
+                     const QString& sql, const Cancellation& cancel) {
+    const auto execute=[&] {
+        const auto response=db.executeDefinition(sql,{},cancel);
+        if (response.cancelled) fail("保存已停止");
+        if (!response.error.isEmpty()) fail(response.error);
+    };
+    const auto table=tableQualifiedName(profile,node);
+    const auto dropPrefix="DROP INDEX "+table+"@";
+    const QString cascade=" CASCADE";
+    if (profile.driver!=K::CockroachDb || !sql.startsWith(dropPrefix) || !sql.endsWith(cascade)) {
+        execute();
+        return;
+    }
+    const auto index=design::unquote(sql.mid(dropPrefix.size(),sql.size()-dropPrefix.size()-cascade.size()));
+    checked(db,"BEGIN ISOLATION LEVEL SERIALIZABLE",cancel);
+    try {
+        // CockroachDB needs CASCADE to remove the index's own UNIQUE constraint.
+        // Check for independent foreign keys within the same serializable transaction.
+        checked(db,"SET LOCAL autocommit_before_ddl=off",cancel);
+        const auto dependents=checked(db,"SELECT f.conname FROM pg_catalog.pg_constraint f "
+            "JOIN pg_catalog.pg_index i ON i.indexrelid=f.conindid "
+            "JOIN pg_catalog.pg_class c ON c.oid=i.indexrelid WHERE f.contype='f' AND i.indrelid="+
+            literal(table,profile.driver)+"::regclass AND c.relname="+literal(index,profile.driver)+" LIMIT 1",cancel);
+        if (!dependents.rows.isEmpty()) fail("此唯一约束被外键引用，请先处理依赖关系");
+        execute();
+        checked(db,"COMMIT",cancel);
+    } catch (...) {
+        try { checked(db,"ROLLBACK",cancellation()); } catch (...) {}
+        throw;
+    }
+}
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     QStringList parts;
@@ -108,6 +141,12 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             .rows.value(0).value(0).toString();
         if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         return readTableDefinition(db, p, target, cancel, details);
+    }
+    if (isDistributedPostgres(p.driver) && node.schema.isEmpty()) {
+        auto target=node;
+        target.schema=checked(db,"SELECT current_schema()",cancel).rows.value(0).value(0).toString();
+        if (target.schema.isEmpty()) fail("无法读取当前 Schema");
+        return readTableDefinition(db,p,target,cancel,details);
     }
     if (p.driver == K::Firebird) return design::readFirebirdTable(db, node, cancel, details);
     if (p.driver == K::DuckDb) return design::readDuckDbTable(db, node, cancel, details);
@@ -172,7 +211,18 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             out.columns<<c;
         }
     } else if(usesNativePostgres(k)) {
-        r=checked(db,"SELECT a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull::int,pg_get_expr(d.adbin,d.adrelid),COALESCE(array_position(i.indkey::smallint[],a.attnum)+1,0),a.attidentity::text,a.attgenerated::text FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace s ON s.oid=t.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum LEFT JOIN pg_index i ON i.indrelid=t.oid AND i.indisprimary WHERE s.nspname="+lit(node.schema)+" AND t.relname="+lit(node.object)+" AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",cancel);
+        const auto excludeHidden = k==K::CockroachDb && details ?
+            QString(" AND NOT EXISTS(SELECT 1 FROM information_schema.columns c WHERE c.table_schema=s.nspname "
+                    "AND c.table_name=t.relname AND c.column_name=a.attname AND c.is_hidden='YES')") : QString{};
+        r=checked(db,"SELECT a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull::int,"
+            "pg_get_expr(d.adbin,d.adrelid),"
+            "COALESCE(array_position(i.indkey::smallint[],a.attnum)-array_lower(i.indkey::smallint[],1)+1,0),"
+            "a.attidentity::text,a.attgenerated::text "
+            "FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace s ON s.oid=t.relnamespace "
+            "LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum "
+            "LEFT JOIN pg_index i ON i.indrelid=t.oid AND i.indisprimary WHERE s.nspname="+lit(node.schema)+
+            " AND t.relname="+lit(node.object)+" AND a.attnum>0 AND NOT a.attisdropped"+excludeHidden+
+            " ORDER BY a.attnum",cancel);
         for(auto row:r.rows) {TableColumn c;c.originalName=c.name=row[0].toString();c.type=row[1].toString();c.nullable=!row[2].toBool();c.defaultExpression=row[3].toString();c.primaryKey=row[4].toInt();if(!row[5].toString().isEmpty()){c.autoIncrement=true;c.generation=row[5].toString()=="a"?"ALWAYS":"BY DEFAULT";if(!details)c.protectedReason="标识字段使用数据库默认值";}if(!row[6].toString().isEmpty()){c.generatedExpression=c.defaultExpression;c.defaultExpression.clear();c.generation="STORED";c.protectedReason="已有生成表达式请使用引擎支持的 SQL 修改";}out.columns<<c;}
     } else if(usesOracleSql(k)) {
         r=checked(db,"SELECT c.column_name,c.data_type,c.nullable,c.data_default,c.data_precision,c.data_scale,c.char_length,c.char_used,COALESCE(pk.position,0),c.virtual_column FROM all_tab_cols c LEFT JOIN (SELECT cc.owner,cc.table_name,cc.column_name,cc.position FROM all_cons_columns cc JOIN all_constraints ac ON ac.owner=cc.owner AND ac.constraint_name=cc.constraint_name WHERE ac.constraint_type='P') pk ON pk.owner=c.owner AND pk.table_name=c.table_name AND pk.column_name=c.column_name WHERE c.owner="+lit(node.schema)+" AND c.table_name="+lit(node.object)+" AND c.hidden_column='NO' ORDER BY c.column_id",cancel);
@@ -204,7 +254,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(after.node.object.trimmed().isEmpty() || after.node.object.contains(QChar::Null))fail("请填写表名");
     if(after.columns.isEmpty())fail("至少需要一个字段");
     if(after.columns.size()>512)fail("表设计最多支持 512 个字段");
-    const bool exactNames = usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle;
+    const bool exactNames = usesPostgresTableDesignJdbc(k) || isDistributedPostgres(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle;
     for(const auto& c:after.columns) {
         auto name=exactNames ? c.name : c.name.toCaseFolded();if(names.contains(name))fail("字段名重复："+c.name);names.insert(name);
         if(!c.originalName.isEmpty()){if(origins.contains(c.originalName))fail("字段来源重复");origins.insert(c.originalName);}
@@ -234,7 +284,11 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                 fail("达梦不支持原地删除或替换聚集主键");
         }
     }
-    if(keyChanged && !primary(before).isEmpty()){
+    if (k==K::CockroachDb && keyChanged && primary(after).isEmpty())
+        fail("CockroachDB 请在设计器中指定替代主键");
+    if (k==K::YugabyteDb && keyChanged && !primary(before).isEmpty())
+        fail("YugabyteDB 更换现有主键会重建表及其存储布局，请使用 SQL 操作");
+    if(keyChanged && !primary(before).isEmpty() && k!=K::CockroachDb){
         if(k==K::DuckDb)fail("DuckDB 支持添加主键。替换或删除已有主键需要重建表。");
         if(mysql(k))statements<<"ALTER TABLE "+table+" DROP PRIMARY KEY";
         else {if(before.primaryKeyName.isEmpty())fail("请重新读取主键约束名称");statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(before.primaryKeyName,k);}
@@ -326,8 +380,14 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     }
     if(keyChanged && !primary(after).isEmpty()){
         auto keys=primary(after);for(auto& key:keys)key=quoteIdentifier(key,k);
-        const auto keyName = k==K::Dameng && design::damengSystemConstraintName(before.primaryKeyName) ? QString{} : before.primaryKeyName;
-        statements<<"ALTER TABLE "+table+" ADD "+(keyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(keyName,k)+" ")+(k==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")";
+        if (k==K::CockroachDb)
+            statements<<"ALTER TABLE "+table+" ALTER PRIMARY KEY USING COLUMNS ("+keys.join(", ")+")";
+        else {
+            const auto keyName = k==K::Dameng && design::damengSystemConstraintName(before.primaryKeyName) ?
+                QString{} : before.primaryKeyName;
+            statements<<"ALTER TABLE "+table+" ADD "+(keyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(keyName,k)+" ")+
+                (k==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")";
+        }
     }
     if(mysql(k)){
         auto current=design::existingColumnOrder(before,after);auto desired=design::columnOrder(after);
@@ -392,12 +452,13 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             applyQuerySchema(*db, p, after.node.schema, cancel);
         const bool rebuild=p.driver==K::SQLite && before.exists && requiresSqliteRebuild(before,after);
         if(rebuild){checked(*db,"PRAGMA foreign_keys=OFF",cancel);checked(*db,"PRAGMA legacy_alter_table=ON",cancel);}
-        if(p.driver==K::SQLite || usesNativePostgres(p.driver) || p.driver==K::SQLServer ||
+        if(p.driver==K::SQLite || (usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver)) || p.driver==K::SQLServer ||
            p.driver==K::DuckDb || p.driver==K::OpenGauss || driverTransaction) {
             transact(TransactionAction::Begin,cancel);
             transaction=true;
         }
-        if(before.exists && (usesNativePostgres(p.driver) || p.driver==K::OpenGauss || usesPostgresTableDesignJdbc(p.driver))) {
+        if(before.exists && ((usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver)) ||
+                             p.driver==K::OpenGauss || usesPostgresTableDesignJdbc(p.driver))) {
             const bool gauss = p.driver == K::OpenGauss || usesPostgresTableDesignJdbc(p.driver);
             if (!gauss) checked(*db,"SET LOCAL lock_timeout=5000",cancel);
             checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN ACCESS EXCLUSIVE MODE"+
@@ -413,7 +474,9 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(mysql(p.driver)){auto mode=checked(*db,"SELECT @@SESSION.sql_mode",cancel);mysqlMode=mode.rows.isEmpty()?QString{}:mode.rows[0][0].toString();}
         for(auto sql:statements) {if(cancel->load())fail("保存已停止");
             if(mysql(p.driver)){auto mode=mysqlMode;bool originalTrigger=false;for(const auto& object:after.objects)if(object.kind==TableObjectKind::Trigger && object.sql==sql && !object.sqlMode.isEmpty()){mode=object.sqlMode;originalTrigger=true;break;}if(!originalTrigger && !mode.split(',').contains("NO_BACKSLASH_ESCAPES"))mode+=(mode.isEmpty()?QString{}:",")+"NO_BACKSLASH_ESCAPES";checked(*db,"SET SESSION sql_mode="+literal(mode,p.driver),cancel);}
-            auto r=db->executeDefinition(sql,{},cancel);if(r.cancelled)fail("保存已停止");if(!r.error.isEmpty())fail(r.error);++result.appliedStatements;}
+            executeTableDdl(*db,p,after.node,sql,cancel);
+            ++result.appliedStatements;
+        }
         if(mysql(p.driver))checked(*db,"SET SESSION sql_mode="+literal(mysqlMode,p.driver),cancel);
         if(rebuild && !checked(*db,"PRAGMA foreign_key_check",cancel).rows.isEmpty())fail("修改后存在外键不一致，已取消保存");
         if(transaction) {commitAttempted=true;transact(TransactionAction::Commit,cancel);transaction=false;}
@@ -424,6 +487,11 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         result.error=QString::fromUtf8(e.what());result.cancelled=cancel->load();
         if(transaction && db) {try {transact(TransactionAction::Rollback,cancellation());result.rolledBack=true;}catch(...) {db.reset();if(!commitAttempted)result.rolledBack=true;} }
         result.partial=result.appliedStatements>0 && !result.rolledBack;
+        if (result.partial && !before.exists) {
+            result.definition.node=after.node;
+            result.definition.exists=true;
+            result.definition.detailsLoaded=false;
+        }
     }
     return result;
 }

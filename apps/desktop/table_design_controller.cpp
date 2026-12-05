@@ -118,8 +118,8 @@ void TableDesignController::complete(const QString &id, const navidog::TableDesi
             emit errorOccurred("表操作失败", detail);
     } else {
         emit statusChanged(detail);
-        if (saved)
-            emit structureSaved(pane_.profileId, pane_.tableNode());
     }
+    if (saved && (result.partial || (!result.cancelled && result.error.isEmpty())))
+        emit structureSaved(pane_.profileId, pane_.tableNode());
     emit operationFinished();
 }

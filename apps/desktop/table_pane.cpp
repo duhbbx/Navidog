@@ -496,7 +496,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         const auto icon = type == O::Index ? Icon::Key : type == O::ForeignKey ? Icon::Link
                           : type == O::Trigger ? Icon::Automation : Icon::Protection;
         const int tab = sections->addTab(page, quickActionIcon(icon, false), navidog::tableObjectKindName(type));
-        if ((p.driver == K::DuckDb || navidog::hasJdbcTableObjects(p.driver)) && type == O::Trigger) sections->setTabVisible(tab, false);
+        if ((p.driver == K::DuckDb || navidog::hasJdbcTableObjects(p.driver) || navidog::isDistributedPostgres(p.driver)) && type == O::Trigger) sections->setTabVisible(tab, false);
         connect(view,&QWidget::customContextMenuRequested,this,[this,view](QPoint at){navidog::ui::ContextMenu menu;navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Add, add->text(),this,[this]{addItem();});navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Remove, remove->text(),this,[this]{removeItem();})->setEnabled(view->currentIndex().isValid());menu.execAt(view->viewport()->mapToGlobal(at),view);});
     }
     auto* settings = new QWidget;
@@ -528,7 +528,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         auto* encoding = formStyle::section(settingsColumn, "字符集与排序", "globe");
         option(encoding, "charset", "默认字符集");
         option(encoding, "collation", "默认排序规则");
-    } else if (navidog::usesNativePostgres(p.driver) || p.driver == K::Oracle) {
+    } else if ((navidog::usesNativePostgres(p.driver) && p.driver != K::CockroachDb) || p.driver == K::Oracle) {
         option(formStyle::section(settingsColumn, "存储", "server"), "tablespace", "表空间");
     } else if (p.driver == K::SQLite) {
         auto* form = formStyle::section(settingsColumn, "存储与校验", "database");
@@ -699,7 +699,7 @@ void TablePane::updateSql() {
         const auto changes = navidog::tableChangeSql(profile, baseline, definition());
         sql->setSourceSql(changes.join(";\n\n") + (changes.isEmpty() ? "" : ";"));
         if (!designInProgress_) {
-            const bool autoCommit = navidog::isMySqlFamily(profile.driver) ||
+            const bool autoCommit = navidog::isMySqlFamily(profile.driver) || navidog::isDistributedPostgres(profile.driver) ||
                                     navidog::usesOracleSql(profile.driver) || profile.driver == K::Dameng || profile.driver == K::H2;
             if (needsReload)
                 setFeedback("需要重新读取完整表结构；重新读取前可复制 SQL 保留当前草稿。", Feedback::Warning);
@@ -748,6 +748,15 @@ QString TablePane::applyDesignResult(const navidog::TableDesignResult &result, b
     QString detail;
     if (result.cancelled || !result.error.isEmpty()) {
         needsReload |= result.partial;
+        if (result.partial && !baseline.exists && result.definition.exists) {
+            baseline.node=result.definition.node;
+            baseline.exists=true;
+            baseline.detailsLoaded=false;
+            kind=navidog::WorkspaceTabKind::AlterTable;
+            name->setReadOnly(true);
+            reload->show();
+            emit draftChanged();
+        }
         updateSql();
         detail = result.error.isEmpty() ? QString("表操作已停止") : result.error;
         if (result.rolledBack)

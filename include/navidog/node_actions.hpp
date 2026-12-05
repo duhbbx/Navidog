@@ -226,9 +226,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
         if (tableDesigner && kind=="index")
             return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Separator,A::Refresh,A::CopyName});
-        if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird) && QStringList{"columns","foreignKeys","checks"}.contains(kind))
+        if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird || isDistributedPostgres(driver)) && QStringList{"columns","foreignKeys","checks"}.contains(kind))
             return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
-        if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird) && QStringList{"column","foreignKey","check","primaryKey"}.contains(kind))
+        if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird || isDistributedPostgres(driver)) && QStringList{"column","foreignKey","check","primaryKey"}.contains(kind))
             return details({A::EditTableChild,A::DeleteTableChild,A::Separator,A::Refresh,A::CopyName});
         if(isRoutineObject(kind) && driver==DatabaseKind::OpenGauss)
             return {A::Definition,A::DebugSource,A::NewQuery,A::CopyName};
