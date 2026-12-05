@@ -92,7 +92,7 @@ ConnectionCategory connectionCategory(K kind) {
     case K::OpenTenBase: case K::TiDB: case K::OceanBase: case K::OceanBaseOracle:
     case K::GoldenDb: case K::TdSql: case K::PolarDbMySql: case K::PolarDbPostgres:
     case K::GreatSql: case K::GBase8a: case K::GBase8s: case K::GBase8c:
-    case K::OpenGauss: case K::GaussDb: case K::KwDb: case K::Kingbase: case K::HighGo:
+    case K::IvorySql: case K::MogDb: case K::OpenGauss: case K::GaussDb: case K::KwDb: case K::Kingbase: case K::HighGo:
     case K::UxDb: case K::YashanDb: case K::Vastbase: case K::Dameng:
     case K::Inceptor: case K::ArgoDb: case K::SunDb: case K::Oscar: case K::XuguDb:
         return C::Domestic;

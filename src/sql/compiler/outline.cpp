@@ -661,10 +661,16 @@ class ProceduralOutline {
     }
   }
 
-  void end(std::string_view tag = {}) {
+  void end(std::string_view tag = {}, bool package = false) {
     if (!eat("END")) return;
     if (!tag.empty()) eat(tag);
-    else if ((out_.dialect == Dialect::Oracle || isMySqlDialect(out_.dialect)) &&
+    else if (package && nameAt()) {
+      auto next=at_+1;
+      while(next+1<limit_ && tokens_[next].value=="." &&
+            (tokens_[next+1].kind==TokenKind::Identifier || tokens_[next+1].kind==TokenKind::Word))next+=2;
+      if(next<limit_ && tokens_[next].value==";")at_=next;
+    }
+    else if ((out_.dialect == Dialect::Oracle || out_.dialect == Dialect::PostgreSQL || isMySqlDialect(out_.dialect)) &&
              nameAt() && word(1) == ";") ++at_;
     eat(";");
   }
@@ -678,7 +684,7 @@ class ProceduralOutline {
     item(nodes, start, label, depth, std::move(children));
   }
 
-  void block(std::vector<Node> &nodes, std::size_t depth) {
+  void block(std::vector<Node> &nodes, std::size_t depth, bool package = false) {
     const auto start = at_++;
     const bool attempt = out_.dialect == Dialect::SQLServer && eat("TRY");
     std::vector<Node> children;
@@ -689,7 +695,7 @@ class ProceduralOutline {
       while (word() == "WHEN" && out_.room(depth + 2)) handler(branches, depth + 2);
       item(children, handlers, "EXCEPTION", depth + 1, std::move(branches));
     }
-    end(attempt ? "TRY" : "");
+    end(attempt ? "TRY" : "", package);
     if (attempt && word() == "BEGIN" && word(1) == "CATCH") {
       const auto catchStart = at_;
       at_ += 2;
@@ -842,9 +848,10 @@ public:
       seek({"AS", "IS", ";"});
       if (eat("AS") || eat("IS")) {
         item(children, start, "HEADER", 1);
+        const bool firebird = out_.dialect == Dialect::Firebird && eat("BEGIN");
         declarations(children, 1);
-        if (word() == "BEGIN") block(children, 1);
-        else end();
+        if (!firebird && word() == "BEGIN") block(children, 1, true);
+        else end({}, true);
       } else eat(";");
     } else if (kind == "TRIGGER") {
       if (isMySqlDialect(out_.dialect)) {
@@ -920,11 +927,12 @@ std::size_t definitionType(const std::vector<Token> &tokens, std::size_t start) 
       (keyword(tokens, i + 1, "REPLACE") || keyword(tokens, i + 1, "ALTER"))) i += 2;
   if (keyword(tokens, i, "EDITIONABLE") || keyword(tokens, i, "NONEDITIONABLE") ||
       keyword(tokens, i, "TEMPORARY") || keyword(tokens, i, "TEMP")) ++i;
+  if (keyword(tokens,i,"FORCE"))++i;
   if (keyword(tokens, i, "DEFINER")) {
     // DEFINER accounts can be quoted and can include a host component.
     for (auto end = std::min(tokens.size(), i + 8); i < end; ++i)
       if (keyword(tokens, i, "TRIGGER") || keyword(tokens, i, "FUNCTION") ||
-          keyword(tokens, i, "PROCEDURE") || keyword(tokens, i, "VIEW") ||
+          keyword(tokens, i, "PROCEDURE") || keyword(tokens, i, "VIEW") || keyword(tokens,i,"PACKAGE") ||
           separator(tokens[i])) break;
   }
   return i;
@@ -961,10 +969,13 @@ bool addPgQuotedBody(OutlineBuilder &out, const std::vector<Token> &tokens,
     const auto delimiterLength = delimiterEnd + 1 - quoted.begin;
     if (quoted.end < delimiterEnd + 1 + delimiterLength) continue;
     const auto body = SourceRange{delimiterEnd + 1, quoted.end - delimiterLength};
-    std::string name = tokens[type + 1].value;
-    for (auto j = type + 2; j + 1 < i && tokens[j].value == "."; j += 2)
+    const bool packageBody=keyword(tokens,type,"PACKAGE") && keyword(tokens,type+1,"BODY");
+    const auto nameStart=type+(packageBody?2:1);
+    if(nameStart>=i)continue;
+    std::string name = tokens[nameStart].value;
+    for (auto j = nameStart + 1; j + 1 < i && tokens[j].value == "."; j += 2)
       name += "." + tokens[j + 1].value;
-    auto *root = out.add(out.result.roots, withName("CREATE " + asciiUpper(tokens[type].value), name),
+    auto *root = out.add(out.result.roots, withName("CREATE " + asciiUpper(tokens[type].value)+(packageBody?" BODY":""), name),
                          range, 0, true);
     if (!root) return true;
     out.add(root->children, "HEADER", {tokens[begin].range.begin, quoted.begin}, 1);
@@ -1052,7 +1063,7 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       if (separator(tokens[last]) && source[tokens[last].range.begin] != ';')
         nodeRange.end = last > start ? tokens[last - 1].range.end : begin;
 
-      if (routineDefinition && dialect == Dialect::PostgreSQL &&
+      if ((routineDefinition || package) && dialect == Dialect::PostgreSQL &&
           addPgQuotedBody(builder, tokens, start, type, last + 1, nodeRange)) {
         i = last + 1;
         continue;

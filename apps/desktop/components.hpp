@@ -101,7 +101,7 @@ inline QIcon databaseIcon(navidog::DatabaseKind kind){
     switch (kind) {
     case K::CustomJdbc: artwork = "jdbcx"; break;
     case K::CustomMySql: artwork = "mysql"; break;
-    case K::CustomPostgres: artwork = "postgres"; break;
+    case K::IvorySql: case K::CustomPostgres: artwork = "postgres"; break;
     case K::Doltgres: artwork = "dolt"; break;
     case K::PolarDbX: artwork = "polardb"; break;
     case K::H2Legacy: artwork = "h2"; break;
@@ -224,6 +224,7 @@ inline QIcon objectIcon(const QString& kind, bool expandable = false) {
         {"foreignKey", Icon::Link}, {"foreignKeys", Icon::Link}, {"check", Icon::Check}, {"checks", Icon::Check},
         {"trigger", Icon::Automation}, {"triggers", Icon::Automation},
         {"columns", Icon::Columns}, {"parameter", Icon::Settings}, {"parameters", Icon::Settings},
+        {"package", Icon::Functions}, {"packages", Icon::Functions}, {"packageSpec", Icon::Functions}, {"packageBody", Icon::Procedures},
         {"sequence", Icon::Sequence}, {"sequences", Icon::Sequence},
         {"querySnippets", Icon::Query}, {"querySnippet", Icon::Document}, {"snippetGroup", Icon::Folder},
         {"tableGroup", Icon::Folder}, {"users", Icon::Users}, {"events", Icon::Events}, {"event", Icon::Events},

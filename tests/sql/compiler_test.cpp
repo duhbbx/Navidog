@@ -7738,6 +7738,33 @@ void sourceOutlineNavigatesNestedSql() {
   CHECK(package.roots[2].label == "DROP PACKAGE BODY owned");
   CHECK(oracle.substr(package.roots[2].range.begin) == "DROP PACKAGE BODY owned;");
 
+  const auto mariaPackage=outlineSql(Dialect::MariaDB,
+      "CREATE DEFINER=\"fixture\"@\"localhost\" PACKAGE BODY `app`.`api` AS "
+      "PROCEDURE run(p INT) AS BEGIN SELECT p; END run; END api;");
+  CHECK(mariaPackage.roots.size()==1);
+  CHECK(outlineNode(mariaPackage.roots[0].children,"PROCEDURE run"));
+  const auto firebirdPackage=outlineSql(Dialect::Firebird,
+      "CREATE PACKAGE BODY API AS BEGIN PROCEDURE run AS BEGIN END END");
+  CHECK(firebirdPackage.roots.size()==1);
+  CHECK(outlineNode(firebirdPackage.roots[0].children,"PROCEDURE run"));
+  const auto gaussPackage=outlineSql(Dialect::PostgreSQL,
+      "CREATE PACKAGE BODY api AS PROCEDURE run(p INT) AS BEGIN NULL; END run; BEGIN NULL; END api;");
+  CHECK(gaussPackage.roots.size()==1);
+  CHECK(outlineNode(gaussPackage.roots[0].children,"PROCEDURE run"));
+  const std::string quotedPackageSql=
+      "CREATE OR REPLACE NONEDITIONABLE PACKAGE BODY \"public\".\"API\" AS $navidog$\n"
+      "PROCEDURE run(p INT) AS BEGIN NULL; END; BEGIN NULL; END;\n$navidog$;\nSELECT 2;";
+  const auto quotedPackage=outlineSql(Dialect::PostgreSQL,quotedPackageSql);
+  CHECK(quotedPackage.roots.size()==2);
+  CHECK(quotedPackage.roots[0].label.find("PACKAGE BODY")!=std::string::npos);
+  const auto* quotedMember=outlineNode(quotedPackage.roots[0].children,"PROCEDURE run");
+  CHECK(quotedMember);
+  CHECK(quotedPackageSql.substr(quotedMember->range.begin,quotedMember->range.end-quotedMember->range.begin).find("PROCEDURE run")==0);
+  const auto qualifiedPackage=outlineSql(Dialect::Oracle,
+      "CREATE OR REPLACE FORCE PACKAGE BODY APP.API AS PROCEDURE run(p INT) AS BEGIN NULL; END; BEGIN NULL; END APP.API;");
+  CHECK(qualifiedPackage.roots.size()==1);
+  CHECK(outlineNode(qualifiedPackage.roots[0].children,"PROCEDURE run"));
+
   const auto anonymous = outlineSql(Dialect::Oracle,
       "DECLARE value NUMBER := 2; BEGIN put_value(value); END;\n/\nSELECT 1 FROM DUAL;");
   CHECK(!anonymous.partial && anonymous.roots.size() == 2);

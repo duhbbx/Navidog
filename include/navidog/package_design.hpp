@@ -1,0 +1,42 @@
+#pragma once
+#include "source_design.hpp"
+namespace navidog {
+inline bool isPackageObject(const QString &kind) {
+    return kind == "package" || kind == "packageSpec" || kind == "packageBody";
+}
+bool supportsPackages(DatabaseKind);
+bool usesOraclePackages(DatabaseKind);
+bool ivorySqlPackageMode(Database &, const Cancellation &);
+bool mogDbPackageMode(Database &, const Cancellation &);
+bool supportsPackageCompile(DatabaseKind);
+bool supportsPackageBodyDrop(DatabaseKind);
+bool packageFolderParent(const ConnectionProfile &, const CatalogNode &);
+void verifyPackageWriteScope(Database &, const ConnectionProfile &,
+                             const CatalogNode &, const Cancellation &);
+QString packageKeyword(const QString &kind);
+QString packageTemplate(const ConnectionProfile &, const CatalogNode &);
+QString packageDefinitionSql(const ConnectionProfile &, const CatalogNode &);
+QString packageScript(Database &, const ConnectionProfile &,
+                      const CatalogNode &, const Cancellation &);
+QString packageDropSql(const ConnectionProfile &, const CatalogNode &);
+QString packageCompileSql(const ConnectionProfile &, const CatalogNode &);
+QString rewritePackageTarget(const QString &, const ConnectionProfile &,
+                             const CatalogNode &);
+QString preparePackageSql(const QString &, const ConnectionProfile &,
+                          const CatalogNode &, bool replace);
+CatalogResult loadPackageCatalog(Database &, const ConnectionProfile &,
+                                 const CatalogNode &, const Cancellation &);
+SourceDefinition readPackageDefinition(Database &, const ConnectionProfile &,
+                                       const CatalogNode &,
+                                       const Cancellation &);
+SourceDesignResult applyPackageChanges(const ConnectionProfile &,
+                                       const SourceDefinition &,
+                                       const CatalogNode &, const QString &,
+                                       bool, const Cancellation &);
+// The caller owns the worker-thread session; also used with owned test
+// databases.
+SourceDesignResult applyPackageChanges(Database &, const ConnectionProfile &,
+                                       const SourceDefinition &,
+                                       const CatalogNode &, const QString &,
+                                       bool, const Cancellation &);
+} // namespace navidog

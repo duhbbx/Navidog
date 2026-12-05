@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "main_window.hpp"
 #include "query_snippet_controller.hpp"
@@ -57,6 +58,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::EditDatabase:
   case A::EditTableChild:
   case A::EditSource:
+  case A::EditPackageSplit:
   case A::EditSnippet: return Icon::Edit;
   case A::DropNamespace:
   case A::DeleteConnection:
@@ -82,6 +84,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::MongoCreateCollection:
   case A::MongoCreateIndex:
   case A::NewSource:
+  case A::NewPackageBody:
   case A::NewSourceList: return Icon::Add;
   case A::NamespaceProperties:
   case A::ObjectProperties: return Icon::Info;
@@ -454,6 +457,16 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       break;
     }
+    case A::NewPackageBody: {
+      added=menu.addAction("新建 / 打开包体…",this,[this,id,node]{
+        auto body=node;body.kind="packageBody";body.name="包体";body.expandable=false;
+        // Resolve existence in the worker before choosing creation or editing.
+        openPackageBody(id,body);
+      });
+      added->setEnabled(idle && sourceWritable);
+      added=nullptr;
+      break;
+    }
     case A::NewSource: {
       auto object = kind;
       if (object.endsWith('s')) object.chop(1);
@@ -462,6 +475,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           ->setEnabled(idle && sourceWritable);
       break;
     }
+    case A::EditPackageSplit:
+      added = menu.addAction("并排编辑包头与包体…", this,
+                             [this, id, node] { openPackageSplit(id, node); });
+      added->setObjectName("contextEditPackageSplit");
+      break;
     case A::EditSource:
       added = menu.addAction("设计 / 编辑定义…", this,
                              [this, item] { openSource(item, true); });

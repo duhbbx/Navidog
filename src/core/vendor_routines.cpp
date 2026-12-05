@@ -1,0 +1,430 @@
+#include "navidog/vendor_routines.hpp"
+#include "navidog/database_sql.hpp"
+#include <QJsonArray>
+#include <QHash>
+#include <QRegularExpression>
+#include <stdexcept>
+
+namespace navidog {
+namespace {
+using K=DatabaseKind;
+[[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}
+bool googleSql(K k){return k==K::BigQuery || k==K::Spanner;}
+sql::Dialect dialect(K k){return k==K::Trino?sql::Dialect::Trino:googleSql(k)?sql::Dialect::MySQL:k==K::SapHana?sql::Dialect::Oracle:sql::Dialect::PostgreSQL;}
+QString lit(QString s){if(s.contains(QChar(0)))fail("标识符包含空字符");return "'"+s.replace("'","''")+"'";}
+QString q(const QString& s,K k){if(s.isEmpty() || s.contains(QChar(0)) || s.size()>1024)fail("对象标识符无效");return quoteIdentifier(s,k);}
+QString database(const ConnectionProfile& p,const CatalogNode& n){return n.database.isEmpty()?p.database:n.database;}
+QString qualified(const ConnectionProfile& p,const CatalogNode& n) {
+    if(n.schema.isEmpty())fail("请选择带有 Schema 或数据集的例程");
+    if(p.driver==K::BigQuery) {
+        auto name=database(p,n)+"."+n.schema+"."+n.object;
+        return q(name,p.driver);
+    }
+    if(p.driver==K::Spanner)return q(n.schema+"."+n.object,p.driver);
+    return ((p.driver==K::Snowflake || p.driver==K::Trino)?q(database(p,n),p.driver)+".":QString{})+
+        q(n.schema,p.driver)+"."+q(n.object,p.driver);
+}
+QByteArray bigQueryLexicalSource(QByteArray bytes) {
+    // Keep byte offsets while treating GoogleSQL triple-quoted bodies as one string.
+    for(int i=0;i<bytes.size();++i) {
+        if((bytes[i]=='-' && i+1<bytes.size() && bytes[i+1]=='-') || bytes[i]=='#') {
+            while(i<bytes.size() && bytes[i]!='\n')++i;continue;
+        }
+        if(bytes[i]=='/' && i+1<bytes.size() && bytes[i+1]=='*') {
+            i+=2;while(i+1<bytes.size() && !(bytes[i]=='*' && bytes[i+1]=='/'))++i;++i;continue;
+        }
+        const auto quote=bytes[i];
+        if(quote!='\'' && quote!='"' && quote!='`')continue;
+        const bool triple=quote!='`' && i+2<bytes.size() && bytes[i+1]==quote && bytes[i+2]==quote;
+        if(!triple) {
+            for(++i;i<bytes.size();++i) {
+                if(bytes[i]=='\\'){++i;continue;}
+                if(bytes[i]!=quote)continue;
+                if(i+1<bytes.size() && bytes[i+1]==quote){++i;continue;}
+                break;
+            }
+            continue;
+        }
+        int end=i+3;
+        for(;end+2<bytes.size();++end) {
+            if(bytes[end]!=quote || bytes[end+1]!=quote || bytes[end+2]!=quote)continue;
+            int escapes=0;for(int j=end-1;j>=i && bytes[j]=='\\';--j)++escapes;
+            if(escapes%2==0)break;
+        }
+        if(end+2>=bytes.size())fail("GoogleSQL 多行字符串尚未闭合");
+        for(int j=i;j<end+3;++j)if(bytes[j]!='\n' && bytes[j]!='\r')bytes[j]=' ';
+        bytes[i]='\'';bytes[end+2]='\'';i=end+2;
+    }
+    return bytes;
+}
+QueryResult run(Database& db,const QString& sql,const Cancellation& c,int rows=1000) {
+    if(c->load())fail("操作已停止");
+    auto r=db.executeDefinition(sql,{rows,4*1024*1024,1024*1024},c);
+    if(r.cancelled)fail("操作已停止");
+    if(!r.error.isEmpty())fail(r.error);
+    if(r.truncated || r.cellTruncated)fail("例程定义或目录超过完整读取上限");
+    return r;
+}
+QueryResult spannerDdl(Database& db,const Cancellation& c) {
+    const auto rows=db.jdbcMetadata(JdbcMetadata::SpannerDatabaseDdl,{},{},{10000,4*1024*1024,1024*1024},c);
+    if(rows.cancelled || c->load())fail("操作已停止");if(!rows.error.isEmpty())fail(rows.error);
+    if(rows.truncated || rows.cellTruncated)fail("Spanner 数据库 DDL 超过完整读取上限");return rows;
+}
+bool spannerFunctionDdl(const QString& text) {
+    return QRegularExpression("^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?FUNCTION\\b",QRegularExpression::CaseInsensitiveOption).match(text).hasMatch();
+}
+struct Tokens {
+    QByteArray bytes,lexical;QVector<sql::Token> values;
+    Tokens(const QString& s,K k):bytes(s.toUtf8()) {
+        lexical=googleSql(k)?bigQueryLexicalSource(bytes):bytes;
+        const auto parsed=sql::lex(lexical.toStdString(),dialect(k));
+        if(!parsed.diagnostics.empty())fail(QString::fromStdString(parsed.diagnostics.front().message));
+        for(auto t:parsed.tokens)if(t.kind!=sql::TokenKind::Comment)values<<t;
+    }
+    QString text(int i)const{return i<0 || i>=values.size()?QString{}:QString::fromUtf8(bytes.mid(values[i].begin,values[i].end-values[i].begin));}
+    bool word(int i,const char* s)const{return i>=0 && i<values.size() && values[i].kind==sql::TokenKind::Word && text(i).compare(QLatin1String(s),Qt::CaseInsensitive)==0;}
+    QString name(int i,K k)const {
+        auto s=text(i);
+        if(i<0 || i>=values.size())fail("例程名称不完整");
+        if(values[i].kind==sql::TokenKind::Identifier){const auto ch=s.left(1);return s.mid(1,s.size()-2).replace(ch+ch,ch);}
+        if(values[i].kind!=sql::TokenKind::Word)fail("例程名称无效");
+        return k==K::Snowflake || k==K::SapHana?s.toUpper():s;
+    }
+};
+struct Header {
+    QString kind;QStringList parts;QStringList types,names,modes;
+    int begin=0,end=0,operationBegin=0,operationEnd=0,body=-1;
+    bool table=false;
+};
+QStringList parameterTypes(const QString& signature,K k,QStringList* names=nullptr,QStringList* modes=nullptr) {
+    const Tokens t(signature,k);QStringList types;
+    int begin=t.text(0)=="("?1:0,depth=0;
+    const auto append=[&](int end) {
+        if(end<=begin)return;
+        int first=begin;QString mode="IN",name;
+        if(t.word(first,"IN") || t.word(first,"OUT") || t.word(first,"INOUT"))mode=t.text(first++).toUpper();
+        // These vendors require argument names; the stored signature uses name/type pairs.
+        name=t.name(first,k);++first;
+        if(first<end && (t.word(first,"IN") || t.word(first,"OUT") || t.word(first,"INOUT")))mode=t.text(first++).toUpper();
+        if(first>=end)fail("例程参数缺少类型");
+        int last=end;
+        for(int i=first;i<end;++i)if(t.word(i,"DEFAULT") || t.text(i)==":=" || t.text(i)=="="){last=i;break;}
+        if(last<=first)fail("例程参数类型不完整");
+        const auto type=QString::fromUtf8(t.bytes.mid(t.values[first].begin,t.values[last-1].end-t.values[first].begin)).trimmed();
+        types<<type;
+        if(names)names->append(name);
+        if(modes)modes->append(mode);
+    };
+    for(int i=begin;i<t.values.size();++i) {
+        if(t.text(i)=="(" || t.text(i)=="<" || t.text(i)=="[")++depth;
+        if(t.text(i)==")" && depth==0){append(i);return types;}
+        if(t.text(i)==")" || t.text(i)==">" || t.text(i)=="]")--depth;
+        if(t.text(i)=="," && depth==0){append(i);begin=i+1;}
+    }
+    append(t.values.size());return types;
+}
+Header header(const Tokens& t,K k) {
+    if(!t.word(0,"CREATE") && !(k==K::SapHana && t.word(0,"ALTER")))fail("例程编辑器需要完整的 CREATE 定义");
+    Header h;h.operationBegin=t.values[0].begin;int i=1;
+    if(t.word(i,"OR") && t.word(i+1,"REPLACE"))i+=2;
+    h.operationEnd=t.values.value(i-1).end;
+    if(t.word(i,"SECURE"))++i;
+    if(t.word(i,"TEMP") || t.word(i,"TEMPORARY"))fail("临时例程请在其查询会话中管理");
+    if(t.word(i,"TABLE")){h.table=true;++i;}
+    if(t.word(i,"AGGREGATE") || t.word(i,"EXTERNAL"))++i;
+    if(t.word(i,"FUNCTION"))h.kind="function";
+    else if(t.word(i,"PROCEDURE"))h.kind="procedure";
+    else fail("对象定义类型不匹配");
+    ++i;if(t.word(i,"IF"))fail("对象设计请使用 CREATE，不使用 IF NOT EXISTS");
+    h.begin=t.values.value(i).begin;
+    h.parts<<t.name(i,k);h.end=t.values[i].end;
+    while(t.text(i+1)=="."){i+=2;h.parts<<t.name(i,k);h.end=t.values[i].end;if(h.parts.size()>3)fail("对象名称层级过多");}
+    if(googleSql(k) && h.parts.size()==1 && h.parts[0].contains('.')) {
+        const auto raw=h.parts[0].split('.');
+        if(raw.size()<2)fail("数据集名称不完整");
+        h.parts=raw;
+        if(h.parts.size()>3){const auto object=h.parts.takeLast(),schema=h.parts.takeLast();h.parts={h.parts.join('.'),schema,object};}
+    }
+    const int args=++i;if(t.text(args)!="(")fail("例程定义缺少参数列表");
+    int depth=1,close=-1;
+    for(++i;i<t.values.size();++i){if(t.text(i)=="(")++depth;else if(t.text(i)==")" && --depth==0){close=i;break;}}
+    if(close<0)fail("例程参数列表未闭合");
+    const auto signature=QString::fromUtf8(t.bytes.mid(t.values[args].begin,t.values[close].end-t.values[args].begin));
+    h.types=parameterTypes(signature,k,&h.names,&h.modes);
+    for(i=close+1;i<t.values.size();++i)if((t.word(i,"AS") && !t.word(i-1,"EXECUTE")) || t.word(i,"BEGIN") || (k==K::Trino && t.word(i,"RETURN"))){h.body=i;break;}
+    return h;
+}
+void singleDefinition(const Tokens& t,K k,const Header& h) {
+    if((k==K::BigQuery && h.kind=="procedure") || (k==K::Trino && h.body>=0 && t.word(h.body,"BEGIN"))) {
+        QVector<QPair<QString,QString>> blocks;bool started=false,ended=false;
+        for(int i=h.body;i<t.values.size();++i) {
+            if(ended){if(t.text(i)!=";")fail("对象编辑器一次只保存一个存储过程");continue;}
+            if(t.word(i,"BEGIN") && !t.word(i+1,"TRANSACTION")){blocks<<qMakePair(QString("BEGIN"),t.text(i-1)==":"?t.name(i-2,k):QString{});started=true;}
+            else if(started && t.word(i,"CASE"))blocks<<qMakePair(QString("CASE"),QString{});
+            else if(started && t.word(i,"END")) {
+                if(t.word(i+1,"IF") || t.word(i+1,"LOOP") || t.word(i+1,"WHILE") ||
+                   t.word(i+1,"REPEAT") || t.word(i+1,"FOR")){++i;continue;}
+                if(blocks.isEmpty())fail("存储过程块结构不完整");
+                const auto block=blocks.takeLast();
+                if(t.word(i+1,"CASE")){if(block.first!="CASE")fail("CASE 块结构不完整");++i;}
+                else if(!block.second.isEmpty() && t.text(i+1).compare(block.second,Qt::CaseInsensitive)==0)++i;
+                ended=blocks.isEmpty();
+            }
+        }
+        if(!started || !ended)fail("存储过程需要完整的 BEGIN / END 主体");
+        return;
+    }
+    if(googleSql(k) || k==K::Trino) {
+        std::string error;
+        if(!sql::isSingleStatement(t.lexical.toStdString(),dialect(k),error))fail(QString::fromStdString(error));
+    } else if(sql::splitStatements(t.lexical.toStdString(),dialect(k)).size()!=1)
+        fail("对象编辑器一次只保存一个完整例程");
+}
+QString signatureKey(const QStringList& types){return "("+types.join(", ")+")";}
+QString snowflakeSignature(QStringList types) {
+    static const QHash<QString,QString> aliases{
+        {"DECIMAL","NUMBER"},{"DEC","NUMBER"},{"NUMERIC","NUMBER"},{"FIXED","NUMBER"},
+        {"INT","NUMBER"},{"INTEGER","NUMBER"},{"BIGINT","NUMBER"},{"SMALLINT","NUMBER"},{"TINYINT","NUMBER"},{"BYTEINT","NUMBER"},
+        {"DOUBLE","FLOAT"},{"DOUBLE PRECISION","FLOAT"},{"REAL","FLOAT"},{"FLOAT4","FLOAT"},{"FLOAT8","FLOAT"},
+        {"STRING","VARCHAR"},{"TEXT","VARCHAR"},{"CHAR","VARCHAR"},{"CHARACTER","VARCHAR"},
+        {"CHARACTER VARYING","VARCHAR"},{"NCHAR","VARCHAR"},{"NVARCHAR","VARCHAR"},{"NVARCHAR2","VARCHAR"},{"VARBINARY","BINARY"}};
+    for(auto& type:types) {
+        if(type.contains('"'))continue;
+        type=type.toUpper().simplified();
+        type.remove(QRegularExpression("\\s*\\(\\s*[0-9]+(?:\\s*,\\s*[0-9]+)?\\s*\\)"));
+        type=aliases.value(type,type);
+    }
+    return signatureKey(types);
+}
+QString checkedSignature(const QString& signature,K k) {
+    if(signature.size()>8192)fail("例程参数签名过长");
+    const auto bytes=signature.toUtf8();const auto parsed=sql::lex(bytes.toStdString(),dialect(k));
+    if(!parsed.diagnostics.empty() || parsed.tokens.size()<2)fail("例程参数签名无效");
+    int depth=0;
+    for(std::size_t i=0;i<parsed.tokens.size();++i) {
+        const auto& token=parsed.tokens[i];const auto text=bytes.mid(token.begin,token.end-token.begin);
+        if(token.kind==sql::TokenKind::Comment || token.kind==sql::TokenKind::String || text==";")fail("例程参数签名无效");
+        if(text=="(")++depth;
+        if(text==")"){if(--depth<0 || (depth==0 && i+1!=parsed.tokens.size()))fail("例程参数签名无效");}
+        if(i==0 && text!="(")fail("例程参数签名无效");
+    }
+    if(depth!=0 || bytes.mid(parsed.tokens.back().begin,1)!=")")fail("例程参数签名无效");
+    return signature;
+}
+QString normalizedType(QString s){s=s.toUpper().simplified();s.remove(QRegularExpression("\\s*([(),<>])\\s*"));return s;}
+QString trinoSignature(QStringList types) {
+    for(auto& type:types) {const auto word=type.simplified().toLower();if(word=="int")type="integer";else if(word=="double precision")type="double";}
+    return signatureKey(types);
+}
+QString snowInfo(const ConnectionProfile& p,const CatalogNode& n,const QString& view) {
+    return q(database(p,n),p.driver)+".INFORMATION_SCHEMA."+view;
+}
+QString bigInfo(const ConnectionProfile& p,const CatalogNode& n,const QString& view) {
+    return q(database(p,n)+"."+n.schema+".INFORMATION_SCHEMA."+view,p.driver);
+}
+QString objectKeyword(const CatalogNode& n) {
+    return n.kind=="procedure"?"PROCEDURE":n.tableProperties.value("routineType").toString()=="TABLE FUNCTION"?"TABLE FUNCTION":"FUNCTION";
+}
+void addParameter(SourceDefinition& d,const QString& name,const QString& mode,const QString& type) {
+    auto n=d.node;n.kind="parameter";n.name=name.isEmpty()?"RETURN":name;n.detail=mode+" "+type;n.expandable=false;d.parameters<<n;
+}
+} // namespace
+
+bool usesVendorRoutines(K k){return k==K::Trino || k==K::Snowflake || k==K::SapHana || k==K::BigQuery || k==K::Spanner;}
+CatalogResult loadVendorRoutines(Database& db,const ConnectionProfile& p,const CatalogNode& folder,const Cancellation& c) {
+    CatalogResult out;
+    if(isRoutineObject(folder.kind)){auto n=folder;n.kind="parameters";n.name="参数";n.tableProperties["routineKind"]=folder.kind;out.nodes<<n;return out;}
+    if(folder.kind=="parameters"){auto n=folder;n.kind=n.tableProperties.value("routineKind",QString("function")).toString();out.nodes=readVendorRoutine(db,p,n,c).parameters;return out;}
+    const bool procedure=folder.kind=="procedures";QString sql;
+    if(p.driver==K::Trino) {
+        if(procedure)return out;
+        const auto r=run(db,"SHOW FUNCTIONS FROM "+q(database(p,folder),p.driver)+"."+q(folder.schema,p.driver),c);
+        for(const auto& row:r.rows) {
+            auto n=folder;n.kind="function";n.name=n.object=row[0].toString();n.detail=row[2].toString();n.key="("+n.detail+")";n.comment=row.value(5).toString();n.expandable=true;
+            n.tableProperties["routineKind"]="function";out.nodes<<n;
+        }
+        return out;
+    }
+    if(p.driver==K::Spanner) {
+        if(procedure)return out;
+        // Older services/emulators expose UDF DDL before adding ROUTINES views.
+        const auto rows=spannerDdl(db,c);
+        for(const auto& row:rows.rows) {
+            const auto text=row.value(0).toString();if(!spannerFunctionDdl(text))continue;
+            const Tokens t(text,p.driver);const auto h=header(t,p.driver);
+            if(h.parts.size()!=2 || h.parts[0]!=folder.schema)continue;
+            auto n=folder;n.kind="function";n.name=n.object=h.parts[1];n.key.clear();n.detail=h.types.join(", ");n.expandable=true;
+            n.tableProperties["routineKind"]="function";n.tableProperties["routineType"]="FUNCTION";out.nodes<<n;
+        }
+        return out;
+    } else if(p.driver==K::Snowflake)sql="SELECT "+QString(procedure?"PROCEDURE_NAME":"FUNCTION_NAME")+
+        ",ARGUMENT_SIGNATURE,COMMENT FROM "+snowInfo(p,folder,procedure?"PROCEDURES":"FUNCTIONS")+" WHERE "+
+        (procedure?"PROCEDURE_SCHEMA":"FUNCTION_SCHEMA")+"="+lit(folder.schema)+" ORDER BY 1,2";
+    else if(p.driver==K::SapHana)sql="SELECT "+QString(procedure?"PROCEDURE_NAME,PROCEDURE_OID":"FUNCTION_NAME,FUNCTION_OID")+
+        ",IS_VALID FROM SYS."+QString(procedure?"PROCEDURES":"FUNCTIONS")+" WHERE SCHEMA_NAME="+lit(folder.schema)+" ORDER BY 1";
+    else sql="SELECT routine_name,routine_type,routine_body FROM "+bigInfo(p,folder,"ROUTINES")+" WHERE "+
+        (procedure?"routine_type='PROCEDURE'":"routine_type!='PROCEDURE'")+" ORDER BY routine_name";
+    const auto rows=run(db,sql,c);
+    for(const auto& row:rows.rows) {
+        auto n=folder;n.kind=procedure?"procedure":"function";n.name=n.object=row.value(0).toString();n.expandable=true;
+        n.key.clear();n.detail.clear();
+        if(p.driver==K::Snowflake){n.detail=row.value(1).toString();if(n.detail.startsWith('(') && n.detail.endsWith(')'))n.detail=n.detail.mid(1,n.detail.size()-2);n.key=snowflakeSignature(parameterTypes(row.value(1).toString(),p.driver));n.comment=row.value(2).toString();}
+        else if(p.driver==K::SapHana){n.key=row.value(1).toString();n.tableProperties["routineIdentityLabel"]="OID "+n.key;n.tableProperties["status"]=row.value(2).toString();}
+        else {n.tableProperties["routineType"]=row.value(1).toString();n.detail=row.value(2).toString();}
+        n.tableProperties["routineKind"]=n.kind;out.nodes<<n;
+    }
+    return out;
+}
+QString vendorRoutineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
+    const auto name=qualified(p,n);
+    if(p.driver==K::Trino)return "CREATE FUNCTION "+name+"(p_value integer)\nRETURNS integer\nRETURN p_value;";
+    if(googleSql(p.driver))return n.kind=="function"?"CREATE FUNCTION "+name+"(p_value INT64)\nRETURNS INT64 AS (p_value);":
+        "CREATE PROCEDURE "+name+"(IN p_value INT64)\nBEGIN\n    SELECT p_value AS result;\nEND;";
+    if(p.driver==K::Snowflake)return n.kind=="function"?"CREATE FUNCTION "+name+"(p_value NUMBER)\nRETURNS NUMBER\nLANGUAGE SQL\nAS $$ p_value $$;":
+        "CREATE PROCEDURE "+name+"(p_value NUMBER)\nRETURNS NUMBER\nLANGUAGE SQL\nEXECUTE AS CALLER\nAS $$\nBEGIN\n    RETURN p_value;\nEND;\n$$;";
+    return n.kind=="function"?"CREATE FUNCTION "+name+"(p_value INTEGER)\nRETURNS result INTEGER\nLANGUAGE SQLSCRIPT\nSQL SECURITY INVOKER\nAS\nBEGIN\n    result := :p_value;\nEND;":
+        "CREATE PROCEDURE "+name+"(IN p_value INTEGER)\nLANGUAGE SQLSCRIPT\nSQL SECURITY INVOKER\nAS\nBEGIN\n    SELECT :p_value AS result FROM DUMMY;\nEND;";
+}
+QString vendorRoutineDropSql(const ConnectionProfile& p,const CatalogNode& n) {
+    if(p.driver==K::Snowflake && !n.key.startsWith('('))fail("删除 Snowflake 例程需要参数类型签名，请刷新目录");
+    return "DROP "+objectKeyword(n)+" "+qualified(p,n)+((p.driver==K::Snowflake || p.driver==K::Trino)?checkedSignature(n.key,p.driver):QString{});
+}
+QString vendorRoutineCompileSql(const ConnectionProfile& p,const CatalogNode& n) {
+    if(p.driver!=K::SapHana || n.kind!="procedure")fail("此例程没有独立编译操作");
+    return "ALTER PROCEDURE "+qualified(p,n)+" RECOMPILE";
+}
+QString rewriteVendorRoutine(const QString& sql,const ConnectionProfile& p,const CatalogNode& n) {
+    const Tokens t(sql,p.driver);const auto h=header(t,p.driver);auto bytes=t.bytes;
+    bytes.replace(h.begin,h.end-h.begin,qualified(p,n).toUtf8());return QString::fromUtf8(bytes);
+}
+QString vendorRoutineCallSql(const ConnectionProfile& p,const SourceDefinition& d) {
+    QStringList args;
+    for(const auto& arg:d.parameters) {
+        if(arg.detail.startsWith("RETURN "))continue;
+        const auto type=arg.detail.mid(arg.detail.indexOf(' ')+1);
+        args<<((p.driver==K::Snowflake || p.driver==K::Trino)?"CAST(NULL AS "+type+")":QString("NULL"))+" /* "+
+            QString(arg.name+" "+arg.detail).replace("*/","* /").replace('\n',' ').replace('\r',' ')+" */";
+    }
+    return (d.node.kind=="procedure"?QString("CALL "):d.creationContext["tableFunction"].toBool()?QString("SELECT * FROM "):QString("SELECT "))+
+        qualified(p,d.node)+"("+args.join(", ")+")"+(p.driver==K::SapHana && d.node.kind=="function" && !d.creationContext["tableFunction"].toBool()?" FROM DUMMY":"")+";";
+}
+SourceDefinition readVendorRoutine(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c) {
+    SourceDefinition d;d.node=n;d.exists=true;const bool procedure=n.kind=="procedure";QueryResult metadata;
+    if(p.driver==K::Spanner) {
+        // The database DDL includes complete SQL and remote function options;
+        // ROUTINE_DEFINITION alone only supplies the body.
+        const auto rows=spannerDdl(db,c);
+        for(const auto& row:rows.rows) {
+            const auto text=row.value(0).toString();if(!spannerFunctionDdl(text))continue;const Tokens t(text,p.driver);
+            int i=1;if(t.word(i,"OR") && t.word(i+1,"REPLACE"))i+=2;
+            if(!t.word(0,"CREATE") || !t.word(i,"FUNCTION"))continue;
+            const auto h=header(t,p.driver);
+            if(h.parts.size()!=2 || h.parts[0]!=n.schema || h.parts[1]!=n.object)continue;
+            if(!d.sql.isEmpty())fail("函数目录未能唯一定位");d.sql=text;
+            for(int arg=0;arg<h.names.size();++arg)addParameter(d,h.names[arg],h.modes.value(arg,"IN"),h.types[arg]);
+            d.creationContext={{"language","GoogleSQL"}};
+        }
+        if(d.sql.isEmpty())fail("数据库 DDL 未包含此函数的完整定义，请确认函数仍存在及当前账号具有 DDL 查看权限");
+    } else if(p.driver==K::Trino) {
+        checkedSignature(n.key,p.driver);
+        const auto rows=run(db,"SHOW CREATE FUNCTION "+qualified(p,n),c);
+        for(const auto& row:rows.rows) {
+            const auto text=row[0].toString();const Tokens t(text,p.driver);const auto h=header(t,p.driver);
+            if(normalizedType(trinoSignature(h.types))!=normalizedType(n.key))continue;
+            if(!d.sql.isEmpty())fail("函数签名未能唯一定位");d.sql=text;
+            for(int i=0;i<h.names.size();++i)addParameter(d,h.names[i],"IN",h.types[i]);
+        }
+        if(d.sql.isEmpty())fail("函数不存在或参数签名已变化");
+        d.creationContext={{"language","服务器定义"},{"signature",n.key}};
+    } else if(p.driver==K::Snowflake) {
+        checkedSignature(n.key,p.driver);
+        const auto rows=run(db,"SELECT GET_DDL("+lit(n.kind.toUpper())+","+lit(qualified(p,n)+n.key)+",TRUE)",c,2);
+        if(rows.rows.size()!=1)fail("未能完整读取例程定义");
+        d.sql=rows.rows[0][0].toString();
+        d.creationContext={{"language","服务器定义"},{"signature",n.key}};
+        const Tokens t(d.sql,p.driver);const auto h=header(t,p.driver);
+        if(normalizedType(snowflakeSignature(h.types))!=normalizedType(n.key))fail("服务器返回了不同参数签名的例程定义");
+        for(int i=0;i<h.names.size();++i)addParameter(d,h.names[i],h.modes.value(i,"IN"),h.types.value(i));
+    } else if(p.driver==K::SapHana) {
+        const QString object=procedure?"PROCEDURE":"FUNCTION";
+        const auto rows=run(db,"SELECT DEFINITION,"+object+"_OID,IS_VALID,SQL_SECURITY,DEFAULT_SCHEMA_NAME"+
+            (procedure?QString{}:",FUNCTION_USAGE_TYPE")+" FROM SYS."+object+
+            "S WHERE SCHEMA_NAME="+lit(n.schema)+" AND "+object+"_NAME="+lit(n.object)+
+            (n.key.isEmpty()?QString{}:" AND "+object+"_OID="+lit(n.key)),c,2);
+        if(rows.rows.size()!=1)fail("例程不存在或 OID 已变化");
+        const auto& row=rows.rows[0];d.sql=row[0].toString();d.node.key=row[1].toString();
+        d.creationContext={{"language","SQLSCRIPT"},{"status",row[2].toString()},{"security",row[3].toString()},{"defaultSchema",row[4].toString()},
+            {"tableFunction",!procedure && row.value(5).toString()=="TABLE"}};
+        const auto args=run(db,"SELECT PARAMETER_NAME,PARAMETER_TYPE,DATA_TYPE_NAME,LENGTH,SCALE FROM SYS."+object+
+            "_PARAMETERS WHERE SCHEMA_NAME="+lit(n.schema)+" AND "+object+"_NAME="+lit(n.object)+" ORDER BY POSITION",c);
+        for(const auto& arg:args.rows) {
+            auto type=arg[2].toString();
+            if(type=="VARCHAR" || type=="NVARCHAR" || type=="CHAR" || type=="NCHAR" || type=="VARBINARY")type+="("+arg[3].toString()+")";
+            if(type=="DECIMAL")type+="("+arg[3].toString()+","+arg[4].toString()+")";
+            addParameter(d,arg[0].toString(),arg[1].toString(),type);
+        }
+    } else {
+        const auto rows=run(db,"SELECT ddl,routine_type,routine_body,external_language,is_deterministic,created,last_altered FROM "+
+            bigInfo(p,n,"ROUTINES")+" WHERE routine_name="+lit(n.object)+" AND "+
+            (procedure?"routine_type='PROCEDURE'":"routine_type!='PROCEDURE'"),c,2);
+        if(rows.rows.size()!=1)fail("例程不存在或身份不唯一");
+        const auto& row=rows.rows[0];d.sql=row[0].toString();d.node.tableProperties["routineType"]=row[1].toString();
+        d.creationContext={{"language",row[3].toString().isEmpty()?row[2].toString():row[3].toString()},
+            {"deterministic",row[4].toString()},{"created",row[5].toString()},{"altered",row[6].toString()},
+            {"tableFunction",row[1].toString()=="TABLE FUNCTION"}};
+        const auto args=run(db,"SELECT parameter_name,parameter_mode,data_type,is_result FROM "+bigInfo(p,n,"PARAMETERS")+
+            " WHERE specific_name="+lit(n.object)+" ORDER BY ordinal_position",c);
+        for(const auto& arg:args.rows)addParameter(d,arg[0].toString(),arg[3].toString()=="YES"?"RETURN":arg[1].toString(),arg[2].toString());
+    }
+    if(d.sql.trimmed().isEmpty())fail("无权读取完整例程定义，或定义已加密");
+    const Tokens t(d.sql,p.driver);const auto h=header(t,p.driver);
+    if(h.kind!=n.kind || h.parts.last().compare(n.object,p.driver==K::Trino?Qt::CaseInsensitive:Qt::CaseSensitive)!=0)fail("服务器返回的定义与当前例程不一致");
+    if(p.driver==K::Trino)d.node.name=d.node.object=h.parts.last();
+    return d;
+}
+QString vendorRoutineChangeSql(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& n,const QString& input,bool remove) {
+    if(p.readOnly || p.http.enabled)fail("例程修改需要可写的直连或 SSH 连接");
+    if(remove){if(!before.exists)fail("例程尚未创建");return vendorRoutineDropSql(p,before.node);}
+    if(input.contains(QChar(0)) || input.toUtf8().size()>4*1024*1024)fail("例程定义无效或超过 4 MB");
+    const Tokens t(input,p.driver);const auto h=header(t,p.driver);
+    if(p.driver==K::Trino && database(p,n).compare("system",Qt::CaseInsensitive)==0 && n.schema.compare("builtin",Qt::CaseInsensitive)==0)fail("内置函数不支持创建或替换");
+    if(h.kind!=n.kind || h.parts.isEmpty() || h.parts.last()!=n.object ||
+       (h.parts.size()>1 && h.parts[h.parts.size()-2]!=n.schema) ||
+       (h.parts.size()>2 && h.parts[0]!=database(p,n)))fail("定义中的名称、Schema 或数据库与当前例程不一致");
+    if(p.driver==K::Trino && before.exists && normalizedType(trinoSignature(h.types))!=normalizedType(before.node.key))fail("已有函数参数签名不能改变，请新建重载");
+    if(p.driver==K::Snowflake && before.exists && normalizedType(snowflakeSignature(h.types))!=normalizedType(before.node.key))
+        fail("已有例程的参数签名不能改变；请新建重载");
+    singleDefinition(t,p.driver,h);
+    auto bytes=t.bytes;
+    if(p.driver==K::Trino && !t.values.isEmpty() && t.text(t.values.size()-1)==";")bytes.remove(t.values.last().begin,t.values.last().end-t.values.last().begin);
+    // Snowflake otherwise discards existing EXECUTE grants when replacing a routine.
+    if(p.driver==K::Snowflake && before.exists) {
+        bool copy=false;for(int i=0;i<t.values.size()-1;++i)if(t.word(i,"COPY") && t.word(i+1,"GRANTS"))copy=true;
+        if(!copy){if(h.body<0)fail("定义中未找到例程主体");bytes.insert(t.values[h.body].begin,"COPY GRANTS\n");}
+    }
+    bytes.replace(h.begin,h.end-h.begin,qualified(p,n).toUtf8());
+    bytes.replace(h.operationBegin,h.operationEnd-h.operationBegin,before.exists?
+        (p.driver==K::SapHana?"ALTER":"CREATE OR REPLACE"):"CREATE");
+    return QString::fromUtf8(bytes).trimmed();
+}
+SourceDesignResult applyVendorRoutine(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& requested,
+                                     const QString& input,bool remove,const Cancellation& c) {
+    SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool attempted=false;
+    try {
+        const auto sql=vendorRoutineChangeSql(p,before,requested,input,remove);
+        db=connectDatabase(p);
+        if(before.exists) {
+            const auto fresh=readVendorRoutine(*db,p,before.node,c);
+            if(fresh.sql!=before.sql || fresh.creationContext!=before.creationContext)fail("例程已被其他会话修改，请重新读取后核对");
+        }
+        attempted=true;run(*db,sql,c);out.applied=true;out.deleted=remove;out.definition.node=requested;out.definition.exists=!remove;
+        if(!remove) {
+            auto n=requested;
+            if(p.driver==K::Snowflake || p.driver==K::Trino){const Tokens t(input,p.driver);const auto h=header(t,p.driver);n.key=p.driver==K::Snowflake?snowflakeSignature(h.types):trinoSignature(h.types);n.detail=h.types.join(", ");}
+            try{out.definition=readVendorRoutine(*db,p,n,c);}
+            catch(const std::exception& e){out.refreshError=QString::fromUtf8(e.what());out.definition.node=n;out.definition.sql=sql;}
+        }
+    }catch(const std::exception& e){out.error=QString::fromUtf8(e.what());out.cancelled=c->load();out.partial=attempted && (out.cancelled || (db && !db->healthy()));}
+    return out;
+}
+} // namespace navidog

@@ -20,7 +20,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -301,7 +301,8 @@ public:
           accessReadOnly_(spec.verification==JdbcTransportVerification::AccessReadOnly),
           supportsTransactions_(spec.supportsTransactions && !accessReadOnly_),
           cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"),
-          dameng_(spec.driverClass=="dm.jdbc.driver.DmDriver"), cancelGraceMs_(spec.cancelGraceMs) {
+          dameng_(spec.driverClass=="dm.jdbc.driver.DmDriver"),
+          db2_(spec.driverClass=="com.ibm.db2.jcc.DB2Driver"), cancelGraceMs_(spec.cancelGraceMs) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -379,7 +380,7 @@ private:
         const auto bytes = query.toUtf8();
         const std::string_view source(bytes.constData(), size_t(bytes.size()));
         std::string error;
-        if (!cypher_ && !(definitionMode_ && sql::isCompoundDefinition(source, dialect_)) &&
+        if (!cypher_ && !(definitionMode_ && (sql::isCompoundDefinition(source, dialect_) || sql::isPackageDefinition(source, sql::Dialect::Oracle))) &&
             !sql::isSingleStatement(source, dialect_, error))
             fail(QString::fromStdString(error));
         if (accessReadOnly_) {
@@ -418,7 +419,9 @@ private:
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
-        out << query << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, 48 * 1024 * 1024))
+        // Db2/JCC 4.33 can treat a leading newline in a PL/SQL body as an
+        // empty statement (SQL0198N). Preserve all content inside the definition.
+        out << (db2_ && definitionMode_ ? query.trimmed() : query) << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, 48 * 1024 * 1024))
             << qint32(limits.maxCellBytes) << qint32(readTimeout_) << quint32(parameters.size());
         for (const auto& param : parameters) {
             if (!param.isValid() || param.isNull()) {
@@ -463,6 +466,18 @@ private:
     }
 
 public:
+    QueryResult irisSource(const IrisSourceRequest& request,const Cancellation& token) override {
+        if(request.className.isEmpty() || request.className.size()>1024 || request.memberName.isEmpty() ||
+           request.memberName.size()>1024 || request.body.contains(QChar(0)) || request.expectedBody.contains(QChar(0)) ||
+           request.body.toUtf8().size()>1048576 || request.expectedBody.toUtf8().size()>1048576)
+            fail("IRIS 源码请求超出限制");
+        QByteArray data;QDataStream out(&data,QIODevice::WriteOnly);configure(out);
+        out<<quint8(request.action)<<request.className<<request.memberName<<request.expectedBody<<request.body;
+        QueryResult result;
+        result.cancelled=!exchange(Operation::IrisSource,data,readTimeout_>0?(readTimeout_+4)*1000:0,token,
+            [&](QDataStream& in){readResult(in,result,1);});
+        return result;
+    }
     QueryResult jdbcMetadata(JdbcMetadata kind, const QString& schema, const QString& object,
                              QueryLimits limits, const Cancellation& token) override {
         if (limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
@@ -580,7 +595,7 @@ private:
     int readTimeout_;
     qint32 session_ = 0;
     QString version_;
-    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_;
+    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_, db2_;
     const int cancelGraceMs_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };

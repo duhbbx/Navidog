@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "database_search_internal.hpp"
 #include "table_design_internal.hpp"
 #include <QHash>
@@ -7,11 +8,16 @@
 namespace navidog::search_detail {
 namespace {
 using K = DatabaseKind;
-QString lit(const QString& value, K kind) { return literal(value, kind); }
+QString lit(const QString& value, K kind) {
+    if(kind==K::Inceptor || kind==K::ArgoDb){auto text=value;text.replace("\\","\\\\");text.replace("'","\\'");return "'"+text+"'";}
+    return literal(value, kind);
+}
 }
 MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema,
                          const Cancellation& cancel, bool includeSystemObjects) {
     MetadataSnapshot out;
+    if(p.driver==K::GoldenDb && (schema.contains('\\') || p.database.contains('\\')))
+        throw std::runtime_error("GoldenDB 程序包搜索暂不接受包含反斜杠的 Schema");
     if ((p.driver == K::DuckDb || isDistributedPostgres(p.driver)) && schema.isEmpty()) {
         const QString scope = p.driver == K::DuckDb && !includeSystemObjects
             ? " AND catalog_name=current_database()" : QString{};
@@ -30,6 +36,10 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             if (out.objects.size() > 20000) throw std::runtime_error("搜索对象超过 20000 个，请缩小 Schema 范围");
         }
         out.tablesComplete &= !schemas.truncated && !schemas.cellTruncated;
+    } else if(p.driver==K::HighGo || p.driver==K::Vastbase || p.driver==K::GBase8c || p.driver==K::OpenTenBase || p.driver==K::GoldenDb || p.driver==K::IvorySql) {
+        // These wire profiles do not yet provide general metadata collection.
+        // Their package catalogs below are independent and remain searchable.
+        out.objectWarning="此连接当前仅收集程序包搜索目录，其他对象目录尚不完整";
     } else out = collectMetadata(db, p, schema, cancel, true, includeSystemObjects);
     out.driver = p.driver;
     out.profileId = p.id;
@@ -55,9 +65,18 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         out.definitionsComplete &= out.routinesComplete;
         for(const auto& row:routines.rows) {
             MetadataObject object;object.database=p.database;object.schema=row.value(0).toString();
-            object.name=row.value(1).toString();object.kind=row.value(2).toString();object.definition=row.value(3).toString();
+            object.name=row.value(1).toString();object.kind=row.value(2).toString();
+                if((p.driver==K::Inceptor || p.driver==K::ArgoDb) && object.kind=="package")object.database=object.schema;object.definition=row.value(3).toString();
             object.key=object.kind+":"+object.schema+":"+row.value(4).toString();out.objects<<std::move(object);
         }
+    }
+    QString packageDatabase = p.database;
+    if (p.driver == K::MogDb && packageDatabase.isEmpty() && !cancel->load()) {
+        const auto current = db.jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {},
+                                             {1, 8192, 1024}, cancel);
+        if (current.error.isEmpty() && !current.cancelled && !current.truncated &&
+            !current.cellTruncated && current.rows.size() == 1)
+            packageDatabase = current.rows.front().value(0).toString();
     }
     const auto extraObjects = [&](const QString& sql) {
         if(cancel->load())return;
@@ -71,6 +90,10 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
                 if(out.objects.size()>=20000){out.objectWarning="对象数量达到读取上限";break;}
                 MetadataObject object;object.database=p.database;object.schema=row.value(0).toString();
                 object.name=row.value(1).toString();object.kind=row.value(2).toString();
+                if (object.kind == "package") {
+                    if (p.driver == K::Inceptor || p.driver == K::ArgoDb) object.database = object.schema;
+                    else if (p.driver == K::MogDb) object.database = packageDatabase;
+                }
                 object.definition=row.value(3).toString();object.comments=row.value(4).toString();object.type=row.value(5).toString();
                 object.key="search:"+object.kind+":"+object.schema+":"+object.type+":"+object.name;
                 if(object.name.isEmpty()||keys.contains(object.key))continue;
@@ -98,8 +121,43 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         extraObjects("SELECT INDSCHEMA,INDNAME,'index',COLNAMES,REMARKS,TABNAME FROM SYSCAT.INDEXES");
         extraObjects("SELECT SEQSCHEMA,SEQNAME,'sequence','',REMARKS,'' FROM SYSCAT.SEQUENCES");
         extraObjects("SELECT TRIGSCHEMA,TRIGNAME,'trigger',TEXT,REMARKS,TABNAME FROM SYSCAT.TRIGGERS");
+        extraObjects("SELECT MODULESCHEMA,MODULENAME,'package','','','' FROM SYSCAT.MODULES WHERE MODULETYPE='P'"+(schema.isEmpty()?QString{}:" AND MODULESCHEMA="+lit(schema,p.driver)));
     } else if(p.driver==K::Dameng) {
         extraObjects("SELECT owner,object_name,LOWER(object_type),'','','' FROM all_objects WHERE object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE')");
+    }
+    if(p.driver==K::Inceptor || p.driver==K::ArgoDb)
+        extraObjects("SELECT database_name,package_name,'package',CONCAT(COALESCE(full_text,''),'\\n',COALESCE(package_body,'')),'','' FROM system.packages_v"+(schema.isEmpty()?QString{}:" WHERE LOWER(database_name)=LOWER("+lit(schema,p.driver)+")"));
+    if(p.driver==K::PolarDbPostgres || p.driver==K::GoldenDb) {
+        const auto field=p.driver==K::PolarDbPostgres ? QString("schema_name") : QString("owner");
+        const auto selected=schema.isEmpty() && p.driver==K::GoldenDb ? p.database : schema;
+        extraObjects("SELECT DISTINCT " + field + ",name,'package','','','' FROM all_source WHERE type='PACKAGE'"+(selected.isEmpty()?QString{}:" AND " + field + "="+lit(selected,p.driver)));
+    }
+    if(p.driver==K::MariaDB) {
+        extraObjects("SELECT h.routine_schema,h.routine_name,'package',CONCAT(COALESCE(h.routine_definition,''),CHAR(10),COALESCE(b.routine_definition,'')),h.routine_comment,'' FROM information_schema.routines h LEFT JOIN information_schema.routines b ON b.routine_schema=h.routine_schema AND b.routine_name=h.routine_name AND b.routine_type='PACKAGE BODY' WHERE h.routine_schema="+lit(p.database,p.driver)+" AND h.routine_type='PACKAGE'");
+    } else if(p.driver==K::Firebird) {
+        extraObjects("SELECT '',TRIM(TRAILING FROM RDB$PACKAGE_NAME),'package',COALESCE(RDB$PACKAGE_HEADER_SOURCE,'') || ASCII_CHAR(10) || COALESCE(RDB$PACKAGE_BODY_SOURCE,''),RDB$DESCRIPTION,'' FROM RDB$PACKAGES WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0");
+    } else if(p.driver==K::IvorySql && ivorySqlPackageMode(db,cancel)) {
+        extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgsrc,'') || chr(10) || "
+            "COALESCE(b.bodysrc,''),'','' FROM pg_catalog.pg_package p "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=p.pkgnamespace "
+            "LEFT JOIN pg_catalog.pg_package_body b ON b.pkgoid=p.oid WHERE "
+            "n.nspname NOT IN('pg_catalog','information_schema','sys')" +
+            (schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,K::PostgreSQL)));
+    } else if(p.driver==K::OpenTenBase) {
+        extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgheadersrc,'') || chr(10) || COALESCE(p.pkgbodysrc,''),'','' FROM pg_catalog.pg_package p JOIN pg_catalog.pg_namespace n ON n.oid=p.pkgnamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
+    } else if(p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase || p.driver==K::Vastbase || p.driver==K::GBase8c || (p.driver==K::MogDb && mogDbPackageMode(db,cancel))) {
+        const bool kingbase=p.driver==K::Kingbase;
+        extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgspecsrc,'') || chr(10) || COALESCE(p."+QString(kingbase?"pkgbodysrc":"pkgbodydeclsrc")+",'') || chr(10) || COALESCE(p."+QString(kingbase?"pkginitsrc":"pkgbodyinitsrc")+",''),'','' FROM "+QString(kingbase?"sys_catalog.sys_package":"pg_catalog.gs_package")+" p JOIN "+QString(kingbase?"sys_catalog.sys_namespace":"pg_catalog.pg_namespace")+" n ON n.oid=p.pkgnamespace WHERE n.nspname NOT IN('pg_catalog','information_schema','sys_catalog')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
+    } else if(p.driver==K::SunDb) {
+        extraObjects("SELECT schema_name,object_name,'package','','','' FROM DICTIONARY_SCHEMA.ALL_OBJECTS WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND schema_name="+lit(schema,p.driver)));
+    } else if(p.driver==K::YashanDb || p.driver==K::HighGo || p.driver==K::Oscar) {
+        extraObjects("SELECT owner,object_name,'package','','','' FROM all_objects WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)));
+    } else if(p.driver==K::XuguDb) {
+        extraObjects("SELECT s.SCHEMA_NAME,p.PACK_NAME,'package',COALESCE(TO_CHAR(p.SPEC),'') || CHR(10) || COALESCE(TO_CHAR(p.BODY),''),p.COMMENTS,'' FROM ALL_PACKAGES p JOIN ALL_SCHEMAS s ON s.DB_ID=p.DB_ID AND s.SCHEMA_ID=p.SCHEMA_ID WHERE p.DB_ID=CURRENT_DB_ID"+(schema.isEmpty()?QString{}:" AND s.SCHEMA_NAME="+lit(schema,p.driver)));
+    } else if(p.driver==K::GBase8s) {
+        extraObjects("SELECT TRIM(owner),procname,'package','','','' FROM sysprocedures WHERE isproc='p' AND type=1"+(schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)));
+    } else if(p.driver==K::UxDb) {
+        extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgspecsrc,'') || chr(10) || COALESCE(p.pkgbodysrc,''),'','' FROM ux_catalog.ux_pkg p JOIN ux_catalog.ux_namespace n ON n.oid=p.pkgnamespace WHERE LOWER(n.nspname) NOT IN('ux_catalog','information_schema')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
     }
     QHash<QPair<QString,QString>, QVector<int>> byName;
     for (int i = 0; i < out.objects.size(); ++i) {
@@ -122,7 +180,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
 
     // All queries are bounded and each optional catalog can fail independently.
     qint64 bytes = 0;
-    const auto enrich = [&](const QString& sql, bool definition, bool lines = false, const QStringList& kinds = {}) {
+    const auto enrich = [&](const QString& sql, bool definition, bool lines = false, const QStringList& kinds = {},const QString& separator="\n") {
         if (sql.isEmpty() || cancel->load()) return;
         try {
             const auto result = db.execute(sql, {50000, 8*1024*1024, 65536}, cancel);
@@ -132,7 +190,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             if (!result.error.isEmpty() || result.cancelled) return;
             for (const auto& row : result.rows) {
                 if (cancel->load()) break;
-                const auto content = row.value(3).toString();
+                auto content = row.value(3).toString();
+                if(p.driver==K::GBase8s && definition)content.remove(QChar(0));
                 if (content.isEmpty()) continue;
                 for (const auto index : byName.value({row.value(0).toString(), row.value(1).toString()})) {
                     auto& object = out.objects[index];
@@ -154,7 +213,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
                         continue;
                     }
                     bytes += cost;
-                    if (!definition || lines) *dest += (dest->isEmpty() ? QString{} : "\n") + text;
+                    if (!definition || lines) *dest += (dest->isEmpty() ? QString{} : separator) + text;
                     else *dest = text;
                 }
             }
@@ -163,10 +222,17 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             else out.commentsComplete = false;
         }
     };
+    if(p.driver==K::PolarDbPostgres || p.driver==K::GoldenDb) {
+        const auto field=p.driver==K::PolarDbPostgres ? QString("schema_name") : QString("owner");
+        const auto selected=schema.isEmpty() && p.driver==K::GoldenDb ? p.database : schema;
+        enrich("SELECT " + field + ",name,'package',text FROM all_source WHERE type IN('PACKAGE','PACKAGE BODY')"+(selected.isEmpty()?QString{}:" AND " + field + "="+lit(selected,p.driver))+" ORDER BY " + field + ",name,type,line",true,true,{"package"});
+    }
     const auto relationComments = [&](const QString& sql) { enrich(sql,false,false,{"table","view","materializedView"}); };
     const auto routineComments = [&](const QString& sql) { enrich(sql,false,false,{"function","procedure"}); };
     const auto database = lit(p.database, p.driver);
     const auto owner = schema.isEmpty() && usesOracleSql(p.driver) ? p.user.toUpper() : schema;
+    if(p.driver==K::GBase8s)
+        enrich("SELECT TRIM(p.owner),p.procname,'package',b.data FROM sysprocedures p JOIN sysprocbody b ON b.procid=p.procid WHERE p.isproc='p' AND p.type IN(1,2) AND b.datakey='T'"+(schema.isEmpty()?QString{}:" AND p.owner="+lit(schema,p.driver))+" ORDER BY p.owner,p.procname,p.type,b.seqno",true,true,{"package"},QString{});
     if (isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver)) {
         // MySQL metadata uses database names as the owner; normalize the lookup.
         byName.clear();
@@ -208,13 +274,15 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             enrich("SELECT n.nspname,p.proname,'',pg_get_functiondef(p.oid) FROM pg_proc p "
                 "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter, true, false, {"function","procedure"});
         }
-    } else if (usesOracleSql(p.driver) || p.driver == K::Dameng) {
+    } else if (p.driver==K::SunDb) {
+        enrich("SELECT schema_name,name,'package',text FROM DICTIONARY_SCHEMA.ALL_SOURCE WHERE type IN('PACKAGE','PACKAGE BODY')"+(schema.isEmpty()?QString{}:" AND schema_name="+lit(schema,p.driver))+" ORDER BY schema_name,name,type,line",true,true);
+    } else if (usesOraclePackages(p.driver) && p.driver!=K::Db2 && p.driver!=K::PolarDbPostgres && p.driver!=K::GoldenDb) {
         const auto filter = owner.isEmpty() ? QString{} : " WHERE owner="+lit(owner,p.driver);
         relationComments("SELECT owner,table_name,'',comments FROM all_tab_comments"+filter);
         relationComments("SELECT owner,table_name,column_name,comments FROM all_col_comments"+filter);
         enrich("SELECT owner,name,CASE WHEN type LIKE 'PACKAGE%' THEN 'package' WHEN type LIKE 'TYPE%' THEN 'type' "
-            "ELSE LOWER(type) END,text FROM all_source WHERE type IN('TRIGGER','PACKAGE','PACKAGE BODY','TYPE','TYPE BODY')"+
-            (owner.isEmpty()?QString{}:" AND owner="+lit(owner,p.driver))+" ORDER BY owner,name,type,line",true,true);
+            "ELSE LOWER(type) END,text FROM all_source WHERE type IN('TRIGGER','PACKAGE','PACKAGE BODY','PACKAGEBODY','TYPE','TYPE BODY')"+
+            (owner.isEmpty()?QString{}:" AND owner="+lit(owner,p.driver))+" ORDER BY owner,name,type"+(p.driver==K::YashanDb?QString{}:",line"),true,true);
     } else if (p.driver == K::SQLServer) {
         enrich("SELECT s.name,o.name,COALESCE(c.name,''),CONVERT(nvarchar(max),ep.value) "
             "FROM sys.extended_properties ep JOIN sys.objects o ON o.object_id=ep.major_id "
@@ -263,6 +331,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         relationComments("SELECT TABSCHEMA,TABNAME,COLNAME,REMARKS FROM SYSCAT.COLUMNS");
         routineComments("SELECT ROUTINESCHEMA,ROUTINENAME,'',REMARKS FROM SYSCAT.ROUTINES");
         enrich("SELECT VIEWSCHEMA,VIEWNAME,'view',TEXT FROM SYSCAT.VIEWS", true);
+        enrich("SELECT \"SCHEMA\",NAME,'package',TEXT FROM SYSIBMADM.ALL_SOURCE WHERE TYPE IN('PACKAGE','PACKAGE BODY')"+(schema.isEmpty()?QString{}:" AND \"SCHEMA\"="+lit(schema,p.driver))+" ORDER BY \"SCHEMA\",NAME,TYPE",true,true);
         enrich("SELECT ROUTINESCHEMA,ROUTINENAME,'',TEXT FROM SYSCAT.ROUTINES", true, false, {"function","procedure"});
     }
     if (p.driver==K::DuckDb || p.driver==K::ClickHouse) {

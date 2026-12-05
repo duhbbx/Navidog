@@ -14,6 +14,7 @@ const QVector<ManualJdbcProfile> presets{
     {K::CustomJdbc,"custom-jdbc","自定义 JDBC","","jdbc:<protocol>:<connection>",0},
     {K::JdbcX,"jdbcx","JDBCX","","jdbc:<protocol>:<connection>",0},
     {K::H2Legacy,"h2-legacy","H2 2.1 Legacy","org.h2.Driver","jdbc:h2:tcp://host:9092/database;IFEXISTS=TRUE",9092},
+    {K::MogDb,"mogdb","云和恩墨 MogDB","org.opengauss.Driver","jdbc:opengauss://host:5432/database",5432},
     {K::Informix,"informix","IBM Informix","com.informix.jdbc.IfxDriver",
      "jdbc:informix-sqli://host:9088/database:INFORMIXSERVER=instance",9088},
     {K::DatabricksSql,"databricks-sql","Databricks SQL","com.databricks.client.jdbc.Driver",
@@ -35,10 +36,10 @@ const QVector<ManualJdbcProfile> presets{
      "jdbc:phoenix:thin:url=https://host:8765;serialization=PROTOBUF",8765},
     {K::GBase8a,"gbase8a","南大通用 GBase 8a","","jdbc:gbase://host:5258/database",5258},
     {K::GBase8s,"gbase8s","南大通用 GBase 8s","","",0},
-    {K::YashanDb,"yashandb","崖山 YashanDB","","jdbc:yasdb://host:1688",1688},
+    {K::YashanDb,"yashandb","崖山 YashanDB","com.yashandb.jdbc.Driver","jdbc:yasdb://host:1688/",1688},
     {K::SunDb,"sundb","科蓝 SUNDB","","",0},
-    {K::Oscar,"oscar","神通 OSCAR","","",0},
-    {K::XuguDb,"xugudb","虚谷 XuguDB","","",0},
+    {K::Oscar,"oscar","神通 OSCAR","com.oscar.Driver","jdbc:oscar://host:2003/OSRDB",2003},
+    {K::XuguDb,"xugudb","虚谷 XuguDB","com.xugu.cloudjdbc.Driver","jdbc:xugu://host:5138/SYSTEM",5138},
     {K::Inceptor,"inceptor","星环 Inceptor","","",0},
     {K::ArgoDb,"argodb","星环 ArgoDB","","",0}
 };

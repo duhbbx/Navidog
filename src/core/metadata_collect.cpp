@@ -1,4 +1,5 @@
 #include "navidog/catalog.hpp"
+#include "navidog/package_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/metadata_cache.hpp"
@@ -122,7 +123,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
   if (isTrinoFamily(p.driver))
     return collectTrinoMetadata(db, p, schema, cancel, searchOnly);
-  if (usesJdbcCatalog(p.driver))
+  if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && supportsPackages(p.driver)))
     return collectJdbcMetadata(db, p, schema, cancel, searchOnly);
   MetadataSnapshot out;
   out.profileId = p.id;

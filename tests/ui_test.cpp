@@ -71,6 +71,7 @@
 #include "sql_formatting.hpp"
 #include "sql_conversion.hpp"
 #include "sql_optimization.hpp"
+#include "editor_sql_tools.hpp"
 #include "application_settings.hpp"
 #include "mysql_event_dialog.hpp"
 #include "scheduled_jobs_dialog.hpp"
@@ -142,6 +143,420 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void packageEditorsKeepSeparateIdentityAndRestorableDrafts() {
+        using namespace navidog;
+        for(auto kind:{DatabaseKind::Oracle,DatabaseKind::Dameng,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::Kingbase}) {
+            ConnectionProfile p;p.id="owned-package-ui";p.driver=kind;p.database="app";
+            CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.schema="APP";n.database="app";
+            SourcePane draft(p,n,false);draft.resize(1100,700);draft.show();
+            QCOMPARE(draft.name->text(),QString("API"));QVERIFY(draft.name->isReadOnly());
+            QVERIFY(draft.editor->toPlainText().contains("PACKAGE BODY"));QVERIFY(draft.save->isEnabled());
+            QVERIFY(draft.run->isHidden());QVERIFY(draft.debug->isHidden());
+            QVERIFY(draft.findChild<QTabWidget*>("sourceSections")->count()==1);
+            const auto source=draft.editor->toPlainText()+"\n-- owned body draft";
+            draft.editor->setPlainText(source);
+            SourcePane restored(p,n,false);restored.restoreState(draft.sessionState());
+            QCOMPARE(restored.desiredNode().kind,QString("packageBody"));QCOMPARE(restored.desiredNode().object,QString("API"));
+            QCOMPARE(restored.editor->toPlainText(),source);QVERIFY(restored.name->isReadOnly());QVERIFY(restored.dirty());
+            SourceDefinition d;d.node=n;d.exists=true;d.sql=source;
+            draft.acceptDefinition(d);QVERIFY(!draft.dirty());QVERIFY(!draft.save->isEnabled());
+            draft.editor->appendPlainText("-- changed body");QVERIFY(draft.save->isEnabled());
+            p.readOnly=true;SourcePane readonly(p,n,true);readonly.acceptDefinition(d);readonly.editor->appendPlainText("-- local notes");QVERIFY(!readonly.save->isEnabled());
+        }
+    }
+    void quotedPackageNamesKeepBoundarySpacesAcrossDrafts() {
+        using namespace navidog;
+        ConnectionProfile p;p.id="owned-quoted-package-ui";p.driver=DatabaseKind::Oracle;p.database="app";
+        for(const auto& kind:{QString("packageSpec"),QString("packageBody")}) {
+            CatalogNode n;n.kind=kind;n.object=n.name=" 包名 ";n.schema="APP";n.database="app";
+            SourceDefinition d;d.node=n;d.exists=true;d.sql=packageTemplate(p,n);
+            SourcePane pane(p,n,true);pane.acceptDefinition(d);
+            QCOMPARE(pane.desiredNode().object,n.object);
+            pane.editor->appendPlainText("-- owned local change");
+            SourcePane restored(p,n,true);restored.restoreState(pane.sessionState());
+            QCOMPARE(restored.desiredNode().object,n.object);
+            QCOMPARE(restored.editor->toPlainText(),pane.editor->toPlainText());
+            QVERIFY(!preparePackageSql(restored.editor->toPlainText(),p,restored.desiredNode(),true).isEmpty());
+            if(kind=="packageBody") {
+                pane.recoverPackageDraft(d,true);
+                QCOMPARE(pane.desiredNode().object,n.object);
+                QVERIFY(!preparePackageSql(pane.editor->toPlainText(),p,pane.desiredNode(),false).isEmpty());
+                restored.restoreState(pane.sessionState());
+                QCOMPARE(restored.desiredNode().object,n.object);
+                QVERIFY(restored.name->isReadOnly());
+            }
+        }
+    }
+    void packageObjectListsExposeCreationAndDefinitions() {
+        using namespace navidog;
+        for(auto kind:{DatabaseKind::Oracle,DatabaseKind::Dameng,DatabaseKind::Firebird,DatabaseKind::OpenGauss}) {
+            ConnectionProfile p;p.id="owned-package-list";p.driver=kind;
+            CatalogNode f;f.kind="packages";f.schema="APP";f.name="包";
+            CatalogNode n=f;n.kind="package";n.name=n.object="API";
+            ObjectsPane pane;pane.setContext(p,f);pane.setNodes({n},true);pane.show();
+            auto* create=pane.findChild<QToolButton*>("newBrowserObject");QVERIFY(create);QVERIFY(create->isEnabled());QCOMPARE(create->text(),QString("新建包"));
+            auto* grid=pane.findChild<QTableView*>();QVERIFY(grid);grid->selectRow(0);
+            auto* remove=pane.findChild<QToolButton*>("deleteBrowserObject");QVERIFY(remove);QVERIFY(remove->isEnabled());
+            QVERIFY(!pane.definitionOnly());p.readOnly=true;pane.setContext(p,f);QVERIFY(!create->isEnabled());QVERIFY(!remove->isEnabled());
+        }
+    }
+    void wrappedPackageDraftsDisableSqlTransformations() {
+        using namespace navidog;
+        QTemporaryDir own;QVERIFY(own.isValid());
+        ConnectionProfile p;p.id="owned-wrapped-ui";p.driver=DatabaseKind::Oracle;
+        p.name="Owned wrapped source";ProfileStore(localStorePath(own.path())).save({p});
+        for(const auto* kind:{"packageSpec","packageBody"}) {
+            CatalogNode n;n.kind=kind;n.name=n.object="OWNED_API";n.schema="OWNED";
+            SourceDefinition d;d.node=n;d.exists=true;
+            d.sql="CREATE OR REPLACE PACKAGE "+QString(n.kind=="packageBody"?"BODY ":"")+"OWNED.OWNED_API wrapped\na000000\n369\nabcd\nb\n10 10\nYWJjZA==\n";
+            d.creationContext["wrapped"]=true;
+            SourcePane pane(p,n,true);pane.acceptDefinition(d);
+            QVERIFY(!pane.sqlToolsAvailable());
+            for(const auto* control:{"formatSource","convertSource","toggleSqlOutline"}) {
+                auto* button=pane.findChild<QToolButton*>(control);QVERIFY(button);QVERIFY(button->isHidden());
+            }
+            QVERIFY(pane.compile->isEnabled());QVERIFY(pane.properties->isEnabled());QVERIFY(pane.copy->isEnabled());
+            pane.openSqlTool(EditorSqlTool::Convert);QVERIFY(pane.message->text().contains("WRAPPED"));
+            QCOMPARE(pane.editor->toPlainText(),d.sql);
+            pane.editor->appendPlainText("-- retained local note");
+            auto state=pane.sessionState();state["outlineOpen"]=true;
+            SourcePane restored(p,n,true);restored.restoreState(state);
+            QVERIFY(!restored.sqlToolsAvailable());QVERIFY(!restored.sessionState()["outlineOpen"].toBool());
+            QCOMPARE(restored.editor->toPlainText(),pane.editor->toPlainText());QVERIFY(restored.dirty());
+            {
+                QMainWindow holder;QTabWidget tabs;
+                auto* saved=new SourcePane(p,n,true);saved->restoreState(state);tabs.addTab(saved,"Owned WRAPPED draft");
+                WorkspaceSessionStore(own.path()).save(holder,tabs,true);
+            }
+            {
+                MainWindow window(own.path());
+                auto* saved=window.findChild<SourcePane*>();QVERIFY(saved);QVERIFY(!saved->sqlToolsAvailable());
+                const auto original=saved->editor->toPlainText();bool found=false;
+                for(auto* action:window.findChildren<QAction*>())if(action->text()=="格式化 SQL"){found=true;action->trigger();}
+                QVERIFY(found);QVERIFY(!saved->editor->property("sqlFormatting").toBool());
+                QTest::qWait(150);QCOMPARE(saved->editor->toPlainText(),original);
+            }
+            d.creationContext.remove("wrapped");d.sql=packageTemplate(p,n);
+            pane.acceptDefinition(d);QVERIFY(pane.sqlToolsAvailable());
+            QVERIFY(!pane.findChild<QToolButton*>("formatSource")->isHidden());
+        }
+    }
+    void packageEditorCompileAndPropertiesRespectDraftState() {
+        using namespace navidog;
+        for(auto driver:{DatabaseKind::Oracle,DatabaseKind::OceanBaseOracle,DatabaseKind::Dameng,
+                         DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::GaussDb,
+                         DatabaseKind::OpenGauss,DatabaseKind::Kingbase,DatabaseKind::HighGo,
+                         DatabaseKind::Vastbase,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::Db2,DatabaseKind::PolarDbPostgres,DatabaseKind::GoldenDb,DatabaseKind::Inceptor,DatabaseKind::ArgoDb,DatabaseKind::YashanDb,DatabaseKind::SunDb,
+                         DatabaseKind::GBase8s,DatabaseKind::UxDb,DatabaseKind::XuguDb,DatabaseKind::Oscar,DatabaseKind::IvorySql,DatabaseKind::MogDb}) {
+            ConnectionProfile p;p.driver=driver;p.database="app";
+            CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.database="app";n.schema="APP";
+            SourceDefinition d;d.node=n;d.exists=true;d.sql=sourceTemplate(p,n);
+            SourcePane pane(p,n,true);pane.acceptDefinition(d);
+            QVERIFY(pane.properties->isEnabled());QVERIFY(pane.run->isHidden());QVERIFY(pane.debug->isHidden());
+            QCOMPARE(pane.compile->isHidden(),!supportsPackageCompile(driver));
+            QCOMPARE(pane.compile->isEnabled(),supportsPackageCompile(driver));
+            QSignalSpy properties(&pane,&SourcePane::propertiesRequested);pane.properties->click();QCOMPARE(properties.size(),1);
+            if(supportsPackageCompile(driver)){QSignalSpy compile(&pane,&SourcePane::compileRequested);pane.compile->click();QCOMPARE(compile.size(),1);}
+            pane.editor->appendPlainText("-- local implementation change");
+            QVERIFY(!pane.compile->isEnabled());QVERIFY(pane.properties->isEnabled());
+            pane.acceptDefinition(d);pane.setBusy(true);QVERIFY(!pane.compile->isEnabled());QVERIFY(!pane.properties->isEnabled());
+            p.readOnly=true;SourcePane readonly(p,n,true);readonly.acceptDefinition(d);
+            QVERIFY(!readonly.compile->isEnabled());QVERIFY(readonly.properties->isEnabled());
+        }
+    }
+    void packageSplitRestoresBothDraftsAndCanDetach() {
+        using namespace navidog;
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        ConnectionProfile profile;
+        profile.id = "owned-package-split";
+        profile.name = "Owned package split";
+        profile.driver = DatabaseKind::Oracle;
+        ProfileStore(localStorePath(workspace.path())).save({profile});
+        CatalogNode node;
+        node.kind = "packageSpec";
+        node.name = node.object = "OWNED_API";
+        node.schema = "OWNED";
+        QString headDraft, bodyDraft;
+        {
+            QMainWindow holder;
+            QTabWidget tabs;
+            auto *head = new SourcePane(profile, node, true);
+            node.kind = "packageBody";
+            auto *body = new SourcePane(profile, node, true);
+            auto *split = new PackageSplitPane(head, body);
+            for (auto *editor : {head, body}) {
+                SourceDefinition definition;
+                definition.node = editor->node;
+                definition.exists = true;
+                definition.sql = packageTemplate(profile, editor->node);
+                editor->acceptDefinition(definition);
+                editor->editor->appendPlainText("-- draft for " + editor->node.kind);
+            }
+            headDraft = head->editor->toPlainText();
+            bodyDraft = body->editor->toPlainText();
+            split->selectEditor(body);
+            tabs.addTab(split, split->tabTitle());
+            WorkspaceSessionStore(workspace.path()).save(holder, tabs, true);
+        }
+        MainWindow window(workspace.path());
+        window.resize(1250, 800);
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("queryTabs");
+        QVERIFY(tabs);
+        auto *split = dynamic_cast<PackageSplitPane *>(tabs->currentWidget());
+        QVERIFY(split);
+        QCOMPARE(split->activeEditor(), split->body);
+        auto *divider = split->findChild<QSplitter *>("packageEditorSplitter");
+        QVERIFY(divider);
+        QCOMPARE(divider->orientation(), Qt::Horizontal);
+        QCOMPARE(divider->widget(0), split->spec);
+        QCOMPARE(divider->widget(1), split->body);
+        QVERIFY(split->spec->editor->isVisible());
+        QVERIFY(split->body->editor->isVisible());
+        QVERIFY(divider->sizes().value(0) > 0);
+        QVERIFY(divider->sizes().value(1) > 0);
+        QCOMPARE(split->spec->editor->toPlainText(), headDraft);
+        QCOMPARE(split->body->editor->toPlainText(), bodyDraft);
+        QVERIFY(split->spec->save->isEnabled());
+        QVERIFY(split->body->save->isEnabled());
+        auto *head = split->spec;
+        auto *body = split->body;
+        split->detachButton->click();
+        QCOMPARE(tabs->currentWidget(), body);
+        QVERIFY(tabs->indexOf(head) >= 0);
+        QVERIFY(tabs->indexOf(body) >= 0);
+        QCOMPARE(head->editor->toPlainText(), headDraft);
+        QCOMPARE(body->editor->toPlainText(), bodyDraft);
+    }
+    void ownedPackageRecoveryUi() {
+        using namespace navidog;
+        const auto port=qEnvironmentVariableIntValue("NAVIDOG_PACKAGE_TEST_PORT");
+        const auto driver=databaseKindFromKey(qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND"));
+        if(port<=0 || port>65535 || qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_OWNED")!="1" ||
+           (driver!=DatabaseKind::MariaDB && driver!=DatabaseKind::OpenGauss && driver!=DatabaseKind::Db2))
+            QSKIP("Use scripts/test-package-objects.py mariadb opengauss db2 --ui for owned fixtures");
+        ConnectionProfile p;p.id="owned-package-ui";p.name="Owned package UI";p.driver=driver;
+        p.host="127.0.0.1";p.port=port;p.user=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_USER");
+        p.password=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_PASSWORD");p.database=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_DATABASE");
+        p.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_JAR");
+        p.jdbcDriverClass=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_CLASS");p.jdbcConnectionUrl=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_URL");
+        p.tls=false;p.advanced.connectTimeout=3;p.advanced.readTimeout=10;
+        CatalogNode n;n.kind="packageSpec";n.object=n.name="NDG_UI_"+QUuid::createUuid().toString(QUuid::Id128).left(10);n.database=p.database;n.schema=driver==DatabaseKind::MariaDB?p.database:driver==DatabaseKind::Db2?p.user.toUpper():QString("public");
+        const auto name=quoteIdentifier(n.schema,p.driver)+"."+quoteIdentifier(n.object,p.driver);
+        const auto head="CREATE PACKAGE "+name+" AS FUNCTION score(p INT) RETURN INT; END;";
+        const auto body="CREATE PACKAGE BODY "+name+" AS FUNCTION score(p INT) RETURN INT AS BEGIN RETURN p+1; END; END;";
+        const auto created=applySourceChanges(p,{},n,head,false,cancellation());QVERIFY2(created.applied,qPrintable(created.error));
+        auto b=n;b.kind="packageBody";
+        const auto implemented=applySourceChanges(p,{},b,body,false,cancellation());QVERIFY2(implemented.applied,qPrintable(implemented.error));
+        QTemporaryDir own;QVERIFY(own.isValid());auto stored=p;stored.password.clear();
+        ProfileStore(localStorePath(own.path())).save({stored});
+        int errors=0;
+        QTimer modal;
+        connect(&modal,&QTimer::timeout,&modal,[&]{
+            if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());input && input->textEchoMode()==QLineEdit::Password){input->setTextValue(p.password);input->accept();}
+            else if(auto* error=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget())){++errors;error->accept();}
+        });modal.start(15);
+        {
+            MainWindow window(own.path());window.resize(1300,800);window.show();
+            auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* nav=window.findChild<NavigationPane*>("navigationPane");
+            auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* service=window.findChild<QueryService*>();QVERIFY(tree && nav && tabs && service);
+            QTreeWidgetItem* root=nullptr;
+            for(int i=0;i<tree->topLevelItemCount();++i)if(tree->topLevelItem(i)->data(0,Qt::UserRole).toString()==p.id)root=tree->topLevelItem(i);
+            QVERIFY(root);root->setData(0,Qt::UserRole+3,true);root->setExpanded(true);
+            auto add=[&](const CatalogNode& node){auto* item=new QTreeWidgetItem(root,{node.kind});item->setData(0,Qt::UserRole,p.id);item->setData(0,Qt::UserRole+2,QVariant::fromValue(node));return item;};
+            auto* headerItem=add(n);auto* bodyItem=add(b);
+            auto open=[&](QTreeWidgetItem* item){QMenu menu;nav->populateContextMenu(&menu,item);for(auto* action:menu.actions())if(action->text()=="设计 / 编辑定义…"){QVERIFY(action->isEnabled());action->trigger();return;}QFAIL("Missing package source action");};
+            {
+                QMenu menu;
+                nav->populateContextMenu(&menu, headerItem);
+                auto *action = menu.findChild<QAction *>("contextEditPackageSplit");
+                QVERIFY(action && action->isEnabled());
+                action->trigger();
+            }
+            const auto splitTab = [&] { return dynamic_cast<PackageSplitPane *>(tabs->currentWidget()); };
+            QTRY_VERIFY_WITH_TIMEOUT(splitTab() && splitTab()->spec->loaded && splitTab()->body->loaded && !service->busy(), 15000);
+            auto *originalHead = splitTab()->spec;
+            auto *originalBody = splitTab()->body;
+            splitTab()->detachButton->click();
+            open(bodyItem);
+            QTRY_VERIFY_WITH_TIMEOUT(qobject_cast<SourcePane*>(tabs->currentWidget()) && qobject_cast<SourcePane*>(tabs->currentWidget())->loaded && !service->busy(),15000);
+            auto* bodyPane=qobject_cast<SourcePane*>(tabs->currentWidget());QVERIFY(bodyPane);QCOMPARE(bodyPane->node.kind,QString("packageBody"));
+            QCOMPARE(bodyPane, originalBody);
+            bodyPane->editor->appendPlainText("-- retained UI implementation change");const auto local=bodyPane->editor->toPlainText();
+            open(headerItem);
+            QTRY_VERIFY_WITH_TIMEOUT(qobject_cast<SourcePane*>(tabs->currentWidget()) && qobject_cast<SourcePane*>(tabs->currentWidget())->loaded && !service->busy(),15000);
+            auto* headerPane=qobject_cast<SourcePane*>(tabs->currentWidget());QVERIFY(headerPane && headerPane!=bodyPane);
+            QCOMPARE(headerPane, originalHead);
+            headerPane->editor->appendPlainText("-- revised UI specification");
+            auto *join = headerPane->findChild<QToolButton *>("splitPackageSource");
+            QVERIFY(join && join->isEnabled());
+            join->click();
+            QVERIFY(splitTab());
+            QCOMPARE(splitTab()->spec, headerPane);
+            QCOMPARE(splitTab()->body, bodyPane);
+            QVERIFY(bodyPane->editor->document()->isUndoAvailable());
+            QCOMPARE(bodyPane->editor->toPlainText(), local);
+            open(bodyItem);
+            QCOMPARE(splitTab()->activeEditor(), bodyPane);
+            headerPane->save->click();
+            QTRY_VERIFY_WITH_TIMEOUT(!headerPane->saving && !service->busy() && !bodyPane->baseline.exists,15000);
+            QCOMPARE(errors,0);QCOMPARE(bodyPane->editor->toPlainText(),local);QVERIFY(bodyPane->save->isEnabled());QVERIFY(bodyPane->name->isReadOnly());
+            QCOMPARE(window.findChildren<SourcePane*>().size(),2);
+            const auto capture=qEnvironmentVariable("NAVIDOG_PACKAGE_UI_SCREENSHOT");
+            if(!capture.isEmpty()){QVERIFY(window.grab().save(capture));}
+            const auto invalid="CREATE PACKAGE BODY "+name+" AS FUNCTION score(p INT) RETURN INT AS BEGIN RETURN +; END; END;";
+            bodyPane->editor->setPlainText(invalid);bodyPane->save->click();
+            QTRY_VERIFY_WITH_TIMEOUT(!bodyPane->saving && !service->busy(),15000);
+            auto* failure=window.findChild<QDialog*>("databaseErrorDialog");QVERIFY(failure);QTRY_VERIFY(failure->isVisible());
+            QVERIFY(bodyPane->message->text().contains(driver==DatabaseKind::Db2?"SQL":"syntax",Qt::CaseInsensitive));failure->close();
+            QVERIFY(!bodyPane->needsReload);QVERIFY(!bodyPane->baseline.exists);
+            bodyPane->editor->setPlainText(local);QVERIFY(bodyPane->save->isEnabled());bodyPane->save->click();
+            QTRY_VERIFY_WITH_TIMEOUT(!bodyPane->saving && bodyPane->baseline.exists && !service->busy(),15000);
+            QCOMPARE(errors,0);
+            auto db=connectDatabase(p);const auto called=db->execute("SELECT "+name+"."+quoteIdentifier(driver==DatabaseKind::Db2?"SCORE":"score",driver)+"(7)"+(driver==DatabaseKind::Db2?" FROM dual":""),{},cancellation());
+            QVERIFY2(called.error.isEmpty(),qPrintable(called.error));QCOMPARE(called.rows.value(0).value(0).toInt(),8);
+            window.close();QVERIFY(!window.isVisible());
+        }
+        modal.stop();
+        for(const auto& profile:ProfileStore(localStorePath(own.path())).load())QVERIFY(profile.password.isEmpty());
+        QFile storage(localStorePath(own.path()));QVERIFY(storage.open(QIODevice::ReadOnly));QVERIFY(!storage.readAll().contains(p.password.toUtf8()));
+        auto db=connectDatabase(p);const auto before=readPackageDefinition(*db,p,n,cancellation());
+        const auto removed=applySourceChanges(p,before,n,{},true,cancellation());QVERIFY2(removed.applied,qPrintable(removed.error));
+    }
+    void packageEditorOutlineNavigatesCatalogDefinitions() {
+        using namespace navidog;
+        for(const auto kind:{DatabaseKind::Oracle,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::YashanDb,DatabaseKind::XuguDb,DatabaseKind::GBase8s,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::Db2,DatabaseKind::PolarDbPostgres,DatabaseKind::GoldenDb,DatabaseKind::Inceptor,DatabaseKind::ArgoDb,DatabaseKind::UxDb,DatabaseKind::Oscar}){
+            ConnectionProfile p;p.driver=kind;p.database="app";
+            CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.database="app";n.schema="APP";
+            SourcePane pane(p,n,true);pane.resize(1100,700);pane.show();
+            SourceDefinition d;d.node=n;d.exists=true;d.sql=sourceTemplate(p,n);
+            if(kind==DatabaseKind::OpenTenBase)d.sql="CREATE NONEDITIONABLE PACKAGE BODY \"APP\".\"API\" AS $navidog$ PROCEDURE run(p INT) AS BEGIN NULL; END; $navidog$;";
+            if(kind==DatabaseKind::MariaDB){d.sql.replace("CREATE PACKAGE","CREATE DEFINER=\"fixture\"@\"localhost\" PACKAGE");d.sqlMode="ORACLE";}
+            pane.acceptDefinition(d);
+            auto* outline=pane.findChild<QTreeWidget*>("sqlOutlineTree");QVERIFY(outline);
+            QTRY_VERIFY2_WITH_TIMEOUT(outline->isEnabled() && outline->topLevelItemCount()==1,qPrintable(databaseKindKey(kind)+": "+pane.findChild<QLabel*>("sqlOutlineStatus")->text()+" / roots="+QString::number(outline->topLevelItemCount())),4500);
+            QStringList labels;QTreeWidgetItemIterator it(outline);while(*it){labels<<(*it)->text(0);++it;}
+            QVERIFY2(std::any_of(labels.cbegin(),labels.cend(),[](const auto& label){return label.contains("run",Qt::CaseInsensitive);}),qPrintable(databaseKindKey(kind)+": "+labels.join(" / ")));
+        }
+    }
+    void packageBodyRecoveryRetainsLocalEditsAndCreationContext() {
+        using namespace navidog;
+        ConnectionProfile p;p.id="owned-package-recovery";p.driver=DatabaseKind::MariaDB;p.database="app";
+        CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.schema="app";n.database="app";
+        SourceDefinition d;d.node=n;d.exists=true;d.sql="CREATE PACKAGE BODY `app`.`API` AS PROCEDURE run AS BEGIN NULL; END; END";d.sqlMode="ORACLE";
+        d.creationContext={{"charset","utf8mb4"},{"collation","utf8mb4_bin"}};
+        SourcePane pane(p,n,true);pane.acceptDefinition(d);pane.editor->appendPlainText("-- retained local change");
+        const auto local=pane.editor->toPlainText();
+        pane.recoverPackageDraft(d,true);
+        QVERIFY(pane.reload->isEnabled());
+        QCOMPARE(pane.editor->toPlainText(),local);QVERIFY(!pane.baseline.exists);QVERIFY(pane.dirty());QVERIFY(pane.save->isEnabled());QVERIFY(pane.name->isReadOnly());
+        QVERIFY(pane.baseline.creationContext["packageRecovery"].toBool());QCOMPARE(pane.baseline.sqlMode,QString("ORACLE"));
+        SourcePane restored(p,n,false);restored.restoreState(pane.sessionState());
+        QCOMPARE(restored.editor->toPlainText(),local);QVERIFY(restored.baseline.creationContext["packageRecovery"].toBool());QVERIFY(!restored.baseline.exists);
+        SourcePane newlyOpened(p,n,false);newlyOpened.recoverPackageDraft(d,false);QCOMPARE(newlyOpened.editor->toPlainText(),d.sql);QVERIFY(newlyOpened.save->isEnabled());
+    }
+    void uncertainPackageCreationCanReloadWithoutLosingRetryDraft() {
+        using namespace navidog;
+        ConnectionProfile p;p.id="owned-package-uncertain";p.driver=DatabaseKind::Oracle;p.database="owned";
+        CatalogNode n;n.kind="packageSpec";n.object=n.name="API";n.schema="APP";n.database="owned";
+        SourcePane pane(p,n,false);
+        pane.name->setText("RENAMED_API");
+        const auto local=pane.editor->toPlainText();
+        QVERIFY(!pane.reload->isEnabled());
+        pane.markPackageCreationUncertain();
+        QVERIFY(pane.reload->isEnabled());QVERIFY(pane.save->isEnabled());
+        QCOMPARE(pane.baseline.node.object,QString("RENAMED_API"));
+        QCOMPARE(pane.editor->toPlainText(),local);QVERIFY(!pane.baseline.exists);
+        SourcePane restored(p,n,false);restored.restoreState(pane.sessionState());
+        QVERIFY(restored.reload->isEnabled());QVERIFY(restored.save->isEnabled());
+        QCOMPARE(restored.editor->toPlainText(),local);
+        SourceDefinition loaded;loaded.node=pane.baseline.node;loaded.sql=local;loaded.exists=true;
+        restored.acceptDefinition(loaded);
+        QVERIFY(restored.reload->isEnabled());QVERIFY(!restored.save->isEnabled());
+        QVERIFY(!restored.baseline.creationContext.contains("packageCreateOutcomeUncertain"));
+    }
+    void sqliteFunctionBrowserOffersReadOnlyProperties() {
+        using namespace navidog;
+        ConnectionProfile p;p.driver=DatabaseKind::SQLite;p.id="owned-function-browser";
+        CatalogNode folder;folder.kind="functions";folder.database="owned.sqlite";
+        CatalogNode n=folder;n.kind="builtin";n.name="abs(1)";n.object="abs";n.key="1:1:s:utf8";
+        n.tableProperties["argumentCount"]=1;
+        ObjectsPane pane;pane.setContext(p,folder);pane.setNodes({n},true);
+        auto* list=pane.findChild<QTableView*>("objectList");
+        list->setCurrentIndex(list->model()->index(0,0));
+        auto* properties=pane.findChild<QToolButton*>("designBrowserObject");
+        QVERIFY(properties->isEnabled());QCOMPARE(properties->text(),QString("属性"));
+        QVERIFY(pane.findChild<QToolButton*>("openBrowserObject")->isEnabled());
+        QVERIFY(!pane.findChild<QToolButton*>("newBrowserObject")->isEnabled());
+        QVERIFY(!pane.findChild<QToolButton*>("deleteBrowserObject")->isEnabled());
+        QSignalSpy action(&pane,&ObjectsPane::actionRequested);properties->click();
+        QCOMPARE(action.size(),1);QCOMPARE(action[0][1].value<CatalogNode>().key,n.key);
+    }
+    void routineEditorPropertiesAndCompileRespectDraftAndConnectionState() {
+        using namespace navidog;
+        for(auto k:{DatabaseKind::Oracle,DatabaseKind::OceanBaseOracle,DatabaseKind::Dameng,
+                    DatabaseKind::PostgreSQL,DatabaseKind::TimescaleDb,DatabaseKind::H2,DatabaseKind::Firebird}) {
+            ConnectionProfile p;p.driver=k;p.id="owned-routine-controls";
+            CatalogNode n;n.kind="function";n.schema="OWNED";n.name=n.object="OWNED_FUNCTION";
+            SourceDefinition d;d.node=n;d.exists=true;d.sql=sourceTemplate(p,n);
+            SourcePane pane(p,n,true);pane.acceptDefinition(d);
+            QCOMPARE(pane.baseline.creationContext,d.creationContext);
+            QVERIFY(pane.properties->isEnabled());
+            QCOMPARE(pane.compile->isHidden(),!supportsObjectCompile(k,"function"));
+            QCOMPARE(pane.compile->isEnabled(),supportsObjectCompile(k,"function"));
+            QSignalSpy properties(&pane,&SourcePane::propertiesRequested);
+            pane.properties->click();QCOMPARE(properties.size(),1);
+            pane.editor->insertPlainText("\n-- unsaved");
+            QVERIFY(pane.dirty());QVERIFY(!pane.compile->isEnabled());QVERIFY(pane.properties->isEnabled());
+            pane.acceptDefinition(d);pane.setBusy(true);
+            QVERIFY(!pane.properties->isEnabled());QVERIFY(!pane.compile->isEnabled());
+            pane.setBusy(false);
+            QCOMPARE(pane.baseline.creationContext,d.creationContext);
+            if(supportsObjectCompile(k,"function")) {
+                QSignalSpy compile(&pane,&SourcePane::compileRequested);
+                pane.compile->click();QCOMPARE(compile.size(),1);
+            }
+            p.readOnly=true;SourcePane readonly(p,n,true);readonly.acceptDefinition(d);
+            QVERIFY(!readonly.compile->isEnabled());QVERIFY(readonly.properties->isEnabled());
+        }
+    }
+    void routineDraftRestoresParametersAndVendorIdentity() {
+        using namespace navidog;
+        ConnectionProfile p;p.driver=DatabaseKind::BigQuery;p.id="owned-routine-draft";p.database="project";
+        CatalogNode n;n.kind="function";n.object=n.name="owned_table_function";n.database="project";n.schema="dataset";
+        n.tableProperties["routineType"]="TABLE FUNCTION";
+        SourceDefinition d;d.node=n;d.exists=true;d.sql="CREATE TABLE FUNCTION `project.dataset.owned_table_function`(p INT64) AS (SELECT p)";
+        auto arg=n;arg.kind="parameter";arg.name="p";arg.detail="IN INT64";d.parameters<<arg;
+        SourcePane pane(p,n,true);pane.acceptDefinition(d);const auto state=pane.sessionState();
+        SourcePane restored(p,n,true);restored.restoreState(state);
+        QCOMPARE(restored.baseline.node.tableProperties,n.tableProperties);QCOMPARE(restored.baseline.parameters.size(),1);
+        QCOMPARE(restored.parameters->rowCount(),1);QVERIFY(restored.run->isEnabled());
+        QCOMPARE(sourceDropSql(p,restored.baseline.node),QString("DROP TABLE FUNCTION `project.dataset.owned_table_function`"));
+        QVERIFY(sourceCallSql(p,restored.baseline).contains("NULL"));
+        auto oldState=state;oldState.remove("parameters");restored.restoreState(oldState);
+        QVERIFY(!restored.run->isEnabled());QVERIFY(!restored.debug->isEnabled());
+        QCOMPARE(restored.editor->toPlainText(),d.sql);
+    }
+    void irisMemberEditorRestoresBodyDraftAndHidesSqlOnlyTools() {
+        using namespace navidog;
+        ConnectionProfile p;p.driver=DatabaseKind::Iris;p.id="owned-iris-source";p.database="USER";
+        CatalogNode n;n.kind="function";n.schema="SQLUser";n.database="USER";n.name=n.object="OwnedFunction";n.key="User.funcOwnedFunction||OwnedFunction";
+        SourceDefinition d;d.node=n;d.exists=true;d.sql="\tQUIT pvalue\n";
+        d.creationContext={{"sourceFormat","iris-body"},{"language","objectscript"},{"className","User.funcOwnedFunction"},{"memberName","OwnedFunction"}};
+        auto arg=n;arg.kind="parameter";arg.name="pvalue";arg.detail="IN INTEGER";d.parameters<<arg;
+        SourcePane pane(p,n,true);pane.acceptDefinition(d);QVERIFY(!pane.dirty());
+        QVERIFY(pane.compile->isEnabled());QVERIFY(pane.debug->isHidden());
+        QVERIFY(pane.findChild<QToolButton*>("formatSource")->isHidden());QVERIFY(pane.findChild<QToolButton*>("convertSource")->isHidden());
+        pane.editor->setPlainText("\tQUIT pvalue+7\n");QVERIFY(pane.dirty());QVERIFY(!pane.compile->isEnabled());
+        SourcePane restored(p,n,true);restored.restoreState(pane.sessionState());
+        QCOMPARE(restored.editor->toPlainText(),QString("\tQUIT pvalue+7\n"));QVERIFY(restored.dirty());
+        QCOMPARE(restored.baseline.creationContext,d.creationContext);QVERIFY(restored.findChild<QToolButton*>("formatSource")->isHidden());
+        d.creationContext["readOnlyDefinition"]=true;pane.acceptDefinition(d);
+        QVERIFY(pane.editor->isReadOnly());QVERIFY(!pane.compile->isEnabled());QVERIFY(pane.properties->isEnabled());
+        d.creationContext.remove("readOnlyDefinition");d.creationContext["sourceFormat"]="iris-query";d.creationContext["language"]="SQL";d.sql="SELECT :pvalue";
+        pane.acceptDefinition(d);QVERIFY(!pane.findChild<QToolButton*>("formatSource")->isHidden());QVERIFY(pane.compile->isEnabled());
+    }
     void sequenceEditorPreservesAlterDraftAndCreateDefinition() {
         using namespace navidog;
         ConnectionProfile profile;profile.driver=DatabaseKind::PostgreSQL;profile.id="owned-sequence-ui";
@@ -5403,7 +5818,7 @@ private slots:
         functions->setExpanded(true);
         QTRY_VERIFY(functions->childCount() > 0);
         auto *builtin = navigation->findCatalogItem(profile.id, [](const CatalogNode &n) {
-            return n.kind == "builtin" && n.key == "1";
+            return n.kind == "builtin" && n.tableProperties.value("builtin").toBool();
         });
         QVERIFY(builtin && !builtin->isHidden());
 
@@ -7100,6 +7515,64 @@ a
             tabs->setCurrentWidget(pane);window.close();
         }
         MainWindow restored(directory.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<ObjectsPane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->folder.kind,QString("tables"));QCOMPARE(pane->findChild<QTableView*>("objectList")->model()->rowCount(),0);QCOMPARE(restored.findChild<QTreeWidget*>("connectionTree")->topLevelItem(0)->childCount(),0);
+    }
+    void objectBrowserConnectionSwitchClearsSelectionAndLoadsTarget() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QVector<ConnectionProfile> fixtures;
+        for (const auto& suffix : {QString("FIRST"), QString("SECOND")}) {
+            ConnectionProfile profile;
+            profile.id = "owned-" + suffix;
+            profile.name = "Fixture " + suffix;
+            profile.driver = DatabaseKind::SQLite;
+            profile.database = directory.filePath(suffix + ".sqlite");
+            QFile fixture(profile.database);
+            QVERIFY(fixture.open(QIODevice::WriteOnly));
+            fixture.close();
+            const auto result = connectDatabase(profile)->execute("CREATE TABLE " + suffix + "_ITEM (id INTEGER)",
+                                                                    {}, cancellation());
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            fixtures << profile;
+        }
+        ProfileStore(localStorePath(directory.path())).save(fixtures);
+        MainWindow window(directory.path());
+        window.show();
+        auto* tree = window.findChild<QTreeWidget*>("connectionTree");
+        QTreeWidgetItem* first = nullptr;
+        for (int i = 0; i < tree->topLevelItemCount(); ++i)
+            if (tree->topLevelItem(i)->data(0, Qt::UserRole).toString() == fixtures.front().id)
+                first = tree->topLevelItem(i);
+        QVERIFY(first);
+        first->setExpanded(true);
+        QTRY_VERIFY(first->childCount() > 0);
+        auto* database = first->child(0);
+        database->setExpanded(true);
+        QTRY_VERIFY(database->childCount() > 0);
+        auto* tables = database->child(0);
+        QVERIFY(QMetaObject::invokeMethod(tree, "itemDoubleClicked", Qt::DirectConnection,
+                                          Q_ARG(QTreeWidgetItem*, tables), Q_ARG(int, 0)));
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* browser = qobject_cast<ObjectsPane*>(tabs->currentWidget());
+        QVERIFY(browser);
+        auto* list = browser->findChild<QTableView*>("objectList");
+        QTRY_COMPARE(list->model()->rowCount(), 1);
+        QCOMPARE(list->model()->index(0, 0).data().toString(), QString("FIRST_ITEM"));
+        list->setCurrentIndex(list->model()->index(0, 0));
+        QCOMPARE(browser->selectedNode().object, QString("FIRST_ITEM"));
+        auto* connection = browser->findChild<QComboBox*>("objectConnection");
+        QVERIFY(connection);
+        const int target = connection->findData(fixtures.back().id);
+        QVERIFY(target >= 0);
+        connection->setCurrentIndex(target);
+        QVERIFY(QMetaObject::invokeMethod(connection, "activated", Q_ARG(int, target)));
+        QCOMPARE(browser->profileId, fixtures.back().id);
+        QVERIFY(browser->selectedNode().object.isEmpty());
+        QVERIFY(!browser->findChild<QToolButton*>("deleteBrowserObject")->isEnabled());
+        QTRY_COMPARE(list->model()->rowCount(), 1);
+        QCOMPARE(list->model()->index(0, 0).data().toString(), QString("SECOND_ITEM"));
+        QCOMPARE(tabs->currentWidget(), browser);
+        QCOMPARE(browser->sessionState()["profileId"].toString(), fixtures.back().id);
     }
     void metadataControllerScopesSnapshotsAndClearsRemovedProfiles() {
         using namespace navidog;
@@ -9230,6 +9703,85 @@ a
         QVERIFY(!tabs->tabIcon(tabs->currentIndex()).isNull());
         QVERIFY(!tabs->currentWidget()->findChild<QToolButton*>("runQuery")->icon().isNull());
         auto* table=restored.findChild<QTableView*>("resultTable");QCOMPARE(table->model()->rowCount(),0);
+    }
+    void tableDesignerPrimaryKeyOrderIsIndependentOfColumnOrder() {
+        using namespace navidog;
+        TableColumnModel model;
+        model.resetColumns({{.name="a", .type="INTEGER"},
+                            {.name="b", .type="INTEGER"},
+                            {.name="c", .type="INTEGER"}});
+        QVERIFY(model.setData(model.index(2, 3), Qt::Checked, Qt::CheckStateRole));
+        QVERIFY(model.setData(model.index(0, 3), Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(model.index(2, 3).data().toInt(), 1);
+        QCOMPARE(model.index(0, 3).data().toInt(), 2);
+        model.movePrimaryKey(0, -1);
+        QCOMPARE(model.index(0, 3).data().toInt(), 1);
+        QCOMPARE(model.index(2, 3).data().toInt(), 2);
+        model.removeColumn(0);
+        QCOMPARE(model.index(1, 3).data().toInt(), 1);
+        QVERIFY(model.setData(model.index(0, 3), Qt::Checked, Qt::CheckStateRole));
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLite;
+        TableDefinition draft;
+        draft.node.object = "owned_key_order";
+        draft.columns = model.columns;
+        QVERIFY(createTableSql(profile, draft).contains("PRIMARY KEY (\"c\", \"b\")"));
+    }
+    void damengQueryAndTableDesignerUseSchema() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        ConnectionProfile profile;
+        profile.id = "owned-dameng";
+        profile.name = "Fixture DM8";
+        profile.driver = DatabaseKind::Dameng;
+        ProfileStore(localStorePath(directory.path())).save({profile});
+        MainWindow window(directory.path());
+        window.show();
+        auto* pane = qobject_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());
+        QVERIFY(pane);
+        const auto connection = pane->connection->findData(profile.id);
+        QVERIFY(connection >= 0);
+        pane->connection->setCurrentIndex(connection);
+        QVERIFY(pane->databaseContext->isHidden());
+        QVERIFY(!pane->schemaContext->isHidden());
+        QVERIFY(pane->schemaContext->isEnabled());
+        pane->schemaContext->setEditText("OWNED_SCHEMA");
+        QVERIFY(QMetaObject::invokeMethod(pane->schemaContext->lineEdit(), "editingFinished"));
+        QCOMPARE(pane->schema, QString("OWNED_SCHEMA"));
+        QVERIFY(pane->database.isEmpty());
+        QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
+        pane->connection->setCurrentIndex(pane->connection->findData("harbor-demo"));
+        QVERIFY(!pane->databaseContext->isHidden());
+
+        CatalogNode node;
+        node.kind = "table";
+        node.schema = "OWNED_SCHEMA";
+        TablePane designer(profile, node, false);
+        designer.name->setText("OWNED_TABLE");
+        designer.setSchemaChoices({"OWNED_SCHEMA","SECOND_SCHEMA"});
+        auto* schema = designer.findChild<QComboBox*>("tableCreateSchema");
+        QVERIFY(schema);
+        QCOMPARE(schema->currentText(), QString("OWNED_SCHEMA"));
+        schema->setEditText("SECOND_SCHEMA");
+        QCOMPARE(designer.sessionState()["schema"].toString(), QString("SECOND_SCHEMA"));
+        QCOMPARE(designer.definition().node.schema, QString("SECOND_SCHEMA"));
+        const auto* fields = designer.findChild<QTableView*>("tableFields");
+        QVERIFY(fields && !fields->isColumnHidden(6));
+        for (const auto kind : {TableObjectKind::Index, TableObjectKind::Check,
+                                TableObjectKind::ForeignKey, TableObjectKind::Trigger}) {
+            designer.focusObject(tableObjectKindKey(kind), {}, 1);
+            QVERIFY(designer.sections->isTabVisible(designer.sections->currentIndex()));
+            auto* grid = designer.findChild<QTableView*>("table_" + tableObjectKindKey(kind));
+            QVERIFY(grid);
+            QCOMPARE(grid->model()->rowCount(), 1);
+            if (kind == TableObjectKind::Index) {
+                auto* model = grid->model();
+                QVERIFY(model->setData(model->index(0, 7), Qt::Checked, Qt::CheckStateRole));
+                QCOMPARE(model->data(model->index(0, 2), Qt::CheckStateRole).toInt(), int(Qt::Checked));
+            }
+        }
+        const auto* trigger = designer.findChild<SqlEditor*>("tableTriggerSql");
+        QVERIFY(trigger && trigger->toPlainText().contains("CREATE OR REPLACE TRIGGER"));
     }
     void tableDesignerOptionsShowIconsAndDistinguishWarningsFromStatus() {
         navidog::ConnectionProfile profile;

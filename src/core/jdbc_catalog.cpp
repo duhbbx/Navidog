@@ -79,7 +79,9 @@ QString columnType(const Rows& rows, const QVector<QVariant>& row) {
     return type;
 }
 QString activeSchema(Database& db, DatabaseKind kind, const Cancellation& cancel) {
-    auto result = isInterSystems(kind) || isSpanner(kind)
+    auto result = kind==DatabaseKind::GBase8s
+        ? db.execute("SELECT USER FROM systables WHERE tabid=1",{1,8192,1024},cancel)
+        : isInterSystems(kind) || isSpanner(kind) || isManualJdbc(kind)
         ? db.jdbcMetadata(JdbcMetadata::CurrentSchema,{}, {},{1,2048,256},cancel)
         : db.execute(kind == DatabaseKind::Db2 ? "VALUES CURRENT SCHEMA" : "SELECT CURRENT_SCHEMA", {}, cancel);
     if (result.cancelled)
@@ -117,7 +119,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     };
     auto load = [&](JdbcMetadata kind) {
         auto rows = query(db, kind, parent.schema, parent.object, 10000, cancel);
-        out.truncated |= rows.result.truncated;
+        out.truncated |= rows.result.truncated || rows.result.cellTruncated;
         out.cancelled |= rows.result.cancelled;
         return rows;
     };
@@ -125,6 +127,19 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         add("tables","表");
         add("views","视图");
     } else if (parent.kind == "connection") {
+        QString mogDatabase;
+        if (profile.driver == DatabaseKind::MogDb) {
+            const auto current = db.jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {},
+                                                 {1, 8192, 1024}, cancel);
+            if (!current.error.isEmpty() || current.cancelled || current.truncated ||
+                current.cellTruncated || current.rows.size() != 1 ||
+                current.rows.front().value(0).toString().isEmpty()) {
+                out.cancelled = current.cancelled || cancel->load();
+                if (!out.cancelled) out.error = "无法确认当前 MogDB 数据库";
+                return out;
+            }
+            mogDatabase = current.rows.front().value(0).toString();
+        }
         const auto rows = load(JdbcMetadata::Schemas);
         for (const auto& row : rows.result.rows) {
             const auto name = rows.get(row, "TABLE_SCHEM").toString();
@@ -134,6 +149,8 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             } else {
                 add("schema",name);
             }
+            if (!mogDatabase.isEmpty() && !name.isEmpty() && !out.nodes.isEmpty())
+                out.nodes.last().database = mogDatabase;
             if((profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::XuguDb || profile.driver==DatabaseKind::Inceptor || profile.driver==DatabaseKind::ArgoDb) && !out.nodes.isEmpty() && out.nodes.last().schema==name) {
                 const auto catalog=rows.get(row,"TABLE_CATALOG").toString();
                 if(!catalog.isEmpty())out.nodes.last().database=catalog;
@@ -144,8 +161,9 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         add("views", "视图");
         if (!isSpanner(profile.driver)) {
             add("functions", "函数");
-            add("procedures", "存储过程");
+            if(profile.driver!=DatabaseKind::H2 && profile.driver!=DatabaseKind::H2Legacy)add("procedures", "存储过程");
         }
+        if(profile.driver==DatabaseKind::Spanner && !parent.schema.isEmpty())add("functions","函数");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
     } else if (parent.kind == "tables" || parent.kind == "views") {
         const auto rows = load(JdbcMetadata::Tables);
@@ -161,21 +179,57 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
-        if (profile.driver == DatabaseKind::OpenGauss && parent.kind == "table") {
-            add("indexes", "索引");
+        if (profile.driver == DatabaseKind::OpenGauss && parent.kind == "table")
             add("constraints", "约束");
+        if ((profile.driver == DatabaseKind::H2 || profile.driver == DatabaseKind::OpenGauss) && parent.kind == "table") {
+            add("indexes", "索引");
+            add("foreignKeys", "外键");
+            add("checks", "检查");
         }
+    } else if ((profile.driver == DatabaseKind::H2 || profile.driver == DatabaseKind::OpenGauss) &&
+               (parent.kind == "indexes" || parent.kind == "foreignKeys" || parent.kind == "checks")) {
+        const auto table = readTableDefinition(db, profile, parent, cancel);
+        const auto kind = parent.kind == "indexes" ? TableObjectKind::Index :
+                          parent.kind == "foreignKeys" ? TableObjectKind::ForeignKey : TableObjectKind::Check;
+        if (kind == TableObjectKind::Index && !table.primaryKeyName.isEmpty())
+            add("primaryKey", table.primaryKeyName, "PRIMARY KEY", false);
+        for (const auto& object : table.objects)
+            if (object.kind == kind)
+                add(tableObjectKindKey(kind), object.name, object.expression, false);
     } else if (parent.kind == "columns") {
         const auto rows = load(JdbcMetadata::Columns);
         for (const auto& row : rows.result.rows)
             add("column", rows.get(row, "COLUMN_NAME").toString(), columnType(rows, row), false,
                 rows.get(row, "REMARKS").toString());
+    } else if(parent.kind=="function" || parent.kind=="procedure") {
+        add("parameters","参数");
+        out.nodes.last().tableProperties["routineKind"]=parent.kind;
+    } else if(parent.kind=="parameters") {
+        const bool function=parent.tableProperties.value("routineKind").toString()=="function";
+        const auto rows=load(function?JdbcMetadata::FunctionColumns:JdbcMetadata::ProcedureColumns);
+        for(const auto& row:rows.result.rows) {
+            const auto specific=rows.get(row,"SPECIFIC_NAME").toString();
+            if(!parent.key.isEmpty() && specific!=parent.key)continue;
+            const auto columnType=rows.get(row,"COLUMN_TYPE").toInt();
+            const auto mode=columnType==1?QString("IN"):columnType==2?QString("INOUT"):
+                columnType==(function?3:4)?QString("OUT"):columnType==(function?4:5)?QString("RETURN"):QString("RESULT");
+            auto name=rows.get(row,"COLUMN_NAME").toString();
+            if(name.isEmpty())name=mode=="RETURN"?QString("RETURN"):"arg_"+rows.get(row,"ORDINAL_POSITION").toString();
+            add("parameter",name,mode+" "+rows.get(row,"TYPE_NAME").toString(),false,rows.get(row,"REMARKS").toString());
+        }
     } else if (parent.kind == "functions" || parent.kind == "procedures") {
         const bool functions = parent.kind == "functions";
         const auto rows = load(functions ? JdbcMetadata::Functions : JdbcMetadata::Procedures);
         for (const auto& row : rows.result.rows) {
             const auto name = rows.get(row, functions ? "FUNCTION_NAME" : "PROCEDURE_NAME").toString();
-            add(functions ? "function" : "procedure", name, {}, false, rows.get(row, "REMARKS").toString());
+            if(name.isEmpty())continue;
+            const auto specific=rows.get(row,"SPECIFIC_NAME").toString();
+            add(functions ? "function" : "procedure", name, specific, true, rows.get(row, "REMARKS").toString());
+            if(!out.nodes.isEmpty()) {
+                out.nodes.last().key=specific;
+                out.nodes.last().tableProperties["routineKind"]=functions?"function":"procedure";
+                out.nodes.last().tableProperties["jdbcSpecificName"]=specific;
+            }
         }
     }
     return out;
@@ -354,8 +408,9 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     out.driver = p.driver;
     out.key = metadataKey(p, p.database, schema);
     out.serverVersion = db.serverVersion();
-    const auto current = schema.isEmpty() ? activeSchema(db, p.driver, cancel) : schema;
-    if ((current.isEmpty() && !isSpanner(p.driver)) || cancel->load())
+    const bool manualSearch=allSchemas && isManualJdbc(p.driver);
+    const auto current = schema.isEmpty() && !manualSearch ? activeSchema(db, p.driver, cancel) : schema;
+    if ((current.isEmpty() && !manualSearch && !isSpanner(p.driver)) || cancel->load())
         return out;
     if (!current.isEmpty()) out.searchPath = QStringList{current};
     out.caseSensitive = p.driver == DatabaseKind::Db2;
@@ -425,6 +480,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     }
     // Driver support for routine metadata varies. Include positive results without
     // making missing-routine claims in an incomplete catalog.
+    QSet<QString> routineKeys;
     for (auto kind : {JdbcMetadata::Functions, JdbcMetadata::Procedures}) {
         try {
             const auto rows = query(db, kind, scope, {}, 5000, cancel);
@@ -435,7 +491,10 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
                 object.kind = function ? "function" : "procedure";
                 object.schema = rows.get(row, function ? "FUNCTION_SCHEM" : "PROCEDURE_SCHEM").toString();
                 object.name = rows.get(row, function ? "FUNCTION_NAME" : "PROCEDURE_NAME").toString();
-                object.key = object.kind + ":" + object.schema + ":" + rows.get(row, "SPECIFIC_NAME").toString();
+                const auto specific=rows.get(row,"SPECIFIC_NAME").toString();
+                object.key = object.kind + ":" + object.schema + ":" + (specific.isEmpty()?object.name:specific);
+                if(routineKeys.contains(object.key))continue;
+                routineKeys.insert(object.key);
                 object.variadic = true;
                 object.maxArgs = 2147483647;
                 out.objects << std::move(object);

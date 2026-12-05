@@ -69,6 +69,9 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
     return;
   pane->setProperty("configuringQueryContext", true);
   const auto &p = *it;
+  const bool schemaOnly = p.driver == navidog::DatabaseKind::Dameng;
+  if (schemaOnly)
+    pane->database.clear();
   auto *redisScope = pane->findChild<QLabel *>("redisCommandScope");
   const bool redis = navidog::isRedisFamily(p.driver);
   const auto environment = redis ? connectionController_->sshEnvironment(p) : navidog::SshEnvironment::Inherit;
@@ -95,7 +98,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   if (p.http.enabled || navidog::isInterSystems(p.driver) || navidog::isSpanner(p.driver) || p.driver==navidog::DatabaseKind::BigQuery || (!navidog::usesNativePostgres(p.driver) &&
                          !navidog::usesSchemaAtConnection(p.driver) && !navidog::isTrinoFamily(p.driver) && p.driver!=navidog::DatabaseKind::DuckDb))
     pane->schema.clear();
-  const auto database = pane->database.isEmpty() ? p.database : pane->database;
+  const auto database = schemaOnly ? QString{} : pane->database.isEmpty() ? p.database : pane->database;
   pane->selectedExportContext = navidog::ui::exportContext(p, database, pane->schema);
   pane->updateEditorContext(p);
   metadata_->updateContext(*pane);
@@ -119,6 +122,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                                 (navidog::usesNativePostgres(p.driver) ||
                                  navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
   pane->setContextEditable(dbSelectable, schemaSelectable);
+  pane->databaseContext->setVisible(!schemaOnly);
   if (navidog::isFileDatabase(p.driver)) {
     QSignalBlocker block(pane->databaseContext);
     pane->databaseContext->clear();
@@ -222,15 +226,16 @@ bool MainWindow::changeQueryContext(QueryPane *pane, QueryContextPart part) {
     QSignalBlocker block(connection_);
     connection_->setCurrentIndex(connection_->findData(pane->profileId));
   }
-  const auto label =
-      pane->database.isEmpty() ? QString("查询") : pane->database + " · 查询";
+  const auto namespaceName = profile->driver == navidog::DatabaseKind::Dameng ? pane->schema : pane->database;
+  const auto label = namespaceName.isEmpty() ? QString("查询") : namespaceName + " · 查询";
   pane->setProperty("queryBaseTitle", label);
   emit pane->documentChanged();
   const auto index = tabs_->indexOf(pane);
-  if (index >= 0 && pane->script.path.isEmpty())
-    tabs_->setTabToolTip(
-        index, profile->name + " / " + pane->database +
-                   (pane->schema.isEmpty() ? QString{} : " / " + pane->schema));
+  if (index >= 0 && pane->script.path.isEmpty()) {
+    QStringList scope{profile->name, pane->database, pane->schema};
+    scope.removeAll(QString{});
+    tabs_->setTabToolTip(index, scope.join(" / "));
+  }
   status_->setText("查询上下文已切换，SQL 草稿已保留");
   return true;
 }
@@ -252,8 +257,8 @@ void MainWindow::cacheQueryCatalog(const QString &id,
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
     if (profile != profiles_.end() &&
-        navidog::usesSchemaAtConnection(profile->driver))
-      querySchemas_[schemaKey(id, profile->database)] = schemas;
+        (navidog::usesSchemaAtConnection(profile->driver) || profile->driver == navidog::DatabaseKind::DuckDb))
+      querySchemas_[schemaKey(id, profile->driver == navidog::DatabaseKind::Dameng ? QString{} : profile->database)] = schemas;
     else
       queryDatabases_[id] = databases;
   } else if (node.kind == "database")
@@ -281,9 +286,11 @@ void MainWindow::requestQueryCatalog(QueryPane *pane, bool schemas) {
   if (!promptPassword(*profile))
     return;
   auto p = *profile;
-  const auto database = pane->database.isEmpty() ? p.database : pane->database;
+  if (p.driver == navidog::DatabaseKind::Dameng && !schemas)
+    return;
+  const auto database = p.driver == navidog::DatabaseKind::Dameng ? QString{} : pane->database.isEmpty() ? p.database : pane->database;
   navidog::CatalogNode node;
-  node.kind = schemas && !navidog::usesSchemaAtConnection(p.driver)
+  node.kind = schemas && !navidog::usesSchemaAtConnection(p.driver) && p.driver != navidog::DatabaseKind::DuckDb
                   ? "database"
                   : "connection";
   node.database = database;
@@ -306,13 +313,13 @@ void MainWindow::handleQueryCatalog(const QString &request,
         return p.id == requested.profileId;
       });
   node.kind = requested.schema && profile != profiles_.end() &&
-                      !navidog::usesSchemaAtConnection(profile->driver)
+                      !navidog::usesSchemaAtConnection(profile->driver) && profile->driver != navidog::DatabaseKind::DuckDb
                   ? "database"
                   : "connection";
   cacheQueryCatalog(requested.profileId, node, result, requested.pane);
   auto currentDatabase =
       requested.pane ? requested.pane->database : QString{};
-  if (currentDatabase.isEmpty() && profile != profiles_.end())
+  if (currentDatabase.isEmpty() && profile != profiles_.end() && profile->driver != navidog::DatabaseKind::Dameng)
     currentDatabase = profile->database;
   if (requested.pane && requested.pane->profileId == requested.profileId &&
       currentDatabase == requested.database)

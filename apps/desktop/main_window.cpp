@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sequence_design.hpp"
 #include "main_window.hpp"
@@ -460,9 +461,15 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                     [&](const auto &entry) { return entry.id == id; });
                 if (profile == profiles_.cend()) return;
-                if (navidog::usesExtendedCatalog(profile->driver) ||
-                    profile->driver == navidog::DatabaseKind::OpenGauss ||
-                    navidog::isMongoFamily(profile->driver)) {
+                const bool duckDbChild = profile->driver == navidog::DatabaseKind::DuckDb &&
+                    (node.kind == "column" || node.kind == "index");
+                const bool gaussChild = profile->driver == navidog::DatabaseKind::OpenGauss &&
+                    QStringList{"column","index","primaryKey","foreignKey","check"}.contains(node.kind);
+                if (duckDbChild || gaussChild) {
+                    editTableChild(item);
+                } else if (navidog::usesExtendedCatalog(profile->driver) ||
+                           profile->driver == navidog::DatabaseKind::OpenGauss ||
+                           navidog::isMongoFamily(profile->driver)) {
                     if (node.kind != "column") openObject(item, true);
                 } else {
                     editTableChild(item);
@@ -645,7 +652,12 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             sourcePane_.clear();
             refreshWorkspaceActivity();
             if (!result.error.isEmpty() || result.cancelled) {
-                pane->needsReload |= result.partial;
+                // New packages are submitted as CREATE. Retrying cannot replace
+                // an object even when the first outcome was uncertain.
+                pane->needsReload |= result.partial &&
+                    (pane->baseline.exists || !navidog::isPackageObject(pane->node.kind));
+                if(saved && result.partial && !pane->baseline.exists)
+                    pane->markPackageCreationUncertain();
                 auto message =
                     result.cancelled ? QString("定义操作已停止") : result.error;
                 if (result.rolledBack)
@@ -677,19 +689,32 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                     !result.refreshError.isEmpty()
                         ? "定义已提交，但刷新失败：" + result.refreshError
                     : !result.warning.isEmpty()
-                        ? "定义已保存，服务器编译信息：\n" + result.warning
+                        ? "定义已保存，操作提示：\n" + result.warning
+                    : result.definition.creationContext.value("sourceFormat").toString().startsWith("iris-")
+                        ? (saved ? "当前成员源码已保存，并已编译所属类。" : "已读取当前类成员的源码体；参数与成员属性由所属类维护。")
                     : saved ? "对象定义已保存"
                             : "完整定义已读取");
+                if(!saved && pane->profile.driver==navidog::DatabaseKind::MariaDB &&
+                   navidog::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
+                    pane->message->setText(pane->message->text()+"\nMariaDB 替换包头会删除包体。保存前会完整读取并保留包体草稿，保存包头后需要重新保存包体。");
+                else if(!saved && navidog::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
+                    pane->message->setText(pane->message->text()+"\n保存包头前会完整备份包体；若服务器移除包体，将恢复为草稿以便重新创建。");
+                if(!saved && pane->profile.driver==navidog::DatabaseKind::GBase8s && navidog::isPackageObject(pane->node.kind))
+                    pane->message->setText(pane->message->text()+"\nGBase 8s 包 DDL 需要以所属用户连接，JDBC URL 需启用 DELIMIDENT=y。");
+                if(result.definition.creationContext["wrapped"].toBool())
+                    pane->message->setText(pane->message->text()+"\n这是 Oracle WRAPPED 编码定义，可复制或导出；修改逻辑时请使用原始未包装源码替换完整定义。");
                 pane->setBusy(false);
                 status_->setText(saved ? "对象已保存" : "定义已读取");
             }
+            if(saved && (result.applied || result.partial) && !result.dependentDrafts.isEmpty())
+                recoverPackageBodyDrafts(pane,result.dependentDrafts);
             if (saved && result.applied) {
                 auto profileId = pane->profileId;
                 auto node = result.definition.node;
                 QTimer::singleShot(0, this, [this, profileId, node] {
                     if (!service_.busy())
                         navigation_->refreshFolder(profileId, node,
-                                                   node.kind + "s");
+                                                   navidog::isPackageObject(node.kind)?QString("packages"):node.kind + "s");
                 });
             }
             if (tabs_->count() == 0)
@@ -832,8 +857,10 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         profile != profiles_.end() && (navidog::usesOracleSql(profile->driver) || profile->driver==navidog::DatabaseKind::Dameng)
             ? "SELECT 1 FROM dual" : "SELECT 1;";
     pane->editor->setPlainText(sql.isEmpty() ? defaultSql : sql);
-    auto label = database.isEmpty() ? QString("查询 %1").arg(tabs_->count() + 1)
-                                    : database + " · 查询";
+    const auto namespaceName = profile != profiles_.end() && profile->driver == navidog::DatabaseKind::Dameng
+        ? pane->schema : database;
+    auto label = namespaceName.isEmpty() ? QString("查询 %1").arg(tabs_->count() + 1)
+                                        : namespaceName + " · 查询";
     if (profile != profiles_.end() && navidog::isRedisFamily(profile->driver)) {
         const auto selected = database.isEmpty() ? profile->database : database;
         label = QString("db%1 · 查询").arg(selected.isEmpty() ? QStringLiteral("0") : selected);
@@ -937,6 +964,10 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
     auto id = item->data(0, Qt::UserRole).toString();
     for (const auto &p : profiles_)
         if (p.id == id) {
+            if(navidog::isPackageObject(node.kind)){openSource(item,true);return;}
+            if((p.driver==navidog::DatabaseKind::SQLite && node.kind=="builtin") || (navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(p.driver,node.kind) && navidog::supportsObjectProperties(p.driver,node.kind))) {
+                showObjectProperties(id,node);return;
+            }
             if(node.kind=="sequence") {
                 if(definition || !navidog::supportsSequenceAlter(p.driver))showObjectProperties(id,node);
                 else openSource(item,true);
@@ -1023,11 +1054,18 @@ void MainWindow::syncConnections() {
             pane->connection->setCurrentIndex(
                 pane->connection->findData(pane->profileId));
         }
+    refreshObjectsPanes();
 }
 TablePane *MainWindow::createTablePane(const navidog::ConnectionProfile &profile,
                                        const navidog::CatalogNode &node,
                                        bool existing) {
     auto *pane = new TablePane(profile, node, existing);
+    if (profile.driver==navidog::DatabaseKind::Dameng && !existing) {
+        QStringList schemas;
+        for (const auto &scope : navigation_->namespaces(profile.id))
+            if (scope.kind == "schema") schemas << scope.schema;
+        pane->setSchemaChoices(schemas);
+    }
     auto *controller = new TableDesignController(
         *pane, service_,
         [this, pane] { return databaseToolProfile(pane->profileId, pane->tableNode()); },
@@ -1085,7 +1123,7 @@ void MainWindow::openTableDesigner(QTreeWidgetItem *item, bool existing) {
         return;
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](auto p) { return p.id == id; });
-    if (it == profiles_.end() || navidog::usesExtendedCatalog(it->driver) || navidog::isCommandDatabase(it->driver))
+    if (it == profiles_.end() || (navidog::usesExtendedCatalog(it->driver) && it->driver != navidog::DatabaseKind::DuckDb) || navidog::isCommandDatabase(it->driver))
         return;
     if (existing)
         for (int i = 0; i < tabs_->count(); ++i)
@@ -1388,9 +1426,9 @@ bool MainWindow::hasConnectionDrafts(const QString &id) const {
             query &&
             query->hasActiveTransaction())
             return true;
-        if (auto *source = dynamic_cast<SourcePane *>(pane);
-            source && source->dirty())
-            return true;
+        for (auto *source : sourceEditors(pane))
+            if (source->dirty())
+                return true;
         if (auto *data = dynamic_cast<DataPane *>(pane); data && data->dirty())
             return true;
         if (auto *table = dynamic_cast<TablePane *>(pane);
@@ -1437,14 +1475,13 @@ void MainWindow::handleConnectionSaved(const QString &id, bool edited, bool endp
             if (auto *table = dynamic_cast<TablePane *>(tabs_->widget(i));
                 table && table->profileId == id)
                 table->invalidateConnection();
-            if (auto *source = dynamic_cast<SourcePane *>(tabs_->widget(i));
-                source && source->profileId == id) {
-                source->needsReload = true;
-                source->loaded = false;
-                source->setBusy(false);
-                source->message->setText(
-                    "连接配置已修改，请重新读取对象定义。");
-            }
+            for (auto *source : sourceEditors(tabs_->widget(i)))
+                if (source->profileId == id) {
+                    source->needsReload = true;
+                    source->loaded = false;
+                    source->setBusy(false);
+                    source->message->setText("连接配置已修改，请重新读取对象定义。");
+                }
         }
     }
     if (edited)
@@ -1864,10 +1901,12 @@ void MainWindow::removeConnection() {
     status_->setText("连接已删除，数据库数据未改变。");
 }
 void MainWindow::formatCurrent() {
-    auto *query = currentPane();
-    auto *source = dynamic_cast<SourcePane *>(tabs_->currentWidget());
-    auto *snippet = qobject_cast<QuerySnippetPane *>(tabs_->currentWidget());
-    auto *workspace = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
+    formatWorkspaceEditor(activeSourceEditor(tabs_->currentWidget()));
+}
+void MainWindow::formatWorkspaceEditor(SourcePane *source) {
+    auto *query = source ? nullptr : currentPane();
+    auto *snippet = source ? nullptr : qobject_cast<QuerySnippetPane *>(tabs_->currentWidget());
+    auto *workspace = source ? sourceWorkspace(source) : dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
     if (!workspace || workspace->property("closingWorkspace").toBool() ||
         (!source && !snippet &&
          (!query || query->kind != navidog::WorkspaceTabKind::Query)))
@@ -1877,6 +1916,7 @@ void MainWindow::formatCurrent() {
         return;
     if (source && (source->loading || source->saving || !source->loaded))
         return;
+    if(source && !source->sqlToolsAvailable())return;
     const auto id = workspace->profileId;
     auto p = std::find_if(profiles_.begin(), profiles_.end(),
                           [&](const auto &p) { return p.id == id; });
@@ -1889,7 +1929,7 @@ void MainWindow::formatCurrent() {
     const auto db = query ? query->sessionDatabase : workspace->database,
                schema = query ? query->schema : source ? source->node.schema : QString{};
     QPointer<MainWindow> self(this);
-    QPointer<WorkspacePane> guarded(workspace);
+    QPointer<WorkspacePane> guarded(source ? source : workspace);
     formatEditorAsync(
         editor, dialect, navidog::localStorePath(dataDirectory_), {},
         [guarded, id, db, schema] {
@@ -1902,6 +1942,7 @@ void MainWindow::formatCurrent() {
                 return snippet->database == db;
             auto *s = dynamic_cast<SourcePane *>(guarded.data());
             return s && s->database == db && s->node.schema == schema &&
+                   !sourceWorkspace(s)->property("closingWorkspace").toBool() &&
                    !s->loading && !s->saving;
         },
         [self](const QString &message) {
@@ -1924,7 +1965,7 @@ void MainWindow::applyEditorSettings() {
 }
 void MainWindow::showSettings(int category) {
     auto *pane = currentPane();
-    auto *source = dynamic_cast<SourcePane *>(tabs_->currentWidget());
+    auto *source = activeSourceEditor(tabs_->currentWidget());
     auto *workspace = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
     auto p =
         std::find_if(profiles_.begin(), profiles_.end(), [&](const auto &p) {
@@ -2067,8 +2108,7 @@ void MainWindow::updateNodeActions() {
                  node.kind == "tableGroup" || node.kind == "table" ||
                  node.kind == "database");
     const bool writable = idle && p != profiles_.cend() && !p->readOnly &&
-                          p->driver != navidog::DatabaseKind::Dameng &&
-                          !navidog::usesExtendedCatalog(p->driver);
+                          (!navidog::usesExtendedCatalog(p->driver) || p->driver == navidog::DatabaseKind::DuckDb);
     if (newTableAction_)
         newTableAction_->setEnabled(create && writable);
     if (alterTableAction_)
@@ -2083,7 +2123,7 @@ void MainWindow::updateWorkspaceActions() {
         query && query->kind == navidog::WorkspaceTabKind::Query &&
         !query->property("closingWorkspace").toBool();
     const bool canRun = query && query->canRun(service_.operationBusy());
-    const bool source = dynamic_cast<SourcePane *>(active) != nullptr;
+    const bool source = activeSourceEditor(active) != nullptr;
     const bool snippet = qobject_cast<QuerySnippetPane *>(active) != nullptr;
     if (runAction_)
         runAction_->setEnabled(canRun);
@@ -2633,7 +2673,6 @@ void MainWindow::restoreSession() {
             folder.key = q["key"].toString();
             auto *restoredObjects = createObjectsPane(p, folder);
             tabs_->setCurrentWidget(restoredObjects);
-            restoredObjects->setNodes({}, false);
         } else if (kind == "data") {
             auto p = *std::find_if(profiles_.begin(), profiles_.end(),
                                    [&](auto p) { return p.id == id; });
@@ -2643,18 +2682,10 @@ void MainWindow::restoreSession() {
             n.database = q["database"].toString();
             n.schema = q["schema"].toString();
             createDataPane(p, n)->restoreState(q);
-        } else if (kind == "source") {
-            auto p = *std::find_if(profiles_.begin(), profiles_.end(),
-                                   [&](auto p) { return p.id == id; });
-            auto value = q["node"].toObject();
-            navidog::CatalogNode n;
-            n.kind = value["kind"].toString();
-            n.object = n.name = value["object"].toString();
-            n.database = value["database"].toString();
-            n.schema = value["schema"].toString();
-            n.key = value["key"].toString();
-            n.detail = value["detail"].toString();
-            createSourcePane(p, n, q["exists"].toBool())->restoreState(q);
+        } else if (kind == "source" || kind == "packageSplit") {
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [&](const auto &p) { return p.id == id; });
+            restoreSourceTab(*profile, q);
         } else if (kind == "createTable" || kind == "alterTable") {
             auto p = *std::find_if(profiles_.begin(), profiles_.end(),
                                    [&](auto p) { return p.id == id; });
@@ -2738,7 +2769,7 @@ void MainWindow::saveCurrentDocument(bool saveAs) {
         return;
     if (auto *pane = dynamic_cast<TablePane *>(tabs_->currentWidget()))
         pane->requestSave();
-    else if (auto *pane = dynamic_cast<SourcePane *>(tabs_->currentWidget());
+    else if (auto *pane = activeSourceEditor(tabs_->currentWidget());
              pane && pane->save->isEnabled())
         saveSource(pane);
 }

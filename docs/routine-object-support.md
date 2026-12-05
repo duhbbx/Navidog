@@ -1,0 +1,69 @@
+# 函数、存储过程与触发器
+
+本页记录 0.57.13 的管理范围和 2026-12-05 的验证结果。服务端版本、连接器和账号权限仍决定对象能否创建或读取；界面只展示对应数据库具有的操作。
+
+## 操作入口
+
+- 连接树和对象工作区提供按数据库、Schema、对象类型划分的目录。函数重载显示完整参数类型；Db2 使用 SPECIFIC NAME，IRIS 保留类和成员身份。
+- 对象右键菜单提供新建、编辑定义、删除、属性、刷新和复制。独立编译仅在服务器提供该操作时出现；其他数据库在保存时由服务器解析或编译。
+- 定义标签页提供保存、重新读取、参数、生成调用 SQL、属性及适用的编译操作。触发器随数据写入执行，不提供直接调用。
+- 只读连接和 HTTP 连接不提供源码写入。缺少完整源码、外部部署内容或必要权限时，拒绝以不完整定义覆盖对象。
+- 保存前重新核对服务器定义和对象身份。事务型 DDL 失败会回滚；需要删除重建的数据库会尝试恢复原定义、选项和授权。恢复失败时明确提示重新读取核对。
+- 草稿保存参数元数据和对象定位信息。缺少参数元数据的旧草稿须重新读取后才能生成调用 SQL。
+
+## 已用隔离数据库验证
+
+“管理”包括目录、读取、新建、修改和删除。自动化集成测试使用每次新建的临时数据库或容器，不读取和连接已保存的用户数据库。
+
+| 数据库 / 验证版本 | 函数 | 存储过程 | 触发器 | 说明 |
+| --- | --- | --- | --- | --- |
+| PostgreSQL 18 / TimescaleDB PG16 | 管理 | 管理 | 管理 | OID 和签名定位；签名变更回滚；触发器函数与触发器分别管理 |
+| YugabyteDB 2026.1 | 管理 | 管理 | 管理 | 默认 DDL 自动提交；保持参数签名，可修改默认值；触发器重建失败补偿恢复 |
+| CockroachDB 25.2 | 管理 | 管理 | 管理 | 专用完整定义目录；触发器 DDL 自动提交，失败补偿恢复 |
+| Doltgres 1.4 | 管理 | 管理 | 管理 | 兼容其参数数组和类型目录；不展示未支持的触发器状态切换 |
+| MySQL 8.4 / MariaDB 11.4 / GreatSQL 8.4 | 管理 | 管理 | 管理 | 保留 SQL mode、字符集、排序规则及例程执行授权；失败恢复 |
+| OceanBase MySQL 4.3 | 管理 | 管理 | 管理 | 修复例程授权目录排序规则冲突；验证授权和失败恢复 |
+| Dolt | 不提供 | 管理 | 管理 | 按引擎实际能力提供菜单 |
+| Oracle Free / 达梦 DM8 | 管理、编译 | 管理、编译 | 管理、编译 | 达梦从 GET_DDL 读取完整定义；编译后检查对象状态 |
+| openGauss | 管理 | 管理 | 管理 | 适配返回表形式的完整定义；不展示 GaussDB 专有独立编译操作 |
+| SQL Server 2022 | 管理 | 管理 | 管理 | 保留 ANSI_NULLS、QUOTED_IDENTIFIER、禁用状态和 First/Last 顺序 |
+| Db2 11.5.9 / JCC 12.1.3 | SQL 例程管理 | SQL 例程管理 | 管理 | 保留 SPECIFIC NAME、SQL PATH、创建 Schema；外部语言源码只读 |
+| Firebird 3.0.13 / 5.0.4 | PSQL 管理 | PSQL 管理 | PSQL DML 管理 | 保留参数域、默认值、可空性、排序规则、安全模式和触发器状态；可选过程生成 SELECT 调用 |
+| H2 2.1.214 / 2.3.232 | ALIAS 管理 | 与 ALIAS 共用目录 | 当前 H2 适配器支持 | 同一 Java ALIAS 的重载一起编辑；多个重载时由用户选择调用参数 |
+| DuckDB | SQL 宏管理 | 不提供 | 不提供 | 保留表宏、默认参数、类型、注释和全部重载 |
+| ClickHouse 25.8 | SQL UDF 管理 | 不提供 | 不提供 | 服务器全局函数目录；外部可执行 UDF 由服务器配置维护 |
+| Trino 484 | 管理 | 不提供 | 不提供 | 需要支持存储 UDF 的连接器；按 Catalog、Schema 和签名读取 SHOW CREATE |
+| InterSystems IRIS 2026.3 | 管理、编译 | 管理、编译 | 管理、编译 | 官方 JDBC 与原生类 API；现有方法 / 查询 / 触发器仅编辑成员源码，保留参数、属性和授权；编译失败恢复 |
+| Spanner GoogleSQL / 官方模拟器 1.5.59 | 管理 | 不提供 | 不提供 | 使用当前 JDBC 连接的官方数据库 DDL API；函数置于命名 Schema；模拟器验证 SQL UDF，远程调用未实测 |
+| SQLite | 注册函数只读属性 | 不提供 | 管理 | 函数显示参数个数、编码、类型和标志；注册函数由宿主程序维护，无持久化 CREATE FUNCTION |
+
+Firebird 修改源码前会检查相关查询会话。只有所有会话均可释放时才清理缓存依赖；活动事务、会话设置、用户上下文和 PRESERVE ROWS 临时表会阻止自动释放。测试验证拒绝修改后事务、上下文和临时数据仍保留。
+
+YugabyteDB 的事务块内 DDL 回滚是默认关闭的服务端功能，参见[官方事务型 DDL 说明](https://docs.yugabyte.com/stable/architecture/transactions/transactional-ddl/)。客户端不自动改变该配置；使用自动提交和提交前参数声明核对，避免保存意外创建新重载后误报回滚。触发器失败恢复单独验证。
+
+## 已实现，尚无真实服务端验证
+
+| 数据库 | 实现范围 | 当前验证边界 |
+| --- | --- | --- |
+| Snowflake | 函数、存储过程；精确签名 GET_DDL，替换时 COPY GRANTS | SQL 与元数据契约测试，未连接云端账号 |
+| SAP HANA | SQLScript 函数、存储过程；ALTER 原位更新，过程独立编译 | SQL 与元数据契约测试，未连接真实服务 |
+| BigQuery | GoogleSQL 函数、表函数、存储过程；完整 DDL 和数据集位置 | SQL 与元数据契约测试，未执行云端作业 |
+| Redshift | SQL UDF 和 PL/pgSQL 过程；完整签名和事务保护；Python 定义只读 | SQL 与元数据契约测试；外部 Lambda 部署定义不由此编辑器管理 |
+| Vastbase | openGauss 兼容例程和触发器 | 本地测试镜像许可证已过期，无法启动；未绕过许可证 |
+| GaussDB、GBase 8c、Kingbase、HighGo、UxDB、Cloudberry、OpenTenBase、自定义 PostgreSQL | PostgreSQL / Gauss 兼容目录和源码操作 | 能力与 SQL 契约验证，未逐一连接真实服务 |
+| YashanDB、OceanBase Oracle | Oracle 兼容源码和编译 | 能力与 SQL 契约验证，未逐一连接真实服务 |
+| PolarDB MySQL / PostgreSQL、GoldenDB、自定义 MySQL | 对应兼容家族的源码操作 | 能力与 SQL 契约验证，未逐一连接真实服务 |
+| PolarDB-X | MySQL 兼容例程 | 不提供触发器设计入口；未连接真实服务 |
+
+TiDB、分布式 MySQL 模式的 TDSQL、Spanner PostgreSQL 方言及旧 PrestoSQL 不提供尚未具备的持久化例程设计入口。其他仅接入 JDBC 通用元数据的引擎可查看服务器返回的例程属性和参数，不把通用元数据当作完整可编辑源码。NoSQL 连接不提供 SQL 例程菜单。
+
+## 重现验证
+
+```sh
+cmake --build build --parallel 6
+ctest --test-dir build --output-on-failure
+python3 scripts/test-routine-objects.py --build-dir build \
+  --engines postgres mysql mariadb firebird firebird3
+```
+
+其他引擎可通过 `--engines` 选择。JDBC 引擎需要显式传入官方驱动路径，例如 `--dameng-jar`、`--db2-jar`、`--trino-jar`、`--iris-jar`；Spanner 还需要 `--spanner-jar` 和官方 `--spanner-emulator-dir`。H2 临时文件测试通过 `NAVIDOG_ROUTINE_H2_JAR`、`NAVIDOG_ROUTINE_H2_LEGACY_JAR` 指定驱动。脚本生成一次性测试凭据，默认清理自己创建的容器和卷，不复用已有容器。

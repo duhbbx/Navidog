@@ -33,15 +33,16 @@ add_custom_command(OUTPUT "${navidog_jdbc_jar}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/Bridge.java"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/DamengTls.java"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/Neo4jGraph.java"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/IrisSources.java"
     COMMAND "${Java_JAR_EXECUTABLE}" --create --file "${navidog_jdbc_jar}" -C "${navidog_jdbc_classes}" .
-    DEPENDS src/drivers/jdbc/Bridge.java src/drivers/jdbc/DamengTls.java src/drivers/jdbc/Neo4jGraph.java "${Java_JAVAC_EXECUTABLE}"
+    DEPENDS src/drivers/jdbc/Bridge.java src/drivers/jdbc/DamengTls.java src/drivers/jdbc/Neo4jGraph.java src/drivers/jdbc/IrisSources.java "${Java_JAVAC_EXECUTABLE}"
     VERBATIM)
 add_custom_target(navidog-jdbc DEPENDS "${navidog_jdbc_jar}")
 add_dependencies(navidog navidog-jdbc)
 if(NOT APPLE OR NOT CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_ARCHITECTURES STREQUAL CMAKE_HOST_SYSTEM_PROCESSOR)
     add_custom_command(OUTPUT "${navidog_jdbc_stamp}"
         COMMAND "${CMAKE_COMMAND}" -E rm -rf "${navidog_jdbc_dir}/runtime"
-        COMMAND "${NAVIDOG_JLINK}" --add-modules java.sql.rowset,java.naming,java.management,java.desktop,java.compiler,jdk.compiler,java.security.jgss,jdk.crypto.ec,jdk.charsets,jdk.unsupported
+        COMMAND "${NAVIDOG_JLINK}" --add-modules java.sql.rowset,java.naming,java.management,java.desktop,java.compiler,jdk.compiler,java.security.jgss,java.rmi,jdk.net,jdk.crypto.ec,jdk.charsets,jdk.unsupported
             --strip-debug --no-header-files --no-man-pages --compress=zip-6 --output "${navidog_jdbc_dir}/runtime"
         DEPENDS "${NAVIDOG_JLINK}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/NavidogJdbc.cmake"
         VERBATIM)

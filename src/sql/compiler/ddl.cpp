@@ -501,7 +501,10 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
   return index;
 }
 bool Parser::constraintStart() const {
-  return at("CONSTRAINT") || at("PRIMARY") || at("UNIQUE") || at("FOREIGN") ||
+  const bool damengCluster = context_.options.extension == SqlExtension::Dameng &&
+      ((at("CLUSTER") && at("PRIMARY", 1)) ||
+       (at("NOT") && at("CLUSTER", 1) && at("PRIMARY", 2)));
+  return damengCluster || at("CONSTRAINT") || at("PRIMARY") || at("UNIQUE") || at("FOREIGN") ||
          at("CHECK") || at("REFERENCES");
 }
 void Parser::referenceTail(
@@ -528,7 +531,7 @@ void Parser::referenceTail(
       constraint.onDelete = action();
     } else {
       expect("UPDATE");
-      if (ddlGrammar().oracle)
+      if (ddlGrammar().oracle && context_.options.extension != SqlExtension::Dameng)
         fail("Oracle foreign keys do not support ON UPDATE");
       if (constraint.onUpdate != ReferenceAction::None)
         fail("duplicate ON UPDATE");
@@ -548,6 +551,12 @@ Parser::constraintSpec(std::optional<NamePart> column) {
       constraint.name = namePart();
     if (column && ddlGrammar().tidb && !at("CHECK"))
       fail("TiDB inline CONSTRAINT names apply only to CHECK constraints");
+  }
+  if (context_.options.extension == SqlExtension::Dameng && (at("CLUSTER") || (at("NOT") && at("CLUSTER", 1)))) {
+    const bool nonclustered = eat("NOT");
+    expect("CLUSTER");
+    if (!at("PRIMARY")) fail("CLUSTER requires a Dameng PRIMARY KEY");
+    constraint.clustering = nonclustered ? PrimaryKeyClustering::Nonclustered : PrimaryKeyClustering::Clustered;
   }
   if (eat("PRIMARY")) {
     expect("KEY");
@@ -727,7 +736,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       if (ddlGrammar().oracle && col.generated)
         fail("Oracle column visibility precedes the virtual column expression");
       col.visibility = columnVisibility();
-    } else if (eat("NOT")) {
+    } else if (at("NOT") && !constraintStart()) {
+      expect("NOT");
       const auto start=previous().range.begin;
       expect("NULL");
       if (col.nullable)

@@ -11,6 +11,9 @@ struct SourceDefinition {
 };
 struct SourceDesignResult {
     SourceDefinition definition;
+    // Recovery snapshots if replacing another part removes a definition or
+    // leaves an uncertain outcome. Keep their source as reviewable drafts.
+    QVector<SourceDefinition> dependentDrafts;
     QString error,refreshError,warning;
     bool applied=false,deleted=false,rolledBack=false,restored=false,partial=false,cancelled=false;
 };

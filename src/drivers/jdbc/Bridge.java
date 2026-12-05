@@ -15,7 +15,7 @@ public final class Bridge {
     private static final int MAX_FRAME = 64 * 1024 * 1024;
     private static final int MAX_COLUMNS = 4096;
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
-    private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9;
+    private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -156,6 +156,7 @@ public final class Bridge {
                             case ROLLBACK -> connection.rollback();
                             case TABLES -> tables(connection, response);
                             case METADATA -> metadata(request, connection, data, response);
+                            case IRIS_SOURCE -> irisSource(request, connection, data, response);
                             default -> throw new IOException("未知 JDBC 操作");
                         }
                     } finally {
@@ -268,14 +269,50 @@ public final class Bridge {
         return name.replace(escape, escape + escape).replace("%", escape + "%").replace("_", escape + "_");
     }
 
+    private static void irisSource(Request request,Connection connection,DataInputStream input,Bytes response) throws Exception {
+        int action=input.readUnsignedByte();String className=readText(input),member=readText(input),expected=readText(input),body=readText(input);
+        request.checkCancelled();
+        var result=IrisSources.execute(connection,action,className,member,expected,body);
+        String[] columns={"BODY","LANGUAGE","READ_ONLY","APPLIED","RESTORED","ERROR","WARNING"};
+        String[] values={result.body(),result.language(),result.readOnly()?"1":"0",result.applied()?"1":"0",result.restored()?"1":"0",result.error(),result.warning()};
+        response.data.writeInt(1);response.data.writeInt(columns.length);
+        for(String column:columns){writeText(response.data,column);writeText(response.data,"VARCHAR");}
+        response.data.writeInt(1);long bytes=1024;
+        for(String value:values){new Cell(value,null,false).write(response.data);bytes+=value.length()*2L;}
+        finish(response,0,bytes,false,false);
+    }
+
     private static void metadata(Request request, Connection connection, DataInputStream input, Bytes response)
-        throws IOException, SQLException {
+        throws Exception {
         int kind = input.readUnsignedByte();
         String schema = readText(input), object = readText(input);
         int maxRows = input.readInt(), maxBytes = input.readInt(), maxCell = input.readInt();
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576)
             throw new IOException("JDBC 元数据结果限制无效");
+        if(kind==11) {
+            ClassLoader loader=connection.getClass().getClassLoader();
+            Class<?> api=Class.forName("com.google.cloud.spanner.jdbc.CloudSpannerJdbcConnection",true,loader);
+            Object current=connection.unwrap(api),id=api.getMethod("getDatabaseId").invoke(current);
+            String path=(String)id.getClass().getMethod("getName").invoke(id);
+            String[] parts=path.split("/");
+            if(parts.length!=6 || !parts[2].equals("instances") || !parts[4].equals("databases"))throw new SQLException("Spanner 当前数据库标识无效");
+            Object spanner=api.getMethod("getSpanner").invoke(current);
+            Class<?> spannerApi=Class.forName("com.google.cloud.spanner.Spanner",true,loader);
+            Object admin=spannerApi.getMethod("getDatabaseAdminClient").invoke(spanner);
+            Class<?> adminApi=Class.forName("com.google.cloud.spanner.DatabaseAdminClient",true,loader);
+            @SuppressWarnings("unchecked")
+            List<String> definitions=(List<String>)adminApi.getMethod("getDatabaseDdl",String.class,String.class).invoke(admin,parts[3],parts[5]);
+            List<String> selected=new ArrayList<>();int cached=128;boolean clipped=false;
+            for(String definition:definitions) {
+                request.checkCancelled();
+                if(selected.size()>=maxRows || definition.length()*2L>maxCell || cached+definition.length()*2L>maxBytes){clipped=true;break;}
+                selected.add(definition);cached+=definition.length()*2;
+            }
+            response.data.writeInt(1);response.data.writeInt(1);writeText(response.data,"DDL");writeText(response.data,"VARCHAR");
+            response.data.writeInt(selected.size());for(String definition:selected)new Cell(definition,null,false).write(response.data);
+            finish(response,0,cached,clipped,false);return;
+        }
         if (kind == 6 || kind == 8) {
             request.checkCancelled();
             boolean catalog = kind == 8;
@@ -302,6 +339,8 @@ public final class Bridge {
             case 7 -> metadata.getExportedKeys(connection.getCatalog(), schema, object);
             case 4 -> metadata.getFunctions(null, schemaPattern, objectPattern);
             case 5 -> metadata.getProcedures(null, schemaPattern, objectPattern);
+            case 9 -> metadata.getFunctionColumns(null, schemaPattern, objectPattern, null);
+            case 10 -> metadata.getProcedureColumns(null, schemaPattern, objectPattern, null);
             default -> throw new SQLException("未知 JDBC 元数据请求");
         }) {
             request.statement = rows.getStatement();
@@ -334,7 +373,9 @@ public final class Bridge {
         try (Statement statement = parameterCount == 0 ? connection.createStatement() : connection.prepareStatement(sql)) {
             request.statement = statement;
             String statementClass = statement.getClass().getName();
-            boolean singleResult = statementClass.startsWith("org.apache.hive.jdbc.") || statementClass.startsWith("org.neo4j.jdbc.");
+            // GBase 8s cannot advance after closing its sole statement result.
+            boolean singleResult = statementClass.startsWith("org.apache.hive.jdbc.") ||
+                statementClass.startsWith("org.neo4j.jdbc.") || statementClass.startsWith("com.gbasedbt.");
             if (timeout > 0) statement.setQueryTimeout(timeout);
             statement.setFetchSize(128);
             boolean hasRows;

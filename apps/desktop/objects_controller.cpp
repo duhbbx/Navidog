@@ -13,6 +13,13 @@ MainWindow::createObjectsPane(const navidog::ConnectionProfile &profile,
                               const navidog::CatalogNode &folder) {
   auto *pane = new ObjectsPane;
   pane->setContext(profile, folder);
+  connect(pane, &ObjectsPane::connectionRequested, this, [this, pane](const QString &id) {
+    if (!id.isEmpty() && id != pane->profileId)
+      changeObjectBrowserContext(pane, id, {});
+  });
+  connect(pane, &ObjectsPane::scopeRequested, this, [this, pane](const navidog::CatalogNode &scope) {
+    changeObjectBrowserContext(pane, pane->profileId, scope);
+  });
   const int index = addWorkspaceTab(pane, "对象", navidog::ui::objectIcon(folder.kind, true));
   tabs_->setTabToolTip(index, profile.name + " · " + folder.name);
   connect(pane, &ObjectsPane::contextRequested, this,
@@ -50,7 +57,7 @@ MainWindow::createObjectsPane(const navidog::ConnectionProfile &profile,
             }
             auto *item = navigation_->catalogItem(pane->profileId, node);
             if (!item) {
-              status_->setText("请先从导航树打开此对象目录");
+              if (action == "refresh") refreshObjectBrowser(pane, true);
               return;
             }
             navigation_->selectItem(item);
@@ -84,7 +91,7 @@ MainWindow::createObjectsPane(const navidog::ConnectionProfile &profile,
                 dropSource(item);
             }
           });
-  pane->setBusy(service_.busy());
+  refreshObjectBrowser(pane, false);
   return pane;
 }
 void MainWindow::openObjects(QTreeWidgetItem *item, bool activate) {
@@ -99,7 +106,7 @@ void MainWindow::openObjects(QTreeWidgetItem *item, bool activate) {
     }
     return;
   }
-  if (!QStringList{"tables", "tableGroup", "views", "materializedViews", "functions", "procedures", "triggers", "sequences"}
+  if (!QStringList{"tables", "tableGroup", "views", "materializedViews", "functions", "procedures", "triggers", "sequences", "packages"}
            .contains(node.kind))
     return;
   const auto id = item->data(0, Qt::UserRole).toString();
@@ -115,38 +122,105 @@ void MainWindow::openObjects(QTreeWidgetItem *item, bool activate) {
     pane = createObjectsPane(*profile, node);
   else
     pane->setContext(*profile, node);
-  QVector<navidog::CatalogNode> nodes;
-  bool truncated = false;
-  for (int i = 0; i < item->childCount(); ++i) {
-    auto *child = item->child(i);
-    if (child->data(0, Qt::UserRole + 2).isValid())
-      nodes << child->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
-    else if (!NavigationPane::isConnectionGroup(child))
-      truncated = true;
-  }
-  pane->setNodes(nodes,
-                 item->data(0, Qt::UserRole + 3).toBool() ||
-                     node.kind == "tableGroup",
-                 truncated);
-  pane->setBusy(service_.busy());
-  tabs_->setTabToolTip(tabs_->indexOf(pane), profile->name + " · " + node.name);
   if (activate)
     tabs_->setCurrentWidget(pane);
-  if (activate) {
+  refreshObjectBrowser(pane, activate);
+}
+
+void MainWindow::changeObjectBrowserContext(ObjectsPane *pane, const QString &id,
+                                            const navidog::CatalogNode &scope) {
+  const auto profile = std::find_if(profiles_.begin(), profiles_.end(),
+                                   [&](const auto &entry) { return entry.id == id; });
+  if (profile == profiles_.end()) {
+    refreshObjectBrowser(pane, false);
+    return;
+  }
+  auto folder = pane->folder;
+  if (folder.kind == "tableGroup") {
+    folder.kind = "tables";
+    folder.name = "表";
+  }
+  folder.database = navidog::usesSchemaAtConnection(profile->driver) ? QString{} : scope.database;
+  folder.schema = scope.schema;
+  folder.object.clear();
+  folder.key.clear();
+  pane->setContext(*profile, folder);
+  refreshObjectBrowser(pane, true);
+}
+
+void MainWindow::refreshObjectBrowser(ObjectsPane *pane, bool load) {
+  const auto profile = std::find_if(profiles_.begin(), profiles_.end(),
+                                   [&](const auto &entry) { return entry.id == pane->profileId; });
+  const auto scopes = navigation_->namespaces(pane->profileId);
+  auto *item = navigation_->catalogItem(pane->profileId, pane->folder);
+  if (!item && (load || pane->waitingForFolder) && profile != profiles_.end() &&
+      pane->folder.database.isEmpty() && pane->folder.schema.isEmpty() && !scopes.isEmpty()) {
+    const auto preferred = std::find_if(scopes.begin(), scopes.end(), [&](const auto &scope) {
+      if (navidog::usesSchemaAtConnection(profile->driver))
+        return !profile->user.isEmpty() && scope.schema == profile->user;
+      return !profile->database.isEmpty() && scope.database == profile->database && scope.schema.isEmpty();
+    });
+    if (preferred != scopes.end() || scopes.size() == 1) {
+      changeObjectBrowserContext(pane, pane->profileId, preferred != scopes.end() ? *preferred : scopes.front());
+      return;
+    }
+  }
+  QVector<navidog::CatalogNode> nodes;
+  bool truncated = false;
+  bool loaded = false;
+  if (item && profile != profiles_.end()) {
+    const auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+    pane->setContext(*profile, node);
+    for (int i = 0; i < item->childCount(); ++i) {
+      auto *child = item->child(i);
+      if (child->data(0, Qt::UserRole + 2).isValid())
+        nodes << child->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+      else if (!NavigationPane::isConnectionGroup(child))
+        truncated = true;
+    }
+    loaded = item->data(0, Qt::UserRole + 3).toBool() || node.kind == "tableGroup";
+  }
+  QVector<navidog::ConnectionProfile> entries;
+  for (const auto &entry : profiles_)
+    if (entry.id == pane->profileId ||
+        (entry.driver != navidog::DatabaseKind::Ssh && !navidog::isCommandDatabase(entry.driver)))
+      entries << entry;
+  pane->setNodes(nodes, loaded, truncated);
+  pane->setContextChoices(entries, scopes, item != nullptr);
+  pane->setBusy(service_.busy());
+  if (profile != profiles_.end()) {
+    QStringList tooltip{profile->name, pane->folder.database, pane->folder.schema, pane->folder.name};
+    tooltip.removeAll(QString{});
+    tabs_->setTabToolTip(tabs_->indexOf(pane), tooltip.join(" · ").toHtmlEscaped());
+  }
+  if (item && (load || pane->waitingForFolder)) {
+    pane->waitingForFolder = false;
+    if (load) navigation_->selectItem(item);
     item->setExpanded(true);
     navigation_->requestLoad(item);
+    return;
+  }
+  if (!load) return;
+  pane->waitingForFolder = true;
+  for (const auto &scope : scopes) {
+    if (scope.database == pane->folder.database && scope.schema == pane->folder.schema) {
+      if (auto *parent = navigation_->catalogItem(pane->profileId, scope)) {
+        navigation_->selectItem(parent);
+        navigation_->openDatabase(parent);
+        return;
+      }
+    }
+  }
+  if (auto *root = navigation_->connectionItem(pane->profileId)) {
+    navigation_->selectItem(root);
+    navigation_->openConnection(root);
   }
 }
 
 void MainWindow::refreshObjectsPanes() {
   for (int i = 0; i < tabs_->count(); ++i)
-    if (auto *pane = dynamic_cast<ObjectsPane *>(tabs_->widget(i))) {
-      auto *item = navigation_->catalogItem(pane->profileId, pane->folder);
-      if (item)
-        openObjects(item, false);
-      else
-        pane->setNodes({}, false);
-    }
+    if (auto *pane = dynamic_cast<ObjectsPane *>(tabs_->widget(i)))
+      refreshObjectBrowser(pane, false);
 }
 
 void MainWindow::handleNavigationCatalog(const QString &profileId,

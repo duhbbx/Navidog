@@ -6891,6 +6891,11 @@ void Printer::constraint(
   }
   switch (k.kind) {
   case ConstraintKind::PrimaryKey:
+    if (dameng() && k.clustering != PrimaryKeyClustering::Unspecified) {
+      if (program.sourceExtension != SqlExtension::Dameng)
+        fail("target cannot preserve source primary key clustering");
+      put(k.clustering == PrimaryKeyClustering::Clustered ? "CLUSTER " : "NOT CLUSTER ");
+    }
     put("PRIMARY KEY");
     break;
   case ConstraintKind::Unique:
@@ -6913,9 +6918,9 @@ void Printer::constraint(
       fail("constraint has no columns", DiagnosticCode::InvalidQueryShape);
     keyColumns(k.columns, postgres && postgres->withoutOverlaps, postgres && postgres->period);
   }
-  if (k.clustering != PrimaryKeyClustering::Unspecified) {
-    if (dialect != Dialect::TiDB || k.kind != ConstraintKind::PrimaryKey)
-      fail("target cannot preserve TiDB primary key clustering");
+  if (k.clustering != PrimaryKeyClustering::Unspecified && !dameng()) {
+    if (dialect != Dialect::TiDB || k.kind != ConstraintKind::PrimaryKey || program.sourceExtension == SqlExtension::Dameng)
+      fail("target cannot preserve source primary key clustering");
     put(k.clustering == PrimaryKeyClustering::Clustered ? " CLUSTERED" : " NONCLUSTERED");
   }
   if (k.kind == ConstraintKind::ForeignKey) {

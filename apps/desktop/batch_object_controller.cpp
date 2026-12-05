@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "main_window.hpp"
 #include "components.hpp"
 #include "data_pane.hpp"
@@ -26,14 +27,19 @@ const TemplateChoice choices[] = {{"对象定义", {}}, {"SELECT", StatementTemp
 
 bool matchesSource(const SourcePane& pane, const QString& profileId, const CatalogNode& node) {
     const auto& saved = pane.baseline.node;
-    return pane.baseline.exists && pane.profileId==profileId && saved.database==node.database &&
-        saved.schema==node.schema && saved.kind==node.kind && saved.object==node.object &&
+    const bool package=isPackageObject(saved.kind) && isPackageObject(node.kind);
+    const bool sameKind=saved.kind==node.kind || (package && (node.kind!="packageBody" || saved.kind=="packageBody"));
+    return (pane.baseline.exists || package) && pane.profileId==profileId && saved.database==node.database &&
+        saved.schema==node.schema && sameKind && saved.object==node.object &&
         (!isRoutineObject(node.kind) || saved.key==node.key);
 }
 
 bool matchesPane(QWidget* widget, const QString& id, const CatalogNode& node, bool requireDirty) {
-    if (auto* pane=qobject_cast<SourcePane*>(widget))
-        return matchesSource(*pane,id,node) && (!requireDirty || pane->dirty());
+    const auto sources = sourceEditors(widget);
+    if (!sources.isEmpty())
+        return std::any_of(sources.cbegin(), sources.cend(), [&](auto *pane) {
+            return matchesSource(*pane, id, node) && (!requireDirty || pane->dirty());
+        });
     if (node.kind!="table" && !isSourceRelation(node.kind)) return false;
     if (auto* pane=qobject_cast<DataPane*>(widget))
         return pane->matchesTable(id,node) && (!requireDirty || pane->dirty());
@@ -163,9 +169,13 @@ void MainWindow::deleteSelectedObjects(const QString& id, const QVector<navidog:
                 scope->deleteLater();
                 for (int i=tabs_->count()-1;i>=0;--i) {
                     auto* pane=tabs_->widget(i);
-                    if (std::any_of(result.removed.cbegin(),result.removed.cend(),[&](const auto& node) {
-                        return matchesPane(pane,id,node,false) && !matchesPane(pane,id,node,true);
-                    })) {
+                    const auto removed = std::find_if(result.removed.cbegin(), result.removed.cend(),
+                        [&](const auto &node) { return matchesPane(pane, id, node, false) && !matchesPane(pane, id, node, true); });
+                    if (removed == result.removed.cend())
+                        continue;
+                    if (auto *split = dynamic_cast<PackageSplitPane *>(pane); split && removed->kind == "packageBody") {
+                        split->clearDeletedBody();
+                    } else {
                         tabs_->removeTab(i);
                         pane->deleteLater();
                     }

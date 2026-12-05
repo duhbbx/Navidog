@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "object_dialogs.hpp"
 #include "editor.hpp"
 #include "database_action_form.hpp"
@@ -123,6 +124,8 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     dialog.resize(690, 275);
     auto* layout = new QVBoxLayout(&dialog);
     auto message = QString("将%1 %2“%3”。").arg(action, catalogObjectTypeName(node.kind), node.object);
+    if(node.kind=="package" || node.kind=="packageSpec")message+="删除包头会同时删除包体及包内所有子程序。";
+    if(node.kind=="packageBody")message+="仅删除包体，保留包头声明。";
     if (cascade) message += profile.driver == DatabaseKind::Oracle ?
         "数据库会同时删除引用该对象的外键约束。" :
         "这也可能删除其他 Schema 中的依赖对象。";
@@ -207,6 +210,7 @@ bool confirmObjectBatchDrop(QWidget* parent, DatabaseKind driver, int count, boo
     dialog.resize(760,380);
     auto* layout = new QVBoxLayout(&dialog);
     auto info = QString("将%1 %2 个对象。").arg(action).arg(count);
+    if(std::any_of(sql.cbegin(),sql.cend(),[](const auto& statement){return statement.startsWith("DROP PACKAGE ") && !statement.startsWith("DROP PACKAGE BODY ");}))info+="每个包的包体和所有包内子程序也会一起删除。";
     if (cascade) info += driver==DatabaseKind::Oracle ? "引用约束将按服务器规则删除。" :
         "依赖对象也可能被删除，范围可能跨 Schema。";
     if (driver==DatabaseKind::Oracle || isMySqlFamily(driver) || usesJdbcCatalog(driver))

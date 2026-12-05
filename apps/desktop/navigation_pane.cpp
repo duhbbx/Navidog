@@ -60,7 +60,7 @@ bool expandedCatalogPath(const QTreeWidgetItem *item) {
 bool isCountableCatalogFolder(const QString &kind) {
     static const QSet<QString> folders{
         "tables", "views", "materializedViews", "functions", "procedures", "columns",
-        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "sequences",
+        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "sequences", "packages",
         "tdStables", "tdChildren", "iotdbDevices", "iotdbMeasurements", "hivePartitions",
         "timescaleHypertables", "timescaleAggregates", "streamTables", "streamViews",
         "streamSources", "streamSinks", "neoLabels", "neoTypes", "nebulaTags", "nebulaEdges",
@@ -827,7 +827,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         emit tableChildRequested(item);
     else if (node.kind == "sequence")
         emit previewRequested(item);
-    else if (node.kind == "function" || node.kind == "procedure")
+    else if (node.kind == "function" || node.kind == "procedure" || node.kind=="packageSpec" || node.kind=="packageBody")
         emit sourceRequested(item);
     else if (node.expandable) {
         const bool expanding = !item->isExpanded();
@@ -1354,6 +1354,17 @@ void NavigationPane::invalidateTable(const QString &id,
 void NavigationPane::refreshFolder(const QString &id,
                                    const navidog::CatalogNode &context,
                                    const QString &kind, bool onlyExpanded) {
+    if(kind=="packages") {
+        for(QTreeWidgetItemIterator it(tree_);*it;++it){
+            auto* item=*it;const auto node=item->data(0,CatalogRole).value<navidog::CatalogNode>();
+            if(item->data(0,ProfileRole).toString()!=id || node.database!=context.database || node.schema!=context.schema ||
+               (node.kind!="packages" && !(node.kind=="package" && node.object==context.object)) ||
+               (onlyExpanded && !item->isExpanded()))continue;
+            const QPersistentModelIndex index(tree_->indexFromItem(item));
+            if(!refreshItems_.contains(index))refreshItems_<<index;
+        }
+        scheduleRefresh();return;
+    }
     if(kind=="triggers" && context.kind=="trigger") {
         // A trigger is visible in both its database folder and its table folder.
         // Queue both views through the existing catalog worker.
@@ -1539,7 +1550,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
     item->setData(0, RequestRole, QUuid::createUuid().toString());
     if ((node.kind == "function" || node.kind == "procedure") &&
         !node.key.isEmpty())
-        item->setText(0, node.name + "(" + node.detail + ")");
+        item->setText(0, navidog::catalogNodeLabel(node));
     if (node.kind == "column" && !node.detail.isEmpty())
         item->setText(0, node.name + ' ' + node.detail);
     item->setToolTip(0, node.detail);
@@ -1715,7 +1726,7 @@ void NavigationPane::reconcileCatalogChildren(
                                                    : ' ' + node.detail));
             else if ((node.kind == "function" || node.kind == "procedure") &&
                      !node.key.isEmpty())
-                child->setText(0, node.name + "(" + node.detail + ")");
+                child->setText(0, navidog::catalogNodeLabel(node));
         }
         current.erase(entry);
     }
@@ -1749,7 +1760,7 @@ void NavigationPane::queueRefresh(const QString &profileId) {
         profile->driver == navidog::DatabaseKind::MongoDb;
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
-        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "mongoCollection",
+        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection",
         "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "hivePartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "neoLabels", "neoTypes", "nebulaSpace", "nebulaTags", "nebulaEdges"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
@@ -2390,7 +2401,8 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
     using navidog::DatabaseKind;
     const auto driver = profile.driver;
     const bool schemaAtRoot = navidog::usesSchemaAtConnection(driver) ||
-                              navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb;
+                              navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb ||
+                              driver == DatabaseKind::IvorySql;
     const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
     const bool hasSchema = schemaAtRoot || navidog::usesNativePostgres(driver) ||
                            navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer;
@@ -2428,6 +2440,7 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
         {"materializedView", {"materializedViews", "物化视图"}},
         {"function", {"functions", "函数"}}, {"procedure", {"procedures", "存储过程"}},
         {"index", {"indexes", "索引"}}, {"trigger", {"triggers", "触发器"}},
+        {"package", {"packages", "包"}},
         {"sequence", {"sequences", "序列"}}, {"column", {"columns", "字段"}},
         {"event", {"events", "事件"}}, {"type", {"types", "类型"}},
         {"synonym", {"synonyms", "同义词"}}, {"statistic", {"statistics", "统计信息"}}
@@ -2454,7 +2467,7 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
     addFolder(match.kind);
     addTableGroup(match.kind, match.name);
     add(driver == DatabaseKind::SQLite && match.kind == "function" ? QString("builtin") : match.kind,
-        match.name, false);
+        match.name, match.kind=="package");
     path.last().key = match.fingerprint;
     return path;
 }
@@ -2473,7 +2486,8 @@ QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const navidog::Catalog
         if (node.kind == "database" || node.kind == "redisDatabase") {
             if (node.database == target.database)
                 return child;
-        } else if (target.expandable && target.kind != "tableGroup" && target.kind != "schema") {
+        } else if (target.expandable && target.kind != "tableGroup" &&
+                   target.kind != "schema" && target.kind != "package") {
             return child;
         } else if (node.name == target.name ||
                    (navidog::isRoutineObject(node.kind) && node.object == target.name)) {
@@ -2483,7 +2497,7 @@ QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const navidog::Catalog
             auto kind = node.kind;
             if (kind == "builtin") {
                 kind = "function";
-                identity = node.name + ':' + node.detail.mid(QString("args=").size());
+                identity = node.name + ':' + (node.tableProperties.contains("argumentCount") ? node.tableProperties.value("argumentCount").toString() : node.detail.mid(QString("args=").size()).section(" · ",0,0));
             }
             if (!identity.isEmpty() &&
                 navidog::metadataObjectFingerprint(kind, node.schema, identity) == target.key)
