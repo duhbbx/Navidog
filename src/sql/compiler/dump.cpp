@@ -3725,6 +3725,26 @@ void explainJson(std::ostream &out, const std::shared_ptr<const PostgresExplain>
   }
   out << "]}";
 }
+void pinotOptionsJson(std::ostream &out, std::string_view name,
+                      const std::shared_ptr<const PinotQueryOptions> &options) {
+  if (!options) return;
+  out << ',' << json(name) << ":[";
+  bool comma = false;
+  for (const auto &option : *options) {
+    if (comma) out << ',';
+    comma = true;
+    const auto *kind = option.kind == PinotOptionValue::Boolean ? "boolean" :
+        option.kind == PinotOptionValue::Number ? "number" :
+        option.kind == PinotOptionValue::Legacy ? "legacy" : "string";
+    out << "{\"name\":" << json(option.name) << ",\"value\":" << json(option.value)
+        << ",\"kind\":" << json(kind) << ",\"range\":";
+    range(out, option.origin);
+    out << ",\"valueRange\":";
+    range(out, option.valueOrigin);
+    out << '}';
+  }
+  out << ']';
+}
 void druidIngestionJson(std::ostream &out, const std::optional<DruidIngestion> &ingestion) {
   if (!ingestion) return;
   const auto &load = *ingestion;
@@ -3861,6 +3881,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   tiDbRecoveryJson(out, s.tiDbRecovery, [&](const auto &n) { names(out, c, n); },
                   [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
+  pinotOptionsJson(out, "pinotOptions", s.pinotOptions);
   druidIngestionJson(out, s.druidIngestion);
   multiInsertJson(out, s.oracleMultiInsert, s.source,
       [&](const auto &n) { names(out, c, n); }, [&](const auto &columns) { names(out, c, columns); });
@@ -4235,6 +4256,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     tiDbRecoveryJson(out, m.tiDbRecovery, [&](const auto &n) { strings(out, n); },
                     [&](const auto &n) { out << json(n); });
     currentOfJson(out, m.currentOf, [&](const auto &n) { out << json(n); });
+    pinotOptionsJson(out, "pinotOptions", m.pinotOptions);
+    pinotOptionsJson(out, "pinotEffectiveOptions", m.pinotEffectiveOptions);
+    if (m.pinotMultiStage) out << ",\"pinotMultiStage\":" << (*m.pinotMultiStage ? "true" : "false");
     druidIngestionJson(out, m.druidIngestion);
     multiInsertJson(out, m.oracleMultiInsert, m.source,
         [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });

@@ -61,6 +61,7 @@ enum class Dialect {
   Ydb,
   Drill,
   Druid,
+  Pinot,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -211,6 +212,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
          profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill || profile.dialect == Dialect::Druid ||
+         profile.dialect == Dialect::Pinot ||
          profile.extension == SqlExtension::SynapseDedicated || isFireboltFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -225,7 +227,8 @@ constexpr bool supportsQualify(SqlExtension extension) {
 }
 constexpr bool supportsQualify(Dialect dialect, SqlExtension extension) {
   return dialect == Dialect::H2 || dialect == Dialect::Snowflake || dialect == Dialect::Dremio ||
-         dialect == Dialect::Databend || dialect == Dialect::Teradata || supportsQualify(extension);
+         dialect == Dialect::Databend || dialect == Dialect::Teradata || dialect == Dialect::Pinot ||
+         supportsQualify(extension);
 }
 constexpr bool isDorisGrammar(SqlExtension extension) {
   return extension == SqlExtension::Doris || extension == SqlExtension::SelectDb;
@@ -1225,7 +1228,7 @@ enum class StatementKind {
   MySqlDo,
   UseSchema,
   YdbDeclare,
-  DrillCommand
+  DrillCommand, PinotSetOption
 };
 
 enum class SqlServerSetOption {
@@ -4310,6 +4313,13 @@ template<class Names, class Name> struct BasicTiDbRecovery {
 };
 using TiDbRecoverySyntax = BasicTiDbRecovery<QualifiedName, NamePart>;
 using ModelTiDbRecovery = BasicTiDbRecovery<std::vector<std::string>, std::string>;
+enum class PinotOptionValue { Boolean, Number, String, Legacy };
+struct PinotQueryOption {
+  std::string name, value;
+  PinotOptionValue kind = PinotOptionValue::String;
+  SourceRange origin, valueOrigin;
+};
+using PinotQueryOptions = std::vector<PinotQueryOption>;
 enum class DruidOverwriteMode { Append, All, Filter };
 enum class DruidGranularitySyntax { Identifier, Literal, Floor, TimeFloor };
 struct DruidTimeInterval {
@@ -4360,6 +4370,7 @@ struct Statement {
   std::optional<CurrentOfSyntax> currentOf;
   std::shared_ptr<const OracleMultiInsert> oracleMultiInsert;
   std::optional<DruidIngestion> druidIngestion;
+  std::shared_ptr<const PinotQueryOptions> pinotOptions;
   std::shared_ptr<const TriggerSyntax> trigger;
   std::shared_ptr<const PackageSyntax> package;
   std::shared_ptr<const CopySyntax> copy;
@@ -4714,6 +4725,9 @@ struct NameResolutionContext {
   std::shared_ptr<const std::vector<PgSearchPathEntry>> postgresSearchPath = {};
   bool postgresSearchPathUnknown = false;
   std::optional<bool> sqlServerAnsiNulls;
+  // An unspecified broker default leaves plan-specific checks provisional.
+  std::optional<bool> pinotMultiStage;
+  std::shared_ptr<const PinotQueryOptions> pinotRequestOptions;
   // Explicit batch scope. Routine and dynamic SQL entry points have separate scopes.
   std::shared_ptr<const std::vector<SqlServerLocalScalar>> sqlServerScalars = {};
   // Variables follow the instance collation, which can differ from the current database's.
@@ -5130,6 +5144,9 @@ struct ModelStatement {
   std::optional<ModelCurrentOf> currentOf;
   std::shared_ptr<const ModelOracleMultiInsert> oracleMultiInsert;
   std::optional<DruidIngestion> druidIngestion;
+  std::shared_ptr<const PinotQueryOptions> pinotOptions;
+  std::shared_ptr<const PinotQueryOptions> pinotEffectiveOptions;
+  std::optional<bool> pinotMultiStage;
   std::shared_ptr<const ModelTrigger> trigger;
   std::shared_ptr<const ModelPackage> package;
   std::shared_ptr<const ModelCopy> copy;

@@ -1058,7 +1058,8 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
             errors.push_back(*error);
       } else {
         const auto word = asciiUpper(tokens[i].value);
-        if ((dialect == Dialect::SQLServer && word == "DECLARE") ||
+        if (dialect == Dialect::Pinot) context.endPinotRequest();
+        else if ((dialect == Dialect::SQLServer && word == "DECLARE") ||
             word == "SET" || word == "USE" || word == "DO" || word == "BEGIN" ||
             word == "START" || word == "COMMIT" || word == "ROLLBACK" ||
             word == "SAVEPOINT" || word == "RELEASE" || word == "DISCARD")

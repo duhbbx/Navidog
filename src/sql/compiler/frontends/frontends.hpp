@@ -170,6 +170,19 @@ private:
   void tableLayout(DdlSyntax &);
   ExprId storageParameter();
 };
+class PinotParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  std::optional<Statement> dialectStatement() override;
+  void validateDialectStatement(const Statement &) override;
+  bool customAliasBoundary() const override;
+  void queryTail(SelectStatement &) override;
+  PinotQueryOption queryOption(bool legacy);
+};
 class DruidParser final : public Parser {
 public:
   using Parser::Parser;

@@ -92,6 +92,7 @@ void validateFlinkLayouts(Compilation &);
 void validateCqlSemantics(Compilation &);
 void validateDruidIngestion(Compilation &, ModelStatement &, const ModelStatement &, const TableDefinition &);
 void validateDruidOverwrite(Compilation &, ModelStatement &);
+void validatePinotRequest(Compilation &, QueryId root);
 void validateCqlIndex(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateOscarIndexNames(Compilation &);
 void validateManticore(Compilation &);

@@ -1190,6 +1190,24 @@ void flinkFrontend() {
   CHECK(read.expressions.at(read.projections.at(1).expression).binding);
   CHECK(dumpModel(*compiled).find("\"notEnforced\":true") != std::string::npos);
 }
+void pinotRequestOptionsModel() {
+  const auto result = compile(Dialect::Pinot,
+      "SET useMultistageEngine=true; SET timeoutMs=1000; "
+      "EXPLAIN PLAN FOR SELECT 1 OPTION(useMultistageEngine=false,maxExecutionThreads=2); SELECT 2;");
+  success(*result);
+  const auto &setting = result->model.front();
+  const auto &explain = result->model.at(result->model.roots.at(2) - 1);
+  const auto &next = result->model.at(result->model.roots.back() - 1);
+  CHECK(setting.kind == StatementKind::PinotSetOption);
+  CHECK(setting.pinotOptions->front().kind == PinotOptionValue::Boolean);
+  CHECK(explain.pinotMultiStage == true);
+  CHECK(explain.pinotEffectiveOptions->size() == 3);
+  CHECK(explain.pinotEffectiveOptions->at(1).value == "1000");
+  CHECK(result->model.at(explain.source - 1).pinotOptions->front().value == "false");
+  CHECK(!next.pinotMultiStage && !next.pinotEffectiveOptions);
+  CHECK(dumpAST(*result).find("\"pinotOptions\":[") != std::string::npos);
+  CHECK(dumpModel(*result).find("\"pinotMultiStage\":true") != std::string::npos);
+}
 void druidIngestionModel() {
   const auto result = compile(Dialect::Druid,
       "INSERT INTO events SELECT TIMESTAMP '2026-12-01 00:00:00' AS __time, 1 AS n "
@@ -10649,6 +10667,7 @@ int main() {
       {"Flink streaming table attributes survive lowering", flinkFrontend},
       {"Cassandra and Scylla preserve CQL primary keys, TTL and read controls", cqlFrontends},
       {"CQL keyspace state shadows stale catalog relations and resolves USE", cqlKeyspaceCatalogModel},
+      {"Pinot query settings apply to one request and reach the model", pinotRequestOptionsModel},
       {"Druid ingestion retains overwrite intervals and script datasource columns", druidIngestionModel},
       {"CQL secondary index IR preserves selectors and Scylla local partition keys", cqlIndexModel},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},

@@ -37,6 +37,7 @@ public:
   std::vector<std::string> postgresNotificationChannels(std::size_t limit) const;
   std::vector<std::string> sqlServerCursorNames(bool globalOnly, std::size_t limit) const;
   void sqlServerBatchBoundary();
+  void endPinotRequest();
   void applyLanguageOptions(LanguageOptions &) const;
   NameResolutionContext namesAtStatement(NameResolutionContext) const;
   bool current() const override;

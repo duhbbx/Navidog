@@ -407,6 +407,7 @@ public:
                                     // retain arena references.
     m.kind = s.kind;
     m.synapseCompatibility = s.synapseCompatibility;
+    m.pinotOptions = s.pinotOptions;
     if (s.drillCommand) {
       const auto &command = *s.drillCommand;
       auto workspace = qualified(c, command.workspace);
@@ -794,7 +795,7 @@ public:
       m.deleteTargets.push_back(qualified(c, target));
     if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 || c.dialect == Dialect::Trino ||
          c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Firebird || c.dialect == Dialect::Drill ||
-         c.dialect == Dialect::Cassandra || names.separateMySqlSchema) &&
+         c.dialect == Dialect::Cassandra || c.dialect == Dialect::Pinot || names.separateMySqlSchema) &&
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
@@ -3752,7 +3753,7 @@ public:
     bind(m, m.qualify, visible, true, ctes, outer, pendingQueries, visibleShape,
          1, false, c.dialect == Dialect::H2 || isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) ||
              c.dialect == Dialect::Snowflake || c.dialect == Dialect::Teradata ||
-             c.options.extension == SqlExtension::Redshift);
+             c.dialect == Dialect::Pinot || c.options.extension == SqlExtension::Redshift);
     if (m.tdengineWindow) {
       for (const auto key : m.tdengineWindow->keys)
         bind(m, key, visible, false, ctes, outer, pendingQueries, visibleShape);
@@ -9721,6 +9722,10 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
     const auto errors = c.diagnostics.size();
     const auto root = lower.run(statement);
     c.model.roots.push_back(root);
+    if (c.dialect == Dialect::Pinot) {
+      if (c.diagnostics.size() == errors) validatePinotRequest(c, root);
+      if (c.diagnostics.size() != errors) script.endPinotRequest();
+    }
     if (auto writes = lower.takeMySqlExpressionWrites()) {
       auto &query = c.model.queries.at(root - 1);
       if (query.ddl && query.ddl->object == ObjectKind::View)

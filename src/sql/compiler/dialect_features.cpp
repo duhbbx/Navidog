@@ -287,6 +287,7 @@ constexpr auto featureTable = [] {
   registerFeatures({D::Dremio, E::None}, {{F::Qualify}});
   registerFeatures({D::Databend, E::None}, {{F::Qualify}});
   registerFeatures({D::Teradata, E::None}, {{F::Qualify}});
+  registerFeatures({D::Pinot, E::None}, {{F::Qualify}});
   return table;
 }();
 

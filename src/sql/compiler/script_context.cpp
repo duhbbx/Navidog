@@ -755,11 +755,12 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
     d->ivorySessionMode = d->ivoryEffectiveMode = d->names.ivorySqlMode;
   }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
-  d->insensitive = dialect != Dialect::Cassandra && dialect != Dialect::Druid &&
+  d->insensitive = dialect != Dialect::Cassandra && dialect != Dialect::Druid && dialect != Dialect::Pinot &&
       (caseInsensitiveIdentifiers(dialect) ||
        (base ? base->relationNameEquals("A", "a") : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite)));
 }
 ScriptContext::~ScriptContext() = default;
+void ScriptContext::endPinotRequest() { d->names.pinotRequestOptions.reset(); }
 void ScriptContext::invalidate() {
   d->clearDeclarations();
   d->prepared.clear();
@@ -779,6 +780,7 @@ void ScriptContext::invalidate() {
   d->trinoSchema.reset();
   d->selectedSchema.reset();
   d->drillPlugin.reset();
+  d->names.pinotRequestOptions.reset();
   d->synapseMultiColumnDistribution.reset();
   d->names.trinoRoutinePath.reset();
   d->names.damengIdentityInsert.reset();
@@ -820,6 +822,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
   if (d->selectedSchema) result.schema = *d->selectedSchema;
   if (d->drillPlugin) result.database = *d->drillPlugin;
+  if (d->dialect == Dialect::Pinot) result.pinotRequestOptions = d->names.pinotRequestOptions;
   if (d->trinoCatalog) result.database = *d->trinoCatalog;
   if (d->trinoSchema) result.schema = *d->trinoSchema;
   if (d->dialect == Dialect::Trino) result.trinoRoutinePath = d->names.trinoRoutinePath;
@@ -2545,6 +2548,21 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (q.synapseCompatibility) {
     d->synapseMultiColumnDistribution = q.synapseCompatibility->level >= 50;
     return {};
+  }
+  if (d->dialect == Dialect::Pinot) {
+    if (q.kind == StatementKind::PinotSetOption) {
+      auto pending = d->names.pinotRequestOptions ? *d->names.pinotRequestOptions : PinotQueryOptions{};
+      const auto &option = q.pinotOptions->front();
+      const auto key = asciiUpper(option.name);
+      const auto match = std::find_if(pending.begin(), pending.end(), [&](const auto &previous) {
+        return asciiUpper(previous.name) == key;
+      });
+      if (match == pending.end()) pending.push_back(option);
+      else *match = option;
+      d->names.pinotRequestOptions = std::make_shared<const PinotQueryOptions>(std::move(pending));
+      return {};
+    }
+    endPinotRequest();
   }
   if (q.drillCommand) {
     const auto &command = *q.drillCommand;

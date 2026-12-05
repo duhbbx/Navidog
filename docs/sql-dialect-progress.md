@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,513 条用例全部通过**，本批新增 26 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,558 条用例全部通过**，本批新增 45 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -49,6 +49,7 @@
 | 37 | Firebolt、Firebolt Core | 共享词法与建表前端，Core 提供独立配置。支持主索引、分区、列级压缩、CTAS 部分列改名、外键类型和咨询性唯一约束。Core 已实测。 | 补生成列依赖与写入限制、STRUCT、统计列，托管版和桌面 HTTP 验收。 |
 | 38 | Greenplum、Apache Cloudberry | 增加 Greenplum 独立入口，共享分布、追加优化存储、列压缩和 CTAS 规则。绑定分布键并核对唯一约束覆盖，IR 标记不强制执行的外键。 | 补传统分区、更多表级选项和两个集群的直接验收。 |
 | 39 | Apache Druid | 独立词法和本地前端。保留摄取语句、时间分区、聚簇项、覆盖条件和对齐的半开时间区间，支持 VALUES 来源并按摄取列名更新脚本目录。已对照 Druid 39.0.0 官方解析器。 | 补 SET 查询上下文、EXTERN 和服务端任务验收。 |
+| 40 | Apache Pinot | 独立 MYSQL_ANSI 词法和查询前端。支持 SET、OPTION、EXPLAIN、名称绑定及明确单阶段模式下的查询限制。已对照 Pinot 1.6.0 的解析和单阶段查询编译。 | 补 1.6 表管理、分组集版本门槛、文件摄取、多阶段原生执行和桌面连接。 |
 
 ## 待接入的 SQL 前端
 
@@ -82,6 +83,7 @@
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
 | 已接入基础 | IoTDB 树模型 | 待覆盖项见第 20 项，同时保留表模型连接配置。 |
 | 已接入本地编译 | Apache Druid | 覆盖范围见第 39 项。桌面连接和任务执行待接入。 |
+| 已接入本地编译 | Apache Pinot | 覆盖范围见第 40 项。桌面连接待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -121,6 +123,7 @@
 | Azure Synapse 专用 SQL 池 | 58 | Hash、Round Robin、Replicate、行存与列存索引、分区常量、CTAS 列绑定和 MAXDOP、非强制主键与唯一键、临时表、数据库兼容级别和 RENAME OBJECT |
 | Apache Drill | 49 | 文件路径、反引号、工作区、查询构造、分区 CTAS、输出别名、零基下标、元数据行过滤及诊断 |
 | Apache Druid | 72 | ANSI 引号与大小写、参数、SELECT 和 VALUES 摄取、时间分区、聚簇列、覆盖谓词、UTC 半开区间及查询目录 |
+| Apache Pinot | 45 | ANSI 引号与大小写、分页、CTE、EXPLAIN、SET 和 OPTION 作用域、查询引擎语义及目录绑定 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
 | MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
@@ -428,3 +431,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Apache Druid 新增 46 条。支持数据源摄取、时间分区、按名称绑定的聚簇列、`REPLACE OVERWRITE` 和 `EXPLAIN PLAN FOR`，保留源码范围和脚本目录。对照 Druid 39.0.0 的 SQL 解析器及独立区间验证入口。全服务端任务、区间对齐和扩展行源待补。 [SQL 摄取语法](https://druid.apache.org/docs/latest/multi-stage-query/reference/) [Druid 39](https://druid.apache.org/downloads/)
 
 - 2026-12-05 · Apache Druid 再增 26 条，验证 VALUES 行源和 UTC 分区区间。毫秒精度的开闭条件归一化为半开区间，重叠或相邻区间先合并再核对时间桶边界。对照 Druid 39.0.0 的解析器和区间校验，包括中缀 NOT BETWEEN 按 BETWEEN 处理的行为。MSQ 任务运行和非 UTC 查询上下文待验收。 [DruidSqlParserUtils 39.0.0](https://github.com/apache/druid/blob/39.0.0/sql/src/main/java/org/apache/druid/sql/calcite/parser/DruidSqlParserUtils.java)
+
+- 2026-12-05 · 新增 Apache Pinot 前端和 45 条用例。SET 仅作用于编辑脚本中的下一条可执行语句，并优先于旧式 OPTION。编译检查会标出单阶段模式下的 JOIN、窗口、集合运算、CTE 和子查询。核对了 1.6.0 的官方解析器、单阶段编译及 Broker 验证源码。未提供服务器默认引擎信息时，静态校验不判定多阶段语法不合法。 [SQL 参考](https://docs.pinot.apache.org/build-with-pinot/querying-and-sql/sql-syntax/sql-reference) [Pinot 1.6.0](https://pinot.apache.org/download/)

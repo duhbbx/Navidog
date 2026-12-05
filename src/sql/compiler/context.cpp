@@ -43,7 +43,7 @@ std::string_view rowLockWaitUnitName(RowLockWaitUnit unit) {
 bool allowsDerivedColumnAliases(Dialect dialect) {
   if (dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Firebird || dialect == Dialect::Trino) return true;
   return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer ||
-         dialect == Dialect::Kylin || dialect == Dialect::Drill || dialect == Dialect::Druid;
+         dialect == Dialect::Kylin || dialect == Dialect::Drill || dialect == Dialect::Druid || dialect == Dialect::Pinot;
 }
 SourceBuffer::SourceBuffer(std::string text, std::string name)
     : text_(std::move(text)), name_(std::move(name)), lines_{0} {
@@ -296,6 +296,8 @@ const char *statementKindName(StatementKind k) {
   case StatementKind::SqlServerSet:
   case StatementKind::SqlServerAssignScalar:
     return "SET";
+  case StatementKind::PinotSetOption:
+    return "pinot-set-option";
   case StatementKind::DrillCommand:
     return "DRILL_COMMAND";
   case StatementKind::YdbDeclare:
