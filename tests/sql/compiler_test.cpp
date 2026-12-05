@@ -140,6 +140,20 @@ void warehouseSqlFrontends() {
   const auto &widened = google->model.types.get(projection(*google, 3).sqlType);
   CHECK(widened.family == TypeFamily::Floating && widened.bits == 64 && widened.arrayDimensions == 1);
   CHECK(google->source.slice(read.expressions.at(array.operands.back()).origin) == "r'\\d+'");
+
+  const auto literals = compile(Dialect::GoogleSql,
+      R"sql(SELECT '\xE9\U0001F600', b'\000' /* joined */ B'\377', r'\u00E9',
+                   DATE '20\x32\x36' '-12-05', '\u0000';)sql", options);
+  success(*literals);
+  CHECK(projection(*literals, 0).value == "é😀");
+  const auto &bytes = projection(*literals, 1);
+  CHECK(bytes.kind == ExprKind::BinaryLiteral && bytes.value == "00FF");
+  CHECK(literals->source.slice(bytes.origin) == R"sql(b'\000' /* joined */ B'\377')sql");
+  const auto &bytesType = literals->model.types.get(bytes.sqlType);
+  CHECK(bytesType.family == TypeFamily::Bytes && bytesType.length == 2 && bytesType.lengthUnit == LengthUnit::Bytes);
+  CHECK(projection(*literals, 2).value == R"(\u00E9)");
+  CHECK(projection(*literals, 3).value == "2026-12-05");
+  CHECK(projection(*literals, 4).value == std::string(1, '\0'));
 }
 void cloudSqlFrontends() {
   const auto redshift = parseDialectProfile("redshift");

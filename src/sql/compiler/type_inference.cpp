@@ -2819,6 +2819,7 @@ class Inference {
         break;
       }
       type.family = TypeFamily::VarBinary;
+      if (c.dialect == Dialect::GoogleSql) type.family = TypeFamily::Bytes;
       if (isMySqlDialect(c.dialect) && mySqlBinaryLiteral(e.value)) {
         const auto prefix = asciiUpper(std::string_view(e.value).substr(0, 2));
         const bool quoted = e.value[1] == '\'';

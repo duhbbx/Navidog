@@ -24,8 +24,8 @@ std::optional<std::pair<std::uint32_t, std::size_t>> unicodeEscape(std::string_v
   }
   return std::pair{point, width};
 }
-PostgresStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
-  PostgresStringEscape result;
+DecodedStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
+  DecodedStringEscape result;
   result.encodedWidth = width;
   if (point <= 0x7f) {
     result.decodedWidth = 1;
@@ -109,7 +109,7 @@ std::optional<std::size_t> firebirdStringContinuation(std::string_view text, std
   return {};
 }
 
-std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view text, bool allowZero) {
+std::optional<DecodedStringEscape> decodePostgresStringEscape(std::string_view text, bool allowZero) {
   if (text.size() < 2 || text.front() != '\\') return {};
   const auto ch = text[1];
   if (ch == 'u' || ch == 'U') {
@@ -148,7 +148,46 @@ std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view 
     }
   }
   if (!byte && !allowZero) return {};
-  return PostgresStringEscape{width, 1, {static_cast<char>(byte)}};
+  return DecodedStringEscape{width, 1, {static_cast<char>(byte)}};
+}
+
+std::optional<DecodedStringEscape> decodeGoogleSqlEscape(std::string_view text, bool bytes) {
+  if (text.size() < 2 || text.front() != '\\') return {};
+  const char marker = text[1];
+  if (marker == 'u' || marker == 'U') {
+    const auto value = unicodeEscape(text);
+    if (bytes || !value || value->first > 0x10ffff ||
+        (value->first >= 0xd800 && value->first <= 0xdfff)) return {};
+    return utf8Escape(value->first, value->second);
+  }
+  if (marker == 'x' || marker == 'X') {
+    if (text.size() < 4) return {};
+    const auto high = hexDigit(text[2]);
+    const auto low = hexDigit(text[3]);
+    if (high < 0 || low < 0) return {};
+    const auto byte = static_cast<std::uint32_t>((high << 4) | low);
+    if (!bytes) return utf8Escape(byte, 4);
+    return DecodedStringEscape{4, 1, {static_cast<char>(byte)}};
+  }
+  if (marker >= '0' && marker <= '3') {
+    if (text.size() < 4 || text[2] < '0' || text[2] > '7' || text[3] < '0' || text[3] > '7') return {};
+    const auto byte = static_cast<std::uint32_t>((marker - '0') * 64 + (text[2] - '0') * 8 + text[3] - '0');
+    if (!bytes) return utf8Escape(byte, 4);
+    return DecodedStringEscape{4, 1, {static_cast<char>(byte)}};
+  }
+  char value = marker;
+  switch (marker) {
+  case 'a': value = '\a'; break;
+  case 'b': value = '\b'; break;
+  case 'f': value = '\f'; break;
+  case 'n': value = '\n'; break;
+  case 'r': value = '\r'; break;
+  case 't': value = '\t'; break;
+  case 'v': value = '\v'; break;
+  case '\\': case '\'': case '"': case '`': case '?': break;
+  default: return {};
+  }
+  return DecodedStringEscape{2, 1, {value}};
 }
 
 std::optional<SqlLiteralMap> SqlLiteralMap::create(

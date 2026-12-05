@@ -478,6 +478,7 @@ protected:
   std::uint32_t nextOracleIteratorSymbol_ = 0;
   bool typedLiteralAhead() const;
   ExprId typedLiteral();
+  Token googleSqlLiteralChunks(bool typed = false);
   bool intervalAhead() const;
   ExprId intervalExpression();
   IntervalSpec trinoIntervalQualifier();

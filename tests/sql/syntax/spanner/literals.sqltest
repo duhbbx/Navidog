@@ -1,0 +1,34 @@
+# GoogleSQL literals verified with the official Cloud Spanner emulator.
+case spanner-literal-hex-character-versus-byte valid <<SQL
+SELECT '\xE9', b'\xE9', b'é';
+SQL
+case spanner-literal-octal-null-byte valid <<SQL
+SELECT b'\000\377\XAB';
+SQL
+case spanner-literal-unicode-bmp-and-supplementary valid <<SQL
+SELECT '\u6570\U0001F600';
+SQL
+case spanner-literal-unicode-supplementary-invalid syntax-error LexicalError <<SQL
+SELECT '\ud83d\ude00';
+SQL
+case spanner-literal-octal-range-invalid syntax-error LexicalError <<SQL
+SELECT '\400';
+SQL
+case spanner-literal-bytes-cannot-decode-unicode syntax-error LexicalError <<SQL
+SELECT b'\u00E9';
+SQL
+case spanner-literal-date-concatenation valid <<SQL
+SELECT DATE '20\x32\x36' '-12-05';
+SQL
+case spanner-literal-separate-bytes-chunks-rejected syntax-error ExpectedToken <<SQL
+SELECT b'first' b'second';
+SQL
+case spanner-literal-separate-string-chunks-rejected syntax-error ExpectedToken <<SQL
+SELECT 'first' 'second';
+SQL
+case spanner-literal-mixed-chunks-invalid syntax-error ExpectedToken <<SQL
+SELECT b'first' 'second';
+SQL
+case spanner-literal-consecutive-chunks-invalid syntax-error ExpectedToken <<SQL
+SELECT b'first'b'second';
+SQL

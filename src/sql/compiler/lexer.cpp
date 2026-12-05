@@ -760,18 +760,42 @@ private:
       error(start, "unterminated quoted SQL token");
       return;
     }
-    if (literal.bytes) {
-      c.report(DiagnosticCode::UnsupportedSyntax, {start, i}, "GoogleSQL bytes literals need a dedicated literal representation");
-      return;
-    }
     const auto body = std::string_view(s).substr(literal.payloadBegin, literal.payloadEnd - literal.payloadBegin);
     std::string value;
+    if (google) {
+      std::size_t nextCancellationCheck = 0;
+      for (std::size_t pos = 0; pos < body.size();) {
+        if (pos >= nextCancellationCheck) {
+          checkStop(c);
+          nextCancellationCheck = pos + 4096;
+        }
+        const auto ch = body[pos];
+        if (ch == '\\' && !literal.raw) {
+          const auto decoded = decodeGoogleSqlEscape(body.substr(pos), literal.bytes);
+          if (!decoded) {
+            const auto offset = literal.payloadBegin + pos;
+            c.report(DiagnosticCode::LexicalError, {offset, std::min(offset + 2, literal.payloadEnd)},
+                     "invalid GoogleSQL escape sequence");
+            return;
+          }
+          value.append(decoded->bytes.data(), decoded->decodedWidth);
+          pos += decoded->encodedWidth;
+        } else {
+          value += ch;
+          ++pos;
+        }
+      }
+      if (literal.identifier && value.empty()) error(start, "empty quoted identifier");
+      else if (literal.bytes) emit(TokenKind::BinaryLiteral, start, encodeHexOctets(value));
+      else emit(literal.identifier ? TokenKind::Identifier : TokenKind::String, start, std::move(value));
+      return;
+    }
     for (std::size_t pos = 0; pos < body.size();) {
       const auto ch = body[pos++];
-      if (!google && literal.identifier && ch == '`') {
+      if (literal.identifier && ch == '`') {
         value += ch;
         ++pos;
-      } else if (ch == '\\' && !literal.raw && (google || !literal.identifier)) {
+      } else if (ch == '\\' && !literal.raw && !literal.identifier) {
         const auto escape = body[pos++];
         switch (escape) {
         case 'b': value += '\b'; break;
@@ -779,11 +803,11 @@ private:
         case 'n': value += '\n'; break;
         case 'r': value += '\r'; break;
         case 't': value += '\t'; break;
-        case 'a': if (google) value += '\a'; else value += 'a'; break;
-        case 'v': if (google) value += '\v'; else value += 'v'; break;
+        case 'a': value += 'a'; break;
+        case 'v': value += 'v'; break;
         case '\\': case '\'': case '"': case '`': case '?': value += escape; break;
         default:
-          if (google || escape == 'u' || escape == 'U' || digit(escape)) {
+          if (escape == 'u' || escape == 'U' || digit(escape)) {
             c.report(DiagnosticCode::UnsupportedSyntax, {literal.payloadBegin + pos - 2, literal.payloadBegin + pos},
                      "this SQL escape is not modeled by the local lexer");
             return;

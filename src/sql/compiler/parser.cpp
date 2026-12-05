@@ -1143,7 +1143,7 @@ ExprId Parser::typedLiteral() {
   auto type=typeSpec(true);
   if(current().kind!=TokenKind::String)fail("typed literal requires a string value");
   if(type.arrayDimensions)fail("array typed literals require CAST or :: syntax",DiagnosticCode::ExpectedToken);
-  auto value=take();
+  auto value = context_.dialect == Dialect::GoogleSql ? googleSqlLiteralChunks(true) : take();
   Expr result{ExprKind::TypedLiteral,{begin,value.range.end},std::move(value.value),{}, {}};
   result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));

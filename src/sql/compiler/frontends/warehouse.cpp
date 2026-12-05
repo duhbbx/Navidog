@@ -132,19 +132,29 @@ bool WarehouseSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &
   return true;
 }
 
+Token Parser::googleSqlLiteralChunks(bool typed) {
+  auto literal = take();
+  while (current().kind == TokenKind::String || current().kind == TokenKind::BinaryLiteral) {
+    if (literal.range.end == current().range.begin)
+      fail("GoogleSQL literal chunks require whitespace or a comment separator");
+    if (literal.kind != current().kind)
+      fail("GoogleSQL string and bytes literal chunks cannot be mixed");
+    if (!typed && context_.options.extension == SqlExtension::Spanner)
+      fail("Spanner requires an explicit operator to concatenate string or bytes literals");
+    auto chunk = take();
+    literal.value += chunk.value;
+    literal.range.end = chunk.range.end;
+  }
+  return literal;
+}
+
 ExprId WarehouseSqlParser::specializedValue() {
   if (context_.dialect == Dialect::GoogleSql) {
     if (at("[")) return arrayConstructor(false);
-    if (current().kind != TokenKind::String) return 0;
-    auto literal = take();
-    while (current().kind == TokenKind::String) {
-      if (literal.range.end == current().range.begin)
-        fail("GoogleSQL literal chunks require whitespace or a comment separator");
-      auto chunk = take();
-      literal.value += chunk.value;
-      literal.range.end = chunk.range.end;
-    }
-    return node({ExprKind::String, literal.range, std::move(literal.value), {}, {}});
+    if (current().kind != TokenKind::String && current().kind != TokenKind::BinaryLiteral) return 0;
+    auto literal = googleSqlLiteralChunks();
+    const auto kind = literal.kind == TokenKind::BinaryLiteral ? ExprKind::BinaryLiteral : ExprKind::String;
+    return node({kind, literal.range, std::move(literal.value), {}, {}});
   }
   if (context_.dialect != Dialect::SparkSql) return 0;
   if (at(":") && context_.options.extension != SqlExtension::Hive) {
