@@ -76,7 +76,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(kind=="connection") {
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
-        if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss || isCqlFamily(driver))a<<A::NewSchema;
+        if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss || supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver))a<<A::NewSchema;
         a<<A::NewQuery;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
@@ -288,7 +288,15 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if(usesJdbcCatalog(driver)) {
         if(isRoutineObject(kind) && driver==DatabaseKind::GaussDb)return {A::Definition,A::DebugSource,A::NewQuery,A::CopyName};
-        if(kind=="schema")return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::NewTable,A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
+        if (kind == "schema") {
+            QVector<A> actions{opened ? A::CloseDatabase : A::OpenDatabase};
+            if (supportsRestrictedSchemaDdl(driver)) {
+                actions << A::NamespaceProperties << A::NewSchema << A::DropNamespace;
+                if (supportsObjectCascade(driver, kind)) actions << A::DropCascade;
+                actions << A::Separator;
+            }
+            return actions << A::NewQuery << A::NewTable << A::SearchDatabase << A::Separator << A::Refresh << A::CopyName;
+        }
         if(kind=="table")return details({A::Preview,A::AlterTable,A::Separator,A::Refresh,A::CopyName});
         if(kind=="view")return {A::Preview,A::Separator,A::Refresh,A::CopyName};
         if(kind=="tables")return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
@@ -302,7 +310,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(driver==DatabaseKind::Dameng) {
         if(kind=="schema")
             return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,
-                    A::Separator,A::NewQuery,A::NewTable,A::DatabaseConsole,
+                    A::NewSchema,A::DropNamespace,A::DropCascade,A::Separator,A::NewQuery,A::NewTable,A::DatabaseConsole,
                     A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
         if(kind=="tables")
             return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
@@ -419,9 +427,10 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
     auto actions=nodeActions(n.kind,opened,driver);
-    if (isCqlFamily(driver) && n.kind == "schema" && isSystemKeyspace(n.schema)) {
+    if (n.kind == "schema" && protectedSchema(driver, n.schema)) {
         actions.removeAll(NodeAction::EditDatabase);
         actions.removeAll(NodeAction::DropNamespace);
+        actions.removeAll(NodeAction::DropCascade);
     }
     if((driver==DatabaseKind::Inceptor || driver==DatabaseKind::ArgoDb || (driver==DatabaseKind::Oscar && n.kind=="procedure")) && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::DropSource);
     if(driver==DatabaseKind::Oscar && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::CompileObject);

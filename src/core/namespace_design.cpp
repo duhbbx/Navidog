@@ -13,8 +13,11 @@ namespace {
 void require(bool condition,const QString& message) { if(!condition)throw std::runtime_error(message.toStdString()); }
 void identifier(const QString& name,DatabaseKind kind) {
     require(!name.trimmed().isEmpty() && !name.contains(QChar(0)),"请填写有效名称。");
-    const auto max=navidog::usesNativePostgres(kind)?63:kind==DatabaseKind::SQLServer?128:64;
-    require((navidog::usesNativePostgres(kind)?name.toUtf8().size():name.size())<=max,QString("名称过长；此数据库允许最多 %1 %2。").arg(max).arg(navidog::usesNativePostgres(kind)?"字节":"字符"));
+    const bool bytes = usesNativePostgres(kind) || kind == DatabaseKind::Db2 || kind == DatabaseKind::Dameng;
+    const int max = usesNativePostgres(kind) ? 63 : kind == DatabaseKind::H2 ? 256
+        : kind == DatabaseKind::SQLServer || bytes ? 128 : 64;
+    require((bytes ? name.toUtf8().size() : name.size()) <= max,
+        QString("名称过长；此数据库允许最多 %1 %2。").arg(max).arg(bytes ? "字节" : "字符"));
 }
 QString option(const QString& value) {
     require(QRegularExpression("^[A-Za-z0-9_]+$").match(value).hasMatch(),"字符集或排序规则名称无效。");return value;
@@ -119,9 +122,19 @@ std::optional<QString> editableKeyspaceReplication(const KeyspaceSettings& setti
     if (entries.isEmpty()) return std::nullopt;
     return entries.join('\n');
 }
+bool protectedSchema(DatabaseKind kind, const QString& name) {
+    const auto upper = name.toUpper();
+    if (isCqlFamily(kind)) return isSystemKeyspace(name);
+    if (kind == DatabaseKind::Db2) return upper.startsWith("SYS") || upper == "NULLID" || upper == "SQLJ";
+    if (kind == DatabaseKind::H2) return upper == "INFORMATION_SCHEMA" || upper == "PUBLIC";
+    if (kind == DatabaseKind::Dameng)
+        return QStringList{"SYS", "SYSDBA", "SYSSSO", "SYSAUDITOR", "SYSDBO", "CTISYS", "SYSGEO", "SYSJOB", "SYSBM", "SYSMAIL"}.contains(upper);
+    return false;
+}
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
     if(kind==NamespaceKind::Schema)return usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
-        driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || driver==DatabaseKind::Oracle || isCqlFamily(driver);
+        driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || driver==DatabaseKind::Oracle ||
+        supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver);
     return driver==DatabaseKind::SQLite || isMySqlFamily(driver) || isAnalyticalMySql(driver) ||
         usesNativePostgres(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer;
 }
@@ -137,6 +150,11 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         return "DROP KEYSPACE " + quoteIdentifier(name, profile.driver) + ";";
     }
     identifier(name,profile.driver);
+    if (kind == NamespaceKind::Schema && supportsRestrictedSchemaDdl(profile.driver)) {
+        require(!protectedSchema(profile.driver, name), "此入口只操作用户 Schema。");
+        require(!cascade || supportsObjectCascade(profile.driver, "schema"), "此数据库不支持级联删除 Schema。");
+        return "DROP SCHEMA " + quoteIdentifier(name, profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
+    }
     if(cascade) {
         require(kind==NamespaceKind::Schema && supportsObjectCascade(profile.driver,"schema"),"此数据库不支持级联删除该类命名空间。");
         const auto system=name.toLower();
@@ -169,6 +187,14 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         }
         auto db=connectDatabase(administration);
         if(cancel->load()){result.cancelled=true;return result;}
+        if (profile.driver == DatabaseKind::Dameng && kind == NamespaceKind::Schema) {
+            const auto owner = db->executeBound("SELECT USERNAME FROM SYS.ALL_USERS WHERE USERNAME=?", {name},
+                {2, 8192, 512}, cancel);
+            if (owner.cancelled || cancel->load()) { result.cancelled = true; return result; }
+            require(owner.error.isEmpty(), owner.error);
+            require(!owner.truncated && !owner.cellTruncated && owner.rows.isEmpty(),
+                "与数据库用户同名的默认 Schema 需要通过用户管理处理。");
+        }
         const auto executed=db->execute(sql,{},cancel);
         result.error=executed.error;
         result.cancelled=executed.cancelled;
@@ -192,7 +218,8 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     identifier(d.name,p.driver);if(!d.owner.isEmpty())identifier(d.owner,p.driver);
     auto q=[&](const QString& name){return quoteIdentifier(name,p.driver);};
     if(d.kind==NamespaceKind::Schema) {
-        require(!p.database.isEmpty(),"请先选择数据库。");
+        require(!p.database.isEmpty() || supportsRestrictedSchemaDdl(p.driver), "请先选择数据库。");
+        require(!protectedSchema(p.driver, d.name), "此名称由数据库保留。");
         if(navidog::usesNativePostgres(p.driver))require(!d.name.startsWith("pg_",Qt::CaseInsensitive),"pg_ 是 PostgreSQL 保留的 Schema 前缀。");
         require(p.driver!=DatabaseKind::DuckDb || d.owner.isEmpty(),"DuckDB Schema 没有所有者选项。");
         return "CREATE SCHEMA "+q(d.name)+(d.owner.isEmpty()?QString{}:" AUTHORIZATION "+q(d.owner))+";";
@@ -227,6 +254,12 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind k
             for(const auto& row:read("SHOW COLLATION").rows){options.collations<<row[0].toString();options.collationCharsets<<row[1].toString();}
         }else if(navidog::usesNativePostgres(p.driver) || p.driver==DatabaseKind::OpenGauss) {
             for(const auto& row:read("SELECT rolname FROM pg_roles ORDER BY rolname").rows)options.owners<<row[0].toString();
+        } else if (supportsRestrictedSchemaDdl(p.driver)) {
+            const auto owners = p.driver == DatabaseKind::Db2
+                ? "SELECT OWNER FROM SYSCAT.SCHEMATA WHERE OWNERTYPE='U' UNION SELECT RTRIM(CURRENT USER) FROM SYSIBM.SYSDUMMY1"
+                : p.driver == DatabaseKind::Dameng ? "SELECT USERNAME FROM SYS.ALL_USERS ORDER BY USERNAME"
+                : "SELECT USER_NAME FROM INFORMATION_SCHEMA.USERS ORDER BY USER_NAME";
+            for (const auto& row : read(owners).rows) options.owners << row.value(0).toString();
         }else if(p.driver==DatabaseKind::SQLServer) {
             if(kind==NamespaceKind::Schema)for(const auto& row:read("SELECT name FROM sys.database_principals WHERE type IN ('S','U','G','R') ORDER BY name").rows)options.owners<<row[0].toString();
             else for(const auto& row:read("SELECT name FROM sys.fn_helpcollations() ORDER BY name").rows)options.collations<<row[0].toString();

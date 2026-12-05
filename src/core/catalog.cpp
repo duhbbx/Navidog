@@ -940,6 +940,11 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
       return "SELECT name, USER_NAME(principal_id) AS owner FROM sys.schemas "
              "WHERE name = " +
              name + ";";
+    if (p.driver == DatabaseKind::Db2)
+      return "SELECT SCHEMANAME, OWNER, OWNERTYPE, CREATE_TIME, REMARKS FROM SYSCAT.SCHEMATA WHERE SCHEMANAME=" + name;
+    if (p.driver == DatabaseKind::H2)
+      return "SELECT SCHEMA_NAME, SCHEMA_OWNER, DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME "
+             "FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME=" + name;
     if (p.driver == DatabaseKind::Dameng)
       return "SELECT s.NAME AS schema_name,u.USERNAME AS owner,s.CRTDATE AS created "
              "FROM SYS.VSYSOBJECTS s LEFT JOIN SYS.ALL_USERS u ON u.USER_ID=s.PID "

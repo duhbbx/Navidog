@@ -1551,11 +1551,8 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
         return;
     if (kind == navidog::NamespaceKind::Schema && node.kind != "database" &&
         node.kind != "schema" &&
-        !((it->driver == navidog::DatabaseKind::Oracle ||
-           it->driver == navidog::DatabaseKind::DuckDb ||
-           it->driver == navidog::DatabaseKind::OpenGauss ||
-           navidog::isCqlFamily(it->driver)) &&
-          node.kind == "connection"))
+        !(node.kind == "connection" && (navidog::usesSchemaAtConnection(it->driver) ||
+          it->driver == navidog::DatabaseKind::DuckDb)))
         return;
     if (!promptPassword(*it))
         return;

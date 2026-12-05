@@ -4183,6 +4183,63 @@ private slots:
         QVERIFY2(again.error.isEmpty(), qPrintable(again.error));
     }
 
+private:
+    static void verifySchemaLifecycle(Database& db, const ConnectionProfile& profile, const Cancellation& token) {
+        const auto engine = profile.driver;
+        NamespaceDraft draft;
+        draft.kind = NamespaceKind::Schema;
+        draft.name = "NDG_SCHEMA_" + QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+        draft.owner = profile.user.toUpper();
+        const auto quoted = quoteIdentifier(draft.name, engine);
+        const auto table = quoted + ".NDG_ITEM";
+        const auto cleanup = qScopeGuard([&] {
+            try { db.execute("DROP TABLE " + table, {}, token); } catch (const std::exception&) {}
+            dropNamespace(profile, draft.kind, draft.name, token);
+        });
+        const auto options = loadNamespaceOptions(profile, draft.kind, token);
+        QVERIFY2(options.error.isEmpty(), qPrintable(options.error));
+        QVERIFY(options.owners.contains(draft.owner));
+        QVERIFY(nodeActions("connection", true, engine).contains(NodeAction::NewSchema));
+        const auto systemName = engine == DatabaseKind::H2 ? "PUBLIC" : engine == DatabaseKind::Db2 ? "SYSIBM" : "SYSDBA";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, dropNamespaceSql(profile, draft.kind, systemName));
+        const auto created = createNamespace(profile, draft, token);
+        QVERIFY2(created.applied, qPrintable(created.error));
+        const auto loaded = loadCatalog(db, profile, {}, token);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        const auto schema = std::find_if(loaded.nodes.cbegin(), loaded.nodes.cend(), [&](const auto& node) {
+            return node.kind == "schema" && node.schema == draft.name;
+        });
+        QVERIFY(schema != loaded.nodes.cend());
+        QVERIFY(nodeActions(*schema, true, engine).contains(NodeAction::DropNamespace));
+        auto protectedNode = *schema;
+        protectedNode.schema = systemName;
+        QVERIFY(!nodeActions(protectedNode, true, engine).contains(NodeAction::DropNamespace));
+        const auto details = readCatalogObjectDetails(db, profile, *schema, token);
+        QVERIFY2(details.error.isEmpty(), qPrintable(details.error));
+        QVERIFY(std::any_of(details.properties.cbegin(), details.properties.cend(), [&](const auto& entry) {
+            return entry.second.trimmed() == draft.owner;
+        }));
+        const auto dependency = db.execute("CREATE TABLE " + table + " (id INTEGER)", {}, token);
+        QVERIFY2(dependency.error.isEmpty(), qPrintable(dependency.error));
+        const auto guarded = dropNamespace(profile, draft.kind, draft.name, token);
+        QVERIFY(!guarded.applied);
+        QVERIFY(!guarded.error.isEmpty());
+        const bool cascade = engine != DatabaseKind::Db2;
+        if (!cascade) {
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, dropNamespaceSql(profile, draft.kind, draft.name, true));
+            const auto dropped = db.execute("DROP TABLE " + table, {}, token);
+            QVERIFY2(dropped.error.isEmpty(), qPrintable(dropped.error));
+        }
+        const auto removed = dropNamespace(profile, draft.kind, draft.name, token, cascade);
+        QVERIFY2(removed.applied, qPrintable(removed.error));
+        const auto after = loadCatalog(db, profile, {}, token);
+        QVERIFY2(after.error.isEmpty(), qPrintable(after.error));
+        QVERIFY(std::none_of(after.nodes.cbegin(), after.nodes.cend(), [&](const auto& node) {
+            return node.kind == "schema" && node.schema == draft.name;
+        }));
+    }
+
+private slots:
     void ownedJdbcTableGridEditing() {
         const auto kind = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND");
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
@@ -4203,6 +4260,7 @@ private slots:
         profile.tls = false;
         const auto db = connectDatabase(profile);
         const auto token = cancellation();
+        if (!openGauss) verifySchemaLifecycle(*db, profile, token);
         const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10);
         const auto name = openGauss ? "ndg_grid_" + suffix : "NDG_GRID_" + suffix.toUpper();
         const auto view = name + (openGauss ? "_v" : "_V");
@@ -4340,6 +4398,7 @@ private slots:
         profile.tls = false;
         auto db = connectDatabase(profile);
         const auto token = cancellation();
+        verifySchemaLifecycle(*db, profile, token);
         DataPageRequest request;
         request.node.kind = "table";
         request.node.name = request.node.object = "ITEMS";

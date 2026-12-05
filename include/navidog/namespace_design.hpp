@@ -34,6 +34,11 @@ struct NamespaceOptions {
 struct NamespaceResult { QString error; bool applied=false, cancelled=false, partial=false; };
 bool supportsNamespace(DatabaseKind,NamespaceKind);
 bool isSystemKeyspace(const QString& name);
+// These engines support explicit schemas within the current connection.
+constexpr bool supportsRestrictedSchemaDdl(DatabaseKind kind) {
+    return kind == DatabaseKind::Db2 || kind == DatabaseKind::Dameng || kind == DatabaseKind::H2;
+}
+bool protectedSchema(DatabaseKind, const QString& name);
 KeyspaceSettings readKeyspaceSettings(Database&, const QString& name, const Cancellation&);
 std::optional<QString> editableKeyspaceReplication(const KeyspaceSettings&);
 bool supportsNamespaceDrop(DatabaseKind,NamespaceKind);
