@@ -11,6 +11,7 @@ unsigned db2zBufferPoolPageSize(std::string_view name);
 class Db2zScriptStorage {
 public:
   std::optional<Diagnostic> observe(const ModelStatement &statement);
+  std::optional<Diagnostic> checkTable(const Db2zTableOptions &, const ModelDdl &) const;
 
 private:
   struct Database {
@@ -32,6 +33,8 @@ private:
   struct TableSpace {
     std::optional<Db2zSpaceLayout> layout;
     std::optional<Db2zPageNumbering> pageNumbering;
+    std::optional<Db2zEncoding> encoding;
+    std::optional<bool> logged;
     unsigned pageSize = 0;
     std::optional<std::uint64_t> initialPartitions, maxPartitions, dataSetSize;
     std::optional<std::string> group;

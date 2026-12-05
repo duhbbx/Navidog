@@ -329,6 +329,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   ModelDdl out;
   out.object = in.object;
   out.db2iObject = in.db2iObject;
+  out.db2zTable = in.db2zTable;
   out.mysqlAlterDirectives = in.mysqlAlterDirectives;
   out.name = qualified(in.name);
   if (in.postgresForeignTable) {

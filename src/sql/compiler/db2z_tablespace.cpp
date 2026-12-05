@@ -97,7 +97,17 @@ std::optional<Diagnostic> Db2zScriptStorage::observeTableSpace(
       : database.name == "DSNDB07" ? std::optional<bool>{true}
       : database.name == "DSNDB04" ? std::optional<bool>{false} : std::nullopt;
   auto next = found != spaces_.end() && found->second ? *found->second : TableSpace{};
-  if (create) next.layout = options.layout;
+  if (create) {
+    next.layout = options.layout;
+    next.logged = true;
+    if (dbOptions && database.name != "DSNDB04") next.encoding = dbOptions->encoding;
+  }
+  if (options.encoding) next.encoding = options.encoding->scheme;
+  if (options.logged) {
+    if (database.name == "DSNDB06" || workFile.value_or(false))
+      return invalid(options.logged->origin, "LOGGED and NOT LOGGED are unavailable in this Db2 for z/OS system table space");
+    next.logged = options.logged->value;
+  }
 
   const auto pool = options.bufferPool ? options.bufferPool
       : create && dbOptions ? dbOptions->bufferPool : std::nullopt;
@@ -225,6 +235,58 @@ std::optional<Diagnostic> Db2zScriptStorage::observeTableSpace(
   if (!create && (options.tuning.dataSetGigabytes || options.dropPendingChanges)) next.dataSetSize.reset();
   if (!create && (options.bufferPool || options.dropPendingChanges)) next.pageSize = 0;
   spaces_.insert_or_assign(key, std::move(next));
+  return {};
+}
+
+std::optional<Diagnostic> Db2zScriptStorage::checkTable(const Db2zTableOptions &table, const ModelDdl &ddl) const {
+  const TableSpace *space = nullptr;
+  if (table.location) {
+    const auto &location = *table.location;
+    const auto &database = location.database;
+    const auto &target = location.target;
+    if (target && (target->name.empty() || target->name.size() > 8))
+      return invalid(target->origin, "Db2 for z/OS physical names require 1 to 8 bytes");
+    if (database) {
+      if (database->name.empty() || database->name.size() > 8)
+        return invalid(database->origin, "Db2 for z/OS database names require 1 to 8 bytes");
+      const auto found = databases_.find(database->name);
+      if (found != databases_.end() && !found->second)
+        return invalid(database->origin, "Db2 for z/OS database was dropped earlier in this script: " + database->name);
+      if (database->name == "DSNDB06" || database->name == "DSNDB07" || db2zImplicitDatabase(database->name) ||
+          (found != databases_.end() && found->second->workFile.value_or(false)))
+        return invalid(database->origin, "Db2 for z/OS base tables cannot be placed in this system database");
+      if (target) {
+        const auto defined = spaces_.find({database->name, target->name});
+        if (defined != spaces_.end()) {
+          if (!defined->second) return invalid(target->origin, "Db2 for z/OS table space was dropped earlier in this script");
+          space = &*defined->second;
+        }
+      }
+    }
+    if (location.kind == Db2zTableLocation::Kind::TableSpace && table.logged)
+      return invalid(table.logged->origin, "a Db2 for z/OS table in an explicit table space inherits its logging");
+  }
+  if (table.encoding && space && space->encoding && table.encoding->scheme != *space->encoding)
+    return invalid(table.encoding->origin, "Db2 for z/OS table encoding must match the table space encoding");
+  if (table.dataCapture && table.dataCapture->value &&
+      ((table.logged && !table.logged->value) || (space && space->logged == false)))
+    return invalid(table.dataCapture->origin, "Db2 for z/OS DATA CAPTURE CHANGES requires a logged table space");
+  if (table.obid && table.obid->value <= 1)
+    return invalid(table.obid->origin, "Db2 for z/OS OBID must be greater than 1");
+  if (table.editProcedure) {
+    const auto &edit = *table.editProcedure;
+    const bool attributes = !edit.rowAttributes || edit.rowAttributes->value;
+    for (const auto &column : ddl.definitions) {
+      const auto type = column.type.name.size() == 1 ? column.type.name.front() : std::string{};
+      const bool lob = type == "BLOB" || type == "CLOB" || type == "DBCLOB" || type == "BINARY LARGE OBJECT" ||
+                       type == "CHARACTER LARGE OBJECT" || type == "CHAR LARGE OBJECT";
+      if (lob || (attributes && (type == "ROWID" || type == "XML" || column.identity != IdentityKind::None)))
+        return invalid(column.origin, "Db2 for z/OS EDITPROC is incompatible with the column type or identity attribute");
+      if (attributes && column.name.size() > 18 && std::all_of(column.name.begin(), column.name.end(),
+            [](unsigned char c) { return c < 128; }))
+        return invalid(column.origin, "Db2 for z/OS EDITPROC WITH ROW ATTRIBUTES limits column names to 18 EBCDIC characters");
+    }
+  }
   return {};
 }
 

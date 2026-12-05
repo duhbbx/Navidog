@@ -882,11 +882,72 @@ public:
     }
     out << ']';
   }
+  void db2zTable(const Db2zTableOptions &table) {
+    const auto identifier = [&](const Db2zIdentifier &name) {
+      out << "{\"name\":";
+      value(name.name);
+      key("range"); range(name.origin);
+      out << '}';
+    };
+    const auto option = [&](const char *name, const auto &setting, auto emit) {
+      if (!setting) return;
+      key(name);
+      out << "{\"value\":";
+      emit(setting->value);
+      key("range"); range(setting->origin);
+      out << '}';
+    };
+    const auto boolean = [&](bool enabled) { value(enabled); };
+    key("db2zTable");
+    out << "{\"location\":";
+    if (table.location) {
+      constexpr const char *kinds[]{"unqualified", "database", "tablespace"};
+      out << "{\"kind\":";
+      value(std::string(kinds[static_cast<unsigned>(table.location->kind)]));
+      if (table.location->database) { key("database"); identifier(*table.location->database); }
+      if (table.location->target) { key("target"); identifier(*table.location->target); }
+      key("range"); range(table.location->origin);
+      out << '}';
+    } else {
+      out << "null";
+    }
+    if (table.encoding) {
+      constexpr const char *encodings[]{"ascii", "ebcdic", "unicode"};
+      key("encoding");
+      out << "{\"scheme\":";
+      value(std::string(encodings[static_cast<unsigned>(table.encoding->scheme)]));
+      key("range"); range(table.encoding->origin);
+      out << '}';
+    }
+    if (table.editProcedure) {
+      key("editProcedure");
+      out << "{\"program\":";
+      identifier(table.editProcedure->program);
+      option("rowAttributes", table.editProcedure->rowAttributes, boolean);
+      out << '}';
+    }
+    if (table.validationProcedure) {
+      key("validationProcedure");
+      identifier(*table.validationProcedure);
+    }
+    option("obid", table.obid, [&](std::uint64_t id) { out << id; });
+    option("audit", table.audit, [&](Db2zTableAudit audit) {
+      constexpr const char *audits[]{"none", "changes", "all"};
+      value(std::string(audits[static_cast<unsigned>(audit)]));
+    });
+    option("restrictOnDrop", table.restrictOnDrop, boolean);
+    option("dataCapture", table.dataCapture, boolean);
+    option("logged", table.logged, boolean);
+    option("volatile", table.volatileTable, boolean);
+    option("append", table.append, boolean);
+    out << '}';
+  }
   template <class N, class Q> void ddl(const BasicDdl<N, Q> &d) {
     out << "{\"object\":";
     value(std::string(objectKindName(d.object)));
     key("name");
     list(d.name);
+    if (d.db2zTable) db2zTable(*d.db2zTable);
     if (d.db2iObject) {
       const auto &options = *d.db2iObject;
       key("db2iObject");

@@ -1278,6 +1278,10 @@ private:
   Db2zDatabaseOptions databaseOptions(bool create);
   Db2zStorageGroupOptions stogroupOptions(bool create);
   void tableSpaceCommand(Db2zStorageCommand &, StatementKind);
+  bool customTableOption(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool db2zTableOption(DdlSyntax &, bool create);
+  Db2zTableLocation tableLocation();
   bool tableSpaceOption(Db2zTableSpaceOptions &, bool create);
   bool spaceTuningOption(Db2zSpaceTuning &, bool alter);
   Db2zSpacePartition spacePartition(bool alter);

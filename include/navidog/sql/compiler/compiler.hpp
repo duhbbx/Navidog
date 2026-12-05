@@ -1715,6 +1715,26 @@ struct Db2zStorageCommand {
   std::variant<Db2zDatabaseOptions, Db2zStorageGroupOptions, Db2zTableSpaceOptions> options;
   SourceRange origin;
 };
+struct Db2zTableLocation {
+  enum class Kind : std::uint8_t { Unqualified, Database, TableSpace };
+  Kind kind;
+  std::optional<Db2zIdentifier> database, target;
+  SourceRange origin;
+};
+enum class Db2zTableAudit : std::uint8_t { None, Changes, All };
+struct Db2zEditProcedure {
+  Db2zIdentifier program;
+  std::optional<Db2zSpaceValue<bool>> rowAttributes;
+};
+struct Db2zTableOptions {
+  std::optional<Db2zTableLocation> location;
+  std::optional<Db2zEncodingClause> encoding;
+  std::optional<Db2zEditProcedure> editProcedure;
+  std::optional<Db2zIdentifier> validationProcedure;
+  std::optional<Db2zSpaceValue<std::uint64_t>> obid;
+  std::optional<Db2zSpaceValue<Db2zTableAudit>> audit;
+  std::optional<Db2zSpaceValue<bool>> restrictOnDrop, dataCapture, logged, volatileTable, append;
+};
 enum class Db2iLabelStyle : std::uint8_t { ObjectText, ColumnText, ColumnHeading };
 template<class Name> struct BasicDb2iLabelEntry {
   std::optional<Name> column, resolvedColumn;
@@ -4658,6 +4678,7 @@ struct BasicCouchbaseIndex {
 };
 template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
+  std::shared_ptr<const Db2zTableOptions> db2zTable = {};
   std::optional<BasicCouchbaseNamespace<Name>> couchbaseNamespace;
   std::optional<BasicCouchbaseIndex<Name>> couchbaseIndex;
   std::optional<BasicCqlLayout<Name>> cqlLayout;
@@ -5340,6 +5361,7 @@ struct TableDefinition {
   std::shared_ptr<const AthenaCatalogLayout> athenaLayout = {};
   std::optional<SapAseLockScheme> sapAseLockScheme = {};
   std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
+  std::shared_ptr<const Db2zTableOptions> db2zTable = {};
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;

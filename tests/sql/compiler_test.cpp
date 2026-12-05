@@ -1000,6 +1000,31 @@ void db2zTableSpaceProfile() {
   CHECK(has(*unsupported, DiagnosticCode::UnsupportedVersion));
   CHECK(!compile(Dialect::Db2, "CREATE TABLESPACE TMP IN DSNDB07 FOR DGTT;")->ok());
 }
+void db2zTablePlacement() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Db2ForZos;
+  const auto compiled = compile(Dialect::Db2, R"sql(
+    CREATE DATABASE SALESD;
+    CREATE TABLESPACE SALESTS IN SALESD CCSID UNICODE;
+    CREATE TABLE APP.ORDERS (ID INT) IN SALESD.SALESTS CCSID UNICODE
+        DATA CAPTURE CHANGES WITH RESTRICT ON DROP;
+    ALTER TABLE APP.ORDERS DROP RESTRICT ON DROP;
+    SELECT ID FROM APP.ORDERS;
+    DROP TABLESPACE SALESD.SALESTS;
+  )sql", options);
+  success(*compiled);
+  const auto &created = *compiled->model.at(compiled->model.roots.at(2) - 1).ddl->db2zTable;
+  CHECK(created.location->kind == Db2zTableLocation::Kind::TableSpace);
+  CHECK(created.location->database->name == "SALESD" && created.location->target->name == "SALESTS");
+  CHECK(compiled->source.slice(created.location->origin) == "IN SALESD.SALESTS");
+  CHECK(created.dataCapture->value && created.restrictOnDrop->value);
+  const auto &select = compiled->model.at(compiled->model.roots.at(4) - 1);
+  const auto &bound = *select.tables.front().definition;
+  CHECK(bound.schema == "APP" && bound.name == "ORDERS");
+  CHECK(bound.db2zTable && !bound.db2zTable->restrictOnDrop->value);
+  CHECK(dumpAST(*compiled).find("\"db2zTable\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"restrictOnDrop\":{\"value\":false") != std::string::npos);
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -12200,6 +12225,7 @@ int main() {
       {"Db2 for i LABEL preserves heading and text bindings", db2iLabelMetadata},
       {"Db2 for z/OS physical storage structure and canonical names", db2zStorageProfile},
       {"Db2 for z/OS table space allocation and range partitions", db2zTableSpaceProfile},
+      {"Db2 for z/OS table placement is separate from SQL schema binding", db2zTablePlacement},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

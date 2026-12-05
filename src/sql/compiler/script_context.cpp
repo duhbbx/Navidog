@@ -209,6 +209,11 @@ struct ScriptContext::Impl {
   bool vitessInTransaction = false;
   std::unique_ptr<VitessScriptVSchema> vitessVSchema;
   std::unique_ptr<Db2zScriptStorage> db2zStorage;
+  Db2zScriptStorage &db2zCatalog() {
+    if (!db2zStorage) db2zStorage = std::make_unique<Db2zScriptStorage>();
+    return *db2zStorage;
+  }
+  std::optional<Diagnostic> observeDb2zStorage(const ModelStatement &);
   std::optional<bool> oracleGroupByPosition;
   struct OracleTablespace {
     OracleStorageKind kind;
@@ -2907,6 +2912,37 @@ std::optional<Diagnostic> ScriptContext::Impl::observeCqlKeyspace(const ModelSta
   return {};
 }
 
+std::optional<Diagnostic> ScriptContext::Impl::observeDb2zStorage(const ModelStatement &query) {
+  const auto &command = *query.db2zStorage;
+  const auto *space = std::get_if<Db2zTableSpaceOptions>(&command.options);
+  const bool dropDatabase = query.kind == StatementKind::Drop && std::holds_alternative<Db2zDatabaseOptions>(command.options);
+  const bool dropSpace = query.kind == StatementKind::Drop && space;
+  const bool disableLogging = space && space->logged && !space->logged->value;
+  std::vector<DeclaredRelation *> removed;
+  if (dropDatabase || dropSpace || disableLogging) {
+    const auto database = dropDatabase ? command.name.name : space->database ? space->database->name : "DSNDB04";
+    for (auto &[key, relation] : relations) {
+      (void)key;
+      if (relation.state != State::Present || !relation.table.db2zTable) continue;
+      const auto &table = *relation.table.db2zTable;
+      if (!table.location || !table.location->database || table.location->database->name != database) continue;
+      if (!dropDatabase && (!table.location->target || table.location->target->name != command.name.name)) continue;
+      if (disableLogging && table.dataCapture && table.dataCapture->value)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, space->logged->origin,
+                          "Db2 for z/OS DATA CAPTURE CHANGES requires this table space to remain logged"};
+      if (dropDatabase || dropSpace) {
+        if (table.restrictOnDrop && table.restrictOnDrop->value)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, command.name.origin,
+                            "Db2 for z/OS table restricts dropping its physical storage: " + relation.table.name};
+        removed.push_back(&relation);
+      }
+    }
+  }
+  if (auto error = db2zCatalog().observe(query)) return error;
+  for (auto *relation : removed) *relation = DeclaredRelation{State::Absent, {}};
+  return {};
+}
+
 std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program, QueryId id) {
   if (program.sourceExtension != SqlExtension::AuroraDsql || !id || id > program.queries.size())
     return observeStatement(program, id);
@@ -3279,10 +3315,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (q.db2zStorage) {
-    if (!d->db2zStorage) d->db2zStorage = std::make_unique<Db2zScriptStorage>();
-    return d->db2zStorage->observe(q);
-  }
+  if (q.db2zStorage) return d->observeDb2zStorage(q);
   if (q.db2SetIsolation) {
     d->names.db2SessionIsolation = q.db2SetIsolation->level;
     return {};
@@ -4509,6 +4542,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
           return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                             "DROP TABLE and DROP FOREIGN TABLE address different relation kinds"};
     }
+    if (program.sourceExtension == SqlExtension::Db2ForZos && ddl.object == ObjectKind::Table)
+      for (const auto &name : names)
+        if (const auto table = findTable(ddlNames, name); table && table->db2zTable &&
+            table->db2zTable->restrictOnDrop && table->db2zTable->restrictOnDrop->value)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                            "Db2 for z/OS table is protected by RESTRICT ON DROP: " + table->name};
     for (const auto &name : names) {
       if (ddlNames.db2iLibraryLookup && name.size() == 1 && !tableLookupComplete(ddlNames, name)) continue;
       auto target = targetKey(name);
@@ -4618,6 +4657,21 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       table = *q.derivedTableDefinition;
     } else if (q.source) {
       table = d->output(program, q.source);
+    }
+    if (ddl.db2zTable) {
+      if (auto error = d->db2zCatalog().checkTable(*ddl.db2zTable, ddl)) return error;
+      const auto &location = ddl.db2zTable->location;
+      if (location && location->kind == Db2zTableLocation::Kind::TableSpace)
+        for (const auto &[identity, relation] : d->relations) {
+          if (relation.state != State::Present || !relation.table.db2zTable) continue;
+          const auto &previousLocation = relation.table.db2zTable->location;
+          if (previousLocation && previousLocation->kind == Db2zTableLocation::Kind::TableSpace &&
+              previousLocation->database->name == location->database->name &&
+              previousLocation->target->name == location->target->name)
+            return Diagnostic{DiagnosticCode::InvalidQueryShape, location->target->origin,
+                              "Db2 for z/OS universal table space already contains a table: " + identity.name};
+        }
+      table.db2zTable = ddl.db2zTable;
     }
     if (isDb2ForI(program.sourceExtension)) {
       table.db2iObject = ddl.db2iObject;
@@ -5007,6 +5061,28 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (auto error = declareAuroraDsqlConstraints(table, ddl)) return error;
     if (db2iReplacement) return putTable(key, std::move(table), false, std::move(db2iReplacement));
     return putTable(key, std::move(table), false, std::move(parentEdit));
+  }
+  if (q.kind == StatementKind::Alter && ddl.db2zTable) {
+    auto found = findTable(q.context, ddl.name);
+    if (!found) {
+      if (tableLookupComplete(q.context, ddl.name))
+        return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "Db2 for z/OS ALTER TABLE target is missing"};
+      return {};
+    }
+    if (found->kind != ObjectKind::Table)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Db2 for z/OS table options require a base table"};
+    auto table = found->db2zTable ? std::make_shared<Db2zTableOptions>(*found->db2zTable)
+                                 : std::make_shared<Db2zTableOptions>();
+    const auto &updated = *ddl.db2zTable;
+    if (updated.restrictOnDrop) table->restrictOnDrop = updated.restrictOnDrop;
+    if (updated.dataCapture) table->dataCapture = updated.dataCapture;
+    if (updated.audit) table->audit = updated.audit;
+    if (updated.validationProcedure) table->validationProcedure = updated.validationProcedure;
+    if (updated.volatileTable) table->volatileTable = updated.volatileTable;
+    if (updated.append) table->append = updated.append;
+    if (auto error = d->db2zCatalog().checkTable(*table, ddl)) return error;
+    found->db2zTable = std::move(table);
+    return putTable(std::move(key), std::move(*found), true);
   }
   if (q.kind == StatementKind::Alter) {
     auto found = findTable(q.context, ddl.name);
