@@ -1,5 +1,6 @@
 #include "data_pane.hpp"
 #include "components.hpp"
+#include "navidog/node_actions.hpp"
 #include "navidog/operation_timing.hpp"
 #include "navidog/query_service.hpp"
 #include "result_grid.hpp"
@@ -114,8 +115,16 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
       driver_(p.driver), node(n) {
     kind=navidog::WorkspaceTabKind::TableData;profileId=p.id;database=n.database;page.request.node=n;pending.node=n;setObjectName("tableDataPane");
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
-    auto* toolbar=new QWidget;toolbar->setObjectName("dataToolbar");auto* tools=new QHBoxLayout(toolbar);navidog::ui::compactToolbarRow(tools,3,3);
-    auto button=[&](const char* text,const char* name,navidog::ui::QuickActionIcon icon){auto* b=new navidog::ui::Button(text,name,icon);tools->addWidget(b);return b;};
+    auto* toolbar = new navidog::ui::OverflowStrip;
+    toolbar->setObjectName("dataToolbar");
+    auto* tools = toolbar->row();
+    QList<QToolButton*> toolbarButtons;
+    auto button = [&](const char* text, const char* name, navidog::ui::QuickActionIcon icon) {
+        auto* tool = new navidog::ui::Button(text, name, icon);
+        tools->addWidget(tool);
+        toolbarButtons << tool;
+        return tool;
+    };
     using Icon = navidog::ui::QuickActionIcon;
     refresh = button("刷新", "refreshData", Icon::Refresh);
     autoRefreshButton_ = button("自动刷新", "dataAutoRefresh", Icon::Events);
@@ -136,7 +145,46 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     autoRefresh_ = new QTimer(this);
     autoRefresh_->setObjectName("tableDataRefreshTimer");
     connect(autoRefresh_, &QTimer::timeout, this, &DataPane::refreshAutomatically);
-    add=button("新增记录","insertDataRow", Icon::Add);remove=button("删除所选行","deleteDataRow", Icon::Remove);commit=button("提交修改","commitData",Icon::Check);navidog::ui::setButtonIcon(commit,Icon::Check,Qt::white);commit->setProperty("primary",true);discard=button("放弃修改","discardData", Icon::Undo);auto* cell=button("查看单元格","viewDataCell", Icon::Views);stop=button("停止","stopData", Icon::Stop);tools->addStretch();layout->addWidget(toolbar);
+    add=button("新增记录","insertDataRow", Icon::Add);remove=button("删除所选行","deleteDataRow", Icon::Remove);commit=button("提交修改","commitData",Icon::Check);navidog::ui::setButtonIcon(commit,Icon::Check,Qt::white);commit->setProperty("primary",true);discard=button("放弃修改","discardData", Icon::Undo);auto* cell=button("查看单元格","viewDataCell", Icon::Views);stop=button("停止","stopData", Icon::Stop);
+    tools->addStretch();
+    using NodeAction = navidog::NodeAction;
+    using TableAction = navidog::TableAction;
+    const auto actions = navidog::baseNodeActions(node.kind, true, p.driver);
+    if (actions.contains(NodeAction::AlterTable)) {
+        auto* design = button("表结构", "dataEditTableStructure", Icon::EditTable);
+        connect(design, &QToolButton::clicked, this, &DataPane::tableDesignRequested);
+        objectButtons_ << design;
+    }
+    if (actions.contains(NodeAction::ObjectProperties)) {
+        auto* properties = button(node.kind == "view" ? "视图属性" : "表属性", "dataShowTableProperties", Icon::Info);
+        connect(properties, &QToolButton::clicked, this, &DataPane::tablePropertiesRequested);
+        objectButtons_ << properties;
+    }
+    const struct { NodeAction available; TableAction task; Icon icon; } dataTools[] = {
+        {NodeAction::ImportTable, TableAction::ImportCsv, Icon::Import},
+        {NodeAction::ExportTable, TableAction::ExportCsv, Icon::Export},
+        {NodeAction::Dictionary, TableAction::Dictionary, Icon::Document},
+        {NodeAction::GenerateTableData, TableAction::GenerateData, Icon::Automation}
+    };
+    QMenu* dataMenu = nullptr;
+    for (const auto& [available, task, icon] : dataTools) {
+        const auto writes = navidog::tableActionWrites(task);
+        if (!actions.contains(available) || !navidog::supportsTableAction(p.driver, task) ||
+            (writes && (p.readOnly || p.http.enabled)))
+            continue;
+        if (!dataMenu) {
+            auto* toolsButton = button("数据工具", "dataTableTools", Icon::Settings);
+            dataMenu = navidog::ui::attachToolbarMenu(toolsButton);
+            objectButtons_ << toolsButton;
+        }
+        const auto text = task == TableAction::ExportCsv ? QString("导出整表") : navidog::tableActionName(task);
+        auto* item = navidog::ui::addIconAction(*dataMenu, icon, text, this,
+                                               [this, task] { emit tableTaskRequested(task); });
+        if (writes)
+            writeTools_ << item;
+    }
+    toolbar->complete(std::move(toolbarButtons));
+    layout->addWidget(toolbar);
     auto* filter=new QWidget;filter->setObjectName("dataFilterToolbar");auto* controls=new QHBoxLayout(filter);navidog::ui::compactToolbarRow(controls,3,3);
     filterColumn=new navidog::ui::Select;filterColumn->setObjectName("dataFilterColumn");filterColumn->addItem("筛选字段",-1);controls->addWidget(filterColumn);
     filterOp=new navidog::ui::Select;filterOp->setObjectName("dataFilterOperator");
@@ -149,7 +197,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     navidog::ui::retainResultColumnVisibility(*grid);
     auto* footer=new QWidget;auto* nav=new QHBoxLayout(footer);navidog::ui::compactToolbarRow(nav,3,3);
     first=new navidog::ui::Button("首页","firstDataPage", navidog::ui::QuickActionIcon::First);previous=new navidog::ui::Button("上一页","previousDataPage", navidog::ui::QuickActionIcon::Previous);next=new navidog::ui::Button("下一页","nextDataPage", navidog::ui::QuickActionIcon::Next);nav->addWidget(first);nav->addWidget(previous);nav->addWidget(next);
-    pageSize=new navidog::ui::Select;pageSize->setObjectName("dataPageSize");for(int size:{100,250,500,1000})pageSize->addItem(QString::number(size)+" 行 / 页",size);nav->addWidget(pageSize);summary=new QLabel("点击刷新加载数据");summary->setObjectName("dataSummary");nav->addWidget(summary,1);auto* exportButton=new navidog::ui::Button("导出","exportDataCsv", navidog::ui::QuickActionIcon::Export);nav->addWidget(exportButton);layout->addWidget(footer);
+    pageSize=new navidog::ui::Select;pageSize->setObjectName("dataPageSize");for(int size:{100,250,500,1000})pageSize->addItem(QString::number(size)+" 行 / 页",size);nav->addWidget(pageSize);summary=new QLabel("点击刷新加载数据");summary->setObjectName("dataSummary");summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);nav->addWidget(summary,1);auto* exportButton=new navidog::ui::Button("导出","exportDataCsv", navidog::ui::QuickActionIcon::Export);nav->addWidget(exportButton);layout->addWidget(footer);
     columns_ = new navidog::ui::Button("显示字段", "dataResultColumns", Icon::Columns);
     columnJump_ = new navidog::ui::Button("跳转列", "dataResultColumnJump", Icon::Locate);
     nav->insertWidget(nav->count() - 1, columns_);
@@ -232,6 +280,10 @@ void DataPane::updateActions() {
     autoRefreshButton_->setEnabled(loaded || autoRefresh_->isActive());
     columns_->setEnabled(loaded && !busy_ && model->columnCount() > 0);
     columnJump_->setEnabled(columns_->isEnabled());
+    for (auto* button : objectButtons_)
+        button->setEnabled(!busy_ && !blocked);
+    for (auto* action : writeTools_)
+        action->setEnabled(loaded && !dirty && !busy_ && !blocked);
     stop->setEnabled(operation_ != Operation::Idle);
     first->setEnabled(!busy_ && loaded && !dirty && page.request.offset > 0);
     previous->setEnabled(!busy_ && !dirty && !history_.isEmpty());

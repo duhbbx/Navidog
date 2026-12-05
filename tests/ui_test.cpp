@@ -10634,6 +10634,80 @@ a
         QCOMPARE(firstFinished.count(), 0);
     }
 
+    void dataPaneObjectToolsStayScopedToItsTable() {
+        QTemporaryDir directory;
+        MainWindow window(directory.path());
+        window.show();
+        auto* tree = window.findChild<QTreeWidget*>("connectionTree");
+        auto* connection = tree->topLevelItem(0);
+        connection->setExpanded(true);
+        QTRY_COMPARE(connection->childCount(), 1);
+        auto* database = connection->child(0);
+        database->setExpanded(true);
+        QTRY_VERIFY(database->childCount() > 0);
+        auto* tables = database->child(0);
+        tables->setExpanded(true);
+        QTRY_COMPARE(tables->childCount(), 2);
+        auto* customers = tables->child(0);
+        QCOMPARE(customers->text(0), QString("customers"));
+        tree->itemDoubleClicked(customers, 0);
+        tree->setCurrentItem(tables->child(1));
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* pane = qobject_cast<DataPane*>(tabs->currentWidget());
+        QVERIFY(pane);
+        QTRY_VERIFY(pane->isLoaded());
+
+        auto* structure = pane->findChild<QToolButton*>("dataEditTableStructure");
+        QVERIFY(structure);
+        QVERIFY(structure->isEnabled());
+        structure->click();
+        auto* table = qobject_cast<TablePane*>(tabs->currentWidget());
+        QVERIFY(table);
+        QCOMPARE(table->tableNode().object, QString("customers"));
+        QTRY_VERIFY(table->originalDefinition().detailsLoaded);
+        tabs->setCurrentWidget(pane);
+        const int tabCount = tabs->count();
+        structure->click();
+        QCOMPARE(tabs->currentWidget(), table);
+        QCOMPARE(tabs->count(), tabCount);
+
+        tabs->setCurrentWidget(pane);
+        auto* properties = pane->findChild<QToolButton*>("dataShowTableProperties");
+        QVERIFY(properties);
+        properties->click();
+        auto* details = window.findChild<QDialog*>("objectPropertiesDialog");
+        QVERIFY(details);
+        QVERIFY(details->windowTitle().startsWith("customers"));
+        auto* grid = details->findChild<QTableView*>("objectPropertiesGrid");
+        QTRY_VERIFY(grid->model()->rowCount() > 2);
+        details->close();
+        auto* service = window.findChild<navidog::QueryService*>();
+        QTRY_VERIFY(!service->busy());
+
+        auto* tools = pane->findChild<QToolButton*>("dataTableTools");
+        QVERIFY(tools);
+        QVERIFY(tools->menu());
+        const auto actions = tools->menu()->actions();
+        const auto import = std::find_if(actions.cbegin(), actions.cend(), [](const auto* action) {
+            return action->text() == "导入向导";
+        });
+        QVERIFY(import != actions.cend());
+        QVERIFY((*import)->isEnabled());
+        (*import)->trigger();
+        auto* task = window.findChild<QDialog*>("tableTaskDialog");
+        QVERIFY(task);
+        QCOMPARE(task->findChild<QComboBox*>("taskTable")->currentText(), QString("customers"));
+        task->reject();
+
+        auto* model = qobject_cast<DataGridModel*>(pane->findChild<QTableView*>("dataGrid")->model());
+        QVERIFY(model);
+        model->addRow();
+        QVERIFY(pane->dirty());
+        QVERIFY(!(*import)->isEnabled());
+        model->discard();
+        QVERIFY((*import)->isEnabled());
+    }
+
     void tableDataBulkDeleteAndAutomaticRefreshKeepDraftsSafe() {
         QTemporaryDir directory;
         navidog::ConnectionProfile profile;

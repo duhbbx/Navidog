@@ -206,6 +206,7 @@ class MainWindow final : public QMainWindow {
              navidog::WorkspaceTabKind kind = navidog::WorkspaceTabKind::Query,
              const QString &schema = {}, bool forceSqlEditor = false);
     void openTableDesigner(QTreeWidgetItem *, bool existing);
+    void openTableDesigner(const QString &id, navidog::CatalogNode, bool existing);
     TablePane *createTablePane(const navidog::ConnectionProfile &,
                                const navidog::CatalogNode &, bool existing);
     void editTableChild(QTreeWidgetItem *, int operation = 0);
@@ -258,6 +259,8 @@ class MainWindow final : public QMainWindow {
     bool bulkTableBusy_ = false;
     void bulkTableDialog(const QString &, const navidog::CatalogNode &, bool drop);
     void tableTaskDialog(QTreeWidgetItem *, navidog::TableAction,
+                         const QString &option = {}, bool withData = true, bool cascade = false);
+    void tableTaskDialog(const QString &id, navidog::CatalogNode, navidog::TableAction,
                          const QString &option = {}, bool withData = true, bool cascade = false);
     void pasteTable(QTreeWidgetItem *);
     int addWorkspaceTab(WorkspacePane *, const QString &, const QIcon &icon = {});

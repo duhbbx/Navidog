@@ -1,3 +1,4 @@
+#include "navidog/database_tools.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sequence_design.hpp"
@@ -1031,6 +1032,15 @@ DataPane *MainWindow::createDataPane(const navidog::ConnectionProfile &p,
     connect(pane, &DataPane::operationFinished, this, &MainWindow::queryFinished);
     connect(pane, &DataPane::statusChanged, status_, &QLabel::setText);
     connect(pane, &DataPane::errorOccurred, this, &MainWindow::showError);
+    connect(pane, &DataPane::tableDesignRequested, this, [this, pane] {
+        openTableDesigner(pane->profileId, pane->tableNode(), true);
+    });
+    connect(pane, &DataPane::tablePropertiesRequested, this, [this, pane] {
+        showObjectProperties(pane->profileId, pane->tableNode());
+    });
+    connect(pane, &DataPane::tableTaskRequested, this, [this, pane](navidog::TableAction task) {
+        tableTaskDialog(pane->profileId, pane->tableNode(), task);
+    });
     connect(pane, &DataPane::tabTitleChanged, this, [this, pane](const QString &title) {
         if (const auto index = tabs_->indexOf(pane); index >= 0)
             tabs_->setTabText(index, title);
@@ -1125,8 +1135,10 @@ void MainWindow::handleTableStructureSaved(const QString &id, const navidog::Cat
 void MainWindow::openTableDesigner(QTreeWidgetItem *item, bool existing) {
     if (!item)
         return;
-    auto n = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
-    auto id = item->data(0, Qt::UserRole).toString();
+    openTableDesigner(item->data(0, Qt::UserRole).toString(),
+                      item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>(), existing);
+}
+void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bool existing) {
     if (existing ? n.kind != "table"
                  : (n.kind != "schema" && n.kind != "database" &&
                     n.kind != "tables" && n.kind != "tableGroup" &&
@@ -1721,14 +1733,21 @@ void MainWindow::openTableView(QTreeWidgetItem *item, const QJsonObject &view) {
 void MainWindow::tableTaskDialog(QTreeWidgetItem *item,
                                  navidog::TableAction action,
                                  const QString &option, bool withData, bool cascade) {
-    if (!item || service_.busy())
+    if (item)
+        tableTaskDialog(item->data(0, Qt::UserRole).toString(),
+                        item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>(),
+                        action, option, withData, cascade);
+}
+void MainWindow::tableTaskDialog(const QString &id, navidog::CatalogNode node,
+                                 navidog::TableAction action,
+                                 const QString &option, bool withData, bool cascade) {
+    if (service_.busy())
         return;
-    const auto id = item->data(0, Qt::UserRole).toString();
-    auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
     if (profile == profiles_.end() ||
-        !navidog::supportsTableAction(profile->driver, action))
+        !navidog::supportsTableAction(profile->driver, action) ||
+        (profile->readOnly && navidog::tableActionWrites(action)))
         return;
     if (navidog::tableActionWrites(action))
         for (int i = 0; i < tabs_->count(); ++i) {
@@ -1749,10 +1768,7 @@ void MainWindow::tableTaskDialog(QTreeWidgetItem *item,
         }
     if (!promptPassword(*profile))
         return;
-    auto target = *profile;
-    if (target.driver != navidog::DatabaseKind::SQLite &&
-        !navidog::usesOracleSql(target.driver) && !node.database.isEmpty())
-        target.database = node.database;
+    auto target = navidog::scopeDatabase(*profile, node);
     navidog::TableTask task;
     task.node = node;
     task.action = action;
@@ -1840,10 +1856,7 @@ void MainWindow::pasteTable(QTreeWidgetItem *item) {
     auto source = target;
     source.kind = "table";
     source.name = source.object = ref["table"].toString();
-    QTreeWidgetItem fixture;
-    fixture.setData(0, Qt::UserRole, id);
-    fixture.setData(0, Qt::UserRole + 2, QVariant::fromValue(source));
-    tableTaskDialog(&fixture, navidog::TableAction::CopyData);
+    tableTaskDialog(id, std::move(source), navidog::TableAction::CopyData);
 }
 void MainWindow::removeConnection() {
     if (service_.busy()) {
