@@ -1,4 +1,5 @@
 #include "navidog/table_design.hpp"
+#include "navidog/view_design.hpp"
 #include "navidog/query_context.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/sql.hpp"
@@ -126,6 +127,7 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if(n.kind=="view" || n.kind=="materializedView")return viewQualifiedName(p,n);
     QStringList parts;
     if(mysql(p.driver) && !n.database.isEmpty())parts<<n.database;
     else {

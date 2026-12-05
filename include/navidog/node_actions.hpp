@@ -6,6 +6,7 @@
 #include "bulk_tables.hpp"
 #include "database_tools.hpp"
 #include "source_design.hpp"
+#include "view_design.hpp"
 #include "routine_design.hpp"
 #include "sequence_design.hpp"
 #include "object_management.hpp"
@@ -13,7 +14,7 @@
 #include "server_accounts.hpp"
 #include "sql_file_task.hpp"
 namespace navidog {
-enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence };
+enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView };
 inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
@@ -104,6 +105,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(isRoutineObject(kind) && supportsObjectProperties(driver,kind))
         return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
     if(kind=="functions" || kind=="procedures")return {A::Refresh,A::CopyName};
+    if(kind=="materializedView" && !supportsSourceDesign(driver,kind) && supportsMaterializedViewRefresh(driver))return {A::Preview,A::NewQuery,A::RefreshMaterializedView,A::Definition,A::ObjectProperties,A::Refresh,A::CopyName};
     if(isTrinoFamily(driver) || isHiveThrift(driver) || isCqlFamily(driver) || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
         if(kind=="database" || kind=="schema")
             return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
@@ -333,7 +335,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if(isSourceRelation(kind) || isRoutineObject(kind)) {
         QVector<A> actions;
-        if(isSourceRelation(kind))actions<<A::Preview;
+        if(isSourceRelation(kind))actions<<A::Preview<<A::NewQuery;
+        if(kind=="materializedView" && supportsMaterializedViewRefresh(driver))actions<<A::RefreshMaterializedView;
         if(kind=="view")actions<<A::GenerateSql;
         if(supportsSourceDesign(driver,kind)) {
             if(kind!="materializedView")actions<<A::EditSource;
@@ -343,7 +346,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;
             actions<<A::Separator;
         }
-        if(kind!="materializedView")actions<<A::Definition;
+        actions<<A::Definition;
         return details(actions<<A::Refresh<<A::CopyName);
     }
     if(kind=="views" || kind=="materializedViews" || kind=="functions" || kind=="procedures") {
@@ -372,7 +375,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         actions.insert(after >= 0 ? after + 1 : actions.size(), A::RunDatabaseSqlFile);
     }
     if(supportsSourceDesign(driver,"view") && !actions.contains(A::NewSourceList) &&
-       (kind=="schema" || (kind=="database" && (driver==DatabaseKind::SQLite || isMySqlFamily(driver))))) {
+       (kind=="schema" || (kind=="database" && (driver==DatabaseKind::SQLite || isMySqlFamily(viewSqlKind(driver)) || isAnalyticalMySql(viewSqlKind(driver)) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::Databend)))) {
         const auto after=actions.indexOf(A::NewQuery);
         actions.insert(after<0?actions.size():after+1,A::NewSourceList);
     }
@@ -393,6 +396,7 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     auto actions=nodeActions(n.kind,opened,driver);
     if((driver==DatabaseKind::Inceptor || driver==DatabaseKind::ArgoDb || (driver==DatabaseKind::Oscar && n.kind=="procedure")) && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::DropSource);
     if(driver==DatabaseKind::Oscar && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::CompileObject);
+    if(driver==DatabaseKind::ClickHouse && n.kind=="view" && !n.detail.isEmpty() && n.detail!="View")for(auto a:{NodeAction::EditSource,NodeAction::NewSource,NodeAction::DropSource,NodeAction::RenameObject})actions.removeAll(a);
     if(isPackageMember(n))for(auto a:{NodeAction::NewSource,NodeAction::DropSource,NodeAction::DropCascade,NodeAction::RenameObject,NodeAction::DebugSource})actions.removeAll(a);
     return actions;
 }

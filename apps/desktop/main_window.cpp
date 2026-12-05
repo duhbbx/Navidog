@@ -993,7 +993,8 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 showObjectProperties(id, node);
                 return;
             }
-            if (definition && navidog::supportsSourceDesign(p.driver, node.kind)) {
+            const bool specialView=p.driver==navidog::DatabaseKind::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View";
+            if (definition && !specialView && navidog::supportsSourceDesign(p.driver, node.kind)) {
                 openSource(item, true);
                 return;
             }

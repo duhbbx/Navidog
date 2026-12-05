@@ -1,5 +1,7 @@
 #include "navidog/node_actions.hpp"
 #include "navidog/source_design.hpp"
+#include "navidog/view_design.hpp"
+#include "navidog/table_design.hpp"
 #include <QTemporaryDir>
 #include <QTest>
 #include <functional>
@@ -37,7 +39,14 @@ private slots:
                       DatabaseKind::CockroachDb, DatabaseKind::YugabyteDb, DatabaseKind::Kingbase,
                       DatabaseKind::UxDb, DatabaseKind::GaussDb, DatabaseKind::OpenGauss,
                       DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle, DatabaseKind::SQLServer,
-                      DatabaseKind::H2, DatabaseKind::Db2, DatabaseKind::DuckDb, DatabaseKind::Dameng}) {
+                      DatabaseKind::H2, DatabaseKind::Db2, DatabaseKind::DuckDb, DatabaseKind::Dameng,
+                      DatabaseKind::CustomMySql, DatabaseKind::Dolt, DatabaseKind::GreatSql, DatabaseKind::GoldenDb,
+                      DatabaseKind::TdSql, DatabaseKind::PolarDbX, DatabaseKind::PolarDbXStandard,
+                      DatabaseKind::CustomPostgres, DatabaseKind::Doltgres, DatabaseKind::Cloudberry,
+                      DatabaseKind::OpenTenBase, DatabaseKind::HighGo, DatabaseKind::Vastbase,
+                      DatabaseKind::GBase8c, DatabaseKind::IvorySql, DatabaseKind::MogDb,
+                      DatabaseKind::ClickHouse, DatabaseKind::Doris, DatabaseKind::StarRocks,
+                      DatabaseKind::SelectDb, DatabaseKind::Trino, DatabaseKind::PrestoSql, DatabaseKind::Databend}) {
             QVERIFY2(supportsSourceDesign(kind,"view"),qPrintable(databaseKindKey(kind)));
             const auto actions=nodeActions("view",true,kind);
             for(auto action:{NodeAction::Preview,NodeAction::NewQuery,NodeAction::EditSource,
@@ -50,8 +59,117 @@ private slots:
         for(auto kind:{DatabaseKind::Redis,DatabaseKind::MongoDb,DatabaseKind::Unknown})
             QVERIFY(!supportsSourceDesign(kind,"view"));
         QVERIFY(nodeActions("view",true,DatabaseKind::MySQL).contains(NodeAction::RenameObject));
+        for(auto k:{DatabaseKind::GreatSql,DatabaseKind::PolarDbXStandard,DatabaseKind::Cloudberry,DatabaseKind::IvorySql})
+            QVERIFY(nodeActions("view",true,k).contains(NodeAction::RenameObject));
         for(auto kind:{DatabaseKind::SQLite,DatabaseKind::MySQL,DatabaseKind::PostgreSQL,DatabaseKind::Oracle,DatabaseKind::SQLServer})
             QVERIFY(nodeActions("view",true,kind).contains(NodeAction::GenerateSql));
+    }
+    void aliasCatalogAndDefinitionsUseTheViewDialect() {
+        for(auto k:{DatabaseKind::GreatSql,DatabaseKind::Dolt,DatabaseKind::TdSql,
+                    DatabaseKind::GoldenDb,DatabaseKind::PolarDbX,DatabaseKind::PolarDbXStandard,
+                    DatabaseKind::CustomMySql,DatabaseKind::SelectDb}) {
+            ConnectionProfile p;p.driver=k;p.database="wrong_default";
+            auto n=viewNode({},"quoted.view");n.database="owned.db";ViewCatalog db;
+            const auto ddl="CREATE VIEW `owned.db`.`quoted.view` AS SELECT 1 AS id";
+            db.answer=[&](const QString& q){
+                if(q.startsWith("SHOW CREATE"))return rows({{n.object,ddl,"utf8mb4","utf8mb4_bin"}},
+                    {"View","Create View","character_set_client","collation_connection"});
+                return rows({{n.object,"VIEW"}});
+            };
+            QCOMPARE(tableQualifiedName(p,n),QString("`owned.db`.`quoted.view`"));
+            QCOMPARE(readSourceDefinition(db,p,n,cancellation()).sql,ddl);
+            QVERIFY(db.statements.last().contains("`owned.db`.`quoted.view`"));
+            auto folder=n;folder.kind="views";
+            const auto catalog=loadCatalog(db,p,folder,cancellation());
+            QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));QCOMPARE(catalog.nodes.size(),1);
+            QCOMPARE(catalog.nodes[0].object,n.object);QCOMPARE(catalog.nodes[0].database,n.database);
+            QVERIFY(nodeActions("database",true,k).contains(NodeAction::NewSourceList));
+        }
+        for(auto k:{DatabaseKind::CustomPostgres,DatabaseKind::Doltgres,DatabaseKind::Cloudberry,
+                    DatabaseKind::OpenTenBase,DatabaseKind::HighGo,DatabaseKind::Vastbase,
+                    DatabaseKind::GBase8c,DatabaseKind::IvorySql,DatabaseKind::MogDb}) {
+            ConnectionProfile p;p.driver=k;auto n=viewNode("owned.schema","quoted.view");ViewCatalog db;
+            db.answer=[](const QString& q){
+                if(q.contains("unnest"))return rows({{"security_barrier=true"}});
+                if(q.contains("pg_attribute"))return rows({{"column.alias"}});
+                return rows({{"SELECT 1 AS original"}});
+            };
+            const auto d=readSourceDefinition(db,p,n,cancellation());
+            QVERIFY(d.sql.contains("\"owned.schema\".\"quoted.view\" (\"column.alias\") WITH (security_barrier=true)"));
+            QVERIFY(db.statements.first().contains("pg_get_viewdef"));
+        }
+    }
+    void analyticalDefinitionsAreFullAndSpecialViewsAreProtected() {
+        for(auto k:{DatabaseKind::ClickHouse,DatabaseKind::Doris,DatabaseKind::StarRocks,
+                    DatabaseKind::SelectDb,DatabaseKind::Trino,DatabaseKind::PrestoSql,DatabaseKind::Databend}) {
+            ConnectionProfile p;p.driver=k;auto n=viewNode({},"view_owned");n.database="owned";
+            if(isTrinoFamily(k))n.schema="app";
+            auto ddl=sourceTemplate(p,n);
+            if(k==DatabaseKind::Databend)ddl.replace("SELECT 1 AS id;","SELECT * FROM (SELECT 1 AS original) v(renamed);");
+            ViewCatalog db;bool truncated=false,special=false;
+            db.answer=[&](const QString&){
+                const auto sql=special?QString("CREATE MATERIALIZED VIEW owned.view_owned AS SELECT 1"):ddl;
+                auto r=(isAnalyticalMySql(viewSqlKind(k)) || k==DatabaseKind::Databend)?
+                    rows({{n.object,sql}},{"View",k==DatabaseKind::Databend?"Create Table":"Create View"}):rows({{sql}});
+                r.cellTruncated=truncated;return r;
+            };
+            const auto definition=readSourceDefinition(db,p,n,cancellation());
+            QCOMPARE(definition.sql,ddl);
+            QVERIFY(db.statements.first().startsWith((k==DatabaseKind::ClickHouse || k==DatabaseKind::Databend)?"SHOW CREATE TABLE":"SHOW CREATE VIEW"));
+            truncated=true;QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,n,cancellation()),std::runtime_error);
+            truncated=false;special=true;QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,n,cancellation()),std::runtime_error);
+        }
+        auto n=viewNode();n.detail="MaterializedView";
+        auto actions=nodeActions(n,true,DatabaseKind::ClickHouse);
+        QVERIFY(actions.contains(NodeAction::Preview));QVERIFY(!actions.contains(NodeAction::EditSource));
+        QVERIFY(!actions.contains(NodeAction::DropSource));
+        ConnectionProfile p;p.driver=DatabaseKind::ClickHouse;
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(p,n,CatalogObjectChange::Drop),std::runtime_error);
+        ViewCatalog special;const auto ddl=QString("CREATE MATERIALIZED VIEW main.view_owned ENGINE=Memory AS SELECT 1");
+        special.answer=[&](const QString&){return rows({{ddl}});};
+        const auto details=readCatalogObjectDetails(special,p,n,cancellation());
+        QVERIFY(details.error.isEmpty());QCOMPARE(details.sql,ddl);
+    }
+    void threePartIdentityCannotEscapeSelectedCatalog() {
+        ConnectionProfile p;p.driver=DatabaseKind::Trino;p.host="127.0.0.1";p.port=1;
+        auto n=viewNode("own.schema","quoted.view");n.database="own.catalog";
+        const auto rewritten=rewriteSourceTarget("CREATE VIEW old_catalog.old_schema.old_view SECURITY INVOKER AS SELECT 'old_catalog.old_schema.old_view' AS id",p,n);
+        QVERIFY(rewritten.startsWith("CREATE VIEW \"own.catalog\".\"own.schema\".\"quoted.view\" SECURITY INVOKER"));
+        QVERIFY(rewritten.contains("SELECT 'old_catalog.old_schema.old_view'"));
+        SourceDefinition fresh;fresh.node=n;
+        const auto bad=applySourceChanges(p,fresh,n,"CREATE VIEW other.\"own.schema\".\"quoted.view\" AS SELECT 1",false,cancellation());
+        QVERIFY(bad.error.contains("名称"));QVERIFY(!bad.applied);
+        const auto conditional=applySourceChanges(p,fresh,n,"CREATE VIEW IF NOT EXISTS \"own.catalog\".\"own.schema\".\"quoted.view\" AS SELECT 1",false,cancellation());
+        QVERIFY(conditional.error.contains("IF NOT EXISTS"));
+    }
+    void analyticalAlterPreservesViewOptionsAndColumnComments() {
+        for(auto k:{DatabaseKind::Doris,DatabaseKind::StarRocks,DatabaseKind::SelectDb}) {
+            ConnectionProfile p;p.driver=k;
+            const auto baseline=QString("CREATE VIEW `owned`.`v` (`c` COMMENT 'column') COMMENT 'view' SECURITY INVOKER AS SELECT 1");
+            auto next=baseline;next.replace("SELECT 1","SELECT 8");next.replace("SECURITY INVOKER","security invoker");
+            const auto alter=viewAlterStatement(p,next,baseline);
+            QVERIFY(alter.startsWith("ALTER VIEW"));QVERIFY(alter.contains("`c` COMMENT 'column'"));
+            QVERIFY(!alter.contains("COMMENT 'view'"));QVERIFY(!alter.contains("SECURITY"));QVERIFY(alter.contains("SELECT 8"));
+            next.replace("COMMENT 'view'","COMMENT 'changed'");
+            QVERIFY_EXCEPTION_THROWN(viewAlterStatement(p,next,baseline),std::runtime_error);
+        }
+    }
+    void materializedRefreshIsIndependentFromDirectoryRefresh() {
+        auto n=viewNode("quoted.schema","view's.name");n.kind="materializedView";n.database="owned.catalog";
+        for(auto k:{DatabaseKind::PostgreSQL,DatabaseKind::PolarDbPostgres,DatabaseKind::TimescaleDb,DatabaseKind::Oracle,DatabaseKind::Trino}) {
+            ConnectionProfile p;p.driver=k;
+            const auto sql=catalogObjectChangeSql(p,n,CatalogObjectChange::RefreshMaterializedView);
+            QVERIFY(sql.contains(k==DatabaseKind::Oracle?"DBMS_MVIEW.REFRESH":"REFRESH MATERIALIZED VIEW"));
+            if(k==DatabaseKind::Oracle)QVERIFY(sql.contains("view''s.name"));
+            if(k==DatabaseKind::Trino)QVERIFY(sql.contains("\"owned.catalog\".\"quoted.schema\""));
+            const auto actions=nodeActions(n,true,k);
+            QVERIFY(actions.contains(NodeAction::Refresh));QVERIFY(actions.contains(NodeAction::RefreshMaterializedView));
+            QVERIFY(!actions.contains(NodeAction::EditSource));
+            if(k!=DatabaseKind::Trino)QVERIFY(actions.contains(NodeAction::DropSource));
+            p.readOnly=true;QVERIFY_EXCEPTION_THROWN(materializedViewRefreshSql(p,n),std::runtime_error);
+            p.readOnly=false;p.http.enabled=true;QVERIFY_EXCEPTION_THROWN(materializedViewRefreshSql(p,n),std::runtime_error);
+        }
+        QVERIFY(!nodeActions(n,true,DatabaseKind::SQLite).contains(NodeAction::RefreshMaterializedView));
     }
     void h2DefinitionPreservesColumnAliasesAndRejectsTruncation() {
         ConnectionProfile p; p.driver=DatabaseKind::H2;
