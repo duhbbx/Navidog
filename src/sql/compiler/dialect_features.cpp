@@ -273,6 +273,7 @@ constexpr auto featureTable = [] {
                                        {F::TrinoIntervalPrecision, nativeProductVersion<484, 0>},
                                        {F::TrinoUnicodeBinaryWhitespace, nativeProductVersion<377, 0>}});
   registerFeatures({D::Trino, E::PrestoSql}, {{F::TrinoMaterializedViews}});
+  registerFeatures({D::Trino, E::Athena}, {{F::TrinoUnicodeBinaryWhitespace}});
   registerFeatures({D::H2, E::None}, {{F::AtTimeZone, nativeProductVersion<1, 4, 200>},
                                      {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {

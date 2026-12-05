@@ -207,6 +207,32 @@ void warehouseSqlFrontends() {
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[0].expression).sqlType).nullability == Nullability::Nullable);
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[1].expression).sqlType).nullability == Nullability::NotNull);
 }
+void athenaCtas() {
+  const auto profile = parseDialectProfile("athena");
+  CHECK(profile && profile->dialect == Dialect::Trino && profile->extension == SqlExtension::Athena);
+  LanguageOptions options;
+  options.extension = profile->extension;
+  options.nativeProductVersion = parseEngineVersion("3");
+  const auto compiled = compile(profile->dialect,
+      "CREATE TABLE analytics.metrics WITH (table_type='ICEBERG', is_external=false, "
+      "location='s3://example/metrics/', partitioning=ARRAY['day(day_value)','bucket(id, 16)']) "
+      "AS SELECT DATE '2026-01-02' AS day_value, 39 AS id WITH NO DATA; "
+      "SELECT id, day_value FROM analytics.metrics;", options);
+  success(*compiled);
+  const auto &definition = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(definition.ddl && definition.ddl->trino && definition.ddl->withNoData);
+  CHECK(definition.ddl->trino->withData == false);
+  CHECK(definition.ddl->trino->properties.size() == 4);
+  const auto &layout = definition.ddl->trino->properties.at(3);
+  CHECK(layout.name == "partitioning");
+  CHECK(compiled->source.slice(layout.origin) == "partitioning=ARRAY['day(day_value)','bucket(id, 16)']");
+  const auto &transforms = definition.expressions.at(layout.value);
+  CHECK(transforms.kind == ExprKind::ArrayConstructor && transforms.operands.size() == 2);
+  const auto &read = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(read.tables.front().definition && read.tables.front().definition->columns.size() == 2);
+  CHECK(read.expressions.at(read.projections.front().expression).binding);
+  CHECK(dumpModel(*compiled).find("\"dialectProfile\":\"athena\"") != std::string::npos);
+}
 void sparkTypedLiterals() {
   const auto compiled = compile(Dialect::SparkSql,
       "SELECT - /* tiny */ 128y, -32768S, -2147483648, -9223372036854775808L, "
@@ -11013,6 +11039,7 @@ int main() {
       {"Spark typed literals preserve widths, precision and source ranges", sparkTypedLiterals},
       {"Spark tuple generators retain typed and nullable columns", sparkTupleGenerators},
       {"Spark FROM functions bind explicit LATERAL inputs and ON conditions", sparkTableFunctions},
+      {"Athena CTAS binds storage properties and preserves result schema", athenaCtas},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

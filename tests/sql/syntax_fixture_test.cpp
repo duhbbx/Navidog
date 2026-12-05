@@ -161,11 +161,18 @@ void loadCatalog(sql::Dialect dialect, const sql::LanguageOptions &options, cons
     const auto &statement = schema->model.at(root - 1);
     const bool supportedType = dialect == sql::Dialect::SQLServer && statement.ddl &&
         statement.ddl->object == sql::ObjectKind::Type;
-    if (statement.kind != sql::StatementKind::Create || !statement.ddl ||
-        (statement.ddl->object != sql::ObjectKind::Table && !supportedType) || statement.ddl->definitions.empty())
-      throw std::runtime_error("catalog fixture expects CREATE TABLE or a SQL Server table type with declared columns");
+    const bool table = statement.ddl && statement.ddl->object == sql::ObjectKind::Table;
+    const bool ctas = table && statement.source;
+    if (statement.kind != sql::StatementKind::Create || !(table || supportedType) ||
+        (statement.ddl->definitions.empty() && !ctas))
+      throw std::runtime_error("catalog fixture requires a table with known columns or a declared SQL Server table type");
     if (const auto error = context.observe(schema->model, root))
       throw std::runtime_error("invalid catalog fixture: " + error->message);
+    if (ctas && statement.ddl->definitions.empty()) {
+      const auto inferred = context.findTable(statement.context, statement.ddl->name);
+      if (!inferred || !inferred->arityKnown || !inferred->complete || inferred->columns.empty())
+        throw std::runtime_error("catalog fixture CTAS requires a complete output schema");
+    }
   }
 }
 

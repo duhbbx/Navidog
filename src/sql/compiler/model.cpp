@@ -3739,6 +3739,9 @@ public:
       const auto shape = output(c.model.queries[m.source - 1]);
       validateDrillCtas(c, m, shape);
     }
+    if (c.options.extension == SqlExtension::Athena && m.source && m.kind == StatementKind::Create &&
+        m.ddl && m.ddl->object == ObjectKind::Table && m.ddl->trino)
+      validateAthenaCtas(c, m, output(c.model.queries.at(m.source - 1)));
     if (m.source && m.ddl && isEmbeddedJavaSql(c.dialect) &&
         m.kind == StatementKind::Create && m.ddl->object == ObjectKind::Table &&
         !m.ddl->columns.empty()) {
@@ -8869,8 +8872,8 @@ private:
             if (!col.bindings.empty() &&
                 omittedSlot(col.bindings.front().table, col.bindings.front().column)) continue;
             result.columns.push_back({col.name,col.type});
-            if ((returning || (c.dialect == Dialect::SQLServer && m.tables.size() == 1)) &&
-                col.bindings.size() == 1) {
+            if ((returning || c.options.extension == SqlExtension::Athena ||
+                 (c.dialect == Dialect::SQLServer && m.tables.size() == 1)) && col.bindings.size() == 1) {
               const auto &binding=col.bindings.front();
               const auto &definition=m.tables.at(binding.table).definition;
               if (definition && binding.column<definition->columns.size())
@@ -8990,7 +8993,10 @@ private:
         if (!sqlType && (c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
                          c.dialect == Dialect::SparkSql)) {
           auto type = earlyRowSourceType(m, p.expression);
-          if (type.arrayDimensions || type.structured) sqlType = std::make_shared<const SqlType>(std::move(type));
+          if (type.arrayDimensions || type.structured ||
+              (c.options.extension == SqlExtension::Athena &&
+               (type.family != TypeFamily::Unknown || !type.opaqueName.empty())))
+            sqlType = std::make_shared<const SqlType>(std::move(type));
         }
         const auto typedCategory = sqlType ? valueCategory(*sqlType) : ValueType::Unknown;
         result.columns.push_back({std::move(name),

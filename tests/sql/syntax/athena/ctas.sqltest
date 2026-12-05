@@ -1,0 +1,207 @@
+# Athena engine SQL, which uses Trino semantics for CTAS queries and expressions.
+catalog given <<SQL
+CREATE TABLE events AS
+SELECT 1 AS event_id, DATE '2026-01-02' AS event_date, 'eu' AS region,
+       TIMESTAMP '2026-01-02 01:02:03' AS observed_at
+WITH NO DATA;
+SQL
+case athena-select-reads-existing-catalog valid catalog=given version=3 <<SQL
+SELECT event_id, region, year(event_date) AS event_year FROM events;
+SQL
+case athena-trino-unnest-ordinality valid version=3 <<SQL
+SELECT label, position FROM UNNEST(ARRAY['a','b']) WITH ORDINALITY AS t(label,position);
+SQL
+case athena-ctas-default-hive valid version=3 <<SQL
+CREATE TABLE daily AS SELECT 1 AS event_id;
+SQL
+case athena-ctas-catalog-and-quoted-name valid <<SQL
+CREATE TABLE "AwsDataCatalog"."analytics"."1daily" AS SELECT 1 AS "1column";
+SQL
+case athena-ctas-iceberg-root-and-nonexternal valid <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', is_external=false,
+  location='s3://example-warehouse/daily/', format='PARQUET')
+AS SELECT DATE '2026-01-02' AS day_value, 12 AS total;
+SQL
+case athena-ctas-iceberg-partitioning-with-transforms valid catalog=given <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', is_external=false,
+  location='s3://example-warehouse/daily/', partitioning=ARRAY['day(event_date)','bucket(event_id, 16)','region'])
+AS SELECT event_id, event_date, region FROM events;
+SQL
+case athena-ctas-hour-on-timestamp valid catalog=given <<SQL
+CREATE TABLE hourly WITH (table_type='ICEBERG', is_external=false, location='s3://example-warehouse/h/',
+  partitioning=ARRAY['hour(observed_at)']) AS SELECT observed_at FROM events;
+SQL
+case athena-ctas-nondata-select-infers-catalog-output valid <<SQL
+CREATE TABLE results WITH (format='ORC') AS SELECT 1 AS amount WITH NO DATA;
+SELECT results.amount FROM results;
+SQL
+case athena-ctas-express-with-data valid <<SQL
+CREATE TABLE daily WITH (format='JSON') AS SELECT 1 AS event_id WITH DATA;
+SQL
+case athena-ctas-query-can-start-with-cte valid <<SQL
+CREATE TABLE daily AS WITH latest AS (SELECT 3 AS event_id) SELECT * FROM latest WITH NO DATA;
+SQL
+case athena-ctas-s3-managed-defaults-to-iceberg valid <<SQL
+CREATE TABLE "s3tablescatalog/example-tables"."analytics"."daily"
+WITH (partitioning=ARRAY['day(event_date)'])
+AS SELECT DATE '2026-01-02' AS event_date;
+SQL
+case athena-ctas-s3-managed-accepts-parquet valid <<SQL
+CREATE TABLE "s3tablescatalog/example-tables"."analytics"."daily"
+WITH (format='PARQUET') AS SELECT 1 AS event_id;
+SQL
+case athena-ctas-s3-managed-rejects-explicit-location semantic-error InvalidQueryShape <<SQL
+CREATE TABLE "s3tablescatalog/example-tables"."analytics"."daily"
+WITH (location='s3://example-warehouse/d/') AS SELECT 1 AS event_id;
+SQL
+case athena-ctas-s3-managed-rejects-hive semantic-error InvalidQueryShape <<SQL
+CREATE TABLE "s3tablescatalog/example-tables"."analytics"."daily"
+WITH (table_type='HIVE') AS SELECT 1 AS event_id;
+SQL
+case athena-ctas-partitioned-columns-come-last-in-order valid catalog=given <<SQL
+CREATE TABLE daily WITH (partitioned_by=ARRAY['event_date','region'],
+  bucketed_by=ARRAY['event_id'], bucket_count=16)
+AS SELECT event_id, event_date, region FROM events;
+SQL
+case athena-ctas-missing-layout-column semantic-error UnknownColumn catalog=given <<SQL
+CREATE TABLE daily WITH (partitioned_by=ARRAY['missing'])
+AS SELECT event_id, event_date FROM events;
+SQL
+case athena-ctas-partitioned-columns-in-wrong-order semantic-error InvalidQueryShape catalog=given <<SQL
+CREATE TABLE daily WITH (partitioned_by=ARRAY['region','event_date'])
+AS SELECT event_id, event_date, region FROM events;
+SQL
+case athena-ctas-partitioned-column-in-first-position semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (partitioned_by=ARRAY['region']) AS SELECT 'eu' AS region, 4 AS id;
+SQL
+case athena-ctas-unresolved-star-leaves-layout-provisional valid <<SQL
+CREATE TABLE daily WITH (partitioned_by=ARRAY['region']) AS SELECT * FROM input_not_cached;
+SQL
+case athena-ctas-duplicate-layout-column semantic-error DuplicateAlias <<SQL
+CREATE TABLE daily WITH (bucketed_by=ARRAY['id','ID'], bucket_count=16) AS SELECT 1 AS id;
+SQL
+case athena-ctas-duplicate-output-name semantic-error DuplicateAlias <<SQL
+CREATE TABLE daily AS SELECT 1 AS event_id, 2 AS event_id;
+SQL
+case athena-ctas-partition-inputs-must-be-strings semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (partitioned_by=ARRAY[1]) AS SELECT 1 AS event_id;
+SQL
+case athena-ctas-bucket-count-required semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (bucketed_by=ARRAY['event_id']) AS SELECT 1 AS event_id;
+SQL
+case athena-ctas-bucket-list-required semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (bucket_count=16) AS SELECT 1 AS event_id;
+SQL
+case athena-ctas-bucket-count-positive semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (bucketed_by=ARRAY['event_id'], bucket_count=0)
+AS SELECT 1 AS event_id;
+SQL
+case athena-ctas-bucket-count-integer semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (bucketed_by=ARRAY['event_id'], bucket_count=2.5)
+AS SELECT 1 AS event_id;
+SQL
+case athena-ctas-hive-invalid-iceberg-partitioning semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (partitioning=ARRAY['day(event_date)'])
+AS SELECT DATE '2026-01-02' AS event_date;
+SQL
+case athena-ctas-iceberg-rejects-hive-partition-property semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', location='s3://example/daily/', is_external=false,
+ partitioned_by=ARRAY['p']) AS SELECT 'eu' AS p;
+SQL
+case athena-ctas-iceberg-needs-location semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', is_external=false) AS SELECT 4 AS id;
+SQL
+case athena-ctas-iceberg-needs-nonexternal semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', location='s3://example/daily/') AS SELECT 4 AS id;
+SQL
+case athena-ctas-iceberg-rejects-external-location semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', location='s3://example/daily/',
+ is_external=false, external_location='s3://example/ext/') AS SELECT 4 AS id;
+SQL
+case athena-ctas-iceberg-invalid-text-format semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', location='s3://example/daily/', is_external=false,
+ format='TEXTFILE') AS SELECT 4 AS id;
+SQL
+case athena-ctas-unknown-table-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (table_type='DELTA') AS SELECT 4 AS id;
+SQL
+case athena-ctas-formats-key-is-lowercase semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (FORMAT='ORC') AS SELECT 4 AS id;
+SQL
+case athena-ctas-unknown-format semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (format='EXCEL') AS SELECT 4 AS id;
+SQL
+case athena-ctas-text-delimiter-valid valid <<SQL
+CREATE TABLE daily WITH (format='TEXTFILE', field_delimiter='|')
+AS SELECT 4 AS id;
+SQL
+case athena-ctas-multicharacter-delimiter semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (format='TEXTFILE', field_delimiter='||')
+AS SELECT 4 AS id;
+SQL
+case athena-ctas-non-text-delimiter semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (format='ORC', field_delimiter=',')
+AS SELECT 4 AS id;
+SQL
+case athena-ctas-conflicting-compression-properties semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (format='ORC', write_compression='ZLIB', orc_compression='ZLIB')
+AS SELECT 4 AS id;
+SQL
+case athena-ctas-compression-specific-to-format semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (format='ORC', parquet_compression='GZIP')
+AS SELECT 4 AS id;
+SQL
+case athena-ctas-external-location-s3-only semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (external_location='file:///tmp/daily') AS SELECT 4 AS id;
+SQL
+case athena-ctas-external-location-bucket-required semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (external_location='s3:///daily') AS SELECT 4 AS id;
+SQL
+case athena-ctas-zstd-compression-level-valid valid version=3 <<SQL
+CREATE TABLE daily WITH (format='PARQUET', write_compression='ZSTD', compression_level=22)
+AS SELECT 4 AS id;
+SQL
+case athena-ctas-compression-level-wrong-codec semantic-error InvalidQueryShape version=3 <<SQL
+CREATE TABLE daily WITH (format='PARQUET', write_compression='SNAPPY', compression_level=3)
+AS SELECT 4 AS id;
+SQL
+case athena-ctas-compression-level-out-of-range semantic-error InvalidQueryShape version=3 <<SQL
+CREATE TABLE daily WITH (format='PARQUET', write_compression='ZSTD', compression_level=23)
+AS SELECT 4 AS id;
+SQL
+case athena-ctas-compression-level-engine-3 semantic-error UnsupportedVersion version=2 <<SQL
+CREATE TABLE daily WITH (format='PARQUET', write_compression='ZSTD', compression_level=4)
+AS SELECT 4 AS id;
+SQL
+case athena-ctas-iceberg-vacuum-properties valid version=3 <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', location='s3://example/daily/', is_external=false,
+ vacuum_min_snapshots_to_keep=2, vacuum_max_snapshot_age_seconds=864000)
+AS SELECT 4 AS id;
+SQL
+case athena-ctas-vacuum-properties-engine-3 semantic-error UnsupportedVersion version=2 <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', location='s3://example/daily/', is_external=false,
+ vacuum_min_snapshots_to_keep=2)
+AS SELECT 4 AS id;
+SQL
+case athena-ctas-transform-missing-column semantic-error UnknownColumn <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', location='s3://example/daily/', is_external=false,
+ partitioning=ARRAY['day(other_date)']) AS SELECT DATE '2026-01-02' AS event_date;
+SQL
+case athena-ctas-transform-invalid-argument semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', location='s3://example/daily/', is_external=false,
+ partitioning=ARRAY['bucket(id,0)']) AS SELECT 4 AS id;
+SQL
+case athena-ctas-transform-wrong-type semantic-error InvalidQueryShape catalog=given <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', location='s3://example/daily/', is_external=false,
+ partitioning=ARRAY['hour(region)']) AS SELECT region FROM events;
+SQL
+case athena-ctas-transform-unknown-function semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily WITH (table_type='ICEBERG', location='s3://example/daily/', is_external=false,
+ partitioning=ARRAY['truncation(id,2)']) AS SELECT 4 AS id;
+SQL
+case athena-ctas-duplicate-property syntax-error DuplicateAlias <<SQL
+CREATE TABLE daily WITH (format='ORC', format='PARQUET') AS SELECT 1 AS id;
+SQL
+case athena-ctas-requires-explicit-output-names semantic-error InvalidQueryShape <<SQL
+CREATE TABLE missing_name AS SELECT 1 + 3;
+SQL

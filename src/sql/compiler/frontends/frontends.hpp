@@ -553,12 +553,14 @@ class TrinoParser : public Parser {
 public:
   using Parser::Parser;
 
-private:
+protected:
   bool createDialectDdl(Statement &, DdlSyntax &) override;
+  std::vector<BasicTrinoProperty<NamePart>> trinoProperties(bool parenthesized);
+
+private:
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   Statement refreshMaterializedView() override;
   ExprId specializedValue() override;
-  std::vector<BasicTrinoProperty<NamePart>> trinoProperties(bool parenthesized);
   Statement inspectionStatement() override;
   bool dialectPreparedAhead() const override;
   Statement dialectPrepared() override;
@@ -577,6 +579,13 @@ private:
   TableSource dialectRowSource() override;
   bool dialectExplainAhead() const override { return at("EXPLAIN"); }
   Statement dialectExplain() override;
+};
+class AthenaParser final : public TrinoParser {
+public:
+  using TrinoParser::TrinoParser;
+
+private:
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
 };
 class PrestoSqlParser final : public TrinoParser {
 public:
