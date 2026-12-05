@@ -51,6 +51,7 @@ struct DataCommitResult {
     bool cancelled=false,rolledBack=false,commitUnknown=false;
 };
 bool supportsDataEditing(DatabaseKind);
+bool supportsDataBrowsing(DatabaseKind);
 QString dataWhereExpression(DatabaseKind, const QString&);
 QVector<int> primaryKeyColumns(const TableDefinition&);
 class DataPageReader {

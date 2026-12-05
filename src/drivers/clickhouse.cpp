@@ -80,12 +80,24 @@ public:
     QStringList tables() override { return {}; }
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
     QueryResult execute(const QString& statement, QueryLimits limits, const Cancellation& cancel) override {
+        return executeBound(statement, {}, limits, cancel);
+    }
+    QueryResult executeBound(const QString& statement, const QVector<QVariant>& parameters,
+                             QueryLimits limits, const Cancellation& cancel) override {
         native::validate(statement, sql::Dialect::MySQL);
+        clickhouse::Query query(statement.toStdString());
+        for (int i = 0; i < parameters.size(); ++i) {
+            const auto& value = parameters[i];
+            clickhouse::QueryParamValue serialized;
+            if (!value.isNull())
+                serialized = value.toString().toStdString();
+            query.SetParam("ndg_b" + std::to_string(i + 1), serialized);
+        }
         native::Collector buffer(limits);
         auto& out = buffer.result;
         if (cancel->load()) { out.cancelled = true; return out; }
         try {
-            client_.SelectCancelable(statement.toStdString(), [&](const clickhouse::Block& block) {
+            query.OnDataCancelable([&](const clickhouse::Block& block) {
                 if (cancel->load()) return false;
                 const auto columns = block.GetColumnCount();
                 if (columns > 4096) { out.error = "ClickHouse 结果列数超出上限"; return false; }
@@ -104,6 +116,7 @@ public:
                 }
                 return true;
             });
+            client_.Execute(query);
         } catch (const std::exception& error) {
             healthy_ = false;
             if (out.error.isEmpty() && !cancel->load() && !out.truncated) out.error = QString::fromUtf8(error.what());

@@ -3,6 +3,7 @@
 #include "navidog/sql.hpp"
 #include <algorithm>
 #include <QElapsedTimer>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <stdexcept>
 namespace navidog {
@@ -21,12 +22,27 @@ bool explicitNullsLast(K kind) {
 bool isNull(const QVariant& v){return !v.isValid() || v.isNull();}
 QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
-    if (k == K::SQLServer || usesDriverEditTransaction(k))
+    if (k == K::ClickHouse)
+        return QString("{ndg_b%1:String}").arg(args.size());
+    if (k == K::SQLServer || k == K::Trino || usesDriverEditTransaction(k))
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
-    auto marker=bind(args,value,k);if(k!=K::Oracle || isNull(value))return marker;
+    auto marker=bind(args,value,k);
+    if (k == K::ClickHouse) {
+        // ClickHouse accepts a constant type name as a separate argument.
+        const auto type = bind(args, column.type, k);
+        return "CAST(" + marker + ", " + type + ")";
+    }
+    if (k == K::Trino) {
+        static const QRegularExpression scalarType(
+            R"(^(tinyint|smallint|integer|bigint|real|double|boolean|date|decimal\([0-9]{1,2},\s*[0-9]{1,2}\)|(?:varchar|char)(?:\([0-9]{1,7}\))?|(?:time|timestamp)(?:\([0-9]{1,2}\))?(?: with time zone)?)$)");
+        if (!scalarType.match(column.type).hasMatch())
+            fail("此列类型不支持按值比较，请使用自定义 WHERE");
+        return "CAST(" + marker + " AS " + column.type + ")";
+    }
+    if(k!=K::Oracle || isNull(value))return marker;
     const auto type=column.type.toUpper();
     if(type=="DATE")return "TO_DATE("+marker+", 'YYYY-MM-DD HH24:MI:SS')";
     if(type.startsWith("TIMESTAMP")){if(type.contains("WITH TIME ZONE"))return "TO_TIMESTAMP_TZ("+marker+", 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')";return "TO_TIMESTAMP("+marker+", 'YYYY-MM-DD HH24:MI:SS.FF9')";}
@@ -35,7 +51,54 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
 QueryResult check(Database& db,const QString& sql,const QVector<QVariant>& args,const Cancellation& cancel,QueryLimits limits={}) {
     if(cancel->load())fail("操作已停止");auto r=db.executeBound(sql,args,limits,cancel);if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);return r;
 }
-QStringList names(const TableDefinition& d,K k){QStringList out;for(auto c:d.columns)out<<quoteIdentifier(c.name,k);return out;}
+QString dataIdentifier(QString name, K kind) {
+    if (kind == K::ClickHouse) {
+        name.replace("\\", "\\\\").replace("`", "\\`");
+        return "`" + name + "`";
+    }
+    return quoteIdentifier(name, kind);
+}
+QStringList names(const TableDefinition& d, K kind) {
+    QStringList result;
+    for (const auto& column : d.columns)
+        result << dataIdentifier(column.name, kind);
+    return result;
+}
+QString analyticalDataName(const CatalogNode& node, K kind) {
+    QStringList parts;
+    if (!node.database.isEmpty())
+        parts << dataIdentifier(node.database, kind);
+    if (kind == K::Trino && !node.schema.isEmpty())
+        parts << dataIdentifier(node.schema, kind);
+    parts << dataIdentifier(node.object, kind);
+    return parts.join('.');
+}
+TableDefinition readAnalyticalDataTable(Database& db, const ConnectionProfile& profile,
+                                        CatalogNode node, const Cancellation& cancel) {
+    const auto kind = profile.driver;
+    if (node.database.isEmpty())
+        node.database = profile.database;
+    if (kind == K::ClickHouse && node.database.isEmpty())
+        node.database = "default";
+    const auto target = analyticalDataName(node, kind);
+    const auto metadata = check(db, (kind == K::ClickHouse ? "DESCRIBE TABLE " : "SHOW COLUMNS FROM ") + target,
+                                {}, cancel, {4096, 4 * 1024 * 1024, 16384});
+    TableDefinition definition;
+    definition.exists = true;
+    definition.node = std::move(node);
+    if (metadata.truncated || metadata.cellTruncated || metadata.rows.isEmpty())
+        fail("未完整读取到表字段，请确认表存在且账号具有查看权限");
+    for (const auto& row : metadata.rows) {
+        TableColumn column;
+        column.name = column.originalName = row.value(0).toString();
+        column.type = row.value(1).toString();
+        column.nullable = kind != K::ClickHouse || column.type.contains("Nullable(");
+        if (column.name.isEmpty() || column.name.contains(QChar(0)) || column.type.isEmpty())
+            fail("字段目录包含无效名称或类型");
+        definition.columns << column;
+    }
+    return definition;
+}
 QString keyWhere(const TableDefinition& d,const QVector<QVariant>& original,QVector<QVariant>& args,K k) {
     if(original.size()!=d.columns.size())fail("原始行不完整");QStringList clauses;
     for(auto index:primaryKeyColumns(d)){if(isNull(original[index]))fail("主键含 NULL，无法唯一定位记录");clauses<<quoteIdentifier(d.columns[index].name,k)+" = "+bindColumn(args,original[index],k,d.columns[index]);}
@@ -97,6 +160,11 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
     case DataFilter::IsNotNull: return column + " IS NOT NULL";
     case DataFilter::Contains:
     case DataFilter::StartsWith: {
+        if (kind == K::ClickHouse) {
+            const auto text = bind(args, value.toString(), kind);
+            return condition == DataFilter::Contains ? "position(toString(" + column + "), " + text + ") > 0"
+                                                     : "startsWith(toString(" + column + "), " + text + ")";
+        }
         auto pattern = value.toString();
         pattern.replace("!", "!!").replace("%", "!%").replace("_", "!_");
         if (kind == K::SQLServer)
@@ -107,7 +175,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         const QString type = mysqlEditing(kind) ? "CHAR" : kind == K::Oracle ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : kind == K::Db2 ? "VARCHAR(32672)" : kind == K::Dameng ? "VARCHAR(4000)"
-            : kind == K::H2 ? "VARCHAR" : "TEXT";
+            : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
     default: fail("筛选方式无效");
@@ -280,6 +348,9 @@ bool supportsDataEditing(DatabaseKind kind) {
     return kind == K::SQLite || kind == K::DuckDb || usesNativePostgres(kind) ||
         mysqlEditing(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
+bool supportsDataBrowsing(DatabaseKind kind) {
+    return supportsDataEditing(kind) || kind == K::ClickHouse || kind == K::Trino;
+}
 QVector<int> primaryKeyColumns(const TableDefinition& d){QVector<int> out;for(int i=0;i<d.columns.size();++i)if(d.columns[i].primaryKey)out<<i;std::stable_sort(out.begin(),out.end(),[&](int a,int b){return d.columns[a].primaryKey<d.columns[b].primaryKey;});return out;}
 QVector<int> dataPageCursorColumns(const TableDefinition& schema, const DataPageRequest& request) {
     const auto keys = primaryKeyColumns(schema);
@@ -325,8 +396,9 @@ DataPageResult readDataPage(const ConnectionProfile &profile, const DataPageRequ
 DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageRequest& request,const Cancellation& cancel) {
     DataPageResult out;out.request=request;
     try {
-        if(!supportsDataEditing(p.driver))fail("此引擎暂使用只读数据预览");
-        if(request.node.kind!="table" && request.node.kind!="view")fail("请选择表或视图");
+        if(!supportsDataBrowsing(p.driver))fail("此引擎暂使用查询预览");
+        if(request.node.kind!="table" && request.node.kind!="view" && request.node.kind!="materializedView")
+            fail("请选择表或视图");
         if(request.pageSize<1 || request.pageSize>1000 || request.offset<0 || request.offset>1000000000)fail("分页范围无效");
         if (cancel->load()) { out.cancelled = true; return out; }
         auto &cached = *cache_;
@@ -346,13 +418,15 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 cached.database.reset();
         });
         const auto k = p.driver;
+        const bool analytical = k == K::ClickHouse || k == K::Trino;
         const auto &node = request.node;
         const auto &old = cached.requestedNode;
         if (request.refreshSchema || !cached.schemaAge.isValid() || cached.schemaAge.hasExpired(30000) ||
             old.database != node.database || old.schema != node.schema || old.object != node.object ||
             old.kind != node.kind) {
             cached.schemaAge.invalidate();
-            auto definition = readTableDefinition(*db, p, node, cancel, false);
+            auto definition = analytical ? readAnalyticalDataTable(*db, p, node, cancel)
+                                         : readTableDefinition(*db, p, node, cancel, false);
             if (k == K::DuckDb && !node.database.isEmpty() &&
                 node.database != p.database && node.database != definition.node.database)
                 fail("该表不在当前 DuckDB Catalog 中");
@@ -437,7 +511,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 term += " NULLS LAST";
             order << term;
         }
-        auto from = " FROM " + tableQualifiedName(p, out.schema.node);
+        auto from = " FROM " + (analytical ? analyticalDataName(out.schema.node, k)
+                                           : tableQualifiedName(p, out.schema.node));
         if (!predicates.isEmpty())
             from += " WHERE " + predicates.join(" AND ");
         auto sql = "SELECT " + select.join(", ") + from;
@@ -454,6 +529,12 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             if (!out.keyset && request.offset)
                 sql += QString(" OFFSET %1 ROWS").arg(request.offset);
             sql += QString(" FETCH FIRST %1 ROWS ONLY").arg(request.pageSize + 1);
+        } else if (analytical) {
+            if (k == K::Trino && request.offset)
+                sql += QString(" OFFSET %1 ROWS").arg(request.offset);
+            sql += QString(" LIMIT %1").arg(request.pageSize + 1);
+            if (k == K::ClickHouse && request.offset)
+                sql += QString(" OFFSET %1").arg(request.offset);
         } else if(k==K::Oracle || k==K::Dameng){
             const auto offset=out.keyset?0:request.offset;auto upper=bind(args,offset+request.pageSize+1,k);
             if (offset) {
@@ -477,8 +558,17 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if(out.result.rows.size()>request.pageSize)out.result.rows.removeLast();
         if(versioned){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
         else out.versions.resize(out.result.rows.size());
-        out.editable=cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly && request.node.kind=="table" && !keys.isEmpty() && !out.result.cellTruncated && !out.result.truncated;
-        if(!cached.editRestriction.isEmpty())out.readOnlyReason=cached.editRestriction;else if(p.http.enabled)out.readOnlyReason="HTTP 隧道仅支持读取；数据编辑请使用直连或 SSH";else if(p.readOnly)out.readOnlyReason="只读连接";else if(request.node.kind=="view")out.readOnlyReason="视图仅供查看";else if(keys.isEmpty())out.readOnlyReason="未找到主键，数据只读";else if(out.result.cellTruncated || out.result.truncated)out.readOnlyReason="结果有截断，数据只读；请缩小每页行数";
+        const bool editing = supportsDataEditing(k);
+        out.editable = editing && cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly &&
+            request.node.kind == "table" && !keys.isEmpty() && !out.result.cellTruncated && !out.result.truncated;
+        if (!editing) out.readOnlyReason = "此数据库的数据页仅供查看";
+        else if (!cached.editRestriction.isEmpty()) out.readOnlyReason = cached.editRestriction;
+        else if (p.http.enabled) out.readOnlyReason = "HTTP 隧道仅支持读取；数据编辑请使用直连或 SSH";
+        else if (p.readOnly) out.readOnlyReason = "只读连接";
+        else if (request.node.kind != "table") out.readOnlyReason = "视图仅供查看";
+        else if (keys.isEmpty()) out.readOnlyReason = "未找到主键，数据只读";
+        else if (out.result.cellTruncated || out.result.truncated)
+            out.readOnlyReason = "结果有截断，数据只读；请缩小每页行数";
         for(const auto& row:out.result.rows)for(int key:keys)if(isNull(row[key])){out.editable=false;out.readOnlyReason="主键含 NULL，当前页只读";}
     }catch(const std::exception& e){
         cache_->schemaAge.invalidate();

@@ -1002,8 +1002,9 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 else sequenceDialog(id,node,true);
                 return;
             }
-            const bool opensData = !definition && (node.kind == "table" || node.kind == "view") &&
-                navidog::supportsDataEditing(p.driver);
+            const bool opensData = !definition &&
+                (node.kind == "table" || node.kind == "view" || node.kind == "materializedView") &&
+                navidog::supportsDataBrowsing(p.driver);
             if (opensData ? service_.operationBusy() : service_.busy()) {
                 status_->setText("请等待当前操作完成");
                 return;

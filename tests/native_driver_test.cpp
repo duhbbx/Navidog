@@ -2058,6 +2058,84 @@ private slots:
         query(kind == "postgres" ? "DROP TABLE pg_temp." + name : "DROP TEMPORARY TABLE " + name);
     }
 
+    void ownedAnalyticalDataBrowsing() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_OWNED") != 1 ||
+            port <= 0 || (kind != "clickhouse" && kind != "trino"))
+            QSKIP("需要单独创建的 ClickHouse 或 Trino 实例");
+        const bool clickhouse = kind == "clickhouse";
+        ConnectionProfile p;
+        p.driver = clickhouse ? DatabaseKind::ClickHouse : DatabaseKind::Trino;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = clickhouse ? "navidog_owned" : "memory";
+        p.user = "navidog";
+        p.password = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_PASSWORD");
+        p.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_JAR");
+        p.tls = false;
+        p.advanced.readTimeout = 20;
+        auto db = connectDatabase(p);
+        const auto token = cancellation();
+        const auto name = "ndg_data_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+        const auto table = clickhouse ? p.database + "." + name : "memory.default." + name;
+        const auto run = [&](const QString& sql) { return db->execute(sql, {}, token); };
+        const auto cleanup = qScopeGuard([&] { run("DROP TABLE IF EXISTS " + table); });
+        const auto ddl = run("CREATE TABLE " + table + (clickhouse
+            ? " (id UInt64, label String, priority Nullable(Int32)) ENGINE=MergeTree ORDER BY id"
+            : " (id BIGINT, label VARCHAR, priority INTEGER)"));
+        QVERIFY2(ddl.error.isEmpty(), qPrintable(ddl.error));
+        const auto inserted = run("INSERT INTO " + table +
+                                  " VALUES (1,'apple',NULL),(2,'pear',2),(3,'apricot',2),(4,'x_%',1)");
+        QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
+
+        DataPageRequest request;
+        request.node.kind = "table";
+        request.node.name = request.node.object = name;
+        request.node.database = p.database;
+        if (!clickhouse) request.node.schema = "default";
+        request.pageSize = 2;
+        request.order = {{"id", false}};
+        DataPageReader reader;
+        auto page = reader.read(p, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        QVERIFY(!page.editable);
+        QVERIFY(!page.keyset);
+        QVERIFY(page.hasMore);
+        QCOMPARE(page.result.columns, QStringList({"id", "label", "priority"}));
+        QCOMPARE(page.result.rows.size(), 2);
+        QCOMPARE(page.result.rows.front().front().toInt(), 1);
+        QVERIFY(page.result.rows.front()[2].isNull());
+
+        request.offset = 2;
+        page = reader.read(p, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        QCOMPARE(page.result.rows.front().front().toInt(), 3);
+        QVERIFY(!page.hasMore);
+        request.offset = 0;
+        request.order = {{"priority", true}, {"id", true}};
+        request.filters = {{"label", DataFilter::Contains, "ap"}, {"id", DataFilter::AtLeast, "2"}};
+        page = reader.read(p, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        QCOMPARE(page.result.rows.size(), 1);
+        QCOMPARE(page.result.rows.front().front().toInt(), 3);
+        request.filters = {{"label", DataFilter::StartsWith, "x_%"}};
+        page = reader.read(p, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        QCOMPARE(page.result.rows.size(), 1);
+        QCOMPARE(page.result.rows.front().front().toInt(), 4);
+        request.filters.clear();
+        request.filterExpression = "priority IS NULL";
+        page = reader.read(p, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        QCOMPARE(page.result.rows.size(), 1);
+        QCOMPARE(page.result.rows.front().front().toInt(), 1);
+        DataRowChange change;
+        change.state = DataRowState::Deleted;
+        change.original = change.values = page.result.rows.front();
+        QVERIFY(!commitDataChanges(p, page.schema, {change}, token).error.isEmpty());
+    }
+
     void ownedOpenGaussTablespaces() {
         using Action = TablespaceAction;
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
