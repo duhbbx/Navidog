@@ -4112,7 +4112,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         table.damengGeneratedColumn.emplace();
       for (const auto &col : ddl.definitions) {
         if (program.sourceExtension == SqlExtension::Vastbase || isFireboltFamily(program.sourceExtension) ||
-            program.sourceExtension == SqlExtension::CrateDb)
+            program.sourceExtension == SqlExtension::CrateDb || program.sourceExtension == SqlExtension::AlloyDb)
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {

@@ -95,6 +95,10 @@ void validateDruidIngestion(Compilation &, ModelStatement &, const ModelStatemen
 void validateDruidOverwrite(Compilation &, ModelStatement &);
 void validatePinotRequest(Compilation &, QueryId root);
 void validateCubrid(Compilation &, QueryId root, const ScriptContext &);
+bool isAlloyDbVectorDistance(std::string_view);
+bool isAlloyDbVector(const SqlType &);
+std::optional<std::uint64_t> alloyDbVectorLiteralSize(Compilation &, const std::string &);
+void validateAlloyDbIndex(Compilation &, ModelStatement &);
 void validateKsqlDb(Compilation &, QueryId root, const ScriptContext &);
 void validateSqlAnywhere(Compilation &, QueryId root, const ScriptContext &);
 std::string decodeSqlAnywhereQuoted(std::string_view raw, bool identifier);

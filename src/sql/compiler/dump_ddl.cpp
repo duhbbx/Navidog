@@ -2498,6 +2498,32 @@ public:
     }
     if (d.cubridSerial) { key("cubridSerial"); range(*d.cubridSerial); }
     if (d.cubridSerialOwner) { key("cubridSerialOwner"); value(*d.cubridSerialOwner); }
+    if (d.alloyDbScann) {
+      const auto &index = *d.alloyDbScann;
+      const auto &putInteger = [&](const char *name, const std::optional<std::uint64_t> &n) {
+        if (n) { key(name); out << *n; }
+      };
+      key("alloyDbScann"); out << "{\"range\":"; range(index.origin);
+      if (index.distance) {
+        constexpr const char *names[]{"l2", "dot_product", "cosine"};
+        key("distance"); value(std::string(names[static_cast<std::size_t>(*index.distance)]));
+      }
+      if (index.mode) { key("mode"); value(std::string(*index.mode == AlloyDbScannMode::Auto ? "auto" : "manual")); }
+      if (index.quantizer) {
+        constexpr const char *names[]{"flat", "sq8", "ah"};
+        key("quantizer"); value(std::string(names[static_cast<std::size_t>(*index.quantizer)]));
+      }
+      if (index.optimization) {
+        key("optimization");
+        value(std::string(*index.optimization == AlloyDbScannOptimization::Balanced ? "balanced" : "search-optimized"));
+      }
+      putInteger("dimensions", index.dimensions);
+      putInteger("leaves", index.leaves);
+      putInteger("levels", index.levels);
+      if (index.pca) { key("pca"); value(*index.pca); }
+      if (index.autoMaintenance) { key("autoMaintenance"); value(*index.autoMaintenance); }
+      out << '}';
+    }
     if (d.ksqlSource) {
       const auto &source = *d.ksqlSource;
       key("ksqlSource"); out << "{\"kind\":";

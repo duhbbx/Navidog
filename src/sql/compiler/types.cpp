@@ -812,6 +812,22 @@ std::optional<TypeResolution> resolveIvorySqlType(
 }
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::AlloyDb && !syntax.name.empty() &&
+      syntax.name.size() <= 2 && syntax.name.back() == "vector") {
+    TypeResolution result;
+    auto &type = result.type;
+    type.opaqueName = syntax.name;
+    type.flavor = "alloydb-vector";
+    type.arrayDimensions = syntax.arrayDimensions ? 1 : 0;
+    if (!syntax.arguments.empty()) {
+      const auto dimension = integer(syntax.arguments.front().value);
+      if (syntax.arguments.size() != 1 || syntax.arguments.front().kind != TokenKind::Number ||
+          !dimension || *dimension < 1 || *dimension > 16'000)
+        result.error = "AlloyDB vector dimension must be an integer between 1 and 16000";
+      else type.length = *dimension;
+    }
+    return result;
+  }
   if (isFireboltFamily(profile.extension) && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     auto input = syntax;

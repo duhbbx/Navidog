@@ -298,6 +298,13 @@ private:
   ExprId postfix(ExprId) override;
   bool customAliasBoundary() const override;
 };
+class AlloyDbParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  std::pair<std::string, int> binaryOperator() const override;
+};
 class CrateDbParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;

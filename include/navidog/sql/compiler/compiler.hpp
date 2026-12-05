@@ -139,7 +139,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -169,7 +169,7 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::IvorySql:
   case SqlExtension::Vastbase:
   case SqlExtension::HighGo:
-  case SqlExtension::SingleStore: case SqlExtension::Hologres: return true;
+  case SqlExtension::SingleStore: case SqlExtension::Hologres: case SqlExtension::AlloyDb: return true;
   default: return false;
   }
 }
@@ -217,7 +217,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
          profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill || profile.dialect == Dialect::Druid ||
          profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid || profile.dialect == Dialect::SqlAnywhere || profile.dialect == Dialect::KsqlDb ||
-         profile.extension == SqlExtension::SynapseDedicated || isFireboltFamily(profile.extension);
+         profile.extension == SqlExtension::SynapseDedicated || profile.extension == SqlExtension::AlloyDb ||
+         isFireboltFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -4113,6 +4114,20 @@ struct CqlWriteOptions {
   ExprId ttl = 0, timestamp = 0;
   bool ifNotExists = false;
 };
+enum class AlloyDbDistance { L2, DotProduct, Cosine };
+enum class AlloyDbScannMode { Auto, Manual };
+enum class AlloyDbQuantizer { Flat, Sq8, Ah };
+enum class AlloyDbScannOptimization { Balanced, Search };
+struct AlloyDbScannIndex {
+  std::optional<AlloyDbDistance> distance;
+  std::optional<AlloyDbScannMode> mode;
+  std::optional<AlloyDbQuantizer> quantizer;
+  std::optional<AlloyDbScannOptimization> optimization;
+  std::optional<std::uint64_t> dimensions, leaves, levels;
+  std::optional<bool> pca, autoMaintenance;
+  SourceRange origin;
+};
+
 enum class KsqlSourceKind { Stream, Table };
 struct KsqlSourceCatalog {
   KsqlSourceKind kind = KsqlSourceKind::Stream;
@@ -4292,6 +4307,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<Name> cubridSerialOwner;
   std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
   std::optional<KsqlSource> ksqlSource;
+  std::optional<AlloyDbScannIndex> alloyDbScann;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;

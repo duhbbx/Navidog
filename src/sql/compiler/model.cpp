@@ -9787,6 +9787,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       validateSqlAnywhere(c, root, script);
     if (c.dialect == Dialect::KsqlDb && c.diagnostics.size() == errors)
       validateKsqlDb(c, root, script);
+    if (c.options.extension == SqlExtension::AlloyDb && c.diagnostics.size() == errors)
+      validateAlloyDbIndex(c, c.model.queries.at(root - 1));
     if (c.dialect == Dialect::Pinot) {
       if (c.diagnostics.size() == errors) validatePinotRequest(c, root);
       if (c.diagnostics.size() != errors) script.endPinotRequest();

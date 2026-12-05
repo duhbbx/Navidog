@@ -398,9 +398,10 @@ int main(int argc, char **argv) {
     std::cerr << "Product version options require a native product version profile\n";
     return 2;
   }
-  if (extension == SqlExtension::PolarDbPostgres && options.nativeProductVersion && !options.postgresMajor)
+  if ((extension == SqlExtension::PolarDbPostgres || extension == SqlExtension::AlloyDb) && options.nativeProductVersion && !options.postgresMajor)
     options.postgresMajor = options.nativeProductVersion->major;
-  if (convertDialect && convertDialect->extension == SqlExtension::PolarDbPostgres &&
+  if (convertDialect && (convertDialect->extension == SqlExtension::PolarDbPostgres ||
+                         convertDialect->extension == SqlExtension::AlloyDb) &&
       targetLanguage.nativeProductVersion && !targetLanguage.postgresMajor)
     targetLanguage.postgresMajor = targetLanguage.nativeProductVersion->major;
   if ((options.duckDbIntegerDivision && extension != SqlExtension::DuckDb) ||

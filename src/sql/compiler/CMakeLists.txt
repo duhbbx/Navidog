@@ -8,7 +8,7 @@ add_library(navidog_sql_frontend STATIC
     frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp frontends/firebird.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp frontends/warehouse.cpp frontends/cloud.cpp frontends/spanner.cpp frontends/lakehouse.cpp frontends/enterprise.cpp frontends/mpp.cpp frontends/timeseries.cpp frontends/telemetry.cpp frontends/streaming.cpp frontends/greenplum.cpp frontends/ignite.cpp frontends/office.cpp frontends/embedded_java.cpp frontends/domestic.cpp frontends/sharding.cpp frontends/singlestore.cpp
     frontends/hologres.cpp
     frontends/cratedb.cpp
-    frontends/drill.cpp frontends/druid.cpp frontends/druid_intervals.cpp frontends/pinot.cpp frontends/pinot_ddl.cpp frontends/cubrid.cpp frontends/sqlanywhere.cpp frontends/ksqldb.cpp
+    frontends/drill.cpp frontends/druid.cpp frontends/druid_intervals.cpp frontends/pinot.cpp frontends/pinot_ddl.cpp frontends/cubrid.cpp frontends/sqlanywhere.cpp frontends/ksqldb.cpp frontends/alloydb.cpp
     frontends/synapse.cpp
     frontends/firebolt.cpp
     frontends/monetdb.cpp

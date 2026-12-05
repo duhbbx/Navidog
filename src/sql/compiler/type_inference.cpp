@@ -1635,6 +1635,18 @@ class Inference {
                  DiagnosticCode::UnsupportedSyntax, origin, message);
     return false;
   }
+  void checkAlloyDbVectorLiteral(SqlType &type, const std::string &value, SourceRange origin) {
+    const auto size = alloyDbVectorLiteralSize(c, value);
+    if (!size)
+      c.report(DiagnosticCode::InvalidQueryShape, origin,
+               "AlloyDB vector literal requires a nonempty bracketed list of finite values");
+    else if (type.length && type.length != size)
+      c.report(DiagnosticCode::InvalidQueryShape, origin,
+               "AlloyDB vector literal size does not match its declared dimension");
+    else
+      type.length = size;
+  }
+
   SqlType postgresJsonBinary(const ModelStatement &query, const ModelExpression &e,
                              PostgresJsonOperator op, const std::vector<SqlType> &inputs) {
     using Operand = PostgresOperatorOperand;
@@ -2139,8 +2151,12 @@ class Inference {
     case ExprKind::TypedLiteral:
       if(e.castType) {
         validate(*e.castType,TypeUse::Literal);
-        const auto resolved=resolveDeclaredType(*e.castType,c.dialect,TypeUse::Literal);
+        const auto resolved = c.options.extension == SqlExtension::AlloyDb
+            ? resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Literal)
+            : resolveDeclaredType(*e.castType, c.dialect, TypeUse::Literal);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVector(type))
+          checkAlloyDbVectorLiteral(type, e.value, e.origin);
         if (c.dialect == Dialect::Firebird &&
             (type.family == TypeFamily::Date || type.family == TypeFamily::Time || type.family == TypeFamily::Timestamp)) {
           const bool modern = featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available;
@@ -2219,6 +2235,10 @@ class Inference {
         if (ivory && !ivory->error.empty() && e.castType->name.size() == 1)
           c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, ivory->error);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVector(type) && !e.operands.empty()) {
+          const auto &input = q.expressions.at(e.operands.front());
+          if (input.kind == ExprKind::String) checkAlloyDbVectorLiteral(type, input.value, input.origin);
+        }
         if (c.dialect == Dialect::SQLServer && sqlServerMethodOwner(type.opaqueName) == SqlServerMethodOwner::HierarchyId &&
             child(0).family == TypeFamily::Integer)
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
@@ -2382,6 +2402,28 @@ class Inference {
     }
     case ExprKind::Binary: {
       const auto a=child(0),b=child(1);
+      if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVectorDistance(e.value)) {
+        const auto dimensions = [&](SqlType input, ExprId id) -> std::optional<std::uint64_t> {
+          const auto &expr = q.expressions.at(id);
+          if (isAlloyDbVector(input)) return input.length;
+          if (expr.kind == ExprKind::String) {
+            input.length.reset();
+            checkAlloyDbVectorLiteral(input, expr.value, expr.origin);
+            return input.length;
+          }
+          if (input.arrayDimensions || (input.family != TypeFamily::Unknown && input.family != TypeFamily::Null))
+            c.report(DiagnosticCode::InvalidQueryShape, expr.origin, "AlloyDB distance operators require vector operands");
+          return {};
+        };
+        const auto left = dimensions(a, e.operands.at(0));
+        const auto right = dimensions(b, e.operands.at(1));
+        if (left && right && left != right)
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "AlloyDB vector distance requires equal dimensions");
+        type.family = TypeFamily::Floating;
+        type.bits = 64;
+        type.nullability = combined(operands);
+        break;
+      }
       if (isInterSystemsSql(c.dialect) && (e.value == "%STARTSWITH" || e.value == "[")) {
         type = categoryType(ValueType::Boolean, combined(operands));
         break;
@@ -3623,6 +3665,11 @@ class Inference {
           const auto &args = e.operands;
           if (args.size() == 1 && e.kind == ExprKind::Cast) {
             here(args.front(), c.model.types.get(e.sqlType));
+          } else if (e.kind == ExprKind::Binary && args.size() == 2 &&
+                     c.options.extension == SqlExtension::AlloyDb && isAlloyDbVectorDistance(e.value)) {
+            const auto &left = typeOf(args.front()), &right = typeOf(args.back());
+            if (isAlloyDbVector(left)) here(args.back(), left);
+            if (isAlloyDbVector(right)) here(args.front(), right);
           } else if (e.kind == ExprKind::Binary && args.size() == 2 && c.options.extension == SqlExtension::None &&
                      (e.value == "&&" || e.value == "@>" || e.value == "<@") &&
                      (typeOf(args.front()).arrayDimensions || typeOf(args.back()).arrayDimensions)) {

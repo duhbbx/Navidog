@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,902 条用例全部通过**，本批新增 57 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,955 条用例全部通过**，本批新增 53 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -56,6 +56,8 @@
 
 | 43 | ksqlDB | 独立词法与流式查询前端。覆盖流表定义、Kafka 主题属性、列角色与复合主键，三种时间窗口和输出模式，以及基于脚本目录的列校验。已对照 0.29.0 官方 ANTLR 语法。 | 补连接窗口与重分区、可写列检查、元数据命令和服务端执行验证。 |
 
+| 44 | AlloyDB / AlloyDB Omni | PostgreSQL 家族独立配置。接入 VECTOR 维数与字面量、距离操作符及参数类型推断、ScaNN 索引键和版本选项。 | 运行厂商实例验收 ScaNN、目录和扩展版本，补 embedding 与列存管理。 |
+
 ## 待接入的 SQL 前端
 
 连接入口和 JDBC 预设记录驱动类别。下表按是否已有本地 Lexer、Parser、语义及 IR 路由记录方言进度。
@@ -92,6 +94,7 @@
 | 已接入本地编译 | CUBRID | 覆盖范围见第 41 项。桌面连接待接入。 |
 | 已接入本地编译 | SAP SQL Anywhere 17 | 覆盖范围见第 42 项。桌面连接待接入。 |
 | 已接入本地编译 | ksqlDB | 覆盖范围见第 43 项。桌面连接待接入。 |
+| 已接入本地编译 | AlloyDB / AlloyDB Omni | 覆盖范围见第 44 项。桌面连接待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -135,6 +138,7 @@
 | CUBRID | 116 | 标识符和参数、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX 和 KEYLIMIT、SERIAL 定义、取值和归属变更 |
 | SAP SQL Anywhere 17 | 114 | ANSI、方括号和反引号，字符串及变量，FIRST/TOP 和 LIMIT，UPDATE/DELETE 分页，游标并发意图、脚本内变量生命周期、临时表目录遮蔽、自动编号及计算列 |
 | ksqlDB | 57 | 引号和标识符、流表列及消息头、Kafka 主题与序列化属性、复合主键、三种窗口、EMIT 及流表目录绑定 |
+| AlloyDB / AlloyDB Omni | 53 | PostgreSQL 名称与参数、VECTOR 类型和字面量、三种距离操作符、ScaNN 键和选项的类型与版本校验 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
 | MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
@@ -456,3 +460,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · SQL Anywhere 新增 45 条临时表和列定义用例。区分共享的全局定义、连接级本地定义和井号临时表，保存提交时的行策略。脚本上下文在删除同名临时表后恢复持久表可见性，并解析 LIKE 来源与 COMPUTE 列表达式。
 
 - 2026-12-05 · ksqlDB 新增 57 条用例。识别 Kafka 消息键和值的列角色，把多个列上的 PRIMARY KEY 合为复合主键。流式查询保存窗口种类、大小、步长、保留期和迟到宽限期，支持已定义流表和元数据列的类型绑定。0.29.0 官方词法和语法用于对照，暂未将这一结果计为集群执行验收。 [官方语法](https://github.com/confluentinc/ksql/blob/v0.29.0/ksqldb-parser/src/main/antlr4/io/confluent/ksql/parser/SqlBase.g4) [流定义](https://docs.ksqldb.io/en/latest/developer-guide/ksqldb-reference/create-stream/)
+
+- 2026-12-05 · AlloyDB 新增 53 条用例。沿用 PostgreSQL 词法，按产品配置识别三种向量距离运算符。对文本向量验证数值和维数，向参数绑定传递向量类型。ScaNN 在 IR 中保存距离类型、键维数、树参数与调优模式。17.x 和较新版本按各自用例校验。覆盖范围以官方文档与本地回归为准，服务端验收待做。 [Omni 17.7](https://docs.cloud.google.com/alloydb/omni/containers/17.7.0/docs/ai/store-index-query-vectors) [ScaNN 选项](https://docs.cloud.google.com/alloydb/docs/reference/ai/scann-index-reference)
